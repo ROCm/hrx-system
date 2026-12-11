@@ -1,0 +1,42 @@
+// Reads one shard's published tensor and writes a verifiable transform of
+// every word into the executing shard's own output. Both buffers arrive as
+// ordinary issue-time bindings and nothing here distinguishes them: a binding
+// slot carries no device identity, so the peer tensor is bound and loaded the
+// same way a local root is.
+kernel.def @peer_scale_tiles(%count: index) {
+  %c1 = index.constant 1 : index
+  %size = target.subgroup.size : index
+  %rounding = index.sub %size, %c1 : index
+  %rounded = index.add %count, %rounding : index
+  %groups = index.div %rounded, %size : index
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
+} launch(%peer: buffer, %output: buffer) {
+  %c0 = index.constant 0 : offset
+  %count = index.constant 2304 : index
+  %peer_view = buffer.view %peer[%c0] : buffer -> view<2304xi32>
+  %output_view = buffer.view %output[%c0] : buffer -> view<2304xi32>
+  %group = kernel.workgroup.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  %local = kernel.workitem.id<x> : index
+  %base = index.mul %group, %size : index
+  %item = index.add %base, %local : index
+  %in_bounds = index.cmp slt, %item, %count : index
+  scf.if %in_bounds {
+    %bounded = index.assume %item [range(%item, 0, 2303)] : index
+    %value = view.load %peer_view[%bounded] : view<2304xi32> -> i32
+    %c7 = scalar.constant 7 : i32
+    %c3 = scalar.constant 3 : i32
+    %scaled = scalar.muli %value, %c7 : i32
+    %result = scalar.addi %scaled, %c3 : i32
+    view.store %result, %output_view[%bounded] : i32, view<2304xi32>
+  }
+  kernel.return
+}
+
+// One decode step's slice of a tensor-parallel hidden state: 2304 words, the
+// payload the cross-device primitives are measured at.
+command.def public @peer_scale() launch(%peer: buffer, %output: buffer) {
+  %count = index.constant 2304 : index
+  kernel.launch @peer_scale_tiles[%count](%peer, %output) : [index](buffer, buffer)
+  command.return
+}

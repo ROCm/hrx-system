@@ -270,6 +270,10 @@ typedef struct loom_runtime_weight_preparation_t {
   // Copied namespace descriptor borrowing its strings and package through
   // completion. Checkpoints use its filesystem base; policy uses its package.
   loom_runtime_sources_t sources;
+  // Borrowed deployment configuration object offered to a policy that declares
+  // a second argument, normalized to an empty object when the caller supplies
+  // nothing.
+  iree_string_view_t options;
   // Owned distinct preparers, queried once before native compilation.
   loom_runtime_weight_preparer_t* preparers;
   // Number of owned preparers, including partial policy failure.
@@ -292,7 +296,7 @@ static iree_status_t loom_runtime_weight_query_preparer(
     loom_runtime_program_t* program, const iree_vm_ref_types_t* types,
     iree_vm_function_t function, iree_vm_module_t* library,
     iree_vm_module_t* input_library, loom_cmd_program_parameter_t parameter,
-    iree_allocator_t host_allocator,
+    iree_string_view_t options, iree_allocator_t host_allocator,
     loom_runtime_preparation_t** out_preparation,
     loom_runtime_weight_input_recipe_t* out_inputs) {
   *out_preparation = NULL;
@@ -301,14 +305,33 @@ static iree_status_t loom_runtime_weight_query_preparer(
       IREE_VM_BUFFER_ACCESS_FLAG_READ,
       iree_make_byte_span((void*)parameter.key.data, parameter.key.size),
       iree_vm_buffer_release_callback_null(), host_allocator, &key));
-  iree_vm_variant_t arguments[] = {
+  // The second argument exists only for a policy that declared it; an empty
+  // options view means this call site supplies one argument exactly as before.
+  iree_vm_buffer_t* configuration = NULL;
+  iree_status_t wrapped = iree_ok_status();
+  if (options.size) {
+    wrapped = iree_vm_buffer_wrap(
+        IREE_VM_BUFFER_ACCESS_FLAG_READ,
+        iree_make_byte_span((void*)options.data, options.size),
+        iree_vm_buffer_release_callback_null(), host_allocator, &configuration);
+  }
+  if (!iree_status_is_ok(wrapped)) {
+    iree_vm_buffer_release(key);
+    return wrapped;
+  }
+  iree_vm_variant_t arguments[2] = {
       iree_vm_buffer_variant_from_ptr_move(types, &key)};
+  iree_host_size_t argument_count = 1;
+  if (configuration) {
+    arguments[argument_count++] =
+        iree_vm_buffer_variant_from_ptr_move(types, &configuration);
+  }
   iree_vm_variant_t results[1] = {0};
   loom_runtime_preparation_module_begin(library, 0, NULL, 0);
   loom_runtime_weight_inputs_module_begin(input_library);
   iree_status_t status =
       iree_vm_invoke(loom_runtime_program_invocation(program), function,
-                     iree_vm_variant_span_from_array(arguments),
+                     iree_vm_variant_span_from_ptr(arguments, argument_count),
                      iree_vm_variant_span_from_array(results));
   loom_runtime_preparation_t* preparation =
       loom_runtime_preparation_module_take(library);
@@ -346,7 +369,8 @@ static iree_status_t loom_runtime_weight_query_preparer(
                                 "parameter without gaps");
     }
   }
-  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+  iree_vm_variant_span_reset(
+      iree_vm_variant_span_from_ptr(arguments, argument_count));
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   if (iree_status_is_ok(status)) {
     *out_preparation = preparation;
@@ -382,13 +406,42 @@ static iree_status_t loom_runtime_weight_prepare_policy(
     status = loom_runtime_input_module_create(environment, NULL, host_allocator,
                                               &libraries[3]);
   }
+  // Compiled and linked in two steps rather than through allocate, because the
+  // compiled module is what carries the policy's own argument count and a
+  // linked program does not expose it. Reading it here costs one query per job
+  // and is what keeps a one-argument policy working with no edit.
+  iree_vm_module_t* module = NULL;
+  iree_string_view_t options = iree_string_view_empty();
   if (iree_status_is_ok(status)) {
-    status = loom_runtime_program_allocate(
+    status = loom_runtime_program_compile(
         loom_runtime_jit_target_environment(job->jit), environment,
         &job->sources, job->parameter->policy, IREE_ARRAYSIZE(roots), roots,
-        (iree_vm_module_span_t){libraries, IREE_ARRAYSIZE(libraries)},
-        &job->report, host_allocator, &program);
+        &job->report, host_allocator, &module);
   }
+  if (iree_status_is_ok(status)) {
+    iree_vm_module_signature_t signature = {0};
+    status = loom_runtime_program_service_signature(module, NULL, NULL,
+                                                    IREE_SV("prepare_weight"),
+                                                    host_allocator, &signature);
+    if (iree_status_is_ok(status)) {
+      if (signature.arguments.count > 2) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "weight policy '%.*s' declares %u arguments; prepare_weight takes "
+            "a tensor key and optionally the deployment's options",
+            (int)job->parameter->policy.size, job->parameter->policy.data,
+            signature.arguments.count);
+      } else if (signature.arguments.count == 2) {
+        options = job->options;
+      }
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_program_link(
+        module, (iree_vm_module_span_t){libraries, IREE_ARRAYSIZE(libraries)},
+        host_allocator, &program);
+  }
+  iree_vm_module_release(module);
   iree_vm_ref_types_t types = {0};
   if (iree_status_is_ok(status)) {
     status = iree_vm_ref_types_resolve(
@@ -418,7 +471,7 @@ static iree_status_t loom_runtime_weight_prepare_policy(
     loom_runtime_preparation_t* declaration = NULL;
     status = loom_runtime_weight_query_preparer(
         program, &types, function, libraries[0], libraries[1],
-        weights->spans[i].parameter, host_allocator, &declaration,
+        weights->spans[i].parameter, options, host_allocator, &declaration,
         &weights->spans[i].inputs);
     job->span_preparers[i] = SIZE_MAX;
     if (iree_status_is_ok(status) && !weights->spans[i].inputs.count) {
@@ -608,6 +661,7 @@ iree_status_t loom_runtime_weights_prepare_async(
     loom_runtime_jit_t* jit, iree_hal_command_buffer_mode_t command_mode,
     const loom_runtime_sources_t* sources,
     const loom_runtime_preparation_parameter_t* parameter,
+    iree_string_view_t options,
     loom_runtime_parameter_sources_t* indexed_sources,
     loom_runtime_weights_completion_fn_t completion, void* user_data) {
   loom_runtime_weight_preparation_t* job = NULL;
@@ -623,6 +677,9 @@ iree_status_t loom_runtime_weights_prepare_async(
   job->command_mode = command_mode;
   job->sources = *sources;
   job->parameter = parameter;
+  // An absent object is the empty one, so a two-argument policy always parses
+  // a well-formed object and never has to special-case a zero-length buffer.
+  job->options = options.size ? options : IREE_SV("{}");
   job->indexed_sources = indexed_sources;
   job->completion = completion;
   job->user_data = user_data;
@@ -669,13 +726,14 @@ iree_status_t loom_runtime_weights_prepare(
     loom_runtime_jit_t* jit, iree_hal_command_buffer_mode_t command_mode,
     const loom_runtime_sources_t* sources,
     const loom_runtime_preparation_parameter_t* parameter,
+    iree_string_view_t options,
     loom_runtime_parameter_sources_t* indexed_sources) {
   loom_runtime_weight_preparation_join_t join = {0};
   iree_slim_mutex_initialize(&join.mutex);
   iree_notification_initialize(&join.notification);
   iree_status_t status = loom_runtime_weights_prepare_async(
-      weights, host, jit, command_mode, sources, parameter, indexed_sources,
-      loom_runtime_weight_preparation_ready, &join);
+      weights, host, jit, command_mode, sources, parameter, options,
+      indexed_sources, loom_runtime_weight_preparation_ready, &join);
   if (iree_status_is_ok(status)) {
     iree_notification_await(&join.notification,
                             loom_runtime_weight_preparation_is_ready, &join,

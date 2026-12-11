@@ -148,4 +148,71 @@ TEST_P(SourceStorageTest, SourceFailurePreservesEscapedRootsUntilRetirement) {
 
 INSTANTIATE_TEST_SUITE_P(Backing, SourceStorageTest, ::testing::Bool());
 
+// A ring's reduce latches its faults in the flag reservation the ring lends
+// each shard; the shard declares no root for it, so the read has to follow the
+// lent buffer or a latched ring serves NaN-poisoned steps without stopping.
+TEST_F(SourceTextServiceTest, ShardFaultsAreReadFromTheLentFlagReservation) {
+  auto options = ModelOptions();
+  options.shards = 2;
+  options.shard = 1;
+  loom_serve_text_model_t* model = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_model_allocate(device_, storage_owner_,
+                                                &options, host_allocator_,
+                                                &model));
+  iree_hal_buffer_t* flags = nullptr;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      loom_runtime_pool_storage(storage_owner_),
+      iree_hal_make_pool_reservation_request(2 * LOOM_RUNTIME_POOL_FLAG_STRIDE,
+                                             LOOM_RUNTIME_POOL_FLAG_STRIDE),
+      iree_infinite_timeout(), &flags));
+  const uint32_t zero = 0;
+  const uint32_t digest_mismatch = 2;
+  const uint32_t poisoned = 1;
+  const iree_hal_fill_region_t whole = {
+      .row_length = 2 * LOOM_RUNTIME_POOL_FLAG_STRIDE,
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  const iree_hal_fill_region_t word = {
+      .row_length = sizeof(uint32_t), .row_count = 1, .slice_count = 1};
+  const iree_hal_transfer_operation_t fills[] = {
+      {.type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
+       .fill = {.target_buffer = flags,
+                .target_offset = 0,
+                .region = &whole,
+                .pattern = &zero,
+                .pattern_length = sizeof(zero)}},
+      {.type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
+       .fill = {.target_buffer = flags,
+                .target_offset = LOOM_RUNTIME_POOL_FLAG_STRIDE + 18 * 4,
+                .region = &word,
+                .pattern = &digest_mismatch,
+                .pattern_length = sizeof(digest_mismatch)}},
+      {.type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
+       .fill = {.target_buffer = flags,
+                .target_offset = LOOM_RUNTIME_POOL_FLAG_STRIDE + 22 * 4,
+                .region = &word,
+                .pattern = &poisoned,
+                .pattern_length = sizeof(poisoned)}},
+  };
+  uint64_t work = 0;
+  IREE_ASSERT_OK(loom_runtime_execution_transfer(
+      model->execution, IREE_ARRAYSIZE(fills), fills, &work));
+  model->flag_root = flags;
+  loom_serve_text_shard_faults_t faults;
+  iree_status_t status =
+      loom_serve_text_model_read_shard_faults(model, &faults);
+  model->flag_root = nullptr;
+  IREE_EXPECT_OK(status);
+  EXPECT_EQ(faults.shards, 2u);
+  EXPECT_EQ(faults.shard, 1u);
+  ASSERT_EQ(faults.count, 2u);
+  EXPECT_EQ(faults.sticky[0], 0u);
+  EXPECT_EQ(faults.step[0], 0u);
+  EXPECT_EQ(faults.sticky[1], digest_mismatch);
+  EXPECT_EQ(faults.step[1], poisoned);
+  IREE_EXPECT_OK(loom_serve_text_model_free(model));
+  iree_hal_buffer_release(flags);
+}
+
 }  // namespace

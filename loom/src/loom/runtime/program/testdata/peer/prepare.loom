@@ -1,0 +1,19 @@
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare") @storage(%bytes: i64, %alignment: i64) -> (i32)
+
+// The peer-reading stage and the two ordinary mutable roots it binds, in
+// declaration order: the tensor this shard reads from its peer, and the output
+// it writes. The peer root is declared exactly like any other and says nothing
+// about where its bytes live; the hosting service supplies that region when it
+// materializes the table.
+func.def public @declare() {
+  %root = buffer.constant utf8("peer_scale") : buffer
+  %tag = scalar.constant 0 : i64
+  %stage = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
+  %bytes = scalar.constant 9216 : i64
+  %alignment = scalar.constant 256 : i64
+  %peer = func.call @storage(%bytes, %alignment) : (i64, i64) -> (i32)
+  %output = func.call @storage(%bytes, %alignment) : (i64, i64) -> (i32)
+  func.return
+}
