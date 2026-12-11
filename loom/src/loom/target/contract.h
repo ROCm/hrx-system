@@ -136,12 +136,10 @@ typedef enum loom_target_vector_packet_policy_flag_bits_e {
   // Selects fact-bounded dynamic windows directly from retained SSA packet
   // snapshots instead of reifying those snapshots in private memory.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_SNAPSHOT_SELECTION = 1u << 3,
-  // Restricts store packetization to producer graphs or exact partitions that
-  // preserve vector computation. Scalar-memory targets use this to terminate
-  // packetized computation without regrouping pure load and copy graphs.
-  // Native computation packets retain their widths even when the terminal
-  // stores lower to narrower memory accesses.
-  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STORE_COMPUTED_PACKETS_ONLY = 1u << 4,
+  // Preserves native computation widths when loads and stores must expand
+  // into scalar transfers. Pure memory graphs use packets only when their
+  // projected accesses have native transfer rules.
+  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE = 1u << 4,
   // Keeps packet snapshots in SSA. Rewrites that require temporary private
   // storage remain with their target fallback instead.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING = 1u << 5,

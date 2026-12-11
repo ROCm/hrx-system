@@ -34,6 +34,15 @@ typedef struct hrx_mem_pool_sources_t {
   iree_hal_pool_t* mapping;
 } hrx_mem_pool_sources_t;
 
+// Exact access and visibility policy for caller-owned host storage.
+typedef enum hrx_mem_pool_host_import_policy_e {
+  HRX_MEM_POOL_HOST_IMPORT_FINE_GRAINED_READ = 0,
+  HRX_MEM_POOL_HOST_IMPORT_FINE_GRAINED_READ_WRITE = 1,
+  HRX_MEM_POOL_HOST_IMPORT_COARSE_GRAINED_READ = 2,
+  HRX_MEM_POOL_HOST_IMPORT_COARSE_GRAINED_READ_WRITE = 3,
+  HRX_MEM_POOL_HOST_IMPORT_POLICY_COUNT = 4,
+} hrx_mem_pool_host_import_policy_t;
+
 // Implicit backing for convenience allocations and compatibility pools. The
 // device outlives its pools and buffers; the cache survives individual pool
 // teardown.
@@ -56,8 +65,8 @@ typedef struct hrx_mem_pool_backing_t {
   hrx_mem_pool_sources_t uncached_host;
   // Retained fixed-block pool for coherent eight-byte native queue signals.
   iree_hal_pool_t* signals;
-  // Retained import-only source for caller-owned host pointers.
-  iree_hal_pool_t* host_import_source;
+  // Host import sources indexed by hrx_mem_pool_host_import_policy_t.
+  iree_hal_pool_t* host_import_sources[HRX_MEM_POOL_HOST_IMPORT_POLICY_COUNT];
   // Retained import-only source for native device addresses.
   iree_hal_pool_t* device_import_source;
   // Immutable child policy geometry selected with the cache's slab class.
@@ -113,12 +122,16 @@ iree_status_t hrx_mem_pool_backing_retain_common_host_source(
 iree_status_t hrx_mem_pool_backing_retain_signal_pool(
     hrx_device_t device, iree_hal_pool_t** out_pool);
 
-// Retains the device-owned import-only source for |storage_class|. Portable
-// host pointers and native device addresses are the supported HRX interop
-// classes. The caller must release the returned pool.
-iree_status_t hrx_mem_pool_backing_retain_import_source(
-    hrx_device_t device, iree_hal_external_storage_class_t storage_class,
+// Retains the device-owned import-only source for caller-owned host pointers
+// with the exact |policy|. The caller must release the returned pool.
+iree_status_t hrx_mem_pool_backing_retain_host_import_source(
+    hrx_device_t device, hrx_mem_pool_host_import_policy_t policy,
     iree_hal_pool_t** out_pool);
+
+// Retains the device-owned import-only source for native device addresses. The
+// caller must release the returned pool.
+iree_status_t hrx_mem_pool_backing_retain_device_import_source(
+    hrx_device_t device, iree_hal_pool_t** out_pool);
 
 void hrx_mem_pool_backing_attach(hrx_mem_pool_backing_t* backing,
                                  hrx_mem_pool_retention_t* retention);

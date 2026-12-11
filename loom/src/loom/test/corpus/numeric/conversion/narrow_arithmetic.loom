@@ -1,7 +1,6 @@
 // Scalar and packed vector operations share one input space while retaining
-// distinct lowering shapes. The wider oracle evaluates every lane independently;
-// f64 represents each source value and each binary result exactly before the
-// final narrowing step.
+// distinct lowering shapes. The oracle widens each pair to f64, evaluates the
+// lane independently, and rounds once to the source format.
 
 func.def @arithmetic_f8e4m3(%lhs: buffer, %rhs: buffer, %sum: buffer, %difference: buffer, %product: buffer) {
   %base = index.constant 0 : offset
@@ -252,6 +251,19 @@ check.scenario @arithmetic_f8e4m3_values {
       check.expect.bitwise actual(%product) expected(%product) : tensor<4xf8E4M3>
     }
   }
+  // The high encodings include NaNs whose sign and payload can vary by target.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(0) step(1) : tensor<4xi8>
+    %rhs = check.generate.iota offset(-4) step(1) : tensor<4xi8>
+    %sum = check.generate.fill value(1.0) : tensor<4xf8E4M3>
+    %difference = check.generate.fill value(1.0) : tensor<4xf8E4M3>
+    %product = check.generate.fill value(1.0) : tensor<4xf8E4M3>
+    check.compare<@arithmetic_f8e4m3, @arithmetic_f8e4m3_oracle>(%lhs, %rhs, %sum, %difference, %product) : (tensor<4xi8>, tensor<4xi8>, tensor<4xf8E4M3>, tensor<4xf8E4M3>, tensor<4xf8E4M3>) -> () {
+      check.expect.approximate actual(%sum) expected(%sum) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E4M3>, tensor<4xf8E4M3>
+      check.expect.approximate actual(%difference) expected(%difference) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E4M3>, tensor<4xf8E4M3>
+      check.expect.approximate actual(%product) expected(%product) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E4M3>, tensor<4xf8E4M3>
+    }
+  }
   check.return
 }
 
@@ -278,6 +290,19 @@ check.scenario @arithmetic_f8e5m2_values {
       check.expect.bitwise actual(%sum) expected(%sum) : tensor<4xf8E5M2>
       check.expect.bitwise actual(%difference) expected(%difference) : tensor<4xf8E5M2>
       check.expect.bitwise actual(%product) expected(%product) : tensor<4xf8E5M2>
+    }
+  }
+  // The high encodings include NaNs whose sign and payload can vary by target.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(0) step(1) : tensor<4xi8>
+    %rhs = check.generate.iota offset(-4) step(1) : tensor<4xi8>
+    %sum = check.generate.fill value(1.0) : tensor<4xf8E5M2>
+    %difference = check.generate.fill value(1.0) : tensor<4xf8E5M2>
+    %product = check.generate.fill value(1.0) : tensor<4xf8E5M2>
+    check.compare<@arithmetic_f8e5m2, @arithmetic_f8e5m2_oracle>(%lhs, %rhs, %sum, %difference, %product) : (tensor<4xi8>, tensor<4xi8>, tensor<4xf8E5M2>, tensor<4xf8E5M2>, tensor<4xf8E5M2>) -> () {
+      check.expect.approximate actual(%sum) expected(%sum) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E5M2>, tensor<4xf8E5M2>
+      check.expect.approximate actual(%difference) expected(%difference) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E5M2>, tensor<4xf8E5M2>
+      check.expect.approximate actual(%product) expected(%product) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E5M2>, tensor<4xf8E5M2>
     }
   }
   check.return

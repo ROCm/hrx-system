@@ -2097,3 +2097,26 @@ func.def @dot2f_bf16_reference_cancellation() -> (f32, f32) {
   %second = scalar.constant 1.0 : f32
   func.return %first, %second : f32, f32
 }
+
+// ====
+
+// Every input lane lies within its number-clamp bounds after the operation.
+// A vector argument leaves both the individual lane values and their equality open.
+func.def @clamp_unknown_lanes(%input: vector<4xf32>, %index: index) -> (i1, f32) {
+  %low = vector.splatf 0.25 : vector<4xf32>
+  %high = vector.splatf 4.0 : vector<4xf32>
+  %bounded = vector.clampf<number> %input, %low, %high : vector<4xf32>
+  %lane = vector.extract %bounded[%index] : vector<4xf32> -> f32
+  %normal = test.fact_not_subnormal %lane : f32 -> i1
+  func.return %normal, %lane : i1, f32
+}
+
+// ----
+func.def @clamp_unknown_lanes(%input: vector<4xf32>, %index: index) -> (i1, f32) {
+  %low = vector.splatf 0.25 : vector<4xf32>
+  %high = vector.splatf 4.0 : vector<4xf32>
+  %bounded = vector.clampf<number> %input, %low, %high : vector<4xf32>
+  %lane = vector.extract %bounded[%index] : vector<4xf32> -> f32
+  %normal = scalar.constant true : i1
+  func.return %normal, %lane : i1, f32
+}
