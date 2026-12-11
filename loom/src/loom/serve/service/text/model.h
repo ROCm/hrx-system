@@ -160,7 +160,57 @@ typedef struct loom_serve_text_options_t {
   // Opaque bootstrap JSON object interpreted by source; empty means {}.
   // Borrowed through load completion, independently of per-request options.
   iree_string_view_t options;
+  // Tensor-parallel card count this residency computes one shard of. Zero and
+  // one both describe a whole-model residency, which allocates every declared
+  // root from its own storage owner exactly as an unsharded deployment does.
+  iree_host_size_t shards;
+  // Zero-based index of this residency's shard, below shards.
+  iree_host_size_t shard;
+  // Reserves this residency's three ring regions: the partial it publishes,
+  // the one it consumes, and the ring's ordering words. All three belong to the
+  // ring rather than to either shard's model, which is what removes the
+  // dependency between shards - a shard adopts them instead of allocating one
+  // and waiting for its peer to allocate the other.
+  //
+  // Called once, from a PREPARATION WORKER, as soon as the source's
+  // declarations exist. It must not be called from the serialized owner turn:
+  // reserving from a device pool submits a materialize transaction that needs
+  // device progress, and on the owner that is the very thread which would have
+  // had to make it. NULL leaves every root to this residency's own pool.
+  iree_status_t (*shard_regions)(void* user_data, iree_device_size_t extent,
+                                 iree_device_size_t alignment,
+                                 iree_hal_buffer_t** out_published,
+                                 iree_hal_buffer_t** out_consumed,
+                                 iree_hal_buffer_t** out_flags);
+  // Borrowed payload for the call above, outliving terminal advance.
+  void* shard_user_data;
 } loom_serve_text_options_t;
+
+// Cold declaration ordinals a tensor-parallel text model program publishes, in
+// its own declaration order: its own partial first, then the one it consumes.
+// These name that declaration order, not a storage layout. A whole-model
+// program declares neither and they are never consulted.
+//
+// Both roots are ordinarily allocated from this residency's own storage owner
+// and a copy exchange moves each shard's published partial into its
+// successor's received root, which also supplies the ordering the consumer
+// waits on. The received root may instead be satisfied by the predecessor's
+// published region, which skips the copy and binds the peer's memory in the
+// consuming dispatch; the service adopts it in that case and allocates
+// nothing.
+enum {
+  // This shard's own partial, written here and consumed by the next shard.
+  LOOM_SERVE_TEXT_SHARD_PUBLISHED_ROOT = 0,
+  // The predecessor's partial, received by copy or adopted in place.
+  LOOM_SERVE_TEXT_SHARD_RECEIVED_ROOT = 1,
+  // The ring's whole flag reservation: one page-granular slot per shard, slot
+  // i at i * LOOM_RUNTIME_POOL_FLAG_STRIDE. A card publishes its readiness in
+  // its own slot and observes the slots it consumes from, so the ring
+  // direction stays a property of the model program rather than of the service
+  // that supplies the region. Writing another card's slot is a convention this
+  // binding cannot enforce, since a slot owns a whole page.
+  LOOM_SERVE_TEXT_SHARD_FLAG_ROOT = 2,
+};
 
 // Cold resolved cache counts retained independently of resident growth.
 loom_serve_text_cache_selection_t loom_serve_text_model_cache_selection(
@@ -439,6 +489,13 @@ void loom_serve_text_model_complete_resize(loom_serve_text_model_t* model);
 iree_host_size_t loom_serve_text_model_row_count(
     const loom_serve_text_model_t* model);
 
+// Borrowed cold shard root of a sharded residency, for the owner that builds
+// the ring from both of them. |ordinal| is one of the shard root ordinals
+// above. NULL until the model links its declared roots, for a residency that
+// is not sharded, and for a program that declared no such root.
+iree_hal_buffer_t* loom_serve_text_model_shard_root(
+    const loom_serve_text_model_t* model, iree_host_size_t ordinal);
+
 // Owner-driven preparation on shared CPU/JIT workers and proactor waits.
 typedef struct loom_serve_text_load_t loom_serve_text_load_t;
 
@@ -577,6 +634,14 @@ const iree_tokenizer_t* loom_serve_text_model_tokenizer(
 const loom_serve_text_chat_policy_t* loom_serve_text_model_chat_policy(
     const loom_serve_text_model_t* model);
 iree_host_size_t loom_serve_text_model_context_capacity(
+    const loom_serve_text_model_t* model);
+
+// Shards this model is split across; one when unsharded.
+iree_host_size_t loom_serve_text_model_shards(
+    const loom_serve_text_model_t* model);
+
+// This model's index within its ring; zero when unsharded.
+iree_host_size_t loom_serve_text_model_shard(
     const loom_serve_text_model_t* model);
 
 // Prepared proposal count after each anchor; zero disables drafting.
