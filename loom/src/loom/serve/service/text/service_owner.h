@@ -16,6 +16,7 @@
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/input_count.h"
 #include "loom/serve/service/text/pending_queue.h"
+#include "loom/serve/service/text/ring_control.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/service_capacity.h"
 #include "loom/service/execution_reconfiguration.h"
@@ -62,6 +63,14 @@ struct loom_serve_text_service_t {
   loom_service_execution_reconfiguration_t* reconfiguration;
   // Borrowed deployment name, independent of the source policy identity.
   iree_string_view_t name;
+  // Borrowed ring membership; count below two leaves every sharded path inert.
+  loom_serve_text_shard_t shard;
+  // Epochs this shard has submitted; every shard of a ring submits the same
+  // sequence, so the count names the same packet on every card.
+  uint64_t ring_submissions;
+  // Identity of the packet the last submission planned; see submitted in
+  // shard.h.
+  uint64_t ring_plan;
   // Number of allocated device/session rows.
   iree_host_size_t row_count;
   // Resident owner ceiling, independent of active epoch size; zero is
@@ -108,6 +117,9 @@ struct loom_serve_text_service_t {
   loom_serve_text_capture_snapshot_t* capture;
   // One delivery receipt retaining validated names through device readiness.
   loom_serve_text_checkpoint_operation_t control;
+  // Client control being applied to every shard of the ring, answered once they
+  // agree; NULL outside a ring or while none is outstanding.
+  loom_serve_text_ring_control_t* ring_control;
   // Stateless CPU input queries, independent of generation rows and capacity.
   loom_serve_text_input_count_t input_counts;
   // Single-owner observation; CPU jobs never publish into this stream.

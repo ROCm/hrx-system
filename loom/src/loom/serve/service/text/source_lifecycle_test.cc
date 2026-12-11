@@ -946,6 +946,54 @@ TEST_F(SourceTextServiceTest, CancelledPreparationRetainsPartialOwnership) {
   EXPECT_EQ(after.retained.committed_bytes, before.retained.committed_bytes);
 }
 
+// The shard identity is qualified before any model state exists, and adopting
+// a ring region is selected by an owner supplying one rather than by the shard
+// count: a ring that moves its partials by copy exchange allocates both roots
+// locally and links exactly like a whole-model residency, which is the gate the
+// rest of tensor parallelism sits behind.
+TEST_F(SourceTextServiceTest, ShardIdentityIsQualifiedBeforeModelState) {
+  loom_serve_text_model_t* model = nullptr;
+  // An index outside its own ring names no predecessor and no successor.
+  auto outside = ModelOptions();
+  outside.shards = 2;
+  outside.shard = 2;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_text_model_allocate(device_, storage_owner_, &outside,
+                                     host_allocator_, &model));
+  EXPECT_EQ(model, nullptr);
+
+  // The copy-exchange ring supplies no regions at all, so a sharded identity
+  // loads and owns its own declarations. This program declares none, so it
+  // publishes no shard root for a ring to move.
+  auto ring = ModelOptions();
+  ring.shards = 2;
+  ring.shard = 1;
+  IREE_ASSERT_OK(loom_serve_text_model_allocate(device_, storage_owner_, &ring,
+                                                host_allocator_, &model));
+  ASSERT_NE(model, nullptr);
+  EXPECT_EQ(loom_serve_text_model_shard_root(
+                model, LOOM_SERVE_TEXT_SHARD_PUBLISHED_ROOT),
+            nullptr);
+  EXPECT_EQ(loom_serve_text_model_shard_root(
+                model, LOOM_SERVE_TEXT_SHARD_RECEIVED_ROOT),
+            nullptr);
+  auto* sharded_row = loom_serve_text_model_row(model, 0);
+  const int32_t first = Oracle::Id('a');
+  IREE_ASSERT_OK(loom_serve_text_row_prefill(sharded_row, 1, &first));
+  Oracle sharded_oracle;
+  sharded_oracle.Consume("a");
+  EXPECT_EQ(loom_serve_text_row_token(sharded_row), sharded_oracle.Predict());
+  IREE_EXPECT_OK(loom_serve_text_model_free(model));
+
+  // The unsharded residency beside it is untouched and still predicts.
+  auto* row = loom_serve_text_model_row(model_, 0);
+  IREE_ASSERT_OK(loom_serve_text_row_prefill(row, 1, &first));
+  Oracle reference;
+  reference.Consume("a");
+  EXPECT_EQ(loom_serve_text_row_token(row), reference.Predict());
+}
+
 TEST_F(SourceTextServiceTest, TokenizerFailureRetiresCompiledModel) {
   const auto before = loom_runtime_pool_statistics(storage_owner_);
   auto options = ModelOptions();

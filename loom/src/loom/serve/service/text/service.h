@@ -10,6 +10,7 @@
 #include "loom/serve/service/service.h"
 #include "loom/serve/service/text/checkpoint_control.h"
 #include "loom/serve/service/text/model.h"
+#include "loom/serve/service/text/shard.h"
 #include "loom/serve/service/text/stream.h"
 #include "loom/service/finite/component.h"
 #include "loom/service/text/schedule.h"
@@ -60,6 +61,16 @@ typedef struct loom_serve_text_service_options_t {
   // One or two device-fed epochs between transport/admission observations.
   // Two requires drafting; output credit and speculative residency cover both.
   iree_host_size_t continuation_epochs;
+  // This deployment's membership in a tensor-parallel ring, or a zeroed value
+  // for a whole-model deployment.
+  //
+  // A ring's shards reduce partials by packet position with no identity tag, so
+  // one logical request has to occupy one row index on every card. Row
+  // selection is otherwise per-deployment LRU over arrival order, and two
+  // endpoints receiving the same four requests in different orders choose
+  // different permutations. This is how a shard reaches the authority that
+  // assigns the position instead of guessing it.
+  loom_serve_text_shard_t shard;
 } loom_serve_text_service_options_t;
 
 typedef struct loom_serve_text_service_t loom_serve_text_service_t;
@@ -95,6 +106,28 @@ iree_status_t loom_serve_text_service_try_open_checkpoint(
     loom_serve_text_service_t* service,
     const loom_serve_text_checkpoint_request_t* request,
     loom_serve_text_checkpoint_control_t** out_control);
+
+// Whether try_open_mirror would accept the same arguments, without queueing
+// anything. A named checkpoint must be present and its host snapshot readable,
+// so a ring can refuse a wake that any one shard could not complete before any
+// shard holds the request.
+iree_status_t loom_serve_text_service_check_mirror(
+    loom_serve_text_service_t* service, iree_string_view_t name,
+    iree_string_view_t checkpoint);
+
+// Queues a peer shard's copy of a logical request this service did not accept.
+//
+// Called by the ring on behalf of the shard that did accept it, on the one
+// serialized owner that advances both services, so this only pushes onto the
+// arrival queue and never advances anything. Returning OK guarantees the
+// request is queued. Unlike try_open it reports queue pressure as an error
+// rather than as OK/NULL: a ring admits a request on every card or on none,
+// and the accepting shard has to be able to reject rather than compute a
+// partial ring.
+iree_status_t loom_serve_text_service_try_open_mirror(
+    loom_serve_text_service_t* service,
+    loom_serve_text_shard_sequence_t sequence, iree_string_view_t body,
+    iree_string_view_t name, iree_string_view_t checkpoint);
 
 // Returns borrowed callbacks for the shared owner loop. HTTP and native
 // admission preserve model-local sessions/checkpoints. Each epoch gathers

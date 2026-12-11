@@ -7,6 +7,7 @@
 #include "loom/serve/server/configuration.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #if defined(IREE_PLATFORM_WINDOWS)
@@ -19,6 +20,7 @@
 #include "iree/base/internal/path.h"
 #include "iree/base/internal/unicode.h"
 #include "iree/io/file_contents.h"
+#include "loom/runtime/storage/spill_file.h"
 #include "loom/serve/service/text/cache_policy.h"
 #include "loom/service/kind.h"
 #include "loom/service/text/schedule.h"
@@ -127,16 +129,157 @@ static iree_status_t loom_serve_model_configuration_validate_name(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_model_configuration_options(
-    const loom_serve_model_configuration_field_t* field,
-    iree_allocator_t host_allocator, iree_string_view_t* out_value) {
-  const iree_string_view_t value =
-      field->value.data ? field->value : IREE_SV("{}");
+static iree_status_t loom_serve_model_configuration_clone(
+    iree_string_view_t value, iree_allocator_t host_allocator,
+    iree_string_view_t* out_value) {
   char* data = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_clone(
       host_allocator, iree_make_const_byte_span(value.data, value.size),
       (void**)&data));
   *out_value = iree_make_string_view(data, value.size);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_model_configuration_options(
+    const loom_serve_model_configuration_field_t* field,
+    iree_allocator_t host_allocator, iree_string_view_t* out_value) {
+  return loom_serve_model_configuration_clone(
+      field->value.data ? field->value : IREE_SV("{}"), host_allocator,
+      out_value);
+}
+
+// Members the deployment authored in its options object, counted so a shard
+// identity can be prepended without emitting an empty or doubled separator.
+typedef struct loom_serve_model_configuration_options_scan_t {
+  // Authored members, independent of their types.
+  iree_host_size_t count;
+} loom_serve_model_configuration_options_scan_t;
+
+// Options members the service owns. A deployment that authors one of them would
+// hand prepare two spellings of the same fact.
+//
+// Every member synthesized here has to be tolerated by EVERY consumer of the
+// options object, not only by the prepare program that the identity is for.
+// The object is also the chat policy's sampling defaults, so a source whose
+// request-defaults entry validates members one by one rejects an injected
+// member as an invalid sampling option - a failure that reads as a sampling
+// bug rather than a missing tolerance. Adding a member here therefore means
+// checking the model package's prepare parser and its chat policy together.
+static const char* const loom_serve_model_configuration_shard_keys[] = {
+    "loom.shards", "loom.shard", "loom.sampling_decomposable"};
+
+static iree_status_t loom_serve_model_configuration_options_member(
+    void* self, iree_string_view_t key, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  loom_serve_model_configuration_options_scan_t* scan = self;
+  for (iree_host_size_t i = 0;
+       i < IREE_ARRAYSIZE(loom_serve_model_configuration_shard_keys); ++i) {
+    if (iree_string_view_equal(
+            key, iree_make_cstring_view(
+                     loom_serve_model_configuration_shard_keys[i]))) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "model options cannot author the service-owned shard key '%s'",
+          loom_serve_model_configuration_shard_keys[i]);
+    }
+  }
+  ++scan->count;
+  return iree_ok_status();
+}
+
+// Resolves the deployment's tensor-parallel identity and publishes it to the
+// source prepare program as two reserved members of its options object. The
+// service has no other channel into prepare: prepare calls the config imports,
+// so the identity has to arrive as an ordinary bootstrap input the program can
+// forward to its own stages. A whole-model deployment declares no shards and
+// keeps its authored options byte for byte, so single-card deployments reach
+// prepare exactly as before.
+static iree_status_t loom_serve_model_configuration_shards(
+    const loom_serve_model_configuration_field_t* shards,
+    const loom_serve_model_configuration_field_t* shard,
+    const loom_serve_model_configuration_field_t* decomposable,
+    iree_allocator_t host_allocator, loom_serve_model_configuration_t* model) {
+  if (shard->value.data && !shards->value.data) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "model field 'shard' requires 'shards'");
+  }
+  if (decomposable->value.data && !shards->value.data) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model field 'sampling_decomposable' requires 'shards'");
+  }
+  // Spelled as the integer the reserved member itself carries, because a field
+  // here accepts one JSON type and the wire form is 0 or 1.
+  iree_host_size_t asserted = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_model_configuration_size(decomposable, 0, 1, &asserted));
+  model->sampling_decomposable = asserted != 0;
+  // The ceiling is the storage-set bound a shard ring is addressed through, not
+  // a list of counts this service implements; an unimplemented count is
+  // diagnosed by the model program that receives it.
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      shards, 1, LOOM_RUNTIME_POOL_MAX_SHARD_COUNT, &model->shard_count));
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      shard, 0, model->shard_count ? model->shard_count - 1 : 0,
+      &model->shard_index));
+  // Every deployment is scanned, sharded or not, and before the whole-model
+  // return below. The reserved keys are refused on the strength of the service
+  // owning them rather than on this deployment having declared a ring: a
+  // deployment that omits 'shards' and authors 'loom.shards' in its options
+  // instead reaches the model program with a shard count the service never
+  // qualified a ring for, so the program enables its reduce points while no
+  // ordering words exist and no partial regions were reserved. Its first
+  // dispatch then waits on a counter nothing advances - registration reports
+  // ready, every request hangs, and nothing on either side reports an error.
+  // Scanning only sharded deployments left exactly that spelling open.
+  iree_string_view_t options = model->options;
+  iree_string_view_t object;
+  IREE_RETURN_IF_ERROR(iree_json_consume_object(&options, &object));
+  loom_serve_model_configuration_options_scan_t scan = {0};
+  IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
+      object, loom_serve_model_configuration_options_member, &scan));
+  // A whole-model deployment keeps its authored options byte for byte: the
+  // scan above reads them and the rewrite below is what it never reaches.
+  if (model->shard_count < 2) {
+    return iree_ok_status();
+  }
+  // Omission is not an abbreviation of zero, it is the whole safety property:
+  // a vocabulary-sliced head is only correct for sampling whose result survives
+  // the split. Greedy, top_k == 1, and plain top_k 0 / top_p 1 survive it,
+  // because the sampler's per-block maxima and exponential race are
+  // associative, so an argmax over the union equals the maximum of the
+  // per-shard argmaxes. top_p < 1 and top_k > 1 do not, because those rows
+  // sample over the global distribution and a card holding one slice of the
+  // vocabulary would answer from the wrong support. Getting this wrong costs
+  // wrong tokens rather than throughput, so the member is published only when
+  // a deployment explicitly asserts it.
+  char identity[160];
+  const int length = snprintf(
+      identity, sizeof(identity),
+      "{\"loom.shards\":%" PRIhsz ",\"loom.shard\":%" PRIhsz "%s%s",
+      model->shard_count, model->shard_index,
+      model->sampling_decomposable ? ",\"loom.sampling_decomposable\":1"
+                                   : "",
+      scan.count ? "," : "");
+  if (length < 0 || (size_t)length >= sizeof(identity)) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "shard identity does not fit %zu bytes",
+                            sizeof(identity));
+  }
+  // The consumed span begins at the opening brace and ends after the closing
+  // one, so the authored members are everything between them.
+  const iree_string_view_t members =
+      iree_make_string_view(object.data + 1, object.size - 2);
+  const iree_host_size_t size = (iree_host_size_t)length + members.size + 1;
+  char* data = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc(host_allocator, size + 1, (void**)&data));
+  memcpy(data, identity, (size_t)length);
+  memcpy(data + length, members.data, members.size);
+  data[size - 1] = '}';
+  data[size] = 0;
+  iree_allocator_free(host_allocator, (void*)model->options.data);
+  model->options = iree_make_string_view(data, size);
   return iree_ok_status();
 }
 
@@ -265,6 +408,10 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_VARIANT_CAPACITY,
   DEFINITION_SPECIALIZATION_CACHE,
   DEFINITION_IMAGE,
+  DEFINITION_SPILL_DIRECTORY,
+  DEFINITION_SPILL_RAM_PERCENT,
+  DEFINITION_SPILL_RAM_BYTES,
+  DEFINITION_NONSPECIAL_TOKENS,
 } loom_serve_model_definition_field_t;
 
 static iree_status_t loom_serve_model_configuration_text(
@@ -281,7 +428,8 @@ static iree_status_t loom_serve_model_configuration_text(
       .prefix_cache_capacity = encodes ? 0 : LOOM_SERVE_TEXT_CACHE_AUTOMATIC,
       .cache_target_bytes = IREE_HOST_SIZE_MAX,
       .max_tokens = encodes ? 0 : 512,
-      .continuation_epochs = 1};
+      .continuation_epochs = 1,
+      .spill_ram_percent = LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT};
   if (!card) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[DEFINITION_WEIGHTS], host_allocator, &text->weights));
@@ -289,6 +437,11 @@ static iree_status_t loom_serve_model_configuration_text(
   if (!encodes && !card) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[DEFINITION_TOKENIZER], host_allocator, &text->tokenizer));
+  }
+  if (fields[DEFINITION_NONSPECIAL_TOKENS].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_clone(
+        fields[DEFINITION_NONSPECIAL_TOKENS].value, host_allocator,
+        &text->nonspecial_tokens));
   }
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_ROWS], 1, INT32_MAX, &text->rows));
@@ -342,6 +495,25 @@ static iree_status_t loom_serve_model_configuration_text(
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_CONTINUATION_EPOCHS], 1, 2,
       &text->continuation_epochs));
+  if (fields[DEFINITION_SPILL_DIRECTORY].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
+        &fields[DEFINITION_SPILL_DIRECTORY], host_allocator,
+        &text->spill_directory));
+  } else if (fields[DEFINITION_SPILL_RAM_PERCENT].value.data ||
+             fields[DEFINITION_SPILL_RAM_BYTES].value.data) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model fields 'spill_ram_percent' and 'spill_ram_bytes' require "
+        "'spill_directory'");
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      &fields[DEFINITION_SPILL_RAM_PERCENT], 0, 100, &text->spill_ram_percent));
+  iree_host_size_t spill_ram_bytes = 0;
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      &fields[DEFINITION_SPILL_RAM_BYTES], 0, IREE_HOST_SIZE_MAX,
+      &spill_ram_bytes));
+  text->spill_ram_bytes = spill_ram_bytes;
+  text->spill_ram_bytes_set = fields[DEFINITION_SPILL_RAM_BYTES].value.data;
   if (!pending && (text->prefill_capacity < text->draft_depth + 1 ||
                    (text->continuation_epochs == 2 && !text->draft_depth))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -475,6 +647,19 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
                                            (1u << LOOM_SERVICE_KIND_DECISION)},
       [DEFINITION_IMAGE] = {"image", IREE_JSON_VALUE_TYPE_OBJECT,
                             .kinds = (1u << LOOM_SERVICE_KIND_TEXT)},
+      [DEFINITION_SPILL_DIRECTORY] = {"spill_directory",
+                                      IREE_JSON_VALUE_TYPE_STRING,
+                                      .kinds = retained_kinds},
+      [DEFINITION_SPILL_RAM_PERCENT] = {"spill_ram_percent",
+                                        IREE_JSON_VALUE_TYPE_NUMBER,
+                                        .kinds = retained_kinds},
+      [DEFINITION_SPILL_RAM_BYTES] = {"spill_ram_bytes",
+                                      IREE_JSON_VALUE_TYPE_NUMBER,
+                                      .kinds = retained_kinds},
+      [DEFINITION_NONSPECIAL_TOKENS] = {"nonspecial_tokens",
+                                        IREE_JSON_VALUE_TYPE_ARRAY,
+                                        .kinds =
+                                            (1u << LOOM_SERVICE_KIND_TEXT)},
       [DEFINITION_SPECIALIZATION_CACHE] = {
           "specialization_cache", IREE_JSON_VALUE_TYPE_OBJECT,
           .kinds = (1u << LOOM_SERVICE_KIND_EMBEDDING) |
@@ -651,6 +836,7 @@ void loom_serve_model_configuration_deinitialize(
   iree_allocator_free(host_allocator, (void*)model->name.data);
   iree_allocator_free(host_allocator, (void*)model->device.data);
   iree_allocator_free(host_allocator, (void*)model->pool.data);
+  iree_allocator_free(host_allocator, (void*)model->ring_pool.data);
   iree_allocator_free(host_allocator, (void*)model->document.data);
   if (model->resolved_sources) {
     loom_runtime_sources_free(model->resolved_sources, host_allocator);
@@ -684,6 +870,10 @@ void loom_serve_model_configuration_deinitialize(
       model->kind == LOOM_SERVICE_KIND_SEQUENCE) {
     iree_allocator_free(host_allocator, (void*)model->text.weights.data);
     iree_allocator_free(host_allocator, (void*)model->text.tokenizer.data);
+    iree_allocator_free(host_allocator,
+                        (void*)model->text.nonspecial_tokens.data);
+    iree_allocator_free(host_allocator,
+                        (void*)model->text.spill_directory.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.prepare.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.control.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.assets.data);
@@ -839,7 +1029,11 @@ static iree_status_t loom_serve_model_configuration_model_parse(
       {"base_directory", IREE_JSON_VALUE_TYPE_STRING},
       {"device", IREE_JSON_VALUE_TYPE_STRING},
       {"model", IREE_JSON_VALUE_TYPE_OBJECT},
-      {"pool", IREE_JSON_VALUE_TYPE_STRING}};
+      {"pool", IREE_JSON_VALUE_TYPE_STRING},
+      {"shards", IREE_JSON_VALUE_TYPE_NUMBER},
+      {"shard", IREE_JSON_VALUE_TYPE_NUMBER},
+      {"sampling_decomposable", IREE_JSON_VALUE_TYPE_NUMBER},
+      {"ring_pool", IREE_JSON_VALUE_TYPE_STRING}};
   loom_serve_model_configuration_fields_t context = {IREE_ARRAYSIZE(fields),
                                                      fields};
   IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
@@ -858,6 +1052,10 @@ static iree_status_t loom_serve_model_configuration_model_parse(
   if (fields[6].value.data) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[6], host_allocator, &out_model->pool));
+  }
+  if (fields[10].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
+        &fields[10], host_allocator, &out_model->ring_pool));
   }
   if (fields[5].value.data && !resolved_sources) {
     loom_serve_model_configuration_field_t reference_fields[] = {
@@ -916,6 +1114,15 @@ static iree_status_t loom_serve_model_configuration_model_parse(
   }
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_definition_parse(
       fields[1].value, out_model, host_allocator));
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_shards(
+      &fields[7], &fields[8], &fields[9], host_allocator, out_model));
+  // A separate exchange set is a property of a ring. Accepting it on a
+  // whole-model deployment would declare storage nothing ever reserves from,
+  // which reads as a working configuration and is not one.
+  if (out_model->ring_pool.size && out_model->shard_count < 2) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "model field 'ring_pool' requires 'shards'");
+  }
   if (resolved_sources) {
     // Resolution changes the source namespace to the card's directory. The
     // restart declaration stays anchored to the original deployment.
@@ -1023,6 +1230,19 @@ iree_status_t loom_serve_model_configuration_resolve(
           iree_make_const_byte_span(model->pool.data, model->pool.size),
           (void**)&name);
       out_model->pool = iree_make_string_view(name, model->pool.size);
+    }
+    // The exchange set travels with the storage owner: both are bindings the
+    // registration resolved before the card was, and a resolved declaration
+    // that lost one would qualify its ring against the wrong pools.
+    if (iree_status_is_ok(status) && !out_model->ring_pool.size &&
+        model->ring_pool.size) {
+      char* name = NULL;
+      status = iree_allocator_clone(
+          host_allocator,
+          iree_make_const_byte_span(model->ring_pool.data,
+                                    model->ring_pool.size),
+          (void**)&name);
+      out_model->ring_pool = iree_make_string_view(name, model->ring_pool.size);
     }
   }
   if (!iree_status_is_ok(status)) {
@@ -1312,5 +1532,31 @@ iree_status_t loom_serve_model_configuration_resolve_pool(
         (int)model->name.size, model->name.data);
   }
   *out_pool_index = index;
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_text_configuration_resolve_spill(
+    const loom_serve_text_configuration_t* text, iree_string_view_t name,
+    iree_host_size_t shard_index, uint64_t host_memory_bytes,
+    loom_runtime_snapshot_store_options_t* out_options) {
+  *out_options = (loom_runtime_snapshot_store_options_t){0};
+  if (!text->spill_directory.size) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_spill_directory_validate(text->spill_directory));
+  const uint64_t reported_host_memory =
+      text->spill_ram_bytes_set ? 0 : host_memory_bytes;
+  uint64_t budget = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_spill_resolve_ram_budget(
+      (uint32_t)text->spill_ram_percent, text->spill_ram_bytes_set,
+      text->spill_ram_bytes, reported_host_memory, &budget));
+  *out_options = (loom_runtime_snapshot_store_options_t){
+      .directory = text->spill_directory,
+      .name = name,
+      .shard = (uint32_t)shard_index,
+      .ram_budget_bytes = budget,
+      .host_memory_bytes = reported_host_memory,
+  };
   return iree_ok_status();
 }
