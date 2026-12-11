@@ -1264,7 +1264,13 @@ static bool iree_hal_amd_gpu_pm4_retire(
   }
   uint64_t native_retired = 0;
   bool native_retirement_available = false;
-  if (queue->kernel && position != published) {
+  // The permanent native arm can wake after every published piece retired.
+  // Confirm its sentinel with one coherent load so unrelated shared-event
+  // wakes never turn an idle queue into a native status query.
+  const bool idle_device_loss =
+      queue->kernel && position == published &&
+      iree_hal_amd_gpu_pm4_kmq_storage_device_loss_notified(queue->kernel);
+  if (queue->kernel && (position != published || idle_device_loss)) {
     iree_hal_amd_gpu_completion_scope_unlock(scope);
     const amdf_status_t status = iree_hal_amd_gpu_pm4_kmq_storage_refresh(
         queue->kernel, &native_retired, &native_retirement_available);

@@ -289,6 +289,8 @@ class KernelQueueTest : public MemoryBackendTest {
     std::vector<std::vector<uint32_t>> attempts;
     // Native completion point after executing an accepted command.
     uint64_t retired = 0;
+    // Cacheable native fence carrying progress or the device-loss sentinel.
+    iree_atomic_int64_t progress = IREE_ATOMIC_VAR_INIT(0);
     // Result of the native status-refresh operation itself.
     amdf_status_t refresh_status = AMDF_STATUS_OK;
     // Terminal execution result independently reported by native refresh.
@@ -353,13 +355,16 @@ class KernelQueueTest : public MemoryBackendTest {
     native_.api.kernel_queue_query_info = [](amdf_kernel_queue_t* queue,
                                              amdf_kernel_queue_info_t* info) {
       ++Native(queue)->info_query_count;
-      info->capabilities = AMDF_KERNEL_QUEUE_CAPABILITY_PROGRESS_OBSERVATION;
+      info->capabilities =
+          AMDF_KERNEL_QUEUE_CAPABILITY_PROGRESS_OBSERVATION |
+          AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION;
       if (info->next) {
         auto* extension = static_cast<amdf_output_structure_t*>(info->next);
         if (extension->type ==
             AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION) {
           static_cast<amdf_kernel_queue_progress_observation_t*>(info->next)
-              ->address = &Native(queue)->retired;
+              ->address = reinterpret_cast<const volatile uint64_t*>(
+              &Native(queue)->progress);
         } else if (extension->type ==
                    AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO) {
           auto* wddm =
@@ -733,6 +738,8 @@ class KernelQueueTest : public MemoryBackendTest {
         cursor += length;
       }
       ++native.retired;
+      iree_atomic_store(&native.progress, (int64_t)native.retired,
+                        iree_memory_order_release);
     }
   }
 
@@ -981,7 +988,8 @@ TEST_F(KernelQueueTest, PayloadGrowthPreservesLaunchArgumentCapacity) {
   iree_hal_amd_gpu_context_join_memory(&context_);
   Publish(0);
   const iree_hal_amd_gpu_completion_wait_t pending = Poll(0);
-  EXPECT_EQ(pending.address, &native_queues_[0].retired);
+  EXPECT_EQ(pending.address, reinterpret_cast<const volatile uint64_t*>(
+                                 &native_queues_[0].progress));
   EXPECT_TRUE(pending.is_64_bit);
   EXPECT_EQ(pending.value, 0);
   EXPECT_TRUE(pending.pending);
@@ -1868,6 +1876,43 @@ TEST_F(KernelQueueTest, TransferPrefixRetiresBeforeItsTerminalSignal) {
   EXPECT_EQ(value, one);
   EXPECT_EQ(Read(buffer, operations.size() * sizeof(uint32_t)),
             std::vector<uint8_t>(operations.size() * sizeof(uint32_t), 0x71));
+}
+
+TEST_F(KernelQueueTest, IdleDeviceLossReportsNoOutstandingCapture) {
+  auto completion = Semaphore();
+  uint64_t one = 1;
+  iree_hal_semaphore_t* handle = completion;
+  IREE_ASSERT_OK(
+      iree_hal_queue_barrier(queues_[0], {}, {1, &handle, &one}, nullptr, 0));
+  Publish(0);
+  ASSERT_NO_FATAL_FAILURE(Execute(0));
+  Poll(0);
+  uint64_t value = 0;
+  IREE_ASSERT_OK(iree_hal_semaphore_query(completion, &value));
+  ASSERT_EQ(value, one);
+  ASSERT_TRUE(iree_hal_amd_gpu_pm4_queue_is_idle(queues_[0]));
+
+  native_queues_[0].terminal_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  iree_atomic_store(&native_queues_[0].progress, UINT64_MAX,
+                    iree_memory_order_release);
+  const uint32_t info_query_count = native_queues_[0].info_query_count;
+  Poll(0);
+  EXPECT_EQ(native_queues_[0].info_query_count, info_query_count);
+  ASSERT_FALSE(failure_implementation_payload_.empty());
+  iree_hal_amd_gpu_pm4_terminal_observation_payload_t observation = {};
+  ASSERT_LE(failure_implementation_payload_.size(), sizeof(observation));
+  std::memcpy(&observation, failure_implementation_payload_.data(),
+              failure_implementation_payload_.size());
+  EXPECT_EQ(observation.hal_completed_piece_count, 1u);
+  EXPECT_EQ(observation.hal_published_piece_count, 1u);
+  EXPECT_EQ(observation.native_last_accepted_submission, 1u);
+  EXPECT_EQ(observation.native_checked_retired_submission, 1u);
+  EXPECT_EQ(observation.entry_count, 0u);
+  EXPECT_EQ(observation.omitted_entry_count, 0u);
+  EXPECT_NE(failure_message_.find("0 distinct captures"), std::string::npos);
+  EXPECT_NE(failure_message_.find("not identified as the reset cause"),
+            std::string::npos);
 }
 
 TEST_F(KernelQueueTest, FailureReleasesCapacityWaitersBeforeNativeRetirement) {

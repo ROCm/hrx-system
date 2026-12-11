@@ -35,6 +35,12 @@ struct NativeQueue {
   // Checked native progress, never inferred from command bytes or
   // notifications.
   uint64_t retired = 0;
+  // Cacheable native fence carrying progress or the device-loss sentinel.
+  iree_atomic_int64_t progress = IREE_ATOMIC_VAR_INIT(0);
+  // Queue contracts advertised by the native dependency.
+  amdf_kernel_queue_capabilities_t capabilities =
+      AMDF_KERNEL_QUEUE_CAPABILITY_PROGRESS_OBSERVATION |
+      AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION;
   // Terminal execution failure returned inside a successful status query.
   amdf_status_t terminal_status = AMDF_STATUS_OK;
   // Result of the optional WDDM/DXG scheduling-fact query.
@@ -84,11 +90,19 @@ struct NativeQueue {
                                            amdf_kernel_queue_info_t* info) {
     auto* self = From(queue);
     info->notification_types = AMDF_NATIVE_EVENT_TYPE_BIT_WIN32_EVENT;
+    info->capabilities = self->capabilities;
     amdf_status_t status = self->Call("query");
     if (!amdf_status_is_ok(status) || !info->next) {
       return status;
     }
     auto* extension = static_cast<amdf_output_structure_t*>(info->next);
+    if (extension->type ==
+        AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION) {
+      static_cast<amdf_kernel_queue_progress_observation_t*>(info->next)
+          ->address =
+          reinterpret_cast<const volatile uint64_t*>(&self->progress);
+      return AMDF_STATUS_OK;
+    }
     EXPECT_EQ(extension->type, AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO);
     if (!amdf_status_is_ok(self->wddm_info_status)) {
       return self->wddm_info_status;
@@ -312,6 +326,11 @@ TEST_F(KernelStorageTest, CapturesOpaquePointsWithoutInferringProgress) {
   EXPECT_EQ(storage_->wddm_info.node_ordinal, 2u);
   EXPECT_EQ(storage_->wddm_info.compute_preemption_granularity,
             AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP);
+  EXPECT_TRUE(storage_->device_loss_notification_armed);
+  EXPECT_EQ(
+      native_.arms,
+      (std::vector<uint64_t>{AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST}));
+  EXPECT_FALSE(iree_hal_amd_gpu_pm4_kmq_storage_device_loss_notified(storage_));
   for (uint64_t i = 0; i < 12; ++i) {
     Prepare();
     EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_submit(storage_, i),
@@ -336,6 +355,31 @@ TEST_F(KernelStorageTest, CapturesOpaquePointsWithoutInferringProgress) {
     EXPECT_TRUE(retired_available);
     EXPECT_EQ(retired, point);
   }
+}
+
+TEST_F(KernelStorageTest, DeviceLossNotificationObservesOnlyTheSentinel) {
+  IREE_ASSERT_OK(Allocate());
+  EXPECT_FALSE(iree_hal_amd_gpu_pm4_kmq_storage_device_loss_notified(storage_));
+  iree_atomic_store(&native_.progress, 41, iree_memory_order_release);
+  EXPECT_FALSE(iree_hal_amd_gpu_pm4_kmq_storage_device_loss_notified(storage_));
+  iree_atomic_store(&native_.progress, UINT64_MAX, iree_memory_order_release);
+  EXPECT_TRUE(iree_hal_amd_gpu_pm4_kmq_storage_device_loss_notified(storage_));
+}
+
+TEST_F(KernelStorageTest, DeviceLossArmRequiresItsCacheableObservation) {
+  native_.capabilities = AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION;
+  IREE_ASSERT_OK(Allocate());
+  EXPECT_EQ(storage_->progress, nullptr);
+  EXPECT_FALSE(storage_->device_loss_notification_armed);
+  EXPECT_TRUE(native_.arms.empty());
+}
+
+TEST_F(KernelStorageTest, CacheableProgressDoesNotImplyDeviceLossWake) {
+  native_.capabilities = AMDF_KERNEL_QUEUE_CAPABILITY_PROGRESS_OBSERVATION;
+  IREE_ASSERT_OK(Allocate());
+  EXPECT_NE(storage_->progress, nullptr);
+  EXPECT_FALSE(storage_->device_loss_notification_armed);
+  EXPECT_TRUE(native_.arms.empty());
 }
 
 TEST_F(KernelStorageTest, OptionalWddmFactsRemainOptional) {
@@ -378,7 +422,8 @@ TEST_F(KernelStorageTest, OneArmPerPointIncludingCompletionDuringRegistration) {
     EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_arm(storage_, 17),
               AMDF_STATUS_OK);
   }
-  EXPECT_EQ(native_.arms, (std::vector<uint64_t>{17}));
+  EXPECT_EQ(native_.arms, (std::vector<uint64_t>{
+                              AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST, 17}));
   uint64_t retired = 0;
   bool retired_available = false;
   EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired,
@@ -390,7 +435,9 @@ TEST_F(KernelStorageTest, OneArmPerPointIncludingCompletionDuringRegistration) {
   ASSERT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_submit(storage_, 1),
             AMDF_STATUS_OK);
   EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_arm(storage_, 30), AMDF_STATUS_OK);
-  EXPECT_EQ(native_.arms, (std::vector<uint64_t>{17, 30}));
+  EXPECT_EQ(native_.arms,
+            (std::vector<uint64_t>{AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST,
+                                   17, 30}));
 }
 
 TEST_F(KernelStorageTest, FailedArmAndTerminalStatusRemainFailures) {
@@ -451,7 +498,7 @@ TEST_F(KernelStorageTest, CleanupJoinsAcceptedTailBeforeReleasingCommandBytes) {
 
 TEST_F(KernelStorageTest, PartialConstructionPreservesItsCleanupOwner) {
   for (const char* operation :
-       {"create", "query", "allocate", "memory_info", "address"}) {
+       {"create", "query", "arm", "allocate", "memory_info", "address"}) {
     SCOPED_TRACE(operation);
     native_.fail_operation = operation;
     IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, Allocate());

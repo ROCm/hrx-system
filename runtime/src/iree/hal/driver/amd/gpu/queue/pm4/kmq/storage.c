@@ -41,6 +41,16 @@ iree_status_t iree_hal_amd_gpu_pm4_kmq_storage_allocate(
   amdf_kernel_queue_info_t info;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_context_query_kernel_queue(
       context, storage->queue, &info, &storage->progress));
+  if (storage->progress &&
+      iree_any_bit_set(info.capabilities,
+                       AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION)) {
+    IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
+        context->api->kernel_queue_request_notification(
+            storage->queue, AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST,
+            &context->kernel_notification),
+        "kernel_queue_request_notification(device loss)"));
+    storage->device_loss_notification_armed = true;
+  }
   storage->wddm_info = (amdf_gpu_wddm_kernel_queue_info_t){
       .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
       .structure_size = sizeof(storage->wddm_info),
@@ -112,6 +122,13 @@ amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_arm(
     storage->armed_submission = submission;
   }
   return status;
+}
+
+bool iree_hal_amd_gpu_pm4_kmq_storage_device_loss_notified(
+    const iree_hal_amd_gpu_pm4_kmq_storage_t* storage) {
+  return storage->device_loss_notification_armed &&
+         (uint64_t)iree_atomic_load(storage->progress,
+                                    iree_memory_order_acquire) == UINT64_MAX;
 }
 
 static void iree_hal_amd_gpu_pm4_kmq_storage_released(void* user_data) {

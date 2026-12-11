@@ -37,6 +37,8 @@ typedef struct iree_hal_amd_gpu_pm4_kmq_storage_t {
   uint64_t address;
   // Optional native progress word borrowed until the observer joins.
   const iree_atomic_int64_t* progress;
+  // A one-shot native device-loss wake is armed against the progress word.
+  bool device_loss_notification_armed;
   // Native points indexed by publication slot. Zero denotes a logical
   // operation with no command or device-written retirement record.
   uint64_t* points;
@@ -114,6 +116,12 @@ amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_refresh(
 // Repeated observations of the same pending point do not add native waiters.
 amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_arm(
     iree_hal_amd_gpu_pm4_kmq_storage_t* storage, uint64_t submission);
+
+// True only when the cold device-loss arm has observed its terminal native
+// fence sentinel. This cacheable load neither refreshes status nor infers
+// retirement.
+bool iree_hal_amd_gpu_pm4_kmq_storage_device_loss_notified(
+    const iree_hal_amd_gpu_pm4_kmq_storage_t* storage);
 
 // Stops native execution while command backing and the library queue stay
 // owned. The caller exclusively owns publication and has joined observers.
