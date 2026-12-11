@@ -38,7 +38,7 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %27 = OpPtrAccessChain.storage_buffer.f32.byte_offset %source, %26
   %b = OpCooperativeMatrixLoadKHR.accumulator.f32.16x16.subgroup.storage_buffer %27, %25, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
   %added = OpFAdd.cooperative.f32.16x16.accumulator %a, %b : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
-  %product = OpFMul.cooperative.f32.16x16.accumulator %added, %a {allow_contraction = 1} : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %product = OpFMul.cooperative.f32.16x16.accumulator %added, %a {fastmath = 32} : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
   %difference = OpFSub.cooperative.f32.16x16.accumulator %product, %b : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
   %quotient = OpFDiv.cooperative.f32.16x16.accumulator %difference, %a : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
   %negative = OpFNegate.cooperative.f32.16x16.accumulator %quotient : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>

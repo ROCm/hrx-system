@@ -87,6 +87,7 @@ def _lower_source_op_project(
         return LowerAttrCopy(
             kind=LowerAttrCopyKind.SOURCE_OP_INSTANCE_FLAGS,
             target_name=target_name,
+            literal_i64=project.flag_mask,
         )
     if project.kind == SourceOpProjectKind.INSTANCE_FLAG:
         attr = source_op.attr(project.field or "")

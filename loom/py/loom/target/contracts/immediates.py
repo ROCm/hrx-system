@@ -1102,10 +1102,14 @@ class SourceOpProject:
     kind: SourceOpProjectKind
     field: str | None = None
     enum_keyword: str | None = None
+    flag_mask: int = 0xFF
 
     @classmethod
-    def instance_flags(cls) -> Self:
-        return cls(kind=SourceOpProjectKind.INSTANCE_FLAGS)
+    def instance_flags(cls, *, mask: int = 0xFF) -> Self:
+        """Projects the source flag bits that distinguish target instructions."""
+        if not 0 < mask <= 0xFF:
+            raise ValueError("source instance flag mask must fit a nonzero byte")
+        return cls(kind=SourceOpProjectKind.INSTANCE_FLAGS, flag_mask=mask)
 
     @classmethod
     def instance_flag(cls, field: str, enum_case: str | EnumCase) -> Self:

@@ -25,6 +25,7 @@
 #include "loom/target/emit/spirv/module_storage.h"
 #include "loom/target/emit/spirv/module_types.h"
 #include "loom/target/emit/spirv/module_values.h"
+#include "loom/target/math_policy.h"
 #include "loom/target/types.h"
 
 iree_status_t loom_spirv_emit_label_id(loom_spirv_emit_state_t* state,
@@ -247,21 +248,13 @@ int64_t loom_spirv_emit_packet_immediate(
   return loom_spirv_emit_packet_attrs(packet).entries[0].value.i64;
 }
 
-static bool loom_spirv_emit_packet_allows_contraction(
-    loom_spirv_emit_state_t* state,
+// The optional arithmetic immediate defaults to the unrelaxed source contract.
+static loom_target_math_fastmath_flags_t loom_spirv_emit_packet_fastmath(
     const loom_low_descriptor_packet_t* packet) {
   const loom_named_attr_slice_t attrs = loom_spirv_emit_packet_attrs(packet);
-  if (attrs.count != 0) {
-    return attrs.entries[0].value.i64 != 0;
-  }
-
-  const loom_low_descriptor_set_t* descriptor_set =
-      state->function_plan->descriptor_set;
-  const loom_low_descriptor_layout_t* layout =
-      loom_low_descriptor_layout(descriptor_set, packet->descriptor);
-  const loom_low_immediate_t* immediate =
-      &descriptor_set->immediates[layout->immediate_start];
-  return immediate->default_value != 0;
+  return attrs.count
+             ? (loom_target_math_fastmath_flags_t)attrs.entries[0].value.i64
+             : LOOM_TARGET_MATH_FASTMATH_FLAG_NONE;
 }
 
 static void loom_spirv_emit_validate_packet_shape(
@@ -353,9 +346,34 @@ static iree_status_t loom_spirv_emit_arithmetic_decoration(
     return iree_ok_status();
   }
   if (iree_any_bit_set(row->flags,
-                       LOOM_SPIRV_PACKET_FLAG_CONTRACTION_CONTROLLED) &&
-      loom_spirv_emit_packet_allows_contraction(state, packet)) {
-    return iree_ok_status();
+                       LOOM_SPIRV_PACKET_FLAG_CONTRACTION_CONTROLLED)) {
+    const loom_target_math_fastmath_flags_t fastmath =
+        loom_spirv_emit_packet_fastmath(packet);
+    const loom_target_math_fastmath_flags_t relaxed_specials =
+        LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN |
+        LOOM_TARGET_MATH_FASTMATH_FLAG_NINF |
+        LOOM_TARGET_MATH_FASTMATH_FLAG_NSZ;
+    if (iree_any_bit_set(row->flags,
+                         LOOM_SPIRV_PACKET_FLAG_SPECIAL_VALUE_CONTROLLED) &&
+        !iree_all_bits_set(fastmath, relaxed_specials)) {
+      static const loom_spirv_feature_bits_t preservation[] = {
+          [LOOM_SPIRV_SCALAR_TYPE_F16] =
+              LOOM_SPIRV_FEATURE_FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,
+          [LOOM_SPIRV_SCALAR_TYPE_F32] =
+              LOOM_SPIRV_FEATURE_FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,
+          [LOOM_SPIRV_SCALAR_TYPE_F64] =
+              LOOM_SPIRV_FEATURE_FLOAT64_SIGNED_ZERO_INF_NAN_PRESERVE,
+      };
+      const loom_spirv_feature_bits_t required =
+          preservation[loom_spirv_packet_row_result_type(row).scalar_type] &
+          loom_spirv_function_plan_target_bundle(state->function_plan)
+              ->config->contract_feature_bits;
+      state->required_feature_bits |= required;
+      loom_spirv_module_builder_require_feature_bits(state->builder, required);
+    }
+    if (iree_any_bit_set(fastmath, LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT)) {
+      return iree_ok_status();
+    }
   }
   const uint32_t operands[] = {result_id, LOOM_SPIRV_DECORATION_NO_CONTRACTION};
   return loom_spirv_binary_write_instruction(

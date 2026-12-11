@@ -8,13 +8,13 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @spirv_
   %two = OpConstant.f32 1073741824
   %strict_product = OpFMul.f32 %one, %two
   %strict_sum = OpFAdd.f32 %strict_product, %one
-  %relaxed_product = OpFMul.f32 %one, %two {allow_contraction = 1}
-  %relaxed_sum = OpFAdd.f32 %relaxed_product, %one {allow_contraction = 1}
+  %relaxed_product = OpFMul.f32 %one, %two {fastmath = 32}
+  %relaxed_sum = OpFAdd.f32 %relaxed_product, %one {fastmath = 32}
   %pair = OpCompositeConstruct.v2f32 %one, %two
   %strict_vector_product = OpFMul.v2f32 %pair, %pair
   %strict_vector_sum = OpFAdd.v2f32 %strict_vector_product, %pair
-  %relaxed_vector_product = OpFMul.v2f32 %pair, %pair {allow_contraction = 1}
-  %relaxed_vector_sum = OpFAdd.v2f32 %relaxed_vector_product, %pair {allow_contraction = 1}
+  %relaxed_vector_product = OpFMul.v2f32 %pair, %pair {fastmath = 32}
+  %relaxed_vector_sum = OpFAdd.v2f32 %relaxed_vector_product, %pair {fastmath = 32}
   return
 }
 
@@ -63,3 +63,65 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @spirv_
 %relaxed_vector_sum = OpFAdd %v2float %relaxed_vector_product %pair
                OpReturn
                OpFunctionEnd
+
+// ====
+
+// RUN: with-checks emit spirv-dis input=source-low target=spirv:vulkan1.3+bda @caller features=FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE validate
+// REQUIRES: spirv-dis, spirv-val
+
+// A helper's multiply needs the F32 mode on its entry point. Allowing
+// contraction still requires preserving NaNs, infinities, and signed zeros.
+func.def noinline @scale(%lanes: vector<4xf32>, %factor: f32) -> (vector<4xf32>) {
+  %broadcast = vector.splat %factor : vector<4xf32>
+  %result = vector.mulf<contract> %lanes, %broadcast : vector<4xf32>
+  func.return %result : vector<4xf32>
+}
+
+func.def public @caller(%buffer: buffer, %factor: f32) {
+  %offset = index.constant 0 : offset
+  %view = buffer.view %buffer[%offset] : buffer -> view<4xf32>
+  %lanes = vector.load %view[0] : view<4xf32> -> vector<4xf32>
+  %result = func.call noinline @scale(%lanes, %factor) : (vector<4xf32>, f32) -> (vector<4xf32>)
+  vector.store %result, %view[0] : vector<4xf32>, view<4xf32>
+  func.return
+}
+
+// ----
+CHECK: OpExecutionMode %caller SignedZeroInfNanPreserve 32
+CHECK: * = OpVectorTimesScalar *
+
+// ====
+
+// RUN: with-checks emit spirv-dis input=source-low target=spirv:vulkan1.3+bda @finite_product features=FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE validate
+// REQUIRES: spirv-dis, spirv-val
+
+func.def public @finite_product(%a: f32, %b: f32) -> (f32) {
+  %result = scalar.mulf<nnan|ninf|nsz> %a, %b : f32
+  func.return %result : f32
+}
+
+// ----
+CHECK: OpEntryPoint GLCompute %finite_product *
+CHECK: * = OpFMul *
+CHECK-NOT: *SignedZeroInfNanPreserve*
+
+// ====
+
+// RUN: with-checks emit spirv-dis input=source-low target=spirv:vulkan1.3+bda+extended-types @mixed_widths features=FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT64_SIGNED_ZERO_INF_NAN_PRESERVE validate
+// REQUIRES: spirv-dis, spirv-val
+
+func.def @mixed_widths(%half: f16, %wide: f64, %data: buffer) {
+  %base = index.constant 0 : offset
+  %halves = buffer.view %data[%base] : buffer -> view<8xf16>
+  %doubles = buffer.view %data[%base] : buffer -> view<2xf64>
+  %half_result = scalar.mulf<nnan> %half, %half : f16
+  %double_result = scalar.addf %wide, %wide : f64
+  view.store %half_result, %halves[0] : f16, view<8xf16>
+  view.store %double_result, %doubles[1] : f64, view<2xf64>
+  func.return
+}
+
+// ----
+CHECK: OpExecutionMode %mixed_widths SignedZeroInfNanPreserve 16
+CHECK: OpExecutionMode %mixed_widths SignedZeroInfNanPreserve 64
+CHECK-NOT: *SignedZeroInfNanPreserve 32

@@ -4149,7 +4149,12 @@ def test_compile_lower_rule_set_projects_source_instance_flags() -> None:
         (
             SourceOpProject.instance_flags(),
             LowerAttrCopyKind.SOURCE_OP_INSTANCE_FLAGS,
-            0,
+            255,
+        ),
+        (
+            SourceOpProject.instance_flags(mask=0x2E),
+            LowerAttrCopyKind.SOURCE_OP_INSTANCE_FLAGS,
+            46,
         ),
         (
             SourceOpProject.instance_flag("fastmath", "contract"),

@@ -269,17 +269,17 @@ iree_status_t loom_spirv_emit_cooperative_arithmetic(
     operands[i] = loom_low_lower_lookup_value(
         context, loom_op_const_operands(source_op)[i]);
   }
-  loom_named_attr_t contraction;
+  loom_named_attr_t fastmath;
   loom_named_attr_slice_t attributes = loom_named_attr_slice_empty();
   if (loom_low_descriptor_layout(loom_low_lower_context_descriptor_set(context),
                                  descriptor.descriptor)
           ->immediate_count != 0) {
-    IREE_RETURN_IF_ERROR(loom_module_intern_string(
-        loom_low_lower_context_module(context), IREE_SV("allow_contraction"),
-        &contraction.name_id));
-    contraction.value = loom_attr_i64(
-        (source_op->instance_flags & LOOM_VECTOR_FASTMATHFLAGS_CONTRACT) != 0);
-    attributes = loom_make_named_attr_slice(&contraction, 1);
+    IREE_RETURN_IF_ERROR(
+        loom_module_intern_string(loom_low_lower_context_module(context),
+                                  IREE_SV("fastmath"), &fastmath.name_id));
+    fastmath.value = loom_attr_i64(source_op->instance_flags &
+                                   LOOM_VECTOR_FASTMATHFLAGS_CONTRACT);
+    attributes = loom_make_named_attr_slice(&fastmath, 1);
   }
   const loom_value_id_t result = loom_op_const_results(source_op)[0];
   const loom_type_t type = loom_low_lower_value_binding_type(context, result);

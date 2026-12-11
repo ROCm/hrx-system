@@ -506,7 +506,7 @@ def test_vector_scale_uses_same_type_scalar_origins_on_either_side() -> None:
             "scalar": ValueRef.uniform_element_origin_operand(broadcast),
         }
         assert emit.immediates == {
-            "allow_contraction": SourceOpProject.instance_flag("fastmath", "contract"),
+            "fastmath": SourceOpProject.instance_flags(mask=0x2E),
         }
         vector_guard = next(
             guard
@@ -639,7 +639,7 @@ def test_shipping_float_arithmetic_covers_widths_lanes_and_capabilities() -> Non
         ]
         assert bool(availability_guards) == (pattern.element != "f32")
         assert rule.emit[0].immediates == {
-            "allow_contraction": SourceOpProject.instance_flag("fastmath", "contract"),
+            "fastmath": SourceOpProject.instance_flags(mask=0x2E),
         }
     assert len(rules) == 60
     assert actual == {
@@ -650,7 +650,7 @@ def test_shipping_float_arithmetic_covers_widths_lanes_and_capabilities() -> Non
     }
 
 
-def test_scalar_float_arithmetic_projects_contraction_control() -> None:
+def test_scalar_float_arithmetic_projects_fastmath() -> None:
     source_ops = {
         getattr(scalar_arithmetic, f"scalar_{operation.source_op_key}")
         for operation in FLOAT_BINARY_OPERATIONS
@@ -669,7 +669,7 @@ def test_scalar_float_arithmetic_projects_contraction_control() -> None:
         )
         actual.add((rule.source_op.name, pattern.element))
         assert rule.emit[0].immediates == {
-            "allow_contraction": SourceOpProject.instance_flag("fastmath", "contract"),
+            "fastmath": SourceOpProject.instance_flags(mask=0x2E),
         }
 
     assert len(rules) == 15
