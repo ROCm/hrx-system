@@ -658,6 +658,11 @@ bool loom_value_facts_query_encoding_summary(
     const loom_fact_context_t* context, loom_value_facts_t facts,
     loom_value_fact_encoding_summary_t* out);
 
+// Returns the storage memory space of a buffer or view reference. An absent
+// reference fact or a different value domain yields UNKNOWN.
+loom_value_fact_memory_space_t loom_value_facts_reference_memory_space(
+    const loom_fact_context_t* context, loom_value_facts_t facts);
+
 // Creates facts for a buffer storage root.
 iree_status_t loom_value_facts_make_buffer_reference(
     loom_fact_context_t* context, loom_value_fact_buffer_reference_t reference,
