@@ -1,0 +1,67 @@
+// Convert between two streams and alternating lanes. The disjoint
+// outputs let the oracle check each direction independently.
+kernel.def @transpose() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %x, %y {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %src = buffer.view %a[%origin] : buffer -> view<64xi16>
+  %dst = buffer.view %b[%origin] : buffer -> view<192xi16>
+  %lo = vector.load %src[0] : view<64xi16> -> vector<32xi16>
+  %hi = vector.load %src[32] : view<64xi16> -> vector<32xi16>
+  %whole = vector.load %src[0] : view<64xi16> -> vector<64xi16>
+  %zip = vector.interleave<0> %lo, %hi : vector<32xi16>, vector<32xi16> -> vector<64xi16>
+  %even, %odd = vector.deinterleave<0> %whole : vector<64xi16> -> vector<32xi16>, vector<32xi16>
+  vector.store %zip, %dst[0] : vector<64xi16>, view<192xi16>
+  vector.store %even, %dst[64] : vector<32xi16>, view<192xi16>
+  vector.store %odd, %dst[96] : vector<32xi16>, view<192xi16>
+  // A loop crosses the boundary between the two physical halves.
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 64 : index
+  %base = index.constant 128 : index
+  scf.for %i = [%begin to %end step %step] {
+    %j = index.add %i, %base : index
+    %value = vector.extract %whole[%i] : vector<64xi16> -> i16
+    view.store %value, %dst[%j] : i16, view<192xi16>
+  }
+  kernel.return
+}
+
+func.def @reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<64xi16>
+  %dst = buffer.view %output[%origin] : buffer -> view<3x64xi16>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 32 : index
+  scf.for %i = [%begin to %end step %step] {
+    %j = index.add %i, %end : index
+    %k = index.add %i, %i : index
+    %l = index.add %k, %step : index
+    %lo = view.load %src[%i] : view<64xi16> -> i16
+    %hi = view.load %src[%j] : view<64xi16> -> i16
+    %even = view.load %src[%k] : view<64xi16> -> i16
+    %odd = view.load %src[%l] : view<64xi16> -> i16
+    view.store %lo, %dst[0, %k] : i16, view<3x64xi16>
+    view.store %hi, %dst[0, %l] : i16, view<3x64xi16>
+    view.store %even, %dst[1, %i] : i16, view<3x64xi16>
+    view.store %odd, %dst[1, %j] : i16, view<3x64xi16>
+    view.store %lo, %dst[2, %i] : i16, view<3x64xi16>
+    view.store %hi, %dst[2, %j] : i16, view<3x64xi16>
+  }
+  func.return
+}
+
+check.scenario @distinct_lanes {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %src = check.generate.iota offset(-32) step(1) : tensor<64xi16>
+    %dst = check.generate.fill value(-113) : tensor<192xi16>
+    check.compare<@transpose, @reference>(%src, %dst) : (tensor<64xi16>, tensor<192xi16>) -> () {
+      check.expect.bitwise actual(%dst) expected(%dst) : tensor<192xi16>
+    }
+  }
+  check.return
+}

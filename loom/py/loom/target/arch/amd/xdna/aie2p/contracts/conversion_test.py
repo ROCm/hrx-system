@@ -473,24 +473,25 @@ def _evaluate_packet_lane(
                 assert state["ups-mode"] == 0
                 assert operands["su"] == 0
                 value = operands["src"] & 0xFFFF
-            elif descriptor_key == "narrow.2x.b-to-w.unsigned.configured":
+            elif descriptor_key in (
+                "narrow.2x.b-to-w.signed.configured",
+                "narrow.2x.b-to-w.unsigned.configured",
+            ):
                 assert state["saturation"] in (0, 1)
                 assert state["rounding"] in (0, 12)
                 assert state["srs-mode"] == 0
-                value = operands["src"] & 0xFFFFFFFF
+                # The accumulator is signed. The sign control selects
+                # the saturation range of the destination halfword.
+                value = _s32(operands["src"])
                 value = (
-                    _round_unsigned_to_even(value, operands["su"])
+                    _round_signed_to_even(value, operands["su"])
                     if state["rounding"] == 12
                     else value >> operands["su"]
                 )
                 if state["saturation"]:
-                    value = min(value, 0xFFFF)
-            elif descriptor_key == "narrow.2x.b-to-w.signed.configured":
-                assert state["saturation"] == 1
-                assert state["rounding"] == 12
-                assert state["srs-mode"] == 0
-                rounded = _round_signed_to_even(_s32(operands["src"]), operands["su"])
-                value = min(max(rounded, -(1 << 15)), (1 << 15) - 1) & 0xFFFF
+                    minimum = -(1 << 15) if ".signed." in descriptor_key else 0
+                    value = min(max(value, minimum), minimum + 0xFFFF)
+                value &= 0xFFFF
             elif descriptor_key in (
                 "pack.w.trunc.configured",
                 "pack.x.trunc.configured",

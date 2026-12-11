@@ -48,12 +48,15 @@ typedef struct loom_vector_packet_load_plan_t {
 } loom_vector_packet_load_plan_t;
 
 // Selects a load expansion no wider than |maximum_lane_count|; zero retains the
-// ordinary target-selected width. A NULL plan means the load cannot be split.
+// ordinary target-selected width. With |require_native_memory|, the load
+// must have a target transfer for its full packets. A NULL plan keeps the
+// original load with the caller.
 // All target and fact queries finish before this returns. No IR is changed.
 iree_status_t loom_vector_packet_load_plan_select(
     loom_target_legalization_context_t* context, loom_op_t* source_op,
     const loom_target_vector_packet_policy_t* policy,
-    uint32_t maximum_lane_count, loom_vector_packet_load_plan_t** out_plan);
+    uint32_t maximum_lane_count, bool require_native_memory,
+    loom_vector_packet_load_plan_t** out_plan);
 
 // Retains the exact widths admitted within an already-selected shape. A NULL
 // policy keeps its regular geometric widths. An exact expansion that exceeds

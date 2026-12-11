@@ -29,7 +29,7 @@ static void iree_hal_amd_gpu_device_failure_notify(void* user_data,
     return;
   }
   // Independent reporting is armed before any native wake or stop can block.
-  iree_hal_amd_gpu_context_report(failure->context, status, operation);
+  iree_hal_amd_gpu_failure_report(&failure->state, status, operation);
   const amdf_status_t wake_status =
       iree_hal_amd_gpu_completion_request_stop(failure->completion);
   if (!amdf_status_is_ok(wake_status)) {

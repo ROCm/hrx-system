@@ -291,3 +291,24 @@ low.func.def public target<amdgpu.gfx11.generic.core> abi(hal_kernel) @independe
 ^forward(%carried: reg<amdgpu.vgpr>):
   return %carried
 }
+
+// ====
+
+func.def public @wide_select_literal(%condition: i1, %value: i64) -> (i64) {
+  %fallback = scalar.constant 9221120237041090560 : i64
+  %selected = scf.select %condition, %value, %fallback : i64
+  func.return %selected : i64
+}
+
+// ----
+low.func.def public target<amdgpu.gfx11.generic.core> abi(hal_kernel) @wide_select_literal(%condition: reg<amdgpu.sgpr x2>, %value: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
+  %8 = s_mov_b32 0
+  %9 = s_mov_b32 2146959360
+  %fallback = concat(%8, %9) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %11 = slice %value[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %12 = v_cndmask_b32_src0_inline %11, %condition {false_value = 0}
+  %13 = slice %value[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %14 = v_cndmask_b32_src0_lit %13, %condition, 2146959360
+  %selected = concat(%12, %14) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %selected
+}

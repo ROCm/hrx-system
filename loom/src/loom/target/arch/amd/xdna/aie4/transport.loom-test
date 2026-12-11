@@ -54,3 +54,46 @@ low.func.def public retain target<amd.xdna.aie4.array>(@array) abi(array_program
   dma.store 0, 64, 0, 1, 0, 64
   return
 }
+
+// ====
+
+// RUN: emit source-low output=none
+
+// Two slots are sufficient, but a single reserve in a loop would need a
+// different tile address on each trip.
+aie4.target<array> @array {device_profile = "amd.xdna.aie4:1x6"}
+
+pipeline.def<kernel> public retain target(@array) @repeat() run(%output: buffer) {
+  %destination = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %count = index.constant 2 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<2x1xi32>
+  %records = channel.bind<fifo> %slots, %count : view<2x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %count step %step] {
+      // ERROR@+1: XDNA/051 {requirement="one execution of each FIFO action per core invocation"}
+      %write, %slot = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      %value = index.cast %i : index to i32
+      view.store %value, %slot[0] : i32, view<1xi32>
+      channel.publish %write : write<tile<1xi32>>
+    }
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %out = buffer.view %destination[%origin] : buffer -> view<1xi32>
+    %a, %first = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %w0 = kernel.async.copy %first to %out {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %done0 = kernel.async.group %w0 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %done0 {newer_groups = 0} : kernel.async.group
+    channel.release %a : read<tile<1xi32>>
+    %b, %second = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %w1 = kernel.async.copy %second to %out {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %done1 = kernel.async.group %w1 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %done1 {newer_groups = 0} : kernel.async.group
+    channel.release %b : read<tile<1xi32>>
+  }
+}

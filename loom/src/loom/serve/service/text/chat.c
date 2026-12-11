@@ -1343,7 +1343,7 @@ static iree_status_t loom_serve_text_chat_request_render(
                             history->model_name.data);
   }
   if (fields[2].value.data && fields[2].type == IREE_JSON_VALUE_TYPE_TRUE) {
-    history->chat->flags |= LOOM_SERVE_TEXT_CHAT_FLAG_STREAM;
+    history->chat->flags |= LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM;
   }
   const iree_string_view_t limit =
       fields[5].value.data ? fields[5].value : fields[4].value;
@@ -1355,18 +1355,18 @@ static iree_status_t loom_serve_text_chat_request_render(
                               "output limit must be in [1, %d]", INT32_MAX);
     }
     history->chat->max_tokens = (iree_host_size_t)max_tokens;
-    history->chat->flags |= LOOM_SERVE_TEXT_CHAT_FLAG_EXPLICIT_MAX_TOKENS;
+    history->chat->flags |= LOOM_SERVE_TEXT_REQUEST_FLAG_EXPLICIT_MAX_TOKENS;
   }
   if (fields[6].value.data &&
       iree_any_bit_set(history->chat->flags,
-                       LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+                       LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     loom_serve_text_chat_field_t options[] = {
         {"include_usage",
          LOOM_SERVE_TEXT_CHAT_BOOL | LOOM_SERVE_TEXT_CHAT_NULL}};
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
         fields[6].value, IREE_ARRAYSIZE(options), options));
     if (options[0].value.data && options[0].type == IREE_JSON_VALUE_TYPE_TRUE) {
-      history->chat->flags |= LOOM_SERVE_TEXT_CHAT_FLAG_INCLUDE_USAGE;
+      history->chat->flags |= LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE;
     }
   }
   history->chat->tool_schemas =
@@ -1399,9 +1399,9 @@ static iree_status_t loom_serve_text_chat_request_render(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_text_chat_resolve_options(
-    loom_serve_text_chat_t* chat, iree_string_view_t body,
-    uint64_t request_id) {
+iree_status_t loom_serve_text_chat_resolve_options(loom_serve_text_chat_t* chat,
+                                                   iree_string_view_t body,
+                                                   uint64_t request_id) {
   const loom_serve_text_chat_policy_t* policy = chat->policy;
   iree_vm_buffer_t* input = NULL;
   // Source may retain or return this input as its opaque request options.
@@ -1432,13 +1432,10 @@ static iree_status_t loom_serve_text_chat_resolve_options(
   return status;
 }
 
-iree_status_t loom_serve_text_chat_initialize(
-    const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
-    iree_string_view_t body, uint64_t request_id,
+void loom_serve_text_chat_initialize_storage(
+    const loom_serve_text_chat_policy_t* policy,
     iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
     loom_serve_text_chat_t* out_chat) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, body.size);
   memset(out_chat, 0, sizeof(*out_chat));
   out_chat->policy = policy;
   out_chat->max_tokens = default_max_tokens;
@@ -1448,6 +1445,17 @@ iree_status_t loom_serve_text_chat_initialize(
                                  &out_chat->projections.metadata);
   iree_string_builder_initialize(host_allocator, &out_chat->output.content);
   iree_string_builder_initialize(host_allocator, &out_chat->output.reasoning);
+}
+
+iree_status_t loom_serve_text_chat_initialize(
+    const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
+    iree_string_view_t body, uint64_t request_id,
+    iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
+    loom_serve_text_chat_t* out_chat) {
+  IREE_TRACE_ZONE_BEGIN(z0);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, body.size);
+  loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
+                                          host_allocator, out_chat);
   loom_serve_text_chat_history_t history = {.model_name = model_name,
                                             .chat = out_chat};
   iree_string_builder_initialize(host_allocator, &history.video.timestamps);
@@ -1877,70 +1885,11 @@ iree_status_t loom_serve_text_chat_complete(
   return status;
 }
 
-static iree_status_t loom_serve_text_chat_response_begin(
-    const loom_serve_text_chat_response_t* response, const char* object,
-    iree_string_builder_t* output) {
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      output,
-      "{\"id\":\"loom-%" PRIu64 "\",\"object\":\"%s\",\"created\":%" PRId64
-      ",\"model\":",
-      response->request_id, object, response->created_unix_seconds));
-  return loom_serve_text_chat_quote(output, response->model_name);
-}
-
-static iree_status_t loom_serve_text_chat_response_usage(
-    const loom_serve_text_chat_response_t* response,
-    iree_string_builder_t* output) {
-  return iree_string_builder_append_format(
-      output,
-      "{\"prompt_tokens\":%zu,\"completion_tokens\":%zu,\"total_tokens\":%zu,"
-      "\"prompt_tokens_details\":{\"cached_tokens\":%zu}}",
-      response->usage.input_tokens, response->usage.output_tokens,
-      response->usage.input_tokens + response->usage.output_tokens,
-      response->usage.cached_tokens);
-}
-
-static double loom_serve_text_chat_duration_ms(iree_duration_t duration) {
-  return (double)duration / 1000000.0;
-}
-
-static double loom_serve_text_chat_tokens_per_second(iree_host_size_t count,
-                                                     iree_duration_t duration) {
-  return duration > 0 ? (double)count * 1000000000.0 / (double)duration : 0.0;
-}
-
-static iree_status_t loom_serve_text_chat_response_timings(
-    const loom_serve_text_chat_response_t* response,
-    iree_string_builder_t* output) {
-  const loom_serve_text_chat_timings_t* timings = &response->timings;
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      output,
-      "{\"cache_n\":%zu,\"prompt_n\":%zu,\"prompt_ms\":%.9g,"
-      "\"prompt_per_second\":%.9g,\"predicted_n\":%zu,"
-      "\"predicted_ms\":%.9g,\"predicted_per_second\":%.9g,"
-      "\"queue_ms\":%.9g",
-      response->usage.cached_tokens, timings->processed_input_tokens,
-      loom_serve_text_chat_duration_ms(timings->prompt_duration),
-      loom_serve_text_chat_tokens_per_second(timings->processed_input_tokens,
-                                             timings->prompt_duration),
-      response->usage.output_tokens,
-      loom_serve_text_chat_duration_ms(timings->decode_duration),
-      loom_serve_text_chat_tokens_per_second(timings->timed_output_tokens,
-                                             timings->decode_duration),
-      loom_serve_text_chat_duration_ms(timings->queue_duration)));
-  if (timings->draft_counts_known && timings->proposed_draft_tokens) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output, ",\"draft_n\":%zu,\"draft_n_accepted\":%zu",
-        timings->proposed_draft_tokens, timings->accepted_draft_tokens));
-  }
-  return iree_string_builder_append_cstring(output, "}");
-}
-
 iree_status_t loom_serve_text_chat_event(
-    const loom_serve_text_chat_response_t* response, iree_string_view_t delta,
+    const loom_serve_text_response_t* response, iree_string_view_t delta,
     iree_string_view_t finish_reason, iree_string_builder_t* output) {
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "data: "));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_begin(
+  IREE_RETURN_IF_ERROR(loom_serve_text_response_begin(
       response, "chat.completion.chunk", output));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
       output, ",\"choices\":[{\"index\":0,\"delta\":"));
@@ -1955,7 +1904,7 @@ iree_status_t loom_serve_text_chat_event(
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(output, ",\"logprobs\":null}]"));
   if (iree_any_bit_set(response->flags,
-                       LOOM_SERVE_TEXT_CHAT_FLAG_INCLUDE_USAGE)) {
+                       LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE)) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, ",\"usage\":null"));
   }
@@ -1963,27 +1912,26 @@ iree_status_t loom_serve_text_chat_event(
 }
 
 iree_status_t loom_serve_text_chat_usage(
-    const loom_serve_text_chat_response_t* response,
-    iree_string_builder_t* output) {
+    const loom_serve_text_response_t* response, iree_string_builder_t* output) {
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "data: "));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_begin(
+  IREE_RETURN_IF_ERROR(loom_serve_text_response_begin(
       response, "chat.completion.chunk", output));
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(output, ",\"choices\":[],\"usage\":"));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_usage(response, output));
+  IREE_RETURN_IF_ERROR(loom_serve_text_response_usage(response, output));
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(output, ",\"timings\":"));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_timings(response, output));
+  IREE_RETURN_IF_ERROR(loom_serve_text_response_timings(response, output));
   return iree_string_builder_append_cstring(output, "}\n\n");
 }
 
 iree_status_t loom_serve_text_chat_response(
-    const loom_serve_text_chat_response_t* response, iree_string_view_t content,
+    const loom_serve_text_response_t* response, iree_string_view_t content,
     iree_string_view_t reasoning,
     const loom_serve_text_tool_calls_t* tool_calls,
     iree_string_view_t finish_reason, iree_string_builder_t* output) {
   IREE_RETURN_IF_ERROR(
-      loom_serve_text_chat_response_begin(response, "chat.completion", output));
+      loom_serve_text_response_begin(response, "chat.completion", output));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
       output,
       ",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
@@ -2009,9 +1957,9 @@ iree_status_t loom_serve_text_chat_response(
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_quote(output, finish_reason));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
       output, ",\"logprobs\":null}],\"usage\":"));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_usage(response, output));
+  IREE_RETURN_IF_ERROR(loom_serve_text_response_usage(response, output));
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(output, ",\"timings\":"));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_timings(response, output));
+  IREE_RETURN_IF_ERROR(loom_serve_text_response_timings(response, output));
   return iree_string_builder_append_cstring(output, "}");
 }

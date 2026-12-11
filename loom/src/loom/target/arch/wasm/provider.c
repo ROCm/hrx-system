@@ -167,7 +167,8 @@ static iree_status_t loom_wasm_legalize_vector_load(
     return iree_ok_status();
   } else {
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
-        context, op, context->vector_packet_policy, &rewritten));
+        context, op, context->vector_packet_policy,
+        /*require_native_memory=*/false, &rewritten));
   }
   if (rewritten) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;

@@ -3030,6 +3030,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.UNSPILLABLE,
                 RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
+                RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
             ),
             physical_registers=("test.r2",),
         ),

@@ -93,7 +93,7 @@ def test_singleton_constants_and_selection_preserve_native_feature_priority() ->
                     assert immediate.kind is ValueProjectKind.FLOAT_BITS
 
 
-def test_bfloat_memory_uses_existing_bit_preserving_storage_conversions() -> None:
+def test_bfloat_memory_conversions_follow_the_storage_class() -> None:
     rules = bfloat_carrier_memory_rules()
     assert len(rules) == 6  # Global and both Workgroup coordinate forms, R/W.
     seen = set()
@@ -106,9 +106,20 @@ def test_bfloat_memory_uses_existing_bit_preserving_storage_conversions() -> Non
         )
         assert constraint.element_byte_count == 2
         assert constraint.minimum_alignment == 2
-        assert memory.descriptor.key.endswith(".i16")
-        # No floating conversion can quiet a NaN or alter its payload.
-        assert not any("f_convert" in step.descriptor.key for step in rule.emit)
+        if "workgroup" not in constraint.memory_spaces:
+            assert memory.descriptor.key.endswith(".storage_buffer.u16")
+            if rule.source_op.name == "view.load":
+                assert tuple(step.descriptor.key for step in rule.emit[1:]) == (
+                    "spirv.op_u_convert.storage_buffer.u16.u32",
+                    "spirv.op_bitcast.u32.i32",
+                )
+            else:
+                assert (
+                    rule.emit[0].descriptor.key
+                    == "spirv.op_u_convert.storage_buffer.i32.u16"
+                )
+            continue
+        assert memory.descriptor.key.endswith(".workgroup.i16")
         if rule.source_op.name == "view.load":
             assert tuple(step.descriptor.key for step in rule.emit[1:]) == (
                 "spirv.op_bitcast.i16.u16",

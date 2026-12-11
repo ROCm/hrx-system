@@ -44,7 +44,7 @@ struct loom_serve_http_claim_t {
   // Ownership and completion facts protected by the server mutex.
   loom_serve_http_connection_flags_t flags;
   // Immutable accepted-carrier provenance, live through the application claim.
-  loom_serve_http_origin_source_t origin_source;
+  loom_serve_http_binding_t binding;
   // Carrier owns its socket and dedicated registered receive pool.
   iree_net_carrier_t* carrier;
   // Parser owns the complete request bytes through application release.
@@ -367,9 +367,10 @@ static void loom_serve_http_send_receipt_completed(
                                             bytes_transferred);
 }
 
-bool loom_serve_http_server_try_accept(
-    loom_serve_http_server_t* server, iree_net_carrier_t* carrier,
-    loom_serve_http_origin_source_t origin_source, uint64_t* out_wait_value) {
+bool loom_serve_http_server_try_accept(loom_serve_http_server_t* server,
+                                       iree_net_carrier_t* carrier,
+                                       loom_serve_http_binding_t binding,
+                                       uint64_t* out_wait_value) {
   *out_wait_value = 0;
   loom_serve_http_connection_t* connection = NULL;
   iree_slim_mutex_lock(&server->mutex);
@@ -379,7 +380,7 @@ bool loom_serve_http_server_try_accept(
         connection = &server->connections[i];
         connection->flags =
             HTTP_CONNECTION_OCCUPIED | HTTP_CONNECTION_INITIALIZING;
-        connection->origin_source = origin_source;
+        connection->binding = binding;
         connection->carrier = carrier;
         break;
       }
@@ -769,8 +770,13 @@ const loom_serve_http_request_t* loom_serve_http_claim_request(
 loom_serve_http_origin_policy_t loom_serve_http_claim_origin_policy(
     const loom_serve_http_claim_t* claim) {
   return (loom_serve_http_origin_policy_t){
-      .source = claim->origin_source,
+      .source = claim->binding.origin_source,
       .allowed_origins = claim->server->options.allowed_origins};
+}
+
+loom_serve_http_access_t loom_serve_http_claim_access(
+    const loom_serve_http_claim_t* claim) {
+  return claim->binding.access;
 }
 
 bool loom_serve_http_claim_is_open(const loom_serve_http_claim_t* claim) {
@@ -808,6 +814,8 @@ static iree_string_view_t loom_serve_http_status_line(
       return IREE_SV("409 Conflict");
     case LOOM_SERVE_HTTP_STATUS_GONE:
       return IREE_SV("410 Gone");
+    case LOOM_SERVE_HTTP_STATUS_PRECONDITION_FAILED:
+      return IREE_SV("412 Precondition Failed");
     case LOOM_SERVE_HTTP_STATUS_CONTENT_TOO_LARGE:
       return IREE_SV("413 Content Too Large");
     case LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE:
