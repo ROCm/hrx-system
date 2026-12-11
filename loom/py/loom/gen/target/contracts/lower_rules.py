@@ -451,7 +451,7 @@ def _generate_source(
         )
     )
 
-    type_pattern_ranges, type_pattern_range_refs = _intern_optional_rows(tuple(lower_rule_rows.type_pattern_range(row.type_pattern) for row in table.type_patterns))
+    type_pattern_ranges, type_pattern_range_refs = _intern_optional_rows(tuple(row.type_pattern.count_range for row in table.type_patterns))
     type_pattern_ranges_name = f"k{c_table_prefix}TypePatternRanges"
     lines.extend(
         lower_rule_rows.emit_optional_array(
@@ -1047,7 +1047,8 @@ def _validate_c_table_shape(
                     raise ValueError(f"{param_subject} must reference its local diagnostic source op")
             _require_i64(param.i64_value, f"{param_subject} i64 value")
             _require_u32(param.u32_value, f"{param_subject} u32 value")
-            _require_u64(param.u64_value, f"{param_subject} u64 value")
+            if isinstance(param.u64_value, int):
+                _require_u64(param.u64_value, f"{param_subject} u64 value")
         diagnostic_param_count += len(lower_rule_rows.diagnostic_stored_params(row))
     _require_u16(diagnostic_param_count, f"{subject} diagnostic-param count")
 

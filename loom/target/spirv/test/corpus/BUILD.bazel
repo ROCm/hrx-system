@@ -313,7 +313,7 @@ _EXTENDED_TYPES_XFAILS = {
     "memory/storage/workgroup.loom:@workgroup_packet_exchange": "TARGET/033",
     # The IEEE E4M3 schema needs a different decode from the scalar E4M3FN carrier.
     "numeric/conversion/float8_dequantization.loom:@float8_dequantization": "TARGET/001",
-    "numeric/matrix/publication.loom:@matrix_publication": "TARGET/002",
+    "numeric/matrix/publication.loom:@matrix_publication": "TARGET/098",
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_bf16": "TARGET/002",
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_f16": "TARGET/003",
 }

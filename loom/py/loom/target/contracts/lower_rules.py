@@ -144,7 +144,7 @@ from loom.target.contracts.lower_rule_tables import (
     _op_kind_key,
     _op_kind_value,
 )
-from loom.target.contracts.patterns import TypePattern
+from loom.target.contracts.patterns import CTypeExpression, TypePattern
 from loom.target.contracts.rules import (
     DescriptorRule,
     OrdinalValueAliasRule,
@@ -173,7 +173,7 @@ type _AuthoredDiagnosticParamIdentity = tuple[
     int,
     int,
     int,
-    int,
+    CTypeExpression,
     bool,
 ]
 type _AuthoredDiagnosticIdentity = tuple[
@@ -188,7 +188,7 @@ type _LowerDiagnosticParamIdentity = tuple[
     int,
     int,
     int,
-    int,
+    CTypeExpression,
     bool,
 ]
 type _LowerDiagnosticIdentity = tuple[

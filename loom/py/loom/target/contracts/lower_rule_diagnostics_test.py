@@ -20,6 +20,7 @@ from loom.target.contracts import (
     SourceMemoryOperation,
     SourceMemoryRejectionReason,
     SourceValueKind,
+    Vector,
     View,
     compile_lower_rule_set,
 )
@@ -46,6 +47,20 @@ def test_canonical_diagnostic_constructors_reuse_equal_values() -> None:
     value_type = _value_type_diagnostic("view", View("i32"))
     assert value_type is _value_type_diagnostic("view", View("i32"))
     assert value_type is not _value_type_diagnostic("source", View("i32"))
+
+
+def test_diagnostics_distinguish_shapes_with_the_same_element_type() -> None:
+    # The second guard can accept a 2x4 vector. The first requires rank one.
+    lanes = _value_type_diagnostic(
+        "result", Vector("i32", minimum_lanes=1, maximum_lanes=8)
+    )
+    elements = _value_type_diagnostic(
+        "result", Vector("i32", minimum_static_elements=1, maximum_static_elements=8)
+    )
+    assert lanes != elements
+    view = _value_type_diagnostic("input", View("i32", dims=(2, 4)))
+    expected = next(param for param in view.params if param.name == "expected_type")
+    assert expected.string_value == "view<2x4xi32>"
 
 
 def test_value_type_diagnostics_bind_each_source_op() -> None:

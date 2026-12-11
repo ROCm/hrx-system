@@ -17,6 +17,7 @@ from loom.error.target import (
     ERR_TARGET_005,
     ERR_TARGET_006,
     ERR_TARGET_007,
+    ERR_TARGET_098,
 )
 from loom.target.contracts.diagnostics import (
     DiagnosticRef,
@@ -24,6 +25,7 @@ from loom.target.contracts.diagnostics import (
     string_param,
     target_diagnostic,
     u32_param,
+    u64_param,
     value_type_param,
 )
 from loom.target.contracts.guards import Guard, GuardKind
@@ -45,14 +47,12 @@ def _type_pattern_text(type_pattern: TypePattern) -> str:
     element_text = _type_pattern_element_text(type_pattern)
     if type_pattern.kind == "scalar":
         return element_text
-    if type_pattern.kind == "view":
-        return f"view<{element_text}>"
     if type_pattern.dims:
         dims_text = "x".join(str(dim) for dim in type_pattern.dims)
-        return f"vector<{dims_text}x{element_text}>"
+        return f"{type_pattern.kind}<{dims_text}x{element_text}>"
     if type_pattern.lanes is not None:
         return f"vector<{type_pattern.lanes}x{element_text}>"
-    return f"vector<{element_text}>"
+    return f"{type_pattern.kind}<{element_text}>"
 
 
 def _type_pattern_element_text(type_pattern: TypePattern) -> str:
@@ -69,11 +69,25 @@ def _value_type_diagnostic(
     element: int = 0,
 ) -> DiagnosticRef:
     field_name = f"{field}[{element}]" if element else field
-    return target_diagnostic(
-        ERR_TARGET_002,
+    params = (
         string_param("field_name", field_name),
         value_type_param("actual_type", field, element=element),
         string_param("expected_type", _type_pattern_text(type_pattern)),
+    )
+    bounds = type_pattern.count_range
+    if bounds is None:
+        return target_diagnostic(ERR_TARGET_002, *params)
+    extent = (
+        "static lane count (rank 1)"
+        if type_pattern.minimum_lanes is not None
+        else "total static element count"
+    )
+    return target_diagnostic(
+        ERR_TARGET_098,
+        *params,
+        string_param("extent", extent),
+        u64_param("minimum", bounds[0]),
+        u64_param("maximum", bounds[1]),
     )
 
 
