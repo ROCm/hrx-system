@@ -64,6 +64,7 @@ from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorRule,
     EmitDescriptorOp,
+    EmitRegisterSlice,
     Guard,
     GuardDiagnostic,
     RecipeRule,
@@ -1094,62 +1095,75 @@ def _scalar_float_compare_rule(
     )
 
 
-def _extract_rule(
-    source_type: TypePattern,
-    result_type: TypePattern,
-    descriptor_key: str,
-) -> DescriptorRule:
+def _numeric_extract_rules(
+    elements: tuple[str, ...], packet_lanes: int, descriptor_key: str
+) -> tuple[DescriptorRule, DescriptorRule]:
+    """Selects the containing v128 and its native immediate lane."""
     descriptor = _descriptor(descriptor_key)
-    extracted = (
-        ValueRef.temporary("predicate_bits")
-        if result_type == _I1
-        else ValueRef.result("result")
+    index = "static_indices"
+    # The Wasm carrier records its physical payload size in a uint16_t.
+    maximum_lanes = ((1 << 16) - 1) // (16 // packet_lanes)
+    source = ValueRef.operand("source")
+    packet = ValueRef.temporary("packet")
+    immediate = AttrProject.i64_array_element(index, element=0)
+    inside_packet = AttrProject.i64_array_element_remainder(
+        index, element=0, divisor=packet_lanes
     )
-    emits = [
-        EmitDescriptorOp(
+
+    def extract(value: ValueRef, lane: AttrProject) -> EmitDescriptorOp:
+        return EmitDescriptorOp(
             descriptor=descriptor,
-            operands={"source": ValueRef.operand("source")},
-            results={"dst": extracted},
-            result_types={"dst": _I32} if result_type == _I1 else None,
-            immediates={
-                "lane": AttrProject.i64_array_element("static_indices", element=0)
-            },
-        ),
-    ]
-    if result_type == _I1:
-        # SIMD comparisons use all-one lanes; scalar i1 values are zero or one.
-        emits.extend(
-            (
-                EmitDescriptorOp(
-                    descriptor=_descriptor("wasm.i32.const"),
-                    results={"dst": ValueRef.temporary("mask")},
-                    result_types={"dst": _I32},
-                    immediates={"i32_value": 1},
-                    form=DescriptorEmitForm.CONST,
-                ),
-                EmitDescriptorOp(
-                    descriptor=_descriptor("wasm.i32.and"),
-                    operands={"lhs": extracted, "rhs": ValueRef.temporary("mask")},
-                    results={"dst": ValueRef.result("result")},
-                ),
-            )
+            operands={"source": value},
+            results={"dst": ValueRef.result("result")},
+            immediates={"lane": lane},
         )
-    return DescriptorRule(
-        source_op=vector.vector_extract,
-        descriptor=descriptor,
-        guards=(
-            _value_type("source", source_type),
-            _value_type("result", result_type),
-            Guard.operand_segment_count("indices", 0),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range(
-                "static_indices",
-                0,
-                0,
-                _maximum_vector_lane_count(source_type) - 1,
+
+    # The source verifier bounds the coordinate against the logical vector,
+    # including a partial final packet. Both immediates follow from it.
+    static_lane = (
+        _value_type("result", Scalar(elements)),
+        Guard.operand_segment_count("indices", 0),
+        Guard.i64_array_count(index, 1),
+    )
+    return (
+        DescriptorRule(
+            source_op=vector.vector_extract,
+            descriptor=descriptor,
+            guards=(
+                _value_type(
+                    "source",
+                    Vector(elements, minimum_lanes=1, maximum_lanes=packet_lanes),
+                ),
+                *static_lane,
+            ),
+            emit=(extract(source, immediate),),
+        ),
+        DescriptorRule(
+            source_op=vector.vector_extract,
+            descriptor=descriptor,
+            guards=(
+                _value_type(
+                    "source",
+                    Vector(
+                        elements,
+                        minimum_lanes=packet_lanes + 1,
+                        maximum_lanes=maximum_lanes,
+                    ),
+                ),
+                *static_lane,
+            ),
+            emit=(
+                EmitRegisterSlice(
+                    source=source,
+                    result=packet,
+                    unit_offset=AttrProject.i64_array_element_quotient(
+                        index, element=0, divisor=packet_lanes
+                    ),
+                    unit_count=1,
+                ),
+                extract(packet, inside_packet),
             ),
         ),
-        emit=tuple(emits),
     )
 
 
@@ -2143,17 +2157,14 @@ WASM_CORE_SIMD128_CONTRACT_FRAGMENT = ContractFragment(
             )
         ),
         *(
-            _extract_rule(
-                vector_type, scalar_type, f"wasm.{shape_name}.extract_lane{suffix}"
-            )
+            rule
             for scalar_type, vector_type, shape_name, suffix in _V128_LANE_TYPES
-        ),
-        *(
-            _extract_rule(
-                vector_type, scalar_type, f"wasm.{shape_name}.extract_lane{suffix}"
-            )
-            for scalar_type, vector_type, shape_name, suffix, _ in (
-                _PARTIAL_NUMERIC_LANE_TYPES
+            for rule in _numeric_extract_rules(
+                ("i32", "index", "offset")
+                if scalar_type == _I32
+                else scalar_type.elements,
+                vector_type.lanes,
+                f"wasm.{shape_name}.extract_lane{suffix}",
             )
         ),
         *(

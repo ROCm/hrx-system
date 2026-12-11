@@ -20,6 +20,7 @@ loom_cc_library(
     name = "vector_carrier",
     srcs = ["vector_carrier.c"],
     hdrs = ["vector_carrier.h"],
+    visibility = ["//loom/src/loom/target/arch/wasm:__pkg__"],
     deps = [
         "//loom/src/loom/ir",
         "//runtime/src/iree/base",

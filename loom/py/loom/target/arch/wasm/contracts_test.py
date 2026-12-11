@@ -14,8 +14,10 @@ from loom.ir import ScalarType
 from loom.scalar_type import ScalarTypeKind, scalar_type_name
 from loom.target.arch.wasm.contracts import WASM_CORE_SIMD128_CONTRACT_FRAGMENT
 from loom.target.contracts import (
+    AttrProject,
     DescriptorEmitForm,
     DescriptorRule,
+    EmitRegisterSlice,
     GuardKind,
     RecipeRule,
     UnsupportedRule,
@@ -704,7 +706,6 @@ def test_full_numeric_carriers_have_complete_structural_rules() -> None:
     for source_ops, field in (
         ((vector.vector_splati, vector.vector_splatf), "result"),
         ((vector.vector_splat,), "result"),
-        ((vector.vector_extract,), "source"),
         ((vector.vector_insert,), "dest"),
         ((vector.vector_shuffle,), "result"),
     ):
@@ -722,7 +723,6 @@ def test_partial_numeric_carriers_have_complete_direct_structural_rules() -> Non
     for source_ops, field, rules_per_shape in (
         ((vector.vector_splati, vector.vector_splatf), "result", 1),
         ((vector.vector_splat,), "result", 1),
-        ((vector.vector_extract,), "source", 1),
         ((vector.vector_insert,), "dest", 2),
     ):
         counts = {}
@@ -734,6 +734,55 @@ def test_partial_numeric_carriers_have_complete_direct_structural_rules() -> Non
         assert counts == {shape: rules_per_shape for shape in expected}, tuple(
             source_op.name for source_op in source_ops
         )
+
+
+@pytest.mark.parametrize(
+    ("elements", "packet_lanes", "instruction"),
+    [
+        (("i8", "f8E4M3", "f8E5M2"), 16, "i8x16.extract_lane_u"),
+        (("i16", "f16", "bf16"), 8, "i16x8.extract_lane_u"),
+        (("i32", "index", "offset"), 4, "i32x4.extract_lane"),
+        (("f32",), 4, "f32x4.extract_lane"),
+        (("i64",), 2, "i64x2.extract_lane"),
+        (("f64",), 2, "f64x2.extract_lane"),
+    ],
+)
+def test_static_extraction_selects_the_containing_packet(
+    elements, packet_lanes, instruction
+) -> None:
+    rules = [
+        rule
+        for rule in WASM_CORE_SIMD128_CONTRACT_FRAGMENT.cases
+        if isinstance(rule, DescriptorRule)
+        and rule.source_op is vector.vector_extract
+        and rule.descriptor.key == "wasm." + instruction
+        and _type_guard(rule, "source").elements == elements
+    ]
+    # The single-packet form covers partial and native-width vectors.
+    # Crossing its limit selects the packet containing the requested lane.
+    one, several = sorted(rules, key=lambda rule: len(rule.emit))
+    single = _type_guard(one, "source")
+    multiple = _type_guard(several, "source")
+    assert (single.minimum_lanes, single.maximum_lanes) == (1, packet_lanes)
+    assert multiple.minimum_lanes == packet_lanes + 1
+    assert multiple.maximum_lanes * (16 // packet_lanes) <= 0xFFFF
+    assert (multiple.maximum_lanes + 1) * (16 // packet_lanes) > 0xFFFF
+    (direct,) = one.emit
+    assert direct.operands["source"] == ValueRef.operand("source")
+    assert direct.immediates["lane"] == AttrProject.i64_array_element(
+        "static_indices", element=0
+    )
+    projection, extract = several.emit
+    assert isinstance(projection, EmitRegisterSlice)
+    assert projection.source == ValueRef.operand("source")
+    assert projection.unit_count == 1
+    assert projection.unit_offset == AttrProject.i64_array_element_quotient(
+        "static_indices", element=0, divisor=packet_lanes
+    )
+    assert extract.operands["source"] == projection.result
+    assert extract.immediates["lane"] == AttrProject.i64_array_element_remainder(
+        "static_indices", element=0, divisor=packet_lanes
+    )
 
 
 def test_partial_integer_carriers_have_complete_bitwise_rules() -> None:

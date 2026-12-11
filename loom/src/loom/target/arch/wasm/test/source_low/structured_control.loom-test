@@ -395,3 +395,44 @@ wasm.target<simd128> @target
 low.func.def target<wasm.core.simd128>(@target) abi(wasm_function) @unreachable_tail() -> (reg<wasm.i32>) asm {
   low.unreachable
 }
+
+// ====
+
+wasm.target<simd128> @target
+
+// The loop carries three doubles in two v128 registers. The last two
+// coordinates select different packets on the same control-flow edge.
+func.def target(@target) @extract_across_packets(%count: index, %first_packet: vector<2xf64>, %tail_lane: f64) -> (f64, f64) {
+  %tail = vector.splat %tail_lane : vector<1xf64>
+  %initial = vector.concat<0> %first_packet, %tail : vector<2xf64>, vector<1xf64> -> vector<3xf64>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %result = scf.for %iteration = [%begin to %count step %step](%carried = %initial : vector<3xf64>) -> (vector<3xf64>) {
+    %next = vector.mulf %carried, %initial : vector<3xf64>
+    scf.yield %next : vector<3xf64>
+  }
+  %middle = vector.extract %result[1] : vector<3xf64> -> f64
+  %last = vector.extract %result[2] : vector<3xf64> -> f64
+  func.return %middle, %last : f64, f64
+}
+
+// ----
+low.func.def target<wasm.core.simd128>(@target) abi(wasm_function) @extract_across_packets(%count: reg<wasm.i32>, %first_packet: reg<wasm.v128>, %tail_lane: reg<wasm.f64>) -> (reg<wasm.f64>, reg<wasm.f64>) asm {
+  %tail = f64x2.splat %tail_lane
+  %initial = concat(%first_packet, %tail) : (reg<wasm.v128>, reg<wasm.v128>) -> reg<wasm.v128 x2>
+  %begin = i32.const 0
+  %step = i32.const 1
+  %result = low.scf.for signed [%begin to %count step %step] iter_args(%initial: reg<wasm.v128 x2>) -> (reg<wasm.v128 x2>) do(%iteration: reg<wasm.i32>, %carried: reg<wasm.v128 x2>) {
+    %32 = slice %carried[0] : reg<wasm.v128 x2> -> reg<wasm.v128>
+    %33 = f64x2.mul %32, %first_packet
+    %34 = slice %carried[1] : reg<wasm.v128 x2> -> reg<wasm.v128>
+    %35 = f64x2.mul %34, %tail
+    %next = concat(%33, %35) : (reg<wasm.v128>, reg<wasm.v128>) -> reg<wasm.v128 x2>
+    low.scf.yield %next : reg<wasm.v128 x2>
+  }
+  %37 = slice %result[0] : reg<wasm.v128 x2> -> reg<wasm.v128>
+  %middle = f64x2.extract_lane %37, 1
+  %39 = slice %result[1] : reg<wasm.v128 x2> -> reg<wasm.v128>
+  %last = f64x2.extract_lane %39, 0
+  return %middle, %last
+}
