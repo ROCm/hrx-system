@@ -17,6 +17,7 @@ from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_CORE_INSTRUCTIONS,
 )
 from loom.target.arch.amd.xdna.aie4.core_encoding_data import CORE_ENCODING_TABLE
+from loom.target.arch.amd.xdna.aie4.core_machine_data import CORE_REGISTER_ENCODINGS
 
 
 def _initializer(cell):
@@ -29,6 +30,29 @@ def _compact_type(maximum: int) -> str:
     if maximum > 0xFFFF:
         raise ValueError(f"native encoding table value {maximum} exceeds uint16")
     return "uint8_t" if maximum <= 0xFF else "uint16_t"
+
+
+def _loop_padding() -> tuple[list[tuple[int, int]], bytes]:
+    """Largest single idle packet fitting each two-byte increment."""
+    table = CORE_ENCODING_TABLE
+    idles = {op.slot: InstructionInstance(op.name) for op in table.instructions if op.name.startswith("NOP")}
+    packets = {}
+    for fmt in table.bundle_formats:
+        width = fmt.bit_count // 8
+        if width not in packets:
+            bundle = BundleInstance(fmt.name, tuple(idles[f.slot] for f in fmt.fields))
+            packets[width] = encode_bundle(table, bundle)
+    # LE names a complete aligned group. Its idle must be a single packet.
+    assert 2 in packets and 32 in packets
+    spans = [(0, 0)]
+    data = bytearray()
+    for width in range(2, 34, 2):
+        if width in packets:
+            spans.append((len(data), width))
+            data.extend(packets[width])
+        else:
+            spans.append(spans[-1])
+    return spans, bytes(data)
 
 
 def _encoding() -> tuple[str, str]:
@@ -63,7 +87,7 @@ def _encoding() -> tuple[str, str]:
     emit("uint16_t", "Choices", choices)
 
     # Only the slot combinations of actual Low instructions occupy tables.
-    # The fixed tail executes outside the instruction scheduler.
+    # Loop setup and the fixed tail execute at drained block boundaries.
     packets = CORE_ENCODING_TABLE.index_bundle_formats()
     masks = [0] * (1 << len(slots))
     formats = [(bytes(1), 0, 0, 0)]
@@ -79,9 +103,9 @@ def _encoding() -> tuple[str, str]:
     emit("loom_aie4_format_t", "Formats", formats)
     emit("loom_aie_bundle_field_t", "Windows", windows)
 
-    def standalone(name):
+    def standalone(name, *fields):
         singleton = packets[frozenset((instructions[name].slot,))]
-        packet = BundleInstance(singleton.name, (InstructionInstance(name),))
+        packet = BundleInstance(singleton.name, (InstructionInstance(name, fields),))
         return encode_bundle(CORE_ENCODING_TABLE, packet)
 
     nop = standalone("NOP")
@@ -89,6 +113,29 @@ def _encoding() -> tuple[str, str]:
         raise ValueError("NOP must divide every AIE4 packet size")
     emit("uint8_t", "Nop", nop)
     emit("uint8_t", "Tail", standalone("DONE") + 6 * nop + standalone("RET") + 5 * nop)
+    spans, padding = _loop_padding()
+    emit("loom_aie4_idle_packet_t", "IdlePackets", spans)
+    emit("uint8_t", "Padding", padding)
+
+    # Each MOVXM is a single 64-bit packet. Project the immediate slices
+    # directly into the final packets, in architectural LS, LE, LC order.
+    count_register = CORE_REGISTER_ENCODINGS.adapter_value("OP_mMvSclDstCg", "lc")
+    setup, fixups = [], []
+    for name, operands in (
+        ("MOVXM_lng_cg_ls_abs", ()),
+        ("MOVXM_lng_cg_le_abs", ()),
+        ("MOVXM_lng_cg", (("dst", count_register),)),
+    ):
+        ins = instructions[name]
+        bundle = packets[frozenset((ins.slot,))]
+        packet = standalone(name, *operands, ("i", 0))
+        assert len(packet) == 8
+        _, shift = bundle.slot_window(bundle.fields[0])
+        immediate = next(f for f in ins.fields if f.name == "i")
+        fixups.extend((bits.placement + shift, len(setup), bits.value_bit) for bits in immediate.ranges)
+        setup.append(int.from_bytes(packet, "little"))
+    emit("uint64_t", "LoopSetup", setup)
+    emit("loom_aie4_loop_fixup_t", "LoopFixups", fixups)
     types = [
         f"#define LOOM_AIE4_SLOT_COUNT {len(slots)}",
         f"#define LOOM_AIE4_MAX_REGISTERS {max(len(op.operands) for op in spec.descriptors)}",

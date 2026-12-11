@@ -33,21 +33,6 @@ typedef enum loom_aie2p_block_alignment_e {
   LOOM_AIE2P_BLOCK_ALIGNMENT_DIRECT = 2,
 } loom_aie2p_block_alignment_t;
 
-typedef struct loom_aie2p_hardware_loop_analysis_t {
-  // Dedicated predecessor that executes the loop setup once.
-  uint16_t preheader_block_index;
-  // Comparison-only natural-loop header omitted by hardware execution.
-  uint16_t header_block_index;
-  // Single loop body and latch executed by LS/LE.
-  uint16_t body_block_index;
-  // Unique fallthrough after the final hardware iteration.
-  uint16_t continuation_block_index;
-  // Exact positive architectural loop count.
-  uint16_t trip_count;
-  // Whether structural analysis admitted this candidate.
-  bool is_candidate;
-} loom_aie2p_hardware_loop_analysis_t;
-
 typedef struct loom_aie2p_block_analysis_t {
   // Structural terminator packet ending this block.
   uint32_t terminator_packet_index;
@@ -62,7 +47,9 @@ typedef struct loom_aie2p_block_analysis_t {
   // Entry alignment required by the selected native incoming branches.
   loom_aie2p_block_alignment_t alignment;
   // Hardware-loop candidate whose comparison header is this block.
-  loom_aie2p_hardware_loop_analysis_t hardware_loop;
+  loom_aie_counted_loop_t hardware_loop;
+  // A direct call in this block can clobber the hardware loop registers.
+  bool has_call;
   // True after hardware-loop selection removes this block's native control.
   bool elide_control;
 } loom_aie2p_block_analysis_t;

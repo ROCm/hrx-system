@@ -10,6 +10,10 @@
 #include "loom/codegen/low/packet.h"
 #include "loom/ops/low/ops.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct loom_aie_branch_forms_t {
   // Unconditional jump.
   uint32_t direct;
@@ -65,5 +69,25 @@ static inline loom_aie_branches_t loom_aie_select_branches(
   }
   return branches;
 }
+
+typedef struct loom_aie_counted_loop_t {
+  // Exact positive body executions. Zero keeps the software branches.
+  uint32_t trip_count;
+  // Elidable comparison immediately following the dedicated preheader.
+  uint16_t header_block_index;
+  // Straight-line latch immediately preceding the continuation.
+  uint16_t body_block_index;
+} loom_aie_counted_loop_t;
+
+// Selects a loop whose header can be replaced by an immediate counter and
+// whose latch falls through on the final iteration. The core must also admit
+// the count encoding, body instructions, issue timing and address layout.
+loom_aie_counted_loop_t loom_aie_select_counted_loop(
+    const loom_low_schedule_table_t* schedule,
+    const loom_cfg_natural_loop_t* loop);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
 
 #endif  // LOOM_TARGET_ARCH_AMD_XDNA_AIE_BRANCH_H_

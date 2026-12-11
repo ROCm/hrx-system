@@ -80,6 +80,14 @@ the worker sums lanes 0 through 15 in order for each row. The partial sums
 stay in registers. Increasing K changes the loop bound and the second
 row's address.
 
+At K = 4,096 the worker processes 128 groups of 32 input elements and
+then reduces 16 lanes. Both cores can repeat these straight-line
+bodies using their loop start, end, and count registers. The compiler
+gets the count from the source loop, so the worker needs no comparison
+or jump on each pass. An outer loop can still use branches and set up
+a counted inner loop on each entry. Loops with runtime bounds retain
+their comparisons and jumps.
+
 The sums round to BF16 before the epilogue computes
 `gate * (0.5 + 0.25 * gate) * up`, rounding after each operation.
 Each multiplication uses a paired dot with a positive zero term.

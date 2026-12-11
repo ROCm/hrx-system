@@ -304,6 +304,8 @@ loom_cc_test(
         ":artifact",
         ":layout",
         ":provider",
+        ":worker",
+        "//loom/src/loom/codegen/low:loop_execution",
         "//loom/src/loom/codegen/low:verify",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact_test_base",

@@ -14,10 +14,13 @@ package(
 
 loom_cc_library(
     name = "branch",
+    srcs = ["branch.c"],
     hdrs = ["branch.h"],
     visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
     deps = [
+        "//loom/src/loom/codegen/low:loop_execution",
         "//loom/src/loom/codegen/low:packet",
+        "//loom/src/loom/ir",
         "//loom/src/loom/ops/low",
     ],
 )

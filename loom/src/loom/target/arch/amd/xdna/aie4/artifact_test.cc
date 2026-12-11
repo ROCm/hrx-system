@@ -17,9 +17,11 @@
 #include "iree/hal/driver/amd/xdna/image/target.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/codegen/low/loop_execution.h"
 #include "loom/codegen/low/verify.h"
 #include "loom/target/arch/amd/xdna/aie4/layout.h"
 #include "loom/target/arch/amd/xdna/aie4/provider.h"
+#include "loom/target/arch/amd/xdna/aie4/worker.h"
 #include "loom/target/arch/amd/xdna/array/artifact_test_base.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/testing/diagnostic_matchers.h"
@@ -419,6 +421,115 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   EXPECT_NE(
       std::search(page.begin(), page.end(), expected.begin(), expected.end()),
       page.end());
+}
+
+// The small body must still honor the distance from the preceding jump
+// to LE. Only the loop control should change when program memory is tight.
+TEST_F(ControllerTest, FitsCountedLoopOrRetainsSoftwareControl) {
+  constexpr char kSource[] = R"(
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %start = mov.r.long 2051
+  low.cond_br %start, ^preheader, ^exit : reg<aie4.r>
+^preheader:
+  low.br ^loop(%start: reg<aie4.r>)
+^loop(%remaining: reg<aie4.r>):
+  low.cond_br %remaining, ^body, ^exit : reg<aie4.r>
+^body:
+  %next = add.r.imm %remaining, -1
+  low.br ^loop(%next: reg<aie4.r>)
+^exit:
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(IREE_SV(kSource), &module));
+  const auto id = loom_module_find_symbol(
+      module.get(), loom_module_lookup_string(module.get(), IREE_SV("tile")));
+  const auto function = loom_func_like_cast(
+      module.get(), module->symbols.entries[id].defining_op);
+  loom_target_function_version_t version = {
+      .base =
+          {
+              .type = &loom_target_function_version_type,
+              .function = function,
+          },
+  };
+  const auto* header = loom_region_block(loom_func_like_body(function), 2);
+  loom_function_version_t* handle = &version.base;
+  const loom_function_version_list_t versions = {.values = &handle, .count = 1};
+  loom_xdna_sources_t sources = {};
+  loom_symbol_fact_table_initialize(&sources.symbols, &scratch_arena_);
+  IREE_ASSERT_OK(loom_target_function_version_snapshot_build(
+      module.get(), &versions, &scratch_arena_, &sources.versions));
+  const loom_target_emit_request_t request = {
+      .low_descriptor_registry = &low_registry_.registry,
+      .module = module.get(),
+      .scratch_arena = &scratch_arena_,
+  };
+  auto memory =
+      loom_xdna_array_tile_facts(&loom_aie4_partitions[0], {0, 2})->memory;
+  const auto encode = [&](iree_const_byte_span_t* out_contents) {
+    loom_aie4_workers_t workers = {.sources = &sources};
+    const loom_aie4_worker_image_t* image = nullptr;
+    IREE_ASSERT_OK(loom_aie4_worker_image(&request, &workers, function.op,
+                                          loom_func_like_callee(function),
+                                          &memory, &image));
+    ASSERT_NE(image, nullptr);
+    *out_contents = image->contents;
+  };
+
+  iree_const_byte_span_t software;
+  ASSERT_NO_FATAL_FAILURE(encode(&software));
+  IREE_ASSERT_OK(loom_low_loop_execution_map_allocate(&scratch_arena_,
+                                                      &version.loop_execution));
+  IREE_ASSERT_OK(loom_low_loop_execution_map_insert(
+      version.loop_execution, header->last_op,
+      {.trip_count = 2051, .count_kind = LOOM_LOW_LOOP_EXECUTION_COUNT_EXACT}));
+  iree_const_byte_span_t hardware;
+  ASSERT_NO_FATAL_FAILURE(encode(&hardware));
+  // Complete native assembler output. JZ skips to DONE at 0x100. The
+  // four full idle packets before LS run once, the one at LE on every trip.
+  std::vector<uint8_t> expected(0x120);
+  for (size_t i = 0; i < expected.size(); i += 2) {
+    expected[i] = 0x0c;
+  }
+  const auto packet = [&](size_t address,
+                          std::initializer_list<uint8_t> bytes) {
+    std::copy(bytes.begin(), bytes.end(), expected.begin() + address);
+  };
+  // MOVXM R0, 2051 and JZ R0, 0x100.
+  packet(0x00, {0xf4, 0x00, 0x00, 0x06, 0x10, 0x08, 0x00, 0x00});
+  packet(0x08, {0xf4, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00});
+  // MOVXM LS, 0xc0 then MOVXM LE, 0xe0 then MOVXM LC, 2051.
+  packet(0x1a, {0xf4, 0x00, 0x00, 0x03, 0x14, 0x60, 0x00, 0x00});
+  packet(0x22, {0xf4, 0x00, 0x00, 0x03, 0x10, 0x70, 0x00, 0x00});
+  packet(0x2a, {0xf4, 0x00, 0x00, 0x06, 0xe0, 0x09, 0x00, 0x00});
+  packet(0x32, {0x55, 0x03, 0x60, 0x5d, 0x3a, 0x58, 0x97, 0xf0, 0xf9, 0xbf,
+                0x37, 0x7e, 0x7a, 0x03});
+  for (uint32_t address : {0x40u, 0x60u, 0x80u, 0xa0u, 0xe0u}) {
+    packet(address,
+           {0x7f, 0x00, 0x00, 0x0a, 0x01, 0x00, 0x58, 0x97, 0xf0, 0xf9, 0xbf,
+            0x37, 0xeb, 0xd2, 0xc1, 0x97, 0x01, 0x7e, 0x7a, 0x03, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  }
+  // ADDM.NC R0, R0, -1 and three idle packets before LE.
+  packet(0xc0, {0x7c, 0xf0, 0x0f, 0x02});
+  packet(0xc6, {0x30, 0xff, 0xf7, 0xe6, 0xcb, 0x00});
+  packet(0xcc, {0x7e, 0x00, 0x00, 0x0a, 0x01, 0x00, 0x58, 0x97, 0xf0, 0xf9,
+                0xbf, 0x37, 0xeb, 0xd2, 0xc1, 0x97, 0x01, 0x7e, 0x7a, 0x03});
+  // DONE and RET LR.
+  packet(0x100, {0xbc, 0xfa, 0xbf, 0x17});
+  packet(0x110, {0xbc, 0xfa, 0xbf, 0x07});
+  EXPECT_EQ(expected, std::vector<uint8_t>(
+                          hardware.data, hardware.data + hardware.data_length));
+
+  ASSERT_LT(software.data_length, hardware.data_length);
+  memory.program_capacity = static_cast<uint32_t>(software.data_length);
+  iree_const_byte_span_t compact;
+  ASSERT_NO_FATAL_FAILURE(encode(&compact));
+  EXPECT_TRUE(std::equal(software.data, software.data + software.data_length,
+                         compact.data, compact.data + compact.data_length));
 }
 
 // The 80-byte allocation needs 128 bytes at the top of the aperture.
