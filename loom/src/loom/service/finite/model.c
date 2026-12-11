@@ -632,7 +632,7 @@ static iree_status_t loom_service_finite_model_allocate_storage(
   const iree_allocator_t allocator = model->host_allocator;
   IREE_RETURN_IF_ERROR(loom_runtime_storage_initialize(
       model->preparation, loom_runtime_device_group(model->owner),
-      model->execution, loom_runtime_pool_storage(model->pool),
+      model->execution, loom_runtime_pool_storage(model->pool), 0, NULL,
       &model->storage_retirement, allocator, &model->storage));
   const iree_host_size_t count = model->storage.count;
   const loom_runtime_preparation_request_storage_t request_storage =
@@ -970,8 +970,8 @@ iree_status_t loom_service_finite_load_advance(
           status = loom_runtime_weights_prepare_async(
               loom_runtime_parameter_bank_weights(model->parameters, i), host,
               model->jit, load->command_mode, &load->options.sources, parameter,
-              model->parameter_sources, loom_service_finite_load_complete,
-              load);
+              load->options.options, model->parameter_sources,
+              loom_service_finite_load_complete, load);
           submitted = iree_status_is_ok(status);
         } else {
           load->phase = FINITE_LOAD_LINK;

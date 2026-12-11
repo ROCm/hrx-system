@@ -351,8 +351,9 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   loom_serve_text_input_deinitialize(&input, input_allocator_.allocator());
   EXPECT_EQ(input_allocator_.free_count() + 1,
             input_allocator_.allocation_count());
-  IREE_ASSERT_OK(loom_serve_text_session_begin(&session_, tokenizer,
-                                               IREE_SV("fixture-text")));
+  IREE_ASSERT_OK(loom_serve_text_session_begin(
+      &session_, tokenizer, loom_serve_text_model_nonspecial_tokens(model_),
+      IREE_SV("fixture-text")));
   // Only the output storage allocator fails. The source policy and consumer
   // remain usable to translate and publish the actual terminal failure.
   session_.response.allocator = response_allocator_.allocator();

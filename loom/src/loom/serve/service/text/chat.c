@@ -1334,7 +1334,14 @@ static iree_status_t loom_serve_text_chat_request_render(
   iree_string_builder_reset(&history->scratch);
   IREE_RETURN_IF_ERROR(
       loom_serve_text_chat_append_decoded(&history->scratch, fields[0].value));
-  if (!iree_string_view_equal(iree_string_builder_view(&history->scratch),
+  // An empty model name means the request has already been routed and the
+  // field has nothing left to select: a tensor-parallel ring mirrors one
+  // client request onto every shard verbatim, so the body names the shard that
+  // accepted it rather than the shard preparing it. Re-validating the name on
+  // a peer would reject every mirrored request, which is a silent evaporation
+  // because a mirror delivers nothing and its rejection reaches no client.
+  if (history->model_name.size &&
+      !iree_string_view_equal(iree_string_builder_view(&history->scratch),
                               history->model_name)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "select model %.*s",
                             (int)history->model_name.size,

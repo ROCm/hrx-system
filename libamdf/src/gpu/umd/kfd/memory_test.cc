@@ -1612,6 +1612,25 @@ TEST(LinuxGpuMemoryProfileTest, ShaderTransactionsFollowNativeMappingAndRoute) {
           EXPECT_EQ(operations.system_scope_64, system_scope ? remote64 : 0u);
           EXPECT_EQ(operations.fabric_scope_32, 0u);
           EXPECT_EQ(operations.fabric_scope_64, 0u);
+          // An explicitly uncached mapping keeps no device cache copy of the
+          // cell, which qualifies SYSTEM-scope shader transactions on GC12
+          // LOCAL backing as well. Earlier generations select UC for the
+          // mapping without qualifying that instruction scope.
+          const auto uncached = amdf_memory_native_profile_program_atomics(
+              &profile,
+              profile.guaranteed_flags | AMDF_MEMORY_FLAG_DEVICE_UNCACHED,
+              AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE);
+          const bool uncached_system = !local || policy.gc.major == 12;
+          EXPECT_EQ(uncached.device_scope_32,
+                    policy.device_fallback ? kInteger : remote32);
+          EXPECT_EQ(uncached.device_scope_64,
+                    policy.device_fallback ? kInteger : remote64);
+          EXPECT_EQ(uncached.system_scope_32,
+                    uncached_system ? remote32 : 0u);
+          EXPECT_EQ(uncached.system_scope_64,
+                    uncached_system ? remote64 : 0u);
+          EXPECT_EQ(uncached.fabric_scope_32, 0u);
+          EXPECT_EQ(uncached.fabric_scope_64, 0u);
           // Neither returning subtraction nor no-result subtraction is a
           // native shader transaction; a compiler chooses ADD or a CAS loop.
           EXPECT_EQ(operations.device_scope_32 &
@@ -1622,6 +1641,88 @@ TEST(LinuxGpuMemoryProfileTest, ShaderTransactionsFollowNativeMappingAndRoute) {
       }
     }
   }
+}
+
+TEST(LinuxGpuMemoryProfileTest, PeerLocalAttachmentKeepsSystemScopeCellsOnly) {
+  constexpr amdf_atomic_operations_t kLoadStore =
+      AMDF_ATOMIC_OPERATION_LOAD | AMDF_ATOMIC_OPERATION_STORE;
+  constexpr amdf_memory_access_t kReadWrite =
+      AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE;
+  amdf_gpu_umd_device_t source = {.page_size = 4096};
+  source.topology.gpu_id = 41;
+  source.topology.gc_ip = {.major = 12, .minor = 0, .revision = 1,
+                           .exact = true};
+  source.topology.memory_features = AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;
+  source.topology.virtual_address.begin = UINT64_C(0x10000);
+  source.topology.virtual_address.end = UINT64_C(1) << 48;
+  amdf_gpu_umd_device_t consumer = source;
+  consumer.topology.gpu_id = 73;
+  consumer.topology.memory_features = 0;
+  uint32_t backing_gpu_id = source.topology.gpu_id;
+  consumer.topology.memory_peers.count = 1;
+  consumer.topology.memory_peers.gpu_ids = &backing_gpu_id;
+
+  const auto backing = QueryProfile(&source, 2);
+  const auto candidate = QueryProfile(&consumer, 1);
+  amdf_memory_native_profile_t peer = {};
+  ASSERT_TRUE(backing.construction.query_access(&backing, &candidate, &peer));
+  ASSERT_NE(peer.query_program_atomics, nullptr);
+  // The admitted peer route carries this consumer's shader transactions to the
+  // owner's memory, so only the owner's SYSTEM-scope cells survive it: a
+  // DEVICE-scope access is serialized by the consumer's own endpoint.
+  const auto uncached = amdf_memory_native_profile_program_atomics(
+      &peer, peer.guaranteed_flags | AMDF_MEMORY_FLAG_DEVICE_UNCACHED,
+      kReadWrite);
+  EXPECT_EQ(uncached.device_scope_32, 0u);
+  EXPECT_EQ(uncached.device_scope_64, 0u);
+  EXPECT_EQ(uncached.fabric_scope_32, 0u);
+  EXPECT_EQ(uncached.fabric_scope_64, 0u);
+  EXPECT_EQ(uncached.system_scope_32, kLoadStore);
+  EXPECT_EQ(uncached.system_scope_64, kLoadStore);
+  // A cached mapping keeps a device cache copy and qualifies nothing remote.
+  const auto cached = amdf_memory_native_profile_program_atomics(
+      &peer, peer.guaranteed_flags, kReadWrite);
+  EXPECT_EQ(cached.device_scope_32, 0u);
+  EXPECT_EQ(cached.system_scope_32, 0u);
+  EXPECT_EQ(cached.system_scope_64, 0u);
+  // Permissions still constrain each cell independently of the route.
+  const auto read_only = amdf_memory_native_profile_program_atomics(
+      &peer, peer.guaranteed_flags | AMDF_MEMORY_FLAG_DEVICE_UNCACHED,
+      AMDF_MEMORY_ACCESS_READ);
+  EXPECT_EQ(read_only.system_scope_32, AMDF_ATOMIC_OPERATION_LOAD);
+
+  // A second handle for the owning GPU keeps the backing's complete policy.
+  consumer.topology.gpu_id = source.topology.gpu_id;
+  amdf_memory_native_profile_t same_device = {};
+  ASSERT_TRUE(
+      backing.construction.query_access(&backing, &candidate, &same_device));
+  EXPECT_EQ(same_device.query_program_atomics, backing.query_program_atomics);
+  const auto owner = amdf_memory_native_profile_program_atomics(
+      &same_device, same_device.guaranteed_flags |
+                        AMDF_MEMORY_FLAG_DEVICE_UNCACHED,
+      kReadWrite);
+  EXPECT_NE(owner.device_scope_32, 0u);
+  EXPECT_EQ(owner.system_scope_32, kLoadStore);
+
+  // Earlier generations do not select atomic reach from the instruction scope,
+  // so no uncached LOCAL route qualifies a remote shader transaction there.
+  consumer.topology.gpu_id = 73;
+  source.topology.gc_ip.major = 11;
+  source.topology.gc_ip.minor = 0;
+  source.topology.gc_ip.revision = 0;
+  consumer.topology.gc_ip = source.topology.gc_ip;
+  const auto legacy_backing = QueryProfile(&source, 2);
+  const auto legacy_candidate = QueryProfile(&consumer, 1);
+  amdf_memory_native_profile_t legacy_peer = {};
+  ASSERT_TRUE(legacy_backing.construction.query_access(
+      &legacy_backing, &legacy_candidate, &legacy_peer));
+  const auto legacy = amdf_memory_native_profile_program_atomics(
+      &legacy_peer,
+      legacy_peer.guaranteed_flags | AMDF_MEMORY_FLAG_DEVICE_UNCACHED,
+      kReadWrite);
+  EXPECT_EQ(legacy.system_scope_32, 0u);
+  EXPECT_EQ(legacy.system_scope_64, 0u);
+  EXPECT_EQ(legacy.device_scope_32, 0u);
 }
 
 TEST(LinuxGpuMemoryProfileTest, ShaderPolicyRequiresExactGcAndExactLocalRoute) {
