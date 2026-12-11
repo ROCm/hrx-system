@@ -110,7 +110,8 @@ uint64_t amdf_windows_xdna_kernel_execution_query_progress(
   return execution->progress_fence_pointer == NULL
              ? 0
              : amdf_kmt_device_status_query_fence_progress(
-                   &execution->device->status,
+                   &execution->device->status, execution->device->kmt,
+                   execution->device->device,
                    execution->progress_fence_pointer);
 }
 

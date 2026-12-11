@@ -223,7 +223,8 @@ const volatile uint64_t* amdf_gpu_linux_dxg_kernel_queue_progress_address(
 uint64_t amdf_gpu_linux_dxg_kernel_queue_query_progress(
     const amdf_gpu_umd_kernel_queue_t* queue) {
   return amdf_gpu_linux_dxg_device_status_query_fence_progress(
-      &queue->device->status, queue->progress_fence_pointer);
+      &queue->device->status, queue->device->logical_device.kmt,
+      queue->device->logical_device.native, queue->progress_fence_pointer);
 }
 
 amdf_status_t amdf_gpu_linux_dxg_kernel_queue_query_terminal_status(

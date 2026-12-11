@@ -289,6 +289,7 @@ class InvocationTest(unittest.TestCase):
             "enumeration_growth",
             "extension_failure",
             "queue_failure",
+            "d3dkmt_execution_failure",
         ]:
             with self.subTest(scenario=scenario):
                 report, calls = self.report(scenario=scenario, expected=1)
@@ -299,6 +300,14 @@ class InvocationTest(unittest.TestCase):
         error = endpoint["queue_families"][0]["error"]
         self.assertEqual(error["domain"], {"value": 123, "name": None})
         self.assertEqual(error["code"], 2**32 - 1)
+        report, _ = self.report(scenario="d3dkmt_execution_failure", expected=1)
+        endpoint = next(item for item in report["endpoints"] if item["id"] == FIRST_ID)
+        error = endpoint["queue_families"][0]["error"]
+        self.assertEqual(
+            error["domain"],
+            {"value": 6, "name": "d3dkmt_device_execution"},
+        )
+        self.assertEqual(error["code"], 5)
         report, _ = self.report(scenario="no_gpu_extension")
         self.assertEqual(len(report["endpoints"]), 3)
         self.assertFalse(report["library"]["extensions"]["gpu"]["available"])
@@ -329,6 +338,10 @@ class InvocationTest(unittest.TestCase):
         self.assertIn("query_extension(GPU)", failed)
         self.assertIn(
             "domain 123", self.invoke(scenario="unknown_domain", expected=1).stdout
+        )
+        self.assertIn(
+            "d3dkmt_device_execution:5",
+            self.invoke(scenario="d3dkmt_execution_failure", expected=1).stdout,
         )
 
     def test_output_failure_is_not_success(self):

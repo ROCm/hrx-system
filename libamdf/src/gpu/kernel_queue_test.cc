@@ -503,6 +503,15 @@ TEST_P(GpuKernelQueueTest, RefreshSeparatesTerminalFailureFromProgress) {
   EXPECT_EQ(checked.terminal_status, failure);
 }
 
+TEST_P(GpuKernelQueueTest, NativeExecutionFailureIsDeviceLoss) {
+  const amdf_status_t failure =
+      amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, UINT32_C(5));
+  device.native.queue.terminal_status = failure;
+  const auto status = Query();
+  EXPECT_EQ(status.terminal_status, failure);
+  EXPECT_EQ(status.state, AMDF_QUEUE_STATE_DEVICE_LOST);
+}
+
 TEST_P(GpuKernelQueueTest, ConfiguredCapacityReclaimsCompletedCreditsOnSubmit) {
   ASSERT_EQ(CreateQueue(3), AMDF_STATUS_OK);
   uint64_t submission = 0;

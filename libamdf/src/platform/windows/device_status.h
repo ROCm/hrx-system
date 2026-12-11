@@ -31,23 +31,27 @@ void amdf_kmt_device_status_initialize(amdf_kmt_device_status_t* device_status);
 amdf_status_t amdf_kmt_device_status_query(
     const amdf_kmt_device_status_t* device_status);
 
-// Records an explicit monitored-fence reset indication without a native query.
-// The first terminal failure remains authoritative. Reset notification alone
-// does not establish native quiescence or authorize resource release.
+// Records an explicit monitored-fence reset indication. This cold path queries
+// native execution state once to preserve a specific failure, then falls back
+// to portable device loss because the sentinel itself proves terminality. The
+// first terminal failure remains authoritative. Reset notification alone does
+// not establish native quiescence or authorize resource release.
 void amdf_kmt_device_status_record_reset(
-    amdf_kmt_device_status_t* device_status);
+    amdf_kmt_device_status_t* device_status, const amdf_kmt_api_t* api,
+    D3DKMT_HANDLE device);
 
 // Samples an owned monitored fence whose normal values exclude UINT64_MAX.
 // Windows may signal that reserved value on TDR. It is failure, not completion:
-// latch device loss and return no new retirement evidence. Normal observation
-// is one acquire read and comparison, with no status mutation or native call.
+// diagnose and latch device loss, then return no new retirement evidence.
+// Normal observation is one acquire read and comparison, with no status
+// mutation or native call.
 static inline uint64_t amdf_kmt_device_status_query_fence_progress(
-    amdf_kmt_device_status_t* device_status,
-    const volatile uint64_t* fence_pointer) {
+    amdf_kmt_device_status_t* device_status, const amdf_kmt_api_t* api,
+    D3DKMT_HANDLE device, const volatile uint64_t* fence_pointer) {
   const uint64_t progress = *fence_pointer;
   MemoryBarrier();
   if (progress == UINT64_MAX) {
-    amdf_kmt_device_status_record_reset(device_status);
+    amdf_kmt_device_status_record_reset(device_status, api, device);
     return 0;
   }
   return progress;

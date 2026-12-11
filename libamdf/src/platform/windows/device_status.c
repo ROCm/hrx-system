@@ -33,10 +33,22 @@ static amdf_status_t amdf_kmt_device_status_publish(
              : expected;
 }
 
-void amdf_kmt_device_status_record_reset(
-    amdf_kmt_device_status_t* device_status) {
-  amdf_kmt_device_status_publish(
-      device_status, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+static amdf_status_t amdf_kmt_device_execution_status(
+    uint32_t execution_state) {
+  switch (execution_state) {
+    case D3DKMT_DEVICEEXECUTION_ACTIVE:
+      return AMDF_STATUS_OK;
+    case D3DKMT_DEVICEEXECUTION_RESET:
+    case D3DKMT_DEVICEEXECUTION_HUNG:
+    case D3DKMT_DEVICEEXECUTION_STOPPED:
+    case D3DKMT_DEVICEEXECUTION_ERROR_OUTOFMEMORY:
+    case D3DKMT_DEVICEEXECUTION_ERROR_DMAFAULT:
+    case D3DKMT_DEVICEEXECUTION_ERROR_DMAPAGEFAULT:
+      return amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                              execution_state);
+    default:
+      return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
 }
 
 // Paging retirement requires an independent device result: native paging may
@@ -55,22 +67,28 @@ static amdf_status_t amdf_kmt_device_status_refresh(
   if (query_status != STATUS_SUCCESS) {
     return amdf_kmt_make_status(query_status);
   }
-  switch (query.ExecutionState) {
-    case D3DKMT_DEVICEEXECUTION_ACTIVE:
-      return amdf_kmt_device_status_query(device_status);
-    case D3DKMT_DEVICEEXECUTION_RESET:
-    case D3DKMT_DEVICEEXECUTION_HUNG:
-    case D3DKMT_DEVICEEXECUTION_STOPPED:
-    case D3DKMT_DEVICEEXECUTION_ERROR_OUTOFMEMORY:
-    case D3DKMT_DEVICEEXECUTION_ERROR_DMAFAULT:
-    case D3DKMT_DEVICEEXECUTION_ERROR_DMAPAGEFAULT:
-      // These execution states explicitly mean the device cannot continue.
-      // ERROR_OUTOFMEMORY is terminal here, unlike STATUS_NO_MEMORY returned
-      // by an individual operation rejected before acceptance.
-      return amdf_kmt_device_status_publish(
-          device_status, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
-    default:
-      return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  const amdf_status_t execution_status =
+      amdf_kmt_device_execution_status((uint32_t)query.ExecutionState);
+  if (amdf_status_is_ok(execution_status)) {
+    return amdf_kmt_device_status_query(device_status);
+  }
+  if (amdf_status_domain(execution_status) ==
+      AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION) {
+    return amdf_kmt_device_status_publish(device_status, execution_status);
+  }
+  return execution_status;
+}
+
+void amdf_kmt_device_status_record_reset(
+    amdf_kmt_device_status_t* device_status, const amdf_kmt_api_t* api,
+    D3DKMT_HANDLE device) {
+  if (!amdf_status_is_ok(amdf_kmt_device_status_query(device_status))) {
+    return;
+  }
+  (void)amdf_kmt_device_status_refresh(device_status, api, device);
+  if (amdf_status_is_ok(amdf_kmt_device_status_query(device_status))) {
+    amdf_kmt_device_status_publish(
+        device_status, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
   }
 }
 
@@ -111,7 +129,7 @@ amdf_status_t amdf_kmt_device_status_wait_for_paging(
   uint64_t progress = 0;
   if (current_paging_fence != NULL) {
     progress = amdf_kmt_device_status_query_fence_progress(
-        device_status, current_paging_fence);
+        device_status, api, device, current_paging_fence);
     status = amdf_kmt_device_status_query(device_status);
     if (!amdf_status_is_ok(status)) {
       return status;
@@ -129,7 +147,7 @@ amdf_status_t amdf_kmt_device_status_wait_for_paging(
                                                   status);
     }
     if (current_paging_fence != NULL) {
-      amdf_kmt_device_status_query_fence_progress(device_status,
+      amdf_kmt_device_status_query_fence_progress(device_status, api, device,
                                                   current_paging_fence);
       status = amdf_kmt_device_status_query(device_status);
       if (!amdf_status_is_ok(status)) {

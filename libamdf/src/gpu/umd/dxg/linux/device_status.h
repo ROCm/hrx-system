@@ -28,17 +28,22 @@ void amdf_gpu_linux_dxg_device_status_initialize(
 amdf_status_t amdf_gpu_linux_dxg_device_status_query(
     const amdf_gpu_linux_dxg_device_status_t* device_status);
 
-// Records a monitored-fence reset indication without a native query.
+// Records a monitored-fence reset indication. This cold path queries native
+// execution state once to preserve a specific failure, then falls back to
+// portable device loss because the sentinel itself proves terminality.
 void amdf_gpu_linux_dxg_device_status_record_reset(
-    amdf_gpu_linux_dxg_device_status_t* device_status);
+    amdf_gpu_linux_dxg_device_status_t* device_status,
+    const amdf_linux_dxg_kmt_t* kmt, D3DKMT_HANDLE device);
 
 // Samples an owned monitored fence whose normal values exclude UINT64_MAX.
+// Normal observation performs only one acquire load and comparison.
 static inline uint64_t amdf_gpu_linux_dxg_device_status_query_fence_progress(
     amdf_gpu_linux_dxg_device_status_t* device_status,
+    const amdf_linux_dxg_kmt_t* kmt, D3DKMT_HANDLE device,
     const volatile uint64_t* fence_pointer) {
   const uint64_t progress = __atomic_load_n(fence_pointer, __ATOMIC_ACQUIRE);
   if (progress == UINT64_MAX) {
-    amdf_gpu_linux_dxg_device_status_record_reset(device_status);
+    amdf_gpu_linux_dxg_device_status_record_reset(device_status, kmt, device);
     return 0;
   }
   return progress;

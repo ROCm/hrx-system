@@ -351,11 +351,13 @@ TEST_F(WindowsXdnaMemoryTest,
   const auto original = result;
   EXPECT_EQ(amdf_xdna_umd_memory_prepare(&device_, &profile_, &create_info_,
                                          &memory, &result),
-            amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+            amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                             D3DKMT_DEVICEEXECUTION_STOPPED));
   EXPECT_EQ(std::memcmp(&result, &original, sizeof(result)), 0);
   EXPECT_EQ(state_.wait_targets, (std::vector<uint64_t>{1}));
   EXPECT_EQ(amdf_kmt_device_status_query(&device_.status),
-            amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+            amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                             D3DKMT_DEVICEEXECUTION_STOPPED));
   ASSERT_NE(memory, nullptr);
   // Synchronous allocation destruction reclaims failed native preparation;
   // device failure does not authorize publishing or reusing the mapped range.

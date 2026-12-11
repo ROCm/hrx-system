@@ -101,6 +101,8 @@ enum amdf_status_domain_e {
   AMDF_STATUS_DOMAIN_WIN32 = 4,
   /// Failed Windows COM/DXGI/D3D HRESULT values.
   AMDF_STATUS_DOMAIN_HRESULT = 5,
+  /// Windows and Linux DXG `D3DKMT_DEVICEEXECUTION_STATE` values.
+  AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION = 6,
 };
 
 /// Portable status code used with `AMDF_STATUS_DOMAIN_API`.

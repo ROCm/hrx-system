@@ -271,7 +271,8 @@ TEST_P(WindowsGpuKernelQueueTest,
 }
 
 TEST_P(WindowsGpuKernelQueueTest, InactivationPreservesOriginalDeviceFailure) {
-  amdf_kmt_device_status_record_reset(&device_.status);
+  amdf_kmt_device_status_record_reset(&device_.status, device_.kmt,
+                                      device_.device);
   const auto failure = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
   ASSERT_EQ(amdf_gpu_umd_kernel_queue_query_terminal_status(queue_), failure);
   ASSERT_EQ(amdf_gpu_umd_kernel_queue_inactivate(queue_), AMDF_STATUS_OK);
@@ -703,7 +704,7 @@ TEST_P(WindowsGpuKernelQueueTest, ResetFenceDoesNotCompleteAcceptedWork) {
   EXPECT_EQ(Submit(submission + 1), lost);
   EXPECT_EQ(state_.submitted_values.size(), 1u);
   EXPECT_EQ(state_.wait_count, 0u);
-  EXPECT_EQ(state_.diagnostic_count, 0u);
+  EXPECT_EQ(state_.diagnostic_count, 1u);
 }
 
 TEST_P(WindowsGpuKernelQueueTest, ResetDuringWaitDoesNotCompleteAcceptedWork) {
@@ -720,7 +721,7 @@ TEST_P(WindowsGpuKernelQueueTest, ResetDuringWaitDoesNotCompleteAcceptedWork) {
   EXPECT_EQ(amdf_gpu_umd_kernel_queue_query_terminal_status(queue_), lost);
   EXPECT_EQ(state_.submitted_values.size(), 1u);
   EXPECT_EQ(state_.wait_count, 1u);
-  EXPECT_EQ(state_.diagnostic_count, 0u);
+  EXPECT_EQ(state_.diagnostic_count, 1u);
 }
 
 INSTANTIATE_TEST_SUITE_P(CommandFormats, WindowsGpuKernelQueueTest,

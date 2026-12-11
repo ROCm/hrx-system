@@ -614,6 +614,7 @@ TEST_P(LinuxDxgKernelQueueTest, ResetFenceNeverCompletesAcceptedWork) {
   EXPECT_EQ(Submit(2), lost);
   EXPECT_EQ(state_.submitted_values.size(), 1u);
   EXPECT_EQ(state_.wait_count, 0u);
+  EXPECT_EQ(state_.diagnostic_count, 1u);
 }
 
 TEST_P(LinuxDxgKernelQueueTest, ResetDuringWaitNeverCompletesAcceptedWork) {
@@ -628,6 +629,7 @@ TEST_P(LinuxDxgKernelQueueTest, ResetDuringWaitNeverCompletesAcceptedWork) {
   EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_terminal_status(queue_),
             lost);
   EXPECT_EQ(state_.wait_count, 1u);
+  EXPECT_EQ(state_.diagnostic_count, 1u);
 }
 
 TEST_P(LinuxDxgKernelQueueTest,
@@ -647,7 +649,9 @@ TEST_P(LinuxDxgKernelQueueTest,
 }
 
 TEST_P(LinuxDxgKernelQueueTest, InactivationPreservesDeviceFailure) {
-  amdf_gpu_linux_dxg_device_status_record_reset(&device_.status);
+  amdf_gpu_linux_dxg_device_status_record_reset(&device_.status,
+                                                device_.logical_device.kmt,
+                                                device_.logical_device.native);
   const amdf_status_t lost = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
   ASSERT_EQ(amdf_gpu_linux_dxg_kernel_queue_inactivate(queue_), AMDF_STATUS_OK);
   EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_terminal_status(queue_),
