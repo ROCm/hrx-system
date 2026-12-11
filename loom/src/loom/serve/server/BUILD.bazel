@@ -431,6 +431,11 @@ loom_cc_test(
     ],
 )
 
+exports_files(
+    ["shard_ring_test.cc"],
+    visibility = ["//loom/src/loom/tooling/target:__subpackages__"],
+)
+
 loom_cc_library(
     name = "model_registration",
     srcs = ["model_registration.c"],
@@ -458,6 +463,7 @@ loom_cc_library(
         "//loom/src/loom/serve/service/speech:voice_load",
         "//loom/src/loom/serve/service/text:cache_policy",
         "//loom/src/loom/serve/service/text:model",
+        "//loom/src/loom/serve/service/text:ring_plan",
         "//loom/src/loom/serve/service/text:service",
         "//loom/src/loom/service/finite:component",
         "//loom/src/loom/service/finite:model",

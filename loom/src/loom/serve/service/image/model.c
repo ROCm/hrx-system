@@ -805,7 +805,8 @@ iree_status_t loom_serve_image_load_advance(loom_serve_image_load_t* load,
           status = loom_runtime_weights_prepare_async(
               loom_runtime_parameter_bank_weights(model->parameters, i), host,
               model->jit, load->command_mode, &load->options.sources, parameter,
-              model->parameter_sources, loom_serve_image_load_complete, load);
+              load->options.options, model->parameter_sources,
+              loom_serve_image_load_complete, load);
           submitted = iree_status_is_ok(status);
         } else {
           load->phase = IMAGE_LOAD_LINK;

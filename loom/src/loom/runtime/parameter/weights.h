@@ -99,6 +99,12 @@ typedef void (*loom_runtime_weights_completion_fn_t)(void* user_data,
 // run on the shared host. Payload reads wait for activation; open checkpoint
 // handles and recorded preparers remain cached, not a second weight copy.
 //
+// options is the hosting deployment's source-owned configuration object, the
+// same one its preparation program receives, borrowed through completion. An
+// empty view becomes an empty object, which is what an unsharded deployment
+// supplies and what a two-argument policy must therefore handle: it has to
+// return the same byte length on an empty object that a one-argument policy
+// would, or single-card residency changes.
 // indexed_sources retains the already opened immutable source catalog. The
 // declaration maps policy-local inputs to its source ordinals. Source indexes
 // and imported-file caches are shared, while each plan owns its input recipes.
@@ -108,6 +114,13 @@ typedef void (*loom_runtime_weights_completion_fn_t)(void* user_data,
 // indexes/providers independently after preparation, not unused catalog peers.
 // The policy names a text or bytecode source with the VM export:
 //   prepare_weight(buffer key) -> i64 byte_length
+// or, to read the hosting deployment's configuration:
+//   prepare_weight(buffer key, buffer options) -> i64 byte_length
+// The runner reads the compiled export's own argument count and supplies
+// options only to the second form, so a one-argument policy keeps working
+// verbatim. A VM function takes data through its arguments; config.decl and
+// config.get are compiler inputs resolved for a kernel, which is why a policy
+// reads deployment state here and its preparer command reads config there.
 // The key is a read-only, non-NUL-terminated tensor name. The policy declares
 // at most one command through prepare.stage and its config/config_i64 imports.
 // No declaration and zero byte_length preserve file bytes. Otherwise
@@ -140,6 +153,7 @@ iree_status_t loom_runtime_weights_prepare_async(
     loom_runtime_jit_t* jit, iree_hal_command_buffer_mode_t command_mode,
     const loom_runtime_sources_t* sources,
     const loom_runtime_preparation_parameter_t* parameter,
+    iree_string_view_t options,
     loom_runtime_parameter_sources_t* indexed_sources,
     loom_runtime_weights_completion_fn_t completion, void* user_data);
 
@@ -150,6 +164,7 @@ iree_status_t loom_runtime_weights_prepare(
     loom_runtime_jit_t* jit, iree_hal_command_buffer_mode_t command_mode,
     const loom_runtime_sources_t* sources,
     const loom_runtime_preparation_parameter_t* parameter,
+    iree_string_view_t options,
     loom_runtime_parameter_sources_t* indexed_sources);
 
 // Borrowed placement facts retained independently of the original compiler
