@@ -177,6 +177,10 @@ static iree_status_t loom_refine_boundaries_visit_successor_call(
   if (!loom_refine_boundaries_callee_node(walk->graph, callee, &callee_node)) {
     return iree_ok_status();
   }
+  if (iree_any_bit_set(op->traits, LOOM_TRAIT_PURE | LOOM_TRAIT_READS_MEMORY)) {
+    walk->graph->functions[callee_node].read_stability =
+        LOOM_BOUNDARY_READ_STABILITY_PENDING;
+  }
   return walk->visitor.fn(walk->visitor.user_data, callee_node);
 }
 

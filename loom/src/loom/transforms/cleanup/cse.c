@@ -71,29 +71,15 @@ iree_status_t loom_cse_run(loom_pass_t* pass, loom_module_t* module,
       bool eliminated = false;
       if (loom_expression_op_is_reusable(module, cursor.op, cursor.traits) &&
           !loom_op_requires_source_context(module, cursor.op)) {
-        const uint32_t hash =
-            loom_expression_hash(module, cursor.op, &hash_cache);
         const loom_expression_lookup_flags_t flags =
             iree_any_bit_set(cursor.traits, LOOM_TRAIT_PURE)
                 ? 0
                 : LOOM_EXPRESSION_LOOKUP_FLAG_STATEFUL;
-        const loom_expression_probe_t probe =
-            loom_expression_scope_probe(&cursor, hash, flags);
-        loom_expression_entry_t* existing = probe.entry;
-        if (existing && existing->metadata >= minimum_epoch) {
-          status = loom_expression_replace(&cursor, cursor.op, existing->op);
-          if (iree_status_is_ok(status)) {
-            eliminated = true;
-            loom_pass_mark_changed(pass);
-            ++statistics->expressions_eliminated;
-          }
-        } else {
-          loom_expression_scope_insert(&cursor, probe,
-                                       (loom_expression_entry_t){
-                                           .op = cursor.op,
-                                           .hash = hash,
-                                           .metadata = cursor.epoch,
-                                       });
+        status = loom_expression_scope_reuse_or_record(
+            &cursor, &hash_cache, flags, minimum_epoch, &eliminated);
+        if (iree_status_is_ok(status) && eliminated) {
+          loom_pass_mark_changed(pass);
+          ++statistics->expressions_eliminated;
         }
       }
       if (!eliminated && iree_status_is_ok(status) &&

@@ -45,6 +45,8 @@ typedef struct PipelineRunCounts {
   int preparatory_target_inlining_ordinal = 0;
   // Required source inlining after execution realization adds new helpers.
   int execution_target_inlining_ordinal = 0;
+  // Repricing of source calls after boundary refinement changes the graph.
+  int refined_target_inlining_ordinal = 0;
   // Obsolete helper cleanup after physical-entry call reprojection.
   int execution_cleanup_ordinal = 0;
   // Lexical pass-run ordinal of deferred source call completion.
@@ -242,7 +244,10 @@ iree_status_t InspectPipelineRun(void* user_data, loom_op_t* op,
           count_context->current_run_ordinal;
     }
     if (iree_string_view_equal(stage, IREE_SV("prepare"))) {
-      if (counts->preparatory_target_inlining_ordinal == 0) {
+      if (counts->boundary_refinement != 0) {
+        counts->refined_target_inlining_ordinal =
+            count_context->current_run_ordinal;
+      } else if (counts->preparatory_target_inlining_ordinal == 0) {
         counts->preparatory_target_inlining_ordinal =
             count_context->current_run_ordinal;
       } else {
@@ -475,6 +480,8 @@ TEST_F(TargetPipelineTest, ZeroChecksStillMaterializesAuthoredAssertions) {
   EXPECT_LT(counts.boundary_cleanup_ordinal,
             counts.target_callgraph_specialization_ordinals[6]);
   EXPECT_LT(counts.target_callgraph_specialization_ordinals[6],
+            counts.refined_target_inlining_ordinal);
+  EXPECT_LT(counts.refined_target_inlining_ordinal,
             counts.first_target_legalization_ordinal);
   EXPECT_EQ(counts.view_transport_decomposition, 1);
   EXPECT_LT(counts.worker_outlining_ordinals[1],

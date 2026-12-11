@@ -413,9 +413,10 @@ func.def @retained_rodata(%input: buffer, %output: buffer) {
   %shift = scalar.constant 17 : i32
   scf.for %i = [%c0 to %c64 step %c1] {
     %seed = view.load %source[%i] : view<64xi32> -> i32
-    %value = func.call @retained_rodata_word(%seed) : (i32) -> (i32)
+    %value = func.call readonly @retained_rodata_word(%seed) : (i32) -> (i32)
     view.store %value, %destination[%i] : i32, view<128xi32>
-    %shifted = scalar.addi %seed, %shift : i32
+    %again = func.call readonly @retained_rodata_word(%seed) : (i32) -> (i32)
+    %shifted = scalar.addi %again, %shift : i32
     %bounded = scalar.andi %shifted, %mask : i32
     %position = index.cast %bounded : i32 to index
     %own_value = view.load %words[%position] : view<64xi32> -> i32
@@ -442,7 +443,7 @@ func.def @retained_rodata_oracle(%input: buffer, %output: buffer) {
     %product = scalar.muli %bounded, %multiplier : i32
     %value = scalar.addi %product, %bias : i32
     view.store %value, %destination[%i] : i32, view<128xi32>
-    %shifted = scalar.addi %seed, %shift : i32
+    %shifted = scalar.addi %value, %shift : i32
     %own_index = scalar.andi %shifted, %mask : i32
     %own_product = scalar.muli %own_index, %multiplier : i32
     %own_value = scalar.addi %own_product, %bias : i32

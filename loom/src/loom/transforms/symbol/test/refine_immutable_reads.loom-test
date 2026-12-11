@@ -1,0 +1,115 @@
+// RUN: pass refine-boundaries{mode=encodings}
+// Both arms supply constant storage, even though the joined buffer has no
+// single SSA root. The read-only result survives a store in the caller of a
+// wrapper. Only the entry call dominates the join.
+global.rodata.decl @words
+
+func.def @read(%slot: index, %use_named: i1) -> (i32) {
+  %named = global.load @words : buffer
+  %local = buffer.constant bytes("0100000002000000") : buffer
+  %table = scf.select %use_named, %named, %local : buffer
+  %origin = index.constant 0 : offset
+  %view = buffer.view %table[%origin] : buffer -> view<2xi32>
+  %value = view.load %view[%slot] : view<2xi32> -> i32
+  func.return %value : i32
+}
+
+func.def @lookup(%slot: index, %use_named: i1) -> (i32) {
+  %word = func.call readonly @read(%slot, %use_named) : (index, i1) -> (i32)
+  func.return %word : i32
+}
+
+func.def public @caller(%slot: index, %other: index, %choose: i1, %output: view<2xi32>) -> (i32, i32) {
+  %before = func.call readonly @lookup(%slot, %choose) : (index, i1) -> (i32)
+  cfg.cond_br %choose, ^left, ^right
+^left:
+  %left = func.call readonly @lookup(%other, %choose) : (index, i1) -> (i32)
+  view.store %left, %output[0] : i32, view<2xi32>
+  cfg.br ^join
+^right:
+  %right = func.call readonly @lookup(%other, %choose) : (index, i1) -> (i32)
+  view.store %right, %output[1] : i32, view<2xi32>
+  cfg.br ^join
+^join:
+  %after = func.call readonly @lookup(%slot, %choose) : (index, i1) -> (i32)
+  %other_word = func.call readonly @lookup(%other, %choose) : (index, i1) -> (i32)
+  %sum = scalar.addi %before, %after : i32
+  func.return %sum, %other_word : i32, i32
+}
+
+// ----
+global.rodata.decl @words
+
+func.def @read(%slot: index, %use_named: i1) -> (i32) {
+  %named = global.load @words : buffer
+  %local = buffer.constant bytes("0100000002000000") : buffer
+  %table = scf.select %use_named, %named, %local : buffer
+  %origin = index.constant 0 : offset
+  %view = buffer.view %table[%origin] : buffer -> view<2xi32>
+  %value = view.load %view[%slot] : view<2xi32> -> i32
+  func.return %value : i32
+}
+
+func.def @lookup(%slot: index, %use_named: i1) -> (i32) {
+  %word = func.call readonly @read(%slot, %use_named) : (index, i1) -> (i32)
+  func.return %word : i32
+}
+
+func.def public @caller(%slot: index, %other: index, %choose: i1, %output: view<2xi32>) -> (i32, i32) {
+  %before = func.call readonly @lookup(%slot, %choose) : (index, i1) -> (i32)
+  cfg.cond_br %choose, ^left, ^right
+^left:
+  %left = func.call readonly @lookup(%other, %choose) : (index, i1) -> (i32)
+  view.store %left, %output[0] : i32, view<2xi32>
+  cfg.br ^join
+^right:
+  %right = func.call readonly @lookup(%other, %choose) : (index, i1) -> (i32)
+  view.store %right, %output[1] : i32, view<2xi32>
+  cfg.br ^join
+^join:
+  %other_word = func.call readonly @lookup(%other, %choose) : (index, i1) -> (i32)
+  %sum = scalar.addi %before, %before : i32
+  func.return %sum, %other_word : i32, i32
+}
+
+// ====
+
+// RUN: pass refine-boundaries{mode=encodings}
+
+// The caller replaces the very element loaded by @read. A bodyless
+// declaration can also observe that store through an alias.
+func.decl readonly @external(%view: view<2xi32>) -> (i32)
+
+func.def public @read(%view: view<2xi32>, %slot: index) -> (i32) {
+  %word = view.load %view[%slot] : view<2xi32> -> i32
+  func.return %word : i32
+}
+
+func.def public @caller(%view: view<2xi32>, %slot: index, %new: i32) -> (i32, i32, i32, i32) {
+  %left = func.call readonly @read(%view, %slot) : (view<2xi32>, index) -> (i32)
+  %external_left = func.call readonly @external(%view) : (view<2xi32>) -> (i32)
+  view.store %new, %view[%slot] : i32, view<2xi32>
+  %right = func.call readonly @read(%view, %slot) : (view<2xi32>, index) -> (i32)
+  %external_right = func.call readonly @external(%view) : (view<2xi32>) -> (i32)
+  func.return %left, %right, %external_left, %external_right : i32, i32, i32, i32
+}
+
+// ====
+
+// RUN: pass refine-boundaries{mode=encodings}
+
+// A value-global load reads a writable slot. Its result can change even when
+// that result is just a scalar and no reference crosses the call boundary.
+global.variable @slot : i32
+
+func.def @current() -> (i32) {
+  %value = global.load @slot : i32
+  func.return %value : i32
+}
+
+func.def public @replace(%new: i32) -> (i32, i32) {
+  %before = func.call readonly @current() : () -> (i32)
+  global.store %new, @slot : i32
+  %after = func.call readonly @current() : () -> (i32)
+  func.return %before, %after : i32, i32
+}

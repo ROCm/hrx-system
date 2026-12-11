@@ -169,6 +169,15 @@ void loom_expression_scope_insert(const loom_expression_cursor_t* cursor,
                                   loom_expression_probe_t probe,
                                   loom_expression_entry_t entry);
 
+// Reuses an equivalent dominating source expression at or after
+// |minimum_epoch|, or records the current operation at its epoch. The caller
+// establishes that both the operation and its results can be shared under
+// |flags|.
+iree_status_t loom_expression_scope_reuse_or_record(
+    const loom_expression_cursor_t* cursor, loom_expression_hash_cache_t* cache,
+    loom_expression_lookup_flags_t flags, uint32_t minimum_epoch,
+    bool* out_eliminated);
+
 // Records the current FactIdentity operation as the preferred representative
 // of each corresponding operand within the current dominance scope. Storage is
 // allocated lazily on the first recorded identity; walks without fact

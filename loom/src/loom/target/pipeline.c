@@ -917,6 +917,10 @@ static iree_status_t loom_target_pipeline_build_finalize_refined_callgraph(
       loom_target_pipeline_build_run(builder, IREE_SV("symbol-dce")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("specialize-target-callgraph")));
+  // Refinement can leave one call to a formerly shared body. Reprice those
+  // calls while the source representation and caller facts remain available.
+  IREE_RETURN_IF_ERROR(
+      loom_target_pipeline_build_inline_callables(builder, IREE_SV("prepare")));
   // Exact boundary facts become body constants. Remove newly unreachable
   // branches and their edge assumptions before target legalization checks
   // those assumptions against the refined facts.

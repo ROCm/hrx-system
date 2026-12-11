@@ -109,17 +109,8 @@ static iree_status_t loom_refine_boundaries_specialize_call_boundary_types(
          loom_type_is_view(specialized_type))) {
       const loom_value_facts_t value_facts =
           loom_value_fact_table_lookup(facts, operands.values[i]);
-      loom_value_fact_memory_space_t space =
-          LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN;
-      loom_value_fact_buffer_reference_t buffer_reference;
-      loom_value_fact_view_reference_t view_reference;
-      if (loom_value_facts_query_buffer_reference(&facts->context, value_facts,
-                                                  &buffer_reference)) {
-        space = buffer_reference.memory_space;
-      } else if (loom_value_facts_query_view_reference(
-                     &facts->context, value_facts, &view_reference)) {
-        space = view_reference.memory_space;
-      }
+      const loom_value_fact_memory_space_t space =
+          loom_value_facts_reference_memory_space(&facts->context, value_facts);
       if (space != LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) {
         if (*out_argument_memory_spaces == NULL) {
           IREE_RETURN_IF_ERROR(iree_arena_allocate_array(

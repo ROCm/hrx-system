@@ -31,6 +31,15 @@ typedef struct loom_refine_boundaries_argument_projection_t {
   loom_block_t* entry_block;
 } loom_refine_boundaries_argument_projection_t;
 
+// Only local callees of pure or read-only calls need a read-dependence proof.
+// A pending summary stays unavailable, including within recursive SCCs.
+enum loom_boundary_read_stability_e {
+  LOOM_BOUNDARY_READ_STABILITY_UNKNOWN = 0,
+  LOOM_BOUNDARY_READ_STABILITY_PENDING,
+  LOOM_BOUNDARY_READ_STABILITY_INVARIANT,
+};
+typedef uint8_t loom_boundary_read_stability_t;
+
 // One function's signature and per-round return summaries.
 typedef struct loom_refine_boundaries_function_t {
   // Function-like wrapper for the bodyful definition.
@@ -69,6 +78,12 @@ typedef struct loom_refine_boundaries_function_t {
   // True after every return fact and forwarding summary has been collected in
   // the current round. Recursive calls cannot consume a partial summary.
   bool has_return_facts;
+
+  // Whether the body's results depend only on SSA inputs and immutable bytes.
+  loom_boundary_read_stability_t read_stability;
+
+  // Number of read-only call sites with invariant callees in this function.
+  uint32_t invariant_read_call_count;
 
   // Joined return facts for each result slot in the current round. Extension
   // IDs are owned by the next boundary fact table for that round.

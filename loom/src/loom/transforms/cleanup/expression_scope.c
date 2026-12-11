@@ -1043,3 +1043,26 @@ iree_status_t loom_expression_replace(const loom_expression_cursor_t* cursor,
   }
   return status;
 }
+
+iree_status_t loom_expression_scope_reuse_or_record(
+    const loom_expression_cursor_t* cursor, loom_expression_hash_cache_t* cache,
+    loom_expression_lookup_flags_t flags, uint32_t minimum_epoch,
+    bool* out_eliminated) {
+  const uint32_t hash = loom_expression_hash(cursor->module, cursor->op, cache);
+  const loom_expression_probe_t probe =
+      loom_expression_scope_probe(cursor, hash, flags);
+  *out_eliminated = false;
+  if (probe.entry && probe.entry->metadata >= minimum_epoch) {
+    IREE_RETURN_IF_ERROR(
+        loom_expression_replace(cursor, cursor->op, probe.entry->op));
+    *out_eliminated = true;
+    return iree_ok_status();
+  }
+  loom_expression_scope_insert(cursor, probe,
+                               (loom_expression_entry_t){
+                                   .op = cursor->op,
+                                   .hash = hash,
+                                   .metadata = cursor->epoch,
+                               });
+  return iree_ok_status();
+}

@@ -32,6 +32,7 @@
 #include "loom/transforms/cleanup/pass_environment.h"
 #include "loom/transforms/symbol/boundary_graph.h"
 #include "loom/transforms/symbol/boundary_pruning.h"
+#include "loom/transforms/symbol/boundary_reads.h"
 #include "loom/transforms/symbol/boundary_specialization.h"
 #include "loom/util/fact_table.h"
 #include "loom/util/predicate_facts.h"
@@ -65,6 +66,8 @@
   V(statistics_type, boundary_signature_types_refined,                       \
     "boundary-signature-types-refined",                                      \
     "Number of internal boundary value types refined.")                      \
+  V(statistics_type, calls_eliminated, "invariant-calls-eliminated",         \
+    "Number of redundant calls reading only invariant storage removed.")     \
   V(statistics_type, boundary_specializations_created,                       \
     "boundary-specializations-created",                                      \
     "Number of private function specializations created.")
@@ -1362,22 +1365,40 @@ static iree_status_t loom_refine_boundaries_collect_return_forwarding(
 
 static iree_status_t loom_refine_boundaries_collect_call(
     loom_refine_boundaries_collect_t* collect, loom_op_t* op) {
+  loom_refine_boundaries_function_t* caller = collect->current_function;
   loom_symbol_ref_t callee = loom_symbol_ref_null();
   loom_value_slice_t operands = {0};
   loom_value_slice_t results = {0};
-  if (!loom_refine_boundaries_read_call(collect->graph->module, op, NULL,
+  loom_call_like_t call;
+  if (!loom_refine_boundaries_read_call(collect->graph->module, op, &call,
                                         &callee, &operands, &results)) {
+    if (caller->read_stability == LOOM_BOUNDARY_READ_STABILITY_PENDING &&
+        !loom_boundary_reads_are_invariant(collect->graph->module,
+                                           collect->function_facts, op)) {
+      caller->read_stability = LOOM_BOUNDARY_READ_STABILITY_UNKNOWN;
+    }
     return iree_ok_status();
   }
 
   iree_host_size_t callee_node = IREE_HOST_SIZE_MAX;
   if (!loom_refine_boundaries_callee_node(collect->graph, callee,
                                           &callee_node)) {
+    caller->read_stability = LOOM_BOUNDARY_READ_STABILITY_UNKNOWN;
     return iree_ok_status();
   }
 
   loom_refine_boundaries_function_t* callee_info =
       &collect->graph->functions[callee_node];
+  if (callee_info->read_stability == LOOM_BOUNDARY_READ_STABILITY_INVARIANT &&
+      loom_call_like_is_direct_semantic(call) &&
+      !loom_traits_has_side_effects(op->traits) &&
+      !loom_traits_may_create_resources(op->traits) &&
+      !loom_op_requires_source_context(collect->graph->module, op)) {
+    caller->invariant_read_call_count +=
+        iree_any_bit_set(op->traits, LOOM_TRAIT_READS_MEMORY);
+  } else {
+    caller->read_stability = LOOM_BOUNDARY_READ_STABILITY_UNKNOWN;
+  }
   IREE_RETURN_IF_ERROR(loom_refine_boundaries_collect_argument_equality(
       collect, callee_info, operands));
   if (callee_info->can_refine_argument_facts) {
@@ -1501,6 +1522,9 @@ static iree_status_t loom_refine_boundaries_collect_function(
         &collect, function_info->function.op, function_info,
         function_info->argument_ids, function_info->argument_count, results,
         function_info->result_count));
+  }
+  if (function_info->read_stability == LOOM_BOUNDARY_READ_STABILITY_PENDING) {
+    function_info->read_stability = LOOM_BOUNDARY_READ_STABILITY_INVARIANT;
   }
   function_info->has_return_facts = true;
   return iree_ok_status();
@@ -2066,6 +2090,12 @@ iree_status_t loom_refine_boundaries_run_with_options(
           statistics->boundary_results_pruned += pruned_result_count;
         }
         continue;
+      }
+      int64_t eliminated = 0;
+      status = loom_boundary_reads_reuse_calls(&graph, &eliminated);
+      if (eliminated > 0) {
+        statistics->calls_eliminated += eliminated;
+        loom_pass_mark_changed(pass);
       }
       converged = true;
       break;
