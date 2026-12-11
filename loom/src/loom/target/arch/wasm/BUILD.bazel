@@ -123,6 +123,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/wasm/descriptors",
         "//loom/src/loom/target/arch/wasm/descriptors:low_registry",
         "//loom/src/loom/target/arch/wasm/lower",
+        "//loom/src/loom/target/arch/wasm/lower:vector_carrier",
         "//loom/src/loom/target/arch/wasm/ops",
         "//loom/src/loom/target/arch/wasm/records:target_records",
         "//loom/src/loom/transforms/vector:packet_legalization",

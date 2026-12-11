@@ -16,6 +16,7 @@
 #include "loom/target/arch/wasm/legalization_memory.h"
 #include "loom/target/arch/wasm/low_verify.h"
 #include "loom/target/arch/wasm/lower/lower.h"
+#include "loom/target/arch/wasm/lower/vector_carrier.h"
 #include "loom/target/arch/wasm/math_policy.h"
 #include "loom/target/arch/wasm/ops/ops.h"
 #include "loom/target/arch/wasm/ops/registry.h"
@@ -176,12 +177,13 @@ static iree_status_t loom_wasm_legalize_vector_load(
   return iree_ok_status();
 }
 
-static iree_status_t loom_wasm_store_value_can_remain_packed(
-    loom_target_legalization_context_t* context, const loom_op_t* store_op,
+// Block arguments already carry the value. Other operands can stay packed
+// when their defining operation has a native lowering.
+static iree_status_t loom_wasm_value_can_remain_packed(
+    loom_target_legalization_context_t* context, loom_value_id_t value_id,
     bool* out_can_remain_packed) {
   *out_can_remain_packed = false;
-  const loom_value_t* value =
-      loom_module_value(context->module, loom_vector_store_value(store_op));
+  const loom_value_t* value = loom_module_value(context->module, value_id);
   if (loom_value_is_block_arg(value)) {
     *out_can_remain_packed = true;
     return iree_ok_status();
@@ -217,8 +219,8 @@ static iree_status_t loom_wasm_legalize_vector_store(
       loom_wasm_vector_type_payload_bit_count(value_type);
   if (payload_bit_count != 0 && payload_bit_count < 128u) {
     bool can_remain_packed = false;
-    IREE_RETURN_IF_ERROR(loom_wasm_store_value_can_remain_packed(
-        context, op, &can_remain_packed));
+    IREE_RETURN_IF_ERROR(loom_wasm_value_can_remain_packed(
+        context, loom_vector_store_value(op), &can_remain_packed));
     if (can_remain_packed) {
       IREE_RETURN_IF_ERROR(
           loom_wasm_partial_vector_memory_rewrite_op(context, op, &rewritten));
@@ -263,12 +265,32 @@ static iree_status_t loom_wasm_legalize_vector_extract(
   };
   const loom_type_t result_type =
       loom_module_value_type(context->module, loom_vector_extract_result(op));
-  if (!loom_type_is_vector(result_type)) {
-    return iree_ok_status();
-  }
+  const bool native = context->contract_query_result->outcome ==
+                      LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   bool rewritten = false;
-  IREE_RETURN_IF_ERROR(
-      loom_vector_static_shape_rewrite_op(context, op, &rewritten));
+  if (!native && loom_type_is_vector(result_type)) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_static_shape_rewrite_op(context, op, &rewritten));
+  } else if (native && loom_type_is_scalar(result_type) &&
+             context->mode == LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
+             context->policy == LOOM_TARGET_LEGALIZATION_POLICY_PREFER_NATIVE) {
+    const loom_value_id_t source = loom_vector_extract_source(op);
+    const loom_type_t source_type =
+        loom_module_value_type(context->module, source);
+    if (loom_wasm_vector_carrier_for_type(source_type).packet_count <= 1) {
+      return iree_ok_status();
+    }
+    // A tuple lane has a native instruction only if its producer can supply
+    // the tuple. Otherwise project the lane at the source, preserving load
+    // capture and dynamic insertion before selecting registers.
+    bool can_remain_packed = false;
+    IREE_RETURN_IF_ERROR(
+        loom_wasm_value_can_remain_packed(context, source, &can_remain_packed));
+    if (!can_remain_packed) {
+      IREE_RETURN_IF_ERROR(loom_vector_extract_to_scalar_rewrite_op(
+          context->pass, context->rewriter, op, &rewritten));
+    }
+  }
   if (rewritten) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   }
@@ -446,6 +468,7 @@ static const loom_target_legalizer_rule_t kLoomWasmLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_EXTRACT,
+        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
         .legalize = loom_wasm_legalize_vector_extract,
     },
     {
