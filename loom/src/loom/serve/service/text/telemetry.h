@@ -10,6 +10,7 @@
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/service/text/epoch.h"
 #include "loom/serve/service/text/heartbeat.h"
+#include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/session.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/record.h"
@@ -80,6 +81,13 @@ void loom_serve_text_telemetry_fail(loom_serve_text_telemetry_t* telemetry,
 void loom_serve_text_telemetry_request_end(
     loom_serve_text_telemetry_t* telemetry, loom_serve_text_session_t* session,
     loom_service_telemetry_outcome_t outcome);
+
+// Publishes the ring's fault words for one completed sharded request. The
+// caller publishes only a set record, so a healthy ring costs the stream
+// nothing.
+void loom_serve_text_telemetry_shard_fault(
+    loom_serve_text_telemetry_t* telemetry, uint64_t request,
+    const loom_serve_text_shard_faults_t* faults);
 
 // Publishes final session totals and clears its logical identity/accounting.
 // No row or request storage is reached or changed.

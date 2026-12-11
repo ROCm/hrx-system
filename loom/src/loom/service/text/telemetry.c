@@ -247,6 +247,38 @@ static iree_status_t loom_service_text_trim_fields(
   return sink.emit(sink.self, IREE_ARRAYSIZE(fields), fields);
 }
 
+static iree_status_t loom_service_text_shard_fault_fields(
+    const loom_runtime_telemetry_record_t* record,
+    loom_runtime_telemetry_field_sink_t sink) {
+  loom_service_text_shard_fault_record_t value;
+  static_assert(sizeof(value) <= sizeof(record->data), "record capacity");
+  memcpy(&value, record->data.words, sizeof(value));
+  static const char* const slot_names[LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS] = {
+      "0", "1", "2", "3", "4", "5", "6", "7"};
+  const iree_host_size_t count =
+      value.slots < LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS
+          ? (iree_host_size_t)value.slots
+          : LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS;
+  loom_runtime_telemetry_field_t words[LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS][2];
+  loom_runtime_telemetry_field_t slots[LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS];
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    words[i][0] =
+        loom_runtime_telemetry_field_uint64("sticky", value.sticky[i]);
+    words[i][1] = loom_runtime_telemetry_field_uint64("step", value.step[i]);
+    slots[i] = loom_runtime_telemetry_field_object(
+        slot_names[i], IREE_ARRAYSIZE(words[i]), words[i]);
+  }
+  const loom_runtime_telemetry_field_t fields[] = {
+      loom_runtime_telemetry_field_uint64("shards", value.shards),
+      loom_runtime_telemetry_field_uint64("shard", value.shard),
+      loom_runtime_telemetry_field_object("slots", count, slots),
+  };
+  return sink.emit(sink.self, IREE_ARRAYSIZE(fields), fields);
+}
+
+const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_SHARD_FAULT = {
+    "shard_fault", loom_service_text_shard_fault_fields};
+
 const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_PREPARED = {
     "prepared", loom_service_text_admission_fields};
 const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_ADMIT = {

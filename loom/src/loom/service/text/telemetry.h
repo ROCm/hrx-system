@@ -183,6 +183,23 @@ typedef struct loom_service_text_prefix_record_t {
   uint64_t endpoints;
 } loom_service_text_prefix_record_t;
 
+// Ring slots a fault record carries. The payload is a fixed extent, so a
+// wider exchange reports its first slots.
+enum { LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS = 8 };
+
+typedef struct loom_service_text_shard_fault_record_t {
+  // Ring size this residency computes one shard of.
+  uint64_t shards;
+  // Slot this residency publishes its own ordering words in.
+  uint64_t shard;
+  // Reported slots.
+  uint64_t slots;
+  // Each slot's sticky fault code, retained by the ring across later steps.
+  uint32_t sticky[LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS];
+  // Each slot's fault flag for the last step that card ran.
+  uint32_t step[LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS];
+} loom_service_text_shard_fault_record_t;
+
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_PREPARED;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_ADMIT;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_REQUEST_STATS;
@@ -197,6 +214,7 @@ extern const loom_runtime_telemetry_event_t
     LOOM_SERVICE_TEXT_CHECKPOINT_RELEASE;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_TRIM;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_PREFIX_CAPTURE;
+extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_SHARD_FAULT;
 
 // Copies a statically sized payload into the fixed record. Each schema's size
 // is checked where it is defined, not revalidated on the publication hot path.
