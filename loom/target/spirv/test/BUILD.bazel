@@ -60,6 +60,8 @@ loom_test(
     workloads = {
         "four_words": {"config": {"bfloat_word.lanes": "8"}},
         "one_word": {"config": {"bfloat_word.lanes": "2"}},
+        "sixteen_words": {"config": {"bfloat_word.lanes": "32"}},
+        "thirty_two_words": {"config": {"bfloat_word.lanes": "64"}},
     },
 )
 

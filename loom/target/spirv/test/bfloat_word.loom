@@ -1,6 +1,6 @@
 // Each invocation owns complete words in a tight buffer. The same program
-// exercises a single word and a row wider than a SPIR-V vector register.
-config.decl @bfloat_word.lanes : %value: index where [range(%value, 2, 16), power_of_two(%value)]
+// exercises a single word, rows of register-sized packets, and scalarized math.
+config.decl @bfloat_word.lanes : %value: index where [range(%value, 2, 64), power_of_two(%value)]
 
 kernel.def @word_snapshot() {
   %lanes = config.get @bfloat_word.lanes : index
