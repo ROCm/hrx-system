@@ -1991,6 +1991,7 @@ AIE2P_CORE_DESCRIPTOR_SET = DescriptorSet(
     c_table_prefix="Aie2pCore",
     c_enum_prefix="AIE2P_CORE",
     generator_version=1,
+    requires_function_data_layout=True,
     reg_classes=_reg_classes(),
     register_parts=descriptor_specs._REGISTER_PARTS,
     physical_registers=_physical_registers(),

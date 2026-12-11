@@ -2796,6 +2796,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
     c_enum_prefix="TEST_LOW_CORE",
     generator_version=1,
     supports_native_scheduling=True,
+    requires_function_data_layout=True,
     supported_target_contract_keys=("test.low.alt",),
     reg_classes=(
         RegClass(

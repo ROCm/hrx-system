@@ -1628,6 +1628,9 @@ typedef enum loom_low_descriptor_set_flag_bits_e {
   // Low CSE uses this generated summary to avoid content-identity tracking for
   // targets that cannot benefit from it.
   LOOM_LOW_DESCRIPTOR_SET_FLAG_IDEMPOTENT_STATE_UPDATES = 1u << 2,
+  // The emitter needs each function's referenced data for local placement,
+  // and this descriptor set has at least one instruction that references it.
+  LOOM_LOW_DESCRIPTOR_SET_FLAG_FUNCTION_DATA_LAYOUT = 1u << 3,
 } loom_low_descriptor_set_flag_bits_t;
 typedef uint8_t loom_low_descriptor_set_flags_t;
 

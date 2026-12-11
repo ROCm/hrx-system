@@ -1466,6 +1466,8 @@ def emit_source_for_views(
             view_flags.append("LOOM_LOW_DESCRIPTOR_SET_FLAG_REQUIRES_STRUCTURED_CONTROL_FLOW")
         if any(DescriptorFlag.IDEMPOTENT_STATE_UPDATE in descriptor.flags for descriptor in view.descriptors):
             view_flags.append("LOOM_LOW_DESCRIPTOR_SET_FLAG_IDEMPOTENT_STATE_UPDATES")
+        if view_spec.requires_function_data_layout and any(DescriptorFlag.READ_ONLY_DATA_IMMEDIATES in descriptor.flags for descriptor in view.descriptors):
+            view_flags.append("LOOM_LOW_DESCRIPTOR_SET_FLAG_FUNCTION_DATA_LAYOUT")
         descriptor_table_symbol = descriptor_table_symbols[view_spec.key]
         descriptor_stable_id_table_symbol = descriptor_stable_id_table_symbols[view_spec.key]
         descriptor_view_table_symbol = descriptor_view_table_symbols[view_spec.key]

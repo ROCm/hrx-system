@@ -189,6 +189,8 @@ static iree_status_t loom_low_function_requirements_build_impl(
   const loom_op_t** resources = NULL;
   iree_host_size_t resource_capacity = 0;
   loom_low_read_only_data_builder_t read_only_data_builder = {0};
+  const bool collect_data_layout = iree_any_bit_set(
+      descriptor_set->flags, LOOM_LOW_DESCRIPTOR_SET_FLAG_FUNCTION_DATA_LAYOUT);
   loom_low_direct_callee_builder_t direct_callee_builder = {0};
   const loom_op_t** calls = NULL;
   iree_host_size_t call_capacity = 0;
@@ -260,9 +262,11 @@ static iree_status_t loom_low_function_requirements_build_impl(
         default:
           break;
       }
-      IREE_RETURN_IF_ERROR(
-          loom_low_function_requirements_collect_read_only_data(
-              module, descriptor_set, op, arena, &read_only_data_builder));
+      if (collect_data_layout) {
+        IREE_RETURN_IF_ERROR(
+            loom_low_function_requirements_collect_read_only_data(
+                module, descriptor_set, op, arena, &read_only_data_builder));
+      }
     }
   }
   out_requirements->resources = resources;

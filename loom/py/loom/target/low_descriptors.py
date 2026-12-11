@@ -876,6 +876,8 @@ class DescriptorSet:
     supports_native_scheduling: bool = False
     # Function bodies must use structured regions instead of explicit CFG.
     requires_structured_control_flow: bool = False
+    # The emitter places referenced read-only data alongside each function.
+    requires_function_data_layout: bool = False
 
     def __post_init__(self) -> None:
         descriptors_by_key: dict[str, Descriptor] = {}
