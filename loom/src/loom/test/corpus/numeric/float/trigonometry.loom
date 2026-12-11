@@ -88,6 +88,16 @@ func.def @trigonometry_oracle(%input: f64, %narrow_output: buffer, %wide_output:
   func.return
 }
 
+// At 2^26 radians, converting the input to F32 turns loses the entire phase.
+// MPFR gives the same reference for both source widths because 2^26 is exact.
+func.def @large_radian_values(%output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<6xf64>
+  %values = vector.constantf [0.42075989775848105, -0.42075989775848105, -0.90717203905228061, -0.90717203905228061, -0.46381488807574733, 0.46381488807574733] : vector<6xf64>
+  vector.store %values, %results[0] : vector<6xf64>, view<6xf64>
+  func.return
+}
+
 check.scenario @ordinary_trigonometry {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.literal value(0.375) : f64
@@ -96,6 +106,19 @@ check.scenario @ordinary_trigonometry {
     check.compare<@trigonometry_observations, @trigonometry_oracle>(%input, %narrow_output, %wide_output) : (f64, tensor<5x10xf64>, tensor<10xf64>) -> () {
       check.expect.approximate actual(%narrow_output) expected(%narrow_output) atol(0.0) rtol(1.1999999999999999e-07) nan(different) : tensor<5x10xf64>, tensor<5x10xf64>
       check.expect.approximate actual(%wide_output) expected(%wide_output) atol(0.0) rtol(2.2999999999999999e-16) nan(different) : tensor<10xf64>, tensor<10xf64>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.literal value(67108864.0) : f64
+    %narrow_output = check.generate.fill value(-99.0) : tensor<5x10xf64>
+    %wide_output = check.generate.fill value(-99.0) : tensor<10xf64>
+    %reference = check.generate.fill value(0.0) : tensor<6xf64>
+    check.generate<@large_radian_values>(%reference) : (tensor<6xf64>) -> ()
+    %single_radians = check.tensor.view %narrow_output offset(320) : tensor<5x10xf64> -> tensor<6xf64>
+    %double_radians = check.tensor.view %wide_output offset(0) : tensor<10xf64> -> tensor<6xf64>
+    check.compare<@trigonometry_observations>(%input, %narrow_output, %wide_output) : (f64, tensor<5x10xf64>, tensor<10xf64>) -> () {
+      check.expect.approximate actual(%single_radians) expected(%reference) atol(0.0) rtol(1.1999999999999999e-07) nan(different) : tensor<6xf64>, tensor<6xf64>
+      check.expect.approximate actual(%double_radians) expected(%reference) atol(0.0) rtol(2.2999999999999999e-16) nan(different) : tensor<6xf64>, tensor<6xf64>
     }
   }
   check.return
