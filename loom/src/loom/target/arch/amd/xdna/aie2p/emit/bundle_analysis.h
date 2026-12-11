@@ -50,8 +50,6 @@ typedef struct loom_aie2p_block_analysis_t {
   loom_aie_counted_loop_t hardware_loop;
   // A direct call in this block can clobber the hardware loop registers.
   bool has_call;
-  // True after hardware-loop selection removes this block's native control.
-  bool elide_control;
 } loom_aie2p_block_analysis_t;
 
 typedef struct loom_aie2p_bundle_plan_analysis_t {

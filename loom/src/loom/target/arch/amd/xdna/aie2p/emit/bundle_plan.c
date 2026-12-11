@@ -1992,31 +1992,6 @@ static bool loom_aie2p_bundle_plan_bundle_has_loop_setup_descriptor(
   return false;
 }
 
-static loom_aie2p_block_alignment_t
-loom_aie2p_bundle_plan_effective_block_alignment(
-    const loom_aie2p_bundle_plan_analysis_t* analysis,
-    iree_host_size_t block_count, uint32_t target_block_index) {
-  loom_aie2p_block_alignment_t alignment = LOOM_AIE2P_BLOCK_ALIGNMENT_NONE;
-  for (uint32_t source_block_index = 0; source_block_index < block_count;
-       ++source_block_index) {
-    const loom_aie2p_block_analysis_t* source =
-        &analysis->blocks[source_block_index];
-    if (source->elide_control) {
-      continue;
-    }
-    for (uint8_t i = 0; i < source->branches.count; ++i) {
-      if (source->branches.values[i].target_block_index != target_block_index) {
-        continue;
-      }
-      alignment =
-          iree_max(alignment, target_block_index <= source_block_index
-                                  ? LOOM_AIE2P_BLOCK_ALIGNMENT_DIRECT
-                                  : LOOM_AIE2P_BLOCK_ALIGNMENT_NOP_PREFIX);
-    }
-  }
-  return alignment;
-}
-
 static iree_status_t loom_aie2p_bundle_plan_try_append_hardware_loop_impl(
     loom_aie2p_bundle_plan_builder_t* builder,
     loom_aie2p_bundle_plan_analysis_t* analysis,
@@ -2172,8 +2147,15 @@ static iree_status_t loom_aie2p_bundle_plan_try_append_hardware_loop_impl(
           .bundle_index = (uint32_t)(setup_bundle_start + 1u),
           .target_byte_offset = loop_end_byte_offset,
       };
-  analysis->blocks[loop->header_block_index].elide_control = true;
-  body_analysis->elide_control = true;
+  // Only the continuation can lose an incoming jump. Its predecessor in
+  // layout order was the latch, which had just a backedge. Any predecessor
+  // besides the header still jumps here and keeps its alignment requirement.
+  const uint16_t continuation = loop->body_block_index + 1;
+  if (loom_cfg_graph_predecessors(&builder->frame->schedule.cfg_graph,
+                                  continuation)
+          .count == 1) {
+    analysis->blocks[continuation].alignment = LOOM_AIE2P_BLOCK_ALIGNMENT_NONE;
+  }
 
   // The fixed body's physical history also describes its final iteration,
   // relative to the continuation. Recurrence admits a following iteration,
@@ -2431,9 +2413,7 @@ static iree_status_t loom_aie2p_bundle_plan_build_impl(
       }
     }
     uint32_t block_byte_offset = (uint32_t)builder.encoded_byte_length;
-    const loom_aie2p_block_alignment_t alignment =
-        loom_aie2p_bundle_plan_effective_block_alignment(
-            &analysis, frame->schedule.block_count, block_index);
+    const loom_aie2p_block_alignment_t alignment = block_analysis->alignment;
     if (alignment != LOOM_AIE2P_BLOCK_ALIGNMENT_NONE) {
       IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_align_next_block(
           &builder,
