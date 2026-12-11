@@ -31,3 +31,16 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @wide_controls(%
   %maximum = OpExtInst.GLSL.std.450.NMax.f64 %a, %b
   return %maximum
 }
+
+// ====
+
+// RUN: with-checks emit spirv-low target=spirv:vulkan1.3+bda features=FLOAT16,INT8,FLOAT16_DENORM_PRESERVE,FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE
+
+// This profile can use the short native widening before rounding to FP8.
+func.def @round_half(%half: f16) -> (f8E4M3) {
+  %result = scalar.fptrunc %half : f16 to f8E4M3
+  func.return %result : f8E4M3
+}
+
+// ----
+CHECK: * = OpFConvert.f16.f32 %half *

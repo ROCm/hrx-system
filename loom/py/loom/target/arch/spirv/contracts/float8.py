@@ -9,11 +9,13 @@
 from loom.dialect.scalar import conversion
 from loom.target.arch.spirv.contracts.bfloat import bfloat_to_f32_emits
 from loom.target.arch.spirv.contracts.descriptor_rule import (
+    IntegerRecipe,
     descriptor_feature_guards,
     emit_descriptor_op,
     float_narrowing_descriptors,
     logical_core_descriptor,
 )
+from loom.target.arch.spirv.contracts.float_width import f16_bits_in_i32
 from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
@@ -25,6 +27,7 @@ from loom.target.contracts import (
 from loom.target.emit.float_narrowing import (
     F8E4M3_FORMAT,
     F8E5M2_FORMAT,
+    F16_SOURCE_FORMAT,
     F32_FORMAT,
     F64_FORMAT,
     BinaryFloatFormat,
@@ -32,150 +35,104 @@ from loom.target.emit.float_narrowing import (
     NarrowFloatFormat,
     NarrowFloatSubnormalRounding,
     build_float_to_narrow_float_emits,
+    build_integer_bits_to_narrow_float_emits,
 )
-
-_F8E4M3 = Scalar("f8E4M3")
-_F8E5M2 = Scalar("f8E5M2")
 
 
 def _float8_narrow_rule(
-    *,
-    source_type: Scalar,
-    source_name: str,
+    source_type: str,
     source_format: BinaryFloatFormat,
     descriptors: FloatNarrowingDescriptors,
-    integer_suffix: str,
     input_ref: ValueRef,
-    prefix_emits: tuple[EmitDescriptorOp, ...],
-    result_type: Scalar,
-    result_name: str,
-    narrow_format: NarrowFloatFormat,
+    prefix: tuple[EmitDescriptorOp, ...],
+    result_type: str,
+    result_format: NarrowFloatFormat,
 ) -> DescriptorRule:
     carrier = ValueRef.temporary("carrier")
-    emits = list(prefix_emits)
-    emits.extend(
-        build_float_to_narrow_float_emits(
+    if source_format.bit_width < descriptors.integer.integer_bit_width:
+        rounding = build_integer_bits_to_narrow_float_emits(
+            descriptors.integer, source_format, result_format, input_ref, carrier
+        )
+    else:
+        rounding = build_float_to_narrow_float_emits(
             descriptors,
             source_format,
-            narrow_format,
+            result_format,
             input_ref,
             carrier,
             subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
         )
+    convert = logical_core_descriptor(
+        f"spirv.op_s_convert.i{descriptors.integer.integer_bit_width}.i8"
     )
-    conversion_descriptor = logical_core_descriptor(
-        f"spirv.op_s_convert.{integer_suffix}.i8"
-    )
-    emits.append(
+    emits = (
+        *prefix,
+        *rounding,
         emit_descriptor_op(
-            descriptor=conversion_descriptor,
+            descriptor=convert,
             operands={"input": carrier},
             results={"dst": ValueRef.result("result")},
-        )
+        ),
     )
+    source_name = "bfloat16" if source_type == "bf16" else f"binary{source_type[1:]}"
     return DescriptorRule(
         source_op=conversion.scalar_fptrunc,
-        descriptor=conversion_descriptor,
+        descriptor=convert,
         guards=(
-            Guard.value_type("input", source_type),
-            Guard.value_type("result", result_type),
+            Guard.value_type("input", Scalar(source_type)),
+            Guard.value_type("result", Scalar(result_type)),
             *descriptor_feature_guards(*(step.descriptor for step in emits)),
         ),
-        emit=tuple(emits),
-        report_key=f"exact_{source_name}_to_{result_name}",
-    )
-
-
-def _float8_narrow_rules_for_source(
-    *,
-    source_type: Scalar,
-    source_name: str,
-    source_format: BinaryFloatFormat,
-    descriptors: FloatNarrowingDescriptors,
-    integer_suffix: str,
-    input_ref: ValueRef,
-    prefix_emits: tuple[EmitDescriptorOp, ...] = (),
-) -> tuple[DescriptorRule, ...]:
-    return tuple(
-        _float8_narrow_rule(
-            source_type=source_type,
-            source_name=source_name,
-            source_format=source_format,
-            descriptors=descriptors,
-            integer_suffix=integer_suffix,
-            input_ref=input_ref,
-            prefix_emits=prefix_emits,
-            result_type=result_type,
-            result_name=result_name,
-            narrow_format=narrow_format,
-        )
-        for result_type, result_name, narrow_format in (
-            (_F8E4M3, "f8e4m3", F8E4M3_FORMAT),
-            (_F8E5M2, "f8e5m2", F8E5M2_FORMAT),
-        )
-    )
-
-
-def _widen_to_f32_emit(source_suffix: str) -> EmitDescriptorOp:
-    descriptor = logical_core_descriptor(f"spirv.op_f_convert.{source_suffix}.f32")
-    return emit_descriptor_op(
-        descriptor=descriptor,
-        operands={"input": ValueRef.operand("input")},
-        results={"dst": ValueRef.temporary("wide_input")},
-        result_types={"dst": DescriptorResultType()},
+        emit=emits,
+        report_key=f"exact_{source_name}_to_{result_type.lower()}",
     )
 
 
 def float8_narrow_rules() -> tuple[DescriptorRule, ...]:
-    """Returns the complete scalar narrowing matrix ending in i8 carriers."""
-
+    """Rounds each source to both FP8 encodings in an integer register."""
+    input_ref = ValueRef.operand("input")
+    wide_input = ValueRef.temporary("wide_input")
     f32_descriptors = float_narrowing_descriptors("i32", "f32")
-    rules: list[DescriptorRule] = []
-    rules.extend(
-        _float8_narrow_rules_for_source(
-            source_type=Scalar("f64"),
-            source_name="binary64",
-            source_format=F64_FORMAT,
-            descriptors=float_narrowing_descriptors("i64", "f64"),
-            integer_suffix="i64",
-            input_ref=ValueRef.operand("input"),
-        )
+    f64_descriptors = float_narrowing_descriptors("i64", "f64")
+    native_widen = emit_descriptor_op(
+        descriptor=logical_core_descriptor("spirv.op_f_convert.f16.f32"),
+        operands={"input": input_ref},
+        results={"dst": wide_input},
+        result_types={"dst": DescriptorResultType()},
     )
-    rules.extend(
-        _float8_narrow_rules_for_source(
-            source_type=Scalar("f32"),
-            source_name="binary32",
-            source_format=F32_FORMAT,
-            descriptors=f32_descriptors,
-            integer_suffix="i32",
-            input_ref=ValueRef.operand("input"),
-        )
-    )
-    rules.extend(
-        _float8_narrow_rules_for_source(
-            source_type=Scalar("f16"),
-            source_name="binary16",
-            source_format=F32_FORMAT,
-            descriptors=f32_descriptors,
-            integer_suffix="i32",
-            input_ref=ValueRef.temporary("wide_input"),
-            prefix_emits=(_widen_to_f32_emit("f16"),),
-        )
-    )
-    for native_input in (True, False):
-        rules.extend(
-            _float8_narrow_rules_for_source(
-                source_type=Scalar("bf16"),
-                source_name="bfloat16",
-                source_format=F32_FORMAT,
-                descriptors=f32_descriptors,
-                integer_suffix="i32",
-                input_ref=ValueRef.temporary("wide_input"),
-                prefix_emits=bfloat_to_f32_emits(
-                    ValueRef.operand("input"),
-                    ValueRef.temporary("wide_input"),
-                    native_input=native_input,
-                ),
+    # Float16 arithmetic does not imply a subnormal-preserving OpFConvert.
+    # Packing two halves exposes the low encoding even without shader Int16.
+    packed = IntegerRecipe(32, 1)
+    half_bits = f16_bits_in_i32(packed, input_ref)
+    sources = (
+        ("f64", F64_FORMAT, f64_descriptors, input_ref, ()),
+        ("f32", F32_FORMAT, f32_descriptors, input_ref, ()),
+        ("f16", F32_FORMAT, f32_descriptors, wide_input, (native_widen,)),
+        ("f16", F16_SOURCE_FORMAT, f32_descriptors, half_bits, tuple(packed.emits)),
+        *(
+            (
+                "bf16",
+                F32_FORMAT,
+                f32_descriptors,
+                wide_input,
+                bfloat_to_f32_emits(input_ref, wide_input, native_input=native),
             )
+            for native in (True, False)
+        ),
+    )
+    return tuple(
+        _float8_narrow_rule(
+            source_type,
+            source_format,
+            descriptors,
+            value,
+            prefix,
+            result_type,
+            result_format,
         )
-    return tuple(rules)
+        for source_type, source_format, descriptors, value, prefix in sources
+        for result_type, result_format in (
+            ("f8E4M3", F8E4M3_FORMAT),
+            ("f8E5M2", F8E5M2_FORMAT),
+        )
+    )

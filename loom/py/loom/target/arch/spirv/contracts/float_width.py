@@ -147,13 +147,8 @@ def _component(
     )
 
 
-def _widening_input_bits(recipe: IntegerRecipe, source: str) -> ValueRef:
-    value = ValueRef.operand("input")
-    if source == "f32":
-        suffix = "f32" if recipe.lanes == 1 else f"v{recipe.lanes}f32"
-        return recipe.emit(
-            f"bitcast.{suffix}.{recipe.integer_suffix}", {"input": value}
-        )
+def f16_bits_in_i32(recipe: IntegerRecipe, value: ValueRef) -> ValueRef:
+    """Packs each F16 lane's encoding in the low half of an i32 lane."""
     # Float16 does not imply Int16. Duplicating each component into a 32-bit
     # word preserves its low encoding without requesting an integer feature.
     components = []
@@ -218,7 +213,14 @@ def _float_width_widen_rule(
     source = row.result_format
     destination = row.source_format
     recipe = IntegerRecipe(32, max(source_lanes, 1))
-    bits = _widening_input_bits(recipe, row.result_type)
+    input_ref = ValueRef.operand("input")
+    if source.bit_width == 16:
+        bits = f16_bits_in_i32(recipe, input_ref)
+    else:
+        suffix = "f32" if recipe.lanes == 1 else f"v{recipe.lanes}f32"
+        bits = recipe.emit(
+            f"bitcast.{suffix}.{recipe.integer_suffix}", {"input": input_ref}
+        )
     constant, binary = recipe.constant, recipe.binary
     magnitude = binary("bitwise_and", bits, constant((1 << (source.bit_width - 1)) - 1))
     sign = binary("bitwise_and", bits, constant(1 << (source.bit_width - 1)))
