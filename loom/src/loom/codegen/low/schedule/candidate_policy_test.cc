@@ -914,6 +914,34 @@ TEST_F(CandidatePolicyTest, RecoveryPrioritizesEquivalentMaterializations) {
   }
 }
 
+TEST_F(CandidatePolicyTest, ConstrainedReleaseLeavesRoomForAlignedGroup) {
+  auto pair = MakeConstrainedCandidate(0, 0);
+  pair.produced_live_units = 2;
+  pair.active_constrained_transaction_final_capacity = 4;
+  pair.pressure_risk = LOOM_LOW_SCHEDULE_PRESSURE_RISK_DEBT;
+  pair.pressure_cliff_penalty = 1;
+  pair.reaches_packing_reserve = true;
+
+  auto release = MakeCandidate(1, 1);
+  release.killed_live_units = release.killed_live_value_count = 2;
+  release.produced_live_units = release.produced_live_value_count = 1;
+  release.pressure_progress_kind =
+      LOOM_LOW_SCHEDULE_PRESSURE_PROGRESS_REDUCTION;
+  release.flags = LOOM_LOW_SCHEDULE_CANDIDATE_FLAG_HAS_CONSTRAINED_ACTIVATION;
+  const auto mode = LOOM_LOW_SCHEDULE_CANDIDATE_COMPARE_PRESSURE_RELIEF;
+  ExpectPreferred(mode, release, pair);
+
+  // If the release needs another full bank, finish the tighter transaction.
+  auto competing = release;
+  competing.pressure_risk = LOOM_LOW_SCHEDULE_PRESSURE_RISK_DEBT;
+  competing.pressure_cliff_penalty = 1;
+  ExpectPreferred(mode, pair, competing);
+
+  // An unrelated scalar reduction cannot release the pair's storage.
+  release.flags = 0;
+  ExpectPreferred(mode, pair, release);
+}
+
 TEST_F(CandidatePolicyTest, RecoveryAdvancesNeutralStorageWithoutIdleCycles) {
   const uint16_t storage_modes[] = {
       LOOM_LOW_SCHEDULE_CANDIDATE_FLAG_ADVANCES_STORAGE,

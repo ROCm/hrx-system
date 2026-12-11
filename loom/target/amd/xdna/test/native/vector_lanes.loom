@@ -187,6 +187,68 @@ check.scenario @word_rows {
   check.return
 }
 
+// Pack two streams of four-word rows and recover the old rows before the
+// first store overwrites them. Paired loads need adjacent registers even
+// while individual halves of other pairs are live.
+kernel.def @exchange_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<128xi32>
+  %dst = buffer.view %output[%origin] : buffer -> view<256xi32>
+  %left = vector.load %src[0] : view<128xi32> -> vector<64xi32>
+  %right = vector.load %src[64] : view<128xi32> -> vector<64xi32>
+  %old = vector.load %dst[0] : view<256xi32> -> vector<128xi32>
+  %a = vector.bitcast %left : vector<64xi32> to vector<16x4xi32>
+  %b = vector.bitcast %right : vector<64xi32> to vector<16x4xi32>
+  %rows = vector.bitcast %old : vector<128xi32> to vector<32x4xi32>
+  %paired = vector.interleave<0> %a, %b : vector<16x4xi32>, vector<16x4xi32> -> vector<32x4xi32>
+  %x, %y = vector.deinterleave<0> %rows : vector<32x4xi32> -> vector<16x4xi32>, vector<16x4xi32>
+  %new = vector.bitcast %paired : vector<32x4xi32> to vector<128xi32>
+  %even = vector.bitcast %x : vector<16x4xi32> to vector<64xi32>
+  %odd = vector.bitcast %y : vector<16x4xi32> to vector<64xi32>
+  vector.store %new, %dst[0] : vector<128xi32>, view<256xi32>
+  vector.store %even, %dst[128] : vector<64xi32>, view<256xi32>
+  vector.store %odd, %dst[192] : vector<64xi32>, view<256xi32>
+  kernel.return
+}
+
+func.def @ref_exchange_rows(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %tail = index.constant 512 : offset
+  %incoming = buffer.view %input[%origin] : buffer -> view<2x16x4xi32>
+  %packed = buffer.view %output[%origin] : buffer -> view<16x2x4xi32>
+  %saved = buffer.view %output[%tail] : buffer -> view<2x16x4xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %sides = index.constant 2 : index
+  %rows = index.constant 16 : index
+  %columns = index.constant 4 : index
+  scf.for %row = [%begin to %rows step %step] {
+    scf.for %side = [%begin to %sides step %step] {
+      scf.for %column = [%begin to %columns step %step] {
+        %old = view.load %packed[%row, %side, %column] : view<16x2x4xi32> -> i32
+        %new = view.load %incoming[%side, %row, %column] : view<2x16x4xi32> -> i32
+        view.store %new, %packed[%row, %side, %column] : i32, view<16x2x4xi32>
+        view.store %old, %saved[%side, %row, %column] : i32, view<2x16x4xi32>
+      }
+    }
+  }
+  func.return
+}
+
+check.scenario @exchange {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %src = check.generate.iota offset(-2000000000) step(16843009) : tensor<128xi32>
+    %dst = check.generate.iota offset(2000000000) step(-11184811) : tensor<256xi32>
+    check.compare<@exchange_rows, @ref_exchange_rows>(%src, %dst) : (tensor<128xi32>, tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%dst) expected(%dst) : tensor<256xi32>
+    }
+  }
+  check.return
+}
+
 // Reuse both halves of one F32 load, then round the joined result.
 kernel.def @butterfly() {
   %unit = index.constant 1 : index
