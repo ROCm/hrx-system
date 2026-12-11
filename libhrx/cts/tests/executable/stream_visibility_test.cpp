@@ -185,7 +185,7 @@ class StreamVisibilityTest : public HrxTestFixture {
         hrx().queue_get_family_ordinal(hrx().stream_get_queue(streams_[0]));
     hrx_queue_family_info_t family;
     REQUIRE_OK(hrx().device_query_queue_family(device_, ordinal, &family));
-    if (!family.supports_acquisition) {
+    if (family.maximum_queue_count == family.provisioned_queue_count) {
       SKIP("selected family cannot acquire an independent consumer queue");
     }
     hrx_queue_t queue = nullptr;
