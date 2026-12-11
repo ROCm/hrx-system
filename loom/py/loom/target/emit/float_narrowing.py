@@ -762,6 +762,17 @@ def build_float_to_narrow_float_emits(
     )
 
 
+def _source_subnormals_round_to_zero(
+    source_format: BinaryFloatFormat, narrow_format: NarrowFloatFormat
+) -> bool:
+    # Source subnormals lie below 2**(1 - source_bias). Compare that bound
+    # with half the least destination subnormal.
+    return (
+        source_format.exponent_bias
+        >= narrow_format.exponent_bias + narrow_format.mantissa_bits + 1
+    )
+
+
 def build_integer_bits_to_narrow_float_emits(
     descriptors: IntegerNarrowingDescriptors,
     source_format: BinaryFloatFormat,
@@ -769,13 +780,15 @@ def build_integer_bits_to_narrow_float_emits(
     input_bits_ref: ValueRef,
     result_ref: ValueRef,
     *,
-    subnormal_rounding: NarrowFloatSubnormalRounding,
     preserve_nan: bool = True,
 ) -> tuple[EmitDescriptorOp, ...]:
     """Rounds integer-carried source bits without materializing a wider float."""
 
-    if subnormal_rounding is NarrowFloatSubnormalRounding.RNE_FLOAT_ADD:
-        raise ValueError("integer-carried narrowing requires integer rounding")
+    subnormal_rounding = (
+        NarrowFloatSubnormalRounding.INTEGER
+        if _source_subnormals_round_to_zero(source_format, narrow_format)
+        else NarrowFloatSubnormalRounding.INTEGER_SOURCE_SUBNORMALS
+    )
     recipe = _ScalarRecipe(descriptors)
     return build_float_bits_to_narrow_float_with_recipe(
         recipe,
@@ -814,8 +827,7 @@ def build_float_bits_to_narrow_float_with_recipe(
         raise ValueError("source format does not fit the integer carrier")
     if (
         subnormal_rounding is NarrowFloatSubnormalRounding.INTEGER
-        and source_format.exponent_bias
-        < narrow_format.exponent_bias + narrow_format.mantissa_bits + 1
+        and not _source_subnormals_round_to_zero(source_format, narrow_format)
     ):
         raise ValueError(
             "integer subnormal rounding requires every source subnormal to "

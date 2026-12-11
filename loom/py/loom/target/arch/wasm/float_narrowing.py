@@ -346,7 +346,6 @@ def _f64_to_narrow_float_rule(
             narrow_format,
             ValueRef.temporary("input_bits"),
             ValueRef.temporary("carrier"),
-            subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
         )
     )
     wrap_descriptor = descriptor_lookup("wasm.i32.wrap_i64")
@@ -379,20 +378,12 @@ def _integer_carrier_to_float8_rule(
     narrow_format: NarrowFloatFormat,
     result_name: str,
 ) -> DescriptorRule:
-    if (
-        source_format.exponent_bias
-        >= narrow_format.exponent_bias + narrow_format.mantissa_bits + 1
-    ):
-        subnormal_rounding = NarrowFloatSubnormalRounding.INTEGER
-    else:
-        subnormal_rounding = NarrowFloatSubnormalRounding.INTEGER_SOURCE_SUBNORMALS
     emits = build_integer_bits_to_narrow_float_emits(
         descriptors,
         source_format,
         narrow_format,
         ValueRef.operand("input"),
         ValueRef.result("result"),
-        subnormal_rounding=subnormal_rounding,
     )
     return DescriptorRule(
         source_op=scalar_conversion.scalar_fptrunc,

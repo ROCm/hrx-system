@@ -11,14 +11,13 @@ from loom.target.contracts import (
     ValueRef,
 )
 from loom.target.emit.float_narrowing import (
-    F8E4M3_FORMAT,
+    F8E5M2_FORMAT,
     F16_FORMAT,
     F16_SOURCE_FORMAT,
     F64_FORMAT,
     FloatNarrowingDescriptors,
     IntegerNarrowingDescriptors,
     IntegerNarrowingImmediateForms,
-    NarrowFloatSubnormalRounding,
     build_f32_bits_to_bf16_emits,
     build_f32_to_bf16_emits,
     build_integer_bits_to_narrow_float_emits,
@@ -101,16 +100,15 @@ def _immediate_forms(*, shift: Immediate = _SHIFT) -> IntegerNarrowingImmediateF
     )
 
 
-def _f16_to_f8e4m3_emits(
+def _f16_to_f8e5m2_emits(
     descriptors: IntegerNarrowingDescriptors,
 ) -> tuple[EmitDescriptorOp, ...]:
     return build_integer_bits_to_narrow_float_emits(
         descriptors,
         F16_SOURCE_FORMAT,
-        F8E4M3_FORMAT,
+        F8E5M2_FORMAT,
         ValueRef.operand("input"),
         ValueRef.result("result"),
-        subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER_SOURCE_SUBNORMALS,
     )
 
 
@@ -125,8 +123,8 @@ def _constant_names(emits: tuple[EmitDescriptorOp, ...]) -> set[str]:
 
 
 def test_empty_immediate_forms_preserve_the_recipe() -> None:
-    baseline = _f16_to_f8e4m3_emits(_integer_descriptors())
-    empty = _f16_to_f8e4m3_emits(
+    baseline = _f16_to_f8e5m2_emits(_integer_descriptors())
+    empty = _f16_to_f8e5m2_emits(
         _integer_descriptors(immediate_forms=IntegerNarrowingImmediateForms())
     )
 
@@ -140,7 +138,6 @@ def test_immediate_folding_preserves_wide_carrier_values() -> None:
         F16_FORMAT,
         ValueRef.operand("input"),
         ValueRef.result("result"),
-        subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
     )
 
     is_nan = next(
@@ -235,8 +232,8 @@ def test_representable_f32_to_bf16_keeps_nan_handling_without_rounding() -> None
 
 
 def test_immediate_forms_fold_literals_and_preserve_live_constants() -> None:
-    baseline = _f16_to_f8e4m3_emits(_integer_descriptors())
-    folded = _f16_to_f8e4m3_emits(
+    baseline = _f16_to_f8e5m2_emits(_integer_descriptors())
+    folded = _f16_to_f8e5m2_emits(
         _integer_descriptors(immediate_forms=_immediate_forms())
     )
 
@@ -257,7 +254,7 @@ def test_out_of_range_literals_keep_the_register_form() -> None:
         bit_width=8,
         unsigned_max=3,
     )
-    emits = _f16_to_f8e4m3_emits(
+    emits = _f16_to_f8e5m2_emits(
         _integer_descriptors(immediate_forms=_immediate_forms(shift=narrow_shift))
     )
 
