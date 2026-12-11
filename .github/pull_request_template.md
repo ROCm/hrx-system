@@ -71,14 +71,24 @@ Identify missing measurements or untested paths and the claims they leave open.
 Link detailed evidence; keep CI transcripts and local setup logs out of the PR.
 See CONTRIBUTING.md#evidence-for-affected-behavior for the full contract. -->
 
+## Reviewer Notes
+
+<!-- For interacting contracts or a dependency sequence, identify the
+highest-value boundaries and commit ordering to inspect. If retained, this
+section immediately precedes the submission checklist. -->
+
+## Submission Checklist
+
+<!-- Remove items that do not apply to this PR. Applicable but unfinished items
+remain unchecked. Keep this checklist at the very end, after Reviewer Notes if
+present, with no content following it.
+
+Reviewer Notes and this checklist are procedural material. Omit both when
+preparing the merge commit message; durable design intent and evidence belong
+in the description above them. -->
+
 - [ ] All commits pass `dev.py` hooks and tests in their own trees
 - [ ] Commits are rebased on `main` (or an agreed base), with no merges
 - [ ] Description matches the current diff and commit sequence
 - [ ] Affected contracts, callers, and compatibility are explained
 - [ ] Required evidence and untested cases are documented
-
-## Reviewer Notes
-
-<!-- For interacting contracts or a dependency sequence, identify the
-highest-value boundaries and commit ordering to inspect. If retained, this is
-the final section. -->

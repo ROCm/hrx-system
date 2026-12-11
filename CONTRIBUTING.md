@@ -325,9 +325,15 @@ the reviewer needs to assess the change:
   identifies the correctness, compatibility, resource, and performance evidence
   for each affected area. Material untested cases stay explicit.
 - **Review surface.** When a change spans interacting contracts or a dependency
-  sequence, a final `Reviewer Notes` section points to the highest-value
-  boundaries and commit ordering. It is separate from design and evidence
-  sections and is the last section of the description.
+  sequence, a separate `Reviewer Notes` section points to the highest-value
+  boundaries and commit ordering. It follows the design and evidence sections,
+  immediately before the final `Submission Checklist`.
+
+Reviewer Notes and the Submission Checklist are procedural material. Omit them
+when preparing the merge commit message; durable design intent and evidence
+belong in the description above them. Inapplicable checklist items may be
+removed; applicable but unfinished items remain unchecked. The checklist is
+always the final content of the PR description.
 
 Description depth follows the complexity of the affected contracts, the number
 of interacting systems, and the impact on their callers. Public API or ABI
