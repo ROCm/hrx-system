@@ -174,16 +174,17 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @scalar_i32_carry_
 // A wrapping halfword MAC can use the same register instruction as a
 // word MAC. Its accumulator remains live for the return.
 func.def @halfword_accumulate(%a: i16, %b: i16, %acc: i16) -> (i16, i16) {
-  %sum = scalar.fmai %a, %b, %acc : i16
+  %product = scalar.muli %a, %b : i16
+  %sum = scalar.addi %product, %acc : i16
   %negative = scalar.negi %sum : i16
   func.return %negative, %acc : i16, i16
 }
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @halfword_accumulate(%a: reg<aie2p.er>, %b: reg<aie2p.er>, %acc: reg<aie2p.er>) -> (reg<aie2p.er>, reg<aie2p.er>) asm {
-  %12 = copy %acc : reg<aie2p.er> -> reg<aie2p.er>
-  %sum = mac %12, %a, %b
-  %14 = mov.short 0
-  %negative = sub %14, %sum
+  %14 = copy %acc : reg<aie2p.er> -> reg<aie2p.er>
+  %sum = mac %14, %a, %b
+  %16 = mov.short 0
+  %negative = sub %16, %sum
   return %negative, %acc
 }

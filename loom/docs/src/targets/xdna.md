@@ -112,6 +112,12 @@ acts as AND. Adding two true predicates produces false.
 %next = scf.select %update, %sum, %negative : i16
 ```
 
+Writing `%sum` as a multiply followed by an add also selects the
+native multiply-add when only the add uses the product and neither
+operation has a no-wrap flag. The instruction overwrites its
+accumulator. Loom preserves `%state` when another operation needs
+the old value.
+
 The [integer loop example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/hardware_loop.loom)
 saves each old state and carries the selected value to the next
 iteration. Its input and output occupy disjoint storage. Declaring

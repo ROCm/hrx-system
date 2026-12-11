@@ -17,7 +17,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/legalization_float.h"
 #include "loom/target/arch/amd/xdna/aie2p/legalization_table.h"
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
-#include "loom/transforms/scalar/target_legalization.h"
+#include "loom/transforms/scalar/multiply_add.h"
 #include "loom/transforms/vector/cast_packet_legalization.h"
 #include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
@@ -26,32 +26,6 @@
 #include "loom/transforms/vector/table_legalization.h"
 #include "loom/transforms/vector/target_legalization.h"
 #include "loom/transforms/vector/to_scalar.h"
-
-static bool loom_aie2p_match_scalar_multiply_add(
-    const loom_target_legalizer_entry_t* entry,
-    const loom_target_legalization_context_t* context, const loom_op_t* op) {
-  (void)entry;
-  loom_scalar_multiply_add_match_t match = {0};
-  return loom_scalar_match_multiply_add(context->module, op, &match);
-}
-
-static iree_status_t loom_aie2p_legalize_scalar_multiply_add(
-    const loom_target_legalizer_entry_t* entry,
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
-  loom_scalar_multiply_add_match_t match = {0};
-  if (!loom_scalar_match_multiply_add(context->module, op, &match)) {
-    return iree_ok_status();
-  }
-  IREE_RETURN_IF_ERROR(
-      loom_scalar_fuse_multiply_add_match(context->rewriter, &match));
-  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-  return iree_ok_status();
-}
 
 // AIE scalar-push construction wants the final lane sequence, not a complete
 // literal followed by patches. Claim a linear literal-patch chain before the
@@ -527,9 +501,9 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
         .root_kind = LOOM_OP_SCALAR_MULI,
-        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_I32,
-        .match = loom_aie2p_match_scalar_multiply_add,
-        .legalize = loom_aie2p_legalize_scalar_multiply_add,
+        .first_operand_element_types =
+            LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,
+        .legalize = loom_scalar_fuse_multiply_add,
     },
     {
         .root_kind = LOOM_OP_VECTOR_CONSTANTI,

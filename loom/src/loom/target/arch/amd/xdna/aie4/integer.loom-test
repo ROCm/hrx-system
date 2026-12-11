@@ -47,3 +47,25 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @mask(%a: re
   %toggled = xor.r %either, %mask
   return %toggled
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Only the second product belongs to its add. The first is also returned.
+func.def target(@core) @two_products(%a: i16, %b: i16, %c: i16) -> (i16, i16, i16) {
+  %ab = scalar.muli %a, %b : i16
+  %left = scalar.addi %ab, %c : i16
+  %ac = scalar.muli %a, %c : i16
+  %right = scalar.addi %b, %ac : i16
+  func.return %ab, %left, %right : i16, i16, i16
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @two_products(%a: reg<aie4.r>, %b: reg<aie4.r>, %c: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>, reg<aie4.r>) asm {
+  %ab = mul.r %a, %b
+  %left = add.r %ab, %c
+  %19 = copy %b : reg<aie4.r> -> reg<aie4.r>
+  %right = mac.r %19, %a, %c
+  return %ab, %left, %right
+}

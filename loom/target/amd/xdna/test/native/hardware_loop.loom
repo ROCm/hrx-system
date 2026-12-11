@@ -133,7 +133,8 @@ kernel.def @modular_loop() {
     %later = index.cmp uge, %i, %half : index
     %odd = index.cast %i : index to i1
     %update = scalar.addi %later, %odd : i1
-    %sum = scalar.fmai %a, %b, %state : i16
+    %product = scalar.muli %a, %b : i16
+    %sum = scalar.addi %state, %product : i16
     %negative = scalar.negi %state : i16
     %next = scf.select %update, %sum, %negative : i16
     view.store %state, %dst[%i] : i16, view<16xi16>

@@ -74,12 +74,25 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "multiply_add",
+    srcs = ["multiply_add.c"],
+    hdrs = ["multiply_add.h"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:legalization",
+    ],
+)
+
+loom_cc_library(
     name = "target_legalization",
     srcs = ["target_legalization.c"],
     hdrs = ["target_legalization.h"],
     deps = [
         ":combine_patterns",
         ":division_refinement",
+        ":multiply_add",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/scalar",
         "//loom/src/loom/ops/scf",
