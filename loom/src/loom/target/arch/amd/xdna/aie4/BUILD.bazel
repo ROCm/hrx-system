@@ -261,6 +261,7 @@ loom_cc_library(
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie:branch",
         "//loom/src/loom/target/arch/amd/xdna/aie:bundle",
         "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact",

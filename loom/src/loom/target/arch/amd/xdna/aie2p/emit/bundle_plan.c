@@ -1535,8 +1535,7 @@ static iree_status_t loom_aie2p_bundle_plan_append_terminator(
   iree_status_t status = iree_ok_status();
   for (uint8_t i = 0;
        i < block_analysis->branches.count && iree_status_is_ok(status); ++i) {
-    const loom_aie2p_block_branch_t* branch =
-        &block_analysis->branches.values[i];
+    const loom_aie_branch_t* branch = &block_analysis->branches.values[i];
     const loom_aie2p_encoded_slot_t encoded_branch =
         loom_aie2p_bundle_plan_encode_branch(
             builder, block_analysis->terminator_packet_index,

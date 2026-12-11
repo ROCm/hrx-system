@@ -76,9 +76,16 @@ _HALVES = {
 
 AIE4_ADDRESS_INDEX_BITS = _CLASSES["eDJ"].layout.register_size_bits
 
-_BANKS = {
-    "p": (32, _candidates("eP")),
+# Scalar instructions can use all 32 R registers. The vector control
+# fields address a contiguous subset of that same physical file.
+_SCALAR_BANKS = {
+    "r": (32, _candidates("eR")),
     "rv8": (32, _candidates("mRv8")),
+}
+
+_BANKS = {
+    **_SCALAR_BANKS,
+    "p": (32, _candidates("eP")),
     "x": (512, _HALVES["x"]),
     "cm": (1024, _HALVES["cm"]),
     "za": (32768, ("za",)),
@@ -188,6 +195,28 @@ _MMAC = "MMAC_i_mmac_i_X_Z_mDM_imm"
 _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
 _OPERATIONS = (
+    Operation("mov.r", "MOVA", (Register("dst", "r"),)),
+    Operation(
+        "add.r.imm",
+        "ADDM_NC_mv_add_ri",
+        (Register("dst", "r"),),
+        (Register("s0", "r"),),
+    ),
+    Operation("jump", "J_lng_jump_imm", ()),
+    Operation("jz", "JZ_lng_jumpc_imm", (), (Register("s0", "r"),)),
+    Operation("jnz", "JNZ_lng_jumpc_imm", (), (Register("s0", "r"),)),
+    *(
+        Operation(
+            f"copy.{bank}", form, (Register("dst", bank),), (Register("src", bank),)
+        )
+        for bank, form in (
+            ("r", "MOV_alu_mv_mv_mv_scl"),
+            ("dj", "MOV_alu_mv_mv_mv_scl"),
+            ("p", "MOV_alu_mv_mv_mv_scl"),
+            ("x", "VMOV_alu_mv_mv_mv_512_mv_512_x_x"),
+            ("cm", "VMOV_alu_mv_mv_mv_1024_mv_1024_cm_cm_imm_mCM_imm"),
+        )
+    ),
     Operation("mov.p", "MOVXM_lng_cg", (Register("dst", "p"),)),
     Operation("mov.rv8", "MOVA", (Register("dst", "rv8"),)),
     Operation("mov.dj", "MOVXM_lng_cg", (Register("dst", "dj"),)),
@@ -424,6 +453,7 @@ def _descriptors():
                 ),
             )
         )
+        branch = _ENCODINGS[op.form].delay_slot_count != 0
         assignment = any(d.OperandFlag.STATE_WRITE in x.flags for x in operands)
         descriptors.append(
             d.Descriptor(
@@ -433,7 +463,9 @@ def _descriptors():
                 op_kind=d.DescriptorOpKind.CONST
                 if op.results and not op.sources
                 else d.DescriptorOpKind.OP,
-                instruction_classes=()
+                instruction_classes=(d.InstructionClass.BRANCH,)
+                if branch
+                else ()
                 if effects
                 else (
                     d.InstructionClass.MATRIX
@@ -445,7 +477,15 @@ def _descriptors():
                 effects=effects,
                 flags=(d.DescriptorFlag.STATE_ASSIGNMENT,) if assignment else (),
                 immediates=immediates,
-                asm_forms=(
+                asm_surface=d.DescriptorAsmSurface.STRUCTURAL
+                if branch
+                else d.DescriptorAsmSurface.AUTHORABLE,
+                asm_surface_reason="Low block edges select branch polarity and address."
+                if branch
+                else "",
+                asm_forms=()
+                if branch
+                else (
                     d.AsmForm(
                         mnemonic=op.name,
                         results=tuple(r.field for r in op.results),
@@ -457,12 +497,18 @@ def _descriptors():
                 ),
             )
         )
-    names = [n for _, candidates in _BANKS.values() for n in candidates]
+    names = list(
+        dict.fromkeys(n for _, candidates in _BANKS.values() for n in candidates)
+    )
     # Every native pair aliases its two disjoint storage registers.
     units = [u for n in names for u in _REGISTERS[n].atomic_units]
     if len(set(units)) != len(units):
         raise ValueError("overlapping AIE4 classes need shared allocation units")
     ids = {name: i for i, name in enumerate(names)}
+    for _, candidates in _SCALAR_BANKS.values():
+        first = ids[candidates[0]]
+        if any(ids[n] != first + i for i, n in enumerate(candidates)):
+            raise ValueError("scalar subsets must be contiguous in physical ID order")
     resources = sorted({use.resource for v in classes.values() for use in v.issue_uses})
     spec = d.DescriptorSet(
         key=_KEY,
@@ -497,10 +543,19 @@ def _descriptors():
                 flags=(
                     d.RegClassFlag.PHYSICAL,
                     d.RegClassFlag.UNSPILLABLE,
+                    *(
+                        (
+                            d.RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
+                            d.RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
+                        )
+                        if bank in _SCALAR_BANKS
+                        else ()
+                    ),
                     *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank in _HALVES else ()),
                 ),
                 target_bank_id=i + 1,
-                allocatable_count=len(candidates),
+                allocatable_count=0 if bank in _SCALAR_BANKS else len(candidates),
+                physical_registers=candidates if bank in _SCALAR_BANKS else (),
             )
             for i, (bank, (width, candidates)) in enumerate(_BANKS.items())
         ),
