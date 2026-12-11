@@ -213,3 +213,38 @@ func.def @exceptional_values() -> (i1, i1, i1, i1) {
   %infinity_equal = scalar.constant true : i1
   func.return %nan_ordered, %nan_unordered_equal, %zero_equal, %infinity_equal : i1, i1, i1, i1
 }
+
+// ====
+
+// Every lane of the converted input is in [0, 255]. The thresholds give
+// opposite answers independently of the runtime lane values.
+func.def @byte_thresholds(%input: vector<2xi8>) -> (i1, i1) {
+  %x = vector.uitofp %input : vector<2xi8> to vector<2xf32>
+  %limits = vector.constantf [-1.0, 256.0] : vector<2xf32>
+  %mask = vector.cmpf olt, %x, %limits : vector<2xf32> -> vector<2xi1>
+  %first = vector.extract %mask[0] : vector<2xi1> -> i1
+  %second = vector.extract %mask[1] : vector<2xi1> -> i1
+  func.return %first, %second : i1, i1
+}
+
+// ----
+func.def @byte_thresholds(%input: vector<2xi8>) -> (i1, i1) {
+  %first = scalar.constant false : i1
+  %second = scalar.constant true : i1
+  func.return %first, %second : i1, i1
+}
+
+// ====
+
+func.def @all_bytes_fit(%input: vector<64xi8>) -> (vector<64xi1>) {
+  %x = vector.uitofp %input : vector<64xi8> to vector<64xf32>
+  %limit = vector.splatf 256.0 : vector<64xf32>
+  %mask = vector.cmpf olt, %x, %limit : vector<64xf32> -> vector<64xi1>
+  func.return %mask : vector<64xi1>
+}
+
+// ----
+func.def @all_bytes_fit(%input: vector<64xi8>) -> (vector<64xi1>) {
+  %mask = vector.splati 1 : vector<64xi1>
+  func.return %mask : vector<64xi1>
+}

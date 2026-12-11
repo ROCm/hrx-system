@@ -211,3 +211,50 @@ func.def @exceptional_values() -> (i1, i1, i1, i1) {
   %infinity_equal = scalar.constant true : i1
   func.return %nan_ordered, %nan_unordered_equal, %zero_equal, %infinity_equal : i1, i1, i1, i1
 }
+
+// ====
+
+// The largest converted byte is equal to the upper endpoint. Only the
+// non-strict comparison is determined there.
+func.def @byte_threshold(%input: i8) -> (i1, i1, i1) {
+  %x = scalar.sitofp %input : i8 to f64
+  %limit = scalar.constant 127.0 : f64
+  %below = scalar.cmpf olt, %x, %limit : f64
+  %bounded = scalar.cmpf ule, %x, %limit : f64
+  %ordered = scalar.cmpf ord, %x, %limit : f64
+  func.return %below, %bounded, %ordered : i1, i1, i1
+}
+
+// ----
+func.def @byte_threshold(%input: i8) -> (i1, i1, i1) {
+  %x = scalar.sitofp %input : i8 to f64
+  %limit = scalar.constant 127.0 : f64
+  %below = scalar.cmpf olt, %x, %limit : f64
+  %bounded = scalar.constant true : i1
+  %ordered = scalar.constant true : i1
+  func.return %below, %bounded, %ordered : i1, i1, i1
+}
+
+// ====
+
+// Both magnitudes include 32768, but only the wider input can exceed it.
+func.def @converted_magnitudes(%sample: i16, %wide_sample: i32) -> (i1, i1) {
+  %narrow = scalar.sitofp %sample : i16 to f64
+  %wide = scalar.sitofp %wide_sample : i32 to f64
+  %a = scalar.absf %narrow : f64
+  %b = scalar.absf %wide : f64
+  %limit = scalar.constant 32768.0 : f64
+  %short_range = scalar.cmpf ole, %a, %limit : f64
+  %wide_range = scalar.cmpf ole, %b, %limit : f64
+  func.return %short_range, %wide_range : i1, i1
+}
+
+// ----
+func.def @converted_magnitudes(%sample: i16, %wide_sample: i32) -> (i1, i1) {
+  %wide = scalar.sitofp %wide_sample : i32 to f64
+  %b = scalar.absf %wide : f64
+  %limit = scalar.constant 32768.0 : f64
+  %short_range = scalar.constant true : i1
+  %wide_range = scalar.cmpf ole, %b, %limit : f64
+  func.return %short_range, %wide_range : i1, i1
+}

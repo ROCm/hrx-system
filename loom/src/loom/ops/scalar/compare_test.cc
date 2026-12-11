@@ -6,7 +6,11 @@
 
 #include "loom/ops/scalar/compare.h"
 
+#include <cmath>
+#include <limits>
+
 #include "iree/testing/gtest.h"
+#include "loom/ir/float_facts.h"
 #include "loom/ops/scalar/ops.h"
 
 namespace loom {
@@ -49,6 +53,112 @@ TEST(ScalarCompareTest, IdentityPredicatesPreserveNanSemantics) {
         test.predicate, 1, 1, LOOM_SCALAR_FASTMATHFLAGS_NNAN, &result));
     EXPECT_EQ(result, test.ordered_result);
   }
+}
+
+// Independent IEEE oracle. Ordered and unordered predicates use the same
+// numerical comparison whenever both operands are numbers.
+static bool CompareFloat(uint8_t predicate, double x, double y) {
+  const bool ordered = !std::isnan(x) && !std::isnan(y);
+  switch (predicate) {
+    case LOOM_SCALAR_CMPF_PREDICATE_OEQ:
+      return ordered && x == y;
+    case LOOM_SCALAR_CMPF_PREDICATE_OGT:
+      return ordered && x > y;
+    case LOOM_SCALAR_CMPF_PREDICATE_OGE:
+      return ordered && x >= y;
+    case LOOM_SCALAR_CMPF_PREDICATE_OLT:
+      return ordered && x < y;
+    case LOOM_SCALAR_CMPF_PREDICATE_OLE:
+      return ordered && x <= y;
+    case LOOM_SCALAR_CMPF_PREDICATE_ONE:
+      return ordered && x != y;
+    case LOOM_SCALAR_CMPF_PREDICATE_ORD:
+      return ordered;
+    case LOOM_SCALAR_CMPF_PREDICATE_UEQ:
+      return !ordered || x == y;
+    case LOOM_SCALAR_CMPF_PREDICATE_UGT:
+      return !ordered || x > y;
+    case LOOM_SCALAR_CMPF_PREDICATE_UGE:
+      return !ordered || x >= y;
+    case LOOM_SCALAR_CMPF_PREDICATE_ULT:
+      return !ordered || x < y;
+    case LOOM_SCALAR_CMPF_PREDICATE_ULE:
+      return !ordered || x <= y;
+    case LOOM_SCALAR_CMPF_PREDICATE_UNE:
+      return !ordered || x != y;
+    case LOOM_SCALAR_CMPF_PREDICATE_UNO:
+      return !ordered;
+    default:
+      ADD_FAILURE() << unsigned(predicate);
+      return false;
+  }
+}
+
+TEST(ScalarCompareTest, FloatIntervalsAdmitOnlyConstantOutcomes) {
+  constexpr double infinity = std::numeric_limits<double>::infinity();
+  constexpr double values[] = {
+      -infinity, -2.0,     -1.0,
+      -0.0,      0.0,      1.0,
+      2.0,       infinity, std::numeric_limits<double>::quiet_NaN()};
+  constexpr int count = IREE_ARRAYSIZE(values);
+  const auto facts = [&](int lo, int hi) {
+    return lo == hi
+               ? loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F64, values[lo])
+               : loom_value_facts_make_float_range(LOOM_SCALAR_TYPE_F64,
+                                                   values[lo], values[hi]);
+  };
+  // Only finite intervals can have different endpoints.
+  for (int a = 0; a < count; ++a) {
+    for (int b = a; b < count; ++b) {
+      if (a != b && (!std::isfinite(values[a]) || !std::isfinite(values[b]))) {
+        break;
+      }
+      const auto lhs = facts(a, b);
+      for (int c = 0; c < count; ++c) {
+        for (int d = c; d < count; ++d) {
+          if (c != d &&
+              (!std::isfinite(values[c]) || !std::isfinite(values[d]))) {
+            break;
+          }
+          const auto rhs = facts(c, d);
+          for (uint8_t predicate = 0;
+               predicate < LOOM_SCALAR_CMPF_PREDICATE_COUNT_; ++predicate) {
+            unsigned outcomes = 0;
+            for (int x = a; x <= b; ++x) {
+              for (int y = c; y <= d; ++y) {
+                outcomes |=
+                    CompareFloat(predicate, values[x], values[y]) ? 2u : 1u;
+              }
+            }
+            bool result = false;
+            const bool proven = loom_scalar_cmpf_result_from_facts(
+                LOOM_SCALAR_TYPE_F64, predicate, &lhs, &rhs, &result);
+            SCOPED_TRACE(::testing::Message()
+                         << a << ".." << b << ", " << c << ".." << d
+                         << ", predicate " << unsigned(predicate));
+            EXPECT_EQ(proven, outcomes != 3);
+            if (proven) {
+              EXPECT_EQ(result, outcomes == 2);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(ScalarCompareTest, NativeComparisonsAllowSubnormalInputsToFlush) {
+  const auto tiny = loom_value_facts_exact_float(
+      LOOM_SCALAR_TYPE_F32, std::numeric_limits<float>::denorm_min());
+  const auto zero = loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, -0.0);
+  bool result = false;
+  EXPECT_FALSE(loom_scalar_cmpf_result_from_facts(
+      LOOM_SCALAR_TYPE_F32, LOOM_SCALAR_CMPF_PREDICATE_OGT, &tiny, &zero,
+      &result));
+  EXPECT_TRUE(loom_scalar_cmpf_result_from_facts(LOOM_SCALAR_TYPE_F32,
+                                                 LOOM_SCALAR_CMPF_PREDICATE_OGE,
+                                                 &tiny, &zero, &result));
+  EXPECT_TRUE(result);
 }
 
 TEST(ScalarCompareTest, UnsignedRangesMatchEnumeratedIntegerValues) {

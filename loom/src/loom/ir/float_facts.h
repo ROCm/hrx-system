@@ -196,8 +196,9 @@ void loom_value_facts_eval_float_turns(loom_scalar_type_t scalar_type,
                                        const loom_value_facts_t* input,
                                        loom_value_facts_t* out_facts);
 
-// Applies the exact payload-preserving sign transforms. NaN results remain
-// non-materializable because the compact fact payload cannot retain their bits.
+// Transforms floating intervals and exact values by changing only their sign.
+// An unknown sign admits either result sign. The compact facts retain no NaN
+// payload identity.
 void loom_value_facts_eval_float_negate(loom_scalar_type_t scalar_type,
                                         const loom_value_facts_t* input,
                                         loom_value_facts_t* out_facts);

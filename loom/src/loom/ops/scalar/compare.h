@@ -48,9 +48,14 @@ bool loom_scalar_cmpf_constant_result(uint8_t predicate, loom_value_id_t lhs,
                                       loom_value_id_t rhs, uint8_t fastmath,
                                       bool* out_result);
 
-// Proves a float comparison result from exact operand values.
-bool loom_scalar_cmpf_exact_result(uint8_t predicate, double lhs, double rhs,
-                                   bool* out_result);
+// Proves a floating-point predicate when every possible ordering of the
+// operands has the same result. Includes unordered operands and native
+// flushing of subnormals.
+bool loom_scalar_cmpf_result_from_facts(loom_scalar_type_t type,
+                                        uint8_t predicate,
+                                        const loom_value_facts_t* lhs,
+                                        const loom_value_facts_t* rhs,
+                                        bool* out_result);
 
 #ifdef __cplusplus
 }  // extern "C"
