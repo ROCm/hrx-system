@@ -951,10 +951,8 @@ TEST_P(LegacyHalfConversionTest,
         }
       }
     }
-    // Scalar carriers, a partial/native register, and multiple native packets
-    // exercise the device-selected execution paths. Exact lowering goldens and
-    // contract-family tests cover the individual native packet widths.
-    for (int lanes : {1, 4, 32}) {
+    // Include an odd tail as well as scalar, native, and multi-packet shapes.
+    for (int lanes : {1, 3, 4, 32}) {
       SCOPED_TRACE(std::string(conversion.input) + " -> " + conversion.output +
                    " lanes=" + std::to_string(lanes));
       const auto value_type = [lanes](const char* element) {
@@ -1016,13 +1014,6 @@ TEST_P(LegacyHalfConversionTest,
           compiler.get(), workspace.get(), nullptr, module.get(),
           &compile_options, loomc_allocator_system(), &compile_result));
       ResultPtr result(compile_result);
-      if (!avx512 && !f16c && !narrow) {
-        ASSERT_FALSE(loomc_result_succeeded(result.get()));
-        ASSERT_GT(loomc_result_diagnostic_count(result.get()), 0u);
-        EXPECT_EQ(ToString(loomc_result_diagnostic_at(result.get(), 0)->code),
-                  "TARGET/046");
-        continue;
-      }
       if (!loomc_result_succeeded(result.get())) {
         for (loomc_host_size_t i = 0;
              i < loomc_result_diagnostic_count(result.get()); ++i) {
