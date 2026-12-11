@@ -181,9 +181,9 @@ loom_service_request_snapshot_t loom_serve_text_session_request_snapshot(
                  .processed_tokens = session->request.input.offset}};
 }
 
-static loom_serve_text_chat_response_t loom_serve_text_response_metadata(
+static loom_serve_text_response_t loom_serve_text_response_metadata(
     const loom_serve_text_session_t* session, iree_string_view_t model_name) {
-  return (loom_serve_text_chat_response_t){
+  return (loom_serve_text_response_t){
       .model_name = model_name,
       .request_id = session->lifetime.serial,
       .created_unix_seconds = session->request.created_unix_seconds,
@@ -235,7 +235,7 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
   IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_initialize(
       tokenizer, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
       session->decoder_storage, &session->decoder));
-  const loom_serve_text_chat_response_t response =
+  const loom_serve_text_response_t response =
       loom_serve_text_response_metadata(session, model_name);
   iree_status_t status = session->request.consumer.vtable->begin(
       session->request.consumer.self, &response);
@@ -257,7 +257,7 @@ void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
 
 static iree_status_t loom_serve_text_emit_output(
     loom_serve_text_session_t* session,
-    const loom_serve_text_chat_response_t* response,
+    const loom_serve_text_response_t* response,
     loom_serve_text_chat_output_phase_t phase, iree_string_builder_t* scratch,
     iree_allocator_t scratch_allocator) {
   iree_status_t status = iree_ok_status();
@@ -279,8 +279,8 @@ static iree_status_t loom_serve_text_emit_output(
 
 static iree_status_t loom_serve_text_complete(
     loom_serve_text_session_t* session,
-    const loom_serve_text_chat_response_t* response,
-    iree_string_builder_t* scratch, loom_serve_text_tool_calls_t* tool_calls,
+    const loom_serve_text_response_t* response, iree_string_builder_t* scratch,
+    loom_serve_text_tool_calls_t* tool_calls,
     loom_serve_text_chat_scratch_t* completion_scratch,
     iree_allocator_t scratch_allocator) {
   iree_status_t status = iree_ok_status();
@@ -313,7 +313,7 @@ static iree_status_t loom_serve_text_complete(
     }
   }
   IREE_RETURN_IF_ERROR(status);
-  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     IREE_RETURN_IF_ERROR(loom_serve_text_emit_output(
         session, response, LOOM_SERVE_TEXT_CHAT_OUTPUT_COMPLETE, scratch,
         scratch_allocator));
@@ -335,7 +335,7 @@ static iree_status_t loom_serve_text_complete(
                                                 : "stop";
   const iree_string_view_t finish_reason =
       iree_make_cstring_view(session->request.finish_reason);
-  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     session->request.publication.pending |= tool_count != 0;
   } else {
     session->request.publication.pending =
@@ -389,7 +389,7 @@ static iree_status_t loom_serve_text_session_decode_tokens(
     }
   }
   if (iree_status_is_ok(status)) {
-    const loom_serve_text_chat_response_t response =
+    const loom_serve_text_response_t response =
         loom_serve_text_response_metadata(session, model_name);
     const bool complete =
         loom_serve_text_row_is_eos(session->row) ||
@@ -398,7 +398,7 @@ static iree_status_t loom_serve_text_session_decode_tokens(
       status = loom_serve_text_complete(session, &response, scratch, tool_calls,
                                         completion_scratch, scratch_allocator);
     } else if (iree_any_bit_set(response.flags,
-                                LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+                                LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
       status = loom_serve_text_emit_output(
           session, &response, LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING, scratch,
           scratch_allocator);

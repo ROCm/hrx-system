@@ -545,12 +545,17 @@ loom_cc_library(
     name = "chat",
     srcs = [
         "chat.c",
+        "completion.c",
         "media.c",
+        "response.c",
         "tool_calls.c",
     ],
     hdrs = [
         "chat.h",
+        "completion.h",
         "media.h",
+        "request.h",
+        "response.h",
         "tool_calls.h",
     ],
     deps = [
@@ -584,6 +589,17 @@ loom_cc_library(
 loom_cc_test(
     name = "chat_test",
     srcs = ["chat_test.cc"],
+    deps = [
+        ":chat",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "completion_test",
+    srcs = ["completion_test.cc"],
     deps = [
         ":chat",
         "//runtime/src/iree/base",

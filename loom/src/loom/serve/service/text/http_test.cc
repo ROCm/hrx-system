@@ -94,7 +94,8 @@ class TextHttpFixture : public ::testing::Test {
 
   void Append(loom_serve_text_chat_output_kind_t kind,
               iree_string_view_t text) {
-    if (iree_any_bit_set(response_.flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+    if (iree_any_bit_set(response_.flags,
+                         LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
       const loom_serve_text_chat_output_t output = {
           .advanced = true,
           .kind = kind,
@@ -132,7 +133,7 @@ class TextHttpFixture : public ::testing::Test {
   // Owned production receipt; teardown cancels an unfinished transaction.
   loom_serve_text_consumer_t consumer_ = {};
   // Deterministic wire metadata independent of wall time.
-  loom_serve_text_chat_response_t response_ = {
+  loom_serve_text_response_t response_ = {
       .model_name = IREE_SV("text"),
       .request_id = 7,
       .created_unix_seconds = 12,
@@ -154,7 +155,7 @@ class TextHttpTest : public TextHttpFixture,
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(TextHttpFixture::SetUp());
     ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
-    response_.flags = GetParam() ? LOOM_SERVE_TEXT_CHAT_FLAG_STREAM : 0;
+    response_.flags = GetParam() ? LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM : 0;
     IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
     ASSERT_NO_FATAL_FAILURE(Publish());
   }
@@ -162,7 +163,7 @@ class TextHttpTest : public TextHttpFixture,
 
 TEST_F(TextHttpFixture, ClosedPublicationDoesNotAuthorizeAnotherEpoch) {
   ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
-  response_.flags = LOOM_SERVE_TEXT_CHAT_FLAG_STREAM;
+  response_.flags = LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM;
   IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
   ASSERT_NO_FATAL_FAILURE(Publish());
   ASSERT_NO_FATAL_FAILURE(

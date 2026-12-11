@@ -146,10 +146,10 @@ static bool loom_serve_text_http_blocked(void* self) {
 }
 
 static iree_status_t loom_serve_text_http_begin(
-    void* self, const loom_serve_text_chat_response_t* response) {
+    void* self, const loom_serve_text_response_t* response) {
   loom_serve_text_http_consumer_t* consumer = self;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
-  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     consumer->event_stream = true;
     return loom_serve_text_chat_event(
         response, IREE_SV("{\"role\":\"assistant\"}"), iree_string_view_empty(),
@@ -159,7 +159,7 @@ static iree_status_t loom_serve_text_http_begin(
 }
 
 static iree_status_t loom_serve_text_http_append(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     const loom_serve_text_chat_output_t* output,
     iree_string_builder_t* scratch) {
   loom_serve_text_http_consumer_t* consumer = self;
@@ -176,12 +176,12 @@ static iree_status_t loom_serve_text_http_append(
 }
 
 static iree_status_t loom_serve_text_http_complete(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     iree_string_builder_t* content, iree_string_builder_t* reasoning,
     loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
     iree_string_builder_t* scratch) {
   loom_serve_text_http_consumer_t* consumer = self;
-  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     if (calls->count) {
       iree_string_builder_reset(scratch);
       IREE_RETURN_IF_ERROR(
@@ -196,7 +196,7 @@ static iree_status_t loom_serve_text_http_complete(
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_event(
         response, IREE_SV("{}"), finish_reason, &consumer->packet));
     if (iree_any_bit_set(response->flags,
-                         LOOM_SERVE_TEXT_CHAT_FLAG_INCLUDE_USAGE)) {
+                         LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE)) {
       IREE_RETURN_IF_ERROR(
           loom_serve_text_chat_usage(response, &consumer->packet));
     }
@@ -210,11 +210,11 @@ static iree_status_t loom_serve_text_http_complete(
 }
 
 static iree_status_t loom_serve_text_http_fail(
-    void* self, loom_serve_text_chat_flags_t flags, iree_status_t failure) {
+    void* self, loom_serve_text_request_flags_t flags, iree_status_t failure) {
   loom_serve_text_http_consumer_t* consumer = self;
   iree_string_builder_reset(&consumer->packet);
   const bool streaming =
-      iree_any_bit_set(flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM);
+      iree_any_bit_set(flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM);
   consumer->response_status = LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
   if (!streaming) {
     return loom_serve_text_http_error(failure, IREE_SV("loom_output_error"),

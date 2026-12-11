@@ -41,7 +41,7 @@ typedef struct loom_serve_text_stream_span_t {
 // Final validated output, independent of source VM and retained model history.
 typedef struct loom_serve_text_stream_result_t {
   // Stable identity and committed token usage; model_name is handle-owned.
-  loom_serve_text_chat_response_t response;
+  loom_serve_text_response_t response;
   // Complete answer bytes, immutable until the caller closes its handle.
   iree_string_view_t content;
   // Complete reasoning bytes, immutable until close.
