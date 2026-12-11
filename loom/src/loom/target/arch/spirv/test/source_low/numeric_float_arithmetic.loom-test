@@ -59,3 +59,18 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @float_arithmeti
   %product = OpCompositeExtract.v2bf16.bf16 %56, 0
   return %sum, %product
 }
+
+// ====
+// RUN: with-checks compile-report target=spirv:vulkan1.3+bda+extended-types pipeline=source-low
+
+// Three operations share two FP8 operands. Eager legalization should expand
+// each source conversion once, however many instructions it uses to do so.
+func.def @shared_fp8_operands(%lhs: f8E4M3, %rhs: f8E4M3) -> (f8E4M3, f8E4M3, f8E4M3) {
+  %sum = scalar.addf %lhs, %rhs : f8E4M3
+  %difference = scalar.subf %lhs, %rhs : f8E4M3
+  %product = scalar.mulf %lhs, %rhs : f8E4M3
+  func.return %sum, %difference, %product : f8E4M3, f8E4M3, f8E4M3
+}
+
+// ----
+CHECK-COUNT-2: *function=shared_fp8_operands source_op=scalar.extf mode=eager *action=rewritten *
