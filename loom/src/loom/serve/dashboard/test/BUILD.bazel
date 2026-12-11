@@ -6,8 +6,53 @@
 load("@aspect_rules_js//js:defs.bzl", "js_test")
 
 js_test(
+    name = "charts_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:chart_sources"],
+    entry_point = "charts_test.mjs",
+)
+
+js_test(
+    name = "workspace_test",
+    data = [
+        "//loom/src/loom/serve/dashboard:etags.h",
+        "//loom/src/loom/serve/dashboard:gzip/app.js",
+        "//loom/src/loom/serve/dashboard:gzip/index.html",
+    ],
+    entry_point = "workspace_test.mjs",
+)
+
+js_test(
     name = "wire_test",
     copy_data_to_bin = False,
     data = ["//loom/src/loom/serve/dashboard:wire_sources"],
     entry_point = "wire_test.mjs",
+)
+
+js_test(
+    name = "replay_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:replay_sources"],
+    entry_point = "replay_test.mjs",
+)
+
+js_test(
+    name = "mcp_worker_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:wire_sources"],
+    entry_point = "mcp_worker_test.mjs",
+)
+
+js_test(
+    name = "agents_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:session_sources"],
+    entry_point = "agents_test.mjs",
+)
+
+js_test(
+    name = "history_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:session_sources"],
+    entry_point = "history_test.mjs",
 )

@@ -235,33 +235,51 @@ iree_host_size_t loom_serve_text_epoch_prepare(
   return next_row;
 }
 
+iree_status_t loom_serve_text_epoch_try_submit(
+    loom_serve_text_model_t* model, loom_service_text_schedule_mode_t mode,
+    const loom_serve_text_epoch_t* epoch,
+    const loom_serve_text_continuation_t* continuation,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_serve_text_capture_t** out_capture,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  if (mode == LOOM_SERVICE_TEXT_SCHEDULE_PACKED) {
+    const bool verifies = epoch->proposal_count || epoch->device_epochs == 2;
+    return loom_serve_text_model_try_submit_epoch(
+        model, epoch->count, epoch->spans,
+        verifies ? epoch->output_limits : NULL,
+        continuation->span_count ? continuation : NULL, out_admission,
+        out_capture, out_frontier);
+  }
+  const loom_serve_text_span_t* span = &epoch->spans[epoch->cursor];
+  if (span->media) {
+    return loom_serve_text_model_try_submit_epoch(
+        model, 1, span, NULL, NULL, out_admission, NULL, out_frontier);
+  }
+  loom_serve_text_row_t* row =
+      loom_serve_text_model_row(model, span->row_index);
+  if (epoch->prefill[epoch->cursor] ||
+      mode == LOOM_SERVICE_TEXT_SCHEDULE_MATCHED) {
+    return loom_serve_text_row_try_submit_prefill(
+        row, span->token_count, span->token_ids, out_admission, out_frontier);
+  }
+  return loom_serve_text_row_try_submit_decode(row, out_admission,
+                                               out_frontier);
+}
+
 iree_status_t loom_serve_text_epoch_submit(
     loom_serve_text_model_t* model, loom_service_text_schedule_mode_t mode,
     const loom_serve_text_epoch_t* epoch,
     const loom_serve_text_continuation_t* continuation,
     loom_serve_text_capture_t** out_capture,
     loom_runtime_execution_frontier_t* out_frontier) {
-  if (mode == LOOM_SERVICE_TEXT_SCHEDULE_PACKED) {
-    const bool verifies = epoch->proposal_count || epoch->device_epochs == 2;
-    return loom_serve_text_model_submit_epoch(
-        model, epoch->count, epoch->spans,
-        verifies ? epoch->output_limits : NULL,
-        continuation->span_count ? continuation : NULL, out_capture,
-        out_frontier);
+  loom_runtime_residency_admission_t admission;
+  IREE_RETURN_IF_ERROR(loom_serve_text_epoch_try_submit(
+      model, mode, epoch, continuation, &admission, out_capture, out_frontier));
+  if (admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "model residency is waiting for capacity");
   }
-  const loom_serve_text_span_t* span = &epoch->spans[epoch->cursor];
-  if (span->media) {
-    return loom_serve_text_model_submit_epoch(model, 1, span, NULL, NULL, NULL,
-                                              out_frontier);
-  }
-  loom_serve_text_row_t* row =
-      loom_serve_text_model_row(model, span->row_index);
-  if (epoch->prefill[epoch->cursor] ||
-      mode == LOOM_SERVICE_TEXT_SCHEDULE_MATCHED) {
-    return loom_serve_text_row_submit_prefill(row, span->token_count,
-                                              span->token_ids, out_frontier);
-  }
-  return loom_serve_text_row_submit_decode(row, out_frontier);
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_epoch_complete(

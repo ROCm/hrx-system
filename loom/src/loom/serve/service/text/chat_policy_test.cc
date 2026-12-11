@@ -17,6 +17,7 @@
 #include "loom/serve/media/image_codec.h"
 #include "loom/serve/service/text/chat.h"
 #include "loom/serve/service/text/chat_policy_data.h"
+#include "loom/serve/service/text/completion.h"
 #include "loom/serve/service/text/input.h"
 #include "loom/serve/testing/text_policy.h"
 
@@ -252,6 +253,45 @@ TEST_F(SourceChatPolicyTest, NullableRequestFieldsStillRejectDuplicates) {
         loom_serve_text_chat_initialize(policy, policy->name,
                                         iree_make_cstring_view(body.c_str()), 1,
                                         32, host_allocator_, &chat));
+  }
+}
+
+TEST_F(SourceChatPolicyTest, RawCompletionPreservesExactPromptAndOptions) {
+  const auto* policy = loom_serve_test_text_policy_chat(policy_owner_);
+  constexpr char body[] =
+      R"({"model":"fixture-text","prompt":"ab\nx","stream":true,"stream_options":{"include_usage":true},"max_tokens":7,"ignore_eos":true,"temperature":0,"seed":42})";
+  loom_serve_text_chat_t request = {};
+  IREE_ASSERT_OK(loom_serve_text_completion_initialize(
+      policy, policy->name, IREE_SV(body), 9, 32, host_allocator_, &request));
+  EXPECT_TRUE(iree_string_view_equal(iree_string_builder_view(&request.prompt),
+                                     IREE_SV("ab\nx")));
+  EXPECT_EQ(request.max_tokens, 7u);
+  EXPECT_TRUE(iree_all_bits_set(
+      request.flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM |
+                         LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE |
+                         LOOM_SERVE_TEXT_REQUEST_FLAG_EXPLICIT_MAX_TOKENS |
+                         LOOM_SERVE_TEXT_REQUEST_FLAG_IGNORE_EOS));
+  EXPECT_NE(request.options, nullptr);
+  EXPECT_EQ(request.images.count, 0u);
+  EXPECT_EQ(request.projections.count, 0u);
+  loom_serve_text_chat_deinitialize(&request);
+}
+
+TEST_F(SourceChatPolicyTest, RawCompletionRejectsAmbiguousInputContracts) {
+  const auto* policy = loom_serve_test_text_policy_chat(policy_owner_);
+  for (const char* body : {
+           R"({"model":"fixture-text","prompt":["a","b"]})",
+           R"({"model":"fixture-text","prompt":"a","ignore_eos":true})",
+           R"({"model":"other","prompt":"a","max_tokens":2})",
+           R"({"model":"fixture-text","max_tokens":2})",
+       }) {
+    SCOPED_TRACE(body);
+    loom_serve_text_chat_t request = {};
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_text_completion_initialize(policy, policy->name,
+                                              iree_make_cstring_view(body), 9,
+                                              32, host_allocator_, &request));
   }
 }
 

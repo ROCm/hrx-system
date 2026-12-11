@@ -295,59 +295,28 @@ iree_status_t loom_low_allocation_target_constraints_reg_class_capacity(
 }
 
 typedef struct loom_low_allocation_unavailable_range_query_t {
+  // Static reservations in assignment coordinates.
   const loom_low_allocation_target_constraints_t* constraints;
+  // Common transport and callee-specific physical writes.
   loom_low_call_clobber_list_t clobber_lists[2];
-  iree_host_size_t range_count;
 } loom_low_allocation_unavailable_range_query_t;
 
-static loom_low_allocation_assignment_t
-loom_low_allocation_unavailable_range_query_at(
+static bool loom_low_allocation_call_clobbers_register(
     const loom_low_allocation_unavailable_range_query_t* query,
-    iree_host_size_t index) {
-  const loom_low_allocation_target_constraints_t* constraints =
-      query->constraints;
-  if (index < constraints->reserved_range_count) {
-    const loom_low_allocation_resolved_reserved_range_t* range =
-        &constraints->reserved_ranges[index];
-    return (loom_low_allocation_assignment_t){
-        .descriptor_reg_class_id = range->descriptor_reg_class_id,
-        .location_kind = range->location_kind,
-        .location_base = range->location_base,
-        .location_count = range->location_count,
-    };
-  }
-
-  index -= constraints->reserved_range_count;
-  const loom_low_call_clobber_list_t* clobbers = &query->clobber_lists[0];
-  if (index >= clobbers->count) {
-    index -= clobbers->count;
-    clobbers = &query->clobber_lists[1];
-  }
-  IREE_ASSERT_LT(index, clobbers->count);
-  const loom_low_call_clobber_t* clobber = &clobbers->values[index];
-  const loom_low_descriptor_set_t* descriptor_set =
-      constraints->target->descriptor_set;
-  IREE_ASSERT_LT(clobber->register_class, descriptor_set->reg_class_count);
-  return (loom_low_allocation_assignment_t){
-      .descriptor_reg_class_id = clobber->register_class,
-      .location_kind = loom_low_allocation_storage_reg_class_location_kind(
-          &descriptor_set->reg_classes[clobber->register_class]),
-      .location_base = clobber->location,
-      .location_count = clobber->count,
-  };
-}
-
-static bool loom_low_allocation_unavailable_range_query_conflicts(
-    const loom_low_allocation_unavailable_range_query_t* query,
-    const loom_low_allocation_assignment_t* candidate) {
+    uint16_t register_id) {
   const loom_low_descriptor_set_t* descriptor_set =
       query->constraints->target->descriptor_set;
-  for (iree_host_size_t i = 0; i < query->range_count; ++i) {
-    const loom_low_allocation_assignment_t unavailable =
-        loom_low_allocation_unavailable_range_query_at(query, i);
-    if (loom_low_allocation_storage_assignment_ranges_overlap(
-            descriptor_set, candidate, &unavailable)) {
-      return true;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(query->clobber_lists); ++i) {
+    const loom_low_call_clobber_list_t clobbers = query->clobber_lists[i];
+    for (iree_host_size_t j = 0; j < clobbers.count; ++j) {
+      const loom_low_call_clobber_t* clobber = &clobbers.values[j];
+      if (clobber->count != 0 &&
+          loom_low_reg_class_uses_explicit_physical_registers(
+              &descriptor_set->reg_classes[clobber->register_class]) &&
+          loom_low_physical_registers_overlap(descriptor_set, register_id,
+                                              clobber->location)) {
+        return true;
+      }
     }
   }
   return false;
@@ -500,42 +469,29 @@ loom_low_allocation_target_constraints_reg_class_available_unit_capacity(
     return capacity.is_bounded ? capacity.max_units : UINT32_MAX;
   }
 
+  if (constraints->reserved_range_count == 0 && common_clobbers.count == 0 &&
+      callee_clobbers.count == 0) {
+    return capacity.max_units;
+  }
   const loom_low_allocation_unavailable_range_query_t unavailable_ranges = {
       .constraints = constraints,
       .clobber_lists = {common_clobbers, callee_clobbers},
-      .range_count = constraints->reserved_range_count + common_clobbers.count +
-                     callee_clobbers.count,
   };
-  if (unavailable_ranges.range_count == 0) {
-    return capacity.max_units;
-  }
 
   const loom_low_reg_class_t* reg_class =
       &descriptor_set->reg_classes[reg_class_id];
   if (loom_low_reg_class_uses_explicit_physical_registers(reg_class)) {
     uint32_t available_unit_count = 0;
-    const uint32_t candidate_count =
-        loom_low_allocation_storage_explicit_location_candidate_count(
-            descriptor_set, reg_class_id, /*unit_count=*/1);
-    for (uint32_t candidate_index = 0; candidate_index < candidate_count;
-         ++candidate_index) {
-      uint32_t location_base = 0;
-      uint32_t pressure_extent = 0;
-      if (!loom_low_allocation_storage_explicit_location_candidate(
-              descriptor_set, reg_class_id, /*unit_count=*/1, candidate_index,
-              &location_base, /*out_first_candidate_ordinal=*/NULL,
-              &pressure_extent, /*out_packing_rank=*/NULL) ||
-          pressure_extent > capacity.max_units) {
-        continue;
-      }
-      const loom_low_allocation_assignment_t candidate = {
-          .descriptor_reg_class_id = reg_class_id,
-          .location_kind = capacity.location_kind,
-          .location_base = location_base,
-          .location_count = 1,
-      };
-      if (loom_low_allocation_unavailable_range_query_conflicts(
-              &unavailable_ranges, &candidate)) {
+    // A unit budget admits a prefix of class ordinals. Reservations use
+    // assignment bases while explicit call clobbers name register views.
+    for (uint16_t i = 0; i < capacity.max_units; ++i) {
+      const loom_low_physical_candidate_t candidate =
+          loom_low_physical_candidate(descriptor_set, reg_class_id, i);
+      if (loom_low_allocation_target_constraints_reserved_range_conflicts(
+              constraints, reg_class_id, capacity.location_kind,
+              candidate.location_base, 1) ||
+          loom_low_allocation_call_clobbers_register(&unavailable_ranges,
+                                                     candidate.register_id)) {
         continue;
       }
       ++available_unit_count;
@@ -1595,9 +1551,6 @@ iree_status_t loom_low_allocation_target_constraints_resolve_fixed_locations(
             interval, reg_class)) {
       continue;
     }
-    const uint32_t physical_register_id =
-        loom_low_descriptor_set_physical_register_candidate(descriptor_set,
-                                                            reg_class_id, 0);
     const loom_value_ordinal_t value_ordinal =
         loom_local_value_domain_try_ordinal(value_domain, interval->value_id);
     if (value_ordinal == LOOM_VALUE_ORDINAL_INVALID) {
@@ -1608,11 +1561,16 @@ iree_status_t loom_low_allocation_target_constraints_resolve_fixed_locations(
     if (fixed_indices[value_ordinal] != 0) {
       continue;
     }
+    // An implied binding uses the same location domain as an ordinary
+    // assignment. Candidate zero can name any physical register.
+    const uint32_t location_base =
+        loom_low_physical_candidate(descriptor_set, reg_class_id, 0)
+            .location_base;
     constraints->fixed_values[constraints->fixed_value_count++] =
         loom_low_allocation_target_constraints_make_resolved_fixed_value(
             interval, value_ordinal, reg_class_id,
             loom_low_allocation_storage_reg_class_location_kind(reg_class),
-            physical_register_id, interval->unit_count);
+            location_base, interval->unit_count);
     fixed_indices[value_ordinal] = (uint32_t)constraints->fixed_value_count;
   }
   if (constraints->error_count == 0 && constraints->fixed_value_count != 0) {

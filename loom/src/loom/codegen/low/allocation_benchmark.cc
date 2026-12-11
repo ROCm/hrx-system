@@ -776,7 +776,7 @@ class AllocationBenchmark {
           reserved_ranges_.data(), reserved_ranges_.size(), {}, &base_arena_,
           &constraints));
       IREE_CHECK_OK(loom_low_allocation_placement_build(
-          &constraints, model_.context.body, &model_.context.value_domain,
+          &constraints, &model_.loop_nest, &model_.context.value_domain,
           model_.context.storage_origins, &liveness_, fixed_values_.data(),
           fixed_values_.size(), loom_low_placement_pair_use_list_empty(), {},
           &base_arena_, &base_arena_, &placement_, &preferences));
@@ -822,7 +822,7 @@ class AllocationBenchmark {
           reserved_ranges_.data(), reserved_ranges_.size(), {}, &arena,
           &constraints));
       IREE_CHECK_OK(loom_low_allocation_placement_build(
-          &constraints, model_.context.body, &model_.context.value_domain,
+          &constraints, &model_.loop_nest, &model_.context.value_domain,
           model_.context.storage_origins, &liveness_, fixed_values_.data(),
           fixed_values_.size(), loom_low_placement_pair_use_list_empty(), {},
           &arena, &arena, &placement, &preferences));

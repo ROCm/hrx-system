@@ -33,6 +33,8 @@ done
 
 # Publish source and complete compiler-produced IR, without executable caches.
 cp -- "${source_file}" "${output_dir}/gated-projection.cxx"
+cp -- "${repo_root}/loom/target/amd/xdna/test/native/gated_projection.loom" \
+  "${output_dir}/projection-check.loom"
 cp -- "${temporary_root}/amd.xdna.strix_halo.17f0_11/imported.loom" \
   "${output_dir}/gated-projection.loom"
 sed -n '/^pipeline.def/,$p' \

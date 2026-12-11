@@ -8,8 +8,10 @@
 
 #include "loom/analysis/contract.h"
 #include "loom/analysis/motion.h"
+#include "loom/ir/intern_table.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
+#include "loom/ir/structural_hash.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/op_defs.h"
@@ -56,7 +58,27 @@ typedef struct loom_vector_to_scalar_rematerialization_entry_t {
   struct loom_vector_to_scalar_rematerialization_entry_t* next;
 } loom_vector_to_scalar_rematerialization_entry_t;
 
+typedef struct loom_vector_to_scalar_shared_lane_t {
+  // Pure vector SSA result.
+  loom_value_id_t source;
+  // Scalar result available at the root consumer.
+  loom_value_id_t scalar;
+  // Static coordinates or dynamic index SSA values, in logical axis order.
+  iree_const_byte_span_t coordinates;
+} loom_vector_to_scalar_shared_lane_t;
+
+typedef struct loom_vector_to_scalar_shared_lanes_t {
+  // Index from source value and coordinates to a stable row ordinal.
+  loom_intern_table_t index;
+  // Source keys and their materialized results in insertion order.
+  loom_vector_to_scalar_shared_lane_t* rows;
+  // Allocated row capacity.
+  iree_host_size_t capacity;
+} loom_vector_to_scalar_shared_lanes_t;
+
 struct loom_vector_to_scalar_rematerialization_context_t {
+  // Allocated on first demand for a multiply used, pure source value.
+  loom_vector_to_scalar_shared_lanes_t* shared_lanes;
   // Original source consumer being replaced by scalar lane programs.
   const loom_op_t* consumer_op;
   // Last original source op before consumer_op.
@@ -1202,6 +1224,87 @@ loom_vector_to_scalar_try_physical_result_fragment_load_lane(
   return iree_ok_status();
 }
 
+typedef struct loom_vector_to_scalar_shared_lane_query_t {
+  // Rows borrowed for this probe.
+  const loom_vector_to_scalar_shared_lane_t* rows;
+  // Desired source and coordinates; the scalar result is unused.
+  loom_vector_to_scalar_shared_lane_t key;
+} loom_vector_to_scalar_shared_lane_query_t;
+
+static bool loom_vector_to_scalar_shared_lane_equal(const void* context,
+                                                    uint32_t index) {
+  const loom_vector_to_scalar_shared_lane_query_t* query = context;
+  const loom_vector_to_scalar_shared_lane_t* row = &query->rows[index];
+  return row->source == query->key.source &&
+         row->coordinates.data_length == query->key.coordinates.data_length &&
+         (row->coordinates.data_length == 0 ||
+          memcmp(row->coordinates.data, query->key.coordinates.data,
+                 row->coordinates.data_length) == 0);
+}
+
+// A shared value is indexed before descending into its operands. SSA orders
+// each definition before its users, so another branch reaching the same row
+// always observes its completed scalar. Row ordinals survive recursive growth.
+static iree_status_t loom_vector_to_scalar_build_shared_lane(
+    loom_vector_to_scalar_state_t* state, loom_value_id_t source,
+    loom_vector_to_scalar_index_list_t indices, loom_value_id_t* out_lane) {
+  iree_arena_allocator_t* arena = state->rewriter->arena;
+  loom_vector_to_scalar_shared_lanes_t* lanes =
+      state->rematerialization->shared_lanes;
+  if (!lanes) {
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate(arena, sizeof(*lanes), (void**)&lanes));
+    *lanes = (loom_vector_to_scalar_shared_lanes_t){0};
+    IREE_RETURN_IF_ERROR(loom_intern_table_initialize(arena, 0, &lanes->index));
+    state->rematerialization->shared_lanes = lanes;
+  }
+  // Each source has a fixed rank. Dynamic indices use one SSA ID per axis,
+  // static indices one int64_t, so their byte lengths distinguish the forms.
+  const iree_const_byte_span_t coordinates =
+      loom_vector_to_scalar_indices_are_dynamic(indices)
+          ? iree_make_const_byte_span(indices.dynamic_indices,
+                                      indices.rank * sizeof(loom_value_id_t))
+          : iree_make_const_byte_span(indices.static_indices,
+                                      indices.rank * sizeof(int64_t));
+  const loom_vector_to_scalar_shared_lane_query_t query = {
+      .rows = lanes->rows,
+      .key = {.source = source, .coordinates = coordinates},
+  };
+  const uint32_t hash = loom_structural_hash_mix_bytes(source, coordinates.data,
+                                                       coordinates.data_length);
+  loom_intern_probe_t probe = loom_intern_table_probe(
+      &lanes->index, hash, loom_vector_to_scalar_shared_lane_equal, &query);
+  if (probe.index != UINT32_MAX) {
+    *out_lane = lanes->rows[probe.index].scalar;
+    return iree_ok_status();
+  }
+  const iree_host_size_t count = lanes->index.count;
+  IREE_RETURN_IF_ERROR(loom_intern_table_reserve_insert(arena, &lanes->index,
+                                                        hash, 1, &probe.slot));
+  if (count == lanes->capacity) {
+    IREE_RETURN_IF_ERROR(
+        iree_arena_grow_array(arena, count, count + 1, sizeof(*lanes->rows),
+                              &lanes->capacity, (void**)&lanes->rows));
+  }
+  uint8_t* stored = NULL;
+  if (coordinates.data_length != 0) {
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate(arena, coordinates.data_length, (void**)&stored));
+    memcpy(stored, coordinates.data, coordinates.data_length);
+  }
+  const uint32_t row = (uint32_t)count;
+  lanes->rows[row] = (loom_vector_to_scalar_shared_lane_t){
+      .source = source,
+      .scalar = LOOM_VALUE_ID_INVALID,
+      .coordinates = iree_make_const_byte_span(stored, coordinates.data_length),
+  };
+  loom_intern_table_insert(&lanes->index, probe.slot, hash, row);
+  IREE_RETURN_IF_ERROR(
+      loom_vector_to_scalar_build_lane(state, indices, out_lane));
+  lanes->rows[row].scalar = *out_lane;
+  return iree_ok_status();
+}
+
 iree_status_t loom_vector_to_scalar_try_materialize_def_lane(
     loom_vector_to_scalar_state_t* state, loom_value_id_t* inout_value,
     loom_vector_to_scalar_index_list_t indices, bool* out_materialized,
@@ -1372,8 +1475,20 @@ iree_status_t loom_vector_to_scalar_try_materialize_def_lane(
           LOOM_CONTRACT_REJECTION_NONE) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(
-      loom_vector_to_scalar_build_lane(&def_state, indices, out_lane));
+  // All uses of this source already refer to one SSA result. Preserve that
+  // sharing when emitting lanes at the root insertion point. A value emitted
+  // in a nested region cannot dominate its siblings.
+  if (value_record->use_count > 1 &&
+      iree_any_bit_set(traits, LOOM_TRAIT_PURE) &&
+      state->rewriter->builder.ip.before_op ==
+          state->rematerialization->consumer_op &&
+      indices.rank == loom_type_rank(vector_type)) {
+    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_shared_lane(
+        &def_state, value, indices, out_lane));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_to_scalar_build_lane(&def_state, indices, out_lane));
+  }
   *out_materialized = true;
   return iree_ok_status();
 }

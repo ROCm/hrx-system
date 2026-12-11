@@ -33,6 +33,14 @@ void iree_hal_amd_report_failure(iree_hal_device_event_sink_t event_sink,
                                  iree_string_view_t driver_id,
                                  amdf_status_t status, const char* operation);
 
+// Publishes a native failure with the exact source facts known by the caller.
+// The sink, source contents, and operation are borrowed for this synchronous
+// call. Unknown source fields retain their default values.
+void iree_hal_amd_report_failure_with_source(
+    iree_hal_device_event_sink_t event_sink,
+    const iree_hal_device_event_source_t* source, amdf_status_t status,
+    const char* operation);
+
 #define IREE_HAL_AMD_STATUS_FROM_AMDF(amdf_status, operation)             \
   iree_hal_amd_status_from_amdf_status(__FILE__, __LINE__, (amdf_status), \
                                        (operation))

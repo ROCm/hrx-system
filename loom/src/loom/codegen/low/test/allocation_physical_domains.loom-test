@@ -303,11 +303,12 @@ value %restricted: test.packed.narrow -> physical_register[0:1]
 
 // ====
 
-// RUN: emit low-allocation-query @soft_affinity_fallback_counts_as_broad_demand values=%probe,%affine0,%affine2
+// RUN: emit low-allocation-query @soft_affinity_fallback_counts_as_broad_demand values=%probe,%affine0,%affine2,%fixed2
 
 test.target<low_core> @target
 
 // The fixed copies prefer r0 and r2, but their broad sources may fall back.
+// Candidate zero of the second singleton must claim physical r2.
 // Together with the probe, that class demand exceeds the sole general r1
 // candidate. The probe borrows idle r3 before the restricted value needs it.
 low.func.def target<test.low.core>(@target) @soft_affinity_fallback_counts_as_broad_demand(%probe: reg<test.explicit32>, %affine0: reg<test.explicit32>, %affine2: reg<test.explicit32>) -> (reg<test.i32>, reg<test.i32>, reg<test.i32>, reg<test.coindexed.partner>) asm {
@@ -325,6 +326,7 @@ low.func.def target<test.low.core>(@target) @soft_affinity_fallback_counts_as_br
 value %probe: test.explicit32 -> physical_register[3:1]
 value %affine0: test.explicit32 -> physical_register[0:1]
 value %affine2: test.explicit32 -> physical_register[2:1]
+value %fixed2: test.fixed.r2 -> physical_register[0:1]
 
 // ====
 
@@ -431,3 +433,31 @@ value %first_primary: test.packed.narrow -> physical_register[1:1]
 value %second_primary: test.packed.narrow -> physical_register[0:1]
 value %second_partner: test.coindexed.partner -> physical_register[2:1]
 value %first_partner: test.coindexed.partner -> physical_register[3:1]
+
+// ====
+
+// RUN: emit low-allocation-query @exchange_candidate_ordinals values=%lhs,%rhs edge-moves
+
+test.target<low_core> @target
+
+// Candidates [0, 1, 2, 3] name [r1, r0, r3, r2]. The exchange must
+// preserve both inputs and the live singleton on r2. Only r3 is free.
+low.func.def target<test.low.core>(@target) @exchange_candidate_ordinals(%swap: reg<test.i32>, %lhs: reg<test.explicit_range32>, %rhs: reg<test.explicit_range32>, %hold: reg<test.fixed.r2>) -> (reg<test.explicit_range32>, reg<test.explicit_range32>, reg<test.fixed.r2>) asm {
+  low.cond_br %swap, ^exchange, ^ordered : reg<test.i32>
+^exchange:
+  low.br ^join(%rhs: reg<test.explicit_range32>, %lhs: reg<test.explicit_range32>)
+^ordered:
+  low.br.identity(0, 2) ^join(%lhs: reg<test.explicit_range32>, %rhs: reg<test.explicit_range32>)
+^join(%first: reg<test.explicit_range32>, %second: reg<test.explicit_range32>):
+  return %first, %second, %hold
+}
+
+// ----
+payload edges: 2
+edge exchange -> join: moves=3
+move test.explicit_range32:physical_register[3] <- test.explicit_range32:physical_register[0]
+move test.explicit_range32:physical_register[0] <- test.explicit_range32:physical_register[1]
+move test.explicit_range32:physical_register[1] <- test.explicit_range32:physical_register[3]
+edge ordered -> join: moves=0
+value %lhs: test.explicit_range32 -> physical_register[0:1]
+value %rhs: test.explicit_range32 -> physical_register[1:1]

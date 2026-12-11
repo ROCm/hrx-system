@@ -28,6 +28,8 @@ typedef struct amdf_gpu_kfd_topology_t {
   amdf_gpu_endpoint_properties_t properties;
   // KFD node identity used by memory and queue ioctls.
   uint32_t gpu_id;
+  // Whether this node participates in KFD's process-wide SVM range API.
+  bool supports_svm_api;
   // Exact graphics/compute IP identity from native discovery.
   amdf_gpu_kfd_ip_version_t gc_ip;
   // Read-modify-write AtomicOps widths supported by every CPU-facing route.

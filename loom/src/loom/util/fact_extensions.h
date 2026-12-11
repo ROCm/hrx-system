@@ -569,6 +569,12 @@ bool loom_value_facts_query_uniform_element(
     const loom_fact_context_t* context, loom_value_facts_t facts,
     loom_value_fact_uniform_element_t* out);
 
+// True if the numeric summary or every retained vector lane is positive,
+// normal, and finite. A null context uses the numeric summary alone.
+bool loom_value_facts_all_positive_normal_finite(
+    const loom_fact_context_t* context, loom_type_t type,
+    loom_value_facts_t facts);
+
 // Creates common facts for an all-static vector and retains explicit per-lane
 // facts when the vector is small.
 // Float predicates and exact destination formats common to every lane are also

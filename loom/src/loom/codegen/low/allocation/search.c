@@ -246,13 +246,14 @@ static bool loom_low_allocation_search_hard_relation_conflicts(
         loom_liveness_interval_for_value_ordinal(context->liveness,
                                                  counterpart_ordinal);
     uint16_t candidate_ordinal = 0;
-    loom_low_descriptor_set_find_physical_register_candidate(
+    loom_low_find_physical_candidate_ordinal(
         context->descriptor_set, candidate->descriptor_reg_class_id,
         candidate->location_base, &candidate_ordinal);
     const uint16_t counterpart_class = interval->value_class.register_class_id;
     const uint32_t counterpart_location =
-        loom_low_descriptor_set_physical_register_candidate(
-            context->descriptor_set, counterpart_class, candidate_ordinal);
+        loom_low_physical_candidate(context->descriptor_set, counterpart_class,
+                                    candidate_ordinal)
+            .location_base;
     const loom_low_allocation_assignment_t projected =
         loom_low_allocation_search_candidate_assignment(
             context, interval, counterpart_class,

@@ -18,6 +18,7 @@ loom_cc_library(
     hdrs = ["sample.h"],
     deps = [
         "//loom/src/loom/runtime/telemetry:sample",
+        "//loom/src/loom/service/telemetry:record",
         "//runtime/src/iree/base",
     ],
 )

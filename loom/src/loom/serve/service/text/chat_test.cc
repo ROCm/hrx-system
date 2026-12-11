@@ -29,7 +29,7 @@ class ChatResponseTest : public ::testing::Test {
   }
 
   // Wire metadata is borrowed only while each encoder runs.
-  loom_serve_text_chat_response_t response_ = {
+  loom_serve_text_response_t response_ = {
       .model_name = IREE_SV("local-λ"),
       .request_id = 7,
       .created_unix_seconds = 12,
@@ -82,8 +82,8 @@ TEST_F(ChatResponseTest, ReasoningIsSeparateFromAnswerAndToolFields) {
 }
 
 TEST_F(ChatResponseTest, StreamingUsageIsNullUntilTheUsageOnlyChunk) {
-  response_.flags = LOOM_SERVE_TEXT_CHAT_FLAG_STREAM |
-                    LOOM_SERVE_TEXT_CHAT_FLAG_INCLUDE_USAGE;
+  response_.flags = LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM |
+                    LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE;
   IREE_ASSERT_OK(
       loom_serve_text_chat_event(&response_, IREE_SV(R"({"content":"a"})"),
                                  iree_string_view_empty(), &output_));
@@ -129,7 +129,7 @@ TEST_F(ChatResponseTest, ZeroDraftCandidatesOmitBothDraftFields) {
 }
 
 TEST_F(ChatResponseTest, StreamingWithoutUsageOmitsTheField) {
-  response_.flags = LOOM_SERVE_TEXT_CHAT_FLAG_STREAM;
+  response_.flags = LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM;
   IREE_ASSERT_OK(
       loom_serve_text_chat_event(&response_, IREE_SV(R"({"role":"assistant"})"),
                                  iree_string_view_empty(), &output_));

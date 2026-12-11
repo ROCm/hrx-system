@@ -15,10 +15,10 @@ func.def @accumulate_one_lane(%a: vector<1xi8>, %b: vector<1xi8>, %c: vector<1xi
   %c1 = index.constant 1 : index
   %init = vector.fragment<init> %c shape [%c1, %c1] : vector<1xi32>
   %21 = vector.extract %c[0] : vector<1xi32> -> i32
-  %103 = vector.extract %a[0] : vector<1xi8> -> i8
-  %102 = vector.extract %b[0] : vector<1xi8> -> i8
-  %30 = scalar.extsi %103 : i8 to i32
-  %31 = scalar.extsi %102 : i8 to i32
+  %87 = vector.extract %a[0] : vector<1xi8> -> i8
+  %86 = vector.extract %b[0] : vector<1xi8> -> i8
+  %30 = scalar.extsi %87 : i8 to i32
+  %31 = scalar.extsi %86 : i8 to i32
   %32 = scalar.fmai %30, %31, %21 : i32
   %33 = vector.extract %init[0] : vector<1xi32> -> i32
   %34 = scalar.subi %32, %33 : i32
@@ -27,9 +27,9 @@ func.def @accumulate_one_lane(%a: vector<1xi8>, %b: vector<1xi8>, %c: vector<1xi
   %50 = scalar.cmpi slt, %32, %33 : i32
   %63 = scalar.constant -2147483648 : i32
   %64 = scf.select %50, %32, %63 : i32
-  %79 = scalar.constant 2147483647 : i32
-  %92 = scf.select %50, %79, %32 : i32
-  %cell = scf.select %36, %64, %92 : i32
+  %65 = scalar.constant 2147483647 : i32
+  %78 = scf.select %50, %65, %32 : i32
+  %cell = scf.select %36, %64, %78 : i32
   func.return %cell : i32
 }
 

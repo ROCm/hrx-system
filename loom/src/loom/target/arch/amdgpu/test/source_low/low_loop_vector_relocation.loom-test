@@ -210,10 +210,10 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @carry_loaded_pair(%again: reg
   s_endpgm
 
 // ====
-// RUN: emit low-allocation-query @carry_joined_pair values=%low,%high,%loaded,%payload,%next_low,%next_high spill-free
+// RUN: emit low-allocation-query @carry_joined_pair spill-count edge-moves
 
 // The latch receives either a new load or a live input. Both incoming paths
-// must supply the joined pair in its assigned registers.
+// supply the join before the latch can reuse its middle two registers.
 
 amdgpu.target<gfx1151> @target
 
@@ -241,12 +241,16 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @carry_joined_pair(%limit: reg
 }
 
 // ----
-value %low: amdgpu.vgpr -> physical_register[0:1]
-value %high: amdgpu.vgpr -> physical_register[1:1]
-value %loaded: amdgpu.vgpr -> physical_register[0:4]
-value %payload: amdgpu.vgpr -> physical_register[0:4]
-value %next_low: amdgpu.vgpr -> physical_register[1:1]
-value %next_high: amdgpu.vgpr -> physical_register[2:1]
+spills: 0
+payload edges: 4
+edge <anonymous> -> loop: moves=2
+move amdgpu.vgpr:physical_register[1] <- amdgpu.vgpr:physical_register[0]
+move amdgpu.vgpr:physical_register[2] <- amdgpu.vgpr:physical_register[0]
+edge fresh -> join: moves=0
+edge prior -> join: moves=2
+move amdgpu.vgpr:physical_register[1] <- amdgpu.vgpr:physical_register[5]
+move amdgpu.vgpr:physical_register[2] <- amdgpu.vgpr:physical_register[6]
+edge join -> loop: moves=0
 
 // ====
 // RUN: emit low-allocation-query @carry_intersecting_pairs values=%low,%high,%left,%right,%loaded,%next_low,%next_high,%first spill-free
@@ -284,3 +288,118 @@ value %loaded: amdgpu.vgpr -> physical_register[0:4]
 value %next_low: amdgpu.vgpr -> physical_register[1:1]
 value %next_high: amdgpu.vgpr -> physical_register[2:1]
 value %first: amdgpu.vgpr -> physical_register[0:1]
+
+// ====
+// RUN: emit low-allocation-query @matrix_tile_with_partial_tail spill-count edge-moves
+
+amdgpu.target<gfx1151> @target
+
+// A full tile executes two matrix updates directly. Only the final tile
+// enters the column loop, which can also return its seed without an update.
+// The complete accumulator is live through both joins and the outer latch.
+low.func.def target<amdgpu.rdna3_5.core>(@target) @matrix_tile_with_partial_tail(%tiles: reg<amdgpu.sgpr>, %columns: reg<amdgpu.sgpr>, %lhs: reg<amdgpu.vgpr x8>, %rhs: reg<amdgpu.vgpr x8>, %seed: reg<amdgpu.vgpr x8>) -> (reg<amdgpu.vgpr x8>) asm {
+  %begin = s_mov_b32 0
+  low.br ^tiles(%begin: reg<amdgpu.sgpr>, %seed: reg<amdgpu.vgpr x8>)
+^tiles(%tile: reg<amdgpu.sgpr>, %accumulator: reg<amdgpu.vgpr x8>):
+  %more = s_cmp_lt_u32 %tile, %tiles
+  low.cond_br %more, ^classify, ^exit : reg<amdgpu.scc>
+^classify:
+  %next_tile = s_add_u32_rhs_inline %tile, 1
+  %full = s_cmp_lt_u32 %next_tile, %tiles
+  low.cond_br %full, ^complete, ^tail : reg<amdgpu.scc>
+^complete:
+  %first = v_wmma_f32_16x16x16_f16 %lhs, %rhs, %accumulator
+  %second = v_wmma_f32_16x16x16_f16 %lhs, %rhs, %first
+  low.br ^join(%second: reg<amdgpu.vgpr x8>)
+^tail:
+  low.br ^columns(%begin: reg<amdgpu.sgpr>, %accumulator: reg<amdgpu.vgpr x8>)
+^columns(%column: reg<amdgpu.sgpr>, %partial: reg<amdgpu.vgpr x8>):
+  %valid = s_cmp_lt_u32 %column, %columns
+  low.cond_br %valid, ^accumulate, ^done : reg<amdgpu.scc>
+^accumulate:
+  %updated = v_wmma_f32_16x16x16_f16 %lhs, %rhs, %partial
+  %next_column = s_add_u32_rhs_inline %column, 1
+  low.br ^columns(%next_column: reg<amdgpu.sgpr>, %updated: reg<amdgpu.vgpr x8>)
+^done:
+  low.br ^join(%partial: reg<amdgpu.vgpr x8>)
+^join(%result: reg<amdgpu.vgpr x8>):
+  low.br ^tiles(%next_tile: reg<amdgpu.sgpr>, %result: reg<amdgpu.vgpr x8>)
+^exit:
+  return %accumulator
+}
+
+// ----
+spills: 0
+payload edges: 6
+edge <anonymous> -> tiles: moves=1
+move amdgpu.sgpr:physical_register[3] <- amdgpu.sgpr:physical_register[2]
+edge complete -> join: moves=0
+edge tail -> columns: moves=1
+move amdgpu.sgpr:physical_register[4] <- amdgpu.sgpr:physical_register[2]
+edge accumulate -> columns: moves=0
+edge done -> join: moves=0
+edge join -> tiles: moves=0
+
+// ====
+// RUN: emit low-allocation-query @follow_row_pairs spill-count edge-moves
+
+// Each four-word row supplies the offset of the next row in its first
+// word. Complete iterations load both rows. The last uses a live border
+// value for the right row. The exit consumes the low pair of each row
+// before either high pair, which interleaves last uses across the rows.
+// The join appears before its producers, with the partial arm first.
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @follow_row_pairs(%row_count: reg<amdgpu.sgpr>, %base: reg<amdgpu.sgpr x2>, %origin: reg<amdgpu.vgpr>, %border: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
+  %start = s_mov_b32 0
+  low.br ^rows(%start: reg<amdgpu.sgpr>, %origin: reg<amdgpu.vgpr>, %origin: reg<amdgpu.vgpr>, %origin: reg<amdgpu.vgpr>, %origin: reg<amdgpu.vgpr>, %origin: reg<amdgpu.vgpr>, %origin: reg<amdgpu.vgpr>, %origin: reg<amdgpu.vgpr>, %origin: reg<amdgpu.vgpr>)
+^rows(%row: reg<amdgpu.sgpr>, %left0: reg<amdgpu.vgpr>, %left1: reg<amdgpu.vgpr>, %left2: reg<amdgpu.vgpr>, %left3: reg<amdgpu.vgpr>, %right0: reg<amdgpu.vgpr>, %right1: reg<amdgpu.vgpr>, %right2: reg<amdgpu.vgpr>, %right3: reg<amdgpu.vgpr>):
+  %more = s_cmp_lt_u32 %row, %row_count
+  low.cond_br %more, ^classify, ^done : reg<amdgpu.scc>
+^classify:
+  %loaded_left = global_load_b128_saddr %left0, %base
+  %next = s_add_u32_rhs_inline %row, 1
+  %full = s_cmp_lt_u32 %next, %row_count
+  low.cond_br %full, ^full, ^partial : reg<amdgpu.scc>
+^advance(%next_index: reg<amdgpu.sgpr>, %incoming_left: reg<amdgpu.vgpr x4>, %incoming_right: reg<amdgpu.vgpr x4>):
+  %next_left0 = slice %incoming_left[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_left1 = slice %incoming_left[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_left2 = slice %incoming_left[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_left3 = slice %incoming_left[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_right0 = slice %incoming_right[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_right1 = slice %incoming_right[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_right2 = slice %incoming_right[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_right3 = slice %incoming_right[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  low.br ^rows(%next_index: reg<amdgpu.sgpr>, %next_left0: reg<amdgpu.vgpr>, %next_left1: reg<amdgpu.vgpr>, %next_left2: reg<amdgpu.vgpr>, %next_left3: reg<amdgpu.vgpr>, %next_right0: reg<amdgpu.vgpr>, %next_right1: reg<amdgpu.vgpr>, %next_right2: reg<amdgpu.vgpr>, %next_right3: reg<amdgpu.vgpr>)
+^partial:
+  low.br ^advance(%next: reg<amdgpu.sgpr>, %loaded_left: reg<amdgpu.vgpr x4>, %border: reg<amdgpu.vgpr x4>)
+^full:
+  %loaded_right = global_load_b128_saddr %right0, %base
+  low.br ^advance(%next: reg<amdgpu.sgpr>, %loaded_left: reg<amdgpu.vgpr x4>, %loaded_right: reg<amdgpu.vgpr x4>)
+^done:
+  %left_low = concat(%left0, %left1) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %right_low = concat(%right0, %right1) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %left_high = concat(%left2, %left3) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %right_high = concat(%right2, %right3) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %left_low, %right_low, %left_high, %right_high
+}
+
+// ----
+spills: 0
+payload edges: 4
+edge <anonymous> -> rows: moves=7
+move amdgpu.vgpr:physical_register[1] <- amdgpu.vgpr:physical_register[0]
+move amdgpu.vgpr:physical_register[2] <- amdgpu.vgpr:physical_register[0]
+move amdgpu.vgpr:physical_register[3] <- amdgpu.vgpr:physical_register[0]
+move amdgpu.vgpr:physical_register[8] <- amdgpu.vgpr:physical_register[0]
+move amdgpu.vgpr:physical_register[9] <- amdgpu.vgpr:physical_register[0]
+move amdgpu.vgpr:physical_register[10] <- amdgpu.vgpr:physical_register[0]
+move amdgpu.vgpr:physical_register[11] <- amdgpu.vgpr:physical_register[0]
+edge advance -> rows: moves=0
+edge partial -> advance: moves=4
+move amdgpu.vgpr:physical_register[8] <- amdgpu.vgpr:physical_register[4]
+move amdgpu.vgpr:physical_register[9] <- amdgpu.vgpr:physical_register[5]
+move amdgpu.vgpr:physical_register[10] <- amdgpu.vgpr:physical_register[6]
+move amdgpu.vgpr:physical_register[11] <- amdgpu.vgpr:physical_register[7]
+edge full -> advance: moves=0

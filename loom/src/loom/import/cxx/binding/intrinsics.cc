@@ -523,15 +523,18 @@ TemplateApplyIntrinsic::Family* Intrinsics::intern_template_family(
 
 Intrinsics::Binding* Intrinsics::bind_math(cxx::FunctionSymbol* function,
                                            cxx::AST* owner) {
-  const auto* scalar = math_binding(unit_, diagnostics_, function, owner);
-  if (!scalar) {
+  const auto* operation = math_binding(unit_, diagnostics_, function, owner);
+  if (!operation) {
     return nullptr;
   }
   const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   Binding binding =
-      std::string_view(scalar->name) == "scalar.frexpf"
-          ? Binding(ExponentIntrinsic::resolve(types_, signature, owner))
-          : Binding(resolve_scalar({scalar}, signature, owner));
+      operation->result_form == MathResultForm::Scalar
+          ? Binding(resolve_scalar(
+                {loom_cxx_scalar_binding_find(view(operation->scalar))},
+                signature, owner))
+          : Binding(MathOutputIntrinsic::resolve(operation->result_form, types_,
+                                                 signature, owner));
   return &bindings_.try_emplace(function->canonical(), std::move(binding))
               .first->second;
 }
@@ -731,8 +734,9 @@ IntrinsicCallResult Intrinsics::call(const Binding& admitted,
   if (auto* conversion = std::get_if<NumericConversionIntrinsic>(binding)) {
     return {conversion->call(arguments, arena, scalars_, vectors_, owner)};
   }
-  if (auto* exponent = std::get_if<ExponentIntrinsic>(binding)) {
-    return {exponent->call(arguments, storage, owner, builder, location)};
+  if (auto* output = std::get_if<MathOutputIntrinsic>(binding)) {
+    return {
+        output->call(arguments, storage, math_flags, owner, builder, location)};
   }
   std::array<loom_value_id_t, 8> inline_values;
   std::vector<loom_value_id_t> overflow;
