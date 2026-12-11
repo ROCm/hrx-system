@@ -159,11 +159,13 @@ packet, compute a sum and a difference, and round them together.
 %out = vector.fptrunc %joined : vector<32xf32> to vector<32xbf16>
 ```
 
-Slice positions count elements. At a 64-byte register boundary Loom
-can select a subregister or move a whole register into place. A cut
-inside a register uses byte shifts and preserves each lane's bits.
+With `vector.slice %v[%i]` the worker supplies the position in lanes.
+The whole window must fit in the source. At a constant 64-byte
+boundary Loom can select a subregister or move a whole register into
+place. Byte shifts preserve the lane bits at other cuts.
 The [lane examples](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/vector_lanes.loom)
-also rotate a 128-byte packet by five bytes in each direction.
+also rotate a 128-byte packet by five bytes and slide a 16-byte window
+across the same packet in a worker loop.
 
 ## Explicit pipelines
 

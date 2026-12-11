@@ -170,3 +170,53 @@ check.scenario @unaligned_joins {
   }
   check.return
 }
+
+// Slide a 16-byte window across both X registers of one load.
+kernel.def @slide() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %x, %y {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %src = buffer.view %a[%origin] : buffer -> view<128xi8>
+  %dst = buffer.view %b[%origin] : buffer -> view<113x16xi8>
+  %whole = vector.load %src[0] : view<128xi8> -> vector<128xi8>
+  %begin = index.constant 0 : index
+  %end = index.constant 113 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %window = vector.slice %whole[%i] : vector<128xi8> -> vector<16xi8>
+    vector.store %window, %dst[%i, 0] : vector<16xi8>, view<113x16xi8>
+  }
+  kernel.return
+}
+
+func.def @ref_slide(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<128xi8>
+  %dst = buffer.view %output[%origin] : buffer -> view<113x16xi8>
+  %begin = index.constant 0 : index
+  %end = index.constant 113 : index
+  %step = index.constant 1 : index
+  %width = index.constant 16 : index
+  scf.for %i = [%begin to %end step %step] {
+    scf.for %j = [%begin to %width step %step] {
+      %index = index.add %i, %j : index
+      %v = view.load %src[%index] : view<128xi8> -> i8
+      view.store %v, %dst[%i, %j] : i8, view<113x16xi8>
+    }
+  }
+  func.return
+}
+
+check.scenario @sliding_window {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %src = check.generate.iota offset(-64) step(1) : tensor<128xi8>
+    %dst = check.generate.fill value(-113) : tensor<113x16xi8>
+    check.compare<@slide, @ref_slide>(%src, %dst) : (tensor<128xi8>, tensor<113x16xi8>) -> () {
+      check.expect.bitwise actual(%dst) expected(%dst) : tensor<113x16xi8>
+    }
+  }
+  check.return
+}

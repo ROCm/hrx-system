@@ -32,7 +32,10 @@ _RIGHT = ValueRef.operand("inputs", element=1)
 _RESULT = ValueRef.result("result")
 
 
-def _slice_guards(source, result, first, last):
+def static_slice_guards(
+    source: TypePattern, result: TypePattern, first: int, last: int
+) -> tuple[Guard, ...]:
+    """Matches an inclusive interval of flat, constant slice positions."""
     return (
         Guard.value_type("source", source),
         Guard.value_type("result", result),
@@ -42,12 +45,22 @@ def _slice_guards(source, result, first, last):
     )
 
 
+def dynamic_slice_guards(source: TypePattern, result: TypePattern) -> tuple[Guard, ...]:
+    """Matches a flat slice with one SSA index in place of its static position."""
+    return (
+        Guard.operand_segment_count("offsets", 1),
+        Guard.i64_array_count("static_offsets", 1),
+        Guard.value_type("source", source),
+        Guard.value_type("result", result),
+    )
+
+
 def register_slice(
     source: TypePattern, result: TypePattern, lane: int, *, unit: int | None = None
 ) -> ValueAliasRule | DescriptorRule:
     """Retains the original register or selects an aligned subregister."""
 
-    guards = _slice_guards(source, result, lane, lane)
+    guards = static_slice_guards(source, result, lane, lane)
     if unit is None:
         return ValueAliasRule(
             source_op=vector.vector_slice, guards=guards, source=_SOURCE, result=_RESULT
@@ -151,7 +164,7 @@ class VectorViews:
             yield DescriptorRule(
                 source_op=vector.vector_slice,
                 descriptor=self.prefix.copy,
-                guards=_slice_guards(wide, short, lanes, lanes),
+                guards=static_slice_guards(wide, short, lanes, lanes),
                 emit=(*emit, register_op(self.prefix.copy, _RESULT, high)),
             )
 
@@ -183,9 +196,96 @@ class VectorViews:
             yield DescriptorRule(
                 source_op=vector.vector_slice,
                 descriptor=shift,
-                guards=_slice_guards(
+                guards=static_slice_guards(
                     source, result, start + 1, (maximum if start else lanes) - 1
                 ),
+                emit=tuple(emit),
+            )
+
+    def dynamic_slices(
+        self,
+        elements: tuple[str, ...],
+        size: int,
+        maximum: int,
+        *,
+        scale: Descriptor,
+        bitwise_and: Descriptor,
+    ) -> Iterator[DescriptorRule]:
+        """Selects indexed windows from either ordinary register shape."""
+
+        lanes = 64 // size
+        for first, last in ((1, lanes), (lanes + 1, maximum)):
+            source = Vector(elements, minimum_lanes=first, maximum_lanes=last)
+            setup: list[ContractEmit] = []
+            packets = self._packets(setup, _SOURCE, "source", first > lanes)
+            yield from self.indexed_windows(
+                source, size, last, packets, setup, scale=scale, bitwise_and=bitwise_and
+            )
+
+    def indexed_windows(
+        self,
+        source: TypePattern,
+        size: int,
+        maximum_result_lanes: int,
+        packets: tuple[ValueRef, ValueRef],
+        setup: list[ContractEmit],
+        *,
+        scale: Descriptor,
+        bitwise_and: Descriptor,
+    ) -> Iterator[DescriptorRule]:
+        """Slices one or two materialized X packets at a runtime lane index."""
+
+        lanes = 64 // size
+        # A full X can start at most one X into a pair. Smaller windows
+        # need a starting-packet selector only if they can begin past it.
+        extent = source.lanes or source.maximum_lanes
+        assert isinstance(extent, int)
+        direct = max(1, extent - lanes)
+        for minimum, limit, select in (
+            (1, direct - 1, True),
+            (direct, lanes, False),
+            (lanes + 1, maximum_result_lanes, False),
+        ):
+            if minimum > limit:
+                continue
+            result = Vector(source.elements, minimum_lanes=minimum, maximum_lanes=limit)
+            low, high = packets
+            emit = setup.copy()
+            offset = ValueRef.operand("offsets")
+            if size > 1:
+                count = ValueRef.temporary("scale")
+                position = ValueRef.temporary("byte_position")
+                emit.extend(
+                    (
+                        constant(self.literal, count, size.bit_length() - 1),
+                        register_op(scale, position, offset, count),
+                    )
+                )
+                offset = position
+            if select:
+                # A shift by 0 selects the low X. A shift by 64 selects
+                # the high X. The second shift can cross into its right
+                # operand only when the window starts in the low X.
+                boundary = ValueRef.temporary("boundary")
+                mask = ValueRef.temporary("mask")
+                start = ValueRef.temporary("packet_start")
+                local = ValueRef.temporary("local_offset")
+                first = ValueRef.temporary("first")
+                emit.extend(
+                    (
+                        constant(self.literal, boundary, 64),
+                        constant(self.literal, mask, 63),
+                        register_op(bitwise_and, start, offset, boundary),
+                        register_op(bitwise_and, local, offset, mask),
+                        register_op(self.shift, first, low, high, start),
+                    )
+                )
+                low, offset = first, local
+            shift = self._slice_window(emit, low, high, offset, minimum > lanes)
+            yield DescriptorRule(
+                source_op=vector.vector_slice,
+                descriptor=shift,
+                guards=dynamic_slice_guards(source, result),
                 emit=tuple(emit),
             )
 

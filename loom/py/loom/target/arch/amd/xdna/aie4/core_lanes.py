@@ -282,6 +282,13 @@ def lane_rules(descriptor, payloads):
         paired_stream = "f32" in elements
         packets = paired if paired_stream else ordinary
         yield from packets.slices(elements, size, 2 * lanes)
+        yield from packets.dynamic_slices(
+            elements,
+            size,
+            2 * lanes,
+            scale=descriptor("lshl.r"),
+            bitwise_and=descriptor("and.r"),
+        )
         yield from packets.concats(elements, size, 2 * lanes)
         for wide in (False, True):
             for join in (True, False):

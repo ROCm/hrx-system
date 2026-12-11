@@ -9,6 +9,7 @@
 from dataclasses import dataclass
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie.vector_views import static_slice_guards
 from loom.target.arch.amd.xdna.aie2p.contracts.carrier import (
     VECTOR_VIEWS,
 )
@@ -203,28 +204,6 @@ def _accumulator_slice_result_shapes() -> tuple[_AccumulatorSliceResultShape, ..
 _ACCUMULATOR_SLICE_RESULT_SHAPES = _accumulator_slice_result_shapes()
 
 
-def _accumulator_slice_guards(
-    source_type: TypePattern,
-    result_type: TypePattern,
-    offset_minimum: int,
-    offset_maximum: int,
-) -> tuple[Guard, ...]:
-    """Selects one static rank-one interval from an accumulator source."""
-
-    return (
-        Guard.value_type("source", source_type),
-        Guard.value_type("result", result_type),
-        Guard.operand_segment_count("offsets", 0),
-        Guard.i64_array_count("static_offsets", 1),
-        Guard.i64_array_element_range(
-            "static_offsets",
-            element=0,
-            minimum=offset_minimum,
-            maximum=offset_maximum,
-        ),
-    )
-
-
 def _accumulator_slice_unit(
     source: ValueRef,
     unit_index: int,
@@ -284,7 +263,7 @@ def _accumulator_slice_aligned_rule(
     """Retains aligned MBMS packets or moves them into X carriers."""
 
     offset = source_packet_index * source_shape.packet_lane_count
-    guards = _accumulator_slice_guards(
+    guards = static_slice_guards(
         source_shape.source_type,
         result_shape.result_type,
         offset,
@@ -470,7 +449,7 @@ def _accumulator_slice_shifted_rule(
     return DescriptorRule(
         source_op=vector.vector_slice,
         descriptor=shift,
-        guards=_accumulator_slice_guards(
+        guards=static_slice_guards(
             source_shape.source_type,
             result_shape.result_type,
             offset_minimum,

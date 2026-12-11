@@ -23,13 +23,12 @@ func.def @i8_packet_select(%source: vector<128xi8>, %offset: index) -> (vector<3
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i8_packet_select(%source: reg<aie2p.vec256 x4>, %offset: reg<aie2p.er>) -> (reg<aie2p.vec256 x2>) asm {
   %7 = slice %source[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
   %8 = slice %source[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %9 = mov.short -6
-  %10 = lshl %offset, %9
-  %11 = select.mask %10, -1
-  %12 = vsel.32 %8, %7, %11
-  %13 = mov.short 63
-  %14 = and %offset, %13
-  %result = vshift %12, %8, %14
+  %9 = mov.short 64
+  %10 = mov.short 63
+  %11 = and %offset, %9
+  %12 = and %offset, %10
+  %13 = vshift %7, %8, %11
+  %result = vshift %13, %8, %12
   return %result
 }
 
@@ -297,5 +296,25 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @predicate_wide_re
   %46 = predicate.or.low32.to.high32 %41, %41, %37
   %47 = predicate.complete.zero.high32 %45, 0
   %result = concat(%46, %47) : (reg<aie2p.elpredicate>, reg<aie2p.elpredicate>) -> reg<aie2p.elpredicate x2>
+  return %result
+}
+
+// ====
+
+// A full X window requires just one shift of the accumulator halves.
+func.def @whole_x(%source: vector<32xf32>, %offset: index) -> (vector<16xf32>) {
+  %result = vector.slice %source[%offset] : vector<32xf32> -> vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @whole_x(%source: reg<aie2p.mbms x2>, %offset: reg<aie2p.er>) -> (reg<aie2p.vec256 x2>) asm {
+  %7 = slice %source[0] : reg<aie2p.mbms x2> -> reg<aie2p.mbms>
+  %8 = vmov.accumulator512.to.vector512 %7
+  %9 = slice %source[1] : reg<aie2p.mbms x2> -> reg<aie2p.mbms>
+  %10 = vmov.accumulator512.to.vector512 %9
+  %11 = mov.short 2
+  %12 = lshl %offset, %11
+  %result = vshift %8, %10, %12
   return %result
 }
