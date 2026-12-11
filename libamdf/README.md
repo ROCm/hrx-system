@@ -249,6 +249,13 @@ on the host's installed DRM/KFD/XDNA header versions. These are private build
 inputs: libamdf does not link libdrm, and installed clients need only the public
 amdf headers. Runtime driver capabilities are still queried independently.
 
+Product names for Linux GPUs are compiled in from libdrm's `amdgpu.ids`. A
+build that must not carry a copy, such as a distribution package, sets
+`AMDF_SYSTEM_PCI_IDS=ON` (Bazel: `--//libamdf/config:system_pci_ids=true`) to
+read the installed libdrm database at runtime instead; see
+[discovery](docs/discovery.md#matching-other-native-apis). The option is not part of the
+portable `-D` set.
+
 Build libamdf independently of the AMD HAL drivers:
 
 ```bash

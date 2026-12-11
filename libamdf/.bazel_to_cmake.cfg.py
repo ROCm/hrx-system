@@ -9,11 +9,13 @@ import os
 import bazel_to_cmake_config
 import bazel_to_cmake_converter
 import bazel_to_cmake_requirements
-from conditions import Equal, all_of, any_of
+from conditions import Equal, Not, Option, all_of, any_of
 from loom_binary import LoomBinaryBuildFileFunctions
 
 _AMDF_CONFIG_CMAKE_OPTIONS = {
     "//libamdf/config:enabled_setting": "AMDF_BUILD",
+    "//libamdf/config:system_pci_ids_setting": "AMDF_SYSTEM_PCI_IDS",
+    "//libamdf/config:embedded_pci_ids_setting": Not(Option("AMDF_SYSTEM_PCI_IDS")),
     "//libamdf/config/family:cdna": "AMDF_FAMILY_CDNA",
     "//libamdf/config/family:gpu": any_of("AMDF_FAMILY_RDNA", "AMDF_FAMILY_CDNA"),
     "//libamdf/config/family:rdna": "AMDF_FAMILY_RDNA",

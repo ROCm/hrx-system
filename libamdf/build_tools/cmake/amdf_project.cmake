@@ -14,6 +14,9 @@ option(AMDF_BUILD
 option(AMDF_FAMILY_RDNA "Admit RDNA implementation packages." ON)
 option(AMDF_FAMILY_CDNA "Admit CDNA implementation packages." ON)
 option(AMDF_FAMILY_XDNA "Admit XDNA implementation packages." ON)
+option(AMDF_SYSTEM_PCI_IDS
+  "Read PCI product names from the system's libdrm amdgpu.ids at runtime instead of embedding them."
+  OFF)
 
 set(AMDF_VERSION "0.1.0")
 
