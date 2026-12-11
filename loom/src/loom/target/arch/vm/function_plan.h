@@ -90,11 +90,7 @@ typedef struct loom_vm_program_build_t {
   struct {
     // Symbol-indexed data ordinals; UINT16_MAX marks an unreferenced payload.
     uint16_t* ordinals_by_symbol;
-    // Module symbol IDs in declaration order for numeric Low operands.
-    const loom_symbol_id_t* symbols;
-    // Number of entries in |symbols|.
-    uint32_t symbol_count;
-    // Borrowed definitions in first-use order, with symbol_count capacity.
+    // Borrowed definitions in first-use order, with capacity for each symbol.
     const loom_op_t** values;
     // Number of definitions in |values|.
     uint32_t count;

@@ -134,14 +134,16 @@ vm.target<core> @vm
 
 global.rodata.def @unused = align(128) bytes("abcdef")
 
-global.rodata.def @data = bytes("012345")
+global.rodata.def @first = bytes("012345")
 
-// Symbolic and numeric references encode the same immutable root. The
-// declaration ordinal is remapped after unused resources are omitted.
-low.func.def public target<vm.core>(@vm) abi(vm_function) @data_operands() -> (reg<vm.ref : buffer>, reg<vm.ref : buffer>) asm {
-  %symbolic = buffer.rodata.load @data : reg<vm.ref : buffer>
-  %numeric = buffer.rodata.load 1 : reg<vm.ref : buffer>
-  return %symbolic, %numeric
+global.rodata.def @second = bytes("6789")
+
+// The image assigns ordinals in first-use order and shares repeated loads.
+low.func.def public target<vm.core>(@vm) abi(vm_function) @data_operands() -> (reg<vm.ref : buffer>, reg<vm.ref : buffer>, reg<vm.ref : buffer>) asm {
+  %second = buffer.rodata.load @second : reg<vm.ref : buffer>
+  %first = buffer.rodata.load @first : reg<vm.ref : buffer>
+  %second_again = buffer.rodata.load @second : reg<vm.ref : buffer>
+  return %second, %first, %second_again
 }
 
 // ----
@@ -159,7 +161,7 @@ vm.module core(0.0) {
   }
 
   section signatures alignment(8) {
-    signature @signature0 () -> (ref(@ref_type0), ref(@ref_type0))
+    signature @signature0 () -> (ref(@ref_type0), ref(@ref_type0), ref(@ref_type0))
   }
 
   section callable_types alignment(8) {
@@ -171,17 +173,19 @@ vm.module core(0.0) {
   }
 
   section functions alignment(8) {
-    func @function0 : @callable0 flags([]) frame(local_bytes = 0, value_registers = 0, ref_registers = 2, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    func @function0 : @callable0 flags([]) frame(local_bytes = 0, value_registers = 0, ref_registers = 3, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
     ^bb0:
       control.block
       %r0 = buffer.rodata.load @rodata0
-      %r1 = buffer.rodata.load @rodata0
+      %r1 = buffer.rodata.load @rodata1
+      %r2 = ref.copy %r0
       control.return
     }
   }
 
   section rodata alignment(8) {
-    rodata @rodata0 alignment(1) = hex"012345"
+    rodata @rodata0 alignment(1) = hex"6789"
+    rodata @rodata1 alignment(1) = hex"012345"
   }
 
 }

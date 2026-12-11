@@ -141,7 +141,6 @@ TEST(VMModuleBinaryTest, ReadsDerivedTablesAcrossBatchBoundaries) {
       .rodata = blocks.data(),
       .rodata_count = kCount,
       .rodata_alignment = 8,
-      .has_rodata_section = true,
   };
   iree_byte_sequence_t* binary = nullptr;
   IREE_ASSERT_OK(

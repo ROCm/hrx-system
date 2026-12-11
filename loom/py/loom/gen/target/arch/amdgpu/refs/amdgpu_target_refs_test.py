@@ -248,8 +248,8 @@ def _valid_contract_descriptors() -> tuple[Descriptor, ...]:
     rel32_immediates = (
         Immediate(
             "symbol",
-            ImmediateKind.ORDINAL,
-            flags=(ImmediateFlag.SYMBOLIC, ImmediateFlag.RELATIVE),
+            ImmediateKind.SYMBOL,
+            flags=(ImmediateFlag.DATA_SYMBOL, ImmediateFlag.RELATIVE),
             encoding_field_id=AMDGPU_ENCODING_FIELD_IDS["LITERAL"],
         ),
         Immediate("byte_offset", ImmediateKind.UNSIGNED),

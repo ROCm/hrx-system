@@ -1374,11 +1374,15 @@ def validate_immediate_flags(descriptor: Descriptor, immediate: Immediate) -> No
         ImmediateFlag.READ_ONLY_DATA,
         ImmediateFlag.DATA_SYMBOL,
     }
-    if data_flags.isdisjoint(immediate.flags):
+    if immediate.kind is not ImmediateKind.SYMBOL and data_flags.isdisjoint(immediate.flags):
         return
     description = f"descriptor '{descriptor.key}' immediate '{immediate.field_name}'"
     if data_flags.issubset(immediate.flags):
         raise ValueError(f"{description} cannot be both read-only data and a data symbol")
+    if immediate.kind is ImmediateKind.SYMBOL:
+        if ImmediateFlag.DEFAULT_VALUE in immediate.flags or ImmediateFlag.SYMBOLIC in immediate.flags:
+            raise ValueError(f"{description} requires an explicit symbol and cannot have a default or optional relocation")
+        return
     data_kind = "read-only data" if ImmediateFlag.READ_ONLY_DATA in immediate.flags else "a data symbol"
     if immediate.kind is not ImmediateKind.ORDINAL:
         raise ValueError(f"{description} marks {data_kind} on a non-ordinal")

@@ -416,28 +416,18 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_vm_function_return(
   return iree_io_stream_write(stream, sizeof(instruction), &instruction);
 }
 
-// Bind a data operand while emitting its first consumer, keeping unused and
-// non-VM payloads out of this artifact. Authored numeric ordinals name the
-// declaration-order table; symbols and ordinals share the same final binding.
-static iree_status_t loom_vm_function_rodata(
-    const loom_module_t* module, loom_attribute_t value,
-    loom_vm_program_build_t* plan, iree_diagnostic_emitter_t emitter,
-    const loom_op_t* op, bool* out_accepted, uint64_t* out_ordinal) {
+// Assign each referenced payload its image ordinal at first use.
+static iree_status_t loom_vm_function_rodata(const loom_module_t* module,
+                                             loom_symbol_ref_t symbol,
+                                             loom_vm_program_build_t* plan,
+                                             iree_diagnostic_emitter_t emitter,
+                                             bool* out_accepted,
+                                             uint64_t* out_ordinal) {
   *out_accepted = false;
-  loom_symbol_ref_t symbol = value.symbol;
-  if (value.kind != LOOM_ATTR_SYMBOL) {
-    if ((uint64_t)value.i64 >= plan->rodata.symbol_count) {
-      return loom_target_artifact_emit_limit(
-          emitter, op, IREE_SV("VM"),
-          IREE_SV("required read-only data declaration count"),
-          (uint64_t)value.i64 + 1, plan->rodata.symbol_count);
-    }
-    symbol = (loom_symbol_ref_t){.symbol_id = plan->rodata.symbols[value.i64]};
-  }
-  const loom_op_t* definition =
-      module->symbols.entries[symbol.symbol_id].defining_op;
   uint16_t* ordinal = &plan->rodata.ordinals_by_symbol[symbol.symbol_id];
   if (*ordinal == UINT16_MAX) {
+    const loom_op_t* definition =
+        module->symbols.entries[symbol.symbol_id].defining_op;
     const int64_t alignment = loom_global_rodata_def_alignment(definition);
     if (alignment > UINT32_MAX) {
       return loom_target_artifact_emit_limit(
@@ -528,10 +518,10 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_vm_function_packet(
                  ->immediates[descriptor_layout->immediate_start + i];
         const loom_attribute_t value = attributes.entries[i].value;
         uint64_t bits;
-        if (immediate->kind == LOOM_LOW_IMMEDIATE_KIND_ORDINAL) {
+        if (immediate->kind == LOOM_LOW_IMMEDIATE_KIND_SYMBOL) {
           IREE_RETURN_IF_ERROR(
-              loom_vm_function_rodata(frame->module, value, module_plan,
-                                      emitter, node->op, out_accepted, &bits));
+              loom_vm_function_rodata(frame->module, value.symbol, module_plan,
+                                      emitter, out_accepted, &bits));
           if (!*out_accepted) {
             return iree_ok_status();
           }

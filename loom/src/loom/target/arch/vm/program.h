@@ -84,9 +84,6 @@ typedef struct loom_vm_program_plan_t {
   uint32_t rodata_count;
   // Maximum alignment of the rodata section and its blocks.
   uint32_t rodata_alignment;
-  // True when the source declared rodata and the image retains its section,
-  // including when no block was selected by a VM function.
-  bool has_rodata_section;
 } loom_vm_program_plan_t;
 
 // Releases resources retained by |plan|. Arena-owned rows remain owned by the

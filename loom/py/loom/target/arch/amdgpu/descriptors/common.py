@@ -2033,8 +2033,8 @@ def _manual_scalar_descriptors(
             immediates=(
                 Immediate(
                     "symbol",
-                    ImmediateKind.ORDINAL,
-                    flags=(ImmediateFlag.SYMBOLIC, ImmediateFlag.DATA_SYMBOL),
+                    ImmediateKind.SYMBOL,
+                    flags=(ImmediateFlag.DATA_SYMBOL,),
                     bit_width=32,
                     unsigned_max=(2**32) - 1,
                 ),

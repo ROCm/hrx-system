@@ -260,12 +260,14 @@ typedef enum loom_low_immediate_kind_e {
   LOOM_LOW_IMMEDIATE_KIND_ORDINAL = 3,
   // Target-specific enum immediate.
   LOOM_LOW_IMMEDIATE_KIND_ENUM = 4,
+  // A module symbol whose encoding is assigned when the artifact is linked.
+  LOOM_LOW_IMMEDIATE_KIND_SYMBOL = 5,
 } loom_low_immediate_kind_t;
 
 // Bitset of immediate flags.
 typedef uint16_t loom_low_immediate_flags_t;
 
-// Immediate is resolved from a symbolic reference before final emission.
+// An ordinal also accepts a symbolic relocation in place of its literal value.
 #define LOOM_LOW_IMMEDIATE_FLAG_SYMBOLIC ((uint16_t)1u << 0)
 // Immediate value is encoded relative to the current packet or block.
 #define LOOM_LOW_IMMEDIATE_FLAG_RELATIVE ((uint16_t)1u << 1)

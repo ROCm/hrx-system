@@ -2,6 +2,18 @@
 
 amdgpu.target<gfx90a> @target
 
+global.rodata.def @table = bytes("1122")
+
+low.kernel.def target<amdgpu.cdna2.core>(@target) workgroup_size(64, 1, 1) @numeric_address() asm {
+  // ERROR@+1: TARGET/049 {immediate_name="symbol", expected_kind="a symbol reference such as @table"}
+  %address = s_mov_b64_symbol {symbol = 0}
+  return
+}
+
+// ====
+
+amdgpu.target<gfx90a> @target
+
 global.rodata.decl @data
 
 low.kernel.def target<amdgpu.cdna2.core>(@target) workgroup_size(64, 1, 1) @entry() asm {

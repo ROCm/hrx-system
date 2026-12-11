@@ -145,9 +145,23 @@ low.func.def public target<vm.core>(@target) @unaligned_reference() -> (reg<vm.r
 
 vm.target<core> @target
 
-low.func.def public target<vm.core>(@target) @missing_data() -> (reg<vm.ref : buffer>) asm {
-  // ERROR@+1: BACKEND/060 {export="missing_data", quantity="required read-only data declaration count", actual="1", maximum="0"}
+global.rodata.def @data = bytes("01")
+
+low.func.def public target<vm.core>(@target) @numeric_data() -> (reg<vm.ref : buffer>) asm {
+  // ERROR@+1: TARGET/049 {immediate_name="rodata_u16", expected_kind="a symbol reference such as @table"}
   %result = buffer.rodata.load 0 : reg<vm.ref : buffer>
+  return %result
+}
+
+// ====
+
+vm.target<core> @target
+
+global.rodata.decl @external
+
+low.func.def public target<vm.core>(@target) @declared_data() -> (reg<vm.ref : buffer>) asm {
+  // ERROR@+1: SYMBOL/003 {symbol_name="external", expected_kind="global.rodata.def"}
+  %result = buffer.rodata.load @external : reg<vm.ref : buffer>
   return %result
 }
 

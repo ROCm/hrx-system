@@ -181,8 +181,7 @@ static iree_status_t loom_vm_program_collect(
   iree_host_size_t bindings_offset = 0;
   iree_host_size_t ordinals_offset = 0;
   iree_host_size_t rodata_offset = 0;
-  iree_host_size_t rodata_symbols_offset = 0;
-  // Pointer-bearing arrays precede the two-byte symbol and ordinal arrays so
+  // Pointer-bearing arrays precede the two-byte ordinal array so
   // each field keeps its native alignment without inter-array padding.
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       0, &storage_size,
@@ -192,9 +191,7 @@ static iree_status_t loom_vm_program_collect(
                         &bindings_offset),
       IREE_STRUCT_FIELD(module->symbols.count, const loom_op_t*,
                         &rodata_offset),
-      IREE_STRUCT_FIELD(module->symbols.count, uint16_t, &ordinals_offset),
-      IREE_STRUCT_FIELD(module->symbols.count, loom_symbol_id_t,
-                        &rodata_symbols_offset)));
+      IREE_STRUCT_FIELD(module->symbols.count, uint16_t, &ordinals_offset)));
   IREE_RETURN_IF_ERROR(iree_arena_allocate(
       plan_arena, iree_max(storage_size, 1), (void**)&functions));
   loom_vm_program_callable_t** bindings_by_symbol =
@@ -203,12 +200,9 @@ static iree_status_t loom_vm_program_collect(
       (uint16_t*)((uint8_t*)functions + ordinals_offset);
   const loom_op_t** rodata =
       (const loom_op_t**)((uint8_t*)functions + rodata_offset);
-  loom_symbol_id_t* rodata_symbols =
-      (loom_symbol_id_t*)((uint8_t*)functions + rodata_symbols_offset);
 
   uint32_t count = 0;
   uint32_t definition_count = 0;
-  uint32_t rodata_count = 0;
   iree_host_size_t descriptor_count = 0;
   iree_status_t status = iree_ok_status();
   bool accepted = true;
@@ -219,10 +213,6 @@ static iree_status_t loom_vm_program_collect(
     loom_op_t* op = symbol->defining_op;
     bindings_by_symbol[i] = NULL;
     ordinals_by_symbol[i] = UINT16_MAX;
-    if (loom_global_rodata_def_isa(op)) {
-      rodata_symbols[rodata_count++] = (loom_symbol_id_t)i;
-      continue;
-    }
     if (!loom_low_func_def_isa(op) && !loom_low_func_decl_isa(op) &&
         !loom_low_kernel_def_isa(op)) {
       continue;
@@ -342,8 +332,6 @@ static iree_status_t loom_vm_program_collect(
       .count = count,
       .definition_count = definition_count,
       .rodata = {.ordinals_by_symbol = ordinals_by_symbol,
-                 .symbols = rodata_symbols,
-                 .symbol_count = rodata_count,
                  .values = rodata,
                  .alignment = IREE_VM_BYTECODE_IMAGE_ALIGNMENT},
   };
@@ -813,7 +801,6 @@ static iree_status_t loom_vm_program_build_rodata(
   out_plan->rodata = rodata;
   out_plan->rodata_count = program->rodata.count;
   out_plan->rodata_alignment = program->rodata.alignment;
-  out_plan->has_rodata_section = program->rodata.symbol_count != 0;
   return iree_ok_status();
 }
 

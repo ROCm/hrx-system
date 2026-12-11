@@ -311,7 +311,7 @@ iree_status_t loom_vm_program_emit_binary(const loom_vm_program_plan_t* plan,
       (plan->string_count != 0) + (plan->reference_count != 0) +
       2 * (plan->signature_count != 0) + (plan->import_count != 0) +
       (plan->export_count != 0) + (plan->function_count != 0) +
-      plan->has_rodata_section;
+      (plan->rodata_count != 0);
   iree_io_stream_t* prefix_stream = NULL;
   IREE_RETURN_IF_ERROR(iree_io_vec_stream_create(
       IREE_IO_STREAM_MODE_WRITABLE | IREE_IO_STREAM_MODE_SEEKABLE, 32 * 1024,
@@ -323,7 +323,7 @@ iree_status_t loom_vm_program_emit_binary(const loom_vm_program_plan_t* plan,
       plan, section_count, prefix_stream, directory, &section);
 
   iree_io_stream_t* suffix_stream = NULL;
-  if (iree_status_is_ok(status) && plan->has_rodata_section) {
+  if (iree_status_is_ok(status) && plan->rodata_count != 0) {
     iree_io_stream_pos_t suffix_base = 0;
     iree_io_stream_t* rodata_stream = prefix_stream;
     if (plan->function_count != 0) {

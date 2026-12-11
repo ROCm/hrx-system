@@ -32,9 +32,8 @@ _SYMBOL_BYTE_OFFSET_IMMEDIATE = Immediate(
 def _symbol_rel32_immediate(field_name: str = "symbol") -> Immediate:
     return Immediate(
         field_name,
-        ImmediateKind.ORDINAL,
+        ImmediateKind.SYMBOL,
         flags=(
-            ImmediateFlag.SYMBOLIC,
             ImmediateFlag.RELATIVE,
             ImmediateFlag.DATA_SYMBOL,
         ),

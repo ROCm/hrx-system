@@ -353,9 +353,17 @@ def test_immediate_identity_is_part_of_interned_layout() -> None:
             ),
             "cannot be both read-only data and a data symbol",
         ),
+        (
+            replace(TEST_LOW_CONST_I32_DESCRIPTOR.immediates[0], kind=ImmediateKind.SYMBOL, flags=(ImmediateFlag.DEFAULT_VALUE,)),
+            "requires an explicit symbol",
+        ),
+        (
+            replace(TEST_LOW_CONST_I32_DESCRIPTOR.immediates[0], kind=ImmediateKind.SYMBOL, flags=(ImmediateFlag.SYMBOLIC,)),
+            "requires an explicit symbol",
+        ),
     ],
 )
-def test_data_immediate_requires_one_symbolic_ordinal_contract(immediate, message) -> None:
+def test_incompatible_symbol_immediate_contracts(immediate, message) -> None:
     descriptor = replace(
         TEST_LOW_CONST_I32_DESCRIPTOR,
         immediates=(immediate,),
