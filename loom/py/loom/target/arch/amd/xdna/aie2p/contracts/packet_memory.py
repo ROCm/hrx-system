@@ -19,6 +19,7 @@ from loom.target.arch.amd.xdna.aie.memory import (
     transfer_bytes,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.bfp import (
+    BFP16EBS8_SCHEMA,
     BFP_ENCODE_GUARDS,
     bfp_encode_emits,
     bfp_unpack_emits,
@@ -350,7 +351,9 @@ def _fused_bfp_payload_load_rule(
                 source_op=vector.vector_fragment,
                 parent_result=ValueRef.result("result"),
                 node_operand=ValueRef.operand("data"),
-                guards=(Guard.low_value_register_class("result", "aie2p.mexa"),),
+                guards=(
+                    Guard.value_storage_operand_schema("result", BFP16EBS8_SCHEMA),
+                ),
             ),
         ),
         guards=access_guards(source_memory, Vector("i8", lanes=72), volatile=volatile),
@@ -532,7 +535,9 @@ def _bfp_group_load_rule(
                 source_op=vector.vector_fragment,
                 parent_result=ValueRef.result("result"),
                 node_operand=ValueRef.operand("data"),
-                guards=(Guard.low_value_register_class("result", "aie2p.mexa"),),
+                guards=(
+                    Guard.value_storage_operand_schema("result", BFP16EBS8_SCHEMA),
+                ),
             ),
         ),
         guards=(
@@ -649,7 +654,7 @@ def _bfp_store_rule(
                 volatile=volatile,
             ),
             Guard.value_static_dim0_multiple("value", 72),
-            Guard.low_value_register_class("value", "aie2p.mexa"),
+            Guard.value_storage_operand_schema("value", BFP16EBS8_SCHEMA),
         ),
         emit=emits,
         sequence_carried=(pointer.field, position.field),

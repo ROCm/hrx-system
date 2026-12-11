@@ -157,3 +157,33 @@ low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @store_pa
   %42, %43, %44 = vst.flush.512 %39, %40, %41
   return
 }
+
+// ====
+// RUN: emit source-low output=low
+
+// 144 ordinary bytes occupy the same space as two BFP records. Preserve
+// the complete input across the overlapping copy, including its short tail.
+aie2p.target<core> @target
+
+func.def target(@target) @copy_dense_bytes(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 64} : buffer
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<208xi8>
+  %value = vector.load %bytes[0] : view<208xi8> -> vector<144xi8>
+  vector.store %value, %bytes[64] : vector<144xi8>, view<208xi8>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @copy_dense_bytes() asm {
+  %aligned = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %9 = vlda.512.i8x64 %aligned, 0
+  %10 = vlda.512.i8x64 %aligned, 64
+  %14 = mov.static-address-index 128
+  %15 = vlda.128.i8x16.index %aligned, %14
+  vst.512.i8x64 %9, %aligned, 64
+  vst.512.i8x64 %10, %aligned, 128
+  %18 = mov.static-address-index 192
+  vst.128.i8x16.index %15, %aligned, %18
+  return
+}
