@@ -1,41 +1,32 @@
 # Contributing
 
-## How Pull Requests Are Integrated
+Read this guide **before starting implementation**. [Set up the development
+tools](#development-tooling) and install the `dev.py` `paranoid` hook before
+making commits. Every commit, including imported commits, must build and pass
+the applicable hooks and tests in its own tree. Validate the resulting sequence
+again after rebasing, reordering, or splitting it; a green PR head does not prove
+usable history. See the [commit contract](#keep-each-commit-usable).
 
-Contributions are welcome at every stage, from a focused bug report, feature
-proposal, or tested design idea through a complete implementation. This
-repository is developed by a continuously active team, and changes often cross
-shared representations, generators, backends, tests, and performance
-constraints. Loom in particular usually has dozens of concurrent workstreams.
-A pull request therefore supplies evidence and a concrete implementation to
-evaluate. Its submitted diff and commit structure may change before the work
-lands.
+Start with a real caller or reproducer and the [invariants that must survive a
+rewrite](#make-the-design-understandable). Relevant
+[commits](https://github.com/ROCm/hrx-system/commits/main/?author=benvanik) and
+[PRs](https://github.com/ROCm/hrx-system/pulls?q=is%3Apr+author%3Abenvanik) by
+`benvanik` are this project's working templates: match their scope, descriptions,
+[commit boundaries](#scope-changes-around-contracts), and tests as appropriate
+for your change. Each upstream branch is [focused, based on `main`, and free of
+merge commits](#scope-changes-around-contracts). Study
+[#2571](https://github.com/ROCm/hrx-system/pull/2571)
+for a coherent integration and [#3692](https://github.com/ROCm/hrx-system/pull/3692)
+for a prototype used as a reference across multiple integrations;
+[more examples](#examples-worth-reading) explain useful commit boundaries.
 
-When maintainer edits are enabled, project maintainers may push corrections,
-rework commits, extend tests, or rebase the pull request branch. We may instead
-split or combine the work, or carry its findings into a broader implementation
-on another branch. The goal is one coherent change for the system as a whole.
-Code carried forward retains its authorship. A replacement or superseding
-change links the original issue or pull request and credits the discovery,
-design, or code it carries forward.
-
-A nontrivial pull request must stand on its own for someone outside the
-authoring session. Describe the problem and its impact, include a concrete
-reproducer or other evidence, explain the design intent and scope, and report
-how the change was verified. Include performance and size results when the
-change can affect them. Agent-assisted contributions are welcome and meet the
-same standard. A raw generated diff or "an agent made this" does not provide
-enough information to triage; the agent should produce the explanation and
-evidence as part of the contribution.
-
-[PR #1380](https://github.com/ROCm/hrx-system/pull/1380) is an example of this
-model. It isolated a silent wrong-code bug, supplied a compact reproducer,
-explained the violated invariant, and proposed a repair. Concurrent
-[PR #1377](https://github.com/ROCm/hrx-system/pull/1377) corrected the same
-invariant across a broader set of compiler paths. The project verified that
-broader fix against #1380's reproducer and closed #1380 as superseded, while
-retaining the original report as part of the design history. The contribution
-improved Loom even though its submitted patch did not merge unchanged.
+Focused reports and experiments are welcome. [Maintainers own integration
+decisions](#how-pull-requests-are-integrated) and may rework or replace submitted
+implementations while preserving credit. Follow the
+[PR template](.github/pull_request_template.md) before opening a draft; a useful
+contribution need not land as submitted. Most [models live outside HRX
+repositories](#where-models-belong); hrx-loom-library is a maintained reference
+collection, not a general model contribution destination.
 
 ## Development Tooling
 
@@ -45,7 +36,7 @@ router for local development. It selects a structural build lane, prepares the
 tool environment, and delegates real work to Bazel, CMake, Lefthook, Git, and
 project-local scripts.
 
-## Build Lanes
+### Build Lanes
 
 Bazel/source graph lane:
 
@@ -59,15 +50,15 @@ CMake/package lane:
 
 ```bash
 python dev.py cmake setup
-python dev.py cmake hook --profile default
-python dev.py cmake precommit
+python dev.py cmake hook --profile paranoid
+python dev.py cmake precommit --profile paranoid
 ```
 
 The build lane is part of the command structure instead of a global flag. That
 keeps hooks and agent runs unambiguous: a Bazel hook runs Bazel-lane checks, and
 a CMake hook runs CMake-lane checks.
 
-## Tool Modes
+### Tool Modes
 
 Standalone checkouts normally use the default repo-local tool environment:
 
@@ -91,7 +82,7 @@ python dev.py bazel setup --tool-root ../.tools/iree-x
 The same modes work for the CMake lane. `--dry-run` prints the exact command
 plan without executing it.
 
-## Manual Build Commands
+### Manual Build Commands
 
 Use the lane command names when you want to run Bazel or CMake work directly:
 
@@ -119,7 +110,7 @@ and embedding configuration options are documented in [Building](BUILDING.md).
 To reproduce a workflow failure with its compiler, features, and test resources,
 see [Reproducing CI Jobs](build_tools/ci/README.md).
 
-## Before Commit
+### Before Commit
 
 Use `precommit` for the current local change set:
 
@@ -130,7 +121,7 @@ python dev.py bazel precommit
 or:
 
 ```bash
-python dev.py cmake precommit
+python dev.py cmake precommit --profile paranoid
 ```
 
 With no input option, `precommit` checks staged, unstaged, and untracked files.
@@ -158,7 +149,7 @@ python dev.py cmake fix
 owned by those fixers. `presubmit` is non-mutating and runs the full-tree
 CI-shaped check.
 
-## Git Hook
+### Git Hook
 
 Install the hook for the lane you want Git commits to check:
 
@@ -169,7 +160,7 @@ python dev.py bazel hook --profile paranoid
 or:
 
 ```bash
-python dev.py cmake hook --profile default
+python dev.py cmake hook --profile paranoid
 ```
 
 The hook treats the Git index as the ordinary commit boundary. Test-bearing
@@ -193,7 +184,7 @@ Lane-specific hook policy is stored in ignored `lefthook-local.yml`. Re-run
 `python dev.py <lane> hook --profile <profile>` to change the profile used by
 Git commits.
 
-## Verification
+### Verification
 
 Core developer-tool tests:
 
@@ -214,3 +205,245 @@ remain unchanged.
 
 More detail on profiles and hook internals lives in
 `build_tools/lefthook/README.md`.
+
+## Development Process
+
+### Start with the Need
+
+A bug report explains the observed behavior, the expected behavior, and how
+someone else can reproduce or investigate the difference. A small input, exact
+command, relevant error, and tested revision are often more useful than a large
+patch. When a small reproducer is unavailable, the original workload and a clear
+account of what was observed still help. Separate observations from suspected
+causes and explain the impact on the caller.
+
+Environment details should identify the project release or commit and, where
+relevant, the model repository and revision, exact CPU/GPU/NPU or other
+accelerator models, machine architecture, operating system and distribution
+version, kernel or OS build, device driver implementation and version, and
+execution backend. Build configuration and memory capacity can also matter.
+Hardware and platform reports need that specificity; documentation and other
+hardware-independent reports need only the details that help explain the issue.
+
+A feature proposal starts with a real caller or workload, the outcome it needs,
+and what successful support would look like. Existing behavior, alternatives
+already tried, and concrete constraints help us discuss the design before a
+large implementation accumulates. Early discussion is particularly useful for
+new public APIs, architecture, dependencies, tools, or supported platforms. An
+experiment can help answer those questions without selecting the final design.
+
+Each issue should have one focused problem or capability. Related reports can
+link to each other while keeping their independent outcomes clear. Another
+reproducer or correction concerning the same problem belongs on its existing
+thread. Security vulnerabilities follow the private reporting process in
+[SECURITY.md](SECURITY.md).
+
+#### Where Models Belong
+
+HRX and Loom are designed to run independently authored and distributed models;
+bundling a model catalog is not part of the runtime. Most model development
+belongs outside HRX repositories: community projects such as
+[loom-fun](https://github.com/loom-fun), personal repositories and forks, and
+[Hugging Face repositories](https://huggingface.co/) are all useful places to
+develop and share models.
+
+[hrx-loom-library](https://github.com/ROCm/hrx-loom-library) contains a small
+maintainer-owned collection of reference models and components kept current with
+`main`. It gives contributors and agents working examples of the current
+interfaces and authoring approach; it does not generally accept contributions.
+Compiler or runtime defects found while developing any model belong here, with
+a link to the model and enough evidence to reproduce the problem independently.
+
+### How Pull Requests Are Integrated
+
+We treat a PR as a concrete proposal and a source of evidence. It may be amended
+in place, reorganized into coherent commits, combined with other work, or
+reimplemented across several PRs. Integration may address a wider family of
+problems than the original example. A useful bug report remains useful even
+when its proposed fix does not fit the system's ownership or performance model.
+
+When maintainer edits are enabled, maintainers may push corrections, extend
+tests, or rebase the contributor's branch. Code carried forward retains its
+authorship; replacement work links the original report and credits the
+discoveries, design, tests, and code it uses, including coauthor attribution
+where appropriate. A rewrite is not a reason to lose that history.
+
+PRs start as drafts. A small correction can have a short description and one
+commit. Larger work benefits from an agreed direction, a reviewable commit
+sequence, and a clear account of the remaining decisions. A passing CI run
+establishes tested behavior, not agreement on the design. The author stays
+involved through review revisions and CI; maintainers decide when the change is
+ready to integrate.
+
+#### Experiments and Reference Implementations
+
+A large prototype can be a valuable contribution. When its parts cannot stand
+alone, one clearly identified prototype PR keeps its design intent, invariants,
+and reproductions together. Describe the distinct behaviors demonstrated,
+which assumptions remain untested, and which parts are experimental. This lets
+us compare a sequence of smaller integrations with the original end-to-end
+result instead of losing the goal while restructuring the implementation.
+
+We use two labels for PRs retained as references rather than queued for merge:
+
+| Label | Role of the retained PR |
+| --- | --- |
+| `oracle` | A defect report and proposed repair informing an independent fix or substantial rework of existing behavior. |
+| `proof-of-concept` | An exploratory capability or design informing a future implementation. |
+
+These labels describe how the contribution is being used. Neither guarantees
+that the submitted code is correct or that its design will be adopted. A fix
+inside an unmerged experimental feature may remain part of that proof of
+concept; independent defects in supported behavior still deserve their own
+accounting. Size alone determines neither label nor suitability for integration.
+
+Keeping a reference PR open makes its evidence discoverable; it is not a request
+for indefinite rebasing or additional implementation without an agreed next
+step. Once the useful findings are captured in issues or replacement work, the
+original PR may close with those links. We also close proposals that are deferred,
+outside the project's scope, or lack an actionable next step. New evidence or a
+changed need can reopen the discussion. Closure does not erase the contribution
+or imply that the original report was unimportant.
+
+### Make the Design Understandable
+
+A reviewer should be able to understand a nontrivial change without access to
+the author's chat session. The opening paragraph explains the problem, its
+impact, and the resulting behavior. The rest of the description develops what
+the reviewer needs to assess the change:
+
+- **Intent and invariants.** What must remain true if the implementation is
+  rewritten completely? Describe real callers, ownership, lifetime, ordering,
+  failure behavior, compatibility, and performance constraints where they matter.
+- **Mechanism and scope.** Explain how the change fits the existing design, why
+  its boundaries belong together, and which alternatives were rejected. Name
+  dependencies and remaining decisions. An exploratory proposal should be
+  recognizable as such.
+- **Evidence.** Give a reproduction or representative workload and the decisive
+  result. Distinguish what was run from what is expected. Performance claims need
+  a controlled baseline, relevant configuration, numerical correctness checks,
+  and costs such as memory, code size, or compile time when affected. Material
+  untested cases stay explicit.
+- **Review surface.** For a larger PR, a final `Reviewer Notes` section points to
+  the highest-value boundaries and commit ordering. It is separate from design
+  and evidence sections and is the last section of the description.
+
+Descriptions scale with the change. A typo correction does not need an
+architecture document. Large changes need enough explanation to stand on their
+own, but CI transcripts, local setup problems, chat logs, and lists of every
+edited file obscure the design. Relevant results belong in the description;
+detailed reproductions and evidence can live in linked reports or artifacts.
+The description follows the final change, including scope changes during review.
+For an agreed stack, the review surface names the predecessor PR and exact
+comparison range, updated when the branch changes. Commit counts alone are not
+a stable review boundary. A prototype's description distinguishes its current
+behavior from experiments that were replaced or reverted.
+
+Issue and PR titles use a top-level subsystem prefix and name the behavior or
+contract: `[Loom]`, `[HAL]`, `[HRX]`, `[Runtime]`, `[libamdf]`, `[Infra]`, or
+`[CI]`. For example, `[HRX] Preserve stream usability after allocation failure`
+is more useful than a generic feature or fix category. Loom PR titles use
+`[Loom]`; narrower prefixes such as `[Loom/WASM]` belong in commit subjects.
+
+AI-assisted contributions follow the same standard. Agents must read and follow
+this guide before starting implementation, including setup, hooks, and the
+per-commit validation requirement below. Before opening a PR, they must also
+follow the repository's [PR template](.github/pull_request_template.md).
+The contributor remains responsible for understanding the mechanism, checking
+generated claims, running the reported verification, and explaining the design.
+Agents can use this guide, the examples below, and nearby history on `main` to
+learn the repository's conventions. A generated implementation or summary is a
+starting point for that work, not evidence that it is complete.
+
+### Scope Changes Around Contracts
+
+One PR normally carries a coherent workstream or a substantial part of one.
+Commit boundaries separate its invariants. A refactor that establishes an
+ownership boundary can precede a behavior change that consumes it; an unrelated
+feature belongs in separate work.
+
+Upstream PR branches start from `main` and carry a focused, merge-free commit
+sequence. A fork's integration branch can combine work in progress; prepare the
+upstream branch separately by selecting only the commits for its change. Updates
+rebase onto `main` instead of bringing in the integration branch's history. The
+authoring session has the context to establish these boundaries before review.
+A dependent public stack requires maintainer agreement before opening it because
+each layer adds review and CI cost.
+
+A reported failure is one example of a contract under pressure. Investigate
+neighboring callers, transitions, types, and targets that share it. A repair
+should strengthen the owning representation or API rather than work around only
+the reported input. Missing semantic families belong in shared machinery, with
+a technical reason for any deliberately partial boundary.
+
+New abstractions and public APIs need real callers. Trace what each component
+knows and owns, including allocation, synchronization, failure, and cleanup.
+External boundaries validate untrusted input; internal consumers use facts
+established by their producers. Tests exercise the production contract instead
+of adding production machinery that exists only to satisfy a test.
+
+For substantial architecture or optimization work, establish a representative
+workload, baseline, constraints, and a falsifiable success condition before
+expanding the implementation. A bounded end-to-end experiment through the
+hardest ownership boundary gives us evidence for the next design decision.
+Passing isolated tests alone does not establish the value or completeness of a
+replacement architecture.
+
+### Keep Each Commit Usable
+
+Every commit must build and pass its applicable `dev.py` hooks and tests on its
+own before the PR is opened. A green PR head is insufficient when intermediate
+commits are broken. CI generally qualifies the proposed head; it does not
+establish that each earlier commit is usable. The contributor owns that check.
+This keeps history useful for bisection, review, extraction, and rebasing,
+including when an experimental implementation is integrated differently.
+
+Carried, cherry-picked, and otherwise imported commits have the same obligation
+in their new sequence. Prior acceptance or a passing branch tip is not evidence
+that a carried commit passes here. Each check must run against that commit's
+actual tree, without source, tests, or generated files from later commits.
+
+Each commit tells one coherent design story and includes the declarations,
+implementation, production integration, tests, and generated or build metadata
+needed by that step. Boundaries follow invariants and dependencies, not file
+counts, directories, or the end of an agent session. Completed foundations become
+commits before dependent work builds on them. A large atomic change can be
+coherent; independent changes do not become coherent by being generated together.
+
+Commit subjects carry the subsystem prefix. The body explains why the change
+exists, the mechanism, and the invariant or ownership consequence a future reader
+will need. Session notes, private tracking identifiers, local validation
+transcripts, and machine-specific setup details are not commit history. The
+commit-message hook handles prose wrapping and checks the repository's formatting
+rules.
+
+Install the [Git hook](#git-hook) before making commits. The test-bearing
+`paranoid` profile selects affected tests and static analysis as well as hygiene.
+Review any formatter or generator edits before retrying a stopped commit.
+Bypassing hooks or reducing checks to obtain a passing result does not satisfy
+the commit contract. After rebasing, reordering, or splitting commits, validate
+each resulting commit again; testing only the final combined tree can hide a
+broken dependency. Required checks that could not run remain an explicit
+qualification gap for review and CI.
+
+#### Examples Worth Reading
+
+- [#1380](https://github.com/ROCm/hrx-system/pull/1380) supplied a focused
+  wrong-code report and repair. [#1377](https://github.com/ROCm/hrx-system/pull/1377)
+  fixed the broader allocation invariant and was checked against that reproducer.
+  The report improved Loom even though its submitted patch was superseded.
+- [#2571](https://github.com/ROCm/hrx-system/pull/2571) explains a coherent public
+  compiler boundary, its ABI and ownership consequences, measured costs, and
+  review surface. Its commits separate the public API, producer repairs,
+  integration, and cleanup.
+- [This geometry commit](https://github.com/ROCm/hrx-system/commit/00e883ae073ef9d89ba06d6b1ee08502cc9b731e)
+  establishes distinct mapping and backing contracts while preserving behavior.
+  The larger [#2583](https://github.com/ROCm/hrx-system/pull/2583) uses that
+  foundation in a sequence of independently understandable storage and serving
+  changes. It is an example of coherent large work, not a target PR size.
+- [#3692](https://github.com/ROCm/hrx-system/pull/3692) retains a portable serving
+  prototype and the compiler/runtime repairs discovered while making it work.
+  Its commit history and end-to-end behavior provide a reference for extraction
+  into separate integrations, including
+  [#3705](https://github.com/ROCm/hrx-system/pull/3705) and
+  [#3708](https://github.com/ROCm/hrx-system/pull/3708).
