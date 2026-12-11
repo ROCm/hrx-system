@@ -157,15 +157,6 @@ check.scenario @turn_approximate_values {
       check.expect.bitwise actual(%output) expected(%output) : tensor<2xf32>
     }
   }
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %even = check.literal value(1073741824) : i64
-    %odd = check.literal value(1077936128) : i64
-    %angle = check.literal value(1065353216) : i64
-    %output = check.generate.fill value(0.0) : tensor<4xf32>
-    check.compare<@radian_observations>(%even, %odd, %angle, %output) : (i64, i64, i64, tensor<4xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(9.9999999999999995e-07) rtol(1.0000000000000001e-05) nan(same) : tensor<4xf32>, tensor<4xf32>
-    }
-  }
   check.return
 }
 
@@ -183,6 +174,10 @@ check.scenario @turn_values {
       check.expect.bitwise actual(%output) expected(%output) : tensor<2xi32>
     }
   }
+  check.return
+}
+
+check.scenario @radian_approximate_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %positive_zero = check.literal value(0) : i32
     %positive_output = check.generate.fill value(-1) : tensor<2xi32>
@@ -216,6 +211,64 @@ check.scenario @turn_values {
     %output = check.generate.fill value(0.0) : tensor<4xf32>
     check.compare<@radian_observations>(%even, %odd, %angle, %output) : (i64, i64, i64, tensor<4xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(9.9999999999999995e-07) rtol(1.0000000000000001e-05) nan(same) : tensor<4xf32>, tensor<4xf32>
+    }
+  }
+  check.return
+}
+
+// Binary64 turns have exact signed cardinals and a one-ULP finite contract.
+// The two quarter-turn neighbors distinguish folding in turns from an early
+// multiplication by a rounded 2*pi. The references are independently rounded
+// MPFR sinpi/cospi intervals at twice the input.
+func.def @turn_pair_f64(%input: buffer, %sin_out: buffer, %cos_out: buffer) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 20 : index
+  %step = index.constant 4 : index
+  %angles = buffer.view %input[%origin] : buffer -> view<20xf64>
+  %sines = buffer.view %sin_out[%origin] : buffer -> view<20xf64>
+  %cosines = buffer.view %cos_out[%origin] : buffer -> view<20xf64>
+  scf.for %i = [%begin to %end step %step] {
+    %phase = vector.load %angles[%i] : view<20xf64> -> vector<4xf64>
+    %sine = vector.sinturnsf %phase : vector<4xf64>
+    vector.store %sine, %sines[%i] : vector<4xf64>, view<20xf64>
+    %cosine = vector.costurnsf %phase : vector<4xf64>
+    vector.store %cosine, %cosines[%i] : vector<4xf64>, view<20xf64>
+  }
+  func.return
+}
+
+func.def @turn_reference_f64(%input: buffer, %sine: buffer, %cosine: buffer) {
+  %origin = index.constant 0 : offset
+  %input_view = buffer.view %input[%origin] : buffer -> view<20xi64>
+  %input_bits = vector.constanti [-9223372036854775808, 0, 4598175219545276416, -4625196817309499392, 4602678819172646912, -4620693217682128896, 4841369599423283200, -4382002437431492608, 9218868437227405312, -4503599627370496, -2251799813685206, 9218868437227405315, 1, -9223372036854775805, 4598175219545276415, 4598175219545276417, 4593671619917905919, 4593671619917905921, 4600427019358961665, 4595172819793696085] : vector<20xi64>
+  vector.store %input_bits, %input_view[0] : vector<20xi64>, view<20xi64>
+  %sine_view = buffer.view %sine[%origin] : buffer -> view<20xi64>
+  %sine_bits = vector.constanti [-9223372036854775808, 0, 4607182418800017408, -4616189618054758400, 0, -9223372036854775808, 0, -9223372036854775808, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560, 6, -9223372036854775789, 4607182418800017408, 4607182418800017408, 4604544271217802188, 4604544271217802190, 4604544271217802186, 4605975682916830378] : vector<20xi64>
+  vector.store %sine_bits, %sine_view[0] : vector<20xi64>, view<20xi64>
+  %cosine_view = buffer.view %cosine[%origin] : buffer -> view<20xi64>
+  %cosine_bits = vector.constanti [4607182418800017408, 4607182418800017408, 0, 0, -4616189618054758400, -4616189618054758400, 4607182418800017408, 4607182418800017408, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560, 4607182418800017408, 4607182418800017408, 4371062276674039064, -4847806160553366248, 4604544271217802189, 4604544271217802187, -4618827765636973617, 4602678819172646912] : vector<20xi64>
+  vector.store %cosine_bits, %cosine_view[0] : vector<20xi64>, view<20xi64>
+  func.return
+}
+
+check.scenario @turn_values_f64 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %angles = check.generate.fill value(0) : tensor<20xi64>
+    %sine_ref = check.generate.fill value(0) : tensor<20xi64>
+    %cosine_ref = check.generate.fill value(0) : tensor<20xi64>
+    check.generate<@turn_reference_f64>(%angles, %sine_ref, %cosine_ref) : (tensor<20xi64>, tensor<20xi64>, tensor<20xi64>) -> ()
+    %sine = check.generate.fill value(-99) : tensor<20xi64>
+    %cosine = check.generate.fill value(-99) : tensor<20xi64>
+    %sine_exact = check.tensor.view %sine offset(0) : tensor<20xi64> -> tensor<12xi64>
+    %sine_ref_exact = check.tensor.view %sine_ref offset(0) : tensor<20xi64> -> tensor<12xi64>
+    %cosine_exact = check.tensor.view %cosine offset(0) : tensor<20xi64> -> tensor<12xi64>
+    %cosine_ref_exact = check.tensor.view %cosine_ref offset(0) : tensor<20xi64> -> tensor<12xi64>
+    check.compare<@turn_pair_f64>(%angles, %sine, %cosine) : (tensor<20xi64>, tensor<20xi64>, tensor<20xi64>) -> () {
+      check.expect.bitwise actual(%sine_exact) expected(%sine_ref_exact) : tensor<12xi64>
+      check.expect.close.signed actual(%sine) expected(%sine_ref) max_distance(1) : tensor<20xi64>, tensor<20xi64>
+      check.expect.bitwise actual(%cosine_exact) expected(%cosine_ref_exact) : tensor<12xi64>
+      check.expect.close.signed actual(%cosine) expected(%cosine_ref) max_distance(1) : tensor<20xi64>, tensor<20xi64>
     }
   }
   check.return

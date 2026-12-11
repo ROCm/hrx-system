@@ -1,0 +1,95 @@
+// RUN: with-checks emit low-allocation-query @complete_or_partial_tile edge-moves
+
+test.target<low_core> @target
+
+// A complete tile is unrolled. A partial tile adds one contribution per
+// valid column and can exit with its original accumulator when none is valid.
+// Both the unrolled result and the per-column update can stay in place.
+low.func.def target<test.low.core>(@target) @complete_or_partial_tile(%seed: reg<test.i32 x4>, %panel: reg<test.i32 x4>, %complete: reg<test.i32>, %column_count: reg<test.i32>) -> (reg<test.i32 x4>) asm {
+  low.cond_br %complete, ^full, ^tail : reg<test.i32>
+^full:
+  %first = test.add.v4i32 %seed, %panel
+  %second = test.add.v4i32 %first, %panel
+  low.br ^join(%second: reg<test.i32 x4>)
+^tail:
+  %begin = test.const.i32 0
+  %step = test.const.i32 1
+  low.br ^columns(%seed: reg<test.i32 x4>, %begin: reg<test.i32>)
+^columns(%partial: reg<test.i32 x4>, %column: reg<test.i32>):
+  %valid = test.cmp.slt.i32 %column, %column_count
+  low.cond_br %valid, ^accumulate, ^done : reg<test.i32>
+^accumulate:
+  %updated = test.add.v4i32 %partial, %panel
+  %next_column = test.add.i32 %column, %step
+  low.br ^columns(%updated: reg<test.i32 x4>, %next_column: reg<test.i32>)
+^done:
+  low.br ^join(%partial: reg<test.i32 x4>)
+^join(%result: reg<test.i32 x4>):
+  return %result
+}
+
+// ----
+CHECK: edge full -> join: moves=0
+CHECK: edge accumulate -> columns: moves=0
+
+// ====
+// RUN: emit low-allocation-query @swap_on_one_edge spill-count edge-moves
+
+test.target<low_core> @target
+
+// The ordinary path preserves both placements. The other path exchanges two
+// live pairs. Its first write must preserve the source of the second write.
+low.func.def target<test.low.core>(@target) @swap_on_one_edge(%swap: reg<test.i32>, %even: reg<test.i32 x2>, %odd: reg<test.i32 x2>) -> (reg<test.i32 x2>, reg<test.i32 x2>) asm {
+  low.cond_br %swap, ^exchange, ^ordered : reg<test.i32>
+^exchange:
+  low.br ^join(%odd: reg<test.i32 x2>, %even: reg<test.i32 x2>)
+^ordered:
+  low.br.identity(0, 2) ^join(%even: reg<test.i32 x2>, %odd: reg<test.i32 x2>)
+^join(%first: reg<test.i32 x2>, %second: reg<test.i32 x2>):
+  return %first, %second
+}
+
+// ----
+spills: 0
+payload edges: 2
+edge exchange -> join: moves=6
+move test.i32:target_id[0] <- test.i32:target_id[3]
+move test.i32:target_id[3] <- test.i32:target_id[1]
+move test.i32:target_id[1] <- test.i32:target_id[0]
+move test.i32:target_id[0] <- test.i32:target_id[4]
+move test.i32:target_id[4] <- test.i32:target_id[2]
+move test.i32:target_id[2] <- test.i32:target_id[0]
+edge ordered -> join: moves=0
+
+// ====
+// RUN: emit low-allocation-query @residual_after_join spill-count edge-moves values=%initial,%updated,%selected
+
+test.target<low_core> @target
+
+// The original accumulator also feeds the residual after the join. The full
+// path must preserve it while producing the update; the bypass supplies the
+// original value to both inputs of the residual.
+low.func.def target<test.low.core>(@target) @residual_after_join(%initial: reg<test.i32 x4>, %panel: reg<test.i32 x4>, %valid: reg<test.i32>) -> (reg<test.i32 x4>) asm {
+  low.cond_br %valid, ^full, ^bypass : reg<test.i32>
+^full:
+  %updated = test.add.v4i32 %initial, %panel
+  low.br ^join(%updated: reg<test.i32 x4>)
+^bypass:
+  low.br ^join(%initial: reg<test.i32 x4>)
+^join(%selected: reg<test.i32 x4>):
+  %residual = test.add.v4i32 %initial, %selected
+  return %residual
+}
+
+// ----
+spills: 0
+payload edges: 2
+edge full -> join: moves=0
+edge bypass -> join: moves=4
+move test.i32:target_id[0] <- test.i32:target_id[5]
+move test.i32:target_id[1] <- test.i32:target_id[6]
+move test.i32:target_id[2] <- test.i32:target_id[7]
+move test.i32:target_id[3] <- test.i32:target_id[8]
+value %initial: test.i32 -> target_id[5:4]
+value %updated: test.i32 -> target_id[0:4]
+value %selected: test.i32 -> target_id[0:4]

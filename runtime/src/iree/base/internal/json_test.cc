@@ -18,6 +18,21 @@ namespace {
 #define EXPECT_SV_EQ(actual, expected) \
   EXPECT_TRUE(iree_string_view_equal(actual, expected))
 
+TEST(JsonCompactTest, InPlacePreservesLiteralsAndSelectsTrailingCommas) {
+  const std::string source =
+      R"({"a,[": [ "// \" /* ", -1.200e+4, // keep spelling
+    ], /* final */ })";
+  for (bool preserve : {false, true}) {
+    std::string output = source;
+    const auto length = iree_json_compact_copy(
+        iree_make_string_view(output.data(), output.size()), preserve,
+        output.data());
+    output.resize(length);
+    EXPECT_EQ(output, preserve ? R"({"a,[":["// \" /* ",-1.200e+4,],})"
+                               : R"({"a,[":["// \" /* ",-1.200e+4]})");
+  }
+}
+
 //===----------------------------------------------------------------------===//
 // Consume String Tests
 //===----------------------------------------------------------------------===//

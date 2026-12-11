@@ -758,9 +758,13 @@ TEST_F(SourceDecisionServiceTest, SharesRouterWithEmbeddingsAndRawUtilities) {
         snapshot.substr(begin, end == std::string::npos ? end : end - begin);
     EXPECT_NE(model.find(R"("variants":{"selected":)"), std::string::npos)
         << model;
+    EXPECT_NE(model.find(R"(,"count":1})"), std::string::npos) << model;
+    EXPECT_NE(model.find(R"("counters":{"requests":"1","completed":"1",)"),
+              std::string::npos)
+        << model;
     EXPECT_NE(
         model.find(
-            R"(,"count":1},"status":{"phase":"idle","queued_requests":0,"active_requests":0,"oldest_queued_age_seconds":0.000000000,"oldest_active_age_seconds":0.000000000,"admission":"open","held_requests":0,"tokenizer_requests":0}}})"),
+            R"("status":{"phase":"idle","queued_requests":0,"active_requests":0,"oldest_queued_age_seconds":0.000000000,"oldest_active_age_seconds":0.000000000,"admission":"open","held_requests":0,"tokenizer_requests":0})"),
         std::string::npos)
         << model;
   }

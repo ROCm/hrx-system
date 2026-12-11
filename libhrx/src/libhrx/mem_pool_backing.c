@@ -84,13 +84,22 @@ typedef enum hrx_mem_pool_source_kind_e {
   HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST,
   HRX_MEM_POOL_SOURCE_UNCACHED_HOST,
   HRX_MEM_POOL_SOURCE_SIGNAL,
-  HRX_MEM_POOL_SOURCE_HOST_IMPORT,
+  HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ,
+  HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ_WRITE,
+  HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ,
+  HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ_WRITE,
   HRX_MEM_POOL_SOURCE_DEVICE_IMPORT,
 } hrx_mem_pool_source_kind_t;
 
 static iree_hal_pool_t** hrx_mem_pool_backing_source_slot(
     hrx_mem_pool_backing_t* backing, hrx_mem_pool_source_kind_t kind,
     hrx_buffer_usage_t usage) {
+  if (kind >= HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ &&
+      kind <= HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ_WRITE) {
+    const size_t policy_index =
+        kind - HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ;
+    return &backing->host_import_sources[policy_index];
+  }
   const bool mapping_source =
       iree_any_bit_set(usage, HRX_BUFFER_USAGE_MAPPING_SOURCE);
   switch (kind) {
@@ -113,8 +122,11 @@ static iree_hal_pool_t** hrx_mem_pool_backing_source_slot(
                             : &backing->uncached_host.ordinary;
     case HRX_MEM_POOL_SOURCE_SIGNAL:
       return &backing->signals;
-    case HRX_MEM_POOL_SOURCE_HOST_IMPORT:
-      return &backing->host_import_source;
+    case HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ:
+    case HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ_WRITE:
+    case HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ:
+    case HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ_WRITE:
+      break;
     case HRX_MEM_POOL_SOURCE_DEVICE_IMPORT:
       return &backing->device_import_source;
   }
@@ -135,6 +147,32 @@ iree_hal_buffer_usage_t hrx_mem_pool_family_usage(
   return usage;
 }
 
+static bool hrx_mem_pool_source_imports_host(hrx_mem_pool_source_kind_t kind) {
+  return kind >= HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ &&
+         kind <= HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ_WRITE;
+}
+
+static iree_hal_memory_access_t hrx_mem_pool_source_access(
+    hrx_mem_pool_source_kind_t kind) {
+  if (!hrx_mem_pool_source_imports_host(kind)) {
+    return IREE_HAL_MEMORY_ACCESS_ALL;
+  }
+  const size_t policy_index =
+      kind - HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ;
+  return policy_index % 2 == 0 ? IREE_HAL_MEMORY_ACCESS_READ
+                               : IREE_HAL_MEMORY_ACCESS_ALL;
+}
+
+static iree_hal_buffer_usage_t hrx_mem_pool_family_usage_for_access(
+    const iree_hal_queue_family_t* family, iree_hal_memory_access_t access) {
+  iree_hal_buffer_usage_t usage = hrx_mem_pool_family_usage(family);
+  if (access == IREE_HAL_MEMORY_ACCESS_READ) {
+    usage &= ~(IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET |
+               IREE_HAL_BUFFER_USAGE_STORAGE_WRITE |
+               IREE_HAL_BUFFER_USAGE_DISPATCH_IMAGE_WRITE);
+  }
+  return usage;
+}
 // Ordinary HRX sources span every family of their device. Remappable backing
 // spans the sealed group so later HIP access grants can name any participating
 // device. Construction qualifies that complete access set before allocation.
@@ -145,6 +183,11 @@ static iree_status_t hrx_mem_pool_backing_create_source(
   const bool mapping_source =
       iree_any_bit_set(usage, HRX_BUFFER_USAGE_MAPPING_SOURCE);
   const bool fine_grained = kind == HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST;
+  const bool imports_host = hrx_mem_pool_source_imports_host(kind);
+  const bool imports_fine_grained_host =
+      imports_host &&
+      kind < HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ;
+  const iree_hal_memory_access_t access = hrx_mem_pool_source_access(kind);
   const bool common_address = kind == HRX_MEM_POOL_SOURCE_COMMON_HOST ||
                               kind == HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST ||
                               kind == HRX_MEM_POOL_SOURCE_SIGNAL;
@@ -154,7 +197,7 @@ static iree_status_t hrx_mem_pool_backing_create_source(
   const bool host_coherent = kind == HRX_MEM_POOL_SOURCE_HOST || fine_grained ||
                              kind == HRX_MEM_POOL_SOURCE_UNCACHED_HOST ||
                              kind == HRX_MEM_POOL_SOURCE_SIGNAL ||
-                             kind == HRX_MEM_POOL_SOURCE_HOST_IMPORT;
+                             imports_fine_grained_host;
   const iree_host_size_t device_count =
       mapping_source
           ? iree_hal_device_group_device_count(device->hal_device_group)
@@ -184,7 +227,8 @@ static iree_status_t hrx_mem_pool_backing_create_source(
     for (iree_host_size_t j = 0; j < queues->family_count; ++j) {
       iree_hal_pool_family_access_t* family = &families[family_index++];
       family->family = iree_hal_device_queue_family(participant, j);
-      family->usage = hrx_mem_pool_family_usage(family->family);
+      family->usage =
+          hrx_mem_pool_family_usage_for_access(family->family, access);
       if (mapping_source) {
         family->interfaces = UINT64_C(1)
                              << IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE;
@@ -222,7 +266,7 @@ static iree_status_t hrx_mem_pool_backing_create_source(
     }
   }
   iree_hal_pool_host_access_t host = {
-      .access = IREE_HAL_MEMORY_ACCESS_ALL,
+      .access = access,
       .modes = IREE_HAL_MAPPING_MODE_SCOPED | IREE_HAL_MAPPING_MODE_PERSISTENT,
       .properties = kind == HRX_MEM_POOL_SOURCE_COMMON_HOST || fine_grained
                         ? IREE_HAL_HOST_MEMORY_PROPERTY_READ_CACHED
@@ -238,7 +282,6 @@ static iree_status_t hrx_mem_pool_backing_create_source(
   };
   iree_hal_slab_pool_options_t options;
   iree_hal_slab_pool_options_initialize(&options);
-  const bool imports_host = kind == HRX_MEM_POOL_SOURCE_HOST_IMPORT;
   const bool imports_device = kind == HRX_MEM_POOL_SOURCE_DEVICE_IMPORT;
   const bool import_only = imports_host || imports_device;
   iree_hal_pool_import_class_t import_class = {0};
@@ -250,7 +293,7 @@ static iree_status_t hrx_mem_pool_backing_create_source(
     options.imports.class_count = 1;
     options.imports.classes = &import_class;
   }
-  const bool requires_host = common_address || host_coherent ||
+  const bool requires_host = imports_host || common_address || host_coherent ||
                              (kind == HRX_MEM_POOL_SOURCE_DEVICE &&
                               device->type == HRX_ACCELERATOR_CPU);
   if (requires_host) {
@@ -305,7 +348,10 @@ static iree_status_t hrx_mem_pool_backing_create_source(
     case HRX_MEM_POOL_SOURCE_SIGNAL:
       options.trace_name = iree_make_cstring_view("hrx-signal-source");
       break;
-    case HRX_MEM_POOL_SOURCE_HOST_IMPORT:
+    case HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ:
+    case HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ_WRITE:
+    case HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ:
+    case HRX_MEM_POOL_SOURCE_COARSE_GRAINED_HOST_IMPORT_READ_WRITE:
       options.trace_name = iree_make_cstring_view("hrx-host-import-source");
       break;
     case HRX_MEM_POOL_SOURCE_DEVICE_IMPORT:
@@ -430,7 +476,9 @@ void hrx_mem_pool_backing_deinitialize(hrx_mem_pool_backing_t* backing) {
   iree_hal_pool_release(backing->uncached_host.ordinary);
   iree_hal_pool_release(backing->uncached_host.mapping);
   iree_hal_pool_release(backing->signals);
-  iree_hal_pool_release(backing->host_import_source);
+  for (size_t i = 0; i < HRX_MEM_POOL_HOST_IMPORT_POLICY_COUNT; ++i) {
+    iree_hal_pool_release(backing->host_import_sources[i]);
+  }
   iree_hal_pool_release(backing->device_import_source);
   iree_slim_mutex_deinitialize(&backing->mutex);
 }
@@ -493,24 +541,22 @@ iree_status_t hrx_mem_pool_backing_retain_signal_pool(
                                             HRX_BUFFER_USAGE_DEFAULT, out_pool);
 }
 
-iree_status_t hrx_mem_pool_backing_retain_import_source(
-    hrx_device_t device, iree_hal_external_storage_class_t storage_class,
+iree_status_t hrx_mem_pool_backing_retain_host_import_source(
+    hrx_device_t device, hrx_mem_pool_host_import_policy_t policy,
     iree_hal_pool_t** out_pool) {
-  hrx_mem_pool_source_kind_t kind;
-  switch (storage_class.type) {
-    case IREE_HAL_EXTERNAL_STORAGE_TYPE_HOST_POINTER:
-      kind = HRX_MEM_POOL_SOURCE_HOST_IMPORT;
-      break;
-    case IREE_HAL_EXTERNAL_STORAGE_TYPE_DEVICE_ADDRESS:
-      kind = HRX_MEM_POOL_SOURCE_DEVICE_IMPORT;
-      break;
-    default:
-      return iree_make_status(IREE_STATUS_UNAVAILABLE,
-                              "HRX has no source for external storage type %u",
-                              (uint32_t)storage_class.type);
-  }
+  IREE_ASSERT((uint32_t)policy < HRX_MEM_POOL_HOST_IMPORT_POLICY_COUNT);
+  const hrx_mem_pool_source_kind_t kind =
+      (hrx_mem_pool_source_kind_t)(HRX_MEM_POOL_SOURCE_FINE_GRAINED_HOST_IMPORT_READ +
+                                   policy);
   return hrx_mem_pool_backing_retain_source(device, kind, HRX_BUFFER_USAGE_NONE,
                                             out_pool);
+}
+
+iree_status_t hrx_mem_pool_backing_retain_device_import_source(
+    hrx_device_t device, iree_hal_pool_t** out_pool) {
+  return hrx_mem_pool_backing_retain_source(device,
+                                            HRX_MEM_POOL_SOURCE_DEVICE_IMPORT,
+                                            HRX_BUFFER_USAGE_NONE, out_pool);
 }
 
 iree_status_t hrx_mem_pool_backing_create_pool(hrx_device_t device,

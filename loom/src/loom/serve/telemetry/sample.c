@@ -31,3 +31,20 @@ iree_status_t loom_serve_telemetry_sample_write_json(
   }
   return status;
 }
+
+iree_status_t loom_serve_telemetry_counters_write_json(
+    const loom_service_telemetry_counters_t* counters,
+    iree_string_builder_t* output) {
+  if (!counters) {
+    return iree_string_builder_append_cstring(output, "null");
+  }
+  return iree_string_builder_append_format(
+      output,
+      "{\"requests\":\"%" PRIu64 "\",\"completed\":\"%" PRIu64
+      "\",\"rejected\":\"%" PRIu64 "\",\"cancelled\":\"%" PRIu64
+      "\",\"failed\":\"%" PRIu64 "\",\"input_tokens\":\"%" PRIu64
+      "\",\"output_tokens\":\"%" PRIu64 "\",\"batches\":\"%" PRIu64 "\"}",
+      counters->requests, counters->completed, counters->rejected,
+      counters->cancelled, counters->failed, counters->input_tokens,
+      counters->output_tokens, counters->batches);
+}

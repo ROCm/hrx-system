@@ -97,16 +97,65 @@ product to a tile in the output buffer. The worker can read back the
 updated words immediately. The example uses `buffer.assume.noalias`
 because the two writable buffers occupy disjoint memory.
 
+## Floating-point dot products
+
+Use `vector.dot2f` to accumulate adjacent pairs of BF16 or FP16
+products into F32. For example, 32 input elements update 16 independent
+running sums.
+
+```loom
+%next = vector.dot2f %x, %w, %sum : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+```
+
+Pairing follows the last dimension. Each output receives the even
+product and then the odd product. AIE4 multiplies both formats directly.
+AIE2P rounds FP16 factors to BF16 and flushes FP16 subnormals to signed
+zero. The [dot product example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/floating_dot.loom)
+keeps the sums in registers across two updates and also computes a
+zero-seeded sum of squares.
+
+A loop can carry several sums and reuse each input across rows. The
+[two-row reduction](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/floating_loop.loom)
+loads 32 BF16 inputs per iteration and updates two independent F32
+vectors. Both stay in registers until the loop exits. The same source
+runs on AIE2P and AIE4.
+
+AIE4 provides scalar and vector F32 add, subtract, multiply, and fused
+multiply-add. These instructions can flush subnormals and require
+`<afn>` on each arithmetic operation. Rounding a value to BF16 or FP16
+has its own contract.
+
+```loom
+%next = scalar.addf<afn> %sum, %part : f32
+%narrow = scalar.fptrunc %next : f32 to bf16
+%wide = scalar.extf %narrow : bf16 to f32
+```
+
+The unqualified cast rounds to nearest, ties to even. The largest F32
+subnormal rounds to the **smallest normal BF16**. Flushing the input to
+zero would lose that value even if the program allowed flushing
+subnormal results with `<ftz>`. Use `vector.fptrunc<daz>` or
+`scalar.fptrunc<daz>` if a subnormal input may be treated as zero.
+AIE4 then needs only the native floating conversion, as it does when
+Loom can already exclude subnormal inputs.
+
+On AIE4, a 16-, 32-, 64-, or 128-byte vector transfer accesses exactly
+that many bytes in tile SRAM, even when the arithmetic uses a larger
+register. The [slice example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/vector_slices.loom)
+writes slices of all four widths and preserves the gaps between them.
+
 ## Explicit pipelines
 
 A pipeline places workers and storage and connects them with channels.
 Each program must fit in its tile's instruction memory. The
-[resident pipelines walkthrough](xdna-pipelines.md) shows how AIE2P workers
-and DMA make independent progress.
+[resident pipelines walkthrough](xdna-pipelines.md) runs the same BF16
+gate/up projection on AIE2P and AIE4 and checks its output.
 
 On AIE4, the controller moves dense, word-aligned slices between invocation
-buffers and FIFO slots. A worker uses fixed offsets in its own tile's SRAM.
-In tile SRAM a byte panel needs 64-byte alignment. An i32 accumulator
+buffers and FIFO slots. A core can loop, branch, and index those
+slots in its own tile's SRAM. Each FIFO acquire, reserve, release, or
+publish site must execute exactly once per invocation. A byte panel
+needs 64-byte alignment. An i32 accumulator
 occupies 256 contiguous bytes with 128-byte alignment on AIE4 and 64-byte
 alignment on AIE2P.
 

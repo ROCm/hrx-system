@@ -6,7 +6,10 @@
 
 #include "loom/runtime/host/timer.h"
 
+#include <array>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/threading/notification.h"
@@ -15,14 +18,21 @@
 
 namespace {
 
+// Keeps the io_uring saturation witness bounded while remaining only a sizing
+// hint on dynamically sized backends.
+static constexpr size_t kProactorCapacity = 8;
+static constexpr size_t kFillerLimit = kProactorCapacity * 8;
+
 class TimerTest : public ::testing::Test {
  protected:
   void SetUp() override {
     iree_notification_initialize(&notification_);
     Initialize();
+    iree_async_proactor_pool_options_t options =
+        iree_async_proactor_pool_options_default();
+    options.proactor_options.max_concurrent_operations = kProactorCapacity;
     IREE_ASSERT_OK(iree_async_proactor_pool_create(
-        1, nullptr, iree_async_proactor_pool_options_default(),
-        iree_allocator_system(), &pool_));
+        1, nullptr, options, iree_allocator_system(), &pool_));
     IREE_ASSERT_OK(iree_async_proactor_pool_get(pool_, 0, &proactor_));
   }
 
@@ -94,6 +104,177 @@ class TimerTest : public ::testing::Test {
   // Callback count for explicit readiness, independent of wall-clock sleeps.
   std::atomic<uint32_t> wake_count_{0};
 };
+
+struct PollOwnerGate {
+  // Serializes the test owner with the held poll callback.
+  std::mutex mutex;
+  // Joins entry, release, and exit without a wall-clock deadline.
+  std::condition_variable condition;
+  // The poll owner has entered the callback and no longer makes progress.
+  bool entered = false;
+  // The test owner has permitted the callback to return.
+  bool released = false;
+  // The callback has finished accessing the gate storage.
+  bool exited = false;
+};
+
+static void HoldPollOwner(void* user_data, iree_async_operation_t* operation,
+                          iree_status_t status,
+                          iree_async_completion_flags_t flags) {
+  iree_status_ignore(status);
+  auto* gate = static_cast<PollOwnerGate*>(user_data);
+  std::unique_lock<std::mutex> lock(gate->mutex);
+  gate->entered = true;
+  gate->condition.notify_all();
+  gate->condition.wait(lock, [&] { return gate->released; });
+  gate->exited = true;
+  gate->condition.notify_all();
+}
+
+static void AwaitPollOwner(PollOwnerGate* gate) {
+  std::unique_lock<std::mutex> lock(gate->mutex);
+  gate->condition.wait(lock, [&] { return gate->entered; });
+}
+
+static void ReleasePollOwner(PollOwnerGate* gate) {
+  std::unique_lock<std::mutex> lock(gate->mutex);
+  gate->released = true;
+  gate->condition.notify_all();
+  gate->condition.wait(lock, [&] { return gate->exited; });
+}
+
+struct FillerRetirement {
+  // Serializes accepted filler retirement with the test owner.
+  std::mutex mutex;
+  // Joins every accepted callback without a wall-clock deadline.
+  std::condition_variable condition;
+  // Number of accepted filler operations whose callbacks have run.
+  size_t retired = 0;
+  // Number of operations accepted before the poll owner is released.
+  size_t expected = 0;
+};
+
+static void FillerRetired(void* user_data, iree_async_operation_t* operation,
+                          iree_status_t status,
+                          iree_async_completion_flags_t flags) {
+  iree_status_ignore(status);
+  auto* retirement = static_cast<FillerRetirement*>(user_data);
+  std::lock_guard<std::mutex> lock(retirement->mutex);
+  ++retirement->retired;
+  retirement->condition.notify_all();
+}
+
+TEST_F(TimerTest, FullSubmissionQueueDelaysTheDeadlineWithoutFailing) {
+  Configure(iree_make_duration_ms(1));
+  PollOwnerGate gate;
+  iree_async_nop_operation_t hold = {};
+  iree_async_operation_initialize(&hold.base, IREE_ASYNC_OPERATION_TYPE_NOP,
+                                  IREE_ASYNC_OPERATION_FLAG_NONE, HoldPollOwner,
+                                  &gate);
+  IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &hold.base));
+  AwaitPollOwner(&gate);
+
+  std::array<iree_async_timer_operation_t, kFillerLimit> fillers = {};
+  FillerRetirement retirement;
+  iree_status_t filler_status = iree_ok_status();
+  size_t submitted = 0;
+  bool full = false;
+  for (auto& filler : fillers) {
+    iree_async_operation_initialize(
+        &filler.base, IREE_ASYNC_OPERATION_TYPE_TIMER,
+        IREE_ASYNC_OPERATION_FLAG_NONE, FillerRetired, &retirement);
+    filler.deadline_ns = iree_time_now();
+    iree_status_t status =
+        iree_async_proactor_submit_one(proactor_, &filler.base);
+    if (iree_status_is_resource_exhausted(status)) {
+      iree_status_ignore(status);
+      full = true;
+      break;
+    }
+    if (!iree_status_is_ok(status)) {
+      filler_status = status;
+      break;
+    }
+    ++submitted;
+  }
+
+  const uint32_t previous_count = wake_count_.load(std::memory_order_acquire);
+  bool progress = false;
+  bool tick = false;
+  iree_status_t timer_status = iree_ok_status();
+  if (full) {
+    timer_status =
+        loom_runtime_timer_advance(&timer_, false, true, &progress, &tick);
+  }
+  const bool timer_accepted = iree_status_is_ok(timer_status);
+
+  {
+    std::lock_guard<std::mutex> lock(retirement.mutex);
+    retirement.expected = submitted;
+  }
+  ReleasePollOwner(&gate);
+  if (full && timer_accepted) {
+    AwaitWake(previous_count);
+  }
+  if (submitted) {
+    std::unique_lock<std::mutex> lock(retirement.mutex);
+    retirement.condition.wait(
+        lock, [&] { return retirement.retired == retirement.expected; });
+  }
+
+  IREE_ASSERT_OK(filler_status);
+  if (!full) {
+    GTEST_SKIP() << "platform proactor has no bounded native submission queue";
+  }
+  IREE_ASSERT_OK(timer_status);
+  EXPECT_TRUE(progress);
+  EXPECT_TRUE(tick);
+
+  iree_status_t completion_status =
+      loom_runtime_timer_advance(&timer_, false, false, &progress, &tick);
+  IREE_EXPECT_OK(completion_status);
+  EXPECT_TRUE(progress);
+  EXPECT_FALSE(tick);
+  EXPECT_FALSE(loom_runtime_timer_is_pending(&timer_));
+}
+
+TEST_F(TimerTest, StopBeforeArmHandoffLeavesNoDeadline) {
+  Configure(IREE_DURATION_INFINITE);
+  PollOwnerGate gate;
+  iree_async_nop_operation_t hold = {};
+  iree_async_operation_initialize(&hold.base, IREE_ASYNC_OPERATION_TYPE_NOP,
+                                  IREE_ASYNC_OPERATION_FLAG_NONE, HoldPollOwner,
+                                  &gate);
+  IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &hold.base));
+  AwaitPollOwner(&gate);
+
+  bool arm_progress = false;
+  bool arm_tick = false;
+  iree_status_t arm_status = loom_runtime_timer_advance(
+      &timer_, false, true, &arm_progress, &arm_tick);
+  bool stop_progress = false;
+  bool stop_tick = false;
+  iree_status_t stop_request_status = loom_runtime_timer_advance(
+      &timer_, true, true, &stop_progress, &stop_tick);
+  iree_slim_mutex_lock(&timer_.mutex);
+  const bool stop_requested = timer_.events.stop_requested;
+  iree_slim_mutex_unlock(&timer_.mutex);
+  const bool pending_before_release = loom_runtime_timer_is_pending(&timer_);
+
+  ReleasePollOwner(&gate);
+  iree_status_t retirement_status = Stop();
+
+  IREE_EXPECT_OK(arm_status);
+  IREE_EXPECT_OK(stop_request_status);
+  IREE_EXPECT_OK(retirement_status);
+  EXPECT_TRUE(arm_progress);
+  EXPECT_TRUE(arm_tick);
+  EXPECT_TRUE(stop_progress);
+  EXPECT_FALSE(stop_tick);
+  EXPECT_TRUE(stop_requested);
+  EXPECT_TRUE(pending_before_release);
+  EXPECT_FALSE(loom_runtime_timer_is_pending(&timer_));
+}
 
 TEST_F(TimerTest, DisabledReportingAcceptsNoWork) {
   Configure(IREE_DURATION_ZERO);

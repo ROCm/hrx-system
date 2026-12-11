@@ -97,12 +97,12 @@ static bool loom_serve_text_stream_blocked(void* self) {
 }
 
 static iree_status_t loom_serve_text_stream_begin(
-    void* self, const loom_serve_text_chat_response_t* response) {
+    void* self, const loom_serve_text_response_t* response) {
   return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_stream_append(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     const loom_serve_text_chat_output_t* output,
     iree_string_builder_t* scratch) {
   loom_serve_text_stream_t* stream = self;
@@ -123,7 +123,7 @@ static iree_status_t loom_serve_text_stream_append(
 }
 
 static iree_status_t loom_serve_text_stream_complete(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     iree_string_builder_t* content, iree_string_builder_t* reasoning,
     loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
     iree_string_builder_t* scratch) {
@@ -147,7 +147,7 @@ static iree_status_t loom_serve_text_stream_complete(
 }
 
 static iree_status_t loom_serve_text_stream_fail(
-    void* self, loom_serve_text_chat_flags_t flags, iree_status_t failure) {
+    void* self, loom_serve_text_request_flags_t flags, iree_status_t failure) {
   loom_serve_text_stream_t* stream = self;
   loom_serve_text_stream_block_reset(&stream->staging);
   stream->staged_status = failure;

@@ -2,26 +2,30 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { chartColors } from "./topbar.js";
-import { byId, element } from "./view.js";
+import { button, byId, element } from "./view.js";
 import { checked, endpoint } from "./wire.js";
+import { timingLabel, timingRows } from "./timings.js";
 
 const rate = (tokens, ms) => (ms > 0 ? (1000 * tokens) / ms : null);
 const seconds = (ms) => (ms / 1000).toFixed(ms < 60000 ? 1 : 0) + " s";
 
-function drawArrivals(canvas, stats) {
-  const ctx = canvas.getContext("2d"),
-    { width, height } = canvas,
-    base = height - 4;
-  ctx.clearRect(0, 0, width, height);
+function plotContext(canvas) {
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = chartColors.rule;
-  ctx.fillRect(0, base, width, 2);
+  ctx.fillRect(0, canvas.height - 4, canvas.width, 2);
+  return ctx;
+}
+
+function drawArrivals(canvas, stats) {
+  const ctx = plotContext(canvas), { width, height } = canvas;
   ctx.fillStyle = chartColors.output;
   for (const time of stats.arrivals || [])
     ctx.fillRect(
       ((width - 2) * time) / Math.max(1, stats.elapsed),
       height / 3,
       2,
-      base - height / 3,
+      height - 4 - height / 3,
     );
 }
 
@@ -29,13 +33,10 @@ function drawArrivals(canvas, stats) {
 // prefill cannot flatten the output curve. A mixed interval has no phase rate.
 function drawRates(canvas, samples, latest) {
   const points = latest && latest[0] > samples.at(-1)[0] ? [...samples, latest] : samples;
-  const ctx = canvas.getContext("2d"),
+  const ctx = plotContext(canvas),
     { width, height } = canvas,
     base = height - 4;
   const time = (ms) => 1 + ((width - 4) * ms) / Math.max(1, points.at(-1)[0]);
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = chartColors.rule;
-  ctx.fillRect(0, base, width, 2);
   function trace(series, field, color) {
     if (series.length < 2) return;
     const speeds = series
@@ -72,12 +73,22 @@ function drawRates(canvas, samples, latest) {
   if (first >= 0) trace(points.slice(first), 1, chartColors.output);
 }
 
-function meter(stats) {
-  const node = element("footer", undefined, "reply-stats"),
+export function timingButton(stats) {
+  const link = button(timingLabel(stats.timings), () => {
+    metrics(stats);
+    byId("inspector-toggle").ariaExpanded = "true";
+    byId("turn-inspector").scrollIntoView({ block: "nearest" });
+  }, "timing-link");
+  link.title = "Inspect server timings for " + stats.model;
+  return link;
+}
+
+export function meter(stats, tag = "footer") {
+  const node = element(tag, undefined, "reply-stats"),
     canvas = element("canvas");
   canvas.width = 184;
   canvas.height = 36;
-  canvas.setAttribute("role", "img");
+  canvas.role = "img";
   const phase = element("span", undefined, "reply-phase"),
     count = element("span", undefined, "reply-count");
   const speed = element("span", undefined, "reply-rate");
@@ -96,7 +107,7 @@ function meter(stats) {
     phase.textContent = live?.phase || "";
     phase.style.color = prefill ? chartColors.input : "";
     clock.textContent = seconds(elapsed);
-    clock.title = "Elapsed since the request started";
+    clock.title = "Elapsed";
     count.textContent = prefill
       ? (prompt.cached_tokens + prompt.processed_tokens).toLocaleString() +
         " / " +
@@ -108,17 +119,22 @@ function meter(stats) {
           ? stats.frames.toLocaleString() + " frames"
           : "";
     count.title = prefill
-      ? "Cached and processed prompt tokens / total prompt tokens"
+      ? "Cached + processed / total"
       : "Output tokens";
     speed.textContent =
       text && (live || current != null)
         ? (current == null ? "—" : current.toFixed(1)) + (live ? " tok/s" : " tok/s avg")
         : "";
     speed.title = prefill
-      ? "Fresh prompt tokens per second between completed batches"
+      ? "Fresh prompt tok/s"
       : live
-        ? "Output rate between samples"
-        : "Average output rate including prompt processing and wait time";
+        ? "Output tok/s"
+        : "Average including prefill and waits";
+    if (!live && stats.timings) {
+      speed.removeAttribute("title");
+      // The compact peer meter already lives inside its chat navigation link.
+      speed.replaceChildren(tag === "footer" ? timingButton(stats) : timingLabel(stats.timings));
+    }
     const cached = usage?.prompt_tokens_details?.cached_tokens ?? prompt?.cached_tokens;
     cache.textContent = cached ? cached.toLocaleString() + " cached" : "";
     if (usage)
@@ -126,17 +142,16 @@ function meter(stats) {
         usage.prompt_tokens.toLocaleString() +
         " prompt tokens" +
         (cached == null ? "" : " · " + cached.toLocaleString() + " cached");
-    else node.title = live?.error ? "Live token counters unavailable · " + live.error : "";
+    else node.title = live?.error ? "Counters unavailable · " + live.error : "";
     canvas.hidden = !text;
     if (!text) return;
     const label =
       stats.samples?.at(-1)?.length === 3
-        ? "Fresh prompt and output tokens per second, scaled separately"
+        ? "Prompt and output tok/s · separate scales"
         : stats.samples
-          ? "Sampled output tokens per second"
-          : "Stream event arrivals over elapsed time";
-    canvas.title = label;
-    canvas.setAttribute("aria-label", label);
+          ? "Sampled output tok/s"
+          : "Stream arrivals";
+    canvas.title = canvas.ariaLabel = label;
     if (stats.samples) drawRates(canvas, stats.samples, live?.latest);
     else drawArrivals(canvas, stats);
   }
@@ -192,7 +207,7 @@ export function watchReplyStats(stats, start, kind, inspect) {
   function paint() {
     stats.elapsed = performance.now() - start;
     view.paint(live);
-    inspect(stats, live.latest?.[1], live.prompt);
+    inspect(stats, live);
   }
   async function tick() {
     if (!id || sampling || performance.now() < retryAt) {
@@ -265,6 +280,7 @@ export function watchReplyStats(stats, start, kind, inspect) {
         retain(last, true);
       }
       view.paint();
+      inspect(stats);
     },
   };
 }
@@ -275,19 +291,26 @@ export function metrics(stats, liveOutput, promptProgress) {
   byId("turn-model").textContent = stats.model ?? "—";
   const ms = (value) => (value == null ? "—" : Math.round(value) + " ms");
   const usage = stats.usage;
-  const rows = [
-    ["First output delta", ms(stats.firstDelta ?? stats.firstText)],
-    ["Elapsed", ms(stats.elapsed)],
-    ["Prompt tokens", usage?.prompt_tokens ?? promptProgress?.total_tokens],
-    ["Cached prompt", usage?.prompt_tokens_details?.cached_tokens ?? promptProgress?.cached_tokens],
-    ["Output tokens", usage?.completion_tokens ?? liveOutput ?? stats.samples?.at(-1)?.[1]],
-    ["Finish", stats.finish],
-  ];
+  const rows = [["Browser elapsed", ms(stats.elapsed)]];
+  if (usage || promptProgress || stats.arrivals?.length || liveOutput != null || stats.samples)
+    rows.push(
+      ["First stream delta", ms(stats.firstDelta ?? stats.firstText)],
+      ["Prompt tokens", usage?.prompt_tokens ?? promptProgress?.total_tokens],
+      ["Cached prompt", usage?.prompt_tokens_details?.cached_tokens ?? promptProgress?.cached_tokens],
+      ["Output tokens", usage?.completion_tokens ?? liveOutput ?? stats.samples?.at(-1)?.[1]],
+    );
   if (stats.frames != null) rows.push(["Playback frames", stats.frames]);
-  byId("metrics").replaceChildren(
-    ...rows.flatMap(([name, value]) => [element("dt", name), element("dd", value ?? "—")]),
-  );
-  drawArrivals(byId("trace"), stats);
+  if (stats.finish) rows.push(["Finish", stats.finish]);
+  const timings = stats.timings;
+  const table = (id, entries) => byId(id).replaceChildren(...entries.flatMap(
+    ([name, value]) => [element("dt", name), element("dd", value ?? "—")],
+  ));
+  table("metrics", timings ? rows.concat(timingRows(timings)) : rows);
+  byId("server-measurements").hidden = !timings;
+  if (timings) table("timing-fields", Object.entries(timings));
+  const trace = byId("trace");
+  trace.parentElement.hidden = !stats.arrivals?.length;
+  if (!trace.parentElement.hidden) drawArrivals(trace, stats);
 }
 export function drawTurns(entries) {
   const turns = entries.filter((entry) => entry.stats?.usage);
@@ -296,8 +319,7 @@ export function drawTurns(entries) {
   const bars = byId("turns");
   bars.replaceChildren();
   const ceiling = Math.max(
-    1,
-    ...visible.map(({ stats }) => stats.usage.prompt_tokens + stats.usage.completion_tokens),
+    1, ...visible.map(({ stats: { usage } }) => usage.prompt_tokens + usage.completion_tokens),
   );
   for (const [i, { stats }] of visible.entries()) {
     const { prompt_tokens: input, completion_tokens: output, prompt_tokens_details } = stats.usage;
@@ -313,27 +335,20 @@ export function drawTurns(entries) {
       " cached / " +
       output +
       " output";
-    button.title = label;
-    button.setAttribute("aria-label", label);
-    button.setAttribute("aria-pressed", String(i === visible.length - 1));
-    const canvas = element("canvas");
-    canvas.width = 24;
-    canvas.height = 60;
-    const context = canvas.getContext("2d");
-    let y = 60;
+    button.title = button.ariaLabel = label;
+    button.ariaPressed = String(i === visible.length - 1);
     for (const [value, color] of [
       [input - (cached ?? 0), cached == null ? chartColors.dim : chartColors.input],
       [cached ?? 0, chartColors.memory],
       [output, chartColors.output],
     ]) {
-      const height = (value * 60) / ceiling;
-      context.fillStyle = color;
-      context.fillRect(1, y - height, 22, height);
-      y -= height;
+      const segment = element("i");
+      segment.style.height = (100 * value / ceiling) + "%";
+      segment.style.backgroundColor = color;
+      button.append(segment);
     }
-    button.append(canvas);
     button.onclick = () => {
-      for (const peer of bars.children) peer.setAttribute("aria-pressed", String(peer === button));
+      for (const peer of bars.children) peer.ariaPressed = String(peer === button);
       metrics(stats);
     };
     bars.append(button);

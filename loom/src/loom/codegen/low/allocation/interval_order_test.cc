@@ -71,6 +71,7 @@ class LowAllocationIntervalOrderTest : public ::testing::Test {
                            iree_host_size_t count,
                            const uint32_t* acquisition_starts,
                            const loom_low_placement_table_t& placement,
+                           const uint16_t* argument_numbers,
                            loom_low_allocation_interval_order_t* out_order) {
     std::vector<uint32_t> interval_indices(count);
     std::vector<loom_value_id_t> value_ids(count);
@@ -99,9 +100,9 @@ class LowAllocationIntervalOrderTest : public ::testing::Test {
         .values = values.data(),
     };
     unit_liveness.point_count = unit_count;
-    return loom_low_allocation_interval_order_build(&descriptor_set_, &liveness,
-                                                    &unit_liveness, &placement,
-                                                    &arena_, out_order);
+    return loom_low_allocation_interval_order_build(
+        &descriptor_set_, &liveness, &unit_liveness, &placement,
+        argument_numbers, &arena_, out_order);
   }
 
   // Pool shared by the fixture's ordering arena.
@@ -124,10 +125,31 @@ TEST_F(LowAllocationIntervalOrderTest, FiltersNonAllocatableIntervals) {
   const loom_low_placement_table_t placement = {};
   loom_low_allocation_interval_order_t order = {};
   IREE_ASSERT_OK(BuildOrder(intervals, IREE_ARRAYSIZE(intervals),
-                            acquisition_starts, placement, &order));
+                            acquisition_starts, placement, nullptr, &order));
   EXPECT_EQ(order.intervals, nullptr);
   EXPECT_EQ(order.interval_count, 0u);
   EXPECT_FALSE(order.has_packable_aggregates);
+}
+
+TEST_F(LowAllocationIntervalOrderTest,
+       KeepsForwardedLaneOrderWithinEachAcquisitionRun) {
+  // Two pairs of projected arguments are separated by a scalar with its own
+  // placement. Earlier last uses would assign the second lane of each pair
+  // first. Scrambled value IDs make parameter position observable.
+  loom_liveness_interval_t intervals[] = {
+      RegisterInterval(32, 4, 12, 1), RegisterInterval(34, 4, 11, 1),
+      RegisterInterval(33, 4, 13, 1), RegisterInterval(30, 4, 15, 1),
+      RegisterInterval(31, 4, 14, 1), RegisterInterval(29, 8, 16, 1),
+  };
+  const uint16_t argument_numbers[] = {1, 2, 0, 3, 4, 1};
+  const uint32_t acquisition_starts[] = {4, 4, 4, 4, 4, 8};
+  const loom_low_placement_table_t placement = {};
+  loom_low_allocation_interval_order_t order = {};
+  IREE_ASSERT_OK(BuildOrder(intervals, IREE_ARRAYSIZE(intervals),
+                            acquisition_starts, placement, argument_numbers,
+                            &order));
+  const loom_value_id_t expected_ids[] = {32, 34, 33, 30, 31, 29};
+  ExpectOrderedValueIds(order, expected_ids, IREE_ARRAYSIZE(expected_ids));
 }
 
 TEST_F(LowAllocationIntervalOrderTest, SortsByStartEndAndValueId) {
@@ -146,7 +168,7 @@ TEST_F(LowAllocationIntervalOrderTest, SortsByStartEndAndValueId) {
   const loom_low_placement_table_t placement = {};
   loom_low_allocation_interval_order_t order = {};
   IREE_ASSERT_OK(BuildOrder(intervals, IREE_ARRAYSIZE(intervals),
-                            acquisition_starts, placement, &order));
+                            acquisition_starts, placement, nullptr, &order));
   ASSERT_NE(order.intervals, nullptr);
   ASSERT_EQ(order.interval_count, 4u);
   EXPECT_TRUE(order.has_packable_aggregates);
@@ -176,7 +198,7 @@ TEST_F(LowAllocationIntervalOrderTest, SortsLargeReverseStartOrder) {
   const loom_low_placement_table_t placement = {};
   loom_low_allocation_interval_order_t order = {};
   IREE_ASSERT_OK(BuildOrder(intervals, IREE_ARRAYSIZE(intervals),
-                            acquisition_starts, placement, &order));
+                            acquisition_starts, placement, nullptr, &order));
   ASSERT_NE(order.intervals, nullptr);
   ASSERT_EQ(order.interval_count, kIntervalCount);
   EXPECT_FALSE(order.has_packable_aggregates);
@@ -205,7 +227,7 @@ TEST_F(LowAllocationIntervalOrderTest,
   // Optional-only topology has no tied-origin array; every value owns itself.
   loom_low_allocation_interval_order_t order = {};
   IREE_ASSERT_OK(BuildOrder(intervals, IREE_ARRAYSIZE(intervals),
-                            acquisition_starts, placement, &order));
+                            acquisition_starts, placement, nullptr, &order));
   const loom_value_id_t expected_value_ids[] = {1, 2, 3, 4};
   ExpectOrderedValueIds(order, expected_value_ids,
                         IREE_ARRAYSIZE(expected_value_ids));
@@ -233,7 +255,7 @@ TEST_F(LowAllocationIntervalOrderTest,
   };
   loom_low_allocation_interval_order_t order = {};
   IREE_ASSERT_OK(BuildOrder(intervals, IREE_ARRAYSIZE(intervals),
-                            acquisition_starts, placement, &order));
+                            acquisition_starts, placement, nullptr, &order));
   // The unrelated owner retains shortest-end priority ahead of the tied root.
   const loom_value_id_t expected_value_ids[] = {9, 40, 20, 7};
   ExpectOrderedValueIds(order, expected_value_ids,
@@ -280,7 +302,7 @@ TEST_F(LowAllocationIntervalOrderTest,
   };
   loom_low_allocation_interval_order_t order = {};
   IREE_ASSERT_OK(BuildOrder(intervals, kIntervalCount, acquisition_starts,
-                            placement, &order));
+                            placement, nullptr, &order));
   ASSERT_EQ(order.interval_count, kIntervalCount);
   for (uint32_t i = 0; i < kPairCount; ++i) {
     const uint32_t source = 2 * (kPairCount - i - 1);
@@ -311,7 +333,7 @@ TEST_F(LowAllocationIntervalOrderTest, ExcludesExplicitPhysicalAggregates) {
   const loom_low_placement_table_t placement = {};
   loom_low_allocation_interval_order_t order = {};
   IREE_ASSERT_OK(BuildOrder(intervals, IREE_ARRAYSIZE(intervals),
-                            acquisition_starts, placement, &order));
+                            acquisition_starts, placement, nullptr, &order));
   ASSERT_EQ(order.interval_count, 2u);
   EXPECT_FALSE(order.has_packable_aggregates);
 }

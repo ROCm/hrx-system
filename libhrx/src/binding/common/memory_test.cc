@@ -545,7 +545,8 @@ TEST_F(CpuStreamingMemoryTest,
             buffer_->device_ptr);
   IREE_ASSERT_OK(iree_hal_streaming_memory_register_host(
       context_, registered_storage_.data(), registered_storage_.size(),
-      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, &host_buffer_));
+      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, IREE_HAL_MEMORY_ACCESS_ALL,
+      &host_buffer_));
   EXPECT_EQ(host_buffer_->memory_kind, IREE_HAL_STREAMING_MEMORY_KIND_HOST);
   EXPECT_TRUE(host_buffer_->imported_host_allocation);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
@@ -554,6 +555,30 @@ TEST_F(CpuStreamingMemoryTest,
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_hal_streaming_memory_free_host(context_, buffer_->host_ptr));
+}
+
+TEST_F(CpuStreamingMemoryTest,
+       RegisteredHostAccessRestrictsTheCompleteBufferContract) {
+  IREE_ASSERT_OK(iree_hal_streaming_memory_register_host(
+      context_, registered_storage_.data(), registered_storage_.size(),
+      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_COARSE_GRAINED,
+      IREE_HAL_MEMORY_ACCESS_READ, &host_buffer_));
+  EXPECT_EQ(iree_hal_buffer_allowed_access(host_buffer_->buffer),
+            IREE_HAL_MEMORY_ACCESS_READ);
+  EXPECT_EQ(host_buffer_->host_register_flags,
+            IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_COARSE_GRAINED);
+  const iree_hal_device_queue_spec_t* queues =
+      iree_hal_device_spec_queues(iree_hal_device_spec(context_->device));
+  for (iree_host_size_t i = 0; i < queues->family_count; ++i) {
+    const iree_hal_queue_family_t* family =
+        iree_hal_device_queue_family(context_->device, i);
+    const iree_hal_buffer_usage_t usage =
+        iree_hal_buffer_family_usage(host_buffer_->buffer, family);
+    if (usage != IREE_HAL_BUFFER_USAGE_NONE) {
+      EXPECT_EQ(iree_hal_buffer_usage_access(usage),
+                IREE_HAL_MEMORY_ACCESS_READ);
+    }
+  }
 }
 
 TEST_F(CpuStreamingMemoryTest,
@@ -1206,7 +1231,8 @@ TEST_F(CpuStreamingMemoryTest,
   iree_hal_streaming_buffer_t* registered_buffer = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_memory_register_host(
       context_, registered_storage.data(), registered_storage.size(),
-      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, &registered_buffer));
+      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, IREE_HAL_MEMORY_ACCESS_ALL,
+      &registered_buffer));
   const auto release_buffer = [&](iree_hal_streaming_buffer_t* buffer) {
     IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
     iree_hal_streaming_memory_release_wrapped_buffer(buffer);
@@ -1285,7 +1311,8 @@ TEST_F(CpuStreamingMemoryTest,
   device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
   IREE_ASSERT_OK(iree_hal_streaming_memory_register_host(
       context_, registered_storage_.data(), registered_storage_.size(),
-      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, &host_buffer_));
+      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, IREE_HAL_MEMORY_ACCESS_ALL,
+      &host_buffer_));
   iree_hal_streaming_buffer_t* input_buffer = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host(
       context_, kSize, IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT,
@@ -1352,7 +1379,8 @@ TEST_F(CpuStreamingMemoryTest, CapturedDirectNoOpsPreservePointerMetadata) {
       &buffer_));
   IREE_ASSERT_OK(iree_hal_streaming_memory_register_host(
       context_, registered_storage_.data(), registered_storage_.size(),
-      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, &host_buffer_));
+      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, IREE_HAL_MEMORY_ACCESS_ALL,
+      &host_buffer_));
   device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
   ASSERT_NE(buffer_->host_ptr, nullptr);
   std::memset(buffer_->host_ptr, 0x93, registered_storage_.size());
@@ -1518,7 +1546,8 @@ TEST_F(CpuStreamingMemoryTest,
   device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
   IREE_ASSERT_OK(iree_hal_streaming_memory_register_host(
       context_, registered_storage_.data(), registered_storage_.size(),
-      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, &host_buffer_));
+      IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT, IREE_HAL_MEMORY_ACCESS_ALL,
+      &host_buffer_));
   registered_storage_.fill(0xcd);
 
   for (int operation : {0, 1}) {

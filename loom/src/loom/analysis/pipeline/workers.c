@@ -33,15 +33,6 @@ static iree_status_t loom_pipeline_workers_reject(
   return iree_diagnostic_emit(diagnostic_emitter, &emission);
 }
 
-typedef struct loom_pipeline_transport_block_t {
-  // Canonical asynchronous stream in this block, or NULL.
-  const loom_kernel_async_stream_t* stream;
-  // First channel action in this block's contiguous source-order span.
-  iree_host_size_t channel_begin;
-  // Number of channel actions in the span.
-  iree_host_size_t channel_count;
-} loom_pipeline_transport_block_t;
-
 // Structural counts describe one execution of the transport body. A captured
 // loop multiplies the whole body at invocation time.
 static uint64_t loom_pipeline_transport_block_visits(
@@ -725,7 +716,7 @@ static iree_status_t loom_pipeline_transport_input_address(
 static iree_status_t loom_pipeline_transport_input_phase(
     iree_arena_allocator_t* arena, const loom_pipeline_worker_t* worker,
     const loom_value_fact_cfg_region_t* structure,
-    const loom_pipeline_transport_block_t* blocks,
+    const loom_kernel_async_stream_t* const* block_streams,
     const loom_pipeline_transport_step_t* body,
     const loom_pipeline_transport_input_t* input,
     loom_pipeline_transport_input_phase_t* phase, bool* out_valid) {
@@ -739,7 +730,7 @@ static iree_status_t loom_pipeline_transport_input_phase(
     return iree_ok_status();
   }
   const uint16_t block = body[1].op->parent_block->region_index;
-  const loom_kernel_async_stream_t* stream = blocks[block].stream;
+  const loom_kernel_async_stream_t* stream = block_streams[block];
   const loom_kernel_async_transfer_t* transfer = body[1].source.transfer;
   if (transfer->request.kind != LOOM_MOVEMENT_KIND_KERNEL_ASYNC_COPY ||
       stream->groups[transfer->group_index].completion != body[2].op) {
@@ -799,7 +790,7 @@ static iree_status_t loom_pipeline_transport_input_phase(
 static iree_status_t loom_pipeline_transport_input(
     iree_arena_allocator_t* arena,
     const loom_value_fact_cfg_region_t* structure,
-    const loom_pipeline_transport_block_t* blocks,
+    const loom_kernel_async_stream_t* const* block_streams,
     loom_pipeline_worker_t* worker) {
   const loom_pipeline_transport_t* transport = &worker->transport;
   if (transport->count < 4 || worker->completion.requirement !=
@@ -838,7 +829,7 @@ static iree_status_t loom_pipeline_transport_input(
   loom_pipeline_transport_input_phase_t first;
   bool valid = false;
   IREE_RETURN_IF_ERROR(loom_pipeline_transport_input_phase(
-      arena, worker, structure, blocks, body, &input, &first, &valid));
+      arena, worker, structure, block_streams, body, &input, &first, &valid));
   if (!valid) {
     return iree_ok_status();
   }
@@ -851,8 +842,8 @@ static iree_status_t loom_pipeline_transport_input(
   phases[0] = first;
   for (iree_host_size_t i = 1; i < input.phase_count; ++i) {
     IREE_RETURN_IF_ERROR(loom_pipeline_transport_input_phase(
-        arena, worker, structure, blocks, &body[i * 4], &input, &phases[i],
-        &valid));
+        arena, worker, structure, block_streams, &body[i * 4], &input,
+        &phases[i], &valid));
     if (!valid) {
       return iree_ok_status();
     }
@@ -883,18 +874,12 @@ static iree_status_t loom_pipeline_worker_transport(
       return iree_ok_status();
     }
   }
-  loom_pipeline_transport_block_t* blocks;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, graph->block_count, sizeof(*blocks), (void**)&blocks));
-  memset(blocks, 0, graph->block_count * sizeof(*blocks));
+  const loom_kernel_async_stream_t** block_streams;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, graph->block_count,
+                                                 sizeof(*block_streams),
+                                                 (void**)&block_streams));
+  memset(block_streams, 0, graph->block_count * sizeof(*block_streams));
   iree_host_size_t capacity = worker->channels.action_count;
-  for (iree_host_size_t i = 0; i < worker->channels.action_count; ++i) {
-    loom_pipeline_transport_block_t* block =
-        &blocks[worker->channels.actions[i].op->parent_block->region_index];
-    if (block->channel_count++ == 0) {
-      block->channel_begin = i;
-    }
-  }
   for (const loom_kernel_async_stream_t* stream = worker->asynchronous.streams;
        stream; stream = stream->next) {
     if (worker->channel_repeat &&
@@ -904,7 +889,7 @@ static iree_status_t loom_pipeline_worker_transport(
                                       stream->block->region_index) != 0)) {
       return iree_ok_status();
     }
-    blocks[stream->block->region_index].stream = stream;
+    block_streams[stream->block->region_index] = stream;
     capacity += stream->transfer_count + stream->wait_count;
   }
   loom_pipeline_transport_step_t* steps;
@@ -919,13 +904,15 @@ static iree_status_t loom_pipeline_worker_transport(
     const uint16_t block_index = order[b];
     const uint16_t scope =
         loom_cfg_loop_nest_innermost(&structure->loops, block_index);
-    const loom_pipeline_transport_block_t* block = &blocks[block_index];
-    const loom_kernel_async_stream_t* stream = block->stream;
+    const loom_kernel_async_stream_t* stream = block_streams[block_index];
     if (stream) {
       streams[stream_count++] = stream;
     }
-    iree_host_size_t channel = block->channel_begin, transfer = 0, wait = 0;
-    const iree_host_size_t channel_end = channel + block->channel_count;
+    iree_host_size_t channel =
+        worker->channels.block_action_starts[block_index];
+    iree_host_size_t transfer = 0, wait = 0;
+    const iree_host_size_t channel_end =
+        worker->channels.block_action_starts[block_index + 1];
     for (const loom_op_t* op = graph->blocks[block_index].block->first_op; op;
          op = op->next_op) {
       if (channel < channel_end && worker->channels.actions[channel].op == op) {
@@ -1043,7 +1030,7 @@ static iree_status_t loom_pipeline_worker_transport(
           batches, batch_count, copy_loops, copy_loop_count)};
   if (stream_count) {
     IREE_RETURN_IF_ERROR(
-        loom_pipeline_transport_input(arena, structure, blocks, worker));
+        loom_pipeline_transport_input(arena, structure, block_streams, worker));
   }
   return iree_ok_status();
 }

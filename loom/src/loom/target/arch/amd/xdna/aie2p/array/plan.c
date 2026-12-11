@@ -57,15 +57,6 @@ typedef struct loom_aie2p_array_tile_state_t {
   uint32_t completion_route_index;
 } loom_aie2p_array_tile_state_t;
 
-typedef struct loom_aie2p_array_source_endpoint_t {
-  // Physical tile containing the retained sending DMA.
-  loom_xdna_tile_coordinate_t coordinate;
-  // Direction-local sending DMA channel ordinal.
-  uint8_t dma_channel;
-  // Uncommitted source transition, or NULL for an allocated multicast source.
-  const loom_aie2p_array_compute_endpoint_proposal_t* proposal;
-} loom_aie2p_array_source_endpoint_t;
-
 // Builder-row indices assigned by one infallible endpoint commit.
 typedef struct loom_aie2p_array_committed_endpoint_t {
   // Appended DMA-plan row.
@@ -743,18 +734,13 @@ static bool loom_aie2p_array_try_compute_endpoint(
     loom_aie2p_array_compute_endpoint_proposal_t* out_proposal) {
   loom_aie2p_array_tile_state_t* state =
       loom_aie2p_array_tile_state(builder, request->coordinate);
-  loom_aie2p_array_compute_endpoint_request_t candidate = *request;
-  const loom_aie2p_array_compute_endpoint_proposal_t* predecessor = NULL;
-  if (source_endpoint != NULL &&
-      loom_aie2p_array_coordinates_equal(source_endpoint->coordinate,
-                                         request->coordinate)) {
-    candidate.flags =
-        LOOM_AIE2P_ARRAY_COMPUTE_ENDPOINT_REQUEST_FLAG_REQUIRE_LOOPBACK;
-    candidate.loopback_source_dma_channel = source_endpoint->dma_channel;
-    predecessor = source_endpoint->proposal;
-  }
+  const loom_aie2p_array_source_endpoint_t* loopback =
+      source_endpoint && loom_aie2p_array_coordinates_equal(
+                             source_endpoint->coordinate, request->coordinate)
+          ? source_endpoint
+          : NULL;
   return loom_aie2p_array_channel_resources_propose_compute(
-             &state->resources, predecessor, &candidate, out_proposal) ==
+             &state->resources, loopback, request, out_proposal) ==
          LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_NONE;
 }
 
@@ -1221,6 +1207,17 @@ static iree_status_t loom_aie2p_array_plan_workers(
 
     loom_aie2p_array_tile_state_t* tile_state =
         loom_aie2p_array_tile_state(builder, worker->coordinate);
+    if (worker->source_record_count) {
+      // Ring lock pairs grow from zero. A source needs one invocation permit
+      // at the other end of the same pool, visible to the core and controller.
+      const uint8_t lock = --tile_state->resources.lock_limit;
+      const loom_xdna_address_window_t* window = loom_xdna_array_load_window(
+          builder->family, worker->coordinate, worker->coordinate);
+      ++builder->plan->source_lock_count;
+      builder->worker_plans[i].source_lock = lock;
+      builder->worker_plans[i].source_lock_selector =
+          window->lock_selector_base + lock;
+    }
     builder->worker_plans[i].local_memory_bank_cursors =
         tile_state->resources.bank_cursors;
     for (uint32_t space_index = 0; space_index < LOOM_STORAGE_SPACE_COUNT_;
@@ -1992,7 +1989,6 @@ static iree_status_t loom_aie2p_array_plan_routed_channel(
     }
     source_endpoint = (loom_aie2p_array_source_endpoint_t){
         .coordinate = sender_proposal.ring.coordinate,
-        .dma_channel = sender_proposal.dma_channel,
         .proposal = &sender_proposal,
     };
   } else {
@@ -2000,7 +1996,7 @@ static iree_status_t loom_aie2p_array_plan_routed_channel(
         &builder->dma_channels[source_channel->sender_dma_index];
     source_endpoint = (loom_aie2p_array_source_endpoint_t){
         .coordinate = source_dma->coordinate,
-        .dma_channel = source_dma->dma_channel,
+        .committed_channel = source_dma->dma_channel,
     };
   }
   loom_aie2p_array_compute_endpoint_proposal_t receiver_proposal;
@@ -2104,6 +2100,7 @@ static iree_status_t loom_aie2p_array_initialize_tile_states(
           builder, (loom_xdna_tile_coordinate_t){column, row});
       state->resources.facts = loom_xdna_array_tile_facts(
           builder->family, (loom_xdna_tile_coordinate_t){column, row});
+      state->resources.lock_limit = state->resources.facts->lock_count;
       bank_cursor_count += state->resources.facts->memory.bank_count;
       state->completion_route_index = UINT32_MAX;
     }

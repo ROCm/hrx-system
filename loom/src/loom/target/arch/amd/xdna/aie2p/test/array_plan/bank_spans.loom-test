@@ -1,6 +1,7 @@
 // RUN: emit aie2p-array-plan @cross_bank_records
 
 // Each 16,448-byte record reserves all bank prefixes that it touches.
+// Three records on two slots leave the cursor advanced at the next grant.
 aie2p.target<array> @array_target
 
 aie2p.target<core> @core_target
@@ -9,13 +10,14 @@ low.func.def public retain target<amd.xdna.aie2p.array>(@array_target) abi(array
   %one = constant.u32 1 : reg<aie2p.array.scalar : index>
   %zero = constant.u32 0 : reg<aie2p.array.scalar : index>
   %capacity = constant.u32 2 : reg<aie2p.array.scalar : index>
+  %records = constant.u32 3 : reg<aie2p.array.scalar : index>
   %row = constant.u32 2 : reg<aie2p.array.scalar : index>
   %group = group %one
   %worker = worker %group, %zero, @write_records
   %binding = binding 0, "write"
   %sender = sender %worker, 0 : reg<aie2p.array.sender : tile<4112xi32>>
   %receiver = receiver %binding, 0 : reg<aie2p.array.receiver : tile<4112xi32>>
-  %channel = channel %sender, %receiver, %capacity, %one : reg<aie2p.array.channel : tile<4112xi32>>
+  %channel = channel %sender, %receiver, %capacity, %records : reg<aie2p.array.channel : tile<4112xi32>>
   constrain.location %worker, %zero, %row
   return
 }
@@ -28,10 +30,10 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @wri
 }
 
 // ----
-array @cross_bank_records family=amd.xdna.npu2 groups=1 workers=1 bindings=1 channels=1 slots=2 locks=2 dma=2 routes=4
+array @cross_bank_records family=amd.xdna.npu2 groups=1 workers=1 bindings=1 channels=1 slots=2 locks=3 dma=2 routes=4
 binding index=0 ordinal=0 access=write
-worker index=0 group=0 lane=0 entry=@write_records tile=(0,2) resources=1 storage-domains=0
-channel index=0 transport=external-dma record-bytes=16448 capacity=2 records=1 sender=worker[0]:0 receiver=binding[0]:0
+worker index=0 group=0 lane=0 entry=@write_records tile=(0,2) source-records=3 source-lock=15 resources=1 storage-domains=0
+channel index=0 transport=external-dma record-bytes=16448 capacity=2 records=3 sender=worker[0]:0 receiver=binding[0]:0
 worker-port worker=0 port=0 direction=send channel=0 first-slot=0
 slot channel=0 index=0 owner=(0,2) offset=0x00000 bytes=16448 sender=0x70000 receiver=external
 slot channel=0 index=1 owner=(0,2) offset=0x04040 bytes=16448 sender=0x74040 receiver=external
@@ -44,38 +46,49 @@ route channel=0 tile=(0,1) kind=switch source=north[0] destination=south[0]
 route channel=0 tile=(0,0) kind=switch source=north[0] destination=south[2]
 route channel=0 tile=(0,0) kind=shim-mux source=north[2] destination=dma[0]
 completion-route index=0 shim=(0,0) source=0 destination=2 packet=0 arbiter=0 master-select=0 rule-slot=0
-binding-patch ordinal=0 channel=0 shim=(0,0) direction=stream-to-memory dma-channel=0 partition=0/1 offset=0 span=16448 transfer=16448 repeat=1 completion-route=0
+binding-patch ordinal=0 channel=0 shim=(0,0) direction=stream-to-memory dma-channel=0 partition=0/1 offset=0 span=49344 transfer=49344 repeat=1 completion-route=0
 
-array-program records=27 writes=12 masked-writes=12 block-writes=2 tile-loads=1 waits=0
+array-program records=28 writes=13 masked-writes=12 block-writes=2 tile-loads=1 waits=0
 array-block record=17 address=0x0021d000 words=[0x00001010,0x00000000,0x00000000,0x00000000,0x00000000,0x0e041fe1]
 array-block record=18 address=0x0021d020 words=[0x04041010,0x00000000,0x00000000,0x00000000,0x00000000,0x06041fe1]
-array-tile-load record=19 tile-program=0
-control-program records=4 writes=1 masked-writes=1 block-writes=1 tile-loads=0 waits=1 relocations=1
-control-block record=0 address=0x0001d000 words=[0x00001010,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
-control-mask-write record=1 address=0x0001d200 mask=0x00001f00 value=0x00000000
-control-write record=2 address=0x0001d204 value=0x80000000
-control-wait record=3 tile=(0,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
-control-relocation index=0 record=0 word=1 binding=0 addend=0 alignment=4
+array-tile-load record=20 tile-program=0
+control-program records=5 writes=2 masked-writes=1 block-writes=1 tile-loads=0 waits=1 relocations=1
+control-write record=0 address=0x0021f0f0 value=0x00000001
+control-block record=1 address=0x0001d000 words=[0x00003030,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
+control-mask-write record=2 address=0x0001d200 mask=0x00001f00 value=0x00000000
+control-write record=3 address=0x0001d204 value=0x80000000
+control-wait record=4 tile=(0,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
+control-relocation index=0 record=1 word=1 binding=0 addend=0 alignment=4
 
 resident-programs count=1 instances=1
-resident-program index=0 representative-worker=0 instances=1 entry=@cross_bank_records$worker$0 tile=(0,2) code-bytes=70 resources=0 fixups=1
+resident-program index=0 representative-worker=0 instances=1 entry=@cross_bank_records$worker$0 tile=(0,2) code-bytes=138 resources=0 fixups=3
 
 low.func.def retain target<amd.xdna.aie2p.core> @cross_bank_records$worker$0() asm {
   %acquire_delta = mov.short -1
   %release_delta = mov.short 1
-  %10 = mov.local-address 458752
-  low.br ^_bb1(%10: reg<aie2p.ep>)
-^_bb1(%4: reg<aie2p.ep>):
+  %15 = mov.local-address 458752
+  low.br ^_bb1(%15: reg<aie2p.ep>)
+^_bb1(%6: reg<aie2p.ep>):
+  acq %acquire_delta, 63
+  %source_records = mov.i32 3
+  low.br ^_bb2(%6: reg<aie2p.ep>, %source_records: reg<aie2p.er>)
+^_bb2(%4: reg<aie2p.ep>, %8: reg<aie2p.er>):
   acq %acquire_delta, 48
   %output = copy %4 : reg<aie2p.ep> -> reg<aie2p.ep>
   %value = mov.short 7
   st %value, %output, 0
   rel %release_delta, 49
-  %6 = mov.address-to-scalar %4
-  %7 = mov.i32 16448
-  %8 = xor %6, %7
-  %9 = mov.scalar-to-address %8
-  low.br ^_bb1(%9: reg<aie2p.ep>)
+  %9 = mov.address-to-scalar %4
+  %10 = mov.i32 16448
+  %11 = xor %9, %10
+  %12 = mov.scalar-to-address %11
+  %13 = sub %8, %release_delta
+  %14 = nez %13
+  low.cond_br %14, ^_bb3, ^_bb4 : reg<aie2p.er>
+^_bb3:
+  low.br ^_bb2(%12: reg<aie2p.ep>, %13: reg<aie2p.er>)
+^_bb4:
+  low.br ^_bb1(%12: reg<aie2p.ep>)
 }
 
 // ====
@@ -110,9 +123,9 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @wri
 }
 
 // ----
-array @full_local_ring family=amd.xdna.npu2 groups=1 workers=1 bindings=1 channels=1 slots=2 locks=2 dma=2 routes=4
+array @full_local_ring family=amd.xdna.npu2 groups=1 workers=1 bindings=1 channels=1 slots=2 locks=3 dma=2 routes=4
 binding index=0 ordinal=0 access=write
-worker index=0 group=0 lane=0 entry=@write_records tile=(0,2) resources=1 storage-domains=0
+worker index=0 group=0 lane=0 entry=@write_records tile=(0,2) source-records=1 source-lock=15 resources=1 storage-domains=0
 channel index=0 transport=external-dma record-bytes=32768 capacity=2 records=1 sender=worker[0]:0 receiver=binding[0]:0
 worker-port worker=0 port=0 direction=send channel=0 first-slot=0
 slot channel=0 index=0 owner=(0,2) offset=0x00000 bytes=32768 sender=0x70000 receiver=external
@@ -128,19 +141,20 @@ route channel=0 tile=(0,0) kind=shim-mux source=north[2] destination=dma[0]
 completion-route index=0 shim=(0,0) source=0 destination=2 packet=0 arbiter=0 master-select=0 rule-slot=0
 binding-patch ordinal=0 channel=0 shim=(0,0) direction=stream-to-memory dma-channel=0 partition=0/1 offset=0 span=32768 transfer=32768 repeat=1 completion-route=0
 
-array-program records=27 writes=12 masked-writes=12 block-writes=2 tile-loads=1 waits=0
+array-program records=28 writes=13 masked-writes=12 block-writes=2 tile-loads=1 waits=0
 array-block record=17 address=0x0021d000 words=[0x00002000,0x00000000,0x00000000,0x00000000,0x00000000,0x0e041fe1]
 array-block record=18 address=0x0021d020 words=[0x08002000,0x00000000,0x00000000,0x00000000,0x00000000,0x06041fe1]
-array-tile-load record=19 tile-program=0
-control-program records=4 writes=1 masked-writes=1 block-writes=1 tile-loads=0 waits=1 relocations=1
-control-block record=0 address=0x0001d000 words=[0x00002000,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
-control-mask-write record=1 address=0x0001d200 mask=0x00001f00 value=0x00000000
-control-write record=2 address=0x0001d204 value=0x80000000
-control-wait record=3 tile=(0,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
-control-relocation index=0 record=0 word=1 binding=0 addend=0 alignment=4
+array-tile-load record=20 tile-program=0
+control-program records=5 writes=2 masked-writes=1 block-writes=1 tile-loads=0 waits=1 relocations=1
+control-write record=0 address=0x0021f0f0 value=0x00000001
+control-block record=1 address=0x0001d000 words=[0x00002000,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
+control-mask-write record=2 address=0x0001d200 mask=0x00001f00 value=0x00000000
+control-write record=3 address=0x0001d204 value=0x80000000
+control-wait record=4 tile=(0,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
+control-relocation index=0 record=1 word=1 binding=0 addend=0 alignment=4
 
 resident-programs count=1 instances=1
-resident-program index=0 representative-worker=0 instances=1 entry=@full_local_ring$worker$0 tile=(0,2) code-bytes=70 resources=0 fixups=1
+resident-program index=0 representative-worker=0 instances=1 entry=@full_local_ring$worker$0 tile=(0,2) code-bytes=80 resources=0 fixups=1
 
 low.func.def retain target<amd.xdna.aie2p.core> @full_local_ring$worker$0() asm {
   %acquire_delta = mov.short -1
@@ -148,6 +162,7 @@ low.func.def retain target<amd.xdna.aie2p.core> @full_local_ring$worker$0() asm 
   %10 = mov.local-address 458752
   low.br ^_bb1(%10: reg<aie2p.ep>)
 ^_bb1(%4: reg<aie2p.ep>):
+  acq %acquire_delta, 63
   acq %acquire_delta, 48
   %output = copy %4 : reg<aie2p.ep> -> reg<aie2p.ep>
   %value = mov.short 7
@@ -201,10 +216,10 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @wri
 }
 
 // ----
-array @occupied_bank_prefixes family=amd.xdna.npu2 groups=1 workers=1 bindings=2 channels=2 slots=4 locks=4 dma=4 routes=9
+array @occupied_bank_prefixes family=amd.xdna.npu2 groups=1 workers=1 bindings=2 channels=2 slots=4 locks=5 dma=4 routes=9
 binding index=0 ordinal=0 access=write
 binding index=1 ordinal=1 access=write
-worker index=0 group=0 lane=0 entry=@write_records tile=(0,2) resources=2 storage-domains=1
+worker index=0 group=0 lane=0 entry=@write_records tile=(0,2) source-records=1 source-lock=15 resources=2 storage-domains=1
 channel index=0 transport=external-dma record-bytes=4 capacity=2 records=1 sender=worker[0]:0 receiver=binding[0]:0
 channel index=1 transport=external-dma record-bytes=16448 capacity=2 records=1 sender=worker[0]:1 receiver=binding[1]:0
 worker-storage worker=0 space=3 offset=0x08000 load-address=0x78000 bytes=20000
@@ -235,26 +250,27 @@ completion-route index=0 shim=(0,0) source=0 destination=2 packet=0 arbiter=0 ma
 binding-patch ordinal=0 channel=0 shim=(0,0) direction=stream-to-memory dma-channel=0 partition=0/1 offset=0 span=4 transfer=4 repeat=1 completion-route=0
 binding-patch ordinal=1 channel=1 shim=(0,0) direction=stream-to-memory dma-channel=1 partition=0/1 offset=0 span=16448 transfer=16448 repeat=1 completion-route=0
 
-array-program records=49 writes=23 masked-writes=21 block-writes=4 tile-loads=1 waits=0
+array-program records=50 writes=24 masked-writes=21 block-writes=4 tile-loads=1 waits=0
 array-block record=32 address=0x0021d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0x00000000,0x0e041fe1]
 array-block record=33 address=0x0021d020 words=[0x04000001,0x00000000,0x00000000,0x00000000,0x00000000,0x06041fe1]
 array-block record=34 address=0x0031d000 words=[0x00001010,0x00000000,0x00000000,0x00000000,0x00000000,0x0e041fe1]
 array-block record=35 address=0x0031d020 words=[0x04041010,0x00000000,0x00000000,0x00000000,0x00000000,0x06041fe1]
-array-tile-load record=36 tile-program=0
-control-program records=8 writes=2 masked-writes=2 block-writes=2 tile-loads=0 waits=2 relocations=2
-control-block record=0 address=0x0001d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
-control-mask-write record=1 address=0x0001d200 mask=0x00001f00 value=0x00000000
-control-write record=2 address=0x0001d204 value=0x80000000
-control-block record=3 address=0x0001d020 words=[0x00001010,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
-control-mask-write record=4 address=0x0001d208 mask=0x00001f00 value=0x00000000
-control-write record=5 address=0x0001d20c value=0x80000001
-control-wait record=6 tile=(0,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
-control-wait record=7 tile=(0,0) direction=stream-to-memory dma-channel=1 columns=1 rows=1
-control-relocation index=0 record=0 word=1 binding=0 addend=0 alignment=4
-control-relocation index=1 record=3 word=1 binding=1 addend=0 alignment=4
+array-tile-load record=37 tile-program=0
+control-program records=9 writes=3 masked-writes=2 block-writes=2 tile-loads=0 waits=2 relocations=2
+control-write record=0 address=0x0021f0f0 value=0x00000001
+control-block record=1 address=0x0001d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
+control-mask-write record=2 address=0x0001d200 mask=0x00001f00 value=0x00000000
+control-write record=3 address=0x0001d204 value=0x80000000
+control-block record=4 address=0x0001d020 words=[0x00001010,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
+control-mask-write record=5 address=0x0001d208 mask=0x00001f00 value=0x00000000
+control-write record=6 address=0x0001d20c value=0x80000001
+control-wait record=7 tile=(0,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
+control-wait record=8 tile=(0,0) direction=stream-to-memory dma-channel=1 columns=1 rows=1
+control-relocation index=0 record=1 word=1 binding=0 addend=0 alignment=4
+control-relocation index=1 record=4 word=1 binding=1 addend=0 alignment=4
 
 resident-programs count=1 instances=1
-resident-program index=0 representative-worker=0 instances=1 entry=@occupied_bank_prefixes$worker$0 tile=(0,2) code-bytes=134 resources=0 fixups=2
+resident-program index=0 representative-worker=0 instances=1 entry=@occupied_bank_prefixes$worker$0 tile=(0,2) code-bytes=144 resources=0 fixups=2
 
 low.func.def retain target<amd.xdna.aie2p.core> @occupied_bank_prefixes$worker$0() asm {
   %allocation = storage {byte_alignment = 32768, byte_length = 20000} : low.storage<workgroup>
@@ -264,6 +280,7 @@ low.func.def retain target<amd.xdna.aie2p.core> @occupied_bank_prefixes$worker$0
   %20 = mov.local-address 393216
   low.br ^_bb1(%19: reg<aie2p.ep>, %20: reg<aie2p.ep>)
 ^_bb1(%7: reg<aie2p.ep>, %9: reg<aie2p.ep>):
+  acq %acquire_delta, 63
   acq %acquire_delta, 48
   acq %acquire_delta, 32
   %small = copy %7 : reg<aie2p.ep> -> reg<aie2p.ep>
