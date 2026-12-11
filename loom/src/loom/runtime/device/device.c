@@ -116,7 +116,8 @@ static iree_status_t loom_runtime_device_group_initialize(
 }
 
 static iree_status_t loom_runtime_device_initialize(
-    loom_runtime_device_t* device) {
+    loom_runtime_device_t* device,
+    const loom_runtime_device_options_t* options) {
   loom_runtime_device_group_t* group = device->owner;
   const iree_hal_queue_family_t* dispatch_family =
       loom_runtime_device_select_family(
@@ -133,9 +134,11 @@ static iree_status_t loom_runtime_device_initialize(
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "device needs dispatch and transfer queues");
   }
+  const iree_host_size_t dispatch_count =
+      options->dispatch_queue_count ? options->dispatch_queue_count : 1;
   IREE_RETURN_IF_ERROR(loom_runtime_execution_queues_create(
-      dispatch_family, transfer_family, /*dispatch_count=*/1,
-      group->host_allocator, &device->execution_queues));
+      dispatch_family, transfer_family, dispatch_count, group->host_allocator,
+      &device->execution_queues));
   device->dispatch =
       loom_runtime_execution_queues_dispatch_queue(device->execution_queues);
   device->transfer =
@@ -215,7 +218,7 @@ iree_status_t loom_runtime_device_group_allocate(
   }
   for (iree_host_size_t i = 0; i < device_count && iree_status_is_ok(status);
        ++i) {
-    status = loom_runtime_device_initialize(&group->devices[i]);
+    status = loom_runtime_device_initialize(&group->devices[i], &options[i]);
     if (!iree_status_is_ok(status)) {
       status = iree_status_annotate_f(
           status, "initializing serving device %" PRIhsz " (%.*s)", i,

@@ -38,8 +38,14 @@ typedef struct loom_serve_device_configuration_t {
   loom_runtime_pool_idle_policy_t* idle;
 } loom_serve_device_configuration_t;
 
+// Parses one nonzero dispatch queue count shared by the named-machine JSON and
+// single-device command option. On failure |out_count| is unchanged.
+iree_status_t loom_serve_device_configuration_parse_dispatch_queue_count(
+    iree_string_view_t value, uint32_t* out_count);
+
 // Parses independent nonempty "devices" and "pools" maps. Device entries
-// contain a HAL "uri". Pool entries name a nonempty "devices" array and support
+// contain a HAL "uri" and may request a nonzero "dispatch_queue_count" for
+// that device. Pool entries name a nonempty "devices" array and support
 // pool_backing, weight_slab_bytes, state_slab_bytes, memory_bytes,
 // memory_prewarm_bytes, workspace_idle_ms, parameter_idle_ms, and placement.
 // Placement takes one selector: {"device":"key"} names a device's allocation
