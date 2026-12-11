@@ -421,6 +421,48 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
       page.end());
 }
 
+// The 80-byte allocation needs 128 bytes at the top of the aperture.
+// Both runs share one image. Their resident prefixes are independent.
+TEST_F(ControllerTest, AdmitsAlignedLocalStorageOnEveryPlacement) {
+  const uint32_t capacity =
+      loom_xdna_array_tile_facts(&loom_aie4_partitions[2], {0, 2})
+          ->memory.local_capacity;
+  for (uint32_t resident : {capacity - 127, capacity - 128}) {
+    const std::string source = std::string(kTarget) + R"(@copy() asm {
+  program.group 2
+  program.run @tile, 0, 2
+  program.run @tile, 1, 2 {storage_bytes = )" +
+                               std::to_string(resident) + R"(}
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %storage = storage {byte_length = 80, byte_alignment = 64} : low.storage<private>
+  %scratch = storage_address %storage : low.storage<private> -> reg<aie4.p>
+  %base = mov.p 917504
+  %value = load.x %base, 0
+  store.x %value, %scratch, 0
+  return
+}
+)";
+    ModulePtr module;
+    IREE_ASSERT_OK(
+        ParseModule(iree_make_cstring_view(source.c_str()), &module));
+    DiagnosticEmissionCapture capture;
+    bool emitted = false;
+    IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                           iree_allocator_system(), &emitted));
+    if (resident == capacity - 128) {
+      EXPECT_TRUE(emitted);
+      EXPECT_TRUE(capture.emissions.empty());
+    } else {
+      EXPECT_FALSE(emitted);
+      ASSERT_EQ(capture.emissions.size(), 1u);
+      EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_049);
+    }
+  }
+}
+
 TEST_F(ControllerTest, RejectsIncompatiblePhysicalOperands) {
   for (const char* body : {
            R"(  low.cond_br %value, ^store, ^exit : reg<aie4.x>

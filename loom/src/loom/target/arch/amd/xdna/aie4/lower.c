@@ -208,7 +208,21 @@ static iree_status_t loom_aie4_emit_op(void* user_data,
   return loom_aie_emit_matrix_plan(context, source_op, plan);
 }
 
+static const loom_low_lower_function_storage_mapping_t kStorage[] = {
+    {LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE, LOOM_STORAGE_SPACE_PRIVATE,
+     AIE4_CORE_REG_CLASS_ID_AIE4_P},
+    {LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP, LOOM_STORAGE_SPACE_WORKGROUP,
+     AIE4_CORE_REG_CLASS_ID_AIE4_P},
+    {LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE, LOOM_STORAGE_SPACE_PRIVATE,
+     AIE4_CORE_REG_CLASS_ID_AIE4_P,
+     LOOM_LOW_LOWER_FUNCTION_STORAGE_SOURCE_SCALAR_VIEW},
+    {LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP, LOOM_STORAGE_SPACE_WORKGROUP,
+     AIE4_CORE_REG_CLASS_ID_AIE4_P,
+     LOOM_LOW_LOWER_FUNCTION_STORAGE_SOURCE_SCALAR_VIEW},
+};
+
 static const loom_low_lower_policy_t kCore = {
+    .function_storage = {kStorage, IREE_ARRAYSIZE(kStorage)},
     .name = IREE_SVL("amd-xdna-aie4-core-low-lower"),
     .error_catalog = &loom_xdna_error_catalog,
     .source_vector_carrier_supported = {.fn = loom_aie4_vector_supported},

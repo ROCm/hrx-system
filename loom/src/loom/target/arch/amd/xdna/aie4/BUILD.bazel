@@ -228,6 +228,7 @@ loom_cc_library(
         ":core_descriptors",
         ":layout",
         ":profile",
+        "//loom/src/loom/analysis:source_storage_packing",
         "//loom/src/loom/codegen/low:builder",
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ops/buffer",
@@ -258,6 +259,7 @@ loom_cc_library(
         ":core_descriptors",
         "//loom/src/loom/codegen/low:frame",
         "//loom/src/loom/codegen/low:packet",
+        "//loom/src/loom/codegen/low:storage_layout",
         "//loom/src/loom/codegen/low:target_binding",
         "//loom/src/loom/codegen/low/schedule:physical_issue",
         "//loom/src/loom/error:parameter",
@@ -267,6 +269,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:bundle",
         "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
     ],
 )
 

@@ -44,7 +44,7 @@ low.func.def inline target<amd.xdna.aie4.core>(@__loom_target_context_0_1) @__pi
 
 low.func.def public retain target<amd.xdna.aie4.array>(@__loom_target_context_0_0) abi(array_program) abi_layout({binding_count = 2}) @square() asm {
   dma.load 0, 0, 0, 3, 0, 64
-  program.run @__pipeline_worker_1, 0, 3
+  program.run @__pipeline_worker_1, 0, 3 {storage_bytes = 640}
   dma.store 1, 0, 0, 3, 128, 512
   return
 }
@@ -110,7 +110,7 @@ low.func.def public retain target<amd.xdna.aie4.array>(@__loom_target_context_0_
   dma.group 2
   dma.load 0, 0, 0, 3, 0, 192
   dma.load 1, 0, 0, 3, 256, 512
-  program.run @__pipeline_worker_1, 0, 3
+  program.run @__pipeline_worker_1, 0, 3 {storage_bytes = 768}
   dma.store 1, 0, 0, 3, 256, 512
   return
 }

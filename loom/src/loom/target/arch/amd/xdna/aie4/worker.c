@@ -9,6 +9,7 @@
 #include "loom/codegen/low/frame.h"
 #include "loom/codegen/low/packet.h"
 #include "loom/codegen/low/schedule/physical_issue.h"
+#include "loom/codegen/low/storage_layout.h"
 #include "loom/codegen/low/target_binding.h"
 #include "loom/error/parameter.h"
 #include "loom/ops/low/ops.h"
@@ -228,6 +229,60 @@ static iree_status_t loom_aie4_issue_packet(
                          cycle);
 }
 
+// Pack down from the top of the shared core address aperture. This leaves
+// pipeline storage at the bottom and keeps the image independent of how
+// much data a particular run has resident in that tile.
+static bool loom_aie4_place_storage(const loom_xdna_tile_memory_facts_t* memory,
+                                    const loom_low_storage_layout_t* layout,
+                                    uint32_t bases[LOOM_STORAGE_SPACE_COUNT_],
+                                    uint32_t* out_capacity) {
+  uint64_t end = (uint64_t)memory->local_load_base + memory->local_capacity;
+  for (loom_storage_space_t space = 0; space < LOOM_STORAGE_SPACE_COUNT_;
+       ++space) {
+    const loom_low_storage_layout_requirement_t requirement =
+        loom_low_storage_layout_requirement(layout, space);
+    if (!requirement.minimum_alignment) {
+      continue;
+    }
+    if (requirement.byte_length > end) {
+      return false;
+    }
+    end =
+        (end - requirement.byte_length) & ~(requirement.minimum_alignment - 1);
+    if (end < memory->local_load_base) {
+      return false;
+    }
+    bases[space] = (uint32_t)end;
+  }
+  *out_capacity = (uint32_t)end - memory->local_load_base;
+  return true;
+}
+
+// Reservations and views have no instruction. The indexed address becomes
+// an ordinary MOVXM with its allocated pointer port and write latency.
+static iree_status_t loom_aie4_issue_address(
+    loom_aie4_core_program_t* program, const loom_op_t* op,
+    const uint32_t bases[LOOM_STORAGE_SPACE_COUNT_], uint16_t pointer,
+    uint32_t* cycle) {
+  const loom_low_storage_layout_t* layout =
+      &program->frame->schedule.requirements.storage_layout;
+  loom_low_storage_layout_reference_t reference;
+  loom_low_storage_layout_lookup_reference(&layout->index, layout->records,
+                                           loom_low_storage_address_storage(op),
+                                           &reference);
+  const int64_t address =
+      bases[reference.reservation.space] + reference.reservation.byte_offset +
+      reference.byte_offset + loom_low_storage_address_offset(op);
+  const uint32_t ordinal = AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_P;
+  const loom_low_descriptor_set_t* set = program->frame->target.descriptor_set;
+  const loom_low_descriptor_layout_t* fields =
+      loom_low_descriptor_layout(set, &set->descriptors[ordinal]);
+  const uint64_t bits = loom_aie_instruction_immediate_bits(
+      set, &set->immediates[fields->immediate_start], address);
+  const uint16_t destination = kForms[ordinal].registers[0].first + pointer;
+  return loom_aie4_issue(program, ordinal, &destination, bits, cycle);
+}
+
 // Allocation decomposes tuples and schedules parallel copies, including
 // cycle breaks. Scalar subsets use explicit physical IDs. Other move
 // locations are unit ordinals in their bank.
@@ -372,11 +427,19 @@ static void loom_aie4_resolve_jumps(const loom_low_descriptor_set_t* set,
 
 // Preserve the Low dependency graph while replacing the provisional resource
 // reservations with the exact ports selected by physical allocation.
-static iree_status_t loom_aie4_encode(const loom_target_emit_request_t* request,
-                                      const loom_op_t* function,
-                                      const loom_low_emission_frame_t* frame,
-                                      uint32_t capacity,
-                                      iree_const_byte_span_t* out_contents) {
+static iree_status_t loom_aie4_encode(
+    const loom_target_emit_request_t* request, const loom_op_t* function,
+    const loom_low_emission_frame_t* frame,
+    const loom_xdna_tile_memory_facts_t* memory,
+    loom_aie4_worker_image_t* image) {
+  const uint32_t capacity = memory->program_capacity;
+  uint32_t bases[LOOM_STORAGE_SPACE_COUNT_];
+  if (!loom_aie4_place_storage(memory,
+                               &frame->schedule.requirements.storage_layout,
+                               bases, &image->resident_capacity)) {
+    return loom_aie4_bad_worker(
+        request, function, IREE_SV("local reservations that fit in tile SRAM"));
+  }
   iree_arena_allocator_t* arena = request->scratch_arena;
   const loom_low_descriptor_set_t* set = frame->target.descriptor_set;
   const uint32_t block_count = (uint32_t)frame->schedule.block_count;
@@ -410,6 +473,25 @@ static iree_status_t loom_aie4_encode(const loom_target_emit_request_t* request,
         first, loom_low_physical_issue_source_ready_cycle(&program.issue, i));
     if (packet.descriptor) {
       IREE_RETURN_IF_ERROR(loom_aie4_issue_packet(&program, &packet, &cycle));
+      loom_low_physical_issue_commit_source(&program.issue, i, cycle);
+      continue;
+    }
+    if (loom_low_storage_reserve_isa(op) || loom_low_storage_view_isa(op) ||
+        loom_low_packet_is_compile_time_only(&packet)) {
+      loom_low_physical_issue_commit_source(&program.issue, i, cycle);
+      continue;
+    }
+    if (loom_low_storage_address_isa(op)) {
+      const loom_low_allocation_assignment_t* assignment =
+          loom_low_packet_result_assignment(&frame->allocation, &packet, 0);
+      if (assignment->descriptor_reg_class_id !=
+              AIE4_CORE_REG_CLASS_ID_AIE4_P ||
+          assignment->location_count != 1) {
+        return loom_aie4_bad_worker(
+            request, op, IREE_SV("one pointer register for a local address"));
+      }
+      IREE_RETURN_IF_ERROR(loom_aie4_issue_address(
+          &program, op, bases, (uint16_t)assignment->location_base, &cycle));
       loom_low_physical_issue_commit_source(&program.issue, i, cycle);
       continue;
     }
@@ -490,17 +572,16 @@ static iree_status_t loom_aie4_encode(const loom_target_emit_request_t* request,
   for (; cursor < data + size; cursor += sizeof(kNop)) {
     memcpy(cursor, kNop, sizeof(kNop));
   }
-  *out_contents = iree_make_const_byte_span(data, size);
+  image->contents = iree_make_const_byte_span(data, size);
   return iree_ok_status();
 }
 
-iree_status_t loom_aie4_worker_image(const loom_target_emit_request_t* request,
-                                     loom_aie4_workers_t* workers,
-                                     const loom_op_t* run,
-                                     loom_symbol_ref_t symbol,
-                                     uint32_t capacity,
-                                     iree_const_byte_span_t* out_contents) {
-  *out_contents = iree_const_byte_span_empty();
+iree_status_t loom_aie4_worker_image(
+    const loom_target_emit_request_t* request, loom_aie4_workers_t* workers,
+    const loom_op_t* run, loom_symbol_ref_t symbol,
+    const loom_xdna_tile_memory_facts_t* memory,
+    const loom_aie4_worker_image_t** out_image) {
+  *out_image = NULL;
   loom_module_t* module = request->module;
   if (symbol.module_id || symbol.symbol_id >= module->symbols.count) {
     return loom_aie4_bad_worker(request, run,
@@ -513,8 +594,8 @@ iree_status_t loom_aie4_worker_image(const loom_target_emit_request_t* request,
     memset(workers->images, 0,
            module->symbols.count * sizeof(*workers->images));
   }
-  iree_const_byte_span_t* image = &workers->images[symbol.symbol_id];
-  if (!image->data_length) {
+  loom_aie4_worker_image_t* image = &workers->images[symbol.symbol_id];
+  if (!image->contents.data_length) {
     loom_op_t* function = module->symbols.entries[symbol.symbol_id].defining_op;
     if (!function || !loom_low_func_def_isa(function)) {
       return loom_aie4_bad_worker(request, run,
@@ -559,8 +640,11 @@ iree_status_t loom_aie4_worker_image(const loom_target_emit_request_t* request,
       return iree_ok_status();
     }
     IREE_RETURN_IF_ERROR(
-        loom_aie4_encode(request, function, &frame, capacity, image));
+        loom_aie4_encode(request, function, &frame, memory, image));
+    if (!image->contents.data_length) {
+      return iree_ok_status();
+    }
   }
-  *out_contents = *image;
+  *out_image = image;
   return iree_ok_status();
 }
