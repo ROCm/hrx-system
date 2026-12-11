@@ -9,11 +9,20 @@
 #include "loom/target/arch/amdgpu/lower/constants.h"
 #include "loom/target/arch/amdgpu/lower/emit.h"
 #include "loom/target/arch/amdgpu/lower/subgroup.h"
+#include "loom/target/arch/amdgpu/lower/types.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
 
 enum {
   LOOM_AMDGPU_DS_SWIZZLE_BITMASK_AND = 0x1Fu,
   LOOM_AMDGPU_DS_SWIZZLE_BITMASK_XOR_SHIFT = 10u,
+};
+
+// v_permlanex16_b32 lane selectors (four bits per lane, lanes 0-7 then 8-15)
+// that make every lane read the same lane of the other row: lane XOR 16 in a
+// wave32 group.
+static const uint32_t kLoomAmdgpuPermlanex16IdentitySelectors[] = {
+    0x76543210u,
+    0xFEDCBA98u,
 };
 
 typedef struct loom_amdgpu_dpp_xor_control_t {
@@ -135,6 +144,72 @@ bool loom_amdgpu_select_direct_xor_lane_recipe(
   }
 
   return false;
+}
+
+bool loom_amdgpu_select_subgroup_xor_lane_recipe(
+    const loom_low_descriptor_set_t* descriptor_set, uint32_t wavefront_size,
+    uint32_t width, uint32_t lane_xor,
+    loom_amdgpu_direct_xor_lane_recipe_t* out_recipe) {
+  // In a wave32 subgroup the two DPP rows of a 32-lane group are exchanged by
+  // v_permlanex16_b32 with identity selectors, a VALU move that avoids the LDS
+  // crossbar round trip and its wait. Wave64 keeps the DS swizzle.
+  if (wavefront_size == 32 && width == 32 &&
+      lane_xor == LOOM_AMDGPU_DPP_ROW_LANE_COUNT &&
+      loom_amdgpu_descriptor_set_has_ref(
+          descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_PERMLANEX16_B32)) {
+    *out_recipe = (loom_amdgpu_direct_xor_lane_recipe_t){
+        .descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_V_PERMLANEX16_B32,
+        .conditional_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE,
+        .masked_move_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE,
+        .immediate = 0,
+        .crosslane_kind = LOOM_AMDGPU_CROSSLANE_PERMLANEX16,
+    };
+    return true;
+  }
+  return loom_amdgpu_select_direct_xor_lane_recipe(descriptor_set, width,
+                                                   lane_xor, out_recipe);
+}
+
+iree_status_t loom_amdgpu_emit_permlanex16_selectors(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_permlanex16_selectors_t* out_selectors) {
+  *out_selectors = (loom_amdgpu_permlanex16_selectors_t){
+      .low = LOOM_VALUE_ID_INVALID,
+      .high = LOOM_VALUE_ID_INVALID,
+  };
+  // Both selector words are SGPR operands: one VOP3 instruction cannot hold
+  // two different literals.
+  loom_type_t selector_type = loom_type_none();
+  IREE_RETURN_IF_ERROR(loom_amdgpu_make_sgpr_type(context, &selector_type));
+  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
+      context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_S_MOV_B32,
+      kLoomAmdgpuPermlanex16IdentitySelectors[0], selector_type,
+      &out_selectors->low));
+  return loom_amdgpu_emit_const_u32(context, source_op,
+                                    LOOM_AMDGPU_DESCRIPTOR_REF_S_MOV_B32,
+                                    kLoomAmdgpuPermlanex16IdentitySelectors[1],
+                                    selector_type, &out_selectors->high);
+}
+
+iree_status_t loom_amdgpu_emit_permlanex16_register(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_low_lower_resolved_descriptor_t* descriptor,
+    const loom_amdgpu_permlanex16_selectors_t* selectors,
+    loom_value_id_t low_source_value, loom_type_t lane_type,
+    loom_value_id_t* out_low_result) {
+  *out_low_result = LOOM_VALUE_ID_INVALID;
+  const loom_value_id_t operands[] = {
+      low_source_value,
+      selectors->low,
+      selectors->high,
+  };
+  loom_op_t* low_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
+      context, descriptor, operands, IREE_ARRAYSIZE(operands),
+      loom_named_attr_slice_empty(), &lane_type, 1, /*tied_results=*/NULL,
+      /*tied_result_count=*/0, source_op->location, &low_op));
+  *out_low_result = loom_value_slice_get(loom_low_op_results(low_op), 0);
+  return iree_ok_status();
 }
 
 iree_status_t loom_amdgpu_emit_subgroup_bpermute_register(

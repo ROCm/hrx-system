@@ -172,9 +172,9 @@ iree_status_t loom_amdgpu_select_kernel_subgroup_shuffle_plan(
   loom_amdgpu_direct_xor_lane_recipe_t xor_recipe = {0};
   if (mode == LOOM_KERNEL_SUBGROUP_SHUFFLE_MODE_XOR &&
       shape.exact_offset != UINT32_MAX &&
-      loom_amdgpu_select_direct_xor_lane_recipe(
-          loom_low_lower_context_descriptor_set(context), shape.width,
-          shape.exact_offset, &xor_recipe)) {
+      loom_amdgpu_select_subgroup_xor_lane_recipe(
+          loom_low_lower_context_descriptor_set(context), wavefront_size,
+          shape.width, shape.exact_offset, &xor_recipe)) {
     IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref(
         context, xor_recipe.descriptor_ref, &out_plan->descriptor));
     crosslane_kind = xor_recipe.crosslane_kind;
@@ -507,6 +507,12 @@ iree_status_t loom_amdgpu_lower_kernel_subgroup_shuffle(
           &low_source_byte_offset));
     }
   }
+  loom_amdgpu_permlanex16_selectors_t permlanex16_selectors = {
+      LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID};
+  if (plan->crosslane_kind == LOOM_AMDGPU_CROSSLANE_PERMLANEX16) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_permlanex16_selectors(
+        context, source_op, &permlanex16_selectors));
+  }
   loom_value_id_t result_registers[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
   for (uint32_t i = 0; i < plan->register_count; ++i) {
     loom_value_id_t low_source_register = LOOM_VALUE_ID_INVALID;
@@ -514,6 +520,12 @@ iree_status_t loom_amdgpu_lower_kernel_subgroup_shuffle(
         context, source_op, plan->register_count, low_value, i, lane_type,
         &low_source_register));
     switch (plan->crosslane_kind) {
+      case LOOM_AMDGPU_CROSSLANE_PERMLANEX16: {
+        IREE_RETURN_IF_ERROR(loom_amdgpu_emit_permlanex16_register(
+            context, source_op, &plan->descriptor, &permlanex16_selectors,
+            low_source_register, lane_type, &result_registers[i]));
+        break;
+      }
       case LOOM_AMDGPU_CROSSLANE_DPP:
       case LOOM_AMDGPU_CROSSLANE_SWIZZLE: {
         IREE_RETURN_IF_ERROR(loom_amdgpu_emit_direct_crosslane_register(
@@ -593,9 +605,9 @@ iree_status_t loom_amdgpu_low_legality_verify_kernel_subgroup_shuffle(
   if (loom_kernel_subgroup_shuffle_mode(op) ==
           LOOM_KERNEL_SUBGROUP_SHUFFLE_MODE_XOR &&
       shape.exact_offset != UINT32_MAX &&
-      loom_amdgpu_select_direct_xor_lane_recipe(
-          loom_target_low_legality_descriptor_set(context), shape.width,
-          shape.exact_offset, &unused_xor_recipe)) {
+      loom_amdgpu_select_subgroup_xor_lane_recipe(
+          loom_target_low_legality_descriptor_set(context), wavefront_size,
+          shape.width, shape.exact_offset, &unused_xor_recipe)) {
     return iree_ok_status();
   }
   return loom_amdgpu_low_legality_verify_descriptor_requirement(
