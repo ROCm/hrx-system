@@ -48,6 +48,40 @@ func.def @arithmetic_f8e4m3_oracle(%lhs: buffer, %rhs: buffer, %sum: buffer, %di
   func.return
 }
 
+// Division can land exactly halfway between adjacent FP8 subnormals. The
+// subject uses packed arithmetic and the oracle rounds a scalar f64 quotient.
+func.def @quotient_f8e4m3(%lhs: buffer, %rhs: buffer, %result: buffer) {
+  %base = index.constant 0 : offset
+  %left = buffer.view %lhs[%base] : buffer -> view<4xf8E4M3>
+  %right = buffer.view %rhs[%base] : buffer -> view<4xf8E4M3>
+  %output = buffer.view %result[%base] : buffer -> view<4xf8E4M3>
+  %numerators = vector.load %left[0] : view<4xf8E4M3> -> vector<4xf8E4M3>
+  %denominators = vector.load %right[0] : view<4xf8E4M3> -> vector<4xf8E4M3>
+  %quotients = vector.divf %numerators, %denominators : vector<4xf8E4M3>
+  vector.store %quotients, %output[0] : vector<4xf8E4M3>, view<4xf8E4M3>
+  func.return
+}
+
+func.def @quotient_f8e4m3_oracle(%lhs: buffer, %rhs: buffer, %result: buffer) {
+  %base = index.constant 0 : offset
+  %left = buffer.view %lhs[%base] : buffer -> view<4xf8E4M3>
+  %right = buffer.view %rhs[%base] : buffer -> view<4xf8E4M3>
+  %output = buffer.view %result[%base] : buffer -> view<4xf8E4M3>
+  %begin = index.constant 0 : index
+  %end = index.constant 4 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %left[%i] : view<4xf8E4M3> -> f8E4M3
+    %b = view.load %right[%i] : view<4xf8E4M3> -> f8E4M3
+    %wide_a = scalar.extf %a : f8E4M3 to f64
+    %wide_b = scalar.extf %b : f8E4M3 to f64
+    %quotient = scalar.divf %wide_a, %wide_b : f64
+    %rounded = scalar.fptrunc %quotient : f64 to f8E4M3
+    view.store %rounded, %output[%i] : f8E4M3, view<4xf8E4M3>
+  }
+  func.return
+}
+
 func.def @arithmetic_f8e5m2(%lhs: buffer, %rhs: buffer, %sum: buffer, %difference: buffer, %product: buffer) {
   %base = index.constant 0 : offset
   %left = buffer.view %lhs[%base] : buffer -> view<4xf8E5M2>
@@ -262,6 +296,16 @@ check.scenario @arithmetic_f8e4m3_values {
       check.expect.approximate actual(%sum) expected(%sum) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E4M3>, tensor<4xf8E4M3>
       check.expect.approximate actual(%difference) expected(%difference) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E4M3>, tensor<4xf8E4M3>
       check.expect.approximate actual(%product) expected(%product) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E4M3>, tensor<4xf8E4M3>
+    }
+  }
+  // The second numerator is 9/512. Dividing it by 6 lands halfway
+  // between 1/512 and 2/512. The neighboring numerators flank that tie.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %numerators = check.generate.iota offset(8) step(1) : tensor<4xi8>
+    %denominators = check.generate.fill value(6.0) : tensor<4xf8E4M3>
+    %quotients = check.generate.fill value(-1.0) : tensor<4xf8E4M3>
+    check.compare<@quotient_f8e4m3, @quotient_f8e4m3_oracle>(%numerators, %denominators, %quotients) : (tensor<4xi8>, tensor<4xf8E4M3>, tensor<4xf8E4M3>) -> () {
+      check.expect.bitwise actual(%quotients) expected(%quotients) : tensor<4xf8E4M3>
     }
   }
   check.return

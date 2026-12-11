@@ -14,6 +14,7 @@
 #include "loom/transforms/math/approximate_f32.h"
 #include "loom/transforms/math/evaluation.h"
 #include "loom/transforms/math/exponential.h"
+#include "loom/transforms/math/fp8_arithmetic.h"
 #include "loom/transforms/math/inverse_hyperbolic.h"
 #include "loom/transforms/math/logarithm.h"
 #include "loom/transforms/math/patterns.h"
@@ -865,6 +866,12 @@ static iree_status_t loom_math_legalize_build_widen_f32_round(
   }
   IREE_RETURN_IF_ERROR(status);
 
+  if (context->decision.recipe != LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND) {
+    return loom_math_build_fp8_arithmetic(
+        builder, op, &context->query, context->decision.recipe, wide_operands,
+        source.widened_type, out_value);
+  }
+
   loom_op_t* wide_op = NULL;
   IREE_RETURN_IF_ERROR(
       loom_builder_allocate_op(builder, op->kind, op->operand_count, 1, 0, 0,
@@ -991,6 +998,8 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
       return loom_math_approximate_f32_build(
           source, LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS, out_value);
+    case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
+    case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       IREE_ASSERT_UNREACHABLE("recipe is not elementwise math legalization");
       IREE_BUILTIN_UNREACHABLE();
@@ -1004,7 +1013,10 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
 static iree_status_t loom_math_legalize_build_recipe(
     const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
     loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
-  if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND) {
+  if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND ||
+      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 ||
+      context->decision.recipe ==
+          LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC) {
     return loom_math_legalize_build_widen_f32_round(&rewriter->builder, context,
                                                     op, out_value);
   }
@@ -1049,6 +1061,8 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_SIN_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
+    case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
+    case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       return true;
     case LOOM_TARGET_MATH_RECIPE_UNKNOWN:

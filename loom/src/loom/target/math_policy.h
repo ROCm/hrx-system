@@ -177,14 +177,18 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM = 26,
   LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXPONENTIAL = 27,
   LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS = 28,
+  // Evaluate FP8 division with a guarded intermediate rounding precision.
+  LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 = 29,
+  // Use only finite nonzero F32 operands and reconstruct FP8 special results.
+  LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC = 30,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC + 1)
 
-// Packed policy-table sentinel selecting REJECT instead of KEEP or REWRITE.
-#define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_C(31)
+// Reserved byte selecting REJECT in a policy rule instead of a recipe.
+#define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
 
 // Representation used to evaluate a target-neutral math recipe.
 typedef uint8_t loom_target_math_evaluation_kind_t;

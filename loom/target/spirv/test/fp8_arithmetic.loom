@@ -1,0 +1,51 @@
+// Physical buffer addresses, Int8, and byte storage suffice. Leaving out F32
+// float controls exercises the portable recipes on capable devices as well.
+spirv.target<vulkan1_3> @byte_storage {abi = hal_kernel, contract_feature_bits = 32934}
+
+kernel.def target(@byte_storage) @multiply_and_divide() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%lhs: buffer, %rhs: buffer, %divisor: buffer, %e4m3_product: buffer, %e5m2_product: buffer, %e4m3_quotient: buffer) {
+  %base = index.constant 0 : offset
+  %left_e4m3 = buffer.view %lhs[%base] : buffer -> view<4xf8E4M3>
+  %right_e4m3 = buffer.view %rhs[%base] : buffer -> view<4xf8E4M3>
+  %left_e5m2 = buffer.view %lhs[%base] : buffer -> view<4xf8E5M2>
+  %right_e5m2 = buffer.view %rhs[%base] : buffer -> view<4xf8E5M2>
+  %denominators = buffer.view %divisor[%base] : buffer -> view<4xf8E4M3>
+  %products_e4m3 = buffer.view %e4m3_product[%base] : buffer -> view<4xf8E4M3>
+  %products_e5m2 = buffer.view %e5m2_product[%base] : buffer -> view<4xf8E5M2>
+  %quotients = buffer.view %e4m3_quotient[%base] : buffer -> view<4xf8E4M3>
+  %multiplicand_e4m3 = vector.load %left_e4m3[0] : view<4xf8E4M3> -> vector<4xf8E4M3>
+  %multiplier_e4m3 = vector.load %right_e4m3[0] : view<4xf8E4M3> -> vector<4xf8E4M3>
+  %multiplicand_e5m2 = vector.load %left_e5m2[0] : view<4xf8E5M2> -> vector<4xf8E5M2>
+  %multiplier_e5m2 = vector.load %right_e5m2[0] : view<4xf8E5M2> -> vector<4xf8E5M2>
+  %denominator = vector.load %denominators[0] : view<4xf8E4M3> -> vector<4xf8E4M3>
+  %product_e4m3 = vector.mulf %multiplicand_e4m3, %multiplier_e4m3 : vector<4xf8E4M3>
+  %product_e5m2 = vector.mulf %multiplicand_e5m2, %multiplier_e5m2 : vector<4xf8E5M2>
+  %quotient = vector.divf %multiplicand_e4m3, %denominator : vector<4xf8E4M3>
+  vector.store %product_e4m3, %products_e4m3[0] : vector<4xf8E4M3>, view<4xf8E4M3>
+  vector.store %product_e5m2, %products_e5m2[0] : vector<4xf8E5M2>, view<4xf8E5M2>
+  vector.store %quotient, %quotients[0] : vector<4xf8E4M3>, view<4xf8E4M3>
+  kernel.return
+}
+
+check.case @portable_fp8_arithmetic {
+  check.requires<hal.vulkan.feature> {feature = "shader_int8"}
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
+  // 0xff represents NaN in both encodings. In E4M3, 0x09 is 9/512.
+  %numerators = check.generate.fill value(9) : tensor<4xi8>
+  %multipliers = check.generate.fill value(-1) : tensor<4xi8>
+  %divisors = check.generate.fill value(6.0) : tensor<4xf8E4M3>
+  %product_e4m3 = check.generate.fill value(1.0) : tensor<4xf8E4M3>
+  %product_e5m2 = check.generate.fill value(1.0) : tensor<4xf8E5M2>
+  %quotient_bits = check.generate.fill value(-1) : tensor<4xi8>
+  kernel.launch @multiply_and_divide(%numerators, %multipliers, %divisors, %product_e4m3, %product_e5m2, %quotient_bits) : (tensor<4xi8>, tensor<4xi8>, tensor<4xf8E4M3>, tensor<4xf8E4M3>, tensor<4xf8E5M2>, tensor<4xi8>)
+  %nan_e4m3 = check.generate.fill value(nan) : tensor<4xf8E4M3>
+  %nan_e5m2 = check.generate.fill value(nan) : tensor<4xf8E5M2>
+  // 9/512 divided by 6 is midway between subnormals 0x01 and 0x02.
+  %even_bits = check.generate.fill value(2) : tensor<4xi8>
+  check.expect.approximate actual(%product_e4m3) expected(%nan_e4m3) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E4M3>, tensor<4xf8E4M3>
+  check.expect.approximate actual(%product_e5m2) expected(%nan_e5m2) atol(0.0) rtol(0.0) nan(same) : tensor<4xf8E5M2>, tensor<4xf8E5M2>
+  check.expect.bitwise actual(%quotient_bits) expected(%even_bits) : tensor<4xi8>
+  check.return
+}
