@@ -14,6 +14,10 @@
 extern "C" {
 #endif
 
+// Persistent native queue coordinates use an 8-bit causal-vector namespace.
+// Live family limits may be smaller but cannot exceed this representation.
+#define IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY 256u
+
 // Cold native-family facts borrowed by a public spec until its builder copies
 // them. This owner acquires no queue, backing, or execution resources.
 typedef struct iree_hal_amd_gpu_queue_family_spec_storage_t {

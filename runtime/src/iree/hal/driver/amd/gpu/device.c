@@ -1421,6 +1421,8 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
         (void*)device, 0,
         &iree_hal_device_spec_queues(device->spec)->families[0],
         &device->family.base);
+    device->family.live_queue_count =
+        device->family.base.spec->provisioned_queue_count;
   }
   for (uint32_t i = 0;
        i < device->transfer_family_count && iree_status_is_ok(status); ++i) {
@@ -1428,6 +1430,9 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
         (void*)device, i + 1,
         &iree_hal_device_spec_queues(device->spec)->families[i + 1],
         &device->transfer_families[i].identity.base);
+    device->transfer_families[i].identity.live_queue_count =
+        device->transfer_families[i]
+            .identity.base.spec->provisioned_queue_count;
   }
   device->queue_options = queue_options;
   iree_hal_queue_params_t queue_params;
@@ -1686,6 +1691,7 @@ static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
     iree_hal_device_t* base, const iree_hal_queue_family_t* family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue) {
   iree_hal_amd_gpu_device_t* device = (void*)base;
+  iree_hal_amd_gpu_queue_family_t* owned_family = (void*)family;
   if (params->features & IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH) {
     if (params->priority != IREE_HAL_QUEUE_PRIORITY_NORMAL ||
         params->execution_resources.count) {
@@ -1703,7 +1709,7 @@ static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
           "the shared cooperative queue has a different placement");
     } else if (!queue) {
       status = iree_hal_amd_gpu_queue_membership_acquire(
-          &device->membership, (const void*)family, params,
+          &device->membership, owned_family, params,
           &device->cooperative.queue);
       queue = device->cooperative.queue;
     }
@@ -1715,7 +1721,7 @@ static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
     return status;
   }
   return iree_hal_amd_gpu_queue_membership_acquire(
-      &device->membership, (const void*)family, params, out_queue);
+      &device->membership, owned_family, params, out_queue);
 }
 
 static iree_status_t iree_hal_amd_gpu_device_sample_observation(
