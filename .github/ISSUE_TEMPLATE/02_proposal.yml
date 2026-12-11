@@ -1,0 +1,44 @@
+name: Feature or design proposal
+description: Describe a concrete user need, its constraints, and what successful support would provide.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Early discussion helps connect a proposal to existing work and settle its scope.
+        An implementation is not required. Experiments and prototypes are useful evidence;
+        they do not commit the project to a particular design or merge.
+
+        Use a title naming the subsystem and capability, such as `[Loom] ...`, `[HAL] ...`,
+        or `[HRX] ...`. See the [contribution guide](https://github.com/ROCm/hrx-system/blob/main/CONTRIBUTING.md)
+        for integration expectations and reference implementations.
+
+        Models normally live in community repositories, personal repositories or forks, or Hugging Face.
+        [hrx-loom-library](https://github.com/ROCm/hrx-loom-library) provides maintained references
+        and does not generally accept contributions. See [where models belong](https://github.com/ROCm/hrx-system/blob/main/CONTRIBUTING.md#where-models-belong).
+  - type: textarea
+    id: need
+    attributes:
+      label: User need and current behavior
+      description: What real caller or workload needs this? What happens today, and what outcome is missing?
+    validations:
+      required: true
+  - type: textarea
+    id: success
+    attributes:
+      label: Desired outcome and constraints
+      description: |
+        What would successful support let the caller do? Describe the properties that must remain
+        true even if the implementation changes completely. Relevant constraints might include
+        compatibility, supported targets, ownership, failure behavior, or performance.
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Possible approaches and alternatives
+      description: Share an approach if you have one, alternatives tried, tradeoffs, and decisions still open. A need can be discussed without a selected design.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence, prototypes, and related work
+      description: Link workloads, measurements, experiments, or existing issues and PRs. Explain what an experiment demonstrates and what remains unverified.

@@ -1,0 +1,53 @@
+name: Bug or documentation problem
+description: Report a focused problem in Loom, HRX, HAL, runtime, builds, or documentation.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A focused report helps us reproduce the problem and preserve its useful evidence.
+        A patch is welcome but not required. Related observations can link to existing reports.
+
+        Use a title naming the subsystem and symptom, such as `[Loom] ...`, `[HAL] ...`,
+        or `[HRX] ...`. The [contribution guide](https://github.com/ROCm/hrx-system/blob/main/CONTRIBUTING.md)
+        explains how reports and proposed fixes are integrated.
+
+        Security vulnerabilities use the [private reporting process](https://github.com/ROCm/hrx-system/blob/main/SECURITY.md).
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Observed and expected behavior
+      description: What happened, what should have happened, and how does it affect your use of the project?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction or documentation reference
+      description: |
+        Include the command, input or model, and steps that expose the problem.
+        A small reproducer is ideal; if it is unavailable, describe the workload and what you tried.
+        For documentation, link the page or source passage and explain the correction needed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Project version or commit
+      description: The HRX/Loom release, package version, or source commit tested, if known. Include a model revision when relevant.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Hardware, platform, and software versions
+      description: |
+        For hardware or platform-related behavior, include exact CPU/GPU/NPU or other accelerator
+        models, machine architecture, operating system and distribution version, kernel or OS build,
+        device driver implementation and version, and execution backend. Include memory capacity
+        and build or installation details when relevant. Hardware-independent reports can omit this.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Supporting evidence and related work
+      description: |
+        Add relevant error text, logs, measurements, a last working revision, or links to related work.
+        Separate observed results from suspected causes. Focused excerpts and attached full logs
+        make long reports easier to investigate.

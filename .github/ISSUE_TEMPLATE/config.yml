@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contribution and integration guide
+    url: https://github.com/ROCm/hrx-system/blob/main/CONTRIBUTING.md
+    about: How reports, design proposals, reference implementations, and commits become integrated work.
+  - name: Report a security vulnerability privately
+    url: https://github.com/ROCm/hrx-system/blob/main/SECURITY.md
+    about: Security reports follow the private process described in our security policy.
