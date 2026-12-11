@@ -136,6 +136,9 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
   const loom_serve_text_pending_request_t* request = queue->prepared.request;
   const loom_serve_text_checkpoint_entry_t* pinned = request->checkpoint;
   const loom_serve_text_session_cache_entry_t* cached = queue->prepared.cached;
+  if (request->ring_replay) {
+    return (loom_serve_text_input_prefix_t){0};
+  }
   const loom_serve_text_checkpoint_entry_t* endpoint = pinned ? pinned
                                                        : cached
                                                            ? &cached->endpoint
@@ -301,6 +304,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->request.phase = LOOM_SERVE_TEXT_REQUEST_PREFILL;
   session->request.ring_sequence = request.ring_sequence;
   session->request.park_round = request.park_round;
+  session->request.ring_replayed = request.ring_replay;
   session->request.input.count = input_count;
   session->request.input.origin = input_origin;
   session->request.retained_count = retained_count;

@@ -89,6 +89,20 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
                                             bool allow_preparation);
 
+// Reports whether an admitted ring row may enter a packet: every shard has
+// recorded where it starts the request and this shard starts where they all
+// do, or at the first token. A shard that starts elsewhere queues the request
+// again to start from the first token.
+iree_status_t loom_serve_text_ring_settle_start(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* session,
+    bool* out_settled);
+
+// Reads every shard's start record of a ring request this shard drops before
+// settling it, so the records are freed.
+void loom_serve_text_ring_forget_start(
+    loom_serve_text_service_t* service,
+    loom_serve_text_shard_sequence_t sequence);
+
 // Transfers a validated receipt into a stable queue slot. Preparation begins
 // when the service owner advances, independently of request arrival.
 // A nonzero ring_sequence is a request that already belongs to a ring, which is

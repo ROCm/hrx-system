@@ -110,6 +110,11 @@ bool loom_serve_text_ring_decisions_catch_up(
       loom_serve_text_ring_decisions_read(decisions, i, bit);
       continue;
     }
+    // A shard may not hold the request yet, and must read where its peers
+    // start it once it does; it reads them when it starts or drops it.
+    if (decisions->records[i].step >= LOOM_SERVE_TEXT_SHARD_START_STEP) {
+      continue;
+    }
     if (oldest == IREE_ARRAYSIZE(decisions->records) ||
         decisions->records[i].serial < decisions->records[oldest].serial) {
       oldest = i;

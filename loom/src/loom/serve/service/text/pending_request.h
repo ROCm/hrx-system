@@ -49,7 +49,7 @@ typedef struct loom_serve_text_pending_request_t {
   // Name the service gives an untagged conversation, which name then views,
   // so that its history can be detached, parked and found again by transcript.
   // It starts with '~', which no client session name can.
-  char anonymous[33];
+  char anonymous[65];
   // Borrowed explicit endpoint through admission or queue cancellation.
   loom_serve_text_checkpoint_entry_t* checkpoint;
   // Identity and time retained through rejection, cancellation or admission.
@@ -64,6 +64,9 @@ typedef struct loom_serve_text_pending_request_t {
   loom_serve_text_shard_sequence_t ring_sequence;
   // Next ring-wide park decision this request asks for.
   uint32_t park_round;
+  // Queued again by its ring to start from the first token, resuming no
+  // history this shard holds; its consumer has already begun.
+  bool ring_replay;
 } loom_serve_text_pending_request_t;
 
 // Tokenizes an already-rendered chat under an exclusive source invocation loan.
