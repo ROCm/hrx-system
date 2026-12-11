@@ -419,6 +419,10 @@ typedef struct loom_low_placement_preference_binding_t {
 // Working index for allocation decisions, not part of the returned placement
 // or allocation table. Its owner releases it after final register numbering.
 typedef struct loom_low_placement_preference_index_t {
+  // One-based block argument positions for adjacent lanes forwarded together
+  // from a predecessor's register tuple, indexed by liveness interval.
+  // Other entries are zero. NULL when no such handoff was collected.
+  const uint16_t* forwarded_argument_numbers;
   // Bound uses in collection order.
   const loom_low_placement_preference_use_t* uses;
   // Bound real values, grouped by use.

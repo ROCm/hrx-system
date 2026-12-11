@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/codegen/low/allocation/storage.h"
+#include "loom/codegen/low/allocation/unit_location.h"
 #include "loom/target/registers.h"
 
 static bool loom_low_move_locations_share_target_storage(
@@ -216,14 +217,9 @@ bool loom_low_move_sequence_location_set_contains(
   const loom_low_move_sequence_scratch_t* scratch = occupied_locations->scratch;
   const loom_low_descriptor_set_t* descriptor_set =
       occupied_locations->descriptor_set;
-  const loom_low_allocation_assignment_t assignment = {
-      .descriptor_reg_class_id = location->descriptor_reg_class_id,
-      .location_kind = location->location_kind,
-      .location_base = location->location,
-      .location_count = 1,
-  };
-  if (!loom_low_allocation_storage_assignment_uses_explicit_physical_register(
-          descriptor_set, &assignment)) {
+  const loom_low_unit_storage_t storage =
+      loom_low_unit_storage(descriptor_set, *location);
+  if (!storage.physical_register) {
     const loom_low_move_sequence_location_entry_t* entry =
         loom_low_move_sequence_find_location(
             scratch->location_entries, descriptor_set,
@@ -242,16 +238,11 @@ bool loom_low_move_sequence_location_set_contains(
   if (scratch->explicit_atomic_unit_epochs == NULL) {
     return false;
   }
-  const uint32_t atomic_unit_count =
-      loom_low_allocation_storage_assignment_atomic_unit_count(descriptor_set,
-                                                               &assignment);
+  const uint32_t atomic_unit_count = loom_low_unit_storage_count(storage);
   for (uint32_t atomic_unit = 0; atomic_unit < atomic_unit_count;
        ++atomic_unit) {
-    uint32_t ignored_storage_key = 0;
-    uint32_t atomic_location = 0;
-    loom_low_allocation_storage_assignment_atomic_unit(
-        descriptor_set, &assignment, atomic_unit, &ignored_storage_key,
-        &atomic_location);
+    const uint32_t atomic_location =
+        loom_low_unit_storage_location(descriptor_set, storage, atomic_unit);
     if (scratch->explicit_atomic_unit_epochs[atomic_location] ==
         scratch->explicit_atomic_unit_epoch) {
       return true;
@@ -265,14 +256,9 @@ static iree_status_t loom_low_move_sequence_mark_explicit_location(
     const loom_low_move_location_t* location) {
   const loom_low_descriptor_set_t* descriptor_set =
       state->options->descriptor_set;
-  const loom_low_allocation_assignment_t assignment = {
-      .descriptor_reg_class_id = location->descriptor_reg_class_id,
-      .location_kind = location->location_kind,
-      .location_base = location->location,
-      .location_count = 1,
-  };
-  if (!loom_low_allocation_storage_assignment_uses_explicit_physical_register(
-          descriptor_set, &assignment)) {
+  const loom_low_unit_storage_t storage =
+      loom_low_unit_storage(descriptor_set, *location);
+  if (!storage.physical_register) {
     return iree_ok_status();
   }
   loom_low_move_sequence_scratch_t* scratch = state->scratch;
@@ -285,16 +271,11 @@ static iree_status_t loom_low_move_sequence_mark_explicit_location(
            descriptor_set->physical_register_unit_count *
                sizeof(*scratch->explicit_atomic_unit_epochs));
   }
-  const uint32_t atomic_unit_count =
-      loom_low_allocation_storage_assignment_atomic_unit_count(descriptor_set,
-                                                               &assignment);
+  const uint32_t atomic_unit_count = loom_low_unit_storage_count(storage);
   for (uint32_t atomic_unit = 0; atomic_unit < atomic_unit_count;
        ++atomic_unit) {
-    uint32_t ignored_storage_key = 0;
-    uint32_t atomic_location = 0;
-    loom_low_allocation_storage_assignment_atomic_unit(
-        descriptor_set, &assignment, atomic_unit, &ignored_storage_key,
-        &atomic_location);
+    const uint32_t atomic_location =
+        loom_low_unit_storage_location(descriptor_set, storage, atomic_unit);
     scratch->explicit_atomic_unit_epochs[atomic_location] =
         scratch->explicit_atomic_unit_epoch;
   }

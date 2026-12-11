@@ -328,3 +328,58 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @ove
 ^done:
   return
 }
+
+// Both entries use the same egress. The second folds 69 records from a
+// producer with no binding of its own. A leftover unit from the first
+// dispatch would appear as 1.0 instead of 3.0 in the second.
+low.func.def public retain target<amd.xdna.aie2p.array>(@array_target) abi(array_program) @emit_unit() asm {
+  %zero = constant.u32 0 : reg<aie2p.array.scalar : index>
+  %one = constant.u32 1 : reg<aie2p.array.scalar : index>
+  %row = constant.u32 2 : reg<aie2p.array.scalar : index>
+  %group = group %one
+  %worker = worker %group, %zero, @produce_unit
+  %output = binding 0, "write"
+  %sender = sender %worker, 0 : reg<aie2p.array.sender : tile<1xf32>>
+  %receiver = receiver %output, 0 : reg<aie2p.array.receiver : tile<1xf32>>
+  %channel = channel %sender, %receiver, %one, %one : reg<aie2p.array.channel : tile<1xf32>>
+  constrain.location %worker, %zero, %row
+  return
+}
+
+low.func.def public retain target<amd.xdna.aie2p.array>(@array_target) abi(array_program) @fold_units() asm {
+  %zero = constant.u32 0 : reg<aie2p.array.scalar : index>
+  %one = constant.u32 1 : reg<aie2p.array.scalar : index>
+  %two = constant.u32 2 : reg<aie2p.array.scalar : index>
+  %fold_records = constant.u32 3 : reg<aie2p.array.scalar : index>
+  %source_row = constant.u32 4 : reg<aie2p.array.scalar : index>
+  %input_records = constant.u32 69 : reg<aie2p.array.scalar : index>
+  %output_records = constant.u32 23 : reg<aie2p.array.scalar : index>
+  %group = group %two
+  %source = worker %group, %zero, @produce_unit
+  %worker = worker.fold %group, %one, %fold_records, @forward_unit, 1, 1, "addf", 0
+  %output = binding 0, "write"
+  %producer = sender %source, 0 : reg<aie2p.array.sender : tile<1xf32>>
+  %consumer = receiver %worker, 0 : reg<aie2p.array.receiver : tile<1xf32>>
+  %input_channel = channel %producer, %consumer, %two, %input_records : reg<aie2p.array.channel : tile<1xf32>>
+  %sender = sender %worker, 1 : reg<aie2p.array.sender : tile<1xf32>>
+  %receiver = receiver %output, 0 : reg<aie2p.array.receiver : tile<1xf32>>
+  %output_channel = channel %sender, %receiver, %two, %output_records : reg<aie2p.array.channel : tile<1xf32>>
+  constrain.location %source, %zero, %source_row
+  constrain.location %worker, %zero, %two
+  return
+}
+
+low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @produce_unit() asm {
+  %output = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %unit = mov.i32 1065353216
+  st %unit, %output, 0
+  return
+}
+
+low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @forward_unit() asm {
+  %input = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %output = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
+  %value = lda %input, 0
+  st %value, %output, 0
+  return
+}

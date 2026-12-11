@@ -171,3 +171,51 @@ func.def target(@target) @float_arithmetic(%input: vector<2xf64>, %bias: vector<
   %accumulated = vector.insert %23 into %25[1] : f64, vector<2xf64>
   func.return %quotient, %remainder, %negated, %absolute, %signed, %accumulated : vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64>
 }
+
+// ====
+// RUN: pass vector-to-scalar,dce
+
+// Both paths through the expression consume the same product at the selected
+// matrix coordinate. One multiply must feed both uses before commoning runs.
+func.def @shared_lane_expression(%a: vector<2x2xf32>, %b: vector<2x2xf32>, %row: index, %column: index) -> (f32) {
+  %product = vector.mulf %a, %b : vector<2x2xf32>
+  %sum = vector.addf %product, %product : vector<2x2xf32>
+  %difference = vector.subf %sum, %product : vector<2x2xf32>
+  %lane = vector.extract %difference[%row, %column] : vector<2x2xf32> -> f32
+  func.return %lane : f32
+}
+
+// ----
+func.def @shared_lane_expression(%a: vector<2x2xf32>, %b: vector<2x2xf32>, %row: index, %column: index) -> (f32) {
+  %9 = vector.extract %a[%row, %column] : vector<2x2xf32> -> f32
+  %10 = vector.extract %b[%row, %column] : vector<2x2xf32> -> f32
+  %11 = scalar.mulf %9, %10 : f32
+  %12 = scalar.addf %11, %11 : f32
+  %lane = scalar.subf %12, %11 : f32
+  func.return %lane : f32
+}
+
+// ====
+// RUN: pass vector-to-scalar,dce
+
+// Two uses select different coordinates of the same product. The transpose
+// exchanges their operands even when both selections use runtime indices.
+func.def @transposed_lane_expression(%a: vector<2x2xf32>, %b: vector<2x2xf32>, %row: index, %column: index) -> (f32) {
+  %product = vector.mulf %a, %b : vector<2x2xf32>
+  %transposed = vector.transpose<[1, 0]> %product : vector<2x2xf32> -> vector<2x2xf32>
+  %difference = vector.subf %product, %transposed : vector<2x2xf32>
+  %lane = vector.extract %difference[%row, %column] : vector<2x2xf32> -> f32
+  func.return %lane : f32
+}
+
+// ----
+func.def @transposed_lane_expression(%a: vector<2x2xf32>, %b: vector<2x2xf32>, %row: index, %column: index) -> (f32) {
+  %9 = vector.extract %a[%row, %column] : vector<2x2xf32> -> f32
+  %10 = vector.extract %b[%row, %column] : vector<2x2xf32> -> f32
+  %11 = scalar.mulf %9, %10 : f32
+  %12 = vector.extract %a[%column, %row] : vector<2x2xf32> -> f32
+  %13 = vector.extract %b[%column, %row] : vector<2x2xf32> -> f32
+  %14 = scalar.mulf %12, %13 : f32
+  %lane = scalar.subf %11, %14 : f32
+  func.return %lane : f32
+}

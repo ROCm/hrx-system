@@ -6,6 +6,7 @@
 #ifndef LOOM_SERVE_SERVICE_ENDPOINT_H_
 #define LOOM_SERVE_SERVICE_ENDPOINT_H_
 
+#include "iree/base/api.h"
 #include "loom/service/kind.h"
 
 #ifdef __cplusplus
@@ -16,6 +17,13 @@ extern "C" {
 // for native-only inference. Management and modality controls are separate
 // routes.
 const char* loom_serve_service_endpoint(loom_service_kind_t kind);
+
+// Whether a POST to |path| performs inference or parameter-backed model
+// preparation for |kind|. This static protocol fact is available before a
+// service instance exists and excludes CPU-only utilities and management
+// routes.
+bool loom_serve_service_path_demands_parameters(loom_service_kind_t kind,
+                                                iree_string_view_t path);
 
 #ifdef __cplusplus
 }  // extern "C"

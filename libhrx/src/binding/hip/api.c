@@ -40,6 +40,7 @@
 #include "binding/hip/function_attributes.h"
 #include "binding/hip/function_handle.h"
 #include "binding/hip/handle_registry.h"
+#include "binding/hip/host_registration.h"
 #include "binding/hip/launch_params.h"
 #include "binding/hip/peer.h"
 #include "binding/hip/staged_copy.h"
@@ -792,6 +793,9 @@ static iree_hal_streaming_host_register_flags_t iree_hip_host_flags_to_internal(
   if (hip_flags & 0x4) {  // hipHostMallocWriteCombined/hipHostRegisterIoMemory
     flags |= IREE_HAL_STREAMING_HOST_REGISTER_FLAG_WRITE_COMBINED;
   }
+  if (hip_flags & hipExtHostRegisterCoarseGrained) {
+    flags |= IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_COARSE_GRAINED;
+  }
   if (hip_flags & hipHostMallocUncached) {
     flags |= IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_UNCACHED;
   }
@@ -856,7 +860,7 @@ static hipError_t iree_hip_validate_host_allocation_size(size_t size) {
 static hipError_t iree_hip_validate_host_register_flags(unsigned int flags) {
   const unsigned int allowed_flags =
       hipHostRegisterPortable | hipHostRegisterMapped |
-      hipHostRegisterIoMemory | hipHostRegisterReadOnly |
+      hipHostRegisterIoMemory | hipExtHostRegisterCoarseGrained |
       hipHostMallocUncached | hipHostMallocNumaUser | hipHostMallocCoherent |
       hipHostMallocNonCoherent;
   if ((flags & ~allowed_flags) != 0) {
@@ -2055,6 +2059,7 @@ HIPAPI hipError_t hipHALDeinit(void) {
   iree_hip_deinitialize_per_thread_stream_key();
   iree_hip_mem_pool_trim();
   iree_hal_streaming_cleanup_global();
+  iree_hip_host_registration_trim();
   iree_hip_stream_trim();
   iree_hip_function_handle_trim();
   iree_hip_execution_resource_descriptor_trim();
@@ -2618,7 +2623,7 @@ HIPAPI hipError_t hipGetDeviceProperties(hipDeviceProp_t* prop, int device) {
   prop->hostNativeAtomicSupported = 1;
   prop->memoryPoolsSupported = iree_hip_memory_pools_supported() ? 1 : 0;
   prop->hostRegisterSupported = 1;
-  prop->hostRegisterReadOnlySupported = 1;
+  prop->hostRegisterReadOnlySupported = 0;
   prop->maxSharedMemoryPerMultiProcessor =
       device_obj->max_shared_memory_per_multiprocessor;
   prop->clockInstructionRate = is_gfx1100 ? 1000000 : 0;
@@ -6692,6 +6697,8 @@ HIPAPI hipError_t hipMallocManaged(void** dev_ptr, size_t size,
 //  - hipSuccess: Memory registered successfully.
 //  - hipErrorInvalidValue: ptr is NULL, size is 0, or invalid flags.
 //  - hipErrorInvalidContext: No current context.
+//  - hipErrorHostMemoryAlreadyRegistered: The range overlaps an existing
+//    registration or allocation.
 //  - hipErrorMemoryAllocation: Registration failed.
 //  - hipErrorNotSupported: Flags not supported.
 //
@@ -6708,6 +6715,8 @@ HIPAPI hipError_t hipMallocManaged(void** dev_ptr, size_t size,
 // - hipHostRegisterPortable: Accessible from all devices.
 // - hipHostRegisterMapped: Maps into device address space.
 // - hipHostRegisterIoMemory: Memory is IO memory.
+// - hipExtHostRegisterCoarseGrained: Device caching requires explicit host and
+//   device ownership transitions.
 //
 // Multi-GPU: Portable flag enables access from all devices.
 //
@@ -6742,20 +6751,29 @@ HIPAPI hipError_t hipHostRegister(void* ptr, size_t size, unsigned int flags) {
 
   iree_hal_streaming_host_register_flags_t internal_flags =
       iree_hip_host_flags_to_internal(flags);
-  if (flags & hipHostRegisterReadOnly) {
-    internal_flags |= IREE_HAL_STREAMING_HOST_REGISTER_FLAG_READ_ONLY;
-  }
+  iree_hal_memory_access_t access = IREE_HAL_MEMORY_ACCESS_NONE;
+  iree_status_t status =
+      iree_hip_host_registration_reserve(ptr, size, internal_flags, &access);
 
   // Register the host memory using the internal function.
   iree_hal_streaming_buffer_t* buffer = NULL;
-  iree_status_t status = iree_hal_streaming_memory_register_host(
-      context, ptr, size, internal_flags, &buffer);
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_streaming_memory_register_host(
+        context, ptr, size, internal_flags, access, &buffer);
+    if (!iree_status_is_ok(status)) {
+      iree_hip_host_registration_release(ptr);
+    }
+  }
 
   hipError_t result = hipSuccess;
   if (iree_status_is_ok(status)) {
     result = hipSuccess;
+  } else if (iree_status_code(status) == IREE_STATUS_ALREADY_EXISTS) {
+    iree_status_free(status);
+    result = hipErrorHostMemoryAlreadyRegistered;
   } else if (iree_status_code(status) == IREE_STATUS_INVALID_ARGUMENT ||
              iree_status_code(status) == IREE_STATUS_OUT_OF_RANGE ||
+             iree_status_code(status) == IREE_STATUS_PERMISSION_DENIED ||
              iree_status_code(status) == IREE_STATUS_RESOURCE_EXHAUSTED ||
              iree_status_code(status) == IREE_STATUS_UNKNOWN ||
              iree_status_code(status) == IREE_STATUS_INTERNAL) {
@@ -6819,6 +6837,7 @@ HIPAPI hipError_t hipHostUnregister(void* ptr) {
 
   hipError_t result = hipSuccess;
   if (iree_status_is_ok(status)) {
+    iree_hip_host_registration_release(ptr);
     result = hipSuccess;
   } else {
     iree_status_free(status);
@@ -7009,6 +7028,10 @@ HIPAPI hipError_t hipHostGetFlags(unsigned int* flagsPtr, void* hostPtr) {
     }
     if (internal_flags & IREE_HAL_STREAMING_HOST_REGISTER_FLAG_WRITE_COMBINED) {
       hip_flags |= 0x4;  // hipHostMallocWriteCombined
+    }
+    if (internal_flags &
+        IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_COARSE_GRAINED) {
+      hip_flags |= hipExtHostRegisterCoarseGrained;
     }
     if (internal_flags & IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_UNCACHED) {
       hip_flags |= hipHostMallocUncached;

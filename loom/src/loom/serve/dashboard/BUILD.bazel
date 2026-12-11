@@ -15,37 +15,58 @@ package(
 _ENTRIES = [
     "app.js",
     "capture.js",
-    "chat.js",
     "mcp-worker.js",
-    "topbar.js",
 ]
 
 _PAGES = [
-    "chat.html",
     "code.html",
     "index.html",
     "preview.html",
 ]
 
 _SCOPED = [
-    "chat.css",
+    "conversation.css",
+    "management.css",
     "telemetry.css",
 ]
 
-_ASSETS = _ENTRIES + _PAGES + [
-    "events.js",
-    "style.css",
-]
+_ASSETS = _ENTRIES + _PAGES + ["events.js"]
 
 _WIRE = [
     "content.js",
     "events.js",
+    "timings.js",
     "wire.js",
 ]
 
 filegroup(
+    name = "chart_sources",
+    srcs = [
+        "charts.js",
+        "model-work.js",
+    ],
+)
+
+filegroup(
+    name = "session_sources",
+    srcs = _WIRE + [
+        "agents.js",
+        "history.js",
+        "storage.js",
+    ],
+)
+
+filegroup(
     name = "wire_sources",
-    srcs = _WIRE,
+    srcs = _WIRE + [
+        "audio.js",
+        "mcp-worker.js",
+    ],
+)
+
+filegroup(
+    name = "replay_sources",
+    srcs = _WIRE + ["replay.mjs"],
 )
 
 loom_generated_source_family(
@@ -54,18 +75,30 @@ loom_generated_source_family(
            ["--page=$(location " + file + ")" for file in _PAGES] +
            ["--scoped=$(location " + file + ")" for file in _SCOPED] + [
         "--style=$(location topbar.css)",
+        "--templates=$(location templates.html)",
     ],
     generator = "//build_tools/serve_web:pack",
     inputs = _ENTRIES + _PAGES + _SCOPED + _WIRE + [
+        "agent-view.js",
+        "agents.js",
         "audio.js",
+        "charts.js",
+        "chat.js",
         "code.js",
         "dialog.js",
         "export.js",
+        "history.js",
+        "management.js",
         "mcp.js",
+        "model-work.js",
+        "registration.js",
         "reply-stats.js",
         "settings.js",
         "storage.js",
+        "telemetry.js",
+        "templates.html",
         "topbar.css",
+        "topbar.js",
         "view.js",
     ],
     output_flags = ["--output=" for asset in _ASSETS] + ["--etags="],
@@ -75,8 +108,8 @@ loom_generated_source_family(
 loom_py_test(
     name = "bundle_test",
     srcs = ["bundle_test.py"],
-    args = ["$(location :gzip/" + asset + ")" for asset in _ASSETS],
-    data = [":gzip/" + asset for asset in _ASSETS],
+    args = ["$(location :etags.h)"] + ["$(location :gzip/" + asset + ")" for asset in _ASSETS],
+    data = [":etags.h"] + [":gzip/" + asset for asset in _ASSETS],
     main = "bundle_test.py",
 )
 

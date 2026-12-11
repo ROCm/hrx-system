@@ -9,6 +9,7 @@
 
 #include "iree/base/internal/arena.h"
 #include "loom/codegen/low/frame.h"
+#include "loom/target/arch/amd/xdna/aie/branch.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/encoding.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/leaf_program.h"
 
@@ -23,13 +24,6 @@ typedef enum loom_aie2p_block_terminator_e {
   LOOM_AIE2P_BLOCK_TERMINATOR_RETURN = 3,
 } loom_aie2p_block_terminator_t;
 
-typedef struct loom_aie2p_block_branch_t {
-  // Native branch descriptor selected for the block terminator.
-  uint32_t descriptor_ordinal;
-  // Source-order destination block used by the final branch fixup.
-  uint32_t target_block_index;
-} loom_aie2p_block_branch_t;
-
 typedef enum loom_aie2p_block_alignment_e {
   // Fallthrough-only entry with no address constraint.
   LOOM_AIE2P_BLOCK_ALIGNMENT_NONE = 0,
@@ -38,21 +32,6 @@ typedef enum loom_aie2p_block_alignment_e {
   // Function entry or backward destination: align without an added NOP prefix.
   LOOM_AIE2P_BLOCK_ALIGNMENT_DIRECT = 2,
 } loom_aie2p_block_alignment_t;
-
-typedef struct loom_aie2p_hardware_loop_analysis_t {
-  // Dedicated predecessor that executes the loop setup once.
-  uint16_t preheader_block_index;
-  // Comparison-only natural-loop header omitted by hardware execution.
-  uint16_t header_block_index;
-  // Single loop body and latch executed by LS/LE.
-  uint16_t body_block_index;
-  // Unique fallthrough after the final hardware iteration.
-  uint16_t continuation_block_index;
-  // Exact positive architectural loop count.
-  uint16_t trip_count;
-  // Whether structural analysis admitted this candidate.
-  bool is_candidate;
-} loom_aie2p_hardware_loop_analysis_t;
 
 typedef struct loom_aie2p_block_analysis_t {
   // Structural terminator packet ending this block.
@@ -64,16 +43,13 @@ typedef struct loom_aie2p_block_analysis_t {
   // Allocation-owned parallel result transport before a native return.
   loom_low_move_range_t return_moves;
   // Selected physical branches, shared by destination alignment and emission.
-  struct {
-    // Native branches in emission order; fallthrough contributes no entry.
-    loom_aie2p_block_branch_t values[2];
-    // Number of selected native branches, from zero through two.
-    uint8_t count;
-  } branches;
+  loom_aie_branches_t branches;
   // Entry alignment required by the selected native incoming branches.
   loom_aie2p_block_alignment_t alignment;
   // Hardware-loop candidate whose comparison header is this block.
-  loom_aie2p_hardware_loop_analysis_t hardware_loop;
+  loom_aie_counted_loop_t hardware_loop;
+  // A direct call in this block can clobber the hardware loop registers.
+  bool has_call;
   // True after hardware-loop selection removes this block's native control.
   bool elide_control;
 } loom_aie2p_block_analysis_t;

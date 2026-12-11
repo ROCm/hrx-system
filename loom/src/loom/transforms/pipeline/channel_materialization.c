@@ -166,13 +166,6 @@ typedef struct loom_channel_materialization_block_t {
   loom_op_t* terminator;
   // Mutable state after the most recently materialized action in this block.
   loom_value_id_t* state;
-  // Retained action interval in the source plan's block order.
-  struct {
-    // First action ordinal in this block.
-    iree_host_size_t begin;
-    // Exclusive end action ordinal.
-    iree_host_size_t end;
-  } actions;
   // Incoming edges supply appended state instead of inheriting a predecessor.
   bool has_state_arguments;
 } loom_channel_materialization_block_t;
@@ -299,7 +292,6 @@ iree_status_t loom_channel_materialize(
         (void**)&states));
     memcpy(states, options->initial_state, state_count * sizeof(*states));
   }
-  iree_host_size_t action_index = 0;
   for (uint16_t b = 0; b < block_count; ++b) {
     loom_block_t* block = region->blocks[b];
     const loom_cfg_block_info_t* info = &graph->blocks[b];
@@ -310,16 +302,10 @@ iree_status_t loom_channel_materialize(
         .block = block,
         .terminator = block->last_op,
         .state = state_count ? states + b * state_count : NULL,
-        .actions.begin = action_index,
         .has_state_arguments =
             b != 0 && state_count != 0 &&
             (!info->reachable || info->predecessor_count != 1),
     };
-    while (action_index < plan->action_count &&
-           plan->actions[action_index].op->parent_block == block) {
-      ++action_index;
-    }
-    blocks[b].actions.end = action_index;
     for (uint16_t i = 0; options->carrier_types && i < block->arg_count; ++i) {
       const loom_value_id_t value = block->arg_ids[i];
       const loom_type_t carrier =
@@ -342,7 +328,6 @@ iree_status_t loom_channel_materialize(
       blocks[b].state[i] = argument;
     }
   }
-  IREE_ASSERT_EQ(action_index, plan->action_count);
   uint16_t maximum_results = 0;
   for (iree_host_size_t i = 0; i < plan->action_count; ++i) {
     maximum_results =
@@ -365,8 +350,8 @@ iree_status_t loom_channel_materialize(
       memcpy(blocks[b].state, blocks[predecessor].state,
              state_count * sizeof(*states));
     }
-    for (iree_host_size_t i = blocks[b].actions.begin;
-         i < blocks[b].actions.end; ++i) {
+    for (iree_host_size_t i = plan->block_action_starts[b];
+         i < plan->block_action_starts[b + 1]; ++i) {
       const loom_channel_plan_action_t* action = &plan->actions[i];
       loom_builder_set_before(&rewriter->builder, action->op);
       const loom_value_id_t checkpoint =

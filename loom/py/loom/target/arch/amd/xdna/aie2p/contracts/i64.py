@@ -18,6 +18,7 @@ from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie.lanes import view_extracts
 from loom.target.arch.amd.xdna.aie2p.contracts.integer_division import (
     append_runtime_unsigned_division_steps,
 )
@@ -1166,67 +1167,6 @@ def _pair_vector_select_rule(
     )
 
 
-def _pair_extract_rule(
-    vector_type: TypePattern,
-    scalar_type: TypePattern,
-    *,
-    dynamic: bool,
-) -> DescriptorRule:
-    descriptor = _descriptor(
-        "amd.xdna.aie2p.extract.i64.register"
-        if dynamic
-        else "amd.xdna.aie2p.extract.i64.immediate"
-    )
-    if dynamic:
-        index_guards = (
-            Guard.value_type("indices", _INDEX),
-            Guard.operand_segment_count("indices", 1),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range(
-                "static_indices",
-                element=0,
-                minimum=-(2**63),
-                maximum=-(2**63),
-            ),
-        )
-        emit = EmitDescriptorOp(
-            descriptor=descriptor,
-            operands={
-                "s1": ValueRef.operand("source"),
-                "idx": ValueRef.operand("indices"),
-            },
-            results={"dst": ValueRef.result("result")},
-            form=DescriptorEmitForm.OP,
-        )
-    else:
-        index_guards = (
-            Guard.operand_segment_count("indices", 0),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range(
-                "static_indices", element=0, minimum=0, maximum=7
-            ),
-        )
-        emit = EmitDescriptorOp(
-            descriptor=descriptor,
-            operands={"s1": ValueRef.operand("source")},
-            results={"dst": ValueRef.result("result")},
-            immediates={
-                "idx": AttrProject.i64_array_element("static_indices", element=0)
-            },
-            form=DescriptorEmitForm.OP,
-        )
-    return DescriptorRule(
-        source_op=vector.vector_extract,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("source", vector_type),
-            Guard.value_type("result", scalar_type),
-            *index_guards,
-        ),
-        emit=(emit,),
-    )
-
-
 def _pair_insert_rule(
     scalar_type: TypePattern,
     vector_type: TypePattern,
@@ -1462,8 +1402,13 @@ AIE2P_I64_RULES = (
             (_F64_VECTOR, _F64),
         )
         for rule in (
-            _pair_extract_rule(vector_type, scalar_type, dynamic=False),
-            _pair_extract_rule(vector_type, scalar_type, dynamic=True),
+            *view_extracts(
+                vector_type,
+                scalar_type,
+                8,
+                _descriptor("amd.xdna.aie2p.extract.i64.immediate"),
+                _descriptor("amd.xdna.aie2p.extract.i64.register"),
+            ),
             _pair_insert_rule(scalar_type, vector_type, dynamic=False, zero=True),
             _pair_insert_rule(scalar_type, vector_type, dynamic=False),
             _pair_insert_rule(scalar_type, vector_type, dynamic=True),

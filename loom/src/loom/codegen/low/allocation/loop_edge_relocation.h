@@ -19,7 +19,7 @@
 #include "loom/codegen/low/descriptors.h"
 #include "loom/codegen/low/placement.h"
 #include "loom/ir/ir.h"
-#include "loom/util/cfg_graph.h"
+#include "loom/util/cfg_loop_nest.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,8 +30,8 @@ typedef struct loom_low_allocation_loop_edge_relocation_context_t {
   const loom_module_t* module;
   // Allocated function body region.
   const loom_region_t* body;
-  // CFG graph for body.
-  const loom_cfg_graph_t* cfg_graph;
+  // Natural loops and their returning edges in the allocated CFG.
+  const loom_cfg_loop_nest_t* loop_nest;
   // Target descriptor set defining register storage aliases.
   const loom_low_descriptor_set_t* descriptor_set;
   // Liveness facts owning assignment value ordinals and sparse segments.

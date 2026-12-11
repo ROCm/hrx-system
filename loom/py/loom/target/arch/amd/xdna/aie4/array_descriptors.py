@@ -14,7 +14,9 @@ dma.group N declares that the next N transfers are independent. They may
 share reads. A written range must be disjoint from every other access in
 the group. All members complete before the next instruction.
 
-A program.run completes on one tile. program.group N declares that the next
+A program.run completes on one tile. Its optional storage_bytes field reserves
+a leading byte range of tile SRAM for resident data. The core's local
+reservations must fit outside that range. program.group N declares that the next
 N runs are independent and use distinct tiles. All their programs are loaded
 before any core starts. The group joins before the next instruction.
 """
@@ -64,13 +66,19 @@ def _operation(name: str, fields: tuple[str, ...]) -> Descriptor:
                 field,
                 ImmediateKind.UNSIGNED,
                 bit_width=64,
+                flags=(ImmediateFlag.DEFAULT_VALUE,)
+                if field == "storage_bytes"
+                else (),
                 unsigned_max=(1 << 57) - 1 if field == "binding_offset" else 2**32 - 1,
             )
             for field in fields
         ),
         asm_forms=(
             AsmForm(
-                mnemonic=name, immediates=tuple(AsmImmediate(field) for field in fields)
+                mnemonic=name,
+                immediates=tuple(
+                    AsmImmediate(field) for field in fields if field != "storage_bytes"
+                ),
             ),
         ),
         effects=(Effect(EffectKind.CALL),),
@@ -108,7 +116,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     descriptors=(
         _operation("dma.load", _TRANSFER),
         _operation("dma.store", _TRANSFER),
-        _operation("program.run", ("entry", "column", "row")),
+        _operation("program.run", ("entry", "column", "row", "storage_bytes")),
         _operation("program.group", ("count",)),
         _operation("dma.group", ("count",)),
     ),

@@ -88,6 +88,14 @@ iree_status_t iree_file_path_to_win32(iree_string_view_t path,
                                       iree_allocator_t allocator,
                                       wchar_t** out_path);
 
+// Resolves a UTF-8 path to an absolute, NUL-terminated UTF-16 path. Ordinary
+// drive and UNC paths retain normal Win32 semantics when joined with relative
+// filenames. An explicitly supplied namespace path keeps its verbatim spelling.
+// The caller must free |*out_path| with |allocator|.
+iree_status_t iree_file_path_to_win32_absolute(iree_string_view_t path,
+                                               iree_allocator_t allocator,
+                                               wchar_t** out_path);
+
 #endif  // IREE_PLATFORM_WINDOWS
 
 //===----------------------------------------------------------------------===//

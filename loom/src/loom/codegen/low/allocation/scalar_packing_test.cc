@@ -80,8 +80,8 @@ class LowAllocationScalarPackingTest : public ::testing::Test {
     const loom_low_placement_table_t placement = {};
     loom_low_allocation_interval_order_t order = {};
     IREE_RETURN_IF_ERROR(loom_low_allocation_interval_order_build(
-        &descriptor_set_, &liveness, &unit_liveness, &placement, &arena_,
-        &order));
+        &descriptor_set_, &liveness, &unit_liveness, &placement, nullptr,
+        &arena_, &order));
     return loom_low_allocation_scalar_packing_build(&descriptor_set_, &liveness,
                                                     &order, repair_reg_classes,
                                                     &arena_, out_packing);

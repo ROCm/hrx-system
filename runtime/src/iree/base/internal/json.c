@@ -115,6 +115,47 @@ iree_status_t iree_json_consume_insignificant(iree_string_view_t* str) {
   return iree_json_skip_whitespace_and_comments(str);
 }
 
+iree_host_size_t iree_json_compact_copy(iree_string_view_t input,
+                                        bool preserve_trailing_commas,
+                                        char* output) {
+  iree_host_size_t written = 0;
+  for (iree_host_size_t i = 0; i < input.size;) {
+    const char c = input.data[i++];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      continue;
+    }
+    if (c == '/') {
+      if (input.data[i++] == '/') {
+        while (i < input.size && input.data[i] != '\n') {
+          ++i;
+        }
+      } else {
+        while (input.data[i] != '*' || input.data[i + 1] != '/') {
+          ++i;
+        }
+        i += 2;
+      }
+      continue;
+    }
+    if (!preserve_trailing_commas && (c == '}' || c == ']') && written &&
+        output[written - 1] == ',') {
+      --written;
+    }
+    output[written++] = c;
+    if (c == '"') {
+      while (input.data[i] != '"') {
+        const char byte = input.data[i++];
+        output[written++] = byte;
+        if (byte == '\\') {
+          output[written++] = input.data[i++];
+        }
+      }
+      output[written++] = input.data[i++];
+    }
+  }
+  return written;
+}
+
 iree_status_t iree_json_consume_keyword(iree_string_view_t* str,
                                         iree_string_view_t keyword,
                                         iree_string_view_t* out_value) {

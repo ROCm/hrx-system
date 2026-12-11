@@ -116,6 +116,11 @@ typedef struct loom_aie2p_array_worker_t {
   loom_combining_kind_t fold_kind;
   // Floating-point permissions applied by the temporal fold.
   uint8_t fold_fast_math_flags;
+  // Whether any finite binding output depends on this worker's firings.
+  bool reaches_egress;
+  // Permit-controlled firings per invocation, zero for a continuous or
+  // input-paced worker.
+  uint32_t source_record_count;
   // Number of direct endpoints participating in at least one channel.
   uint32_t active_endpoint_count;
   // Physical compute tile selected by the authored placement constraint.
@@ -218,10 +223,10 @@ typedef struct loom_aie2p_array_fold_state_plan_t {
   uint32_t load_address;
   // Allocation extent, or zero when the worker uses register-backed folding.
   uint32_t byte_length;
-  // Output-ordered contiguous transfer spans retained by physical planning.
-  const loom_aie2p_array_fold_span_t* spans;
   // Number of fixed-width runs and trailing fragments in the allocation.
   uint32_t span_count;
+  // Output-ordered contiguous transfer spans retained by physical planning.
+  const loom_aie2p_array_fold_span_t* spans;
 } loom_aie2p_array_fold_state_plan_t;
 
 // One uniquely materialized and compiled resident worker program.
@@ -250,6 +255,10 @@ typedef struct loom_aie2p_array_worker_plan_t {
   uint32_t port_count;
   // Number of resident ring positions consumed by leaf or generated code.
   uint32_t resident_state_count;
+  // Physical permit lock on an input-free producer's tile.
+  uint8_t source_lock;
+  // Core-visible selector of the same permit lock.
+  uint16_t source_lock_selector;
   // Private ordered-fold state reserved before channel rings are placed.
   loom_aie2p_array_fold_state_plan_t fold_state;
   // Final occupied prefix of each local-memory bank, including channel rings
@@ -449,6 +458,8 @@ typedef struct loom_aie2p_array_plan_t {
   iree_host_size_t binding_count;
   // Dense external ABI cardinality, including unused binding slots.
   uint32_t binding_slot_count;
+  // Number of worker-local locks granting finite source invocations.
+  uint32_t source_lock_count;
   // Resident workers in source order.
   const loom_aie2p_array_worker_t* workers;
   // Number of resident workers.
@@ -493,9 +504,9 @@ typedef struct loom_aie2p_array_plan_t {
   const loom_aie2p_array_channel_slot_t* channel_slots;
   // Number of logical channel slots.
   iree_host_size_t channel_slot_count;
-  // Hardware lock allocations.
+  // Hardware locks allocated to channel rings.
   const loom_aie2p_array_lock_plan_t* locks;
-  // Number of hardware lock allocations.
+  // Number of channel locks, excluding worker-local source locks.
   iree_host_size_t lock_count;
   // Compute and shim DMA channel allocations.
   const loom_aie2p_array_dma_plan_t* dma_channels;

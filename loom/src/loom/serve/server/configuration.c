@@ -6,7 +6,14 @@
 
 #include "loom/serve/server/configuration.h"
 
+#include <errno.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(IREE_PLATFORM_WINDOWS)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif  // IREE_PLATFORM_WINDOWS
 
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/path.h"
@@ -15,6 +22,8 @@
 #include "loom/serve/service/text/cache_policy.h"
 #include "loom/service/kind.h"
 #include "loom/service/text/schedule.h"
+#include "loom/util/json.h"
+#include "loom/util/stream.h"
 
 typedef struct loom_serve_model_configuration_field_t {
   // Literal model key; escaped keys are rejected.
@@ -688,6 +697,115 @@ void loom_serve_model_configuration_deinitialize(
   memset(model, 0, sizeof(*model));
 }
 
+// Capture the launch directory once for each file so a downloaded catalog can
+// move independently of its model files and the next process's working
+// directory.
+static iree_status_t loom_serve_configuration_absolute_base(
+    iree_string_view_t directory, iree_allocator_t allocator, char** out_base) {
+  if (loom_runtime_path_is_absolute(directory)) {
+    return iree_file_path_join(directory, iree_string_view_empty(), allocator,
+                               out_base);
+  }
+#if defined(IREE_PLATFORM_WINDOWS)
+  wchar_t* wide = NULL;
+  IREE_RETURN_IF_ERROR(iree_file_path_to_win32_absolute(
+      directory.size ? directory : IREE_SV("."), allocator, &wide));
+  int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1,
+                                   NULL, 0, NULL, NULL);
+  char* base = NULL;
+  iree_status_t status =
+      length
+          ? iree_allocator_malloc(allocator, length, (void**)&base)
+          : iree_make_status(iree_status_code_from_win32_error(GetLastError()),
+                             "cannot encode deployment directory");
+  if (iree_status_is_ok(status) &&
+      !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, base,
+                           length, NULL, NULL)) {
+    status = iree_make_status(iree_status_code_from_win32_error(GetLastError()),
+                              "cannot encode deployment directory");
+  }
+  iree_allocator_free(allocator, wide);
+  if (iree_status_is_ok(status)) {
+    *out_base = base;
+  } else {
+    iree_allocator_free(allocator, base);
+  }
+  return status;
+#else
+  char* cwd = getcwd(NULL, 0);
+  if (!cwd) {
+    return iree_make_status(iree_status_code_from_errno(errno),
+                            "cannot resolve deployment directory");
+  }
+  iree_status_t status = iree_file_path_join(iree_make_cstring_view(cwd),
+                                             directory, allocator, out_base);
+  free(cwd);
+  return status;
+#endif  // IREE_PLATFORM_WINDOWS
+}
+
+// The parsed spans still borrow the original object. Replace only its path
+// base so source-owned options, selection and future fields round-trip intact.
+static iree_status_t loom_serve_model_declaration_write(
+    iree_string_view_t object, iree_string_view_t authored_base,
+    iree_string_view_t base, iree_string_builder_t* builder) {
+  if (base.size) {
+    if (authored_base.data) {
+      iree_host_size_t offset = authored_base.data - object.data - 1;
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
+          builder, iree_string_view_substr(object, 0, offset)));
+      object = iree_string_view_remove_prefix(object,
+                                              offset + authored_base.size + 2);
+    } else {
+      IREE_RETURN_IF_ERROR(
+          iree_string_builder_append_cstring(builder, "{\"base_directory\":"));
+      object = iree_string_view_remove_prefix(object, 1);
+    }
+    loom_output_stream_t stream;
+    loom_output_stream_for_builder(builder, &stream);
+    IREE_RETURN_IF_ERROR(loom_json_write_escaped_string(&stream, base));
+    if (!authored_base.data) {
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(builder, ","));
+    }
+  }
+  return iree_string_builder_append_string(builder, object);
+}
+
+static iree_status_t loom_serve_model_declaration_store(
+    iree_string_view_t object, iree_string_view_t authored_base,
+    loom_serve_model_configuration_t* model) {
+  iree_string_builder_t builder;
+  iree_string_builder_initialize(model->host_allocator, &builder);
+  char* storage = NULL;
+  iree_string_view_t base = model->sources.base_directory;
+  iree_status_t status = iree_ok_status();
+  if (base.size && !loom_runtime_path_is_absolute(base)) {
+    status = loom_serve_configuration_absolute_base(base, model->host_allocator,
+                                                    &storage);
+    if (iree_status_is_ok(status)) {
+      base = iree_make_cstring_view(storage);
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_model_declaration_write(object, authored_base, base,
+                                                &builder);
+  }
+  iree_allocator_free(model->host_allocator, storage);
+  if (iree_status_is_ok(status)) {
+    iree_string_view_t view = iree_string_builder_view(&builder);
+    char* data = iree_string_builder_take_storage(&builder);
+    iree_host_size_t length =
+        iree_json_compact_copy(view, /*preserve_trailing_commas=*/false, data);
+    model->document = iree_make_string_view(data, length);
+    if (!iree_unicode_utf8_validate(model->document)) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "model declaration must be UTF-8");
+    }
+  }
+  iree_string_builder_deinitialize(&builder);
+  return status;
+}
+
 static iree_status_t loom_serve_model_configuration_model_parse(
     iree_string_view_t json, iree_string_view_t document_directory,
     loom_runtime_package_t* package,
@@ -707,7 +825,6 @@ static iree_status_t loom_serve_model_configuration_model_parse(
     out_model->sources.package = package;
     loom_runtime_package_retain(package);
   }
-  const iree_string_view_t document = json;
   iree_string_view_t object;
   IREE_RETURN_IF_ERROR(iree_json_consume_object(&json, &object));
   IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&json));
@@ -768,10 +885,6 @@ static iree_status_t loom_serve_model_configuration_model_parse(
             &reference_fields[i], host_allocator, destinations[i]));
       }
     }
-    const loom_serve_model_configuration_field_t document_field = {
-        .value = document};
-    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_options(
-        &document_field, host_allocator, &out_model->document));
   }
   IREE_RETURN_IF_ERROR(
       loom_serve_model_configuration_validate_name(out_model->name));
@@ -803,6 +916,17 @@ static iree_status_t loom_serve_model_configuration_model_parse(
   }
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_definition_parse(
       fields[1].value, out_model, host_allocator));
+  if (resolved_sources) {
+    // Resolution changes the source namespace to the card's directory. The
+    // restart declaration stays anchored to the original deployment.
+    const loom_serve_model_configuration_field_t declaration = {.value =
+                                                                    object};
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_options(
+        &declaration, host_allocator, &out_model->document));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_serve_model_declaration_store(object, fields[3].value, out_model));
+  }
   if (out_model->sources.base_directory.size) {
     return iree_ok_status();
   }
@@ -907,9 +1031,39 @@ iree_status_t loom_serve_model_configuration_resolve(
   return status;
 }
 
+// A direct card uses its selected name and preset as an ordinary deployment.
+static iree_status_t loom_serve_model_card_declaration(
+    const loom_model_selection_t* selection, iree_string_view_t filename,
+    iree_string_view_t directory, iree_string_builder_t* builder) {
+  loom_output_stream_t stream;
+  loom_output_stream_for_builder(builder, &stream);
+  loom_json_object_writer_t deployment, reference, definition;
+  IREE_RETURN_IF_ERROR(loom_json_object_begin(&stream, &deployment));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+      &deployment, IREE_SV("base_directory"), directory));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+      &deployment, IREE_SV("name"), selection->model_id));
+  IREE_RETURN_IF_ERROR(
+      loom_json_object_begin_field(&deployment, IREE_SV("model")));
+  IREE_RETURN_IF_ERROR(loom_json_object_begin(&stream, &reference));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+      &reference, IREE_SV("path"), filename));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+      &reference, IREE_SV("preset"), selection->selector.preset));
+  IREE_RETURN_IF_ERROR(loom_json_object_end(&reference));
+  IREE_RETURN_IF_ERROR(
+      loom_json_object_begin_field(&deployment, IREE_SV("definition")));
+  IREE_RETURN_IF_ERROR(loom_json_object_begin(&stream, &definition));
+  IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+      &definition, IREE_SV("kind"), selection->kind));
+  IREE_RETURN_IF_ERROR(loom_json_object_end(&definition));
+  return loom_json_object_end(&deployment);
+}
+
 static iree_status_t loom_serve_model_configuration_card(
     iree_string_view_t json, iree_string_view_t directory,
-    iree_string_view_t preset, iree_allocator_t host_allocator,
+    iree_string_view_t filename, iree_string_view_t preset,
+    iree_allocator_t host_allocator,
     loom_serve_model_configuration_t* out_model) {
   *out_model =
       (loom_serve_model_configuration_t){.host_allocator = host_allocator,
@@ -946,6 +1100,17 @@ static iree_status_t loom_serve_model_configuration_card(
     status = loom_serve_model_configuration_definition_parse(
         IREE_SV("{}"), out_model, host_allocator);
   }
+  if (iree_status_is_ok(status)) {
+    iree_string_builder_t builder;
+    iree_string_builder_initialize(host_allocator, &builder);
+    status = loom_serve_model_card_declaration(loom_model_card_selection(card),
+                                               filename, directory, &builder);
+    if (iree_status_is_ok(status)) {
+      out_model->document = iree_string_builder_view(&builder);
+      out_model->document.data = iree_string_builder_take_storage(&builder);
+    }
+    iree_string_builder_deinitialize(&builder);
+  }
   loom_model_card_release(card);
   if (!iree_status_is_ok(status)) {
     loom_serve_model_configuration_deinitialize(out_model);
@@ -961,10 +1126,7 @@ iree_status_t loom_serve_model_configuration_load(
   iree_io_file_contents_t* contents = NULL;
   IREE_RETURN_IF_ERROR(
       iree_io_file_contents_read(path, host_allocator, &contents));
-  iree_string_view_t directory = iree_file_path_dirname(path);
-  if (!directory.size) {
-    directory = IREE_SV(".");
-  }
+  char* base = NULL;
   const iree_string_view_t json =
       iree_make_string_view((const char*)contents->const_buffer.data,
                             contents->const_buffer.data_length);
@@ -972,15 +1134,21 @@ iree_status_t loom_serve_model_configuration_load(
   // Portable cards must reject even a leading JSONC comment.
   iree_string_view_t object = json;
   iree_string_view_t revision = iree_string_view_empty();
-  iree_status_t status = iree_json_consume_insignificant(&object);
+  iree_status_t status = loom_serve_configuration_absolute_base(
+      iree_file_path_dirname(path), host_allocator, &base);
+  if (iree_status_is_ok(status)) {
+    status = iree_json_consume_insignificant(&object);
+  }
   if (iree_status_is_ok(status)) {
     status = iree_json_try_lookup_object_value(
         object, IREE_SV("schema_version"), &revision);
   }
   if (iree_status_is_ok(status)) {
+    const iree_string_view_t directory = iree_make_cstring_view(base);
     if (revision.data) {
-      status = loom_serve_model_configuration_card(json, directory, preset,
-                                                   host_allocator, out_model);
+      status = loom_serve_model_configuration_card(
+          json, directory, iree_file_path_basename(path), preset,
+          host_allocator, out_model);
     } else if (preset.size) {
       status = iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
@@ -990,7 +1158,99 @@ iree_status_t loom_serve_model_configuration_load(
           json, directory, NULL, host_allocator, out_model);
     }
   }
+  iree_allocator_free(host_allocator, base);
   iree_io_file_contents_free(contents);
+  return status;
+}
+
+typedef struct loom_serve_catalog_reader_t {
+  // Owns the configuration array and each successfully decoded declaration.
+  iree_allocator_t allocator;
+  // Entries up to count are initialized and owned by the reader.
+  loom_serve_model_configuration_t* entries;
+  // Number of initialized entries, including during failure cleanup.
+  iree_host_size_t count;
+} loom_serve_catalog_reader_t;
+
+static iree_status_t loom_serve_catalog_read_entry(void* self,
+                                                   iree_host_size_t index,
+                                                   iree_json_value_type_t type,
+                                                   iree_string_view_t value) {
+  loom_serve_catalog_reader_t* reader = self;
+  if (type != IREE_JSON_VALUE_TYPE_OBJECT) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "models[%zu] must be a deployment object", index);
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_initialize(
+                           value, iree_string_view_empty(), NULL,
+                           reader->allocator, &reader->entries[index]),
+                       "models[%zu]", index);
+  ++reader->count;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_catalog_parse(
+    iree_string_view_t json, iree_host_size_t capacity,
+    loom_serve_catalog_reader_t* reader) {
+  iree_string_view_t object;
+  IREE_RETURN_IF_ERROR(iree_json_consume_object(&json, &object));
+  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&json));
+  if (json.size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "trailing model catalog JSON");
+  }
+  loom_serve_model_configuration_field_t fields[] = {
+      {"schema_version", IREE_JSON_VALUE_TYPE_NUMBER},
+      {"models", IREE_JSON_VALUE_TYPE_ARRAY}};
+  loom_serve_model_configuration_fields_t context = {IREE_ARRAYSIZE(fields),
+                                                     fields};
+  IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
+      object, loom_serve_model_configuration_field_visit, &context));
+  if (!iree_string_view_equal(fields[0].value, IREE_SV("1")) ||
+      !fields[1].value.data) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model catalog requires schema_version 1 and a models array");
+  }
+  iree_host_size_t count = 0;
+  IREE_RETURN_IF_ERROR(iree_json_array_length(fields[1].value, &count));
+  if (count > capacity) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "startup models exceed model_capacity");
+  }
+  if (!count) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(reader->allocator, count,
+                                                   sizeof(*reader->entries),
+                                                   (void**)&reader->entries));
+  return iree_json_enumerate_array_typed(fields[1].value,
+                                         loom_serve_catalog_read_entry, reader);
+}
+
+iree_status_t loom_serve_model_catalog_load(
+    iree_string_view_t path, iree_host_size_t capacity,
+    iree_allocator_t allocator, iree_host_size_t* out_count,
+    loom_serve_model_configuration_t** out_entries) {
+  *out_count = 0;
+  *out_entries = NULL;
+  iree_io_file_contents_t* contents = NULL;
+  IREE_RETURN_IF_ERROR(iree_io_file_contents_read(path, allocator, &contents));
+  loom_serve_catalog_reader_t reader = {.allocator = allocator};
+  iree_status_t status = loom_serve_catalog_parse(
+      iree_make_string_view((const char*)contents->const_buffer.data,
+                            contents->const_buffer.data_length),
+      capacity, &reader);
+  iree_io_file_contents_free(contents);
+  if (iree_status_is_ok(status)) {
+    *out_count = reader.count;
+    *out_entries = reader.entries;
+  } else {
+    for (iree_host_size_t i = 0; i < reader.count; ++i) {
+      loom_serve_model_configuration_deinitialize(&reader.entries[i]);
+    }
+    iree_allocator_free(allocator, reader.entries);
+  }
   return status;
 }
 
