@@ -22,11 +22,12 @@ for a prototype used as a reference across multiple integrations;
 
 Focused reports and experiments are welcome. [Maintainers own integration
 decisions](#how-pull-requests-are-integrated) and may rework or replace submitted
-implementations while preserving credit. Follow the
-[PR template](.github/pull_request_template.md) when preparing a PR; a useful
-contribution need not land as submitted. Most [models live outside HRX
-repositories](#where-models-belong); hrx-loom-library is a maintained reference
-collection, not a general model contribution destination.
+implementations while preserving credit. Before creating or updating a PR, read
+and follow the [PR template](.github/pull_request_template.md). When supplying a
+body through `gh` or the API, apply the template explicitly; it is not inserted
+automatically. A useful contribution need not land as submitted. Most
+[models live outside HRX repositories](#where-models-belong); hrx-loom-library is
+a maintained reference collection, not a general model contribution destination.
 
 ## Development Tooling
 
