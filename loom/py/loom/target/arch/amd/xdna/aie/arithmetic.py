@@ -9,7 +9,8 @@
 from collections.abc import Callable, Iterator
 
 from loom.dialect.index import defs as index
-from loom.dialect.scalar import conversion as scalar
+from loom.dialect.scalar import arithmetic as integer
+from loom.dialect.scalar import bitwise, conversion
 from loom.dialect.scf import defs as scf
 from loom.dsl import Op
 from loom.target.contracts import (
@@ -76,7 +77,7 @@ def word_constants(short: Descriptor, word: Descriptor) -> Iterator[DescriptorRu
 
     def rule(descriptor, guards, bits):
         return DescriptorRule(
-            source_op=scalar.scalar_constant,
+            source_op=conversion.scalar_constant,
             descriptor=descriptor,
             guards=guards,
             emit=(
@@ -239,13 +240,23 @@ def binary(
     )
 
 
-def address_arithmetic(
-    add: Descriptor, subtract: Descriptor, multiply: Descriptor
+def word_arithmetic(
+    *,
+    move: Descriptor,
+    add: Descriptor,
+    subtract: Descriptor,
+    multiply: Descriptor,
+    accumulate: Descriptor,
+    bit_and: Descriptor,
+    bit_or: Descriptor,
+    bit_xor: Descriptor,
 ) -> Iterator[DescriptorRule]:
+    """Operations whose low result bits depend only on the low operand bits."""
     for op, descriptor in ((index.index_add, add), (index.index_sub, subtract)):
         for element in (_INDEX, _OFFSET):
             yield binary(op, element, descriptor)
     yield binary(index.index_mul, _INDEX, multiply)
+    yield multiply_add(index.index_madd, _INDEX, accumulate)
     yield DescriptorRule(
         source_op=index.index_scale,
         descriptor=multiply,
@@ -264,6 +275,37 @@ def address_arithmetic(
             ),
         ),
     )
+
+    payload = Scalar(("i8", "i16", "i32"))
+    for op, descriptor, predicate in (
+        (integer.scalar_addi, add, bit_xor),
+        (integer.scalar_subi, subtract, bit_xor),
+        (integer.scalar_muli, multiply, bit_and),
+    ):
+        yield binary(op, payload, descriptor)
+        # Select and branch test the whole register. Arithmetic modulo two
+        # must leave a canonical zero or one, even for true + true.
+        yield binary(op, _I1, predicate)
+    yield multiply_add(integer.scalar_fmai, payload, accumulate)
+    zero = ValueRef.temporary("zero")
+    yield DescriptorRule(
+        source_op=integer.scalar_negi,
+        descriptor=subtract,
+        guards=(Guard.value_type("input", payload),),
+        emit=(
+            constant(move, zero, 0),
+            register_op(
+                subtract, ValueRef.result("result"), zero, ValueRef.operand("input")
+            ),
+        ),
+    )
+    for address_op, scalar_op, descriptor in (
+        (index.index_andi, bitwise.scalar_andi, bit_and),
+        (index.index_ori, bitwise.scalar_ori, bit_or),
+        (index.index_xori, bitwise.scalar_xori, bit_xor),
+    ):
+        yield binary(address_op, _INDEX, descriptor)
+        yield binary(scalar_op, Scalar(("i1", "i8", "i16", "i32")), descriptor)
 
 
 def multiply_add(

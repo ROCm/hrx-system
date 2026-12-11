@@ -331,6 +331,7 @@ loom_check_test_suite(
     srcs = [
         "address.loom-test",
         "floating.loom-test",
+        "integer.loom-test",
         "lanes.loom-test",
         "matrix.loom-test",
         "transport.loom-test",

@@ -16,7 +16,6 @@ from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
-from loom.target.arch.amd.xdna.aie import arithmetic
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     vector_data_path_control,
 )
@@ -174,12 +173,6 @@ def _const_emit(
         immediates={"i": value},
         form=DescriptorEmitForm.CONST,
     )
-
-
-def _binary_rule(
-    source_op: Op, type_pattern: TypePattern, descriptor_key: str
-) -> DescriptorRule:
-    return arithmetic.binary(source_op, type_pattern, _descriptor(descriptor_key))
 
 
 def _unary_rule(

@@ -65,14 +65,20 @@ def _descriptor(name: str):
 _INDEX, _OFFSET = Scalar("index"), Scalar("offset")
 
 
-def _address_rules():
+def _word_rules():
     yield from arithmetic.address_constants(
         _descriptor("mov.r"), _descriptor("mov.r.long")
     )
-    yield from arithmetic.address_arithmetic(
-        _descriptor("add.r"), _descriptor("sub.r"), _descriptor("mul.r")
+    yield from arithmetic.word_arithmetic(
+        move=_descriptor("mov.r"),
+        add=_descriptor("add.r"),
+        subtract=_descriptor("sub.r"),
+        multiply=_descriptor("mul.r"),
+        accumulate=_descriptor("mac.r"),
+        bit_and=_descriptor("and.r"),
+        bit_or=_descriptor("or.r"),
+        bit_xor=_descriptor("xor.r"),
     )
-    yield arithmetic.multiply_add(index.index_madd, _INDEX, _descriptor("mac.r"))
     yield from arithmetic.word_comparisons(
         index.index_cmp, (_INDEX, _OFFSET), lambda mode: _descriptor(f"cmp.{mode}")
     )
@@ -384,7 +390,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
     descriptor_set=AIE4_CORE_DESCRIPTOR_SET,
     public_header="loom/target/arch/amd/xdna/aie4/core_contract.h",
     cases=(
-        *_address_rules(),
+        *_word_rules(),
         *arithmetic.word_constants(_descriptor("mov.r"), _descriptor("mov.r.long")),
         arithmetic.word_select(
             _descriptor("sel.nez"),
