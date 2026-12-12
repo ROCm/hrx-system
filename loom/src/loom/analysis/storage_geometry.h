@@ -83,6 +83,40 @@ bool loom_storage_geometry_measure(const loom_storage_geometry_t* geometry,
                                    uint8_t first_axis,
                                    loom_storage_geometry_span_t* out_span);
 
+// Every address relative to the origin, modulo period, is below width.
+// Both fields and any displacement use the same unit (elements or bytes).
+typedef struct loom_storage_geometry_band_t {
+  // Distance between corresponding strips, or zero for a single interval.
+  uint64_t period;
+  // Extent of the occupied prefix, including any interior gaps.
+  uint64_t width;
+} loom_storage_geometry_band_t;
+
+// Extends a periodic cover when the next band lies entirely within its gap.
+// A later origin may start several periods away. On failure the cover is
+// unchanged.
+static inline bool loom_storage_geometry_band_append(
+    loom_storage_geometry_band_t* cover, uint64_t displacement,
+    loom_storage_geometry_band_t next) {
+  if (!cover->period || cover->period != next.period) {
+    return false;
+  }
+  const uint64_t offset = displacement % cover->period;
+  if (offset < cover->width || next.width > cover->period - offset) {
+    return false;
+  }
+  cover->width = offset + next.width;
+  return true;
+}
+
+// Proves disjointness for a nonzero |count| of copies spaced |stride|
+// elements apart in the gaps of a measured, nonempty trailing record.
+// On success the band covers all copies in element units.
+bool loom_storage_geometry_interleave(const loom_storage_geometry_t* geometry,
+                                      uint8_t first_axis, uint64_t stride,
+                                      uint64_t count,
+                                      loom_storage_geometry_band_t* out_band);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

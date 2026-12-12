@@ -7,6 +7,7 @@
 #include "loom/target/arch/amd/xdna/aie4/pipeline.h"
 
 #include "loom/analysis/source_storage_packing.h"
+#include "loom/analysis/storage_geometry.h"
 #include "loom/codegen/low/builder.h"
 #include "loom/error/parameter.h"
 #include "loom/ops/buffer/ops.h"
@@ -33,10 +34,8 @@
 // A noncontiguous record or a sequence of separated records. Contiguous
 // transfers need only their bounding span.
 typedef struct loom_aie4_binding_pattern_t {
-  // Distance in bytes between repeated bands in the binding.
-  uint32_t pitch;
-  // Bytes covered in each band, capped at pitch when there is no gap.
-  uint32_t width;
+  // Repeated byte interval covering the binding accesses.
+  loom_storage_geometry_band_t band;
   // Number of trailing word-dimension immediates for one record.
   uint32_t field_count;
   // Inner wrap, outer step pairs in native word units.
@@ -86,6 +85,8 @@ typedef struct loom_aie4_stream_t {
   uint32_t capacity;
   // Local free-slot semaphore. The next selector counts ready records.
   uint8_t free_lock;
+  // The invocation has proved sole ownership of every written record.
+  bool exclusive_output;
 } loom_aie4_stream_t;
 
 // A finite invocation begins with empty FIFOs. Static admissions consume
@@ -172,14 +173,11 @@ static bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
     if (distance >= a->binding_span || !b->binding_span) {
       return true;
     }
-    if (!a->pattern || !b->pattern || a->pattern->pitch != b->pattern->pitch) {
+    if (!a->pattern || !b->pattern) {
       return false;
     }
-    // Project both bands onto one period. B must fit entirely in A's gap,
-    // including when B begins several rows after A.
-    const uint32_t pitch = a->pattern->pitch;
-    const uint32_t offset = (uint32_t)(distance % pitch);
-    return offset >= a->pattern->width && b->pattern->width <= pitch - offset;
+    loom_storage_geometry_band_t band = a->pattern->band;
+    return loom_storage_geometry_band_append(&band, distance, b->pattern->band);
   }
   return a->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
          b->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
@@ -222,8 +220,8 @@ static void loom_aie4_binding_pattern(
     }
   }
   const uint64_t width = span - (uint64_t)(count - 1) * pitch;
-  pattern->pitch = pitch;
-  pattern->width = (uint32_t)iree_min(width, pitch);
+  pattern->band = (loom_storage_geometry_band_t){
+      .period = pitch, .width = iree_min(width, pitch)};
 }
 
 // Consume the canonical copy and channel ownership facts. A borrowed view's
@@ -507,10 +505,14 @@ static iree_status_t loom_aie4_select_stream(
   IREE_RETURN_IF_ERROR(iree_arena_allocate(pipeline->pass->arena,
                                            sizeof(*channel->stream),
                                            (void**)&channel->stream));
-  *channel->stream = (loom_aie4_stream_t){.transfer = transfer,
-                                          .phase = phase,
-                                          .storage = &channel->storage,
-                                          .capacity = (uint32_t)fifo->capacity};
+  *channel->stream = (loom_aie4_stream_t){
+      .transfer = transfer,
+      .phase = phase,
+      .storage = &channel->storage,
+      .capacity = (uint32_t)fifo->capacity,
+      .exclusive_output =
+          worker->transport.destination_exclusive &&
+          transfer.binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE};
   ++pipeline->unmatched_streams;
   *out_valid = true;
   return iree_ok_status();
@@ -519,6 +521,15 @@ static iree_status_t loom_aie4_select_stream(
 static bool loom_aie4_ingress(const loom_aie4_stream_t* stream) {
   return stream->transfer.descriptor ==
          AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
+}
+
+// Two writes can share an issue group when the invocation proved exclusive
+// ownership in their bindings' coordinates. Otherwise compare the actual
+// transfers that would run together, including any simultaneous reads.
+static bool loom_aie4_streams_independent(const loom_aie4_stream_t* a,
+                                          const loom_aie4_stream_t* b) {
+  return (a->exclusive_output && b->exclusive_output) ||
+         loom_aie4_bindings_independent(&a->transfer, &b->transfer);
 }
 
 static uint32_t loom_aie4_ring_end(const loom_aie4_stream_t* stream) {
@@ -557,8 +568,7 @@ static iree_string_view_t loom_aie4_attach_stream(
           prior->storage->offset < loom_aie4_ring_end(stream)) {
         return IREE_SV("disjoint SRAM slots for simultaneous AIE4 streams");
       }
-      if (!loom_aie4_bindings_independent(&stream->transfer,
-                                          &prior->transfer)) {
+      if (!loom_aie4_streams_independent(stream, prior)) {
         return IREE_SV(
             "disjoint binding ranges or buffer.assume.noalias for "
             "concurrent AIE4 stream writes");
@@ -601,8 +611,7 @@ static bool loom_aie4_stream_group_fits(const loom_aie4_pipeline_t* pipeline,
       }
       for (const loom_aie4_stream_t* other = added; other;
            other = other->next) {
-        if (!loom_aie4_bindings_independent(&stream->transfer,
-                                            &other->transfer)) {
+        if (!loom_aie4_streams_independent(stream, other)) {
           return false;
         }
       }

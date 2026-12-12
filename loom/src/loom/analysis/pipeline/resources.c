@@ -9,7 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "iree/base/internal/math.h"
 #include "loom/analysis/storage_geometry.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
@@ -31,38 +30,6 @@ static iree_status_t loom_pipeline_resources_reject(
   return iree_diagnostic_emit(diagnostic_emitter, &emission);
 }
 
-// A slot can occupy the gaps between another slot's rows. Smaller strides
-// bound the payload within one strip. Larger strides place the strips at
-// multiples of their common period. Rotating every slot within that period
-// preserves ownership even when complete record envelopes intersect.
-static bool loom_pipeline_channel_slots_disjoint(
-    const loom_storage_geometry_t* storage, uint64_t capacity,
-    uint64_t record_element_span) {
-  const uint64_t slot_stride = storage->axes[0].element_stride;
-  if (capacity == 1 || slot_stride >= record_element_span) {
-    return true;
-  }
-  if (!slot_stride) {
-    return false;
-  }
-  uint64_t strip_span = 1;
-  uint64_t period = 0;
-  for (uint8_t i = 1; i < storage->rank; ++i) {
-    const loom_storage_geometry_axis_t axis = storage->axes[i];
-    if (axis.extent <= 1) {
-      continue;
-    }
-    if (axis.element_stride < slot_stride) {
-      // The complete record envelope already bounds this partial sum.
-      strip_span += (axis.extent - 1) * axis.element_stride;
-    } else {
-      period = iree_math_gcd_u64(period, axis.element_stride);
-    }
-  }
-  return strip_span <= slot_stride && strip_span <= period &&
-         capacity - 1 <= (period - strip_span) / slot_stride;
-}
-
 static iree_status_t loom_pipeline_resources_channel_geometry(
     const loom_fact_context_t* facts, const loom_module_t* module,
     loom_type_t storage_type, uint64_t capacity, iree_arena_allocator_t* arena,
@@ -80,6 +47,11 @@ static iree_status_t loom_pipeline_resources_channel_geometry(
     return iree_ok_status();
   }
   const bool dense = loom_storage_geometry_span_is_dense(&record);
+  const uint64_t stride = storage.axes[0].element_stride;
+  loom_storage_geometry_band_t band;
+  const bool disjoint =
+      capacity == 1 || stride >= record.element_span ||
+      loom_storage_geometry_interleave(&storage, 1, stride, capacity, &band);
   const uint8_t rank = dense ? 0 : storage.rank - 1;
   const iree_host_size_t axis_bytes = rank * sizeof(storage.axes[0]);
   loom_pipeline_channel_geometry_t* geometry;
@@ -91,8 +63,7 @@ static iree_status_t loom_pipeline_resources_channel_geometry(
       .record_bit_span = record_bit_span,
       .element_bit_count = storage.element_bit_count,
       .record_dense = dense,
-      .slots_disjoint = loom_pipeline_channel_slots_disjoint(
-          &storage, capacity, record.element_span),
+      .slots_disjoint = disjoint,
       .strided_record_rank = rank};
   if (rank) {
     memcpy(geometry + 1, storage.axes + 1, axis_bytes);

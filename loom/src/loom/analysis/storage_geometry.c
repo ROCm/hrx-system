@@ -6,6 +6,7 @@
 
 #include "loom/analysis/storage_geometry.h"
 
+#include "iree/base/internal/math.h"
 #include "loom/ops/encoding/storage.h"
 
 bool loom_storage_geometry_query(const loom_fact_context_t* context,
@@ -112,5 +113,33 @@ bool loom_storage_geometry_measure(const loom_storage_geometry_t* geometry,
     }
   }
   *out_span = span;
+  return true;
+}
+
+bool loom_storage_geometry_interleave(const loom_storage_geometry_t* geometry,
+                                      uint8_t first_axis, uint64_t stride,
+                                      uint64_t count,
+                                      loom_storage_geometry_band_t* out_band) {
+  // Smaller strides bound one strip. Larger strides translate that strip by
+  // multiples of their common period. The measured envelope bounds each sum.
+  uint64_t width = 1;
+  uint64_t period = 0;
+  for (uint8_t i = first_axis; i < geometry->rank; ++i) {
+    const loom_storage_geometry_axis_t axis = geometry->axes[i];
+    if (axis.extent <= 1) {
+      continue;
+    }
+    if (axis.element_stride < stride) {
+      width += (axis.extent - 1) * axis.element_stride;
+    } else {
+      period = iree_math_gcd_u64(period, axis.element_stride);
+    }
+  }
+  if (stride < width || width > period ||
+      count - 1 > (period - width) / stride) {
+    return false;
+  }
+  *out_band = (loom_storage_geometry_band_t){
+      .period = period, .width = (count - 1) * stride + width};
   return true;
 }

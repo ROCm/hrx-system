@@ -255,8 +255,8 @@ typedef struct loom_pipeline_transport_t {
   // External source roots stay stable until this worker completes, including
   // the effects of every strand whose construction can coexist with it.
   bool sources_stable;
-  // The output site has sole access to its external backing for the entire
-  // invocation tree. Other workers cannot observe its intermediate writes.
+  // Each output record has sole access to its external bytes throughout
+  // the invocation tree. No worker can observe an intermediate write.
   bool destination_exclusive;
   // Concatenating each batch's complete dynamic visits preserves copy order.
   // Otherwise a repeated loop interleaves batches; physical sharing must use
