@@ -425,6 +425,20 @@ _FLOAT_MATH_ORDINARY_UNARY_VALUES = (
         "negative infinity returns -0 and positive infinity returns +infinity. "
         "Every NaN returns canonical positive quiet NaN.",
     ),
+    (
+        "sinpi",
+        44,
+        "Returns sin(pi*x), correctly rounded for f32 and within one adjacent "
+        "value for f64. Integers return zero with the input sign, half-integers "
+        "return exact signed one, and nonfinite inputs return canonical quiet NaN.",
+    ),
+    (
+        "cospi",
+        45,
+        "Returns cos(pi*x), correctly rounded for f32 and within one adjacent "
+        "value for f64. Integers return exact signed one by parity, half-integers "
+        "return positive zero, and nonfinite inputs return canonical quiet NaN.",
+    ),
 )
 
 FLOAT_MATH_F32_SELECTOR = _selector(

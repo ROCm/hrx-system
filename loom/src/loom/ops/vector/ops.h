@@ -185,7 +185,9 @@ enum {
   LOOM_OP_VECTOR_CONSTANTI = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 160),
   LOOM_OP_VECTOR_CONSTANTF = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 161),
   LOOM_OP_VECTOR_DUPLICATE = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 162),
-  LOOM_OP_VECTOR_COUNT_ = 163,
+  LOOM_OP_VECTOR_SINPIF = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 163),
+  LOOM_OP_VECTOR_COSPIF = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 164),
+  LOOM_OP_VECTOR_COUNT_ = 165,
 };
 
 // IEEE 754 fast-math relaxation flags for float operations. nnan and ninf are independent author promises, not runtime checks or requests to clamp results. Together they guarantee finite floating-point results, but do not imply exact representability in a narrower type or absence of subnormals. Behavior outside an authored promise is not constrained by the operation's ordinary special-value contract. Flags do not refine unrelated uses of an operand.
@@ -2521,7 +2523,7 @@ iree_status_t loom_vector_cosf_facts(
     loom_value_facts_t* result_facts);
 
 // LOOM_OP_VECTOR_SINTURNSF: Lanewise sine over turns, with the same math contract as scalar.sinturnsf.
-// vector.sinturnsf
+// %result = vector.sinturnsf %phase : vector<4xf32>
 LOOM_DEFINE_ISA(loom_vector_sinturnsf_isa, LOOM_OP_VECTOR_SINTURNSF)
 LOOM_DEFINE_OPERAND(loom_vector_sinturnsf_input, 0)
 LOOM_DEFINE_RESULT(loom_vector_sinturnsf_result, 0)
@@ -2537,7 +2539,7 @@ iree_status_t loom_vector_sinturnsf_facts(
     loom_value_facts_t* result_facts);
 
 // LOOM_OP_VECTOR_COSTURNSF: Lanewise cosine over turns, with the same math contract as scalar.costurnsf.
-// vector.costurnsf
+// %result = vector.costurnsf %phase : vector<4xf32>
 LOOM_DEFINE_ISA(loom_vector_costurnsf_isa, LOOM_OP_VECTOR_COSTURNSF)
 LOOM_DEFINE_OPERAND(loom_vector_costurnsf_input, 0)
 LOOM_DEFINE_RESULT(loom_vector_costurnsf_result, 0)
@@ -3696,6 +3698,38 @@ iree_status_t loom_vector_duplicate_build(
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_value_duplication_facts(
+    loom_fact_context_t* context,
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts);
+
+// LOOM_OP_VECTOR_SINPIF: Lanewise sine over half-turns, with the same math contract as scalar.sinpif.
+// %result = vector.sinpif %phase : vector<4xf32>
+LOOM_DEFINE_ISA(loom_vector_sinpif_isa, LOOM_OP_VECTOR_SINPIF)
+LOOM_DEFINE_OPERAND(loom_vector_sinpif_input, 0)
+LOOM_DEFINE_RESULT(loom_vector_sinpif_result, 0)
+LOOM_DEFINE_INSTANCE_FLAGS(loom_vector_sinpif_math)
+iree_status_t loom_vector_sinpif_build(
+    loom_builder_t* builder, uint8_t instance_flags,
+    loom_value_id_t input, loom_type_t result_type,
+    loom_location_id_t location, loom_op_t** out_op);
+iree_status_t loom_vector_sinpif_facts(
+    loom_fact_context_t* context,
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts);
+
+// LOOM_OP_VECTOR_COSPIF: Lanewise cosine over half-turns, with the same math contract as scalar.cospif.
+// %result = vector.cospif %phase : vector<4xf32>
+LOOM_DEFINE_ISA(loom_vector_cospif_isa, LOOM_OP_VECTOR_COSPIF)
+LOOM_DEFINE_OPERAND(loom_vector_cospif_input, 0)
+LOOM_DEFINE_RESULT(loom_vector_cospif_result, 0)
+LOOM_DEFINE_INSTANCE_FLAGS(loom_vector_cospif_math)
+iree_status_t loom_vector_cospif_build(
+    loom_builder_t* builder, uint8_t instance_flags,
+    loom_value_id_t input, loom_type_t result_type,
+    loom_location_id_t location, loom_op_t** out_op);
+iree_status_t loom_vector_cospif_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
     const loom_value_facts_t* operand_facts,

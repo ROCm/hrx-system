@@ -296,8 +296,12 @@ static const loom_target_math_policy_rule_t
     NONE)                                                                      \
   _(SINF, LOOM_SCALAR_TYPE_SET_F32, AFN, SIN_TURNS_F32, NONE, NONE,            \
     RECIPE_SIN_TURNS_F32, TRIG_EXACT_F32)                                      \
+  _(SINPIF, LOOM_SCALAR_TYPE_SET_F32, AFN, SIN_TURNS_F32, NONE, NONE,          \
+    RECIPE_SIN_TURNS_F32, NONE)                                                \
   _(COSF, LOOM_SCALAR_TYPE_SET_F32, AFN, COS_TURNS_F32, NONE, NONE,            \
     RECIPE_COS_TURNS_F32, TRIG_EXACT_F32)                                      \
+  _(COSPIF, LOOM_SCALAR_TYPE_SET_F32, AFN, COS_TURNS_F32, NONE, NONE,          \
+    RECIPE_COS_TURNS_F32, NONE)                                                \
   _(SINTURNSF, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE,             \
     OP_NATIVE_F32, NONE)                                                       \
   _(COSTURNSF, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE,             \
@@ -374,7 +378,9 @@ static const loom_target_math_policy_direct_rule_t
   _(SINF, LOOM_AMDGPU_MATH_RULE_REDUCED_RADIANS, 2, ELEMENT_F32)             \
   _(COSF, LOOM_AMDGPU_MATH_RULE_REDUCED_RADIANS, 2, ELEMENT_F32)             \
   _(SINTURNSF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)          \
+  _(SINPIF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)             \
   _(COSTURNSF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)          \
+  _(COSPIF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)             \
   _(TANHF, 0, 0, ELEMENT_F32)                                                \
   _(POWF, 0, 0, ELEMENT_F32)                                                 \
   _(CEILF, LOOM_AMDGPU_MATH_RULE_ROUNDING_F64, 1, ELEMENT_F32)               \
@@ -411,7 +417,7 @@ static const loom_target_math_policy_rule_span_t
 
 static const loom_target_math_policy_match_t kAmdgpuMathFmaForms[] = {
     {
-        .element_types = LOOM_SCALAR_TYPE_SET_F32,
+        .element_types = LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
         .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
         .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY,
     },

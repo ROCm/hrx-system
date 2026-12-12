@@ -21,6 +21,7 @@
 #include <string_view>
 
 #include "loom/import/cxx/source/error.h"
+#include "loom/ops/builder.h"
 #include "loom/ops/scalar/ops.h"
 
 namespace loom::cxx_import {
@@ -29,6 +30,8 @@ namespace {
 // Exact source prototypes share the generated scalar projections and the
 // source-storage writebacks for calls with pointer results.
 constexpr MathOperation kOperations[] = {
+    {"__cospi", LOOM_OP_SCALAR_COSPIF},
+    {"__sinpi", LOOM_OP_SCALAR_SINPIF},
     {"abs", LOOM_OP_SCALAR_ABSI},
     {"acos", LOOM_OP_SCALAR_ACOSF},
     {"acosh", LOOM_OP_SCALAR_ACOSHF},
@@ -42,6 +45,8 @@ constexpr MathOperation kOperations[] = {
     {"copysign", LOOM_OP_SCALAR_COPYSIGNF},
     {"cos", LOOM_OP_SCALAR_COSF},
     {"cosh", LOOM_OP_SCALAR_COSHF},
+    {"cospi", LOOM_OP_SCALAR_COSPIF, MathResultForm::Scalar,
+     MathPrototype::Device},
     {"erf", LOOM_OP_SCALAR_ERFF},
     {"erfc", LOOM_OP_SCALAR_ERFCF},
     {"exp", LOOM_OP_SCALAR_EXPF},
@@ -92,13 +97,17 @@ constexpr MathOperation kOperations[] = {
     {"round", LOOM_OP_SCALAR_ROUNDF},
     {"roundeven", LOOM_OP_SCALAR_ROUNDEVENF},
     {"rsqrt", LOOM_OP_SCALAR_RSQRTF, MathResultForm::Scalar,
-     MathPrototype::DeviceUnary},
+     MathPrototype::Device},
     {"scalbln"},
     {"scalbn", LOOM_OP_SCALAR_LDEXPF},
     {"signbit"},
     {"sin", LOOM_OP_SCALAR_SINF},
-    {"sincos", LOOM_OP_KIND_UNKNOWN, MathResultForm::SineAndCosine},
+    {"sincos", LOOM_OP_KIND_UNKNOWN, MathResultForm::RadianSineAndCosine},
+    {"sincospi", LOOM_OP_KIND_UNKNOWN, MathResultForm::HalfTurnSineAndCosine,
+     MathPrototype::Device},
     {"sinh", LOOM_OP_SCALAR_SINHF},
+    {"sinpi", LOOM_OP_SCALAR_SINPIF, MathResultForm::Scalar,
+     MathPrototype::Device},
     {"sqrt", LOOM_OP_SCALAR_SQRTF},
     {"tan", LOOM_OP_SCALAR_TANF},
     {"tanh", LOOM_OP_SCALAR_TANHF},
@@ -135,7 +144,7 @@ bool matches_library_signature(cxx::TranslationUnit& unit,
     return unit.typeTraits().remove_cv(left) ==
            unit.typeTraits().remove_cv(right);
   };
-  if (operation.prototype == MathPrototype::DeviceUnary) {
+  if (operation.prototype == MathPrototype::Device) {
     const auto suffix = name.substr(operation.name().size());
     const cxx::Type* element = unit.control()->getDoubleType();
     if (suffix == "f") {
@@ -144,9 +153,18 @@ bool matches_library_signature(cxx::TranslationUnit& unit,
       return false;
     }
     const auto& parameters = signature->parameterTypes();
-    return !signature->isVariadic() && parameters.size() == 1 &&
-           same_type(parameters[0], element) &&
-           same_type(signature->returnType(), element);
+    if (signature->isVariadic() || parameters.empty() ||
+        !same_type(parameters[0], element)) {
+      return false;
+    }
+    if (operation.result_form == MathResultForm::Scalar) {
+      return parameters.size() == 1 &&
+             same_type(signature->returnType(), element);
+    }
+    const auto* output = unit.control()->getPointerType(element);
+    return parameters.size() == 3 &&
+           same_type(signature->returnType(), unit.control()->getVoidType()) &&
+           same_type(parameters[1], output) && same_type(parameters[2], output);
   }
   constexpr std::string_view prefix = "__builtin_";
   constexpr size_t maximum_name_length = [] {
@@ -225,7 +243,8 @@ MathOutputIntrinsic MathOutputIntrinsic::resolve(
     cxx::AST* owner) {
   const auto& parameters = signature->parameterTypes();
   const auto* pointee =
-      cxx::type_cast<cxx::PointerType>(parameters[1])->elementType();
+      cxx::type_cast<cxx::PointerType>(types.unqualified(parameters[1]))
+          ->elementType();
   return MathOutputIntrinsic(form, types.get(parameters[0], owner), pointee);
 }
 
@@ -246,14 +265,19 @@ std::optional<Value> MathOutputIntrinsic::call(
     store(arguments[1], loom_scalar_frexpf_exponent(op));
     return Value(loom_scalar_frexpf_fraction(op));
   }
-  loom_op_t* sine;
-  check(loom_scalar_sinf_build(builder, math_flags, input, type_, location,
-                               &sine));
-  loom_op_t* cosine;
-  check(loom_scalar_cosf_build(builder, math_flags, input, type_, location,
-                               &cosine));
-  store(arguments[1], loom_scalar_sinf_result(sine));
-  store(arguments[2], loom_scalar_cosf_result(cosine));
+  const bool half_turns = form_ == MathResultForm::HalfTurnSineAndCosine;
+  auto project = [&](loom_op_kind_t kind) {
+    loom_op_t* projection;
+    check(loom_builder_build_unary_op(builder, kind, math_flags, input, type_,
+                                      location, &projection));
+    return loom_op_results(projection)[0];
+  };
+  const auto sine =
+      project(half_turns ? LOOM_OP_SCALAR_SINPIF : LOOM_OP_SCALAR_SINF);
+  const auto cosine =
+      project(half_turns ? LOOM_OP_SCALAR_COSPIF : LOOM_OP_SCALAR_COSF);
+  store(arguments[1], sine);
+  store(arguments[2], cosine);
   return std::nullopt;
 }
 

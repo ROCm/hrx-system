@@ -78,6 +78,13 @@ template <class Float> requires (__is_floating_point(Float))
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.coshf")]] Float coshf(Float input);
 
+// Cosine over half-turns: cos(pi*x). Exact integers return signed one by
+// parity and half-integers return positive zero. Non-finite inputs produce
+// NaN. AFN permits native approximation; preserve retains source-defined zero
+// signs.
+template <class Float> requires (__is_floating_point(Float))
+[[loom::op("scalar.cospif")]] Float cospif(Float input);
+
 // Cosine over turns: cos(2*pi*x), preserving finite-input periodicity and
 // exact quarter-turn cardinal values. Non-finite inputs produce NaN. AFN
 // permits target-dependent zero signs; preserve requires positive zero at odd
@@ -247,6 +254,12 @@ template <class Float> requires (__is_floating_point(Float))
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.sinhf")]] Float sinhf(Float input);
 
+// Sine over half-turns: sin(pi*x). Exact integers return zero with the input
+// sign and half-integers return signed one. Non-finite inputs produce NaN. AFN
+// permits native approximation; preserve retains source-defined zero signs.
+template <class Float> requires (__is_floating_point(Float))
+[[loom::op("scalar.sinpif")]] Float sinpif(Float input);
+
 // Sine over turns: sin(2*pi*x), preserving finite-input periodicity and exact
 // quarter-turn cardinal values. Non-finite inputs produce NaN. AFN permits
 // target-dependent zero signs; preserve requires the input sign at zero and
@@ -336,6 +349,13 @@ template <class Float> requires (__is_floating_point(Float))
 // Hyperbolic cosine.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.coshf", "afn")]] Float coshf(Float input);
+
+// Cosine over half-turns: cos(pi*x). Exact integers return signed one by
+// parity and half-integers return positive zero. Non-finite inputs produce
+// NaN. AFN permits native approximation; preserve retains source-defined zero
+// signs.
+template <class Float> requires (__is_floating_point(Float))
+[[loom::op("scalar.cospif", "afn")]] Float cospif(Float input);
 
 // Cosine over turns: cos(2*pi*x), preserving finite-input periodicity and
 // exact quarter-turn cardinal values. Non-finite inputs produce NaN. AFN
@@ -456,6 +476,12 @@ template <class Float> requires (__is_floating_point(Float))
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.sinhf", "afn")]] Float sinhf(Float input);
 
+// Sine over half-turns: sin(pi*x). Exact integers return zero with the input
+// sign and half-integers return signed one. Non-finite inputs produce NaN. AFN
+// permits native approximation; preserve retains source-defined zero signs.
+template <class Float> requires (__is_floating_point(Float))
+[[loom::op("scalar.sinpif", "afn")]] Float sinpif(Float input);
+
 // Sine over turns: sin(2*pi*x), preserving finite-input periodicity and exact
 // quarter-turn cardinal values. Non-finite inputs produce NaN. AFN permits
 // target-dependent zero signs; preserve requires the input sign at zero and
@@ -496,6 +522,13 @@ namespace approximate::preserved {
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.cosf", "afn", "preserve")]] Float cosf(Float input);
 
+// Cosine over half-turns: cos(pi*x). Exact integers return signed one by
+// parity and half-integers return positive zero. Non-finite inputs produce
+// NaN. AFN permits native approximation; preserve retains source-defined zero
+// signs.
+template <class Float> requires (__is_floating_point(Float))
+[[loom::op("scalar.cospif", "afn", "preserve")]] Float cospif(Float input);
+
 // Cosine over turns: cos(2*pi*x), preserving finite-input periodicity and
 // exact quarter-turn cardinal values. Non-finite inputs produce NaN. AFN
 // permits target-dependent zero signs; preserve requires positive zero at odd
@@ -507,6 +540,12 @@ template <class Float> requires (__is_floating_point(Float))
 // signs; preserve requires source-defined zero signs.
 template <class Float> requires (__is_floating_point(Float))
 [[loom::op("scalar.sinf", "afn", "preserve")]] Float sinf(Float input);
+
+// Sine over half-turns: sin(pi*x). Exact integers return zero with the input
+// sign and half-integers return signed one. Non-finite inputs produce NaN. AFN
+// permits native approximation; preserve retains source-defined zero signs.
+template <class Float> requires (__is_floating_point(Float))
+[[loom::op("scalar.sinpif", "afn", "preserve")]] Float sinpif(Float input);
 
 // Sine over turns: sin(2*pi*x), preserving finite-input periodicity and exact
 // quarter-turn cardinal values. Non-finite inputs produce NaN. AFN permits

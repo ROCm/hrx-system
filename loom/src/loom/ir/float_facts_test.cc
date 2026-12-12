@@ -1504,6 +1504,8 @@ TEST(FloatFacts, TurnsProduceArithmeticNanForNonFiniteInputs) {
   constexpr loom_float_turns_kind_t kKinds[] = {
       LOOM_FLOAT_TURNS_SIN,
       LOOM_FLOAT_TURNS_COS,
+      LOOM_FLOAT_HALF_TURNS_SIN,
+      LOOM_FLOAT_HALF_TURNS_COS,
   };
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kScalarTypes); ++i) {
     const loom_scalar_type_t scalar_type = kScalarTypes[i];

@@ -445,21 +445,19 @@ static iree_status_t loom_scalar_turnsf_facts(
   return iree_ok_status();
 }
 
-iree_status_t loom_scalar_sinturnsf_facts(
-    loom_fact_context_t* context, const loom_module_t* module,
-    const loom_op_t* op, const loom_value_facts_t* operand_facts,
-    loom_value_facts_t* result_facts) {
-  return loom_scalar_turnsf_facts(module, op, operand_facts, result_facts,
-                                  LOOM_FLOAT_TURNS_SIN);
-}
-
-iree_status_t loom_scalar_costurnsf_facts(
-    loom_fact_context_t* context, const loom_module_t* module,
-    const loom_op_t* op, const loom_value_facts_t* operand_facts,
-    loom_value_facts_t* result_facts) {
-  return loom_scalar_turnsf_facts(module, op, operand_facts, result_facts,
-                                  LOOM_FLOAT_TURNS_COS);
-}
+#define LOOM_SCALAR_PHASE_FACTS(name, kind)                                  \
+  iree_status_t name(loom_fact_context_t* context,                           \
+                     const loom_module_t* module, const loom_op_t* op,       \
+                     const loom_value_facts_t* operand_facts,                \
+                     loom_value_facts_t* result_facts) {                     \
+    return loom_scalar_turnsf_facts(module, op, operand_facts, result_facts, \
+                                    kind);                                   \
+  }
+LOOM_SCALAR_PHASE_FACTS(loom_scalar_sinturnsf_facts, LOOM_FLOAT_TURNS_SIN)
+LOOM_SCALAR_PHASE_FACTS(loom_scalar_costurnsf_facts, LOOM_FLOAT_TURNS_COS)
+LOOM_SCALAR_PHASE_FACTS(loom_scalar_sinpif_facts, LOOM_FLOAT_HALF_TURNS_SIN)
+LOOM_SCALAR_PHASE_FACTS(loom_scalar_cospif_facts, LOOM_FLOAT_HALF_TURNS_COS)
+#undef LOOM_SCALAR_PHASE_FACTS
 
 FLOAT_UNARY_FACTS(loom_scalar_tanf_facts, iree_math_tan_f32, iree_math_tan_f64)
 FLOAT_UNARY_FACTS(loom_scalar_asinf_facts, iree_math_asin_f32,

@@ -346,3 +346,88 @@ func.def public @custom(%x: f32) -> (f64) {
 func.decl source_signature(#func.abi.c.signature<arguments = [0], results = [1], types = [#func.abi.c.type<floating, byte_length = 4, byte_alignment = 4, component_count = 1, format = f32>, #func.abi.c.type<floating, byte_length = 8, byte_alignment = 8, component_count = 1, format = f64>]>) @rsqrt(%13: f32) -> (f64)
 
 func.decl source_signature(#func.abi.c.signature<arguments = [0], results = [0], types = [#func.abi.c.type<floating, byte_length = 8, byte_alignment = 8, component_count = 1, format = f64>]>) @rsqrtl(%15: f64) -> (f64)
+
+// ====
+// The two outputs may alias. Both projections consume the original phase.
+#include <hip/hip_runtime.h>
+[[loom::fastmath("afn")]] void phases(float x, float* const out) {
+  sincospif(x, out, out);
+}
+double separate(double x) { return sinpi(x) + cospi(x); }
+
+// ----
+func.def public @phases(%x: f32, %out: buffer, %out_byte_offset: index) {
+  %3 = scalar.sinpif<afn> %x : f32
+  %4 = scalar.cospif<afn> %x : f32
+  %5 = buffer.view %out[%out_byte_offset] : buffer -> view<1xf32>
+  view.store<root_in_bounds|type_disjoint> %3, %5[0] : f32, view<1xf32>
+  %6 = buffer.view %out[%out_byte_offset] : buffer -> view<1xf32>
+  view.store<root_in_bounds|type_disjoint> %4, %6[0] : f32, view<1xf32>
+  func.return
+}
+
+func.def public @separate(%x: f64) -> (f64) {
+  %9 = scalar.sinpif %x : f64
+  %10 = scalar.cospif %x : f64
+  %11 = scalar.addf %9, %10 : f64
+  func.return %11 : f64
+}
+
+// ====
+// INPUT: cxx std=c23
+void sincospi(double, double* const, double*);
+float sinpif(float);
+float cospif(float);
+void phase(double x, double* out) { sincospi(x, out, out + 1); }
+float separate(float x) { return sinpif(x) + cospif(x); }
+
+// ----
+func.def public source_signature(#func.abi.c.signature<arguments = [0, 1], results = [], types = [#func.abi.c.type<floating, byte_length = 8, byte_alignment = 8, component_count = 1, format = f64>, #func.abi.c.type<pointer, byte_length = 8, byte_alignment = 8, component_count = 2>]>) @phase(%x: f64, %out: buffer, %out_byte_offset: index) {
+  %3 = scalar.constant 1 : i32
+  %4 = index.cast %3 : i32 to index
+  %5 = index.constant 8 : index
+  %6 = index.mul %4, %5 : index
+  %7 = index.add %out_byte_offset, %6 : index
+  %8 = scalar.sinpif %x : f64
+  %9 = scalar.cospif %x : f64
+  %10 = buffer.view %out[%out_byte_offset] : buffer -> view<1xf64>
+  view.store<root_in_bounds> %8, %10[0] : f64, view<1xf64>
+  %11 = buffer.view %out[%7] : buffer -> view<1xf64>
+  view.store<root_in_bounds> %9, %11[0] : f64, view<1xf64>
+  func.return
+}
+
+func.def public source_signature(#func.abi.c.signature<arguments = [0], results = [0], types = [#func.abi.c.type<floating, byte_length = 4, byte_alignment = 4, component_count = 1, format = f32>]>) @separate(%x: f32) -> (f32) {
+  %14 = scalar.sinpif %x : f32
+  %15 = scalar.cospif %x : f32
+  %16 = scalar.addf %14, %15 : f32
+  func.return %16 : f32
+}
+
+// ====
+// A different output pointee type keeps the authored function.
+extern "C" void sincospif(float, float*, double*);
+void mixed(float x, float* sine, double* cosine) { sincospif(x, sine, cosine); }
+
+// ----
+func.def public @mixed(%x: f32, %sine: buffer, %sine_byte_offset: index, %cosine: buffer, %cosine_byte_offset: index) {
+  func.call @sincospif(%x, %sine, %sine_byte_offset, %cosine, %cosine_byte_offset) : (f32, buffer, index, buffer, index)
+  func.return
+}
+
+func.decl source_signature(#func.abi.c.signature<arguments = [0, 1, 2], results = [], types = [#func.abi.c.type<floating, byte_length = 4, byte_alignment = 4, component_count = 1, format = f32>, #func.abi.c.type<pointer, byte_length = 8, byte_alignment = 8, component_count = 2>, #func.abi.c.type<pointer, byte_length = 8, byte_alignment = 8, component_count = 2>]>) @sincospif(%5: f32, %6: buffer, %7: index, %8: buffer, %9: index)
+
+// ====
+float sine(float x) { return __builtin___sinpif(x); }
+double cosine(double x) { return __builtin___cospi(x); }
+
+// ----
+func.def public @sine(%x: f32) -> (f32) {
+  %2 = scalar.sinpif %x : f32
+  func.return %2 : f32
+}
+
+func.def public @cosine(%x: f64) -> (f64) {
+  %5 = scalar.cospif %x : f64
+  func.return %5 : f64
+}

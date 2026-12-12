@@ -9,20 +9,18 @@
 typedef loom_math_evaluation_value_t loom_math_value_t;
 
 iree_status_t loom_math_build_preserved_trigonometric(
-    loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
-    loom_math_value_t* out_value) {
+    loom_target_math_op_t math_op, loom_op_kind_t source_kind,
+    loom_math_evaluation_t* evaluation, loom_math_value_t* out_value) {
+  loom_op_t* projection = NULL;
+  IREE_RETURN_IF_ERROR(loom_builder_build_unary_op(
+      &evaluation->rewriter->builder, source_kind, evaluation->fastmath_flags,
+      evaluation->input.accumulator, evaluation->value_type,
+      evaluation->location, &projection));
+  loom_math_value_t result =
+      loom_math_evaluation_value_from_id(loom_op_results(projection)[0]);
   const bool is_cosine = math_op == LOOM_TARGET_MATH_OP_COSF ||
-                         math_op == LOOM_TARGET_MATH_OP_COSTURNSF;
-  const bool is_turns = math_op == LOOM_TARGET_MATH_OP_SINTURNSF ||
-                        math_op == LOOM_TARGET_MATH_OP_COSTURNSF;
-  const loom_math_evaluation_unary_op_t native_op =
-      is_turns ? (is_cosine ? LOOM_MATH_EVALUATION_UNARY_COSTURNSF
-                            : LOOM_MATH_EVALUATION_UNARY_SINTURNSF)
-               : (is_cosine ? LOOM_MATH_EVALUATION_UNARY_COSF
-                            : LOOM_MATH_EVALUATION_UNARY_SINF);
-  loom_math_value_t result;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
-      evaluation, native_op, &evaluation->input, &result));
+                         math_op == LOOM_TARGET_MATH_OP_COSTURNSF ||
+                         math_op == LOOM_TARGET_MATH_OP_COSPIF;
   loom_math_value_t zero;
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, 0.0, &zero));
@@ -166,36 +164,60 @@ iree_status_t loom_math_build_folded_turns(loom_target_math_op_t math_op,
   arithmetic.fastmath_flags = LOOM_TARGET_MATH_FASTMATH_FLAG_NONE;
   arithmetic.recipe_fastmath_flags = LOOM_TARGET_MATH_FASTMATH_FLAG_NONE;
   loom_math_evaluation_t* evaluation = &arithmetic;
+  const bool half_turns = math_op == LOOM_TARGET_MATH_OP_SINPIF ||
+                          math_op == LOOM_TARGET_MATH_OP_COSPIF;
+  const double period = half_turns ? 2.0 : 1.0;
+  loom_math_value_t half_period, quarter_period, eighth_period;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, period * 0.5, &half_period));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, period * 0.25, &quarter_period));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, period * 0.125, &eighth_period));
+
+  // Only the nearest whole turn needs a converted phase. Subtract it in
+  // authored units so the smallest half-turn inputs survive the reduction.
+  loom_math_value_t whole_turns = evaluation->input;
+  if (half_turns) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &whole_turns,
+        &quarter_period, &whole_turns));
+  }
   loom_math_value_t integral, residual, magnitude;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
-      evaluation, LOOM_MATH_EVALUATION_UNARY_ROUNDEVENF, &evaluation->input,
+      evaluation, LOOM_MATH_EVALUATION_UNARY_ROUNDEVENF, &whole_turns,
       &integral));
+  if (half_turns) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, &integral, &integral,
+        &integral));
+  }
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       evaluation, LOOM_MATH_EVALUATION_BINARY_SUBF, &evaluation->input,
       &integral, &residual));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
       evaluation, LOOM_MATH_EVALUATION_UNARY_ABSF, &residual, &magnitude));
-
-  loom_math_value_t half, quarter, eighth;
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, 0.5, &half));
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, 0.25, &quarter));
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, 0.125, &eighth));
   loom_value_id_t first_quarter, first_octant;
   loom_math_value_t quadrant_distance, distance;
-  IREE_RETURN_IF_ERROR(loom_math_fold_turns(evaluation, &magnitude, &half,
-                                            &quarter, &first_quarter,
-                                            &quadrant_distance));
+  IREE_RETURN_IF_ERROR(loom_math_fold_turns(
+      evaluation, &magnitude, &half_period, &quarter_period, &first_quarter,
+      &quadrant_distance));
   IREE_RETURN_IF_ERROR(loom_math_fold_turns(evaluation, &quadrant_distance,
-                                            &quarter, &eighth, &first_octant,
-                                            &distance));
+                                            &quarter_period, &eighth_period,
+                                            &first_octant, &distance));
 
+  // Both units use the same polynomial in whole turns. Only the higher-order
+  // terms may underflow here; the leading sine term uses the original distance.
+  loom_math_value_t turns_distance = distance;
+  if (half_turns) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &distance,
+        &quarter_period, &turns_distance));
+  }
   loom_math_value_t square, sine_tail, cosine_tail;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-      evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &distance, &distance,
-      &square));
+      evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &turns_distance,
+      &turns_distance, &square));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
       evaluation, &square, kTurnsSineTail, IREE_ARRAYSIZE(kTurnsSineTail),
       &sine_tail));
@@ -203,9 +225,10 @@ iree_status_t loom_math_build_folded_turns(loom_target_math_op_t math_op,
       evaluation, &square, kTurnsCosineTail, IREE_ARRAYSIZE(kTurnsCosineTail),
       &cosine_tail));
 
-  loom_math_value_t two_pi, two_pi_low, one;
+  loom_math_value_t slope, two_pi_low, one;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      evaluation, 0x1.921fb54442d18p+2, &two_pi));
+      evaluation, half_turns ? 0x1.921fb54442d18p+1 : 0x1.921fb54442d18p+2,
+      &slope));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
       evaluation, 0x1.1a62633145c07p-52, &two_pi_low));
   IREE_RETURN_IF_ERROR(
@@ -214,21 +237,21 @@ iree_status_t loom_math_build_folded_turns(loom_target_math_op_t math_op,
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
       evaluation, &square, &sine_tail, &two_pi_low, &correction));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-      evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &distance, &correction,
-      &correction));
+      evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &turns_distance,
+      &correction, &correction));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
-      evaluation, &distance, &two_pi, &correction, &sine));
+      evaluation, &distance, &slope, &correction, &sine));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
       evaluation, &square, &cosine_tail, &one, &cosine));
 
-  const bool is_sine = math_op == LOOM_TARGET_MATH_OP_SINTURNSF;
+  const bool is_sine = math_op == LOOM_TARGET_MATH_OP_SINTURNSF ||
+                       math_op == LOOM_TARGET_MATH_OP_SINPIF;
   loom_math_value_t absolute, sign;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
       evaluation, first_octant, is_sine ? &sine : &cosine,
       is_sine ? &cosine : &sine, &absolute));
   if (is_sine) {
-    // The residual sign alternates at successive half-integers. Sine's
-    // exact zero takes the sign of the original angle at every half-integer.
+    // At an integral half-turn sine takes the sign of the original phase.
     loom_math_value_t zero;
     IREE_RETURN_IF_ERROR(
         loom_math_evaluation_build_constant(evaluation, 0.0, &zero));

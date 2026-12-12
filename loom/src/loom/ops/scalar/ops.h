@@ -128,7 +128,9 @@ enum {
   LOOM_OP_SCALAR_ASSUME = LOOM_OP_KIND(LOOM_DIALECT_SCALAR, 106),
   LOOM_OP_SCALAR_CONSTEXPR = LOOM_OP_KIND(LOOM_DIALECT_SCALAR, 107),
   LOOM_OP_SCALAR_DUPLICATE = LOOM_OP_KIND(LOOM_DIALECT_SCALAR, 108),
-  LOOM_OP_SCALAR_COUNT_ = 109,
+  LOOM_OP_SCALAR_SINPIF = LOOM_OP_KIND(LOOM_DIALECT_SCALAR, 109),
+  LOOM_OP_SCALAR_COSPIF = LOOM_OP_KIND(LOOM_DIALECT_SCALAR, 110),
+  LOOM_OP_SCALAR_COUNT_ = 111,
 };
 
 // IEEE 754 fast-math relaxation flags for float operations. nnan and ninf are independent author promises, not runtime checks or requests to clamp results. Together they guarantee finite floating-point results, but do not imply exact representability in a narrower type or absence of subnormals. Behavior outside an authored promise is not constrained by the operation's ordinary special-value contract. Flags do not refine unrelated uses of an operand.
@@ -2086,6 +2088,38 @@ iree_status_t loom_scalar_duplicate_build(
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_value_duplication_facts(
+    loom_fact_context_t* context,
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts);
+
+// LOOM_OP_SCALAR_SINPIF: Sine over half-turns: sin(pi*x). Exact integers return zero with the input sign and half-integers return signed one. Non-finite inputs produce NaN. AFN permits native approximation; preserve retains source-defined zero signs.
+// %result = scalar.sinpif %input : f32
+LOOM_DEFINE_ISA(loom_scalar_sinpif_isa, LOOM_OP_SCALAR_SINPIF)
+LOOM_DEFINE_OPERAND(loom_scalar_sinpif_input, 0)
+LOOM_DEFINE_RESULT(loom_scalar_sinpif_result, 0)
+LOOM_DEFINE_INSTANCE_FLAGS(loom_scalar_sinpif_math)
+iree_status_t loom_scalar_sinpif_build(
+    loom_builder_t* builder, uint8_t instance_flags,
+    loom_value_id_t input, loom_type_t result_type,
+    loom_location_id_t location, loom_op_t** out_op);
+iree_status_t loom_scalar_sinpif_facts(
+    loom_fact_context_t* context,
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts);
+
+// LOOM_OP_SCALAR_COSPIF: Cosine over half-turns: cos(pi*x). Exact integers return signed one by parity and half-integers return positive zero. Non-finite inputs produce NaN. AFN permits native approximation; preserve retains source-defined zero signs.
+// %result = scalar.cospif %input : f32
+LOOM_DEFINE_ISA(loom_scalar_cospif_isa, LOOM_OP_SCALAR_COSPIF)
+LOOM_DEFINE_OPERAND(loom_scalar_cospif_input, 0)
+LOOM_DEFINE_RESULT(loom_scalar_cospif_result, 0)
+LOOM_DEFINE_INSTANCE_FLAGS(loom_scalar_cospif_math)
+iree_status_t loom_scalar_cospif_build(
+    loom_builder_t* builder, uint8_t instance_flags,
+    loom_value_id_t input, loom_type_t result_type,
+    loom_location_id_t location, loom_op_t** out_op);
+iree_status_t loom_scalar_cospif_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
     const loom_value_facts_t* operand_facts,

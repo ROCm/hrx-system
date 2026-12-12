@@ -302,6 +302,12 @@ static loom_target_math_op_t loom_math_legalize_op_kind(const loom_op_t* op) {
     case LOOM_OP_SCALAR_COSTURNSF:
     case LOOM_OP_VECTOR_COSTURNSF:
       return LOOM_TARGET_MATH_OP_COSTURNSF;
+    case LOOM_OP_SCALAR_SINPIF:
+    case LOOM_OP_VECTOR_SINPIF:
+      return LOOM_TARGET_MATH_OP_SINPIF;
+    case LOOM_OP_SCALAR_COSPIF:
+    case LOOM_OP_VECTOR_COSPIF:
+      return LOOM_TARGET_MATH_OP_COSPIF;
     case LOOM_OP_SCALAR_TANF:
     case LOOM_OP_VECTOR_TANF:
       return LOOM_TARGET_MATH_OP_TANF;

@@ -710,25 +710,25 @@ void loom_value_facts_eval_float_fma(loom_scalar_type_t scalar_type,
   loom_value_facts_propagate_ternary_distribution(*a, *b, *c, out_facts);
 }
 
-static float loom_float_eval_turns_f32(float input, const void* user_data) {
-  const loom_float_turns_kind_t kind =
-      *(const loom_float_turns_kind_t*)user_data;
-  return kind == LOOM_FLOAT_TURNS_SIN ? iree_math_sin_turns_f32_approx(input)
-                                      : iree_math_cos_turns_f32_approx(input);
-}
-
-static double loom_float_eval_turns_f64(double input, const void* user_data) {
-  const loom_float_turns_kind_t kind =
-      *(const loom_float_turns_kind_t*)user_data;
-  return kind == LOOM_FLOAT_TURNS_SIN ? iree_math_sin_turns_f64(input)
-                                      : iree_math_cos_turns_f64(input);
-}
+static const struct {
+  // Binary32 mapping used for native and narrow float inputs.
+  loom_float_unary_f32_fn_t f32;
+  // Binary64 mapping used at native precision.
+  loom_float_unary_f64_fn_t f64;
+} kTurnsFunctions[] = {
+    [LOOM_FLOAT_TURNS_SIN] = {iree_math_sin_turns_f32_approx,
+                              iree_math_sin_turns_f64},
+    [LOOM_FLOAT_TURNS_COS] = {iree_math_cos_turns_f32_approx,
+                              iree_math_cos_turns_f64},
+    [LOOM_FLOAT_HALF_TURNS_SIN] = {iree_math_sinpi_f32, iree_math_sinpi_f64},
+    [LOOM_FLOAT_HALF_TURNS_COS] = {iree_math_cospi_f32, iree_math_cospi_f64},
+};
 
 void loom_value_facts_eval_float_turns(loom_scalar_type_t scalar_type,
                                        loom_float_turns_kind_t kind,
                                        const loom_value_facts_t* input,
                                        loom_value_facts_t* out_facts) {
-  if (kind != LOOM_FLOAT_TURNS_SIN && kind != LOOM_FLOAT_TURNS_COS) {
+  if ((unsigned)kind >= IREE_ARRAYSIZE(kTurnsFunctions)) {
     *out_facts = loom_value_facts_unknown();
     loom_value_facts_propagate_unary_distribution(*input, out_facts);
     return;
@@ -738,9 +738,9 @@ void loom_value_facts_eval_float_turns(loom_scalar_type_t scalar_type,
     loom_value_facts_propagate_unary_distribution(*input, out_facts);
     return;
   }
-  loom_value_facts_eval_float_unary_data(
-      scalar_type, input, loom_float_eval_turns_f32, loom_float_eval_turns_f64,
-      &kind, out_facts);
+  loom_value_facts_eval_float_unary(scalar_type, input,
+                                    kTurnsFunctions[kind].f32,
+                                    kTurnsFunctions[kind].f64, out_facts);
 }
 
 // Sign operations preserve the magnitude's class and exact destination

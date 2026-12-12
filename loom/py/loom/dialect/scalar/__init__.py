@@ -40,7 +40,7 @@ from loom.dialect.scalar.arithmetic import ALL_ARITHMETIC_OPS
 from loom.dialect.scalar.bitwise import ALL_BITWISE_OPS
 from loom.dialect.scalar.comparison import ALL_COMPARISON_OPS
 from loom.dialect.scalar.conversion import ALL_CONVERSION_OPS
-from loom.dialect.scalar.math import ALL_MATH_OPS
+from loom.dialect.scalar.math import ALL_MATH_OPS, scalar_cospif, scalar_sinpif
 
 if TYPE_CHECKING:
     from loom.dsl import Op, OpCategory
@@ -73,4 +73,9 @@ SCALAR_OP_CATEGORY_GROUPS: tuple[tuple[OpCategory, tuple[Op, ...]], ...] = (
     (SCALAR_ANALYSIS_CATEGORY, ALL_ANALYSIS_OPS),
 )
 
-ALL_SCALAR_OPS: tuple[Op, ...] = tuple(op for _, category_ops in SCALAR_OP_CATEGORY_GROUPS for op in category_ops)
+# Keep established operation kinds stable independently of documentation order.
+_APPENDED_OPS = (scalar_sinpif, scalar_cospif)
+ALL_SCALAR_OPS: tuple[Op, ...] = (
+    *(op for _, category_ops in SCALAR_OP_CATEGORY_GROUPS for op in category_ops if op not in _APPENDED_OPS),
+    *_APPENDED_OPS,
+)

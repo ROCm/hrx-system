@@ -11,6 +11,29 @@
 namespace iree::math::testing {
 namespace {
 
+// Odd subnormal payloads lose a bit if converted to whole turns first.
+// The largest consecutive integers still alternate the cosine sign.
+TEST_F(ElementaryTest, HalfTurnsPreservePhase) {
+  ExpectF32Mapping(iree_math_sinpi_f32, 1, 3);
+  ExpectF32Mapping(iree_math_sinpi_f32, 0x80000003, 0x80000009);
+  ExpectF32Mapping(iree_math_cospi_f32, 1, 0x3F800000);
+  ExpectF32Mapping(iree_math_sinpi_f32, 0xBF800000, 0x80000000);
+  ExpectF32Mapping(iree_math_cospi_f32, 0xBFC00000, 0);
+  ExpectF32Mapping(iree_math_cospi_f32, 0x4B000001, 0xBF800000);
+  ExpectF32Mapping(iree_math_cospi_f32, 0x4B800001, 0x3F800000);
+  ExpectF32Mapping(iree_math_sinpi_f32, 0xFF800000, 0x7FC00000);
+  ExpectF32Mapping(iree_math_cospi_f32, 0xFF800001, 0x7FC00000);
+  ExpectF64Mapping(iree_math_sinpi_f64, 1, 3);
+  ExpectF64Mapping(iree_math_sinpi_f64, 0x8000000000000003, 0x8000000000000009);
+  ExpectF64Mapping(iree_math_cospi_f64, 1, 0x3FF0000000000000);
+  ExpectF64Mapping(iree_math_sinpi_f64, 0xBFF0000000000000, 0x8000000000000000);
+  ExpectF64Mapping(iree_math_cospi_f64, 0xBFF8000000000000, 0);
+  ExpectF64Mapping(iree_math_cospi_f64, 0x4330000000000001, 0xBFF0000000000000);
+  ExpectF64Mapping(iree_math_cospi_f64, 0x4340000000000001, 0x3FF0000000000000);
+  ExpectF64Mapping(iree_math_sinpi_f64, 0xFFF0000000000000, 0x7FF8000000000000);
+  ExpectF64Mapping(iree_math_cospi_f64, 0xFFF0000000000001, 0x7FF8000000000000);
+}
+
 TEST_F(ElementaryTest, TurnsF32ApproxExceptionalValues) {
   for (uint32_t input_bits : {UINT32_C(0x7F800000), UINT32_C(0xFF800000),
                               UINT32_C(0x7F800001), UINT32_C(0xFFC01234)}) {

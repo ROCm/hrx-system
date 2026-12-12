@@ -57,8 +57,16 @@ LOOMCXX_HIP_UNARY(fabsf, absf)
 LOOMCXX_HIP_UNARY(erff, erff)
 #undef LOOMCXX_HIP_UNARY
 
-extern "C" float rsqrtf(float value);
-extern "C" double rsqrt(double value);
+extern "C" {
+float rsqrtf(float value);
+double rsqrt(double value);
+float sinpif(float half_turns);
+double sinpi(double half_turns);
+float cospif(float half_turns);
+double cospi(double half_turns);
+void sincospif(float half_turns, float* sine, float* cosine);
+void sincospi(double half_turns, double* sine, double* cosine);
+}
 
 [[loom::device, loom::inline]] static inline float fmaxf(float lhs, float rhs) {
   return loom::scalar::maxnumf(lhs, rhs);

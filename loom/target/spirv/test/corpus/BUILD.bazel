@@ -642,7 +642,9 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = {
     "numeric/float/scalar_float64.loom:@scalar_float64_special_values": "EXPECT/002",
     "numeric/float/selectors.loom:@selector_f32_values": "TARGET/003",
     "numeric/float/selectors.loom:@selector_f64_values": "TARGET/003",
-    # The ordinary turns recipe evaluates its first octant in Float64.
+    # Whole and half-turns evaluate their first octant in Float64.
+    "numeric/float/turns.loom:@half_turn_values_f32": "LOWERING/036",
+    "numeric/float/turns.loom:@half_turn_values_f64": "LOWERING/036",
     "numeric/float/turns.loom:@turn_values": "LOWERING/036",
     "numeric/float/turns.loom:@turn_values_f64": "LOWERING/036",
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_f16_values": "TARGET/003",

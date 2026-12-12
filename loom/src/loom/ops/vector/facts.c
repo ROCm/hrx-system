@@ -4303,21 +4303,19 @@ static iree_status_t loom_vector_turnsf_facts(
       op->instance_flags);
 }
 
-iree_status_t loom_vector_sinturnsf_facts(
-    loom_fact_context_t* context, const loom_module_t* module,
-    const loom_op_t* op, const loom_value_facts_t* operand_facts,
-    loom_value_facts_t* result_facts) {
-  return loom_vector_turnsf_facts(context, module, op, operand_facts,
-                                  result_facts, LOOM_FLOAT_TURNS_SIN);
-}
-
-iree_status_t loom_vector_costurnsf_facts(
-    loom_fact_context_t* context, const loom_module_t* module,
-    const loom_op_t* op, const loom_value_facts_t* operand_facts,
-    loom_value_facts_t* result_facts) {
-  return loom_vector_turnsf_facts(context, module, op, operand_facts,
-                                  result_facts, LOOM_FLOAT_TURNS_COS);
-}
+#define LOOM_VECTOR_PHASE_FACTS(name, kind)                             \
+  iree_status_t name(loom_fact_context_t* context,                      \
+                     const loom_module_t* module, const loom_op_t* op,  \
+                     const loom_value_facts_t* operand_facts,           \
+                     loom_value_facts_t* result_facts) {                \
+    return loom_vector_turnsf_facts(context, module, op, operand_facts, \
+                                    result_facts, kind);                \
+  }
+LOOM_VECTOR_PHASE_FACTS(loom_vector_sinturnsf_facts, LOOM_FLOAT_TURNS_SIN)
+LOOM_VECTOR_PHASE_FACTS(loom_vector_costurnsf_facts, LOOM_FLOAT_TURNS_COS)
+LOOM_VECTOR_PHASE_FACTS(loom_vector_sinpif_facts, LOOM_FLOAT_HALF_TURNS_SIN)
+LOOM_VECTOR_PHASE_FACTS(loom_vector_cospif_facts, LOOM_FLOAT_HALF_TURNS_COS)
+#undef LOOM_VECTOR_PHASE_FACTS
 
 LOOM_VECTOR_FLOAT_UNARY_FACTS(loom_vector_tanf_facts, iree_math_tan_f32,
                               iree_math_tan_f64)

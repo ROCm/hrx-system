@@ -129,6 +129,8 @@ extern const loom_op_vtable_t loom_scalar_bitfield_extracts_vtable;
 extern const loom_op_vtable_t loom_scalar_assume_vtable;
 extern const loom_op_vtable_t loom_scalar_constexpr_vtable;
 extern const loom_op_vtable_t loom_scalar_duplicate_vtable;
+extern const loom_op_vtable_t loom_scalar_sinpif_vtable;
+extern const loom_op_vtable_t loom_scalar_cospif_vtable;
 
 #ifdef __cplusplus
 }  // extern "C"

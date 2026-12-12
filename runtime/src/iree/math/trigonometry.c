@@ -35,7 +35,7 @@
 
 // This adaptation shares the original sinpi/cospi table, removes errno and
 // floating-environment side effects, canonicalizes nonfinite results, and
-// accepts turns at its public boundary. CORE-MATH revision:
+// accepts whole and half-turn phase units. CORE-MATH revision:
 // e0a3599597503f2af90311c82e2ca92dc06c789a.
 
 // Coefficients evaluate sine and cosine of the fixed-point residual used by
@@ -268,8 +268,8 @@ static float iree_math_cospi_f32_finite(float value) {
     return 1.0f + (-value) * value;
   }
 
-  // Large values have no residual beyond an exact table entry. Values at
-  // least 2^23 are integral binary32 values and therefore return one.
+  // Large values are exact table entries. Beyond 2^24 every representable
+  // integer is even and its cosine is one.
   if (IREE_UNLIKELY(table_shift > 31)) {
     if (IREE_UNLIKELY(table_shift > 63)) {
       return 1.0f;
@@ -306,6 +306,22 @@ static float iree_math_cospi_f32_finite(float value) {
   const double table_cosine = iree_math_turns_sine_table[sine_index];
   return (float)(table_sine + table_sine * residual_squared * residual_cosine -
                  table_cosine * residual * residual_sine);
+}
+
+IREE_API_EXPORT float iree_math_sinpi_f32(float half_turns) {
+  if (IREE_UNLIKELY((iree_math_f32_to_bits(half_turns) &
+                     IREE_MATH_F32_MAGNITUDE_MASK) >= IREE_MATH_F32_INFINITY)) {
+    return iree_math_f32_canonical_nan();
+  }
+  return iree_math_sinpi_f32_finite(half_turns);
+}
+
+IREE_API_EXPORT float iree_math_cospi_f32(float half_turns) {
+  if (IREE_UNLIKELY((iree_math_f32_to_bits(half_turns) &
+                     IREE_MATH_F32_MAGNITUDE_MASK) >= IREE_MATH_F32_INFINITY)) {
+    return iree_math_f32_canonical_nan();
+  }
+  return iree_math_cospi_f32_finite(half_turns);
 }
 
 IREE_API_EXPORT float iree_math_sin_turns_f32_approx(float turns) {
@@ -874,18 +890,10 @@ static void iree_math_turns_angle_f64(double residual, double angle[2]) {
   angle[1] = (high - angle[0]) + low;
 }
 
-IREE_API_EXPORT double iree_math_sin_turns_f64(double turns) {
-  const uint64_t bits = iree_math_f64_to_bits(turns);
-  const uint64_t magnitude_bits = bits & IREE_MATH_F64_MAGNITUDE_MASK;
-  if (IREE_UNLIKELY(magnitude_bits >= IREE_MATH_F64_INFINITY)) {
-    return iree_math_f64_canonical_nan();
-  }
-  if (magnitude_bits >= UINT64_C(0x4320000000000000) || magnitude_bits == 0) {
-    return iree_math_f64_from_bits(bits & IREE_MATH_F64_SIGN_BIT);
-  }
-  double magnitude = iree_math_f64_from_bits(magnitude_bits) * 2.0;
+// Finite magnitudes below 2^52 retain fractional half-turns.
+static double iree_math_sinpi_f64_fractional(uint64_t bits, double magnitude) {
   if (magnitude < 0x1p-29) {
-    // Scaling keeps the split products normal even for subnormal turns.
+    // Scaling keeps the split products normal even for subnormal half-turns.
     const double high =
         iree_math_f64_from_bits(iree_math_f64_to_bits(magnitude) &
                                 UINT64_C(0xFFFFFFFF00000000)) *
@@ -919,19 +927,7 @@ IREE_API_EXPORT double iree_math_sin_turns_f64(double turns) {
   return ((bits >> 63) ^ (integer & 1)) ? -result : result;
 }
 
-IREE_API_EXPORT double iree_math_cos_turns_f64(double turns) {
-  const uint64_t magnitude_bits =
-      iree_math_f64_to_bits(turns) & IREE_MATH_F64_MAGNITUDE_MASK;
-  if (IREE_UNLIKELY(magnitude_bits >= IREE_MATH_F64_INFINITY)) {
-    return iree_math_f64_canonical_nan();
-  }
-  if (magnitude_bits >= UINT64_C(0x4330000000000000)) {
-    return 1.0;
-  }
-  if (magnitude_bits >= UINT64_C(0x4320000000000000)) {
-    return magnitude_bits & 1 ? -1.0 : 1.0;
-  }
-  double magnitude = iree_math_f64_from_bits(magnitude_bits) * 2.0;
+static double iree_math_cospi_f64_fractional(double magnitude) {
   if (magnitude < 0x1p-29) {
     return 1.0;
   }
@@ -955,4 +951,56 @@ IREE_API_EXPORT double iree_math_cos_turns_f64(double turns) {
     result = iree_math_sine_kernel_f64(angle[0], angle[1], true);
   }
   return ((integer & 1) ^ (magnitude >= 0.5)) ? -result : result;
+}
+
+// At integral_limit the spacing is one half-turn. The next binade contains
+// only even half-turns. Classifying before scaling also avoids overflow when
+// converting the largest finite whole-turn inputs.
+static double iree_math_sin_dyadic_f64(double phase, uint64_t integral_limit,
+                                       double half_turns_per_unit) {
+  const uint64_t bits = iree_math_f64_to_bits(phase);
+  const uint64_t magnitude = bits & IREE_MATH_F64_MAGNITUDE_MASK;
+  if (IREE_UNLIKELY(magnitude >= IREE_MATH_F64_INFINITY)) {
+    return iree_math_f64_canonical_nan();
+  }
+  if (magnitude >= integral_limit || magnitude == 0) {
+    return iree_math_f64_from_bits(bits & IREE_MATH_F64_SIGN_BIT);
+  }
+  return iree_math_sinpi_f64_fractional(
+      bits, iree_math_f64_from_bits(magnitude) * half_turns_per_unit);
+}
+
+static double iree_math_cos_dyadic_f64(double phase, uint64_t integral_limit,
+                                       double half_turns_per_unit) {
+  const uint64_t magnitude =
+      iree_math_f64_to_bits(phase) & IREE_MATH_F64_MAGNITUDE_MASK;
+  if (IREE_UNLIKELY(magnitude >= IREE_MATH_F64_INFINITY)) {
+    return iree_math_f64_canonical_nan();
+  }
+  if (magnitude >= integral_limit) {
+    return magnitude < integral_limit + UINT64_C(0x0010000000000000) &&
+                   (magnitude & 1)
+               ? -1.0
+               : 1.0;
+  }
+  return iree_math_cospi_f64_fractional(iree_math_f64_from_bits(magnitude) *
+                                        half_turns_per_unit);
+}
+
+IREE_API_EXPORT double iree_math_sinpi_f64(double half_turns) {
+  return iree_math_sin_dyadic_f64(half_turns, UINT64_C(0x4330000000000000),
+                                  1.0);
+}
+
+IREE_API_EXPORT double iree_math_cospi_f64(double half_turns) {
+  return iree_math_cos_dyadic_f64(half_turns, UINT64_C(0x4330000000000000),
+                                  1.0);
+}
+
+IREE_API_EXPORT double iree_math_sin_turns_f64(double turns) {
+  return iree_math_sin_dyadic_f64(turns, UINT64_C(0x4320000000000000), 2.0);
+}
+
+IREE_API_EXPORT double iree_math_cos_turns_f64(double turns) {
+  return iree_math_cos_dyadic_f64(turns, UINT64_C(0x4320000000000000), 2.0);
 }

@@ -14,15 +14,15 @@ low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @scalar_contract(
 
 // ====
 
-func.def @scalar_swapped(%a: f32, %b: f32, %c: f32) -> (f32) {
-  %product = scalar.mulf<contract> %a, %b : f32
-  %result = scalar.addf<contract> %c, %product : f32
-  func.return %result : f32
+func.def @scalar_swapped(%a: f64, %b: f64, %c: f64) -> (f64) {
+  %product = scalar.mulf<contract> %a, %b : f64
+  %result = scalar.addf<contract> %c, %product : f64
+  func.return %result : f64
 }
 
 // ----
-low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @scalar_swapped(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %result = v_fma_f32 %a, %b, %c
+low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @scalar_swapped(%a: reg<amdgpu.vgpr x2>, %b: reg<amdgpu.vgpr x2>, %c: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
+  %result = v_fma_f64 %a, %b, %c
   return %result
 }
 
@@ -215,5 +215,28 @@ low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @vector16_contrac
   %73 = slice %c[15] : reg<amdgpu.vgpr x16> -> reg<amdgpu.vgpr>
   %74 = v_fma_f32 %71, %72, %73
   %result = concat(%14, %18, %22, %26, %30, %34, %38, %42, %46, %50, %54, %58, %62, %66, %70, %74) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x16>
+  return %result
+}
+
+// ====
+// RUN: emit source-low target=amdgpu:gfx90a output=low
+
+func.def @double_lanes(%a: vector<2xf64>, %b: vector<2xf64>, %c: vector<2xf64>) -> (vector<2xf64>) {
+  %product = vector.mulf<contract> %a, %b : vector<2xf64>
+  %result = vector.addf<contract> %product, %c : vector<2xf64>
+  func.return %result : vector<2xf64>
+}
+
+// ----
+low.func.def target<amdgpu.cdna2.core> abi(hal_kernel) @double_lanes(%a: reg<amdgpu.vgpr x4>, %b: reg<amdgpu.vgpr x4>, %c: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>) asm {
+  %20 = slice %a[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %21 = slice %b[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %22 = slice %c[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %23 = v_fma_f64 %20, %21, %22
+  %24 = slice %a[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %25 = slice %b[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %26 = slice %c[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %27 = v_fma_f64 %24, %25, %26
+  %result = concat(%23, %27) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
   return %result
 }

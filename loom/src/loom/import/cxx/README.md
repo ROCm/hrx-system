@@ -207,6 +207,8 @@ The float and double families include `acos`, `acosh`, `asin`, `asinh`, `atan`, 
 
 The HIP device declarations `float rsqrtf(float)` and `double rsqrt(double)` both import as `scalar.rsqrtf`. Ordinary reciprocal square root rounds once at the square root and again at the reciprocal. A calling scope with `[[loom::fastmath("afn")]]` permits the target's native estimate.
 
+The HIP `sinpi`, `cospi`, and `sincospi` families take a phase in half-turns. For example, `sinpi(0.5)` is exactly one and `cospi(1.5)` is positive zero. The importer keeps the phase in its original units. The paired functions write sine and then cosine through their output pointers and inherit the same math permissions as separate calls. The float forms are `sinpif`, `cospif`, and `sincospif`.
+
 Library recognition requires a bodyless C-linkage declaration with the library function's exact signature. A source definition or explicit `loom::import`/`loom::symbol` binding keeps its authored meaning, as do C++ overloads and nonstandard signatures. Once recognized, a call becomes a Loom operation and does not require a linked C math library.
 
 Calls use the same operation semantics and floating-point permissions as the corresponding `loom::scalar` functions. They do not maintain `errno` or a host floating-point environment. Recognized unsupported math receives a source diagnostic naming the function; runtime long-double math is rejected instead of narrowed. Exported C++ uses the explicit scalar projections, including `loom::scalar::absi` for integer absolute value and `loom::scalar::frexpf` plus an explicit exponent store.

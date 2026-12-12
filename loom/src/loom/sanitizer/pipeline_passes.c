@@ -1302,6 +1302,8 @@ static uint8_t loom_sanitizer_scalar_fastmath_flags(const loom_op_t* op) {
     case LOOM_OP_SCALAR_COSF:
     case LOOM_OP_SCALAR_SINTURNSF:
     case LOOM_OP_SCALAR_COSTURNSF:
+    case LOOM_OP_SCALAR_SINPIF:
+    case LOOM_OP_SCALAR_COSPIF:
     case LOOM_OP_SCALAR_TANF:
     case LOOM_OP_SCALAR_ASINF:
     case LOOM_OP_SCALAR_ACOSF:
