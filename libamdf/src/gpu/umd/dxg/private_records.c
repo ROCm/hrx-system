@@ -19,6 +19,11 @@
 //   https://github.com/ROCm/rocm-systems/blob/develop/projects/rocr-runtime/libhsakmt/src/topology.c
 // - the open Linux KFD policy and DXG queue use documented by:
 //   https://github.com/ROCm/rocm-systems/pull/10573
+// - WKMI's separate AQL-preferred and PM4 compute scheduler contracts at
+//   rocm-systems commit b130264aa548540f4e55222ad9d09bc3c04b09be:
+//   https://github.com/ROCm/rocm-systems/blob/b130264aa548540f4e55222ad9d09bc3c04b09be/shared/amdgpu-windows-interop/wkmi/wkmi.h
+// - ROCr's correction requiring PM4 submission on COMPUTE0:
+//   https://github.com/ROCm/rocm-systems/pull/11068
 // - the public PAL scratch limits for GFX9 through GFX12 at commit
 //   c5e800072a32f68b6ccc4422936d96167c6e0728:
 //   https://github.com/GPUOpen-Drivers/pal/blob/c5e800072a32f68b6ccc4422936d96167c6e0728/src/core/hw/gfxip/gfx9/gfx9Chip.h
@@ -35,6 +40,8 @@ enum {
   AMDF_DXG_PRIVATE_BASE_ADAPTER_BYTE_LENGTH = 0x260,
   AMDF_DXG_PRIVATE_EXTENDED_ADAPTER_BYTE_LENGTH = 0x3A00,
   AMDF_DXG_PRIVATE_CHAIN_CHECKSUM_OFFSET = 0x8AC,
+  AMDF_DXG_PRIVATE_NATIVE_QUEUE_RECORD_AQL = 1u << 2,
+  AMDF_DXG_PRIVATE_NATIVE_QUEUE_RECORD_SDMA = 1u << 5,
 };
 
 static uint16_t amdf_dxg_private_load_u16(const void* data) {
@@ -239,7 +246,8 @@ static bool amdf_dxg_private_decode_gfxip(const uint8_t* extended_record,
 }
 
 static int32_t amdf_dxg_private_find_scheduler_ordinal(
-    const uint8_t* scheduler_ids, uint8_t scheduler_id) {
+    const amdf_dxg_private_scheduler_id_t* scheduler_ids,
+    amdf_dxg_private_scheduler_id_t scheduler_id) {
   for (uint32_t i = 0; i < AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT; ++i) {
     if (scheduler_ids[i] == scheduler_id) {
       return (int32_t)i;
@@ -249,14 +257,25 @@ static int32_t amdf_dxg_private_find_scheduler_ordinal(
 }
 
 static uint64_t amdf_dxg_private_hardware_scheduling_mask(
-    const uint8_t* extended_record, const uint8_t* scheduler_ids) {
+    const uint8_t* extended_record,
+    const amdf_dxg_private_scheduler_id_t* scheduler_ids) {
   if ((extended_record[0x2E03] & 1u) == 0) {
     return 0;
   }
 
   uint64_t represented_nodes = 0;
-  static const uint8_t scheduler_ids_with_hws[] = {0, 5, 4, 7};
-  for (size_t i = 0; i < sizeof(scheduler_ids_with_hws); ++i) {
+  // The private HWS mask classifies the graphics and immutable PM4/SDMA
+  // schedulers. COMPUTE1 is a native-AQL scheduler and is intentionally not a
+  // substitute for the COMPUTE0 PM4 scheduler.
+  static const amdf_dxg_private_scheduler_id_t scheduler_ids_with_hws[] = {
+      AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS,
+      AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+      AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0,
+      AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1,
+  };
+  for (size_t i = 0;
+       i < sizeof(scheduler_ids_with_hws) / sizeof(scheduler_ids_with_hws[0]);
+       ++i) {
     const int32_t ordinal = amdf_dxg_private_find_scheduler_ordinal(
         scheduler_ids, scheduler_ids_with_hws[i]);
     if (ordinal >= 0) {
@@ -351,12 +370,15 @@ static amdf_dxg_private_result_t amdf_dxg_private_decode_adapter(
   info.user_queue_byte_length =
       amdf_dxg_private_load_u32(extended_record + 0x30E8);
   const uint32_t native_queue_bits = extended_record[0x35C0];
-  info.pm4_scheduler_id = (native_queue_bits & 0x14u) == 0x14u ? 6u : 5u;
+  // Record bit 4 refines native AQL placement to COMPUTE1. PM4 has its own
+  // fixed COMPUTE0 scheduler contract and must not inherit that preference.
   info.native_queue_flags =
-      ((native_queue_bits & (1u << 2)) != 0 ? AMDF_DXG_PRIVATE_NATIVE_QUEUE_AQL
-                                            : 0) |
-      ((native_queue_bits & (1u << 5)) != 0 ? AMDF_DXG_PRIVATE_NATIVE_QUEUE_SDMA
-                                            : 0);
+      ((native_queue_bits & AMDF_DXG_PRIVATE_NATIVE_QUEUE_RECORD_AQL) != 0
+           ? AMDF_DXG_PRIVATE_NATIVE_QUEUE_AQL
+           : 0) |
+      ((native_queue_bits & AMDF_DXG_PRIVATE_NATIVE_QUEUE_RECORD_SDMA) != 0
+           ? AMDF_DXG_PRIVATE_NATIVE_QUEUE_SDMA
+           : 0);
   info.invisible_local_heap_byte_length =
       amdf_dxg_private_load_u64(extended_record + 0xA38);
   memcpy(info.scheduler_ids, extended_record + 0x89C,
@@ -369,7 +391,8 @@ static amdf_dxg_private_result_t amdf_dxg_private_decode_adapter(
 }
 
 static bool amdf_dxg_private_try_make_queue_profile(
-    const amdf_dxg_private_adapter_info_t* info, uint8_t scheduler_id,
+    const amdf_dxg_private_adapter_info_t* info,
+    amdf_dxg_private_scheduler_id_t scheduler_id,
     bool require_hardware_scheduling,
     amdf_dxg_private_queue_profile_t* out_profile) {
   uint32_t node_ordinal = 0;
@@ -400,13 +423,14 @@ void amdf_dxg_private_initialize_queue_profiles(
     amdf_dxg_private_queue_profile_t* out_sdma_profile) {
   memset(out_pm4_profile, 0, sizeof(*out_pm4_profile));
   memset(out_sdma_profile, 0, sizeof(*out_sdma_profile));
-  amdf_dxg_private_try_make_queue_profile(info, info->pm4_scheduler_id,
-                                          /*require_hardware_scheduling=*/true,
-                                          out_pm4_profile);
+  amdf_dxg_private_try_make_queue_profile(
+      info, AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+      /*require_hardware_scheduling=*/true, out_pm4_profile);
 
   for (uint32_t i = 0; i < AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT; ++i) {
-    const uint8_t scheduler_id = info->scheduler_ids[i];
-    if ((scheduler_id == 4 || scheduler_id == 7) &&
+    const amdf_dxg_private_scheduler_id_t scheduler_id = info->scheduler_ids[i];
+    if ((scheduler_id == AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0 ||
+         scheduler_id == AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1) &&
         amdf_dxg_private_try_make_queue_profile(
             info, scheduler_id, /*require_hardware_scheduling=*/true,
             out_sdma_profile)) {
@@ -419,8 +443,9 @@ void amdf_dxg_private_initialize_queue_profiles(
     return;
   }
   for (uint32_t i = 0; i < AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT; ++i) {
-    const uint8_t scheduler_id = info->scheduler_ids[i];
-    if ((scheduler_id == 4 || scheduler_id == 7) &&
+    const amdf_dxg_private_scheduler_id_t scheduler_id = info->scheduler_ids[i];
+    if ((scheduler_id == AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0 ||
+         scheduler_id == AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1) &&
         amdf_dxg_private_try_make_queue_profile(
             info, scheduler_id, /*require_hardware_scheduling=*/false,
             out_sdma_profile)) {

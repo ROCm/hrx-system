@@ -379,33 +379,63 @@ TEST(PrivateRecordsTest, InitializesHardwareAndSoftwareSubmissionsExactly) {
   }
 }
 
-TEST(PrivateRecordsTest, DerivesComputeAndHardwareSdmaQueueProfiles) {
-  amdf_dxg_private_adapter_info_t info = {.pm4_scheduler_id = 6};
-  info.scheduler_ids[0] = 4;
-  info.scheduler_ids[1] = 5;
-  info.scheduler_ids[2] = 6;
-  info.scheduler_ids[3] = 7;
-  info.hardware_scheduling_node_mask = (1u << 2) | (1u << 3);
+TEST(PrivateRecordsTest, RequiresHardwareScheduledCompute0ForPm4Profile) {
+  struct TestCase {
+    const char* name;
+    std::array<amdf_dxg_private_scheduler_id_t, 2> scheduler_ids;
+    uint64_t hardware_scheduling_node_mask;
+    bool expected_supported;
+  };
+  const TestCase test_cases[] = {
+      {"compute0_hardware_scheduled",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1},
+       UINT64_C(1) << 0,
+       true},
+      {"only_compute1_hardware_scheduled",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1},
+       UINT64_C(1) << 1,
+       false},
+      {"compute0_absent",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1, UINT8_MAX},
+       UINT64_C(1) << 0,
+       false},
+      {"compute0_software_scheduled",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0, UINT8_MAX},
+       0,
+       false},
+  };
+  for (const TestCase& test_case : test_cases) {
+    SCOPED_TRACE(test_case.name);
+    amdf_dxg_private_adapter_info_t info = {};
+    std::memset(info.scheduler_ids, UINT8_MAX, sizeof(info.scheduler_ids));
+    std::memcpy(info.scheduler_ids, test_case.scheduler_ids.data(),
+                test_case.scheduler_ids.size());
+    info.hardware_scheduling_node_mask =
+        test_case.hardware_scheduling_node_mask;
 
-  amdf_dxg_private_queue_profile_t pm4_profile = {};
-  amdf_dxg_private_queue_profile_t sdma_profile = {};
-  amdf_dxg_private_initialize_queue_profiles(&info, &pm4_profile,
-                                             &sdma_profile);
-  EXPECT_TRUE(pm4_profile.is_supported);
-  EXPECT_EQ(pm4_profile.scheduler_id, 6u);
-  EXPECT_EQ(pm4_profile.node_ordinal, 2u);
-  EXPECT_TRUE(pm4_profile.uses_hardware_scheduling);
-  EXPECT_TRUE(sdma_profile.is_supported);
-  EXPECT_EQ(sdma_profile.scheduler_id, 7u);
-  EXPECT_EQ(sdma_profile.node_ordinal, 3u);
-  EXPECT_TRUE(sdma_profile.uses_hardware_scheduling);
+    amdf_dxg_private_queue_profile_t pm4_profile = {};
+    amdf_dxg_private_queue_profile_t sdma_profile = {};
+    amdf_dxg_private_initialize_queue_profiles(&info, &pm4_profile,
+                                               &sdma_profile);
+    EXPECT_EQ(pm4_profile.is_supported != 0, test_case.expected_supported);
+    if (test_case.expected_supported) {
+      EXPECT_EQ(pm4_profile.scheduler_id,
+                AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0);
+      EXPECT_EQ(pm4_profile.node_ordinal, 0u);
+      EXPECT_TRUE(pm4_profile.uses_hardware_scheduling);
+    }
+  }
 }
 
-TEST(PrivateRecordsTest, AllowsSoftwareSdmaOnlyWithoutPersistentUserQueues) {
-  amdf_dxg_private_adapter_info_t info = {.pm4_scheduler_id = 5};
-  info.scheduler_ids[0] = 5;
-  info.scheduler_ids[1] = 4;
-  info.hardware_scheduling_node_mask = 1u << 0;
+TEST(PrivateRecordsTest, PrefersHardwareSdmaAndBoundsSoftwareFallback) {
+  amdf_dxg_private_adapter_info_t info = {};
+  std::memset(info.scheduler_ids, UINT8_MAX, sizeof(info.scheduler_ids));
+  info.scheduler_ids[0] = AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0;
+  info.scheduler_ids[1] = AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0;
+  info.scheduler_ids[2] = AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1;
+  info.hardware_scheduling_node_mask = (UINT64_C(1) << 0) | (UINT64_C(1) << 2);
 
   amdf_dxg_private_queue_profile_t pm4_profile = {};
   amdf_dxg_private_queue_profile_t sdma_profile = {};
@@ -413,7 +443,16 @@ TEST(PrivateRecordsTest, AllowsSoftwareSdmaOnlyWithoutPersistentUserQueues) {
                                              &sdma_profile);
   EXPECT_TRUE(pm4_profile.is_supported);
   EXPECT_TRUE(sdma_profile.is_supported);
-  EXPECT_EQ(sdma_profile.scheduler_id, 4u);
+  EXPECT_EQ(sdma_profile.scheduler_id, AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1);
+  EXPECT_EQ(sdma_profile.node_ordinal, 2u);
+  EXPECT_TRUE(sdma_profile.uses_hardware_scheduling);
+
+  info.hardware_scheduling_node_mask = UINT64_C(1) << 0;
+  amdf_dxg_private_initialize_queue_profiles(&info, &pm4_profile,
+                                             &sdma_profile);
+  EXPECT_TRUE(sdma_profile.is_supported);
+  EXPECT_EQ(sdma_profile.scheduler_id, AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0);
+  EXPECT_EQ(sdma_profile.node_ordinal, 1u);
   EXPECT_FALSE(sdma_profile.uses_hardware_scheduling);
 
   info.user_queue_byte_length = 4096;
@@ -423,19 +462,19 @@ TEST(PrivateRecordsTest, AllowsSoftwareSdmaOnlyWithoutPersistentUserQueues) {
   EXPECT_FALSE(sdma_profile.is_supported);
 }
 
-TEST(PrivateRecordsTest, DoesNotSubstituteAnUnrelatedComputeScheduler) {
-  amdf_dxg_private_adapter_info_t info = {.pm4_scheduler_id = 5};
-  info.scheduler_ids[0] = 0;
-  info.hardware_scheduling_node_mask = 1;
-  amdf_dxg_private_queue_profile_t pm4_profile = {};
-  amdf_dxg_private_queue_profile_t sdma_profile = {};
-  amdf_dxg_private_initialize_queue_profiles(&info, &pm4_profile,
-                                             &sdma_profile);
-  EXPECT_FALSE(pm4_profile.is_supported);
-}
-
 struct FakePrivateQuery {
+  FakePrivateQuery() {
+    scheduler_ids.fill(UINT8_MAX);
+    scheduler_ids[0] = AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS;
+    scheduler_ids[1] = AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0;
+    scheduler_ids[2] = AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0;
+    scheduler_ids[3] = AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1;
+  }
+
   std::array<uint32_t, 4> byte_lengths = {};
+  std::array<amdf_dxg_private_scheduler_id_t,
+             AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT>
+      scheduler_ids;
   uint32_t call_count = 0;
   uint32_t failure_call = UINT32_MAX;
   uint32_t failure_status = 0;
@@ -445,7 +484,11 @@ struct FakePrivateQuery {
   uint32_t encoded_gfxip = 0x000B0500;
   uint16_t vendor_id = 0x1002;
   uint8_t native_queue_bits = (1u << 2) | (1u << 5);
+  uint64_t hardware_scheduling_node_mask =
+      (UINT64_C(1) << 1) | (UINT64_C(1) << 2);
+  uint32_t user_queue_byte_length = 0;
   bool supports_wddm2 = true;
+  bool hardware_scheduling_enabled = true;
   bool corrupt_checksum = false;
   bool valid_compute_unit_mask = true;
   bool include_last_compute_unit_mask = false;
@@ -486,19 +529,17 @@ void FillExtendedRecord(uint8_t* record, const FakePrivateQuery& fake) {
   Store32(record, 0xC68, 2);
   Store32(record, 0xC6C, 3);
   Store64(record, 0xA38, 0x12345000);
+  Store32(record, 0x30E8, fake.user_queue_byte_length);
   Store16(record, 0xD04, 0x000F);
   Store16(record, 0xD06, 0x0003);
   if (fake.include_last_compute_unit_mask) {
     Store16(record, 0xD08, 1);
   }
-  std::memset(record + 0x89C, 0xFF, AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT);
-  record[0x89C] = 0;
-  record[0x89D] = 4;
-  record[0x89E] = 5;
-  record[0x89F] = 7;
-  record[0x2E03] = 1;
+  std::memcpy(record + 0x89C, fake.scheduler_ids.data(),
+              fake.scheduler_ids.size());
+  record[0x2E03] = fake.hardware_scheduling_enabled ? 1 : 0;
   record[0x35C0] = fake.native_queue_bits;
-  Store64(record, 0x35C4, (UINT64_C(1) << 1) | (UINT64_C(1) << 2));
+  Store64(record, 0x35C4, fake.hardware_scheduling_node_mask);
 }
 
 uint32_t FakeQuery(void* context, uint32_t adapter_handle, void* buffer,
@@ -583,7 +624,6 @@ TEST(PrivateRecordsTest, QueriesSelectedPhysicalAdapterExactly) {
   EXPECT_EQ(info.supports_firmware_state_shadowing, 1u);
   EXPECT_EQ(info.supports_platform_atomics, 1u);
   EXPECT_EQ(info.user_queue_byte_length, 0u);
-  EXPECT_EQ(info.pm4_scheduler_id, 5u);
   EXPECT_EQ(info.native_queue_flags, AMDF_DXG_PRIVATE_NATIVE_QUEUE_AQL |
                                          AMDF_DXG_PRIVATE_NATIVE_QUEUE_SDMA);
   EXPECT_EQ(info.invisible_local_heap_byte_length, 0x12345000u);
@@ -645,16 +685,156 @@ TEST(PrivateRecordsTest, PreservesSingleAdapterQueryFailureAndOutput) {
   EXPECT_EQ(std::memcmp(&info, &original, sizeof(info)), 0);
 }
 
-TEST(PrivateRecordsTest, DecodesDriverSelectedComputeScheduler) {
-  AdapterQueryFixture fixture;
-  fixture.fake.native_queue_bits = (1u << 2) | (1u << 4);
-  amdf_dxg_private_adapter_info_t info = {};
-  uint32_t native_status = UINT32_MAX;
-  ASSERT_EQ(amdf_dxg_private_query_linked_adapter(&fixture.query, &info,
-                                                  &native_status),
-            AMDF_DXG_PRIVATE_RESULT_SUCCESS);
-  EXPECT_EQ(info.pm4_scheduler_id, 6u);
-  EXPECT_EQ(info.native_queue_flags, AMDF_DXG_PRIVATE_NATIVE_QUEUE_AQL);
+TEST(PrivateRecordsTest, NativeQueueFactsDoNotRedirectPm4FromCompute0) {
+  for (uint32_t native_queue_flags = 0; native_queue_flags < 8;
+       ++native_queue_flags) {
+    const uint8_t native_queue_bits =
+        ((native_queue_flags & 1u) != 0 ? 1u << 2 : 0) |
+        ((native_queue_flags & 2u) != 0 ? 1u << 4 : 0) |
+        ((native_queue_flags & 4u) != 0 ? 1u << 5 : 0);
+    SCOPED_TRACE(native_queue_flags);
+    AdapterQueryFixture fixture;
+    fixture.fake.native_queue_bits = native_queue_bits;
+    fixture.fake.scheduler_ids[3] = AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1;
+    fixture.fake.scheduler_ids[4] = AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1;
+    fixture.fake.hardware_scheduling_node_mask =
+        (UINT64_C(1) << 1) | (UINT64_C(1) << 2) | (UINT64_C(1) << 3) |
+        (UINT64_C(1) << 4);
+    amdf_dxg_private_adapter_info_t info = {};
+    uint32_t native_status = UINT32_MAX;
+    ASSERT_EQ(amdf_dxg_private_query_linked_adapter(&fixture.query, &info,
+                                                    &native_status),
+              AMDF_DXG_PRIVATE_RESULT_SUCCESS);
+    EXPECT_EQ(info.native_queue_flags,
+              ((native_queue_bits & (1u << 2)) != 0
+                   ? AMDF_DXG_PRIVATE_NATIVE_QUEUE_AQL
+                   : 0) |
+                  ((native_queue_bits & (1u << 5)) != 0
+                       ? AMDF_DXG_PRIVATE_NATIVE_QUEUE_SDMA
+                       : 0));
+    EXPECT_EQ(info.hardware_scheduling_node_mask,
+              (UINT64_C(1) << 1) | (UINT64_C(1) << 2) | (UINT64_C(1) << 4));
+
+    amdf_dxg_private_queue_profile_t pm4_profile = {};
+    amdf_dxg_private_queue_profile_t sdma_profile = {};
+    amdf_dxg_private_initialize_queue_profiles(&info, &pm4_profile,
+                                               &sdma_profile);
+    ASSERT_TRUE(pm4_profile.is_supported);
+    EXPECT_EQ(pm4_profile.scheduler_id, AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0);
+    EXPECT_EQ(pm4_profile.node_ordinal, 2u);
+    EXPECT_TRUE(pm4_profile.uses_hardware_scheduling);
+  }
+}
+
+TEST(PrivateRecordsTest, RawSchedulerRecordsPreserveUnsupportedProfiles) {
+  struct TestCase {
+    const char* name;
+    std::array<amdf_dxg_private_scheduler_id_t, 5> scheduler_ids;
+    uint64_t hardware_scheduling_node_mask;
+    uint32_t user_queue_byte_length;
+    bool hardware_scheduling_enabled;
+    bool expected_pm4;
+    bool expected_sdma;
+    bool expected_sdma_hardware_scheduling;
+  };
+  const TestCase test_cases[] = {
+      {"all_hardware_scheduled",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1},
+       (UINT64_C(1) << 1) | (UINT64_C(1) << 2) | (UINT64_C(1) << 3) |
+           (UINT64_C(1) << 4),
+       0,
+       true,
+       true,
+       true,
+       true},
+      {"only_compute1_hardware_scheduled",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1},
+       UINT64_C(1) << 2,
+       4096,
+       true,
+       false,
+       false,
+       false},
+      {"compute0_absent",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1, UINT8_MAX},
+       (UINT64_C(1) << 1) | (UINT64_C(1) << 2),
+       0,
+       true,
+       false,
+       true,
+       true},
+      {"hardware_scheduling_disabled",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1, UINT8_MAX},
+       (UINT64_C(1) << 1) | (UINT64_C(1) << 2),
+       0,
+       false,
+       false,
+       true,
+       false},
+      {"persistent_user_sdma_without_hws",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1, UINT8_MAX},
+       UINT64_C(1) << 1,
+       4096,
+       true,
+       true,
+       false,
+       false},
+      {"no_sdma_scheduler",
+       {AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
+        AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1, UINT8_MAX, UINT8_MAX},
+       (UINT64_C(1) << 1) | (UINT64_C(1) << 2),
+       0,
+       true,
+       true,
+       false,
+       false},
+  };
+  for (const TestCase& test_case : test_cases) {
+    SCOPED_TRACE(test_case.name);
+    AdapterQueryFixture fixture;
+    fixture.fake.scheduler_ids.fill(UINT8_MAX);
+    std::memcpy(fixture.fake.scheduler_ids.data(),
+                test_case.scheduler_ids.data(), test_case.scheduler_ids.size());
+    fixture.fake.hardware_scheduling_node_mask =
+        test_case.hardware_scheduling_node_mask;
+    fixture.fake.user_queue_byte_length = test_case.user_queue_byte_length;
+    fixture.fake.hardware_scheduling_enabled =
+        test_case.hardware_scheduling_enabled;
+    amdf_dxg_private_adapter_info_t info = {};
+    uint32_t native_status = UINT32_MAX;
+    ASSERT_EQ(amdf_dxg_private_query_linked_adapter(&fixture.query, &info,
+                                                    &native_status),
+              AMDF_DXG_PRIVATE_RESULT_SUCCESS);
+
+    amdf_dxg_private_queue_profile_t pm4_profile = {};
+    amdf_dxg_private_queue_profile_t sdma_profile = {};
+    amdf_dxg_private_initialize_queue_profiles(&info, &pm4_profile,
+                                               &sdma_profile);
+    EXPECT_EQ(pm4_profile.is_supported != 0, test_case.expected_pm4);
+    EXPECT_EQ(sdma_profile.is_supported != 0, test_case.expected_sdma);
+    if (test_case.expected_sdma) {
+      EXPECT_EQ(sdma_profile.uses_hardware_scheduling != 0,
+                test_case.expected_sdma_hardware_scheduling);
+    }
+  }
 }
 
 TEST(PrivateRecordsTest, DecodesEveryComputeUnitLayout) {

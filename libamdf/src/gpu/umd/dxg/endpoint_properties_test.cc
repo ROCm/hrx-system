@@ -100,6 +100,31 @@ TEST(DxgEndpointPropertiesTest, MappingOrderingRequiresHardwareQueueHandle) {
   }
 }
 
+TEST(DxgEndpointPropertiesTest, PublishesExactlyAdmittedNativeQueueFamilies) {
+  for (uint32_t supports_pm4 : {0u, 1u}) {
+    for (uint32_t supports_sdma : {0u, 1u}) {
+      SCOPED_TRACE(supports_pm4);
+      SCOPED_TRACE(supports_sdma);
+      auto provider = MakeProperties();
+      provider.supports_pm4_kernel_queue = supports_pm4;
+      provider.supports_sdma_kernel_queue = supports_sdma;
+      amdf_gpu_endpoint_properties_t properties = {};
+      ASSERT_TRUE(
+          amdf_gpu_dxg_endpoint_properties_translate(&provider, &properties));
+      ASSERT_EQ(properties.queue_family_count, supports_pm4 + supports_sdma);
+      uint32_t ordinal = 0;
+      if (supports_pm4) {
+        EXPECT_EQ(properties.queue_families[ordinal++].command_type,
+                  AMDF_QUEUE_COMMAND_TYPE_GPU_PM4);
+      }
+      if (supports_sdma) {
+        EXPECT_EQ(properties.queue_families[ordinal++].command_type,
+                  AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
+      }
+    }
+  }
+}
+
 TEST(DxgEndpointPropertiesTest, RdnaExposesPm4AndSdmaPacketFeatures) {
   for (uint32_t target :
        {110000u, 110001u, 110002u, 110003u, 110500u, 110501u, 110502u, 110503u,

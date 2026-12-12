@@ -49,15 +49,51 @@ engine and storage requirements are satisfied:
 | --- | --- | --- | --- |
 | Linux KFD, CDNA | USER | No compute family. | USER |
 | Linux KFD, RDNA | USER | USER | USER |
-| Windows WDDM, RDNA | Unavailable. | KERNEL | KERNEL on hardware-scheduled engines. |
+| Windows WDDM and Linux DXG, RDNA | Unavailable. | KERNEL on hardware-scheduled COMPUTE0. | KERNEL on admitted SDMA engines. |
 
 Family discovery is the admission contract. SDMA packet features follow the
-native SDMA engine independently of compute architecture. Windows engines
-requiring software-scheduled SDMA submission have no exposed SDMA family.
+native SDMA engine independently of compute architecture. DXG engines
+may use hardware-scheduled SDMA, or software-scheduled SDMA when the driver has
+not reserved persistent user-mode rings. A software-scheduled engine with
+driver-owned persistent rings has no exposed SDMA family.
 For AQL, KFD materializes the architecture-specific descriptor and per-XCC
 context storage on admitted CDNA and RDNA endpoints. A compiler still uses
 endpoint architecture information to produce compatible kernel code; queue
 selection does not make that code portable between architectures.
+
+### DXG scheduler admission
+
+The Windows and Linux DXG interfaces publish D3DKMT node ordinals and assign a
+scheduler identifier to each node. The identifiers relevant to libamdf are:
+
+| Scheduler identifier | Native engine | libamdf use |
+| --- | --- | --- |
+| 0 | Graphics | Recognized while decoding hardware-scheduling state; no graphics family is exposed. |
+| 4 | SDMA0 | First eligible SDMA KERNEL engine. |
+| 5 | COMPUTE0 | Required PM4 KERNEL engine. |
+| 6 | COMPUTE1 | Native-AQL placement; never a PM4 substitute. |
+| 7 | SDMA1 | Second eligible SDMA KERNEL engine. |
+
+PM4 admission requires scheduler 5 to be present and hardware scheduled. Some
+drivers also advertise native AQL and prefer COMPUTE1 for that mechanism. This
+does not redirect immutable PM4 streams: the KMD accepts their PM4 packets on
+COMPUTE0. Native AQL remains a separate driver fact used when describing native
+queue storage; the native WDDM and Linux DXG providers do not currently publish
+an AQL family.
+
+SDMA admission first selects a hardware-scheduled scheduler 4 or 7 in native
+node order. If neither is hardware scheduled, it selects the first
+software-scheduled SDMA engine only when the driver's persistent user-queue
+size is zero. A nonzero size means that the driver selected persistent
+user-mode rings, which the immutable KERNEL submission path does not represent.
+
+These are service-admission rules, not device-identity rules. An endpoint can
+still enumerate and activate when no scheduler qualifies, but its queue-family
+list is empty and it cannot execute through libamdf. The public ROCm
+[WKMI scheduler record](https://github.com/ROCm/rocm-systems/blob/b130264aa548540f4e55222ad9d09bc3c04b09be/shared/amdgpu-windows-interop/wkmi/wkmi.h)
+separates the AQL-preferred compute scheduler from the PM4 COMPUTE0 scheduler;
+the matching [ROCr PM4 repair](https://github.com/ROCm/rocm-systems/pull/11068)
+records the KMD restriction.
 
 The caller creates code, kernarg, data and signal backing with the intended
 device access. Code requires executable access. Device addresses come from each
