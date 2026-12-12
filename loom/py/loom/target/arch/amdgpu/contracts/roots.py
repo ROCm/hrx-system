@@ -8,7 +8,7 @@
 
 from loom.dialect.scalar import math as scalar_math
 from loom.dialect.vector import defs as vector
-from loom.target.arch.amdgpu.contracts.exponent import scaled_f32_unary_rule
+from loom.dsl import Op
 from loom.target.arch.amdgpu.contracts.materializers import REGISTERS_VGPR_MATERIALIZER
 from loom.target.contracts import (
     ContractEmit,
@@ -20,6 +20,7 @@ from loom.target.contracts import (
     EmitRegisterSlice,
     Guard,
     Scalar,
+    TypePattern,
     ValueRef,
     Vector,
     descriptor_by_key,
@@ -27,56 +28,170 @@ from loom.target.contracts import (
 from loom.target.low_descriptors import DescriptorSet
 
 
-def _sqrtf_exact_f64_rule(descriptor_set: DescriptorSet) -> DescriptorRule:
-    # OCML's MATH_SQRT uses the compiler builtin. Match LLVM AMDGPU's
-    # lowerFSQRTF64 in llvm/lib/Target/AMDGPU/SIISelLowering.cpp: Goldschmidt
-    # refinement, including its final rounding step.
-    # V_SQRT_F64 alone has only approximate precision, even without fastmath.
-    # Scaling below 2^-767 keeps the fused residuals out of the subnormal range.
-    descriptors = {
-        name: descriptor_by_key(descriptor_set, f"amdgpu.{name}")
-        for name in (
-            "s_mov_b32",
-            "v_mov_b32",
-            "v_cmp_olt_f64",
-            "v_cndmask_b32",
-            "v_ldexp_f64",
-            "v_rsq_f64",
-            "v_mul_f64",
-            "v_fma_f64",
-            "v_fma_f64.neg_a",
-            "v_cmp_class_f64",
+class _SquareRootSequence:
+    """Builds the scalar or per-lane instructions of a rounded square root."""
+
+    def __init__(
+        self, descriptors: DescriptorSet, source_op: Op, type_pattern: TypePattern
+    ):
+        self.descriptors = descriptors
+        self.source_op = source_op
+        self.type_pattern = type_pattern
+        self.form = (
+            DescriptorEmitForm.PER_LANE
+            if type_pattern.kind == "vector"
+            else DescriptorEmitForm.OP
         )
-    }
-    source = ValueRef.operand("input", materializer=REGISTERS_VGPR_MATERIALIZER.name)
-    temp = ValueRef.temporary
-    emit: list[ContractEmit] = []
+        self.emit: list[ContractEmit] = []
+        self.required = {}
 
     def instruction(
-        name: str, result: str, *, role: str = "dst", **operands: ValueRef
+        self,
+        name: str,
+        result: str | ValueRef,
+        *,
+        role: str = "dst",
+        immediate: int | None = None,
+        **operands: ValueRef,
     ) -> ValueRef:
-        value = temp(result)
-        emit.append(
+        descriptor = descriptor_by_key(self.descriptors, f"amdgpu.{name}")
+        self.required[name] = descriptor
+        value = ValueRef.temporary(result) if isinstance(result, str) else result
+        self.emit.append(
             EmitDescriptorOp(
-                descriptor=descriptors[name],
+                descriptor=descriptor,
                 operands=operands,
+                immediates={descriptor.immediates[0].field_name: immediate}
+                if immediate is not None
+                else {},
                 results={role: value},
-                result_types={role: DescriptorResultType()},
+                result_types={role: DescriptorResultType()}
+                if isinstance(result, str)
+                else {},
+                form=self.form if operands else DescriptorEmitForm.AUTO,
             )
         )
         return value
 
-    def constant(name: str, bits: int, *, move: str = "v_mov_b32") -> ValueRef:
-        value = temp(name)
-        emit.append(
-            EmitDescriptorOp(
-                descriptor=descriptors[move],
-                immediates={"imm32": bits},
-                results={"dst": value},
-                result_types={"dst": DescriptorResultType()},
-            )
+    def rule(self, native: str, strategy: str, *domain: Guard) -> DescriptorRule:
+        operation = self.source_op.name.replace(".", "_")
+        return DescriptorRule(
+            source_op=self.source_op,
+            descriptor=self.required[native],
+            report_key=f"amdgpu.{operation}.strategy.{strategy}",
+            guards=(
+                *(
+                    Guard.value_type(field, self.type_pattern)
+                    for field in ("input", "result")
+                ),
+                Guard.instance_flags_has_none("fastmath", "afn"),
+                *domain,
+                Guard.value_materializable("input", REGISTERS_VGPR_MATERIALIZER.name),
+                *(
+                    Guard.descriptor_available(descriptor)
+                    for descriptor in self.required.values()
+                ),
+            ),
+            emit=tuple(self.emit),
         )
-        return value
+
+
+def _sqrtf_exact_f32_rule(
+    descriptors: DescriptorSet,
+    source_op: Op,
+    type_pattern: TypePattern,
+    *,
+    scale_subnormals: bool,
+) -> DescriptorRule:
+    # V_SQRT_F32 is within one ULP on normal inputs. As in LLVM AMDGPU
+    # lowerFSQRTF32, test the products of the estimate and its neighbors
+    # to select the correctly rounded root.
+    sequence = _SquareRootSequence(descriptors, source_op, type_pattern)
+    instruction = sequence.instruction
+    source = ValueRef.operand("input", materializer=REGISTERS_VGPR_MATERIALIZER.name)
+    x = source
+    if scale_subnormals:
+        classes = instruction("s_mov_b32", "subnormal_classes", immediate=0x90)
+        subnormal = instruction(
+            "v_cmp_class_f32", "subnormal", role="mask", input=source, classes=classes
+        )
+        scaled = instruction(
+            "v_mul_f32.lit", "scaled", rhs=source, immediate=0x4B800000
+        )  # 2^24
+        x = instruction(
+            "v_cndmask_b32", "x", false_value=source, true_value=scaled, mask=subnormal
+        )
+    root = instruction("v_sqrt_f32", "root", input=x)
+    low = instruction("v_add_u32.lit", "low", rhs=root, immediate=0xFFFFFFFF)
+    high = instruction("v_add_u32.src0_inline", "high", rhs=root, immediate=1)
+    # FMA rounds an exact cancellation to +0 and a tiny negative residual
+    # to -0. Testing the sign class retains the midpoint decision even when
+    # the residual underflows. Only subnormal *inputs* need scaling.
+    negative_x = instruction("v_xor_b32.lit", "negative_x", rhs=x, immediate=0x80000000)
+    low_residual = instruction("v_fma_f32", "low_residual", a=low, b=root, c=negative_x)
+    high_residual = instruction(
+        "v_fma_f32", "high_residual", a=high, b=root, c=negative_x
+    )
+    nonnegative = instruction("s_mov_b32", "nonnegative_classes", immediate=0x3C0)
+    negative = instruction("s_mov_b32", "negative_classes", immediate=0x3C)
+    round_down = instruction(
+        "v_cmp_class_f32",
+        "round_down",
+        role="mask",
+        input=low_residual,
+        classes=nonnegative,
+    )
+    round_up = instruction(
+        "v_cmp_class_f32",
+        "round_up",
+        role="mask",
+        input=high_residual,
+        classes=negative,
+    )
+    # The ordered class masks exclude NaNs. Both zero signs, positive
+    # infinity, and invalid inputs thus retain their native result.
+    lower = instruction(
+        "v_cndmask_b32", "lower", false_value=root, true_value=low, mask=round_down
+    )
+    result = ValueRef.result("result")
+    rounded = instruction(
+        "v_cndmask_b32",
+        "rounded" if scale_subnormals else result,
+        false_value=lower,
+        true_value=high,
+        mask=round_up,
+    )
+    if scale_subnormals:
+        restored = instruction(
+            "v_mul_f32.lit", "restored", rhs=rounded, immediate=0x39800000
+        )  # 2^-12
+        instruction(
+            "v_cndmask_b32",
+            result,
+            false_value=rounded,
+            true_value=restored,
+            mask=subnormal,
+        )
+        return sequence.rule("v_sqrt_f32", "exact_f32")
+    return sequence.rule(
+        "v_sqrt_f32", "exact_normal_f32", Guard.value_not_subnormal("input")
+    )
+
+
+def _sqrtf_exact_f64_rule(descriptor_set: DescriptorSet) -> DescriptorRule:
+    # LLVM AMDGPU lowerFSQRTF64 refines the reciprocal-root estimate with
+    # Goldschmidt iterations. Scaling below 2^-767 keeps the fused residuals
+    # out of the subnormal range.
+    sequence = _SquareRootSequence(
+        descriptor_set, scalar_math.scalar_sqrtf, Scalar("f64")
+    )
+    instruction = sequence.instruction
+    emit = sequence.emit
+    source = ValueRef.operand("input", materializer=REGISTERS_VGPR_MATERIALIZER.name)
+    temp = ValueRef.temporary
+
+    def constant(name: str, bits: int, *, move: str = "v_mov_b32") -> ValueRef:
+        return instruction(move, name, immediate=bits)
 
     zero = constant("zero", 0)
     threshold_high = constant("threshold_high", 0x10000000)
@@ -141,21 +256,7 @@ def _sqrtf_exact_f64_rule(descriptor_set: DescriptorSet) -> DescriptorRule:
             )
         )
     emit.append(EmitRegisterConcat(sources=selected, result=ValueRef.result("result")))
-    return DescriptorRule(
-        source_op=scalar_math.scalar_sqrtf,
-        descriptor=descriptors["v_rsq_f64"],
-        report_key="amdgpu.scalar_sqrtf.strategy.exact_f64",
-        guards=(
-            *(Guard.value_type(field, Scalar("f64")) for field in ("input", "result")),
-            Guard.instance_flags_has_none("fastmath", "afn"),
-            Guard.value_materializable("input", REGISTERS_VGPR_MATERIALIZER.name),
-            *(
-                Guard.descriptor_available(descriptor)
-                for descriptor in descriptors.values()
-            ),
-        ),
-        emit=tuple(emit),
-    )
+    return sequence.rule("v_rsq_f64", "exact_f64")
 
 
 def root_rules(descriptors: DescriptorSet) -> tuple[DescriptorRule, ...]:
@@ -186,11 +287,10 @@ def root_rules(descriptors: DescriptorSet) -> tuple[DescriptorRule, ...]:
             True,
         ),
     ):
-        scaled = width == 32 and not reciprocal
         descriptor = descriptor_by_key(
             descriptors, f"amdgpu.v_{'rsq' if reciprocal else 'sqrt'}_f{width}"
         )
-        strategy = f"{'native' if scaled else 'afn'}_f{width}"
+        strategy = f"afn_f{width}"
         rules.append(
             DescriptorRule(
                 source_op=source_op,
@@ -203,11 +303,7 @@ def root_rules(descriptors: DescriptorSet) -> tuple[DescriptorRule, ...]:
                         Guard.value_type(field, type_pattern)
                         for field in ("input", "result")
                     ),
-                    Guard.value_not_subnormal_or_instance_flags_has_all(
-                        "input", "fastmath", "afn"
-                    )
-                    if scaled
-                    else Guard.instance_flags_has_all("fastmath", "afn"),
+                    Guard.instance_flags_has_all("fastmath", "afn"),
                     Guard.descriptor_available(descriptor),
                 ),
                 emit=(
@@ -222,16 +318,12 @@ def root_rules(descriptors: DescriptorSet) -> tuple[DescriptorRule, ...]:
                 ),
             )
         )
-        if scaled:
-            rules.append(
-                scaled_f32_unary_rule(
-                    descriptors,
-                    source_op,
-                    type_pattern,
-                    native="v_sqrt_f32",
-                    restore="v_mul_f32.lit",
-                    correction_bits=0x39800000,
+        if width == 32 and not reciprocal:
+            rules.extend(
+                _sqrtf_exact_f32_rule(
+                    descriptors, source_op, type_pattern, scale_subnormals=scale
                 )
+                for scale in (False, True)
             )
     rules.append(_sqrtf_exact_f64_rule(descriptors))
     return tuple(rules)
