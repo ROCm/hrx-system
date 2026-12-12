@@ -320,7 +320,7 @@ bool loom_aie2p_native_encode_descriptor(
   return true;
 }
 
-bool loom_aie2p_native_encode_ingress(
+bool loom_aie2p_native_encode_shim_sequence(
     const loom_xdna_array_family_t* family,
     const loom_storage_geometry_t* record, const loom_xdna_dma_facts_t* dma,
     uint32_t record_bytes, uint32_t byte_stride, uint32_t record_count,

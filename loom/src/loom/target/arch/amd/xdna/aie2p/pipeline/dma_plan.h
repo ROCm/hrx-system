@@ -148,12 +148,12 @@ bool loom_aie2p_native_encode_descriptor(
     uint32_t* words, iree_string_view_t* reason);
 
 // Coalesces an immutable external sequence where native geometry permits it;
-// otherwise retains fixed-source repetition or the short address iterator.
-// Stable-source ownership and exact consumer completion precede this query.
+// otherwise retains fixed-address repetition or the short address iterator.
+// The caller has established transport ownership and completion.
 // The address period divides record_count. Repeated periods must fit the
 // descriptor's transfer dimensions without an independent iterator cursor.
 // The caller supplies zero-initialized words and DMA-aligned record strides.
-bool loom_aie2p_native_encode_ingress(
+bool loom_aie2p_native_encode_shim_sequence(
     const loom_xdna_array_family_t* family,
     const loom_storage_geometry_t* record, const loom_xdna_dma_facts_t* dma,
     uint32_t record_bytes, uint32_t byte_stride, uint32_t record_count,

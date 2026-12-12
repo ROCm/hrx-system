@@ -73,30 +73,6 @@ static bool loom_aie2p_native_descriptor(
       context->family, &geometry, dma, bytes, records, kind, words, reason);
 }
 
-bool loom_aie2p_native_select_ingress_descriptor(
-    const loom_aie2p_native_context_t* context,
-    const loom_pipeline_worker_t* source,
-    const loom_movement_request_t* request, uint32_t byte_stride,
-    uint32_t repetitions, uint32_t period, loom_aie2p_native_worker_t* worker) {
-  const loom_xdna_dma_facts_t* dma =
-      &context
-           ->tiles[loom_xdna_array_physical_tile_index(
-               context->family,
-               (loom_xdna_tile_coordinate_t){worker->tile->coordinate.column,
-                                             0})]
-           .facts->dma;
-  loom_storage_geometry_t record;
-  if (!loom_storage_geometry_query(&source->facts.context, context->code.module,
-                                   request->source.type, &record)) {
-    return false;
-  }
-  const uint32_t record_bytes = (uint32_t)request->transferred_byte_count;
-  return loom_aie2p_native_encode_ingress(
-      context->family, &record, dma, record_bytes, byte_stride, repetitions,
-      period, worker->repetition.shim_words,
-      &worker->repetition.shim_repetitions);
-}
-
 // Labels appended edges, including reused prefixes retained by packet routes.
 // Distinct packet classes share one physical source tree and carry their own
 // filter identity along its complete path.
@@ -579,7 +555,7 @@ static iree_status_t loom_aie2p_native_select_transfer_path(
   loom_aie2p_native_tile_t* local_tile = path->local;
   loom_aie2p_native_tile_t* shim = path->shim;
   const bool configuration =
-      worker->execution == LOOM_AIE2P_NATIVE_EXECUTION_CONFIGURATION;
+      worker->execution != LOOM_AIE2P_NATIVE_EXECUTION_CORE;
   // A borrowed payload lane fixes SRAM passthrough to the shim. Reserve
   // that constrained control continuation before the external DMA path,
   // whose SRAM source can select any remaining southbound lane.
@@ -930,13 +906,17 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
         selected->local_words[layout->lock_word] |=
             loom_xdna_register_field_encode(
                 layout->locks.acquire_id,
-                layout->local_lock_base + local_channel->free_lock) |
+                layout->local_lock_base + (ingress
+                                               ? local_channel->free_lock
+                                               : local_channel->ready_lock)) |
             loom_xdna_register_field_encode(layout->locks.acquire_value,
                                             -credits) |
             loom_xdna_register_field_encode(layout->locks.acquire_enable, 1) |
             loom_xdna_register_field_encode(
                 layout->locks.release_id,
-                layout->local_lock_base + local_channel->ready_lock) |
+                layout->local_lock_base + (ingress
+                                               ? local_channel->ready_lock
+                                               : local_channel->free_lock)) |
             loom_xdna_register_field_encode(layout->locks.release_value,
                                             credits);
       }

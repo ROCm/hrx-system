@@ -670,7 +670,7 @@ typedef struct loom_aie2p_native_worker_t {
   loom_aie2p_native_configuration_action_t* configuration_actions;
   // Fixed record byte offsets indexed by the source's owned-value domain.
   const uint32_t* configuration_records;
-  // Autonomous descriptor iteration for a regular ingress worker.
+  // Autonomous descriptor iteration for a regular external transfer.
   struct {
     // Local record count; zero for instruction/configuration engines.
     uint32_t count;
@@ -909,6 +909,15 @@ static inline loom_aie2p_native_channel_t* loom_aie2p_native_channel(
       &realization->invocations, identity)];
 }
 
+// A fixed first record and a retained batch both use one DMA address.
+// Only an advancing record cursor needs an iterator over the physical slots.
+static inline uint32_t loom_aie2p_native_dma_slots(
+    const loom_aie2p_native_channel_t* channel) {
+  return channel->cursor.writer.advances && !channel->replay.record_count
+             ? channel->source->capacity
+             : 1;
+}
+
 iree_status_t loom_aie2p_native_emit_worker(
     void* user_data, loom_rewriter_t* rewriter,
     const loom_pipeline_realization_t* realization,
@@ -1025,14 +1034,6 @@ bool loom_aie2p_native_packet_route(loom_aie2p_native_context_t* context,
                                     loom_xdna_stream_port_t destination_port,
                                     uint8_t packet,
                                     loom_xdna_array_route_sharing_t* sharing);
-
-// Selects and retains a regular ingress stream's external descriptor geometry.
-// Stable-source and exact consumer-completion admission precede this query.
-bool loom_aie2p_native_select_ingress_descriptor(
-    const loom_aie2p_native_context_t* context,
-    const loom_pipeline_worker_t* source,
-    const loom_movement_request_t* request, uint32_t byte_stride,
-    uint32_t repetitions, uint32_t period, loom_aie2p_native_worker_t* worker);
 
 // Replaces retained copies/groups/waits using the selected transport helpers.
 // Channel access carriers are replaced by the following channel rewrite.

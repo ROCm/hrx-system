@@ -341,7 +341,7 @@ iree_status_t loom_aie2p_native_route_input(
     if (!loom_storage_geometry_query(
             &source->facts.context, context->code.module,
             plan->transfer->request.source.type, &geometry) ||
-        !loom_aie2p_native_encode_ingress(
+        !loom_aie2p_native_encode_shim_sequence(
             context->family, &geometry, dma,
             (uint32_t)plan->transfer->request.transferred_byte_count,
             (uint32_t)plan->byte_stride, period, period, phase->words,

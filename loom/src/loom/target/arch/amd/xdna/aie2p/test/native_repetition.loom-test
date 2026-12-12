@@ -244,7 +244,7 @@ CHECK: COMPILE-REPORT: pipeline root=unscoped_input realization=resident-configu
 // ====
 // RUN: with-checks emit aie2p-xdna input=source-low output=pipeline-report
 
-// A regular egress loop retains an instruction worker for its authored wait.
+// An unscoped output retains an instruction worker for its authored wait.
 // Local MM2S completion cannot replace global-write completion before release.
 // The producer can reclaim the capacity-one slot while the invocation continues.
 aie2p.target<array> @device {device_profile = "amd.xdna.strix.17f0_10"}

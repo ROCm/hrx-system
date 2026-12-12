@@ -367,7 +367,8 @@ worker 0: transport=borrowed-movement execution_counts=exact batches=0 streams=1
 // RUN: emit pipeline-transport @stream phases
 
 // Each acquired record supplies only its tail. The destination induction
-// starts past a header and skips the gaps between successive writes.
+// starts past a header and skips the gaps between successive writes. The
+// unscoped workgroup storage cannot observe the scoped global destination.
 func.def @egress(%output: buffer, %records: channel<tile<8xi32>>) {
   %begin = index.constant 1 : index
   %end = index.constant 11 : index
@@ -394,7 +395,8 @@ func.def @egress(%output: buffer, %records: channel<tile<8xi32>>) {
 }
 
 pipeline.def public @stream() run(%output_arg: buffer, %storage_arg: buffer) {
-  %output = buffer.assume.memory_space<global> %output_arg : buffer
+  %unique = buffer.assume.noalias %output_arg : buffer
+  %output = buffer.assume.memory_space<global> %unique : buffer
   %storage = buffer.assume.memory_space<workgroup> %storage_arg : buffer
   %origin = index.constant 0 : offset
   %capacity = index.constant 2 : index
@@ -409,7 +411,7 @@ pipeline.def public @stream() run(%output_arg: buffer, %storage_arg: buffer) {
 worker 0: transport=borrowed-movement execution_counts=exact batches=0 streams=1
   repetitions=5 sources_stable=no
   sequence: sites=4 repetitions=5
-  output: transfers=5 period=5 source_offset=16 destination_offset=16 destination_stride=32
+  output: transfers=5 period=5 source_offset=16 destination_offset=16 destination_stride=32 exclusive=yes
     loop 0: iterations=5 parent=none
     channel.acquire: executions=5 scope=0
     kernel.async.copy: executions=5 scope=0

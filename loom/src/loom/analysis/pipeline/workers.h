@@ -255,11 +255,25 @@ typedef struct loom_pipeline_transport_t {
   // External source roots stay stable until this worker completes, including
   // the effects of every strand whose construction can coexist with it.
   bool sources_stable;
+  // The output site has sole access to its external backing for the entire
+  // invocation tree. Other workers cannot observe its intermediate writes.
+  bool destination_exclusive;
   // Concatenating each batch's complete dynamic visits preserves copy order.
   // Otherwise a repeated loop interleaves batches; physical sharing must use
   // the retained stream or prefix-cycle order instead of whole-batch repeats.
   bool batches_in_order;
 } loom_pipeline_transport_t;
+
+// One independently advancing FIFO endpoint and an enclosing memory view.
+// Retained source records and ordered phases have a wider ownership interval.
+static inline const loom_pipeline_transport_phase_t*
+loom_pipeline_transport_single_phase(
+    const loom_pipeline_transport_t* transport) {
+  const loom_pipeline_transport_input_t* input = transport->input;
+  return input && !input->acquisition && input->phase_count == 1
+             ? &input->phases[0]
+             : transport->output;
+}
 
 // Finite interpretation of one retained lifetime or independent-record cycle.
 // Iteration stops at the owning scope; outer repetitions remain separate.

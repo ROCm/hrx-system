@@ -10,7 +10,7 @@
 #include "loom/analysis/pipeline/invocations.h"
 #include "loom/analysis/pipeline/resources.h"
 #include "loom/analysis/pipeline/schedule.h"
-#include "loom/analysis/pipeline/source_stability.h"
+#include "loom/analysis/pipeline/transport_access.h"
 #include "loom/analysis/pipeline/workers.h"
 #include "loom/analysis/source_storage_packing.h"
 #include "loom/ir/context.h"
@@ -240,9 +240,10 @@ static iree_status_t loom_check_test_pipeline_transport_print(
           output,
           "  output: transfers=%" PRIu64 " period=%" PRIu64
           " source_offset=%" PRId64 " destination_offset=%" PRId64
-          " destination_stride=%" PRId64 "\n",
+          " destination_stride=%" PRId64 " exclusive=%s\n",
           phase->transfers, phase->period, phase->record_byte_offset,
-          phase->base_byte_offset, phase->byte_stride));
+          phase->base_byte_offset, phase->byte_stride,
+          transport->destination_exclusive ? "yes" : "no"));
       IREE_RETURN_IF_ERROR(
           loom_check_test_pipeline_phase_captures(phase, output));
     }
@@ -705,7 +706,7 @@ static iree_status_t loom_check_test_pipeline_transport_execute(
     return iree_ok_status();
   }
   if (!resources.schedule_count && !resources.composition_count) {
-    IREE_RETURN_IF_ERROR(loom_pipeline_prove_source_stability(
+    IREE_RETURN_IF_ERROR(loom_pipeline_prove_transport_access(
         &storage_access, NULL, workers, resources.strand_count));
   }
   if (resources.schedule_count) {

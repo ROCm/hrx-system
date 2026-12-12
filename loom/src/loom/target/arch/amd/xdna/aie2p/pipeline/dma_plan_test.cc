@@ -37,7 +37,7 @@ void ExpectIngress(const loom_storage_geometry_t& geometry,
       loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC);
   std::array<uint32_t, 8> words = {};
   uint32_t repetitions = 0;
-  ASSERT_TRUE(loom_aie2p_native_encode_ingress(
+  ASSERT_TRUE(loom_aie2p_native_encode_shim_sequence(
       family, &geometry, &facts->dma, record_bytes, byte_stride, record_count,
       period, words.data(), &repetitions));
   EXPECT_EQ(repetitions, task_repetitions);
@@ -79,7 +79,7 @@ TEST(Aie2pDmaPlanTest, UnrepresentableSequenceCannotTruncateItsIterator) {
   for (auto count : {65u, 3361u}) {
     uint32_t words[8] = {};
     uint32_t repetitions = 0;
-    EXPECT_FALSE(loom_aie2p_native_encode_ingress(
+    EXPECT_FALSE(loom_aie2p_native_encode_shim_sequence(
         family, &kThreeDimensionRecord, &facts->dma, 32, 64, count, count,
         words, &repetitions));
   }
@@ -101,9 +101,9 @@ TEST(Aie2pDmaPlanTest, RepeatedPeriodsCannotDuplicateIteratorState) {
       loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC);
   uint32_t words[8] = {};
   uint32_t repetitions = 0;
-  EXPECT_FALSE(loom_aie2p_native_encode_ingress(family, &kThreeDimensionRecord,
-                                                &facts->dma, 32, 64, 1280, 8,
-                                                words, &repetitions));
+  EXPECT_FALSE(loom_aie2p_native_encode_shim_sequence(
+      family, &kThreeDimensionRecord, &facts->dma, 32, 64, 1280, 8, words,
+      &repetitions));
 }
 
 uint32_t Decode(uint32_t word, loom_xdna_register_field_id_t field) {

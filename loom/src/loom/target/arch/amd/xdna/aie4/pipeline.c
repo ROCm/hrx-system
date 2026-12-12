@@ -362,11 +362,8 @@ static iree_status_t loom_aie4_select_stream(
     const loom_pipeline_realization_t* source,
     const loom_pipeline_worker_t* worker, bool* out_valid) {
   *out_valid = false;
-  const loom_pipeline_transport_input_t* input = worker->transport.input;
   const loom_pipeline_transport_phase_t* phase =
-      input && !input->acquisition && input->phase_count == 1
-          ? &input->phases[0]
-          : worker->transport.output;
+      loom_pipeline_transport_single_phase(&worker->transport);
   if (!phase || worker->channel_repeat || phase->capture_count ||
       phase->byte_stride < 0 || phase->byte_stride > UINT32_MAX) {
     return loom_xdna_worker_reject(
