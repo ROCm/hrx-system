@@ -76,9 +76,9 @@ TEST_F(TextRequestFailureServiceTest,
   const std::string first_prompt = "abxa";
   const std::string peer_prompt = "bax";
   const int failed = Send(Request(Message("user", first_prompt), 2));
-  const int peer = Send(Request(Message("user", peer_prompt), 2));
   loom_serve_http_claim_t* claim = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(failed, interface, &claim));
+  const int peer = Send(Request(Message("user", peer_prompt), 2));
   ASSERT_NO_FATAL_FAILURE(Accept(peer, interface, &claim));
   allocator.FailNextOwnerAllocation();
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
@@ -121,9 +121,9 @@ TEST_F(TextRequestFailureServiceTest,
 
   const std::string peer_prompt = "bax";
   const int rejected = Send("{");
-  const int peer = Send(Request(Message("user", peer_prompt), 2));
   loom_serve_http_claim_t* claim = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(rejected, interface, &claim));
+  const int peer = Send(Request(Message("user", peer_prompt), 2));
   ASSERT_NO_FATAL_FAILURE(Accept(peer, interface, &claim));
   allocator.FailNextOwnerAllocation();
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
