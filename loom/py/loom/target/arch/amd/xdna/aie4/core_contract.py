@@ -44,6 +44,7 @@ from loom.target.arch.amd.xdna.aie4.core_lanes import (
     packed_halves,
 )
 from loom.target.arch.amd.xdna.aie4.core_panels import panel_rules
+from loom.target.arch.amd.xdna.aie4.core_predicates import predicate_rules
 from loom.target.contracts import (
     ContractFragment,
     DescriptorEmitForm,
@@ -484,6 +485,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             lambda mode: _descriptor(f"cmp.{mode}"),
         ),
         *_floating_arithmetic(),
+        *predicate_rules(_descriptor),
         *lane_rules(_descriptor, _PAYLOADS),
         *panel_rules(_descriptor, _OFFSET_ARITHMETIC),
         ValueAliasRule(

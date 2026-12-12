@@ -1,0 +1,69 @@
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The same scalar mask selects words from an integer X or floating Y payload.
+func.def target(@core) @words(%a: vector<16xi32>, %b: vector<16xi32>, %x: vector<16xf32>, %y: vector<16xf32>) -> (vector<16xi32>, vector<16xf32>) {
+  %mask = vector.cmpi sgt, %a, %b : vector<16xi32> -> vector<16xi1>
+  %words = vector.select %mask, %a, %b : vector<16xi32>
+  %floats = vector.select %mask, %x, %y : vector<16xf32>
+  func.return %words, %floats : vector<16xi32>, vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @words(%a: reg<aie4.x>, %b: reg<aie4.x>, %x: reg<aie4.x x2>, %y: reg<aie4.x x2>) -> (reg<aie4.x>, reg<aie4.x x2>) asm {
+  %mask = vlt.s32.x %b, %a
+  %words = vsel.32.x %b, %a, %mask
+  %floats = vsel.32.y %y, %x, %mask
+  return %words, %floats
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Byte comparison writes a register pair even when only 16 bits are live.
+func.def target(@core) @short_bytes(%a: vector<16xi8>, %b: vector<16xi8>, %x: vector<16xi16>, %y: vector<16xi16>) -> (vector<16xi16>, vector<16xi8>) {
+  %equal = vector.cmpi eq, %a, %b : vector<16xi8> -> vector<16xi1>
+  %halves = vector.select %equal, %x, %y : vector<16xi16>
+  %bytes = vector.select %equal, %a, %b : vector<16xi8>
+  func.return %halves, %bytes : vector<16xi16>, vector<16xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @short_bytes(%a: reg<aie4.x>, %b: reg<aie4.x>, %x: reg<aie4.x>, %y: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>) asm {
+  %15 = vbxor.x %a, %b
+  %16 = veqz.8.x %15
+  %equal = slice %16[0] : reg<aie4.r x2> -> reg<aie4.rcmp>
+  %halves = vsel.16.x %y, %x, %equal
+  %19 = concat(%equal, %equal) : (reg<aie4.rcmp>, reg<aie4.rcmp>) -> reg<aie4.rcmp x2>
+  %20 = copy %19 : reg<aie4.rcmp x2> -> reg<aie4.r x2>
+  %bytes = vsel.8.x %b, %a, %20
+  return %halves, %bytes
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A full byte vector consumes its mask through the fixed X0 select operand.
+func.def target(@core) @full_bytes(%a: vector<128xi8>, %b: vector<128xi8>, %x: vector<128xi8>, %y: vector<128xi8>) -> (vector<128xi8>) {
+  %different = vector.cmpi ne, %a, %b : vector<128xi8> -> vector<128xi1>
+  %bytes = vector.select %different, %x, %y : vector<128xi8>
+  func.return %bytes : vector<128xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @full_bytes(%a: reg<aie4.x x2>, %b: reg<aie4.x x2>, %x: reg<aie4.x x2>, %y: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %12 = vbxor.y %a, %b
+  %13 = mov.r 0
+  %14 = vbroadcast.32.y %13
+  %different = vlt.u8.y %14, %12
+  %16 = copy %different : reg<aie4.x> -> reg<aie4.x0>
+  %bytes = vsel.8.y %y, %x, %16
+  return %bytes
+}

@@ -71,7 +71,11 @@ def _pairs(whole: str, half: str) -> dict[str, tuple[str, ...]]:
     return views
 
 
-_PAIRS = {"dm": ("cm", _pairs("eDM", "eCM")), "y": ("x", _pairs("eY", "mXv"))}
+_PAIRS = {
+    "dm": ("cm", _pairs("eDM", "eCM")),
+    "y": ("x", _pairs("eY", "mXv")),
+    "l": ("r", _pairs("eL", "eR")),
+}
 _HALVES = {
     bank: tuple(name for parts in views.values() for name in parts)
     for bank, views in _PAIRS.values()
@@ -85,6 +89,7 @@ _SCALAR_BANKS = {
     "r": (32, _candidates("eR")),
     "rv8": (32, _candidates("mRv8")),
     "rs8": (32, _candidates("mRS8a")),
+    "rcmp": (32, _candidates("mRS16m")),
     "rsel": (32, _candidates("mR27_select")),
     "rinsert": (32, _candidates("mR29_insert")),
     "rdiv": (32, _candidates("mR31_divs")),
@@ -108,6 +113,7 @@ _BANKS = {
     **_SCALAR_BANKS,
     "p": (32, _candidates("eP")),
     "x": (512, _HALVES["x"]),
+    "x0": (512, _candidates("mX0")),
     "cm": (1024, _HALVES["cm"]),
     "za": (32768, ("za",)),
     "zb": (32768, ("zb",)),
@@ -115,6 +121,9 @@ _BANKS = {
     "i": (32, _candidates("eI")),
     **{bank: (32, (name,)) for bank, name in _CONTROL_REGISTERS.items()},
 }
+
+# Restricted mask operands share their underlying scalar and vector storage.
+_ALIASED_BANKS = {*_SCALAR_BANKS, "x", "x0"}
 
 
 @dataclass(frozen=True)
@@ -290,6 +299,39 @@ _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
 _R_SOURCES = (Register("s0", "r"), Register("s1", "r"))
 _R_RESULT = (Register("d0", "r"),)
+
+
+def _vector_predicates() -> Iterator[Operation]:
+    for bank, suffix, destination in (("x", "", "d"), ("y", "_y", "i")):
+        payload = (Register("s1", bank), Register("s2", bank))
+        result = (Register(destination, bank),)
+        yield Operation(f"vbxor.{bank}", f"VBXOR_vec_log{suffix}", result, payload)
+        for width in (8, 16, 32):
+            lanes = (512 if bank == "x" else 1024) // width
+            storage = {16: "rcmp", 32: "rcmp", 64: "l", 128: "x"}[lanes]
+            mask = (Register("cmp", storage),)
+            yield Operation(
+                f"veqz.{width}.{bank}",
+                f"VEQZ_{width}_vec_eqz{suffix}",
+                mask,
+                payload[1:],
+            )
+            yield Operation(
+                f"vsel.{width}.{bank}",
+                f"VSEL_{width}_vec_add_select{suffix}",
+                result,
+                (*payload, Register("sel", "x0" if lanes == 128 else storage)),
+            )
+            for order, mode in (("u", 0), ("s", 1)):
+                for relation in ("lt", "ge"):
+                    yield Operation(
+                        f"v{relation}.{order}{width}.{bank}",
+                        f"V{relation.upper()}_{width}_vec_compare{suffix}_vaddSign{mode}",
+                        mask,
+                        payload,
+                    )
+
+
 _OPERATIONS = (
     Operation("mov.r.long", "MOVXM_lng_cg", (Register("dst", "r"),)),
     Operation("mov.rs8.long", "MOVXM_lng_cg", (Register("dst", "rs8"),)),
@@ -640,6 +682,7 @@ _OPERATIONS = (
         (Register("src", "y"),),
     ),
     *_locks(),
+    *_vector_predicates(),
 )
 
 
@@ -923,10 +966,11 @@ def _descriptors():
     if len(set(units)) != len(units):
         raise ValueError("overlapping AIE4 classes need shared allocation units")
     ids = {name: i for i, name in enumerate(names)}
-    for _, candidates in _SCALAR_BANKS.values():
+    for bank in _ALIASED_BANKS:
+        _, candidates = _BANKS[bank]
         first = ids[candidates[0]]
         if any(ids[n] != first + i for i, n in enumerate(candidates)):
-            raise ValueError("scalar subsets must be contiguous in physical ID order")
+            raise ValueError(f"{bank} must be contiguous in physical ID order")
     resources = sorted({use.resource for v in classes.values() for use in v.issue_uses})
     spec = d.DescriptorSet(
         key=_KEY,
@@ -966,14 +1010,14 @@ def _descriptors():
                             d.RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
                             d.RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
                         )
-                        if bank in _SCALAR_BANKS
+                        if bank in _ALIASED_BANKS
                         else ()
                     ),
                     *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank in _HALVES else ()),
                 ),
                 target_bank_id=i + 1,
-                allocatable_count=0 if bank in _SCALAR_BANKS else len(candidates),
-                physical_registers=candidates if bank in _SCALAR_BANKS else (),
+                allocatable_count=0 if bank in _ALIASED_BANKS else len(candidates),
+                physical_registers=candidates if bank in _ALIASED_BANKS else (),
             )
             for i, (bank, (width, candidates)) in enumerate(_BANKS.items())
         ),

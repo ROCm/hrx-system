@@ -371,13 +371,13 @@ static iree_status_t loom_aie4_issue_address(
 }
 
 // Allocation decomposes tuples and schedules parallel copies, including
-// cycle breaks. Scalar subsets use explicit physical IDs. Other move
-// locations are unit ordinals in their bank.
+// cycle breaks. Overlapping classes carry physical IDs into move resolution.
 static uint32_t loom_aie4_move_descriptor(uint16_t reg_class) {
   switch (reg_class) {
     case AIE4_CORE_REG_CLASS_ID_AIE4_R:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RV8:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RS8:
+    case AIE4_CORE_REG_CLASS_ID_AIE4_RCMP:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RACQ:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RREL:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RSEL:
@@ -389,6 +389,7 @@ static uint32_t loom_aie4_move_descriptor(uint16_t reg_class) {
     case AIE4_CORE_REG_CLASS_ID_AIE4_P:
       return AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_P;
     case AIE4_CORE_REG_CLASS_ID_AIE4_X:
+    case AIE4_CORE_REG_CLASS_ID_AIE4_X0:
       return AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_X;
     case AIE4_CORE_REG_CLASS_ID_AIE4_CM:
       return AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_CM;
@@ -427,9 +428,9 @@ static uint32_t loom_aie4_resolve_move(const loom_low_move_t* move,
           LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER) {
     return LOOM_LOW_DESCRIPTOR_ORDINAL_NONE;
   }
-  const uint16_t base = ordinal == AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_R
-                            ? 0
-                            : kForms[ordinal].registers[0].first;
+  const bool physical = ordinal == AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_R ||
+                        ordinal == AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_X;
+  const uint16_t base = physical ? 0 : kForms[ordinal].registers[0].first;
   registers[0] = (uint16_t)(base + move->destination.location);
   registers[1] = (uint16_t)(base + move->source.location);
   return ordinal;

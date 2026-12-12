@@ -105,9 +105,6 @@ static bool loom_aie4_is_matrix_accumulator(loom_scalar_type_t element,
   return element == LOOM_SCALAR_TYPE_I32 && lanes == 64;
 }
 
-// Floating arithmetic reads and writes a Y register even when the source
-// only observes its low lanes. Reserving the pair keeps a running F32 sum
-// in place. Transfers still touch exactly the bytes in the source view.
 static uint16_t loom_aie4_vector_class(loom_type_t type, uint16_t* out_units) {
   uint64_t lanes = 0;
   if (!loom_type_is_vector(type) ||
@@ -115,6 +112,16 @@ static uint16_t loom_aie4_vector_class(loom_type_t type, uint16_t* out_units) {
     return UINT16_MAX;
   }
   const loom_scalar_type_t element = loom_type_element_type(type);
+  if (element == LOOM_SCALAR_TYPE_I1 && lanes <= 128) {
+    // One scalar word through 32 lanes, two through 64, then a vector mask.
+    if (lanes > 32 && lanes <= 64) {
+      *out_units = 2;
+      return AIE4_CORE_REG_CLASS_ID_AIE4_R;
+    }
+    *out_units = 1;
+    return lanes <= 32 ? AIE4_CORE_REG_CLASS_ID_AIE4_RCMP
+                       : AIE4_CORE_REG_CLASS_ID_AIE4_X;
+  }
   if (loom_aie4_is_matrix_accumulator(element, lanes)) {
     *out_units = kMatrix.accumulator_units;
     return kMatrix.accumulator_class;
@@ -129,6 +136,8 @@ static uint16_t loom_aie4_vector_class(loom_type_t type, uint16_t* out_units) {
   if (bits > 1024) {
     return UINT16_MAX;
   }
+  // Floating arithmetic reads and writes a Y register even when the source
+  // only observes its low lanes. Transfers touch exactly the source view.
   *out_units = element == LOOM_SCALAR_TYPE_F32 || bits > 512 ? 2 : 1;
   return AIE4_CORE_REG_CLASS_ID_AIE4_X;
 }
