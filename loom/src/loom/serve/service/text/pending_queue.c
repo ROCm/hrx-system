@@ -217,6 +217,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
     request.name = iree_make_cstring_view(request.sequence.handle);
   }
   loom_serve_text_media_request_begin(pending->media);
+  loom_serve_text_chat_release_image_inputs(&request.chat);
   const iree_host_size_t queue_rank = queue->admission.cursor;
   loom_serve_text_admission_acquired(&queue->admission);
   const iree_host_size_t overtakes = queue->admission.overtakes;

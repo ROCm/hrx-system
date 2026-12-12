@@ -332,4 +332,54 @@ TEST_F(MediaProjectorTest, SharesOneCohortAndBatchesRemainingOwnerProjections) {
   }
 }
 
+TEST_F(MediaProjectorTest, FeatureCacheReusesCompletedResultAndClearsCleanly) {
+  ASSERT_NO_FATAL_FAILURE(Offer(0, 0));
+  ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_text_media_projector_is_collecting(projector_);
+  }));
+  IREE_ASSERT_OK(loom_serve_text_media_request_take_status(requests_[0]));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[0], &input_, 0));
+  const auto* first_result =
+      loom_serve_text_media_request_input(requests_[0])->spans[0].result;
+  ASSERT_NE(first_result, nullptr);
+
+  // Changing placement (message_ordinal / marker_offset) must still hit the
+  // placement-independent projected-feature cache without starting the ViT.
+  image_.message_ordinal = 7;
+  projection_.marker_offset = 123;
+  IREE_ASSERT_OK(loom_serve_text_media_request_allocate(
+      &chat_, host_allocator_, &requests_[1]));
+  EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[1], &input_, 0));
+  EXPECT_TRUE(
+      loom_serve_text_media_projector_offer(projector_, requests_[1], 0));
+  EXPECT_FALSE(loom_serve_text_media_projector_start(projector_));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[1], &input_, 0));
+  EXPECT_EQ(loom_serve_text_media_request_input(requests_[1])->spans[0].result,
+            first_result);
+
+  // Clearing the cache forces a fresh projection on subsequent requests.
+  EXPECT_TRUE(loom_serve_text_media_projector_clear_cache(projector_));
+  EXPECT_FALSE(loom_serve_text_media_projector_clear_cache(projector_));
+  IREE_ASSERT_OK(loom_serve_text_media_request_allocate(
+      &chat_, host_allocator_, &requests_[2]));
+  EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[2], &input_, 0));
+  EXPECT_TRUE(
+      loom_serve_text_media_projector_offer(projector_, requests_[2], 0));
+  EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[2], &input_, 0));
+  ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_text_media_projector_is_collecting(projector_);
+  }));
+  IREE_ASSERT_OK(loom_serve_text_media_request_take_status(requests_[2]));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(requests_[2], &input_, 0));
+  EXPECT_NE(loom_serve_text_media_request_input(requests_[2])->spans[0].result,
+            first_result);
+
+  for (auto* request : requests_) {
+    loom_serve_text_media_request_begin(request);
+    loom_serve_text_media_request_consume(request, 1);
+  }
+}
+
 }  // namespace

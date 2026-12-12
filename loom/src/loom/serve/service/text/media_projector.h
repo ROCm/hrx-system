@@ -119,6 +119,11 @@ iree_status_t loom_serve_text_media_projector_advance(
     loom_serve_text_media_projector_t* projector,
     loom_runtime_service_flags_t flags, bool* out_progress);
 
+// Releases all cached projected-feature results without affecting in-flight
+// jobs. Returns true if at least one cached entry was released. NULL is safe.
+bool loom_serve_text_media_projector_clear_cache(
+    loom_serve_text_media_projector_t* projector);
+
 // All accepted callbacks have retired. Request owners have detached their jobs.
 // Failed device work remains component-owned until actual model retirement.
 void loom_serve_text_media_projector_free(

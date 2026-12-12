@@ -202,7 +202,8 @@ bool loom_serve_text_cache_reclaim_request(void* self) {
   if (!loom_serve_text_cache_can_reclaim(service)) {
     return false;
   }
-  if (!loom_serve_text_prefix_cache_evict(&service->prefixes,
+  if (!loom_serve_text_media_projector_clear_cache(service->projector) &&
+      !loom_serve_text_prefix_cache_evict(&service->prefixes,
                                           service->pending.prepared.prefix) &&
       !loom_serve_text_session_cache_evict(
           &service->cache, service->row_count, service->sessions,
@@ -258,6 +259,11 @@ static iree_status_t loom_serve_text_reclaim_idle(
          admission == LOOM_SERVE_TEXT_RESERVE_DEFERRED)) {
       // Shared admission owns physical pressure and idle-cache reclamation.
       // No parameter activation or partial state reservation was submitted.
+      const bool cleared_media =
+          loom_serve_text_media_projector_clear_cache(service->projector);
+      if (cleared_media && admission == LOOM_SERVE_TEXT_RESERVE_CAPACITY) {
+        continue;
+      }
       *out_result = admission == LOOM_SERVE_TEXT_RESERVE_DEFERRED
                         ? TEXT_ADMISSION_QUEUED
                         : TEXT_ADMISSION_CAPACITY;
@@ -289,10 +295,15 @@ static iree_status_t loom_serve_text_reclaim_idle(
     }
     // Pending local maintenance contributes to shared reclamation readiness.
     // Submit it before parking, or this request could wait on its own trim.
+    const bool cleared_media =
+        loom_serve_text_media_projector_clear_cache(service->projector);
     status = loom_serve_text_submit_trim(service);
     if (!iree_status_is_ok(status) ||
         service->completion.work != TEXT_WORK_NONE) {
       break;
+    }
+    if (cleared_media) {
+      continue;
     }
     if (loom_runtime_residency_cache_is_reclaiming(loom_runtime_residency_cache(
             loom_serve_text_model_residency(service->model)))) {
@@ -545,7 +556,11 @@ static iree_status_t loom_serve_text_prepare_media(
       &pending->continuation.reservation, &consumer_bytes));
   loom_serve_text_media_projector_offer(service->projector, pending->media,
                                         consumer_bytes);
-  return loom_serve_text_media_request_take_status(pending->media);
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_media_request_take_status(pending->media));
+  *out_ready = loom_serve_text_media_request_bind(pending->media,
+                                                  &pending->input, consumed);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_reject_prepared(

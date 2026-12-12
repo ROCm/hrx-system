@@ -170,6 +170,18 @@ class SplitMediaServiceTest : public MediaServiceTest {
   iree_string_view_t ProjectorOptions() const override {
     return IREE_SV("{\"batch_units\":2}");
   }
+
+  void SetUp() override {
+    // Disable the projected-feature cache so the repeated PAM image runs in a
+    // second bounded cohort (distinguishable via the fixture's cohort width).
+    setenv("LOOM_SERVE_MEDIA_FEATURE_CACHE_ENTRIES", "0", 1);
+    MediaServiceTest::SetUp();
+  }
+
+  void TearDown() override {
+    MediaServiceTest::TearDown();
+    unsetenv("LOOM_SERVE_MEDIA_FEATURE_CACHE_ENTRIES");
+  }
 };
 
 class FailedMediaServiceTest : public MediaServiceTest {

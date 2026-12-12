@@ -109,6 +109,10 @@ typedef struct loom_serve_text_chat_image_t {
   uint32_t text_offset;
   // Exact compressed identity and codec/display geometry.
   loom_serve_media_image_info_t info;
+  // Retained compressed bytes from initial inspection to avoid a second
+  // base64/inspect/SHA-256 pass during projection. Zero-initialized when
+  // absent; released at admission or chat deinitialization.
+  loom_serve_media_image_input_t input;
 } loom_serve_text_chat_image_t;
 
 // One checked source projection, independent of inspected input storage and

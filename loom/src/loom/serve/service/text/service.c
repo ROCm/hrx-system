@@ -151,6 +151,7 @@ static iree_status_t loom_serve_text_submit_checkpoint(
   }
   if (service->control.request.action ==
       LOOM_SERVE_TEXT_CHECKPOINT_ACTION_SUSPEND) {
+    loom_serve_text_media_projector_clear_cache(service->projector);
     loom_serve_text_observe(service, "checkpoint_suspend");
   }
   return loom_serve_text_await_work(service, TEXT_WORK_CHECKPOINT);
@@ -493,6 +494,14 @@ static iree_status_t loom_serve_text_try_submit_epoch(
   IREE_RETURN_IF_ERROR(loom_serve_text_epoch_try_submit(
       service->model, service->scheduling.schedule_mode, &service->epoch,
       continuation, &admission, out_capture, &service->completion.frontier));
+  if (admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED &&
+      loom_serve_text_media_projector_clear_cache(service->projector)) {
+    loom_runtime_residency_cancel_admission(
+        loom_serve_text_model_residency(service->model));
+    IREE_RETURN_IF_ERROR(loom_serve_text_epoch_try_submit(
+        service->model, service->scheduling.schedule_mode, &service->epoch,
+        continuation, &admission, out_capture, &service->completion.frontier));
+  }
   if (admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "model residency is waiting for capacity");
@@ -911,6 +920,7 @@ static void loom_serve_text_stop(loom_serve_text_service_t* service,
   loom_serve_text_session_cache_reset(&service->cache, &service->telemetry,
                                       terminal_code);
   loom_serve_text_prefix_cache_reset(&service->prefixes, terminal_code);
+  loom_serve_text_media_projector_clear_cache(service->projector);
   service->pool.trim.pending = false;
   loom_serve_text_observe(
       service, terminal_code == IREE_STATUS_OK ? "stopped" : "failed");
