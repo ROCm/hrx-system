@@ -90,3 +90,92 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @bounds(%byt
   %within = cmp.uge %31, %30
   return %position, %displacement, %below, %within
 }
+
+// ====
+
+aie4.target<core> @core
+
+func.def target(@core) @move_halfwords(%storage: buffer, %ordinal: index) {
+  %row = index.assume %ordinal [range(%ordinal, 0, 3)] : index
+  %base = index.constant 0 : offset
+  %rows = buffer.view %storage[%base] : buffer -> view<4x7xi16>
+  %snapshot = vector.load %rows[%row, 0] : view<4x7xi16> -> vector<5xi16>
+  vector.store %snapshot, %rows[%row, 1] : vector<5xi16>, view<4x7xi16>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @move_halfwords(%storage: reg<aie4.p>, %row: reg<aie4.r>) asm {
+  %14 = mov.r.long 14
+  %15 = mul.r %row, %14
+  %16 = mov.r.p %storage
+  %17 = add.p %16, %15
+  %18, %19 = load.r.16.post %17, 2
+  %20 = vbroadcast.16.x %18
+  %21, %22 = load.r.16.post %19, 2
+  %23 = vpush.hi.16 %21, %20
+  %24, %25 = load.r.16.post %22, 2
+  %26 = vpush.hi.16 %24, %23
+  %27, %28 = load.r.16.post %25, 2
+  %29 = vpush.hi.16 %27, %26
+  %30, %31 = load.r.16.post %28, 2
+  %32 = vpush.hi.16 %30, %29
+  %33 = mov.r 54
+  %snapshot = vshift.x %32, %32, %33
+  %35 = mov.r.long 2
+  %37 = mac.r %35, %row, %14
+  %39 = add.p %16, %37
+  %40 = vextract.16 %snapshot, 0
+  %41 = store.r.16.post %40, %39, 2
+  %42 = vextract.16 %snapshot, 1
+  %43 = store.r.16.post %42, %41, 2
+  %44 = vextract.16 %snapshot, 2
+  %45 = store.r.16.post %44, %43, 2
+  %46 = vextract.16 %snapshot, 3
+  %47 = store.r.16.post %46, %45, 2
+  %48 = vextract.16 %snapshot, 4
+  %49 = store.r.16.post %48, %47, 2
+  return
+}
+
+// ====
+
+aie4.target<core> @core
+
+// A 64-bit field at a two-byte boundary can walk in halfwords.
+func.def target(@core) @copy_packed_field(%source: buffer, %destination: buffer) {
+  %field_offset = index.constant 2 : offset
+  %src = buffer.view %source[%field_offset] : buffer -> view<1xi64, align(2)>
+  %dst = buffer.view %destination[%field_offset] : buffer -> view<1xi64, align(2)>
+  %field = vector.load %src[0] : view<1xi64, align(2)> -> vector<1xi64>
+  vector.store %field, %dst[0] : vector<1xi64>, view<1xi64, align(2)>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @copy_packed_field(%source: reg<aie4.p>, %destination: reg<aie4.p>) asm {
+  %8 = mov.r.long 2
+  %9 = mov.r.p %source
+  %10 = add.p %9, %8
+  %11, %12 = load.r.16.post %10, 2
+  %13 = vbroadcast.16.x %11
+  %14, %15 = load.r.16.post %12, 2
+  %16 = vpush.hi.16 %14, %13
+  %17, %18 = load.r.16.post %15, 2
+  %19 = vpush.hi.16 %17, %16
+  %20, %21 = load.r.16.post %18, 2
+  %22 = vpush.hi.16 %20, %19
+  %23 = mov.r 56
+  %field = vshift.x %22, %22, %23
+  %26 = mov.r.p %destination
+  %27 = add.p %26, %8
+  %28 = vextract.16 %field, 0
+  %29 = store.r.16.post %28, %27, 2
+  %30 = vextract.16 %field, 1
+  %31 = store.r.16.post %30, %29, 2
+  %32 = vextract.16 %field, 2
+  %33 = store.r.16.post %32, %31, 2
+  %34 = vextract.16 %field, 3
+  %35 = store.r.16.post %34, %33, 2
+  return
+}

@@ -403,3 +403,112 @@ check.scenario @conditional_entry_snapshot_values {
   }
   check.return
 }
+
+// Shift rows right in place. A forward scalar copy would repeatedly read the
+// lane it just overwrote. Tight rows have a trailing guard, while padded rows
+// combine an aligned prefix with a partial final vector.
+kernel.def @shift_rows_right() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%tight_storage: buffer, %padded_storage: buffer) {
+  %tight_rows, %padded_rows = buffer.assume.noalias %tight_storage, %padded_storage : buffer, buffer
+  %base = index.constant 0 : offset
+  %tight = buffer.view %tight_rows[%base] : buffer -> view<4x11xi16>
+  %padded = buffer.view %padded_rows[%base] : buffer -> view<4x64xi16>
+  %begin = index.constant 0 : index
+  %row_count = index.constant 4 : index
+  %row_step = index.constant 1 : index
+  scf.for %row = [%begin to %row_count step %row_step] {
+    %short_row = vector.load %tight[%row, 0] : view<4x11xi16> -> vector<9xi16>
+    vector.store %short_row, %tight[%row, 1] : vector<9xi16>, view<4x11xi16>
+    %long_row = vector.load %padded[%row, 0] : view<4x64xi16> -> vector<63xi16>
+    vector.store %long_row, %padded[%row, 1] : vector<63xi16>, view<4x64xi16>
+  }
+  kernel.return
+}
+
+// Walk each row backwards so the oracle can read the original lane in place.
+func.def @shift_halfwords_backwards(%storage: buffer, %stride: index, %count: index) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %row_count = index.constant 4 : index
+  %halfword_bytes = index.constant 2 : index
+  %last = index.sub %count, %step : index
+  scf.for %row = [%begin to %row_count step %step] {
+    %row_start = index.mul %row, %stride : index
+    %row_last = index.add %row_start, %last : index
+    scf.for %distance = [%begin to %count step %step] {
+      %lane = index.sub %row_last, %distance : index
+      %byte_index = index.mul %lane, %halfword_bytes : index
+      %bytes = index.cast %byte_index : index to offset
+      %pair = buffer.view %storage[%bytes] : buffer -> view<2xi16>
+      %value = view.load %pair[0] : view<2xi16> -> i16
+      view.store %value, %pair[1] : i16, view<2xi16>
+    }
+  }
+  func.return
+}
+
+func.def @shift_rows_reference(%tight: buffer, %padded: buffer) {
+  %tight_stride = index.constant 11 : index
+  %tight_payload = index.constant 9 : index
+  %padded_stride = index.constant 64 : index
+  %padded_payload = index.constant 63 : index
+  func.call @shift_halfwords_backwards(%tight, %tight_stride, %tight_payload) : (buffer, index, index)
+  func.call @shift_halfwords_backwards(%padded, %padded_stride, %padded_payload) : (buffer, index, index)
+  func.return
+}
+
+// A one-byte record header precedes a row of 32-bit fields. The whole record
+// enters and leaves private memory, including bytes outside the shifted row.
+kernel.def @shift_packed_field() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %field_offset = index.constant 1 : offset
+  %record_bytes = index.constant 32 : offset
+  %record = buffer.view %storage[%base] : buffer -> view<32xi8>
+  %scratch = buffer.alloca<private> align(32) %record_bytes : buffer
+  %bytes = buffer.view %scratch[%base] : buffer -> view<32xi8>
+  %input = vector.load %record[0] : view<32xi8> -> vector<32xi8>
+  vector.store %input, %bytes[0] : vector<32xi8>, view<32xi8>
+  %fields = buffer.view %scratch[%field_offset] : buffer -> view<7xi32, align(1)>
+  %snapshot = vector.load %fields[0] : view<7xi32, align(1)> -> vector<5xi32>
+  vector.store %snapshot, %fields[1] : vector<5xi32>, view<7xi32, align(1)>
+  %output = vector.load %bytes[0] : view<32xi8> -> vector<32xi8>
+  vector.store %output, %record[0] : vector<32xi8>, view<32xi8>
+  kernel.return
+}
+
+func.def @shift_packed_field_reference(%storage: buffer) {
+  %begin = index.constant 0 : offset
+  %step = index.constant 1 : offset
+  %payload_bytes = index.constant 20 : offset
+  %field_bytes = index.constant 4 : offset
+  scf.for %distance = [%begin to %payload_bytes step %step] {
+    %source = index.sub %payload_bytes, %distance : offset
+    %destination = index.add %source, %field_bytes : offset
+    %value = buffer.load.i8.u %storage[%source]
+    buffer.store.i8 %value, %storage[%destination]
+  }
+  func.return
+}
+
+check.scenario @overlapping_row_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %tight = check.generate.iota offset(-1234) step(37) : tensor<44xi16>
+    %padded = check.generate.iota offset(2039) step(-23) : tensor<256xi16>
+    check.compare<@shift_rows_right, @shift_rows_reference>(%tight, %padded) : (tensor<44xi16>, tensor<256xi16>) -> () {
+      check.expect.bitwise actual(%tight) expected(%tight) : tensor<44xi16>
+      check.expect.bitwise actual(%padded) expected(%padded) : tensor<256xi16>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %record = check.generate.iota offset(-107) step(7) : tensor<32xi8>
+    check.compare<@shift_packed_field, @shift_packed_field_reference>(%record) : (tensor<32xi8>) -> () {
+      check.expect.bitwise actual(%record) expected(%record) : tensor<32xi8>
+    }
+  }
+  check.return
+}

@@ -127,6 +127,20 @@ iree_py_library(
     ],
 )
 
+iree_py_test(
+    name = "core_descriptors_test",
+    srcs = [
+        "core_descriptors_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.aie4.core_descriptors_test"],
+    main = "pytest_style_runner.py",
+    deps = [
+        ":core_descriptors",
+        "//loom/py/loom/target:low_descriptors",
+    ],
+)
+
 iree_py_library(
     name = "core_contract",
     srcs = [
