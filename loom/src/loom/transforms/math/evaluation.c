@@ -915,6 +915,47 @@ static iree_status_t loom_math_evaluation_encoding_binary(
   return iree_ok_status();
 }
 
+// frexp owns exact normalization, including subnormals on targets whose
+// ordinary floating arithmetic flushes them. Keep that operation visible to
+// target legalization instead of introducing another IEEE decoder here.
+iree_status_t loom_math_evaluation_build_frexp(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* input,
+    loom_math_evaluation_value_t* out_fraction, loom_value_id_t* out_exponent) {
+  loom_builder_t* builder = &evaluation->rewriter->builder;
+  const loom_type_t float_type = evaluation->value_type;
+  const loom_type_t exponent_type =
+      loom_math_evaluation_type_with_element(float_type, LOOM_SCALAR_TYPE_I32);
+  const bool is_vector = loom_type_is_vector(float_type);
+  loom_op_t* decomposed = NULL;
+  if (is_vector) {
+    const loom_type_t result_types[] = {float_type, exponent_type};
+    IREE_RETURN_IF_ERROR(
+        loom_vector_frexpf_build(builder, input->accumulator, result_types,
+                                 evaluation->location, &decomposed));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_scalar_frexpf_build(builder, input->accumulator, float_type,
+                                 evaluation->location, &decomposed));
+  }
+  *out_fraction =
+      loom_math_evaluation_value_from_id(loom_op_results(decomposed)[0]);
+  *out_exponent = loom_op_results(decomposed)[1];
+  return iree_ok_status();
+}
+
+// Truncating the low half of the significand makes the product of two heads
+// exactly representable. Integer masks preserve signed zero and require no
+// particular rounding mode or fused instruction on the target.
+iree_status_t loom_math_evaluation_build_product_head(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
+    loom_math_evaluation_value_t* out_value) {
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
+  return loom_math_evaluation_build_masked_encoding(
+      evaluation, value, wide ? -INT64_C(134217728) : -INT64_C(4096),
+      out_value);
+}
+
 iree_status_t loom_math_evaluation_build_normal_power_of_two(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* exponent,
     loom_math_evaluation_value_t* out_value) {

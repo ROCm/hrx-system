@@ -13,38 +13,22 @@
 
 typedef loom_math_evaluation_value_t loom_math_logarithm_value_t;
 
-// frexp owns exact normalization, including subnormals on targets whose
-// ordinary floating arithmetic flushes them. Keep that operation visible to
-// target legalization instead of introducing another IEEE decoder here.
 static iree_status_t loom_math_logarithm_decompose(
     loom_math_evaluation_t* evaluation, loom_math_logarithm_value_t* input,
     loom_math_logarithm_value_t* out_fraction,
     loom_math_logarithm_value_t* out_exponent) {
-  loom_builder_t* builder = &evaluation->rewriter->builder;
+  loom_value_id_t exponent;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_frexp(
+      evaluation, input, out_fraction, &exponent));
   const loom_type_t float_type = evaluation->value_type;
-  loom_type_t exponent_type = float_type;
-  exponent_type.header = loom_type_make_header(
-      loom_type_kind(float_type), LOOM_SCALAR_TYPE_I32,
-      loom_type_rank(float_type), loom_type_flags(float_type));
-  const bool is_vector = loom_type_is_vector(float_type);
-  loom_op_t* decomposed = NULL;
-  if (is_vector) {
-    const loom_type_t result_types[] = {float_type, exponent_type};
-    IREE_RETURN_IF_ERROR(
-        loom_vector_frexpf_build(builder, input->accumulator, result_types,
-                                 evaluation->location, &decomposed));
-  } else {
-    IREE_RETURN_IF_ERROR(
-        loom_scalar_frexpf_build(builder, input->accumulator, float_type,
-                                 evaluation->location, &decomposed));
-  }
-  *out_fraction =
-      loom_math_evaluation_value_from_id(loom_op_results(decomposed)[0]);
+  const loom_type_t exponent_type =
+      loom_module_value_type(evaluation->rewriter->module, exponent);
   loom_op_t* converted = NULL;
-  IREE_RETURN_IF_ERROR(
-      (is_vector ? loom_vector_sitofp_build : loom_scalar_sitofp_build)(
-          builder, loom_op_results(decomposed)[1], exponent_type, float_type,
-          evaluation->location, &converted));
+  IREE_RETURN_IF_ERROR((loom_type_is_vector(float_type)
+                            ? loom_vector_sitofp_build
+                            : loom_scalar_sitofp_build)(
+      &evaluation->rewriter->builder, exponent, exponent_type, float_type,
+      evaluation->location, &converted));
   *out_exponent =
       loom_math_evaluation_value_from_id(loom_op_results(converted)[0]);
   return iree_ok_status();
@@ -88,19 +72,6 @@ static iree_status_t loom_math_logarithm_polynomial(
       evaluation, square, wide ? kLogarithmTailF64 : kLogarithmTailF32,
       wide ? IREE_ARRAYSIZE(kLogarithmTailF64)
            : IREE_ARRAYSIZE(kLogarithmTailF32),
-      out_value);
-}
-
-// Truncating the low half of the significand makes the product of two heads
-// exactly representable. Integer masks preserve signed zero and require no
-// particular rounding mode or fused instruction on the target.
-static iree_status_t loom_math_logarithm_head(
-    loom_math_evaluation_t* evaluation, loom_math_logarithm_value_t* value,
-    loom_math_logarithm_value_t* out_value) {
-  const bool wide =
-      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
-  return loom_math_evaluation_build_masked_encoding(
-      evaluation, value, wide ? -INT64_C(134217728) : -INT64_C(4096),
       out_value);
 }
 
@@ -239,7 +210,8 @@ static iree_status_t loom_math_logarithm_compensated(
     }
     switch (step[0]) {
       case LOG_HEAD:
-        status = loom_math_logarithm_head(evaluation, lhs, result);
+        status =
+            loom_math_evaluation_build_product_head(evaluation, lhs, result);
         break;
       case LOG_HORNER:
         status = loom_math_logarithm_polynomial(evaluation, lhs, result);

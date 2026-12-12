@@ -10,6 +10,7 @@
 #include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/builder.h"
+#include "loom/ops/power_degrees.inl"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
@@ -118,11 +119,60 @@ static iree_status_t loom_power_first_root(
   }
   if (inverse && !root_flags) {
     // A finite nonzero square root and its reciprocal are both normal.
-    return loom_power_reciprocal(builder, *out_root, type,
-                                 flags | LOOM_SCALAR_FASTMATHFLAGS_ARCP,
-                                 location, out_root);
+    if (flags & LOOM_SCALAR_FASTMATHFLAGS_AFN) {
+      flags |= LOOM_SCALAR_FASTMATHFLAGS_ARCP;
+    }
+    return loom_power_reciprocal(builder, *out_root, type, flags, location,
+                                 out_root);
   }
   return iree_ok_status();
+}
+
+bool loom_powf_query_degree(const loom_op_t* op, loom_rewriter_t* rewriter,
+                            loom_power_degree_t* out_degree) {
+  const loom_value_id_t rhs = loom_vector_powf_isa(op)
+                                  ? loom_vector_powf_rhs(op)
+                                  : loom_scalar_powf_rhs(op);
+  const loom_type_t type = loom_module_value_type(rewriter->module, rhs);
+  double exponent;
+  if (!loom_value_facts_as_exact_float(
+          loom_type_element_type(type),
+          loom_power_element_facts(rewriter, rhs, type), &exponent)) {
+    return false;
+  }
+  const double maximum =
+      (IREE_ARRAYSIZE(kPowerDegrees) - 1) / LOOM_POWER_DEGREE_DENOMINATOR;
+  if (!(exponent >= -maximum && exponent <= maximum)) {
+    return false;
+  }
+  const double units =
+      (exponent < 0.0 ? -exponent : exponent) * LOOM_POWER_DEGREE_DENOMINATOR;
+  if (units != (unsigned)units) {
+    return false;
+  }
+  loom_power_degree_t degree = kPowerDegrees[(unsigned)units];
+  if (!degree.numerator && units != 0.0) {
+    return false;
+  }
+  if (exponent < 0.0) {
+    degree.numerator = -degree.numerator;
+  }
+  *out_degree = degree;
+  return true;
+}
+
+void loom_powf_degree_interval(loom_power_degree_t degree,
+                               loom_scalar_type_t element_type,
+                               double* out_first, double* out_last) {
+  const unsigned row = degree.interval - 1;
+  const bool inverse = degree.numerator < 0;
+  if (element_type == LOOM_SCALAR_TYPE_F64) {
+    *out_first = kPowerIntervalsF64[row][inverse][0];
+    *out_last = kPowerIntervalsF64[row][inverse][1];
+  } else {
+    *out_first = kPowerIntervalsF32[row][inverse][0];
+    *out_last = kPowerIntervalsF32[row][inverse][1];
+  }
 }
 
 iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
@@ -141,35 +191,21 @@ iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
     *out_value = base;
     return iree_ok_status();
   }
-  const loom_value_id_t rhs =
-      vector ? loom_vector_powf_rhs(op) : loom_scalar_powf_rhs(op);
-  double exponent = 0.0;
-  // Binary exponentiation needs floor(log2(n)) squares and popcount(n) - 1
-  // other products. Bound expansion before converting an arbitrary float.
-  const int max_products = 4;
-  const int max_magnitude = 1 << max_products;
-  if (!loom_value_facts_as_exact_float(
-          element_type, loom_power_element_facts(rewriter, rhs, type),
-          &exponent) ||
-      !(exponent >= -max_magnitude && exponent <= max_magnitude)) {
+  loom_power_degree_t degree;
+  if (!loom_powf_query_degree(op, rewriter, &degree)) {
     return iree_ok_status();
   }
-  // A dyadic exponent n / 2^k needs k square roots. Halves and quarters
-  // cover common scale factors without expanding arbitrary fitted exponents.
-  double numerator = exponent;
-  unsigned root_count = 0;
-  while (numerator != (int)numerator && root_count < 2) {
-    numerator *= 2.0;
-    ++root_count;
-  }
-  const int integer = (int)numerator;
+  const int integer = degree.numerator;
   const uint32_t magnitude = (uint32_t)(integer < 0 ? -integer : integer);
+  unsigned root_count = degree.root_count;
   const int squares = 31 - iree_math_count_leading_zeros_u32(magnitude | 1u);
-  const int products =
-      magnitude ? squares + iree_math_count_ones_u32(magnitude) - 1 : 0;
-  if (numerator != integer || products > max_products ||
-      (!(op->instance_flags & LOOM_SCALAR_FASTMATHFLAGS_AFN) &&
-       (root_count ? exponent != 0.5 : (integer < -1 || integer > 2)))) {
+  const bool approximate = op->instance_flags & LOOM_SCALAR_FASTMATHFLAGS_AFN;
+  // A composed root in a narrow format would round every operation. Leave
+  // the ordinary power intact so target math can widen once and round once.
+  if (!approximate &&
+      (root_count
+           ? (magnitude != 1 || loom_scalar_type_bitwidth(element_type) < 32)
+           : (integer < -1 || integer > 2))) {
     return iree_ok_status();
   }
   loom_builder_t* builder = &rewriter->builder;
@@ -180,29 +216,32 @@ iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
   // reuse x rather than squaring the rounded square root back to x.
   loom_value_id_t squares_of_root[2];
   if (root_count) {
+    // For x^(-1/4), invert the first root while both operands are normal.
+    // The last square root attenuates the division's rounding error.
+    const bool inverse_first_root =
+        integer < 0 && (root_count == 1 || !approximate);
     IREE_RETURN_IF_ERROR(loom_power_first_root(
-        builder, base, type, base_facts, op->instance_flags,
-        exponent < 0.0 && root_count == 1, op->location, &squares_of_root[0],
-        &factor));
+        builder, base, type, base_facts, op->instance_flags, inverse_first_root,
+        op->location, &squares_of_root[0], &factor));
     if (root_count == 2) {
       squares_of_root[1] = factor;
       loom_op_t* fourth_root = NULL;
       const loom_op_kind_t root =
-          exponent < 0.0
+          integer < 0 && !inverse_first_root
               ? (vector ? LOOM_OP_VECTOR_RSQRTF : LOOM_OP_SCALAR_RSQRTF)
               : (vector ? LOOM_OP_VECTOR_SQRTF : LOOM_OP_SCALAR_SQRTF);
       IREE_RETURN_IF_ERROR(loom_builder_build_unary_op(
-          builder, root, LOOM_SCALAR_FASTMATHFLAGS_AFN, factor, type,
-          op->location, &fourth_root));
+          builder, root, op->instance_flags & LOOM_SCALAR_FASTMATHFLAGS_AFN,
+          factor, type, op->location, &fourth_root));
       factor = loom_op_results(fourth_root)[0];
     }
   }
-  if (exponent == 0.0) {
+  if (integer == 0) {
     loom_op_t* unit = NULL;
     IREE_RETURN_IF_ERROR(
         loom_power_constant(builder, type, 1.0, op->location, &unit));
     factor = loom_op_results(unit)[0];
-  } else if (exponent < 0.0) {
+  } else if (integer < 0) {
     if (!root_count) {
       // Invert first: x^n can overflow even when x^-n is representable. For
       // |n| >= 2, a subnormal reciprocal rounds to zero in the final product.

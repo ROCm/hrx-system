@@ -169,6 +169,16 @@ iree_status_t loom_math_evaluation_build_ordered_equal(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs, loom_value_id_t* out_value);
 
+// Splits a value into a signed fraction and a shape-matched i32 exponent.
+iree_status_t loom_math_evaluation_build_frexp(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* input,
+    loom_math_evaluation_value_t* out_fraction, loom_value_id_t* out_exponent);
+
+// Clears the low half of the significand. Two such heads multiply exactly.
+iree_status_t loom_math_evaluation_build_product_head(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
+    loom_math_evaluation_value_t* out_value);
+
 // Constructs 2^exponent for an integral exponent in the normal binary32 or
 // binary64 range, directly in the destination encoding.
 iree_status_t loom_math_evaluation_build_normal_power_of_two(

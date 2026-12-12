@@ -164,3 +164,29 @@ func.def @absolute_half_power(%input: vector<64xf32>) -> (vector<64xf32>) {
   %root = vector.sqrtf %base : vector<64xf32>
   func.return %root : vector<64xf32>
 }
+
+// ====
+
+// Inverting the first root keeps the division normal for every finite
+// nonzero input, including when the input itself is subnormal.
+func.def @ordinary_inverse_roots(%input: vector<2xf64>) -> (vector<2xf64>, vector<2xf64>) {
+  %base = vector.absf %input : vector<2xf64>
+  %half = vector.splatf -0.5 : vector<2xf64>
+  %quarter = vector.splatf -0.25 : vector<2xf64>
+  %inverse_half = vector.powf %base, %half : vector<2xf64>
+  %inverse_quarter = vector.powf %base, %quarter : vector<2xf64>
+  func.return %inverse_half, %inverse_quarter : vector<2xf64>, vector<2xf64>
+}
+
+// ----
+func.def @ordinary_inverse_roots(%input: vector<2xf64>) -> (vector<2xf64>, vector<2xf64>) {
+  %base = vector.absf %input : vector<2xf64>
+  %12 = vector.sqrtf %base : vector<2xf64>
+  %13 = vector.splatf 1.0 : vector<2xf64>
+  %inverse_half = vector.divf %13, %12 : vector<2xf64>
+  %8 = vector.sqrtf %base : vector<2xf64>
+  %9 = vector.splatf 1.0 : vector<2xf64>
+  %10 = vector.divf %9, %8 : vector<2xf64>
+  %inverse_quarter = vector.sqrtf %10 : vector<2xf64>
+  func.return %inverse_half, %inverse_quarter : vector<2xf64>, vector<2xf64>
+}

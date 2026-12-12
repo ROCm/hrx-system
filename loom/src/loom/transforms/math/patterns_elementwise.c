@@ -14,6 +14,7 @@
 #include "loom/transforms/math/approximate_f32.h"
 #include "loom/transforms/math/evaluation.h"
 #include "loom/transforms/math/exponential.h"
+#include "loom/transforms/math/fixed_power.h"
 #include "loom/transforms/math/inverse_hyperbolic.h"
 #include "loom/transforms/math/logarithm.h"
 #include "loom/transforms/math/narrow_arithmetic.h"
@@ -901,6 +902,11 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     loom_rewriter_t* rewriter, loom_math_legalize_source_t* source,
     loom_math_legalize_value_t* out_value) {
   switch (context->decision.recipe) {
+    case LOOM_TARGET_MATH_RECIPE_FIXED_POWER:
+      return loom_math_build_fixed_power(
+          source, context->power_degree,
+          loom_math_legalize_float_operand_facts(source, source->source_input),
+          out_value);
     case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
       return loom_math_build_gradual_exp2_f32(
           source,
@@ -1038,6 +1044,7 @@ static iree_status_t loom_math_legalize_build_recipe(
 static bool loom_math_legalize_elementwise_recipe_is_supported(
     loom_target_math_recipe_t recipe) {
   switch (recipe) {
+    case LOOM_TARGET_MATH_RECIPE_FIXED_POWER:
     case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:

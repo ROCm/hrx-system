@@ -103,6 +103,11 @@ void loom_value_facts_eval_float_conversion(
     const loom_value_facts_t* input_facts,
     loom_value_facts_t* out_result_facts);
 
+// Upper bound on significant bits in a finite value, including the implicit
+// leading bit. An exactly representable narrower format tightens the bound.
+uint8_t loom_value_facts_float_precision(loom_scalar_type_t type,
+                                         loom_value_facts_t facts);
+
 // Extracts an exact floating-point value interpreted as |scalar_type|.
 bool loom_value_facts_as_exact_float(loom_scalar_type_t scalar_type,
                                      loom_value_facts_t facts,

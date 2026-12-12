@@ -18,3 +18,32 @@ func.def @unsigned_scale(%input: vector<8xi32>) -> (vector<8xf32>) {
   %result = vector.exp2f<afn> %6 : vector<8xf32>
   func.return %result : vector<8xf32>
 }
+
+// ====
+
+// The base is either two or three. Its fifth power and the residuals of
+// each product stay normal, so the square root needs no exponent rescaling.
+func.def @bounded_five_halves(%raw: i32) -> (f64) {
+  %selector_mask = scalar.constant 1 : i32
+  %minimum_width = scalar.constant 2 : i32
+  %bit = scalar.andi %raw, %selector_mask : i32
+  %width = scalar.ori %bit, %minimum_width : i32
+  %base = scalar.uitofp %width : i32 to f64
+  %degree = scalar.constant 2.5 : f64
+  %result = scalar.powf %base, %degree : f64
+  func.return %result : f64
+}
+
+// ----
+func.def @bounded_five_halves(%raw: i32) -> (f64) {
+  %selector_mask = scalar.constant 1 : i32
+  %minimum_width = scalar.constant 2 : i32
+  %bit = scalar.andi %raw, %selector_mask : i32
+  %width = scalar.ori %bit, %minimum_width : i32
+  %base = scalar.uitofp %width : i32 to f64
+  %9 = scalar.mulf %base, %base : f64
+  %10 = scalar.mulf %9, %9 : f64
+  %11 = scalar.mulf %10, %base : f64
+  %result = scalar.sqrtf %11 : f64
+  func.return %result : f64
+}
