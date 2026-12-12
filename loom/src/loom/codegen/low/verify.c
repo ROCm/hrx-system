@@ -656,6 +656,8 @@ static iree_string_view_t loom_low_verify_expected_immediate_kind(
       return IREE_SV("i64 ordinal");
     case LOOM_LOW_IMMEDIATE_KIND_ENUM:
       return IREE_SV("string enum token or i64 enum value");
+    case LOOM_LOW_IMMEDIATE_KIND_SYMBOL:
+      return IREE_SV("a symbol reference such as @table");
     default:
       return IREE_SV("known immediate kind");
   }
@@ -732,44 +734,36 @@ static iree_status_t loom_low_verify_descriptor_immediate_attr(
     case LOOM_LOW_IMMEDIATE_KIND_SIGNED:
     case LOOM_LOW_IMMEDIATE_KIND_UNSIGNED: {
       if (attr->value.kind != LOOM_ATTR_I64) {
-        return loom_low_verify_emit_immediate_kind_mismatch(
-            function_state, op, descriptor_key, descriptor_attr_index,
-            immediate_name, attrs_attr_index,
-            (loom_attr_kind_t)attr->value.kind,
-            loom_low_verify_expected_immediate_kind(immediate));
+        break;
       }
       return loom_low_verify_i64_immediate_range(
           function_state, op, descriptor_key, descriptor_attr_index,
           immediate_name, attrs_attr_index, immediate, attr->value.i64);
     }
+    case LOOM_LOW_IMMEDIATE_KIND_SYMBOL:
     case LOOM_LOW_IMMEDIATE_KIND_ORDINAL: {
-      if (attr->value.kind == LOOM_ATTR_SYMBOL &&
-          iree_all_bits_set(immediate->flags,
-                            LOOM_LOW_IMMEDIATE_FLAG_SYMBOLIC)) {
-        if (iree_any_bit_set(immediate->flags,
-                             LOOM_LOW_IMMEDIATE_FLAG_DATA_SYMBOL)) {
-          return loom_low_verify_data_symbol_immediate(
-              function_state, op, attrs_attr_index, attr->value.symbol,
-              /*requires_definition=*/false);
-        }
-        if (iree_any_bit_set(immediate->flags,
-                             LOOM_LOW_IMMEDIATE_FLAG_READ_ONLY_DATA)) {
-          return loom_low_verify_data_symbol_immediate(
-              function_state, op, attrs_attr_index, attr->value.symbol,
-              /*requires_definition=*/true);
-        }
-        return iree_ok_status();
-      }
-      if (attr->value.kind != LOOM_ATTR_I64) {
-        return loom_low_verify_emit_immediate_kind_mismatch(
+      const bool is_ordinal =
+          immediate->kind == LOOM_LOW_IMMEDIATE_KIND_ORDINAL;
+      if (is_ordinal && attr->value.kind == LOOM_ATTR_I64) {
+        return loom_low_verify_i64_immediate_range(
             function_state, op, descriptor_key, descriptor_attr_index,
-            immediate_name, attrs_attr_index,
-            (loom_attr_kind_t)attr->value.kind,
-            loom_low_verify_expected_immediate_kind(immediate));
+            immediate_name, attrs_attr_index, immediate, attr->value.i64);
       }
-      return loom_low_verify_i64_immediate_range(
-          function_state, op, descriptor_key, descriptor_attr_index,
-          immediate_name, attrs_attr_index, immediate, attr->value.i64);
+      if (attr->value.kind != LOOM_ATTR_SYMBOL ||
+          (is_ordinal && !iree_any_bit_set(immediate->flags,
+                                           LOOM_LOW_IMMEDIATE_FLAG_SYMBOLIC))) {
+        break;
+      }
+      const bool needs_payload = iree_any_bit_set(
+          immediate->flags, LOOM_LOW_IMMEDIATE_FLAG_READ_ONLY_DATA);
+      if (needs_payload ||
+          iree_any_bit_set(immediate->flags,
+                           LOOM_LOW_IMMEDIATE_FLAG_DATA_SYMBOL)) {
+        return loom_low_verify_data_symbol_immediate(
+            function_state, op, attrs_attr_index, attr->value.symbol,
+            needs_payload);
+      }
+      return iree_ok_status();
     }
     case LOOM_LOW_IMMEDIATE_KIND_ENUM: {
       const loom_low_descriptor_set_t* descriptor_set =
@@ -786,11 +780,7 @@ static iree_status_t loom_low_verify_descriptor_immediate_attr(
             domain_name);
       }
       if (attr->value.kind != LOOM_ATTR_I64) {
-        return loom_low_verify_emit_immediate_kind_mismatch(
-            function_state, op, descriptor_key, descriptor_attr_index,
-            immediate_name, attrs_attr_index,
-            (loom_attr_kind_t)attr->value.kind,
-            loom_low_verify_expected_immediate_kind(immediate));
+        break;
       }
       if (loom_low_verify_enum_domain_contains_value(descriptor_set, domain,
                                                      attr->value.i64)) {
@@ -807,6 +797,10 @@ static iree_status_t loom_low_verify_descriptor_immediate_attr(
       IREE_ASSERT_UNREACHABLE("invalid generated immediate kind");
       IREE_BUILTIN_UNREACHABLE();
   }
+  return loom_low_verify_emit_immediate_kind_mismatch(
+      function_state, op, descriptor_key, descriptor_attr_index, immediate_name,
+      attrs_attr_index, (loom_attr_kind_t)attr->value.kind,
+      loom_low_verify_expected_immediate_kind(immediate));
 }
 
 static iree_status_t loom_low_verify_descriptor_immediates(

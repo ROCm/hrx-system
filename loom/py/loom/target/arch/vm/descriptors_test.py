@@ -440,8 +440,8 @@ def test_selectors_preserve_the_spec_domain_and_encoding():
             ):
                 assert immediate.unsigned_max == (1 << immediate.bit_width) - 1
             elif field.rule.kind is FieldRule.RODATA_ORDINAL:
-                assert immediate.kind is ImmediateKind.ORDINAL
-                assert immediate.flags == (ImmediateFlag.SYMBOLIC,)
+                assert immediate.kind is ImmediateKind.SYMBOL
+                assert immediate.flags == (ImmediateFlag.READ_ONLY_DATA,)
                 assert immediate.unsigned_max == (1 << immediate.bit_width) - 1
             else:
                 assert field.rule.kind is FieldRule.ALLOWED_RANGE

@@ -373,7 +373,7 @@ def _validate_rel32_descriptor_contract(
     if len(descriptor.immediates) != 2:
         raise ValueError(f"AMDGPU descriptor set '{descriptor_set.key}' rel32 descriptor '{descriptor_key}' must have symbol and byte_offset immediates")
     symbol = descriptor.immediates[_REL32_SYMBOL_IMMEDIATE_SLOT]
-    if symbol.kind is not ImmediateKind.ORDINAL or ImmediateFlag.SYMBOLIC not in symbol.flags or ImmediateFlag.RELATIVE not in symbol.flags or symbol.encoding_field_id != _LITERAL_ENCODING_FIELD_ID:
+    if symbol.kind is not ImmediateKind.SYMBOL or ImmediateFlag.RELATIVE not in symbol.flags or symbol.encoding_field_id != _LITERAL_ENCODING_FIELD_ID:
         raise ValueError(f"AMDGPU descriptor set '{descriptor_set.key}' rel32 descriptor '{descriptor_key}' symbol immediate must be a symbolic relative literal")
     byte_offset = descriptor.immediates[_REL32_BYTE_OFFSET_IMMEDIATE_SLOT]
     if byte_offset.field_name != "byte_offset" or byte_offset.kind is not ImmediateKind.UNSIGNED or byte_offset.encoding_field_id != 0:

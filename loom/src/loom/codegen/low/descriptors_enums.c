@@ -68,6 +68,8 @@ iree_string_view_t loom_low_immediate_kind_name(
       return IREE_SV("ordinal");
     case LOOM_LOW_IMMEDIATE_KIND_ENUM:
       return IREE_SV("enum");
+    case LOOM_LOW_IMMEDIATE_KIND_SYMBOL:
+      return IREE_SV("symbol");
     default:
       return IREE_SV("unknown");
   }

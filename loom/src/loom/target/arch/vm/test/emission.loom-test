@@ -147,9 +147,6 @@ vm.module core(0.0) {
     }
   }
 
-  section rodata alignment(8) {
-  }
-
 }
 
 // ====

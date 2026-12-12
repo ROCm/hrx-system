@@ -436,9 +436,12 @@ static iree_status_t loom_amdgpu_sanitizer_emit_site_table_rodata(
   loom_builder_initialize(module, &module->arena, loom_module_block(module),
                           &builder);
   loom_op_t* rodata_op = NULL;
+  // The HAL reads this table by its artifact symbol to locate reported sites.
   return loom_global_rodata_def_build(
-      &builder, LOOM_GLOBAL_RODATA_DEF_BUILD_FLAG_HAS_ALIGNMENT,
-      /*visibility=*/0, /*linkage=*/0, symbol_ref, 8,
+      &builder,
+      LOOM_GLOBAL_RODATA_DEF_BUILD_FLAG_HAS_VISIBILITY |
+          LOOM_GLOBAL_RODATA_DEF_BUILD_FLAG_HAS_ALIGNMENT,
+      LOOM_GLOBAL_RODATA_DEF_VISIBILITY_PUBLIC, /*linkage=*/0, symbol_ref, 8,
       loom_symbol_ref_array_empty(), site_table, LOOM_LOCATION_UNKNOWN,
       &rodata_op);
 }

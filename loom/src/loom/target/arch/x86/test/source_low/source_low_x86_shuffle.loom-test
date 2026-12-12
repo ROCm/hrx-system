@@ -4,8 +4,8 @@
 
 x86.target<avx512> @target
 
-// Generated payload symbols avoid existing module names.
-global.rodata.def @__low_rodata_81a9947f = bytes("00")
+// The generated shuffle control shares its preferred name with this export.
+global.rodata.def public @__low_rodata_81a9947f = bytes("00")
 
 func.def target(@target) @shuffle_widths(%i8x16: vector<16xi8>, %i16x16: vector<16xi16>, %f32x8: vector<8xf32>, %i8x64: vector<64xi8>, %bf16x32: vector<32xbf16>, %f32x16: vector<16xf32>, %f64x8: vector<8xf64>) -> (vector<16xi8>, vector<16xi16>, vector<8xf32>, vector<64xi8>, vector<32xbf16>, vector<16xf32>, vector<8xf64>) {
   %xmm = vector.shuffle<[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]> %i8x16 : vector<16xi8>
@@ -27,7 +27,7 @@ func.def target(@target) @reuse_controls(%i8x16: vector<16xi8>, %f32x16: vector<
 // ----
 x86.target<avx512> @target
 
-global.rodata.def @__low_rodata_81a9947f = bytes("00")
+global.rodata.def public @__low_rodata_81a9947f = bytes("00")
 
 low.func.def target<x86.avx512.core>(@target) abi(object_function) abi_layout({signature = (vector<16xi8>, vector<16xi16>, vector<8xf32>, vector<64xi8>, vector<32xbf16>, vector<16xf32>, vector<8xf64>) -> (vector<16xi8>, vector<16xi16>, vector<8xf32>, vector<64xi8>, vector<32xbf16>, vector<16xf32>, vector<8xf64>)}) @shuffle_widths(%i8x16: reg<x86.xmm>, %i16x16: reg<x86.ymm>, %f32x8: reg<x86.ymm>, %i8x64: reg<x86.zmm>, %bf16x32: reg<x86.zmm>, %f32x16: reg<x86.zmm>, %f64x8: reg<x86.zmm>) -> (reg<x86.xmm>, reg<x86.ymm>, reg<x86.ymm>, reg<x86.zmm>, reg<x86.zmm>, reg<x86.zmm>, reg<x86.zmm>) asm {
   %14 = avx2.vmovdqu.rodata.xmm @__low_rodata_81a9947f$1

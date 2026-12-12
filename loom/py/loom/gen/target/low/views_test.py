@@ -388,6 +388,21 @@ def test_descriptor_set_summarizes_idempotent_state_updates(descriptor_key: str,
     assert ("LOOM_LOW_DESCRIPTOR_SET_FLAG_IDEMPOTENT_STATE_UPDATES" in flags) == expected
 
 
+@pytest.mark.parametrize(
+    ("requires_layout", "descriptor_key", "expected"),
+    [
+        (True, "test.requirements.rodata.op.i32", True),
+        (False, "test.requirements.rodata.op.i32", False),
+        (True, "test.add.i32", False),
+    ],
+)
+def test_function_data_layout_requires_both_target_and_referencing_instruction(requires_layout: bool, descriptor_key: str, expected: bool) -> None:
+    spec = replace(TEST_LOW_CORE_DESCRIPTOR_SET, requires_function_data_layout=requires_layout)
+    source = generate_descriptor_set(spec, DescriptorAllowlist(keys=(descriptor_key,))).source
+    descriptor_set = _emitted_initializer(source, "static const loom_low_descriptor_set_t kTestLowCoreSet = {")
+    assert ("LOOM_LOW_DESCRIPTOR_SET_FLAG_FUNCTION_DATA_LAYOUT" in descriptor_set) == expected
+
+
 @pytest.mark.parametrize("separation_cycles", [-2, 0, 3])
 def test_effect_timing_summary_distinguishes_positive_separations(
     separation_cycles: int,

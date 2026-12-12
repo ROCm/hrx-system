@@ -70,7 +70,8 @@ typedef struct loom_low_function_requirements_t {
   iree_host_size_t resource_count;
   // Packed function-local storage reservations.
   loom_low_storage_layout_t storage_layout;
-  // Referenced read-only data in first-reference order.
+  // Referenced payloads in first-use order for targets with function-local
+  // data placement. Image-wide data binding leaves this set empty.
   loom_low_read_only_data_set_t read_only_data;
   // Direct Low callees in first-call order, with duplicate calls collapsed.
   loom_low_direct_callee_requirement_list_t direct_callees;

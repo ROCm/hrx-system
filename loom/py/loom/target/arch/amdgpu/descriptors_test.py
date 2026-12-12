@@ -3124,8 +3124,8 @@ def test_symbol_relative_salu_descriptors_have_lossless_low_asm_forms() -> None:
         assert tuple(
             immediate.field_name for immediate in add_lo.asm_forms[0].immediates
         ) == ("symbol", "byte_offset")
+        assert add_lo.immediates[0].kind is ImmediateKind.SYMBOL
         assert add_lo.immediates[0].flags == (
-            ImmediateFlag.SYMBOLIC,
             ImmediateFlag.RELATIVE,
             ImmediateFlag.DATA_SYMBOL,
         )
@@ -3140,8 +3140,8 @@ def test_symbol_relative_salu_descriptors_have_lossless_low_asm_forms() -> None:
         assert tuple(
             immediate.field_name for immediate in addc_hi.asm_forms[0].immediates
         ) == ("symbol", "byte_offset")
+        assert addc_hi.immediates[0].kind is ImmediateKind.SYMBOL
         assert addc_hi.immediates[0].flags == (
-            ImmediateFlag.SYMBOLIC,
             ImmediateFlag.RELATIVE,
             ImmediateFlag.DATA_SYMBOL,
         )

@@ -1687,6 +1687,7 @@ static bool loom_low_immediate_kind_is_valid(loom_low_immediate_kind_t kind) {
     case LOOM_LOW_IMMEDIATE_KIND_UNSIGNED:
     case LOOM_LOW_IMMEDIATE_KIND_ORDINAL:
     case LOOM_LOW_IMMEDIATE_KIND_ENUM:
+    case LOOM_LOW_IMMEDIATE_KIND_SYMBOL:
       return true;
     default:
       return false;
@@ -2843,9 +2844,18 @@ static iree_status_t loom_low_verify_immediate(
         " marks both an embedded read-only payload and a linked data symbol",
         immediate_index);
   }
-  if (iree_any_bit_set(immediate->flags,
-                       LOOM_LOW_IMMEDIATE_FLAG_READ_ONLY_DATA |
-                           LOOM_LOW_IMMEDIATE_FLAG_DATA_SYMBOL)) {
+  if (immediate->kind == LOOM_LOW_IMMEDIATE_KIND_SYMBOL) {
+    if (iree_any_bit_set(immediate->flags,
+                         LOOM_LOW_IMMEDIATE_FLAG_SYMBOLIC |
+                             LOOM_LOW_IMMEDIATE_FLAG_DEFAULT_VALUE)) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "low symbol immediate %" PRIu32
+                              " cannot have a default or optional relocation",
+                              immediate_index);
+    }
+  } else if (iree_any_bit_set(immediate->flags,
+                              LOOM_LOW_IMMEDIATE_FLAG_READ_ONLY_DATA |
+                                  LOOM_LOW_IMMEDIATE_FLAG_DATA_SYMBOL)) {
     if (immediate->kind != LOOM_LOW_IMMEDIATE_KIND_ORDINAL) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "low data-symbol immediate %" PRIu32

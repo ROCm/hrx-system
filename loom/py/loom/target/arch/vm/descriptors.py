@@ -318,9 +318,9 @@ def _immediates(instruction: Instruction) -> tuple[Immediate, ...]:
         ):
             maximum = (1 << bit_width) - 1
         elif field.rule.kind is FieldRule.RODATA_ORDINAL:
-            kind = ImmediateKind.ORDINAL
+            kind = ImmediateKind.SYMBOL
             maximum = (1 << bit_width) - 1
-            flags = (ImmediateFlag.SYMBOLIC,)
+            flags = (ImmediateFlag.READ_ONLY_DATA,)
         else:
             assert field.rule.kind is FieldRule.ALLOWED_RANGE
             minimum, maximum = field.rule.values
