@@ -12,6 +12,7 @@
 
 #include <stdfloat>
 
+namespace assume = loom::buffer::assume;
 namespace loomt = loom::type;
 
 using BFloat16x16 = std::bfloat16_t __attribute__((ext_vector_type(16)));
@@ -36,6 +37,10 @@ using OutputView = loomt::view<loomt::shape<1>, float>;
   loom::where(loom::predicate::range(512, 4096) &&
               loom::predicate::multiple_of(32))]]
 extern const loomt::index input_size;
+
+[[loom::config("ffn_gate_up.rows"),
+  loom::where(loom::predicate::range(1, 4096))]]
+extern const loomt::index rows;
 
 static LOOM_INLINE BFloat16x16 bf16_product(BFloat16x16 lhs, BFloat16x16 rhs) {
   BFloat16x16 zeros{};
@@ -120,11 +125,11 @@ static LOOM_INLINE void drain_output(loomt::index record, OutputChannel outputs,
 // --8<-- [end:drain-output]
 
 [[loom::pipeline("kernel")]]
-void ffn_gate_up_quadratic_bf16([[loom::launch]] Bytes input, Bytes weights,
-                                Bytes output) {
-  auto input_aligned = loom::buffer::assume::alignment<64>(input);
-  auto weights_aligned = loom::buffer::assume::alignment<64>(weights);
-  auto output_aligned = loom::buffer::assume::alignment<64>(output);
+void ffn_gate_up_quadratic_bf16([[loom::launch]] Bytes input_arg,
+                                Bytes weights_arg, Bytes output_arg) {
+  auto input = assume::alignment<64>(assume::noalias(input_arg));
+  auto weights = assume::alignment<64>(assume::noalias(weights_arg));
+  auto output = assume::alignment<64>(assume::noalias(output_arg));
   auto tile_memory = loom::pipeline::memory<loom::memory_space::workgroup>(
       loomt::indices{loomt::index{0}, loomt::index{3}});
   auto* input_storage =
@@ -154,7 +159,7 @@ void ffn_gate_up_quadratic_bf16([[loom::launch]] Bytes input, Bytes weights,
                  loomt::indices{loomt::index{1}, loomt::index{1}},
                  loomt::indices{loomt::index{1}, loomt::index{1}})]] {
     auto source_weights = loom::buffer::view<2, loomt::dynamic>(
-        loom::buffer::cast<std::bfloat16_t>(weights_aligned),
+        loom::buffer::cast<std::bfloat16_t>(weights),
         loomt::indices{input_size});
     auto reservation = loom::channel::reserve(resident_weights);
     auto copy = loom::kernel::async::copy<
@@ -163,19 +168,23 @@ void ffn_gate_up_quadratic_bf16([[loom::launch]] Bytes input, Bytes weights,
         source_weights, reservation.payload);
     loom::kernel::async::wait<0>(loom::kernel::async::group(copy));
     loom::channel::publish(reservation.write);
+  }
 
-    auto prefetch_count = loom::index::min(loomt::index{2}, loomt::index{1});
-    for (loomt::index record{0}; record < prefetch_count;
+  [[loom::strand(loomt::indices{loomt::index{0}, loomt::index{2}},
+                 loomt::indices{loomt::index{1}, loomt::index{1}},
+                 loomt::indices{loomt::index{1}, loomt::index{1}})]] {
+    for (loomt::index record{0}; record < rows;
          record = record + loomt::index{1}) {
-      fill_input(record, input_aligned, inputs);
+      fill_input(record, input, inputs);
     }
-    for (loomt::index record{0}; record < loomt::index{1};
+  }
+
+  [[loom::strand(loomt::indices{loomt::index{0}, loomt::index{2}},
+                 loomt::indices{loomt::index{1}, loomt::index{1}},
+                 loomt::indices{loomt::index{1}, loomt::index{1}})]] {
+    for (loomt::index record{0}; record < rows;
          record = record + loomt::index{1}) {
-      drain_output(record, outputs, output_aligned);
-      auto next_record = record + prefetch_count;
-      if (next_record < loomt::index{1}) {
-        fill_input(next_record, input_aligned, inputs);
-      }
+      drain_output(record, outputs, output);
     }
   }
 
@@ -183,7 +192,7 @@ void ffn_gate_up_quadratic_bf16([[loom::launch]] Bytes input, Bytes weights,
                  loomt::indices{loomt::index{1}, loomt::index{1}},
                  loomt::indices{loomt::index{1}, loomt::index{1}})]] {
     auto weights_record = loom::channel::acquire(resident_weights);
-    for (loomt::index record{0}; record < loomt::index{1};
+    for (loomt::index record{0}; record < rows;
          record = record + loomt::index{1}) {
       auto input_record = loom::channel::acquire(inputs);
       auto output_record = loom::channel::reserve(outputs);

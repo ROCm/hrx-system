@@ -2,6 +2,8 @@ pipeline.decl<kernel> @ffn_gate_up_quadratic_bf16() run(%input: buffer, %weights
 
 config.decl @ffn_gate_up.input_size : index
 
+config.decl @ffn_gate_up.rows : index
+
 // Convert small random integers to multiples of 1/64 in place. All
 // products and partial sums are exactly representable even at full width.
 func.def inline @small_values(%storage: buffer, %count: index) {
@@ -42,9 +44,11 @@ func.def @prepare(%trial: index, %input: buffer, %weights: buffer) {
     view.store %gate_weight, %rows[0, %last] : bf16, view<2x[%width]xbf16>
     view.store %unit, %rows[1, %last] : bf16, view<2x[%width]xbf16>
   } else {
-    %count = index.add %width, %width : index
-    func.call @small_values(%input, %width) : (buffer, index)
-    func.call @small_values(%weights, %count) : (buffer, index)
+    %records = config.get @ffn_gate_up.rows : index
+    %input_count = index.mul %records, %width : index
+    %weight_count = index.add %width, %width : index
+    func.call @small_values(%input, %input_count) : (buffer, index)
+    func.call @small_values(%weights, %weight_count) : (buffer, index)
   }
   func.return
 }
@@ -59,55 +63,67 @@ func.def inline @round(%value: f32) -> (f32) {
 // tile's paired products, vector registers, and reduction.
 func.def @reference(%input: buffer, %weights: buffer, %output: buffer) {
   %width = config.get @ffn_gate_up.input_size : index
+  %records = config.get @ffn_gate_up.rows : index
   %origin = index.constant 0 : offset
-  %x = buffer.view %input[%origin] : buffer -> view<[%width]xbf16>
+  %x = buffer.view %input[%origin] : buffer -> view<[%records]x[%width]xbf16>
   %rows = buffer.view %weights[%origin] : buffer -> view<2x[%width]xbf16>
-  %out = buffer.view %output[%origin] : buffer -> view<1xf32>
+  %out = buffer.view %output[%origin] : buffer -> view<[%records]xf32>
   %begin = index.constant 0 : index
   %step = index.constant 1 : index
   %initial = scalar.constant 0.0 : f32
-  %gate_sum, %up_sum = scf.for %i = [%begin to %width step %step](%g = %initial : f32, %u = %initial : f32) -> (f32, f32) {
-    %a = view.load %x[%i] : view<[%width]xbf16> -> bf16
-    %b = view.load %rows[0, %i] : view<2x[%width]xbf16> -> bf16
-    %c = view.load %rows[1, %i] : view<2x[%width]xbf16> -> bf16
-    %v = scalar.extf %a : bf16 to f32
-    %wg = scalar.extf %b : bf16 to f32
-    %wu = scalar.extf %c : bf16 to f32
-    %next_g = scalar.fmaf %v, %wg, %g : f32
-    %next_u = scalar.fmaf %v, %wu, %u : f32
-    scf.yield %next_g, %next_u : f32, f32
+  scf.for %record = [%begin to %records step %step] {
+    %gate_sum, %up_sum = scf.for %i = [%begin to %width step %step](%g = %initial : f32, %u = %initial : f32) -> (f32, f32) {
+      %a = view.load %x[%record, %i] : view<[%records]x[%width]xbf16> -> bf16
+      %b = view.load %rows[0, %i] : view<2x[%width]xbf16> -> bf16
+      %c = view.load %rows[1, %i] : view<2x[%width]xbf16> -> bf16
+      %v = scalar.extf %a : bf16 to f32
+      %wg = scalar.extf %b : bf16 to f32
+      %wu = scalar.extf %c : bf16 to f32
+      %next_g = scalar.fmaf %v, %wg, %g : f32
+      %next_u = scalar.fmaf %v, %wu, %u : f32
+      scf.yield %next_g, %next_u : f32, f32
+    }
+    %gate = func.call @round(%gate_sum) : (f32) -> (f32)
+    %up = func.call @round(%up_sum) : (f32) -> (f32)
+    %quarter = scalar.constant 0.25 : f32
+    %half = scalar.constant 0.5 : f32
+    // Each epilogue product is a dot with a positive zero term.
+    %scaled = scalar.fmaf %gate, %quarter, %initial : f32
+    %linear = func.call @round(%scaled) : (f32) -> (f32)
+    %biased = scalar.addf %linear, %half : f32
+    %scale = func.call @round(%biased) : (f32) -> (f32)
+    %quadratic = scalar.fmaf %gate, %scale, %initial : f32
+    %activation = func.call @round(%quadratic) : (f32) -> (f32)
+    %product = scalar.fmaf %activation, %up, %initial : f32
+    %result = func.call @round(%product) : (f32) -> (f32)
+    view.store %result, %out[%record] : f32, view<[%records]xf32>
   }
-  %gate = func.call @round(%gate_sum) : (f32) -> (f32)
-  %up = func.call @round(%up_sum) : (f32) -> (f32)
-  %quarter = scalar.constant 0.25 : f32
-  %half = scalar.constant 0.5 : f32
-  // Each epilogue product is a dot with a positive zero term.
-  %scaled = scalar.fmaf %gate, %quarter, %initial : f32
-  %linear = func.call @round(%scaled) : (f32) -> (f32)
-  %biased = scalar.addf %linear, %half : f32
-  %scale = func.call @round(%biased) : (f32) -> (f32)
-  %quadratic = scalar.fmaf %gate, %scale, %initial : f32
-  %activation = func.call @round(%quadratic) : (f32) -> (f32)
-  %product = scalar.fmaf %activation, %up, %initial : f32
-  %result = func.call @round(%product) : (f32) -> (f32)
-  view.store %result, %out[0] : f32, view<1xf32>
   func.return
 }
 
-// Size all bindings for the widest specialization. Only output[0] changes.
-check.scenario @two_rows {
+// Append a sentinel tail to catch writes beyond the final output.
+func.def @dimensions() -> (index, index, index) {
+  %width = config.get @ffn_gate_up.input_size : index
+  %records = config.get @ffn_gate_up.rows : index
+  %tail = index.constant 15 : index
+  %output_count = index.add %records, %tail : index
+  func.return %width, %records, %output_count : index, index, index
+}
+
+check.scenario @resident_weights {
   check.trial[3](%trial: index, %entropy: check.entropy) {
+    %width, %records, %output_count = check.generate<@dimensions>() : () -> (index, index, index)
     %weights_entropy = check.entropy.fork %entropy name("weights") : check.entropy
     %sx = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %sw = check.entropy.read %weights_entropy[%trial] : check.entropy -> i64
-    %x = check.generate.random.uniform seed(%sx) range(-16 to 15) : tensor<4096xi16>
-    %w = check.generate.random.uniform seed(%sw) range(-16 to 15) : tensor<8192xi16>
-    check.generate<@prepare>(%trial, %x, %w) : (index, tensor<4096xi16>, tensor<8192xi16>) -> ()
-    %r = check.generate.fill value(-123.0) : tensor<16xf32>
-    check.compare<@ffn_gate_up_quadratic_bf16, @reference>(%x, %w, %r) : (tensor<4096xi16>, tensor<8192xi16>, tensor<16xf32>) -> () {
-      check.expect.bitwise actual(%x) expected(%x) : tensor<4096xi16>
-      check.expect.bitwise actual(%w) expected(%w) : tensor<8192xi16>
-      check.expect.bitwise actual(%r) expected(%r) : tensor<16xf32>
+    %x = check.generate.random.uniform seed(%sx) range(-16 to 15) : tensor<[%records]x[%width]xi16>
+    %w = check.generate.random.uniform seed(%sw) range(-16 to 15) : tensor<2x[%width]xi16>
+    check.generate<@prepare>(%trial, %x, %w) : (index, tensor<[%records]x[%width]xi16>, tensor<2x[%width]xi16>) -> ()
+    %r = check.generate.fill value(-123.0) : tensor<[%output_count]xf32>
+    check.compare<@ffn_gate_up_quadratic_bf16, @reference>(%x, %w, %r) : (tensor<[%records]x[%width]xi16>, tensor<2x[%width]xi16>, tensor<[%output_count]xf32>) -> () {
+      check.expect.bitwise actual(%x) expected(%x) : tensor<[%records]x[%width]xi16>
+      check.expect.bitwise actual(%w) expected(%w) : tensor<2x[%width]xi16>
+      check.expect.bitwise actual(%r) expected(%r) : tensor<[%output_count]xf32>
     }
   }
   check.return

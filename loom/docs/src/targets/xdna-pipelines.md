@@ -3,12 +3,13 @@
 A resident pipeline keeps data moving between independently progressing strands
 inside one device invocation. DMA can fill an input while a compute worker
 processes another record. Channels govern when each record becomes readable and
-when its storage can be reused; the host does not dispatch every stage.
+when its storage can be reused.
 
 This walkthrough follows a BF16 gate/up projection from authored C++ through
 Loom High IR to a native XDNA executable. The same worker runs on AIE2P and
-AIE4. It reads one activation row and two weight rows, computes both dot
-products in one pass, and returns one gated value.
+AIE4. One invocation brings a pair of weight rows into tile SRAM once.
+For each activation row the worker computes both dot products in one pass
+and returns one gated value.
 
 The current native realization requires explicit singleton worker selections,
 specialized storage sizes, and channel protocols supported by the target.
@@ -21,7 +22,8 @@ targets.
 Save [gated-projection.cxx](../generated/examples/targets/xdna-pipelines/gated-projection.cxx).
 It includes all helper functions and the public
 `ffn_gate_up_quadratic_bf16` pipeline. With an installed Loom toolchain that
-includes the C++ importer and XDNA, import and compile it for Strix Halo NPU5:
+includes the C++ importer and XDNA, compile a seven-row batch for Strix Halo
+NPU5.
 
 ```shell
 loom-import-cxx --root=ffn_gate_up_quadratic_bf16 \
@@ -31,6 +33,7 @@ loom-compile gated-projection.loom \
   --root=@ffn_gate_up_quadratic_bf16 \
   --target=amd.xdna.aie2p:amd.xdna.strix_halo.17f0_11 \
   --config=ffn_gate_up.input_size=512 \
+  --config=ffn_gate_up.rows=7 \
   --format=xdna --output=projection.xdna
 ```
 
@@ -39,16 +42,21 @@ For AIE4, use `--target=amd.xdna.aie4:1x6` to select a one-column,
 six-row partition. Compilation needs no attached NPU. The HAL checks the
 executable profile and partition when it loads the image.
 
-The caller supplies three buffers in source argument order.
+The C++ source declares two compile-time settings. Choose a width `K`
+(`ffn_gate_up.input_size`) divisible by 32 from 512 through 4096, and a
+row count `R` (`ffn_gate_up.rows`) from 1 through 4096. The caller supplies
+three nonoverlapping buffers with 64-byte-aligned base addresses.
 
-| Argument | Contents at width K | Access |
+| Argument | Contiguous contents | Payload size |
 | --- | --- | --- |
-| Input | One row of K BF16 values. | Read. |
-| Weights | Two rows of K BF16 values, gate then up. | Read. |
-| Output | One F32 value carrying the rounded BF16 result. | Write. |
+| Input | R rows of K BF16 values. | 2 × R × K bytes read |
+| Weights | Two rows of K BF16 values, gate then up. | 4 × K bytes read |
+| Output | R F32 values carrying the rounded BF16 results in input order. | 4 × R bytes written |
 
-All three bindings satisfy the source's 64-byte base-alignment contract. K is
-a compile-time configuration from 512 through 4096, divisible by 32.
+At K = 4096 and R = 7, the NPU reads 56 KiB of activations and 16 KiB of
+weights and writes 28 bytes. Seven one-row invocations read the same 16 KiB
+weight pair seven times. The batch saves 96 KiB of external reads and six
+submissions.
 
 ### Run and check the projection
 
@@ -58,11 +66,12 @@ alongside the imported `gated-projection.loom`. With an NPU attached,
 
 ```shell
 loom-test projection-check.loom --library=gated-projection.loom \
-  --config=ffn_gate_up.input_size=4096 --device="xdna://0?columns=1"
+  --config=ffn_gate_up.input_size=4096 --config=ffn_gate_up.rows=7 \
+  --device="xdna://0?columns=1"
 ```
 
-Three trials compare the result against a scalar reference and check that
-both input bindings and the rest of the output are unchanged. One trial
+Three trials compare every row with a scalar reference and check that
+both input bindings and the tail of the output are unchanged. One trial
 places the only nonzero weights at the end of each row and makes the bias
 cancel the linear term exactly. The other two use small random multiples
 of 1/64. All partial sums are exact in F32, so the reference can sum one
@@ -81,7 +90,7 @@ stay in registers. Increasing K changes the loop bound and the second
 row's address.
 
 At K = 4,096 the worker processes 128 groups of 32 input elements and
-then reduces 16 lanes. Both cores can repeat these straight-line
+then reduces 16 lanes. Both AIE2P and AIE4 can repeat these straight-line
 bodies using their loop start, end, and count registers. The compiler
 gets the count from the source loop, so the worker needs no comparison
 or jump on each pass. An outer loop can still use branches and set up
@@ -129,21 +138,22 @@ The three coordinate lists are origins, counts, and strides. On this target,
 `workers([0, 3], [1, 1], [1, 1])` selects its adjacent compute tile. Coordinate
 `i` within a dimension maps to `origin + i * stride`.
 
-A strand need not consume a compute core. After specialization, this example's
-transfer strand consists entirely of fixed DMA transfers and channel actions.
-The device invocation command stream issues its copies and preserves its waits
-and publications. Only the arithmetic strand needs tile instructions. A transfer
-strand and a compute strand can also select the same tile when communication
-has this realization.
+A strand need not consume a compute core. Three independent strands select
+row 2. One loads the weights, one fills the input FIFO, and one drains the
+output FIFO. The arithmetic strand on row 3 acquires the weights before its
+loop and releases them after the last activation.
 
-The command stream is one sequential engine, so the compiler assigns at most
-one strand to it. This realization requires an acyclic unconditional sequence,
-fixed transfer endpoints, and at most one admission at each channel endpoint.
-Bounded ingress loops have a separate realization: the DMA engine itself can
-reserve a free channel slot, copy the next record, and publish it. Independent
-DMA streams keep separate engines and routes rather than sharing the command
-sequencer's execution order. Communication that needs instruction execution
-still runs on its selected core.
+In the seven-row batch, only row 3 runs tile instructions on either target.
+AIE2P sets up three DMA streams. AIE4 preloads the weights and streams the
+activations and results. At R = 1 both targets use the command sequencer to
+drain the sole result. AIE4 can also preload both inputs. On AIE2P the
+placement on row 2 leaves a core available to issue writes for batches
+larger than the output DMA task queue can hold.
+
+AIE2P has one sequential command stream per invocation. It can service
+one strand of fixed transfers and channel actions. It starts independent
+DMA streams before its first blocking channel action, so a wait in the
+command stream cannot prevent those transfers from starting.
 
 `pipeline.memory<workgroup>[0, 3]` selects the invocation's tile-local pool.
 Generic child pipelines and nested groups borrow that same coordinate space;
@@ -160,9 +170,10 @@ The leading view dimension is the number of storage slots. For example,
 view and capacity describe its storage. Binding creates a fresh protocol
 identity: equal addresses do not imply equal channels or control dependencies.
 
-At K=512, the input slots occupy 2048 bytes, the retained weights 2048 bytes,
-and the output slots 8 bytes. The compiler includes alignment, transport
-storage, and any private worker storage when checking the tile's SRAM budget.
+At K = 512, the input slots occupy 2048 bytes, the retained weights 2048
+bytes, and the output slots 8 bytes. Increasing R leaves all three allocations
+unchanged. The compiler includes alignment, transport storage, and private
+worker storage when checking the tile's SRAM budget.
 
 ## Order phases and overlap independent branches
 
@@ -229,25 +240,17 @@ The output helper follows the other side of the lifetime:
 --8<-- "generated/examples/targets/xdna-pipelines/gated-projection.cxx:drain-output"
 ```
 
-`channel.acquire` returns an owned read plus a ready payload view. The read
-stays owned through the outgoing DMA; only `channel.release` permits recycling
-that record's storage. Waiting for the DMA is a storage-lifetime edge, not a
-global barrier across the pipeline.
+`channel.acquire` returns an owned read plus a ready payload view.
+`channel.release` returns the slot for reuse once the transfer no longer
+needs its contents. The invocation waits for the last external write before
+returning to the caller.
 
-The compute strand holds its weight read across its entire loop. Each input
-and output record has a shorter lifetime inside that loop. More records can
-reuse the same weights and slots without a new host submission. This maintained
-workload sets the record count to one; its two-slot storage and prefill/drain
-loops express the streaming schedule even when specialization removes that
-repetition. A larger stream also needs input and output bindings sized for its
-record count.
-
-This schedule preloads at most two inputs and then drains an output before
-refilling an input. That order matters: a service worker that blocks filling
-an input while the compute worker blocks on a full output can deadlock. Buffer
-capacity and control flow are part of the author's schedule in this native
-cut; channel ownership alone is not a proof that every authored network makes
-progress.
+For seven activation rows, both FIFOs visit slots 0, 1, 0, 1, 0, 1, 0.
+If the input FIFO fills while the compute worker waits for output space, the
+independent drain can still return an output slot. A single worker that tried
+to fill the entire input before draining any output could deadlock here.
+Each loop advances when its own FIFO permits it. Neither needs an explicit
+prefetch count or a special last iteration.
 
 ## Repeating ingress without a feeder core
 
@@ -259,34 +262,53 @@ local write completes. The consumer returns free credit through its ordinary
 `channel.release`. A full input channel stalls that DMA stream without making a
 compute core poll for space.
 
-This realization preserves supported strided record layouts. Descriptor
-iteration advances the external record address and rotates the local slot;
-it does not gather each record into another transient buffer. On the current
-profiles, one task supports up to 256 executions, with up to 64 distinct external
-record offsets and 64 local slots. A repeatedly read fixed external record can
-use all 256 executions. Memory, descriptor, route, and lock limits still apply.
+On AIE2P a DMA task can repeat a descriptor chain up to 256 times. For a
+contiguous sequence the shim can read the entire range in one descriptor
+while tile DMA uses a sequence of tasks to rotate the local slots. Strided
+input can use the shim's address dimensions or, for up to 64 offsets, its
+descriptor iterator. The invocation's record count can exceed either limit.
+On AIE4 the [array program](xdna.md#refill-slots-while-a-worker-runs)
+specifies the record count, external period, and slot capacity independently.
 
 Read-ahead needs an ownership proof. An external DMA can fetch bytes before the
 corresponding local slot becomes free. The compiler therefore requires disjoint
 caller-buffer facts and verifies that the complete pipeline cannot write the
 source while those reads are in flight. Distinct buffer arguments alone do not
-establish disjointness; an author's `buffer.assume.noalias` is a caller contract.
-Imported channels or opaque effects that prevent this proof keep instruction
-execution. The compiler also requires the consumer to drain the complete
-produced prefix before invocation completion, so no task still owns its backing
-storage when the caller reuses it.
+establish disjointness. In this example `loom::buffer::assume::noalias`
+expresses the caller's promise. The compute loop consumes exactly the
+records the input loop produces.
 
-Output lifetime remains separate. A compute strand can drain each result with
-the output helper above, holding its read until the external write completes.
-Ingress offload does not authorize releasing that output after only a local
-source read. Configuration starts autonomous input streams before potentially
-blocking command-stream work, and resets the local iteration cursor between
-invocations when the record count ends partway around the slot ring.
+For the first and only write to an initially empty FIFO, the slot is
+already free. On AIE2P a matching read during the invocation allows DMA to
+publish this single record directly, even in a FIFO with multiple slots.
+There is no read-ahead or iterator to reset. This is how the weight pair
+reaches SRAM.
 
-The resulting compile report counts instruction images and channel storage
-separately, so eliminating a feeder image cannot hide its storage cost.
-Successful lowering proves that the program fits this realization; device
-execution and timing remain separate qualification steps.
+## Return an output slot before the external write completes
+
+The tile can reuse a slot as soon as DMA has read its last byte. The
+corresponding write to caller memory can still be in flight. In the
+projection each row writes a different element, and the drain is the only
+strand that accesses the output buffer. The compiler can let tile DMA
+return each slot and wait once for the completed stream at the end of the
+invocation.
+
+Consider a FIFO with one slot whose producer reads result `i` from caller
+memory to compute result `i + 1`. Reserving that slot again must observe
+the preceding drain's copy, wait, and release. AIE2P keeps the wait for
+each external write before returning the slot. Sharing a binding with a
+reader, overlapping successive writes, or leaving aliases unknown also
+preserves this ordering.
+
+For the independent AIE2P output, one tile DMA descriptor rotates through
+the slots. The queue holds four tasks of up to 256 repetitions each. This
+lets one descriptor serve up to 1,024 rows without taking descriptors from
+other transfers. Larger batches use the core on row 2 to drain the same
+FIFO. AIE4 uses its array controller for the full batch range.
+
+At seven rows the last transfer used slot 0. Before another invocation
+starts, AIE2P resets the slot iterator so the first transfer again uses
+slot 0. A batch ending on a whole turn needs no reset.
 
 ## Inspect the real compilation boundaries
 
@@ -297,7 +319,8 @@ generated worker code:
 loom-compile gated-projection.loom \
   --root=@ffn_gate_up_quadratic_bf16 \
   --target=amd.xdna.aie2p:amd.xdna.strix_halo.17f0_11 \
-  --config=ffn_gate_up.input_size=512 --format=xdna \
+  --config=ffn_gate_up.input_size=512 --config=ffn_gate_up.rows=7 \
+  --format=xdna \
   --dump-ir-after=outline-pipeline-strands \
   --dump-ir-after=aie2p-lower-pipeline \
   --dump-ir-output=trajectory/ \
@@ -322,36 +345,27 @@ invocation ABI has not acquired those internal channel arguments.
     --8<-- "generated/examples/targets/xdna-pipelines/outline-pipeline-strands.loom"
     ```
 
-Shapes and target environments are visible in this IR. The normal compiler has
-also simplified the single-record loop and lowered remaining structured loops
-to CFG. A helper that accepts only borrowed views still performs ordinary
-memory computation. Channel-aware helpers expose ownership effects through
-their definitions before worker realization.
+Shapes and target environments are visible in this IR. Follow the weight
+acquisition through the branches that implement the seven-row loop. It
+stays live across the back edge. The two shorter-lived records are acquired
+or reserved and returned inside the loop.
 
 ### Tile code and configuration code
 
-The [native realization module](../generated/examples/targets/xdna-pipelines/aie2p-lower-pipeline.loom)
-contains the arithmetic worker and configuration functions. The worker implements
-its channel credits and arithmetic. Configuration code establishes routes,
-storage and bindings, loads the worker image, and starts execution. It also
-implements the finite transfer strand's ordered DMA and channel actions before
-joining the final completion obligations. No transfer image is loaded.
+In the [native realization module](../generated/examples/targets/xdna-pipelines/aie2p-lower-pipeline.loom),
+the Low function targeting `amd.xdna.aie2p.configuration` contains one
+`program.load`. It selects column 0, row 3, and the arithmetic worker's
+symbol. At the end, `wait.mask32` waits for the worker and the local DMA
+queue. The final `dma.wait` consumes the shim's completion token for the
+external writes. All three waits run on the device.
 
-An input publication still follows its DMA completion. An output acquisition
-can become a descriptor's credit acquire when its copy and wait immediately
-follow it; otherwise it remains an explicit ordered wait. The final command
-waits for the external output write before returning. Channel storage remains
-allocated even when communication requires no tile instructions, and the
-compile report accounts for storage and worker images separately.
-
-Both are ordinary target IR. In particular, `program.load` is an AIE2P
-**configuration instruction**, inside a Low function targeting
-`amd.xdna.aie2p.configuration`. It selects
-the column, row, and tile-code symbol to load. For the AIE4 module, select
+To produce the [AIE4 module](../generated/examples/targets/xdna-pipelines/aie4-lower-pipeline.loom), select
 `--target=amd.xdna.aie4:1x6` and `--dump-ir-after=aie4-lower-pipeline`.
-Its array program uses `program.run` to place the worker. The
-`storage_bytes` attribute records the occupied prefix of local SRAM so
-worker-private storage fits on each tile that runs the image.
+At K = 512 and R = 7, `dma.load` preloads the 2048-byte weight pair.
+A single `program.run` places the worker, with `storage_bytes = 4104`
+reserved in tile SRAM. `fifo.load` streams seven 1024-byte activations
+and `fifo.store` writes seven four-byte results. Each stream uses two
+slots. The compiler places worker-private storage after these buffers.
 
 | Term | Meaning in this example |
 | --- | --- |
@@ -377,7 +391,7 @@ parallel while the compute cores are held in reset. The application then
 takes over the same DMA engines and switches. The executable carries the
 source ranges in an immutable `.xdna.data` section. Its size in
 `readelf -SW model.xdna` includes the alignment padding between DMA sources.
-On NPU2, columns with less than 4 KiB of catalog data use direct firmware
+On AIE2P, columns with less than 4 KiB of catalog data use direct firmware
 writes because establishing and retiring a DMA circuit also takes time.
 
 ### Resume compilation from text or bytecode
@@ -391,10 +405,9 @@ loom-compile native.loombc --root=@ffn_gate_up_quadratic_bf16 \
   --format=xdna --output=resumed.xdna
 ```
 
-The IR already contains its specialized target and program semantics. Analysis
-is reconstructed from that module; no saved compiler-side planning object is
-required. The walkthrough exercises both boundaries on both profiles and
-compares the native artifacts produced by their text and bytecode forms.
+The IR carries the specialized target and program semantics needed to resume
+compilation. For NPU4, NPU5, and AIE4, the walkthrough compares each resumed
+ELF byte for byte with the one compiled directly from the imported program.
 
 Use the [compile-report workflow](../workflows/compile-reports.md) to inspect
 the native artifact's code, allocation and scheduling evidence. Successful

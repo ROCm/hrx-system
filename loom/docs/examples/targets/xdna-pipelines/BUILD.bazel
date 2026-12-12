@@ -14,23 +14,30 @@ package(
     licenses = ["notice"],
 )
 
-sh_test(
-    name = "trajectory_test",
-    srcs = [".doc-generate.sh"],
-    data = [
-        "gated-projection.cxx",
-        "run.sh",
-        "//loom/docs/examples:example.shlib",
-        "//loom/src/loom/tools/loom-compile",
-        "//loom/src/loom/tools/loom-format",
-        "//loom/src/loom/tools/loom-import-cxx",
-        "//loom/target/amd/xdna/test/native:gated_projection.loom",
-    ],
-    env = {
-        "LOOM_EXAMPLE_LIBRARY": "$(location //loom/docs/examples:example.shlib)",
-    },
-    target_compatible_with = loom_config_compatible_with([
-        "//loom/config/emit:aie2p_elf",
-        "//loom/config/import:cxx",
-    ]),
-)
+[
+    sh_test(
+        name = architecture + "_trajectory_test",
+        srcs = [".doc-generate.sh"],
+        data = [
+            "gated-projection.cxx",
+            "run.sh",
+            "//loom/docs/examples:example.shlib",
+            "//loom/src/loom/tools/loom-compile",
+            "//loom/src/loom/tools/loom-format",
+            "//loom/src/loom/tools/loom-import-cxx",
+            "//loom/target/amd/xdna/test/native:gated_projection.loom",
+        ],
+        env = {
+            "LOOM_EXAMPLE_LIBRARY": "$(location //loom/docs/examples:example.shlib)",
+            "LOOM_EXAMPLE_XDNA_ARCH": architecture,
+        },
+        target_compatible_with = loom_config_compatible_with([
+            "//loom/config/emit:" + architecture + "_elf",
+            "//loom/config/import:cxx",
+        ]),
+    )
+    for architecture in [
+        "aie2p",
+        "aie4",
+    ]
+]
