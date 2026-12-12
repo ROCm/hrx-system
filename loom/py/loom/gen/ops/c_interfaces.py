@@ -252,6 +252,9 @@ INTERFACES: tuple[InterfaceSpec, ...] = (
             InterfaceFieldSpec("selector", "selector_operand_index", "operand"),
             InterfaceFieldSpec("true_region", "true_region_index", "region"),
             InterfaceFieldSpec("false_region", "false_region_index", "region"),
+            InterfaceFieldSpec("case_keys", "case_keys_attr_index", "attr", expected_attr_type="i64_array"),
+            InterfaceFieldSpec("case_regions", "first_case_region_index", "region"),
+            InterfaceFieldSpec("default_region", "default_region_index", "region"),
         ),
     ),
     InterfaceSpec(
@@ -699,11 +702,24 @@ def _validate_cache_policy_interface(op: Op, iface: CachePolicyInterface, interf
 
 
 def _validate_region_branch_interface(op: Op, iface: RegionBranchInterface, interface_name: str) -> None:
-    """Validates the optional Boolean branch-region contract."""
+    """Validates the optional Boolean and keyed branch-region contracts."""
     if (iface.true_region is None) != (iface.false_region is None):
         raise ValueError(f"{interface_name} on {op.name!r}: true_region and false_region must be declared together")
     if iface.true_region is not None and iface.true_region == iface.false_region:
         raise ValueError(f"{interface_name} on {op.name!r}: true_region and false_region must be distinct")
+    keyed_fields = (iface.case_keys, iface.case_regions, iface.default_region)
+    if all(field is None for field in keyed_fields):
+        return
+    if any(field is None for field in keyed_fields):
+        raise ValueError(f"{interface_name} on {op.name!r}: case_keys, case_regions and default_region must be declared together")
+    if iface.true_region is not None:
+        raise ValueError(f"{interface_name} on {op.name!r}: a selector cannot be both Boolean and keyed")
+    case_regions = op.regions[c_queries.resolve_region_index(op, iface.case_regions, interface_name)]
+    if not case_regions.variadic:
+        raise ValueError(f"{interface_name} on {op.name!r}: case_regions {iface.case_regions!r} must be a variadic region field")
+    default_region = op.regions[c_queries.resolve_region_index(op, iface.default_region, interface_name)]
+    if default_region.variadic:
+        raise ValueError(f"{interface_name} on {op.name!r}: default_region {iface.default_region!r} must not be variadic")
 
 
 def op_implements_direct_branch(op: Op) -> bool:

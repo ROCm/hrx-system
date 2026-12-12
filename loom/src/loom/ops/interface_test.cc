@@ -490,6 +490,35 @@ TEST_F(InterfaceTest, RegionBranchSelectorForBranch) {
             LOOM_REGION_BRANCH_TRUTH_FALSE);
   EXPECT_EQ(loom_region_branch_region_truth(branch, 2),
             LOOM_REGION_BRANCH_TRUTH_UNKNOWN);
+  uint8_t region_index = LOOM_REGION_INDEX_NONE;
+  EXPECT_EQ(loom_region_branch_select_region(branch, 1, &region_index),
+            LOOM_REGION_BRANCH_SELECTION_REGION);
+  EXPECT_EQ(region_index, 0);
+  EXPECT_EQ(loom_region_branch_select_region(branch, -1, &region_index),
+            LOOM_REGION_BRANCH_SELECTION_REGION);
+  EXPECT_EQ(region_index, 0);
+  EXPECT_EQ(loom_region_branch_select_region(branch, 0, &region_index),
+            LOOM_REGION_BRANCH_SELECTION_REGION);
+  EXPECT_EQ(region_index, 1);
+}
+
+TEST_F(InterfaceTest, RegionBranchSelectsNoRegionForAbsentElse) {
+  loom_op_t* condition = build_i1(false);
+  loom_op_t* branch_op = nullptr;
+  IREE_ASSERT_OK(loom_test_optional_region_build(
+      &builder_, /*build_flags=*/0, loom_op_results(condition)[0],
+      LOOM_LOCATION_UNKNOWN, &branch_op));
+  ASSERT_EQ(branch_op->region_count, 1);
+
+  loom_region_branch_t branch = loom_region_branch_cast(module_, branch_op);
+  ASSERT_TRUE(loom_region_branch_isa(branch));
+  uint8_t region_index = 0;
+  EXPECT_EQ(loom_region_branch_select_region(branch, 0, &region_index),
+            LOOM_REGION_BRANCH_SELECTION_NONE);
+  EXPECT_EQ(region_index, LOOM_REGION_INDEX_NONE);
+  EXPECT_EQ(loom_region_branch_select_region(branch, 1, &region_index),
+            LOOM_REGION_BRANCH_SELECTION_REGION);
+  EXPECT_EQ(region_index, 0);
 }
 
 TEST_F(InterfaceTest, RegionBranchYieldOnlyOperandsForBranch) {
@@ -618,6 +647,16 @@ TEST_F(InterfaceTest, RegionBranchRegionsForRegionTable) {
   EXPECT_EQ(loom_region_branch_region(module_, branch, 2),
             case_regions.regions[1]);
   EXPECT_EQ(loom_region_branch_region(module_, branch, 3), nullptr);
+  uint8_t region_index = LOOM_REGION_INDEX_NONE;
+  EXPECT_EQ(loom_region_branch_select_region(branch, 0, &region_index),
+            LOOM_REGION_BRANCH_SELECTION_REGION);
+  EXPECT_EQ(region_index, 1);
+  EXPECT_EQ(loom_region_branch_select_region(branch, 1, &region_index),
+            LOOM_REGION_BRANCH_SELECTION_REGION);
+  EXPECT_EQ(region_index, 2);
+  EXPECT_EQ(loom_region_branch_select_region(branch, 7, &region_index),
+            LOOM_REGION_BRANCH_SELECTION_REGION);
+  EXPECT_EQ(region_index, 0);
 
   loom_value_slice_t yielded_values = {0};
   EXPECT_TRUE(loom_region_branch_region_yield_only_operands(

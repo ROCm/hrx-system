@@ -1,0 +1,43 @@
+// RUN: with-checks pass target-legalize{mode=final,policy=prefer-native},scf-to-cfg,source-to-low
+
+// Final legalization lowers every operation still in the IR, including those
+// in a region that a constant condition never enters. The branch survives until
+// scf-to-cfg, so its untaken division must be legal for source-to-low.
+amdgpu.target<gfx1151> @target
+
+func.def target(@target) @untaken_if_division(%lhs: vector<2xi32>, %rhs: vector<2xi32>) -> (vector<2xi32>) {
+  %never = scalar.constant 0 : i1
+  %result = scf.if %never -> (vector<2xi32>) {
+    %quotient = vector.divsi %lhs, %rhs : vector<2xi32>
+    scf.yield %quotient : vector<2xi32>
+  } else {
+    scf.yield %rhs : vector<2xi32>
+  }
+  func.return %result : vector<2xi32>
+}
+
+// ----
+CHECK: *low.func.def*
+
+// ====
+// RUN: with-checks pass target-legalize{mode=final,policy=prefer-native},scf-to-cfg,source-to-low
+
+// The same requirement applies to an unselected case of a constant switch.
+amdgpu.target<gfx1151> @target
+
+func.def target(@target) @unselected_case_division(%lhs: vector<2xi32>, %rhs: vector<2xi32>) -> (vector<2xi32>) {
+  %selector = index.constant 1 : index
+  %result = scf.switch %selector -> (vector<2xi32>) {
+    case 0 {
+      %quotient = vector.divsi %lhs, %rhs : vector<2xi32>
+      scf.yield %quotient : vector<2xi32>
+    }
+    default {
+      scf.yield %rhs : vector<2xi32>
+    }
+  }
+  func.return %result : vector<2xi32>
+}
+
+// ----
+CHECK: *low.func.def*

@@ -306,6 +306,30 @@ iree_status_t loom_rewriter_enable_worklist(loom_rewriter_t* rewriter) {
       &rewriter->worklist_chunk);
 }
 
+// Returns true when the current selector facts of region branch |op| decide
+// which region it enters, or that it enters none.
+static bool loom_rewriter_region_branch_is_decided(
+    const loom_rewriter_t* rewriter, loom_op_t* op) {
+  if (op->region_count == 0) {
+    return false;
+  }
+  const loom_region_branch_t branch =
+      loom_region_branch_cast(rewriter->module, op);
+  if (!loom_region_branch_isa(branch)) {
+    return false;
+  }
+  int64_t selector = 0;
+  if (!loom_value_facts_as_exact_i64(
+          loom_rewriter_value_facts(rewriter,
+                                    loom_region_branch_selector(branch)),
+          &selector)) {
+    return false;
+  }
+  uint8_t region_index = LOOM_REGION_INDEX_NONE;
+  return loom_region_branch_select_region(branch, selector, &region_index) !=
+         LOOM_REGION_BRANCH_SELECTION_UNKNOWN;
+}
+
 iree_status_t loom_rewriter_seed_region(loom_rewriter_t* rewriter,
                                         loom_region_t* region) {
   if (!region) {
@@ -324,6 +348,13 @@ iree_status_t loom_rewriter_seed_region(loom_rewriter_t* rewriter,
   iree_host_size_t stack_count = 0;
   region_stack[stack_count++] = region;
 
+  // Region branches whose selector facts already decide the entered region.
+  // They are queued again after the walk so that they are popped first, and
+  // folding them erases unentered regions before those regions are rewritten.
+  iree_host_size_t decided_capacity = 0;
+  iree_host_size_t decided_count = 0;
+  loom_op_t** decided_branches = NULL;
+
   while (stack_count > 0) {
     loom_region_t* region = region_stack[--stack_count];
     loom_block_t* block = NULL;
@@ -333,6 +364,15 @@ iree_status_t loom_rewriter_seed_region(loom_rewriter_t* rewriter,
         IREE_RETURN_IF_ERROR(loom_rewriter_add_to_worklist(rewriter, op));
         if (op->region_count == 0) {
           continue;
+        }
+        if (loom_rewriter_region_branch_is_decided(rewriter, op)) {
+          if (decided_count == decided_capacity) {
+            IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+                rewriter->arena, decided_count, decided_count + 1,
+                sizeof(loom_op_t*), &decided_capacity,
+                (void**)&decided_branches));
+          }
+          decided_branches[decided_count++] = op;
         }
         // Ensure space for all nested regions of this op.
         iree_host_size_t needed = stack_count + op->region_count;
@@ -351,6 +391,13 @@ iree_status_t loom_rewriter_seed_region(loom_rewriter_t* rewriter,
     }
   }
 
+  // The walk discovers a branch before any branch nested in its regions.
+  // Queueing them in reverse pops enclosing branches first, so an outer fold
+  // can erase nested branches before they are rewritten.
+  for (iree_host_size_t i = decided_count; i > 0; --i) {
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_add_to_worklist_next(rewriter, decided_branches[i - 1]));
+  }
   return iree_ok_status();
 }
 
@@ -684,6 +731,18 @@ iree_status_t loom_rewriter_erase_if_dead(loom_rewriter_t* rewriter,
 // Worklist
 //===----------------------------------------------------------------------===//
 
+// Pushes |op| on top of the enabled worklist without changing its flags.
+static iree_status_t loom_rewriter_worklist_push(loom_rewriter_t* rewriter,
+                                                 loom_op_t* op) {
+  loom_rewriter_worklist_chunk_t* chunk = rewriter->worklist_chunk;
+  if (IREE_UNLIKELY(chunk->entry_count >= chunk->entry_capacity)) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_worklist_advance(rewriter));
+    chunk = rewriter->worklist_chunk;
+  }
+  chunk->entries[chunk->entry_count++] = op;
+  return iree_ok_status();
+}
+
 iree_status_t loom_rewriter_add_to_worklist(loom_rewriter_t* rewriter,
                                             loom_op_t* op) {
   if (!rewriter->worklist_chunk ||
@@ -691,19 +750,34 @@ iree_status_t loom_rewriter_add_to_worklist(loom_rewriter_t* rewriter,
     return iree_ok_status();
   }
   op->flags |= LOOM_OP_FLAG_ON_WORKLIST;
-
-  loom_rewriter_worklist_chunk_t* chunk = rewriter->worklist_chunk;
-  if (IREE_UNLIKELY(chunk->entry_count >= chunk->entry_capacity)) {
-    iree_status_t status = loom_rewriter_worklist_advance(rewriter);
-    if (!iree_status_is_ok(status)) {
-      op->flags &= ~LOOM_OP_FLAG_ON_WORKLIST;
-      return status;
-    }
-    chunk = rewriter->worklist_chunk;
+  iree_status_t status = loom_rewriter_worklist_push(rewriter, op);
+  if (!iree_status_is_ok(status)) {
+    op->flags &= ~LOOM_OP_FLAG_ON_WORKLIST;
   }
+  return status;
+}
 
-  chunk->entries[chunk->entry_count++] = op;
-  return iree_ok_status();
+iree_status_t loom_rewriter_add_to_worklist_next(loom_rewriter_t* rewriter,
+                                                 loom_op_t* op) {
+  if (!rewriter->worklist_chunk || (op->flags & LOOM_OP_FLAG_DEAD)) {
+    return iree_ok_status();
+  }
+  const bool was_queued = (op->flags & LOOM_OP_FLAG_ON_WORKLIST) != 0;
+  op->flags |= LOOM_OP_FLAG_ON_WORKLIST;
+  iree_status_t status = loom_rewriter_worklist_push(rewriter, op);
+  if (!iree_status_is_ok(status) && !was_queued) {
+    op->flags &= ~LOOM_OP_FLAG_ON_WORKLIST;
+  }
+  return status;
+}
+
+iree_status_t loom_rewriter_prioritize_decided_region_branch(
+    loom_rewriter_t* rewriter, loom_op_t* op) {
+  if (!rewriter->worklist_chunk ||
+      !loom_rewriter_region_branch_is_decided(rewriter, op)) {
+    return iree_ok_status();
+  }
+  return loom_rewriter_add_to_worklist_next(rewriter, op);
 }
 
 loom_op_t* loom_rewriter_pop(loom_rewriter_t* rewriter) {
@@ -718,6 +792,11 @@ loom_op_t* loom_rewriter_pop(loom_rewriter_t* rewriter) {
       continue;
     }
     loom_op_t* op = chunk->entries[--chunk->entry_count];
+    // An op queued again with loom_rewriter_add_to_worklist_next leaves an
+    // earlier entry behind; it was already popped from the newer one.
+    if (!(op->flags & LOOM_OP_FLAG_ON_WORKLIST)) {
+      continue;
+    }
     op->flags &= ~LOOM_OP_FLAG_ON_WORKLIST;
     // Skip ops that were erased while on the worklist.
     if (op->flags & LOOM_OP_FLAG_DEAD) {

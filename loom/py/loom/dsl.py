@@ -6144,6 +6144,17 @@ class RegionBranchInterface(NamedTuple):
     # has keyed or otherwise non-Boolean branch semantics.
     false_region: str | None = None
 
+    # I64 array attribute holding the explicit case keys of a keyed selector.
+    # Declared together with case_regions and default_region; None for Boolean
+    # or otherwise undescribed selectors.
+    case_keys: str | None = None
+
+    # Variadic region list whose regions correspond to case_keys, in order.
+    case_regions: str | None = None
+
+    # Region entered when the selector matches no case key.
+    default_region: str | None = None
+
 
 _DEFAULT_INTERFACE_FIELD = object()
 

@@ -16,7 +16,9 @@ from loom.dsl import (
     ATTR_TYPE_ENUM,
     ATTR_TYPE_FLAGS,
     ATTR_TYPE_I64,
+    ATTR_TYPE_I64_ARRAY,
     ATTR_TYPE_SYMBOL,
+    INDEX,
     INTEGER,
     PAYLOAD_SCALAR,
     STORAGE_RELATION,
@@ -595,6 +597,69 @@ def test_generate_tables_rejects_aliased_boolean_region_branch_contract() -> Non
     with pytest.raises(
         ValueError,
         match=r"RegionBranchInterface on 'test\.branch': true_region and false_region must be distinct",
+    ):
+        generate_tables_c("test", 0, [op])
+
+
+def _keyed_region_branch_test_op(interface: RegionBranchInterface, regions: list[RegionDef] | None = None) -> Op:
+    return Op(
+        "test.keyed",
+        group=Dialect("test"),
+        operands=[Operand("selector", INDEX)],
+        attrs=[AttrDef("case_keys", ATTR_TYPE_I64_ARRAY)],
+        regions=regions
+        or [
+            RegionDef("default_region"),
+            RegionDef("case_regions", variadic=True),
+        ],
+        interfaces=[interface],
+    )
+
+
+def test_generate_tables_emits_keyed_region_branch_contract() -> None:
+    op = _keyed_region_branch_test_op(
+        RegionBranchInterface(
+            selector="selector",
+            case_keys="case_keys",
+            case_regions="case_regions",
+            default_region="default_region",
+        )
+    )
+
+    source = generate_tables_c("test", 0, [op])
+
+    assert ".case_keys_attr_index = 0," in source
+    assert ".first_case_region_index = 1," in source
+    assert ".default_region_index = 0," in source
+
+
+def test_generate_tables_rejects_partial_keyed_region_branch_contract() -> None:
+    op = _keyed_region_branch_test_op(RegionBranchInterface(selector="selector", case_keys="case_keys"))
+
+    with pytest.raises(
+        ValueError,
+        match=r"RegionBranchInterface on 'test\.keyed': case_keys, case_regions and default_region must be declared together",
+    ):
+        generate_tables_c("test", 0, [op])
+
+
+def test_generate_tables_rejects_non_variadic_keyed_case_regions() -> None:
+    op = _keyed_region_branch_test_op(
+        RegionBranchInterface(
+            selector="selector",
+            case_keys="case_keys",
+            case_regions="case_regions",
+            default_region="default_region",
+        ),
+        regions=[
+            RegionDef("default_region"),
+            RegionDef("case_regions"),
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"RegionBranchInterface on 'test\.keyed': case_regions 'case_regions' must be a variadic region field",
     ):
         generate_tables_c("test", 0, [op])
 

@@ -1275,6 +1275,57 @@ loom_region_branch_truth_t loom_region_branch_region_truth(
   return LOOM_REGION_BRANCH_TRUTH_UNKNOWN;
 }
 
+// Returns REGION when |region_index| names a present region of |op|, and NONE
+// when the selected region is optional and absent.
+static loom_region_branch_selection_t loom_region_branch_select_present_region(
+    const loom_op_t* op, uint8_t region_index, uint8_t* out_region_index) {
+  if (region_index == LOOM_REGION_INDEX_NONE) {
+    return LOOM_REGION_BRANCH_SELECTION_UNKNOWN;
+  }
+  if (region_index >= op->region_count || !loom_op_regions(op)[region_index]) {
+    return LOOM_REGION_BRANCH_SELECTION_NONE;
+  }
+  *out_region_index = region_index;
+  return LOOM_REGION_BRANCH_SELECTION_REGION;
+}
+
+loom_region_branch_selection_t loom_region_branch_select_region(
+    loom_region_branch_t branch, int64_t selector, uint8_t* out_region_index) {
+  *out_region_index = LOOM_REGION_INDEX_NONE;
+  if (!branch.vtable) {
+    return LOOM_REGION_BRANCH_SELECTION_UNKNOWN;
+  }
+  const loom_region_branch_vtable_t* vtable = branch.vtable;
+  if (vtable->true_region_index != LOOM_REGION_INDEX_NONE) {
+    const uint8_t region_index =
+        selector != 0 ? vtable->true_region_index : vtable->false_region_index;
+    return loom_region_branch_select_present_region(branch.op, region_index,
+                                                    out_region_index);
+  }
+  if (vtable->case_keys_attr_index == LOOM_ATTR_INDEX_NONE ||
+      vtable->case_keys_attr_index >= branch.op->attribute_count) {
+    return LOOM_REGION_BRANCH_SELECTION_UNKNOWN;
+  }
+  const loom_attribute_t case_keys =
+      loom_op_attrs(branch.op)[vtable->case_keys_attr_index];
+  if (case_keys.kind != LOOM_ATTR_I64_ARRAY ||
+      (case_keys.count > 0 && !case_keys.i64_array) ||
+      vtable->first_case_region_index > branch.op->region_count ||
+      branch.op->region_count - vtable->first_case_region_index !=
+          case_keys.count) {
+    return LOOM_REGION_BRANCH_SELECTION_UNKNOWN;
+  }
+  for (uint16_t i = 0; i < case_keys.count; ++i) {
+    if (case_keys.i64_array[i] == selector) {
+      return loom_region_branch_select_present_region(
+          branch.op, (uint8_t)(vtable->first_case_region_index + i),
+          out_region_index);
+    }
+  }
+  return loom_region_branch_select_present_region(
+      branch.op, vtable->default_region_index, out_region_index);
+}
+
 loom_region_t* loom_region_branch_region(const loom_module_t* module,
                                          loom_region_branch_t branch,
                                          uint8_t region_index) {

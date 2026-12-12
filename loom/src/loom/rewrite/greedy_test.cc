@@ -6,6 +6,7 @@
 
 #include "loom/rewrite/greedy.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <tuple>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "loom/target/facts.h"
 #include "loom/target/types.h"
 #include "loom/util/fact_cfg.h"
+#include "loom/verify/verify.h"
 
 namespace loom {
 namespace {
@@ -884,6 +886,264 @@ TEST_F(GreedyRewriteTest, MutationTrackingDoesNotRequireAWorklist) {
   loom_rewriter_deinitialize(&rewriter);
   EXPECT_FALSE(subsequent->flags & LOOM_OP_FLAG_ON_WORKLIST);
   iree_arena_deinitialize(&arena);
+}
+
+// Builds one marker operation and the branch terminator in |region_index|.
+static iree_status_t BuildRegionBranchBody(loom_module_t* module,
+                                           loom_builder_t* builder,
+                                           loom_op_t* owner,
+                                           uint8_t region_index,
+                                           loom_op_t** out_marker) {
+  const loom_region_branch_t branch = loom_region_branch_cast(module, owner);
+  const loom_builder_ip_t saved = loom_builder_enter_region(
+      builder, owner, loom_region_branch_region(module, branch, region_index));
+  IREE_RETURN_IF_ERROR(
+      loom_test_constant_build(builder, loom_attr_i64(region_index),
+                               loom_type_scalar(LOOM_SCALAR_TYPE_I32),
+                               LOOM_LOCATION_UNKNOWN, out_marker));
+  loom_op_t* terminator = nullptr;
+  IREE_RETURN_IF_ERROR(loom_region_branch_build_region_terminator(
+      builder, module, branch, region_index, nullptr, 0, LOOM_LOCATION_UNKNOWN,
+      &terminator));
+  loom_builder_restore(builder, saved);
+  return iree_ok_status();
+}
+
+// Records every operation passed to the rewrite callback, in order. When the
+// trigger operation is visited, replaces |from| with |to|.
+struct RewriteOrder {
+  std::vector<const loom_op_t*> visited;
+  const loom_op_t* trigger = nullptr;
+  loom_value_id_t from = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t to = LOOM_VALUE_ID_INVALID;
+
+  // Returns the position of |op| in the visit order, or -1 if not visited.
+  int64_t PositionOf(const loom_op_t* op) const {
+    auto it = std::find(visited.begin(), visited.end(), op);
+    return it == visited.end() ? -1 : (int64_t)(it - visited.begin());
+  }
+
+  static iree_status_t Record(void* user_data,
+                              loom_greedy_rewrite_driver_t* driver,
+                              loom_op_t* op, loom_greedy_rewrite_result_t*,
+                              bool* changed) {
+    auto* order = static_cast<RewriteOrder*>(user_data);
+    order->visited.push_back(op);
+    *changed = false;
+    if (op != order->trigger) {
+      return iree_ok_status();
+    }
+    order->trigger = nullptr;
+    *changed = true;
+    return loom_rewriter_replace_all_uses_with(&driver->rewriter, order->from,
+                                               order->to);
+  }
+};
+
+class RegionBranchOrderTest : public GreedyRewriteTest {
+ protected:
+  // Runs the greedy driver over |function| with |order| as the callback.
+  void RunGreedy(loom_func_like_t function, RewriteOrder* order) {
+    loom_verify_result_t verify_result;
+    const loom_verify_options_t verify_options = {};
+    IREE_ASSERT_OK(
+        loom_verify_module(module_, &verify_options, &verify_result));
+    ASSERT_EQ(verify_result.error_count, 0u);
+
+    iree_arena_allocator_t arena;
+    iree_arena_initialize(&block_pool_, &arena);
+    loom_pass_value_fact_owner_t fact_owner;
+    loom_pass_value_fact_owner_initialize(&block_pool_, &fact_owner);
+    loom_value_fact_table_t* facts = nullptr;
+    IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
+        &fact_owner, module_, loom_pass_value_fact_scope_function(function),
+        &facts));
+    loom_greedy_rewrite_driver_t driver;
+    loom_greedy_rewrite_driver_initialize(module_, &arena, facts, &driver);
+    const loom_greedy_rewrite_callbacks_t callbacks = {
+        .user_data = order,
+        .rewrite_op = RewriteOrder::Record,
+    };
+    const loom_greedy_rewrite_options_t options = {
+        .max_iterations = 1,
+    };
+    IREE_ASSERT_OK(loom_greedy_rewrite_run_region(
+        &driver, function, loom_func_like_body(function), function.op, &options,
+        &callbacks, /*out_result=*/NULL));
+    loom_greedy_rewrite_driver_deinitialize(&driver);
+    loom_pass_value_fact_owner_deinitialize(&fact_owner);
+    iree_arena_deinitialize(&arena);
+  }
+
+  // Appends the zero-operand terminator that ends a test function body.
+  void BuildFunctionTerminator(loom_builder_t* builder) {
+    loom_op_t* terminator = nullptr;
+    IREE_ASSERT_OK(loom_test_yield_build(builder, nullptr, 0,
+                                         LOOM_LOCATION_UNKNOWN, &terminator));
+  }
+};
+
+// A region branch whose selector is known when the worklist is seeded is
+// rewritten before its regions, so a folding pattern can erase unentered
+// regions first. Every region is still visited when nothing folds.
+TEST_F(RegionBranchOrderTest, DecidedBranchesPrecedeTheirRegionsWhenSeeded) {
+  loom_op_t* condition = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(0),
+                                          loom_type_scalar(LOOM_SCALAR_TYPE_I1),
+                                          LOOM_LOCATION_UNKNOWN, &condition));
+  loom_op_t* boolean_branch = nullptr;
+  IREE_ASSERT_OK(loom_test_branch_build(
+      &builder_, loom_test_constant_result(condition), nullptr, 0, nullptr, 0,
+      LOOM_LOCATION_UNKNOWN, &boolean_branch));
+  loom_op_t* boolean_markers[2] = {};
+  for (uint8_t i = 0; i < 2; ++i) {
+    IREE_ASSERT_OK(BuildRegionBranchBody(module_, &builder_, boolean_branch, i,
+                                         &boolean_markers[i]));
+  }
+
+  loom_op_t* selector = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(
+      &builder_, loom_attr_i64(1), loom_type_scalar(LOOM_SCALAR_TYPE_INDEX),
+      LOOM_LOCATION_UNKNOWN, &selector));
+  const int64_t case_keys[] = {0, 1};
+  loom_op_t* keyed_branch = nullptr;
+  IREE_ASSERT_OK(loom_test_region_table_build(
+      &builder_, loom_test_constant_result(selector), case_keys,
+      IREE_ARRAYSIZE(case_keys), LOOM_LOCATION_UNKNOWN, &keyed_branch));
+  loom_op_t* keyed_markers[3] = {};
+  for (uint8_t i = 0; i < 3; ++i) {
+    IREE_ASSERT_OK(BuildRegionBranchBody(module_, &builder_, keyed_branch, i,
+                                         &keyed_markers[i]));
+  }
+  BuildFunctionTerminator(&builder_);
+
+  RewriteOrder order;
+  RunGreedy(function_, &order);
+
+  ASSERT_GE(order.PositionOf(boolean_branch), 0);
+  ASSERT_GE(order.PositionOf(keyed_branch), 0);
+  for (const loom_op_t* marker : boolean_markers) {
+    ASSERT_GE(order.PositionOf(marker), 0);
+    EXPECT_LT(order.PositionOf(boolean_branch), order.PositionOf(marker));
+  }
+  for (const loom_op_t* marker : keyed_markers) {
+    ASSERT_GE(order.PositionOf(marker), 0);
+    EXPECT_LT(order.PositionOf(keyed_branch), order.PositionOf(marker));
+  }
+}
+
+// When a decided branch is nested in another decided branch, the enclosing
+// branch is rewritten first, since folding it can erase the nested one.
+TEST_F(RegionBranchOrderTest, EnclosingDecidedBranchPrecedesNestedOne) {
+  loom_op_t* condition = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(0),
+                                          loom_type_scalar(LOOM_SCALAR_TYPE_I1),
+                                          LOOM_LOCATION_UNKNOWN, &condition));
+  const loom_value_id_t never = loom_test_constant_result(condition);
+  loom_op_t* outer = nullptr;
+  IREE_ASSERT_OK(loom_test_branch_build(&builder_, never, nullptr, 0, nullptr,
+                                        0, LOOM_LOCATION_UNKNOWN, &outer));
+
+  // The nested branch sits in the outer branch's untaken region.
+  const loom_region_branch_t outer_branch =
+      loom_region_branch_cast(module_, outer);
+  const loom_builder_ip_t saved = loom_builder_enter_region(
+      &builder_, outer, loom_region_branch_region(module_, outer_branch, 0));
+  loom_op_t* inner = nullptr;
+  IREE_ASSERT_OK(loom_test_branch_build(&builder_, never, nullptr, 0, nullptr,
+                                        0, LOOM_LOCATION_UNKNOWN, &inner));
+  loom_op_t* inner_markers[2] = {};
+  for (uint8_t i = 0; i < 2; ++i) {
+    IREE_ASSERT_OK(
+        BuildRegionBranchBody(module_, &builder_, inner, i, &inner_markers[i]));
+  }
+  loom_op_t* outer_terminator = nullptr;
+  IREE_ASSERT_OK(loom_region_branch_build_region_terminator(
+      &builder_, module_, outer_branch, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN,
+      &outer_terminator));
+  loom_builder_restore(&builder_, saved);
+  loom_op_t* outer_else_marker = nullptr;
+  IREE_ASSERT_OK(
+      BuildRegionBranchBody(module_, &builder_, outer, 1, &outer_else_marker));
+  BuildFunctionTerminator(&builder_);
+
+  RewriteOrder order;
+  RunGreedy(function_, &order);
+
+  ASSERT_GE(order.PositionOf(outer), 0);
+  ASSERT_GE(order.PositionOf(inner), 0);
+  EXPECT_LT(order.PositionOf(outer), order.PositionOf(inner));
+  for (const loom_op_t* marker : inner_markers) {
+    ASSERT_GE(order.PositionOf(marker), 0);
+    EXPECT_LT(order.PositionOf(inner), order.PositionOf(marker));
+  }
+}
+
+// A region branch whose selector becomes known during rewriting is rewritten
+// before the operations of its regions that are still queued.
+TEST_F(RegionBranchOrderTest,
+       BranchPrecedesItsRegionsOnceItsSelectorIsDecided) {
+  loom_builder_t module_builder;
+  loom_builder_initialize(module_, &module_->arena, loom_module_block(module_),
+                          &module_builder);
+  loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_intern_string(
+      &module_builder, IREE_SV("selector_arg_fn"), &name_id));
+  uint16_t symbol_id = LOOM_SYMBOL_ID_INVALID;
+  IREE_ASSERT_OK(loom_module_add_symbol(module_, name_id, &symbol_id));
+  const loom_type_t i1 = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
+  loom_op_t* func_op = nullptr;
+  IREE_ASSERT_OK(loom_test_func_build(
+      &module_builder, 0, 0, 0, {.module_id = 0, .symbol_id = symbol_id}, &i1,
+      1, nullptr, 0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &func_op));
+  const loom_func_like_t function = loom_func_like_cast(module_, func_op);
+  loom_block_t* entry = loom_region_entry_block(loom_func_like_body(function));
+  loom_builder_t builder;
+  loom_builder_initialize(module_, &module_->arena, entry, &builder);
+  loom_builder_enter_region(&builder, func_op, loom_func_like_body(function));
+
+  loom_op_t* known_false = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder, loom_attr_i64(0), i1,
+                                          LOOM_LOCATION_UNKNOWN, &known_false));
+  // The trigger is the marker in the entered region of an earlier branch whose
+  // regions are visited before the regions of |branch|.
+  loom_op_t* trigger_owner = nullptr;
+  IREE_ASSERT_OK(loom_test_branch_build(
+      &builder, loom_test_constant_result(known_false), nullptr, 0, nullptr, 0,
+      LOOM_LOCATION_UNKNOWN, &trigger_owner));
+  loom_op_t* trigger_owner_markers[2] = {};
+  for (uint8_t i = 0; i < 2; ++i) {
+    IREE_ASSERT_OK(BuildRegionBranchBody(module_, &builder, trigger_owner, i,
+                                         &trigger_owner_markers[i]));
+  }
+  loom_op_t* trigger = trigger_owner_markers[1];
+
+  const loom_value_id_t argument = loom_block_arg_id(entry, 0);
+  loom_op_t* branch = nullptr;
+  IREE_ASSERT_OK(loom_test_branch_build(&builder, argument, nullptr, 0, nullptr,
+                                        0, LOOM_LOCATION_UNKNOWN, &branch));
+  loom_op_t* markers[2] = {};
+  for (uint8_t i = 0; i < 2; ++i) {
+    IREE_ASSERT_OK(
+        BuildRegionBranchBody(module_, &builder, branch, i, &markers[i]));
+  }
+  BuildFunctionTerminator(&builder);
+  BuildFunctionTerminator(&builder_);
+
+  RewriteOrder order;
+  order.trigger = trigger;
+  order.from = argument;
+  order.to = loom_test_constant_result(known_false);
+  RunGreedy(function, &order);
+
+  const int64_t trigger_position = order.PositionOf(trigger);
+  ASSERT_GE(trigger_position, 0);
+  ASSERT_GE(order.PositionOf(branch), 0);
+  EXPECT_LT(trigger_position, order.PositionOf(branch));
+  for (const loom_op_t* marker : markers) {
+    ASSERT_GE(order.PositionOf(marker), 0);
+    EXPECT_LT(order.PositionOf(branch), order.PositionOf(marker));
+  }
 }
 
 TEST_F(GreedyRewriteTest, NamePolicyCanDisableOptionalNames) {

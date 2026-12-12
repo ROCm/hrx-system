@@ -1553,6 +1553,18 @@ typedef struct loom_region_branch_vtable_t {
   // Region entered when a Boolean selector is false, or LOOM_REGION_INDEX_NONE
   // for keyed or otherwise non-Boolean branch semantics.
   uint8_t false_region_index;
+
+  // I64_ARRAY attribute holding the case keys of a keyed selector, or
+  // LOOM_ATTR_INDEX_NONE when the selector is not described as keyed.
+  uint8_t case_keys_attr_index;
+
+  // First physical region of the case list. Case region i is entered when the
+  // selector equals case key i. LOOM_REGION_INDEX_NONE when not keyed.
+  uint8_t first_case_region_index;
+
+  // Region entered when a keyed selector matches no case key, or
+  // LOOM_REGION_INDEX_NONE when not keyed.
+  uint8_t default_region_index;
 } loom_region_branch_vtable_t;
 
 // Fat reference to a region-branch op. 16 bytes, passed by value.

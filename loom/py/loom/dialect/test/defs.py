@@ -2710,7 +2710,14 @@ test_region_table = Op(
             terminator="test.yield",
         ),
     ],
-    interfaces=[RegionBranchInterface(selector="selector")],
+    interfaces=[
+        RegionBranchInterface(
+            selector="selector",
+            case_keys="case_keys",
+            case_regions="case_regions",
+            default_region="default_region",
+        )
+    ],
     format=[
         Ref("selector"),
         RegionTable("case_keys", "case_regions", "default_region"),

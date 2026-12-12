@@ -1442,6 +1442,24 @@ loom_value_id_t loom_region_branch_selector(loom_region_branch_t branch);
 loom_region_branch_truth_t loom_region_branch_region_truth(
     loom_region_branch_t branch, uint8_t region_index);
 
+// Outcome of selecting the region a region branch enters for a known selector.
+typedef enum loom_region_branch_selection_e {
+  // The interface does not describe how selector values map to regions, or
+  // the op does not match its declared shape.
+  LOOM_REGION_BRANCH_SELECTION_UNKNOWN = 0,
+  // The selector enters exactly one region.
+  LOOM_REGION_BRANCH_SELECTION_REGION = 1,
+  // The selector enters no region, as when a false scf.if has no else region.
+  LOOM_REGION_BRANCH_SELECTION_NONE = 2,
+} loom_region_branch_selection_t;
+
+// Selects the region |branch| enters when its selector equals |selector|. A
+// Boolean selector is true for any nonzero value. On
+// LOOM_REGION_BRANCH_SELECTION_REGION, |*out_region_index| is a present region
+// of the op; otherwise it is LOOM_REGION_INDEX_NONE.
+loom_region_branch_selection_t loom_region_branch_select_region(
+    loom_region_branch_t branch, int64_t selector, uint8_t* out_region_index);
+
 // Returns the branch region at |region_index|, or NULL for malformed inputs.
 // Region 0 is the first physical region on the op; dialect-specific accessors
 // define whether that is a default, then, or other semantic branch.

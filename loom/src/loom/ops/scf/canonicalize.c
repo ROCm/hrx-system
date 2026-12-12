@@ -1038,27 +1038,17 @@ static bool loom_scf_switch_selected_region(loom_rewriter_t* rewriter,
           rewriter, loom_scf_switch_selector(op), &selector)) {
     return false;
   }
-
-  loom_attribute_t case_keys = loom_scf_switch_case_keys(op);
-  if (case_keys.kind != LOOM_ATTR_I64_ARRAY ||
-      (case_keys.count > 0 && !case_keys.i64_array)) {
+  const loom_region_branch_t branch =
+      loom_region_branch_cast(rewriter->module, op);
+  uint8_t region_index = LOOM_REGION_INDEX_NONE;
+  if (loom_region_branch_select_region(branch, selector, &region_index) !=
+      LOOM_REGION_BRANCH_SELECTION_REGION) {
     return false;
   }
-  loom_region_slice_t case_regions = loom_scf_switch_case_regions(op);
-  if (case_regions.count != case_keys.count) {
-    return false;
-  }
-
-  for (uint16_t i = 0; i < case_keys.count; ++i) {
-    if (case_keys.i64_array[i] == selector) {
-      *out_region = case_regions.regions[i];
-      *out_region_index = (uint8_t)(i + 1);
-      return true;
-    }
-  }
-  *out_region = loom_scf_switch_default_region(op);
-  *out_region_index = 0;
-  return true;
+  *out_region =
+      loom_region_branch_region(rewriter->module, branch, region_index);
+  *out_region_index = region_index;
+  return *out_region != NULL;
 }
 
 static bool loom_scf_switch_yielded_value_types_match_results(

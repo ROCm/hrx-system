@@ -1385,6 +1385,12 @@ static iree_status_t loom_rewriter_update_op_facts(loom_rewriter_t* rewriter,
   }
   rewriter->fact_table->replaying = was_replaying;
   IREE_RETURN_IF_ERROR(status);
+  if (inputs_changed && vtable && vtable->region_branch) {
+    // The selector facts are current here. A branch they now decide is folded
+    // before the regions it does not enter are rewritten.
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_prioritize_decided_region_branch(rewriter, op));
+  }
   if (facts_changed) {
     rewriter->flags |= LOOM_REWRITER_FLAG_FACTS_CHANGED;
     // Ensure downstream ops are revisited with updated facts. Type-use edges

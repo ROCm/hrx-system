@@ -221,6 +221,8 @@ iree_status_t loom_rewriter_record_subtree(loom_rewriter_t* rewriter,
 iree_status_t loom_rewriter_enable_worklist(loom_rewriter_t* rewriter);
 
 // Enables and seeds the worklist with live ops in |region| and nested regions.
+// Region branches whose selector facts already decide the entered region are
+// popped first.
 iree_status_t loom_rewriter_seed_region(loom_rewriter_t* rewriter,
                                         loom_region_t* region);
 
@@ -379,6 +381,18 @@ iree_status_t loom_rewriter_erase_if_dead(loom_rewriter_t* rewriter,
 // operation is dead or already queued.
 iree_status_t loom_rewriter_add_to_worklist(loom_rewriter_t* rewriter,
                                             loom_op_t* op);
+
+// Queues |op| to be popped next, even if it is already queued; an earlier
+// entry for the same op is then skipped. No-op when tracking is disabled or the
+// operation is dead.
+iree_status_t loom_rewriter_add_to_worklist_next(loom_rewriter_t* rewriter,
+                                                 loom_op_t* op);
+
+// Queues |op| to be popped next when it is a region branch whose current
+// selector facts decide which region it enters. Folding such a branch before
+// its regions are rewritten avoids rewriting regions it erases.
+iree_status_t loom_rewriter_prioritize_decided_region_branch(
+    loom_rewriter_t* rewriter, loom_op_t* op);
 
 // Pops the next op from the worklist. Returns NULL when empty.
 // Clears LOOM_OP_FLAG_ON_WORKLIST on the returned op.
