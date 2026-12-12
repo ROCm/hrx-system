@@ -38,6 +38,10 @@ typedef struct loom_channel_completion_action_t {
   // a cyclic admission has UINT32_MAX; acyclic sites each contribute one.
   // Zero or one proves that this endpoint never advances beyond its first slot.
   uint32_t maximum_admissions;
+  // Earlier records of this endpoint still occupying slots at admission,
+  // including completions beyond a hole. Progress requires a capacity
+  // greater than this count even with an independent peer. Zero at other sites.
+  uint32_t held_slots;
 } loom_channel_completion_action_t;
 
 // Record currently owning one borrowed channel payload view.

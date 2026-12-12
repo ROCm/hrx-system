@@ -102,12 +102,11 @@ static iree_status_t loom_check_test_pipeline_schedule_print(
   return iree_ok_status();
 }
 
-static iree_status_t loom_check_test_pipeline_input_captures(
-    const loom_pipeline_transport_input_phase_t* phase,
+static iree_status_t loom_check_test_pipeline_phase_captures(
+    const loom_pipeline_transport_phase_t* phase,
     iree_string_builder_t* output) {
-  for (iree_host_size_t i = 0; i < phase->source_capture_count; ++i) {
-    const loom_pipeline_transport_input_capture_t* capture =
-        &phase->source_captures[i];
+  for (iree_host_size_t i = 0; i < phase->capture_count; ++i) {
+    const loom_pipeline_transport_capture_t* capture = &phase->captures[i];
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
         output, "  capture: argument=%u coefficient=%" PRId64 "\n",
         capture->argument, capture->coefficient));
@@ -161,10 +160,9 @@ static iree_status_t loom_check_test_pipeline_transport_print(
         " source_offset=%" PRId64 " source_stride=%" PRId64
         " destination_offset=%" PRId64 "\n",
         worker_index, transport->repetitions, input->phases[0].period,
-        input->phases[0].source_byte_offset,
-        input->phases[0].source_byte_stride,
-        input->phases[0].destination_byte_offset));
-    return loom_check_test_pipeline_input_captures(&input->phases[0], output);
+        input->phases[0].base_byte_offset, input->phases[0].byte_stride,
+        input->phases[0].record_byte_offset));
+    return loom_check_test_pipeline_phase_captures(&input->phases[0], output);
   }
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output,
@@ -217,7 +215,7 @@ static iree_status_t loom_check_test_pipeline_transport_print(
           input->acquisition ? "record" : "storage", input->admissions,
           input->phase_count));
       for (iree_host_size_t i = 0; i < input->phase_count; ++i) {
-        const loom_pipeline_transport_input_phase_t* phase = &input->phases[i];
+        const loom_pipeline_transport_phase_t* phase = &input->phases[i];
         IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
             output, "    phase %" PRIhsz ": scope=", i));
         if (phase->scope == LOOM_CFG_LOOP_NEST_NONE) {
@@ -231,11 +229,22 @@ static iree_status_t loom_check_test_pipeline_transport_print(
             output,
             " transfers=%" PRIu64 " period=%" PRIu64 " source_offset=%" PRId64
             " source_stride=%" PRId64 " destination_offset=%" PRId64 "\n",
-            phase->transfers, phase->period, phase->source_byte_offset,
-            phase->source_byte_stride, phase->destination_byte_offset));
+            phase->transfers, phase->period, phase->base_byte_offset,
+            phase->byte_stride, phase->record_byte_offset));
         IREE_RETURN_IF_ERROR(
-            loom_check_test_pipeline_input_captures(phase, output));
+            loom_check_test_pipeline_phase_captures(phase, output));
       }
+    } else if (transport->output) {
+      const loom_pipeline_transport_phase_t* phase = transport->output;
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+          output,
+          "  output: transfers=%" PRIu64 " period=%" PRIu64
+          " source_offset=%" PRId64 " destination_offset=%" PRId64
+          " destination_stride=%" PRId64 "\n",
+          phase->transfers, phase->period, phase->record_byte_offset,
+          phase->base_byte_offset, phase->byte_stride));
+      IREE_RETURN_IF_ERROR(
+          loom_check_test_pipeline_phase_captures(phase, output));
     }
     const loom_value_fact_cfg_region_t* structure =
         loom_value_fact_table_lookup_cfg_region(

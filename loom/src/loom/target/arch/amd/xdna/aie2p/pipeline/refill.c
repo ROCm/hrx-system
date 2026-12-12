@@ -51,7 +51,7 @@ iree_status_t loom_aie2p_native_select_progress(
     if (!input) {
       continue;
     }
-    const loom_pipeline_transport_input_phase_t* tail =
+    const loom_pipeline_transport_phase_t* tail =
         &input->source->phases[input->source->phase_count - 1];
     if (!input->repeat &&
         (input->source->admissions != 1 || tail->period != tail->transfers)) {
@@ -148,7 +148,7 @@ iree_status_t loom_aie2p_native_select_progress(
              ++j) {
           phases[phase_index++] = loom_pipeline_invocations_channel_index(
               &realization->invocations,
-              worker->transport.input->phases[j].reservation->channel);
+              worker->transport.input->phases[j].admission->channel);
         }
       }
       for (iree_host_size_t j = 0; j < worker->channels.action_count; ++j) {

@@ -34,7 +34,7 @@ typedef struct loom_aie2p_native_input_descriptor_t {
 
 typedef struct loom_aie2p_native_input_phase_t {
   // Retained source phase; loops never expand into descriptor lists.
-  const loom_pipeline_transport_input_phase_t* source;
+  const loom_pipeline_transport_phase_t* source;
   // Local destination with independently owned record credits.
   const loom_aie2p_native_channel_t* destination;
   // Local DMA receiver and its startup window.

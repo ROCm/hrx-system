@@ -362,3 +362,56 @@ worker 0: transport=borrowed-movement execution_counts=exact batches=0 streams=1
     channel.publish: executions=4 scope=0
     channel.publish: executions=4 scope=0
     channel.release: executions=1 scope=none
+
+// ====
+// RUN: emit pipeline-transport @stream phases
+
+// Each acquired record supplies only its tail. The destination induction
+// starts past a header and skips the gaps between successive writes.
+func.def @egress(%output: buffer, %records: channel<tile<8xi32>>) {
+  %begin = index.constant 1 : index
+  %end = index.constant 11 : index
+  %step = index.constant 2 : index
+  %stride = index.constant 16 : index
+  cfg.br ^header(%begin: index)
+^header(%i: index):
+  %more = index.cmp ult, %i, %end : index
+  cfg.cond_br %more, ^copy, ^done
+^copy:
+  %read, %payload = channel.acquire %records : channel<tile<8xi32>> -> (read<tile<8xi32>>, view<8xi32>)
+  %tail = view.subview %payload[4] : view<8xi32> -> view<4xi32>
+  %byte_index = index.mul %i, %stride : index
+  %offset = index.cast %byte_index : index to offset
+  %dst = buffer.view %output[%offset] : buffer -> view<4xi32>
+  %copy = kernel.async.copy %tail to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<4xi32> to view<4xi32> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<8xi32>>
+  %next = index.add %i, %step : index
+  cfg.br ^header(%next: index)
+^done:
+  func.return
+}
+
+pipeline.def public @stream() run(%output_arg: buffer, %storage_arg: buffer) {
+  %output = buffer.assume.memory_space<global> %output_arg : buffer
+  %storage = buffer.assume.memory_space<workgroup> %storage_arg : buffer
+  %origin = index.constant 0 : offset
+  %capacity = index.constant 2 : index
+  %slots = buffer.view %storage[%origin] : buffer -> view<2x8xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<2x8xi32>, index -> channel<tile<8xi32>>
+  pipeline.strand workers([0], [1], [1]) {
+    func.call @egress(%output, %records) : (buffer, channel<tile<8xi32>>)
+  }
+}
+
+// ----
+worker 0: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=5 sources_stable=no
+  sequence: sites=4 repetitions=5
+  output: transfers=5 period=5 source_offset=16 destination_offset=16 destination_stride=32
+    loop 0: iterations=5 parent=none
+    channel.acquire: executions=5 scope=0
+    kernel.async.copy: executions=5 scope=0
+    kernel.async.wait: executions=5 scope=0
+    channel.release: executions=5 scope=0

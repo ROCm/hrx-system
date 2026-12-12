@@ -196,27 +196,24 @@ iree_status_t loom_aie2p_native_emit_input_origins(
       builder->arena, argument_count, sizeof(*arguments), (void**)&arguments));
   for (iree_host_size_t i = 0, argument = 0; i < input->source->phase_count;
        ++i) {
-    const loom_pipeline_transport_input_phase_t* phase =
-        &input->source->phases[i];
-    if (!phase->source_capture_count) {
+    const loom_pipeline_transport_phase_t* phase = &input->source->phases[i];
+    if (!phase->capture_count) {
       continue;
     }
     loom_symbolic_term_t* terms = NULL;
-    IREE_RETURN_IF_ERROR(
-        iree_arena_allocate_array(builder->arena, phase->source_capture_count,
-                                  sizeof(*terms), (void**)&terms));
-    for (iree_host_size_t j = 0; j < phase->source_capture_count; ++j) {
-      const loom_pipeline_transport_input_capture_t* capture =
-          &phase->source_captures[j];
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        builder->arena, phase->capture_count, sizeof(*terms), (void**)&terms));
+    for (iree_host_size_t j = 0; j < phase->capture_count; ++j) {
+      const loom_pipeline_transport_capture_t* capture = &phase->captures[j];
       terms[j] = (loom_symbolic_term_t){
           .coefficient = capture->coefficient,
           .value_id = captures.values[capture->argument],
           .relation_value_id = captures.values[capture->argument]};
     }
     loom_symbolic_expr_t expression;
-    loom_symbolic_expr_constant(phase->source_byte_offset, &expression);
+    loom_symbolic_expr_constant(phase->base_byte_offset, &expression);
     expression.terms = terms;
-    expression.term_count = phase->source_capture_count;
+    expression.term_count = phase->capture_count;
     loom_value_id_t offset;
     IREE_RETURN_IF_ERROR(loom_view_emit_offset_expression(
         builder, &expression, LOOM_VALUE_ID_INVALID,

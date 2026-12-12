@@ -146,42 +146,42 @@ typedef struct loom_pipeline_transport_copy_stream_t {
   uint16_t scope;
 } loom_pipeline_transport_copy_stream_t;
 
-// An invocation-invariant contribution to a repeated input's byte address.
-typedef struct loom_pipeline_transport_input_capture_t {
+// An invocation-invariant contribution to a transfer's byte address.
+typedef struct loom_pipeline_transport_capture_t {
   // Position in the source worker's original formal argument tuple.
   uint16_t argument;
   // Byte displacement multiplied by that captured scalar value.
   int64_t coefficient;
-} loom_pipeline_transport_input_capture_t;
+} loom_pipeline_transport_capture_t;
 
-// One independently completed transfer pattern within a source lifetime.
-// Structural order and loop scopes retain repeated phase order without
-// expanding dynamic visits into a transfer list.
-typedef struct loom_pipeline_transport_input_phase_t {
-  // Destination reservation made once for each transfer.
-  const loom_channel_plan_action_t* reservation;
-  // Destination publication after the corresponding transfer completes.
-  const loom_channel_plan_action_t* publication;
+// Each transfer borrows one record at a fixed projection. The other endpoint
+// traverses an enclosing allocation or a longer-lived record. The admission
+// determines the copy direction. Loop scopes preserve repeated phase order.
+typedef struct loom_pipeline_transport_phase_t {
+  // Destination reservation or source acquisition for each transfer.
+  const loom_channel_plan_action_t* admission;
+  // Destination publication or source release after the copy completes.
+  const loom_channel_plan_action_t* completion;
   // Canonical movement site executed throughout this sequence.
   const loom_kernel_async_transfer_t* transfer;
-  // Number of this phase's completed transfers within each source lifetime.
+  // Number of completed transfers within each enclosing lifetime.
   uint64_t transfers;
   // Address period in records. Zero denotes an affine prefix with a captured
   // length and no address wrap. A fixed period divides the executed count.
   uint64_t period;
-  // First byte relative to the acquired payload or enclosing storage root.
-  int64_t source_byte_offset;
-  // Invariant captured terms added to source_byte_offset at each invocation.
-  const loom_pipeline_transport_input_capture_t* source_captures;
+  // First byte relative to the enclosing record or storage root.
+  int64_t base_byte_offset;
+  // Invariant captured terms added to base_byte_offset at each invocation.
+  const loom_pipeline_transport_capture_t* captures;
   // Number of captured terms; zero preserves a completely static origin.
-  iree_host_size_t source_capture_count;
-  // Byte displacement per transfer within each source address period.
-  int64_t source_byte_stride;
-  // Constant byte displacement within every reserved destination record.
-  int64_t destination_byte_offset;
+  iree_host_size_t capture_count;
+  // Byte displacement per transfer within the address period.
+  int64_t byte_stride;
+  // Constant byte displacement within the record admitted for this transfer.
+  int64_t record_byte_offset;
   // Innermost natural loop containing this phase, or LOOP_NEST_NONE.
   uint16_t scope;
-} loom_pipeline_transport_input_phase_t;
+} loom_pipeline_transport_phase_t;
 
 // One source lifetime feeding independently published records in ordered
 // phases. Source stability and physical transport support are separate gates.
@@ -194,7 +194,7 @@ typedef struct loom_pipeline_transport_input_t {
   uint64_t admissions;
   // Complete transfer patterns in structural execution order. Loop scopes
   // distinguish repeated interleaving from consecutive phase loops.
-  const loom_pipeline_transport_input_phase_t* phases;
+  const loom_pipeline_transport_phase_t* phases;
   // Number of structural phases, independent of dynamic visits.
   iree_host_size_t phase_count;
 } loom_pipeline_transport_input_t;
@@ -218,6 +218,9 @@ typedef struct loom_pipeline_transport_t {
   // Complete borrowed-input lifetime and address proof, or NULL when the
   // sequence needs more general instruction execution. Borrowed from arena.
   const loom_pipeline_transport_input_t* input;
+  // Repeated acquire/copy/wait/release to an enclosing destination. NULL for
+  // one-shot transfers and sequences without a single complete output phase.
+  const loom_pipeline_transport_phase_t* output;
   // Source-record cohorts whose complete ownership is transferred through
   // channel.copy. Empty for ordinary instruction-executing channel use.
   const loom_pipeline_transport_cohort_t* cohorts;
