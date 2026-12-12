@@ -6,7 +6,7 @@
 
 """Projection of machine fields and native itineraries onto Low descriptors."""
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from itertools import product
 from typing import Literal
@@ -119,6 +119,22 @@ def schedule_latency(itinerary: Itinerary, uses: tuple[IssueUse, ...]) -> int:
         *itinerary.operand_cycles,
         *(use.stage + use.cycles for use in uses),
     )
+
+
+def lock_issue_separation(itineraries: Iterable[Itinerary]) -> int:
+    """Distance between requests on a core's lock port."""
+    windows = set()
+    for itinerary in itineraries:
+        uses = tuple(
+            use for use in pipeline_uses(itinerary) if "LCKREQ" in use.resources
+        )
+        if len(uses) != 1:
+            raise ValueError(f"{itinerary.name} needs one LCKREQ use")
+        windows.add((uses[0].start_cycle, uses[0].cycles))
+    if len(windows) != 1:
+        raise ValueError("expected a common lock request window")
+    _, cycles = windows.pop()
+    return cycles
 
 
 @dataclass(frozen=True, slots=True)

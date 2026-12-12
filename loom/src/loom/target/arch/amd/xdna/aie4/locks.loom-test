@@ -1,0 +1,97 @@
+// The core may publish a whole word after issuing its store. A part-word
+// store holds the lock resource until the read-modify-write completes.
+// RUN: emit low-schedule-query @publish strategy=source issue=* edge=effect:0:1,effect:1:2,effect:2:3,effect:3:4
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @publish(%delta: reg<aie4.r>, %ptr: reg<aie4.p>, %word: reg<aie4.r>) asm {
+  acq %delta, 48
+  store.r.32 %word, %ptr, 0
+  rel %delta, 49
+  store.r.8 %word, %ptr, 7
+  rel %delta, 50
+  return
+}
+
+// ----
+node 0 issue-cycle: 0
+node 1 issue-cycle: 4
+node 2 issue-cycle: 5
+node 3 issue-cycle: 7
+node 4 issue-cycle: 15
+node 5 issue-cycle: 16
+edge effect 0 -> 1: separation=4 source=event-pair quality=exact producer-event=acq consumer-event=st5_5
+edge effect 1 -> 2: separation=1 source=event-pair quality=exact producer-event=st5_5 consumer-event=rel
+edge effect 2 -> 3: separation=2 source=event-pair quality=exact producer-event=rel consumer-event=st4_8
+edge effect 3 -> 4: separation=8 source=event-pair quality=exact producer-event=st4_8 consumer-event=rel
+
+// ====
+
+// Releasing a consumed slot waits for the read. Independent register work
+// may still move across the release. Acquiring another slot fences the load.
+// RUN: emit low-schedule-query @consume strategy=resource-stall order=* issue=* edge=effect:0:1,effect:1:2,effect:2:4,effect:4:5
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @consume(%delta: reg<aie4.r>, %ptr: reg<aie4.p>, %number: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  acq %delta, 48
+  %first = load.r.32 %ptr, 0
+  rel %delta, 49
+  %next = add.r.imm %number, 1
+  %second = load.r.32 %ptr, 4
+  acq %delta, 50
+  return %next
+}
+
+// ----
+block 0 order: 0, 3, 1, 2, 4, 5, 6
+node 0 issue-cycle: 0
+node 1 issue-cycle: 4
+node 2 issue-cycle: 5
+node 3 issue-cycle: 1
+node 4 issue-cycle: 6
+node 5 issue-cycle: 11
+node 6 issue-cycle: 12
+edge effect 0 -> 1: separation=4 source=event-pair quality=exact producer-event=acq consumer-event=ld4_4
+edge effect 1 -> 2: separation=1 source=event-pair quality=exact producer-event=ld4_4 consumer-event=rel
+edge effect 2 -> 4: separation=1 source=event-pair quality=exact producer-event=rel consumer-event=ld4_4
+edge effect 4 -> 5: separation=5 source=event-pair quality=exact producer-event=ld4_4 consumer-event=acq
+
+// ====
+
+// Every selector and delta encoding uses the same lock request port,
+// including requests whose condition may be false.
+// RUN: emit low-schedule-query @selectors strategy=source issue=*
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @selectors(%id: reg<aie4.r>, %delta: reg<aie4.r>, %take: reg<aie4.racq>, %give: reg<aie4.rrel>, %enabled: reg<aie4.r>) asm {
+  acq %delta, 0
+  acq.reg %id, %delta
+  acq.cond %take, %enabled, 48
+  acq.cond.reg %id, %take, %enabled
+  acq.cond.one %enabled, 49
+  acq.cond.one.reg %id, %enabled
+  rel.cond.one.reg %id, %enabled
+  rel.cond.one %enabled, 62
+  rel.cond.reg %id, %give, %enabled
+  rel.cond %give, %enabled, 63
+  rel.reg %id, %delta
+  rel %delta, 0
+  return
+}
+
+// ----
+node 0 issue-cycle: 0
+node 1 issue-cycle: 4
+node 2 issue-cycle: 8
+node 3 issue-cycle: 12
+node 4 issue-cycle: 16
+node 5 issue-cycle: 20
+node 6 issue-cycle: 24
+node 7 issue-cycle: 28
+node 8 issue-cycle: 32
+node 9 issue-cycle: 36
+node 10 issue-cycle: 40
+node 11 issue-cycle: 44
+node 12 issue-cycle: 45
