@@ -18,11 +18,11 @@ struct loom_runtime_device_t {
   iree_string_view_t name;
   // Owned device providing memory and queue resources.
   iree_hal_device_t* handle;
-  // Exact dispatch queue borrowed from the retained execution inventory.
+  // Exact dispatch queue borrowed from the retained execution queue owner.
   iree_hal_queue_t* dispatch;
-  // Exact transfer queue borrowed from the retained execution inventory.
+  // Exact transfer queue borrowed from the retained execution queue owner.
   iree_hal_queue_t* transfer;
-  // Fixed inventory shared by independently retained model executions.
+  // Queue owner shared by independently retained model executions.
   loom_runtime_execution_queues_t* execution_queues;
   // Exact immutable source products shared by independent model instances.
   loom_runtime_jit_cache_t* jit_cache;
@@ -135,8 +135,8 @@ static iree_status_t loom_runtime_device_initialize(
                             "device needs dispatch and transfer queues");
   }
   IREE_RETURN_IF_ERROR(loom_runtime_execution_queues_create(
-      dispatch_family, transfer_family, /*dispatch_count=*/1,
-      group->host_allocator, &device->execution_queues));
+      dispatch_family, transfer_family, group->host_allocator,
+      &device->execution_queues));
   device->dispatch =
       loom_runtime_execution_queues_dispatch_queue(device->execution_queues);
   device->transfer =

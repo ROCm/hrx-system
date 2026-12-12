@@ -464,7 +464,7 @@ class MemoryTest : public ::testing::Test {
       IREE_ASSERT_OK(loom_runtime_execution_queues_create(
           iree_hal_queue_family(loom_runtime_device_dispatch_queue(device)),
           iree_hal_queue_family(loom_runtime_device_transfer_queue(device)),
-          /*dispatch_count=*/1, iree_allocator_system(), &queues));
+          iree_allocator_system(), &queues));
       loom_runtime_execution_release(execution);
       execution = nullptr;
       auto status = loom_runtime_execution_create(

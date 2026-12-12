@@ -264,12 +264,9 @@ loom-serve --device=amdgpu://0 \
 ```
 
 With this shortcut, both model documents select the same device and pool, and
-their executions share that queue. The AMD device URI's
-`maximum_queue_count` remains a HAL admission ceiling for dynamic acquisition;
-it neither requests additional Loom queues nor changes CPU, XDNA, another AMD
-device, or SDMA families. Future service or model policies may request dedicated
-execution capacity through their own lifecycle, but machine configuration does
-not reserve speculative native queues.
+their executions share that queue. Future service or model policies may request
+dedicated execution capacity through their own lifecycle, but machine
+configuration does not reserve speculative native queues.
 
 The model's native source must compile for that device. `task` uses native x86
 CPU execution. AMDGPU and Vulkan require the corresponding compiler target,
