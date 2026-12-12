@@ -15,6 +15,7 @@
 #include "loom/ops/pass/ops.h"
 #include "loom/pass/predicate.h"
 #include "loom/pass/report.h"
+#include "loom/pass/symbol_references.h"
 #include "loom/pass/value_facts.h"
 
 typedef struct loom_pass_interpreter_epoch_t {
@@ -52,6 +53,8 @@ typedef struct loom_pass_interpreter_state_t {
   iree_host_size_t next_invocation_ordinal;
   // Scoped value-fact workspace shared across pass invocations.
   loom_pass_value_fact_owner_t value_facts;
+  // Structural references to the current, unchanged module.
+  loom_pass_symbol_references_t symbol_references;
 } loom_pass_interpreter_state_t;
 
 typedef struct loom_pass_interpreter_diagnostic_counter_t {
@@ -302,6 +305,7 @@ static iree_status_t loom_pass_interpreter_make_pass(
       .report = state->options->report,
       .environment = &state->options->environment,
       .value_facts = &state->value_facts,
+      .symbol_references = &state->symbol_references,
   };
   const loom_pass_statistic_layout_t* statistic_layout =
       invoke->info->statistic_layout;
@@ -454,6 +458,9 @@ static iree_status_t loom_pass_interpreter_invoke(
   }
   if (iree_status_is_ok(status)) {
     *out_changed |= invocation_changed;
+  }
+  if (invocation_changed) {
+    loom_pass_symbol_references_invalidate(&state->symbol_references);
   }
   if (invocation_changed &&
       (!iree_status_is_ok(status) || diagnostic_counter.error_count != 0 ||
@@ -1069,6 +1076,7 @@ iree_status_t loom_pass_interpreter_run_module(
       .options = options,
       .result = out_result,
   };
+  iree_arena_initialize(options->block_pool, &state.symbol_references.arena);
   loom_pass_value_fact_owner_initialize(options->block_pool,
                                         &state.value_facts);
   loom_pass_interpreter_frame_t frame = {
@@ -1078,6 +1086,7 @@ iree_status_t loom_pass_interpreter_run_module(
   iree_status_t status = loom_pass_interpreter_execute_range(
       &state, &frame, 0, program->instruction_count, &changed);
   loom_pass_value_fact_owner_deinitialize(&state.value_facts);
+  iree_arena_deinitialize(&state.symbol_references.arena);
   iree_fpu_state_pop(fpu_state);
   return status;
 }
@@ -1099,6 +1108,7 @@ iree_status_t loom_pass_interpreter_run_function(
       .options = options,
       .result = out_result,
   };
+  iree_arena_initialize(options->block_pool, &state.symbol_references.arena);
   loom_pass_value_fact_owner_initialize(options->block_pool,
                                         &state.value_facts);
   loom_symbol_ref_t callee = loom_func_like_callee(function);
@@ -1112,6 +1122,7 @@ iree_status_t loom_pass_interpreter_run_function(
   iree_status_t status = loom_pass_interpreter_execute_range(
       &state, &frame, 0, program->instruction_count, &changed);
   loom_pass_value_fact_owner_deinitialize(&state.value_facts);
+  iree_arena_deinitialize(&state.symbol_references.arena);
   iree_fpu_state_pop(fpu_state);
   return status;
 }

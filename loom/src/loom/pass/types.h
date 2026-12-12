@@ -32,6 +32,7 @@ typedef struct loom_pass_decoded_options_t loom_pass_decoded_options_t;
 typedef struct loom_pass_report_detail_t loom_pass_report_detail_t;
 typedef struct loom_pass_report_t loom_pass_report_t;
 typedef struct loom_pass_t loom_pass_t;
+typedef struct loom_pass_symbol_references_t loom_pass_symbol_references_t;
 typedef struct loom_pass_value_fact_owner_t loom_pass_value_fact_owner_t;
 
 typedef enum loom_pass_kind_e {
@@ -232,6 +233,8 @@ struct loom_pass_t {
   loom_function_version_t* function_version;
   // Interpreter-owned scoped value-fact workspace for this module execution.
   loom_pass_value_fact_owner_t* value_facts;
+  // Immutable module references shared until an invocation changes the IR.
+  loom_pass_symbol_references_t* symbol_references;
 };
 
 // Records that the current pass invocation changed IR or semantic module state.

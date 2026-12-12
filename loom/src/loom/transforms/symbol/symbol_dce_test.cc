@@ -25,6 +25,7 @@
 #include "loom/ops/low/ops.h"
 #include "loom/ops/target/ops.h"
 #include "loom/ops/test/ops.h"
+#include "loom/pass/symbol_references.h"
 #include "loom/target/function_version.h"
 #include "loom/target/pass_environment.h"
 #include "loom/target/test/descriptors.h"
@@ -114,11 +115,14 @@ class SymbolDCETest : public ::testing::Test {
     const loom_pass_statistic_layout_t* statistic_layout =
         pass_info->statistic_layout;
     std::vector<uint8_t> statistic_storage(statistic_layout->storage_size, 0);
+    loom_pass_symbol_references_t references = {};
+    iree_arena_initialize(&block_pool_, &references.arena);
     loom_pass_t pass = {
         .info = pass_info,
         .instance_arena = &pass_arena,
         .arena = &pass_arena,
         .statistic_storage = statistic_storage.data(),
+        .symbol_references = &references,
     };
     const auto target_capability = loom_target_pass_capability_make_mutable(
         nullptr, versions, /*state=*/nullptr);
@@ -136,6 +140,7 @@ class SymbolDCETest : public ::testing::Test {
         storage + statistic_layout->fields[1].offset);
     EXPECT_EQ(symbols_eliminated, expected_symbols_eliminated);
     EXPECT_EQ(functions_eliminated, expected_functions_eliminated);
+    iree_arena_deinitialize(&references.arena);
     iree_arena_deinitialize(&pass_arena);
   }
 

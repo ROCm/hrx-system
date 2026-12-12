@@ -32,6 +32,7 @@
 #include "loom/pass/pipeline.h"
 #include "loom/pass/registry.h"
 #include "loom/pass/report.h"
+#include "loom/pass/symbol_references.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/condition.h"
@@ -296,7 +297,7 @@ typedef struct loom_template_selection_state_t {
   loom_template_decision_model_catalog_t decision_models;
 
   // Concrete symbol references for this module snapshot.
-  loom_symbol_reference_table_t references;
+  const loom_symbol_reference_table_t* references;
 
   // Lazily projected worker environments indexed by retained execution scope.
   // Projection happens once per independent scope, even for many applications.
@@ -545,15 +546,15 @@ static iree_status_t loom_template_selection_resolve_application_target(
   }
   loom_template_applicability_target_t inherited = {0};
   if (!loom_symbol_ref_is_valid(
-          state->references.execution_scopes.values[execution_scope - 1]
+          state->references->execution_scopes.values[execution_scope - 1]
               .target)) {
     IREE_RETURN_IF_ERROR(loom_template_selection_resolve_function_target(
         state, context, &inherited));
   }
   const loom_target_execution_scope_t* target = NULL;
   IREE_RETURN_IF_ERROR(loom_target_execution_scope_resolve(
-      &state->worker_targets, &state->references, execution_scope,
-      state->module, &state->fact_table, NULL,
+      &state->worker_targets, state->references, execution_scope, state->module,
+      &state->fact_table, NULL,
       (loom_target_execution_scope_t){.witness = inherited.witness,
                                       .facts = inherited.facts},
       state->arena, &target));
@@ -1220,7 +1221,7 @@ static iree_status_t loom_template_selection_check_inline_eligibility(
   loom_template_selection_state_t* state = user_data;
   loom_symbol_liveness_contributor_context_t context = {
       .module = state->module,
-      .references = &state->references,
+      .references = state->references,
       .arena = state->arena,
       .source_symbol_id = occurrence->source_symbol_id,
       .source_symbol =
@@ -1232,9 +1233,9 @@ static iree_status_t loom_template_selection_check_inline_eligibility(
 
 static iree_status_t loom_template_selection_analyze_exact_calls(
     loom_template_selection_state_t* state) {
-  for (iree_host_size_t i = 0; i < state->references.occurrence_count; ++i) {
+  for (iree_host_size_t i = 0; i < state->references->occurrence_count; ++i) {
     const loom_symbol_reference_occurrence_t* occurrence =
-        loom_symbol_reference_table_occurrence(&state->references, i);
+        loom_symbol_reference_table_occurrence(state->references, i);
     if (occurrence->kind != LOOM_SYMBOL_REFERENCE_OCCURRENCE_CALL ||
         occurrence->user_op == NULL ||
         !loom_template_call_isa(occurrence->user_op) ||
@@ -1356,14 +1357,14 @@ static iree_status_t loom_template_selection_build_liveness(
               .count = state->root_symbol_ids.count,
           },
   };
-  return loom_symbol_liveness_compute(state->module, &state->references,
+  return loom_symbol_liveness_compute(state->module, state->references,
                                       &options, state->arena, &state->liveness);
 }
 
 static iree_status_t loom_template_selection_allocate_entries(
     loom_template_selection_state_t* state) {
-  if (!iree_host_size_checked_add(state->references.template_demands.count,
-                                  state->references.calls.template_count,
+  if (!iree_host_size_checked_add(state->references->template_demands.count,
+                                  state->references->calls.template_count,
                                   &state->entry_capacity)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "template application entry count overflow");
@@ -1441,10 +1442,8 @@ static iree_status_t loom_template_selection_compute(
         IREE_STATUS_INVALID_ARGUMENT,
         "template provider catalog and selection module differ");
   }
-  IREE_RETURN_IF_ERROR(loom_symbol_reference_table_build(
-      state->module, state->arena, &state->references));
   IREE_RETURN_IF_ERROR(loom_template_decision_model_catalog_build(
-      state->module, &state->fact_table, &state->references, state->catalog,
+      state->module, &state->fact_table, state->references, state->catalog,
       state->arena, &state->decision_models));
   IREE_RETURN_IF_ERROR(loom_template_selection_allocate_entries(state));
   IREE_RETURN_IF_ERROR(
@@ -1468,6 +1467,9 @@ iree_status_t loom_template_selection_query(
   IREE_ASSERT_ARGUMENT(out_result);
   *out_result = (loom_template_selection_query_result_t){0};
 
+  loom_symbol_reference_table_t references;
+  IREE_RETURN_IF_ERROR(
+      loom_symbol_reference_table_build(module, arena, &references));
   loom_template_selection_statistics_t statistics = {0};
   loom_target_function_version_snapshot_t empty_function_versions = {0};
   loom_pass_value_fact_owner_t value_fact_owner = {0};
@@ -1481,6 +1483,7 @@ iree_status_t loom_template_selection_query(
       .target_versions = options->function_versions ? options->function_versions
                                                     : &empty_function_versions,
       .catalog = options->catalog,
+      .references = &references,
       .root_symbol_ids =
           {
               .values = options->root_symbol_ids.values,
@@ -1558,6 +1561,10 @@ iree_status_t loom_template_selection_run(loom_pass_t* pass,
                                                         &state.fact_table);
   }
   if (iree_status_is_ok(status)) {
+    status = loom_pass_symbol_references_acquire(pass->symbol_references,
+                                                 module, &state.references);
+  }
+  if (iree_status_is_ok(status)) {
     status = loom_template_selection_compute(&state, /*origin_count=*/0);
   }
 
@@ -1565,7 +1572,7 @@ iree_status_t loom_template_selection_run(loom_pass_t* pass,
   if (iree_status_is_ok(status) && state.inline_calls) {
     inline_environment = loom_inline_callables_environment_from_pass(pass);
     const loom_inline_callables_plan_options_t options = {
-        .references = &state.references,
+        .references = state.references,
         .target_versions = &target_versions,
         .live_symbols = state.liveness.live_symbols,
         .demanded_families = state.demanded_families,

@@ -1,8 +1,7 @@
-// RUN: pass cfg-simplify,dce,symbol-dce
+// Simplifying the branch removes the only reference to the fallback.
+// RUN: pass symbol-dce,cfg-simplify,dce,symbol-dce
 
 test.target<low_core> @test_target
-
-func.decl @add_i32(%lhs: i32, %rhs: i32) -> (i32)
 
 func.def public @entry(%lhs: i32, %rhs: i32) -> (i32) {
   %use_primary = scalar.constant 1 : i1
