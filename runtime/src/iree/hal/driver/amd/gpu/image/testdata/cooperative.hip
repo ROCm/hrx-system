@@ -3,7 +3,24 @@
 
 extern "C" __attribute__((device)) void __ockl_grid_sync(void);
 extern "C" __attribute__((device)) unsigned int __ockl_grid_bar_arrive(void);
-extern "C" __attribute__((device)) void __ockl_grid_bar_wait(unsigned int token);
+extern "C" __attribute__((device)) void __ockl_grid_bar_wait(
+    unsigned int token);
+
+// Authors a complete cooperative indirect-dispatch parameter row on device.
+// The launch contract admits the flat count before this producer executes.
+extern "C" __attribute__((global, visibility("protected"), used)) void
+hrx_cooperative_indirect_parameters(unsigned int* parameters,
+                                    unsigned int count_x, unsigned int count_y,
+                                    unsigned int count_z) {
+  if (__builtin_amdgcn_workitem_id_x() == 0) {
+    parameters[0] = count_x;
+    parameters[1] = count_y;
+    parameters[2] = count_z;
+    parameters[3] = 0;
+    parameters[4] = count_x * count_y * count_z;
+    parameters[5] = 0;
+  }
+}
 
 // Publishes one value per workgroup, synchronizes the complete grid, and has
 // every workgroup consume the complete published set. The result accumulates

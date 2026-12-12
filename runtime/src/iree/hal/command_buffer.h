@@ -348,8 +348,8 @@ typedef struct iree_hal_dispatch_config_t {
   // Static workgroup count, used when one of the _INDIRECT_PARAMETERS flags is
   // not specified and otherwise ignored.
   uint32_t workgroup_count[3];
-  // Indirect workgroup count fetched from a buffer when the appropriate flag is
-  // specified:
+  // Device-authored workgroup geometry fetched from a buffer when the
+  // appropriate flag is specified:
   // - IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS:
   //   Device will fetch the workgroup count immediately before issuing the
   //   dispatch. An execution barrier must have been inserted between any
@@ -362,7 +362,13 @@ typedef struct iree_hal_dispatch_config_t {
   //   the command buffer.
   // The workgroup count buffer must have been allocated with
   // IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS and be of
-  // IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE.
+  // IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE. Without
+  // IREE_HAL_DISPATCH_FLAG_COOPERATIVE the reference contains an
+  // iree_hal_dispatch_indirect_parameters_t. Cooperative dispatches use an
+  // iree_hal_dispatch_cooperative_indirect_parameters_t. Required range and
+  // alignment are returned by
+  // iree_hal_dispatch_indirect_parameters_required_byte_length() and
+  // iree_hal_dispatch_indirect_parameters_required_alignment().
   iree_hal_buffer_ref_t workgroup_count_ref;
   // Size, in bytes, of any dynamically-sized workgroup local memory required.
   // This is added on top of the static workgroup local memory declared by the

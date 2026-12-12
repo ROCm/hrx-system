@@ -609,6 +609,7 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_dispatch_prepare(
       function, buffer->maximum_group_segment_byte_length, config, constants,
       bindings.count, flags, &geometry));
+  const bool indirect = iree_hal_dispatch_uses_indirect_parameters(flags);
   const bool cooperative = (flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) != 0;
   if (cooperative) {
     IREE_RETURN_IF_ERROR(
@@ -617,7 +618,6 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
     buffer->program->required_features |=
         IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH;
   }
-  const bool indirect = iree_hal_dispatch_uses_indirect_parameters(flags);
   const bool external_arguments =
       iree_hal_dispatch_uses_indirect_arguments(flags);
   if (!indirect &&
@@ -691,12 +691,12 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
   iree_hal_amd_gpu_aql_packet_t* packets = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_packets(
       buffer, prefix ? 2 : 1, &offset, &packets));
-  if (cooperative) {
+  if (cooperative && !indirect) {
     const uint32_t xcc_count =
         buffer->pool->storage.context->target_info.topology.xcc_count;
     const uint32_t predicate_words = xcc_count > 1 ? 2 : 0;
     const iree_hal_amd_gpu_grid_sync_t grid =
-        iree_hal_amd_gpu_dispatch_grid_sync(&geometry);
+        iree_hal_amd_gpu_dispatch_grid_sync(&geometry, flags);
     uint32_t command_offset = 0;
     uint32_t* commands = NULL;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_command_data(
@@ -741,25 +741,43 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
         0));
   }
   if (indirect) {
+    const uint32_t parameter_length =
+        (uint32_t)iree_hal_dispatch_indirect_parameters_required_byte_length(
+            flags);
+    const uint32_t parameter_alignment =
+        (uint32_t)iree_hal_dispatch_indirect_parameters_required_alignment(
+            flags);
     uint32_t counts_value = 0;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_command_inputs_add_binding(
-        &buffer->inputs, config.workgroup_count_ref, 1, 12, 4, false,
-        &counts_value));
+        &buffer->inputs, config.workgroup_count_ref, 1, parameter_length,
+        parameter_alignment, false, &counts_value));
     uint32_t patch_offset = 0;
     iree_hal_amd_gpu_aql_indirect_arguments_t* patch = NULL;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
         &buffer->recording, sizeof(*patch), 8, &patch_offset, (void**)&patch));
-    iree_hal_amd_gpu_aql_indirect_prepare(layout, &geometry, flags, 0, 0, 0,
+    iree_hal_amd_gpu_aql_indirect_prepare(layout, &geometry, flags, 0, 0, 0, 0,
                                           target->words[0], patch);
     buffer->last_header = &patch->header;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
-        buffer, patch_offset + 8, counts_value,
-        config.workgroup_count_ref.offset,
+        buffer,
+        patch_offset +
+            offsetof(iree_hal_amd_gpu_aql_indirect_arguments_t, counts),
+        counts_value, config.workgroup_count_ref.offset,
         IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_DATA));
     if (!external_arguments && layout->indirect_copy_count) {
       IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
-          buffer, patch_offset + 16, argument_value, argument_addend,
+          buffer,
+          patch_offset +
+              offsetof(iree_hal_amd_gpu_aql_indirect_arguments_t, arguments),
+          argument_value, argument_addend,
           IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_DATA | argument_flags));
+    }
+    if (cooperative) {
+      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
+          buffer,
+          patch_offset +
+              offsetof(iree_hal_amd_gpu_aql_indirect_arguments_t, grid_sync),
+          grid_value, 0, IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_DATA));
     }
     packets[0] =
         iree_hal_amd_gpu_aql_indirect_packet(buffer->pool->indirect, 0);

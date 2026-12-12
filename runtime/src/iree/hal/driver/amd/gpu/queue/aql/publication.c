@@ -254,7 +254,8 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
       dispatch && operation && operation->completion.sample_stride;
   const bool cooperative =
       dispatch && (request->flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE);
-  if (cooperative && !queue->commands) {
+  const bool grid_reset = cooperative && !indirect;
+  if (grid_reset && !queue->commands) {
     return IREE_HAL_AMD_GPU_AQL_PUBLISH_COMMANDS;
   }
   const uint64_t argument_length =
@@ -305,7 +306,7 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
   const uint32_t packet_count = run_release ? 0
                                             : (counts.native_count + 4) / 5 +
                                                   prefix + indirect + dispatch +
-                                                  suffix + cooperative;
+                                                  suffix + grid_reset;
   iree_hal_amd_gpu_aql_ring_t* ring = &queue->producer.ring;
   if (ring->reserved - ring->consumed + packet_count > ring->capacity) {
     ring->consumed =
@@ -415,19 +416,21 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
   iree_hal_amd_gpu_aql_packet_t grid_packet;
   if (cooperative) {
     iree_hal_amd_gpu_grid_sync_t grid =
-        iree_hal_amd_gpu_dispatch_grid_sync(&request->geometry);
+        iree_hal_amd_gpu_dispatch_grid_sync(&request->geometry, request->flags);
     if (!queue->producer.argument_streaming) {
       iree_hal_amd_gpu_dispatch_emplace_grid_sync(
-          layout, &request->geometry, grid_address,
+          layout, &request->geometry, request->flags, grid_address,
           arguments->memory.contents.data + argument_offset, &grid);
     }
-    const uint64_t command_offset =
-        (position & (queue->options.retirement_capacity - 1)) *
-        IREE_HAL_AMD_GPU_AQL_INDIRECT_COMMAND_BYTE_STRIDE;
-    grid_packet = iree_hal_amd_gpu_aql_grid_sync_write_packet(
-        queue->context->target_info.topology.xcc_count, queue->grid.address,
-        &grid, queue->commands->address + command_offset,
-        (void*)(queue->commands->memory.contents.data + command_offset));
+    if (grid_reset) {
+      const uint64_t command_offset =
+          (position & (queue->options.retirement_capacity - 1)) *
+          IREE_HAL_AMD_GPU_AQL_INDIRECT_COMMAND_BYTE_STRIDE;
+      grid_packet = iree_hal_amd_gpu_aql_grid_sync_write_packet(
+          queue->context->target_info.topology.xcc_count, queue->grid.address,
+          &grid, queue->commands->address + command_offset,
+          (void*)(queue->commands->memory.contents.data + command_offset));
+    }
   }
   if (submission->entry.kind == IREE_HAL_AMD_GPU_AQL_ENTRY_TRANSFER) {
     action->transfer.end =
@@ -503,12 +506,13 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
         argument_offset + iree_align_uint64(kernarg_length, 8);
     const uint64_t target_position = ring->reserved +
                                      (counts.native_count + 4) / 5 + prefix +
-                                     cooperative + 1;
+                                     grid_reset + 1;
     iree_hal_amd_gpu_aql_indirect_arguments_t indirect_inputs;
     iree_hal_amd_gpu_aql_indirect_prepare(
         layout, &request->geometry, request->flags,
         iree_hal_amd_gpu_aql_ring_packet_address(ring, target_position),
-        counts_address, argument_address, payload.words[0], &indirect_inputs);
+        counts_address, argument_address, grid_address, payload.words[0],
+        &indirect_inputs);
     if (queue->producer.argument_streaming) {
       iree_memcpy_stream_dst(arguments->memory.contents.data + patch_offset,
                              &indirect_inputs, sizeof(indirect_inputs));
@@ -577,7 +581,7 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
                 IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED,
             0, NULL, 0));
   }
-  if (cooperative && amdf_status_is_ok(publication_status)) {
+  if (grid_reset && amdf_status_is_ok(publication_status)) {
     publication_status = iree_hal_amd_gpu_aql_write_packet(
         ring, &queue->storage, packet_position++, grid_packet);
   }
