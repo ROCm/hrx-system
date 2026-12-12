@@ -69,6 +69,10 @@ typedef struct loom_cmd_abi_layout_t {
 
   // Number of program-local executable entry tokens.
   uint32_t entry_count;
+
+  // Number of scalar kernel-argument values supplied at issue by the root's
+  // host issue function.
+  uint32_t issue_value_count;
 } loom_cmd_abi_layout_t;
 
 // Builds the canonical low.func.def abi_layout attribute for |layout|.

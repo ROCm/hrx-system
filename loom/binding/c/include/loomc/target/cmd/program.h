@@ -92,6 +92,15 @@ typedef enum loomc_cmd_program_product_flag_bits_e {
   /// Select exported command definitions from INPUT providers in addition to
   /// explicitly supplied roots.
   LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS = 1u << 0,
+  /// Leave bounded scalar specialization arguments open until issue.
+  ///
+  /// Workgroup counts and integer scalar kernel arguments computed only from
+  /// those arguments and exact constants are evaluated by the root's host
+  /// issue functions instead of requiring an exact value. Counts dispatch
+  /// indirectly from the host launch-count table; arguments are patched into
+  /// payload placeholders. Counts that read memory keep device realization.
+  /// See `loomc_cmd_program_product_issue_artifact_at`.
+  LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS = 1u << 1,
 } loomc_cmd_program_product_flag_bits_t;
 
 /// Bitmask of `loomc_cmd_program_product_flag_bits_t` values.
@@ -474,6 +483,120 @@ loomc_cmd_program_product_entry_requirement_count(
 LOOMC_API_EXPORT bool loomc_cmd_program_product_entry_requirement_at(
     const loomc_product_t* product, loomc_host_size_t ordinal,
     loomc_cmd_entry_requirement_t* out_requirement);
+
+/// Returns the host issue function artifact of one command root.
+///
+/// Roots built with `LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS` whose
+/// workgroup counts or scalar kernel arguments depend on open issue scalars
+/// carry pure host functions in Loom bytecode. Load them with
+/// `loomc_cmd_issue_function_load`.
+///
+/// @param product Product to query.
+/// @param ordinal Product-local root ordinal.
+/// @param out_artifact Receives the borrowed artifact when present. Its
+/// contents remain valid while `product` is retained.
+/// @return True when the root has issue functions.
+LOOMC_API_EXPORT bool loomc_cmd_program_product_issue_artifact_at(
+    const loomc_product_t* product, loomc_host_size_t ordinal,
+    loomc_artifact_t* out_artifact);
+
+/// Loaded host issue functions of one command root.
+///
+/// Evaluation maps the root's issue scalars, one per scalar specialization
+/// argument in declaration order, to two outputs:
+///
+/// - The launch-count table: three `uint32_t` workgroup counts (X, Y, Z) per
+///   indirect dispatch slot. The issuer writes it into the program's
+///   launch-count binding. A tuple containing zero launches no workgroups.
+/// - Issue-time scalar kernel arguments, one raw 64-bit value per issue value
+///   ordinal. Before recording a dispatch, the issuer stores value
+///   `value_ordinal` at each issue-argument placeholder of the command program
+///   in the width of its argument kind.
+///
+/// Either output may be empty.
+typedef struct loomc_cmd_issue_function_t loomc_cmd_issue_function_t;
+
+/// Loads issue functions from their Loom bytecode artifact.
+///
+/// @param artifact Artifact returned by
+/// `loomc_cmd_program_product_issue_artifact_at` or a persisted copy.
+/// @param allocator Host allocator used for the loaded functions.
+/// @param out_function Receives one retained handle.
+/// @return OK, or INVALID_ARGUMENT when the artifact is not an issue artifact.
+///
+/// @ownership
+/// The caller releases `out_function` with `loomc_cmd_issue_function_release`.
+/// The handle does not retain `artifact`.
+LOOMC_API_EXPORT loomc_status_t loomc_cmd_issue_function_load(
+    const loomc_artifact_t* artifact, loomc_allocator_t allocator,
+    loomc_cmd_issue_function_t** out_function);
+
+/// Retains `function`. NULL is ignored.
+///
+/// @param function Loaded issue functions to retain, or NULL.
+LOOMC_API_EXPORT void loomc_cmd_issue_function_retain(
+    loomc_cmd_issue_function_t* function);
+
+/// Releases `function`. NULL is ignored.
+///
+/// @param function Loaded issue functions to release, or NULL.
+LOOMC_API_EXPORT void loomc_cmd_issue_function_release(
+    loomc_cmd_issue_function_t* function);
+
+/// Returns the number of issue scalars `function` accepts.
+///
+/// @param function Loaded issue functions to query, or NULL.
+/// @return Number of issue scalars, or zero for NULL.
+LOOMC_API_EXPORT loomc_host_size_t loomc_cmd_issue_function_scalar_count(
+    const loomc_cmd_issue_function_t* function);
+
+/// Returns the number of `uint32_t` values in the launch-count table.
+///
+/// @param function Loaded issue functions to query, or NULL.
+/// @return Launch-count table entries, three per host dispatch slot, or zero
+/// for NULL.
+LOOMC_API_EXPORT loomc_host_size_t loomc_cmd_issue_function_launch_count_size(
+    const loomc_cmd_issue_function_t* function);
+
+/// Returns the number of issue-time scalar kernel argument values.
+///
+/// @param function Loaded issue functions to query, or NULL.
+/// @return Number of scalar argument values, or zero for NULL.
+LOOMC_API_EXPORT loomc_host_size_t loomc_cmd_issue_function_argument_count(
+    const loomc_cmd_issue_function_t* function);
+
+/// Evaluates the launch-count table and scalar arguments for concrete issue
+/// scalars.
+///
+/// Each scalar is passed as raw bits in the argument's scalar type. Scalars
+/// that violate the command's argument predicates, including predicates on
+/// floating-point scalars, return INVALID_ARGUMENT. The compiler moves to the
+/// host only arithmetic whose result is the same under every target carrier
+/// width, so evaluation matches the command's target arithmetic. Within the
+/// domain, evaluation fails with FAILED_PRECONDITION only where that arithmetic
+/// is undefined for the given scalars, for example a division by zero. On any
+/// failure no output is modified, so a caller can fall back instead of issuing
+/// an unsupported shape.
+///
+/// @param function Loaded issue functions.
+/// @param scalar_bits Raw scalar values, `scalar_count` entries.
+/// @param scalar_count Must equal `loomc_cmd_issue_function_scalar_count`.
+/// @param launch_count_capacity Entries available in `out_launch_counts`.
+/// @param argument_capacity Entries available in `out_arguments`.
+/// @param out_launch_counts Receives the launch-count table; may be NULL when
+/// the table is empty.
+/// @param out_arguments Receives the scalar argument values; may be NULL when
+/// there are none.
+/// @return OK when every value was evaluated.
+///
+/// @thread_safety
+/// Evaluation reuses scratch owned by `function`. Concurrent evaluations
+/// require distinct loaded handles.
+LOOMC_API_EXPORT loomc_status_t loomc_cmd_issue_function_evaluate(
+    loomc_cmd_issue_function_t* function, const uint64_t* scalar_bits,
+    loomc_host_size_t scalar_count, loomc_host_size_t launch_count_capacity,
+    loomc_host_size_t argument_capacity, uint32_t* out_launch_counts,
+    uint64_t* out_arguments);
 
 #ifdef __cplusplus
 }  // extern "C"

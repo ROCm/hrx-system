@@ -16,11 +16,15 @@ static void loom_cmd_program_write_header(
     const loom_cmd_program_format_layout_t* layout, iree_byte_span_t data) {
   memcpy(data.data + LOOM_CMD_PROGRAM_HEADER_MAGIC_OFFSET,
          LOOM_CMD_PROGRAM_FORMAT_MAGIC, LOOM_CMD_PROGRAM_FORMAT_MAGIC_LENGTH);
+  const bool has_issue_arguments = tables->issue_argument_count != 0;
   iree_unaligned_store_le_u16(
       data.data + LOOM_CMD_PROGRAM_HEADER_VERSION_OFFSET,
-      LOOM_CMD_PROGRAM_FORMAT_VERSION);
+      has_issue_arguments ? LOOM_CMD_PROGRAM_FORMAT_VERSION_ISSUE_ARGUMENTS
+                          : LOOM_CMD_PROGRAM_FORMAT_VERSION);
   iree_unaligned_store_le_u16(data.data + LOOM_CMD_PROGRAM_HEADER_SIZE_OFFSET,
-                              LOOM_CMD_PROGRAM_HEADER_SIZE);
+                              has_issue_arguments
+                                  ? LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_HEADER_SIZE
+                                  : LOOM_CMD_PROGRAM_HEADER_SIZE);
   iree_unaligned_store_le_u32(
       data.data + LOOM_CMD_PROGRAM_HEADER_TOTAL_LENGTH_OFFSET,
       layout->total_length);
@@ -108,6 +112,14 @@ static void loom_cmd_program_write_header(
   iree_unaligned_store_le_u64(
       data.data + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_MINIMUM_ALIGNMENT_OFFSET,
       tables->requirements.launch_counts.minimum_alignment);
+  if (has_issue_arguments) {
+    iree_unaligned_store_le_u32(
+        data.data + LOOM_CMD_PROGRAM_HEADER_ISSUE_ARGUMENT_COUNT_OFFSET,
+        tables->issue_argument_count);
+    iree_unaligned_store_le_u32(
+        data.data + LOOM_CMD_PROGRAM_HEADER_ISSUE_ARGUMENT_TABLE_OFFSET,
+        layout->issue_argument_offset);
+  }
 }
 
 static void loom_cmd_program_write_launch_bindings(
@@ -280,6 +292,26 @@ static void loom_cmd_program_write_parameters(
   IREE_ASSERT_EQ(key_offset, tables->parameter_key_length);
 }
 
+static void loom_cmd_program_write_issue_arguments(
+    const loom_cmd_program_tables_t* tables,
+    const loom_cmd_program_format_layout_t* layout, iree_byte_span_t data) {
+  for (uint32_t i = 0; i < tables->issue_argument_count; ++i) {
+    uint8_t* record = data.data + layout->issue_argument_offset +
+                      i * LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_SIZE;
+    const loom_cmd_program_issue_argument_t* argument =
+        &tables->issue_arguments[i];
+    iree_unaligned_store_le_u32(
+        record + LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_ARGUMENT_OFFSET_OFFSET,
+        argument->argument_offset);
+    iree_unaligned_store_le_u32(
+        record + LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_KIND_OFFSET,
+        (uint32_t)argument->kind);
+    iree_unaligned_store_le_u32(
+        record + LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_VALUE_ORDINAL_OFFSET,
+        argument->value_ordinal);
+  }
+}
+
 iree_status_t loom_cmd_program_write(const loom_cmd_program_tables_t* tables,
                                      iree_allocator_t host_allocator,
                                      iree_byte_span_t* out_data) {
@@ -290,7 +322,7 @@ iree_status_t loom_cmd_program_write(const loom_cmd_program_tables_t* tables,
       tables->entry_schema_count, tables->entry_schema_kind_count,
       tables->argument_data_length, tables->command_count,
       tables->parameter_root_count, tables->parameter_count,
-      tables->parameter_key_length, &layout));
+      tables->parameter_key_length, tables->issue_argument_count, &layout));
   uint8_t* data = NULL;
   // The allocation's zero initialization also clears every reserved field.
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
@@ -302,5 +334,6 @@ iree_status_t loom_cmd_program_write(const loom_cmd_program_tables_t* tables,
   loom_cmd_program_write_entry_schemas(tables, &layout, *out_data);
   loom_cmd_program_write_commands(tables, &layout, *out_data);
   loom_cmd_program_write_parameters(tables, &layout, *out_data);
+  loom_cmd_program_write_issue_arguments(tables, &layout, *out_data);
   return iree_ok_status();
 }

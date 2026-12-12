@@ -317,9 +317,17 @@ static iree_status_t loom_cmd_lower_build_dispatch_argument_constant(
     IREE_RETURN_IF_ERROR(loom_low_build_register_type(
         state->descriptor_set, reg_class_id, 1, cached_type));
   }
-  IREE_RETURN_IF_ERROR(loom_cmd_lower_emit_constant(
-      state, argument->scalar_bits, descriptor_ordinal, *cached_type, location,
-      cached_value));
+  if (argument->issue_value_ordinal != UINT32_MAX) {
+    // Issue-time values are command inputs of the scalar register class; the
+    // serializer records a placeholder patched by the issuer.
+    IREE_RETURN_IF_ERROR(loom_cmd_lower_build_resource(
+        state, argument->issue_value_ordinal, state->types.index_source,
+        *cached_type, location, cached_value));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_cmd_lower_emit_constant(
+        state, argument->scalar_bits, descriptor_ordinal, *cached_type,
+        location, cached_value));
+  }
   *out_value = *cached_value;
   return iree_ok_status();
 }
@@ -636,6 +644,30 @@ static iree_status_t loom_cmd_lower_build_source_indirect_dispatch(
       state, source_op, dispatch, workgroup_count_ref, kind, has_barrier);
 }
 
+// Dispatches from one tuple in the issuer-supplied host launch-count table.
+static iree_status_t loom_cmd_lower_build_host_indirect_dispatch(
+    loom_cmd_lower_state_t* state, const loom_op_t* source_op,
+    const loom_cmd_lower_dispatch_t* dispatch, uint32_t host_slot,
+    bool has_barrier) {
+  IREE_ASSERT_NE(state->plan->launch_count_binding_index, UINT32_MAX,
+                 "host counts have a launch-count binding");
+  const loom_cmd_buffer_binding_t binding = {
+      .role = LOOM_CMD_BUFFER_ROLE_REBINDABLE,
+      .resource_index = state->plan->launch_count_binding_index,
+      .byte_offset = 0,
+      .byte_length = UINT64_MAX,
+  };
+  loom_value_id_t workgroup_count_ref = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_buffer_ref(
+      state, &binding,
+      (uint64_t)host_slot * LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_BYTE_LENGTH,
+      LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_BYTE_LENGTH, source_op->location,
+      &workgroup_count_ref));
+  return loom_cmd_lower_build_indirect_dispatch(
+      state, source_op, dispatch, workgroup_count_ref,
+      LOOM_CMD_LOWER_INDIRECT_DISPATCH_KIND_STATIC, has_barrier);
+}
+
 static iree_status_t loom_cmd_lower_build_dispatch(
     loom_cmd_lower_state_t* state, iree_host_size_t dispatch_index,
     bool has_barrier) {
@@ -657,6 +689,9 @@ static iree_status_t loom_cmd_lower_build_dispatch(
       return loom_cmd_lower_build_source_indirect_dispatch(
           state, source_op, dispatch, count->payload.indirect_source_value,
           LOOM_CMD_LOWER_INDIRECT_DISPATCH_KIND_DYNAMIC, has_barrier);
+    case LOOM_CMD_DISPATCH_COUNT_KIND_HOST:
+      return loom_cmd_lower_build_host_indirect_dispatch(
+          state, source_op, dispatch, count->payload.host_slot, has_barrier);
     default:
       IREE_ASSERT_UNREACHABLE("dispatch count kind is valid");
       IREE_BUILTIN_UNREACHABLE();

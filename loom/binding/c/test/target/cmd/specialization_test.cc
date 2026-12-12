@@ -489,6 +489,82 @@ INSTANTIATE_TEST_SUITE_P(
                                          CommandTargetPolicy::kDeployment),
                        ::testing::Bool()));
 
+// A launch count computed in the kernel's gfx1151 index arithmetic depends on
+// the carrier width: ((-7) >> 31) & 3 is 1 with gfx1151's 32-bit index and 3
+// with a 64-bit one. Host issue evaluation must not take it over, so enabling
+// issue scalars leaves the command unchanged.
+TEST(TargetCmdSpecializationTest, IssueScalarsKeepCarrierDependentCounts) {
+  TargetEnvironmentPtr target_environment = CreateAmdgpuTargetEnvironment();
+  ContextPtr context = CreateAmdgpuContext(target_environment.get());
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr source = CreateTextSource("carrier_count.loom", R"(
+amdgpu.target<gfx1151> @device
+
+kernel.def target(@device) @kernel(%m: index) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %shift = index.constant 31 : index
+  %mask = index.constant 3 : index
+  %negative = index.sub %zero, %m : index
+  %shifted = index.shrui %negative, %shift : index
+  %x = index.andi %shifted, %mask : index
+  kernel.launch.config workgroups(%x, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @dispatch() launch() {
+  %m = index.constant 7 : index
+  kernel.launch @kernel[%m]() : [index]()
+  command.return
+}
+)");
+  LinkIndexPtr index = CreateLinkIndex(context.get(), {source.get()});
+  CommandCompilerPtr command_compiler = CreateCommandCompiler(index.get());
+
+  std::string programs[2];
+  bool has_issue_artifact[2] = {};
+  size_t request_counts[2] = {};
+  for (int issue = 0; issue < 2; ++issue) {
+    KernelRequestCapture request_capture;
+    const loomc_cmd_program_product_options_t product_options = {
+        .type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_PRODUCT_OPTIONS,
+        .structure_size = sizeof(product_options),
+        .compiler = command_compiler.get(),
+        .flags = static_cast<loomc_cmd_program_product_flags_t>(
+            LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS |
+            (issue ? LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS : 0)),
+        .request_sink =
+            {
+                .publish = CaptureKernelRequest,
+                .user_data = &request_capture,
+            },
+    };
+    loomc_product_t* product = nullptr;
+    loomc_result_t* product_result = nullptr;
+    LOOMC_ASSERT_OK(loomc_cmd_program_product_build(
+        workspace.get(), &product_options, loomc_allocator_system(), &product,
+        &product_result));
+    ProductPtr product_ptr(product);
+    ResultPtr product_result_ptr(product_result);
+    ExpectSucceededResult(product_result_ptr.get());
+    loomc_cmd_program_t program = {};
+    ASSERT_TRUE(
+        loomc_cmd_program_product_program_at(product_ptr.get(), 0, &program));
+    programs[issue] = ToString(program.artifact.contents);
+    loomc_artifact_t artifact = {};
+    has_issue_artifact[issue] = loomc_cmd_program_product_issue_artifact_at(
+        product_ptr.get(), 0, &artifact);
+    request_counts[issue] = request_capture.requests.size();
+  }
+  EXPECT_FALSE(programs[0].empty());
+  EXPECT_EQ(programs[1], programs[0]);
+  EXPECT_FALSE(has_issue_artifact[1]);
+  // The dispatched kernel and the device count producer are requested either
+  // way.
+  EXPECT_EQ(request_counts[1], request_counts[0]);
+}
+
 TEST(TargetCmdSpecializationTest,
      CommandKernelRequestCompilesForIndependentTargetProfiles) {
   TargetEnvironmentPtr target_environment = CreateAmdgpuTargetEnvironment();

@@ -17,6 +17,7 @@
 #include "loom/pass/registry.h"
 #include "loom/runtime/command/program.h"
 #include "loom/target/arch/cmd/abi_layout.h"
+#include "loom/target/arch/cmd/lower/issue_program.h"
 #include "loom/target/arch/cmd/lower/parameters.h"
 #include "loom/transforms/kernel/kernel_request_producer.h"
 
@@ -166,6 +167,11 @@ typedef struct loom_cmd_program_root_t {
 
   // Host-produced workgroup-count storage consumed by static dispatches.
   loom_cmd_program_launch_count_requirement_t launch_counts;
+
+  // Host functions computing the launch-count table and issue-time scalar
+  // kernel arguments from issue scalars. Its module is NULL when the root
+  // needs neither.
+  loom_cmd_issue_program_t issue;
 } loom_cmd_program_root_t;
 
 // Immutable command roots and their union dependency graph.
@@ -229,6 +235,12 @@ typedef struct loom_cmd_program_plan_t {
 // product. A caller that receives a non-OK status or false validity must cancel
 // work accepted earlier in the call.
 //
+// With |issue_scalars|, bounded scalar specialization arguments may remain
+// open until issue. Dispatch counts and integer scalar kernel arguments
+// derived only from them are computed by each root's host issue functions:
+// counts into its host launch-count table, arguments into payload placeholders
+// the issuer patches. Neither requires an exact value or a device producer.
+//
 // |live_kernel_entry_validator| optionally validates the distinct kernel
 // entries reached after command normalization and before |kernel_source|
 // publishes any requests. It receives current module-local refs after symbol
@@ -245,7 +257,7 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
     const loom_cmd_program_kernel_source_t* kernel_source,
     const loom_cmd_program_live_kernel_entry_validator_t*
         live_kernel_entry_validator,
-    const loom_pass_registry_t* pass_registry,
+    bool issue_scalars, const loom_pass_registry_t* pass_registry,
     const loom_cleanup_pattern_provider_set_t* cleanup_pattern_provider_set,
     iree_diagnostic_emitter_t diagnostic_emitter,
     iree_arena_block_pool_t* block_pool, iree_allocator_t host_allocator,

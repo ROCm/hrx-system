@@ -74,13 +74,18 @@ typedef struct loom_cmd_launch_count_realization_t {
 // Every root is planned before source mutation; captured source operations
 // remain live until all generated products have been built.
 //
+// When |issue_scalars| is set, counts computed only from scalar specialization
+// arguments and exact constants are left on their direct dispatches for host
+// evaluation at issue (see issue_program.h); other residual counts keep device
+// realization.
+//
 // Authored contract failures emit diagnostics, clear |out_valid|, and return
 // OK. Unsupported compiler mappings and infrastructure failures return a
 // non-OK status.
 iree_status_t loom_cmd_launch_count_realize(
     loom_module_t* module, loom_op_t* const* root_ops,
     iree_host_size_t root_count, const loom_value_fact_table_t* facts,
-    iree_diagnostic_emitter_t diagnostic_emitter,
+    bool issue_scalars, iree_diagnostic_emitter_t diagnostic_emitter,
     iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* scratch_arena,
     bool* out_valid, loom_cmd_launch_count_realization_t* out_realization);
 

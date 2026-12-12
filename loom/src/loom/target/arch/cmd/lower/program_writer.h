@@ -59,6 +59,10 @@ typedef struct loom_cmd_program_tables_t {
   uint32_t parameter_count;
   // Exact sum of the key lengths in |parameters|, retained by placement.
   uint32_t parameter_key_length;
+  // Issue-time scalar argument placeholders in ascending payload order.
+  const loom_cmd_program_issue_argument_t* issue_arguments;
+  // Number of entries in |issue_arguments|.
+  uint32_t issue_argument_count;
 } loom_cmd_program_tables_t;
 
 // Encodes trusted compiler-produced tables into one owned portable artifact.

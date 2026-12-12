@@ -4,6 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "loom/runtime/command/program.h"
+
 #include <algorithm>
 #include <cstring>
 #include <memory>
@@ -12,6 +14,8 @@
 #include <vector>
 
 #include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
+#include "loomc/byte_sequence.h"
 #include "loomc/context.h"
 #include "loomc/interop.h"
 #include "loomc/link_index.h"
@@ -180,6 +184,798 @@ loomc_status_t RejectRequest(void* user_data, loomc_request_t* request) {
   loomc_request_release(request);
   return loomc_make_status(LOOMC_STATUS_ABORTED,
                            "embedding rejected kernel request");
+}
+
+using IssueFunctionPtr =
+    HandlePtr<loomc_cmd_issue_function_t, loomc_cmd_issue_function_release>;
+
+// Two candidate kernels share one live row count. Each command masks the
+// candidate it does not select by giving it zero workgroups.
+constexpr char kIssueScalarSource[] = R"(
+kernel.def @rows(%m: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%m, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  kernel.return
+}
+
+kernel.def @matrix(%m: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%m, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @masked(%m: index) launch() where [range(%m, 1, 2147483647)] {
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %below = index.cmp ult, %m, %sixteen : index
+  %x = scf.select %below, %m, %zero : index
+  %y = scf.select %below, %zero, %m : index
+  kernel.launch @rows[%x]() : [index]()
+  kernel.launch @matrix[%y]() : [index]()
+  command.return
+}
+
+command.def public @fixed() launch() {
+  %three = index.constant 3 : index
+  kernel.launch @rows[%three]() : [index]()
+  command.return
+}
+)";
+
+struct IssueScalarProduct {
+  loomc_status_code_t status_code = LOOMC_STATUS_OK;
+  ProductPtr product;
+  ResultPtr result;
+};
+
+IssueScalarProduct BuildIssueScalarProduct(
+    loomc_workspace_t* workspace, const loomc_module_t* module,
+    const char* root, loomc_cmd_program_product_flags_t flags) {
+  const loomc_string_view_t roots[] = {loomc_make_cstring_view(root)};
+  RequestCapture capture;
+  const loomc_cmd_program_module_options_t options = {
+      .type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_MODULE_OPTIONS,
+      .structure_size = sizeof(options),
+      .provider_name = loomc_make_cstring_view("issue"),
+      .root_symbols = roots,
+      .root_symbol_count = std::size(roots),
+      .flags = flags,
+      .request_sink = {.publish = CaptureRequest, .user_data = &capture},
+  };
+  loomc_product_t* product = nullptr;
+  loomc_result_t* result = nullptr;
+  loomc_status_t status = loomc_cmd_program_product_build_module(
+      workspace, module, &options, loomc_allocator_system(), &product, &result);
+  const loomc_status_code_t status_code = loomc_status_code(status);
+  loomc_status_free(status);
+  return {status_code, ProductPtr(product), ResultPtr(result)};
+}
+
+TEST(TargetCmdProgramTest, IssueScalarsSelectCandidatesFromOneArtifact) {
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr source = CreateTextSource("issue.loom", kIssueScalarSource);
+  ModulePtr module =
+      DeserializeModule(context.get(), workspace.get(), source.get());
+  IssueScalarProduct built =
+      BuildIssueScalarProduct(workspace.get(), module.get(), "@masked",
+                              LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS);
+  ASSERT_EQ(built.status_code, LOOMC_STATUS_OK);
+  ExpectSucceededResult(built.result.get());
+  ASSERT_NE(built.product, nullptr);
+  ASSERT_EQ(loomc_cmd_program_product_program_count(built.product.get()), 1u);
+
+  loomc_artifact_t artifact = {};
+  ASSERT_TRUE(loomc_cmd_program_product_issue_artifact_at(built.product.get(),
+                                                          0, &artifact));
+  EXPECT_EQ(artifact.kind, LOOMC_ARTIFACT_KIND_MODULE);
+  EXPECT_EQ(ToString(artifact.format), LOOMC_ARTIFACT_FORMAT_LOOM_BYTECODE);
+  EXPECT_EQ(ToString(artifact.identifier), "masked");
+  EXPECT_EQ(loomc_cmd_issue_function_argument_count(nullptr), 0u);
+  EXPECT_FALSE(loomc_cmd_program_product_issue_artifact_at(built.product.get(),
+                                                           1, &artifact));
+
+  // The loaded function must not depend on the product or compiler state.
+  loomc_byte_sequence_retain(artifact.contents);
+  ByteSequencePtr contents(artifact.contents);
+  built.product.reset();
+  module.reset();
+  workspace.reset();
+  context.reset();
+
+  loomc_cmd_issue_function_t* function_raw = nullptr;
+  LOOMC_ASSERT_OK(loomc_cmd_issue_function_load(
+      &artifact, loomc_allocator_system(), &function_raw));
+  IssueFunctionPtr function(function_raw);
+  EXPECT_EQ(loomc_cmd_issue_function_scalar_count(function.get()), 1u);
+  ASSERT_EQ(loomc_cmd_issue_function_launch_count_size(function.get()), 6u);
+
+  struct Case {
+    uint64_t m;
+    std::vector<uint32_t> counts;
+  };
+  const Case cases[] = {
+      {1, {1, 1, 1, 0, 1, 1}},
+      {15, {15, 1, 1, 0, 1, 1}},
+      {16, {0, 1, 1, 16, 1, 1}},
+      {2147483647, {0, 1, 1, 2147483647, 1, 1}},
+  };
+  for (const Case& test_case : cases) {
+    std::vector<uint32_t> counts(6, 0xFFFFFFFFu);
+    LOOMC_ASSERT_OK(loomc_cmd_issue_function_evaluate(
+        function.get(), &test_case.m, 1, counts.size(), /*argument_capacity=*/0,
+        counts.data(), /*out_arguments=*/nullptr));
+    EXPECT_EQ(counts, test_case.counts) << "M=" << test_case.m;
+  }
+
+  std::vector<uint32_t> untouched(6, 7u);
+  const uint64_t zero = 0;
+  LOOMC_EXPECT_STATUS_IS(LOOMC_STATUS_INVALID_ARGUMENT,
+                         loomc_cmd_issue_function_evaluate(
+                             function.get(), &zero, 1, untouched.size(), 0,
+                             untouched.data(), nullptr));
+  EXPECT_EQ(untouched, std::vector<uint32_t>(6, 7u));
+  const uint64_t sixteen = 16;
+  LOOMC_EXPECT_STATUS_IS(
+      LOOMC_STATUS_INVALID_ARGUMENT,
+      loomc_cmd_issue_function_evaluate(function.get(), &sixteen, 1, 5, 0,
+                                        untouched.data(), nullptr));
+  LOOMC_EXPECT_STATUS_IS(LOOMC_STATUS_INVALID_ARGUMENT,
+                         loomc_cmd_issue_function_evaluate(
+                             function.get(), nullptr, 0, untouched.size(), 0,
+                             untouched.data(), nullptr));
+}
+
+// Two issue scalars with a predicate relating them. The evaluator must see
+// both values before deciding `lt(%m, %n)`.
+constexpr char kRelatedIssueScalarSource[] = R"(
+kernel.def @grid(%x: index, %y: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%x, %y, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @pair(%m: index, %n: index) launch()
+    where [range(%m, 1, 64), range(%n, 1, 64), lt(%m, %n)] {
+  kernel.launch @grid[%m, %n]() : [index, index]()
+  command.return
+}
+)";
+
+TEST(TargetCmdProgramTest, IssueScalarsCheckPredicatesOverAllScalars) {
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr source = CreateTextSource("pair.loom", kRelatedIssueScalarSource);
+  ModulePtr module =
+      DeserializeModule(context.get(), workspace.get(), source.get());
+  IssueScalarProduct built =
+      BuildIssueScalarProduct(workspace.get(), module.get(), "@pair",
+                              LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS);
+  ASSERT_EQ(built.status_code, LOOMC_STATUS_OK);
+  ExpectSucceededResult(built.result.get());
+  loomc_artifact_t artifact = {};
+  ASSERT_TRUE(loomc_cmd_program_product_issue_artifact_at(built.product.get(),
+                                                          0, &artifact));
+  loomc_cmd_issue_function_t* function_raw = nullptr;
+  LOOMC_ASSERT_OK(loomc_cmd_issue_function_load(
+      &artifact, loomc_allocator_system(), &function_raw));
+  IssueFunctionPtr function(function_raw);
+  ASSERT_EQ(loomc_cmd_issue_function_scalar_count(function.get()), 2u);
+  ASSERT_EQ(loomc_cmd_issue_function_launch_count_size(function.get()), 3u);
+
+  const uint64_t valid[] = {4, 8};
+  std::vector<uint32_t> counts(3, 0xFFFFFFFFu);
+  LOOMC_ASSERT_OK(loomc_cmd_issue_function_evaluate(
+      function.get(), valid, 2, counts.size(), 0, counts.data(), nullptr));
+  EXPECT_EQ(counts, (std::vector<uint32_t>{4, 8, 1}));
+
+  const uint64_t swapped[] = {8, 4};
+  std::vector<uint32_t> untouched(3, 7u);
+  LOOMC_EXPECT_STATUS_IS(LOOMC_STATUS_INVALID_ARGUMENT,
+                         loomc_cmd_issue_function_evaluate(
+                             function.get(), swapped, 2, untouched.size(), 0,
+                             untouched.data(), nullptr));
+  EXPECT_EQ(untouched, std::vector<uint32_t>(3, 7u));
+}
+
+// Builds a Loom bytecode artifact from |text| as a command product would
+// publish it, for testing the issue-function loader directly.
+ByteSequencePtr IssueArtifactBytes(loomc_context_t* context,
+                                   loomc_workspace_t* workspace,
+                                   const char* text) {
+  SourcePtr source = CreateTextSource("issue.loom", text);
+  ModulePtr module = DeserializeModule(context, workspace, source.get());
+  const loomc_module_serialize_options_t options = {
+      .type = LOOMC_STRUCTURE_TYPE_MODULE_SERIALIZE_OPTIONS,
+      .structure_size = sizeof(options),
+      .format = LOOMC_SOURCE_FORMAT_BYTECODE,
+      .identifier = loomc_make_cstring_view("issue.loombc"),
+  };
+  loomc_source_t* serialized = nullptr;
+  LOOMC_EXPECT_OK(loomc_module_serialize_to_source(
+      module.get(), &options, loomc_allocator_system(), &serialized));
+  SourcePtr bytecode(serialized);
+  loomc_byte_sequence_t* sequence = nullptr;
+  LOOMC_EXPECT_OK(
+      loomc_byte_sequence_create_copy(loomc_source_contents(bytecode.get()),
+                                      loomc_allocator_system(), &sequence));
+  return ByteSequencePtr(sequence);
+}
+
+loomc_status_code_t LoadIssueArtifact(loomc_byte_sequence_t* contents) {
+  const loomc_artifact_t artifact = {
+      .kind = LOOMC_ARTIFACT_KIND_MODULE,
+      .format = loomc_make_cstring_view(LOOMC_ARTIFACT_FORMAT_LOOM_BYTECODE),
+      .identifier = loomc_make_cstring_view("issue"),
+      .contents = contents,
+  };
+  loomc_cmd_issue_function_t* function_raw = nullptr;
+  loomc_status_t status = loomc_cmd_issue_function_load(
+      &artifact, loomc_allocator_system(), &function_raw);
+  IssueFunctionPtr function(function_raw);
+  const loomc_status_code_t code = loomc_status_code(status);
+  loomc_status_free(status);
+  return code;
+}
+
+constexpr char kLaunchCountsFunction[] = R"(
+func.def public pure @launch_counts(%m: index) -> (index, index, index) {
+  %one = index.constant 1 : index
+  func.return %m, %one, %one : index, index, index
+}
+)";
+
+TEST(TargetCmdProgramTest, IssueArtifactRequiresMatchingScalarTypes) {
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  const std::string matching = std::string(kLaunchCountsFunction) + R"(
+func.def public pure @arguments(%m: index) -> (index) {
+  func.return %m : index
+}
+)";
+  const std::string mismatched = std::string(kLaunchCountsFunction) + R"(
+func.def public pure @arguments(%m: i8) -> (index) {
+  %wide = index.cast %m : i8 to index
+  func.return %wide : index
+}
+)";
+  ByteSequencePtr counts_only =
+      IssueArtifactBytes(context.get(), workspace.get(), kLaunchCountsFunction);
+  ByteSequencePtr both =
+      IssueArtifactBytes(context.get(), workspace.get(), matching.c_str());
+  ByteSequencePtr wrong =
+      IssueArtifactBytes(context.get(), workspace.get(), mismatched.c_str());
+  EXPECT_EQ(LoadIssueArtifact(counts_only.get()), LOOMC_STATUS_OK);
+  EXPECT_EQ(LoadIssueArtifact(both.get()), LOOMC_STATUS_OK);
+  EXPECT_EQ(LoadIssueArtifact(wrong.get()), LOOMC_STATUS_INVALID_ARGUMENT);
+}
+
+// Both candidates receive the live row count as a row guard and a value
+// computed from it; the matrix grid is the ceiling of M / 16.
+constexpr char kIssueArgumentSource[] = R"(
+kernel.def @rows(%m: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%m, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%rows: index, %bytes: i32) {
+  kernel.return
+}
+
+kernel.def @matrix(%m: index) {
+  %one = index.constant 1 : index
+  %fifteen = index.constant 15 : index
+  %sixteen = index.constant 16 : index
+  %padded = index.add %m, %fifteen : index
+  %tiles = index.div %padded, %sixteen : index
+  kernel.launch.config workgroups(%tiles, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%rows: index, %bytes: i32) {
+  kernel.return
+}
+
+command.def public @guarded(%m: index) launch() where [range(%m, 1, 2147483647)] {
+  %zero = index.constant 0 : index
+  %four = index.constant 4 : index
+  %sixteen = index.constant 16 : index
+  %below = index.cmp ult, %m, %sixteen : index
+  %x = scf.select %below, %m, %zero : index
+  %y = scf.select %below, %zero, %m : index
+  %row_bytes = index.mul %m, %four : index
+  %bytes = index.cast %row_bytes : index to i32
+  kernel.launch @rows[%x](%m, %bytes) : [index](index, i32)
+  kernel.launch @matrix[%y](%m, %bytes) : [index](index, i32)
+  command.return
+}
+)";
+
+TEST(TargetCmdProgramTest, IssueScalarsSupplyKernelArguments) {
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr source = CreateTextSource("guarded.loom", kIssueArgumentSource);
+  ModulePtr module =
+      DeserializeModule(context.get(), workspace.get(), source.get());
+  IssueScalarProduct built =
+      BuildIssueScalarProduct(workspace.get(), module.get(), "@guarded",
+                              LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS);
+  ASSERT_EQ(built.status_code, LOOMC_STATUS_OK);
+  ExpectSucceededResult(built.result.get());
+  ASSERT_NE(built.product, nullptr);
+
+  // Each dispatch carries an index and a b32 placeholder for the two issue
+  // values, in payload order.
+  loomc_cmd_program_t command = {};
+  ASSERT_TRUE(
+      loomc_cmd_program_product_program_at(built.product.get(), 0, &command));
+  const std::string command_bytes = ToString(command.artifact.contents);
+  loom_cmd_program_t program = {};
+  IREE_ASSERT_OK(loom_cmd_program_parse(
+      iree_make_const_byte_span(command_bytes.data(), command_bytes.size()),
+      &program));
+  EXPECT_EQ(program.issue_value_count, 2u);
+  ASSERT_EQ(program.issue_arguments.count, 4u);
+  for (uint32_t i = 0; i < program.issue_arguments.count; ++i) {
+    const loom_cmd_program_issue_argument_t record =
+        loom_cmd_program_issue_argument_at(&program, i);
+    EXPECT_EQ(record.value_ordinal, i % 2);
+    EXPECT_EQ(record.kind, i % 2 == 0 ? LOOM_CMD_PROGRAM_ARGUMENT_KIND_INDEX
+                                      : LOOM_CMD_PROGRAM_ARGUMENT_KIND_B32);
+  }
+
+  loomc_artifact_t artifact = {};
+  ASSERT_TRUE(loomc_cmd_program_product_issue_artifact_at(built.product.get(),
+                                                          0, &artifact));
+  loomc_cmd_issue_function_t* function_raw = nullptr;
+  LOOMC_ASSERT_OK(loomc_cmd_issue_function_load(
+      &artifact, loomc_allocator_system(), &function_raw));
+  IssueFunctionPtr function(function_raw);
+  ASSERT_EQ(loomc_cmd_issue_function_launch_count_size(function.get()), 6u);
+  ASSERT_EQ(loomc_cmd_issue_function_argument_count(function.get()), 2u);
+
+  struct Case {
+    uint64_t m;
+    std::vector<uint32_t> counts;
+    std::vector<uint64_t> arguments;
+  };
+  const Case cases[] = {
+      {1, {1, 1, 1, 0, 1, 1}, {1, 4}},
+      {15, {15, 1, 1, 0, 1, 1}, {15, 60}},
+      {16, {0, 1, 1, 1, 1, 1}, {16, 64}},
+      {129, {0, 1, 1, 9, 1, 1}, {129, 516}},
+  };
+  for (const Case& test_case : cases) {
+    std::vector<uint32_t> counts(6, 0xFFFFFFFFu);
+    std::vector<uint64_t> arguments(2, UINT64_MAX);
+    LOOMC_ASSERT_OK(loomc_cmd_issue_function_evaluate(
+        function.get(), &test_case.m, 1, counts.size(), arguments.size(),
+        counts.data(), arguments.data()));
+    EXPECT_EQ(counts, test_case.counts) << "M=" << test_case.m;
+    EXPECT_EQ(arguments, test_case.arguments) << "M=" << test_case.m;
+  }
+
+  std::vector<uint32_t> counts(6, 7u);
+  std::vector<uint64_t> arguments(2, 7u);
+  const uint64_t zero = 0;
+  LOOMC_EXPECT_STATUS_IS(
+      LOOMC_STATUS_INVALID_ARGUMENT,
+      loomc_cmd_issue_function_evaluate(function.get(), &zero, 1, counts.size(),
+                                        arguments.size(), counts.data(),
+                                        arguments.data()));
+  EXPECT_EQ(counts, std::vector<uint32_t>(6, 7u));
+  EXPECT_EQ(arguments, std::vector<uint64_t>(2, 7u));
+  const uint64_t one = 1;
+  LOOMC_EXPECT_STATUS_IS(
+      LOOMC_STATUS_INVALID_ARGUMENT,
+      loomc_cmd_issue_function_evaluate(function.get(), &one, 1, counts.size(),
+                                        1, counts.data(), arguments.data()));
+}
+
+// Builds |root| from |text| with issue scalars and loads its issue function.
+// When |out_issue_text| is set, it receives the issue module printed as text.
+IssueFunctionPtr LoadRootIssueFunction(const char* text, const char* root,
+                                       std::string* out_issue_text = nullptr) {
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr source = CreateTextSource("issue.loom", text);
+  ModulePtr module =
+      DeserializeModule(context.get(), workspace.get(), source.get());
+  IssueScalarProduct built =
+      BuildIssueScalarProduct(workspace.get(), module.get(), root,
+                              LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS);
+  EXPECT_EQ(built.status_code, LOOMC_STATUS_OK);
+  ExpectSucceededResult(built.result.get());
+  loomc_artifact_t artifact = {};
+  if (!built.product || !loomc_cmd_program_product_issue_artifact_at(
+                            built.product.get(), 0, &artifact)) {
+    ADD_FAILURE() << "root " << root << " has no issue artifact";
+    return IssueFunctionPtr(nullptr);
+  }
+  if (out_issue_text) {
+    const std::string bytes = ToString(artifact.contents);
+    const loomc_source_options_t options = {
+        .type = LOOMC_STRUCTURE_TYPE_SOURCE_OPTIONS,
+        .structure_size = sizeof(options),
+        .format = LOOMC_SOURCE_FORMAT_BYTECODE,
+        .identifier = loomc_make_cstring_view("issue.loombc"),
+        .contents = loomc_make_byte_span(bytes.data(), bytes.size()),
+        .storage = LOOMC_SOURCE_STORAGE_COPY,
+    };
+    loomc_source_t* bytecode_raw = nullptr;
+    LOOMC_EXPECT_OK(
+        loomc_source_create(&options, loomc_allocator_system(), &bytecode_raw));
+    SourcePtr bytecode(bytecode_raw);
+    ModulePtr issue_module =
+        DeserializeModule(context.get(), workspace.get(), bytecode.get());
+    const loomc_module_serialize_options_t text_options = {
+        .type = LOOMC_STRUCTURE_TYPE_MODULE_SERIALIZE_OPTIONS,
+        .structure_size = sizeof(text_options),
+        .format = LOOMC_SOURCE_FORMAT_TEXT,
+        .identifier = loomc_make_cstring_view("issue.loom"),
+    };
+    loomc_source_t* printed_raw = nullptr;
+    LOOMC_EXPECT_OK(loomc_module_serialize_to_source(
+        issue_module.get(), &text_options, loomc_allocator_system(),
+        &printed_raw));
+    SourcePtr printed(printed_raw);
+    const loomc_byte_span_t contents = loomc_source_contents(printed.get());
+    out_issue_text->assign(reinterpret_cast<const char*>(contents.data),
+                           contents.data_length);
+  }
+  loomc_cmd_issue_function_t* function_raw = nullptr;
+  LOOMC_EXPECT_OK(loomc_cmd_issue_function_load(
+      &artifact, loomc_allocator_system(), &function_raw));
+  return IssueFunctionPtr(function_raw);
+}
+
+// Evaluates the scalar kernel arguments of |function| for |scalars|.
+std::vector<uint64_t> EvaluateIssueArguments(
+    loomc_cmd_issue_function_t* function, std::vector<uint64_t> scalars) {
+  std::vector<uint64_t> arguments(
+      loomc_cmd_issue_function_argument_count(function), UINT64_MAX);
+  std::vector<uint32_t> counts(
+      loomc_cmd_issue_function_launch_count_size(function), 0xFFFFFFFFu);
+  LOOMC_EXPECT_OK(loomc_cmd_issue_function_evaluate(
+      function, scalars.data(), scalars.size(), counts.size(), arguments.size(),
+      counts.data(), arguments.data()));
+  return arguments;
+}
+
+constexpr char kIssueArgumentKernels[] = R"(
+kernel.def @take_index() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%value: index) {
+  kernel.return
+}
+
+kernel.def @take_i32() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%value: i32) {
+  kernel.return
+}
+
+kernel.def @take_i32_pair() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%first: i32, %second: i32) {
+  kernel.return
+}
+
+kernel.def @take_i1() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%value: i1) {
+  kernel.return
+}
+)";
+
+// An issue value can depend on values that an operation references through an
+// attribute, such as the operands of an assumption's predicate.
+TEST(TargetCmdProgramTest, IssueScalarsFollowAttributeReferences) {
+  const std::string text = std::string(kIssueArgumentKernels) + R"(
+command.def public @assumed(%m: index) launch() where [range(%m, 1, 256)] {
+  %two = index.constant 2 : index
+  %limit = index.add %m, %two : index
+  %bounded = index.assume %m [lt(%m, %limit)] : index
+  kernel.launch @take_index(%bounded) : (index)
+  command.return
+}
+)";
+  IssueFunctionPtr function = LoadRootIssueFunction(text.c_str(), "@assumed");
+  ASSERT_NE(function, nullptr);
+  EXPECT_EQ(EvaluateIssueArguments(function.get(), {7}),
+            std::vector<uint64_t>{7});
+  EXPECT_EQ(EvaluateIssueArguments(function.get(), {256}),
+            std::vector<uint64_t>{256});
+}
+
+// Host issue functions run only arithmetic whose result is the same under
+// every target carrier width. Carrier-dependent kernel arguments are rejected
+// at build time instead of failing at issue, and their portable forms are
+// evaluated on the host.
+TEST(TargetCmdProgramTest, IssueScalarsRejectCarrierDependentArguments) {
+  const std::string text = std::string(kIssueArgumentKernels) + R"(
+command.def public @signed_nibble(%m: index) launch() where [range(%m, 1, 16)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %mask = index.constant 15 : index
+  %negative = index.sub %zero, %m : index
+  %shifted = index.shrui %negative, %one : index
+  %nibble = index.andi %shifted, %mask : index
+  %value = index.cast %nibble : index to i32
+  kernel.launch @take_i32(%value) : (i32)
+  command.return
+}
+
+command.def public @wrapped_offset(%m: index) launch() where [range(%m, 1, 256)] {
+  %bytes = index.cast %m : index to offset
+  %zero = index.constant 0 : offset
+  %mask = scalar.constant 7 : i32
+  %negative = index.sub %zero, %bytes : offset
+  %low = index.cast %negative : offset to i32
+  %value = scalar.andi %low, %mask : i32
+  kernel.launch @take_i32(%value) : (i32)
+  command.return
+}
+
+command.def public @unsigned_nibble(%m: index) launch() where [range(%m, 1, 16)] {
+  %one = index.constant 1 : index
+  %mask = index.constant 15 : index
+  %shifted = index.shrui %m, %one : index
+  %nibble = index.andi %shifted, %mask : index
+  %value = index.cast %nibble : index to i32
+  kernel.launch @take_i32(%value) : (i32)
+  command.return
+}
+
+command.def public @padded_offset(%m: index) launch() where [range(%m, 1, 256)] {
+  %bytes = index.cast %m : index to offset
+  %pad = index.constant 16 : offset
+  %padded = index.add %bytes, %pad : offset
+  %value = index.cast %padded : offset to i32
+  kernel.launch @take_i32(%value) : (i32)
+  command.return
+}
+)";
+  for (const char* root : {"@signed_nibble", "@wrapped_offset"}) {
+    ContextPtr context = CreateContext();
+    WorkspacePtr workspace = CreateWorkspace();
+    SourcePtr source = CreateTextSource("issue.loom", text.c_str());
+    ModulePtr module =
+        DeserializeModule(context.get(), workspace.get(), source.get());
+    IssueScalarProduct built =
+        BuildIssueScalarProduct(workspace.get(), module.get(), root,
+                                LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS);
+    // The non-exact argument is reported as LOWERING/052, as without issue
+    // scalars.
+    EXPECT_EQ(built.status_code, LOOMC_STATUS_OK) << root;
+    ASSERT_NE(built.result, nullptr) << root;
+    EXPECT_FALSE(loomc_result_succeeded(built.result.get())) << root;
+    EXPECT_EQ(built.product, nullptr) << root;
+  }
+
+  IssueFunctionPtr unsigned_nibble =
+      LoadRootIssueFunction(text.c_str(), "@unsigned_nibble");
+  ASSERT_NE(unsigned_nibble, nullptr);
+  for (uint64_t m = 1; m <= 16; ++m) {
+    EXPECT_EQ(EvaluateIssueArguments(unsigned_nibble.get(), {m}),
+              std::vector<uint64_t>{(m >> 1) & 15})
+        << "M=" << m;
+  }
+  IssueFunctionPtr padded_offset =
+      LoadRootIssueFunction(text.c_str(), "@padded_offset");
+  ASSERT_NE(padded_offset, nullptr);
+  EXPECT_EQ(EvaluateIssueArguments(padded_offset.get(), {7}),
+            std::vector<uint64_t>{23});
+}
+
+// Retained predicates on floating-point scalars are enforced.
+TEST(TargetCmdProgramTest, IssueScalarsEnforceFloatPredicates) {
+  const std::string text = std::string(kIssueArgumentKernels) + R"(
+command.def public @finite_scale(%m: index, %scale: f32) launch()
+    where [range(%m, 1, 256), finite(%scale)] {
+  %value = index.cast %m : index to i32
+  kernel.launch @take_i32(%value) : (i32)
+  command.return
+}
+)";
+  IssueFunctionPtr function =
+      LoadRootIssueFunction(text.c_str(), "@finite_scale");
+  ASSERT_NE(function, nullptr);
+  const uint64_t one = 0x3F800000u;
+  EXPECT_EQ(EvaluateIssueArguments(function.get(), {7, one}),
+            std::vector<uint64_t>{7});
+  for (const uint64_t scale : {UINT64_C(0x7F800000), UINT64_C(0x7FC00000)}) {
+    const uint64_t scalars[] = {7, scale};
+    uint64_t argument = 42;
+    LOOMC_EXPECT_STATUS_IS(
+        LOOMC_STATUS_INVALID_ARGUMENT,
+        loomc_cmd_issue_function_evaluate(function.get(), scalars, 2, 0, 1,
+                                          nullptr, &argument));
+    EXPECT_EQ(argument, 42u);
+  }
+}
+
+// A compile-time query requires its value during specialization. An
+// unresolved one is never evaluated per issue; a resolved one is an ordinary
+// constant.
+TEST(TargetCmdProgramTest,
+     IssueScalarsLeaveCompileTimeQueriesToSpecialization) {
+  const std::string text = std::string(kIssueArgumentKernels) + R"(
+command.def public @live(%m: index) launch() where [range(%m, 1, 256)] {
+  %wide = index.cast %m : index to i32
+  %value = scalar.constexpr %wide : i32
+  kernel.launch @take_i32(%value) : (i32)
+  command.return
+}
+
+command.def public @known() launch() {
+  %m = index.constant 7 : index
+  %wide = index.cast %m : index to i32
+  %value = scalar.constexpr %wide : i32
+  kernel.launch @take_i32(%value) : (i32)
+  command.return
+}
+)";
+  for (bool issue : {false, true}) {
+    ContextPtr context = CreateContext();
+    WorkspacePtr workspace = CreateWorkspace();
+    SourcePtr source = CreateTextSource("constexpr.loom", text.c_str());
+    ModulePtr module =
+        DeserializeModule(context.get(), workspace.get(), source.get());
+    const loomc_cmd_program_product_flags_t flags =
+        issue ? LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS : 0;
+    IssueScalarProduct live =
+        BuildIssueScalarProduct(workspace.get(), module.get(), "@live", flags);
+    ASSERT_NE(live.result, nullptr);
+    EXPECT_FALSE(loomc_result_succeeded(live.result.get())) << issue;
+    EXPECT_EQ(live.product, nullptr) << issue;
+
+    IssueScalarProduct known =
+        BuildIssueScalarProduct(workspace.get(), module.get(), "@known", flags);
+    ASSERT_EQ(known.status_code, LOOMC_STATUS_OK);
+    ExpectSucceededResult(known.result.get());
+    ASSERT_NE(known.product, nullptr);
+    loomc_artifact_t artifact = {};
+    EXPECT_FALSE(loomc_cmd_program_product_issue_artifact_at(
+        known.product.get(), 0, &artifact))
+        << issue;
+  }
+}
+
+TEST(TargetCmdProgramTest, IssueScalarsSupplyBooleanArguments) {
+  const std::string text = std::string(kIssueArgumentKernels) + R"(
+command.def public @small(%m: index) launch() where [range(%m, 1, 256)] {
+  %eight = index.constant 8 : index
+  %below = index.cmp ult, %m, %eight : index
+  kernel.launch @take_i1(%below) : (i1)
+  command.return
+}
+)";
+  IssueFunctionPtr function = LoadRootIssueFunction(text.c_str(), "@small");
+  ASSERT_NE(function, nullptr);
+  EXPECT_EQ(EvaluateIssueArguments(function.get(), {7}),
+            std::vector<uint64_t>{1});
+  EXPECT_EQ(EvaluateIssueArguments(function.get(), {8}),
+            std::vector<uint64_t>{0});
+}
+
+// A floating-point specialization argument is passed to the issue functions
+// but never contributes to an issue value.
+TEST(TargetCmdProgramTest, IssueScalarsAcceptUnusedFloatScalars) {
+  const std::string text = std::string(kIssueArgumentKernels) + R"(
+command.def public @mixed(%m: index, %scale: f32) launch() where [range(%m, 1, 256)] {
+  %value = index.cast %m : index to i32
+  kernel.launch @take_i32(%value) : (i32)
+  command.return
+}
+)";
+  IssueFunctionPtr function = LoadRootIssueFunction(text.c_str(), "@mixed");
+  ASSERT_NE(function, nullptr);
+  ASSERT_EQ(loomc_cmd_issue_function_scalar_count(function.get()), 2u);
+  const uint64_t one_and_a_half_bits = 0x3FC00000u;
+  EXPECT_EQ(EvaluateIssueArguments(function.get(), {7, one_and_a_half_bits}),
+            std::vector<uint64_t>{7});
+}
+
+// Two results of one operation become two issue values; the host function
+// computes the operation once.
+TEST(TargetCmdProgramTest, IssueScalarsCloneMultiResultOperationsOnce) {
+  const std::string text = std::string(kIssueArgumentKernels) + R"(
+command.def public @carry(%m: index) launch() where [range(%m, 1, 256)] {
+  %x = index.cast %m : index to i32
+  %y = scalar.constant -10 : i32
+  %sum, %carry = scalar.addcarryui %x, %y : i32
+  %wide = scalar.extui %carry : i1 to i32
+  kernel.launch @take_i32_pair(%sum, %wide) : (i32, i32)
+  command.return
+}
+)";
+  std::string issue_text;
+  IssueFunctionPtr function =
+      LoadRootIssueFunction(text.c_str(), "@carry", &issue_text);
+  ASSERT_NE(function, nullptr);
+  size_t addcarry_count = 0;
+  for (size_t position = issue_text.find("scalar.addcarryui");
+       position != std::string::npos;
+       position = issue_text.find("scalar.addcarryui", position + 1)) {
+    ++addcarry_count;
+  }
+  EXPECT_EQ(addcarry_count, 1u) << issue_text;
+  // The issuer stores the low 32 bits of each b32 argument. 7 + (2^32 - 10)
+  // is 2^32 - 3 without a carry; 12 + (2^32 - 10) wraps to 2 with a carry.
+  const auto low_words = [](std::vector<uint64_t> values) {
+    for (uint64_t& value : values) {
+      value &= 0xFFFFFFFFu;
+    }
+    return values;
+  };
+  EXPECT_EQ(low_words(EvaluateIssueArguments(function.get(), {7})),
+            (std::vector<uint64_t>{0xFFFFFFFDu, 0}));
+  EXPECT_EQ(low_words(EvaluateIssueArguments(function.get(), {12})),
+            (std::vector<uint64_t>{2, 1}));
+}
+
+TEST(TargetCmdProgramTest, IssueScalarsRejectCountsWithTargetQueries) {
+  // The count's operand chain reaches a target query, which only a bound kernel
+  // can answer. The whole count therefore needs device realization; host
+  // evaluation must not adopt the partially evaluable chain.
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr source = CreateTextSource("target_query.loom", R"(
+kernel.def @rows(%x: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%x, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @target_query(%m: index) launch() where [range(%m, 1, 65536)] {
+  %one = index.constant 1 : index
+  %max_width = index.constant 64 : index
+  %queried = target.subgroup.size : index
+  %width = index.min %queried, %max_width : index
+  %lanes = index.mul %m, %width : index
+  %count = index.add %lanes, %one : index
+  kernel.launch @rows[%count]() : [index]()
+  command.return
+}
+)");
+  ModulePtr module =
+      DeserializeModule(context.get(), workspace.get(), source.get());
+  IssueScalarProduct built =
+      BuildIssueScalarProduct(workspace.get(), module.get(), "@target_query",
+                              LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS);
+  // Before the fix, the parent adopted the rejected chain and host-function
+  // construction failed with NOT_FOUND on the unmapped target query.
+  EXPECT_EQ(built.status_code, LOOMC_STATUS_UNIMPLEMENTED);
+  EXPECT_EQ(built.product, nullptr);
+}
+
+TEST(TargetCmdProgramTest, IssueScalarsAreOptIn) {
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr source = CreateTextSource("issue.loom", kIssueScalarSource);
+  ModulePtr module =
+      DeserializeModule(context.get(), workspace.get(), source.get());
+
+  // Without the flag an open row count still needs an exact value.
+  IssueScalarProduct open =
+      BuildIssueScalarProduct(workspace.get(), module.get(), "@masked", 0);
+  EXPECT_EQ(open.status_code, LOOMC_STATUS_UNIMPLEMENTED);
+  EXPECT_EQ(open.product, nullptr);
+
+  // Exact counts keep direct dispatch and need no issue function.
+  IssueScalarProduct exact =
+      BuildIssueScalarProduct(workspace.get(), module.get(), "@fixed",
+                              LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ISSUE_SCALARS);
+  ASSERT_EQ(exact.status_code, LOOMC_STATUS_OK);
+  ExpectSucceededResult(exact.result.get());
+  ASSERT_NE(exact.product, nullptr);
+  loomc_artifact_t artifact = {};
+  EXPECT_FALSE(loomc_cmd_program_product_issue_artifact_at(exact.product.get(),
+                                                           0, &artifact));
 }
 
 TEST(TargetCmdProgramTest, BuildsNamedRootsDirectlyFromOneMaterializedModule) {

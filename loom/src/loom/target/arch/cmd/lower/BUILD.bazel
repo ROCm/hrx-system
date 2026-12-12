@@ -37,6 +37,7 @@ loom_cc_library(
     srcs = ["dispatch_counts.c"],
     hdrs = ["dispatch_counts.h"],
     deps = [
+        ":issue_program",
         ":schedule",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/error:error_defs",
@@ -70,10 +71,36 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "issue_program",
+    srcs = ["issue_program.c"],
+    hdrs = ["issue_program.h"],
+    visibility = [
+        "//loom/binding/c/target/cmd:__pkg__",
+        "//loom/src/loom/target/arch/cmd:__subpackages__",
+    ],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ir:facts",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops:special_values",
+        "//loom/src/loom/ops/func",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/rewrite:materialize",
+        "//loom/src/loom/rewrite:remap",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/util:fact_table",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "launch_count_realization",
     srcs = ["launch_count_realization.c"],
     hdrs = ["launch_count_realization.h"],
     deps = [
+        ":issue_program",
         ":launch_count_values",
         "//loom/src/loom/analysis:motion",
         "//loom/src/loom/analysis:read_motion",
@@ -185,6 +212,7 @@ loom_cc_library(
     visibility = ["//loom/src/loom/target/arch/cmd:__subpackages__"],
     deps = [
         ":dispatch_counts",
+        ":issue_program",
         ":launch_count_realization",
         ":lower",
         ":parameters",
