@@ -1,0 +1,80 @@
+// Verify V_PERMLANEX16_B32 SGPR-selector form assembly and native encoding on
+// RDNA3 and RDNA4.
+// RUN: emit amdgpu-assembly @permlanex16_gfx1100
+
+amdgpu.target<gfx1100> @target
+
+low.func.def target<amdgpu.rdna3.core>(@target) @permlanex16_gfx1100(%source: reg<amdgpu.vgpr>, %selector_low: reg<amdgpu.sgpr>, %selector_high: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_permlanex16_b32_src12_sgpr %source, %selector_low, %selector_high
+  return %result
+}
+
+// ----
+  v_permlanex16_b32 v0, v0, s0, s1 op_sel:[0,1]
+  s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-native-words @permlanex16_words_gfx1100
+
+amdgpu.target<gfx1100> @target
+
+low.func.def target<amdgpu.rdna3.core>(@target) @permlanex16_words_gfx1100(%source: reg<amdgpu.vgpr>, %selector_low: reg<amdgpu.sgpr>, %selector_high: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_permlanex16_b32_src12_sgpr %source, %selector_low, %selector_high
+  return %result
+}
+
+// ----
+0xD65C1000
+0x00040100
+0xBFB00000
+
+// ====
+
+// RUN: emit amdgpu-assembly @permlanex16_gfx1201
+
+amdgpu.target<gfx1201> @target
+
+low.func.def target<amdgpu.rdna4.core>(@target) @permlanex16_gfx1201(%source: reg<amdgpu.vgpr>, %selector_low: reg<amdgpu.sgpr>, %selector_high: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_permlanex16_b32_src12_sgpr %source, %selector_low, %selector_high
+  return %result
+}
+
+// ----
+  v_permlanex16_b32 v0, v0, s0, s1 op_sel:[0,1]
+  s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-native-words @permlanex16_words_gfx1201
+
+amdgpu.target<gfx1201> @target
+
+low.func.def target<amdgpu.rdna4.core>(@target) @permlanex16_words_gfx1201(%source: reg<amdgpu.vgpr>, %selector_low: reg<amdgpu.sgpr>, %selector_high: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_permlanex16_b32_src12_sgpr %source, %selector_low, %selector_high
+  return %result
+}
+
+// ----
+0xD65C1000
+0x00040100
+0xBFB00000
+
+// ====
+
+// RUN: emit amdgpu-assembly @permlanex16_const_selectors_gfx1201
+
+amdgpu.target<gfx1201> @target
+
+low.func.def target<amdgpu.rdna4.core>(@target) @permlanex16_const_selectors_gfx1201(%source: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %selector_low = s_mov_b32 1985229328
+  %selector_high = s_mov_b32 4275878552
+  %result = v_permlanex16_b32_src12_sgpr %source, %selector_low, %selector_high
+  return %result
+}
+
+// ----
+  s_mov_b32 s0, 1985229328
+  s_mov_b32 s1, 4275878552
+  v_permlanex16_b32 v0, v0, s0, s1 op_sel:[0,1]
+  s_endpgm

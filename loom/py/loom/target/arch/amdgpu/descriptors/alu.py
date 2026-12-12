@@ -2779,6 +2779,40 @@ def _v_perm_b32_src1_zero_src2_literal_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
+def _v_permlanex16_b32_src12_sgpr_overlay(
+    *, op_sel_field: str
+) -> AmdgpuDescriptorOverlay:
+    return AmdgpuDescriptorOverlay(
+        descriptor_key="amdgpu.v_permlanex16_b32.src12_sgpr",
+        instruction_name="V_PERMLANEX16_B32",
+        mnemonic="v_permlanex16_b32_src12_sgpr",
+        encoding_name="ENC_VOP3",
+        semantic_tag="lane.permlanex16.b32",
+        schedule_class=_SCHEDULE_VALU,
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay("SRC0", _vgpr_operand("src")),
+            AmdgpuOperandOverlay("SRC1", _sgpr_operand("selector_low")),
+            AmdgpuOperandOverlay("SRC2", _sgpr_operand("selector_high")),
+        ),
+        asm_forms=_asm(
+            native_assembly_mnemonic="v_permlanex16_b32",
+            results=("dst",),
+            operands=("src", "selector_low", "selector_high"),
+            native_assembly_values=(
+                _native_result("dst"),
+                _native_operand("src"),
+                _native_operand("selector_low"),
+                _native_operand("selector_high"),
+                _native_modifier_literal("op_sel:[0,1]"),
+            ),
+        ),
+        fixed_encoding_fields=((op_sel_field, 2),),
+        effects=(_CONVERGENT_EFFECT,),
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
 def _v_permlanex16_b32_src12_inline_overlay() -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_permlanex16_b32.src12_inline",
@@ -8548,6 +8582,7 @@ __all__ = (
     "_v_perm_b32_overlay",
     "_v_perm_b32_src2_literal_overlay",
     "_v_perm_b32_src1_zero_src2_literal_overlay",
+    "_v_permlanex16_b32_src12_sgpr_overlay",
     "_v_permlanex16_b32_src12_inline_overlay",
     "_v_lshl_add_u32_shift_immediate_overlay",
     "_v_lshl_add_u32_shift_immediate_src2_literal_overlay",
