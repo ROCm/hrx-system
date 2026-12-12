@@ -5,7 +5,6 @@
 
 #include "hrx_internal.h"
 #include "queue.h"
-#include "stream_lane.h"
 #include "timeline_semaphore.h"
 
 iree_status_t hrx_queue_transfer_native_and_wait(
@@ -98,26 +97,15 @@ iree_status_t hrx_stream_transfer_native(
     return status;
   }
 
-  if (submission.lane) {
-    hrx_stream_submission_publish_keep_lane_locked(stream, &submission);
-  } else {
-    hrx_stream_submission_publish(stream, &submission);
-  }
   *out_accepted = true;
-  status = iree_hal_queue_flush(submission.queue);
-  if (submission.lane) {
-    hrx_stream_lane_unlock(submission.lane);
-  }
+  status = hrx_stream_submission_publish_and_flush(stream, &submission);
   if (!iree_status_is_ok(status)) {
-    // The queue owns the accepted descriptors, including borrowed host ranges,
-    // even though publication failed. Keep those ranges live until the exact
-    // canonical point retires, then make the ambiguous submission terminal so
-    // no later operation can enter behind it.
+    // The caller may release borrowed host ranges as soon as we report an
+    // error. Drain the accepted transfer before returning them.
     iree_status_t wait_status = iree_hal_semaphore_wait(
         submission.timeline, submission.signal_value, iree_infinite_timeout(),
         (iree_async_wait_flags_t)failure_wait_flags);
     hrx_stream_observe_wait_result(stream, wait_status);
-    hrx_stream_fail(stream, status);
     status = iree_status_join(status, wait_status);
   }
   return status;

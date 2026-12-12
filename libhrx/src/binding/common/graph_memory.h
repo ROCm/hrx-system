@@ -44,7 +44,7 @@ enum iree_hal_streaming_graph_allocation_flag_bits_e {
 
 // Captures an allocation or free using the caller's timeline dependencies.
 // The accepted point covers any accepted prefix even when a later queue call
-// rejects. It is borrowed from the allocation or caller until launch cleanup.
+// rejects. Its semaphore is borrowed for the allocation's lifetime.
 iree_status_t iree_hal_streaming_graph_allocation_enqueue(
     iree_hal_streaming_graph_allocation_t* allocation, iree_hal_queue_t* queue,
     iree_hal_semaphore_list_t waits, iree_hal_semaphore_list_t signals,

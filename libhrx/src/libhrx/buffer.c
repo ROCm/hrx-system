@@ -121,7 +121,6 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
       hrx_stream_submission_signals(&submission);
 
   iree_hal_pool_t* pool = NULL;
-  bool accepted = false;
   status = hrx_mem_pool_backing_retain_allocation_source(
       stream->queue->device, mem_type, usage, &pool);
   if (iree_status_is_ok(status)) {
@@ -133,17 +132,15 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
                               /*request_count=*/1, &request, &buf->hal_buffer);
   }
   if (iree_status_is_ok(status)) {
-    accepted = true;
     status = hrx_stream_submission_publish_and_flush(stream, &submission);
-  }
-  if (iree_status_is_ok(status)) {
-    // The returned buffer is immediately available for mapping and native
-    // address queries, which require the queued backing to be committed.
-    status = iree_hal_semaphore_wait(
+    // The accepted allocation must retire before we expose its backing to the
+    // caller or release it on a publication error.
+    iree_status_t wait_status = iree_hal_semaphore_wait(
         submission.timeline, submission.signal_value, iree_infinite_timeout(),
         /*flags=*/0);
-    hrx_stream_observe_wait_result(stream, status);
-  } else if (!accepted) {
+    hrx_stream_observe_wait_result(stream, wait_status);
+    status = iree_status_join(status, wait_status);
+  } else {
     hrx_stream_submission_reject(stream, &submission);
   }
   // The device owns convenience sources until group teardown. Buffers retain

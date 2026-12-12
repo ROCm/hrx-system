@@ -59,8 +59,8 @@ struct GraphLaunchObservation {
   std::condition_variable notification;
   // True after the queue wrapper injects the later submission rejection.
   bool later_call_rejected = false;
-  // True after the accepted prefix host call runs.
-  bool prefix_call_ran = false;
+  // Number of accepted host calls that reached the user callback.
+  int prefix_call_count = 0;
   // True after the graph launch returns to its calling thread.
   bool launch_returned = false;
 };
@@ -69,7 +69,7 @@ void ObserveGraphLaunchPrefix(void* user_data) {
   auto* observation = static_cast<GraphLaunchObservation*>(user_data);
   {
     std::lock_guard<std::mutex> lock(observation->mutex);
-    observation->prefix_call_ran = true;
+    ++observation->prefix_call_count;
   }
   observation->notification.notify_all();
 }
@@ -311,8 +311,6 @@ class GraphSubmissionTestBase : public ::testing::Test {
     }
     iree_hal_streaming_stream_release(stream_);
     iree_hal_streaming_context_release(context_);
-    // A failed timeline is not a retirement proof. Keep the callback service
-    // live until context release drains and destroys every accepted queue.
     iree_hal_streaming_host_callback_queue_stop(&host_callbacks_);
     iree_hal_streaming_queue_pool_release(device_entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_entry_.block_pool);
@@ -335,8 +333,7 @@ class GraphSubmissionTestBase : public ::testing::Test {
   bool expect_context_failure_ = false;
   // Rejected suffix marker, fixture-owned through teardown.
   std::atomic<bool> stream_marker_ran_{false};
-  // Accepted host calls can remain queue-owned until context teardown after a
-  // terminal failure, so their observation storage must live just as long.
+  // Callback and launch observations shared across the gated submissions.
   GraphLaunchObservation launch_observation_;
 };
 
@@ -451,7 +448,7 @@ TEST_F(GraphSubmissionTestBase,
   EXPECT_EQ(fault_queue.barrier_count.load(std::memory_order_acquire), 1);
   EXPECT_EQ(
       fault_queue.accepted_host_call_count.load(std::memory_order_acquire), 0);
-  EXPECT_EQ(StreamPosition(stream_), initial_pending_value + 1);
+  EXPECT_EQ(StreamPosition(stream_), initial_pending_value);
   expect_context_failure_ = true;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
@@ -459,6 +456,11 @@ TEST_F(GraphSubmissionTestBase,
           exec, record_node, IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EVENT_RECORD,
           replacement));
   EXPECT_FALSE(stream_marker_ran_.load(std::memory_order_acquire));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_destroy_handle(exec));
+  exec = nullptr;
+  bool complete = false;
+  IREE_ASSERT_OK(HRX_CALL(hrx_event_query(event->hrx_event, &complete)));
+  EXPECT_TRUE(complete);
 }
 
 // A rejection inside or after a child must not let accepted blocks outlive
@@ -594,7 +596,7 @@ TEST_P(GraphSubmissionTest,
       return launch_observation_.later_call_rejected &&
              launch_observation_.launch_returned;
     });
-    EXPECT_FALSE(launch_observation_.prefix_call_ran);
+    EXPECT_EQ(launch_observation_.prefix_call_count, 0);
   }
   launch_thread.join();
   EXPECT_EQ(IREE_STATUS_ABORTED,
@@ -604,13 +606,16 @@ TEST_P(GraphSubmissionTest,
   EXPECT_EQ(reject_recorded_block ? 2 : 1,
             fault_queue.execute_count.load(std::memory_order_acquire));
 
-  const uint64_t final_pending_value = StreamPosition(stream_);
-  EXPECT_EQ(final_pending_value, initial_pending_value + 1);
+  EXPECT_EQ(StreamPosition(stream_), initial_pending_value);
   expect_context_failure_ = true;
   uint64_t timeline_value = 0;
+  IREE_EXPECT_OK(
+      iree_hal_semaphore_query(StreamTimeline(stream_), &timeline_value));
+  EXPECT_EQ(timeline_value, initial_pending_value);
+  bool complete = false;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
-      iree_hal_semaphore_query(StreamTimeline(stream_), &timeline_value));
+      HRX_CALL(hrx_stream_query(stream_->hrx_stream, &complete)));
 
   const int host_call_count =
       fault_queue.host_call_count.load(std::memory_order_acquire);
@@ -635,10 +640,12 @@ TEST_P(GraphSubmissionTest,
                                                      /*enabled=*/false));
 
   IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, /*frontier=*/nullptr));
-  EXPECT_FALSE(stream_marker_ran_.load(std::memory_order_acquire));
-
   iree_hal_streaming_graph_exec_release(exec);
   exec = nullptr;
+  EXPECT_FALSE(stream_marker_ran_.load(std::memory_order_acquire));
+  EXPECT_EQ(*static_cast<uint32_t*>(storage->host_ptr), 17u);
+  std::lock_guard<std::mutex> lock(launch_observation_.mutex);
+  EXPECT_EQ(launch_observation_.prefix_call_count, accepted_count);
 }
 
 INSTANTIATE_TEST_SUITE_P(Prefixes, GraphSubmissionTest,

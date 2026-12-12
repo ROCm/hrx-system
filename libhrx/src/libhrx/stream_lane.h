@@ -100,7 +100,7 @@ iree_status_t hrx_stream_lane_lock_for_wait(struct hrx_stream_s* stream,
                                             hrx_stream_lane_t** out_lane,
                                             bool* out_attaches_lane);
 
-// Attaches a reserved locked lane to |stream| before queue acceptance.
+// Attaches a reserved locked lane to |stream| after queue acceptance.
 void hrx_stream_lane_attach_locked(struct hrx_stream_s* stream,
                                    hrx_stream_lane_t* lane);
 
@@ -121,8 +121,8 @@ void hrx_stream_lane_cancel_reservation_locked(hrx_stream_lane_t* lane);
 void hrx_stream_lane_fail_locked(struct hrx_stream_s* stream,
                                  hrx_stream_lane_t* lane);
 
-// Detaches a lane whose canonical tail was observed complete and offers the
-// exact queue to the family's single standby slot.
+// Detaches a lane whose canonical tail was observed complete. A terminal
+// stream discards the queue. A healthy one offers it to the standby slot.
 void hrx_stream_lane_offer_completed(struct hrx_stream_s* stream);
 
 // Records a canonical observation failure, then detaches and destroys the

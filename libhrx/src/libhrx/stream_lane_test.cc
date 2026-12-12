@@ -529,7 +529,12 @@ TEST_F(StreamLaneTest, TimedEventPublishesItsExactIndependentLane) {
 }
 
 TEST_F(StreamLaneTest, EventFlushFailurePreservesAcceptedPoint) {
+  Event event;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_event_create(device_, HRX_EVENT_FLAG_NONE, event.for_output())));
+  stream_ptr producer = CreateStream();
   hrx_atomic_operation_t wait = MakeWait();
+  ++wait.params.wait.value;
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(stream_.get(), 1, &wait)));
   hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream_.get());
@@ -542,26 +547,47 @@ TEST_F(StreamLaneTest, EventFlushFailurePreservesAcceptedPoint) {
   iree_hal_queue_release(previous_queue);
   hrx_stream_lane_unlock(lane);
 
-  Event event;
-  IREE_ASSERT_OK(hrx_status_to_iree(
-      hrx_event_create(device_, HRX_EVENT_FLAG_NONE, event.for_output())));
   const uint64_t event_value = stream_.get()->timepoint + 1;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
       hrx_status_to_iree(hrx_event_record(event.get(), stream_.get())));
   EXPECT_EQ(queue.flush_count, 1u);
-  EXPECT_EQ(queue.target, nullptr);
+  EXPECT_NE(queue.target, nullptr);
   EXPECT_EQ(hrx_event_generation(event.get()), 1u);
   EXPECT_EQ(event.get()->point.semaphore,
             stream_.get()->semaphore->hal_semaphore);
   EXPECT_EQ(event.get()->point.value, event_value);
   EXPECT_EQ(stream_.get()->timepoint, event_value);
   EXPECT_TRUE(event.get()->point.requires_independent_lane);
+  bool complete = false;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      hrx_status_to_iree(hrx_stream_query(stream_.get(), &complete)));
+  EXPECT_EQ(ActiveLane(stream_.get()), lane);
+  IREE_EXPECT_OK(hrx_status_to_iree(hrx_event_query(event.get(), &complete)));
+  EXPECT_FALSE(complete);
+
+  hrx_atomic_operation_t store = {
+      .kind = HRX_ATOMIC_OPERATION_STORE,
+      .width = HRX_ATOMIC_WIDTH_32,
+      .target = target_.get(),
+      .params = {.store = {.value = wait.params.wait.value}},
+  };
+  IREE_EXPECT_OK(
+      hrx_status_to_iree(hrx_stream_atomic_batch(producer.get(), 1, &store)));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
-                        iree_status_clone(stream_.get()->terminal_status));
+                        hrx_status_to_iree(hrx_stream_synchronize(
+                            stream_.get(), HRX_WAIT_FLAG_NONE)));
+  IREE_EXPECT_OK(hrx_status_to_iree(hrx_event_query(event.get(), &complete)));
+  EXPECT_TRUE(complete);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      hrx_status_to_iree(hrx_stream_wait(stream_.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(queue.target, nullptr);
   EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
   EXPECT_EQ(lane->queue, nullptr);
   EXPECT_EQ(lane->state, HRX_STREAM_LANE_STATE_EMPTY);
+  EXPECT_EQ(lane->family->standby, nullptr);
 }
 
 TEST_F(StreamLaneTest, BlockedWaitDoesNotCreateAStreamReleaseCycle) {
@@ -791,6 +817,9 @@ TEST_F(StreamLaneTest, FailedCanonicalObservationDestroysLaneQueue) {
   hrx_stream_lane_t* lane = ActiveLane(stream_.get());
   ASSERT_NE(lane, nullptr);
 
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_semaphore_wait(stream_.get()->semaphore, stream_.get()->timepoint,
+                         UINT64_MAX, HRX_WAIT_FLAG_NONE)));
   iree_hal_semaphore_fail(
       stream_.get()->semaphore->hal_semaphore,
       iree_make_status(IREE_STATUS_ABORTED, "injected canonical failure"));
@@ -876,37 +905,6 @@ TEST_F(StreamLaneTest,
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
   EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
-}
-
-TEST_F(StreamLaneTest, PostAcceptancePublicationFailureDestroysLaneQueue) {
-  hrx_atomic_operation_t wait = MakeWait();
-  IREE_ASSERT_OK(
-      hrx_status_to_iree(hrx_stream_atomic_batch(stream_.get(), 1, &wait)));
-  hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream_.get());
-  ASSERT_NE(lane, nullptr);
-
-  hrx_stream_submission_t submission;
-  IREE_ASSERT_OK(hrx_stream_submission_prepare_with_locked_lane(
-      stream_.get(), lane, /*attaches_lane=*/false, &submission));
-  IREE_ASSERT_OK(iree_hal_queue_barrier(
-      submission.queue, hrx_stream_submission_waits(&submission),
-      hrx_stream_submission_signals(&submission), /*barriers=*/nullptr,
-      IREE_HAL_QUEUE_BARRIER_FLAG_NONE));
-  hrx_stream_submission_publish_keep_lane_locked(stream_.get(), &submission);
-  iree_status_t failure =
-      iree_make_status(IREE_STATUS_ABORTED, "injected publication failure");
-  hrx_stream_submission_fail_after_publish(stream_.get(), &submission, failure);
-  iree_status_free(failure);
-
-  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
-  EXPECT_EQ(lane->queue, nullptr);
-  EXPECT_EQ(lane->state, HRX_STREAM_LANE_STATE_EMPTY);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
-                        iree_status_clone(stream_.get()->terminal_status));
-  uint64_t value = 0;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
-                        iree_hal_semaphore_query(
-                            stream_.get()->semaphore->hal_semaphore, &value));
 }
 
 }  // namespace

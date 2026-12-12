@@ -213,6 +213,13 @@ hrx_status_t hrx_graph_instantiate(hrx_graph_t graph, hrx_queue_t queue,
 
 static void hrx_graph_exec_destroy(hrx_graph_exec_s* exec) {
   IREE_TRACE_ZONE_BEGIN(z0);
+  if (exec->accepted_prefix_count) {
+    hrx_device_report_failure(
+        exec->recording.graph->device,
+        hrx_graph_blocks_wait_prefix(
+            &exec->recording.blocks, exec->accepted_prefix_count,
+            exec->launch_generation, IREE_ASYNC_WAIT_FLAG_NONE));
+  }
   iree_status_free(exec->terminal_status);
   iree_hal_semaphore_release(exec->last_launch_semaphore);
   hrx_graph_recording_deinitialize(&exec->recording);
@@ -295,24 +302,6 @@ static iree_hal_semaphore_t* hrx_graph_exec_record_launch(
   return previous_semaphore;
 }
 
-static void hrx_graph_exec_fail_recording(hrx_graph_exec_t exec,
-                                          const iree_status_t status) {
-  exec->terminal_status = iree_status_clone(status);
-  for (uint32_t i = 0; i < exec->recording.blocks.semaphore_count; ++i) {
-    iree_hal_semaphore_fail(exec->recording.blocks.semaphores[i],
-                            iree_status_clone(status));
-  }
-}
-
-// Makes a partially accepted launch terminal. No failed completion point is
-// interpreted as proof that the accepted prefix retired.
-static void hrx_graph_exec_fail_launch(
-    hrx_graph_exec_t exec, hrx_stream_t stream,
-    const hrx_stream_submission_t* submission, const iree_status_t status) {
-  hrx_graph_exec_fail_recording(exec, status);
-  hrx_stream_submission_fail(stream, submission, status);
-}
-
 // An empty replacement has no payload, but a different stream must still join
 // the executable's last accepted launch. On the same stream its tail suffices.
 static iree_status_t hrx_graph_exec_launch_empty(
@@ -347,7 +336,7 @@ static iree_status_t hrx_graph_exec_launch_empty(
     *out_previous_semaphore = hrx_graph_exec_record_launch(
         exec, submission.timeline, submission.signal_value);
     if (!iree_status_is_ok(status)) {
-      hrx_graph_exec_fail_recording(exec, status);
+      exec->terminal_status = iree_status_clone(status);
     }
   } else {
     hrx_stream_submission_reject(stream, &submission);
@@ -525,13 +514,14 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
     previous_semaphore = hrx_graph_exec_record_launch(exec, submission.timeline,
                                                       submission.signal_value);
     if (!iree_status_is_ok(status)) {
-      hrx_graph_exec_fail_recording(exec, status);
+      exec->terminal_status = iree_status_clone(status);
     }
   } else if (block_index > 0) {
     exec->launch_generation = generation;
-    hrx_graph_exec_fail_launch(exec, stream, &submission, status);
-    previous_semaphore = hrx_graph_exec_record_launch(exec, submission.timeline,
-                                                      submission.signal_value);
+    exec->accepted_prefix_count = block_index;
+    status = hrx_stream_submission_abort(stream, &submission,
+                                         /*auxiliary_queue=*/NULL, status);
+    exec->terminal_status = iree_status_clone(status);
   } else {
     hrx_stream_submission_reject(stream, &submission);
   }

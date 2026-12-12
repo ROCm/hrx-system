@@ -27,7 +27,7 @@ typedef struct hrx_stream_s {
   iree_hal_queue_t* hal_queue;
   // Owned timeline, which also retains the queue's parent device.
   hrx_semaphore_t semaphore;
-  // Last published point, including a terminal failed reservation.
+  // Last published point with an accepted device or host producer.
   uint64_t timepoint;
   // Attached stable lane shell, or zero while using the immutable primary.
   iree_atomic_intptr_t lane;
@@ -45,7 +45,7 @@ typedef struct hrx_stream_s {
 // One prepared stream timeline transition. Preparation snapshots the accepted
 // predecessor and next signal value without publishing either. The operation
 // performing the native queue call must end every successful preparation with
-// exactly one publish or reject before returning.
+// publication, rejection, or abort of a partially accepted transition.
 typedef struct hrx_stream_submission_t {
   // Native exact queue selected for this canonical transition.
   iree_hal_queue_t* queue;
@@ -93,7 +93,7 @@ iree_status_t hrx_stream_submission_prepare_on_queue(
 
 // Prepares a transition on an already locked active or reserved lane. The
 // caller transfers that lock to the returned submission and must publish,
-// reject, or fail it before returning.
+// reject, or abort it before returning.
 iree_status_t hrx_stream_submission_prepare_with_locked_lane(
     hrx_stream_t stream, struct hrx_stream_lane_s* lane, bool attaches_lane,
     hrx_stream_submission_t* out_submission);
@@ -118,18 +118,9 @@ static inline iree_hal_semaphore_list_t hrx_stream_submission_signals(
   };
 }
 
-// Publishes a prepared transition after its final signal is accepted.
-void hrx_stream_submission_publish(hrx_stream_t stream,
-                                   const hrx_stream_submission_t* submission);
-
-// Publishes while retaining the selected lane lock for a following operation.
-// A reserved lane is attached but not unlocked.
-void hrx_stream_submission_publish_keep_lane_locked(
-    hrx_stream_t stream, const hrx_stream_submission_t* submission);
-
 // Publishes an accepted transition, flushes its exact selected queue, and
-// releases any selected lane lock. A post-accept flush failure makes the
-// canonical point and stream terminal because accepted work cannot roll back.
+// releases any selected lane lock. A flush failure makes the stream terminal.
+// The backend still owns the signal and it must be observed for retirement.
 iree_status_t hrx_stream_submission_publish_and_flush(
     hrx_stream_t stream, const hrx_stream_submission_t* submission);
 
@@ -144,18 +135,12 @@ iree_status_t hrx_stream_submission_publish_and_flush_queues(
 void hrx_stream_submission_reject(hrx_stream_t stream,
                                   const hrx_stream_submission_t* submission);
 
-// Publishes and fails a prepared transition after a compound operation
-// accepted a prefix but rejected its final signal. |status| is borrowed.
-void hrx_stream_submission_fail(hrx_stream_t stream,
-                                const hrx_stream_submission_t* submission,
-                                const iree_status_t status);
-
-// Fails a transition that has already been published but whose exact queue
-// could not be flushed. A selected lane remains locked on entry and is
-// detached destroy-only.
-void hrx_stream_submission_fail_after_publish(
+// Flushes an accepted prefix whose final signal was rejected. The caller owns
+// retirement of the prefix. The stream becomes terminal at its preceding
+// point and discards any selected lane. Consumes and returns |status|.
+iree_status_t hrx_stream_submission_abort(
     hrx_stream_t stream, const hrx_stream_submission_t* submission,
-    const iree_status_t status);
+    iree_hal_queue_t* auxiliary_queue, iree_status_t status);
 
 // Flushes pending device work and publishes one host-owned transition. The
 // caller externally serializes |stream| through this call, then may release
@@ -217,10 +202,6 @@ iree_status_t hrx_stream_wait_on_native_many(hrx_stream_t stream,
 iree_status_t hrx_stream_wait_on_native_many_in_place(
     hrx_stream_t stream, iree_hal_semaphore_list_t points,
     iree_host_size_t point_capacity, bool requires_independent_lane);
-
-// Makes |stream| terminal without inventing another accepted timeline point.
-// Used only after a host operation ordered after the current point fails.
-void hrx_stream_fail(hrx_stream_t stream, const iree_status_t status);
 
 // Enqueues one already prepared native host call after pending stream work.
 // The queue operation copies |args| before returning and retains |call| through

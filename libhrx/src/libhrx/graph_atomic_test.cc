@@ -19,19 +19,24 @@ using hrx::runtime::buffer_ptr;
 using hrx::runtime::device_group_ptr;
 using hrx::runtime::stream_ptr;
 
-// Forwards an accepted graph command to a real queue, then rejects its explicit
-// publication. The lane owns the wrapper reference while installed.
-struct FlushRejectQueue {
+// Forwards graph work to a real lane and rejects either the terminal host
+// call or the subsequent publication flush.
+struct RejectGraphQueue {
+  // Queue boundary installed on the attached lane.
   iree_hal_queue_t base;
+  // Retained Task queue that owns each accepted point.
   iree_hal_queue_t* target = nullptr;
+  // Selects rejection before acceptance of the final signal.
+  bool reject_host_call = false;
+  // Number of attempts to flush the accepted work.
   uint32_t flush_count = 0;
 
-  static FlushRejectQueue* Cast(iree_hal_queue_t* queue) {
-    return reinterpret_cast<FlushRejectQueue*>(queue);
+  static RejectGraphQueue* Cast(iree_hal_queue_t* queue) {
+    return reinterpret_cast<RejectGraphQueue*>(queue);
   }
 
   static void Destroy(iree_hal_queue_t* queue) {
-    FlushRejectQueue* self = Cast(queue);
+    RejectGraphQueue* self = Cast(queue);
     iree_hal_queue_release(self->target);
     self->target = nullptr;
   }
@@ -46,16 +51,31 @@ struct FlushRejectQueue {
                                   command_buffer, bindings, flags);
   }
 
+  static iree_status_t HostCall(iree_hal_queue_t* queue,
+                                iree_hal_semaphore_list_t waits,
+                                iree_hal_semaphore_list_t signals,
+                                iree_hal_host_call_t call,
+                                const uint64_t args[4],
+                                iree_hal_host_call_flags_t flags) {
+    if (Cast(queue)->reject_host_call) {
+      return iree_make_status(IREE_STATUS_ABORTED);
+    }
+    return iree_hal_queue_host_call(Cast(queue)->target, waits, signals, call,
+                                    args, flags);
+  }
+
   static iree_status_t Flush(iree_hal_queue_t* queue) {
-    ++Cast(queue)->flush_count;
-    return iree_make_status(IREE_STATUS_ABORTED,
-                            "injected graph publication failure");
+    RejectGraphQueue* self = Cast(queue);
+    ++self->flush_count;
+    return self->reject_host_call ? iree_hal_queue_flush(self->target)
+                                  : iree_make_status(IREE_STATUS_ABORTED);
   }
 
   void Initialize(iree_hal_queue_t* queue) {
     static const iree_hal_queue_vtable_t vtable = {
         .destroy = Destroy,
         .execute = Execute,
+        .host_call = HostCall,
         .flush = Flush,
     };
     target = queue;
@@ -151,6 +171,8 @@ class GraphAtomicTest : public ::testing::Test {
     return reinterpret_cast<hrx_stream_lane_t*>(
         iree_atomic_load(&stream->lane, iree_memory_order_acquire));
   }
+
+  void CheckTerminalGraph(bool reject_host_call);
 
   hrx_device_group_t group_ = nullptr;
   hrx_device_t device_ = nullptr;
@@ -405,25 +427,44 @@ TEST_F(GraphAtomicTest, AcceptedHostFailureDestroysTheWaitLane) {
   EXPECT_EQ(lane->state, HRX_STREAM_LANE_STATE_EMPTY);
 }
 
-TEST_F(GraphAtomicTest, PublicationFailureMakesAcceptedWaitGraphTerminal) {
+void GraphAtomicTest::CheckTerminalGraph(bool reject_host_call) {
+  stream_ptr producer;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_create(primary_, 0, producer.for_output())));
   Graph graph = CreateGraph();
   hrx_atomic_operation_t wait = MakeWait();
+  ++wait.params.wait.value;
   const hrx_graph_atomic_batch_node_attrs_t attrs = {
       .operations = &wait,
       .operation_count = 1,
   };
+  hrx_graph_node_t wait_node = nullptr;
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
-      graph.get(), nullptr, 0, &attrs, nullptr)));
+      graph.get(), nullptr, 0, &attrs, &wait_node)));
+  std::atomic<bool> host_called{false};
+  const hrx_graph_host_call_node_attrs_t host_call = {
+      .fn =
+          [](void* data) {
+            static_cast<std::atomic<bool>*>(data)->store(true);
+            return hrx_ok_status();
+          },
+      .user_data = &host_called,
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_host_call_node(
+      graph.get(), &wait_node, 1, &host_call, nullptr)));
   GraphExec executable = Instantiate(graph.get());
   ASSERT_TRUE(executable);
+  ASSERT_EQ(executable.get()->recording.blocks.semaphore_count, 1u);
+  graph.reset();
 
-  // Establish the stream's real independent lane before replacing only its
-  // queue boundary. The graph must retain that lane through publication.
+  // Hold the preceding stream point and every graph block pending until the
+  // launch has returned. Neither failure may poison the predecessor.
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(stream_.get(), 1, &wait)));
   hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream_.get());
   ASSERT_NE(lane, nullptr);
-  FlushRejectQueue queue;
+  RejectGraphQueue queue;
+  queue.reject_host_call = reject_host_call;
   queue.Initialize(lane->queue);
   iree_hal_queue_t* previous_queue = lane->queue;
   lane->queue = &queue.base;
@@ -435,16 +476,55 @@ TEST_F(GraphAtomicTest, PublicationFailureMakesAcceptedWaitGraphTerminal) {
                         hrx_status_to_iree(hrx_graph_exec_launch(
                             executable.get(), stream_.get())));
   EXPECT_EQ(queue.flush_count, 1u);
-  EXPECT_EQ(queue.target, nullptr);
-  EXPECT_EQ(stream_.get()->timepoint, previous_timepoint + 1);
+  EXPECT_EQ(stream_.get()->timepoint,
+            previous_timepoint + (reject_host_call ? 0 : 1));
   EXPECT_EQ(executable.get()->launch_generation, 1u);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
-                        iree_status_clone(executable.get()->terminal_status));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
-                        iree_status_clone(stream_.get()->terminal_status));
-  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
+                        hrx_status_to_iree(hrx_graph_exec_launch(
+                            executable.get(), producer.get())));
+  bool complete = false;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      hrx_status_to_iree(hrx_stream_query(stream_.get(), &complete)));
+  uint64_t value = 0;
+  IREE_EXPECT_OK(hrx_status_to_iree(
+      hrx_semaphore_query(stream_.get()->semaphore, &value)));
+  EXPECT_LT(value, previous_timepoint);
+  iree_hal_semaphore_t* prefix =
+      executable.get()->recording.blocks.semaphores[0];
+  iree_hal_semaphore_retain(prefix);
+  IREE_EXPECT_OK(iree_hal_semaphore_query(prefix, &value));
+  EXPECT_EQ(value, 0u);
+  EXPECT_FALSE(host_called.load());
+  if (!reject_host_call) {
+    EXPECT_EQ(ActiveLane(stream_.get()), lane);
+    // The accepted final signal covers the graph even without the recording.
+    executable.reset();
+  }
+
+  hrx_atomic_operation_t store = MakeStore(initial_values_[0] + 1);
+  IREE_EXPECT_OK(
+      hrx_status_to_iree(hrx_stream_atomic_batch(producer.get(), 1, &store)));
+  target_.reset();
+  stream_.reset();
+  // Only a rejected final signal leaves work for the executable to drain.
+  executable.reset();
+  IREE_EXPECT_OK(iree_hal_semaphore_query(prefix, &value));
+  EXPECT_EQ(value, 1u);
+  iree_hal_semaphore_release(prefix);
+  EXPECT_EQ(host_called.load(), !reject_host_call);
+  EXPECT_EQ(queue.target, nullptr);
   EXPECT_EQ(lane->queue, nullptr);
   EXPECT_EQ(lane->state, HRX_STREAM_LANE_STATE_EMPTY);
+  EXPECT_EQ(lane->family->standby, nullptr);
+}
+
+TEST_F(GraphAtomicTest, PublicationFailureMakesAcceptedWaitGraphTerminal) {
+  CheckTerminalGraph(/*reject_host_call=*/false);
+}
+
+TEST_F(GraphAtomicTest, RejectedSuffixPreservesPendingPredecessorAndPrefix) {
+  CheckTerminalGraph(/*reject_host_call=*/true);
 }
 
 }  // namespace

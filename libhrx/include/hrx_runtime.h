@@ -458,8 +458,8 @@ HRX_API hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
                                        hrx_stream_t* out_stream);
 
 HRX_API void hrx_stream_retain(hrx_stream_t stream);
-// Final release flushes and joins this stream's work before releasing its
-// queue. Failures are reported through the configured device event sink.
+// Final release flushes and joins the last accepted stream point before
+// releasing its queue. Failures go to the configured device event sink.
 HRX_API void hrx_stream_release(hrx_stream_t stream);
 
 // Borrows the stream's immutable queue, or returns NULL for a NULL stream.
@@ -481,8 +481,10 @@ HRX_API hrx_status_t hrx_stream_wait(hrx_stream_t stream,
 
 HRX_API hrx_status_t hrx_stream_query(hrx_stream_t stream, bool* complete);
 
-// Submits and consumes the pending batch. A rejected submission
-// leaves the accepted timeline unchanged; callers may record a new batch.
+// Submits and consumes the pending batch. Queue rejection leaves the stream
+// reusable at its preceding point. If publication fails after acceptance,
+// the stream becomes terminal. Its last point still tracks device completion.
+// Blocking waits drain that point before returning the error.
 HRX_API hrx_status_t hrx_stream_flush(hrx_stream_t stream);
 
 // Borrows the stream-owned timeline for observation. Callers must not signal
@@ -1218,6 +1220,8 @@ HRX_API hrx_status_t hrx_graph_instantiate(hrx_graph_t graph, hrx_queue_t queue,
                                            uint32_t flags,
                                            hrx_graph_exec_t* out_exec);
 HRX_API void hrx_graph_exec_retain(hrx_graph_exec_t exec);
+// Final release joins work from a partially accepted launch that has no
+// stream completion point. Fully submitted launches retire on their streams.
 HRX_API void hrx_graph_exec_release(hrx_graph_exec_t exec);
 // Enqueues the graph after prior work on |stream|. Stream completion includes
 // every graph workstream. Replays of the same executable are ordered, including
@@ -1226,9 +1230,11 @@ HRX_API void hrx_graph_exec_release(hrx_graph_exec_t exec);
 // epoch, including an attached independent atomic-wait lane. A stream from a
 // different family is rejected before flushing pending work or submitting any
 // graph block.
-// Calls targeting one stream require external serialization. Failure submitting
-// graph blocks permanently fails the internal and stream timelines; neither may
-// be reused. Failure does not establish device retirement.
+// Calls targeting one stream require external serialization. Rejection before
+// the first block leaves the executable reusable. An error after acceptance
+// makes both the executable and stream terminal. A rejected final signal leaves
+// the preceding stream point intact. Keep application-owned resources alive
+// through final executable release and completion of the last stream point.
 HRX_API hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec,
                                            hrx_stream_t stream);
 // Replaces the graph used by subsequent launches of |exec|. The replacement

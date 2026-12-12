@@ -701,9 +701,9 @@ iree_status_t iree_hal_streaming_graph_instantiate(
     iree_hal_streaming_graph_instantiate_flags_t flags,
     iree_hal_streaming_graph_exec_t** out_exec);
 
-// Synchronization: none (reference counting).
 void iree_hal_streaming_graph_exec_retain(
     iree_hal_streaming_graph_exec_t* exec);
+// Final release joins an accepted prefix left without a launch signal.
 void iree_hal_streaming_graph_exec_release(
     iree_hal_streaming_graph_exec_t* exec);
 bool iree_hal_streaming_graph_exec_try_retain_live(

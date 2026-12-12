@@ -16,3 +16,15 @@ iree_status_t hrx_graph_block_allocate(iree_arena_allocator_t* arena,
   *out_block = block;
   return iree_ok_status();
 }
+
+iree_status_t hrx_graph_blocks_wait_prefix(const hrx_graph_block_list_t* blocks,
+                                           uint32_t count, uint64_t generation,
+                                           iree_async_wait_flags_t flags) {
+  iree_status_t status = iree_ok_status();
+  for (uint32_t i = 0; i < count; ++i) {
+    status = iree_status_join(
+        status, iree_hal_semaphore_wait(blocks->semaphores[i], generation,
+                                        iree_infinite_timeout(), flags));
+  }
+  return status;
+}

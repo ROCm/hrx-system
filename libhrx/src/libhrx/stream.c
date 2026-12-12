@@ -182,17 +182,14 @@ static void hrx_stream_submission_publish_locked(
   }
 }
 
-void hrx_stream_submission_publish_keep_lane_locked(
-    hrx_stream_t stream, const hrx_stream_submission_t* submission) {
-  hrx_stream_submission_publish_locked(stream, submission);
-}
-
-void hrx_stream_submission_publish(hrx_stream_t stream,
-                                   const hrx_stream_submission_t* submission) {
-  hrx_stream_submission_publish_locked(stream, submission);
-  if (submission->lane) {
-    hrx_stream_lane_unlock(submission->lane);
+static iree_status_t hrx_stream_submission_flush_queues(
+    const hrx_stream_submission_t* submission,
+    iree_hal_queue_t* auxiliary_queue) {
+  if (auxiliary_queue && auxiliary_queue != submission->queue) {
+    iree_status_t status = iree_hal_queue_flush(auxiliary_queue);
+    return iree_status_join(status, iree_hal_queue_flush(submission->queue));
   }
+  return iree_hal_queue_flush(submission->queue);
 }
 
 iree_status_t hrx_stream_submission_publish_and_flush(
@@ -205,17 +202,15 @@ iree_status_t hrx_stream_submission_publish_and_flush_queues(
     hrx_stream_t stream, const hrx_stream_submission_t* submission,
     iree_hal_queue_t* auxiliary_queue) {
   hrx_stream_submission_publish_locked(stream, submission);
-  iree_status_t status = iree_ok_status();
-  if (auxiliary_queue && auxiliary_queue != submission->queue) {
-    status = iree_hal_queue_flush(auxiliary_queue);
+  iree_status_t status =
+      hrx_stream_submission_flush_queues(submission, auxiliary_queue);
+  if (!iree_status_is_ok(status)) {
+    // Only the queue can retire its accepted work. Preserve the signal and
+    // the lane reservation until that point is observed.
+    stream->terminal_status = iree_status_clone(status);
   }
-  status = iree_status_join(status, iree_hal_queue_flush(submission->queue));
-  if (iree_status_is_ok(status)) {
-    if (submission->lane) {
-      hrx_stream_lane_unlock(submission->lane);
-    }
-  } else {
-    hrx_stream_submission_fail_after_publish(stream, submission, status);
+  if (submission->lane) {
+    hrx_stream_lane_unlock(submission->lane);
   }
   return status;
 }
@@ -233,23 +228,18 @@ void hrx_stream_submission_reject(hrx_stream_t stream,
   }
 }
 
-void hrx_stream_submission_fail_after_publish(
+iree_status_t hrx_stream_submission_abort(
     hrx_stream_t stream, const hrx_stream_submission_t* submission,
-    const iree_status_t status) {
-  if (iree_status_is_ok(stream->terminal_status)) {
-    stream->terminal_status = iree_status_clone(status);
-  }
-  iree_hal_semaphore_fail(submission->timeline, iree_status_clone(status));
+    iree_hal_queue_t* auxiliary_queue, iree_status_t status) {
+  // The prefix may still depend on the preceding stream point. Failing
+  // the timeline would invalidate that point and all its other observers.
+  status = iree_status_join(
+      status, hrx_stream_submission_flush_queues(submission, auxiliary_queue));
+  stream->terminal_status = iree_status_clone(status);
   if (submission->lane) {
     hrx_stream_lane_fail_locked(stream, submission->lane);
   }
-}
-
-void hrx_stream_submission_fail(hrx_stream_t stream,
-                                const hrx_stream_submission_t* submission,
-                                const iree_status_t status) {
-  hrx_stream_submission_publish_locked(stream, submission);
-  hrx_stream_submission_fail_after_publish(stream, submission, status);
+  return status;
 }
 
 void hrx_stream_observe_wait_result_at(hrx_stream_t stream,
@@ -341,10 +331,9 @@ void hrx_stream_release(hrx_stream_t stream) {
     return;
   }
   if (iree_atomic_ref_count_dec(&stream->ref_count) == 1) {
-    iree_status_t status = iree_ok_status();
-    if (stream->pending_cb || stream->pending_full_barrier) {
-      status = hrx_status_to_iree(hrx_stream_flush(stream));
-    }
+    iree_status_t status = hrx_status_to_iree(hrx_stream_flush(stream));
+    // A terminal stream may have rejected the flush before sealing its batch.
+    iree_hal_command_buffer_release(stream->pending_cb);
     if (stream->timepoint > 0) {
       status =
           iree_status_join(status, hrx_status_to_iree(hrx_semaphore_wait(
@@ -446,10 +435,6 @@ static iree_status_t hrx_stream_flush_pending(
     return status;
   }
 
-  // Queue acceptance owns the signal and therefore publishes the canonical
-  // point before the native flush. A later flush failure is ambiguous
-  // execution: fail the accepted point instead of rolling it back or relying
-  // on backend-local deferred publication.
   return hrx_stream_submission_publish_and_flush(stream, &submission);
 }
 
@@ -467,7 +452,10 @@ iree_status_t hrx_stream_host_operation_prepare(
   };
   // The calling host has accepted responsibility for resolving this point.
   // Publish before it blocks so later stream operations can wait behind it.
-  hrx_stream_submission_publish(stream, &submission);
+  hrx_stream_submission_publish_locked(stream, &submission);
+  if (submission.lane) {
+    hrx_stream_lane_unlock(submission.lane);
+  }
   return iree_ok_status();
 }
 
@@ -480,7 +468,8 @@ iree_status_t hrx_stream_host_operation_finish(
                                   /*frontier=*/NULL);
   }
   if (!iree_status_is_ok(status)) {
-    hrx_stream_fail(stream, status);
+    iree_hal_semaphore_fail(operation->timeline, iree_status_clone(status));
+    hrx_stream_lane_destroy_on_failed_observation(stream, status);
   }
   return status;
 }
@@ -507,7 +496,7 @@ iree_status_t hrx_stream_flush_pending_with_locked_lane(
           : hrx_stream_submit_barrier(stream, submission.queue, waits, signals,
                                       /*terminal=*/NULL);
   if (iree_status_is_ok(status)) {
-    hrx_stream_submission_publish_keep_lane_locked(stream, &submission);
+    hrx_stream_submission_publish_locked(stream, &submission);
   }
   return status;
 }
@@ -524,28 +513,8 @@ hrx_status_t hrx_stream_flush(hrx_stream_t stream) {
                                   stream, /*terminal=*/NULL)));
 }
 
-hrx_status_t hrx_stream_synchronize(hrx_stream_t stream,
-                                    hrx_wait_flags_t flags) {
-  HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_synchronize");
-  if (!stream) {
-    HRX_RETURN_AND_END_ZONE(
-        z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "stream is NULL"));
-  }
-  if (flags & ~(HRX_WAIT_FLAG_YIELD | HRX_WAIT_FLAG_ACTIVE)) {
-    HRX_RETURN_AND_END_ZONE(
-        z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "invalid wait flags"));
-  }
-
-  // Flush any pending work first.
-  hrx_status_t status = hrx_stream_flush(stream);
-  if (!hrx_status_is_ok(status)) {
-    HRX_RETURN_AND_END_ZONE(z0, status);
-  }
-
-  HRX_RETURN_AND_END_ZONE(z0, hrx_stream_wait(stream, flags));
-}
-
-hrx_status_t hrx_stream_wait(hrx_stream_t stream, hrx_wait_flags_t flags) {
+static hrx_status_t hrx_stream_wait_impl(hrx_stream_t stream,
+                                         hrx_wait_flags_t flags, bool flush) {
   HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_wait");
   if (!stream) {
     HRX_RETURN_AND_END_ZONE(
@@ -555,16 +524,29 @@ hrx_status_t hrx_stream_wait(hrx_stream_t stream, hrx_wait_flags_t flags) {
     HRX_RETURN_AND_END_ZONE(
         z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "invalid wait flags"));
   }
+  // Even a failed flush may have advanced the stream. Drain the accepted
+  // point before returning the error from a blocking API.
+  iree_status_t status = flush ? hrx_stream_flush_pending(stream, NULL)
+                               : iree_status_clone(stream->terminal_status);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, stream->timepoint);
-  iree_status_t status = iree_ok_status();
   if (stream->timepoint != 0) {
-    status = hrx_status_to_iree(hrx_semaphore_wait(
+    iree_status_t wait_status = hrx_status_to_iree(hrx_semaphore_wait(
         stream->semaphore, stream->timepoint, UINT64_MAX, flags));
+    hrx_stream_observe_wait_result(stream, wait_status);
+    status = iree_status_join(status, wait_status);
   }
-  hrx_stream_observe_wait_result(stream, status);
   status = iree_status_join(status,
                             hrx_runtime_profile_flush(stream->queue->device));
   HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+}
+
+hrx_status_t hrx_stream_synchronize(hrx_stream_t stream,
+                                    hrx_wait_flags_t flags) {
+  return hrx_stream_wait_impl(stream, flags, /*flush=*/true);
+}
+
+hrx_status_t hrx_stream_wait(hrx_stream_t stream, hrx_wait_flags_t flags) {
+  return hrx_stream_wait_impl(stream, flags, /*flush=*/false);
 }
 
 hrx_status_t hrx_stream_query(hrx_stream_t stream, bool* complete) {
@@ -572,21 +554,22 @@ hrx_status_t hrx_stream_query(hrx_stream_t stream, bool* complete) {
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
                            "stream or complete is NULL");
   }
-  if (stream->timepoint == 0) {
-    *complete = true;
-    return hrx_ok_status();
-  }
   uint64_t current = 0;
-  iree_status_t status =
-      iree_hal_semaphore_query(stream->semaphore->hal_semaphore, &current);
-  if (!iree_status_is_ok(status)) {
-    hrx_stream_lane_destroy_on_failed_observation(stream, status);
-    return hrx_status_from_iree(status);
+  if (stream->timepoint != 0) {
+    iree_status_t status =
+        iree_hal_semaphore_query(stream->semaphore->hal_semaphore, &current);
+    if (!iree_status_is_ok(status)) {
+      hrx_stream_lane_destroy_on_failed_observation(stream, status);
+      return hrx_status_from_iree(status);
+    }
+    if (current >= stream->timepoint) {
+      hrx_stream_lane_offer_completed(stream);
+    }
   }
-  *complete = (current >= stream->timepoint);
-  if (*complete) {
-    hrx_stream_lane_offer_completed(stream);
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return hrx_status_from_iree(iree_status_clone(stream->terminal_status));
   }
+  *complete = current >= stream->timepoint;
   return hrx_ok_status();
 }
 
@@ -969,15 +952,6 @@ iree_status_t hrx_stream_wait_on_native_many_in_place(
   return hrx_stream_submit_native_waits_in_place(stream, points, point_capacity,
                                                  requires_independent_lane,
                                                  external_count);
-}
-
-void hrx_stream_fail(hrx_stream_t stream, const iree_status_t status) {
-  if (iree_status_is_ok(stream->terminal_status)) {
-    stream->terminal_status = iree_status_clone(status);
-  }
-  iree_hal_semaphore_fail(stream->semaphore->hal_semaphore,
-                          iree_status_clone(status));
-  hrx_stream_lane_destroy_on_failed_observation(stream, status);
 }
 
 iree_status_t hrx_stream_queue_host_call(hrx_stream_t stream,

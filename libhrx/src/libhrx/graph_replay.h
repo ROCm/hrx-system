@@ -62,6 +62,12 @@ iree_status_t hrx_graph_block_allocate(iree_arena_allocator_t* arena,
                                        iree_host_size_t payload_size,
                                        hrx_graph_block_t** out_block);
 
+// Joins every accepted nonfinal block when the launch has no final signal.
+// A failed wait on one branch cannot establish retirement of its peers.
+iree_status_t hrx_graph_blocks_wait_prefix(const hrx_graph_block_list_t* blocks,
+                                           uint32_t count, uint64_t generation,
+                                           iree_async_wait_flags_t flags);
+
 // Header and inline payload share storage and lifetime. Callers serialize
 // mutations with recording publication and consume the compiled type directly.
 static inline hrx_graph_barrier_block_t* hrx_graph_block_barrier(

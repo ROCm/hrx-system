@@ -54,8 +54,8 @@ iree_status_t hrx_queue_transfer_native_and_wait(
 // batch. The HAL captures accepted descriptors before returning. On return,
 // |out_accepted| distinguishes rejection from a later queue-flush failure so
 // borrowed host storage can remain live until independent completion. A
-// post-accept flush failure waits for the exact canonical point using
-// |failure_wait_flags| before making the stream terminal.
+// post-accept flush failure makes the stream terminal and waits for the exact
+// canonical point using |failure_wait_flags| before returning.
 iree_status_t hrx_stream_transfer_native(
     hrx_stream_t stream, hrx_queue_t alternate_queue,
     iree_host_size_t operation_count,

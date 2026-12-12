@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 // Compiled state installed as one unit. Accepted queue operations retain their
-// own command buffers and semaphore lists, so retiring this CPU recording never
+// own command buffers and semaphore lists, so replacing the recording never
 // waits for device completion. Pools, allocation epochs, and application
 // callback data remain owned by the caller.
 typedef struct hrx_graph_recording_t {
@@ -38,6 +38,8 @@ typedef struct hrx_graph_recording_t {
 typedef struct hrx_graph_exec_s {
   // References to this executable and its installed recording.
   iree_atomic_ref_count_t ref_count;
+  // Fully accepted blocks to retire if the last launch rejected its suffix.
+  uint32_t accepted_prefix_count;
   // Recording family borrowed from the device retained by |recording.graph|.
   const iree_hal_queue_family_t* queue_family;
   // Instantiation flags supplied by the application.

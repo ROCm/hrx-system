@@ -591,22 +591,25 @@ TEST_F(GraphOrderingTest, RejectedEmptyCrossStreamJoinPreservesBothTails) {
   VerifyContents(1);
 }
 
-TEST_F(GraphOrderingTest, RejectedSuffixFailsReservedCompletion) {
+TEST_F(GraphOrderingTest, RejectedJoinDrainsBothAcceptedBranchesAtRelease) {
   AddFills(17);
   Instantiate();
-  queue_.reject_at = 1;
+  const uint64_t predecessor = streams_[0]->timepoint;
+  queue_.reject_at = 2;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
       hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[0])));
-  ASSERT_EQ(queue_.submissions.size(), 1u);
+  ASSERT_EQ(queue_.submissions.size(), 2u);
+  EXPECT_EQ(streams_[0]->timepoint, predecessor);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         hrx_status_to_iree(hrx_stream_synchronize(
                             streams_[0], HRX_WAIT_FLAG_NONE)));
-  uint64_t value = 0;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      iree_hal_semaphore_query(queue_.submissions[0]->signals.semaphores[0],
-                               &value));
+  for (const auto& submission : queue_.submissions) {
+    uint64_t value = 0;
+    IREE_EXPECT_OK(
+        iree_hal_semaphore_query(submission->signals.semaphores[0], &value));
+    EXPECT_LT(value, submission->signals.payload_values[0]);
+  }
   const uint64_t healthy_stream_position = streams_[1]->timepoint;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -614,11 +617,12 @@ TEST_F(GraphOrderingTest, RejectedSuffixFailsReservedCompletion) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
       hrx_status_to_iree(hrx_graph_exec_update(exec_, graph_)));
-  EXPECT_EQ(queue_.submissions.size(), 1u);
+  EXPECT_EQ(queue_.submissions.size(), 2u);
   EXPECT_EQ(streams_[1]->timepoint, healthy_stream_position);
-  // The dependency rejected this launch before any captured operation was
-  // forwarded. No device retirement claim is made from the failed semaphore.
-  queue_.submissions.clear();
+  SubmitReverse();
+  hrx_graph_exec_release(exec_);
+  exec_ = nullptr;
+  VerifyContents(17);
 }
 
 class GraphStreamWaitTest : public GraphOrderingTest,

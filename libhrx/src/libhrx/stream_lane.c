@@ -262,7 +262,9 @@ static hrx_stream_lane_t* hrx_stream_lane_transfer_completed(
   for (hrx_stream_lane_t* lane = head; lane; lane = lane->next) {
     iree_slim_mutex_lock(&lane->mutex);
     hrx_stream_t owner = lane->owner;
-    if (lane->state != HRX_STREAM_LANE_STATE_ATTACHED || !owner) {
+    if (lane->state != HRX_STREAM_LANE_STATE_ATTACHED ||
+        !iree_status_is_ok(owner->terminal_status)) {
+      // A terminal owner will dispose of its lane after exact retirement.
       iree_slim_mutex_unlock(&lane->mutex);
       continue;
     }
@@ -421,16 +423,21 @@ void hrx_stream_lane_offer_completed(hrx_stream_t stream) {
   if (!lane) {
     return;
   }
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    hrx_stream_lane_fail_locked(stream, lane);
+    return;
+  }
   iree_atomic_store(&stream->lane, (intptr_t)NULL, iree_memory_order_release);
   hrx_stream_lane_offer_locked(lane);
 }
 
 void hrx_stream_lane_destroy_on_failed_observation(hrx_stream_t stream,
                                                    const iree_status_t status) {
+  // Pressure scans read the owner's disposition under the lane lock.
+  hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream);
   if (iree_status_is_ok(stream->terminal_status)) {
     stream->terminal_status = iree_status_clone(status);
   }
-  hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream);
   if (lane) {
     hrx_stream_lane_fail_locked(stream, lane);
   }
