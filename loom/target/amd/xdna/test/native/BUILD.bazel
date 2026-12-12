@@ -165,6 +165,7 @@ loom_test(
         )],
     )
     for name in [
+        "dma_columns",
         "matrix_partition",
         "streamed_pairs",
     ]

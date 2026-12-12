@@ -16,6 +16,7 @@
 #include "loom/ir/ir.h"
 #include "loom/ops/combining.h"
 #include "loom/target/arch/amd/xdna/aie2p/program_source.h"
+#include "loom/target/arch/amd/xdna/array/binding.h"
 #include "loom/target/arch/amd/xdna/array/facts.h"
 #include "loom/target/arch/amd/xdna/array/route.h"
 
@@ -392,20 +393,6 @@ typedef struct loom_aie2p_array_completion_route_t {
   uint8_t rule_slot;
 } loom_aie2p_array_completion_route_t;
 
-enum {
-  // Memory-tile DMA exposes four dimensions; compute and shim DMA expose three.
-  LOOM_AIE2P_ARRAY_BINDING_DMA_DIMENSION_CAPACITY = 4,
-};
-
-// One innermost-first DMA address dimension.
-typedef struct loom_aie2p_array_binding_dma_dimension_t {
-  // Actual address-generation step in family-native address units.
-  uint32_t step_size;
-  // Actual number of addresses visited before the next dimension advances, or
-  // zero for the outermost dimension.
-  uint32_t wrap;
-} loom_aie2p_array_binding_dma_dimension_t;
-
 // Runtime patch record connecting an ABI binding to one shim DMA program.
 typedef struct loom_aie2p_array_binding_plan_t {
   // Index of the logical binding represented by this patch.
@@ -420,20 +407,8 @@ typedef struct loom_aie2p_array_binding_plan_t {
   uint32_t partition_lane_count;
   // Exact completion route row, or UINT32_MAX for an ingress binding.
   uint32_t completion_route_index;
-  // Byte offset added to the runtime binding base address.
-  uint64_t binding_byte_offset;
-  // Physical byte span reachable from binding_byte_offset. Transfer planning
-  // proves that the offset plus this span fits the shim DMA address space.
-  uint64_t binding_span_byte_length;
-  // Number of bytes transferred by each shim DMA task execution.
-  uint32_t transfer_byte_length;
-  // Actual number of executions requested by the queued shim DMA task.
-  uint16_t task_repeat_count;
-  // Number of populated multidimensional address-generator rows.
-  uint8_t dma_dimension_count;
-  // Innermost-first multidimensional address-generator rows.
-  loom_aie2p_array_binding_dma_dimension_t
-      dma_dimensions[LOOM_AIE2P_ARRAY_BINDING_DMA_DIMENSION_CAPACITY];
+  // Selected DMA geometry and reachable binding range.
+  loom_xdna_array_binding_transfer_t transfer;
 } loom_aie2p_array_binding_plan_t;
 
 // Complete arena-owned logical topology and deterministic NPU2 physical plan.

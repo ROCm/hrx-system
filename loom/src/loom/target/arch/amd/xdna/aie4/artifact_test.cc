@@ -296,6 +296,49 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   }
 }
 
+// A full compute tile needs a second descriptor for its last word. That
+// word is at the end of the fourth address axis, far beyond the payload size.
+TEST_F(ControllerTest, SplitsTheLastWordOfAStridedBinding) {
+  const std::string source = std::string(kTarget) + R"(@move() asm {
+  dma.store 0, 64, 0, 2, 0, 131072 {word_d0_wrap = 16, word_d1_step = 32, word_d1_wrap = 4, word_d2_step = 512, word_d2_wrap = 8, word_d3_step = 4194303}
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  const auto& entry = tables->entries[0];
+  ASSERT_EQ(entry.binding_count, 1u);
+  ASSERT_EQ(entry.dynamic_relocation_count, 2u);
+  const uint64_t span = 4u * (63u * 4194303 + 7 * 512 + 3 * 32 + 16);
+  EXPECT_EQ(tables->bindings[entry.first_binding].minimum_byte_length,
+            64 + span);
+  std::vector<uint8_t> bytes(tables->allocations[0].byte_length);
+  IREE_ASSERT_OK(
+      iree_hal_amd_xdna_image_load_allocation(image_, 0, bytes.data()));
+  for (size_t i = 0; i < 2; ++i) {
+    const auto& field = tables->relocations[entry.first_dynamic_relocation + i];
+    EXPECT_EQ(field.addend, static_cast<int64_t>(i ? 64 + span - 4 : 64));
+    EXPECT_EQ(field.maximum_value, (UINT64_C(1) << 57) - (i ? 4 : span));
+    ASSERT_LE(field.byte_offset + 36, bytes.size());
+    const auto* bd = bytes.data() + field.byte_offset;
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 8), i ? 1u : 32767u);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 12),
+              (3u << 24) | (i ? 0u : (4u << 12) | 8u));
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 16), i ? 0u : 16u << 19);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 20), i ? 0u : 32u);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 24), i ? 0u : 512u);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 32), i ? 0u : 4194303u << 10);
+  }
+}
+
 // Each four runs start as a pair and two sequential singles. All programs
 // in the pair must be loaded before the first enable and both enabled before
 // either DONE poll. The byte oracle includes delay slots and fetch padding.
@@ -798,6 +841,15 @@ TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
            "dma.load 0, 0, 3, 2, 0, 4",
            "dma.store 0, 0, 1, 5, 131068, 8",
            "dma.load 1, 0, 0, 2, 0, 4",
+           "dma.load 0, 0, 0, 2, 0, 16 {word_d0_wrap = 1}",
+           "dma.load 0, 0, 0, 2, 0, 16 {word_d1_wrap = 1, word_d2_step = 2}",
+           "dma.load 0, 0, 0, 2, 0, 16 {word_d0_wrap = 3, word_d1_step = 8}",
+           "dma.load 0, 0, 0, 2, 0, 16 {word_d0_wrap = 1, word_d1_step = "
+           "4194304}",
+           "dma.load 0, 0, 0, 2, 0, 32768 {word_d0_wrap = 4096, word_d1_step = "
+           "8192}",
+           "dma.store 0, 144115188075855860, 0, 2, 0, 8 {word_d0_wrap = 1, "
+           "word_d1_step = 3}",
            "dma.group 0",
            "dma.group 4294967295\ndma.load 0, 0, 0, 1, 0, 4",
            "dma.group 2\ndma.store 0, 0, 0, 1, 0, 4\nprogram.run @tile, 0, 2",

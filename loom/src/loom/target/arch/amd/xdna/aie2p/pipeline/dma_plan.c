@@ -6,7 +6,7 @@
 
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/dma_plan.h"
 
-#include "loom/target/arch/amd/xdna/aie2p/array/binding.h"
+#include "loom/target/arch/amd/xdna/array/binding.h"
 
 const loom_aie2p_native_memory_layout_t loom_aie2p_compute_memory = {
     .descriptor_base =
@@ -258,14 +258,14 @@ bool loom_aie2p_native_encode_descriptor(
     const loom_storage_geometry_t* geometry, const loom_xdna_dma_facts_t* dma,
     uint32_t record_bytes, uint32_t record_count, loom_xdna_tile_kind_t kind,
     uint32_t* words, iree_string_view_t* reason) {
-  loom_aie2p_array_binding_plan_t layout = {0};
-  if (!loom_aie2p_array_resolve_binding_transfer(
+  loom_xdna_array_binding_transfer_t layout = {0};
+  if (!loom_xdna_array_resolve_binding_transfer(
           geometry, geometry->rank, family, 0, false, 0, record_bytes,
           record_count, dma, &layout, reason)) {
     return false;
   }
-  loom_aie2p_native_encode_linear_descriptor(
-      dma, kind, layout.transfer_byte_length, words);
+  loom_aie2p_native_encode_linear_descriptor(dma, kind, layout.byte_length,
+                                             words);
   if (kind == LOOM_XDNA_TILE_KIND_SHIM_NOC) {
     const loom_xdna_register_field_id_t step[] = {
         LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD3_D0_STEP_SIZE,
@@ -274,12 +274,12 @@ bool loom_aie2p_native_encode_descriptor(
     const loom_xdna_register_field_id_t wrap[] = {
         LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD3_D0_WRAP,
         LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD4_D1_WRAP};
-    for (uint8_t i = 0; i < layout.dma_dimension_count; ++i) {
+    for (uint8_t i = 0; i < layout.dimension_count; ++i) {
       words[3 + i] |= loom_xdna_register_field_encode(
-          step[i], layout.dma_dimensions[i].step_size - 1);
-      if (i + 1 < layout.dma_dimension_count) {
-        words[3 + i] |= loom_xdna_register_field_encode(
-            wrap[i], layout.dma_dimensions[i].wrap);
+          step[i], layout.dimensions[i].step_size - 1);
+      if (i + 1 < layout.dimension_count) {
+        words[3 + i] |=
+            loom_xdna_register_field_encode(wrap[i], layout.dimensions[i].wrap);
       }
     }
   } else if (kind == LOOM_XDNA_TILE_KIND_MEMORY) {
@@ -292,12 +292,12 @@ bool loom_aie2p_native_encode_descriptor(
         LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_BD_WORD2_D0_WRAP,
         LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_BD_WORD3_D1_WRAP,
         LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_BD_WORD4_D2_WRAP};
-    for (uint8_t i = 0; i < layout.dma_dimension_count; ++i) {
+    for (uint8_t i = 0; i < layout.dimension_count; ++i) {
       words[2 + i] |= loom_xdna_register_field_encode(
-          step[i], layout.dma_dimensions[i].step_size - 1);
-      if (i + 1 < layout.dma_dimension_count) {
-        words[2 + i] |= loom_xdna_register_field_encode(
-            wrap[i], layout.dma_dimensions[i].wrap);
+          step[i], layout.dimensions[i].step_size - 1);
+      if (i + 1 < layout.dimension_count) {
+        words[2 + i] |=
+            loom_xdna_register_field_encode(wrap[i], layout.dimensions[i].wrap);
       }
     }
   } else {
@@ -308,12 +308,12 @@ bool loom_aie2p_native_encode_descriptor(
     const loom_xdna_register_field_id_t wrap[] = {
         LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_DMA_BD_WORD3_D0_WRAP,
         LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_DMA_BD_WORD3_D1_WRAP};
-    for (uint8_t i = 0; i < layout.dma_dimension_count; ++i) {
+    for (uint8_t i = 0; i < layout.dimension_count; ++i) {
       words[i < 2 ? 2 : 3] |= loom_xdna_register_field_encode(
-          step[i], layout.dma_dimensions[i].step_size - 1);
-      if (i + 1 < layout.dma_dimension_count) {
-        words[3] |= loom_xdna_register_field_encode(
-            wrap[i], layout.dma_dimensions[i].wrap);
+          step[i], layout.dimensions[i].step_size - 1);
+      if (i + 1 < layout.dimension_count) {
+        words[3] |=
+            loom_xdna_register_field_encode(wrap[i], layout.dimensions[i].wrap);
       }
     }
   }

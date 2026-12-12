@@ -22,6 +22,30 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "binding",
+    srcs = ["binding.c"],
+    hdrs = ["binding.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":facts",
+        "//loom/src/loom/analysis:storage_geometry",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "binding_test",
+    srcs = ["binding_test.cc"],
+    deps = [
+        ":binding",
+        ":facts",
+        "//loom/src/loom/analysis:storage_geometry",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "registers",
     srcs = ["registers.c"],
     hdrs = ["registers.h"],

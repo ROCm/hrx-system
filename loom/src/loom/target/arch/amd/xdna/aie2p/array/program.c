@@ -600,7 +600,7 @@ static const loom_xdna_register_field_id_t
 };
 
 static_assert(IREE_ARRAYSIZE(loom_aie2p_program_shim_dma_step_fields) <=
-                  LOOM_AIE2P_ARRAY_BINDING_DMA_DIMENSION_CAPACITY,
+                  LOOM_XDNA_DMA_DIMENSION_CAPACITY,
               "retained dimensions must fit every shim DMA step field");
 static_assert(IREE_ARRAYSIZE(loom_aie2p_program_shim_dma_wrap_fields) + 1u ==
                   IREE_ARRAYSIZE(loom_aie2p_program_shim_dma_step_fields),
@@ -760,15 +760,15 @@ static void loom_aie2p_program_build_shim_dma_descriptor(
       LOOM_AIE2P_SHIM_DMA_BUFFER_DESCRIPTOR_WORD_COUNT);
   memset(words, 0,
          LOOM_AIE2P_SHIM_DMA_BUFFER_DESCRIPTOR_WORD_COUNT * sizeof(*words));
-  const uint32_t encoded_length = binding_plan->transfer_byte_length /
+  const uint32_t encoded_length = binding_plan->transfer.byte_length /
                                       tile->dma.transfer_length_granularity -
                                   tile->dma.transfer_length_offset;
   loom_aie2p_program_encode_admitted_field(
       LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD0_BUFFER_LENGTH,
       encoded_length, &words[0]);
-  for (uint8_t i = 0; i < binding_plan->dma_dimension_count; ++i) {
-    const loom_aie2p_array_binding_dma_dimension_t* dimension =
-        &binding_plan->dma_dimensions[i];
+  for (uint8_t i = 0; i < binding_plan->transfer.dimension_count; ++i) {
+    const loom_xdna_dma_dimension_t* dimension =
+        &binding_plan->transfer.dimensions[i];
     const uint8_t word_index = i + 3u;
     loom_aie2p_program_encode_admitted_field(
         loom_aie2p_program_shim_dma_step_fields[i], dimension->step_size - 1u,
@@ -792,8 +792,8 @@ static void loom_aie2p_program_build_shim_dma_descriptor(
       builder->plan->bindings[binding_plan->binding_index].ordinal;
   loom_aie2p_program_append_relocation(
       builder, target_record_index, binding_ordinal,
-      (int64_t)binding_plan->binding_byte_offset,
-      binding_plan->binding_span_byte_length, &tile->dma);
+      (int64_t)binding_plan->transfer.byte_offset,
+      binding_plan->transfer.span_byte_length, &tile->dma);
 }
 
 static void loom_aie2p_program_build_shim_dma_queue(
@@ -826,7 +826,7 @@ static void loom_aie2p_program_build_shim_dma_queue(
       start_field, dma->buffer_descriptor_start);
   queue_value |= loom_xdna_register_field_encode(
       loom_aie2p_program_shim_dma_queue_repeat_field(dma->direction),
-      binding_plan->task_repeat_count - 1u);
+      binding_plan->transfer.task_repeat_count - 1u);
   if (issues_completion) {
     queue_value |= loom_xdna_register_field_encode(
         loom_aie2p_program_shim_dma_queue_token_field(dma->direction), 1);

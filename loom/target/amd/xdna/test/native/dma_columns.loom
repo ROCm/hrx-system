@@ -1,0 +1,106 @@
+// Gather panels from padded input rows. Each worker returns four strips
+// into its own columns of a shared row-major destination.
+func.def inline @slots(%memory: pool) -> (channel<tile<4x8xi16>>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 128 : offset
+  %capacity = index.constant 2 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(64) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<2x4x8xi16>
+  %records = channel.bind<fifo> %slots, %capacity : view<2x4x8xi16>, index -> channel<tile<4x8xi16>>
+  func.return %records : channel<tile<4x8xi16>>
+}
+
+pipeline.def<kernel> @columns(%tile: index, %first: index) run(%input: buffer, %output: buffer) {
+  %memory = pipeline.memory<workgroup>[0, %tile] : pool
+  %inputs = func.call @slots(%memory) : (pool) -> (channel<tile<4x8xi16>>)
+  %outputs = func.call @slots(%memory) : (pool) -> (channel<tile<4x8xi16>>)
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  pipeline.strand workers([0, %tile], [1, 1], [1, 1]) {
+    %panel_bytes = index.constant 128 : index
+    scf.for %i = [%c0 to %c4 step %c1] {
+      %panel = index.add %first, %i : index
+      %position = index.mul %panel, %panel_bytes : index
+      %offset = index.cast %position : index to offset
+      %source = buffer.view %input[%offset] : buffer -> view<4x8xi16, #encoding.layout.strided<strides=[16, 1]>>
+      %write, %slot = channel.reserve %inputs : channel<tile<4x8xi16>> -> (write<tile<4x8xi16>>, view<4x8xi16>)
+      %get = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4x8xi16, #encoding.layout.strided<strides=[16, 1]>> to view<4x8xi16> -> kernel.async.token
+      %reads = kernel.async.group %get : kernel.async.token -> kernel.async.group
+      kernel.async.wait %reads {newer_groups = 0} : kernel.async.group
+      channel.publish %write : write<tile<4x8xi16>>
+    }
+  }
+  pipeline.strand workers([0, %tile], [1, 1], [1, 1]) {
+    scf.for %i = [%c0 to %c4 step %c1] {
+      %read, %source = channel.acquire %inputs : channel<tile<4x8xi16>> -> (read<tile<4x8xi16>>, view<4x8xi16>)
+      %words = view.bitcast %source : view<4x8xi16> -> view<32xi16>
+      %data = vector.load %words[0] : view<32xi16> -> vector<32xi16>
+      channel.release %read : read<tile<4x8xi16>>
+      %write, %destination = channel.reserve %outputs : channel<tile<4x8xi16>> -> (write<tile<4x8xi16>>, view<4x8xi16>)
+      %result = view.bitcast %destination : view<4x8xi16> -> view<32xi16>
+      vector.store %data, %result[0] : vector<32xi16>, view<32xi16>
+      channel.publish %write : write<tile<4x8xi16>>
+    }
+  }
+  // The neighboring core can retire a written record when required.
+  pipeline.strand workers([1, %tile], [1, 1], [1, 1]) {
+    %strip_bytes = index.constant 16 : index
+    scf.for %i = [%c0 to %c4 step %c1] {
+      %strip = index.add %first, %i : index
+      %position = index.mul %strip, %strip_bytes : index
+      %offset = index.cast %position : index to offset
+      %destination = buffer.view %output[%offset] : buffer -> view<4x8xi16, #encoding.layout.strided<strides=[68, 1]>>
+      %read, %slot = channel.acquire %outputs : channel<tile<4x8xi16>> -> (read<tile<4x8xi16>>, view<4x8xi16>)
+      %put = kernel.async.copy %slot to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<4x8xi16> to view<4x8xi16, #encoding.layout.strided<strides=[68, 1]>> -> kernel.async.token
+      %writes = kernel.async.group %put : kernel.async.token -> kernel.async.group
+      kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
+      channel.release %read : read<tile<4x8xi16>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain @join() run(%source: buffer, %destination: buffer) {
+  %x, %y = buffer.assume.noalias %source, %destination : buffer, buffer
+  %input, %output = buffer.assume.alignment %x, %y {minimum_alignment = 64} : buffer, buffer
+  %c0 = index.constant 0 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  pipeline.compose @columns[%c2, %c0](%input, %output) : [index, index](buffer, buffer)
+  pipeline.compose @columns[%c3, %c4](%input, %output) : [index, index](buffer, buffer)
+}
+
+func.def @reference(%source: buffer, %destination: buffer) {
+  %origin = index.constant 0 : offset
+  %input = buffer.view %source[%origin] : buffer -> view<8x4x16xi16>
+  %output = buffer.view %destination[%origin] : buffer -> view<4x68xi16>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  scf.for %row = [%c0 to %c4 step %c1] {
+    scf.for %strip = [%c0 to %c8 step %c1] {
+      %base = index.mul %strip, %c8 : index
+      scf.for %lane = [%c0 to %c8 step %c1] {
+        %column = index.add %base, %lane : index
+        %value = view.load %input[%strip, %row, %lane] : view<8x4x16xi16> -> i16
+        view.store %value, %output[%row, %column] : i16, view<4x68xi16>
+      }
+    }
+  }
+  func.return
+}
+
+check.scenario @row_major {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-32767 to 32767) : tensor<512xi16>
+    %output = check.generate.fill value(-32768) : tensor<272xi16>
+    check.compare<@join, @reference>(%input, %output) : (tensor<512xi16>, tensor<272xi16>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<512xi16>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<272xi16>
+    }
+  }
+  check.return
+}

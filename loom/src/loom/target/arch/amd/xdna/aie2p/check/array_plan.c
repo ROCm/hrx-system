@@ -426,18 +426,18 @@ static iree_status_t loom_aie2p_array_plan_check_format(
         dma->coordinate.column, dma->coordinate.row,
         loom_aie2p_array_plan_check_dma_direction_name(dma->direction),
         dma->dma_channel, binding->partition_lane,
-        binding->partition_lane_count, binding->binding_byte_offset,
-        binding->binding_span_byte_length, binding->transfer_byte_length,
-        binding->task_repeat_count));
+        binding->partition_lane_count, binding->transfer.byte_offset,
+        binding->transfer.span_byte_length, binding->transfer.byte_length,
+        binding->transfer.task_repeat_count));
     if (binding->completion_route_index != UINT32_MAX) {
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
           builder, " completion-route=%" PRIu32,
           binding->completion_route_index));
     }
     IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(builder, "\n"));
-    for (uint8_t j = 0; j < binding->dma_dimension_count; ++j) {
-      const loom_aie2p_array_binding_dma_dimension_t* dimension =
-          &binding->dma_dimensions[j];
+    for (uint8_t j = 0; j < binding->transfer.dimension_count; ++j) {
+      const loom_xdna_dma_dimension_t* dimension =
+          &binding->transfer.dimensions[j];
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
           builder,
           "binding-dimension channel=%" PRIu32 " index=%u step=%" PRIu32

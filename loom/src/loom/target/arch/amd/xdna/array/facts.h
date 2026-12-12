@@ -139,6 +139,10 @@ typedef enum loom_xdna_dma_feature_bit_e {
   LOOM_XDNA_DMA_FEATURE_OUT_OF_ORDER = 1u << 2,
   LOOM_XDNA_DMA_FEATURE_TOKENS = 1u << 3,
   LOOM_XDNA_DMA_FEATURE_TLAST_SUPPRESSION = 1u << 4,
+  // Dimension zero visits consecutive words without a step field.
+  LOOM_XDNA_DMA_FEATURE_UNIT_INNER_STEP = 1u << 5,
+  // Step fields encode the actual distance instead of distance minus one.
+  LOOM_XDNA_DMA_FEATURE_LITERAL_STEP = 1u << 6,
 } loom_xdna_dma_feature_bit_t;
 typedef uint8_t loom_xdna_dma_feature_bits_t;
 

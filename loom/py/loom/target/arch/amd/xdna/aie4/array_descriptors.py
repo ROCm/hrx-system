@@ -8,7 +8,12 @@
 
 Coordinates name logical rows. Addresses and lengths are in bytes. A binding
 index selects an invocation argument. A standalone dma.load or dma.store
-moves a dense span and completes before the next instruction.
+moves one record and completes before the next instruction.
+
+The optional word dimensions describe the binding side of each record. D0
+visits consecutive 32-bit words. Each additional dimension supplies a wrap
+count for its inner dimension and a step in words for its own coordinates.
+The final count follows from the record length. SRAM records are contiguous.
 
 dma.group N declares that the next N transfers are independent. They may
 share reads. A written range must be disjoint from every other access in
@@ -53,6 +58,13 @@ _KEY = "amd.xdna.aie4.array"
 _SCHEDULE = f"{_KEY}.schedule"
 _CONTROL = f"{_KEY}.control"
 
+# Trailing pairs in canonical dictionary order. A record uses a prefix.
+_WORD_DIMENSIONS = tuple(
+    field
+    for axis in range(3)
+    for field in (f"word_d{axis}_wrap", f"word_d{axis + 1}_step")
+)
+
 
 def _operation(
     name: str, fields: tuple[str, ...], attributes: tuple[str, ...] = ()
@@ -76,7 +88,7 @@ def _operation(
                 ImmediateKind.UNSIGNED,
                 bit_width=64,
                 flags=(ImmediateFlag.DEFAULT_VALUE,)
-                if field == "storage_bytes"
+                if field == "storage_bytes" or field in _WORD_DIMENSIONS
                 else (),
                 unsigned_max=(1 << 57) - 1 if field == "binding_offset" else 2**32 - 1,
             )
@@ -123,13 +135,13 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         ),
     ),
     descriptors=(
-        _operation("dma.load", _TRANSFER),
-        _operation("dma.store", _TRANSFER),
+        _operation("dma.load", _TRANSFER, _WORD_DIMENSIONS),
+        _operation("dma.store", _TRANSFER, _WORD_DIMENSIONS),
         _operation("program.run", ("entry", "column", "row"), ("storage_bytes",)),
         _operation("program.group", ("count",)),
         _operation("dma.group", ("count",)),
-        _operation("fifo.load", _RECORD, _RING),
-        _operation("fifo.store", _RECORD, _RING),
+        _operation("fifo.load", _RECORD, _RING + _WORD_DIMENSIONS),
+        _operation("fifo.store", _RECORD, _RING + _WORD_DIMENSIONS),
     ),
     requires_explicit_asm_surface=True,
 )

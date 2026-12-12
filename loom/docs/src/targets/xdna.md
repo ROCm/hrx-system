@@ -310,12 +310,12 @@ Each program must fit in its tile's instruction memory. The
 [resident pipelines walkthrough](xdna-pipelines.md) runs the same BF16
 gate/up projection on AIE2P and AIE4 and checks its output.
 
-On AIE4, each transfer moves a dense, word-aligned slice between an
-invocation buffer and a FIFO slot. A core can loop, branch, and index
-those slots in its own tile's SRAM. A byte matrix panel needs 64-byte
-alignment. An i32 accumulator
-occupies 256 contiguous bytes with 128-byte alignment on AIE4 and 64-byte
-alignment on AIE2P.
+On AIE4, a transfer connects a contiguous slice of a FIFO slot to a
+contiguous or strided view of an invocation buffer. Both endpoints
+transfer whole, aligned 32-bit words. A core can loop, branch, and
+index slots in its own tile's SRAM. A byte matrix panel needs 64-byte
+alignment. An i32 accumulator occupies 256 contiguous bytes with
+128-byte alignment on AIE4 and 64-byte alignment on AIE2P.
 
 ### Preload a worker
 
@@ -396,3 +396,29 @@ the same weights each transfer a copy to their own tile.
 Workers that need the same tile or exceed the available channels run
 in successive groups. Each group finishes its workers and all their
 transfers before the next uses those resources.
+
+### Write panels directly into a row-major result
+
+Suppose a worker produces 48 rows of 64 BF16 values per FIFO record.
+To place each panel in a matrix with 6,144 columns, give the destination
+view the row stride of the matrix in elements.
+
+```loom
+%dst = buffer.view %output[%offset] : buffer -> view<48x64xbf16, #encoding.layout.strided<strides=[6144, 1]>>
+%copy = kernel.async.copy %panel to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<48x64xbf16> to view<48x64xbf16, #encoding.layout.strided<strides=[6144, 1]>> -> kernel.async.token
+```
+
+Advance `%offset` by 128 bytes for the next 64 columns. The shim writes
+128 bytes every 12,288 bytes and leaves the intervening columns alone.
+The binding must reach the last byte of the last row. Workers writing
+separate bands of the same rows can run concurrently. The same view
+on the source side gathers rows into a contiguous local panel.
+
+On AIE4, the innermost dimension visits consecutive words. The shim
+has three further dimensions with steps of 1 to 4,194,303 words.
+Each inner dimension wraps after 1 to 4,095 positions. A FIFO period
+can extend the outermost dimension, use a spare dimension, or step
+between up to 64 record origins with the descriptor iterator.
+The [column example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/dma_columns.loom)
+gathers padded input and checks the entire destination, including the
+gaps between rows, on AIE2P and AIE4.
