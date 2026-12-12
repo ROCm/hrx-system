@@ -37,6 +37,7 @@ loom_corpus_test(
             "numeric/conversion/float8_dequantization.loom",
             "numeric/float/clamp.loom",
             "numeric/float/extrema.loom",
+            "numeric/float/remainder_fp8.loom",
             "numeric/integer/arithmetic.loom",
             "numeric/integer/bit_count.loom",
             "numeric/integer/division.loom",

@@ -56,6 +56,7 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
   _(OP_NATIVE_RSQRT_ESTIMATE, op_native_rsqrt_estimate,                      \
     "math.op.native_rsqrt_estimate")                                         \
   _(OP_SUPPORTED, op_supported, "math.op.supported")                         \
+  _(RECIPE_FP8_REMAINDER, recipe_fp8_remainder, "math.recipe.fp8_remainder") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
   _(RECIPE_ROUND_AWAY, recipe_round_away, "math.recipe.round_away")          \
@@ -153,6 +154,13 @@ static const loom_string_ref_t
 
 static const loom_target_math_policy_direct_rule_t
     kX86MathDirectRules[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_REMF] = LOOM_X86_MATH_DIRECT_RULE(
+            LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+            LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+            LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER,
+            LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+            LOOM_X86_MATH_CONSTRAINT_RECIPE_FP8_REMAINDER,
+            LOOM_X86_MATH_CONSTRAINT_NONE),
 #define LOOM_X86_MATH_NATIVE_RULE(op_)                                      \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_X86_MATH_DIRECT_RULE(                  \
       LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,                  \

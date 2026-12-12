@@ -22,7 +22,7 @@ typedef struct loom_math_fp8_lanes_t {
   loom_type_t wide;
   // Unsigned byte encodings carried in signless i8.
   loom_type_t byte;
-  // Integer carrier for F32 bits.
+  // Unsigned arithmetic and F32 bit carrier.
   loom_type_t word;
   // Per-lane comparison result.
   loom_type_t predicate;
@@ -36,6 +36,21 @@ static loom_type_t loom_math_fp8_retype(loom_type_t type,
       loom_type_make_header(loom_type_kind(type), element, loom_type_rank(type),
                             loom_type_flags(type));
   return type;
+}
+
+static loom_math_fp8_lanes_t loom_math_fp8_lanes(loom_builder_t* builder,
+                                                 const loom_op_t* op,
+                                                 loom_type_t narrow) {
+  return (loom_math_fp8_lanes_t){
+      .builder = builder,
+      .location = op->location,
+      .narrow = narrow,
+      .wide = loom_math_fp8_retype(narrow, LOOM_SCALAR_TYPE_F32),
+      .byte = loom_math_fp8_retype(narrow, LOOM_SCALAR_TYPE_I8),
+      .word = loom_math_fp8_retype(narrow, LOOM_SCALAR_TYPE_I32),
+      .predicate = loom_math_fp8_retype(narrow, LOOM_SCALAR_TYPE_I1),
+      .vector = loom_type_is_vector(narrow),
+  };
 }
 
 #define LOOM_MATH_FP8_KIND(lanes, name) \
@@ -106,6 +121,138 @@ static iree_status_t loom_math_fp8_select(const loom_math_fp8_lanes_t* lanes,
   *out_value = loom_op_results(op)[0];
   return iree_ok_status();
 }
+
+// FP8 arithmetic in minimum-subnormal units uses the same unsigned word for
+// scalar lanes and vector lanes.
+#define LOOM_MATH_FP8_WORD(lanes, name, lhs, rhs, result)                   \
+  loom_math_fp8_binary(lanes, LOOM_MATH_FP8_KIND(lanes, name), 0, lhs, rhs, \
+                       (lanes)->word, result)
+
+// The exponent field e=0 shares the scale of e=1. Subtracting just the
+// excess exponent field leaves the significand, including its implicit bit
+// for normal values. E4M3FN needs at most 14 << 14 units, E5M2 at most
+// 7 << 29. Both bounds fit uint32_t.
+static iree_status_t loom_math_fp8_units(const loom_math_fp8_lanes_t* lanes,
+                                         loom_value_id_t magnitude,
+                                         loom_value_id_t mantissa_bits,
+                                         loom_value_id_t one,
+                                         loom_value_id_t* out_units) {
+  loom_value_id_t exponent, scale, shift, exponent_field, significand;
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, SHRUI, magnitude, mantissa_bits, &exponent));
+  IREE_RETURN_IF_ERROR(LOOM_MATH_FP8_WORD(lanes, MAXUI, exponent, one, &scale));
+  IREE_RETURN_IF_ERROR(LOOM_MATH_FP8_WORD(lanes, SUBI, scale, one, &shift));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, SHLI, shift, mantissa_bits, &exponent_field));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, SUBI, magnitude, exponent_field, &significand));
+  return LOOM_MATH_FP8_WORD(lanes, SHLI, significand, shift, out_units);
+}
+
+iree_status_t loom_math_build_fp8_remainder(
+    loom_builder_t* builder, const loom_op_t* op,
+    const loom_target_math_query_t* query, loom_value_id_t* out_result) {
+  const loom_math_fp8_lanes_t storage =
+      loom_math_fp8_lanes(builder, op, query->value_type);
+  const loom_math_fp8_lanes_t* lanes = &storage;
+  loom_numeric_float_encoding_t encoding;
+  loom_numeric_float_encoding(query->element_type, &encoding);
+  const bool has_infinity =
+      encoding.special_layout == LOOM_NUMERIC_FLOAT_SPECIAL_LAYOUT_IEEE;
+  loom_value_id_t mantissa_bits, zero, one, magnitude_mask, sign_mask;
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(
+      lanes, lanes->word, encoding.mantissa_bit_count, &mantissa_bits));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(lanes, lanes->word, 0, &zero));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(lanes, lanes->word, 1, &one));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(
+      lanes, lanes->word, (int64_t)encoding.magnitude_mask, &magnitude_mask));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(
+      lanes, lanes->word, (int64_t)(encoding.magnitude_mask + 1), &sign_mask));
+
+  loom_value_id_t bits[2], magnitude[2], units[2];
+  for (int i = 0; i < 2; ++i) {
+    loom_value_id_t byte;
+    IREE_RETURN_IF_ERROR(
+        loom_math_fp8_cast(lanes, LOOM_MATH_FP8_KIND(lanes, BITCAST),
+                           loom_op_const_operands(op)[i], lanes->byte, &byte));
+    IREE_RETURN_IF_ERROR(loom_math_fp8_cast(
+        lanes, LOOM_MATH_FP8_KIND(lanes, EXTUI), byte, lanes->word, &bits[i]));
+    IREE_RETURN_IF_ERROR(LOOM_MATH_FP8_WORD(lanes, ANDI, bits[i],
+                                            magnitude_mask, &magnitude[i]));
+    IREE_RETURN_IF_ERROR(loom_math_fp8_units(lanes, magnitude[i], mantissa_bits,
+                                             one, &units[i]));
+  }
+
+  // E5M2 infinity decodes to 2^32, hence zero in the word carrier. A
+  // divisor larger than every finite magnitude gives finite % infinity its
+  // original magnitude and keeps the integer remainder defined for % zero.
+  loom_value_id_t zero_units, maximum, divisor, remainder;
+  IREE_RETURN_IF_ERROR(loom_math_fp8_compare(
+      lanes, LOOM_SCALAR_CMPI_PREDICATE_EQ, units[1], zero, &zero_units));
+  IREE_RETURN_IF_ERROR(
+      loom_math_fp8_constant(lanes, lanes->word, -1, &maximum));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_select(lanes, zero_units, maximum,
+                                            units[1], lanes->word, &divisor));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, REMUI, units[0], divisor, &remainder));
+
+  // The remainder is no larger than the smaller operand magnitude and is a
+  // multiple of its spacing. Normalization therefore shifts out only zeros.
+  // For zero, ctlz returns 32 and the shift clamps to zero.
+  loom_value_id_t leading_zeros, headroom, shift, exponent_field, significand;
+  IREE_RETURN_IF_ERROR(
+      loom_math_fp8_cast(lanes, LOOM_MATH_FP8_KIND(lanes, CTLZI), remainder,
+                         lanes->word, &leading_zeros));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(
+      lanes, lanes->word, 31 - encoding.mantissa_bit_count, &headroom));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, SUBI, headroom, leading_zeros, &shift));
+  IREE_RETURN_IF_ERROR(LOOM_MATH_FP8_WORD(lanes, MAXSI, shift, zero, &shift));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, SHLI, shift, mantissa_bits, &exponent_field));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, SHRUI, remainder, shift, &significand));
+  loom_value_id_t result, sign;
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, ADDI, exponent_field, significand, &result));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, ANDI, bits[0], sign_mask, &sign));
+  IREE_RETURN_IF_ERROR(LOOM_MATH_FP8_WORD(lanes, ORI, result, sign, &result));
+
+  // A dividend must be finite. Valid divisor magnitudes form the closed
+  // interval [1, last_numeric], including infinity for E5M2.
+  loom_value_id_t first_special, last_numeric, biased_divisor;
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(
+      lanes, lanes->word, (int64_t)encoding.special_magnitude, &first_special));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(
+      lanes, lanes->word, (int64_t)encoding.special_magnitude - !has_infinity,
+      &last_numeric));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_FP8_WORD(lanes, SUBI, magnitude[1], one, &biased_divisor));
+  loom_value_id_t invalid_lhs, invalid_rhs, invalid;
+  IREE_RETURN_IF_ERROR(
+      loom_math_fp8_compare(lanes, LOOM_SCALAR_CMPI_PREDICATE_UGE, magnitude[0],
+                            first_special, &invalid_lhs));
+  IREE_RETURN_IF_ERROR(
+      loom_math_fp8_compare(lanes, LOOM_SCALAR_CMPI_PREDICATE_UGE,
+                            biased_divisor, last_numeric, &invalid_rhs));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_binary(
+      lanes, LOOM_MATH_FP8_KIND(lanes, ORI), 0, invalid_lhs, invalid_rhs,
+      lanes->predicate, &invalid));
+  loom_value_id_t quiet_nan, byte;
+  IREE_RETURN_IF_ERROR(loom_math_fp8_constant(
+      lanes, lanes->word,
+      (int64_t)(encoding.special_magnitude | encoding.quiet_nan_bit),
+      &quiet_nan));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_select(lanes, invalid, quiet_nan, result,
+                                            lanes->word, &result));
+  IREE_RETURN_IF_ERROR(loom_math_fp8_cast(
+      lanes, LOOM_MATH_FP8_KIND(lanes, TRUNCI), result, lanes->byte, &byte));
+  return loom_math_fp8_cast(lanes, LOOM_MATH_FP8_KIND(lanes, BITCAST), byte,
+                            lanes->narrow, out_result);
+}
+
+#undef LOOM_MATH_FP8_WORD
 
 // A finite nonzero FP8 magnitude lies in [2^-16, 2^16). Replacing zero
 // by 2^-48 and infinity by 2^48 preserves the rounded FP8 magnitude for
@@ -294,18 +441,9 @@ static iree_status_t loom_math_fp8_round_quotient(
 iree_status_t loom_math_build_fp8_arithmetic(
     loom_builder_t* builder, const loom_op_t* op,
     const loom_target_math_query_t* query, loom_target_math_recipe_t recipe,
-    const loom_value_id_t wide_operands[2], loom_type_t wide_type,
-    loom_value_id_t* out_result) {
-  const loom_math_fp8_lanes_t storage = {
-      .builder = builder,
-      .location = op->location,
-      .narrow = query->value_type,
-      .wide = wide_type,
-      .byte = loom_math_fp8_retype(wide_type, LOOM_SCALAR_TYPE_I8),
-      .word = loom_math_fp8_retype(wide_type, LOOM_SCALAR_TYPE_I32),
-      .predicate = loom_math_fp8_retype(wide_type, LOOM_SCALAR_TYPE_I1),
-      .vector = loom_type_is_vector(wide_type),
-  };
+    const loom_value_id_t wide_operands[2], loom_value_id_t* out_result) {
+  const loom_math_fp8_lanes_t storage =
+      loom_math_fp8_lanes(builder, op, query->value_type);
   const loom_math_fp8_lanes_t* lanes = &storage;
   const bool finite = recipe == LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC;
   loom_value_id_t lhs = wide_operands[0], rhs = wide_operands[1];
