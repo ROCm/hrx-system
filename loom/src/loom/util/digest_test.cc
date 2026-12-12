@@ -63,4 +63,30 @@ TEST(DigestTest, IncrementalInputMatchesCompleteBytes) {
   EXPECT_TRUE(loom_sha256_equal(&expected, &actual));
 }
 
+TEST(DigestTest, MultiBlockDirectAndUnalignedChunksMatchStandardVector) {
+  // NIST FIPS 180-4 test vector: 1,000,000 repetitions of 'a'.
+  std::string million(1000000, 'a');
+  const auto full =
+      Digest(iree_make_string_view(million.data(), million.size()));
+  EXPECT_EQ(Hex(full),
+            "cdc76e5c9914fb9281a1c7e284d73e67"
+            "f1809a48a497200e046d39ccc7112cd0");
+
+  // Unaligned chunk sizes crossing partial and direct multi-block boundaries.
+  loom_sha256_state_t state;
+  loom_sha256_initialize(&state);
+  const iree_host_size_t chunks[] = {13, 193, 51, 256, 7, 1024};
+  iree_host_size_t offset = 0;
+  for (iree_host_size_t step = 0; offset < million.size(); ++step) {
+    const iree_host_size_t length =
+        iree_min(chunks[step % IREE_ARRAYSIZE(chunks)], million.size() - offset);
+    loom_sha256_update(
+        &state, iree_make_const_byte_span(million.data() + offset, length));
+    offset += length;
+  }
+  loom_sha256_t chunked;
+  loom_sha256_finalize(&state, &chunked);
+  EXPECT_TRUE(loom_sha256_equal(&full, &chunked));
+}
+
 }  // namespace

@@ -39,9 +39,14 @@ static iree_status_t loom_serve_media_image_source_decode(
   out_image->host_allocator = host_allocator;
   out_image->format = source.format;
 
-  iree_host_size_t transport_length = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_json_unescape_string(source.value, 0, NULL, &transport_length));
+  const bool has_escapes =
+      source.value.size > 0 &&
+      memchr(source.value.data, '\\', source.value.size) != NULL;
+  iree_host_size_t transport_length = source.value.size;
+  if (has_escapes) {
+    IREE_RETURN_IF_ERROR(
+        iree_json_unescape_string(source.value, 0, NULL, &transport_length));
+  }
   const iree_host_size_t maximum_encoded_length =
       iree_base64_encoded_size(maximum_length);
   iree_host_size_t maximum_transport_length = 0;
@@ -61,16 +66,19 @@ static iree_status_t loom_serve_media_image_source_decode(
                             "encoded image is empty");
   }
 
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, transport_length,
-                                             (void**)&out_image->allocation));
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
+      host_allocator, transport_length, (void**)&out_image->allocation));
   out_image->allocation_size = transport_length;
   iree_status_t status = iree_ok_status();
-  iree_host_size_t unescaped_length = 0;
-  status = iree_json_unescape_string(source.value, transport_length,
-                                     (char*)out_image->allocation,
-                                     &unescaped_length);
-  iree_string_view_t encoded = iree_make_string_view(
-      (const char*)out_image->allocation, unescaped_length);
+  iree_string_view_t encoded = source.value;
+  if (has_escapes) {
+    iree_host_size_t unescaped_length = 0;
+    status = iree_json_unescape_string(source.value, transport_length,
+                                       (char*)out_image->allocation,
+                                       &unescaped_length);
+    encoded = iree_make_string_view((const char*)out_image->allocation,
+                                    unescaped_length);
+  }
   if (iree_status_is_ok(status) && !source.format) {
     if (iree_string_view_consume_prefix(&encoded,
                                         IREE_SV("data:image/png;base64,"))) {
