@@ -29,55 +29,59 @@ low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @f16_result_to_r
   %20 = s_mov_b32_vcc_imm 4294901760
   %21 = v_mov_b32 84148480
   %22 = v_cndmask_b32_src0_lit_vcc %21, %20, 16778500
-  %23 = ds_swizzle_b32 %12 {offset = 16415}
-  %24 = ds_swizzle_b32 %13 {offset = 16415}
-  %25 = ds_swizzle_b32 %14 {offset = 16415}
-  %26 = ds_swizzle_b32 %15 {offset = 16415}
-  %27 = ds_swizzle_b32 %16 {offset = 16415}
-  %28 = ds_swizzle_b32 %17 {offset = 16415}
-  %29 = ds_swizzle_b32 %18 {offset = 16415}
-  %30 = ds_swizzle_b32 %19 {offset = 16415}
-  %31 = v_perm_b32 %12, %23, %22
-  %32 = v_perm_b32 %13, %24, %22
-  %33 = v_perm_b32 %14, %25, %22
-  %34 = v_perm_b32 %15, %26, %22
-  %35 = v_perm_b32 %16, %27, %22
-  %36 = v_perm_b32 %17, %28, %22
-  %37 = v_perm_b32 %18, %29, %22
-  %38 = v_perm_b32 %19, %30, %22
-  %rhs = concat(%31, %32, %33, %34, %35, %36, %37, %38) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x8>
+  %23 = s_mov_b32 1985229328
+  %24 = s_mov_b32 4275878552
+  %25 = v_permlanex16_b32 %12, %23, %24
+  %26 = v_permlanex16_b32 %13, %23, %24
+  %27 = v_permlanex16_b32 %14, %23, %24
+  %28 = v_permlanex16_b32 %15, %23, %24
+  %29 = v_permlanex16_b32 %16, %23, %24
+  %30 = v_permlanex16_b32 %17, %23, %24
+  %31 = v_permlanex16_b32 %18, %23, %24
+  %32 = v_permlanex16_b32 %19, %23, %24
+  %33 = v_perm_b32 %12, %25, %22
+  %34 = v_perm_b32 %13, %26, %22
+  %35 = v_perm_b32 %14, %27, %22
+  %36 = v_perm_b32 %15, %28, %22
+  %37 = v_perm_b32 %16, %29, %22
+  %38 = v_perm_b32 %17, %30, %22
+  %39 = v_perm_b32 %18, %31, %22
+  %40 = v_perm_b32 %19, %32, %22
+  %rhs = concat(%33, %34, %35, %36, %37, %38, %39, %40) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x8>
   return %rhs
 }
 
 low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @bf16_result_to_rhs_packed_b16(%result: reg<amdgpu.vgpr x8>) -> (reg<amdgpu.vgpr x8>) asm {
-  %42 = slice %result[0] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
-  %43 = slice %result[1] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
-  %44 = slice %result[2] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
-  %45 = slice %result[3] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
-  %46 = slice %result[4] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
-  %47 = slice %result[5] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
-  %48 = slice %result[6] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
-  %49 = slice %result[7] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
-  %50 = s_mov_b32_vcc_imm 4294901760
-  %51 = v_mov_b32 84148480
-  %52 = v_cndmask_b32_src0_lit_vcc %51, %50, 16778500
-  %53 = ds_swizzle_b32 %42 {offset = 16415}
-  %54 = ds_swizzle_b32 %43 {offset = 16415}
-  %55 = ds_swizzle_b32 %44 {offset = 16415}
-  %56 = ds_swizzle_b32 %45 {offset = 16415}
-  %57 = ds_swizzle_b32 %46 {offset = 16415}
-  %58 = ds_swizzle_b32 %47 {offset = 16415}
-  %59 = ds_swizzle_b32 %48 {offset = 16415}
-  %60 = ds_swizzle_b32 %49 {offset = 16415}
-  %61 = v_perm_b32 %42, %53, %52
-  %62 = v_perm_b32 %43, %54, %52
-  %63 = v_perm_b32 %44, %55, %52
-  %64 = v_perm_b32 %45, %56, %52
-  %65 = v_perm_b32 %46, %57, %52
-  %66 = v_perm_b32 %47, %58, %52
-  %67 = v_perm_b32 %48, %59, %52
-  %68 = v_perm_b32 %49, %60, %52
-  %rhs = concat(%61, %62, %63, %64, %65, %66, %67, %68) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x8>
+  %44 = slice %result[0] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %45 = slice %result[1] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %46 = slice %result[2] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %47 = slice %result[3] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %48 = slice %result[4] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %49 = slice %result[5] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %50 = slice %result[6] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %51 = slice %result[7] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %52 = s_mov_b32_vcc_imm 4294901760
+  %53 = v_mov_b32 84148480
+  %54 = v_cndmask_b32_src0_lit_vcc %53, %52, 16778500
+  %55 = s_mov_b32 1985229328
+  %56 = s_mov_b32 4275878552
+  %57 = v_permlanex16_b32 %44, %55, %56
+  %58 = v_permlanex16_b32 %45, %55, %56
+  %59 = v_permlanex16_b32 %46, %55, %56
+  %60 = v_permlanex16_b32 %47, %55, %56
+  %61 = v_permlanex16_b32 %48, %55, %56
+  %62 = v_permlanex16_b32 %49, %55, %56
+  %63 = v_permlanex16_b32 %50, %55, %56
+  %64 = v_permlanex16_b32 %51, %55, %56
+  %65 = v_perm_b32 %44, %57, %54
+  %66 = v_perm_b32 %45, %58, %54
+  %67 = v_perm_b32 %46, %59, %54
+  %68 = v_perm_b32 %47, %60, %54
+  %69 = v_perm_b32 %48, %61, %54
+  %70 = v_perm_b32 %49, %62, %54
+  %71 = v_perm_b32 %50, %63, %54
+  %72 = v_perm_b32 %51, %64, %54
+  %rhs = concat(%65, %66, %67, %68, %69, %70, %71, %72) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x8>
   return %rhs
 }
 
@@ -96,7 +100,77 @@ func.def target(@target) @report_result_to_rhs_packed_b16(%values: vector<16xf16
 
 // ----
 COMPILE-REPORT: summary artifact=none status=OK function=- backend=- bundle=- export=- export_symbol=- config=- lowered=-
-COMPILE-REPORT: source_low selected_ops=2 emitted_ops=28 rows=2 unkeyed_maximum_emitted_ops=0
+COMPILE-REPORT: source_low selected_ops=2 emitted_ops=30 rows=2 unkeyed_maximum_emitted_ops=0
 COMPILE-REPORT: source_low[0] function=report_result_to_rhs_packed_b16 source_op=index.constant selection=plan emitted_ops=0
-COMPILE-REPORT: source_low[1] function=report_result_to_rhs_packed_b16 source_op=vector.fragment.repack selection=plan plan_key=amdgpu.fragment_repack.strategy.result_to_rhs_packed_b16_xor_permute emitted_ops=28
+COMPILE-REPORT: source_low[1] function=report_result_to_rhs_packed_b16 source_op=vector.fragment.repack selection=plan plan_key=amdgpu.fragment_repack.strategy.result_to_rhs_packed_b16_xor_permute emitted_ops=30
 COMPILE-REPORT: source_low_native[1] function=report_result_to_rhs_packed_b16 source_op=vector.fragment.repack native_contraction={tile:1x16x16x16,participants:32,lhs:{evidence:exact,bits:16,registers:8,payload:16,positions:512,coordinates:256,owners:2},rhs:{evidence:exact,bits:16,registers:8,payload:16,positions:512,coordinates:256,owners:2},accumulator:{evidence:exact,bits:16,registers:8,payload:16,positions:256,coordinates:256,owners:1},result:{evidence:exact,bits:16,registers:8,payload:16,positions:256,coordinates:256,owners:1}} native_transition={result:f16->rhs:f16,positions:512,participant_changes:256,local_position_changes:480,replication:2,source_owner:[participant+=(participant/1%16)*1,participant+=(position/1%2)*16,position+=(position/2)*1]}
+
+// ====
+
+// RUN: emit source-low output=low
+
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @f16_result_to_rhs_packed_b16_loop_hoist(%a: vector<16xf16>, %b0: vector<16xf16>, %c0: vector<16xf16>) -> (vector<16xf16>) {
+  %idx0 = index.constant 0 : index
+  %idx1 = index.constant 1 : index
+  %idx4 = index.constant 4 : index
+  %c16 = index.constant 16 : index
+  %final = scf.for %it = [%idx0 to %idx4 step %idx1](%b = %b0 : vector<16xf16>) -> (vector<16xf16>) {
+    %lhs = vector.fragment<lhs> %a shape [%c16, %c16] : vector<16xf16>
+    %rhs = vector.fragment<rhs> %b shape [%c16, %c16] : vector<16xf16>
+    %acc = vector.fragment<init> %c0 shape [%c16, %c16] : vector<16xf16>
+    %res = vector.mma %lhs, %rhs, %acc : vector<16xf16>, vector<16xf16>, vector<16xf16>
+    %next_rhs = vector.fragment.repack<rhs> %res shape [%c16, %c16] : vector<16xf16> -> vector<16xf16>
+    scf.yield %next_rhs : vector<16xf16>
+  }
+  func.return %final : vector<16xf16>
+}
+
+// ----
+low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @f16_result_to_rhs_packed_b16_loop_hoist(%lhs: reg<amdgpu.vgpr x8>, %b0: reg<amdgpu.vgpr x8>, %acc: reg<amdgpu.vgpr x8>) -> (reg<amdgpu.vgpr x8>) asm {
+  %28 = s_mov_b32 1985229328
+  %29 = s_mov_b32 4275878552
+  %idx0 = s_mov_b32 0
+  %idx1 = s_mov_b32 1
+  %idx4 = s_mov_b32 4
+  low.br ^_bb1(%idx0: reg<amdgpu.sgpr>, %b0: reg<amdgpu.vgpr x8>)
+^_bb1(%it: reg<amdgpu.sgpr>, %rhs: reg<amdgpu.vgpr x8>):
+  %33 = s_cmp_lt_i32 %it, %idx4
+  low.cond_br %33, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+^_bb2:
+  %34 = copy %acc : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr x8>
+  %res = v_wmma_f16_16x16x16_f16 %lhs, %rhs, %34
+  %36 = slice %res[0] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %37 = slice %res[1] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %38 = slice %res[2] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %39 = slice %res[3] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %40 = slice %res[4] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %41 = slice %res[5] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %42 = slice %res[6] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %43 = slice %res[7] : reg<amdgpu.vgpr x8> -> reg<amdgpu.vgpr>
+  %44 = s_mov_b32_vcc_imm 4294901760
+  %45 = v_mov_b32 84148480
+  %46 = v_cndmask_b32_src0_lit_vcc %45, %44, 16778500
+  %47 = v_permlanex16_b32 %36, %28, %29
+  %48 = v_permlanex16_b32 %37, %28, %29
+  %49 = v_permlanex16_b32 %38, %28, %29
+  %50 = v_permlanex16_b32 %39, %28, %29
+  %51 = v_permlanex16_b32 %40, %28, %29
+  %52 = v_permlanex16_b32 %41, %28, %29
+  %53 = v_permlanex16_b32 %42, %28, %29
+  %54 = v_permlanex16_b32 %43, %28, %29
+  %55 = v_perm_b32 %36, %47, %46
+  %56 = v_perm_b32 %37, %48, %46
+  %57 = v_perm_b32 %38, %49, %46
+  %58 = v_perm_b32 %39, %50, %46
+  %59 = v_perm_b32 %40, %51, %46
+  %60 = v_perm_b32 %41, %52, %46
+  %61 = v_perm_b32 %42, %53, %46
+  %62 = v_perm_b32 %43, %54, %46
+  %next_rhs = concat(%55, %56, %57, %58, %59, %60, %61, %62) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x8>
+  %64 = s_add_u32 %it, %idx1
+  low.br ^_bb1(%64: reg<amdgpu.sgpr>, %next_rhs: reg<amdgpu.vgpr x8>)
+^_bb3:
+  return %rhs
+}

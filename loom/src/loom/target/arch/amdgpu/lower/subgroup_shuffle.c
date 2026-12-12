@@ -452,6 +452,14 @@ static iree_status_t loom_amdgpu_emit_subgroup_shuffle_source_lane(
   return iree_ok_status();
 }
 
+iree_status_t loom_amdgpu_finalize_kernel_subgroup_shuffle_plan(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_subgroup_shuffle_plan_t* plan) {
+  return loom_amdgpu_request_direct_crosslane_realizations(
+      context, source_op, plan->crosslane_kind, plan->crosslane_immediate,
+      &plan->crosslane_realizations);
+}
+
 iree_status_t loom_amdgpu_lower_kernel_subgroup_shuffle(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_subgroup_shuffle_plan_t* plan) {
@@ -507,6 +515,15 @@ iree_status_t loom_amdgpu_lower_kernel_subgroup_shuffle(
           &low_source_byte_offset));
     }
   }
+  loom_amdgpu_direct_crosslane_state_t crosslane_state = {
+      .selector_low = LOOM_VALUE_ID_INVALID,
+      .selector_high = LOOM_VALUE_ID_INVALID,
+  };
+  if (plan->crosslane_kind != LOOM_AMDGPU_CROSSLANE_BPERMUTE) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_prepare_direct_crosslane_state(
+        context, source_op, plan->crosslane_kind, plan->crosslane_immediate,
+        &plan->crosslane_realizations, &crosslane_state));
+  }
   loom_value_id_t result_registers[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
   for (uint32_t i = 0; i < plan->register_count; ++i) {
     loom_value_id_t low_source_register = LOOM_VALUE_ID_INVALID;
@@ -515,11 +532,13 @@ iree_status_t loom_amdgpu_lower_kernel_subgroup_shuffle(
         &low_source_register));
     switch (plan->crosslane_kind) {
       case LOOM_AMDGPU_CROSSLANE_DPP:
-      case LOOM_AMDGPU_CROSSLANE_SWIZZLE: {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_emit_direct_crosslane_register(
-            context, source_op, &plan->descriptor, plan->crosslane_kind,
-            low_source_register, plan->crosslane_immediate, lane_type,
-            &result_registers[i]));
+      case LOOM_AMDGPU_CROSSLANE_SWIZZLE:
+      case LOOM_AMDGPU_CROSSLANE_PERMLANEX16: {
+        IREE_RETURN_IF_ERROR(
+            loom_amdgpu_emit_direct_crosslane_register_with_state(
+                context, source_op, &plan->descriptor, plan->crosslane_kind,
+                &crosslane_state, low_source_register,
+                plan->crosslane_immediate, lane_type, &result_registers[i]));
         break;
       }
       case LOOM_AMDGPU_CROSSLANE_BPERMUTE: {

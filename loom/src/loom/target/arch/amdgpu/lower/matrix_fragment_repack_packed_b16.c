@@ -171,13 +171,23 @@ iree_status_t loom_amdgpu_lower_result_to_rhs_packed_b16_fragment_repack(
 
   // Issue every independent lane exchange before consuming any result so the
   // scheduler can overlap their latency behind one wait frontier.
+  loom_amdgpu_direct_crosslane_state_t crosslane_state = {
+      .selector_low = LOOM_VALUE_ID_INVALID,
+      .selector_high = LOOM_VALUE_ID_INVALID,
+  };
+  IREE_RETURN_IF_ERROR(loom_amdgpu_prepare_direct_crosslane_state(
+      context, source_op,
+      plan->strategy_payload.result_to_rhs.exchange.crosslane_kind,
+      plan->strategy_payload.result_to_rhs.exchange.immediate,
+      &plan->strategy_payload.result_to_rhs.crosslane_realizations,
+      &crosslane_state));
   loom_value_id_t paired_registers[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES] = {
       LOOM_VALUE_ID_INVALID};
   for (uint16_t i = 0; i < plan->source_register_count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_direct_crosslane_register(
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_direct_crosslane_register_with_state(
         context, source_op, &exchange_descriptor,
         plan->strategy_payload.result_to_rhs.exchange.crosslane_kind,
-        source_registers[i],
+        &crosslane_state, source_registers[i],
         plan->strategy_payload.result_to_rhs.exchange.immediate, vgpr_type,
         &paired_registers[i]));
   }

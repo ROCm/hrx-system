@@ -775,9 +775,11 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %output_view = resource<hal_binding> {extent = 256, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %16 = v_lshlrev_b32_src0_inline %tid, 2
   %value = global_load_b32_saddr %16, %input_view
-  %shuffle = ds_swizzle_b32 %value {offset = 16415}
-  %19 = v_lshlrev_b32_src0_inline %tid, 2
-  global_store_b32_saddr %19, %shuffle, %output_view
+  %18 = s_mov_b32 1985229328
+  %19 = s_mov_b32 4275878552
+  %shuffle = v_permlanex16_b32 %value, %18, %19
+  %21 = v_lshlrev_b32_src0_inline %tid, 2
+  global_store_b32_saddr %21, %shuffle, %output_view
   return
 }
 
@@ -1330,5 +1332,51 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %19 = v_mov_b32_copy %mask
   %20 = v_mov_b32 0
   global_store_b32_saddr %20, %19, %output_view
+  return
+}
+
+// ====
+
+amdgpu.target<gfx11-generic> @target {subgroup_size = 32}
+
+kernel.def target(@target) @subgroup_shuffle_xor_vector4xf32_wave32() {
+  %c1 = index.constant 1 : index
+  %c32 = index.constant 32 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c32, %c1, %c1) : index
+} launch(%input: buffer, %output: buffer) {
+  %tid = kernel.workitem.id<x> : index
+  %c4 = index.constant 4 : index
+  %elem = index.mul %tid, %c4 : index
+  %base = index.constant 0 : offset
+  %input_view = buffer.view %input[%base] : buffer -> view<128xf32>
+  %output_view = buffer.view %output[%base] : buffer -> view<128xf32>
+  %value = vector.load %input_view[%elem] : view<128xf32> -> vector<4xf32>
+  %offset = scalar.constant 16 : i32
+  %width = scalar.constant 32 : i32
+  %shuffle, %valid = kernel.subgroup.shuffle<xor> %value, %offset, %width : vector<4xf32>, i32, i32
+  vector.store %shuffle, %output_view[%elem] : vector<4xf32>, view<128xf32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @subgroup_shuffle_xor_vector4xf32_wave32() asm {
+  %tid = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %20 = v_lshlrev_b32_src0_inline %tid, 4
+  %value = global_load_b128_saddr %20, %input_view
+  %22 = s_mov_b32 1985229328
+  %23 = s_mov_b32 4275878552
+  %24 = slice %value[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %25 = v_permlanex16_b32 %24, %22, %23
+  %26 = slice %value[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %27 = v_permlanex16_b32 %26, %22, %23
+  %28 = slice %value[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %29 = v_permlanex16_b32 %28, %22, %23
+  %30 = slice %value[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %31 = v_permlanex16_b32 %30, %22, %23
+  %shuffle = concat(%25, %27, %29, %31) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %33 = v_lshlrev_b32_src0_inline %tid, 4
+  global_store_b128_saddr %33, %shuffle, %output_view
   return
 }

@@ -1553,6 +1553,8 @@ typedef struct loom_amdgpu_fragment_repack_plan_t {
     struct {
       // Cross-lane exchange pairing low-subword result rows.
       loom_amdgpu_direct_xor_lane_recipe_t exchange;
+      // Hoisted SGPR lane-selector realizations for loop-nested permlanex16.
+      loom_amdgpu_direct_crosslane_realizations_t crosslane_realizations;
       // Wave32 predicate selecting lanes that reverse the packed pair.
       uint32_t reverse_lane_mask;
     } result_to_rhs;

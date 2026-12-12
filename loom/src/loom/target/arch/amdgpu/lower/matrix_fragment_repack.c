@@ -819,7 +819,7 @@ static iree_status_t loom_amdgpu_emit_fragment_repack_diagnostic(
 
 iree_status_t loom_amdgpu_finalize_vector_fragment_repack_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_amdgpu_fragment_repack_plan_t* plan) {
+    loom_amdgpu_fragment_repack_plan_t* plan) {
   if (plan->strategy == LOOM_AMDGPU_FRAGMENT_REPACK_STRATEGY_DIAGNOSTIC) {
     return loom_amdgpu_emit_fragment_repack_diagnostic(context, source_op,
                                                        plan);
@@ -836,7 +836,17 @@ iree_status_t loom_amdgpu_finalize_vector_fragment_repack_plan(
           : loom_low_register_type(
                 loom_low_lower_context_descriptor_set(context)->stable_id,
                 LOOM_AMDGPU_REG_CLASS_ID_VGPR, plan->result_register_count);
-  return loom_low_lower_plan_value_type(context, plan->result, result_type);
+  IREE_RETURN_IF_ERROR(
+      loom_low_lower_plan_value_type(context, plan->result, result_type));
+  if (plan->strategy ==
+      LOOM_AMDGPU_FRAGMENT_REPACK_STRATEGY_RESULT_TO_RHS_PACKED_B16_XOR_PERMUTE) {
+    return loom_amdgpu_request_direct_crosslane_realizations(
+        context, source_op,
+        plan->strategy_payload.result_to_rhs.exchange.crosslane_kind,
+        plan->strategy_payload.result_to_rhs.exchange.immediate,
+        &plan->strategy_payload.result_to_rhs.crosslane_realizations);
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t

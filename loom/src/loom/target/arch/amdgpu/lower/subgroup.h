@@ -49,8 +49,40 @@ iree_status_t loom_amdgpu_emit_subgroup_readlane_sgpr_register(
     loom_value_id_t source_value, loom_value_id_t source_lane,
     loom_type_t result_type, loom_value_id_t* out_low_result);
 
-// Emits one direct DPP or DS swizzle cross-lane read for a 32-bit payload
-// register.
+// Reusable SGPR lane-selector state materialized once for multi-register
+// direct cross-lane packets (v_permlanex16_b32).
+typedef struct loom_amdgpu_direct_crosslane_state_t {
+  loom_value_id_t selector_low;
+  loom_value_id_t selector_high;
+} loom_amdgpu_direct_crosslane_state_t;
+
+// Requests loop-invariant SGPR selector realizations when a permlanex16
+// cross-lane exchange lies inside a loop. Leaves fields NULL outside loops.
+iree_status_t loom_amdgpu_request_direct_crosslane_realizations(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_crosslane_kind_t crosslane_kind, uint32_t immediate,
+    loom_amdgpu_direct_crosslane_realizations_t* out_realizations);
+
+// Materializes any selector operands shared across registers of a direct
+// cross-lane exchange, reusing hoisted |realizations| when available.
+iree_status_t loom_amdgpu_prepare_direct_crosslane_state(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_crosslane_kind_t crosslane_kind, uint32_t immediate,
+    const loom_amdgpu_direct_crosslane_realizations_t* realizations,
+    loom_amdgpu_direct_crosslane_state_t* out_state);
+
+// Emits one direct DPP, DS swizzle, or permlanex16 cross-lane read for a
+// 32-bit payload register using pre-materialized |state|.
+iree_status_t loom_amdgpu_emit_direct_crosslane_register_with_state(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_low_lower_resolved_descriptor_t* descriptor,
+    loom_amdgpu_crosslane_kind_t crosslane_kind,
+    const loom_amdgpu_direct_crosslane_state_t* state,
+    loom_value_id_t low_source_value, uint32_t immediate, loom_type_t lane_type,
+    loom_value_id_t* out_low_result);
+
+// Emits one direct DPP, DS swizzle, or permlanex16 cross-lane read for a
+// 32-bit payload register.
 iree_status_t loom_amdgpu_emit_direct_crosslane_register(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_low_lower_resolved_descriptor_t* descriptor,
@@ -76,6 +108,11 @@ bool loom_amdgpu_subgroup_shuffle_addressing_is_native(
 iree_status_t loom_amdgpu_select_kernel_subgroup_shuffle_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_amdgpu_subgroup_shuffle_plan_t* out_plan, bool* out_selected);
+
+// Requests loop-invariant selector realizations for a selected shuffle plan.
+iree_status_t loom_amdgpu_finalize_kernel_subgroup_shuffle_plan(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_subgroup_shuffle_plan_t* plan);
 
 // Lowers a source subgroup shuffle using one DS bpermute per 32-bit payload
 // register.

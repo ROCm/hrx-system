@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "loom/codegen/low/lower/lower.h"
+#include "loom/codegen/low/lower/realization.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/target/arch/amdgpu/lower/synchronization_plan.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
@@ -80,6 +81,8 @@ typedef enum loom_amdgpu_crosslane_kind_e {
   LOOM_AMDGPU_CROSSLANE_DPP = 1,
   // Use DS swizzle with a bitmask permutation immediate.
   LOOM_AMDGPU_CROSSLANE_SWIZZLE = 2,
+  // Use VALU v_permlanex16_b32 with SGPR lane selectors across 16-lane rows.
+  LOOM_AMDGPU_CROSSLANE_PERMLANEX16 = 3,
 } loom_amdgpu_crosslane_kind_t;
 
 typedef struct loom_amdgpu_direct_xor_lane_recipe_t {
@@ -89,11 +92,18 @@ typedef struct loom_amdgpu_direct_xor_lane_recipe_t {
   loom_amdgpu_descriptor_ref_t conditional_ref;
   // Optional tied descriptor updating selected DPP destination banks.
   loom_amdgpu_descriptor_ref_t masked_move_ref;
-  // DPP control or DS swizzle offset interpreted by |crosslane_kind|.
+  // DPP control, DS swizzle offset, or XOR lane distance [16, 32)
+  // interpreted by |crosslane_kind|.
   uint32_t immediate;
   // Native packet family selected for the lane exchange.
   loom_amdgpu_crosslane_kind_t crosslane_kind;
 } loom_amdgpu_direct_xor_lane_recipe_t;
+
+typedef struct loom_amdgpu_direct_crosslane_realizations_t {
+  // Optional hoisted SGPR selector constants anchored before enclosing loops.
+  const loom_low_lower_realization_t* selector_low;
+  const loom_low_lower_realization_t* selector_high;
+} loom_amdgpu_direct_crosslane_realizations_t;
 
 typedef struct loom_amdgpu_subgroup_shuffle_plan_t {
   // Source value moved across subgroup lanes.
@@ -120,6 +130,8 @@ typedef struct loom_amdgpu_subgroup_shuffle_plan_t {
   uint32_t width;
   // Exact subgroup width selected by the active target bundle.
   uint32_t wavefront_size;
+  // Loop-hoisted selector realizations for permlanex16 when inside a loop.
+  loom_amdgpu_direct_crosslane_realizations_t crosslane_realizations;
 } loom_amdgpu_subgroup_shuffle_plan_t;
 
 typedef enum loom_amdgpu_subgroup_reduce_crosslane_kind_e {

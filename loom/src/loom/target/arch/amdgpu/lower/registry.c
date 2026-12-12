@@ -1883,6 +1883,10 @@ static iree_status_t loom_amdgpu_finalize_plan(
     case LOOM_OP_VECTOR_EXTRACT:
       return loom_amdgpu_finalize_vector_extract_plan(
           context, (const loom_amdgpu_vector_extract_plan_t*)plan.target_data);
+    case LOOM_OP_KERNEL_SUBGROUP_SHUFFLE:
+      return loom_amdgpu_finalize_kernel_subgroup_shuffle_plan(
+          context, source_op,
+          (loom_amdgpu_subgroup_shuffle_plan_t*)plan.target_data);
     case LOOM_OP_KERNEL_SUBGROUP_REDUCE:
     case LOOM_OP_KERNEL_WORKGROUP_REDUCE:
     case LOOM_OP_KERNEL_SUBGROUP_SCAN:
@@ -1918,7 +1922,7 @@ static iree_status_t loom_amdgpu_finalize_plan(
     case LOOM_OP_VECTOR_FRAGMENT_REPACK:
       return loom_amdgpu_finalize_vector_fragment_repack_plan(
           context, source_op,
-          (const loom_amdgpu_fragment_repack_plan_t*)plan.target_data);
+          (loom_amdgpu_fragment_repack_plan_t*)plan.target_data);
     default:
       return iree_ok_status();
   }
