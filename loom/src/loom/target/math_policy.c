@@ -448,8 +448,8 @@ bool loom_target_math_policy_prefers_fma(
     "preserve-trigonometric-zeros")                                            \
   _(RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,                   \
     "range-reduced-logarithm")                                                 \
-  _(APPROXIMATE_EXPONENTIAL, recipe_approximate_exponential,                   \
-    "approximate-exponential")                                                 \
+  _(RANGE_REDUCED_EXPONENTIAL, recipe_range_reduced_exponential,               \
+    "range-reduced-exponential")                                               \
   _(FOLDED_TURNS, recipe_folded_turns, "folded-turns")                         \
   _(REDUCED_RADIANS, recipe_reduced_radians, "reduced-radians")
 

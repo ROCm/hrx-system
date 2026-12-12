@@ -915,6 +915,60 @@ static iree_status_t loom_math_evaluation_encoding_binary(
   return iree_ok_status();
 }
 
+iree_status_t loom_math_evaluation_build_normal_power_of_two(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* exponent,
+    loom_math_evaluation_value_t* out_value) {
+  const loom_type_t type = loom_math_evaluation_encoding_type(evaluation);
+  const bool wide = loom_type_element_type(type) == LOOM_SCALAR_TYPE_I64;
+  // Adding an exact integer to 1.5*2^p puts it in the low significand bits.
+  // Include the exponent bias in the same exact sum before shifting it into
+  // the exponent field.
+  loom_math_evaluation_value_t magic, biased;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, wide ? 0x1.8p52 + 1023 : 0x1.8p23 + 127, &magic));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, exponent, &magic, &biased));
+  loom_value_id_t bits;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, biased.accumulator, evaluation->value_type, type, &bits));
+  loom_builder_t* builder = &evaluation->rewriter->builder;
+  loom_op_t* shift = NULL;
+  IREE_RETURN_IF_ERROR(evaluation->lane_ops->constanti(
+      builder, wide ? 52 : 23, type, evaluation->location, &shift));
+  loom_op_t* encoded = NULL;
+  IREE_RETURN_IF_ERROR((loom_type_is_vector(type) ? loom_vector_shli_build
+                                                  : loom_scalar_shli_build)(
+      builder, 0, bits, loom_op_results(shift)[0], type, evaluation->location,
+      &encoded));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_bitcast(evaluation, loom_op_results(encoded)[0],
+                                   type, evaluation->value_type, &bits));
+  *out_value = loom_math_evaluation_value_from_id(bits);
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_evaluation_build_subtract_encodings(
+    loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
+    const loom_math_evaluation_value_t* rhs,
+    loom_math_evaluation_value_t* out_value) {
+  const loom_type_t type = loom_math_evaluation_encoding_type(evaluation);
+  loom_value_id_t left_bits, right_bits, result;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, lhs->accumulator, evaluation->value_type, type, &left_bits));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, rhs->accumulator, evaluation->value_type, type, &right_bits));
+  loom_op_t* difference = NULL;
+  IREE_RETURN_IF_ERROR((loom_type_is_vector(type) ? loom_vector_subi_build
+                                                  : loom_scalar_subi_build)(
+      &evaluation->rewriter->builder, 0, left_bits, right_bits, type,
+      evaluation->location, &difference));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_bitcast(evaluation, loom_op_results(difference)[0],
+                                   type, evaluation->value_type, &result));
+  *out_value = loom_math_evaluation_value_from_id(result);
+  return iree_ok_status();
+}
+
 iree_status_t loom_math_evaluation_build_masked_encoding(
     loom_math_evaluation_t* evaluation,
     const loom_math_evaluation_value_t* input, int64_t mask,
