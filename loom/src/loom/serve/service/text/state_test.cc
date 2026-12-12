@@ -375,7 +375,8 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
         CheckBytes(state.carry, state.storage.carry_stride, carry));
   }
   if (state.memory.pool) {
-    IREE_ASSERT_OK(loom_serve_text_state_checkpoint_submit_suspend(checkpoint));
+    IREE_ASSERT_OK(
+        loom_serve_text_state_checkpoint_submit_suspend(checkpoint, false));
     IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
     loom_serve_text_state_checkpoint_complete_suspend(checkpoint);
     EXPECT_EQ(loom_runtime_snapshot_size(checkpoint->snapshot),

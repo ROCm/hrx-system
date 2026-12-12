@@ -167,7 +167,7 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
       return iree_ok_status();
     }
     iree_status_t status = loom_serve_text_checkpoint_submit_suspend(
-        checkpoint->state, out_frontier);
+        checkpoint->state, false, out_frontier);
     if (!iree_status_is_ok(status)) {
       loom_serve_text_checkpoint_fail(control, telemetry, status);
       return status;

@@ -7,9 +7,11 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_SERVICE_H_
 #define LOOM_SERVE_SERVICE_TEXT_SERVICE_H_
 
+#include "loom/runtime/storage/spill_policy.h"
 #include "loom/serve/service/service.h"
 #include "loom/serve/service/text/checkpoint_control.h"
 #include "loom/serve/service/text/model.h"
+#include "loom/serve/service/text/shard.h"
 #include "loom/serve/service/text/stream.h"
 #include "loom/service/finite/component.h"
 #include "loom/service/text/schedule.h"
@@ -51,6 +53,13 @@ typedef struct loom_serve_text_service_options_t {
   // Exact intermediate token prefixes shared across sessions; zero disables.
   // Native endpoints are reserved separately from idle histories/explicit pins.
   iree_host_size_t prefix_cache_capacity;
+  // Tunables of the size-aware choice of which idle detached histories to park
+  // under pool pressure and whether to wake or recompute a parked one, or NULL
+  // for the policy defaults. Borrowed only during creation. Inert unless the
+  // model parks into a snapshot store on elastic backing, and always inert on a
+  // shard of a ring, whose peers would park different histories.
+  const loom_runtime_spill_policy_options_t* spill_policy;
+  const loom_runtime_spill_estimates_t* spill_estimates;
   // Reporting interval in nanoseconds; zero disables periodic heartbeats.
   iree_duration_t heartbeat_interval;
   // Execution choice; the planner and HTTP lifecycle are shared by all modes.
@@ -60,6 +69,16 @@ typedef struct loom_serve_text_service_options_t {
   // One or two device-fed epochs between transport/admission observations.
   // Two requires drafting; output credit and speculative residency cover both.
   iree_host_size_t continuation_epochs;
+  // This deployment's membership in a tensor-parallel ring, or a zeroed value
+  // for a whole-model deployment.
+  //
+  // A ring's shards reduce partials by packet position with no identity tag, so
+  // one logical request has to occupy one row index on every card. Row
+  // selection is otherwise per-deployment LRU over arrival order, and two
+  // endpoints receiving the same four requests in different orders choose
+  // different permutations. This is how a shard reaches the authority that
+  // assigns the position instead of guessing it.
+  loom_serve_text_shard_t shard;
 } loom_serve_text_service_options_t;
 
 typedef struct loom_serve_text_service_t loom_serve_text_service_t;
@@ -96,6 +115,28 @@ iree_status_t loom_serve_text_service_try_open_checkpoint(
     const loom_serve_text_checkpoint_request_t* request,
     loom_serve_text_checkpoint_control_t** out_control);
 
+// Whether try_open_mirror would accept the same arguments, without queueing
+// anything. A named checkpoint must be present and its host snapshot readable,
+// so a ring can refuse a wake that any one shard could not complete before any
+// shard holds the request.
+iree_status_t loom_serve_text_service_check_mirror(
+    loom_serve_text_service_t* service, iree_string_view_t name,
+    iree_string_view_t checkpoint);
+
+// Queues a peer shard's copy of a logical request this service did not accept.
+//
+// Called by the ring on behalf of the shard that did accept it, on the one
+// serialized owner that advances both services, so this only pushes onto the
+// arrival queue and never advances anything. Returning OK guarantees the
+// request is queued. Unlike try_open it reports queue pressure as an error
+// rather than as OK/NULL: a ring admits a request on every card or on none,
+// and the accepting shard has to be able to reject rather than compute a
+// partial ring.
+iree_status_t loom_serve_text_service_try_open_mirror(
+    loom_serve_text_service_t* service,
+    loom_serve_text_shard_sequence_t sequence, iree_string_view_t body,
+    iree_string_view_t name, iree_string_view_t checkpoint);
+
 // Returns borrowed callbacks for the shared owner loop. HTTP and native
 // admission preserve model-local sessions/checkpoints. Each epoch gathers
 // credited ready rows, executes their known/verifier spans asynchronously and
@@ -125,10 +166,13 @@ iree_status_t loom_serve_text_service_try_open_checkpoint(
 // row must be recycled. They resume automatically without a checkpoint header,
 // preserving session accounting. LRU eviction yields to the shared pool budget.
 // Explicit pins and the current preparation/reservation borrower remain
-// protected. Image requests retain their exact logical text continuation
-// before projection, without activating language parameters. The destination
-// row and source history remain protected through projection and admission;
-// cancellation returns the prepared plan. Other parked inputs retain host
+// protected. With a spill store on elastic backing, pool pressure first parks
+// the idle detached histories the size-aware spill policy picks, and a request
+// returning to a parked history wakes it unless recomputing is strictly
+// cheaper; rows and shards of a ring never park. Image requests retain their
+// exact logical text continuation before projection, without activating
+// language parameters. The destination row and source history remain protected
+// through projection and admission; cancellation returns the prepared plan. Other parked inputs retain host
 // tokens; idle history eviction invalidates their suffix and requires fresh
 // preparation. Unchanged capacity retries never tokenize again.
 // POST/DELETE /v1/checkpoints/NAME pin an idle completed X-Loom-Session or

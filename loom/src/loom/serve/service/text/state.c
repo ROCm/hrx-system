@@ -321,6 +321,24 @@ void loom_serve_text_state_row_reset(loom_serve_text_state_row_t* row) {
   loom_serve_text_state_backing_row_changed(row);
 }
 
+static iree_status_t loom_serve_text_state_capture(
+    loom_serve_text_state_t* state, bool required, iree_host_size_t range_count,
+    const loom_runtime_snapshot_range_t* ranges,
+    loom_runtime_snapshot_t** out_snapshot) {
+  iree_hal_buffer_t* buffers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(buffers); ++i) {
+    buffers[i] = *loom_serve_text_state_allocation(state, i);
+  }
+  if (!state->spill_store) {
+    return loom_runtime_snapshot_capture(
+        state->execution, IREE_ARRAYSIZE(buffers), buffers, range_count, ranges,
+        state->host_allocator, out_snapshot);
+  }
+  return loom_runtime_snapshot_store_capture(
+      state->spill_store, required, state->execution, IREE_ARRAYSIZE(buffers),
+      buffers, range_count, ranges, state->host_allocator, out_snapshot);
+}
+
 iree_status_t loom_serve_text_state_row_suspend(
     loom_serve_text_state_row_t* row) {
   loom_serve_text_state_t* state = row->owner;
@@ -340,16 +358,14 @@ iree_status_t loom_serve_text_state_row_suspend(
       &state->storage, index, &row->buffers[TEXT_CONTROL], true, 1,
       &(loom_serve_text_storage_blocks_t){row->block_count, blocks},
       state->host_allocator, &range_count, &ranges));
-  iree_hal_buffer_t* buffers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(buffers); ++i) {
-    buffers[i] = *loom_serve_text_state_allocation(state, i);
-  }
-  iree_status_t status = loom_runtime_snapshot_capture(
-      state->execution, IREE_ARRAYSIZE(buffers), buffers, range_count, ranges,
-      state->host_allocator, &row->snapshot);
+  iree_status_t status = loom_serve_text_state_capture(
+      state, false, range_count, ranges, &row->snapshot);
   status =
       iree_status_join(status, loom_runtime_execution_drain(state->execution));
   if (iree_status_is_ok(status)) {
+    if (state->spill_store) {
+      loom_runtime_snapshot_park(state->spill_store, row->snapshot);
+    }
     loom_runtime_block_pool_release(&state->cache.pool, row->block_count,
                                     blocks);
     row->block_count = 0;
@@ -368,6 +384,7 @@ iree_status_t loom_serve_text_state_row_try_resume(
     return iree_ok_status();
   }
   loom_serve_text_state_t* state = row->owner;
+  IREE_RETURN_IF_ERROR(loom_runtime_snapshot_load(row->snapshot));
   const uint32_t needed = (uint32_t)iree_host_size_ceil_div(
       row->position, state->storage.block_size);
   bool available = false;
@@ -560,7 +577,7 @@ static iree_status_t loom_serve_text_checkpoint_plan_snapshot(
 }
 
 iree_status_t loom_serve_text_state_checkpoint_submit_suspend(
-    loom_serve_text_state_checkpoint_t* checkpoint) {
+    loom_serve_text_state_checkpoint_t* checkpoint, bool required) {
   loom_serve_text_state_t* state = checkpoint->owner;
   if (!state->memory.buffers[1]) {
     return iree_make_status(
@@ -574,13 +591,8 @@ iree_status_t loom_serve_text_state_checkpoint_submit_suspend(
   loom_runtime_snapshot_range_t* ranges = NULL;
   IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_plan_snapshot(
       checkpoint, &range_count, &ranges));
-  iree_hal_buffer_t* buffers[LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT];
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(buffers); ++i) {
-    buffers[i] = *loom_serve_text_state_allocation(state, i);
-  }
-  iree_status_t status = loom_runtime_snapshot_capture(
-      state->execution, IREE_ARRAYSIZE(buffers), buffers, range_count, ranges,
-      state->host_allocator, &checkpoint->snapshot);
+  iree_status_t status = loom_serve_text_state_capture(
+      state, required, range_count, ranges, &checkpoint->snapshot);
   iree_allocator_free(state->host_allocator, ranges);
   return status;
 }
@@ -591,6 +603,9 @@ void loom_serve_text_state_checkpoint_complete_suspend(
     return;
   }
   loom_serve_text_state_t* state = checkpoint->owner;
+  if (state->spill_store) {
+    loom_runtime_snapshot_park(state->spill_store, checkpoint->snapshot);
+  }
   loom_runtime_block_pool_release(&state->cache.pool, checkpoint->block_count,
                                   checkpoint->blocks);
   checkpoint->block_count = 0;
@@ -624,6 +639,7 @@ static iree_status_t loom_serve_text_checkpoint_try_resume(
     const loom_serve_text_state_row_t* row, bool* out_resumed) {
   *out_resumed = false;
   loom_serve_text_state_t* state = checkpoint->owner;
+  IREE_RETURN_IF_ERROR(loom_runtime_snapshot_load(checkpoint->snapshot));
   const uint32_t needed = (uint32_t)iree_host_size_ceil_div(
       checkpoint->position, state->storage.block_size);
   bool available = false;
@@ -906,6 +922,9 @@ iree_status_t loom_serve_text_state_row_prepare_reserve(
                                        ? row->source_position
                                        : 0;
   const bool cold = checkpoint && checkpoint->snapshot;
+  if (cold) {
+    IREE_RETURN_IF_ERROR(loom_runtime_snapshot_load(checkpoint->snapshot));
+  }
   const bool pooled = state->cache.capacity != 0;
   const uint32_t prefix = pooled ? (uint32_t)iree_host_size_ceil_div(
                                        position, state->storage.block_size)

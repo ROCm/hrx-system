@@ -268,6 +268,16 @@ iree_status_t loom_serve_http_model_write_json(
         iree_string_builder_append_cstring(output, ",\"pool\":"));
     IREE_RETURN_IF_ERROR(
         loom_json_write_escaped_string(&stream, admission->configuration.pool));
+    const char* waiting =
+        admission->registration.waiting
+            ? admission->registration.waiting(admission->registration.self)
+            : NULL;
+    if (waiting) {
+      IREE_RETURN_IF_ERROR(
+          iree_string_builder_append_cstring(output, ",\"waiting\":"));
+      IREE_RETURN_IF_ERROR(loom_json_write_escaped_string(
+          &stream, iree_make_cstring_view(waiting)));
+    }
     if (!iree_status_is_ok(admission->status)) {
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
           output, ",\"error\":{\"code\":%d,\"message\":",
