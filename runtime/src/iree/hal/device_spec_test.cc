@@ -539,6 +539,10 @@ TEST(DeviceSpecTest, ValidatesQueueFamilyCounts) {
     SCOPED_TRACE(::testing::Message() << test.provisioned_queue_count << "/"
                                       << test.maximum_queue_count << "/"
                                       << test.supports_dynamic_acquisition);
+    const iree_hal_queue_family_spec_flags_t flags =
+        test.supports_dynamic_acquisition
+            ? IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION
+            : IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_NONE;
     const iree_hal_queue_family_spec_t family = {
         .name = IREE_SV("counted"),
         .provisioned_queue_count = test.provisioned_queue_count,
@@ -547,9 +551,7 @@ TEST(DeviceSpecTest, ValidatesQueueFamilyCounts) {
         .priorities = &priority,
         .physical_device_affinity = 1,
         .role_flags = IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_TRANSFER,
-        .flags = test.supports_dynamic_acquisition
-                     ? IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION
-                     : IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_NONE,
+        .flags = flags,
     };
     const iree_hal_device_queue_spec_t queues = {
         .family_count = 1,
