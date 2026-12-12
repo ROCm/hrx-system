@@ -117,8 +117,7 @@ class ControlTest
     IREE_ASSERT_OK(loom_runtime_workspace_create(
         group_, storage_pool_, &asan_options, host_allocator_, &workspace_));
     IREE_ASSERT_OK(loom_runtime_execution_queues_create(
-        family, transfer_family, /*dispatch_count=*/1, host_allocator_,
-        &execution_queues_));
+        family, transfer_family, host_allocator_, &execution_queues_));
     IREE_ASSERT_OK(loom_runtime_execution_create(execution_queues_, workspace_,
                                                  host_allocator_, &execution_));
     directory_ =
@@ -410,7 +409,7 @@ class ControlTest
   iree_hal_pool_t* storage_pool_ = nullptr;
   // Shared command backing independent of model ordering.
   loom_runtime_workspace_t* workspace_ = nullptr;
-  // Fixed queue inventory retained by each model execution.
+  // Device queues retained by each model execution.
   loom_runtime_execution_queues_t* execution_queues_ = nullptr;
   // Owned model execution capability.
   loom_runtime_execution_t* execution_ = nullptr;

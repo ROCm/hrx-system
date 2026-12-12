@@ -155,7 +155,7 @@ loom_runtime_device_t* loom_runtime_device_group_at(
 void loom_runtime_device_trim_programs(loom_runtime_device_t* device);
 
 // Borrowed handles valid through group destruction. Every device record returns
-// the same HAL group; execution bindings retain their shared queue inventory.
+// the same HAL group; execution bindings retain their shared queue owner.
 iree_hal_device_t* loom_runtime_device_handle(
     const loom_runtime_device_t* device);
 // Immutable application recording policy shared by every model on this device.
@@ -173,13 +173,15 @@ iree_hal_queue_t* loom_runtime_device_dispatch_queue(
     const loom_runtime_device_t* device);
 iree_hal_queue_t* loom_runtime_device_transfer_queue(
     const loom_runtime_device_t* device);
-// Creates an owned model timeline over the explicitly selected pool. The
-// serialized device owner assigns the least borrowed fixed execution queues;
-// final execution release returns that binding, including retained result and
-// VM references. A shared family supplies one exact queue for both roles.
+// Creates an owned model timeline over the explicitly selected pool. Every
+// execution shares the device dispatch queue; a distinct transfer family uses
+// its least borrowed retained queue. Final execution release returns that
+// binding, including retained result and VM references. A shared family
+// supplies one exact queue for both roles.
 // The domain must retire before the device owner. Sharing physical backing
-// introduces no dependency edges between models. Queue placement counts live
-// executions, not requests or priority, and creates no queues on this path.
+// introduces no dependency edges between models. Transfer placement counts
+// live executions, not requests or priority, and creates no queues on this
+// path.
 iree_status_t loom_runtime_device_create_execution(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     loom_runtime_execution_t** out_execution);
