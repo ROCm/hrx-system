@@ -46,6 +46,13 @@ iree_status_t loom_xdna_worker_select_storage(
     const loom_pipeline_worker_t* source, loom_xdna_worker_storage_t* storage,
     bool* out_valid);
 
+// Advances an admitted FIFO byte offset by one record, wrapping at capacity.
+// Retains the ring's range and alignment on the returned current record.
+iree_status_t loom_xdna_worker_cursor_advance(
+    loom_builder_t* builder, uint32_t byte_stride, uint64_t capacity,
+    loom_value_id_t origin, loom_value_id_t cursor, loom_location_id_t location,
+    loom_value_id_t* out_record, loom_value_id_t* out_next);
+
 // Bind a helper returning |address| in the core's load window. The view
 // displacement is relative to that exact allocation or channel slot base.
 iree_status_t loom_xdna_worker_storage_value(

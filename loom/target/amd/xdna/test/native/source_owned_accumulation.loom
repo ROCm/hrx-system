@@ -1,11 +1,10 @@
-aie2p.target<array> @array_target
-
 // The compute strand owns each output record for the full inner reduction. It
 // initializes the record once, returns input credit after every panel, and
 // publishes only the completed value. Three frames and depth-two rings exercise
 // both input and output wrap without coupling progress between the three roles.
-pipeline.def<kernel> public retain target(@array_target) @source_owned_accumulation() run(%input_arg: buffer, %output_arg: buffer) {
-  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+pipeline.def<kernel> public retain @source_owned_accumulation() run(%input_arg: buffer, %output_arg: buffer) {
+  %input_binding, %output_binding = buffer.assume.noalias %input_arg, %output_arg : buffer, buffer
+  %input, %output = buffer.assume.alignment %input_binding, %output_binding {minimum_alignment = 64} : buffer, buffer
   %memory = pipeline.memory<workgroup>[0, 3] : pool
   %origin = index.constant 0 : offset
   %ring_bytes = index.constant 128 : offset
@@ -58,7 +57,7 @@ pipeline.def<kernel> public retain target(@array_target) @source_owned_accumulat
         %read, %input_panel = channel.acquire %input_records : channel<tile<16xf32>> -> (read<tile<16xf32>>, view<16xf32>)
         %values = vector.load %input_panel[0] : view<16xf32> -> vector<16xf32>
         %prior = vector.load %accumulator[0] : view<16xf32> -> vector<16xf32>
-        %next = vector.addf %prior, %values : vector<16xf32>
+        %next = vector.addf<afn> %prior, %values : vector<16xf32>
         vector.store %next, %accumulator[0] : vector<16xf32>, view<16xf32>
         channel.release %read : read<tile<16xf32>>
       }

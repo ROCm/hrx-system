@@ -58,7 +58,6 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "integer_state",
         "packed_matrix_groups",
         "radian_trigonometry",
-        "source_owned_accumulation",
         "stack_calls",
         "stack_fifo",
     ]
@@ -84,6 +83,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "matrix_tile_update",
         "packed_float_remainder",
         "scalar_conversion",
+        "source_owned_accumulation",
         "vector_lanes",
         "vector_slices",
         "word_division",
