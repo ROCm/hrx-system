@@ -436,7 +436,7 @@ static iree_status_t loom_math_legalize_build_logistic_tanh(
 }
 
 // Facts shared by every lane of the operand.
-static loom_value_facts_t loom_math_legalize_power_operand_facts(
+static loom_value_facts_t loom_math_legalize_float_operand_facts(
     const loom_math_legalize_source_t* source, loom_value_id_t operand) {
   loom_value_facts_t facts =
       loom_rewriter_value_facts(source->rewriter, operand);
@@ -465,8 +465,8 @@ static iree_status_t loom_math_legalize_build_power(
     loom_math_legalize_source_t* source,
     loom_math_legalize_value_t* out_value) {
   const loom_value_facts_t base =
-      loom_math_legalize_power_operand_facts(source, source->input.accumulator);
-  const loom_value_facts_t exponent = loom_math_legalize_power_operand_facts(
+      loom_math_legalize_float_operand_facts(source, source->input.accumulator);
+  const loom_value_facts_t exponent = loom_math_legalize_float_operand_facts(
       source, source->secondary_input.accumulator);
   return loom_math_approximate_f32_build_power(source, base, exponent,
                                                out_value);
@@ -902,7 +902,11 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     loom_math_legalize_value_t* out_value) {
   switch (context->decision.recipe) {
     case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
-      return loom_math_build_gradual_exp2_f32(source, out_value);
+      return loom_math_build_gradual_exp2_f32(
+          source,
+          loom_math_legalize_float_operand_facts(source,
+                                                 source->input.accumulator),
+          out_value);
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
       return loom_math_build_exponential(context->query.math_op, source,
                                          out_value);

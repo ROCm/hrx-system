@@ -1,4 +1,4 @@
-// RUN: pass target=amdgpu:gfx1100 legalize-math,canonicalize,dce
+// RUN: pass target=amdgpu:gfx1100 legalize-math
 
 func.def @gradual_exp2(%exponent: f32) -> (f32) {
   %power = scalar.exp2f %exponent : f32
@@ -33,6 +33,35 @@ func.def @nonnegative_exp2(%input: vector<2xi32>) -> (vector<2xf32>) {
 // ----
 func.def @nonnegative_exp2(%input: vector<2xi32>) -> (vector<2xf32>) {
   %exponents = vector.uitofp %input : vector<2xi32> to vector<2xf32>
-  %12 = vector.exp2f<afn> %exponents : vector<2xf32>
-  func.return %12 : vector<2xf32>
+  %powers = vector.exp2f<afn> %exponents : vector<2xf32>
+  func.return %powers : vector<2xf32>
+}
+
+// ====
+
+// The normal boundary is representable. The half-minimum boundary rounds to
+// zero, so both intervals can use native exp2.
+func.def @native_boundaries(%choose: i1) -> (f32, f32) {
+  %normal = scalar.constant -126.0 : f32
+  %upper_exponent = scalar.constant 1.0 : f32
+  %half_min = scalar.constant -150.0 : f32
+  %below = scalar.constant -151.0 : f32
+  %normal_exponent = scf.select %choose, %normal, %upper_exponent : f32
+  %zero_exponent = scf.select %choose, %half_min, %below : f32
+  %a = scalar.exp2f %normal_exponent : f32
+  %b = scalar.exp2f %zero_exponent : f32
+  func.return %a, %b : f32, f32
+}
+
+// ----
+func.def @native_boundaries(%choose: i1) -> (f32, f32) {
+  %normal = scalar.constant -126.0 : f32
+  %upper_exponent = scalar.constant 1.0 : f32
+  %half_min = scalar.constant -150.0 : f32
+  %below = scalar.constant -151.0 : f32
+  %normal_exponent = scf.select %choose, %normal, %upper_exponent : f32
+  %zero_exponent = scf.select %choose, %half_min, %below : f32
+  %a = scalar.exp2f<afn> %normal_exponent : f32
+  %b = scalar.exp2f<afn> %zero_exponent : f32
+  func.return %a, %b : f32, f32
 }

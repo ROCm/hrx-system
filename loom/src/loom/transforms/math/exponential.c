@@ -6,17 +6,31 @@
 
 #include "loom/transforms/math/exponential.h"
 
+#include "loom/ir/float_facts.h"
+
 typedef loom_math_evaluation_value_t loom_math_exponential_value_t;
 
 iree_status_t loom_math_build_gradual_exp2_f32(
-    loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_t* evaluation, loom_value_facts_t input_facts,
     loom_math_evaluation_value_t* out_value) {
+  // Only exponents strictly between these endpoints can change when the
+  // instruction flushes. At -150 ordinary exp2 rounds to even zero.
+  const double minimum_normal_exponent = -126.0;
+  double lower_bound, upper_bound;
+  if (loom_value_facts_is_non_negative(input_facts) ||
+      (loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, &input_facts,
+                                       &lower_bound, &upper_bound) &&
+       (lower_bound >= minimum_normal_exponent || upper_bound <= -150.0))) {
+    return loom_math_evaluation_build_unary(evaluation,
+                                            LOOM_MATH_EVALUATION_UNARY_EXP2F,
+                                            &evaluation->input, out_value);
+  }
   // Native exp2 is accurate in the normal range but flushes smaller results.
   // For x in [-150, -126), x + 64 is exact and its exponential is normal.
   // Multiplication by 2^-64 then rounds in the destination subnormal range.
   loom_math_exponential_value_t lower, offset, scale, one;
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, -126.0, &lower));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, minimum_normal_exponent, &lower));
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, 64.0, &offset));
   IREE_RETURN_IF_ERROR(
