@@ -351,6 +351,7 @@ class BytecodeWriter:
         module: Module,
         *,
         location_mode: int = LOCATION_MODE_SOURCE_LOCATIONS,
+        strip_debug: bool = False,
         op_decls: Iterable[Any] | None = None,
     ) -> None:
         if location_mode not in (
@@ -359,11 +360,14 @@ class BytecodeWriter:
             LOCATION_MODE_FULL_LOCATIONS,
         ):
             raise ValueError(f"unsupported location mode: {location_mode}")
+        if strip_debug:
+            location_mode = LOCATION_MODE_NO_LOCATIONS
         if location_mode == LOCATION_MODE_FULL_LOCATIONS:
             raise NotImplementedError(
                 "FULL_LOCATIONS bytecode mode requires field span emission"
             )
         self._module = module
+        self._strip_debug = strip_debug
         self._location_mode = location_mode
         self._op_decls_by_name = build_op_decl_map(op_decls)
         self._instance_flags_by_op = build_instance_flags_descriptor_map(
@@ -416,7 +420,8 @@ class BytecodeWriter:
             self._ctx.intern_string(module.name)
 
         # Sources.
-        self._ctx.sources = list(module.sources)
+        if not self._strip_debug:
+            self._ctx.sources = list(module.sources)
 
         # Preserve authored catalog order, completing mixed dependencies first.
         # Reachable encodings absent from that catalog are numbered below.
@@ -457,13 +462,14 @@ class BytecodeWriter:
         arg_ids = self._func_arg_ids(op)
         for arg_id in [*workload_arg_ids, *arg_ids]:
             value = module.values[arg_id]
-            self._ctx.intern_string(value.name)
+            if not self._strip_debug:
+                self._ctx.intern_string(value.name)
             self._number_type(value.type)
 
         # Result types.
         for result_id in op.results:
             value = module.values[result_id]
-            if value.name:
+            if value.name and not self._strip_debug:
                 self._ctx.intern_string(value.name)
             self._number_type(value.type)
 
@@ -583,7 +589,7 @@ class BytecodeWriter:
 
         for result_id in self._collect_global_local_values(op):
             value = self._module.values[result_id]
-            if value.name:
+            if value.name and not self._strip_debug:
                 self._ctx.intern_string(value.name)
             self._number_type(value.type)
 
@@ -671,11 +677,11 @@ class BytecodeWriter:
         blocks = ordered_blocks(region)
         self._region_blocks[id(region)] = blocks
         for block in blocks:
-            if block.label:
+            if block.label and not self._strip_debug:
                 self._ctx.intern_string(block.label)
             for arg_id in block.arg_ids:
                 value = self._module.values[arg_id]
-                if value.name:
+                if value.name and not self._strip_debug:
                     self._ctx.intern_string(value.name)
                 self._number_type(value.type)
             for op in block.ops:
@@ -690,7 +696,7 @@ class BytecodeWriter:
         # Results.
         for result_id in op.results:
             value = self._module.values[result_id]
-            if value.name:
+            if value.name and not self._strip_debug:
                 self._ctx.intern_string(value.name)
             self._number_type(value.type)
 
@@ -932,7 +938,7 @@ class BytecodeWriter:
         sections[SECTION_OPS] = self._write_ops()
         if self._location_mode != LOCATION_MODE_NO_LOCATIONS:
             sections[SECTION_LOCATIONS] = self._write_locations()
-        if self._module.file_header:
+        if self._module.file_header and not self._strip_debug:
             sections[SECTION_SOURCE_TRIVIA] = self._write_source_trivia_section()
         ir_bytes, ir_regions = self._write_ir()
         sections[SECTION_IR] = ir_bytes
@@ -1336,7 +1342,7 @@ class BytecodeWriter:
             raise ValueError(
                 f"region has unsupported source flag bits: {region.source_flags:#x}"
             )
-        buf.write_varint(region.source_flags)
+        buf.write_varint(0 if self._strip_debug else region.source_flags)
         buf.write_varint(len(region.blocks))
         blocks = self._region_blocks[id(region)]
         block_indices = {id(block): index for index, block in enumerate(blocks)}
@@ -1351,7 +1357,7 @@ class BytecodeWriter:
         block_indices: dict[int, int],
     ) -> None:
         """Write a block (label, args, ops)."""
-        has_label = bool(block.label)
+        has_label = bool(block.label) and not self._strip_debug
         buf.write_u8(1 if has_label else 0)
         if has_label:
             buf.write_varint(self._ctx.strings[block.label])
@@ -1413,6 +1419,9 @@ class BytecodeWriter:
         leading_blank_line: bool,
         comments: tuple[str, ...],
     ) -> None:
+        if self._strip_debug:
+            buf.write_varint(0)
+            return
         if len(comments) > MAX_SOURCE_COMMENT_COUNT:
             raise ValueError(
                 f"comment count {len(comments)} exceeds maximum "
@@ -1430,7 +1439,9 @@ class BytecodeWriter:
     def _write_value_def(
         self, buf: ByteBuffer, value: Value, value_numbers: _ValueNumbering
     ) -> None:
-        buf.write_varint(self._ctx.strings.get(value.name, 0))
+        buf.write_varint(
+            0 if self._strip_debug else self._ctx.strings.get(value.name, 0)
+        )
         self._write_type_use(buf, value.type, value_numbers)
 
     def _write_operation(
@@ -2444,9 +2455,10 @@ def write_module(
     module: Module,
     *,
     location_mode: int = LOCATION_MODE_SOURCE_LOCATIONS,
+    strip_debug: bool = False,
     op_decls: Iterable[Any] | None = None,
 ) -> bytes:
-    """Write a module to .loombc bytes."""
+    """Write .loombc, optionally omitting source presentation and locations."""
     return BytecodeWriter(
-        module, location_mode=location_mode, op_decls=op_decls
+        module, location_mode=location_mode, strip_debug=strip_debug, op_decls=op_decls
     ).write()

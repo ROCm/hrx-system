@@ -68,3 +68,19 @@ loom_cc_library(
         "//runtime/src/iree/math",
     ],
 )
+
+loom_cc_library(
+    name = "source_functions",
+    srcs = ["source_functions.c"],
+    hdrs = ["source_functions.h"],
+    deps = [
+        ":legalize",
+        "//loom/src/loom/pass:symbol_references",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:execution_scope",
+        "//loom/src/loom/target:math_source",
+        "//loom/src/loom/target:pass_environment",
+        "//runtime/src/iree/base",
+    ],
+)

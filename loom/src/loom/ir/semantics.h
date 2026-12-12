@@ -11,6 +11,7 @@
 #define LOOM_IR_SEMANTICS_H_
 
 #include "iree/base/api.h"
+#include "loom/ir/scalar_type.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -129,18 +130,20 @@ typedef struct loom_op_semantics_t {
   // Relative cost for transforms that eagerly execute the op on additional
   // control paths, or zero when generic eager execution is not profitable.
   uint8_t eager_execution_cost;
-  // All execution effects manage the declared operand/result lifetimes.
-  // A closed unused lifetime may disappear together; this does not permit
-  // dropping cleanup of a live value or moving its lifetime boundaries.
-  bool lifetime_effects_only;
   // One-based payload effect-contract attribute index for an application,
   // or zero when no such contract is declared. Independent of direct-callee
   // identity so unresolved template applications share the same semantics.
   uint8_t callable_effect_attr_index_plus_one;
+  // All execution effects manage the declared operand/result lifetimes.
+  // A closed unused lifetime may disappear together; this does not permit
+  // dropping cleanup of a live value or moving its lifetime boundaries.
+  uint8_t lifetime_effects_only : 1;
   // A zero-operand pure value supplied by the current execution invocation.
   // Equal operation kinds, attributes, and result types request one input
   // within that invocation; ordinary helpers may receive it as an argument.
-  bool invocation_input;
+  uint8_t invocation_input : 1;
+  // Element types eligible for a target-selected unary source function.
+  loom_scalar_type_set_t source_function_types;
   // Target-contract families required to preserve this op's semantics.
   loom_contract_family_set_t contract_families;
 } loom_op_semantics_t;

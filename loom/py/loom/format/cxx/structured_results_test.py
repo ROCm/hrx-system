@@ -8,8 +8,8 @@
 
 import pytest
 
-from loom.format.cxx.registry import load_module
 from loom.format.cxx.renderer import render_module
+from loom.format.source import load_module
 
 
 @pytest.mark.parametrize(

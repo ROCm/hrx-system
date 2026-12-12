@@ -9,8 +9,8 @@
 import pytest
 
 from loom.format.cxx.errors import CxxRenderError
-from loom.format.cxx.registry import load_module
 from loom.format.cxx.renderer import render_module
+from loom.format.source import load_module
 
 
 def test_preserves_public_mutable_signature_with_immutable_internal_call() -> None:

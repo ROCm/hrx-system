@@ -22,3 +22,20 @@ iree_py_library(
         "//loom/py/loom:package",
     ],
 )
+
+iree_py_library(
+    name = "source",
+    srcs = ["source.py"],
+    deps = [
+        "//loom/py/loom:package",
+        "//loom/py/loom/dialect/config",
+        "//loom/py/loom/dialect/encoding",
+        "//loom/py/loom/dialect/func",
+        "//loom/py/loom/dialect/target",
+        "//loom/py/loom/dialect/template",
+        "//loom/py/loom/dialect/test",
+        "//loom/py/loom/format/bytecode",
+        "//loom/py/loom/format/text",
+        "//loom/py/loom/target/arch:dialects",
+    ],
+)

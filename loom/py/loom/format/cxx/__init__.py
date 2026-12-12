@@ -7,8 +7,8 @@
 """Readable C++ presentation for Loom High IR."""
 
 from loom.format.cxx.errors import CxxRenderError
-from loom.format.cxx.registry import load_module
 from loom.format.cxx.renderer import render_module
+from loom.format.source import load_module
 
 __all__ = [
     "CxxRenderError",

@@ -11,8 +11,8 @@ import sys
 
 from loom.fields import compute_layout, resolve_fields
 from loom.format.cxx import load_module, render_module
-from loom.format.cxx.registry import source_ops
 from loom.format.cxx.types import SCALAR_CPP_TYPES
+from loom.format.source import source_ops
 from loom.ir import Module, ShapedType, StaticDim
 
 

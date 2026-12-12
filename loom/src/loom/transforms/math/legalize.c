@@ -369,6 +369,29 @@ static bool loom_math_legalize_query_for_op(
   return true;
 }
 
+const loom_target_math_source_function_t* loom_math_source_function_query(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_target_bundle_t* bundle,
+    const loom_target_math_policy_registry_t* policies,
+    uint16_t* out_projection) {
+  const loom_target_math_policy_t* policy =
+      loom_target_math_policy_registry_lookup_for_bundle(policies, bundle);
+  if (!policy || !policy->table || !policy->table->reduced_radians) {
+    return NULL;
+  }
+  loom_target_math_query_t query;
+  if (!loom_math_legalize_query_for_op(module, op, bundle, &query)) {
+    return NULL;
+  }
+  loom_target_math_policy_decision_t decision;
+  loom_target_math_policy_query(policy, &query, &decision);
+  if (decision.recipe != LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS) {
+    return NULL;
+  }
+  *out_projection = query.math_op == LOOM_TARGET_MATH_OP_COSF ? 1 : 0;
+  return policy->table->reduced_radians;
+}
+
 static iree_string_view_t loom_math_legalize_function_name(
     const loom_math_legalize_state_t* state) {
   const loom_symbol_ref_t callee = loom_func_like_callee(state->function);

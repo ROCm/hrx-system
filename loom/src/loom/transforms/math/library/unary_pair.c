@@ -1,0 +1,223 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/transforms/math/library/unary_pair.h"
+
+#include <inttypes.h>
+
+#include "loom/error/error_catalog.h"
+#include "loom/error/parameter.h"
+#include "loom/format/bytecode/reader.h"
+#include "loom/ir/module.h"
+#include "loom/ops/func/ops.h"
+#include "loom/ops/vector/ops.h"
+#include "loom/rewrite/materialize.h"
+#include "loom/rewrite/rewriter.h"
+
+static iree_status_t loom_math_unary_pair_new_symbol(
+    loom_module_t* module, loom_target_math_source_cache_t* functions,
+    loom_symbol_ref_t* out_symbol) {
+  loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
+  do {
+    char buffer[48];
+    const int length =
+        iree_snprintf(buffer, sizeof(buffer), "__loom_math_%" PRIu32,
+                      functions->next_suffix++);
+    IREE_RETURN_IF_ERROR(loom_module_intern_string(
+        module, iree_make_string_view(buffer, length), &name_id));
+  } while (loom_module_find_symbol(module, name_id) != LOOM_SYMBOL_ID_INVALID);
+  *out_symbol = (loom_symbol_ref_t){.module_id = 0};
+  return loom_module_add_symbol(module, name_id, &out_symbol->symbol_id);
+}
+
+// The private module owns exactly one definition. Cloning its declaration and
+// body together keeps its visibility, signature, and effects source-authored.
+static iree_status_t loom_math_remap_library_symbol(
+    void* user_data, const loom_module_t* source_module,
+    loom_module_t* target_module, loom_symbol_ref_t source_ref,
+    loom_symbol_ref_t* out_target_ref) {
+  *out_target_ref = *(const loom_symbol_ref_t*)user_data;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_math_library_location(void* user_data,
+                                                const loom_op_t* source_op,
+                                                loom_op_t* target_op) {
+  target_op->location = *(const loom_location_id_t*)user_data;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_math_unary_pair_publish_scalar(
+    loom_module_t* module, loom_target_math_source_cache_t* functions,
+    iree_const_byte_span_t bytecode, loom_location_id_t location,
+    iree_arena_allocator_t* arena) {
+  loom_module_t* source = NULL;
+  loom_bytecode_read_result_t result;
+  const loom_bytecode_read_options_t options = {0};
+  IREE_RETURN_IF_ERROR(loom_bytecode_read_module(
+      bytecode, IREE_SV("math library"), module->context,
+      module->arena.block_pool, &options, module->host_allocator, &result,
+      &source));
+  IREE_ASSERT(source && !result.error_count && source->symbols.count == 1);
+  const loom_ir_remap_options_t clone_options = {
+      .remap_symbol = {.fn = loom_math_remap_library_symbol,
+                       .user_data = &functions->scalar},
+      .value_map_kind = LOOM_IR_REMAP_VALUE_MAP_SOURCE_INDEXED,
+      .clone_observer = {.fn = loom_math_library_location,
+                         .user_data = &location},
+  };
+  loom_ir_remap_t remap;
+  iree_status_t status =
+      loom_math_unary_pair_new_symbol(module, functions, &functions->scalar);
+  if (iree_status_is_ok(status)) {
+    status =
+        loom_ir_remap_initialize(source, module, arena, &clone_options, &remap);
+  }
+  if (iree_status_is_ok(status)) {
+    loom_builder_t builder;
+    loom_builder_initialize(module, &module->arena, loom_module_block(module),
+                            &builder);
+    loom_op_t* function = NULL;
+    status = loom_ir_clone_op(&builder, source->symbols.entries[0].defining_op,
+                              &remap, &function);
+  }
+  loom_module_free(source);
+  return status;
+}
+
+static iree_status_t loom_math_unary_pair_call(
+    loom_builder_t* builder, loom_symbol_ref_t callee, loom_value_id_t angle,
+    loom_type_t type, loom_location_id_t location, loom_op_t** out_call) {
+  const loom_type_t result_types[] = {type, type};
+  return loom_func_call_build(
+      builder, LOOM_FUNC_CALL_BUILD_FLAG_HAS_EFFECT_CONTRACT,
+      LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, callee, &angle, 1,
+      result_types, IREE_ARRAYSIZE(result_types), NULL, 0, location, out_call);
+}
+
+static iree_status_t loom_math_unary_pair_vector_function(
+    loom_module_t* module, loom_target_math_source_cache_t* functions,
+    loom_type_t flat_type, uint16_t lane_count, loom_location_id_t location,
+    iree_arena_allocator_t* arena, loom_symbol_ref_t* out_symbol) {
+  uint32_t symbol_id = 0;
+  if (loom_ordinal_map_lookup(&functions->vectors, 0, lane_count, &symbol_id)) {
+    *out_symbol = (loom_symbol_ref_t){.module_id = 0, .symbol_id = symbol_id};
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_math_unary_pair_new_symbol(module, functions, out_symbol));
+  loom_builder_t builder;
+  loom_builder_initialize(module, &module->arena, loom_module_block(module),
+                          &builder);
+  const loom_type_t result_types[] = {flat_type, flat_type};
+  loom_op_t* function = NULL;
+  IREE_RETURN_IF_ERROR(loom_func_def_build(
+      &builder, LOOM_FUNC_DEF_BUILD_FLAG_HAS_EFFECT_CONTRACT, 0, 0, 0, 0,
+      LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, loom_symbol_ref_null(),
+      loom_attr_absent(), 0, loom_named_attr_slice_empty(),
+      LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), *out_symbol,
+      &flat_type, 1, iree_const_byte_span_empty(), result_types,
+      IREE_ARRAYSIZE(result_types), NULL, 0,
+      (loom_parameterized_attr_array_t){0}, NULL, 0, location, &function));
+  loom_region_t* body = loom_func_def_body(function);
+  loom_builder_enter_region(&builder, function, body);
+  const loom_value_id_t angles = loom_region_entry_arg_id(body, 0);
+  const loom_type_t scalar =
+      loom_type_scalar(loom_type_element_type(flat_type));
+  loom_value_id_t* elements = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, 2u * lane_count, sizeof(*elements), (void**)&elements));
+  for (uint32_t lane = 0; lane < lane_count; ++lane) {
+    const int64_t index = lane;
+    loom_op_t* extract = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_extract_build(
+        &builder, angles, NULL, 0, &index, 1, scalar, location, &extract));
+    loom_op_t* call = NULL;
+    IREE_RETURN_IF_ERROR(loom_math_unary_pair_call(
+        &builder, functions->scalar, loom_vector_extract_result(extract),
+        scalar, location, &call));
+    elements[lane] = loom_op_results(call)[0];
+    elements[lane_count + lane] = loom_op_results(call)[1];
+  }
+  loom_value_id_t results[2];
+  for (size_t projection = 0; projection < IREE_ARRAYSIZE(results);
+       ++projection) {
+    loom_op_t* vector = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_from_elements_build(
+        &builder, elements + projection * lane_count, lane_count, flat_type,
+        location, &vector));
+    results[projection] = loom_vector_from_elements_result(vector);
+  }
+  loom_op_t* return_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_func_return_build(
+      &builder, results, IREE_ARRAYSIZE(results), location, &return_op));
+  return loom_ordinal_map_insert(&functions->vectors, 0, lane_count,
+                                 out_symbol->symbol_id);
+}
+
+iree_status_t loom_math_materialize_unary_pair(
+    loom_pass_t* pass, loom_rewriter_t* rewriter,
+    loom_target_math_source_cache_t* functions, loom_op_t* op,
+    iree_const_byte_span_t bytecode, uint16_t projection) {
+  loom_module_t* module = rewriter->module;
+  const loom_location_id_t location = op->location;
+  loom_value_id_t angle = loom_op_operands(op)[0];
+  const loom_type_t type = loom_module_value_type(module, angle);
+  uint64_t lane_count = 1;
+  if (loom_type_is_vector(type) &&
+      (!loom_type_static_element_count(type, &lane_count) ||
+       lane_count > UINT16_MAX)) {
+    const loom_diagnostic_param_t params[] = {
+        loom_param_string(loom_op_name(module, op)),
+        loom_param_string(pass->info->name), loom_param_type(type)};
+    const loom_diagnostic_emission_t emission = {
+        .op = op,
+        .error = LOOM_ERR_SHAPE_007,
+        .params = params,
+        .param_count = IREE_ARRAYSIZE(params)};
+    return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
+  }
+  if (lane_count == 0) {
+    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &angle, 1);
+  }
+  if (!loom_symbol_ref_is_valid(functions->scalar)) {
+    IREE_RETURN_IF_ERROR(loom_math_unary_pair_publish_scalar(
+        module, functions, bytecode, location, pass->arena));
+  }
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, op);
+  loom_symbol_ref_t callee = functions->scalar;
+  loom_type_t call_type = type;
+  bool reshape = false;
+  if (loom_type_is_vector(type)) {
+    call_type = loom_type_shaped_1d(
+        LOOM_TYPE_VECTOR, loom_type_element_type(type), lane_count, 0);
+    reshape = !loom_type_equal(type, call_type);
+    IREE_RETURN_IF_ERROR(loom_math_unary_pair_vector_function(
+        module, functions, call_type, (uint16_t)lane_count, location,
+        pass->arena, &callee));
+    if (reshape) {
+      loom_op_t* flat = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
+          builder, angle, type, call_type, location, &flat));
+      angle = loom_vector_bitcast_result(flat);
+    }
+  }
+  loom_op_t* call = NULL;
+  IREE_RETURN_IF_ERROR(loom_math_unary_pair_call(builder, callee, angle,
+                                                 call_type, location, &call));
+  loom_value_id_t value = loom_op_results(call)[projection];
+  if (reshape) {
+    loom_op_t* cast = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(builder, value, call_type,
+                                                   type, location, &cast));
+    value = loom_vector_bitcast_result(cast);
+  }
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &value, 1, checkpoint));
+  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &value, 1);
+}

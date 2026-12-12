@@ -8,9 +8,9 @@
 
 import pytest
 
-from loom.format.cxx.registry import load_module
 from loom.format.cxx.renderer import CxxRenderError, render_module
 from loom.format.cxx.test_support import LOOP_MODULE, SOURCE_MODULE
+from loom.format.source import load_module
 from loom.ir import DynamicDim, Module, ShapedType
 
 

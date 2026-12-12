@@ -7,9 +7,9 @@
 """Input-format parity for readable C++ rendering."""
 
 from loom.format.bytecode.writer import write_module
-from loom.format.cxx.registry import load_module, source_ops
 from loom.format.cxx.renderer import render_module
 from loom.format.cxx.test_support import SOURCE_MODULE
+from loom.format.source import load_module, source_ops
 
 
 def test_text_and_bytecode_render_identically() -> None:

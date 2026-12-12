@@ -40,6 +40,15 @@ loom_check_test(
 )
 
 loom_check_test(
+    name = "source_functions",
+    src = "source_functions.loom-test",
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/arch:amdgpu",
+        "//loom/config/arch:vm",
+    ]),
+)
+
+loom_check_test(
     name = "trigonometry",
     src = "trigonometry.loom-test",
     target_compatible_with = loom_config_compatible_with([
@@ -71,6 +80,7 @@ test_suite(
         ":logarithm",
         ":matrix_constants",
         ":power",
+        ":source_functions",
         ":trigonometry",
         ":trigonometry_narrow",
     ],

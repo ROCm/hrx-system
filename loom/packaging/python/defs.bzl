@@ -73,6 +73,7 @@ def loom_python_wheel(name, version, catalog = "", testonly = False):
         ]},
         extra_distinfo_files = {
             Label("//:LICENSE"): "licenses/LICENSE",
+            Label("//loom/src/loom/transforms/math/library:LICENSE.ocml"): "licenses/LICENSE.ocml",
             ":" + name + "_metadata": "loom.json",
         },
         extra_requires = {"hf": ["huggingface_hub>=2.2,<3"]},

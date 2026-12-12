@@ -514,6 +514,47 @@ class TestFileHeader:
         assert SECTION_LOCATIONS not in _section_kinds(data)
         read_module(data)
 
+    def test_strip_debug_preserves_symbols_and_omits_source_presentation(self) -> None:
+        module = Module(name="library", file_header=("header marker",))
+        module.sources.append("private-source.loom")
+        value = module.add_value(Value(name="argument_marker", type=F32))
+        block = Block(
+            label="block_marker",
+            comments=("block comment",),
+            arg_ids=[value],
+            ops=[
+                Operation(name="test.yield", operands=[value], comments=("op comment",))
+            ],
+        )
+        module.add_symbol(
+            Symbol(
+                name="entry",
+                kind=SymbolKind.FUNC_DEF,
+                op=Operation(
+                    name="func.def",
+                    attributes={"callee": "entry"},
+                    regions=[Region(blocks=[block])],
+                ),
+            )
+        )
+        payload = write_module(module, strip_debug=True)
+        loaded = read_module(payload)
+        assert loaded.symbols[0].name == "entry"
+        assert loaded.sources == [] and loaded.file_header == ()
+        assert loaded.symbols[0].op is not None
+        body = loaded.symbols[0].op.regions[0].blocks[0]
+        assert body.label == "" and body.comments == ()
+        assert body.ops[0].comments == () and body.ops[0].operands == body.arg_ids
+        for marker in (
+            b"argument_marker",
+            b"block_marker",
+            b"header marker",
+            b"private-source.loom",
+            b"op comment",
+            b"block comment",
+        ):
+            assert marker not in payload
+
     def test_location_mode_no_locations_strips_op_locations(self) -> None:
         module = Module(name="test")
         module.sources.append("model.loom")

@@ -34,6 +34,17 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "symbol_references",
+    srcs = ["symbol_references.c"],
+    hdrs = ["symbol_references.h"],
+    deps = [
+        "//loom/src/loom/analysis:symbol_references",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "value_facts",
     srcs = ["value_facts.c"],
     hdrs = ["value_facts.h"],
@@ -263,6 +274,7 @@ loom_cc_library(
         ":predicate",
         ":program",
         ":report",
+        ":symbol_references",
         ":trace",
         ":value_facts",
         "//loom/src/loom/ir",
@@ -349,6 +361,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/loop:licm",
         "//loom/src/loom/transforms/loop:loop_fusion",
         "//loom/src/loom/transforms/math:legalize",
+        "//loom/src/loom/transforms/math:source_functions",
         "//loom/src/loom/transforms/ownership:ownership_lifetime",
         "//loom/src/loom/transforms/pipeline:outline",
         "//loom/src/loom/transforms/pipeline:workgroup",

@@ -15,8 +15,8 @@ from loom.builtin_types import ChannelReadMode
 from loom.dialect.func.defs import ArgumentAccess
 from loom.dsl import EffectKind
 from loom.format.cxx.errors import CxxRenderError
-from loom.format.cxx.registry import source_ops
 from loom.format.cxx.value_transport import lookup_columns
+from loom.format.source import source_ops
 from loom.ir import Module, Operation, ParameterizedType, ShapedType, TypeKind
 
 _CHANNEL_READ_MUTABLE_MODE = ChannelReadMode.case("mutable").value

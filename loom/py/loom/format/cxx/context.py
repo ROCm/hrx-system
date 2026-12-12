@@ -20,9 +20,9 @@ from loom.fields import compute_layout, resolve_fields
 from loom.format.cxx.errors import CxxRenderError
 from loom.format.cxx.naming import clean_identifier
 from loom.format.cxx.printer import CxxWriter
-from loom.format.cxx.registry import source_ops
 from loom.format.cxx.translation_unit import TargetInfo
 from loom.format.cxx.types import CxxTypes
+from loom.format.source import source_ops
 from loom.ir import (
     Block,
     BufferType,

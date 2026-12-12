@@ -1,0 +1,58 @@
+// The VM owns one worker inside a GPU pipeline, and the GPU owns another
+// inside a VM pipeline. Each expectation selects the operation on that
+// worker's input from the complete module, which includes the numerical body.
+// RUN: with-checks pass materialize-math-functions
+
+amdgpu.target<gfx1151> @gpu
+
+vm.target<core> @vm
+
+func.def @__loom_math_0() {
+  func.return
+}
+
+pipeline.def public target(@gpu) @on_vm(%vm_angle: f64) run(%out: channel<tile<1xf64>>) {
+  pipeline.strand target(@vm) workers([0], [1], [1]) {
+    %write, %record = channel.reserve %out : channel<tile<1xf64>> -> (write<tile<1xf64>>, view<1xf64>)
+    %sine = scalar.sinf %vm_angle : f64
+    view.store %sine, %record[0] : f64, view<1xf64>
+    channel.publish %write : write<tile<1xf64>>
+  }
+}
+
+pipeline.def public target(@vm) @on_gpu(%gpu_angle: f64) run(%out: channel<tile<1xf64>>) {
+  pipeline.strand target(@gpu) workers([0], [1], [1]) {
+    %write, %record = channel.reserve %out : channel<tile<1xf64>> -> (write<tile<1xf64>>, view<1xf64>)
+    %cosine = scalar.cosf %gpu_angle : f64
+    view.store %cosine, %record[0] : f64, view<1xf64>
+    channel.publish %write : write<tile<1xf64>>
+  }
+}
+
+// ----
+CHECK: * = scalar.sinf %vm_angle : f64
+CHECK: * = func.call readonly @__loom_math_1(%gpu_angle) : (f64) -> (f64, f64)
+
+// ====
+
+// A native implementation leaves the complete module untouched.
+// RUN: pass materialize-math-functions
+
+vm.target<core> @vm
+
+func.def public target(@vm) @native(%phase: f64) -> (f64, f64) {
+  %sine = scalar.sinf %phase : f64
+  %cosine = scalar.cosf %phase : f64
+  func.return %sine, %cosine : f64, f64
+}
+
+// ====
+
+// RUN: pass materialize-math-functions
+amdgpu.target<gfx1151> @gpu
+
+func.def public target(@gpu) @oversized(%angles: vector<65536xf64>) -> (vector<65536xf64>) {
+  // ERROR@+1: SHAPE/007 {op_name="vector.sinf", pass_name="materialize-math-functions", vector_type="vector<65536xf64>"}
+  %sine = vector.sinf %angles : vector<65536xf64>
+  func.return %sine : vector<65536xf64>
+}

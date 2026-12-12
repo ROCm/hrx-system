@@ -9,6 +9,7 @@
 #include "loom/analysis/symbol_liveness.h"
 #include "loom/analysis/symbol_references.h"
 #include "loom/ir/module.h"
+#include "loom/pass/symbol_references.h"
 #include "loom/target/pass_environment.h"
 #include "loom/transforms/symbol/symbol_pruning.h"
 
@@ -44,8 +45,8 @@ typedef struct loom_symbol_dce_state_t {
   loom_symbol_dce_statistics_t* statistics;
   // Module being rewritten.
   loom_module_t* module;
-  // Rebuilt module symbol reference table.
-  loom_symbol_reference_table_t references;
+  // Structural references borrowed for this invocation.
+  const loom_symbol_reference_table_t* references;
   // Computed live symbol set.
   loom_symbol_liveness_t liveness;
 } loom_symbol_dce_state_t;
@@ -56,8 +57,8 @@ typedef struct loom_symbol_dce_state_t {
 
 static iree_status_t loom_symbol_dce_compute_live_symbols(
     loom_symbol_dce_state_t* state) {
-  IREE_RETURN_IF_ERROR(loom_symbol_reference_table_build(
-      state->module, state->pass->arena, &state->references));
+  IREE_RETURN_IF_ERROR(loom_pass_symbol_references_acquire(
+      state->pass->symbol_references, state->module, &state->references));
   loom_symbol_liveness_options_t options = {
       // Encodings are module-table records that serialize with the module.
       // Until there is encoding-table DCE, their symbol refs are roots.
@@ -66,7 +67,7 @@ static iree_status_t loom_symbol_dce_compute_live_symbols(
       .function_versions = loom_target_pass_capability_function_versions(
           loom_target_pass_capability_from_pass(state->pass)),
   };
-  return loom_symbol_liveness_compute(state->module, &state->references,
+  return loom_symbol_liveness_compute(state->module, state->references,
                                       &options, state->pass->arena,
                                       &state->liveness);
 }

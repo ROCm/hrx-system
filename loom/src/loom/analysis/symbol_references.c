@@ -638,6 +638,21 @@ static iree_status_t loom_symbol_reference_visit_region(
         IREE_RETURN_IF_ERROR(loom_symbol_reference_append_template_demand(
             builder, nested_source_scope, op));
       }
+      if (builder->observer.source_function && op->operand_count == 1 &&
+          op->result_count == 1 &&
+          nested_source_scope.symbol_id != LOOM_SYMBOL_ID_INVALID) {
+        const loom_scalar_type_set_t types =
+            loom_op_semantics(builder->module, op).source_function_types;
+        if (types &&
+            loom_scalar_type_set_contains(
+                types,
+                loom_type_element_type(
+                    loom_op_result_value(builder->module, op, 0)->type))) {
+          IREE_RETURN_IF_ERROR(builder->observer.source_function(
+              builder->observer.user_data, op, nested_source_scope.symbol_id,
+              nested_source_scope.execution_scope));
+        }
+      }
       if (builder->observer.invocation_input && op->operand_count == 0 &&
           op->result_count == 1 && op->region_count == 0 &&
           loom_op_semantics(builder->module, op).invocation_input) {
