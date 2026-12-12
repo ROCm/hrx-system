@@ -135,6 +135,15 @@ void hrx_stream_observe_wait_result(hrx_stream_t stream,
 iree_status_t hrx_stream_flush_pending_with_locked_lane(
     hrx_stream_t stream, struct hrx_stream_lane_s* lane);
 
+// Advances |stream| after one retained native point. When
+// |requires_independent_lane| is true, the dependency is accepted on an exact
+// matching lane and that lane remains the stream's canonical queue until its
+// published tail completes. The caller keeps |semaphore| live through return.
+iree_status_t hrx_stream_wait_on_native(hrx_stream_t stream,
+                                        iree_hal_semaphore_t* semaphore,
+                                        uint64_t value,
+                                        bool requires_independent_lane);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

@@ -78,6 +78,7 @@ hrx_device_t EventTest::device_ = nullptr;
 
 TEST_F(EventTest, EmptyRecordDoesNotAdvanceTheStream) {
   bool complete = false;
+  EXPECT_EQ(hrx_event_generation(event_.get()), 0u);
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_event_query(event_.get(), &complete)));
   EXPECT_TRUE(complete);
   IREE_ASSERT_OK(hrx_status_to_iree(
@@ -89,6 +90,7 @@ TEST_F(EventTest, EmptyRecordDoesNotAdvanceTheStream) {
   for (int i = 0; i < 8; ++i) {
     IREE_ASSERT_OK(
         hrx_status_to_iree(hrx_event_record(event_.get(), first_.get())));
+    EXPECT_EQ(hrx_event_generation(event_.get()), static_cast<uint64_t>(i + 1));
   }
   hrx_timeline_point_t after;
   IREE_ASSERT_OK(hrx_status_to_iree(
@@ -376,6 +378,7 @@ TEST_F(EventTest, RejectedTimestampPreservesTheAcceptedPointAndTick) {
       hrx_status_to_iree(hrx_event_record(stop.get(), first_.get())));
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_event_synchronize(stop.get(), HRX_WAIT_FLAG_NONE)));
+  const uint64_t accepted_generation = hrx_event_generation(event.get());
   float previous_interval = 0.0f;
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_event_elapsed_time(event.get(), stop.get(), &previous_interval)));
@@ -405,6 +408,7 @@ TEST_F(EventTest, RejectedTimestampPreservesTheAcceptedPointAndTick) {
   iree_hal_queue_release(&rejected_queue);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         hrx_status_to_iree(status));
+  EXPECT_EQ(hrx_event_generation(event.get()), accepted_generation);
   hrx_timeline_point_t after;
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_stream_get_timeline_position(second_.get(), &after)));

@@ -74,7 +74,11 @@ TEST(HostWaitTest, ForwardsPolicyTimeoutAndFailure) {
       .semaphore = &semaphore,
       .timepoint = 17,
   };
-  hrx_event_s event = {.semaphore = &semaphore, .signal_value = 17};
+  hrx_event_s event = {
+      .point = {.semaphore = backend.get(), .value = 17},
+      .device = &device,
+  };
+  iree_slim_mutex_initialize(&event.mutex);
   for (hrx_wait_flags_t flags :
        {HRX_WAIT_FLAG_NONE, HRX_WAIT_FLAG_YIELD, HRX_WAIT_FLAG_ACTIVE,
         HRX_WAIT_FLAG_YIELD | HRX_WAIT_FLAG_ACTIVE}) {
@@ -109,6 +113,7 @@ TEST(HostWaitTest, ForwardsPolicyTimeoutAndFailure) {
     }
   }
   EXPECT_EQ(backend.calls, 48u);
+  iree_slim_mutex_deinitialize(&event.mutex);
 }
 
 TEST(HostWaitTest, InvalidPolicyDoesNotSubmitOrWait) {

@@ -649,7 +649,7 @@ TEST_P(GraphStreamWaitTest, CompletedExternalWaitPreservesPendingStreamWork) {
   const auto& wait = *queue_.submissions[first + 1];
   ASSERT_EQ(wait.waits.count, 2u);
   EXPECT_EQ(wait.waits.semaphores[0],
-            (GetParam() ? event_->semaphore : gate_)->hal_semaphore);
+            GetParam() ? event_->point.semaphore : gate_->hal_semaphore);
   EXPECT_EQ(wait.waits.payload_values[0], 1u);
   EXPECT_EQ(wait.waits.semaphores[1], streams_[0]->semaphore->hal_semaphore);
   EXPECT_EQ(wait.waits.payload_values[1], streams_[0]->timepoint - 1);
