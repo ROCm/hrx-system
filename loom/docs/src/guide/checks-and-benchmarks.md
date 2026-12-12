@@ -384,6 +384,18 @@ Use positive requirements for the normal capability contract. `skip_if` is for
 exceptional conditions such as a fixture exceeding available device memory,
 not as a growing architecture allowlist.
 
+Cases and scenarios that exercise a family-specific instruction or packed
+layout can require the exact compiler target family of the selected HAL
+queue. For example, a case using an AIE4 weight bank can declare
+
+```loom
+check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+```
+
+`loom-test` and `loom-benchmark` evaluate this before compiling the workload.
+A different family skips the record. Failures opening the selected device or
+selecting its target remain errors.
+
 AMDGPU cases can require a target using the same processor and target-ID
 feature syntax as compiled artifacts:
 
