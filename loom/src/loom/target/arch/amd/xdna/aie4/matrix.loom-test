@@ -236,3 +236,126 @@ func.def target(@core) @index_overflow(%input: buffer, %output: buffer) {
   vector.store %tile, %destination[0] : vector<64xi32>, view<64xi32>
   func.return
 }
+
+// ====
+
+// RUN: emit source-low output=module
+
+aie4.target<core> @core
+
+// Overwrite the first column between the read and its interpretation. Both
+// rows must consume the original signed weight planes.
+func.def target(@core) @columns(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %m = index.constant 1 : index
+  %n = index.constant 64 : index
+  %k = index.constant 128 : index
+  %unsigned = encoding.define #encoding.u4<payload_elements=128, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %signed = encoding.define #encoding.i4<payload_elements=8192, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %source = buffer.view %a[%origin] : buffer -> view<4224xi8>
+  %sums = buffer.view %b[%origin] : buffer -> view<64xi32>
+  %packed = vector.load %source[128] : view<4224xi8> -> vector<4096xi8>
+  %first = vector.load %source[0] : view<4224xi8> -> vector<64xi8>
+  vector.store %first, %source[128] : vector<64xi8>, view<4224xi8>
+  %rhs = vector.fragment<rhs> %packed shape [%k, %n] using {schema = %signed : encoding<schema>} : vector<4096xi8>
+  %lhs0 = vector.fragment<lhs> %first shape [%m, %k] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
+  %second = vector.load %source[64] : view<4224xi8> -> vector<64xi8>
+  %lhs1 = vector.fragment<lhs> %second shape [%m, %k] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
+  %seed = vector.splati -1 : vector<64xi32>
+  %initial = vector.fragment<init> %seed shape [%m, %n] : vector<64xi32>
+  %sum0 = vector.mma %lhs0, %rhs, %initial : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+  %sum1 = vector.mma %lhs1, %rhs, %sum0 : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+  vector.store %sum1, %sums[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+// ----
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @columns(%a: reg<aie4.p>, %b: reg<aie4.p>) asm {
+  %2 = mov.r.p %a
+  %3 = mov.r.long 128
+  %4 = add.p %2, %3
+  %5 = mov.i 0
+  %6 = mov.intmode 1
+  %7, %8, %9 = load.za %5, %4, %6, 128
+  %10, %11, %12 = load.za %7, %8, %6, 128
+  %13, %14, %15 = load.za %10, %11, %6, 128
+  %16, %17, %18 = load.za %13, %14, %6, 128
+  %19, %20, %21 = load.za %16, %17, %6, 128
+  %22, %23, %24 = load.za %19, %20, %6, 128
+  %25, %26, %27 = load.za %22, %23, %6, 128
+  %28, %29, %30 = load.za %25, %26, %6, 128
+  %31, %32, %33 = load.za %28, %29, %6, 128
+  %34, %35, %36 = load.za %31, %32, %6, 128
+  %37, %38, %39 = load.za %34, %35, %6, 128
+  %40, %41, %42 = load.za %37, %38, %6, 128
+  %43, %44, %45 = load.za %40, %41, %6, 128
+  %46, %47, %48 = load.za %43, %44, %6, 128
+  %49, %50, %51 = load.za %46, %47, %6, 128
+  %52, %53, %54 = load.za %49, %50, %6, 128
+  %55, %56, %57 = load.za %52, %53, %6, 128
+  %58, %59, %60 = load.za %55, %56, %6, 128
+  %61, %62, %63 = load.za %58, %59, %6, 128
+  %64, %65, %66 = load.za %61, %62, %6, 128
+  %67, %68, %69 = load.za %64, %65, %6, 128
+  %70, %71, %72 = load.za %67, %68, %6, 128
+  %73, %74, %75 = load.za %70, %71, %6, 128
+  %76, %77, %78 = load.za %73, %74, %6, 128
+  %79, %80, %81 = load.za %76, %77, %6, 128
+  %82, %83, %84 = load.za %79, %80, %6, 128
+  %85, %86, %87 = load.za %82, %83, %6, 128
+  %88, %89, %90 = load.za %85, %86, %6, 128
+  %91, %92, %93 = load.za %88, %89, %6, 128
+  %94, %95, %96 = load.za %91, %92, %6, 128
+  %97, %98, %99 = load.za %94, %95, %6, 128
+  %100, %101, %102 = load.za %97, %98, %6, 128
+  %rhs = activate.zb.i4 %102
+  %lhs0 = load.x %a, 0
+  store.x %lhs0, %a, 128
+  %lhs1 = load.x %a, 64
+  %106 = mov.r.long -1
+  %107 = vbroadcast.32.y %106
+  %108 = vmov.y %107
+  %initial = concat(%108, %108) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  %110 = mov.rv8 256
+  %sum0 = mmac.i %initial, %lhs0, %110, %rhs
+  %sum1 = mmac.i %sum0, %lhs1, %110, %rhs
+  store.dm.low %sum1, %b, 0
+  store.dm.high %sum1, %b, 128
+  return
+}
+
+// ====
+
+// RUN: emit source-low output=none
+
+aie4.target<core> @core
+
+// Nibble sign planes are created by the load. The same active panel
+// cannot supply products with both weight interpretations.
+func.def target(@core) @change_nibble_sign(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %m = index.constant 1 : index
+  %n = index.constant 64 : index
+  %k = index.constant 128 : index
+  %row = encoding.define #encoding.i4<payload_elements=128, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %signed = encoding.define #encoding.i4<payload_elements=8192, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %unsigned = encoding.define #encoding.u4<payload_elements=8192, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %source = buffer.view %a[%origin] : buffer -> view<4160xi8>
+  %sums = buffer.view %b[%origin] : buffer -> view<64xi32>
+  %packed = vector.load %source[0] : view<4160xi8> -> vector<4096xi8>
+  %rhs = vector.fragment<rhs> %packed shape [%k, %n] using {schema = %signed : encoding<schema>} : vector<4096xi8>
+  %data = vector.load %source[4096] : view<4160xi8> -> vector<64xi8>
+  %lhs = vector.fragment<lhs> %data shape [%m, %k] using {schema = %row : encoding<schema>} : vector<64xi8>
+  %seeds = vector.splati 0 : vector<64xi32>
+  %init = vector.fragment<init> %seeds shape [%m, %n] : vector<64xi32>
+  %sum = vector.mma %lhs, %rhs, %init : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+  // ERROR@+1: TARGET/003 {constraint_key="storage_schema.encoded_operand"}
+  %other = vector.fragment<rhs> %rhs shape [%k, %n] using {schema = %unsigned : encoding<schema>} : vector<4096xi8>
+  %next = vector.mma %lhs, %other, %sum : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+  vector.store %next, %sums[0] : vector<64xi32>, view<64xi32>
+  func.return
+}

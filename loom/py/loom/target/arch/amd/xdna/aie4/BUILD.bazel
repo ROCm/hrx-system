@@ -146,10 +146,13 @@ iree_py_library(
     srcs = [
         "core_contract.py",
         "core_lanes.py",
+        "core_panels.py",
     ],
     visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
     deps = [
         ":core_descriptors",
+        "//loom/py/loom:core",
+        "//loom/py/loom/dialect/encoding",
         "//loom/py/loom/dialect/index",
         "//loom/py/loom/dialect/scalar",
         "//loom/py/loom/dialect/scf",

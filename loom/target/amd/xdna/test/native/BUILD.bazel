@@ -92,6 +92,23 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
 ]
 
 loom_test(
+    name = "matrix_columns_execution_test",
+    srcs = ["matrix_columns.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
+    workloads = {
+        "i4": {"config": {"nibbles": "true"}},
+        "i8": {},
+        "u4": {"config": {
+            "nibbles": "true",
+            "unsigned_weights": "true",
+        }},
+        "u8": {"config": {"unsigned_weights": "true"}},
+    },
+)
+
+loom_test(
     name = "wide_vector_conversion_execution_test",
     srcs = ["//loom/src/loom/test/corpus/authoring:wide_vector_conversion.loom"],
     benchmark_smoke = False,

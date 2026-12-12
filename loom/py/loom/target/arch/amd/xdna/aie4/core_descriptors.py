@@ -101,6 +101,7 @@ _CONTROL_REGISTERS = {
     "sat": "crSat",
     "fpconv": "crFPConvSat",
     "vecsat": "crVecSat",
+    "intmode": "crIntMMode",
 }
 
 _BANKS = {
@@ -111,6 +112,7 @@ _BANKS = {
     "za": (32768, ("za",)),
     "zb": (32768, ("zb",)),
     "dj": (AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
+    "i": (32, _candidates("eI")),
     **{bank: (32, (name,)) for bank, name in _CONTROL_REGISTERS.items()},
 }
 
@@ -577,6 +579,20 @@ _OPERATIONS = (
         "VMOV_alu_mv_mv_swapm_mv_z",
         (Register("zb", "zb"),),
         (Register("za", "za"),),
+    ),
+    Operation(
+        "activate.zb.i4",
+        "VMOV_alu_mv_mv_swapm_mv_i4_z",
+        (Register("zb", "zb"),),
+        (Register("za", "za"),),
+    ),
+    Operation("mov.i", "MOV_alu_mv_mv_mv_idx_cg", (Register("dst", "i"),)),
+    Operation(
+        "load.za",
+        "VLDB_dmy_ldb_zz_idx_int_pstm_nrm_imm_mI_idx_pm_E5",
+        (Register("dst_out", "i"), Register("ptr_out", "p"), Register("za", "za")),
+        (Register("dst", "i"), Register("ptr", "p"), Register("crIntMMode", "intmode")),
+        access_bits=1024,
     ),
     *(
         Operation(

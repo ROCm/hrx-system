@@ -29,12 +29,14 @@ typedef enum loom_aie_matrix_add_e {
 typedef struct loom_aie_matrix_mma_plan_t {
   // Static class and RHS state rules selected with this plan.
   const loom_aie_matrix_rules_t* rules;
-  // Native 8x8x8 matrix operation packet.
+  // Native matrix operation packet.
   loom_low_lower_resolved_descriptor_t operation_descriptor;
   // Where the addend participates in the reduction.
   loom_aie_matrix_add_t add;
   // Exact AIE matrix control word.
   uint16_t control;
+  // A full panel is already active before the first multiply.
+  bool active_panel;
 } loom_aie_matrix_mma_plan_t;
 
 static loom_low_lower_resolved_descriptor_t loom_aie_matrix_descriptor(
@@ -46,21 +48,23 @@ static loom_low_lower_resolved_descriptor_t loom_aie_matrix_descriptor(
 
 static bool loom_aie_matrix_numeric_mode(
     loom_contract_numeric_type_t lhs, loom_contract_numeric_type_t rhs,
-    loom_aie_matrix_numeric_mode_t* out_mode) {
+    bool nibble, loom_aie_matrix_numeric_mode_t* out_mode) {
   if (lhs == LOOM_CONTRACT_NUMERIC_BFP16EBS8 &&
       rhs == LOOM_CONTRACT_NUMERIC_BFP16EBS8) {
     *out_mode = LOOM_AIE_MATRIX_NUMERIC_BFP;
     return true;
   }
-  if ((lhs != LOOM_CONTRACT_NUMERIC_I8 && lhs != LOOM_CONTRACT_NUMERIC_U8) ||
-      (rhs != LOOM_CONTRACT_NUMERIC_I8 && rhs != LOOM_CONTRACT_NUMERIC_U8)) {
+  const loom_contract_numeric_type_t signed_type =
+      nibble ? LOOM_CONTRACT_NUMERIC_I4 : LOOM_CONTRACT_NUMERIC_I8;
+  const loom_contract_numeric_type_t unsigned_type =
+      nibble ? LOOM_CONTRACT_NUMERIC_U4 : LOOM_CONTRACT_NUMERIC_U8;
+  if ((lhs != signed_type && lhs != unsigned_type) ||
+      (rhs != signed_type && rhs != unsigned_type)) {
     return false;
   }
   *out_mode =
-      (loom_aie_matrix_numeric_mode_t)((lhs == LOOM_CONTRACT_NUMERIC_U8 ? 1u
-                                                                        : 0u) |
-                                       (rhs == LOOM_CONTRACT_NUMERIC_U8 ? 2u
-                                                                        : 0u));
+      (loom_aie_matrix_numeric_mode_t)((lhs == unsigned_type ? 1u : 0u) |
+                                       (rhs == unsigned_type ? 2u : 0u));
   return true;
 }
 
@@ -109,20 +113,31 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
     const loom_contract_request_t* request,
     loom_aie_matrix_mma_plan_t* out_plan) {
   loom_aie_matrix_numeric_mode_t numeric_mode;
-  if (request->shape.m != 8 || request->shape.n != 8 || request->shape.k != 8) {
+  const bool block =
+      request->shape.m == 8 && request->shape.n == 8 && request->shape.k == 8;
+  const bool panel = rules->bank_broadcast && request->shape.m == 1 &&
+                     request->shape.n == 64 &&
+                     (request->shape.k == 64 || request->shape.k == 128);
+  if (!block && !panel) {
     return LOOM_AIE_MATRIX_REJECTION_SHAPE;
   }
+  const bool nibble = request->shape.k == 128;
   const bool is_bfp =
       request->lhs.numeric_type == LOOM_CONTRACT_NUMERIC_BFP16EBS8;
   const loom_contract_numeric_type_t accumulator_type =
       is_bfp ? LOOM_CONTRACT_NUMERIC_F32 : LOOM_CONTRACT_NUMERIC_I32;
   const uint16_t operand_register_count = is_bfp ? 18 : 16;
   if (!loom_aie_matrix_numeric_mode(request->lhs.numeric_type,
-                                    request->rhs.numeric_type, &numeric_mode) ||
+                                    request->rhs.numeric_type, nibble,
+                                    &numeric_mode) ||
       rules->operations[numeric_mode].multiply == UINT32_MAX ||
       request->accumulator.numeric_type != accumulator_type ||
       request->lhs.payload_register_count != operand_register_count ||
-      request->rhs.payload_register_count != operand_register_count ||
+      request->rhs.payload_register_count !=
+          (panel ? 1024 : operand_register_count) ||
+      (panel &&
+       request->rhs.encoded.target_schema.encoded_operand.payload_packing !=
+           LOOM_VALUE_FACT_PAYLOAD_PACKING_TARGET_FRAGMENT) ||
       request->accumulator.payload_register_count != 64 ||
       !loom_aie_matrix_encoded_operand_is_native_unscaled(
           &request->lhs.encoded) ||
@@ -132,8 +147,8 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
           &request->accumulator.encoded)) {
     return LOOM_AIE_MATRIX_REJECTION_PAYLOAD;
   }
-  // Each byte product has magnitude at most 255^2. The whole eight-term
-  // reduction fits in i32, so only its final addition needs to saturate.
+  // At most 64 byte products or 128 nibble products fit in i32 even
+  // when both operands are unsigned. Only the final addition can overflow.
   loom_aie_matrix_add_t add = LOOM_AIE_MATRIX_ADD_NONE;
   if (!request->accumulator_payload_is_zero) {
     if (iree_any_bit_set(request->result.encoded.required_capability_flags,
@@ -149,13 +164,10 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
   // B-mode selects the product shape. Bits 9 and 8 select signed left
   // and right inputs independently. On a staged RHS machine the same
   // native packet implements both operations, with bit 0 ignoring the addend.
-  static const uint16_t kControls[LOOM_AIE_MATRIX_NUMERIC_COUNT_] = {
-      [LOOM_AIE_MATRIX_NUMERIC_S8S8] = 776,
-      [LOOM_AIE_MATRIX_NUMERIC_U8S8] = 264,
-      [LOOM_AIE_MATRIX_NUMERIC_S8U8] = 520,
-      [LOOM_AIE_MATRIX_NUMERIC_U8U8] = 8,
-      [LOOM_AIE_MATRIX_NUMERIC_BFP] = 780,
-  };
+  const uint16_t control = is_bfp ? 780
+                                  : ((numeric_mode & 1u) == 0 ? 512 : 0) |
+                                        ((numeric_mode & 2u) == 0 ? 256 : 0) |
+                                        (nibble ? 0 : 8);
   const bool fused = add == LOOM_AIE_MATRIX_ADD_FUSED;
   const loom_aie_matrix_instructions_t* instructions =
       &rules->operations[numeric_mode];
@@ -165,7 +177,8 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
           descriptor_set,
           fused ? instructions->accumulate : instructions->multiply),
       .add = add,
-      .control = kControls[numeric_mode] | (rules->assignments && !fused),
+      .control = control | (rules->bank_broadcast && !fused),
+      .active_panel = panel,
   };
   return 0;
 }
@@ -317,17 +330,19 @@ static iree_status_t loom_aie_emit_matrix_mma(
     operands[operand_count++] = init;
   }
   operands[operand_count++] = lhs;
-  if (plan->rules->assignments) {
+  if (plan->rules->bank_broadcast && !plan->active_panel) {
     // CSE can reuse a live broadcast until either bank is overwritten.
     // Its Low def/use chain orders replacement even across live products.
     for (uint32_t i = 0; i < 2; ++i) {
-      const loom_aie_matrix_assignment_t step = plan->rules->assignments[i];
+      const loom_aie_matrix_assignment_t step = plan->rules->bank_broadcast[i];
       loom_type_t type;
       IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
           context, step.result_class, 1, &type));
       IREE_RETURN_IF_ERROR(loom_aie_emit_register_op(
           context, source_op->location, step.descriptor, &rhs, 1, type, &rhs));
     }
+  }
+  if (plan->rules->bank_broadcast) {
     operands[operand_count++] = control;
     operands[operand_count++] = rhs;
   } else {

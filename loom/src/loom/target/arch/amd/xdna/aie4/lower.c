@@ -72,33 +72,33 @@ static iree_status_t loom_aie4_emit_saturating_add(
   return iree_ok_status();
 }
 
-static const loom_aie_matrix_assignment_t kAssignments[] = {
+static const loom_aie_matrix_assignment_t kBankBroadcast[] = {
     {AIE4_CORE_DESCRIPTOR_REF_CORE_BROADCAST_ZA,
      AIE4_CORE_REG_CLASS_ID_AIE4_ZA},
     {AIE4_CORE_DESCRIPTOR_REF_CORE_ACTIVATE_ZB, AIE4_CORE_REG_CLASS_ID_AIE4_ZB},
 };
 
-// All byte modes use the same native opcode. The control word independently
-// selects left and right signedness and whether the accumulator is read.
-#define LOOM_AIE4_BYTE_PRODUCT \
+// All integer modes share an opcode. The control word selects the element
+// width, signedness of each input and whether to read the accumulator.
+#define LOOM_AIE4_INTEGER_PRODUCT \
   {AIE4_CORE_DESCRIPTOR_REF_CORE_MMUL_I, AIE4_CORE_DESCRIPTOR_REF_CORE_MMAC_I}
 static const loom_aie_matrix_rules_t kMatrix = {
     .constant = AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_RV8,
     .control_class = AIE4_CORE_REG_CLASS_ID_AIE4_RV8,
     .accumulator_class = AIE4_CORE_REG_CLASS_ID_AIE4_CM,
     .accumulator_units = 2,
-    .assignments = kAssignments,
+    .bank_broadcast = kBankBroadcast,
     .emit_saturating_add = loom_aie4_emit_saturating_add,
     .operations =
         {
-            [LOOM_AIE_MATRIX_NUMERIC_S8S8] = LOOM_AIE4_BYTE_PRODUCT,
-            [LOOM_AIE_MATRIX_NUMERIC_U8S8] = LOOM_AIE4_BYTE_PRODUCT,
-            [LOOM_AIE_MATRIX_NUMERIC_S8U8] = LOOM_AIE4_BYTE_PRODUCT,
-            [LOOM_AIE_MATRIX_NUMERIC_U8U8] = LOOM_AIE4_BYTE_PRODUCT,
+            [LOOM_AIE_MATRIX_NUMERIC_SS] = LOOM_AIE4_INTEGER_PRODUCT,
+            [LOOM_AIE_MATRIX_NUMERIC_US] = LOOM_AIE4_INTEGER_PRODUCT,
+            [LOOM_AIE_MATRIX_NUMERIC_SU] = LOOM_AIE4_INTEGER_PRODUCT,
+            [LOOM_AIE_MATRIX_NUMERIC_UU] = LOOM_AIE4_INTEGER_PRODUCT,
             [LOOM_AIE_MATRIX_NUMERIC_BFP] = {UINT32_MAX, UINT32_MAX},
         },
 };
-#undef LOOM_AIE4_BYTE_PRODUCT
+#undef LOOM_AIE4_INTEGER_PRODUCT
 
 static bool loom_aie4_is_matrix_accumulator(loom_scalar_type_t element,
                                             uint64_t lanes) {

@@ -43,6 +43,7 @@ from loom.target.arch.amd.xdna.aie4.core_lanes import (
     lane_rules,
     packed_halves,
 )
+from loom.target.arch.amd.xdna.aie4.core_panels import panel_rules
 from loom.target.contracts import (
     ContractFragment,
     DescriptorEmitForm,
@@ -484,10 +485,25 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         ),
         *_floating_arithmetic(),
         *lane_rules(_descriptor, _PAYLOADS),
+        *panel_rules(_descriptor, _OFFSET_ARITHMETIC),
         ValueAliasRule(
             source_op=vector.vector_fragment,
             source=ValueRef.operand("data"),
             result=ValueRef.result("result"),
+            # Ordinary register fragments only relabel payload bits. Panel
+            # rules own bank interpretations, including four-bit sign planes.
+            guards=(
+                Guard.value_type(
+                    "data",
+                    Vector(
+                        tuple(
+                            element for _, elements in _PAYLOADS for element in elements
+                        ),
+                        minimum_static_elements=1,
+                        maximum_static_elements=128,
+                    ),
+                ),
+            ),
         ),
         DescriptorMatrixRule(source_op=vector.vector_mma, source="vector_mma"),
         *(

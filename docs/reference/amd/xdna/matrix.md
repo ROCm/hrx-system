@@ -135,7 +135,9 @@ operands with `vector.fragment` and the products with `vector.mma`. A
 fragment describes the logical matrix and the interpretation of its stored
 elements. The compiler preserves those facts when choosing registers, loads,
 and multiply controls. Equal byte counts alone cannot justify using one
-panel layout in place of another.
+panel layout in place of another. A [packed column worker][columns]
+loads each 4 KiB panel once, applies it to two rows, and replaces it
+without clearing either row's accumulator.
 
 Panel state is local to a worker. The HAL binds and submits the executable.
 The [array program](programs.md#aie4-example-with-twelve-matrix-workers)
@@ -152,3 +154,4 @@ requires no host operation or change to the command's bindings.
 [planes]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenInstrInfo.td#L22206-L22261
 [banks]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4RegisterInfo.td#L482-L555
 [worker]: ../../../../loom/target/amd/xdna/test/native/matrix_panel_reuse.loom
+[columns]: ../../../../loom/target/amd/xdna/test/native/matrix_columns.loom

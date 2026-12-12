@@ -117,6 +117,43 @@ product to a tile in the output buffer. The worker can read back the
 updated words immediately. The example uses `buffer.assume.noalias`
 because the two writable buffers occupy disjoint memory.
 
+### Reusing 64 weight columns on AIE4
+
+For a projection with many input rows, prepare the weights in panels of 64
+consecutive columns. Each column occupies 64 bytes, with reduction index
+`k` varying fastest. A worker loads one panel from SRAM and multiplies
+successive rows against it. Each row produces 64 i32 sums.
+
+| Input format | Terms per product | Byte of weight `(k, n)` in the panel |
+| --- | ---: | --- |
+| `i8`, `u8` | 64 | `64*n + k` |
+| `i4`, `u4` | 128 | `64*n + floor(k/2)` |
+
+For 4-bit inputs, even terms occupy the low nibble of each byte in both
+operands. A schema describes the logical values in the stored bytes.
+Here `%unit` and `%n` are index constants 1 and 64.
+
+```loom
+%schema = encoding.define #encoding.i8<payload_elements=4096, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+%packed = vector.load %panel[0] : view<4096xi8> -> vector<4096xi8>
+%weights = vector.fragment<rhs> %packed shape [%n, %n] using {schema = %schema : encoding<schema>} : vector<4096xi8>
+%row = vector.fragment<lhs> %input shape [%unit, %n] : vector<64xi8>
+%next = vector.mma %row, %weights, %prior : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+```
+
+Place the panel on a 128-byte SRAM boundary. Give the packed load one
+consumer, the RHS fragment, then reuse that fragment for all rows. The
+load transfers 32 parts into the weight bank and activates it once. Each
+row keeps its own accumulator. Finish using the active weights before
+replacing them for the next reduction step.
+
+Byte weights can change signedness between multiplies by applying the
+other byte schema to the active fragment. Four-bit signedness is part of
+the loaded bank state, so a change requires another load. The
+[packed column example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_columns.loom)
+carries two accumulators across three panels and checks both byte and
+nibble products against a scalar reference.
+
 ### Scaling integer results
 
 On both cores, `scalar.sitofp` and `vector.sitofp` convert signed `i8`,
