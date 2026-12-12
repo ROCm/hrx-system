@@ -17,8 +17,7 @@
 typedef enum loom_aie_matrix_rejection_bit_e {
   LOOM_AIE_MATRIX_REJECTION_SHAPE = 1u << 0,
   LOOM_AIE_MATRIX_REJECTION_PAYLOAD = 1u << 1,
-  LOOM_AIE_MATRIX_REJECTION_FRAGMENT = 1u << 2,
-  LOOM_AIE_MATRIX_REJECTION_CLAMP = 1u << 3,
+  LOOM_AIE_MATRIX_REJECTION_CLAMP = 1u << 2,
 } loom_aie_matrix_rejection_bit_t;
 
 typedef enum loom_aie_matrix_add_e {
@@ -110,8 +109,7 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
     const loom_contract_request_t* request,
     loom_aie_matrix_mma_plan_t* out_plan) {
   loom_aie_matrix_numeric_mode_t numeric_mode;
-  if (request->shape.m != 8 || request->shape.n != 8 || request->shape.k != 8 ||
-      request->shape.block_count != 1 || request->k_group_size != 8) {
+  if (request->shape.m != 8 || request->shape.n != 8 || request->shape.k != 8) {
     return LOOM_AIE_MATRIX_REJECTION_SHAPE;
   }
   const bool is_bfp =
@@ -119,43 +117,20 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
   const loom_contract_numeric_type_t accumulator_type =
       is_bfp ? LOOM_CONTRACT_NUMERIC_F32 : LOOM_CONTRACT_NUMERIC_I32;
   const uint16_t operand_register_count = is_bfp ? 18 : 16;
-  if (request->kind != LOOM_CONTRACT_KIND_MATRIX_MULTIPLY ||
-      request->arithmetic != (is_bfp ? LOOM_CONTRACT_ARITHMETIC_MIXED_DOT
-                                     : LOOM_CONTRACT_ARITHMETIC_INTEGER_DOT) ||
-      request->capability_class != LOOM_CONTRACT_CAPABILITY_CLASS_MATRIX ||
-      request->lhs.role != LOOM_CONTRACT_OPERAND_ROLE_LHS ||
-      request->rhs.role != LOOM_CONTRACT_OPERAND_ROLE_RHS ||
-      request->accumulator.role != LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR ||
-      request->result.role != LOOM_CONTRACT_OPERAND_ROLE_RESULT ||
-      !loom_aie_matrix_numeric_mode(request->lhs.numeric_type,
+  if (!loom_aie_matrix_numeric_mode(request->lhs.numeric_type,
                                     request->rhs.numeric_type, &numeric_mode) ||
       rules->operations[numeric_mode].multiply == UINT32_MAX ||
       request->accumulator.numeric_type != accumulator_type ||
-      request->result.numeric_type != accumulator_type ||
       request->lhs.payload_register_count != operand_register_count ||
       request->rhs.payload_register_count != operand_register_count ||
       request->accumulator.payload_register_count != 64 ||
-      request->result.payload_register_count != 64 ||
-      request->lhs.payload_element_count != 64 ||
-      request->rhs.payload_element_count != 64 ||
-      request->accumulator.payload_element_count != 64 ||
-      request->result.payload_element_count != 64 ||
       !loom_aie_matrix_encoded_operand_is_native_unscaled(
           &request->lhs.encoded) ||
       !loom_aie_matrix_encoded_operand_is_native_unscaled(
           &request->rhs.encoded) ||
       !loom_aie_matrix_encoded_operand_is_native_unscaled(
-          &request->accumulator.encoded) ||
-      !loom_aie_matrix_encoded_operand_is_native_unscaled(
-          &request->result.encoded)) {
+          &request->accumulator.encoded)) {
     return LOOM_AIE_MATRIX_REJECTION_PAYLOAD;
-  }
-  if (request->fragment.atom_bits != LOOM_CONTRACT_FRAGMENT_INTERNAL ||
-      request->fragment.vector_bit_width != 0 ||
-      request->fragment.source_lane_count != 64 ||
-      request->fragment.result_lane_count != 64 ||
-      request->fragment.subgroup_size != 0) {
-    return LOOM_AIE_MATRIX_REJECTION_FRAGMENT;
   }
   // Each byte product has magnitude at most 255^2. The whole eight-term
   // reduction fits in i32, so only its final addition needs to saturate.
@@ -202,8 +177,6 @@ static iree_string_view_t loom_aie_matrix_rejection_constraint(
       return IREE_SV("aie.matrix.tile_shape");
     case LOOM_AIE_MATRIX_REJECTION_PAYLOAD:
       return IREE_SV("aie.matrix.payload");
-    case LOOM_AIE_MATRIX_REJECTION_FRAGMENT:
-      return IREE_SV("aie.matrix.fragment");
     case LOOM_AIE_MATRIX_REJECTION_CLAMP:
       return IREE_SV("aie.matrix.clamp");
   }
@@ -213,14 +186,7 @@ static iree_string_view_t loom_aie_matrix_rejection_constraint(
 static loom_contract_vector_mma_options_t loom_aie_matrix_options(void) {
   return (loom_contract_vector_mma_options_t){
       .fragment_projection =
-          LOOM_CONTRACT_VECTOR_MMA_FRAGMENT_PROJECTION_EXPLICIT,
-      .k_group_size = 8,
-      .fragment =
-          (loom_contract_fragment_t){
-              .atom_bits = LOOM_CONTRACT_FRAGMENT_INTERNAL,
-              .source_lane_count = 64,
-              .result_lane_count = 64,
-          },
+          LOOM_CONTRACT_VECTOR_MMA_FRAGMENT_PROJECTION_WHOLE_TILE,
       .capability_class = LOOM_CONTRACT_CAPABILITY_CLASS_MATRIX,
       .policy = LOOM_LOWERING_POLICY_TARGET_PRIMITIVE_REQUIRED,
   };

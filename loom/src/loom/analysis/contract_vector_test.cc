@@ -337,6 +337,53 @@ func.def @dense_mma(%lhs_data: vector<8xf16>, %rhs_data: vector<8xf16>, %init_da
   loom_pass_value_fact_owner_deinitialize(&value_facts);
 }
 
+TEST_F(ContractVectorTest, WholeTileRequiresTheLastPackedByte) {
+  static const char kSource[] = R"(
+func.def @rows(%row: vector<4xi8>, %short: vector<3xi8>, %weights: vector<8xi8>, %acc: vector<2xi32>) -> (vector<2xi32>) {
+  %m = index.constant 1 : index
+  %k = index.constant 8 : index
+  %n = index.constant 2 : index
+  %a_schema = encoding.define #encoding.i4<payload_elements=8, payload_packing=target_fragment, payload_registers=1> : encoding<schema>
+  %b_schema = encoding.define #encoding.u4<payload_elements=16, payload_packing=target_fragment, payload_registers=2> : encoding<schema>
+  %lhs = vector.fragment<lhs> %row shape [%m, %k] using {schema = %a_schema : encoding<schema>} : vector<4xi8>
+  %rhs = vector.fragment<rhs> %weights shape [%k, %n] using {schema = %b_schema : encoding<schema>} : vector<8xi8>
+  %init = vector.fragment<init> %acc shape [%m, %n] : vector<2xi32>
+  %first = vector.mma %lhs, %rhs, %init : vector<4xi8>, vector<8xi8>, vector<2xi32>
+  %incomplete = vector.fragment<lhs> %short shape [%m, %k] using {schema = %a_schema : encoding<schema>} : vector<3xi8>
+  %second = vector.mma %incomplete, %rhs, %first : vector<3xi8>, vector<8xi8>, vector<2xi32>
+  func.return %second : vector<2xi32>
+}
+)";
+  loom_module_t* module = nullptr;
+  IREE_ASSERT_OK(ParseAndVerify(kSource, &module));
+  ModulePtr module_ptr(module);
+  loom_pass_value_fact_owner_t value_facts = {};
+  loom_pass_value_fact_owner_initialize(module->arena.block_pool, &value_facts);
+  loom_value_fact_table_t* fact_table = nullptr;
+  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
+      &value_facts, module,
+      loom_pass_value_fact_scope_function(FirstFunction(module)), &fact_table));
+  const loom_contract_vector_mma_options_t options = {
+      .fragment_projection =
+          LOOM_CONTRACT_VECTOR_MMA_FRAGMENT_PROJECTION_WHOLE_TILE,
+      .capability_class = LOOM_CONTRACT_CAPABILITY_CLASS_MATRIX,
+      .policy = LOOM_LOWERING_POLICY_TARGET_PRIMITIVE_REQUIRED,
+  };
+  loom_contract_request_t request = {};
+  ASSERT_TRUE(loom_contract_request_from_vector_mma_op(
+      module, fact_table, FirstVectorMmaOp(module), &options, &request,
+      nullptr));
+  EXPECT_EQ(request.k_group_size, 8);
+  EXPECT_EQ(request.fragment.source_lane_count, 0);
+  EXPECT_EQ(request.fragment.result_lane_count, 2);
+  loom_contract_diagnostic_t diagnostic = {};
+  EXPECT_FALSE(loom_contract_request_from_vector_mma_op(
+      module, fact_table, VectorMmaOpAt(module, 1), &options, &request,
+      &diagnostic));
+  EXPECT_EQ(diagnostic.rejection_bits, LOOM_CONTRACT_REJECTION_FRAGMENT);
+  loom_pass_value_fact_owner_deinitialize(&value_facts);
+}
+
 TEST_F(ContractVectorTest, DerivesPackedVectorMmaFragmentFromPayloads) {
   static const char kSource[] = R"(
 func.def @packed_bf16_mma(%lhs_data: vector<16xbf16>, %rhs_data: vector<16xbf16>, %init_data: vector<8xf32>) -> (vector<8xf32>) {

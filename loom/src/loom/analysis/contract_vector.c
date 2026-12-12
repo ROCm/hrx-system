@@ -558,6 +558,55 @@ static bool loom_contract_vector_project_packed_mma_fragment(
   return request->k_group_size != 0;
 }
 
+// Dense counts already describe the physical vector. A target fragment
+// declares both logical elements and 32-bit payload words in its schema.
+// A single worker must supply every bit, including the last word.
+static bool loom_contract_vector_is_whole_tile(
+    const loom_module_t* module, loom_value_id_t value,
+    const loom_contract_operand_t* operand, int64_t element_count) {
+  if (element_count != operand->payload_element_count) {
+    return false;
+  }
+  if (operand->encoded.target_schema.encoded_operand.payload_packing !=
+      LOOM_VALUE_FACT_PAYLOAD_PACKING_TARGET_FRAGMENT) {
+    return true;
+  }
+  const loom_type_t type = loom_module_value_type(module, value);
+  uint64_t lanes;
+  const uint32_t bits = (uint32_t)operand->payload_register_count * 32u;
+  return loom_type_static_element_count(type, &lanes) && lanes <= bits &&
+         lanes * loom_scalar_type_bitwidth(loom_type_element_type(type)) ==
+             bits;
+}
+
+static bool loom_contract_vector_project_whole_mma_tile(
+    const loom_module_t* module, const loom_op_t* op,
+    loom_contract_request_t* request) {
+  const loom_contract_shape_t shape = request->shape;
+  // Each whole tile must fit a 16-bit payload count. Bounding the positive
+  // extents also keeps all three products exact.
+  if (shape.block_count != 1 || !shape.m || !shape.n || !shape.k ||
+      shape.m > UINT16_MAX || shape.n > UINT16_MAX || shape.k > UINT16_MAX ||
+      !loom_contract_vector_is_whole_tile(module, loom_vector_mma_lhs(op),
+                                          &request->lhs, shape.m * shape.k) ||
+      !loom_contract_vector_is_whole_tile(module, loom_vector_mma_rhs(op),
+                                          &request->rhs, shape.k * shape.n) ||
+      !loom_contract_vector_is_whole_tile(module, loom_vector_mma_init(op),
+                                          &request->accumulator,
+                                          shape.m * shape.n)) {
+    return false;
+  }
+  // vector.mma preserves the accumulator type and fragment interpretation.
+  request->k_group_size = (uint16_t)shape.k;
+  request->fragment = (loom_contract_fragment_t){
+      .atom_bits = LOOM_CONTRACT_FRAGMENT_INTERNAL,
+      .source_lane_count =
+          shape.m == shape.n ? request->lhs.payload_element_count : 0,
+      .result_lane_count = request->result.payload_element_count,
+  };
+  return true;
+}
+
 //===----------------------------------------------------------------------===//
 // Dot op adapters
 //===----------------------------------------------------------------------===//
@@ -895,6 +944,13 @@ bool loom_contract_request_from_vector_mma_op(
       break;
     case LOOM_CONTRACT_VECTOR_MMA_FRAGMENT_PROJECTION_PACKED_VECTOR:
       if (!loom_contract_vector_project_packed_mma_fragment(out_request)) {
+        return loom_contract_vector_mma_fail(LOOM_CONTRACT_REJECTION_FRAGMENT,
+                                             out_diagnostic);
+      }
+      break;
+    case LOOM_CONTRACT_VECTOR_MMA_FRAGMENT_PROJECTION_WHOLE_TILE:
+      if (!loom_contract_vector_project_whole_mma_tile(module, op,
+                                                       out_request)) {
         return loom_contract_vector_mma_fail(LOOM_CONTRACT_REJECTION_FRAGMENT,
                                              out_diagnostic);
       }
