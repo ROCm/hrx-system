@@ -134,7 +134,11 @@ family are live by default, including the provisioned queue. An exact device URI
 can select a different family limit; for example,
 `rdna://0?maximum_queue_count=1` permits only the provisioned compute queue on
 that RDNA device. This setting does not affect other devices or the device's
-independently acquired SDMA families.
+independently acquired SDMA families. Final dynamic queue release transfers
+retirement to the device completion owner; capacity returns after accepted
+work, callback owners, and native backing retire, so an immediate acquisition
+can transiently report `RESOURCE_EXHAUSTED`.
+
 `queue_family` selects an exact native family ordinal instead of the
 architecture preference.
 

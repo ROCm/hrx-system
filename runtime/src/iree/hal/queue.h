@@ -1111,7 +1111,9 @@ IREE_API_EXPORT const iree_hal_queue_family_spec_t* iree_hal_queue_family_spec(
 // queue ordinal. Acquisition performs no generic caching, pooling, or virtual
 // queuing. On success, |out_queue| receives one owning reference and the parent
 // device must remain live until it is released. |out_queue| is unchanged on
-// failure.
+// failure. IREE_STATUS_RESOURCE_EXHAUSTED reports family or native capacity
+// pressure, which may be transient; a preceding final queue release need not
+// return capacity synchronously.
 IREE_API_EXPORT iree_status_t iree_hal_queue_acquire(
     const iree_hal_queue_family_t* queue_family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
@@ -1120,7 +1122,10 @@ IREE_API_EXPORT iree_status_t iree_hal_queue_acquire(
 // The parent device must remain live until the reference is released.
 IREE_API_EXPORT void iree_hal_queue_retain(iree_hal_queue_t* queue);
 
-// Releases |queue| from the caller.
+// Releases |queue| from the caller. Final release does not imply completion of
+// accepted work or synchronous native destruction. Implementations may defer
+// object destruction until work and callback owners retire, and family
+// acquisition capacity may become available later.
 IREE_API_EXPORT void iree_hal_queue_release(iree_hal_queue_t* queue);
 
 // Returns the queue family containing |queue|.

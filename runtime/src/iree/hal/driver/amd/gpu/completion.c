@@ -556,8 +556,8 @@ static int iree_hal_amd_gpu_completion_main(void* user_data) {
     context->execution_failure.join(context->execution_failure.user_data,
                                     failure);
   }
-  // Final release joins the terminal owner too; stopped helpers cannot enter
-  // another source round.
+  // The final device owner joins this thread and therefore this terminal
+  // callback; stopped helpers cannot enter another source round.
   iree_slim_mutex_lock(&completion->drain_mutex);
   iree_atomic_fetch_or(&completion->state, IREE_HAL_AMD_GPU_COMPLETION_STOPPED,
                        iree_memory_order_release);
@@ -636,6 +636,13 @@ bool iree_hal_amd_gpu_completion_remove_source(
       // The current entry is already borrowed. Leave it disabled when the
       // invocation returns, retaining its position through source relocation.
       scope->fn = NULL;
+      if (!scope->is_worker) {
+        // Its existing helper return path signals the native event. This is
+        // the exact retry wake for nonblocking completion-owned source joins.
+        iree_atomic_fetch_or(&completion->state,
+                             IREE_HAL_AMD_GPU_COMPLETION_WAITING_FOR_CALLOUT,
+                             iree_memory_order_release);
+      }
       iree_slim_mutex_unlock(&completion->drain_mutex);
       return true;
     }
@@ -656,6 +663,15 @@ static bool iree_hal_amd_gpu_completion_has_disabled_scope(
     }
   }
   return false;
+}
+
+bool iree_hal_amd_gpu_completion_source_is_joined(
+    iree_hal_amd_gpu_completion_t* completion, void* user_data) {
+  iree_slim_mutex_lock(&completion->drain_mutex);
+  const bool joined =
+      !iree_hal_amd_gpu_completion_has_disabled_scope(completion, user_data);
+  iree_slim_mutex_unlock(&completion->drain_mutex);
+  return joined;
 }
 
 void iree_hal_amd_gpu_completion_join_source(

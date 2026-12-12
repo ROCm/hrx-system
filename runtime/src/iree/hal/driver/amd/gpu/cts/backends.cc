@@ -47,8 +47,13 @@ static iree_status_t CreateGpuDevice(
   iree_hal_driver_t* driver = nullptr;
   IREE_RETURN_IF_ERROR(process_driver.Acquire(&driver));
   iree_hal_device_t* device = nullptr;
+  // Generic CTS cases reuse one cached device and independently acquire and
+  // release dynamic queues. Keep lazy acquisition enabled without imposing a
+  // low live-policy ceiling that can expose an earlier case's asynchronous
+  // native retirement as transient capacity exhaustion. AMD lifecycle tests
+  // cover exact low-ceiling admission and capacity return.
   const iree_string_pair_t options[] = {
-      {.key = IREE_SV("maximum_queue_count"), .value = IREE_SV("2")}};
+      {.key = IREE_SV("maximum_queue_count"), .value = IREE_SV("256")}};
   iree_status_t status = iree_hal_driver_create_device_by_path(
       driver, scheme, iree_string_view_empty(), IREE_ARRAYSIZE(options),
       options, create_params, iree_allocator_system(), &device);

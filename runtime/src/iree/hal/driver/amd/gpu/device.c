@@ -806,12 +806,6 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
     device->cooperative.queue = NULL;
     iree_hal_queue_release(queue);
   }
-  if (!iree_hal_amd_gpu_queue_membership_is_empty(&device->membership)) {
-    iree_hal_amd_gpu_context_report(
-        device->context, amdf_make_api_status(AMDF_STATUS_CODE_BUSY),
-        "GPU device released with acquired queue users; preserving ownership");
-    return;
-  }
   for (uint32_t i = 0; i < device->queue_count; ++i) {
     if (iree_atomic_ref_count_load(&device->queues[i]->resource.ref_count) !=
         1) {
@@ -820,6 +814,13 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
           "GPU device released with live queue users; preserving ownership");
       return;
     }
+  }
+  if (!iree_hal_amd_gpu_queue_membership_prepare_device_release(
+          &device->membership)) {
+    iree_hal_amd_gpu_context_report(
+        device->context, amdf_make_api_status(AMDF_STATUS_CODE_BUSY),
+        "GPU device released with acquired queue users; preserving ownership");
+    return;
   }
   for (uint32_t i = 0; i < device->queue_count; ++i) {
     device->family.lifecycle->close(device->queues[i]);
@@ -843,8 +844,11 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
   // return: application-owned callbacks and allocators outlive the device, not
   // an abandoned worker.
   iree_hal_amd_gpu_context_join_memory(device->context);
+  const bool membership_released =
+      iree_hal_amd_gpu_queue_membership_finish_device_release(
+          &device->membership);
   iree_hal_amd_gpu_publication_deinitialize(&device->publication);
-  if (!iree_hal_amd_gpu_device_is_idle(device) ||
+  if (!membership_released || !iree_hal_amd_gpu_device_is_idle(device) ||
       (iree_atomic_load(&device->membership.terminal.completed,
                         iree_memory_order_acquire) &&
        !amdf_status_is_ok(device->membership.terminal.status))) {
@@ -853,6 +857,7 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
         "GPU observer exited with unproven native uses; preserving ownership");
     return;
   }
+  iree_notification_deinitialize(&device->completion.callout_joined);
   iree_slim_mutex_deinitialize(&device->completion.drain_mutex);
   if (!iree_hal_amd_gpu_device_release_children(device)) {
     return;
