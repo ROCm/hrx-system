@@ -501,18 +501,10 @@ static iree_status_t loom_serve_text_try_submit_epoch(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_text_submit_epoch(
-    loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
-    const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded,
-    bool* out_submitted) {
-  *out_submitted = false;
-  IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
-  loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
-  const iree_host_size_t count = plan->span_count;
+static void loom_serve_text_prepare_epoch_rows(
+    const loom_serve_text_service_t* service, iree_host_size_t count,
+    const loom_serve_packed_span_t* scheduled,
+    loom_serve_text_epoch_row_t* rows) {
   for (iree_host_size_t i = 0; i < count; ++i) {
     const iree_host_size_t row = scheduled[i].row_index;
     const loom_serve_text_session_t* session = service->sessions[row];
@@ -538,10 +530,25 @@ static iree_status_t loom_serve_text_submit_epoch(
         .token = prefill ? 0 : loom_serve_text_row_token(session->row),
     };
   }
+}
+
+static iree_status_t loom_serve_text_submit_epoch(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_publication_admission_t* admission,
+    iree_host_size_t token_limit, iree_host_size_t excluded,
+    bool* out_submitted) {
+  *out_submitted = false;
+  IREE_TRACE_ZONE_BEGIN(z0);
+  IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(
+      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
+              .ordinal);
+  loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
+  const iree_host_size_t count = admission->first.span_count;
   loom_serve_text_continuation_t continuation;
   const iree_host_size_t cursor = service->cursor;
-  service->cursor = loom_serve_text_epoch_prepare(
-      &service->scheduling, rows, service->row_count, plan, scheduled,
+  service->cursor = loom_serve_text_epoch_prepare_publication(
+      &service->scheduling, rows, service->row_count, admission, token_limit,
       &service->epoch, &continuation);
   if (excluded < service->row_count) {
     service->cursor = loom_serve_text_limit_rotation(
@@ -1332,15 +1339,22 @@ static iree_status_t loom_serve_text_advance_work(
         LOOM_SERVICE_TEXT_PACKING_SEPARATE) {
       excluded = loom_serve_text_separate_ready(service, ready);
     }
-    loom_serve_packed_span_t* spans = service->epoch.planning.scheduled;
-    const loom_serve_packing_plan_t plan = loom_serve_pack_spans(
+    loom_serve_packed_span_t* spans = service->epoch.planning.first;
+    const loom_serve_packing_admission_t first = loom_serve_admit_spans(
         service->row_count, ready, service->scheduling.token_capacity,
-        service->scheduling.span_capacity, service->scheduling.chunk_size,
-        service->cursor, spans);
-    if (plan.span_count) {
+        service->scheduling.span_capacity, service->cursor, spans);
+    if (first.span_count) {
+      loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
+      loom_serve_text_prepare_epoch_rows(service, first.span_count, spans,
+                                         rows);
+      const loom_serve_text_publication_admission_t publication =
+          loom_serve_text_epoch_admit(&service->scheduling, rows,
+                                      service->row_count, &first, spans,
+                                      &service->epoch);
       bool submitted = false;
-      status = loom_serve_text_submit_epoch(service, &plan, spans, excluded,
-                                            &submitted);
+      status = loom_serve_text_submit_epoch(service, &publication,
+                                            publication.maximum_token_count,
+                                            excluded, &submitted);
       *out_progress |= submitted;
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.

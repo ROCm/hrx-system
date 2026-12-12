@@ -59,6 +59,27 @@ typedef struct loom_serve_text_epoch_row_t {
   int32_t token;
 } loom_serve_text_epoch_row_t;
 
+// Immutable publication-group admission produced before scheduling policy
+// selects an aggregate token limit. The wide endpoint is prepared and retained
+// in the epoch; reduced endpoints reuse the fixed first and continuation
+// memberships in the epoch's planning storage.
+typedef struct loom_serve_text_publication_admission_t {
+  // First-packet resident membership and indivisible token floor.
+  loom_serve_packing_admission_t first;
+  // Reduced continuation membership and indivisible token floor.
+  loom_serve_packing_admission_t continuation;
+  // Fixed compact priority used to derive every reduced continuation.
+  iree_host_size_t continuation_cursor;
+  // Complete first-plus-continuation semantic token floor.
+  iree_host_size_t minimum_token_count;
+  // Exact current work-conserving first-plus-continuation token count.
+  iree_host_size_t maximum_token_count;
+  // Number of spans in the retained exact-wide continuation.
+  iree_host_size_t wide_continuation_span_count;
+  // Next resident priority after the retained exact-wide publication.
+  iree_host_size_t wide_next_row;
+} loom_serve_text_publication_admission_t;
+
 // One immutable cohort and its completed feedback. The owner retains this
 // storage until successful device readiness and response CPU release. Planning
 // has no HTTP side effects, allocations, native mutation or synchronization.
@@ -66,7 +87,7 @@ typedef struct loom_serve_text_epoch_row_t {
 typedef struct loom_serve_text_epoch_t {
   // Allocator owning the reusable host allocation, never used by planning.
   iree_allocator_t host_allocator;
-  // Owned backing for retained arrays and temporary continuation planning.
+  // Owned backing for retained arrays and publication-group planning.
   void* storage;
   // Number of admitted spans; zero when no cohort is retained.
   iree_host_size_t count;
@@ -107,8 +128,10 @@ typedef struct loom_serve_text_epoch_t {
     loom_serve_text_epoch_row_t* rows;
     // Remaining work indexed by the first cohort's ordinal.
     loom_serve_ready_span_t* ready;
-    // Scheduled continuation spans in first-cohort order.
-    loom_serve_packed_span_t* scheduled;
+    // First-packet minima, expanded in place after policy selection.
+    loom_serve_packed_span_t* first;
+    // Continuation minima, expanded in place after policy selection.
+    loom_serve_packed_span_t* continuation;
     // Following spans retaining the original resident identities.
     loom_serve_text_span_t* spans;
     // Following per-span output limits across both epochs.
@@ -125,6 +148,32 @@ iree_status_t loom_serve_text_epoch_initialize(
 
 // All submitted work and response CPU borrowers must have retired first.
 void loom_serve_text_epoch_deinitialize(loom_serve_text_epoch_t* epoch);
+
+// Admits one complete immutable publication group before policy selection.
+// first_spans contains first->span_count resident identities and indivisible
+// minima in the same compact order as rows. row_count is the complete resident
+// domain. The function retains the exact work-conserving endpoint in epoch and
+// the reduced endpoint's fixed memberships in epoch planning storage. It does
+// not allocate, query the model, mutate native state or synchronize.
+loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
+    const loom_serve_text_epoch_options_t* options,
+    const loom_serve_text_epoch_row_t* rows, iree_host_size_t row_count,
+    const loom_serve_packing_admission_t* first,
+    const loom_serve_packed_span_t* first_spans,
+    loom_serve_text_epoch_t* epoch);
+
+// Finalizes the admitted group under one aggregate token limit. token_limit is
+// in [admission->minimum_token_count, admission->maximum_token_count]. The
+// maximum selects the retained exact-wide endpoint. Every smaller limit keeps
+// the admitted residents and semantic continuation topology fixed, then spends
+// optional work first in the first packet and then in its continuation. Returns
+// the next resident priority after the complete publication group.
+iree_host_size_t loom_serve_text_epoch_prepare_publication(
+    const loom_serve_text_epoch_options_t* options,
+    const loom_serve_text_epoch_row_t* rows, iree_host_size_t row_count,
+    const loom_serve_text_publication_admission_t* admission,
+    iree_host_size_t token_limit, loom_serve_text_epoch_t* epoch,
+    loom_serve_text_continuation_t* continuation);
 
 // Converts an already credited, nonempty packed partition into model inputs.
 // The partition, source capacities and compact snapshots are trusted owner
