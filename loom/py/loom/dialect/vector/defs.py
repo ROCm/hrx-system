@@ -3649,7 +3649,7 @@ vector_cbrtf = _lanewise_unary(
 
 vector_sinf = _lanewise_unary(
     "vector.sinf",
-    source_function_types=(ScalarTypeKind.F64,),
+    source_function_types=(ScalarTypeKind.F32, ScalarTypeKind.F64),
     result_constraint=FLOAT_ELEMENT,
     doc=("Lanewise sine in radians, with the same math contract as scalar.sinf."),
     flags=_TRIG_MATH,
@@ -3662,7 +3662,7 @@ vector_sinf = _lanewise_unary(
 
 vector_cosf = _lanewise_unary(
     "vector.cosf",
-    source_function_types=(ScalarTypeKind.F64,),
+    source_function_types=(ScalarTypeKind.F32, ScalarTypeKind.F64),
     result_constraint=FLOAT_ELEMENT,
     doc=("Lanewise cosine in radians, with the same math contract as scalar.cosf."),
     flags=_TRIG_MATH,

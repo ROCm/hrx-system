@@ -555,6 +555,7 @@ _SPIRV_EXECUTION_XFAILS = {
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_values": "EXPECT/002",
     "numeric/float/scalar_f32.loom:@scalar_f32_values": "LOWERING/036",
     "numeric/float/trigonometry.loom:@ordinary_trigonometry": "LOWERING/036",
+    "numeric/float/trigonometry_f32.loom:@radian_pair_f32_values": "LOWERING/036",
     "numeric/float/trigonometry_f64.loom:@radian_pair_f64_values": "LOWERING/036",
     "numeric/float/trigonometry_f64.loom:@radian_pair_f64_vector_values": "LOWERING/036",
     "numeric/matrix/nvfp4.loom:@nvfp4_matrix_values": "TARGET/031",

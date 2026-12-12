@@ -153,3 +153,66 @@ check.scenario @trigonometry_f32_special {
   }
   check.return
 }
+
+// The two result buffers expose scalar and packed calls on the same input.
+// Each pair is interleaved in sine, cosine order.
+func.def @radian_pair_f32(%angles: buffer, %scalar_results: buffer, %vector_results: buffer) {
+  %origin = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %step = index.constant 1 : index
+  %lanes = index.constant 2 : index
+  %end = index.constant 16 : index
+  %input = buffer.view %angles[%origin] : buffer -> view<16xf32>
+  %scalar_output = buffer.view %scalar_results[%origin] : buffer -> view<16x2xf32>
+  %vector_output = buffer.view %vector_results[%origin] : buffer -> view<32xf32>
+  scf.for %i = [%start to %end step %step] {
+    %phase = view.load %input[%i] : view<16xf32> -> f32
+    %sine = scalar.sinf %phase : f32
+    view.store %sine, %scalar_output[%i, 0] : f32, view<16x2xf32>
+    %cosine = scalar.cosf %phase : f32
+    view.store %cosine, %scalar_output[%i, 1] : f32, view<16x2xf32>
+  }
+  scf.for %i = [%start to %end step %lanes] {
+    %phase = vector.load %input[%i] : view<16xf32> -> vector<2xf32>
+    %sine = vector.sinf %phase : vector<2xf32>
+    %cosine = vector.cosf %phase : vector<2xf32>
+    %pair = vector.interleave<0> %sine, %cosine : vector<2xf32>, vector<2xf32> -> vector<4xf32>
+    %offset = index.mul %i, %lanes : index
+    vector.store %pair, %vector_output[%offset] : vector<4xf32>, view<32xf32>
+  }
+  func.return
+}
+
+// Directed MPFR intervals agree on the nearest binary32 encodings. The
+// finite cases include neighboring quadrants, cancellation in the sine
+// tail, both sides of the 2^18 transition, and the largest finite magnitude.
+func.def @radian_pair_f32_reference(%angles: buffer, %results: buffer) {
+  %origin = index.constant 0 : offset
+  %input = buffer.view %angles[%origin] : buffer -> view<16xi32>
+  %output = buffer.view %results[%origin] : buffer -> view<32xi32>
+  %phases = vector.constanti [0, -2147483648, 1, -2147483647, 2139095040, -8388608, 2143289345, -6291455, 1070141402, 1070141403, 1111606749, 1183041132, 1216348159, 1216348160, 1870249541, -8388609] : vector<16xi32>
+  %values = vector.constanti [0, 1065353216, -2147483648, 1065353216, 1, 1065353216, -2147483647, 1065353216, 2143289344, 2143289344, 2143289344, 2143289344, 2143289344, 2143289344, 2143289344, 2143289344, 1065353216, 866263401, 1065353216, -1287930578, -1082658074, -1098986933, 933535068, -1082130432, -1114875832, -1082169872, -1112784818, -1082189878, 1065353216, -1327632727, 1057331635, 1062887318] : vector<32xi32>
+  vector.store %phases, %input[0] : vector<16xi32>, view<16xi32>
+  vector.store %values, %output[0] : vector<32xi32>, view<32xi32>
+  func.return
+}
+
+check.scenario @radian_pair_f32_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %angles = check.generate.fill value(0) : tensor<16xi32>
+    %expected = check.generate.fill value(0) : tensor<32xi32>
+    check.generate<@radian_pair_f32_reference>(%angles, %expected) : (tensor<16xi32>, tensor<32xi32>) -> ()
+    %scalars = check.generate.fill value(-99) : tensor<32xi32>
+    %vectors = check.generate.fill value(-99) : tensor<32xi32>
+    %special = check.tensor.view %scalars offset(0) : tensor<32xi32> -> tensor<16xi32>
+    %vector_special = check.tensor.view %vectors offset(0) : tensor<32xi32> -> tensor<16xi32>
+    %special_expected = check.tensor.view %expected offset(0) : tensor<32xi32> -> tensor<16xi32>
+    check.compare<@radian_pair_f32>(%angles, %scalars, %vectors) : (tensor<16xi32>, tensor<32xi32>, tensor<32xi32>) -> () {
+      check.expect.close.signed actual(%scalars) expected(%expected) max_distance(1) : tensor<32xi32>, tensor<32xi32>
+      check.expect.bitwise actual(%special) expected(%special_expected) : tensor<16xi32>
+      check.expect.close.signed actual(%vectors) expected(%expected) max_distance(1) : tensor<32xi32>, tensor<32xi32>
+      check.expect.bitwise actual(%vector_special) expected(%special_expected) : tensor<16xi32>
+    }
+  }
+  check.return
+}

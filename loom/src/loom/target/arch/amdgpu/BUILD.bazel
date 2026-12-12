@@ -360,7 +360,7 @@ loom_cc_library(
         ":target_info_defs",
         "//loom/src/loom/target:math_policy",
         "//loom/src/loom/target/arch/amdgpu/lower:kinds",
-        "//loom/src/loom/transforms/math/library:sincos_f64",
+        "//loom/src/loom/transforms/math/library:sincos",
         "//runtime/src/iree/base",
     ],
 )

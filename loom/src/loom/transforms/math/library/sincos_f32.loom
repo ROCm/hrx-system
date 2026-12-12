@@ -1,0 +1,206 @@
+// Sine and cosine over the full binary32 radian domain. The common path
+// reduces with three pieces of pi/2. The large path keeps 62 fraction bits
+// from a moving 96-bit window of 2/pi. Both return a quadrant and a two-part
+// binary32 angle; neither projection requires Float64.
+//
+// The compensated medium reduction and reduced-interval polynomials derive
+// from ROCm Device Libraries eptrigredsmallF.cl and sincosredepF.cl at
+// 2bca1036d40760eb25c1521600261814db549136 (see LICENSE.ocml). The fixed-
+// point window follows iree_math_reduce_radians_f32 in the runtime.
+
+func.def readonly @sincos_f32(%phase: f32) -> (f32, f32) {
+  %phase_bits = scalar.bitcast %phase : f32 to i32
+  %magnitude_mask = scalar.constant 2147483647 : i32
+  %magnitude = scalar.andi %phase_bits, %magnitude_mask : i32
+  %positive = scalar.absf %phase : f32
+  %c0 = scalar.constant 0 : i32
+  %limit = scalar.constant 262144.0 : f32
+  %is_medium = scalar.cmpf olt, %positive, %limit : f32
+  %infinity_bits = scalar.constant 2139095040 : i32
+  %finite = scalar.cmpi ult, %magnitude, %infinity_bits : i32
+  %nan_bits = scalar.constant 2143289344 : i32
+  %nan = scalar.bitcast %nan_bits : i32 to f32
+
+  %quadrant, %head_angle, %tail_angle = scf.if %is_medium -> (i32, f32, f32) {
+    // Cody-Waite reduction. Recover the roundoff of the middle product and
+    // its subtraction before adding the low piece of pi/2. A single rounded
+    // angle loses a second ULP in sine near an output binade boundary.
+    %two_over_pi = scalar.constant 0.63661974668502808 : f32
+    %scaled = scalar.mulf %positive, %two_over_pi : f32
+    %nearest = scalar.roundevenf %scaled : f32
+    %quarter_turns = scalar.fptoui %nearest : f32 to i32
+    %negative_nearest = scalar.negf %nearest : f32
+    %half_pi_high = scalar.constant 1.5707962512969971 : f32
+    %half_pi_middle = scalar.constant 7.5497894158615964e-08 : f32
+    %half_pi_low = scalar.constant 5.3903025299577648e-15 : f32
+    %first_remainder = scalar.fmaf %negative_nearest, %half_pi_high, %positive : f32
+    %middle_remainder = scalar.fmaf %negative_nearest, %half_pi_middle, %first_remainder : f32
+    %mid_product = scalar.mulf %negative_nearest, %half_pi_middle : f32
+    %negative_product = scalar.negf %mid_product : f32
+    %product_tail = scalar.fmaf %negative_nearest, %half_pi_middle, %negative_product : f32
+    %sum = scalar.addf %first_remainder, %mid_product : f32
+    %back = scalar.subf %sum, %first_remainder : f32
+    %sum_tail = scalar.subf %mid_product, %back : f32
+    %fused_error = scalar.subf %sum, %middle_remainder : f32
+    %difference = scalar.addf %fused_error, %sum_tail : f32
+    %mid_tail = scalar.addf %difference, %product_tail : f32
+    %low = scalar.fmaf %negative_nearest, %half_pi_low, %mid_tail : f32
+    %head = scalar.addf %middle_remainder, %low : f32
+    %added = scalar.subf %head, %middle_remainder : f32
+    %tail_angle = scalar.subf %low, %added : f32
+    scf.yield %quarter_turns, %head, %tail_angle : i32, f32, f32
+  } else {
+    %quadrant_bits, %large, %large_tail = scf.if %finite -> (i32, f32, f32) {
+      // Six leading little-endian words of 2/pi and three high zero bytes.
+      // Exponent bits select the first byte of three overlapping 32-bit
+      // digits. The remaining exponent bits shift the significand.
+      %reciprocal_storage = buffer.constant align(4) bytes("4190433c999562dbc0dd34f5d15727fc2915444e6e83f9a2000000") : buffer
+      %shift26 = scalar.constant 26 : i32
+      %window = scalar.shrui %magnitude, %shift26 : i32
+      %window_mask = scalar.constant 15 : i32
+      %index_bits = scalar.andi %window, %window_mask : i32
+      %index_reverse = scalar.xori %index_bits, %window_mask : i32
+      %offset64 = scalar.extui %index_reverse : i32 to i64
+      %byte_offset = index.cast %offset64 : i64 to offset
+      %reciprocal = buffer.view %reciprocal_storage[%byte_offset] : buffer -> view<3xi32, align(1)>
+      %low_digit = view.load<type_disjoint> %reciprocal[0] : view<3xi32, align(1)> -> i32
+      %middle_digit = view.load<type_disjoint> %reciprocal[1] : view<3xi32, align(1)> -> i32
+      %high_digit = view.load<type_disjoint> %reciprocal[2] : view<3xi32, align(1)> -> i32
+      %hidden = scalar.constant 8388608 : i32
+      %mantissa_mask = scalar.constant 16777215 : i32
+      %mantissa = scalar.andi %magnitude, %mantissa_mask : i32
+      %normalized = scalar.ori %mantissa, %hidden : i32
+      %shift23 = scalar.constant 23 : i32
+      %exponent = scalar.shrui %magnitude, %shift23 : i32
+      %exponent_mask = scalar.constant 7 : i32
+      %shift = scalar.andi %exponent, %exponent_mask : i32
+      %significand = scalar.shli %normalized, %shift : i32
+
+      // Multiply the three digits by the same significand. Only the high
+      // half of the first product and low half of the last survive.
+      %wide_significand = scalar.extui %significand : i32 to i64
+      %extended_low_digit = scalar.extui %low_digit : i32 to i64
+      %extended_middle_digit = scalar.extui %middle_digit : i32 to i64
+      %low_product = scalar.muli %extended_low_digit, %wide_significand : i64
+      %middle_product = scalar.muli %extended_middle_digit, %wide_significand : i64
+      %high_product = scalar.muli %high_digit, %significand : i32
+      %word_bits = scalar.constant 32 : i64
+      %carry = scalar.shrui %low_product, %word_bits : i64
+      %extended_high_product = scalar.extui %high_product : i32 to i64
+      %top = scalar.shli %extended_high_product, %word_bits : i64
+      %ends = scalar.ori %top, %carry : i64
+      %product = scalar.addi %ends, %middle_product : i64
+      %half_unit = scalar.constant 2305843009213693952 : i64
+      %rounded = scalar.addi %product, %half_unit : i64
+      %quadrant_position = scalar.constant 62 : i64
+      %quadrant64 = scalar.shrui %rounded, %quadrant_position : i64
+      %quadrant_bits = scalar.trunci %quadrant64 : i64 to i32
+      %whole = scalar.shli %quadrant64, %quadrant_position : i64
+      %fraction = scalar.subi %product, %whole : i64
+
+      // Normalize the magnitude of the centered fraction, then extract its
+      // leading two 24-bit limbs. Every large binary32 angle lies farther
+      // than 2^-30 quadrants from an axis, so the fraction is nonzero.
+      %zero64 = scalar.constant 0 : i64
+      %minus = scalar.subi %zero64, %fraction : i64
+      %negative = scalar.cmpi slt, %fraction, %zero64 : i64
+      %fraction_magnitude = scf.select %negative, %minus, %fraction : i64
+      %normalization_shift = scalar.ctlzi %fraction_magnitude : i64
+      %aligned = scalar.shli %fraction_magnitude, %normalization_shift : i64
+      %leading_zeros = scalar.trunci %normalization_shift : i64 to i32
+      %shift40 = scalar.constant 40 : i64
+      %first_limb = scalar.shrui %aligned, %shift40 : i64
+      %upper_digit = scalar.trunci %first_limb : i64 to i32
+      %frac_mask = scalar.constant 8388607 : i32
+      %head_mantissa = scalar.andi %upper_digit, %frac_mask : i32
+      %signed_bias = scalar.constant 128 : i32
+      %biased_exponent = scalar.subi %signed_bias, %leading_zeros : i32
+      %exponent_bits = scalar.shli %biased_exponent, %shift23 : i32
+      %head_word = scalar.ori %exponent_bits, %head_mantissa : i32
+      %head_float = scalar.bitcast %head_word : i32 to f32
+      %shift16 = scalar.constant 16 : i64
+      %next_limb = scalar.shrui %aligned, %shift16 : i64
+      %lower_digit = scalar.trunci %next_limb : i64 to i32
+      %low_mantissa = scalar.andi %lower_digit, %mantissa_mask : i32
+      %mantissa_value = scalar.uitofp %low_mantissa : i32 to f32
+      %separation = scalar.constant 47 : i32
+      %low_biased = scalar.subi %biased_exponent, %separation : i32
+      %scale_word = scalar.shli %low_biased, %shift23 : i32
+      %scale = scalar.bitcast %scale_word : i32 to f32
+      %low_float = scalar.mulf %mantissa_value, %scale : f32
+
+      // The low limb and the low part of pi/2 correct the rounded product.
+      %half_pi = scalar.constant 1.5707963705062866 : f32
+      %half_pi_error = scalar.constant -4.3711388286737929e-08 : f32
+      %product_head = scalar.mulf %head_float, %half_pi : f32
+      %negative_product_head = scalar.negf %product_head : f32
+      %roundoff = scalar.fmaf %head_float, %half_pi, %negative_product_head : f32
+      %constant_tail = scalar.fmaf %head_float, %half_pi_error, %roundoff : f32
+      %product_tail = scalar.fmaf %low_float, %half_pi, %constant_tail : f32
+      %negative_tail = scalar.negf %product_tail : f32
+      %value = scf.select %negative, %negative_product_head, %product_head : f32
+      %value_tail = scf.select %negative, %negative_tail, %product_tail : f32
+      scf.yield %quadrant_bits, %value, %value_tail : i32, f32, f32
+    } else {
+      scf.yield %c0, %nan, %nan : i32, f32, f32
+    }
+    scf.yield %quadrant_bits, %large, %large_tail : i32, f32, f32
+  }
+
+  // Evaluate both polynomials on the high limb and include the low limb
+  // before final rounding. Quadrant parity then swaps and signs the pair.
+  %square = scalar.mulf %head_angle, %head_angle : f32
+  %sine_c0 = scalar.constant -0.1666666716337204 : f32
+  %sine_c1 = scalar.constant 0.0083333319053053856 : f32
+  %sine_c2 = scalar.constant -0.00019840079767163843 : f32
+  %sine_c3 = scalar.constant 2.7249400318396511e-06 : f32
+  %cosine_c0 = scalar.constant 0.041666667908430099 : f32
+  %cosine_c1 = scalar.constant -0.0013888879911974072 : f32
+  %cosine_c2 = scalar.constant 2.4798930098768324e-05 : f32
+  %cosine_c3 = scalar.constant -2.7173473426955752e-07 : f32
+  %cube = scalar.mulf %head_angle, %square : f32
+  %half_unit = scalar.constant 0.5 : f32
+  %first = scalar.mulf %half_unit, %square : f32
+  %one_float = scalar.constant 1.0 : f32
+  %leading = scalar.subf %one_float, %first : f32
+  %recovered = scalar.subf %one_float, %leading : f32
+  %lost = scalar.subf %recovered, %first : f32
+  %cosine_p2 = scalar.fmaf %square, %cosine_c3, %cosine_c2 : f32
+  %cosine_p1 = scalar.fmaf %square, %cosine_p2, %cosine_c1 : f32
+  %cosine_p0 = scalar.fmaf %square, %cosine_p1, %cosine_c0 : f32
+  %fourth = scalar.mulf %square, %square : f32
+  %minus_tail = scalar.negf %tail_angle : f32
+  %cosine_correction = scalar.fmaf %head_angle, %minus_tail, %lost : f32
+  %higher = scalar.fmaf %fourth, %cosine_p0, %cosine_correction : f32
+  %cosine_reduced = scalar.addf %leading, %higher : f32
+  %sine_p2 = scalar.fmaf %square, %sine_c3, %sine_c2 : f32
+  %sine_p1 = scalar.fmaf %square, %sine_p2, %sine_c1 : f32
+  %negative_cube = scalar.negf %cube : f32
+  %half_tail = scalar.mulf %half_unit, %tail_angle : f32
+  %sine_tail2 = scalar.fmaf %negative_cube, %sine_p1, %half_tail : f32
+  %sine_tail1 = scalar.fmaf %square, %sine_tail2, %minus_tail : f32
+  %sine_tail0 = scalar.fmaf %negative_cube, %sine_c0, %sine_tail1 : f32
+  %sine_reduced = scalar.subf %head_angle, %sine_tail0 : f32
+
+  %parity_mask = scalar.constant 1 : i32
+  %odd_bit = scalar.andi %quadrant, %parity_mask : i32
+  %odd = scalar.cmpi ne, %odd_bit, %c0 : i32
+  %negative_sine = scalar.negf %sine_reduced : f32
+  %sine_projection = scf.select %odd, %cosine_reduced, %sine_reduced : f32
+  %cosine_projection = scf.select %odd, %negative_sine, %cosine_reduced : f32
+  %quadrant_sign_shift = scalar.constant 30 : i32
+  %sign_mask = scalar.constant -2147483648 : i32
+  %quadrant_shift = scalar.shli %quadrant, %quadrant_sign_shift : i32
+  %quadrant_sign = scalar.andi %quadrant_shift, %sign_mask : i32
+  %phase_flip = scalar.andi %phase_bits, %sign_mask : i32
+  %sine_sign = scalar.xori %phase_flip, %quadrant_sign : i32
+  %sine_bits = scalar.bitcast %sine_projection : f32 to i32
+  %cosine_bits = scalar.bitcast %cosine_projection : f32 to i32
+  %signed_sine_bits = scalar.xori %sine_bits, %sine_sign : i32
+  %signed_cosine_bits = scalar.xori %cosine_bits, %quadrant_sign : i32
+  %sine_finite = scalar.bitcast %signed_sine_bits : i32 to f32
+  %cosine_finite = scalar.bitcast %signed_cosine_bits : i32 to f32
+  %sine_result = scf.select %finite, %sine_finite, %nan : f32
+  %cosine_result = scf.select %finite, %cosine_finite, %nan : f32
+  func.return %sine_result, %cosine_result : f32, f32
+}

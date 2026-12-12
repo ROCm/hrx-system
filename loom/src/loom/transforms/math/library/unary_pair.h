@@ -18,7 +18,8 @@ extern "C" {
 iree_status_t loom_math_materialize_unary_pair(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     loom_target_math_source_cache_t* functions, loom_op_t* op,
-    iree_const_byte_span_t bytecode, uint16_t projection);
+    loom_target_math_source_id_t definition, iree_const_byte_span_t bytecode,
+    uint16_t projection);
 
 #ifdef __cplusplus
 }
