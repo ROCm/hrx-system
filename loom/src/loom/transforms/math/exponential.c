@@ -11,6 +11,38 @@
 
 typedef loom_math_evaluation_value_t loom_math_exponential_value_t;
 
+iree_status_t loom_math_build_gradual_exp2_f32(
+    loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_value_t* out_value) {
+  // Native exp2 is accurate in the normal range but flushes smaller results.
+  // For x in [-150, -126), x + 64 is exact and its exponential is normal.
+  // Multiplication by 2^-64 then rounds in the destination subnormal range.
+  loom_math_exponential_value_t lower, offset, scale, one;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, -126.0, &lower));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 64.0, &offset));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 0x1p-64, &scale));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 1.0, &one));
+  loom_value_id_t normal;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+      evaluation, &evaluation->input, &lower, &normal));
+  loom_math_exponential_value_t shifted, argument, factor, power;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, &evaluation->input, &offset,
+      &shifted));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+      evaluation, normal, &evaluation->input, &shifted, &argument));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+      evaluation, normal, &one, &scale, &factor));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_EXP2F, &argument, &power));
+  return loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &power, &factor, out_value);
+}
+
 // The reduction supplies an integral exponent inside the normal range. Adding
 // 1.5*2^fraction_bits puts that integer in the low significand bits; biasing
 // and shifting those bits constructs 2^exponent without a floating conversion

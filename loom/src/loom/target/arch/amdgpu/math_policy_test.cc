@@ -52,7 +52,17 @@ TEST(MathPolicyTest, ExponentialFamily) {
             loom_target_math_policy_query(entry.policy, &query, &decision);
             if (element == LOOM_SCALAR_TYPE_F32 &&
                 operation == LOOM_TARGET_MATH_OP_EXP2F) {
-              EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_KEEP);
+              if (flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN) {
+                EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_KEEP);
+              } else {
+                EXPECT_EQ(decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+                EXPECT_EQ(decision.recipe,
+                          LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32);
+                EXPECT_EQ(decision.recipe_fastmath_flags,
+                          LOOM_TARGET_MATH_FASTMATH_FLAG_AFN);
+              }
+              continue;
             } else if (!(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
               EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
             } else {

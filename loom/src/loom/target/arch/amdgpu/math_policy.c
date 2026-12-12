@@ -50,6 +50,8 @@ static const loom_target_math_policy_feature_bits_t
     "math.recipe.erf_rational_f32")                                          \
   _(RECIPE_APPROXIMATE_EXPONENTIAL, recipe_approximate_exponential,          \
     "math.recipe.approximate_exponential")                                   \
+  _(RECIPE_GRADUAL_EXP2_F32, recipe_gradual_exp2_f32,                        \
+    "math.recipe.gradual_exp2_f32")                                          \
   _(RECIPE_EXP_EXP2_F32, recipe_exp_exp2_f32, "math.recipe.exp_exp2_f32")    \
   _(RECIPE_GELU_ERF_F32, recipe_gelu_erf_f32, "math.recipe.gelu_erf_f32")    \
   _(RECIPE_GELU_LOGISTIC_F32, recipe_gelu_logistic_f32,                      \
@@ -199,6 +201,8 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
     UNKNOWN, NONE, NONE, NONE, OP_NATIVE_F64, NONE)                            \
   _(ROUND_REWRITE, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, NONE,       \
     ROUND_AWAY, NONE, AFN, NONE, RECIPE_ROUND_AWAY, NONE)                      \
+  _(GRADUAL_EXP2_F32, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, NONE,    \
+    GRADUAL_EXP2_F32, AFN, AFN, NONE, RECIPE_GRADUAL_EXP2_F32, NONE)           \
   _(EXPONENTIAL_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, AFN, NONE,      \
     APPROXIMATE_EXPONENTIAL, NONE, NONE, NONE, RECIPE_APPROXIMATE_EXPONENTIAL, \
     EXPONENTIAL_AFN)                                                           \
@@ -259,8 +263,8 @@ static const loom_target_math_policy_rule_t
 #define LOOM_AMDGPU_MATH_DIRECT_RULES(_)                                       \
   _(REMF, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16, NONE,    \
     REMAINDER_U32, NONE, NONE, RECIPE_REMAINDER_U32, NONE)                     \
-  _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32, NONE, LOGISTIC_EXP2_F32, ARCP, NONE,  \
-    RECIPE_LOGISTIC_EXP2_F32, NONE)                                            \
+  _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32, NONE, LOGISTIC_EXP2_F32, ARCP_AFN,    \
+    NONE, RECIPE_LOGISTIC_EXP2_F32, NONE)                                      \
   _(SILUF, LOOM_SCALAR_TYPE_SET_F32, NONE, SILU_LOGISTIC_F32, NONE, NONE,      \
     RECIPE_SILU_LOGISTIC_F32, NONE)                                            \
   _(SOFTPLUSF, LOOM_SCALAR_TYPE_SET_F32, NONE, SOFTPLUS_EXP2_F32, ARCP_AFN,    \
@@ -324,7 +328,7 @@ static const loom_target_math_policy_rule_t
     OP_NATIVE_SQRT, NONE)                                                      \
   _(RSQRTF, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE,                \
     OP_NATIVE_RSQRT_AFN, NONE)                                                 \
-  _(EXP2F, LOOM_SCALAR_TYPE_SET_F32, NONE, UNKNOWN, NONE, NONE, OP_NATIVE_F32, \
+  _(EXP2F, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE, OP_NATIVE_F32,  \
     NONE)                                                                      \
   _(ASINHF, LOOM_SCALAR_TYPE_SET_F32, AFN, INVERSE_HYPERBOLIC_F32, NONE,       \
     SOURCE_F32, RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)         \
@@ -390,7 +394,7 @@ static const loom_target_math_policy_direct_rule_t
   _(SQRTF, LOOM_AMDGPU_MATH_RULE_SQRT_SCALAR_F64, 1, ROOT_F32_OR_SCALAR_F64) \
   _(RSQRTF, LOOM_AMDGPU_MATH_RULE_RSQRT_NATIVE_SCALAR_F64, 3,                \
     ROOT_F32_OR_SCALAR_F64)                                                  \
-  _(EXP2F, LOOM_AMDGPU_MATH_RULE_EXPONENTIAL_F64, 2, EXPONENTIAL_AFN)        \
+  _(EXP2F, LOOM_AMDGPU_MATH_RULE_GRADUAL_EXP2_F32, 3, EXPONENTIAL_AFN)       \
   _(EXPM1F, LOOM_AMDGPU_MATH_RULE_EXPONENTIAL_NARROW, 1, EXPONENTIAL_AFN)    \
   _(ASINHF, LOOM_AMDGPU_MATH_RULE_INVERSE_HYPERBOLIC_WIDENED_F32, 1,         \
     INVERSE_HYPERBOLIC_F32_EVALUATION)                                       \
