@@ -400,6 +400,8 @@ bool loom_target_math_policy_prefers_fma(
   _(ATAN2F, op_atan2f, "atan2f")                         \
   _(TANF, op_tanf, "tanf")                               \
   _(ERFCF, op_erfcf, "erfcf")                            \
+  _(SINPIF, op_sinpif, "sinpif")                         \
+  _(COSPIF, op_cospif, "cospif")                         \
   _(REMF, op_remf, "remf")
 
 #define LOOM_TARGET_MATH_LANE_DOMAIN_NAMES(_) \

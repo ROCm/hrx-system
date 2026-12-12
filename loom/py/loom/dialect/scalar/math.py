@@ -293,35 +293,39 @@ scalar_cosf = unary_op(
     traits=[SAFE_TO_SPECULATE],
     eager_execution_cost=0,
 )
-scalar_sinturnsf = unary_op(
-    "scalar.sinturnsf",
-    group=scalar_ops,
-    phase=OpPhase.EXECUTABLE,
-    type_constraint=FLOAT,
-    doc=(
-        "Sine over turns: sin(2*pi*x), preserving finite-input periodicity and exact quarter-turn cardinal values. Non-finite inputs produce NaN. AFN permits target-dependent zero signs; preserve requires the input sign at zero and integer or half-integer turns."
-    ),
-    flags=_TRIG_MATH,
-    facts="loom_scalar_sinturnsf_facts",
-    facts_from_operands=True,
-    examples=["%result = scalar.sinturnsf %input : f32"],
-    traits=[SAFE_TO_SPECULATE],
-    eager_execution_cost=0,
+
+
+def _periodic_projection(name: str, doc: str) -> Op:
+    return unary_op(
+        f"scalar.{name}",
+        group=scalar_ops,
+        phase=OpPhase.EXECUTABLE,
+        type_constraint=FLOAT,
+        doc=doc,
+        flags=_TRIG_MATH,
+        facts=f"loom_scalar_{name}_facts",
+        facts_from_operands=True,
+        examples=[f"%result = scalar.{name} %input : f32"],
+        traits=[SAFE_TO_SPECULATE],
+        eager_execution_cost=0,
+    )
+
+
+scalar_sinturnsf = _periodic_projection(
+    "sinturnsf",
+    "Sine over turns: sin(2*pi*x), preserving finite-input periodicity and exact quarter-turn cardinal values. Non-finite inputs produce NaN. AFN permits target-dependent zero signs; preserve requires the input sign at zero and integer or half-integer turns.",
 )
-scalar_costurnsf = unary_op(
-    "scalar.costurnsf",
-    group=scalar_ops,
-    phase=OpPhase.EXECUTABLE,
-    type_constraint=FLOAT,
-    doc=(
-        "Cosine over turns: cos(2*pi*x), preserving finite-input periodicity and exact quarter-turn cardinal values. Non-finite inputs produce NaN. AFN permits target-dependent zero signs; preserve requires positive zero at odd quarter-turns."
-    ),
-    flags=_TRIG_MATH,
-    facts="loom_scalar_costurnsf_facts",
-    facts_from_operands=True,
-    examples=["%result = scalar.costurnsf %input : f32"],
-    traits=[SAFE_TO_SPECULATE],
-    eager_execution_cost=0,
+scalar_costurnsf = _periodic_projection(
+    "costurnsf",
+    "Cosine over turns: cos(2*pi*x), preserving finite-input periodicity and exact quarter-turn cardinal values. Non-finite inputs produce NaN. AFN permits target-dependent zero signs; preserve requires positive zero at odd quarter-turns.",
+)
+scalar_sinpif = _periodic_projection(
+    "sinpif",
+    "Sine over half-turns: sin(pi*x). Exact integers return zero with the input sign and half-integers return signed one. Non-finite inputs produce NaN. AFN permits native approximation; preserve retains source-defined zero signs.",
+)
+scalar_cospif = _periodic_projection(
+    "cospif",
+    "Cosine over half-turns: cos(pi*x). Exact integers return signed one by parity and half-integers return positive zero. Non-finite inputs produce NaN. AFN permits native approximation; preserve retains source-defined zero signs.",
 )
 scalar_tanf = unary_op(
     "scalar.tanf",
@@ -709,6 +713,8 @@ ALL_MATH_OPS: tuple[Op, ...] = (
     scalar_cosf,
     scalar_sinturnsf,
     scalar_costurnsf,
+    scalar_sinpif,
+    scalar_cospif,
     scalar_tanf,
     scalar_asinf,
     scalar_acosf,

@@ -3673,29 +3673,26 @@ vector_cosf = _lanewise_unary(
     eager_execution_cost=0,
 )
 
-vector_sinturnsf = _lanewise_unary(
-    "vector.sinturnsf",
-    result_constraint=FLOAT_ELEMENT,
-    doc=("Lanewise sine over turns, with the same math contract as scalar.sinturnsf."),
-    flags=_TRIG_MATH,
-    facts="loom_vector_sinturnsf_facts",
-    facts_from_operands=True,
-    canonicalize="loom_vector_uniform_result_canonicalize",
-    traits=[SAFE_TO_SPECULATE],
-    eager_execution_cost=0,
-)
 
-vector_costurnsf = _lanewise_unary(
-    "vector.costurnsf",
-    result_constraint=FLOAT_ELEMENT,
-    doc=("Lanewise cosine over turns, with the same math contract as scalar.costurnsf."),
-    flags=_TRIG_MATH,
-    facts="loom_vector_costurnsf_facts",
-    facts_from_operands=True,
-    canonicalize="loom_vector_uniform_result_canonicalize",
-    traits=[SAFE_TO_SPECULATE],
-    eager_execution_cost=0,
-)
+def _periodic_projection(name: str, operation: str, unit: str) -> Op:
+    return _lanewise_unary(
+        f"vector.{name}",
+        result_constraint=FLOAT_ELEMENT,
+        doc=f"Lanewise {operation} over {unit}, with the same math contract as scalar.{name}.",
+        examples=[f"%result = vector.{name} %phase : vector<4xf32>"],
+        flags=_TRIG_MATH,
+        facts=f"loom_vector_{name}_facts",
+        facts_from_operands=True,
+        canonicalize="loom_vector_uniform_result_canonicalize",
+        traits=[SAFE_TO_SPECULATE],
+        eager_execution_cost=0,
+    )
+
+
+vector_sinturnsf = _periodic_projection("sinturnsf", "sine", "turns")
+vector_costurnsf = _periodic_projection("costurnsf", "cosine", "turns")
+vector_sinpif = _periodic_projection("sinpif", "sine", "half-turns")
+vector_cospif = _periodic_projection("cospif", "cosine", "half-turns")
 
 vector_tanf = _lanewise_unary(
     "vector.tanf",
@@ -5055,6 +5052,8 @@ VECTOR_MATH_OPS: tuple[Op, ...] = (
     vector_cosf,
     vector_sinturnsf,
     vector_costurnsf,
+    vector_sinpif,
+    vector_cospif,
     vector_tanf,
     vector_asinf,
     vector_acosf,
@@ -5148,23 +5147,9 @@ VECTOR_OP_CATEGORY_GROUPS: tuple[tuple[OpCategory, tuple[Op, ...]], ...] = (
 # Documentation and builder generation use semantic category order. Operation
 # kinds use an independent ABI order so category refactoring cannot renumber
 # the registry.
+_APPENDED_OPS = (vector_splatf, vector_constanti, vector_constantf, vector_duplicate, vector_sinpif, vector_cospif)
 ALL_VECTOR_OPS: tuple[Op, ...] = (
     vector_splati,
-    *(
-        op
-        for _, category_ops in VECTOR_OP_CATEGORY_GROUPS
-        for op in category_ops
-        if op
-        not in (
-            vector_splati,
-            vector_splatf,
-            vector_constanti,
-            vector_constantf,
-            vector_duplicate,
-        )
-    ),
-    vector_splatf,
-    vector_constanti,
-    vector_constantf,
-    vector_duplicate,
+    *(op for _, category_ops in VECTOR_OP_CATEGORY_GROUPS for op in category_ops if op is not vector_splati and op not in _APPENDED_OPS),
+    *_APPENDED_OPS,
 )

@@ -121,3 +121,26 @@ func.def @vector_zero_signs(%input: vector<3xf32>) -> (vector<3xf32>, vector<3xf
   %turn_cosine = vector.bitcast %17 : vector<3xi32> to vector<3xf32>
   func.return %sine, %cosine, %turn_sine, %turn_cosine : vector<3xf32>, vector<3xf32>, vector<3xf32>, vector<3xf32>
 }
+
+// ====
+// RUN: pass target=amdgpu:gfx1151 legalize-math
+
+// Relaxed half-turns scale the phase once per lane before native projection.
+func.def @half_turn_native(%value: f32, %lanes: vector<2xf16>) -> (f32, vector<2xf16>) {
+  %sine = scalar.sinpif<afn> %value : f32
+  %cosine = vector.cospif<afn> %lanes : vector<2xf16>
+  func.return %sine, %cosine : f32, vector<2xf16>
+}
+
+// ----
+func.def @half_turn_native(%value: f32, %lanes: vector<2xf16>) -> (f32, vector<2xf16>) {
+  %12 = scalar.constant 0.5 : f32
+  %13 = scalar.mulf<afn> %value, %12 : f32
+  %sine = scalar.sinturnsf<afn> %13 : f32
+  %6 = vector.extf %lanes : vector<2xf16> to vector<2xf32>
+  %9 = vector.splatf 0.5 : vector<2xf32>
+  %10 = vector.mulf<afn> %6, %9 : vector<2xf32>
+  %11 = vector.costurnsf<afn> %10 : vector<2xf32>
+  %cosine = vector.fptrunc %11 : vector<2xf32> to vector<2xf16>
+  func.return %sine, %cosine : f32, vector<2xf16>
+}

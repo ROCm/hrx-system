@@ -333,42 +333,27 @@ static bool loom_math_legalize_try_project_turns_input(
   return false;
 }
 
-static iree_status_t loom_math_legalize_build_turns_input(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
+// Native trigonometric leaves consume whole turns. Half-turn inputs have an
+// exact binary scale except at underflow, which AFN permits here. Only radian
+// inputs can project a preexisting multiplication by two pi.
+static iree_status_t loom_math_legalize_build_native_turns(
+    loom_math_legalize_source_t* source, loom_target_math_op_t math_op,
+    loom_math_evaluation_unary_op_t projection,
     loom_math_legalize_value_t* out_value) {
-  if (loom_math_legalize_try_project_turns_input(source, out_value)) {
-    return iree_ok_status();
+  const bool half_turns = math_op == LOOM_TARGET_MATH_OP_SINPIF ||
+                          math_op == LOOM_TARGET_MATH_OP_COSPIF;
+  loom_math_legalize_value_t turns;
+  if (half_turns ||
+      !loom_math_legalize_try_project_turns_input(source, &turns)) {
+    loom_math_legalize_value_t scale;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        source, half_turns ? 0.5 : 0.15915494309189533577, &scale));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        source, LOOM_MATH_EVALUATION_BINARY_MULF, &source->input, &scale,
+        &turns));
   }
-
-  loom_math_legalize_value_t inverse_two_pi =
-      loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_constant(
-      builder, source, 0.15915494309189533577, &inverse_two_pi));
-  return loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &source->input,
-      &inverse_two_pi, out_value);
-}
-
-static iree_status_t loom_math_legalize_build_sin_turns(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    loom_math_legalize_value_t* out_value) {
-  loom_math_legalize_value_t turns_input = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_turns_input(builder, source, &turns_input));
-  return loom_math_legalize_build_unary(builder, source,
-                                        LOOM_MATH_EVALUATION_UNARY_SINTURNSF,
-                                        &turns_input, out_value);
-}
-
-static iree_status_t loom_math_legalize_build_cos_turns(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    loom_math_legalize_value_t* out_value) {
-  loom_math_legalize_value_t turns_input = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_turns_input(builder, source, &turns_input));
-  return loom_math_legalize_build_unary(builder, source,
-                                        LOOM_MATH_EVALUATION_UNARY_COSTURNSF,
-                                        &turns_input, out_value);
+  return loom_math_evaluation_build_unary(source, projection, &turns,
+                                          out_value);
 }
 
 static iree_status_t loom_math_legalize_build_logistic_exp2(
@@ -925,8 +910,8 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
               source->source_input),
           out_value);
     case LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS:
-      return loom_math_build_preserved_trigonometric(context->query.math_op,
-                                                     source, out_value);
+      return loom_math_build_preserved_trigonometric(
+          context->query.math_op, op->kind, source, out_value);
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
       return loom_math_build_inverse_hyperbolic(context->query.math_op, source,
                                                 out_value);
@@ -954,11 +939,13 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
       return loom_math_legalize_build_round_away(&rewriter->builder, source,
                                                  out_value);
     case LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32:
-      return loom_math_legalize_build_sin_turns(&rewriter->builder, source,
-                                                out_value);
+      return loom_math_legalize_build_native_turns(
+          source, context->query.math_op, LOOM_MATH_EVALUATION_UNARY_SINTURNSF,
+          out_value);
     case LOOM_TARGET_MATH_RECIPE_COS_TURNS_F32:
-      return loom_math_legalize_build_cos_turns(&rewriter->builder, source,
-                                                out_value);
+      return loom_math_legalize_build_native_turns(
+          source, context->query.math_op, LOOM_MATH_EVALUATION_UNARY_COSTURNSF,
+          out_value);
     case LOOM_TARGET_MATH_RECIPE_ERF_RATIONAL_F32:
       return loom_math_legalize_build_erf_rational(&rewriter->builder, source,
                                                    &source->input, out_value);

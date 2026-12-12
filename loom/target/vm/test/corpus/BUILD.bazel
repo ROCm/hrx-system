@@ -199,6 +199,7 @@ loom_corpus_test(
             "numeric/float/error_functions.loom",
             "numeric/float/inverse_trigonometry.loom",
             "numeric/float/trigonometry.loom",
+            "numeric/float/turns.loom",
             "numeric/float/trigonometry_f32.loom",
             "numeric/float/trigonometry_f64.loom",
             "numeric/float/trigonometry_narrow.loom",

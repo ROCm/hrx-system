@@ -86,7 +86,14 @@ _SCALAR_OPERATOR_OPERATIONS = frozenset(
     {"scalar.addf", "scalar.divf", "scalar.mulf", "scalar.subf"}
 )
 _SCALAR_TRIGONOMETRY_OPERATIONS = frozenset(
-    {"scalar.cosf", "scalar.costurnsf", "scalar.sinf", "scalar.sinturnsf"}
+    {
+        "scalar.cosf",
+        "scalar.cospif",
+        "scalar.costurnsf",
+        "scalar.sinf",
+        "scalar.sinpif",
+        "scalar.sinturnsf",
+    }
 )
 _SCALAR_NAMED_FUNCTION_OPERATIONS = frozenset(
     {

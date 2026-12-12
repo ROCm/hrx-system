@@ -230,6 +230,8 @@ _MATH_SOURCE_OPS = {
     "tan": math.scalar_tanf,
     "sin_turns": math.scalar_sinturnsf,
     "cos_turns": math.scalar_costurnsf,
+    "sinpi": math.scalar_sinpif,
+    "cospi": math.scalar_cospif,
     "sinh": math.scalar_sinhf,
     "cosh": math.scalar_coshf,
     "tanh": math.scalar_tanhf,

@@ -24,10 +24,12 @@ func.def inline @turn_approximate_observations(%bits: i32, %output: buffer) {
   %value = scalar.bitcast %bits : i32 to f32
   %sin = scalar.sinturnsf<afn> %value : f32
   %cos = scalar.costurnsf<afn> %value : f32
-  %results = vector.from_elements %sin, %cos : vector<2xf32>
+  %sinpi = scalar.sinpif<afn> %value : f32
+  %cospi = scalar.cospif<afn|preserve> %value : f32
+  %results = vector.from_elements %sin, %cos, %sinpi, %cospi : vector<4xf32>
   %origin = index.constant 0 : offset
-  %result_view = buffer.view %output[%origin] : buffer -> view<2xf32>
-  vector.store %results, %result_view[0] : vector<2xf32>, view<2xf32>
+  %result_view = buffer.view %output[%origin] : buffer -> view<4xf32>
+  vector.store %results, %result_view[0] : vector<4xf32>, view<4xf32>
   func.return
 }
 
@@ -131,30 +133,30 @@ func.def @radian_zero_observations(%bits: i32, %output: buffer) {
 
 check.scenario @turn_approximate_values {
   check.trial[11](%trial: index, %entropy: check.entropy) {
-    %output = check.generate.fill value(-1.0) : tensor<2xf32>
-    check.compare<@turn_approximate_boundary_observations>(%trial, %output) : (index, tensor<2xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(1.9999999999999999e-07) rtol(3.9999999999999998e-07) nan(same) : tensor<2xf32>, tensor<2xf32>
+    %output = check.generate.fill value(-1.0) : tensor<4xf32>
+    check.compare<@turn_approximate_boundary_observations>(%trial, %output) : (index, tensor<4xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(1.9999999999999999e-07) rtol(3.9999999999999998e-07) nan(same) : tensor<4xf32>, tensor<4xf32>
     }
   }
   check.trial[256](%trial: index, %entropy: check.entropy) {
     %bits = check.entropy.read %entropy[%trial] : check.entropy -> i64
-    %output = check.generate.fill value(-1.0) : tensor<2xf32>
-    check.compare<@turn_approximate_entropy_observations>(%bits, %output) : (i64, tensor<2xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(1.9999999999999999e-07) rtol(3.9999999999999998e-07) nan(same) : tensor<2xf32>, tensor<2xf32>
+    %output = check.generate.fill value(-1.0) : tensor<4xf32>
+    check.compare<@turn_approximate_entropy_observations>(%bits, %output) : (i64, tensor<4xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(1.9999999999999999e-07) rtol(3.9999999999999998e-07) nan(same) : tensor<4xf32>, tensor<4xf32>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %positive_zero = check.literal value(0) : i32
-    %output = check.generate.fill value(-1.0) : tensor<2xf32>
-    check.compare<@turn_approximate_observations>(%positive_zero, %output) : (i32, tensor<2xf32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<2xf32>
+    %output = check.generate.fill value(-1.0) : tensor<4xf32>
+    check.compare<@turn_approximate_observations>(%positive_zero, %output) : (i32, tensor<4xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4xf32>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %negative_zero = check.literal value(-2147483648) : i32
-    %output = check.generate.fill value(-1.0) : tensor<2xf32>
-    check.compare<@turn_approximate_observations>(%negative_zero, %output) : (i32, tensor<2xf32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<2xf32>
+    %output = check.generate.fill value(-1.0) : tensor<4xf32>
+    check.compare<@turn_approximate_observations>(%negative_zero, %output) : (i32, tensor<4xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4xf32>
     }
   }
   check.return
@@ -269,6 +271,121 @@ check.scenario @turn_values_f64 {
       check.expect.close.signed actual(%sine) expected(%sine_ref) max_distance(1) : tensor<20xi64>, tensor<20xi64>
       check.expect.bitwise actual(%cosine_exact) expected(%cosine_ref_exact) : tensor<12xi64>
       check.expect.close.signed actual(%cosine) expected(%cosine_ref) max_distance(1) : tensor<20xi64>, tensor<20xi64>
+    }
+  }
+  check.return
+}
+
+// MPFR reference words include the smallest odd subnormals, signed cardinals,
+// the last consecutive odd integer, and both neighbors of a cosine zero.
+func.def @half_turn_reference_f32(%phases: buffer, %results: buffer) {
+  %origin = index.constant 0 : offset
+  %input = buffer.view %phases[%origin] : buffer -> view<12xi32>
+  %output = buffer.view %results[%origin] : buffer -> view<24xi32>
+  %phases_bits = vector.constanti [-2147483648, 1, -2147483645, -1082130432, 1056964608, 1258291201, 1048576000, -1081081856, 1056964607, 1056964609, 1065353217, 1249902593] : vector<12xi32>
+  %results_bits = vector.constanti [-2147483648, 1065353216, 3, 1065353216, -2147483639, 1065353216, -2147483648, -1082130432, 1065353216, 0, 0, -1082130432, 1060439283, 1060439283, 1053028117, -1083407522, 1065353216, 868814811, 1065353216, -1270280229, -1261891621, -1082130432, 1065353216, 0] : vector<24xi32>
+  vector.store %phases_bits, %input[0] : vector<12xi32>, view<12xi32>
+  vector.store %results_bits, %output[0] : vector<24xi32>, view<24xi32>
+  func.return
+}
+
+func.def @half_turn_pair_f32(%phases: buffer, %scalar: buffer, %lanes: buffer) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 12 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %input = buffer.view %phases[%origin] : buffer -> view<12xf32>
+  %scalar_output = buffer.view %scalar[%origin] : buffer -> view<12x2xf32>
+  %lane_output = buffer.view %lanes[%origin] : buffer -> view<24xf32>
+  scf.for %i = [%begin to %end step %c1] {
+    %x = view.load %input[%i] : view<12xf32> -> f32
+    %sine = scalar.sinpif %x : f32
+    %cosine = scalar.cospif %x : f32
+    view.store %sine, %scalar_output[%i, 0] : f32, view<12x2xf32>
+    view.store %cosine, %scalar_output[%i, 1] : f32, view<12x2xf32>
+  }
+  scf.for %i = [%begin to %end step %c2] {
+    %x = vector.load %input[%i] : view<12xf32> -> vector<2xf32>
+    %sine = vector.sinpif %x : vector<2xf32>
+    %cosine = vector.cospif %x : vector<2xf32>
+    %pair = vector.interleave<0> %sine, %cosine : vector<2xf32>, vector<2xf32> -> vector<4xf32>
+    %offset = index.mul %i, %c2 : index
+    vector.store %pair, %lane_output[%offset] : vector<4xf32>, view<24xf32>
+  }
+  func.return
+}
+
+check.scenario @half_turn_values_f32 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %phases = check.generate.fill value(0) : tensor<12xi32>
+    %expected = check.generate.fill value(0) : tensor<24xi32>
+    check.generate<@half_turn_reference_f32>(%phases, %expected) : (tensor<12xi32>, tensor<24xi32>) -> ()
+    %scalar = check.generate.fill value(-1) : tensor<24xi32>
+    %lanes = check.generate.fill value(-1) : tensor<24xi32>
+    check.compare<@half_turn_pair_f32>(%phases, %scalar, %lanes) : (tensor<12xi32>, tensor<24xi32>, tensor<24xi32>) -> () {
+      check.expect.bitwise actual(%scalar) expected(%expected) : tensor<24xi32>
+      check.expect.bitwise actual(%lanes) expected(%expected) : tensor<24xi32>
+    }
+  }
+  check.return
+}
+
+// MPFR reference words include the smallest odd subnormals, signed cardinals,
+// the last consecutive odd integer, and both neighbors of a cosine zero.
+func.def @half_turn_reference_f64(%phases: buffer, %results: buffer) {
+  %origin = index.constant 0 : offset
+  %input = buffer.view %phases[%origin] : buffer -> view<12xi64>
+  %output = buffer.view %results[%origin] : buffer -> view<24xi64>
+  %phases_bits = vector.constanti [-9223372036854775808, 1, -9223372036854775805, -4616189618054758400, 4602678819172646912, 4841369599423283201, 4598175219545276416, -4615626668101337088, 4602678819172646911, 4602678819172646913, 4607182418800017409, 4836865999795912705] : vector<12xi64>
+  %results_bits = vector.constanti [-9223372036854775808, 4607182418800017408, 3, 4607182418800017408, -9223372036854775799, 4607182418800017408, -9223372036854775808, -4616189618054758400, 4607182418800017408, 0, 0, -4616189618054758400, 4604544271217802189, 4604544271217802189, 4600565431771507043, -4616875250272793274, 4607182418800017408, 4371062276674039064, 4607182418800017408, -4847806160553366248, -4843302560925995752, -4616189618054758400, 4607182418800017408, 0] : vector<24xi64>
+  vector.store %phases_bits, %input[0] : vector<12xi64>, view<12xi64>
+  vector.store %results_bits, %output[0] : vector<24xi64>, view<24xi64>
+  func.return
+}
+
+func.def @half_turn_pair_f64(%phases: buffer, %scalar: buffer, %lanes: buffer) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 12 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %input = buffer.view %phases[%origin] : buffer -> view<12xf64>
+  %scalar_output = buffer.view %scalar[%origin] : buffer -> view<12x2xf64>
+  %lane_output = buffer.view %lanes[%origin] : buffer -> view<24xf64>
+  scf.for %i = [%begin to %end step %c1] {
+    %x = view.load %input[%i] : view<12xf64> -> f64
+    %sine = scalar.sinpif %x : f64
+    %cosine = scalar.cospif %x : f64
+    view.store %sine, %scalar_output[%i, 0] : f64, view<12x2xf64>
+    view.store %cosine, %scalar_output[%i, 1] : f64, view<12x2xf64>
+  }
+  scf.for %i = [%begin to %end step %c2] {
+    %x = vector.load %input[%i] : view<12xf64> -> vector<2xf64>
+    %sine = vector.sinpif %x : vector<2xf64>
+    %cosine = vector.cospif %x : vector<2xf64>
+    %pair = vector.interleave<0> %sine, %cosine : vector<2xf64>, vector<2xf64> -> vector<4xf64>
+    %offset = index.mul %i, %c2 : index
+    vector.store %pair, %lane_output[%offset] : vector<4xf64>, view<24xf64>
+  }
+  func.return
+}
+
+check.scenario @half_turn_values_f64 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %phases = check.generate.fill value(0) : tensor<12xi64>
+    %expected = check.generate.fill value(0) : tensor<24xi64>
+    check.generate<@half_turn_reference_f64>(%phases, %expected) : (tensor<12xi64>, tensor<24xi64>) -> ()
+    %scalar = check.generate.fill value(-1) : tensor<24xi64>
+    %lanes = check.generate.fill value(-1) : tensor<24xi64>
+    %scalar_exact = check.tensor.view %scalar offset(0) : tensor<24xi64> -> tensor<12xi64>
+    %lanes_exact = check.tensor.view %lanes offset(0) : tensor<24xi64> -> tensor<12xi64>
+    %expected_exact = check.tensor.view %expected offset(0) : tensor<24xi64> -> tensor<12xi64>
+    check.compare<@half_turn_pair_f64>(%phases, %scalar, %lanes) : (tensor<12xi64>, tensor<24xi64>, tensor<24xi64>) -> () {
+      check.expect.bitwise actual(%scalar_exact) expected(%expected_exact) : tensor<12xi64>
+      check.expect.close.signed actual(%scalar) expected(%expected) max_distance(1) : tensor<24xi64>, tensor<24xi64>
+      check.expect.bitwise actual(%lanes_exact) expected(%expected_exact) : tensor<12xi64>
+      check.expect.close.signed actual(%lanes) expected(%expected) max_distance(1) : tensor<24xi64>, tensor<24xi64>
     }
   }
   check.return

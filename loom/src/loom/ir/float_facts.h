@@ -40,6 +40,8 @@ typedef enum loom_float_clamp_kind_e {
 typedef enum loom_float_turns_kind_e {
   LOOM_FLOAT_TURNS_SIN = 0,
   LOOM_FLOAT_TURNS_COS = 1,
+  LOOM_FLOAT_HALF_TURNS_SIN = 2,
+  LOOM_FLOAT_HALF_TURNS_COS = 3,
 } loom_float_turns_kind_t;
 
 typedef enum loom_float_integer_conversion_kind_e {

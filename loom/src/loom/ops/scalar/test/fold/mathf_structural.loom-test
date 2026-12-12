@@ -541,3 +541,31 @@ func.def @rounding_f8E5M2() -> (f8E5M2, f8E5M2, f8E5M2, f8E5M2, f8E5M2) {
   %round = scalar.constant -3.0 : f8E5M2
   func.return %ceil, %floor, %trunc, %roundeven, %round : f8E5M2, f8E5M2, f8E5M2, f8E5M2, f8E5M2
 }
+
+// ====
+// RUN: pass canonicalize
+
+// A tiny source phase survives folding. At odd integers cosine uses parity
+// and sine preserves the input sign in either angular precision.
+func.def @half_turns() -> (i32, f64, f16, bf16) {
+  %bits = scalar.constant 1 : i32
+  %tiny = scalar.bitcast %bits : i32 to f32
+  %tiny_sine = scalar.sinpif %tiny : f32
+  %result_bits = scalar.bitcast %tiny_sine : f32 to i32
+  %odd = scalar.constant 4503599627370497.0 : f64
+  %odd_cosine = scalar.cospif %odd : f64
+  %negative = scalar.constant -3.0 : f16
+  %zero = scalar.sinpif %negative : f16
+  %half = scalar.constant -1.5 : bf16
+  %cardinal = scalar.cospif %half : bf16
+  func.return %result_bits, %odd_cosine, %zero, %cardinal : i32, f64, f16, bf16
+}
+
+// ----
+func.def @half_turns() -> (i32, f64, f16, bf16) {
+  %result_bits = scalar.constant 3 : i32
+  %odd_cosine = scalar.constant -1.0 : f64
+  %zero = scalar.constant -0.0 : f16
+  %cardinal = scalar.constant 0.0 : bf16
+  func.return %result_bits, %odd_cosine, %zero, %cardinal : i32, f64, f16, bf16
+}
