@@ -210,6 +210,7 @@ loom_cc_library(
         ":core_descriptors",
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ops/low",
+        "//loom/src/loom/ops/scalar",
         "//loom/src/loom/ops/vector",
         "//loom/src/loom/target:legalization",
         "//loom/src/loom/target:registers",
@@ -218,6 +219,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:matrix",
         "//loom/src/loom/target/arch/amd/xdna/aie:register_op",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
+        "//loom/src/loom/transforms/scalar:multiply_add",
     ],
 )
 
@@ -331,6 +333,7 @@ loom_check_test_suite(
     srcs = [
         "address.loom-test",
         "floating.loom-test",
+        "integer.loom-test",
         "lanes.loom-test",
         "matrix.loom-test",
         "transport.loom-test",

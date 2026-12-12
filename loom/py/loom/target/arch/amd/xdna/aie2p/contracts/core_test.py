@@ -637,7 +637,6 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
             scalar_arithmetic.scalar_maxsi,
             scalar_arithmetic.scalar_minui,
             scalar_arithmetic.scalar_maxui,
-            scalar_arithmetic.scalar_fmai,
             scalar_bitwise.scalar_rotli,
             scalar_bitwise.scalar_rotri,
         )
@@ -650,11 +649,9 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         "amd.xdna.aie2p.select.nonzero.i32",
         "amd.xdna.aie2p.select.nonzero.i32",
         "amd.xdna.aie2p.select.nonzero.i32",
-        "amd.xdna.aie2p.madd.i32",
         "amd.xdna.aie2p.or.i32",
         "amd.xdna.aie2p.or.i32",
     ]
-    assert scalar_address_alu_rules[7].emit[0].copy_operands == ("a0",)
 
     vector_rules = [
         rule

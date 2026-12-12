@@ -7,6 +7,7 @@
 #include "loom/target/arch/amd/xdna/aie4/lower.h"
 
 #include "loom/ops/low/ops.h"
+#include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie/interleave.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
@@ -18,6 +19,7 @@
 #include "loom/target/arch/amd/xdna/aie4/core_index.inl"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/registers.h"
+#include "loom/transforms/scalar/multiply_add.h"
 
 // Controlled VADD takes one accumulator half and one vector. Its signed
 // word mode uses crVecSat=1 to include INT32_MIN in the saturation range.
@@ -382,6 +384,10 @@ static bool loom_aie4_match_vector_memory(
 }
 
 static const loom_target_legalizer_rule_t kCoreRules[] = {
+    {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
+     .root_kind = LOOM_OP_SCALAR_MULI,
+     .first_operand_element_types = LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,
+     .legalize = loom_scalar_fuse_multiply_add},
     {.root_kind = LOOM_OP_VECTOR_LOAD,
      .match = loom_aie4_match_vector_memory,
      .legalize = loom_aie_legalize_vector_memory},

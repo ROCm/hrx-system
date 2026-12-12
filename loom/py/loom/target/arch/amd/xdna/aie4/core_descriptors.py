@@ -267,7 +267,7 @@ _OPERATIONS = (
     Operation("mac.r", "MAC", _R_RESULT, (Register("a0", "r"), *_R_SOURCES)),
     *(
         Operation(f"{form.lower()}.r", form, _R_RESULT, _R_SOURCES)
-        for form in ("SUB", "MUL", "LSHL", "AND")
+        for form in ("SUB", "MUL", "LSHL", "AND", "OR", "XOR")
     ),
     *(
         Operation(f"cmp.{name}", form, _R_RESULT, _R_SOURCES[:count])

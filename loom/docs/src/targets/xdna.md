@@ -97,6 +97,33 @@ product to a tile in the output buffer. The worker can read back the
 updated words immediately. The example uses `buffer.assume.noalias`
 because the two writable buffers occupy disjoint memory.
 
+## Integer worker loops
+
+Both cores keep an `i8`, `i16`, or `i32` running sum in one scalar
+register. Add, subtract, negate, multiply, and multiply-add wrap at
+the declared width. Bitwise AND, OR, and XOR use the same registers.
+For `i1`, addition and subtraction act as XOR, and multiplication
+acts as AND. Adding two true predicates produces false.
+
+```loom
+%update = scalar.addi %phase, %odd : i1
+%sum = scalar.fmai %a, %b, %state : i16
+%negative = scalar.negi %state : i16
+%next = scf.select %update, %sum, %negative : i16
+```
+
+Writing `%sum` as a multiply followed by an add also selects the
+native multiply-add when only the add uses the product and neither
+operation has a no-wrap flag. The instruction overwrites its
+accumulator. Loom preserves `%state` when another operation needs
+the old value.
+
+The [integer loop example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/hardware_loop.loom)
+saves each old state and carries the selected value to the next
+iteration. Its input and output occupy disjoint storage. Declaring
+`buffer.assume.noalias` lets Loom move the records to and from tile
+SRAM outside the loop.
+
 ## Wide conversions
 
 AIE2P and AIE4 split a dense BF16 or FP16 conversion across registers

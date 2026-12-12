@@ -1,0 +1,71 @@
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Select and branch observe the whole register. Even a sum of two
+// predicates must stay in {0, 1}.
+func.def target(@core) @predicate(%a: i1, %b: i1, %c: i1) -> (i1, i1) {
+  %sum = scalar.addi %a, %b : i1
+  %bit = scalar.fmai %a, %b, %c : i1
+  func.return %sum, %bit : i1, i1
+}
+
+// The accumulator remains live across the destructive multiply-add. No
+// high bits of either narrow product or its negation are observable.
+func.def target(@core) @residue(%a: i8, %b: i8, %acc: i8) -> (i8, i8) {
+  %sum = scalar.fmai %a, %b, %acc : i8
+  %neg = scalar.negi %sum : i8
+  func.return %neg, %acc : i8, i8
+}
+
+func.def target(@core) @mask(%a: index, %b: index, %mask: index) -> (index) {
+  %masked = index.andi %a, %mask : index
+  %either = index.ori %masked, %b : index
+  %toggled = index.xori %either, %mask : index
+  func.return %toggled : index
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @predicate(%a: reg<aie4.r>, %b: reg<aie4.r>, %c: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
+  %sum = xor.r %a, %b
+  %29 = and.r %a, %b
+  %bit = xor.r %c, %29
+  return %sum, %bit
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @residue(%a: reg<aie4.r>, %b: reg<aie4.r>, %acc: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
+  %36 = copy %acc : reg<aie4.r> -> reg<aie4.r>
+  %sum = mac.r %36, %a, %b
+  %38 = mov.r 0
+  %neg = sub.r %38, %sum
+  return %neg, %acc
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @mask(%a: reg<aie4.r>, %b: reg<aie4.r>, %mask: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %masked = and.r %a, %mask
+  %either = or.r %masked, %b
+  %toggled = xor.r %either, %mask
+  return %toggled
+}
+
+// ====
+
+aie4.target<core> @core
+
+// Only the second product belongs to its add. The first is also returned.
+func.def target(@core) @two_products(%a: i16, %b: i16, %c: i16) -> (i16, i16, i16) {
+  %ab = scalar.muli %a, %b : i16
+  %left = scalar.addi %ab, %c : i16
+  %ac = scalar.muli %a, %c : i16
+  %right = scalar.addi %b, %ac : i16
+  func.return %ab, %left, %right : i16, i16, i16
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @two_products(%a: reg<aie4.r>, %b: reg<aie4.r>, %c: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>, reg<aie4.r>) asm {
+  %ab = mul.r %a, %b
+  %left = add.r %ab, %c
+  %19 = copy %b : reg<aie4.r> -> reg<aie4.r>
+  %right = mac.r %19, %a, %c
+  return %ab, %left, %right
+}

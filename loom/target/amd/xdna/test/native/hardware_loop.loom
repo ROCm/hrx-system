@@ -1,10 +1,8 @@
-// A long single-block loop exercises native LC/LS/LE execution, including the
+// A long single-block loop exercises native counted execution, including the
 // induction and loop-carried copies feeding the next iteration and the final
 // loop-carried value consumed after fallthrough.
 
-aie2p.target<array> @array_target
-
-pipeline.def<kernel> public retain target(@array_target) @hardware_loop_i32() run(%lhs: buffer, %rhs: buffer, %output: buffer) {
+pipeline.def<kernel> public retain @hardware_loop_i32() run(%lhs: buffer, %rhs: buffer, %output: buffer) {
   %lhs_aligned, %rhs_aligned, %output_aligned = buffer.assume.alignment %lhs, %rhs, %output {minimum_alignment = 64} : buffer, buffer, buffer
   %memory = pipeline.memory<workgroup>[0, 3] : pool
   %origin = index.constant 0 : offset
@@ -109,6 +107,82 @@ check.scenario public @hardware_loop_induction_and_exit {
       check.expect.equal actual(%lhs) expected(%lhs) : tensor<16xi32>
       check.expect.equal actual(%rhs) expected(%rhs) : tensor<16xi32>
       check.expect.equal actual(%output_storage) expected(%output_storage) : tensor<48xi32>
+    }
+  }
+  check.return
+}
+
+// The choice changes phase halfway through the loop. Adding two true
+// predicates wraps to false. Both alternatives need the old accumulator.
+kernel.def @modular_loop() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %src = buffer.view %source[%base] : buffer -> view<2x16xi16>
+  %dst = buffer.view %destination[%base] : buffer -> view<16xi16>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %half = index.constant 8 : index
+  %end = index.constant 16 : index
+  %initial = scalar.constant -32768 : i16
+  %last = scf.for %i = [%begin to %end step %step](%state = %initial : i16) -> (i16) {
+    %a = view.load %src[0, %i] : view<2x16xi16> -> i16
+    %b = view.load %src[1, %i] : view<2x16xi16> -> i16
+    %later = index.cmp uge, %i, %half : index
+    %odd = index.cast %i : index to i1
+    %update = scalar.addi %later, %odd : i1
+    %product = scalar.muli %a, %b : i16
+    %sum = scalar.addi %state, %product : i16
+    %negative = scalar.negi %state : i16
+    %next = scf.select %update, %sum, %negative : i16
+    view.store %state, %dst[%i] : i16, view<16xi16>
+    scf.yield %next : i16
+  }
+  view.store %last, %dst[0] : i16, view<16xi16>
+  kernel.return
+}
+
+// Carry the full sum and truncate only the values written to memory.
+func.def @wide_loop(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %src = buffer.view %input[%base] : buffer -> view<2x16xi16>
+  %dst = buffer.view %output[%base] : buffer -> view<16xi16>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %period = index.constant 2 : index
+  %half = index.constant 8 : index
+  %end = index.constant 16 : index
+  %initial = scalar.constant -32768 : i64
+  %last = scf.for %i = [%begin to %end step %step](%state = %initial : i64) -> (i64) {
+    %a = view.load %src[0, %i] : view<2x16xi16> -> i16
+    %b = view.load %src[1, %i] : view<2x16xi16> -> i16
+    %left = scalar.extsi %a : i16 to i64
+    %right = scalar.extsi %b : i16 to i64
+    %phase = index.div %i, %half : index
+    %parity = index.rem %i, %period : index
+    %update = index.cmp ne, %phase, %parity : index
+    %product = scalar.muli %left, %right : i64
+    %sum = scalar.addi %state, %product : i64
+    %negative = scalar.negi %state : i64
+    %next = scf.select %update, %sum, %negative : i64
+    %current = scalar.trunci %state : i64 to i16
+    view.store %current, %dst[%i] : i16, view<16xi16>
+    scf.yield %next : i64
+  }
+  %low = scalar.trunci %last : i64 to i16
+  view.store %low, %dst[0] : i16, view<16xi16>
+  func.return
+}
+
+check.scenario @modular_state {
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %src = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<32xi16>
+    %dst = check.generate.fill value(-83) : tensor<16xi16>
+    check.compare<@modular_loop, @wide_loop>(%src, %dst) : (tensor<32xi16>, tensor<16xi16>) -> () {
+      check.expect.equal actual(%dst) expected(%dst) : tensor<16xi16>
     }
   }
   check.return
