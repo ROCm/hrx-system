@@ -6,7 +6,10 @@
 
 #include "hrx_atomic.h"
 #include "hrx_device.h"
+#include "iree/base/internal/arena.h"
 #include "iree/hal/api.h"
+
+struct hrx_graph_schedule_t;
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +76,14 @@ iree_status_t hrx_atomic_operation_resolve_validated(
 // implementations and filtered for exact-queue independent wait support.
 iree_hal_atomic_capabilities_t hrx_atomic_queue_capabilities(
     hrx_queue_t queue, bool zero_compute, bool filter_independent_wait);
+
+// Replaces semantic atomic batches in |schedule| with queue-family-resolved
+// recording payloads allocated from |temporary_arena|. Other source entries
+// remain unchanged. Every batch is resolved before command recording begins.
+iree_status_t hrx_graph_schedule_resolve_atomic_commands(
+    hrx_device_t device, const iree_hal_queue_family_t* queue_family,
+    iree_arena_allocator_t* temporary_arena,
+    struct hrx_graph_schedule_t* schedule);
 
 #ifdef __cplusplus
 }  // extern "C"

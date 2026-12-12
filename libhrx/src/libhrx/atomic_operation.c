@@ -444,6 +444,88 @@ hrx_atomic_capabilities_t hrx_queue_query_zero_compute_atomic_capabilities(
       queue, /*zero_compute=*/true, /*filter_independent_wait=*/true));
 }
 
+iree_status_t hrx_graph_schedule_resolve_atomic_commands(
+    hrx_device_t device, const iree_hal_queue_family_t* queue_family,
+    iree_arena_allocator_t* temporary_arena, hrx_graph_schedule_t* schedule) {
+  const iree_hal_queue_family_spec_t* family_spec =
+      iree_hal_queue_family_spec(queue_family);
+  hrx_stream_lane_family_t* lane_family =
+      hrx_stream_lane_family_lookup(device, queue_family);
+  if (!lane_family) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "recording queue family has no HRX policy");
+  }
+
+  iree_status_t status = iree_ok_status();
+  for (uint32_t i = 0; i < schedule->node_count && iree_status_is_ok(status);
+       ++i) {
+    if ((schedule->flags[i] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) !=
+        HRX_GRAPH_ANALYSIS_NODE_RECORDABLE) {
+      continue;
+    }
+    const hrx_command_t* source = schedule->sources[i];
+    if (source->kind != HRX_COMMAND_ATOMIC_BATCH) {
+      continue;
+    }
+
+    const hrx_command_atomic_batch_semantic_t* semantic = (const void*)source;
+    iree_host_size_t operations_offset = 0;
+    iree_host_size_t operations_size = 0;
+    iree_host_size_t allocation_size = 0;
+    if (!iree_host_size_checked_align(
+            sizeof(hrx_command_atomic_batch_t),
+            iree_alignof(hrx_resolved_atomic_operation_t),
+            &operations_offset) ||
+        !iree_host_size_checked_mul(semantic->operation_count,
+                                    sizeof(hrx_resolved_atomic_operation_t),
+                                    &operations_size) ||
+        !iree_host_size_checked_add(operations_offset, operations_size,
+                                    &allocation_size)) {
+      status = iree_make_status(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          "resolved graph atomic batch exceeds addressable storage");
+      break;
+    }
+
+    hrx_command_atomic_batch_t* resolved = NULL;
+    status = iree_arena_allocate(temporary_arena, allocation_size,
+                                 (void**)&resolved);
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    *resolved = (hrx_command_atomic_batch_t){
+        .command.kind = HRX_COMMAND_ATOMIC_BATCH,
+        .operation_count = semantic->operation_count,
+        .operations = (hrx_resolved_atomic_operation_t*)((uint8_t*)resolved +
+                                                         operations_offset),
+        .source_stage = IREE_HAL_EXECUTION_STAGE_DISPATCH |
+                        IREE_HAL_EXECUTION_STAGE_TRANSFER |
+                        IREE_HAL_EXECUTION_STAGE_ATOMIC,
+        .target_stage = IREE_HAL_EXECUTION_STAGE_ATOMIC,
+    };
+    for (iree_host_size_t j = 0;
+         j < semantic->operation_count && iree_status_is_ok(status); ++j) {
+      if (semantic->operations[j].kind == HRX_ATOMIC_OPERATION_WAIT &&
+          !lane_family->supports_independent_wait) {
+        status = iree_make_status(
+            IREE_STATUS_UNIMPLEMENTED,
+            "recording queue family cannot acquire an independent "
+            "atomic-wait lane");
+        break;
+      }
+      status = hrx_atomic_operation_resolve_validated(
+          &semantic->operations[j], queue_family,
+          lane_family->queue_memory_scope, &family_spec->atomic_capabilities,
+          &family_spec->zero_compute_atomic_capabilities,
+          &resolved->operations[j]);
+    }
+    if (iree_status_is_ok(status)) {
+      schedule->sources[i] = resolved;
+    }
+  }
+  return status;
+}
+
 static iree_status_t hrx_atomic_submit_resolved(
     iree_hal_queue_t* queue, iree_hal_semaphore_list_t waits,
     iree_hal_semaphore_list_t signals,
