@@ -482,6 +482,14 @@ HRX_API hrx_status_t hrx_stream_get_device(hrx_stream_t stream,
 HRX_API hrx_status_t hrx_stream_get_timeline_position(
     hrx_stream_t stream, hrx_timeline_point_t* position);
 
+// Flushes pending work and advances the stream after every supplied point with
+// one accepted queue dependency. Duplicate semaphores are joined at their
+// greatest value. The point storage and semaphore handles are borrowed through
+// the call; the accepted queue operation retains its native dependencies.
+HRX_API hrx_status_t hrx_stream_wait_on_many(
+    hrx_stream_t stream, const hrx_timeline_point_t* positions,
+    size_t position_count);
+
 HRX_API hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
                                         hrx_timeline_point_t position);
 
