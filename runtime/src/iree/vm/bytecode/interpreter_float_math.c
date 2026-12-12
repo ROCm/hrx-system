@@ -187,6 +187,12 @@ iree_vm_bytecode_float_math_unary_f32(uint8_t selector, uint32_t source_bits) {
     case IREE_VM_BYTECODE_FLOAT_MATH_F32_SQRT_APPROX:
       result = iree_math_sqrt_f32_approx(source);
       break;
+    case IREE_VM_BYTECODE_FLOAT_MATH_F32_SINPI:
+      result = iree_math_sinpi_f32(source);
+      break;
+    case IREE_VM_BYTECODE_FLOAT_MATH_F32_COSPI:
+      result = iree_math_cospi_f32(source);
+      break;
     case IREE_VM_BYTECODE_FLOAT_MATH_F32_SIN_TURNS_APPROX:
       result = iree_math_sin_turns_f32_approx(source);
       break;
@@ -246,6 +252,12 @@ iree_vm_bytecode_float_math_unary_f64(uint8_t selector, uint64_t source_bits) {
       break;
     case IREE_VM_BYTECODE_FLOAT_MATH_F64_TAN:
       result = iree_math_tan_f64(source);
+      break;
+    case IREE_VM_BYTECODE_FLOAT_MATH_F64_SINPI:
+      result = iree_math_sinpi_f64(source);
+      break;
+    case IREE_VM_BYTECODE_FLOAT_MATH_F64_COSPI:
+      result = iree_math_cospi_f64(source);
       break;
     case IREE_VM_BYTECODE_FLOAT_MATH_F64_SIN_TURNS:
       result = iree_math_sin_turns_f64(source);

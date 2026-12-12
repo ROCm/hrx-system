@@ -215,6 +215,8 @@ class SpecificationTest(unittest.TestCase):
             ("softplus", 40),
             ("gelu.erf", 41),
             ("gelu.tanh", 42),
+            ("sinpi", 44),
+            ("cospi", 45),
         )
         self.assertEqual(
             tuple(

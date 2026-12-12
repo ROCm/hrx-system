@@ -26,6 +26,17 @@ IREE_API_EXPORT double iree_math_cos_f64(double value);
 IREE_API_EXPORT float iree_math_tan_f32(float value);
 IREE_API_EXPORT double iree_math_tan_f64(double value);
 
+// Sine and cosine of pi times the input, in half-turns. Binary32 is correctly
+// rounded. Binary64 is within one adjacent value of correct rounding. At an
+// integer sine returns zero with the input sign and cosine returns +/-1 by
+// parity. At a half-integer sine returns +/-1 and cosine returns +0. Nonfinite
+// inputs return canonical positive quiet NaN. The execution profile is the
+// same nearest-even, gradual-underflow profile as the radian functions.
+IREE_API_EXPORT float iree_math_sinpi_f32(float half_turns);
+IREE_API_EXPORT float iree_math_cospi_f32(float half_turns);
+IREE_API_EXPORT double iree_math_sinpi_f64(double half_turns);
+IREE_API_EXPORT double iree_math_cospi_f64(double half_turns);
+
 // Binary64 sin(2*pi*turns) and cos(2*pi*turns), with at most one adjacent value
 // of error from correct rounding. Cardinal values are structural: sine at
 // half-integer turns returns zero with the input sign, cosine at odd quarter-
