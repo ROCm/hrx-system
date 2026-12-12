@@ -66,6 +66,7 @@ loom_corpus_test(
             "numeric/float/logarithm.loom",
             "numeric/float/reciprocal.loom",
             "numeric/float/roots.loom",
+            "numeric/float/remainder_f16.loom",
             "numeric/float/remainder_fp8.loom",
             "numeric/float/rounding.loom",
             "numeric/float/sign.loom",

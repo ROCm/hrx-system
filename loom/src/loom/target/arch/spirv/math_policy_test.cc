@@ -263,7 +263,8 @@ TEST(MathPolicyTest, BinaryArithmeticFamily) {
         };
         loom_target_math_policy_decision_t decision = {};
         loom_target_math_policy_query(policy, &query, &decision);
-        const bool native = type == LOOM_SCALAR_TYPE_F16 ||
+        const bool native = (type == LOOM_SCALAR_TYPE_F16 &&
+                             operation != LOOM_TARGET_MATH_OP_REMF) ||
                             type == LOOM_SCALAR_TYPE_F32 ||
                             type == LOOM_SCALAR_TYPE_F64;
         EXPECT_EQ(decision.action,
@@ -274,7 +275,7 @@ TEST(MathPolicyTest, BinaryArithmeticFamily) {
         } else if (!native) {
           EXPECT_EQ(decision.recipe,
                     operation == LOOM_TARGET_MATH_OP_REMF
-                        ? LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER
+                        ? LOOM_TARGET_MATH_RECIPE_REMAINDER_U32
                         : LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC);
         }
         const auto supported_action = decision.action;
@@ -306,7 +307,7 @@ TEST(MathPolicyTest, Fp8SpecialValuesAndQuotientRounding) {
   constexpr auto kFinite = LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC;
   constexpr auto kWide = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND;
   constexpr auto kQuotient = LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32;
-  constexpr auto kRemainder = LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER;
+  constexpr auto kRemainder = LOOM_TARGET_MATH_RECIPE_REMAINDER_U32;
   struct {
     // Additional float controls available for the widened operation.
     uint64_t controls;

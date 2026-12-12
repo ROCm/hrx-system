@@ -368,3 +368,39 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @update_pair
   %result = concat(%26, %31) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
   return %result
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Equal-width views reuse a single X or the same ordered pair of X registers.
+func.def target(@core) @reinterpret_packets(%bytes: vector<64xi8>, %halves: vector<64xf16>, %singles: vector<32xf32>) -> (vector<16xi32>, vector<128xi8>, vector<16xi64>) {
+  %words = vector.bitcast %bytes : vector<64xi8> to vector<16xi32>
+  %octets = vector.bitcast %halves : vector<64xf16> to vector<128xi8>
+  %wide = vector.bitcast %singles : vector<32xf32> to vector<16xi64>
+  func.return %words, %octets, %wide : vector<16xi32>, vector<128xi8>, vector<16xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @reinterpret_packets(%words: reg<aie4.x>, %octets: reg<aie4.x x2>, %wide: reg<aie4.x x2>) -> (reg<aie4.x>, reg<aie4.x x2>, reg<aie4.x x2>) asm {
+  return %words, %octets, %wide
+}
+
+// ====
+
+aie4.target<core> @core
+
+// Short F32 vectors occupy the low half of a pair even when the same
+// payload fits a single X in another element type.
+func.def target(@core) @reinterpret_prefixes(%singles: vector<8xf32>, %words: vector<4xi64>) -> (vector<4xi64>, vector<8xf32>) {
+  %narrow = vector.bitcast %singles : vector<8xf32> to vector<4xi64>
+  %paired = vector.bitcast %words : vector<4xi64> to vector<8xf32>
+  func.return %narrow, %paired : vector<4xi64>, vector<8xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @reinterpret_prefixes(%singles: reg<aie4.x x2>, %words: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x x2>) asm {
+  %narrow = slice %singles[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %paired = vmov.y.low %words
+  return %narrow, %paired
+}

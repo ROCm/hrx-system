@@ -17,8 +17,8 @@
 
 enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
-  LOOM_AIE4_MATH_RULE_FP8_REMAINDER,
-  LOOM_AIE4_MATH_RULE_FP8_VECTOR_REMAINDER,
+  LOOM_AIE4_MATH_RULE_REMAINDER_U32,
+  LOOM_AIE4_MATH_RULE_NARROW_VECTOR_REMAINDER,
 };
 static const loom_target_math_policy_rule_span_t
     kSpans[LOOM_TARGET_MATH_OP_COUNT] = {
@@ -26,14 +26,14 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_SUBF] = {.rule_count = 1},
         [LOOM_TARGET_MATH_OP_MULF] = {.rule_count = 1},
         [LOOM_TARGET_MATH_OP_REMF] = {.rule_start =
-                                          LOOM_AIE4_MATH_RULE_FP8_REMAINDER,
+                                          LOOM_AIE4_MATH_RULE_REMAINDER_U32,
                                       .rule_count = 2},
 };
 enum loom_aie4_math_constraint_e {
   LOOM_AIE4_MATH_SUPPORTED = 1,
   LOOM_AIE4_MATH_F32_PACKET,
   LOOM_AIE4_MATH_AFN,
-  LOOM_AIE4_MATH_FP8_REMAINDER,
+  LOOM_AIE4_MATH_REMAINDER_U32,
 };
 static const loom_target_math_policy_rule_t kRules[] = {
     // One native F32 operation updates a scalar or up to 32 lanes in Y.
@@ -49,21 +49,23 @@ static const loom_target_math_policy_rule_t kRules[] = {
          .element_constraint = LOOM_AIE4_MATH_F32_PACKET,
          .shape_constraint = LOOM_AIE4_MATH_F32_PACKET,
          .permission_constraint = LOOM_AIE4_MATH_AFN},
-    [LOOM_AIE4_MATH_RULE_FP8_REMAINDER] =
-        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+    [LOOM_AIE4_MATH_RULE_REMAINDER_U32] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT |
+                                    LOOM_SCALAR_TYPE_SET_F16,
                    .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_SCALAR,
                    .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY},
-         .recipe = LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER,
-         .decision_constraint = LOOM_AIE4_MATH_FP8_REMAINDER},
-    [LOOM_AIE4_MATH_RULE_FP8_VECTOR_REMAINDER] =
-        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+         .recipe = LOOM_TARGET_MATH_RECIPE_REMAINDER_U32,
+         .decision_constraint = LOOM_AIE4_MATH_REMAINDER_U32},
+    [LOOM_AIE4_MATH_RULE_NARROW_VECTOR_REMAINDER] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT |
+                                    LOOM_SCALAR_TYPE_SET_F16,
                    .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_VECTOR,
                    .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY}},
 };
 #define LOOM_AIE4_MATH_OPERATION "math.op.supported"
 #define LOOM_AIE4_MATH_SHAPE "math.shape.aie4_f32_arithmetic"
 #define LOOM_AIE4_MATH_PERMISSION "math.subnormal.afn"
-#define LOOM_AIE4_MATH_REMAINDER "math.recipe.fp8_remainder"
+#define LOOM_AIE4_MATH_REMAINDER "math.recipe.remainder_u32"
 static const char kNames[] = LOOM_AIE4_MATH_OPERATION LOOM_AIE4_MATH_SHAPE
     LOOM_AIE4_MATH_PERMISSION LOOM_AIE4_MATH_REMAINDER;
 static const loom_string_ref_t kConstraints[] = {

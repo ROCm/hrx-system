@@ -56,7 +56,8 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
   _(OP_NATIVE_RSQRT_ESTIMATE, op_native_rsqrt_estimate,                      \
     "math.op.native_rsqrt_estimate")                                         \
   _(OP_SUPPORTED, op_supported, "math.op.supported")                         \
-  _(RECIPE_FP8_REMAINDER, recipe_fp8_remainder, "math.recipe.fp8_remainder") \
+  _(RECIPE_REMAINDER_U32, recipe_remainder_u32, "math.recipe.remainder_u32") \
+  _(RECIPE_REMAINDER_U64, recipe_remainder_u64, "math.recipe.remainder_u64") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
   _(RECIPE_ROUND_AWAY, recipe_round_away, "math.recipe.round_away")          \
@@ -157,9 +158,9 @@ static const loom_target_math_policy_direct_rule_t
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_X86_MATH_DIRECT_RULE(
             LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
             LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
-            LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER,
+            LOOM_TARGET_MATH_RECIPE_REMAINDER_U32,
             LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
-            LOOM_X86_MATH_CONSTRAINT_RECIPE_FP8_REMAINDER,
+            LOOM_X86_MATH_CONSTRAINT_RECIPE_REMAINDER_U32,
             LOOM_X86_MATH_CONSTRAINT_NONE),
 #define LOOM_X86_MATH_NATIVE_RULE(op_)                                      \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_X86_MATH_DIRECT_RULE(                  \
@@ -280,7 +281,9 @@ static const loom_target_math_evaluation_t kX86MathEvaluations[] = {
 };
 
 enum loom_x86_math_rule_e {
-  LOOM_X86_MATH_RULE_NATIVE_FP16 = 0,
+  LOOM_X86_MATH_RULE_F16_REMAINDER = 0,
+  // Native/widen and widen/folded turns form overlapping two-rule spans.
+  LOOM_X86_MATH_RULE_NATIVE_FP16,
   LOOM_X86_MATH_RULE_WIDEN_NARROW,
   LOOM_X86_MATH_RULE_FOLDED_TURNS,
   LOOM_X86_MATH_RULE_EXPONENTIAL_F64,
@@ -298,6 +301,18 @@ enum loom_x86_math_rule_e {
 
 static const loom_target_math_policy_rule_t
     kX86MathRules[LOOM_X86_MATH_RULE_COUNT_] = {
+        [LOOM_X86_MATH_RULE_F16_REMAINDER] =
+            {
+                .match =
+                    LOOM_X86_MATH_MATCH(LOOM_SCALAR_TYPE_SET_F16,
+                                        LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                                        LOOM_TARGET_MATH_POLICY_SHAPE_ANY, 0, 0,
+                                        LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+                                        LOOM_X86_MATH_FEATURE_CLASS_NONE),
+                .recipe = LOOM_TARGET_MATH_RECIPE_REMAINDER_U64,
+                .decision_constraint =
+                    LOOM_X86_MATH_CONSTRAINT_RECIPE_REMAINDER_U64,
+            },
         [LOOM_X86_MATH_RULE_NATIVE_FP16] =
             {
                 .match = LOOM_X86_MATH_MATCH(
@@ -481,6 +496,9 @@ static const loom_target_math_policy_rule_t
 
 static const loom_target_math_policy_rule_span_t
     kX86MathOperationSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_REMF] =
+            LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_F16_REMAINDER, 1,
+                               LOOM_X86_MATH_CONSTRAINT_OP_SUPPORTED),
 #define LOOM_X86_MATH_NATIVE_SPAN(op_)                      \
   [LOOM_TARGET_MATH_OP_##op_] =                             \
       LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_NATIVE_FP16, 1, \

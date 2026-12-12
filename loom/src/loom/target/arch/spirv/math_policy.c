@@ -46,7 +46,7 @@
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
-  _(RECIPE_FP8_REMAINDER, recipe_fp8_remainder, "math.recipe.fp8_remainder") \
+  _(RECIPE_REMAINDER_U32, recipe_remainder_u32, "math.recipe.remainder_u32") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
   _(ROOT_AFN, root_afn, "math.root.afn")                                     \
@@ -175,8 +175,7 @@ static const loom_target_math_policy_direct_rule_t
             LOOM_SPIRV_MATH_CONSTRAINT_OP_NATIVE_ARITHMETIC,
             LOOM_SPIRV_MATH_CONSTRAINT_NONE),
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_SPIRV_MATH_DIRECT_RULE(
-            LOOM_SCALAR_TYPE_SET_F16 | LOOM_SCALAR_TYPE_SET_F32 |
-                LOOM_SCALAR_TYPE_SET_F64,
+            LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
             LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
             LOOM_TARGET_MATH_RECIPE_UNKNOWN, LOOM_SPIRV_MATH_EVALUATION_NONE,
             LOOM_SPIRV_MATH_CONSTRAINT_OP_NATIVE_ARITHMETIC,
@@ -314,7 +313,7 @@ enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_DIVISION_FP8_NATIVE,
   LOOM_SPIRV_MATH_RULE_DIVISION_FP8_PORTABLE,
   LOOM_SPIRV_MATH_RULE_REMAINDER_BF16,
-  LOOM_SPIRV_MATH_RULE_REMAINDER_FP8,
+  LOOM_SPIRV_MATH_RULE_REMAINDER_NARROW,
   LOOM_SPIRV_MATH_RULE_LOGARITHM,
   LOOM_SPIRV_MATH_RULE_WIDEN_NARROW,
   LOOM_SPIRV_MATH_RULE_FOLDED_TURNS,
@@ -366,7 +365,15 @@ static const loom_target_math_policy_rule_t
         LOOM_SPIRV_FP8_ROW(DIVISION_FP8_PORTABLE, INT8, 0,
                            FP8_FINITE_ARITHMETIC),
         LOOM_SPIRV_BF16_ROW(REMAINDER),
-        LOOM_SPIRV_FP8_ROW(REMAINDER_FP8, NONE, 0, FP8_REMAINDER),
+        [LOOM_SPIRV_MATH_RULE_REMAINDER_NARROW] =
+            {
+                .match = LOOM_SPIRV_MATH_MATCH(
+                    LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
+                    0),
+                .recipe = LOOM_TARGET_MATH_RECIPE_REMAINDER_U32,
+                .decision_constraint =
+                    LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_REMAINDER_U32,
+            },
 #undef LOOM_SPIRV_RELAXED_SPECIALS
 #undef LOOM_SPIRV_FP8_ROW
 #undef LOOM_SPIRV_BF16_ROW

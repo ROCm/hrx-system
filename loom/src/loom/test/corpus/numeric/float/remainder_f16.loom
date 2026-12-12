@@ -1,0 +1,68 @@
+// The first two inputs reduce the maximum finite magnitude by three minimum
+// subnormals, leaving a two-subnormal residue with the dividend's sign.
+// The following pairs straddle a 21-bit exponent gap and the normal/subnormal
+// boundary. The last eight have invalid remainders under the binary16 contract.
+func.def @remainder_halfwords(%lhs: buffer, %rhs: buffer) {
+  %base = index.constant 0 : offset
+  %numerators = buffer.view %lhs[%base] : buffer -> view<24xi16>
+  %divisors = buffer.view %rhs[%base] : buffer -> view<24xi16>
+  %left = vector.constanti [31743, -1025, 22849, 23873, 1024, -32767, 31743, -17407, 0, -32768, -15872, 16896, 1025, 16383, -16385, 13653, 15360, 15360, 31744, -1024, 32256, 32001, 15360, 15360] : vector<24xi16>
+  %right = vector.constanti [3, -32765, 1027, 1027, 1023, 1024, 31744, -1024, -32767, 1, 15872, -16896, 1023, 13568, 13568, -19455, 0, -32768, 14336, 512, 15360, 15360, -510, 32001] : vector<24xi16>
+  vector.store %left, %numerators[0] : vector<24xi16>, view<24xi16>
+  vector.store %right, %divisors[0] : vector<24xi16>, view<24xi16>
+  func.return
+}
+
+func.def @remainder_bits_f16(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %left, %right, %destination = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %numerators = buffer.view %left[%base] : buffer -> view<24xf16>
+  %divisors = buffer.view %right[%base] : buffer -> view<24xf16>
+  %results = buffer.view %destination[%base] : buffer -> view<2x24xf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 24 : index
+  %step = index.constant 1 : index
+  %packet = index.constant 4 : index
+  scf.for %i = [%begin to %end step %step] {
+    %x = view.load %numerators[%i] : view<24xf16> -> f16
+    %y = view.load %divisors[%i] : view<24xf16> -> f16
+    %r = scalar.remf %x, %y : f16
+    view.store %r, %results[0, %i] : f16, view<2x24xf16>
+  }
+  scf.for %i = [%begin to %end step %packet] {
+    %x = vector.load %numerators[%i] : view<24xf16> -> vector<4xf16>
+    %y = vector.load %divisors[%i] : view<24xf16> -> vector<4xf16>
+    %r = vector.remf %x, %y : vector<4xf16>
+    vector.store %r, %results[1, %i] : vector<4xf16>, view<2x24xf16>
+  }
+  func.return
+}
+
+func.def @remainder_expected_f16(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %results = buffer.view %output[%base] : buffer -> view<2x24xi16>
+  %expected = vector.constanti [2, -32766, 589, 151, 1, -32767, 31743, -17407, 0, -32768, -32768, 0, 2, 12272, -20496, 11600, 32256, 32256, 32256, 32256, 32256, 32256, 32256, 32256] : vector<24xi16>
+  vector.store %expected, %results[0, 0] : vector<24xi16>, view<2x24xi16>
+  vector.store %expected, %results[1, 0] : vector<24xi16>, view<2x24xi16>
+  func.return
+}
+
+check.scenario @remainder_bits_f16_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.fill value(0) : tensor<24xi16>
+    %rhs = check.generate.fill value(0) : tensor<24xi16>
+    check.generate<@remainder_halfwords>(%lhs, %rhs) : (tensor<24xi16>, tensor<24xi16>) -> ()
+    %out = check.generate.fill value(1.0) : tensor<2x24xf16>
+    %scalar_finite = check.tensor.view %out offset(0) : tensor<2x24xf16> -> tensor<16xf16>
+    %scalar_invalid = check.tensor.view %out offset(32) : tensor<2x24xf16> -> tensor<8xf16>
+    %vector_finite = check.tensor.view %out offset(48) : tensor<2x24xf16> -> tensor<16xf16>
+    %vector_invalid = check.tensor.view %out offset(80) : tensor<2x24xf16> -> tensor<8xf16>
+    check.compare<@remainder_bits_f16, @remainder_expected_f16>(%lhs, %rhs, %out) : (tensor<24xi16>, tensor<24xi16>, tensor<2x24xf16>) -> () {
+      check.expect.bitwise actual(%scalar_finite) expected(%scalar_finite) : tensor<16xf16>
+      check.expect.bitwise actual(%vector_finite) expected(%vector_finite) : tensor<16xf16>
+      check.expect.approximate actual(%scalar_invalid) expected(%scalar_invalid) atol(0.0) rtol(0.0) nan(same) : tensor<8xf16>, tensor<8xf16>
+      check.expect.approximate actual(%vector_invalid) expected(%vector_invalid) atol(0.0) rtol(0.0) nan(same) : tensor<8xf16>, tensor<8xf16>
+    }
+  }
+  check.return
+}

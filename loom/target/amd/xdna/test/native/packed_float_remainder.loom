@@ -1,23 +1,28 @@
-// One FP8 packet spans two X registers. The same input bytes represent
-// different numbers in each format. Check every lane of both result rows.
+// A 128-byte packet spans two X registers for all three encodings. Each
+// output row stores the remainder in the same encoding as its operands.
 func.def @packed_remainders(%lhs_arg: buffer, %rhs_arg: buffer, %results_arg: buffer) {
   %lhs, %rhs, %results = buffer.assume.noalias %lhs_arg, %rhs_arg, %results_arg : buffer, buffer, buffer
   %origin = index.constant 0 : offset
   %numerators = buffer.view %lhs[%origin] : buffer -> view<128xi8>
   %divisors = buffer.view %rhs[%origin] : buffer -> view<128xi8>
-  %remainders = buffer.view %results[%origin] : buffer -> view<2x128xi8>
+  %remainders = buffer.view %results[%origin] : buffer -> view<3x128xi8>
   %left = vector.load %numerators[0] : view<128xi8> -> vector<128xi8>
   %right = vector.load %divisors[0] : view<128xi8> -> vector<128xi8>
   %left_e4 = vector.bitcast %left : vector<128xi8> to vector<128xf8E4M3>
   %right_e4 = vector.bitcast %right : vector<128xi8> to vector<128xf8E4M3>
   %rem_e4 = vector.remf %left_e4, %right_e4 : vector<128xf8E4M3>
   %bits_e4 = vector.bitcast %rem_e4 : vector<128xf8E4M3> to vector<128xi8>
-  vector.store %bits_e4, %remainders[0, 0] : vector<128xi8>, view<2x128xi8>
+  vector.store %bits_e4, %remainders[0, 0] : vector<128xi8>, view<3x128xi8>
   %left_e5 = vector.bitcast %left : vector<128xi8> to vector<128xf8E5M2>
   %right_e5 = vector.bitcast %right : vector<128xi8> to vector<128xf8E5M2>
   %rem_e5 = vector.remf %left_e5, %right_e5 : vector<128xf8E5M2>
   %bits_e5 = vector.bitcast %rem_e5 : vector<128xf8E5M2> to vector<128xi8>
-  vector.store %bits_e5, %remainders[1, 0] : vector<128xi8>, view<2x128xi8>
+  vector.store %bits_e5, %remainders[1, 0] : vector<128xi8>, view<3x128xi8>
+  %left_half = vector.bitcast %left : vector<128xi8> to vector<64xf16>
+  %right_half = vector.bitcast %right : vector<128xi8> to vector<64xf16>
+  %rem_half = vector.remf %left_half, %right_half : vector<64xf16>
+  %bits_half = vector.bitcast %rem_half : vector<64xf16> to vector<128xi8>
+  vector.store %bits_half, %remainders[2, 0] : vector<128xi8>, view<3x128xi8>
   func.return
 }
 
@@ -28,12 +33,12 @@ check.scenario @paired_register_remainder {
     %numerator_seed = check.entropy.read %numerator_source[%trial] : check.entropy -> i64
     %divisor_seed = check.entropy.read %divisor_source[%trial] : check.entropy -> i64
     // These encodings give finite negative dividends and nonzero positive
-    // divisors in both formats, so all results can be checked bit for bit.
+    // divisors in all three formats, so all results can be checked bit for bit.
     %lhs = check.generate.random.uniform seed(%numerator_seed) range(-128 to -5) : tensor<128xi8>
     %rhs = check.generate.random.uniform seed(%divisor_seed) range(1 to 123) : tensor<128xi8>
-    %out = check.generate.fill value(7) : tensor<2x128xi8>
-    check.compare<@packed_remainders>(%lhs, %rhs, %out) : (tensor<128xi8>, tensor<128xi8>, tensor<2x128xi8>) -> () {
-      check.expect.bitwise actual(%out) expected(%out) : tensor<2x128xi8>
+    %out = check.generate.fill value(7) : tensor<3x128xi8>
+    check.compare<@packed_remainders>(%lhs, %rhs, %out) : (tensor<128xi8>, tensor<128xi8>, tensor<3x128xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<3x128xi8>
     }
   }
   check.return
