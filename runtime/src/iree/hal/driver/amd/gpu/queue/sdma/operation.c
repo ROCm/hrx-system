@@ -191,7 +191,8 @@ static void iree_hal_amd_gpu_sdma_operation_destroy(
     iree_status_free(status);
   }
   // Completion may publish a public signal or invoke a callback that releases
-  // the queue. Its membership join still sees this operation and source tail.
+  // the queue. Completion-owned retirement still sees this operation and
+  // source tail.
   iree_slim_mutex_lock(&queue->host_mutex);
   iree_atomic_fetch_sub(&queue->operation_count, 1, iree_memory_order_release);
   iree_hal_amd_gpu_sdma_wake_shutdown(queue);

@@ -321,6 +321,8 @@ TEST_P(GpuTsanTest, NewImageIncludesAlreadyAcquiredQueue) {
                                          loaded, function, Config(), {}, {},
                                          nullptr, 0));
   acquired.reset();
+  IREE_ASSERT_OK(
+      iree_hal_semaphore_wait(done_[0], value, iree_infinite_timeout(), 0));
   EXPECT_EQ(reports_.load(), 2u);
   EXPECT_EQ(errors_.load(), 0u);
 }

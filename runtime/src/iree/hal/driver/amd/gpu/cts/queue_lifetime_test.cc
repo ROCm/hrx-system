@@ -109,6 +109,11 @@ class GpuNativeQueueLifetimeTest
     if (HasFatalFailure() || IsSkipped()) {
       return;
     }
+    // Five live compute queues cover the provisioned lane, the fixture lane,
+    // two existing dynamic lanes, and one concurrent constructor. Tests that
+    // release at this limit observe asynchronous capacity return without
+    // accidentally allocating a different persistent coordinate.
+    options_.maximum_queue_count = 5;
     domain_ = context_;
     Create();
     if (HasFatalFailure()) {
@@ -138,6 +143,16 @@ class GpuNativeQueueLifetimeTest
   void AllocationReleaseProgress(size_t allocation_size, bool fail);
   void MembershipProgress(iree_hal_queue_t* saturated_queue,
                           uint32_t acquired_count);
+
+  void AcquireQueueWhenCapacityReturns(iree_hal_queue_t** out_queue) {
+    iree_status_t status = AcquireQueue(out_queue);
+    while (iree_status_code(status) == IREE_STATUS_RESOURCE_EXHAUSTED) {
+      iree_status_free(status);
+      std::this_thread::yield();
+      status = AcquireQueue(out_queue);
+    }
+    IREE_ASSERT_OK(status);
+  }
 
   // Native dependency gate, joined by base teardown before its table expires.
   NativeMemoryGate memory_gate_;
@@ -366,21 +381,26 @@ void GpuNativeQueueLifetimeTest::AllocationReleaseProgress(
     });
     hold.WaitEntered();
     EXPECT_EQ(host_allocation_gate_.allocation_thread, constructor.get_id());
-    // Release joins accepted native work itself. The blocked allocation
-    // belongs to another queue and cannot be part of this lifetime join.
+    // Final release hands ownership to completion. At the configured live
+    // limit, transient exhaustion is the only result before that exact slot
+    // becomes vacant; another queue's blocked growth cannot delay the handoff.
     first.reset();
+    IREE_ASSERT_OK(
+        iree_hal_semaphore_wait(retired, one, iree_infinite_timeout(), 0));
     iree_async_single_frontier_t previous = {};
     ASSERT_EQ(iree_async_semaphore_query_frontier(
                   reinterpret_cast<iree_async_semaphore_t*>(retired_handle), 1,
                   iree_async_single_frontier_as_frontier(&previous)),
               1);
     Ref<iree_hal_queue_t> reused;
-    IREE_ASSERT_OK(AcquireQueue(reused.out()));
+    AcquireQueueWhenCapacityReturns(reused.out());
     constexpr uint32_t pattern = 0xCAFED00D;
     IREE_ASSERT_OK(iree_hal_queue_fill_linear(
         reused, {1, &retired_handle, &one}, {1, &filled_handle, &one}, output,
         0, 256, &pattern, sizeof(pattern), nullptr, 0));
     reused.reset();
+    IREE_ASSERT_OK(
+        iree_hal_semaphore_wait(filled, one, iree_infinite_timeout(), 0));
     iree_async_single_frontier_t current = {};
     ASSERT_EQ(iree_async_semaphore_query_frontier(
                   reinterpret_cast<iree_async_semaphore_t*>(filled_handle), 1,
@@ -454,19 +474,24 @@ TEST_P(GpuNativeQueueLifetimeTest,
 }
 
 TEST_P(GpuNativeQueueLifetimeTest, FinalReleaseContinuesEpochsAcrossSlotReuse) {
+  // Keep the family at its live limit so transient exhaustion, rather than a
+  // fresh coordinate, covers the completion-owned retirement interval.
+  std::array<Ref<iree_hal_queue_t>, 2> sentinels;
+  for (auto& sentinel : sentinels) {
+    IREE_ASSERT_OK(AcquireQueue(sentinel.out()));
+  }
   iree_async_single_frontier_t previous = {};
   for (uint32_t iteration = 0; iteration < 4; ++iteration) {
     iree_hal_queue_t* queue = nullptr;
-    IREE_ASSERT_OK(AcquireQueue(&queue));
+    AcquireQueueWhenCapacityReturns(&queue);
     Ref<iree_hal_semaphore_t> done;
     CreateSemaphore(done.out());
     uint64_t one = 1;
     iree_hal_semaphore_t* handle = done;
     IREE_ASSERT_OK(
         iree_hal_queue_barrier(queue, {}, {1, &handle, &one}, nullptr, 0));
-    // No preceding host wait: final release owns the complete accepted-work
-    // and callback-tail join, while provisioned queues remain independently
-    // live.
+    // No preceding host wait: final release transfers the complete
+    // accepted-work and callback-tail join to the completion owner.
     iree_hal_queue_release(queue);
     IREE_ASSERT_OK(
         iree_hal_semaphore_wait(done, one, iree_infinite_timeout(), 0));
@@ -714,9 +739,10 @@ TEST_P(GpuNativeQueueLifetimeTest,
             gates.semaphores[1] = nullptr;
             failing_queue.reset();
           }
-          // Final release above joins the producer's signal callbacks. This
-          // existing cold metadata transaction then joins publication of the
-          // consumer's admission attempt, not its still-gated GPU work.
+          // Final release above transfers the producer and its signal
+          // callbacks to the completion owner. This independent cold metadata
+          // transaction joins publication of the consumer's admission
+          // attempt, not its still-gated GPU work.
           iree_notification_t notification;
           iree_notification_initialize(&notification);
           iree_status_t admission_status =
