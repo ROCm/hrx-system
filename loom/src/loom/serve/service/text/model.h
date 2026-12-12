@@ -166,6 +166,10 @@ typedef struct loom_serve_text_options_t {
 loom_serve_text_cache_selection_t loom_serve_text_model_cache_selection(
     const loom_serve_text_model_t* model);
 
+// Source-declared logical vocabulary size for token masks, or 0 when the
+// loaded source lacks masked epoch encoding.
+int32_t loom_serve_text_model_vocab_size(const loom_serve_text_model_t* model);
+
 enum loom_serve_text_span_flag_bits_e {
   // Select the next token after consuming this span. An intermediate input
   // chunk can omit this flag; its previous prediction then becomes invalid.
@@ -209,6 +213,13 @@ typedef struct loom_serve_text_span_t {
   // Borrowed projected request media, or NULL for ordinary text/decode input.
   // Submission copies metadata and queue-captures device views before return.
   const loom_serve_text_media_input_t* media;
+  // Borrowed LE u32 token mask of ceil(model_vocab_size / 32) words, or NULL
+  // for unconstrained sampling. Host stages each unique row at
+  // mask_row_bytes = align_up(words * 4, 256) with bits >= model_vocab_size
+  // cleared; callers must ensure the mask length matches
+  // loom_serve_text_model_vocab_size(model). Permitted only on non-speculative
+  // SELECT spans without speculative continuation.
+  const uint32_t* token_mask;
 } loom_serve_text_span_t;
 
 // A pre-issued second plan borrowing rows from the first plan. Known spans

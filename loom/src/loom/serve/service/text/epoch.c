@@ -478,7 +478,7 @@ iree_status_t loom_serve_text_epoch_try_submit(
         out_capture, out_frontier);
   }
   const loom_serve_text_span_t* span = &epoch->spans[epoch->cursor];
-  if (span->media) {
+  if (span->media || span->token_mask) {
     return loom_serve_text_model_try_submit_epoch(
         model, 1, span, NULL, NULL, out_admission, NULL, out_frontier);
   }
@@ -516,7 +516,7 @@ iree_status_t loom_serve_text_epoch_complete(
     return loom_serve_text_model_complete_epoch(model, epoch->results);
   }
   const loom_serve_text_span_t* span = &epoch->spans[epoch->cursor];
-  if (span->media) {
+  if (span->media || span->token_mask) {
     IREE_RETURN_IF_ERROR(loom_serve_text_model_complete_epoch(
         model, &epoch->results[epoch->cursor]));
     ++epoch->cursor;

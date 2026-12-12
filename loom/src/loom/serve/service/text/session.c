@@ -484,6 +484,13 @@ static iree_status_t loom_serve_text_decode_chat_tokens(
     iree_allocator_t scratch_allocator) {
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
+    if (tokens[i] < 0) {
+      status = iree_make_status(
+          IREE_STATUS_INTERNAL,
+          "row published negative token id %d (empty constrained mask support)",
+          tokens[i]);
+      break;
+    }
     ++session->request.output_count;
     status =
         loom_serve_text_decode_token(session, tokens[i], &session->response);
