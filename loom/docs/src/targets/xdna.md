@@ -397,6 +397,46 @@ Workers that need the same tile or exceed the available channels run
 in successive groups. Each group finishes its workers and all their
 transfers before the next uses those resources.
 
+### Share an input between workers
+
+Two workers computing different rows of a matrix can use the same
+weight panels. Load into one FIFO on the memory tile. In a second
+strand, acquire each panel once and forward it to both compute FIFOs.
+
+```loom
+%read, %panel = channel.acquire %weights : channel<tile<16384xi8>> -> (read<tile<16384xi8>>, view<16384xi8>)
+%a, %b = channel.fanout %read : read<tile<16384xi8>> -> (read<tile<16384xi8>>, read<tile<16384xi8>>)
+%w0, %slot0 = channel.reserve %left : channel<tile<16384xi8>> -> (write<tile<16384xi8>>, view<16384xi8>)
+%w1, %slot1 = channel.reserve %right : channel<tile<16384xi8>> -> (write<tile<16384xi8>>, view<16384xi8>)
+channel.copy %a -> %w0 : read<tile<16384xi8>>, write<tile<16384xi8>>
+channel.copy %b -> %w1 : read<tile<16384xi8>>, write<tile<16384xi8>>
+```
+
+The [two-column example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/streamed_fanout.loom)
+runs on both AIE2P and AIE4. AIE2P distributes the records through the
+memory tile. AIE4 can bypass the intermediate slots when the external
+input is stable, the memory FIFO has private storage, and every
+complete record goes to the same destinations in order.
+
+On AIE4, receivers in the same column and program group can share a
+sender. For example, in the array program below the second core
+receives the stream from FIFO 0. The ordinal counts FIFO instructions
+from the start of the group. Each core has its own slots and credits.
+
+```loom
+program.group 2
+program.run @near, 0, 2 {storage_bytes = 16384}
+fifo.load 0, 0, 0, 16384 {records = 64, period = 64, binding_stride = 16384, capacity = 1, tile_stride = 16384, free_lock = 0}
+program.run @far, 0, 5 {storage_bytes = 32768}
+fifo.receive 0, 0 {capacity = 2, tile_stride = 16384, free_lock = 0}
+```
+
+A full ring can stall every receiver of that stream. Loom couples
+each worker to at most one shared sender so that opposite input
+orders cannot create a cycle. Additional inputs and workers in
+other columns or later groups can read the stable binding
+independently. A shared sender can also replay a retained period.
+
 ### Reuse an input across output panels
 
 A projection can stream the same activation records for each strip of

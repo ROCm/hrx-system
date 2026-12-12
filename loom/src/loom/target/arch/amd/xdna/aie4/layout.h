@@ -55,6 +55,7 @@ typedef struct loom_aie4_dma_engine_t {
 // FIFO state is instead bounded by the engines on a single compute tile.
 enum {
   LOOM_AIE4_COLUMN_LIMIT = 3,
+  LOOM_AIE4_COMPUTE_ROWS = 4,
   // The shim has a unit inner step and three programmable outer steps.
   LOOM_AIE4_SHIM_OUTER_AXES = 3,
   LOOM_AIE4_SHIM_SENDERS = 4,
@@ -66,6 +67,10 @@ enum {
       (LOOM_AIE4_SHIM_SENDERS + LOOM_AIE4_SHIM_RECEIVERS),
   LOOM_AIE4_CORE_STREAM_LIMIT =
       LOOM_AIE4_CORE_SENDERS + LOOM_AIE4_CORE_RECEIVERS,
+  // A worker joins at most one multicast. Sharing one sender with every
+  // other core in the column gives the largest number of extra receivers.
+  LOOM_AIE4_FIFO_LIMIT = LOOM_AIE4_TRANSFER_LIMIT +
+                         LOOM_AIE4_COLUMN_LIMIT * (LOOM_AIE4_COMPUTE_ROWS - 1),
 };
 
 loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,

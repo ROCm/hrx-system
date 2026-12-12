@@ -813,8 +813,7 @@ static iree_status_t loom_pipeline_transport_phases(
   }
   const loom_pipeline_transport_step_t* steps = transport->steps;
   const bool acquired = loom_channel_acquire_isa(steps[0].op);
-  if (acquired && transport->count == 4 &&
-      steps[0].scope != LOOM_CFG_LOOP_NEST_NONE) {
+  if (acquired && transport->count == 4) {
     loom_pipeline_transport_phase_t phase;
     bool valid = false;
     IREE_RETURN_IF_ERROR(loom_pipeline_transport_phase(

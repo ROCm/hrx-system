@@ -13,8 +13,8 @@
 extern "C" {
 #endif
 
-// Proves source stability for read-ahead and exclusive access to repeated
-// output destinations. The caller supplies a closed worker inventory. NULL
+// Proves source stability for read-ahead or forwarding and exclusive access
+// to output records. The caller supplies a closed worker inventory. NULL
 // invocations denotes a single construction with only concurrent strands.
 // Alias partitions, hidden effects, and the lifetimes of enclosing workers
 // all participate. The scope owns the temporary memory and access summaries.

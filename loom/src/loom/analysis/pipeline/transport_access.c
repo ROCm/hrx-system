@@ -176,7 +176,7 @@ static bool loom_pipeline_has_modifier(
           rows[begin].suffix_minimum <= reader.concurrent_preorder);
 }
 
-// Index only identities claimed by repeated outputs. A scope is itself an
+// Index only identities claimed by scoped outputs. A scope is itself an
 // SSA identity, usually the backing root. Access through either identity
 // can observe an intermediate write.
 typedef struct loom_pipeline_output_identity_t {
@@ -268,21 +268,36 @@ static const loom_movement_endpoint_t* loom_pipeline_scoped_output(
                                                                      : NULL;
 }
 
-// A repeated source needs the modifier index for its memory space. Only
-// scoped destinations need an index of readers as well as writers.
+// Repeated sources can read ahead. A single input record can also be read
+// more than once when a channel copy forwards it to separate worker groups.
+// An output lends its source slot until the local read finishes. Only its
+// destination needs the exclusive access proof, even for a single write.
 static loom_memory_space_mask_t loom_pipeline_transport_access_demand(
     const loom_pipeline_worker_t* workers, iree_host_size_t worker_count,
-    iree_host_size_t* out_identity_count) {
+    iree_host_size_t* out_identity_count, bool* out_forwards_inputs) {
   loom_memory_space_mask_t spaces = 0;
+  loom_memory_space_mask_t single_inputs = 0;
+  bool forwards_inputs = false;
   *out_identity_count = 0;
   for (iree_host_size_t i = 0; i < worker_count; ++i) {
     const loom_pipeline_worker_t* worker = &workers[i];
-    if (!worker->graph->has_cycles) {
+    forwards_inputs |= worker->transport.cohort_count != 0;
+    if (worker->transport.output) {
+      const loom_movement_endpoint_t* dest =
+          loom_pipeline_scoped_output(worker);
+      if (dest) {
+        *out_identity_count +=
+            1 + (dest->root_value_id != dest->alias_scope_id);
+      }
       continue;
     }
-    const loom_movement_endpoint_t* dest = loom_pipeline_scoped_output(worker);
-    if (dest) {
-      *out_identity_count += 1 + (dest->root_value_id != dest->alias_scope_id);
+    if (!worker->graph->has_cycles) {
+      const loom_pipeline_transport_phase_t* phase =
+          loom_pipeline_transport_single_phase(&worker->transport);
+      if (phase) {
+        single_inputs |= 1u << phase->transfer->request.source.memory_space;
+      }
+      continue;
     }
     for (iree_host_size_t j = 0; j < worker->transport.stream_count; ++j) {
       const loom_kernel_async_stream_t* stream = worker->transport.streams[j];
@@ -291,7 +306,8 @@ static loom_memory_space_mask_t loom_pipeline_transport_access_demand(
       }
     }
   }
-  return spaces;
+  *out_forwards_inputs = forwards_inputs;
+  return spaces | (forwards_inputs ? single_inputs : 0);
 }
 
 static bool loom_pipeline_worker_sources_stable(
@@ -450,10 +466,11 @@ iree_status_t loom_pipeline_prove_transport_access(
     const loom_pipeline_invocations_t* invocations,
     loom_pipeline_worker_t* workers, iree_host_size_t worker_count) {
   iree_host_size_t identity_count = 0;
+  bool forwards_inputs = false;
   const loom_memory_space_mask_t source_spaces =
       loom_pipeline_transport_access_demand(workers, worker_count,
-                                            &identity_count);
-  if (!source_spaces) {
+                                            &identity_count, &forwards_inputs);
+  if (!source_spaces && !identity_count) {
     return iree_ok_status();
   }
   iree_arena_allocator_t* arena = storage_access->arena;
@@ -484,6 +501,9 @@ iree_status_t loom_pipeline_prove_transport_access(
     }
     outputs.unscoped |= accesses[i]->unbounded_read_spaces |
                         accesses[i]->unbounded_write_spaces;
+    if (!source_spaces) {
+      continue;
+    }
     if (accesses[i]->unbounded_write_spaces) {
       capacity += space_count;
     }
@@ -541,7 +561,8 @@ iree_status_t loom_pipeline_prove_transport_access(
         loom_pipeline_observe_output(&outputs, workers[i].transport.output, use,
                                      effects, reference);
       }
-      if (loom_pipeline_storage_reference_may_modify(effects, &reference)) {
+      if (source_spaces &&
+          loom_pipeline_storage_reference_may_modify(effects, &reference)) {
         loom_pipeline_add_modifier(&modifiers, reference.root_value_id, writer);
         loom_pipeline_add_partition_modifiers(
             &modifiers, reference.alias_scope_id,
@@ -564,14 +585,20 @@ iree_status_t loom_pipeline_prove_transport_access(
   }
   for (iree_host_size_t i = 0; i < worker_count; ++i) {
     loom_pipeline_worker_t* worker = &workers[i];
-    if (!worker->transport.stream_count || !worker->graph->has_cycles) {
+    if (!worker->transport.stream_count ||
+        (!worker->graph->has_cycles && !worker->transport.output &&
+         !(forwards_inputs &&
+           loom_pipeline_transport_single_phase(&worker->transport)))) {
       continue;
     }
     loom_local_value_domain_restore(&worker->value_domain);
-    worker->transport.sources_stable = loom_pipeline_worker_sources_stable(
-        worker, &modifiers, loom_pipeline_worker_ancestry(invocations, i));
-    worker->transport.destination_exclusive =
-        loom_pipeline_worker_destination_exclusive(worker, &outputs);
+    if (worker->transport.output) {
+      worker->transport.destination_exclusive =
+          loom_pipeline_worker_destination_exclusive(worker, &outputs);
+    } else {
+      worker->transport.sources_stable = loom_pipeline_worker_sources_stable(
+          worker, &modifiers, loom_pipeline_worker_ancestry(invocations, i));
+    }
     loom_local_value_domain_release(&worker->value_domain);
   }
   return iree_ok_status();
