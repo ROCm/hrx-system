@@ -64,3 +64,33 @@ func.def @finite_format_domains(%input: f8E4M3, %wide: f64) -> (i1, i1, i1) {
   %narrow_nan = scalar.isnanf %narrow : f8E4M3
   func.return %extended_inf, %narrow_inf, %narrow_nan : i1, i1, i1
 }
+
+// ====
+
+// The finite promise can precede or follow an exact extension. The endpoints
+// are inclusive, and an unconstrained half can still be infinite or NaN.
+func.def @finite_half_bounds(%input: f16) -> (i1, i1, i1, i1) {
+  %finite = scalar.assume %input [finite(%input)] : f16
+  %from_finite = scalar.extf %finite : f16 to f64
+  %wide = scalar.extf %input : f16 to f64
+  %finite_wide = scalar.assume %wide [finite(%wide)] : f64
+  %lo = scalar.constant -65504.0 : f64
+  %hi = scalar.constant 65504.0 : f64
+  %lower_bound = scalar.cmpf oge, %from_finite, %lo : f64
+  %upper_bound = scalar.cmpf ole, %finite_wide, %hi : f64
+  %strict = scalar.cmpf olt, %finite_wide, %hi : f64
+  %unconstrained = scalar.cmpf ole, %wide, %hi : f64
+  func.return %lower_bound, %upper_bound, %strict, %unconstrained : i1, i1, i1, i1
+}
+
+// ----
+func.def @finite_half_bounds(%input: f16) -> (i1, i1, i1, i1) {
+  %wide = scalar.extf %input : f16 to f64
+  %finite_wide = scalar.assume %wide [finite(%wide)] : f64
+  %hi = scalar.constant 65504.0 : f64
+  %lower_bound = scalar.constant true : i1
+  %upper_bound = scalar.constant true : i1
+  %strict = scalar.cmpf olt, %finite_wide, %hi : f64
+  %unconstrained = scalar.cmpf ole, %wide, %hi : f64
+  func.return %lower_bound, %upper_bound, %strict, %unconstrained : i1, i1, i1, i1
+}

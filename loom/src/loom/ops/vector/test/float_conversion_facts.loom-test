@@ -423,3 +423,21 @@ func.def @flushed_widening_formats(%input: vector<64xbf16>) -> (i64, i64, i64) {
   %both_types = scalar.constant 14336 : i64
   func.return %daz_types, %ftz_types, %both_types : i64, i64, i64
 }
+
+// ====
+
+// A finite half product bounds every extended lane, including flushed zeros.
+func.def @finite_half_magnitudes(%lhs: vector<4xf16>, %rhs: vector<4xf16>) -> (vector<4xi1>) {
+  %finite = vector.mulf<nnan|ninf> %lhs, %rhs : vector<4xf16>
+  %wide = vector.extf<daz> %finite : vector<4xf16> to vector<4xf32>
+  %magnitude = vector.absf %wide : vector<4xf32>
+  %limit = vector.splatf 65504.0 : vector<4xf32>
+  %in_range = vector.cmpf ole, %magnitude, %limit : vector<4xf32> -> vector<4xi1>
+  func.return %in_range : vector<4xi1>
+}
+
+// ----
+func.def @finite_half_magnitudes(%lhs: vector<4xf16>, %rhs: vector<4xf16>) -> (vector<4xi1>) {
+  %in_range = vector.splati 1 : vector<4xi1>
+  func.return %in_range : vector<4xi1>
+}

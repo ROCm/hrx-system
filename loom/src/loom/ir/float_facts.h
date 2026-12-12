@@ -113,18 +113,19 @@ bool loom_value_facts_as_exact_power_of_two_float(
     loom_scalar_type_t scalar_type, loom_value_facts_t facts,
     int32_t* out_exponent);
 
-// Extracts inclusive finite interval endpoints interpreted as |scalar_type|.
-// Returns false for class-only facts and non-finite exact values.
+// Returns inclusive bounds when every possible value is finite. Retained
+// endpoints take precedence over the finite domain of the declared type and
+// any formats known to represent the value exactly.
 bool loom_value_facts_as_float_range(loom_scalar_type_t scalar_type,
-                                     loom_value_facts_t facts, double* out_lo,
-                                     double* out_hi);
+                                     const loom_value_facts_t* facts,
+                                     double* out_lo, double* out_hi);
 
 // Returns whether the retained classes or numerical interval establish that
 // the element is in a native logarithm's positive normal finite domain.
 bool loom_value_facts_prove_positive_normal_finite(
     loom_scalar_type_t element_type, loom_value_facts_t facts);
 
-// Returns true when a retained finite interval lies wholly within
+// Returns true when the proven finite interval lies wholly within
 // [minimum_value, maximum_value].
 bool loom_value_facts_float_range_within(loom_scalar_type_t scalar_type,
                                          loom_value_facts_t facts,

@@ -291,7 +291,7 @@ TEST_F(FactExtensionsTest, TypedMeetJoinsFiniteFloatIntervals) {
   double lo = 0.0;
   double hi = 0.0;
   ASSERT_TRUE(
-      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, joined, &lo, &hi));
+      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, &joined, &lo, &hi));
   EXPECT_DOUBLE_EQ(lo, -4.0);
   EXPECT_DOUBLE_EQ(hi, 8.0);
   EXPECT_TRUE(loom_value_facts_is_finite(joined));
@@ -316,12 +316,14 @@ TEST_F(FactExtensionsTest, TypedWidenPreservesFloatingClasses) {
     EXPECT_TRUE(loom_value_facts_is_cluster_uniform(widened));
     double lo = 0.0;
     double hi = 0.0;
-    EXPECT_EQ(loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F64, widened,
-                                              &lo, &hi),
-              iteration < 2);
+    ASSERT_TRUE(loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F64, &widened,
+                                                &lo, &hi));
     if (iteration < 2) {
       EXPECT_DOUBLE_EQ(lo, std::numeric_limits<double>::denorm_min());
       EXPECT_DOUBLE_EQ(hi, 1.0);
+    } else {
+      EXPECT_DOUBLE_EQ(lo, 0.0);
+      EXPECT_DOUBLE_EQ(hi, std::numeric_limits<double>::max());
     }
 
     IREE_ASSERT_OK(loom_value_fact_table_widen_for_type(
@@ -354,8 +356,8 @@ TEST_F(FactExtensionsTest, TypedWidenRetainsStableFloatInterval) {
       /*iteration=*/7, &widened));
   double lo = 0.0;
   double hi = 0.0;
-  ASSERT_TRUE(
-      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, widened, &lo, &hi));
+  ASSERT_TRUE(loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, &widened,
+                                              &lo, &hi));
   EXPECT_DOUBLE_EQ(lo, -8.0);
   EXPECT_DOUBLE_EQ(hi, 8.0);
   EXPECT_TRUE(loom_value_facts_is_lane_varying(widened));

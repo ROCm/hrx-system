@@ -250,7 +250,7 @@ TEST(FactsNarrowing, FloatClassesCanRefineBeforeAndAfterTheInterval) {
     facts = loom_value_facts_narrow(type, facts, incoming);
     double lower;
     double upper;
-    ASSERT_TRUE(loom_value_facts_as_float_range(type, facts, &lower, &upper));
+    ASSERT_TRUE(loom_value_facts_as_float_range(type, &facts, &lower, &upper));
     EXPECT_EQ(lower, -8.0);
     EXPECT_EQ(upper, 8.0);
     EXPECT_TRUE(facts.flags & LOOM_VALUE_FACT_NOT_NAN);

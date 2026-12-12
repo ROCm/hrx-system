@@ -675,7 +675,7 @@ iree_status_t loom_math_approximate_f32_build_power(
 
   double base_lo = 0.0, base_hi = 0.0;
   const bool bounded_base = loom_value_facts_as_float_range(
-      LOOM_SCALAR_TYPE_F32, base, &base_lo, &base_hi);
+      LOOM_SCALAR_TYPE_F32, &base, &base_lo, &base_hi);
   const bool positive_base =
       loom_value_facts_is_positive(base) || (bounded_base && base_lo > 0.0);
   const bool negative_base = bounded_base && base_hi < 0.0;
@@ -691,7 +691,7 @@ iree_status_t loom_math_approximate_f32_build_power(
       (bounded_base && (base_lo >= 0x1p-126 || base_hi <= -0x1p-126));
   double exponent_lo = 0.0, exponent_hi = 0.0;
   const bool bounded_exponent = loom_value_facts_as_float_range(
-      LOOM_SCALAR_TYPE_F32, exponent, &exponent_lo, &exponent_hi);
+      LOOM_SCALAR_TYPE_F32, &exponent, &exponent_lo, &exponent_hi);
   bool can_floor_subnormal = false;
   if (bounded_exponent) {
     // Zero and infinity produce exceptional products handled by exp2 itself.

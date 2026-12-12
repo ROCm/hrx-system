@@ -243,7 +243,7 @@ bool loom_scalar_cmpf_constant_result(uint8_t predicate, loom_value_id_t lhs,
 static bool loom_cmpf_operand_bounds(loom_scalar_type_t type,
                                      const loom_value_facts_t* facts,
                                      double* lo, double* hi) {
-  if (!loom_value_facts_as_float_range(type, *facts, lo, hi)) {
+  if (!loom_value_facts_as_float_range(type, facts, lo, hi)) {
     // A signed infinity is an exact value outside the finite interval domain.
     if (!loom_value_facts_as_exact_float(type, *facts, lo)) {
       return false;
