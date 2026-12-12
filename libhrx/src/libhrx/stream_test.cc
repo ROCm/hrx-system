@@ -336,6 +336,53 @@ TEST_F(StreamTest, TimelineExhaustionPreservesPendingWork) {
   EXPECT_EQ(stream.get()->timepoint, 1u);
 }
 
+TEST_F(StreamTest, MultipleTimelineDependenciesPublishOnePoint) {
+  hrx::runtime::stream_ptr stream;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
+      hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
+  hrx::runtime::semaphore_ptr first;
+  hrx::runtime::semaphore_ptr second;
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_semaphore_create(device_, 0, first.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_semaphore_create(device_, 0, second.for_output())));
+  // Exceed the inline fan-in capacity while repeating native semaphores. The
+  // one accepted barrier must retain only each semaphore's greatest value.
+  const hrx_timeline_point_t positions[] = {
+      {first.get(), 1},  {second.get(), 1}, {first.get(), 2},
+      {second.get(), 2}, {first.get(), 1},  {second.get(), 3},
+      {first.get(), 2},  {second.get(), 1}, {first.get(), 1},
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_wait_on_many(stream.get(), positions, std::size(positions))));
+  hrx_timeline_point_t tail;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_get_timeline_position(stream.get(), &tail)));
+  EXPECT_EQ(tail.value, 1u);
+
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_semaphore_signal(first.get(), 2)));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_semaphore_signal(second.get(), 3)));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream.get(), HRX_WAIT_FLAG_NONE)));
+}
+
+TEST_F(StreamTest, RejectsFuturePointOnOwnTimeline) {
+  hrx::runtime::stream_ptr stream;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
+      hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_barrier(stream.get(), nullptr)));
+  ASSERT_TRUE(stream.get()->pending_full_barrier);
+  hrx_timeline_point_t tail;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_get_timeline_position(stream.get(), &tail)));
+  tail.value = 1;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      hrx_status_to_iree(hrx_stream_wait_on(stream.get(), tail)));
+  EXPECT_EQ(stream.get()->timepoint, 0u);
+  EXPECT_TRUE(stream.get()->pending_full_barrier);
+}
+
 TEST_F(StreamTest, InvalidCreationClearsOutput) {
   hrx_stream_t stream = reinterpret_cast<hrx_stream_t>(uintptr_t{1});
   IREE_EXPECT_STATUS_IS(

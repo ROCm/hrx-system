@@ -535,55 +535,159 @@ hrx_status_t hrx_stream_get_timeline_position(hrx_stream_t stream,
   return hrx_ok_status();
 }
 
-hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
-                                hrx_timeline_point_t position) {
-  HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_wait_on");
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, position.value);
+enum { HRX_STREAM_INLINE_WAIT_COUNT = 8 };
+
+hrx_status_t hrx_stream_wait_on_many(hrx_stream_t stream,
+                                     const hrx_timeline_point_t* positions,
+                                     size_t position_count) {
+  HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_wait_on_many");
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, position_count);
   if (!stream) {
     HRX_RETURN_AND_END_ZONE(
         z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "stream is NULL"));
   }
-  if (!position.semaphore) {
-    HRX_RETURN_AND_END_ZONE(z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                                                "position semaphore is NULL"));
+  if (position_count && !positions) {
+    HRX_RETURN_AND_END_ZONE(z0,
+                            hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                                            "timeline point storage is NULL"));
+  }
+  for (size_t i = 0; i < position_count; ++i) {
+    if (!positions[i].semaphore) {
+      HRX_RETURN_AND_END_ZONE(
+          z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                              "timeline point semaphore is NULL"));
+    }
+    if (positions[i].semaphore == stream->semaphore &&
+        positions[i].value > stream->timepoint) {
+      HRX_RETURN_AND_END_ZONE(
+          z0, hrx_make_status(
+                  HRX_STATUS_FAILED_PRECONDITION,
+                  "stream cannot wait on a future point of its own timeline"));
+    }
+  }
+  if (!position_count) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_ok_status());
   }
 
-  // Flush current pending work with a barrier that waits on the given point.
+  // HAL queues are out of order: preserve the stream predecessor in the same
+  // wait set. Canonicalize duplicate semaphores so one queue barrier expresses
+  // the complete fan-in without relying on backend duplicate handling.
+  iree_hal_semaphore_t* inline_semaphores[HRX_STREAM_INLINE_WAIT_COUNT + 1];
+  uint64_t inline_values[HRX_STREAM_INLINE_WAIT_COUNT + 1];
+  iree_hal_semaphore_t** wait_semaphores = inline_semaphores;
+  uint64_t* wait_values = inline_values;
+  void* wait_storage = NULL;
+  size_t wait_capacity = 0;
+  iree_status_t iree_status = iree_ok_status();
+  if (!iree_host_size_checked_add(position_count, 1, &wait_capacity)) {
+    iree_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                   "timeline point count overflow");
+  }
+  if (iree_status_is_ok(iree_status) &&
+      wait_capacity > HRX_STREAM_INLINE_WAIT_COUNT + 1) {
+    size_t semaphore_bytes = 0;
+    size_t value_bytes = 0;
+    size_t value_offset = 0;
+    size_t total_bytes = 0;
+    if (!iree_host_size_checked_mul(wait_capacity, sizeof(*wait_semaphores),
+                                    &semaphore_bytes) ||
+        !iree_host_size_checked_align(semaphore_bytes, iree_alignof(uint64_t),
+                                      &value_offset) ||
+        !iree_host_size_checked_mul(wait_capacity, sizeof(*wait_values),
+                                    &value_bytes) ||
+        !iree_host_size_checked_add(value_offset, value_bytes, &total_bytes)) {
+      iree_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                     "timeline point storage overflow");
+    }
+    if (iree_status_is_ok(iree_status)) {
+      iree_status = iree_allocator_malloc(iree_allocator_system(), total_bytes,
+                                          &wait_storage);
+    }
+    if (iree_status_is_ok(iree_status)) {
+      wait_semaphores = (iree_hal_semaphore_t**)wait_storage;
+      wait_values = (uint64_t*)((uint8_t*)wait_storage + value_offset);
+    }
+  }
+
+  // Complete fallible scratch preparation before submitting pending work.
+  // Rejecting allocation or a directly visible future self-point leaves the
+  // stream unchanged.
+  if (!iree_status_is_ok(iree_status)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(iree_status));
+  }
+
+  // Flush current pending work before adding the external dependencies.
   hrx_status_t status = hrx_stream_flush(stream);
   if (!hrx_status_is_ok(status)) {
+    iree_allocator_free(iree_allocator_system(), wait_storage);
     HRX_RETURN_AND_END_ZONE(z0, status);
   }
 
-  // HAL queues are out of order: adding an external dependency must also
-  // preserve the stream's prior tail before publishing its next point.
+  // Prepare after scratch allocation so an active lane lock is held strictly
+  // across canonicalization and native queue acceptance.
   hrx_stream_submission_t submission;
-  HRX_RETURN_AND_END_ZONE_IF_IREE_ERROR(
-      z0, hrx_stream_submission_prepare(stream, &submission));
-  iree_hal_semaphore_t* sig_sem = submission.timeline;
-  iree_hal_semaphore_t* wait_semaphores[2] = {position.semaphore->hal_semaphore,
-                                              sig_sem};
-  uint64_t wait_values[2] = {position.value, submission.predecessor_value};
-  iree_host_size_t wait_count = 1;
-  if (wait_semaphores[0] == sig_sem) {
-    wait_values[0] = iree_max(wait_values[0], submission.predecessor_value);
-  } else if (submission.predecessor_value > 0) {
-    wait_count = 2;
+  iree_status = hrx_stream_submission_prepare(stream, &submission);
+  if (!iree_status_is_ok(iree_status)) {
+    iree_allocator_free(iree_allocator_system(), wait_storage);
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(iree_status));
   }
 
-  iree_hal_semaphore_list_t wait_list = {
-      .count = wait_count,
-      .semaphores = wait_semaphores,
-      .payload_values = wait_values,
-  };
-  iree_hal_semaphore_list_t signal_list = {
-      .count = 1,
-      .semaphores = &sig_sem,
-      .payload_values = &submission.signal_value,
-  };
+  iree_host_size_t wait_count = 0;
+  for (size_t i = 0; i < position_count && iree_status_is_ok(iree_status);
+       ++i) {
+    iree_hal_semaphore_t* semaphore = positions[i].semaphore->hal_semaphore;
+    const uint64_t value = positions[i].value;
+    if (semaphore == submission.timeline &&
+        value > submission.predecessor_value) {
+      iree_status = iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "stream cannot wait on a future point of its own timeline");
+      break;
+    }
+    iree_host_size_t wait_index = 0;
+    while (wait_index < wait_count &&
+           wait_semaphores[wait_index] != semaphore) {
+      ++wait_index;
+    }
+    if (wait_index == wait_count) {
+      wait_semaphores[wait_count] = semaphore;
+      wait_values[wait_count++] = value;
+    } else {
+      wait_values[wait_index] = iree_max(wait_values[wait_index], value);
+    }
+  }
+  if (iree_status_is_ok(iree_status) && submission.predecessor_value) {
+    iree_host_size_t wait_index = 0;
+    while (wait_index < wait_count &&
+           wait_semaphores[wait_index] != submission.timeline) {
+      ++wait_index;
+    }
+    if (wait_index == wait_count) {
+      wait_semaphores[wait_count] = submission.timeline;
+      wait_values[wait_count++] = submission.predecessor_value;
+    } else {
+      wait_values[wait_index] =
+          iree_max(wait_values[wait_index], submission.predecessor_value);
+    }
+  }
 
-  iree_status_t iree_status = iree_hal_queue_barrier(
-      submission.queue, wait_list, signal_list, /*barriers=*/NULL,
-      IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
+  if (iree_status_is_ok(iree_status)) {
+    const iree_hal_semaphore_list_t wait_list = {
+        .count = wait_count,
+        .semaphores = wait_semaphores,
+        .payload_values = wait_values,
+    };
+    iree_hal_semaphore_t* signal_semaphore = submission.timeline;
+    const iree_hal_semaphore_list_t signal_list = {
+        .count = 1,
+        .semaphores = &signal_semaphore,
+        .payload_values = &submission.signal_value,
+    };
+    iree_status = iree_hal_queue_barrier(submission.queue, wait_list,
+                                         signal_list, /*barriers=*/NULL,
+                                         IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
+  }
+  iree_allocator_free(iree_allocator_system(), wait_storage);
   if (!iree_status_is_ok(iree_status)) {
     hrx_stream_submission_reject(stream, &submission);
     HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(iree_status));
@@ -591,6 +695,11 @@ hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
 
   hrx_stream_submission_publish(stream, &submission);
   HRX_RETURN_AND_END_ZONE(z0, hrx_ok_status());
+}
+
+hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
+                                hrx_timeline_point_t position) {
+  return hrx_stream_wait_on_many(stream, &position, 1);
 }
 
 iree_status_t hrx_stream_wait_on_native(hrx_stream_t stream,
