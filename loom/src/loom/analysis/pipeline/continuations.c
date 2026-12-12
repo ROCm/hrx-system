@@ -115,7 +115,7 @@ iree_status_t loom_pipeline_continuations_select(
     iree_host_size_t capacity = 0;
     for (iree_host_size_t phase = 0; phase < input->phase_count; ++phase) {
       const iree_host_size_t channel = loom_pipeline_invocations_channel_index(
-          invocations, input->phases[phase].reservation->channel);
+          invocations, input->phases[phase].admission->channel);
       capacity += observations[channel].count;
     }
     loom_pipeline_continuation_candidate_t* candidates;
@@ -124,7 +124,7 @@ iree_status_t loom_pipeline_continuations_select(
     iree_host_size_t count = 0;
     for (iree_host_size_t phase = 0; phase < input->phase_count; ++phase) {
       const iree_host_size_t channel = loom_pipeline_invocations_channel_index(
-          invocations, input->phases[phase].reservation->channel);
+          invocations, input->phases[phase].admission->channel);
       const loom_pipeline_progress_observations_t* population =
           &observations[channel];
       for (iree_host_size_t i = 0; i < population->count; ++i) {

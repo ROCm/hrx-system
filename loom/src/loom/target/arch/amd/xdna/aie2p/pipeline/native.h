@@ -935,13 +935,6 @@ iree_status_t loom_aie2p_native_join_boundary(
     loom_aie2p_native_context_t* context, loom_builder_t* builder,
     iree_host_size_t engine, const loom_pipeline_invocation_schedule_t* scope);
 
-// Advances an admitted FIFO byte offset by one record, wrapping at capacity.
-// Retains the ring's range and alignment on the returned current record.
-iree_status_t loom_aie2p_native_cursor_advance(
-    loom_builder_t* builder, const loom_aie2p_native_channel_t* channel,
-    loom_value_id_t origin, loom_value_id_t cursor, loom_location_id_t location,
-    loom_value_id_t* out_record, loom_value_id_t* out_next);
-
 // Selects descriptor, engine, route, completion, and relocated-address storage
 // from the canonical movement streams before either executable is rewritten.
 iree_status_t loom_aie2p_native_select_transfers(

@@ -8,6 +8,7 @@
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE4_TARGET_H_
 
 #include "loom/ir/context.h"
+#include "loom/target/low_descriptor_registry.h"
 #include "loom/target/resolved_target.h"
 
 #ifdef __cplusplus
@@ -18,6 +19,10 @@ typedef struct loom_builder_t loom_builder_t;
 
 // Registers the AIE4 target record.
 iree_status_t loom_aie4_register_context(loom_context_t* context);
+
+// Binds the core and array instruction sets used by the IR tools and compiler.
+void loom_aie4_initialize_descriptors(
+    loom_target_low_descriptor_registry_t* out_registry);
 
 // Records the selected contract and partition in the output module.
 iree_status_t loom_aie4_materialize_definition(

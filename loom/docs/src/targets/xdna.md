@@ -247,13 +247,21 @@ Each program must fit in its tile's instruction memory. The
 [resident pipelines walkthrough](xdna-pipelines.md) runs the same BF16
 gate/up projection on AIE2P and AIE4 and checks its output.
 
-On AIE4, the controller moves dense, word-aligned slices between invocation
-buffers and FIFO slots. A core can loop, branch, and index those
-slots in its own tile's SRAM. Each FIFO acquire, reserve, release, or
-publish site must execute exactly once per invocation. A byte panel
-needs 64-byte alignment. An i32 accumulator
+On AIE4, each transfer moves a dense, word-aligned slice between an
+invocation buffer and a FIFO slot. A core can loop, branch, and index
+those slots in its own tile's SRAM. A byte matrix panel needs 64-byte
+alignment. An i32 accumulator
 occupies 256 contiguous bytes with 128-byte alignment on AIE4 and 64-byte
 alignment on AIE2P.
+
+### Preload a worker
+
+If a worker uses each FIFO action once and all its inputs and output
+slots fit, the controller can stage the inputs, run the worker, and
+drain its outputs. The worker uses fixed addresses and needs no lock
+instructions for those slots. The
+[two-slot example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_fifo.loom)
+holds both matrix operands in one FIFO.
 
 Loom groups independent transfers in the same AIE4 controller job. For
 example, two cores can load the same input panel and store to adjacent
@@ -264,14 +272,6 @@ The controller starts transfers together when channels and routes are
 available. Both ends of each transfer finish before their descriptors,
 routes, or FIFO slots are reused.
 
-All the slots a worker needs must be ready before it starts. Workers
-on distinct tiles can run together. The controller loads their programs,
-starts every core, and waits for them to finish before releasing slots
-or reusing a tile. The
-[two-slot example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_fifo.loom)
-holds both operands in one FIFO. A single slot would require a refill
-partway through the program.
-
 The [four-worker example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_partition.loom)
 places four copies of one matrix worker across two columns. Save it and
 open a two-column context on either device.
@@ -279,3 +279,53 @@ open a two-column context on either device.
 ```sh
 loom-test matrix_partition.loom --device="xdna://0?columns=2"
 ```
+
+### Refill slots while a worker runs
+
+The [panel reduction](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/source_owned_accumulation.loom)
+adds three panels of 16 floats per output row. The worker reserves an
+output slot, returns each input slot as soon as it has added the panel,
+and publishes the row after the third addition. Two slots in each FIFO
+take 256 bytes of SRAM. Three rows require nine reads and three writes.
+Intermediate sums stay on the tile.
+
+Save the example as `source_owned_accumulation.loom` and run it on
+either NPU. To inspect the AIE4 controller program, compile it offline.
+
+```sh
+loom-test source_owned_accumulation.loom --device=xdna
+loom-compile source_owned_accumulation.loom --root=@source_owned_accumulation \
+  --target=amd.xdna.aie4:1x6 --dump-ir-after=aie4-lower-pipeline \
+  --format=xdna --output=reduction.xdna
+```
+
+In the emitted array program, both transfers belong to the preceding
+worker. Their four operands are the binding number, byte offset in
+that binding, byte offset in tile SRAM, and number of bytes to copy.
+
+```loom
+program.run @__pipeline_worker_2, 0, 3 {storage_bytes = 256}
+fifo.load 0, 0, 0, 64 {records = 9, period = 9, binding_stride = 64, capacity = 2, tile_stride = 64, free_lock = 2}
+fifo.store 1, 0, 128, 64 {records = 3, period = 3, binding_stride = 64, capacity = 2, tile_stride = 64, free_lock = 0}
+```
+
+For each stream, write an independent transfer strand with one FIFO
+operation pair and one completed copy per iteration. The core and
+transfer strand must agree on the total record count. The external
+address wraps every `period` records and the local address every
+`capacity` records. The period divides the total. A run can stop
+partway around the local ring.
+
+Choose enough slots for all records the worker holds at once.
+`channel.wait` borrows the same record again. Releasing a younger
+read first leaves its slot occupied until the older read is released.
+The [paired reads example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/streamed_pairs.loom)
+does this across three rows, each with one output slot.
+
+All streams attached to one AIE4 worker run together. They need
+disjoint local storage and independent external writes, including
+across repeated records. A tile can receive two streams and send one.
+Each column can receive four from external memory and send two back.
+Workers that need the same tile or exceed the available channels run
+in successive groups. Each group finishes its workers and all their
+transfers before the next uses those resources.

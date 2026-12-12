@@ -59,8 +59,8 @@ low.func.def public retain target<amd.xdna.aie4.array>(@array) abi(array_program
 
 // RUN: emit source-low output=none
 
-// Two slots are sufficient, but a single reserve in a loop would need a
-// different tile address on each trip.
+// Two sequential, independently scheduled transfers leave this core on the
+// static admission path. Its repeated reservation needs a rotating slot.
 aie4.target<array> @array {device_profile = "amd.xdna.aie4:1x6"}
 
 pipeline.def<kernel> public retain target(@array) @repeat() run(%output: buffer) {

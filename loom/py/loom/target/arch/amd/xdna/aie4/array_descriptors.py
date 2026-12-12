@@ -19,6 +19,13 @@ a leading byte range of tile SRAM for resident data. The core's local
 reservations must fit outside that range. program.group N declares that the next
 N runs are independent and use distinct tiles. All their programs are loaded
 before any core starts. The group joins before the next instruction.
+
+fifo.load and fifo.store extend the immediately preceding run. Each connects
+its own shim engine to a ring on the worker's tile. Both endpoints execute
+concurrently with the core. A record is length bytes. The binding address
+restarts every period records and the local address every capacity records.
+The core and DMA exchange credits on free_lock and free_lock + 1. The group
+joins all cores and both ends of every stream before reusing the placement.
 """
 
 from pathlib import Path
@@ -47,7 +54,9 @@ _SCHEDULE = f"{_KEY}.schedule"
 _CONTROL = f"{_KEY}.control"
 
 
-def _operation(name: str, fields: tuple[str, ...]) -> Descriptor:
+def _operation(
+    name: str, fields: tuple[str, ...], attributes: tuple[str, ...] = ()
+) -> Descriptor:
     return Descriptor(
         key=f"{_KEY}.{name}",
         mnemonic=name,
@@ -71,14 +80,12 @@ def _operation(name: str, fields: tuple[str, ...]) -> Descriptor:
                 else (),
                 unsigned_max=(1 << 57) - 1 if field == "binding_offset" else 2**32 - 1,
             )
-            for field in fields
+            for field in fields + attributes
         ),
         asm_forms=(
             AsmForm(
                 mnemonic=name,
-                immediates=tuple(
-                    AsmImmediate(field) for field in fields if field != "storage_bytes"
-                ),
+                immediates=tuple(AsmImmediate(field) for field in fields),
             ),
         ),
         effects=(Effect(EffectKind.CALL),),
@@ -88,6 +95,8 @@ def _operation(name: str, fields: tuple[str, ...]) -> Descriptor:
 
 
 _TRANSFER = ("binding", "binding_offset", "column", "row", "tile_offset", "length")
+_RECORD = ("binding", "binding_offset", "tile_offset", "length")
+_RING = ("records", "period", "binding_stride", "capacity", "tile_stride", "free_lock")
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,
@@ -116,9 +125,11 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     descriptors=(
         _operation("dma.load", _TRANSFER),
         _operation("dma.store", _TRANSFER),
-        _operation("program.run", ("entry", "column", "row", "storage_bytes")),
+        _operation("program.run", ("entry", "column", "row"), ("storage_bytes",)),
         _operation("program.group", ("count",)),
         _operation("dma.group", ("count",)),
+        _operation("fifo.load", _RECORD, _RING),
+        _operation("fifo.store", _RECORD, _RING),
     ),
     requires_explicit_asm_surface=True,
 )

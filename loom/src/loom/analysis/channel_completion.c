@@ -272,12 +272,14 @@ static iree_status_t loom_channel_completion_analyze_payload_records(
 static bool loom_channel_completion_apply(
     const loom_channel_plan_action_t* action, uint32_t endpoint,
     const loom_channel_completion_endpoint_t* endpoints,
-    loom_channel_completion_state_t* state, uint32_t* credits,
+    loom_channel_completion_state_t* state,
+    loom_channel_completion_action_t* result,
     loom_channel_completion_t* completion) {
   const loom_op_t* op = action->op;
   if (action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_RESERVE ||
       action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE) {
     for (iree_host_size_t i = 0; i < state->count; ++i) {
+      result->held_slots += state->records[i].endpoint == endpoint;
       if (state->records[i].value == LOOM_VALUE_ID_INVALID &&
           !endpoints[state->records[i].endpoint].producer) {
         loom_channel_completion_require(
@@ -321,7 +323,7 @@ static bool loom_channel_completion_apply(
          state->records[end].value == LOOM_VALUE_ID_INVALID) {
     ++end;
   }
-  *credits = (uint32_t)(end - position);
+  result->credits = (uint32_t)(end - position);
   memmove(&state->records[position], &state->records[end],
           (state->count - end) * sizeof(*state->records));
   state->count -= end - position;
@@ -442,8 +444,8 @@ iree_status_t loom_channel_completion_analyze(
     for (iree_host_size_t i = plan->block_action_starts[index];
          i < plan->block_action_starts[index + 1]; ++i) {
       if (!loom_channel_completion_apply(&plan->actions[i], action_endpoints[i],
-                                         endpoints, &current,
-                                         &actions[i].credits, out_completion)) {
+                                         endpoints, &current, &actions[i],
+                                         out_completion)) {
         return iree_ok_status();
       }
     }

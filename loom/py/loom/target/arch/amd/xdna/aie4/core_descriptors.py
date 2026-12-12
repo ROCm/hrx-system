@@ -11,6 +11,7 @@ port. Matrix accumulators and wide vectors are pairs of storage registers.
 Implicit matrix and arithmetic state are ordinary Low defs and uses.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
@@ -21,6 +22,7 @@ from loom.target.arch.amd.xdna.aie.descriptor import (
     RegisterEvent,
     event_separations,
     immediate_descriptor,
+    lock_issue_separation,
     pipeline_issue_uses,
     schedule_latency,
 )
@@ -85,6 +87,8 @@ _SCALAR_BANKS = {
     "rsel": (32, _candidates("mR27_select")),
     "rinsert": (32, _candidates("mR29_insert")),
     "rdiv": (32, _candidates("mR31_divs")),
+    "racq": (32, _candidates("mR_acq")),
+    "rrel": (32, _candidates("mR_rel")),
 }
 
 _CONTROL_REGISTERS = {
@@ -133,6 +137,31 @@ class Operation:
     mirrors: tuple[tuple[str, str], ...] = ()
     # Storage touched by a memory instruction, independently of register width.
     access_bits: int = 0
+    # Synchronization event shared by the encodings of one lock operation.
+    lock: str = ""
+
+
+def _locks() -> Iterator[Operation]:
+    for name, verb in (("acq", "acquire"), ("rel", "release")):
+        # Conditional requests encode a unit delta or choose one of two
+        # physical registers for the delta. The predicate uses the full bank.
+        predicate = Register("s2", "r")
+        for suffix, form, operands in (
+            ("", "", (Register("s1", "r"),)),
+            (".cond", f"COND_{verb}_cond_", (Register("s1", f"r{name}"), predicate)),
+            (".cond.one", f"COND_{verb}_cond_imm_", (predicate,)),
+        ):
+            for mode, extension, selector in (
+                ("imm", "", ()),
+                ("reg", ".reg", (Register("s0", "r"),)),
+            ):
+                yield Operation(
+                    f"{name}{suffix}{extension}",
+                    f"{name.upper()}_{form}mLockId_{mode}",
+                    (),
+                    selector + operands,
+                    lock=name,
+                )
 
 
 _VECTOR_TRANSFERS = (
@@ -520,6 +549,7 @@ _OPERATIONS = (
         (Register("dst", "cm"),),
         (Register("src", "y"),),
     ),
+    *_locks(),
 )
 
 
@@ -622,11 +652,41 @@ def _schedule_class(
     )
 
 
+def _lock_separations(
+    memories: dict[str, tuple[bool, schedule.MemoryCycles]],
+    itineraries: list[schedule.Itinerary],
+) -> Iterator[d.EventSeparation]:
+    """Data-memory distances from LLVM-AIE's AIE4InstrInfo lock model."""
+    distance = lock_issue_separation(itineraries)
+    for before, after in product(("acq", "rel"), repeat=2):
+        yield d.EventSeparation(before, after, distance, d.ModelQuality.EXACT)
+    for event, (load, memory) in memories.items():
+        # A part-word store first reads the containing word and retains its
+        # lock resource through writeback. Ordinary stores release it two
+        # cycles before writeback and meet a lock request in stage three.
+        rmw = memory.first_cycle != memory.last_cycle
+        before_lock = memory.last_cycle if rmw else memory.last_cycle - 4
+        for lock, resume, stall in (
+            (
+                "acq",
+                7 if load or rmw else 8,
+                memory.last_cycle + 1 if load else before_lock,
+            ),
+            ("rel", 4 if load else 5, 1 if load else before_lock),
+        ):
+            yield d.EventSeparation(
+                lock, event, resume - memory.first_cycle + 1, d.ModelQuality.EXACT
+            )
+            yield d.EventSeparation(event, lock, stall, d.ModelQuality.EXACT)
+
+
 def _descriptors():
     instructions = []
     descriptors = []
     classes = {}
     events: dict[str, RegisterEvent | schedule.MemoryCycles] = {}
+    memories = {}
+    locks = []
     for op in _OPERATIONS:
         order, immediates, fields, choices = _project(op)
         timing = next(iter(choices.values()))
@@ -660,9 +720,11 @@ def _descriptors():
         if bool(timing.memory) != bool(op.access_bits):
             raise ValueError(f"{op.form} has an inconsistent memory footprint")
         if timing.memory:
-            event = f"mem{timing.memory.first_cycle}_{timing.memory.last_cycle}"
-            events[event] = timing.memory
             load = bool(op.results)
+            prefix = "ld" if load else "st"
+            event = f"{prefix}{timing.memory.first_cycle}_{timing.memory.last_cycle}"
+            events[event] = timing.memory
+            memories[event] = (load, timing.memory)
             effects = (
                 d.Effect(
                     d.EffectKind.READ if load else d.EffectKind.WRITE,
@@ -675,6 +737,16 @@ def _descriptors():
             )
             memory_flags = (
                 d.ScheduleClassFlag.MAY_LOAD if load else d.ScheduleClassFlag.MAY_STORE,
+            )
+        elif op.lock:
+            locks.extend(choices.values())
+            effects = (
+                d.Effect(
+                    d.EffectKind.BARRIER,
+                    d.MemorySpace.WORKGROUP,
+                    producer_event=op.lock,
+                    consumer_event=op.lock,
+                ),
             )
         for variant in choices.values():
             classes[variant.name.lower()] = _schedule_class(variant, memory_flags)
@@ -694,9 +766,21 @@ def _descriptors():
         )
         operand_names = [o.field_name for o in operands]
         branch = _ENCODINGS[op.form].delay_slot_count != 0
-        assignment = (
-            len(op.results) == 1 and d.OperandFlag.STATE_WRITE in operands[0].flags
-        )
+        if branch:
+            instruction_classes = (d.InstructionClass.BRANCH,)
+        elif op.lock:
+            instruction_classes = (d.InstructionClass.SCALAR_ALU,)
+        elif op.form == _MMAC:
+            instruction_classes = (d.InstructionClass.MATRIX,)
+        else:
+            instruction_classes = () if effects else (d.InstructionClass.OTHER,)
+        flags = ()
+        if len(op.results) == 1 and d.OperandFlag.STATE_WRITE in operands[0].flags:
+            flags = (d.DescriptorFlag.STATE_ASSIGNMENT,)
+        elif op.lock == "acq":
+            # Acquire gates subsequent execution. Release orders memory and
+            # other locks while allowing independent arithmetic to advance.
+            flags = (d.DescriptorFlag.BARRIER,)
         descriptors.append(
             d.Descriptor(
                 key=f"{_KEY}.{op.name}",
@@ -705,15 +789,7 @@ def _descriptors():
                 op_kind=d.DescriptorOpKind.CONST
                 if op.results and not op.sources
                 else d.DescriptorOpKind.OP,
-                instruction_classes=(d.InstructionClass.BRANCH,)
-                if branch
-                else ()
-                if effects
-                else (
-                    d.InstructionClass.MATRIX
-                    if op.form == _MMAC
-                    else d.InstructionClass.OTHER,
-                ),
+                instruction_classes=instruction_classes,
                 operands=tuple(operands),
                 constraints=tuple(
                     d.Constraint(
@@ -725,7 +801,7 @@ def _descriptors():
                 ),
                 schedule_class=timing.name.lower(),
                 effects=effects,
-                flags=(d.DescriptorFlag.STATE_ASSIGNMENT,) if assignment else (),
+                flags=flags,
                 immediates=immediates,
                 asm_surface=d.DescriptorAsmSurface.STRUCTURAL
                 if branch
@@ -812,8 +888,11 @@ def _descriptors():
         resources=tuple(d.Resource(n, 1, d.ResourceKind.PIPELINE) for n in resources),
         schedule_classes=tuple(classes.values()),
         descriptors=tuple(descriptors),
-        timing_events=tuple(d.TimingEvent(ev) for ev in events),
-        event_separations=tuple(event_separations(events)),
+        timing_events=tuple(d.TimingEvent(ev) for ev in (*events, "acq", "rel")),
+        event_separations=(
+            *event_separations(events),
+            *_lock_separations(memories, locks),
+        ),
         supports_native_scheduling=True,
         requires_explicit_asm_surface=True,
     )

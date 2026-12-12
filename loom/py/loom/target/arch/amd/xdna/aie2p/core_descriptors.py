@@ -21,6 +21,7 @@ from loom.target.arch.amd.xdna.aie.descriptor import (
     RegisterEvent,
     event_separations,
     immediate_descriptor,
+    lock_issue_separation,
     pipeline_issue_uses,
     schedule_latency,
 )
@@ -40,7 +41,6 @@ from loom.target.arch.amd.xdna.aie.schedule import (
     MemoryCycles,
     bypass_class,
     itinerary_payload,
-    pipeline_uses,
 )
 from loom.target.arch.amd.xdna.aie2p import core_descriptor_specs as descriptor_specs
 from loom.target.arch.amd.xdna.aie2p.core_descriptor_constraints import (
@@ -1031,34 +1031,6 @@ def _memory_timing_event(spec: descriptor_specs._DescriptorSpec, access: str) ->
     return _memory_event_name(access, memory)
 
 
-def _lock_issue_separation() -> int:
-    """Returns the common LCKREQ occupancy of every selected lock form."""
-    separations = set()
-    lock_form_count = 0
-    for spec in descriptor_specs._DESCRIPTOR_SPECS:
-        if spec.effects != (descriptor_specs._LOCK_EFFECT,):
-            continue
-        lock_form_count += 1
-        lock_uses = tuple(
-            use for use in pipeline_uses(spec.itinerary) if "LCKREQ" in use.resources
-        )
-        if len(lock_uses) != 1:
-            raise ValueError(
-                f"{spec.form_name}: lock itinerary must have one LCKREQ use"
-            )
-        lock_use = lock_uses[0]
-        if lock_use.start_cycle != 0:
-            raise ValueError(
-                f"{spec.form_name}: LCKREQ use must begin at the issue cycle"
-            )
-        separations.add(lock_use.cycles)
-    if lock_form_count == 0 or len(separations) != 1:
-        raise ValueError(
-            "selected AIE2P lock forms must have one common issue separation"
-        )
-    return separations.pop()
-
-
 def _effects(
     spec: descriptor_specs._DescriptorSpec, form: MachineForm
 ) -> tuple[Effect, ...]:
@@ -1643,7 +1615,11 @@ def _event_separations() -> tuple[EventSeparation, ...]:
         EventSeparation(
             lock_producer_event,
             lock_consumer_event,
-            _lock_issue_separation(),
+            lock_issue_separation(
+                spec.itinerary
+                for spec in descriptor_specs._DESCRIPTOR_SPECS
+                if spec.effects == (descriptor_specs._LOCK_EFFECT,)
+            ),
             ModelQuality.EXACT,
         )
     )

@@ -208,6 +208,7 @@ loom_cc_library(
         "//loom/src/loom/ops/buffer",
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/low",
+        "//loom/src/loom/ops/scf",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/transforms/pipeline:realization",
         "//loom/src/loom/util:fact_table",

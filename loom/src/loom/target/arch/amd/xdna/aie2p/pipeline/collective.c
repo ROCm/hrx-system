@@ -11,6 +11,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/call_abi.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/channel_state.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/sharing.h"
+#include "loom/target/arch/amd/xdna/array/worker.h"
 #include "loom/util/adaptive_sort.h"
 
 static bool loom_aie2p_native_collective_less(
@@ -302,9 +303,10 @@ iree_status_t loom_aie2p_native_collective_begin(
         loom_index_cast_build(builder, loom_view_load_result(load), scalar_type,
                               offset_type, LOOM_LOCATION_UNKNOWN, &cast));
     loom_value_id_t next;
-    IREE_RETURN_IF_ERROR(loom_aie2p_native_cursor_advance(
-        builder, collective->channel, record, loom_index_cast_result(cast),
-        LOOM_LOCATION_UNKNOWN, &record, &next));
+    IREE_RETURN_IF_ERROR(loom_xdna_worker_cursor_advance(
+        builder, collective->channel->byte_stride,
+        collective->channel->source->capacity, record,
+        loom_index_cast_result(cast), LOOM_LOCATION_UNKNOWN, &record, &next));
     IREE_RETURN_IF_ERROR(
         loom_index_cast_build(builder, next, offset_type, scalar_type,
                               LOOM_LOCATION_UNKNOWN, &next_cast));

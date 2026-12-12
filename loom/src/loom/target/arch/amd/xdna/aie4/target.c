@@ -10,6 +10,8 @@
 #include "loom/ir/module.h"
 #include "loom/ops/target/facts.h"
 #include "loom/ops/target/ops.h"
+#include "loom/target/arch/amd/xdna/aie4/array_descriptors.h"
+#include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie4/ops.h"
 #include "loom/target/arch/amd/xdna/aie4/profile.h"
 #include "loom/target/arch/amd/xdna/aie4/provider.h"
@@ -83,7 +85,16 @@ iree_status_t loom_aie4_materialize_definition(
                                 symbol, key, location, &target);
 }
 
+void loom_aie4_initialize_descriptors(
+    loom_target_low_descriptor_registry_t* out_registry) {
+  static const loom_low_descriptor_set_provider_t kSets[] = {
+      loom_aie4_core_descriptor_set, loom_aie4_array_descriptor_set};
+  loom_target_low_descriptor_registry_initialize_from_tables(
+      kSets, IREE_ARRAYSIZE(kSets), out_registry);
+}
+
 const loom_target_provider_t loom_aie4_ir_target_provider = {
     .register_context = loom_aie4_register_context,
+    .initialize_low_descriptor_registry = loom_aie4_initialize_descriptors,
     .target_fact_type = &loom_aie4_target_fact_type,
 };

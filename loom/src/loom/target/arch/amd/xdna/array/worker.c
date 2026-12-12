@@ -10,6 +10,7 @@
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/low/ops.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/ops/type_registry.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/util/fact_extensions.h"
@@ -164,6 +165,61 @@ iree_status_t loom_xdna_worker_select_storage(
     access->byte_offset = (uint32_t)offset;
   }
   *out_valid = true;
+  return iree_ok_status();
+}
+
+iree_status_t loom_xdna_worker_cursor_advance(
+    loom_builder_t* builder, uint32_t byte_stride, uint64_t capacity,
+    loom_value_id_t origin, loom_value_id_t cursor, loom_location_id_t location,
+    loom_value_id_t* out_record, loom_value_id_t* out_next) {
+  const loom_type_t offset_type = loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET);
+  // Cursors start at zero and advance one record, wrapping at capacity.
+  // Retain that induction invariant at the borrow so source CFG widening
+  // cannot discard the selected address width and record alignment.
+  const loom_predicate_t predicates[] = {
+      {.kind = LOOM_PREDICATE_RANGE,
+       .arg_count = 3,
+       .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST,
+                    LOOM_PRED_ARG_CONST},
+       .args = {cursor, 0, byte_stride * (capacity - 1)}},
+      {.kind = LOOM_PREDICATE_MULTIPLE_OF,
+       .arg_count = 2,
+       .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST,
+                    LOOM_PRED_ARG_NONE},
+       .args = {cursor, byte_stride, 0}},
+  };
+  loom_op_t* bounded;
+  IREE_RETURN_IF_ERROR(loom_index_assume_build(
+      builder, &cursor, 1, predicates, IREE_ARRAYSIZE(predicates), &offset_type,
+      1, location, &bounded));
+  *out_record = loom_index_assume_results(bounded).values[0];
+  loom_op_t* stride;
+  IREE_RETURN_IF_ERROR(loom_index_constant_build(
+      builder, loom_attr_i64(byte_stride), offset_type, location, &stride));
+  if (capacity == 2) {
+    // The only legal offsets are zero and stride. Their difference from
+    // stride selects the other slot, including for non-power-of-two records.
+    loom_op_t* next;
+    IREE_RETURN_IF_ERROR(
+        loom_index_sub_build(builder, loom_index_constant_result(stride),
+                             *out_record, offset_type, location, &next));
+    *out_next = loom_index_sub_result(next);
+    return iree_ok_status();
+  }
+  loom_op_t *limit, *next, *wrap, *selected;
+  IREE_RETURN_IF_ERROR(
+      loom_index_constant_build(builder, loom_attr_i64(byte_stride * capacity),
+                                offset_type, location, &limit));
+  IREE_RETURN_IF_ERROR(loom_index_add_build(builder, *out_record,
+                                            loom_index_constant_result(stride),
+                                            offset_type, location, &next));
+  IREE_RETURN_IF_ERROR(loom_index_cmp_build(
+      builder, LOOM_INDEX_CMP_PREDICATE_EQ, loom_index_add_result(next),
+      loom_index_constant_result(limit), location, &wrap));
+  IREE_RETURN_IF_ERROR(loom_scf_select_build(
+      builder, loom_index_cmp_result(wrap), origin, loom_index_add_result(next),
+      offset_type, location, &selected));
+  *out_next = loom_scf_select_result(selected);
   return iree_ok_status();
 }
 
