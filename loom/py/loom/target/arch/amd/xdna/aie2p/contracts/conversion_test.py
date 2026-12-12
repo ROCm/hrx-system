@@ -125,9 +125,12 @@ def _evaluate(rule: DescriptorRule, input_value: int | tuple[int, int]) -> int:
                 value = operands["s0"] & 0xFF
             elif descriptor_key == "extend.unsigned.i16":
                 value = operands["s0"] & 0xFFFF
+            elif descriptor_key == "move.fx2flt-scale":
+                value = operands["src"]
             elif descriptor_key == "convert.signed.i32.to.f32":
-                assert operands["m"] == 0
-                value = _float_bits(float(_s32(operands["s0"])))
+                value = _float_bits(
+                    math.ldexp(_s32(operands["s0"]), -_s32(operands["m"]))
+                )
             elif descriptor_key == "convert.round-nearest.f32.to.signed.i32":
                 scale = _s32(operands["m"])
                 value = round(math.ldexp(_bits_float(operands["s0"]), scale))

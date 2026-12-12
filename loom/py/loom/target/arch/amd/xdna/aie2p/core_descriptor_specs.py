@@ -1630,6 +1630,13 @@ _BASE_DESCRIPTOR_SPECS = (
         asm_mnemonic="mov.fx2flt-scale",
     ),
     _DescriptorSpec(
+        "MOV_alu_mv_mv_mv_scl",
+        f"{_TARGET_KEY}.move.fx2flt-scale",
+        "conversion.scale.signed.i32.to.f32.register",
+        (("dst", "mS2"), ("src", "eR")),
+        asm_mnemonic="mov.fx2flt-scale.r",
+    ),
+    _DescriptorSpec(
         "MOV_alu_mv_mv_mv_cg",
         f"{_TARGET_KEY}.constant.i32.flt2fx-scale",
         "conversion.scale.round-nearest.f32.to.signed.i32",

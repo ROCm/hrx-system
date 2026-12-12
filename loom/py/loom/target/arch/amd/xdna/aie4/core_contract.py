@@ -30,7 +30,7 @@ from loom.target.arch.amd.xdna.aie.memory import (
     static_index,
     transfer_bytes,
 )
-from loom.target.arch.amd.xdna.aie.word_casts import WordCasts
+from loom.target.arch.amd.xdna.aie.word_casts import WordCasts, WordToFloat
 from loom.target.arch.amd.xdna.aie.word_division import WordDivider
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_ADDRESS_INDEX_BITS,
@@ -38,7 +38,11 @@ from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_VECTOR_TRANSFER_BYTES,
     vector_transfer_view,
 )
-from loom.target.arch.amd.xdna.aie4.core_lanes import lane_rules
+from loom.target.arch.amd.xdna.aie4.core_lanes import (
+    HALFWORD_UNZIP,
+    lane_rules,
+    packed_halves,
+)
 from loom.target.contracts import (
     ContractFragment,
     DescriptorEmitForm,
@@ -47,7 +51,6 @@ from loom.target.contracts import (
     DescriptorRule,
     EmitDescriptorOp,
     EmitRegisterCopy,
-    EmitRegisterSlice,
     Guard,
     Scalar,
     SourceMemoryAddressLayout,
@@ -410,20 +413,6 @@ def _dot2f(element: str, *, wide: bool, zero: bool) -> DescriptorRule:
     # A single X supplies both ports when only the low 16 sums are live.
     slices = []
 
-    def chunks(field: str) -> tuple[ValueRef, ValueRef]:
-        source = ValueRef.operand(field)
-        if not wide:
-            return source, source
-        low, high = (
-            ValueRef.temporary(f"{field}_low"),
-            ValueRef.temporary(f"{field}_high"),
-        )
-        for offset, half in enumerate((low, high)):
-            slices.append(
-                EmitRegisterSlice(source, half, unit_offset=offset, unit_count=1)
-            )
-        return low, high
-
     move = _descriptor("mov.rv8")
     accumulate = _descriptor("vmac.f")
     control = ValueRef.temporary("accumulate_control")
@@ -434,13 +423,13 @@ def _dot2f(element: str, *, wide: bool, zero: bool) -> DescriptorRule:
     even, odd = dot_terms(
         move,
         _descriptor("vshuffle.x"),
-        (26, 27),  # T16_32x2 low and high.
+        HALFWORD_UNZIP,
         (_descriptor("vmul.f") if zero else accumulate, accumulate),
         control,
         None if zero else ValueRef.operand("acc"),
         ValueRef.result("result"),
-        lhs=chunks("lhs"),
-        rhs=chunks("rhs"),
+        lhs=packed_halves("lhs", wide, slices),
+        rhs=packed_halves("rhs", wide, slices),
     )
     inputs = Vector(
         element,
@@ -479,6 +468,15 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             Scalar(("i1", "index", "offset", *_WORD_ELEMENTS)),
         ),
         *_WORD_CASTS.scalar_rules(),
+        *WordToFloat(
+            words=_WORD_CASTS,
+            arithmetic_shift=_descriptor("ashl.r"),
+            logical_shift=_descriptor("lshl.r"),
+            bit_or=_descriptor("or.r"),
+            constant_scale=_descriptor("mov.s2"),
+            move_scale=_descriptor("mov.s2.r"),
+            convert=_descriptor("fx2flt"),
+        ).rules(),
         *arithmetic.word_comparisons(
             comparison.scalar_cmpi,
             (Scalar("i32"),),

@@ -36,14 +36,13 @@ enum loom_aie4_math_constraint_e {
   LOOM_AIE4_MATH_REMAINDER_U32,
 };
 static const loom_target_math_policy_rule_t kRules[] = {
-    // One native F32 operation updates a scalar or up to 32 lanes in Y.
-    // FMA has its own source operation and needs no math rewrite.
+    // Check arithmetic permissions on the logical shape. Packetization
+    // splits wide vectors at the 32-lane limit of the native Y operations.
     [LOOM_AIE4_MATH_RULE_F32_ARITHMETIC] =
         {.match = {.element_types = LOOM_SCALAR_TYPE_SET_F32,
                    .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
                    .shape = LOOM_TARGET_MATH_POLICY_SHAPE_STATIC_ELEMENTS,
                    .minimum_lane_count = 1,
-                   .maximum_lane_count = 32,
                    .required_fastmath_flags =
                        LOOM_TARGET_MATH_FASTMATH_FLAG_AFN},
          .element_constraint = LOOM_AIE4_MATH_F32_PACKET,

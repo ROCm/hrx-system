@@ -117,6 +117,32 @@ product to a tile in the output buffer. The worker can read back the
 updated words immediately. The example uses `buffer.assume.noalias`
 because the two writable buffers occupy disjoint memory.
 
+### Scaling integer results
+
+On both cores, `scalar.sitofp` and `vector.sitofp` convert signed `i8`,
+`i16`, and `i32` values to F32. Use `uitofp` on the same types for
+unsigned values. Byte and halfword values are exact. Word values round
+to nearest, ties to even, including above 2²⁴. The
+[conversion example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/integer_float.loom)
+checks both interpretations around powers of two.
+
+On AIE4, a worker can scale all 64 lanes of a matrix result and store
+BF16 without writing the intermediate integers or floats to memory.
+For a single input row with scale `%row` and per-channel weights with
+scales `%channels`, compute the two products in the order the model
+requires.
+
+```loom
+%rows = vector.splat %row : vector<64xf32>
+%scales = vector.mulf<afn> %rows, %channels : vector<64xf32>
+%wide = vector.sitofp %sum : vector<64xi32> to vector<64xf32>
+%scaled = vector.mulf<afn> %wide, %scales : vector<64xf32>
+%out = vector.fptrunc %scaled : vector<64xf32> to vector<64xbf16>
+```
+
+Here `<afn>` permits the multiplies to flush subnormals. Both conversions
+still round to nearest, ties to even.
+
 ## Integer worker loops
 
 Both cores keep an `i8`, `i16`, or `i32` running sum in one scalar

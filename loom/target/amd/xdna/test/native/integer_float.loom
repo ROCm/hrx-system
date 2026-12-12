@@ -6,7 +6,7 @@ kernel.def @convert_words() {
   %a, %b = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
   %src = buffer.view %a[%origin] : buffer -> view<2048xi32>
-  %dst = buffer.view %b[%origin] : buffer -> view<2x2048xf32>
+  %dst = buffer.view %b[%origin] : buffer -> view<4x2048xf32>
   %begin = index.constant 0 : index
   %end = index.constant 2048 : index
   %step = index.constant 32 : index
@@ -14,8 +14,16 @@ kernel.def @convert_words() {
     %bits = vector.load %src[%i] : view<2048xi32> -> vector<32xi32>
     %signed = vector.sitofp %bits : vector<32xi32> to vector<32xf32>
     %unsigned = vector.uitofp %bits : vector<32xi32> to vector<32xf32>
-    vector.store %signed, %dst[0, %i] : vector<32xf32>, view<2x2048xf32>
-    vector.store %unsigned, %dst[1, %i] : vector<32xf32>, view<2x2048xf32>
+    vector.store %signed, %dst[0, %i] : vector<32xf32>, view<4x2048xf32>
+    vector.store %unsigned, %dst[1, %i] : vector<32xf32>, view<4x2048xf32>
+  }
+  %lane = index.constant 1 : index
+  scf.for %i = [%begin to %end step %lane] {
+    %word = view.load %src[%i] : view<2048xi32> -> i32
+    %s = scalar.sitofp %word : i32 to f32
+    %u = scalar.uitofp %word : i32 to f32
+    view.store %s, %dst[2, %i] : f32, view<4x2048xf32>
+    view.store %u, %dst[3, %i] : f32, view<4x2048xf32>
   }
   kernel.return
 }
@@ -23,7 +31,7 @@ kernel.def @convert_words() {
 func.def @convert_reference(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %src = buffer.view %input[%origin] : buffer -> view<2048xi32>
-  %dst = buffer.view %output[%origin] : buffer -> view<2x2048xf32>
+  %dst = buffer.view %output[%origin] : buffer -> view<4x2048xf32>
   %begin = index.constant 0 : index
   %end = index.constant 2048 : index
   %unit = index.constant 1 : index
@@ -31,8 +39,10 @@ func.def @convert_reference(%input: buffer, %output: buffer) {
     %bits = view.load %src[%i] : view<2048xi32> -> i32
     %signed = scalar.sitofp %bits : i32 to f32
     %unsigned = scalar.uitofp %bits : i32 to f32
-    view.store %signed, %dst[0, %i] : f32, view<2x2048xf32>
-    view.store %unsigned, %dst[1, %i] : f32, view<2x2048xf32>
+    view.store %signed, %dst[0, %i] : f32, view<4x2048xf32>
+    view.store %unsigned, %dst[1, %i] : f32, view<4x2048xf32>
+    view.store %signed, %dst[2, %i] : f32, view<4x2048xf32>
+    view.store %unsigned, %dst[3, %i] : f32, view<4x2048xf32>
   }
   func.return
 }
@@ -64,6 +74,12 @@ func.def @prepare_words(%input: buffer) {
   %unsigned_max = scalar.constant -1 : i32
   view.store %c0, %words[0, 0, 0] : i32, view<8x128x2xi32>
   view.store %unsigned_max, %words[0, 0, 1] : i32, view<8x128x2xi32>
+  // The low bit separates an unsigned midpoint above 2^31 from the
+  // next integer. Halving without preserving that bit rounds both down.
+  %midpoint = scalar.constant -2147483520 : i32
+  %successor = scalar.constant -2147483519 : i32
+  view.store %midpoint, %words[0, 1, 0] : i32, view<8x128x2xi32>
+  view.store %successor, %words[0, 1, 1] : i32, view<8x128x2xi32>
   func.return
 }
 
@@ -71,9 +87,67 @@ check.scenario @round_across_exponent_boundaries {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %words = check.generate.fill value(0) : tensor<2048xi32>
     check.generate<@prepare_words>(%words) : (tensor<2048xi32>) -> ()
-    %output = check.generate.fill value(7.0) : tensor<2x2048xf32>
-    check.compare<@convert_words, @convert_reference>(%words, %output) : (tensor<2048xi32>, tensor<2x2048xf32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<2x2048xf32>
+    %output = check.generate.fill value(7.0) : tensor<4x2048xf32>
+    check.compare<@convert_words, @convert_reference>(%words, %output) : (tensor<2048xi32>, tensor<4x2048xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x2048xf32>
+    }
+  }
+  check.return
+}
+
+// Byte and halfword packets fit exactly in F32. Interpret each packed
+// payload both ways so sign extension is observable in every lane.
+kernel.def @widen() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %a[%origin] : buffer -> view<32xi8>
+  %words = buffer.view %a[%origin] : buffer -> view<32xi16>
+  %dst = buffer.view %b[%origin] : buffer -> view<4x32xf32>
+  %x = vector.load %bytes[0] : view<32xi8> -> vector<32xi8>
+  %sb = vector.sitofp %x : vector<32xi8> to vector<32xf32>
+  %ub = vector.uitofp %x : vector<32xi8> to vector<32xf32>
+  vector.store %sb, %dst[0, 0] : vector<32xf32>, view<4x32xf32>
+  vector.store %ub, %dst[1, 0] : vector<32xf32>, view<4x32xf32>
+  %y = vector.load %words[0] : view<32xi16> -> vector<32xi16>
+  %sh = vector.sitofp %y : vector<32xi16> to vector<32xf32>
+  %uh = vector.uitofp %y : vector<32xi16> to vector<32xf32>
+  vector.store %sh, %dst[2, 0] : vector<32xf32>, view<4x32xf32>
+  vector.store %uh, %dst[3, 0] : vector<32xf32>, view<4x32xf32>
+  kernel.return
+}
+
+func.def @widen_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %input[%origin] : buffer -> view<32xi8>
+  %words = buffer.view %input[%origin] : buffer -> view<32xi16>
+  %dst = buffer.view %output[%origin] : buffer -> view<4x32xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %unit = index.constant 1 : index
+  scf.for %i = [%begin to %end step %unit] {
+    %x = view.load %bytes[%i] : view<32xi8> -> i8
+    %y = view.load %words[%i] : view<32xi16> -> i16
+    %sb = scalar.sitofp %x : i8 to f32
+    %ub = scalar.uitofp %x : i8 to f32
+    %sh = scalar.sitofp %y : i16 to f32
+    %uh = scalar.uitofp %y : i16 to f32
+    view.store %sb, %dst[0, %i] : f32, view<4x32xf32>
+    view.store %ub, %dst[1, %i] : f32, view<4x32xf32>
+    view.store %sh, %dst[2, %i] : f32, view<4x32xf32>
+    view.store %uh, %dst[3, %i] : f32, view<4x32xf32>
+  }
+  func.return
+}
+
+check.scenario @packed_integer_inputs {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32768) step(2113) : tensor<32xi16>
+    %output = check.generate.fill value(7.0) : tensor<4x32xf32>
+    check.compare<@widen, @widen_reference>(%input, %output) : (tensor<32xi16>, tensor<4x32xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x32xf32>
     }
   }
   check.return

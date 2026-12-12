@@ -39,6 +39,21 @@ from loom.target.contracts import (
 
 _RESULT = ValueRef.result("result")
 
+# T16_32x2_lo/hi collect the even and odd halfwords of two X registers.
+HALFWORD_UNZIP = (26, 27)
+
+
+def packed_halves(field, wide, emits):
+    """Reads consecutive X units, repeating a short input on both ports."""
+    source = ValueRef.operand(field)
+    if not wide:
+        return source, source
+    low = ValueRef.temporary(f"{field}_low")
+    high = ValueRef.temporary(f"{field}_high")
+    for offset, half in enumerate((low, high)):
+        emits.append(EmitRegisterSlice(source, half, unit_offset=offset, unit_count=1))
+    return low, high
+
 
 def _broadcasts(descriptor, width, elements, pair, first, last):
     bank = "y" if pair else "x"
@@ -216,6 +231,84 @@ def _casts(descriptor, element):
             )
 
 
+def _integer_to_float(descriptor, element, sign, first, last):
+    """Converts up to 32 integer lanes with one final F32 rounding."""
+    emits = [_control(descriptor, "ups", 0)]  # Widen to 32 bits.
+
+    def literal(name, move, value):
+        result = ValueRef.temporary(name)
+        emits.append(constant(descriptor(move), result, value))
+        return result
+
+    shift = literal("shift", "mov.s", 0)
+    # Signed X and the 16x16 B-mode select 32 word additions.
+    integer = literal("integer_mode", "mov.rv8", (1 << 9) | (1 << 3))
+    floating = literal("floating_mode", "mov.rv8", 0)
+
+    def place(name, source, kind, bias):
+        # Both the unshifted integer and the biased bits fit in i32
+        # regardless of the incoming saturation modes.
+        factor = 4 if element == "i8" else 2
+        unpack = descriptor(f"vups.{factor}x.{kind}")
+        wide = ValueRef.temporary(f"{name}_wide")
+        biased = ValueRef.temporary(f"{name}_biased")
+        emits.extend(
+            (
+                register_op(unpack, wide, source, shift, ValueRef.temporary("ups")),
+                register_op(descriptor("vadd.i32.r"), biased, wide, bias, integer),
+            )
+        )
+        return biased
+
+    subtract = descriptor("vsub.f32.r")
+    if element != "i32":
+        # The interior mantissa keeps both signs in the unit-spaced binade.
+        bias = literal("bias", "mov.rs8.long", 0x4B010000)
+        value = place("input", ValueRef.operand("input"), sign, bias)
+        emits.append(register_op(subtract, _RESULT, value, bias, floating))
+    else:
+        # Put the high half at spacing 2^16 and the unsigned low half at
+        # spacing 1. Absorb the low bias (2^23) into the high subtraction
+        # as 128 high units. The subtraction is exact. The final addition
+        # rounds the original integer once, including midpoint ties.
+        parts = packed_halves("input", first > 16, emits)
+        halves = []
+        for name, mode in zip(("low", "high"), HALFWORD_UNZIP, strict=True):
+            selector = literal(f"{name}_control", "mov.rv8", mode)
+            half = ValueRef.temporary(name)
+            emits.append(register_op(descriptor("vshuffle.x"), half, *parts, selector))
+            halves.append(half)
+        high_bias = literal("high_bias", "mov.rs8.long", 0x53010000)
+        high = place("high", halves[1], sign, high_bias)
+        bias = literal("bias", "mov.rs8.long", 0x53010080)
+        coarse = ValueRef.temporary("coarse")
+        emits.append(register_op(subtract, coarse, high, bias, floating))
+        low_bias = literal("low_bias", "mov.rs8.long", 0x4B000000)
+        low = place("low", halves[0], "unsigned", low_bias)
+        emits.append(
+            register_op(descriptor("vadd.f32"), _RESULT, coarse, low, floating)
+        )
+    return DescriptorRule(
+        source_op=vector.vector_sitofp if sign == "signed" else vector.vector_uitofp,
+        descriptor=emits[-1].descriptor,
+        guards=(
+            Guard.value_type(
+                "input",
+                Vector(
+                    element, minimum_static_elements=first, maximum_static_elements=last
+                ),
+            ),
+            Guard.value_type(
+                "result",
+                Vector(
+                    "f32", minimum_static_elements=first, maximum_static_elements=last
+                ),
+            ),
+        ),
+        emit=tuple(emits),
+    )
+
+
 def _accumulator_views(descriptor):
     """A 64-word DM transfers one CM half at a time through a Y pair."""
     yield bitcast_alias(
@@ -369,4 +462,12 @@ def lane_rules(descriptor, payloads):
         )
     for element in ("bf16", "f16"):
         yield from _casts(descriptor, element)
+    for sign in ("signed", "unsigned"):
+        for element, first, last in (
+            ("i8", 1, 32),
+            ("i16", 1, 32),
+            ("i32", 1, 16),
+            ("i32", 17, 32),
+        ):
+            yield _integer_to_float(descriptor, element, sign, first, last)
     yield from _accumulator_views(descriptor)
