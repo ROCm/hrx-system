@@ -459,39 +459,60 @@ func.def @shift_rows_reference(%tight: buffer, %padded: buffer) {
   func.return
 }
 
-// A one-byte record header precedes a row of 32-bit fields. The whole record
-// enters and leaves private memory, including bytes outside the shifted row.
+// Shift packed fields in private memory. The word prefix is shifted twice, so
+// the wider snapshot must see the earlier store. Both long fields cross a
+// 64-byte boundary, and the whole-record comparison observes the gaps too.
 kernel.def @shift_packed_field() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
 } launch(%storage: buffer) {
   %base = index.constant 0 : offset
-  %field_offset = index.constant 1 : offset
-  %record_bytes = index.constant 32 : offset
-  %record = buffer.view %storage[%base] : buffer -> view<32xi8>
-  %scratch = buffer.alloca<private> align(32) %record_bytes : buffer
-  %bytes = buffer.view %scratch[%base] : buffer -> view<32xi8>
-  %input = vector.load %record[0] : view<32xi8> -> vector<32xi8>
-  vector.store %input, %bytes[0] : vector<32xi8>, view<32xi8>
-  %fields = buffer.view %scratch[%field_offset] : buffer -> view<7xi32, align(1)>
-  %snapshot = vector.load %fields[0] : view<7xi32, align(1)> -> vector<5xi32>
-  vector.store %snapshot, %fields[1] : vector<5xi32>, view<7xi32, align(1)>
-  %output = vector.load %bytes[0] : view<32xi8> -> vector<32xi8>
-  vector.store %output, %record[0] : vector<32xi8>, view<32xi8>
+  %word_offset = index.constant 1 : offset
+  %doubleword_offset = index.constant 130 : offset
+  %record_bytes = index.constant 256 : offset
+  %record = buffer.view %storage[%base] : buffer -> view<256xi8>
+  %scratch = buffer.alloca<private> align(64) %record_bytes : buffer
+  %bytes = buffer.view %scratch[%base] : buffer -> view<256xi8>
+  %input = vector.load %record[0] : view<256xi8> -> vector<256xi8>
+  vector.store %input, %bytes[0] : vector<256xi8>, view<256xi8>
+  %words = buffer.view %scratch[%word_offset] : buffer -> view<18xi32, align(1)>
+  %prefix = vector.load %words[0] : view<18xi32, align(1)> -> vector<5xi32>
+  vector.store %prefix, %words[1] : vector<5xi32>, view<18xi32, align(1)>
+  %word_row = vector.load %words[0] : view<18xi32, align(1)> -> vector<17xi32>
+  vector.store %word_row, %words[1] : vector<17xi32>, view<18xi32, align(1)>
+  %doublewords = buffer.view %scratch[%doubleword_offset] : buffer -> view<10xi64, align(2)>
+  %doubleword_row = vector.load %doublewords[0] : view<10xi64, align(2)> -> vector<9xi64>
+  vector.store %doubleword_row, %doublewords[1] : vector<9xi64>, view<10xi64, align(2)>
+  %output = vector.load %bytes[0] : view<256xi8> -> vector<256xi8>
+  vector.store %output, %record[0] : vector<256xi8>, view<256xi8>
   kernel.return
 }
 
-func.def @shift_packed_field_reference(%storage: buffer) {
+func.def @shift_field_bytes_backwards(%storage: buffer, %start: offset, %payload_bytes: offset, %field_bytes: offset) {
   %begin = index.constant 0 : offset
   %step = index.constant 1 : offset
-  %payload_bytes = index.constant 20 : offset
-  %field_bytes = index.constant 4 : offset
+  %end = index.add %start, %payload_bytes : offset
+  %last = index.sub %end, %step : offset
   scf.for %distance = [%begin to %payload_bytes step %step] {
-    %source = index.sub %payload_bytes, %distance : offset
+    %source = index.sub %last, %distance : offset
     %destination = index.add %source, %field_bytes : offset
     %value = buffer.load.i8.u %storage[%source]
     buffer.store.i8 %value, %storage[%destination]
   }
+  func.return
+}
+
+func.def @shift_packed_field_reference(%storage: buffer) {
+  %word_offset = index.constant 1 : offset
+  %doubleword_offset = index.constant 130 : offset
+  %word_bytes = index.constant 4 : offset
+  %doubleword_bytes = index.constant 8 : offset
+  %prefix_bytes = index.constant 20 : offset
+  %word_row_bytes = index.constant 68 : offset
+  %doubleword_row_bytes = index.constant 72 : offset
+  func.call @shift_field_bytes_backwards(%storage, %word_offset, %prefix_bytes, %word_bytes) : (buffer, offset, offset, offset)
+  func.call @shift_field_bytes_backwards(%storage, %word_offset, %word_row_bytes, %word_bytes) : (buffer, offset, offset, offset)
+  func.call @shift_field_bytes_backwards(%storage, %doubleword_offset, %doubleword_row_bytes, %doubleword_bytes) : (buffer, offset, offset, offset)
   func.return
 }
 
@@ -505,9 +526,9 @@ check.scenario @overlapping_row_values {
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %record = check.generate.iota offset(-107) step(7) : tensor<32xi8>
-    check.compare<@shift_packed_field, @shift_packed_field_reference>(%record) : (tensor<32xi8>) -> () {
-      check.expect.bitwise actual(%record) expected(%record) : tensor<32xi8>
+    %record = check.generate.iota offset(-128) step(1) : tensor<256xi8>
+    check.compare<@shift_packed_field, @shift_packed_field_reference>(%record) : (tensor<256xi8>) -> () {
+      check.expect.bitwise actual(%record) expected(%record) : tensor<256xi8>
     }
   }
   check.return

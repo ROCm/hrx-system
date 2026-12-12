@@ -96,3 +96,22 @@ func.def @load_alignment_boundary(%under_source: buffer, %native_source: buffer)
 CHECK-NOT: COMPILE-REPORT: target_legalization[*] function=load_alignment_boundary source_op=vector.load * scalarized=true *
 CHECK-COUNT-2: COMPILE-REPORT: source_low[*] function=load_alignment_boundary source_op=vector.load *
 CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=load_alignment_boundary source_op=vector.load selection=plan plan_key=memory.load.underaligned.scalar-packets *
+
+// ====
+
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+
+// Volatile packed fields expose the width and count of every SRAM read.
+func.def @load_packed_fields(%record: buffer) -> (vector<17xi32>, vector<9xi64>) {
+  %word_offset = index.constant 1 : offset
+  %doubleword_offset = index.constant 130 : offset
+  %words = buffer.view %record[%word_offset] : buffer -> view<17xi32, align(1)>
+  %doublewords = buffer.view %record[%doubleword_offset] : buffer -> view<9xi64, align(2)>
+  %word_row = vector.load<volatile> %words[0] : view<17xi32, align(1)> -> vector<17xi32>
+  %doubleword_row = vector.load<volatile> %doublewords[0] : view<9xi64, align(2)> -> vector<9xi64>
+  func.return %word_row, %doubleword_row : vector<17xi32>, vector<9xi64>
+}
+
+// ----
+CHECK-COUNT-68: * = lda.u8.post.volatile<volatile> *
+CHECK-COUNT-36: * = lda.u16.post.volatile<volatile> *
