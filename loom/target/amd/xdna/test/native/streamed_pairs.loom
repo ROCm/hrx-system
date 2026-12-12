@@ -1,5 +1,5 @@
-// Each worker holds two successive input records. Retiring the younger read
-// first must leave the older one available until its last borrow.
+// Each worker reads five padded records twice. One pair spans the end of
+// the period. Retiring the younger read must preserve the older record.
 pipeline.def<kernel> @difference_row(%row: index, %base: index) run(%input: buffer, %output: buffer) {
   %memory = pipeline.memory<workgroup>[0, %row] : pool
   %origin = index.constant 0 : offset
@@ -32,14 +32,15 @@ pipeline.def<kernel> @difference_row(%row: index, %base: index) run(%input: buff
     }
   }
   pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
-    %word_bytes = index.constant 4 : index
+    %record_bytes = index.constant 8 : index
     scf.for %i = [%begin to %inputs step %unit] {
-      %position = index.mul %i, %word_bytes : index
+      %record = index.rem %i, %pairs : index
+      %position = index.mul %record, %record_bytes : index
       %absolute = index.add %base, %position : index
       %offset = index.cast %absolute : index to offset
       %source = buffer.view %input[%offset] : buffer -> view<1xi32>
       %write, %slot = channel.reserve %input_records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
-      %copy = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %copy = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = high_temporal, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
       %loads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
       kernel.async.wait %loads {newer_groups = 0} : kernel.async.group
       channel.publish %write : write<tile<1xi32>>
@@ -82,18 +83,24 @@ pipeline.def<kernel> public retain @differences() run(%source: buffer, %destinat
 
 func.def @differences_reference(%source: buffer, %destination: buffer) {
   %origin = index.constant 0 : offset
-  %input = buffer.view %source[%origin] : buffer -> view<30xi32>
-  %output = buffer.view %destination[%origin] : buffer -> view<30xi32>
-  %start = index.constant 0 : index
-  %end = index.constant 30 : index
-  %step = index.constant 2 : index
-  %unit = index.constant 1 : index
-  scf.for %i = [%start to %end step %step] {
-    %next = index.add %i, %unit : index
-    %left = view.load %input[%i] : view<30xi32> -> i32
-    %right = view.load %input[%next] : view<30xi32> -> i32
-    %delta = scalar.subi %left, %right : i32
-    view.store %delta, %output[%i] : i32, view<30xi32>
+  %input = buffer.view %source[%origin] : buffer -> view<3x5x2xi32>
+  %output = buffer.view %destination[%origin] : buffer -> view<3x5x2xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c5 = index.constant 5 : index
+  scf.for %row = [%c0 to %c3 step %c1] {
+    scf.for %i = [%c0 to %c5 step %c1] {
+      %first = index.mul %i, %c2 : index
+      %next = index.add %first, %c1 : index
+      %a = index.rem %first, %c5 : index
+      %b = index.rem %next, %c5 : index
+      %left = view.load %input[%row, %a, 0] : view<3x5x2xi32> -> i32
+      %right = view.load %input[%row, %b, 0] : view<3x5x2xi32> -> i32
+      %delta = scalar.subi %left, %right : i32
+      view.store %delta, %output[%row, %i, 0] : i32, view<3x5x2xi32>
+    }
   }
   func.return
 }

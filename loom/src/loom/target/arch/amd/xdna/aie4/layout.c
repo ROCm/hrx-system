@@ -246,6 +246,7 @@ static const loom_xdna_tile_facts_t kTiles[] = {
              .address_alignment = 4,
              .address_encoding_shift = 2,
              .maximum_encoded_transfer_length = 0x7fffff,
+             .maximum_task_repeat_count = 4096,
              .transfer_length_granularity = 4,
              .buffer_descriptor_count = 288}},
     {.kind = LOOM_XDNA_TILE_KIND_COMPUTE,

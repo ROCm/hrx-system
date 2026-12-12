@@ -81,12 +81,16 @@ typedef struct loom_aie4_stream_t {
   struct loom_aie4_stream_t* next;
   // Complete ring storage before projection onto the transferred bytes.
   const loom_xdna_channel_storage_t* storage;
+  // Packed input period in column SRAM, or UINT32_MAX for a direct stream.
+  uint32_t via_offset;
   // Number of local records.
-  uint32_t capacity;
+  uint8_t capacity;
   // Local free-slot semaphore. The next selector counts ready records.
   uint8_t free_lock;
   // The invocation has proved sole ownership of every written record.
   bool exclusive_output;
+  // The author requested retention and the complete input is stable.
+  bool retain_input;
 } loom_aie4_stream_t;
 
 // A finite invocation begins with empty FIFOs. Static admissions consume
@@ -509,10 +513,16 @@ static iree_status_t loom_aie4_select_stream(
       .transfer = transfer,
       .phase = phase,
       .storage = &channel->storage,
-      .capacity = (uint32_t)fifo->capacity,
+      .via_offset = UINT32_MAX,
+      .capacity = (uint8_t)fifo->capacity,
       .exclusive_output =
           worker->transport.destination_exclusive &&
-          transfer.binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE};
+          transfer.binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE,
+      .retain_input =
+          transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD &&
+          copy->cache_policy.cache_temporal ==
+              LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL &&
+          worker->transport.sources_stable};
   ++pipeline->unmatched_streams;
   *out_valid = true;
   return iree_ok_status();
@@ -521,6 +531,30 @@ static iree_status_t loom_aie4_select_stream(
 static bool loom_aie4_ingress(const loom_aie4_stream_t* stream) {
   return stream->transfer.descriptor ==
          AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
+}
+
+// Each complete period is private until the program group joins. The shim
+// gathers payloads without padding, so only their logical bytes occupy SRAM.
+static void loom_aie4_place_replay(const loom_xdna_array_family_t* family,
+                                   const uint32_t* resident_bytes,
+                                   uint32_t* used, loom_aie4_stream_t* stream) {
+  const loom_pipeline_transport_phase_t* phase = stream->phase;
+  const uint32_t period = phase->byte_stride ? (uint32_t)phase->period : 1u;
+  if (phase->transfers == period) {
+    return;
+  }
+  const loom_xdna_tile_facts_t* memory =
+      loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_MEMORY);
+  const loom_xdna_tile_coordinate_t tile = {stream->transfer.tile.column,
+                                            memory->first_row};
+  const uint32_t assigned =
+      resident_bytes[loom_xdna_array_physical_tile_index(family, tile)];
+  const uint64_t start = iree_host_align(assigned, 4) + used[tile.column];
+  const uint64_t length = (uint64_t)period * stream->transfer.length;
+  if (start + length <= memory->memory.local_capacity) {
+    stream->via_offset = (uint32_t)start;
+    used[tile.column] += (uint32_t)length;
+  }
 }
 
 // Two writes can share an issue group when the invocation proved exclusive
@@ -907,7 +941,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
                                                  (void**)&pipeline->actions));
   // Include all allocations in the tile, even buffers only used by
   // another worker on the same tile.
-  uint32_t resident_bytes[LOOM_AIE4_TILE_LIMIT];
+  uint32_t resident_bytes[LOOM_AIE4_TILE_LIMIT] = {0};
   const loom_pipeline_realization_inventory_t* inventory = &pipeline->inventory;
   for (iree_host_size_t i = 0; i < inventory->memory_count; ++i) {
     const loom_pipeline_resource_memory_t* memory = &inventory->memories[i];
@@ -945,6 +979,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
     // Distinct placements cannot share a record or observe each other's
     // publications. Reusing a tile starts a new, ordered group.
     uint64_t occupied = 0;
+    uint32_t retained[LOOM_AIE4_COLUMN_LIMIT] = {0};
     iree_host_size_t first = pipeline->count;
     for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
       loom_aie4_progress_t* cursor = &pipeline->workers[i];
@@ -969,9 +1004,17 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
            !loom_aie4_stream_group_fits(pipeline, first, cursor->streams))) {
         first = pipeline->count - 1;
         occupied = 0;
+        memset(retained, 0, sizeof(retained));
       }
       occupied |= bit;
       ++pipeline->actions[first].group_size;
+      for (loom_aie4_stream_t* stream = cursor->streams; stream;
+           stream = stream->next) {
+        if (stream->retain_input) {
+          loom_aie4_place_replay(pipeline->family, resident_bytes, retained,
+                                 stream);
+        }
+      }
     }
     if (before == remaining) {
       return loom_xdna_worker_reject(
@@ -1347,7 +1390,7 @@ static iree_status_t loom_aie4_emit_instruction(
   const loom_low_descriptor_t* descriptor = &set->descriptors[descriptor_index];
   const loom_low_descriptor_layout_t* fields =
       loom_low_descriptor_layout(set, descriptor);
-  loom_named_attr_t attributes[10 + 2 * LOOM_AIE4_SHIM_OUTER_AXES];
+  loom_named_attr_t attributes[11 + 2 * LOOM_AIE4_SHIM_OUTER_AXES];
   const iree_host_size_t count =
       value_count + (pattern ? pattern->field_count : 0);
   for (iree_host_size_t j = 0; j < count; ++j) {
@@ -1405,13 +1448,18 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
                              (uint64_t)stream->phase->byte_stride,
                              stream->capacity,
                              stream->storage->stride,
-                             stream->free_lock};
-  const uint16_t descriptor = loom_aie4_ingress(stream)
-                                  ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD
-                                  : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE;
-  return loom_aie4_emit_instruction(
-      builder, set, descriptor, loom_symbol_ref_null(), IREE_ARRAYSIZE(values),
-      values, transfer->pattern, transfer->location);
+                             stream->free_lock,
+                             stream->via_offset};
+  const bool replay = stream->via_offset != UINT32_MAX;
+  const uint16_t descriptor =
+      replay ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY
+             : (loom_aie4_ingress(stream)
+                    ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD
+                    : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE);
+  return loom_aie4_emit_instruction(builder, set, descriptor,
+                                    loom_symbol_ref_null(),
+                                    IREE_ARRAYSIZE(values) - !replay, values,
+                                    transfer->pattern, transfer->location);
 }
 
 static iree_status_t loom_aie4_entry(

@@ -310,3 +310,165 @@ pipeline.def<kernel> public retain @add_streams() run(%lhs: buffer, %rhs: buffer
 
 // ----
 CHECK: program.group 6
+
+// ====
+
+// RUN: emit source-low @retained target=amd.xdna.aie4:1x6 output=low
+
+// Periods of 128 and 256 panels fill the column's 3 MiB exactly when
+// packed. An unscoped input and one that arrives after SRAM is full stay
+// on the shim. The next program group can reuse the entire memory tile.
+pipeline.def<kernel> @consume(%row: index, %period: index) run(%input: buffer) {
+  %memory = pipeline.memory<workgroup>[0, %row] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8192 : offset
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %limit = index.constant 512 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(64) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x2x1024xi32>
+  %panels = channel.bind<fifo> %slots, %unit : view<1x2x1024xi32>, index -> channel<tile<2x1024xi32>>
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    %stride = index.constant 12288 : index
+    scf.for %i = [%begin to %limit step %unit] {
+      %panel = index.rem %i, %period : index
+      %position = index.mul %panel, %stride : index
+      %offset = index.cast %position : index to offset
+      %src = buffer.view %input[%offset] : buffer -> view<2x1024xi32, #encoding.layout.strided<strides=[1280, 1]>>
+      %w, %dst = channel.reserve %panels : channel<tile<2x1024xi32>> -> (write<tile<2x1024xi32>>, view<2x1024xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = high_temporal, direction = global_to_workgroup} : view<2x1024xi32, #encoding.layout.strided<strides=[1280, 1]>> to view<2x1024xi32> -> kernel.async.token
+      %reads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %reads {newer_groups = 0} : kernel.async.group
+      channel.publish %w : write<tile<2x1024xi32>>
+    }
+  }
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %limit step %unit] {
+      %r, %slot = channel.acquire %panels : channel<tile<2x1024xi32>> -> (read<tile<2x1024xi32>>, view<2x1024xi32>)
+      channel.release %r : read<tile<2x1024xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain @retained() run(%a: buffer, %b: buffer, %unknown: buffer) {
+  %x, %y = buffer.assume.noalias %a, %b : buffer, buffer
+  %first, %second, %third = buffer.assume.alignment %x, %y, %unknown {minimum_alignment = 4} : buffer, buffer, buffer
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  pipeline.compose @consume[%c2, %c128](%first) : [index, index](buffer)
+  pipeline.compose @consume[%c3, %c128](%third) : [index, index](buffer)
+  pipeline.compose @consume[%c4, %c256](%second) : [index, index](buffer)
+  pipeline.compose @consume[%c5, %c1](%first) : [index, index](buffer)
+  pipeline.compose @consume[%c2, %c1](%second) : [index, index](buffer)
+}
+
+// ----
+low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_1() asm {
+  %514 = mov.r 0
+  %515 = mov.r 512
+  %516 = mov.r 1
+  low.br ^_bb1(%514: reg<aie4.r>)
+^_bb1(%i: reg<aie4.r>):
+  %517 = cmp.slt %i, %515
+  low.cond_br %517, ^_bb2, ^_bb3 : reg<aie4.r>
+^_bb2:
+  %518 = mov.r -1
+  acq %518, 49
+  rel %516, 48
+  %520 = add.r %i, %516
+  low.br ^_bb1(%520: reg<aie4.r>)
+^_bb3:
+  return
+}
+
+low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_3() asm {
+  %522 = mov.r 0
+  %523 = mov.r 512
+  %524 = mov.r 1
+  low.br ^_bb1(%522: reg<aie4.r>)
+^_bb1(%i: reg<aie4.r>):
+  %525 = cmp.slt %i, %523
+  low.cond_br %525, ^_bb2, ^_bb3 : reg<aie4.r>
+^_bb2:
+  %526 = mov.r -1
+  acq %526, 49
+  rel %524, 48
+  %528 = add.r %i, %524
+  low.br ^_bb1(%528: reg<aie4.r>)
+^_bb3:
+  return
+}
+
+low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_5() asm {
+  %530 = mov.r 0
+  %531 = mov.r 512
+  %532 = mov.r 1
+  low.br ^_bb1(%530: reg<aie4.r>)
+^_bb1(%i: reg<aie4.r>):
+  %533 = cmp.slt %i, %531
+  low.cond_br %533, ^_bb2, ^_bb3 : reg<aie4.r>
+^_bb2:
+  %534 = mov.r -1
+  acq %534, 49
+  rel %532, 48
+  %536 = add.r %i, %532
+  low.br ^_bb1(%536: reg<aie4.r>)
+^_bb3:
+  return
+}
+
+low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_7() asm {
+  %538 = mov.r 0
+  %539 = mov.r 512
+  %540 = mov.r 1
+  low.br ^_bb1(%538: reg<aie4.r>)
+^_bb1(%i: reg<aie4.r>):
+  %541 = cmp.slt %i, %539
+  low.cond_br %541, ^_bb2, ^_bb3 : reg<aie4.r>
+^_bb2:
+  %542 = mov.r -1
+  acq %542, 49
+  rel %540, 48
+  %544 = add.r %i, %540
+  low.br ^_bb1(%544: reg<aie4.r>)
+^_bb3:
+  return
+}
+
+low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_9() asm {
+  %546 = mov.r 0
+  %547 = mov.r 512
+  %548 = mov.r 1
+  low.br ^_bb1(%546: reg<aie4.r>)
+^_bb1(%i: reg<aie4.r>):
+  %549 = cmp.slt %i, %547
+  low.cond_br %549, ^_bb2, ^_bb3 : reg<aie4.r>
+^_bb2:
+  %550 = mov.r -1
+  acq %550, 49
+  rel %548, 48
+  %552 = add.r %i, %548
+  low.br ^_bb1(%552: reg<aie4.r>)
+^_bb3:
+  return
+}
+
+low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_layout({binding_count = 3}) @retained() asm {
+  program.group 4
+  program.run @__pipeline_worker_1, 0, 2 {storage_bytes = 16384}
+  fifo.replay 0, 0, 0, 8192 {records = 512, period = 128, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 0, word_d0_wrap = 1024, word_d1_step = 1280}
+  program.run @__pipeline_worker_3, 0, 3 {storage_bytes = 8192}
+  fifo.load 2, 0, 0, 8192 {records = 512, period = 128, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, word_d0_wrap = 1024, word_d1_step = 1280}
+  program.run @__pipeline_worker_5, 0, 4 {storage_bytes = 8192}
+  fifo.replay 1, 0, 0, 8192 {records = 512, period = 256, binding_stride = 12288, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 1048576, word_d0_wrap = 1024, word_d1_step = 1280}
+  program.run @__pipeline_worker_7, 0, 5 {storage_bytes = 8192}
+  fifo.load 0, 0, 0, 8192 {records = 512, period = 512, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, word_d0_wrap = 1024, word_d1_step = 1280}
+  program.run @__pipeline_worker_9, 0, 2 {storage_bytes = 16384}
+  fifo.replay 1, 0, 8192, 8192 {records = 512, period = 512, binding_stride = 0, capacity = 1, tile_stride = 8192, free_lock = 0, via_offset = 0, word_d0_wrap = 1024, word_d1_step = 1280}
+  return
+}

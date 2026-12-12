@@ -903,6 +903,12 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            ", tile_stride = " + std::to_string(tile_stride) +
            ", binding_stride = " + std::to_string(step) + "}\n";
   };
+  const auto replay = [](uint32_t offset) {
+    return "fifo.replay 0, 0, 0, 16 {capacity = 1, free_lock = 0, "
+           "records = 8, period = 4, tile_stride = 16, binding_stride = 32, "
+           "via_offset = " +
+           std::to_string(offset) + "}\n";
+  };
   for (const auto& schedule : {
            load(0),                            // No worker.
            run + load(0) + load(1),            // Overlapping credit pairs.
@@ -915,6 +921,10 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + load(0, 2, 4, 2, 131056),     // Second slot hits private data.
            run + load(0, 2, 4, 2, 16, 1u << 24),
            run + load(0, 2, 4, 2, 16, 16, (UINT64_C(1) << 57) - 16),
+           run + replay(2),                     // Misaligned staging address.
+           run + replay(3 * 1024 * 1024 - 60),  // Last word outside SRAM.
+           "program.group 2\n" + run + replay(0) + "program.run @tile, 0, 3\n" +
+               replay(60),
        }) {
     SCOPED_TRACE(schedule);
     const std::string source =
