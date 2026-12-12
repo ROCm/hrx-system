@@ -55,6 +55,8 @@ typedef struct loom_aie4_dma_engine_t {
 // FIFO state is instead bounded by the engines on a single compute tile.
 enum {
   LOOM_AIE4_COLUMN_LIMIT = 3,
+  // The shim has a unit inner step and three programmable outer steps.
+  LOOM_AIE4_SHIM_OUTER_AXES = 3,
   LOOM_AIE4_SHIM_SENDERS = 4,
   LOOM_AIE4_SHIM_RECEIVERS = 2,
   LOOM_AIE4_CORE_SENDERS = 1,

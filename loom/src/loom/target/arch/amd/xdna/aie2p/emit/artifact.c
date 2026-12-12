@@ -473,8 +473,9 @@ static void loom_aie2p_xdna_build_binding_records(
   for (iree_host_size_t i = 0; i < plan->binding_plan_count; ++i) {
     const loom_aie2p_array_binding_plan_t* binding_plan =
         &plan->binding_plans[i];
-    const uint64_t minimum_byte_length = binding_plan->binding_byte_offset +
-                                         binding_plan->binding_span_byte_length;
+    const uint64_t minimum_byte_length =
+        binding_plan->transfer.byte_offset +
+        binding_plan->transfer.span_byte_length;
     const uint32_t binding_ordinal =
         plan->bindings[binding_plan->binding_index].ordinal;
     iree_xdna_elf_binding_record_t* record = &records[binding_ordinal];

@@ -18,13 +18,13 @@
 #include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/binding.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/channel_resources.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/local_memory.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/resident_plan.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/topology.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/array_descriptors.h"
 #include "loom/target/arch/amd/xdna/array/abi_layout.h"
+#include "loom/target/arch/amd/xdna/array/binding.h"
 #include "loom/target/arch/amd/xdna/array/route.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/util/fact_table.h"
@@ -1781,12 +1781,13 @@ static iree_status_t loom_aie2p_array_admit_binding_transfers(
           IREE_SV("the binding source must have exact extents and non-negative "
                   "dense or strided address geometry"));
     }
-    if (!loom_aie2p_array_resolve_binding_transfer(
+    if (!loom_xdna_array_resolve_binding_transfer(
             &geometry, loom_type_rank(binding_endpoint->message_type),
             builder->family, binding_endpoint->binding_byte_offset,
             binding_endpoint->binding_view_partitioned,
             binding_endpoint->partition_lane, channel->record_byte_length,
-            channel->record_count, shim_dma_facts, binding_plan, &reason)) {
+            channel->record_count, shim_dma_facts, &binding_plan->transfer,
+            &reason)) {
       return loom_aie2p_array_diagnose_binding_transfer(
           builder, channel_index, binding_endpoint, base_binding_endpoint,
           reason);

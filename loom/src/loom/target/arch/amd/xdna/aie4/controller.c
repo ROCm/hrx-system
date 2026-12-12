@@ -182,9 +182,24 @@ typedef struct loom_aie4_endpoint_t {
   uint32_t slot;
 } loom_aie4_endpoint_t;
 
+typedef struct loom_aie4_shim_task_t {
+  // Reach of the complete address period in bytes, including gaps.
+  uint64_t span;
+  // Number of records moved per shim descriptor execution.
+  uint32_t records_per_issue;
+  // Iterator wrap and step when each record needs a separate execution.
+  uint32_t iteration;
+  // D0 through D2 wrap counts. Zero disables the rest of the dimensions.
+  uint32_t wraps[LOOM_AIE4_SHIM_OUTER_AXES];
+  // D1 through D3 steps in words. D0 is implicitly consecutive.
+  uint32_t steps[LOOM_AIE4_SHIM_OUTER_AXES];
+} loom_aie4_shim_task_t;
+
 typedef struct loom_aie4_transfer_t {
   // Sender then receiver, in DMA direction order.
   loom_aie4_endpoint_t endpoints[2];
+  // Binding address generator shared by standalone and FIFO transfers.
+  loom_aie4_shim_task_t shim;
   // Index of the invocation argument connected to the shim.
   uint32_t binding;
   // Bytes left to move across one or more descriptors.
@@ -197,14 +212,6 @@ typedef struct loom_aie4_transfer_t {
 typedef struct loom_aie4_fifo_t {
   // Sender and receiver of one record, in DMA direction order.
   loom_aie4_transfer_t transfer;
-  // Bytes addressed by the entire shim task, including gaps.
-  uint64_t binding_span;
-  // Transferred words per shim descriptor execution.
-  uint32_t shim_words;
-  // Distance in words between noncontiguous rows in one execution.
-  uint32_t shim_row_step;
-  // Shim iteration wrap and stride for records wider than the row field.
-  uint32_t shim_iteration;
   // Compute iteration wrap and stride for the local slots.
   uint32_t tile_iteration;
   // Additional descriptor executions per sender and receiver task.
@@ -300,9 +307,10 @@ static void loom_aie4_circuits(loom_aie4_controller_t* job, bool enable) {
 
 // The task selector is relative to this engine's own descriptor bank.
 static void loom_aie4_descriptor(loom_aie4_controller_t* job,
-                                 const loom_aie4_endpoint_t* endpoint,
-                                 uint32_t binding, uint32_t length,
+                                 const loom_aie4_transfer_t* transfer,
+                                 uint32_t side, uint32_t length,
                                  const loom_aie4_fifo_t* fifo) {
+  const loom_aie4_endpoint_t* endpoint = &transfer->endpoints[side];
   const loom_xdna_array_family_t* family = job->routes.family;
   const loom_xdna_tile_facts_t* tile =
       loom_xdna_array_tile_facts(family, endpoint->tile);
@@ -315,24 +323,23 @@ static void loom_aie4_descriptor(loom_aie4_controller_t* job,
     case LOOM_XDNA_TILE_KIND_SHIM_NOC: {
       const uint32_t offset = job->data_size + 16;
       uint8_t* bd = loom_aie4_inline(job, destination, 9 * 4);
-      iree_unaligned_store_le_u32(bd + 8, fifo ? fifo->shim_words : words);
-      iree_unaligned_store_le_u32(bd + 12, 3u << 24);
-      if (fifo) {
-        if (fifo->shim_row_step) {
-          iree_unaligned_store_le_u32(bd + 16, words << 19);
-          iree_unaligned_store_le_u32(bd + 20, fifo->shim_row_step);
-        }
-        iree_unaligned_store_le_u32(bd + 28, fifo->shim_iteration);
-      }
-      const uint64_t span = fifo ? fifo->binding_span : length;
+      const loom_aie4_shim_task_t* shim = &transfer->shim;
+      iree_unaligned_store_le_u32(bd + 8, words * shim->records_per_issue);
+      iree_unaligned_store_le_u32(
+          bd + 12, (3u << 24) | (shim->wraps[1] << 12) | shim->wraps[2]);
+      iree_unaligned_store_le_u32(bd + 16, shim->wraps[0] << 19);
+      iree_unaligned_store_le_u32(bd + 20, shim->steps[0]);
+      iree_unaligned_store_le_u32(bd + 24, shim->steps[1]);
+      iree_unaligned_store_le_u32(bd + 28, shim->iteration);
+      iree_unaligned_store_le_u32(bd + 32, shim->steps[2] << 10);
       loom_aie4_program_t* program = job->program;
       program->relocations[program->relocation_count++] =
           (iree_xdna_elf_relocation_record_t){
-              .source_ordinal = binding,
+              .source_ordinal = transfer->binding,
               .byte_offset = offset,
               .kind = IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57,
               .addend = (int64_t)endpoint->offset,
-              .maximum_value = tile->dma.address_maximum - span,
+              .maximum_value = tile->dma.address_maximum - shim->span,
               .alignment = 4};
       break;
     }
@@ -410,11 +417,18 @@ static iree_status_t loom_aie4_issue_transfers(loom_aie4_controller_t* job,
     loom_aie4_transfer_t* transfer = transfers[t];
     const uint32_t length = iree_min(transfer->remaining, transfer->maximum);
     for (uint32_t i = 0; i < 2; ++i) {
-      loom_aie4_endpoint_t* endpoint = &transfer->endpoints[i];
-      loom_aie4_descriptor(job, endpoint, transfer->binding, length, NULL);
-      endpoint->offset += length;
+      loom_aie4_descriptor(job, transfer, i, length, NULL);
     }
     transfer->remaining -= length;
+    if (transfer->remaining) {
+      // A full compute SRAM transfer spills exactly the final word. All
+      // steps are positive, so that word ends the binding envelope.
+      const bool ingress = !transfer->endpoints[0].tile.row;
+      transfer->endpoints[ingress].offset += length;
+      transfer->endpoints[!ingress].offset += transfer->shim.span - 4;
+      transfer->shim =
+          (loom_aie4_shim_task_t){.span = 4, .records_per_issue = 1};
+    }
     // Arm the receiver before starting its sender.
     for (int i = 1; i >= 0; --i) {
       loom_aie4_task(job, &transfer->endpoints[i], 0);
@@ -439,10 +453,87 @@ static iree_status_t loom_aie4_reject(const loom_target_emit_request_t* request,
   return iree_diagnostic_emit(request->diagnostic_emitter, &error);
 }
 
+// One outer dimension extends an inner address walk by a wrap count and
+// a step in words. The length supplies the final, unwrapped count.
+static iree_string_view_t loom_aie4_plan_shim(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
+    uint32_t period, uint32_t stride, loom_aie4_shim_task_t* task) {
+  const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
+  const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
+  const loom_low_descriptor_layout_t* fields = loom_low_descriptor_layout(
+      set, &set->descriptors[loom_low_op_descriptor(op)]);
+  const uint32_t first =
+      fields->immediate_count - 2 * LOOM_AIE4_SHIM_OUTER_AXES;
+  const uint32_t count = (uint32_t)attributes.count - first;
+  if (count) {
+    // The verified dictionary has unique, sorted keys. The word pairs
+    // trail all required fields in both dictionary and declaration order.
+    // The last key therefore proves the entire prefix is present.
+    const loom_low_immediate_t* last =
+        &set->immediates[fields->immediate_start + attributes.count - 1];
+    if ((count & 1) ||
+        !iree_string_view_equal(
+            loom_string_table_get(
+                &module->strings,
+                attributes.entries[attributes.count - 1].name_id),
+            loom_low_descriptor_set_string(set, last->field_name_string_ref))) {
+      return IREE_SV(
+          "consecutive word dimension pairs starting with "
+          "word_d0_wrap and word_d1_step");
+    }
+  }
+  const uint32_t axes = count / 2;
+  uint32_t extent = length / 4;
+  uint32_t step = 1;
+  uint64_t last_word = 0;
+  *task = (loom_aie4_shim_task_t){.records_per_issue = stride ? period : 1};
+  for (uint32_t i = 0; i < axes; ++i) {
+    const uint32_t wrap = (uint32_t)attributes.entries[first + 2 * i].value.i64;
+    const uint32_t next_step =
+        (uint32_t)attributes.entries[first + 2 * i + 1].value.i64;
+    if (!wrap || wrap >= (1u << shim->wrap_bits) || !next_step ||
+        next_step >= (1u << shim->step_size_bits) || !extent || extent % wrap) {
+      return IREE_SV(
+          "complete word dimensions with nonzero shim wraps and steps");
+    }
+    task->wraps[i] = wrap;
+    task->steps[i] = next_step;
+    last_word += (uint64_t)(wrap - 1) * step;
+    extent /= wrap;
+    step = next_step;
+  }
+  const uint64_t record_span =
+      axes ? 4 * (last_word + (uint64_t)(extent - 1) * step + 1) : length;
+  task->span = record_span + (uint64_t)(period - 1) * stride;
+  if (external + task->span > shim->address_maximum) {
+    return IREE_SV("a complete address period in the shim address domain");
+  }
+  // Extend the last axis if the next record continues its progression.
+  // Otherwise consume one more dimension or advance between executions
+  // with the separate descriptor iterator. Local credits stay per record.
+  const uint32_t record_step = stride / 4;
+  if (task->records_per_issue > 1 && record_step != (uint64_t)extent * step) {
+    if (record_step >= (1u << shim->step_size_bits)) {
+      return IREE_SV("a representable shim record stride");
+    }
+    if (axes < LOOM_AIE4_SHIM_OUTER_AXES && extent < (1u << shim->wrap_bits)) {
+      task->wraps[axes] = extent;
+      task->steps[axes] = record_step;
+    } else if (period <= (1u << shim->iteration_bits)) {
+      task->iteration = ((period - 1) << 22) | record_step;
+      task->records_per_issue = 1;
+    } else {
+      return IREE_SV("a shim dimension or iterator for the binding period");
+    }
+  }
+  return iree_string_view_empty();
+}
+
 static iree_status_t loom_aie4_bind_transfer(
     loom_aie4_controller_t* job, bool ingress, uint32_t binding,
-    uint64_t external, uint64_t span, loom_xdna_tile_coordinate_t coordinate,
-    uint32_t local, loom_aie4_transfer_t* transfer) {
+    uint64_t external, loom_xdna_tile_coordinate_t coordinate, uint32_t local,
+    loom_aie4_transfer_t* transfer) {
   const loom_xdna_array_family_t* family = job->routes.family;
   loom_aie4_program_t* program = job->program;
   // An omitted ABI layout infers the minimal dense binding table. Holes
@@ -463,7 +554,7 @@ static iree_status_t loom_aie4_bind_transfer(
   argument->access |= ingress ? IREE_XDNA_ELF_BINDING_ACCESS_READ
                               : IREE_XDNA_ELF_BINDING_ACCESS_WRITE;
   argument->minimum_byte_length =
-      iree_max(argument->minimum_byte_length, external + span);
+      iree_max(argument->minimum_byte_length, external + transfer->shim.span);
   argument->minimum_alignment = 4;
   argument->maximum_byte_offset = UINT64_MAX;
   const loom_xdna_tile_coordinate_t shim = {coordinate.column, 0};
@@ -496,8 +587,7 @@ static iree_status_t loom_aie4_prepare_transfer(
   const uint32_t length = (uint32_t)FIELD(length);
 #undef FIELD
   if (binding >= job->binding_limit || column >= family->column_count || !row ||
-      row >= family->row_count || ((external | local | length) & 3) ||
-      external + length > UINT64_C(1) << 57) {
+      row >= family->row_count || ((external | local | length) & 3)) {
     return loom_aie4_reject(request, op,
                             IREE_SV("an admitted SRAM coordinate, declared "
                                     "binding and word-aligned DMA span"));
@@ -509,13 +599,22 @@ static iree_status_t loom_aie4_prepare_transfer(
   if ((uint64_t)local + length > tile->memory.local_capacity) {
     return loom_aie4_reject(request, op, IREE_SV("an in-bounds SRAM transfer"));
   }
+  const loom_xdna_dma_facts_t* shim =
+      &loom_xdna_array_tile_facts(
+           family, (loom_xdna_tile_coordinate_t){coordinate.column, 0})
+           ->dma;
+  const iree_string_view_t reason = loom_aie4_plan_shim(
+      request->module, op, shim, external, length, 1, 0, &transfer->shim);
+  if (!iree_string_view_is_empty(reason)) {
+    return loom_aie4_reject(request, op, reason);
+  }
   transfer->remaining = length;
   if (!length) {
     *out_valid = true;
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_aie4_bind_transfer(
-      job, ingress, binding, external, length, coordinate, local, transfer));
+  IREE_RETURN_IF_ERROR(loom_aie4_bind_transfer(job, ingress, binding, external,
+                                               coordinate, local, transfer));
   // A full compute tile exceeds one encoded length by a single word.
   transfer->maximum = tile->dma.maximum_encoded_transfer_length * 4;
   *out_valid = true;
@@ -647,13 +746,10 @@ static iree_status_t loom_aie4_prepare_fifo(
   }
   const uint64_t tile_end =
       local + (uint64_t)(capacity - 1) * tile_stride + length;
-  const uint64_t binding_span =
-      (uint64_t)(period - 1) * binding_stride + length;
   if (binding >= job->binding_limit || !length ||
       ((local | external | length | tile_stride | binding_stride) & 3u) ||
       length / 4 > tile->dma.maximum_encoded_transfer_length ||
-      (capacity > 1 && tile_stride < length) || tile_end > resident_capacity ||
-      external + binding_span > shim->address_maximum) {
+      (capacity > 1 && tile_stride < length) || tile_end > resident_capacity) {
     return loom_aie4_reject(request, op,
                             IREE_SV("word-aligned FIFO records in the declared "
                                     "binding and the worker's available SRAM"));
@@ -666,37 +762,21 @@ static iree_status_t loom_aie4_prepare_fifo(
   // the tile iterator. AIE4 encodes the step itself and the wrap minus one.
   *fifo = (loom_aie4_fifo_t){
       .transfer = {.remaining = length},
-      .binding_span = binding_span,
       .tile_iteration =
           capacity > 1 ? ((capacity - 1) << 17) | (tile_stride / 4) : 0,
       .free_lock = (uint8_t)free_lock,
       .capacity = (uint8_t)capacity};
-  uint32_t per_issue = binding_stride ? period : 1;
-  const uint32_t words = length / 4;
-  if (per_issue > 1 && binding_stride != length) {
-    const uint32_t step = binding_stride / 4;
-    if (step >= (1u << shim->step_size_bits)) {
-      return loom_aie4_reject(request, op,
-                              IREE_SV("a representable shim record stride"));
-    }
-    if (words < (1u << shim->wrap_bits)) {
-      fifo->shim_row_step = step;
-    } else if (period <= (1u << shim->iteration_bits)) {
-      fifo->shim_iteration = ((period - 1) << 22) | step;
-      per_issue = 1;
-    } else {
-      return loom_aie4_reject(
-          request, op, IREE_SV("a shim row or iterator for strided records"));
-    }
+  const iree_string_view_t reason =
+      loom_aie4_plan_shim(request->module, op, shim, external, length, period,
+                          binding_stride, &fifo->transfer.shim);
+  if (!iree_string_view_is_empty(reason)) {
+    return loom_aie4_reject(request, op, reason);
   }
-  // One shim task can move a whole period as a single dense or strided
-  // transfer. The local task always returns one credit per record.
-  fifo->shim_words = per_issue * words;
-  fifo->repeats[ingress ? 0 : 1] = (uint16_t)(records / per_issue - 1);
+  fifo->repeats[ingress ? 0 : 1] =
+      (uint16_t)(records / fifo->transfer.shim.records_per_issue - 1);
   fifo->repeats[ingress ? 1 : 0] = (uint16_t)(records - 1);
-  IREE_RETURN_IF_ERROR(loom_aie4_bind_transfer(job, ingress, binding, external,
-                                               binding_span, coordinate, local,
-                                               &fifo->transfer));
+  IREE_RETURN_IF_ERROR(loom_aie4_bind_transfer(
+      job, ingress, binding, external, coordinate, local, &fifo->transfer));
   if (!fifos->count) {
     loom_xdna_array_route_builder_reset(&job->routes);
     fifos->occupied[0] = fifos->occupied[1] = 0;
@@ -722,8 +802,7 @@ static void loom_aie4_start_fifos(loom_aie4_controller_t* job,
     loom_aie4_write(job, lock, fifo->capacity);
     loom_aie4_write(job, lock + AIE4_COMPUTE_LOCK_STRIDE, 0);
     for (int i = 0; i < 2; ++i) {
-      loom_aie4_descriptor(job, &transfer->endpoints[i], transfer->binding,
-                           transfer->remaining, fifo);
+      loom_aie4_descriptor(job, transfer, i, transfer->remaining, fifo);
     }
   }
   // Install all rings and arm every receiver before starting any sender.
