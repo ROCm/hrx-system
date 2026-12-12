@@ -21,7 +21,7 @@
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
-  _(RECIPE_FP8_REMAINDER, recipe_fp8_remainder, "math.recipe.fp8_remainder") \
+  _(RECIPE_REMAINDER_U32, recipe_remainder_u32, "math.recipe.remainder_u32") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")
 
@@ -93,10 +93,10 @@ static const loom_target_math_evaluation_t kWasmMathEvaluations[] = {
 static const loom_target_math_policy_direct_rule_t
     kWasmMathDirectRules[LOOM_TARGET_MATH_OP_COUNT] = {
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_WASM_MATH_DIRECT_RULE(
-            LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
-            LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER,
+            LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
+            LOOM_TARGET_MATH_RECIPE_REMAINDER_U32,
             LOOM_WASM_MATH_EVALUATION_NONE,
-            LOOM_WASM_MATH_CONSTRAINT_RECIPE_FP8_REMAINDER),
+            LOOM_WASM_MATH_CONSTRAINT_RECIPE_REMAINDER_U32),
 #define LOOM_WASM_MATH_LOGARITHM_RULE(op_)                  \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_WASM_MATH_DIRECT_RULE( \
       LOOM_WASM_NATIVE_FLOAT_TYPES,                         \

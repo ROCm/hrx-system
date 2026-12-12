@@ -28,7 +28,10 @@ loom_corpus_test(
         _PORTABLE_PROFILE,
     ],
     profile_sources = {
-        _PORTABLE_PROFILE.name: ["numeric/float/remainder_fp8.loom"],
+        _PORTABLE_PROFILE.name: [
+            "numeric/float/remainder_f16.loom",
+            "numeric/float/remainder_fp8.loom",
+        ],
         XDNA_HARDWARE_PROFILE.name: [
             "control/branch/convergence.loom",
             "control/loop/invariant_reads.loom",

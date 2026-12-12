@@ -383,19 +383,26 @@ static bool loom_aie4_match_vector_memory(
              loom_type_dim_static_size_at(type, 0));
 }
 
-// Four independent FP8 lanes fit in the scalar register file. For longer
-// vectors keep the inputs in X and feed the one R31 divider from a loop.
-static iree_status_t loom_aie4_legalize_fp8_remainder(
+// Four FP8 lanes fit with one division per lane. Binary16 carries a partial
+// remainder into a second division, so only two lanes fit unrolled. Longer
+// vectors keep their packed inputs in X and reuse the R31 divider in a loop.
+static iree_status_t loom_aie4_legalize_narrow_remainder(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
-  return loom_vector_legalize_bounded_lanes(4, context, op, out_result);
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_op_results(op)[0]);
+  const uint32_t max_unrolled_lanes =
+      loom_type_element_type(type) == LOOM_SCALAR_TYPE_F16 ? 2 : 4;
+  return loom_vector_legalize_bounded_lanes(max_unrolled_lanes, context, op,
+                                            out_result);
 }
 
 static const loom_target_legalizer_rule_t kCoreRules[] = {
     {.root_kind = LOOM_OP_VECTOR_REMF,
-     .first_operand_element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
-     .legalize = loom_aie4_legalize_fp8_remainder},
+     .first_operand_element_types =
+         LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
+     .legalize = loom_aie4_legalize_narrow_remainder},
     {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
      .root_kind = LOOM_OP_SCALAR_MULI,
      .first_operand_element_types = LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,

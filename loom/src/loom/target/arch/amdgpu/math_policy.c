@@ -76,7 +76,7 @@ static const loom_target_math_policy_feature_bits_t
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
-  _(RECIPE_FP8_REMAINDER, recipe_fp8_remainder, "math.recipe.fp8_remainder") \
+  _(RECIPE_REMAINDER_U32, recipe_remainder_u32, "math.recipe.remainder_u32") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
   _(ROOT_F32_OR_SCALAR_F64, root_f32_or_scalar_f64,                          \
@@ -259,8 +259,8 @@ static const loom_target_math_policy_rule_t
 #undef LOOM_AMDGPU_MATH_RULES
 
 #define LOOM_AMDGPU_MATH_DIRECT_RULES(_)                                       \
-  _(REMF, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT, NONE, FP8_REMAINDER, NONE, NONE,    \
-    RECIPE_FP8_REMAINDER, NONE)                                                \
+  _(REMF, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16, NONE,    \
+    REMAINDER_U32, NONE, NONE, RECIPE_REMAINDER_U32, NONE)                     \
   _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32, NONE, LOGISTIC_EXP2_F32, ARCP, NONE,  \
     RECIPE_LOGISTIC_EXP2_F32, NONE)                                            \
   _(SILUF, LOOM_SCALAR_TYPE_SET_F32, NONE, SILU_LOGISTIC_F32, NONE, NONE,      \

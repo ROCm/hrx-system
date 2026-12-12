@@ -418,7 +418,8 @@ bool loom_target_math_policy_prefers_fma(
   _(ERF_RATIONAL_F32, recipe_erf_rational_f32, "erf-rational-f32")             \
   _(GELU_ERF_F32, recipe_gelu_erf_f32, "gelu-erf-f32")                         \
   _(WIDEN_F32_ROUND, recipe_widen_f32_round, "widen-f32-round")                \
-  _(FP8_REMAINDER, recipe_fp8_remainder, "fp8-remainder")                      \
+  _(REMAINDER_U32, recipe_remainder_u32, "remainder-u32")                      \
+  _(REMAINDER_U64, recipe_remainder_u64, "remainder-u64")                      \
   _(FP8_QUOTIENT_F32, recipe_fp8_quotient_f32, "fp8-quotient-f32")             \
   _(FP8_FINITE_ARITHMETIC, recipe_fp8_finite_arithmetic,                       \
     "fp8-finite-arithmetic")                                                   \

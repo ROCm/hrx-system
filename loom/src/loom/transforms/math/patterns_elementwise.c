@@ -998,7 +998,8 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
       return loom_math_approximate_f32_build(
           source, LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS, out_value);
-    case LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER:
+    case LOOM_TARGET_MATH_RECIPE_REMAINDER_U32:
+    case LOOM_TARGET_MATH_RECIPE_REMAINDER_U64:
     case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
     case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
     case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
@@ -1015,9 +1016,11 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
 static iree_status_t loom_math_legalize_build_recipe(
     const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
     loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
-  if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER) {
-    return loom_math_build_fp8_remainder(&rewriter->builder, op,
-                                         &context->query, out_value);
+  if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_REMAINDER_U32 ||
+      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_REMAINDER_U64) {
+    return loom_math_build_narrow_remainder(
+        &rewriter->builder, op, &context->query, context->decision.recipe,
+        out_value);
   }
   if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND ||
       context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 ||
@@ -1067,7 +1070,8 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_SIN_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
-    case LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER:
+    case LOOM_TARGET_MATH_RECIPE_REMAINDER_U32:
+    case LOOM_TARGET_MATH_RECIPE_REMAINDER_U64:
     case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
     case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:

@@ -85,6 +85,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/float/exponent.loom",
     "numeric/float/reciprocal.loom",
     "numeric/float/remainder.loom",
+    "numeric/float/remainder_f16.loom",
     "numeric/float/remainder_fp8.loom",
     "numeric/float/error_functions.loom",
     "numeric/float/exponential.loom",
@@ -630,7 +631,6 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = {
     # OpFRem inherits inexact quotient arithmetic. Exact multiples may
     # produce a nonzero remainder even for ordinary finite inputs.
     "numeric/float/remainder.loom:@remainder_bf16_values": "EXPECT/002",
-    "numeric/float/remainder.loom:@remainder_f16_values": "EXPECT/002",
     "numeric/float/remainder.loom:@remainder_f32_values": "EXPECT/002",
     "numeric/float/remainder.loom:@remainder_f64_values": "EXPECT/002",
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_fma_values": "TARGET/003",
