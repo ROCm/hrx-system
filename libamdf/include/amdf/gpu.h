@@ -82,6 +82,10 @@ typedef struct amdf_gpu_event_t amdf_gpu_event_t;
 #define AMDF_STRUCTURE_TYPE_GPU_QUEUE_EXECUTION_RESOURCE_SELECTION \
   ((amdf_structure_type_t)0x0002000cu)
 
+/// An `amdf_gpu_wddm_kernel_queue_info_t` output extension.
+#define AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO \
+  ((amdf_structure_type_t)0x0002000du)
+
 /// Features available on a live device under its instance's lifetime policy.
 typedef uint64_t amdf_gpu_device_features_t;
 enum amdf_gpu_device_feature_bits_e {
@@ -798,6 +802,66 @@ typedef struct amdf_gpu_kernel_command_t {
 
 /// Default pending capacity for kernel-mediated GPU queues.
 #define AMDF_GPU_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT 4096u
+
+/// Adapter-wide compute-preemption boundary reported by WDDM.
+///
+/// Except for UNKNOWN, increasing values represent successively finer
+/// preemption boundaries.
+typedef uint32_t amdf_gpu_wddm_compute_preemption_granularity_t;
+enum amdf_gpu_wddm_compute_preemption_granularity_e {
+  /// The adapter capability was unavailable or not recognized.
+  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN = 0,
+  /// The adapter does not report compute preemption support.
+  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_NONE = 1,
+  /// Compute work can be preempted between WDDM DMA buffers.
+  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_DMA_BUFFER = 2,
+  /// Compute work can be preempted between dispatches.
+  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_DISPATCH = 3,
+  /// Compute work can be preempted between thread groups.
+  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP = 4,
+  /// Compute work can be preempted between threads.
+  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD = 5,
+  /// Compute work can be preempted at a shader-instruction boundary.
+  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_SHADER = 6,
+};
+
+/// Native scheduling properties established for a WDDM/DXG kernel queue.
+typedef uint32_t amdf_gpu_wddm_kernel_queue_flags_t;
+enum amdf_gpu_wddm_kernel_queue_flag_bits_e {
+  /// The queue publishes through a native hardware-queue object.
+  AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING = 1u << 0,
+  /// Native queue records enable firmware-managed graphics state shadowing.
+  AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING = 1u << 1,
+};
+
+/// Immutable WDDM/DXG scheduling facts for one kernel-mediated GPU queue.
+///
+/// This optional output extension of `amdf_kernel_queue_info_t` is supported
+/// by native Windows WDDM and Linux DXG queues. The adapter capability is
+/// captured before queue execution begins; querying this record performs no
+/// native operation and remains safe after terminal queue failure.
+typedef struct amdf_gpu_wddm_kernel_queue_info_t {
+  /// Must be `AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO`.
+  amdf_structure_type_t type;
+  /// Must be at least `sizeof(amdf_gpu_wddm_kernel_queue_info_t)`.
+  uint32_t structure_size;
+  /// Reserved for future output extensions.
+  void* next;
+  /// Result of the adapter compute-preemption capability query.
+  ///
+  /// Success makes `compute_preemption_granularity` available. Linux DXG and
+  /// adapters without this WDDM capability report API-domain UNSUPPORTED;
+  /// native query failures retain their original status domain and code.
+  amdf_status_t compute_preemption_status;
+  /// Adapter-wide compute-preemption boundary, or UNKNOWN on query failure.
+  amdf_gpu_wddm_compute_preemption_granularity_t compute_preemption_granularity;
+  /// Native scheduler identifier encoded into the queue's context record.
+  uint32_t scheduler_id;
+  /// D3DKMT engine node selected when the queue context was created.
+  uint32_t node_ordinal;
+  /// `AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_*` properties established at creation.
+  amdf_gpu_wddm_kernel_queue_flags_t flags;
+} amdf_gpu_wddm_kernel_queue_info_t;
 
 /// Parameters used to acquire one kernel-mediated GPU queue.
 typedef struct amdf_gpu_kernel_queue_create_info_t {

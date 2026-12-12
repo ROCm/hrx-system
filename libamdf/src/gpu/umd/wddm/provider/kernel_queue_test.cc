@@ -35,6 +35,7 @@ constexpr D3DKMT_HANDLE kDevice = 0x10;
 constexpr D3DKMT_HANDLE kContext = 0x20;
 constexpr D3DKMT_HANDLE kQueue = 0x30;
 constexpr D3DKMT_HANDLE kFence = 0x40;
+constexpr D3DKMT_HANDLE kAdapter = 0x50;
 
 struct FakeNativeState {
   // Procedure table injected into the provider adapter.
@@ -48,6 +49,11 @@ struct FakeNativeState {
   };
   // Whether private records enable firmware state shadowing.
   uint32_t supports_firmware_state_shadowing = 0;
+  // Compute-preemption capability returned by the adapter query.
+  D3DKMDT_COMPUTE_PREEMPTION_GRANULARITY compute_preemption =
+      D3DKMDT_COMPUTE_PREEMPTION_THREAD_GROUP_BOUNDARY;
+  // Native result selected for the adapter preemption query.
+  NTSTATUS preemption_query_status = STATUS_SUCCESS;
   // Native result selected for context construction.
   NTSTATUS create_context_status = STATUS_SUCCESS;
   // Native result selected for queue construction.
@@ -94,11 +100,14 @@ struct FakeNativeState {
   size_t invalid_alignment_count = 0;
   // Number of contract violations observed by native dependencies.
   uint32_t dependency_failure_count = 0;
+  // Number of adapter preemption capability queries.
+  uint32_t preemption_query_count = 0;
 };
 
 FakeNativeState* current_state = nullptr;
 
 NTSTATUS APIENTRY FakeCreateContext(D3DKMT_CREATECONTEXTVIRTUAL* create);
+NTSTATUS APIENTRY FakeQueryAdapterInfo(const D3DKMT_QUERYADAPTERINFO* query);
 NTSTATUS APIENTRY FakeCreateHardwareQueue(D3DKMT_CREATEHWQUEUE* create);
 NTSTATUS APIENTRY
 FakeDestroyHardwareQueue(const D3DKMT_DESTROYHWQUEUE* destroy);
@@ -171,6 +180,7 @@ void AMDF_CALL Free(void* user_data, void* allocation) {
 
 void InitializeAdapter(amdf_dxg_provider_gpu_adapter_t* adapter,
                        FakeNativeState* state) {
+  state->kmt.query_adapter_info = FakeQueryAdapterInfo;
   state->kmt.create_context_virtual = FakeCreateContext;
   state->kmt.destroy_context = FakeDestroyContext;
   state->kmt.create_synchronization_object = FakeCreateSynchronizationObject;
@@ -187,6 +197,7 @@ void InitializeAdapter(amdf_dxg_provider_gpu_adapter_t* adapter,
       state->supports_firmware_state_shadowing;
   adapter->pm4_queue_profile = state->profile;
   adapter->sdma_queue_profile = state->profile;
+  amdf::wddm_provider::QueryGpuComputePreemption(adapter, kAdapter);
 }
 
 amdf_dxg_provider_gpu_kernel_queue_create_info_t MakeCreateInfo(
@@ -208,6 +219,22 @@ bool Check(bool condition, const char* expression, int line) {
 
 #define AMDF_EXPECT(expression) \
   passed &= Check(static_cast<bool>(expression), #expression, __LINE__)
+
+NTSTATUS APIENTRY FakeQueryAdapterInfo(const D3DKMT_QUERYADAPTERINFO* query) {
+  ++current_state->preemption_query_count;
+  ExpectDependency(query->hAdapter == kAdapter);
+  ExpectDependency(query->Type == KMTQAITYPE_WDDM_1_2_CAPS);
+  ExpectDependency(query->pPrivateDriverData != nullptr);
+  ExpectDependency(query->PrivateDriverDataSize ==
+                   sizeof(D3DKMT_WDDM_1_2_CAPS));
+  if (current_state->preemption_query_status == STATUS_SUCCESS) {
+    auto* capabilities =
+        static_cast<D3DKMT_WDDM_1_2_CAPS*>(query->pPrivateDriverData);
+    capabilities->PreemptionCaps.ComputePreemptionGranularity =
+        current_state->compute_preemption;
+  }
+  return current_state->preemption_query_status;
+}
 
 NTSTATUS APIENTRY FakeCreateContext(D3DKMT_CREATECONTEXTVIRTUAL* create) {
   ++current_state->context_create_count;
@@ -330,6 +357,84 @@ FakeSubmitCommandToHardwareQueue(const D3DKMT_SUBMITCOMMANDTOHWQUEUE* submit) {
   return current_state->submit_status;
 }
 
+bool ComputePreemptionQueryRetainsEveryOutcome() {
+  bool passed = true;
+  struct GranularityCase {
+    D3DKMDT_COMPUTE_PREEMPTION_GRANULARITY native;
+    amdf_gpu_wddm_compute_preemption_granularity_t expected;
+  };
+  const GranularityCase cases[] = {
+      {D3DKMDT_COMPUTE_PREEMPTION_NONE,
+       AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_NONE},
+      {D3DKMDT_COMPUTE_PREEMPTION_DMA_BUFFER_BOUNDARY,
+       AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_DMA_BUFFER},
+      {D3DKMDT_COMPUTE_PREEMPTION_DISPATCH_BOUNDARY,
+       AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_DISPATCH},
+      {D3DKMDT_COMPUTE_PREEMPTION_THREAD_GROUP_BOUNDARY,
+       AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP},
+      {D3DKMDT_COMPUTE_PREEMPTION_THREAD_BOUNDARY,
+       AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD},
+      {D3DKMDT_COMPUTE_PREEMPTION_SHADER_BOUNDARY,
+       AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_SHADER},
+  };
+  for (const GranularityCase& test : cases) {
+    FakeNativeState state;
+    state.compute_preemption = test.native;
+    current_state = &state;
+    amdf_dxg_provider_gpu_adapter_t adapter;
+    InitializeAdapter(&adapter, &state);
+    AMDF_EXPECT(adapter.compute_preemption_status == AMDF_STATUS_OK);
+    AMDF_EXPECT(adapter.compute_preemption_granularity == test.expected);
+    AMDF_EXPECT(state.preemption_query_count == 1);
+    AMDF_EXPECT(state.dependency_failure_count == 0);
+  }
+
+  {
+    FakeNativeState state;
+    state.compute_preemption =
+        static_cast<D3DKMDT_COMPUTE_PREEMPTION_GRANULARITY>(600);
+    current_state = &state;
+    amdf_dxg_provider_gpu_adapter_t adapter;
+    InitializeAdapter(&adapter, &state);
+    AMDF_EXPECT(adapter.compute_preemption_status ==
+                amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+    AMDF_EXPECT(adapter.compute_preemption_granularity ==
+                AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN);
+  }
+  const NTSTATUS unsupported_statuses[] = {
+      STATUS_OBJECT_NAME_NOT_FOUND,
+      STATUS_REVISION_MISMATCH,
+      STATUS_NOT_SUPPORTED,
+  };
+  for (NTSTATUS unsupported_status : unsupported_statuses) {
+    FakeNativeState state;
+    state.preemption_query_status = unsupported_status;
+    current_state = &state;
+    amdf_dxg_provider_gpu_adapter_t adapter;
+    InitializeAdapter(&adapter, &state);
+    AMDF_EXPECT(adapter.compute_preemption_status ==
+                amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+    AMDF_EXPECT(adapter.compute_preemption_granularity ==
+                AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN);
+    AMDF_EXPECT(state.preemption_query_count == 1);
+    AMDF_EXPECT(state.dependency_failure_count == 0);
+  }
+  {
+    FakeNativeState state;
+    state.preemption_query_status = STATUS_NO_MEMORY;
+    current_state = &state;
+    amdf_dxg_provider_gpu_adapter_t adapter;
+    InitializeAdapter(&adapter, &state);
+    AMDF_EXPECT(adapter.compute_preemption_status ==
+                amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS,
+                                 static_cast<uint32_t>(STATUS_NO_MEMORY)));
+    AMDF_EXPECT(adapter.compute_preemption_granularity ==
+                AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN);
+  }
+  current_state = nullptr;
+  return passed;
+}
+
 bool UnsupportedProfileHasNoOwnershipEffects() {
   bool passed = true;
   FakeNativeState state;
@@ -445,7 +550,7 @@ bool HardwareQueueUsesSharedRecordsAndConsumesEveryResult() {
   bool passed = true;
   for (uint32_t failure_stage = 0; failure_stage < 3; ++failure_stage) {
     FakeNativeState state;
-    state.supports_firmware_state_shadowing = 1;
+    state.supports_firmware_state_shadowing = failure_stage != 0;
     current_state = &state;
     amdf_dxg_provider_gpu_adapter_t adapter;
     InitializeAdapter(&adapter, &state);
@@ -464,6 +569,17 @@ bool HardwareQueueUsesSharedRecordsAndConsumesEveryResult() {
     AMDF_EXPECT(info.progress_fence_handle == kFence);
     AMDF_EXPECT(info.progress_fence_pointer == &state.progress);
     AMDF_EXPECT(info.progress_fence_device_address == 0x1000);
+    AMDF_EXPECT(info.wddm.compute_preemption_status == AMDF_STATUS_OK);
+    AMDF_EXPECT(info.wddm.compute_preemption_granularity ==
+                AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP);
+    AMDF_EXPECT(info.wddm.scheduler_id == 5);
+    AMDF_EXPECT(info.wddm.node_ordinal == 0);
+    const amdf_gpu_wddm_kernel_queue_flags_t expected_flags =
+        AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING |
+        (state.supports_firmware_state_shadowing
+             ? AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING
+             : 0);
+    AMDF_EXPECT(info.wddm.flags == expected_flags);
     AMDF_EXPECT(state.allocation_count == 1);
     AMDF_EXPECT(state.live_allocation_count == 1);
     AMDF_EXPECT(adapter.live_queue_count.load() == 1);
@@ -503,6 +619,7 @@ bool SoftwareSubmissionSeparatesAcceptanceFromSignal() {
   bool passed = true;
   for (uint32_t failure_stage = 0; failure_stage < 3; ++failure_stage) {
     FakeNativeState state;
+    state.supports_firmware_state_shadowing = failure_stage != 0;
     state.profile = {
         .scheduler_id = 7,
         .node_ordinal = 1,
@@ -530,6 +647,13 @@ bool SoftwareSubmissionSeparatesAcceptanceFromSignal() {
     AMDF_EXPECT(info.queue_handle == 0 && info.context_handle == kContext);
     AMDF_EXPECT(info.progress_fence_handle == kFence);
     AMDF_EXPECT(info.progress_fence_pointer == &state.progress);
+    AMDF_EXPECT(info.wddm.scheduler_id == 7);
+    AMDF_EXPECT(info.wddm.node_ordinal == 1);
+    const amdf_gpu_wddm_kernel_queue_flags_t expected_flags =
+        state.supports_firmware_state_shadowing
+            ? AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING
+            : 0;
+    AMDF_EXPECT(info.wddm.flags == expected_flags);
     AMDF_EXPECT(state.queue_create_count == 0);
     AMDF_EXPECT(state.fence_create_count == 1);
     AMDF_EXPECT(state.allocation_count == 1);
@@ -638,6 +762,8 @@ int main() {
     bool (*run)();
   };
   const TestCase cases[] = {
+      {"ComputePreemptionQueryRetainsEveryOutcome",
+       ComputePreemptionQueryRetainsEveryOutcome},
       {"UnsupportedProfileHasNoOwnershipEffects",
        UnsupportedProfileHasNoOwnershipEffects},
       {"HostAllocationFailureLeavesNoNativeOwnership",

@@ -615,6 +615,7 @@ iree_runtime_cc_library(
     target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
     visibility = ["//runtime/src/iree/hal/driver/amd/gpu:__subpackages__"],
     deps = [
+        ":context",
         "//libamdf:headers",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",

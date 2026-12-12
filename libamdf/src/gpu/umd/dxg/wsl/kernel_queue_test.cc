@@ -263,6 +263,15 @@ TEST_F(WslDxgKernelQueueTest,
   EXPECT_EQ(info.progress_fence_device_address, 0x9000u);
   EXPECT_EQ(info.context_handle, 0x101u);
   EXPECT_EQ(info.queue_handle, 0x201u);
+  EXPECT_EQ(info.wddm.compute_preemption_status,
+            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(info.wddm.compute_preemption_granularity,
+            AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN);
+  EXPECT_EQ(info.wddm.scheduler_id, 7u);
+  EXPECT_EQ(info.wddm.node_ordinal, 3u);
+  EXPECT_EQ(info.wddm.flags,
+            AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING |
+                AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING);
   EXPECT_EQ(adapter_.live_queue_count.load(), 1u);
 
   uint32_t close_status = 0xFFFFFFFFu;
@@ -305,6 +314,10 @@ TEST_F(WslDxgKernelQueueTest,
   EXPECT_EQ(operations_, (std::vector<uint32_t>{0x04, 0x10}));
   EXPECT_EQ(info.queue_handle, 0u);
   EXPECT_EQ(info.progress_fence_handle, 0x301u);
+  EXPECT_EQ(info.wddm.scheduler_id, 9u);
+  EXPECT_EQ(info.wddm.node_ordinal, 4u);
+  EXPECT_EQ(info.wddm.flags,
+            AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING);
 
   operations_.clear();
   operation_status_[0x32] = kNativeFailure;

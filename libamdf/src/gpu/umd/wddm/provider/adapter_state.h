@@ -28,13 +28,30 @@ struct amdf_dxg_provider_gpu_adapter_t {
   amdf_dxg_private_queue_profile_t pm4_queue_profile = {};
   // Qualified immutable-stream SDMA scheduler.
   amdf_dxg_private_queue_profile_t sdma_queue_profile = {};
+  // Result retained from the adapter-wide WDDM preemption query.
+  amdf_status_t compute_preemption_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  // Semantic WDDM compute-preemption boundary, or UNKNOWN when unavailable.
+  amdf_gpu_wddm_compute_preemption_granularity_t
+      compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN;
   // Number of live queues borrowing this adapter.
   std::atomic<uint32_t> live_queue_count = 0;
 
+  // Provider placement construction is infallible.
+  amdf_dxg_provider_gpu_adapter_t() noexcept = default;
   ~amdf_dxg_provider_gpu_adapter_t();
 };
 
 namespace amdf::wddm_provider {
+
+// Returns whether a native adapter query rejected an optional query contract.
+bool IsUnsupportedAdapterQueryStatus(uint32_t status) noexcept;
+
+// Queries and retains the optional adapter-wide WDDM compute-preemption
+// capability. Failure is diagnostic state and never rejects a usable adapter.
+void QueryGpuComputePreemption(amdf_dxg_provider_gpu_adapter_t* adapter,
+                               uint32_t adapter_handle) noexcept;
 
 // Selects the immutable scheduler profile for one command family.
 const amdf_dxg_private_queue_profile_t* SelectGpuKernelQueueProfile(

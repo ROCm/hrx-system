@@ -94,9 +94,15 @@ TEST(DxgEndpointPropertiesTest, MappingOrderingRequiresHardwareQueueHandle) {
     EXPECT_NE(properties.queue_families[0].kernel_queue_capabilities &
                   AMDF_KERNEL_QUEUE_CAPABILITY_VIRTUAL_MEMORY,
               0u);
+    EXPECT_NE(properties.queue_families[0].kernel_queue_capabilities &
+                  AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION,
+              0u);
     EXPECT_EQ((properties.queue_families[1].kernel_queue_capabilities &
                AMDF_KERNEL_QUEUE_CAPABILITY_VIRTUAL_MEMORY) != 0,
               hardware != 0);
+    EXPECT_NE(properties.queue_families[1].kernel_queue_capabilities &
+                  AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION,
+              0u);
   }
 }
 

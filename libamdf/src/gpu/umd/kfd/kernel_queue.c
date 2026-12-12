@@ -39,6 +39,14 @@ amdf_status_t amdf_gpu_umd_kernel_queue_create(
   return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
 }
 
+amdf_status_t amdf_gpu_umd_kernel_queue_query_wddm_info(
+    const amdf_gpu_umd_kernel_queue_t* queue,
+    amdf_gpu_wddm_kernel_queue_info_t* out_info) {
+  (void)queue;
+  (void)out_info;
+  return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+}
+
 amdf_status_t amdf_gpu_umd_kernel_queue_submit(
     amdf_gpu_umd_kernel_queue_t* queue, uint64_t command_buffer_address,
     uint64_t command_buffer_byte_length, uint64_t submission) {

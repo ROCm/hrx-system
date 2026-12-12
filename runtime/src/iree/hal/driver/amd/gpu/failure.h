@@ -15,6 +15,9 @@
 extern "C" {
 #endif
 
+typedef struct iree_hal_amd_gpu_execution_failure_observation_t
+    iree_hal_amd_gpu_execution_failure_observation_t;
+
 // Cold terminal phases used by the native cleanup owner and its independent
 // existing-worker monitor. Native removal has no cancellable deadline; expiry
 // reports retained ownership without certifying that native access stopped.
@@ -71,12 +74,13 @@ bool iree_hal_amd_gpu_failure_begin(iree_hal_amd_gpu_failure_t* failure,
                                     iree_time_t now);
 
 // Reports the first execution failure at its device-terminal observation
-// boundary. The observing physical endpoint is exact; the coordinator receives
-// no originating endpoint, queue, or dispatch coordinate and leaves them
-// unknown.
-void iree_hal_amd_gpu_failure_report(const iree_hal_amd_gpu_failure_t* failure,
-                                     amdf_status_t status,
-                                     const char* operation);
+// boundary. The observing physical endpoint is exact. An optional exact queue
+// observation remains explicitly observational and does not classify any
+// listed work as the failure origin.
+void iree_hal_amd_gpu_failure_report(
+    const iree_hal_amd_gpu_failure_t* failure, amdf_status_t status,
+    const char* operation,
+    const iree_hal_amd_gpu_execution_failure_observation_t* observation);
 
 // Updates cached diagnostics before a native call or software ownership join.
 // Ordinals below 256 are compute queues. UINT32_MAX - 1 denotes the transfer

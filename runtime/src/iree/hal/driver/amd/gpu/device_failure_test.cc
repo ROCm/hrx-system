@@ -13,6 +13,7 @@
 #include <semaphore>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "iree/async/proactor_platform.h"
 #include "iree/hal/device.h"
@@ -80,6 +81,12 @@ class DeviceFailureTest : public ::testing::Test {
                 self->execution_export_ordinal_ = event->source.export_ordinal;
                 self->execution_message_.assign(payload->message.data,
                                                 payload->message.size);
+                if (event->implementation_payload.data_length) {
+                  self->execution_implementation_payload_.assign(
+                      event->implementation_payload.data,
+                      event->implementation_payload.data +
+                          event->implementation_payload.data_length);
+                }
               }
             },
         .user_data = this,
@@ -198,7 +205,9 @@ class DeviceFailureTest : public ::testing::Test {
     iree_async_proactor_release(proactor_);
   }
 
-  void Start(uint32_t timeout_ms = 30000, bool notify_failure = true) {
+  void Start(uint32_t timeout_ms = 30000, bool notify_failure = true,
+             const iree_hal_amd_gpu_execution_failure_observation_t*
+                 observation = nullptr) {
     for (uint32_t i = 0; i < queues_.size(); ++i) {
       std::array<iree_hal_buffer_ref_t, 3> refs;
       for (uint32_t j = 0; j < refs.size(); ++j) {
@@ -246,8 +255,8 @@ class DeviceFailureTest : public ::testing::Test {
         &context_, completion_sources_.size(), completion_sources_.data(), 0,
         {}, iree_allocator_system(), &completion_));
     if (notify_failure) {
-      iree_hal_amd_gpu_context_fail_execution(&context_, native_error_,
-                                              "native completion");
+      iree_hal_amd_gpu_context_fail_execution_observed(
+          &context_, native_error_, "native completion", observation);
     }
   }
 
@@ -350,6 +359,8 @@ class DeviceFailureTest : public ::testing::Test {
   uint32_t execution_export_ordinal_ = 0;
   // Message copied from the first execution-failure report.
   std::string execution_message_;
+  // Backend-native bytes copied from the first execution-failure report.
+  std::vector<uint8_t> execution_implementation_payload_;
 };
 
 TEST_F(DeviceFailureTest, ReportsObservingEndpointWithoutOriginGuess) {
@@ -374,6 +385,28 @@ TEST_F(DeviceFailureTest, ReportsObservingEndpointWithoutOriginGuess) {
                 "originating endpoint, queue, and dispatch are not identified "
                 "at this terminal boundary"),
             std::string::npos);
+  EXPECT_TRUE(execution_implementation_payload_.empty());
+}
+
+TEST_F(DeviceFailureTest, PreservesExactTerminalObservation) {
+  const std::array<uint8_t, 4> implementation_payload = {1, 3, 5, 7};
+  const iree_hal_amd_gpu_execution_failure_observation_t observation = {
+      .queue_ordinal = 5,
+      .details =
+          IREE_SV("published work is context, not an identified reset cause"),
+      .implementation_payload = iree_make_const_byte_span(
+          implementation_payload.data(), implementation_payload.size()),
+  };
+  Start(30000, true, &observation);
+  Join();
+  EXPECT_EQ(execution_reports_.load(), 1u);
+  EXPECT_EQ(execution_queue_ordinal_, 5u);
+  EXPECT_NE(execution_message_.find(
+                "published work is context, not an identified reset cause"),
+            std::string::npos);
+  EXPECT_EQ(execution_implementation_payload_,
+            std::vector<uint8_t>(implementation_payload.begin(),
+                                 implementation_payload.end()));
 }
 
 TEST_F(DeviceFailureTest, StopsAllQueuesBeforeReleasingAnyCapture) {

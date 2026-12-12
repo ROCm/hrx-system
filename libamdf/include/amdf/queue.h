@@ -188,6 +188,8 @@ enum amdf_kernel_queue_capability_bits_e {
   AMDF_KERNEL_QUEUE_CAPABILITY_EXTERNAL_SYNCHRONIZATION = UINT64_C(1) << 2,
   /// Queue info can supply a cacheable native progress observation.
   AMDF_KERNEL_QUEUE_CAPABILITY_PROGRESS_OBSERVATION = UINT64_C(1) << 3,
+  /// A native event can be armed for device loss while the queue is idle.
+  AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION = UINT64_C(1) << 4,
 };
 
 /// Format identity of an optional queue metadata sidecar.
@@ -280,6 +282,13 @@ typedef struct amdf_queue_family_placement_info_t {
 
 /// An infinite timeout accepted by operations that explicitly wait.
 #define AMDF_TIMEOUT_INFINITE UINT64_MAX
+
+/// Reserved kernel-queue notification value selecting device loss.
+///
+/// Queues advertising `AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION`
+/// accept this value in `kernel_queue_request_notification`. It is not a
+/// submission identity and cannot be passed to queue waits.
+#define AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST UINT64_MAX
 
 /// Lifecycle state shared by native user and kernel queues.
 typedef uint32_t amdf_queue_state_t;
@@ -441,7 +450,8 @@ typedef struct amdf_kernel_queue_info_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_kernel_queue_info_t)`.
   uint32_t structure_size;
-  /// Optional amdf_kernel_queue_progress_observation_t output when advertised.
+  /// Optional single output extension supported by the queue implementation.
+  /// The core progress observation and engine-specific headers define records.
   void* next;
   /// Identity of the materialized device owning this queue.
   amdf_device_id_t device_id;

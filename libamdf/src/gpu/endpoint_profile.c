@@ -51,7 +51,8 @@ static bool amdf_gpu_queue_family_properties_validate(
   const amdf_kernel_queue_capabilities_t known_kernel_capabilities =
       AMDF_KERNEL_QUEUE_CAPABILITY_VECTOR_SUBMIT |
       AMDF_KERNEL_QUEUE_CAPABILITY_VIRTUAL_MEMORY |
-      AMDF_KERNEL_QUEUE_CAPABILITY_EXTERNAL_SYNCHRONIZATION;
+      AMDF_KERNEL_QUEUE_CAPABILITY_EXTERNAL_SYNCHRONIZATION |
+      AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION;
   const amdf_cache_operations_t known_cache_operations =
       AMDF_CACHE_OPERATIONS_RELEASE_TO_SYSTEM |
       AMDF_CACHE_OPERATIONS_ACQUIRE_FROM_SYSTEM;

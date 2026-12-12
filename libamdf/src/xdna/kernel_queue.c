@@ -207,7 +207,15 @@ static amdf_status_t amdf_xdna_kernel_queue_destroy_native(
   return status;
 }
 
+static amdf_status_t amdf_xdna_kernel_queue_query_info_extension(
+    amdf_kernel_queue_t* base_queue, amdf_output_structure_t* out_extension) {
+  (void)base_queue;
+  (void)out_extension;
+  return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+}
+
 static const amdf_kernel_queue_vtable_t amdf_xdna_kernel_queue_vtable = {
+    .query_info_extension = amdf_xdna_kernel_queue_query_info_extension,
     .query_status = amdf_xdna_kernel_queue_query_status,
     .refresh_status = amdf_xdna_kernel_queue_refresh_status,
     .request_notification = amdf_xdna_kernel_queue_request_notification,

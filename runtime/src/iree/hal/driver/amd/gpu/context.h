@@ -19,6 +19,18 @@
 extern "C" {
 #endif  // __cplusplus
 
+// Optional attribution captured by the exact native execution observer. The
+// failure coordinator and event sink borrow every field synchronously; no
+// terminal owner retains this record or its referenced storage.
+typedef struct iree_hal_amd_gpu_execution_failure_observation_t {
+  // Exact observing HAL queue ordinal, or UINT32_MAX when unavailable.
+  uint32_t queue_ordinal;
+  // Human-readable observation details, excluding endpoint and native status.
+  iree_string_view_t details;
+  // Typed backend payload for advanced sinks.
+  iree_const_byte_span_t implementation_payload;
+} iree_hal_amd_gpu_execution_failure_observation_t;
+
 // Cold native ownership dominated by one HAL GPU device. Queues, executable
 // storage and memory backends borrow these resources; they never activate a
 // second native device. The HAL owner joins its workers and removes all native
@@ -77,8 +89,9 @@ typedef struct iree_hal_amd_gpu_context_t {
   // release joins workers and callback tails before clearing these borrows.
   struct {
     // Records the first execution fault and interrupts native observation.
-    void (*notify)(void* user_data, amdf_status_t status,
-                   const char* operation);
+    void (*notify)(
+        void* user_data, amdf_status_t status, const char* operation,
+        const iree_hal_amd_gpu_execution_failure_observation_t* observation);
     // Completion worker joins native access and failed captures before exit.
     void (*join)(void* user_data, amdf_status_t status);
     // Wakes a terminal ownership join; false keeps ordinary native wake logic.
@@ -110,6 +123,14 @@ typedef struct iree_hal_amd_gpu_context_t {
 void iree_hal_amd_gpu_context_fail_execution(
     const iree_hal_amd_gpu_context_t* context, amdf_status_t status,
     const char* operation);
+
+// Reports a native execution failure with facts captured by the exact
+// observer. The observation and all referenced storage are borrowed only until
+// this call returns. Generic failure sites use fail_execution above.
+void iree_hal_amd_gpu_context_fail_execution_observed(
+    const iree_hal_amd_gpu_context_t* context, amdf_status_t status,
+    const char* operation,
+    const iree_hal_amd_gpu_execution_failure_observation_t* observation);
 
 // Routes a closed queue's final host/callback wake to terminal coordination.
 // False means no execution failure is active and the caller still signals the

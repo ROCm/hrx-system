@@ -200,6 +200,20 @@ amdf_dxg_provider_result_t CreateNativeQueue(
       profile->uses_hardware_scheduling
           ? create_queue.HwQueueProgressFenceGPUVirtualAddress
           : create_fence.Info.MonitoredFence.FenceValueGPUVirtualAddress;
+  info.wddm.type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO;
+  info.wddm.structure_size = sizeof(info.wddm);
+  info.wddm.compute_preemption_status = adapter->compute_preemption_status;
+  info.wddm.compute_preemption_granularity =
+      adapter->compute_preemption_granularity;
+  info.wddm.scheduler_id = profile->scheduler_id;
+  info.wddm.node_ordinal = profile->node_ordinal;
+  info.wddm.flags =
+      (profile->uses_hardware_scheduling
+           ? AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING
+           : 0) |
+      (adapter->private_info.supports_firmware_state_shadowing
+           ? AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING
+           : 0);
 
   adapter->live_queue_count.fetch_add(1, std::memory_order_release);
   *out_info = info;

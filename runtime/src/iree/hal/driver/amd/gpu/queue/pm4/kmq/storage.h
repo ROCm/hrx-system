@@ -37,11 +37,17 @@ typedef struct iree_hal_amd_gpu_pm4_kmq_storage_t {
   uint64_t address;
   // Optional native progress word borrowed until the observer joins.
   const iree_atomic_int64_t* progress;
+  // A one-shot native device-loss wake is armed against the progress word.
+  bool device_loss_notification_armed;
   // Native points indexed by publication slot. Zero denotes a logical
   // operation with no command or device-written retirement record.
   uint64_t* points;
   // Power-of-two point-array capacity minus one.
   uint32_t capacity_mask;
+  // Result of the cold optional WDDM queue-information query.
+  amdf_status_t wddm_info_status;
+  // Immutable WDDM queue facts when wddm_info_status is successful.
+  amdf_gpu_wddm_kernel_queue_info_t wddm_info;
   // Sticky failed native inactivation or queue removal.
   amdf_status_t removal_status;
   // Native execution has stopped without consuming this library queue owner.
@@ -62,8 +68,9 @@ typedef struct iree_hal_amd_gpu_pm4_kmq_storage_t {
     // Borrowed generation's byte cursor before preparing the pending piece.
     uint64_t bytes;
   } rollback;
-  // Last accepted native point, owned by the publisher until joined cleanup.
-  uint64_t last_submission;
+  // Last accepted native point. The publisher updates it after native
+  // acceptance; terminal observation and joined cleanup may read it.
+  iree_atomic_int64_t last_submission;
   // Point armed by the single completion observer, or zero before any arm.
   // Wake enrollment never invalidates the publisher's command/cursor state.
   iree_alignas(iree_hardware_destructive_interference_size) uint64_t
@@ -97,15 +104,24 @@ amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_submit(
     iree_hal_amd_gpu_pm4_kmq_storage_t* storage, uint64_t position);
 
 // Refreshes checked native retirement once, preserving terminal native errors.
-// Completion readiness in PM4 memory never substitutes for this native join.
+// out_retired_available distinguishes a returned terminal snapshot from a
+// failure of the query operation itself. Completion readiness in PM4 memory
+// never substitutes for this native join.
 amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_refresh(
-    iree_hal_amd_gpu_pm4_kmq_storage_t* storage, uint64_t* out_retired);
+    iree_hal_amd_gpu_pm4_kmq_storage_t* storage, uint64_t* out_retired,
+    bool* out_retired_available);
 
 // Arms the oldest unchecked native point on the device's shared wake. GPU
 // KERNEL notifications are fence notifications, independent of PM4 markers.
 // Repeated observations of the same pending point do not add native waiters.
 amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_arm(
     iree_hal_amd_gpu_pm4_kmq_storage_t* storage, uint64_t submission);
+
+// True only when the cold device-loss arm has observed its terminal native
+// fence sentinel. This cacheable load neither refreshes status nor infers
+// retirement.
+bool iree_hal_amd_gpu_pm4_kmq_storage_device_loss_notified(
+    const iree_hal_amd_gpu_pm4_kmq_storage_t* storage);
 
 // Stops native execution while command backing and the library queue stay
 // owned. The caller exclusively owns publication and has joined observers.

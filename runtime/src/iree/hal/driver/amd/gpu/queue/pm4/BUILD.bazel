@@ -530,11 +530,13 @@ iree_runtime_cc_library(
         "lifecycle.c",
         "publication.c",
         "queue.c",
+        "terminal_observation.c",
     ],
     hdrs = [
         "publication.h",
         "queue.h",
         "state.h",
+        "terminal_observation.h",
     ],
     target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
     deps = [

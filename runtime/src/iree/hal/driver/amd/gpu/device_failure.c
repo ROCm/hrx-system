@@ -8,9 +8,9 @@
 
 #include "iree/hal/driver/amd/status.h"
 
-static void iree_hal_amd_gpu_device_failure_notify(void* user_data,
-                                                   amdf_status_t status,
-                                                   const char* operation) {
+static void iree_hal_amd_gpu_device_failure_notify(
+    void* user_data, amdf_status_t status, const char* operation,
+    const iree_hal_amd_gpu_execution_failure_observation_t* observation) {
   iree_hal_amd_gpu_device_failure_t* failure = user_data;
   iree_slim_mutex_lock(&failure->mutex);
   const bool first = iree_hal_amd_gpu_failure_begin(&failure->state, status,
@@ -29,7 +29,8 @@ static void iree_hal_amd_gpu_device_failure_notify(void* user_data,
     return;
   }
   // Independent reporting is armed before any native wake or stop can block.
-  iree_hal_amd_gpu_failure_report(&failure->state, status, operation);
+  iree_hal_amd_gpu_failure_report(&failure->state, status, operation,
+                                  observation);
   const amdf_status_t wake_status =
       iree_hal_amd_gpu_completion_request_stop(failure->completion);
   if (!amdf_status_is_ok(wake_status)) {

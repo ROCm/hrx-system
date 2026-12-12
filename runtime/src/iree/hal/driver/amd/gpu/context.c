@@ -194,9 +194,31 @@ void iree_hal_amd_gpu_context_report(const iree_hal_amd_gpu_context_t* context,
 void iree_hal_amd_gpu_context_fail_execution(
     const iree_hal_amd_gpu_context_t* context, amdf_status_t status,
     const char* operation) {
+  iree_hal_amd_gpu_context_fail_execution_observed(context, status, operation,
+                                                   NULL);
+}
+
+void iree_hal_amd_gpu_context_fail_execution_observed(
+    const iree_hal_amd_gpu_context_t* context, amdf_status_t status,
+    const char* operation,
+    const iree_hal_amd_gpu_execution_failure_observation_t* observation) {
   if (context->execution_failure.notify) {
     context->execution_failure.notify(context->execution_failure.user_data,
-                                      status, operation);
+                                      status, operation, observation);
+  } else if (observation) {
+    iree_hal_device_event_source_t source =
+        iree_hal_device_event_source_default();
+    source.driver_id = IREE_SV("amd");
+    source.queue_ordinal = observation->queue_ordinal;
+    char message[4096];
+    const int detail_length =
+        (int)iree_min(observation->details.size, (iree_host_size_t)INT32_MAX);
+    iree_snprintf(message, sizeof(message),
+                  "GPU execution failure observed by %s; %.*s", operation,
+                  detail_length, observation->details.data);
+    iree_hal_amd_report_failure_event(context->event_sink, &source, status,
+                                      iree_make_cstring_view(message),
+                                      observation->implementation_payload);
   } else {
     iree_hal_amd_gpu_context_report(context, status, operation);
   }

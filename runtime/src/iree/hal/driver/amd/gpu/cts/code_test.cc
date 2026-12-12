@@ -305,9 +305,11 @@ class CodeTest : public iree::hal::amd::gpu::cts::GpuNativeTest,
   void Wait() {
     if (kernel_) {
       IREE_ASSERT_OK(IREE_HAL_AMD_STATUS_FROM_AMDF(
-          context_->api->kernel_queue_wait(kernel_->queue,
-                                           kernel_->last_submission,
-                                           AMDF_TIMEOUT_INFINITE, 0),
+          context_->api->kernel_queue_wait(
+              kernel_->queue,
+              (uint64_t)iree_atomic_load(&kernel_->last_submission,
+                                         iree_memory_order_acquire),
+              AMDF_TIMEOUT_INFINITE, 0),
           "join KERNEL replaced code dispatch"));
     }
     while (iree_atomic_load(completion_, iree_memory_order_acquire) != 0) {

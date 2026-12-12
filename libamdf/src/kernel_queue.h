@@ -14,6 +14,10 @@ extern "C" {
 #endif  // __cplusplus
 
 typedef struct amdf_kernel_queue_vtable_t {
+  // Copies one implementation-specific immutable queue-info extension. The
+  // caller has validated the base record but not the extension.
+  amdf_status_t (*query_info_extension)(amdf_kernel_queue_t* queue,
+                                        amdf_output_structure_t* out_extension);
   // Reads established retirement and cached terminal state without mutation,
   // native queries, locks, allocation or system calls.
   amdf_status_t (*query_status)(amdf_kernel_queue_t* queue,
@@ -23,8 +27,9 @@ typedef struct amdf_kernel_queue_vtable_t {
   // the snapshot's cached terminal failure.
   amdf_status_t (*refresh_status)(amdf_kernel_queue_t* queue,
                                   amdf_kernel_queue_status_t* out_status);
-  // Requests one wake into a validated, supported caller-owned event. No
-  // descriptor is retained and no result consumption occurs here.
+  // Requests one accepted-point or device-loss wake into a validated,
+  // supported caller-owned event. No descriptor is retained and no result
+  // consumption occurs here.
   amdf_status_t (*request_notification)(amdf_kernel_queue_t* queue,
                                         uint64_t submission,
                                         const amdf_native_event_t* event);
