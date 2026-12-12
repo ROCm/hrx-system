@@ -24,7 +24,7 @@ from loom.target.arch.amdgpu.contracts.bfloat import bfloat_narrow_rules
 from loom.target.arch.amdgpu.contracts.exponent import (
     EXPONENT_DESCRIPTOR_KEYS,
     exponent_rules,
-    scaled_f32_unary_rule,
+    scaled_log2_f32_rule,
 )
 from loom.target.arch.amdgpu.contracts.materializers import (
     ADDRESS_SGPR_MATERIALIZER,
@@ -4795,13 +4795,10 @@ def _rules() -> tuple[ContractCase, ...]:
                 "amdgpu.v_log_f32",
                 extra_guards=(Guard.value_not_subnormal("input"),),
             ),
-            scaled_f32_unary_rule(
+            scaled_log2_f32_rule(
                 _DESCRIPTOR_SET,
                 vector.vector_log2f,
                 _VEC_F32_STATIC,
-                native="v_log_f32",
-                restore="v_add_f32.lit",
-                correction_bits=0xC1C00000,
             ),
             _unary_rule(vector.vector_sinturnsf, _VEC_F32_STATIC, "amdgpu.v_sin_f32"),
             _unary_rule(vector.vector_costurnsf, _VEC_F32_STATIC, "amdgpu.v_cos_f32"),
@@ -5126,13 +5123,10 @@ def _rules() -> tuple[ContractCase, ...]:
                 "amdgpu.v_log_f32",
                 extra_guards=(Guard.value_not_subnormal("input"),),
             ),
-            scaled_f32_unary_rule(
+            scaled_log2_f32_rule(
                 _DESCRIPTOR_SET,
                 scalar_math.scalar_log2f,
                 _F32,
-                native="v_log_f32",
-                restore="v_add_f32.lit",
-                correction_bits=0xC1C00000,
             ),
             _unary_rule(scalar_math.scalar_sinturnsf, _F32, "amdgpu.v_sin_f32"),
             _unary_rule(scalar_math.scalar_costurnsf, _F32, "amdgpu.v_cos_f32"),

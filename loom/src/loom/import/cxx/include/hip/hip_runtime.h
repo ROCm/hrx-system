@@ -51,12 +51,14 @@ LOOMCXX_HIP_UNARY(log10f, log10f)
 LOOMCXX_HIP_UNARY(log1pf, log1pf)
 LOOMCXX_HIP_UNARY(tanhf, tanhf)
 LOOMCXX_HIP_UNARY(sqrtf, sqrtf)
-LOOMCXX_HIP_UNARY(rsqrtf, rsqrtf)
 LOOMCXX_HIP_UNARY(sinf, sinf)
 LOOMCXX_HIP_UNARY(cosf, cosf)
 LOOMCXX_HIP_UNARY(fabsf, absf)
 LOOMCXX_HIP_UNARY(erff, erff)
 #undef LOOMCXX_HIP_UNARY
+
+extern "C" float rsqrtf(float value);
+extern "C" double rsqrt(double value);
 
 [[loom::device, loom::inline]] static inline float fmaxf(float lhs, float rhs) {
   return loom::scalar::maxnumf(lhs, rhs);

@@ -23,6 +23,7 @@
 #include "loom/import/cxx/source/error.h"
 #include "loom/import/cxx/source/locations.h"
 #include "loom/import/cxx/symbol/names.h"
+#include "loom/ir/context.h"
 #include "loom/ir/module.h"
 
 namespace loom::cxx_import {
@@ -40,6 +41,15 @@ const cxx::Attribute* operation_attribute(const cxx::AttributeMap* attributes) {
     }
   }
   return nullptr;
+}
+
+const loom_cxx_scalar_binding_t* find_scalar_binding(
+    const loom_context_t* context, const cxx::Attribute& attribute) {
+  loom_op_kind_t kind;
+  return loom_context_lookup_op_by_name(
+             context, view(attribute.arguments[0]->name()), &kind)
+             ? loom_cxx_scalar_binding_for_op(kind)
+             : nullptr;
 }
 
 std::span<const loom_value_id_t> flatten(
@@ -161,8 +171,7 @@ void Intrinsics::declaration(cxx::FunctionSymbol* function,
   }
   if (function->isTemplatePattern()) {
     TemplateBinding binding{selected, {}};
-    if (auto* scalar = loom_cxx_scalar_binding_find(
-            view(selected->arguments[0]->name()))) {
+    if (auto* scalar = find_scalar_binding(module_->context, *selected)) {
       binding.operation = resolve_scalar_operation(scalar, *selected, owner);
     } else if (auto arithmetic = VectorArithmeticIntrinsic::admit(
                    unit_, diagnostics_, *selected, owner)) {
@@ -311,8 +320,7 @@ Intrinsics::Binding Intrinsics::resolve(cxx::FunctionSymbol* function,
                                              function, attribute, owner)) {
     return *object;
   }
-  if (auto* scalar =
-          loom_cxx_scalar_binding_find(view(attribute.arguments[0]->name()))) {
+  if (auto* scalar = find_scalar_binding(module_->context, attribute)) {
     return resolve_scalar(resolve_scalar_operation(scalar, attribute, owner),
                           signature, owner);
   }
@@ -531,8 +539,8 @@ Intrinsics::Binding* Intrinsics::bind_math(cxx::FunctionSymbol* function,
   Binding binding =
       operation->result_form == MathResultForm::Scalar
           ? Binding(resolve_scalar(
-                {loom_cxx_scalar_binding_find(view(operation->scalar))},
-                signature, owner))
+                {loom_cxx_scalar_binding_for_op(operation->scalar)}, signature,
+                owner))
           : Binding(MathOutputIntrinsic::resolve(operation->result_form, types_,
                                                  signature, owner));
   return &bindings_.try_emplace(function->canonical(), std::move(binding))

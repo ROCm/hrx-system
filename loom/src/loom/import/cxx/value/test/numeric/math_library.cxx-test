@@ -281,3 +281,68 @@ func.def public @magnitude(%value: i32) -> (i32) {
   %2 = scalar.absi %value : i32
   func.return %2 : i32
 }
+
+// ====
+// The HIP header and explicit device declarations name the same C functions.
+#include <hip/hip_runtime.h>
+extern "C" double rsqrt(double value);
+double device_root(double x) { return rsqrt(x); }
+[[loom::fastmath("afn")]] float approximate_root(float x) { return rsqrtf(x); }
+
+// ----
+func.def public @device_root(%x: f64) -> (f64) {
+  %2 = scalar.rsqrtf %x : f64
+  func.return %2 : f64
+}
+
+func.def public @approximate_root(%x: f32) -> (f32) {
+  %5 = scalar.rsqrtf<afn> %x : f32
+  func.return %5 : f32
+}
+
+// ====
+// INPUT: cxx std=c23
+float rsqrtf(const float);
+double rsqrt(double);
+float device_root(float x) { return rsqrtf(x); }
+[[loom::fastmath("afn")]] double approximate_root(double x) { return rsqrt(x); }
+
+// ----
+func.def public source_signature(#func.abi.c.signature<arguments = [0], results = [0], types = [#func.abi.c.type<floating, byte_length = 4, byte_alignment = 4, component_count = 1, format = f32>]>) @device_root(%x: f32) -> (f32) {
+  %2 = scalar.rsqrtf %x : f32
+  func.return %2 : f32
+}
+
+func.def public source_signature(#func.abi.c.signature<arguments = [0], results = [0], types = [#func.abi.c.type<floating, byte_length = 8, byte_alignment = 8, component_count = 1, format = f64>]>) @approximate_root(%x: f64) -> (f64) {
+  %5 = scalar.rsqrtf<afn> %x : f64
+  func.return %5 : f64
+}
+
+// ====
+// A source-defined body and differently typed C declarations retain their ABI.
+extern "C" float rsqrtf(float x) { return x + 1.0f; }
+extern "C" double rsqrt(float x);
+extern "C" double rsqrtl(double x);
+double custom(float x) { return rsqrtf(x) + rsqrt(x) + rsqrtl(x); }
+
+// ----
+func.def public source_signature(#func.abi.c.signature<arguments = [0], results = [0], types = [#func.abi.c.type<floating, byte_length = 4, byte_alignment = 4, component_count = 1, format = f32>]>) @rsqrtf(%x: f32) -> (f32) {
+  %2 = scalar.constant 1.0 : f32
+  %3 = scalar.addf %x, %2 : f32
+  func.return %3 : f32
+}
+
+func.def public @custom(%x: f32) -> (f64) {
+  %6 = func.call pure @rsqrtf(%x) : (f32) -> (f32)
+  %7 = scalar.extf %6 : f32 to f64
+  %8 = func.call @rsqrt(%x) : (f32) -> (f64)
+  %9 = scalar.addf %7, %8 : f64
+  %10 = scalar.extf %x : f32 to f64
+  %11 = func.call @rsqrtl(%10) : (f64) -> (f64)
+  %12 = scalar.addf %9, %11 : f64
+  func.return %12 : f64
+}
+
+func.decl source_signature(#func.abi.c.signature<arguments = [0], results = [1], types = [#func.abi.c.type<floating, byte_length = 4, byte_alignment = 4, component_count = 1, format = f32>, #func.abi.c.type<floating, byte_length = 8, byte_alignment = 8, component_count = 1, format = f64>]>) @rsqrt(%13: f32) -> (f64)
+
+func.decl source_signature(#func.abi.c.signature<arguments = [0], results = [0], types = [#func.abi.c.type<floating, byte_length = 8, byte_alignment = 8, component_count = 1, format = f64>]>) @rsqrtl(%15: f64) -> (f64)

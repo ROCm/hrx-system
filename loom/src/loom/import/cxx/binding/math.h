@@ -25,13 +25,21 @@ enum class MathResultForm : uint8_t {
   SineAndCosine,
 };
 
+// Standard declarations take their prototypes from the frontend builtin
+// catalog. Device unary functions take and return the precision selected by the
+// suffix.
+enum class MathPrototype : uint8_t { Builtin, DeviceUnary };
+
 // Source signature and result convention selected at declaration admission.
 struct MathOperation {
   template <size_t N>
-  constexpr MathOperation(const char (&name)[N], const char* scalar,
-                          MathResultForm result_form = MathResultForm::Scalar)
+  constexpr MathOperation(const char (&name)[N],
+                          loom_op_kind_t scalar = LOOM_OP_KIND_UNKNOWN,
+                          MathResultForm result_form = MathResultForm::Scalar,
+                          MathPrototype prototype = MathPrototype::Builtin)
       : scalar(scalar),
         result_form(result_form),
+        prototype(prototype),
         name_length_(N - 1),
         name_(name) {
     static_assert(N - 1 <= UINT8_MAX);
@@ -39,10 +47,12 @@ struct MathOperation {
 
   constexpr std::string_view name() const { return {name_, name_length_}; }
 
-  // Canonical projection for a scalar return, or null for other contracts.
-  const char* scalar;
+  // Canonical projection for a scalar return, or LOOM_OP_KIND_UNKNOWN.
+  loom_op_kind_t scalar;
   // Placement of the results in the source language.
   MathResultForm result_form;
+  // Signature source for unannotated C declarations.
+  MathPrototype prototype;
 
  private:
   // Length of the spelling in bytes, retained for declaration lookup.

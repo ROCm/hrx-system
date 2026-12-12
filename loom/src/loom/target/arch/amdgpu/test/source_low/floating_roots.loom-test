@@ -1,7 +1,7 @@
 // RUN: emit source-low target=amdgpu:gfx1201 output=low
 
-// Finite and zero-sign permissions do not exclude subnormal inputs.
-// Only approximate-function permission allows the native range restriction.
+// An arbitrary positive normal can still need a one-ULP rounding correction.
+// Explicit AFN admits the hardware estimate.
 func.def @single_roots(%input: f32) -> (f32, f32) {
   %preserved = scalar.sqrtf<nnan|ninf|nsz> %input : f32
   %approximate = scalar.sqrtf<afn> %input : f32
@@ -15,8 +15,19 @@ low.func.def target<amdgpu.rdna4.core> abi(hal_kernel) @single_roots(%input: reg
   %10 = v_mul_f32_lit %input, 1266679808
   %11 = v_cndmask_b32 %input, %10, %9
   %12 = v_sqrt_f32 %11
-  %13 = v_mul_f32_lit %12, 964689920
-  %preserved = v_cndmask_b32 %12, %13, %9
+  %13 = v_add_u32_lit %12, 4294967295
+  %14 = v_add_u32_src0_inline %12, 1
+  %15 = v_xor_b32_lit %11, 2147483648
+  %16 = v_fma_f32 %13, %12, %15
+  %17 = v_fma_f32 %14, %12, %15
+  %18 = s_mov_b32 960
+  %19 = s_mov_b32 60
+  %20 = v_cmp_class_f32 %16, %18
+  %21 = v_cmp_class_f32 %17, %19
+  %22 = v_cndmask_b32 %12, %13, %20
+  %23 = v_cndmask_b32 %22, %14, %21
+  %24 = v_mul_f32_lit %23, 964689920
+  %preserved = v_cndmask_b32 %23, %24, %9
   %approximate = v_sqrt_f32 %input
   return %preserved, %approximate
 }
@@ -24,43 +35,49 @@ low.func.def target<amdgpu.rdna4.core> abi(hal_kernel) @single_roots(%input: reg
 // ====
 
 // Each source lane carries its own scale predicate across the native root.
-func.def @vector_roots(%input: vector<2x2xf32>) -> (vector<2x2xf32>) {
-  %root = vector.sqrtf %input : vector<2x2xf32>
-  func.return %root : vector<2x2xf32>
+func.def @vector_roots(%input: vector<1x2xf32>) -> (vector<1x2xf32>) {
+  %root = vector.sqrtf %input : vector<1x2xf32>
+  func.return %root : vector<1x2xf32>
 }
 
 // ----
-low.func.def target<amdgpu.rdna4.core> abi(hal_kernel) @vector_roots(%input: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>) asm {
+low.func.def target<amdgpu.rdna4.core> abi(hal_kernel) @vector_roots(%input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
   %5 = s_mov_b32 144
-  %6 = slice %input[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %6 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %7 = v_cmp_class_f32 %6, %5
-  %8 = slice %input[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %8 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %9 = v_cmp_class_f32 %8, %5
-  %10 = slice %input[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %11 = v_cmp_class_f32 %10, %5
-  %12 = slice %input[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %13 = v_cmp_class_f32 %12, %5
-  %16 = v_mul_f32_lit %6, 1266679808
-  %18 = v_mul_f32_lit %8, 1266679808
-  %20 = v_mul_f32_lit %10, 1266679808
-  %22 = v_mul_f32_lit %12, 1266679808
-  %27 = v_cndmask_b32 %6, %16, %7
-  %31 = v_cndmask_b32 %8, %18, %9
-  %35 = v_cndmask_b32 %10, %20, %11
-  %39 = v_cndmask_b32 %12, %22, %13
-  %42 = v_sqrt_f32 %27
-  %44 = v_sqrt_f32 %31
-  %46 = v_sqrt_f32 %35
-  %48 = v_sqrt_f32 %39
-  %51 = v_mul_f32_lit %42, 964689920
-  %53 = v_mul_f32_lit %44, 964689920
-  %55 = v_mul_f32_lit %46, 964689920
-  %57 = v_mul_f32_lit %48, 964689920
-  %62 = v_cndmask_b32 %42, %51, %7
-  %66 = v_cndmask_b32 %44, %53, %9
-  %70 = v_cndmask_b32 %46, %55, %11
-  %74 = v_cndmask_b32 %48, %57, %13
-  %root = concat(%62, %66, %70, %74) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %12 = v_mul_f32_lit %6, 1266679808
+  %14 = v_mul_f32_lit %8, 1266679808
+  %19 = v_cndmask_b32 %6, %12, %7
+  %23 = v_cndmask_b32 %8, %14, %9
+  %26 = v_sqrt_f32 %19
+  %28 = v_sqrt_f32 %23
+  %31 = v_add_u32_lit %26, 4294967295
+  %33 = v_add_u32_lit %28, 4294967295
+  %36 = v_add_u32_src0_inline %26, 1
+  %38 = v_add_u32_src0_inline %28, 1
+  %41 = v_xor_b32_lit %19, 2147483648
+  %43 = v_xor_b32_lit %23, 2147483648
+  %48 = v_fma_f32 %31, %26, %41
+  %52 = v_fma_f32 %33, %28, %43
+  %57 = v_fma_f32 %36, %26, %41
+  %61 = v_fma_f32 %38, %28, %43
+  %63 = s_mov_b32 960
+  %64 = s_mov_b32 60
+  %66 = v_cmp_class_f32 %48, %63
+  %68 = v_cmp_class_f32 %52, %63
+  %71 = v_cmp_class_f32 %57, %64
+  %73 = v_cmp_class_f32 %61, %64
+  %78 = v_cndmask_b32 %26, %31, %66
+  %82 = v_cndmask_b32 %28, %33, %68
+  %87 = v_cndmask_b32 %78, %36, %71
+  %91 = v_cndmask_b32 %82, %38, %73
+  %94 = v_mul_f32_lit %87, 964689920
+  %96 = v_mul_f32_lit %91, 964689920
+  %101 = v_cndmask_b32 %87, %94, %7
+  %105 = v_cndmask_b32 %91, %96, %9
+  %root = concat(%101, %105) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %root
 }
 
@@ -83,14 +100,43 @@ low.func.def target<amdgpu.rdna4.core> abi(hal_kernel) @widened_roots(%half: reg
   %half_wide = v_cvt_f32_f16 %half
   %brain_wide = v_lshlrev_b32_src0_16_low16 %brain
   %integer_wide = v_cvt_f32_i32 %integer
-  %half_root = v_sqrt_f32 %half_wide
-  %22 = s_mov_b32 144
-  %23 = v_cmp_class_f32 %brain_wide, %22
-  %24 = v_mul_f32_lit %brain_wide, 1266679808
-  %25 = v_cndmask_b32 %brain_wide, %24, %23
-  %26 = v_sqrt_f32 %25
-  %27 = v_mul_f32_lit %26, 964689920
-  %brain_root = v_cndmask_b32 %26, %27, %23
-  %integer_root = v_sqrt_f32 %integer_wide
+  %21 = v_sqrt_f32 %half_wide
+  %22 = v_add_u32_lit %21, 4294967295
+  %23 = v_add_u32_src0_inline %21, 1
+  %24 = v_xor_b32_lit %half_wide, 2147483648
+  %25 = v_fma_f32 %22, %21, %24
+  %26 = v_fma_f32 %23, %21, %24
+  %27 = s_mov_b32 960
+  %28 = s_mov_b32 60
+  %29 = v_cmp_class_f32 %25, %27
+  %30 = v_cmp_class_f32 %26, %28
+  %31 = v_cndmask_b32 %21, %22, %29
+  %half_root = v_cndmask_b32 %31, %23, %30
+  %33 = s_mov_b32 144
+  %34 = v_cmp_class_f32 %brain_wide, %33
+  %35 = v_mul_f32_lit %brain_wide, 1266679808
+  %36 = v_cndmask_b32 %brain_wide, %35, %34
+  %37 = v_sqrt_f32 %36
+  %38 = v_add_u32_lit %37, 4294967295
+  %39 = v_add_u32_src0_inline %37, 1
+  %40 = v_xor_b32_lit %36, 2147483648
+  %41 = v_fma_f32 %38, %37, %40
+  %42 = v_fma_f32 %39, %37, %40
+  %45 = v_cmp_class_f32 %41, %27
+  %46 = v_cmp_class_f32 %42, %28
+  %47 = v_cndmask_b32 %37, %38, %45
+  %48 = v_cndmask_b32 %47, %39, %46
+  %49 = v_mul_f32_lit %48, 964689920
+  %brain_root = v_cndmask_b32 %48, %49, %34
+  %51 = v_sqrt_f32 %integer_wide
+  %52 = v_add_u32_lit %51, 4294967295
+  %53 = v_add_u32_src0_inline %51, 1
+  %54 = v_xor_b32_lit %integer_wide, 2147483648
+  %55 = v_fma_f32 %52, %51, %54
+  %56 = v_fma_f32 %53, %51, %54
+  %59 = v_cmp_class_f32 %55, %27
+  %60 = v_cmp_class_f32 %56, %28
+  %61 = v_cndmask_b32 %51, %52, %59
+  %integer_root = v_cndmask_b32 %61, %53, %60
   return %half_root, %brain_root, %integer_root
 }

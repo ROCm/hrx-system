@@ -24,8 +24,6 @@ enum loom_cxx_scalar_category_e {
 // type; fixed fields use bool or signed i32. Multiple results form a source
 // record.
 typedef struct loom_cxx_scalar_binding_t {
-  // Canonical dialect-qualified operation name.
-  const char* name;
   // Source category of the operation's variable-type fields.
   loom_cxx_scalar_category_t category;
   // Fixed number of scalar operands.
@@ -47,9 +45,21 @@ typedef struct loom_cxx_scalar_binding_t {
                          loom_op_t** out_op);
 } loom_cxx_scalar_binding_t;
 
-// Returns a process-lifetime binding, or NULL for an unprojected operation.
-const loom_cxx_scalar_binding_t* loom_cxx_scalar_binding_find(
-    iree_string_view_t name);
+// Generated projections and one-based row indices by scalar dialect ordinal.
+// A zero index denotes a scalar operation without a C++ projection.
+extern const loom_cxx_scalar_binding_t loom_cxx_scalar_bindings[];
+extern const uint8_t loom_cxx_scalar_binding_indices[];
+
+// Returns the C++ projection of a registered operation, or NULL.
+static inline const loom_cxx_scalar_binding_t* loom_cxx_scalar_binding_for_op(
+    loom_op_kind_t kind) {
+  if (loom_op_dialect_id(kind) != LOOM_DIALECT_SCALAR) {
+    return NULL;
+  }
+  const uint8_t index =
+      loom_cxx_scalar_binding_indices[loom_op_dialect_index(kind)];
+  return index ? &loom_cxx_scalar_bindings[index - 1] : NULL;
+}
 
 // Resolves one canonical scalar fast-math flag spelling.
 bool loom_cxx_fastmath_flag_parse(iree_string_view_t name, uint8_t* out_flag);

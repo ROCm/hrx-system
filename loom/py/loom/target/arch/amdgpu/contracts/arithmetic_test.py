@@ -2128,57 +2128,43 @@ def test_bitpack_contract_covers_word_and_predicate_lanes() -> None:
     assert cases == {("i32", "i8", 8), ("i1", "i8", 1)}
 
 
-def test_square_root_rules_preserve_subnormal_inputs_without_afn() -> None:
+def test_ordinary_f32_square_roots_refine_the_estimate_for_each_lane() -> None:
     compiled = _COMPILED_ARITHMETIC_RULES
-    expected = (
-        "amdgpu.s_mov_b32",
-        "amdgpu.v_cmp_class_f32",
-        "amdgpu.v_mul_f32.lit",
-        "amdgpu.v_cndmask_b32",
-        "amdgpu.v_sqrt_f32",
-        "amdgpu.v_mul_f32.lit",
-        "amdgpu.v_cndmask_b32",
-    )
     for source_op in (scalar_math.scalar_sqrtf, vector.vector_sqrtf):
         rules = _rules_for_source_op(compiled, source_op)
-        native = [
+        direct, normal, full = [
             rule
             for rule in rules
-            if _rule_descriptor_keys(compiled, rule) == ("amdgpu.v_sqrt_f32",)
+            if "amdgpu.v_sqrt_f32" in _rule_descriptor_keys(compiled, rule)
         ]
-        scaled = [
-            rule for rule in rules if _rule_descriptor_keys(compiled, rule) == expected
-        ]
-        assert len(native) == len(scaled) == 1
-        assert rules.index(native[0]) < rules.index(scaled[0])
-        guards = compiled.guards[
-            native[0].guard_start : native[0].guard_start + native[0].guard_count
-        ]
-        assert any(
-            guard.kind == GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL
-            and guard.u64 == _AFN_FASTMATH_FLAG
-            for guard in guards
-        )
-        guards = compiled.guards[
-            scaled[0].guard_start : scaled[0].guard_start + scaled[0].guard_count
-        ]
-        assert not any(
-            guard.kind
-            in (GuardKind.INSTANCE_FLAGS_HAS_ALL, GuardKind.INSTANCE_FLAGS_HAS_NONE)
-            for guard in guards
-        )
-        # The family includes all static vector shapes, with one SGPR constant
-        # shared by the per-lane classification and scaling instructions.
-        emits = compiled.emits[
-            scaled[0].emit_start : scaled[0].emit_start + scaled[0].emit_count
-        ]
-        assert emits[0].kind == LowerEmitKind.DESCRIPTOR_CONST
-        if source_op is vector.vector_sqrtf:
-            assert all(
-                emit.kind == LowerEmitKind.DESCRIPTOR_OP_PER_LANE for emit in emits[1:]
+        for rule, flag_guard in (
+            (direct, GuardKind.INSTANCE_FLAGS_HAS_ALL),
+            (normal, GuardKind.INSTANCE_FLAGS_HAS_NONE),
+            (full, GuardKind.INSTANCE_FLAGS_HAS_NONE),
+        ):
+            guards = compiled.guards[
+                rule.guard_start : rule.guard_start + rule.guard_count
+            ]
+            assert any(
+                guard.kind == flag_guard and guard.u64 == _AFN_FASTMATH_FLAG
+                for guard in guards
             )
-            assert Vector(
-                "f32",
-                minimum_static_elements=1,
-                maximum_static_elements="LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES",
-            ) in _rule_type_patterns(compiled, scaled[0])
+            assert any(
+                guard.kind == GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL
+                for guard in guards
+            ) == (rule is normal)
+        assert _rule_descriptor_keys(compiled, direct) == ("amdgpu.v_sqrt_f32",)
+        for rule in (normal, full):
+            assert _rule_descriptor_keys(compiled, rule).count("amdgpu.v_fma_f32") == 2
+            if source_op is vector.vector_sqrtf:
+                emits = compiled.emits[
+                    rule.emit_start : rule.emit_start + rule.emit_count
+                ]
+                assert all(
+                    emit.kind
+                    in (
+                        LowerEmitKind.DESCRIPTOR_CONST,
+                        LowerEmitKind.DESCRIPTOR_OP_PER_LANE,
+                    )
+                    for emit in emits
+                )

@@ -40,18 +40,13 @@ EXPONENT_DESCRIPTOR_KEYS = (
 )
 
 
-def scaled_f32_unary_rule(
+def scaled_log2_f32_rule(
     descriptor_set: DescriptorSet,
     source_op: Op,
     type_pattern: TypePattern,
-    *,
-    native: str,
-    restore: str,
-    correction_bits: int,
 ) -> DescriptorRule:
-    # Native SQRT and LOG flush subnormal inputs. Scaling by 2^24 brings
-    # every subnormal into the normal range without changing the significand.
-    # Undo the scaling as sqrt(y)*2^-12 or log2(y)-24 on the affected lanes.
+    # Native LOG flushes subnormal inputs. Multiplying by 2^24 normalizes
+    # every subnormal; subtract 24 from the logarithm on those lanes.
     descriptors = {
         name: descriptor_by_key(descriptor_set, f"amdgpu.{name}")
         for name in (
@@ -59,8 +54,8 @@ def scaled_f32_unary_rule(
             "v_cmp_class_f32",
             "v_mul_f32.lit",
             "v_cndmask_b32",
-            native,
-            restore,
+            "v_log_f32",
+            "v_add_f32.lit",
         )
     }
     source = ValueRef.operand("input", materializer=REGISTERS_VGPR_MATERIALIZER.name)
@@ -115,12 +110,12 @@ def scaled_f32_unary_rule(
         true_value=temp("scaled"),
         mask=temp("subnormal"),
     )
-    instruction(native, temp("evaluated"), input=temp("normalized"))
+    instruction("v_log_f32", temp("evaluated"), input=temp("normalized"))
     instruction(
-        restore,
+        "v_add_f32.lit",
         temp("unscaled"),
         rhs=temp("evaluated"),
-        immediates={"imm32": correction_bits},
+        immediates={"imm32": 0xC1C00000},
     )
     instruction(
         "v_cndmask_b32",
@@ -131,7 +126,7 @@ def scaled_f32_unary_rule(
     )
     return DescriptorRule(
         source_op=source_op,
-        descriptor=descriptors[native],
+        descriptor=descriptors["v_log_f32"],
         report_key=f"amdgpu.{source_op.name.replace('.', '_')}.strategy.scaled_f32",
         guards=(
             *(Guard.value_type(field, type_pattern) for field in ("input", "result")),

@@ -7,6 +7,7 @@
 #include "loom/import/cxx/binding/math.h"
 
 #include <cxx/builtin_signature.h>
+#include <cxx/control.h>
 #include <cxx/names.h>
 #include <cxx/symbols.h>
 #include <cxx/token.h>
@@ -28,79 +29,81 @@ namespace {
 // Exact source prototypes share the generated scalar projections and the
 // source-storage writebacks for calls with pointer results.
 constexpr MathOperation kOperations[] = {
-    {"abs", "scalar.absi"},
-    {"acos", "scalar.acosf"},
-    {"acosh", "scalar.acoshf"},
-    {"asin", "scalar.asinf"},
-    {"asinh", "scalar.asinhf"},
-    {"atan", "scalar.atanf"},
-    {"atan2", "scalar.atan2f"},
-    {"atanh", "scalar.atanhf"},
-    {"cbrt", "scalar.cbrtf"},
-    {"ceil", "scalar.ceilf"},
-    {"copysign", "scalar.copysignf"},
-    {"cos", "scalar.cosf"},
-    {"cosh", "scalar.coshf"},
-    {"erf", "scalar.erff"},
-    {"erfc", "scalar.erfcf"},
-    {"exp", "scalar.expf"},
-    {"exp2", "scalar.exp2f"},
-    {"expm1", "scalar.expm1f"},
-    {"fabs", "scalar.absf"},
-    {"fdim", nullptr},
-    {"floor", "scalar.floorf"},
-    {"fma", "scalar.fmaf"},
-    {"fmax", "scalar.maxnumf"},
-    {"fmin", "scalar.minnumf"},
-    {"fmod", "scalar.remf"},
-    {"fpclassify", nullptr},
-    {"frexp", nullptr, MathResultForm::FractionAndExponent},
-    {"hypot", nullptr},
-    {"ilogb", nullptr},
-    {"isfinite", "scalar.isfinitef"},
-    {"isgreater", nullptr},
-    {"isgreaterequal", nullptr},
-    {"isinf", "scalar.isinff"},
-    {"isless", nullptr},
-    {"islessequal", nullptr},
-    {"islessgreater", nullptr},
-    {"isnan", "scalar.isnanf"},
-    {"isnormal", nullptr},
-    {"isunordered", nullptr},
-    {"labs", "scalar.absi"},
-    {"ldexp", "scalar.ldexpf"},
-    {"lgamma", nullptr},
-    {"llabs", "scalar.absi"},
-    {"llrint", nullptr},
-    {"llround", nullptr},
-    {"log", "scalar.logf"},
-    {"log10", "scalar.log10f"},
-    {"log1p", "scalar.log1pf"},
-    {"log2", "scalar.log2f"},
-    {"logb", nullptr},
-    {"lrint", nullptr},
-    {"lround", nullptr},
-    {"modf", nullptr},
-    {"nearbyint", nullptr},
-    {"nextafter", nullptr},
-    {"nexttoward", nullptr},
-    {"pow", "scalar.powf"},
-    {"remainder", nullptr},
-    {"remquo", nullptr},
-    {"rint", nullptr},
-    {"round", "scalar.roundf"},
-    {"roundeven", "scalar.roundevenf"},
-    {"scalbln", nullptr},
-    {"scalbn", "scalar.ldexpf"},
-    {"signbit", nullptr},
-    {"sin", "scalar.sinf"},
-    {"sincos", nullptr, MathResultForm::SineAndCosine},
-    {"sinh", "scalar.sinhf"},
-    {"sqrt", "scalar.sqrtf"},
-    {"tan", "scalar.tanf"},
-    {"tanh", "scalar.tanhf"},
-    {"tgamma", nullptr},
-    {"trunc", "scalar.truncf"},
+    {"abs", LOOM_OP_SCALAR_ABSI},
+    {"acos", LOOM_OP_SCALAR_ACOSF},
+    {"acosh", LOOM_OP_SCALAR_ACOSHF},
+    {"asin", LOOM_OP_SCALAR_ASINF},
+    {"asinh", LOOM_OP_SCALAR_ASINHF},
+    {"atan", LOOM_OP_SCALAR_ATANF},
+    {"atan2", LOOM_OP_SCALAR_ATAN2F},
+    {"atanh", LOOM_OP_SCALAR_ATANHF},
+    {"cbrt", LOOM_OP_SCALAR_CBRTF},
+    {"ceil", LOOM_OP_SCALAR_CEILF},
+    {"copysign", LOOM_OP_SCALAR_COPYSIGNF},
+    {"cos", LOOM_OP_SCALAR_COSF},
+    {"cosh", LOOM_OP_SCALAR_COSHF},
+    {"erf", LOOM_OP_SCALAR_ERFF},
+    {"erfc", LOOM_OP_SCALAR_ERFCF},
+    {"exp", LOOM_OP_SCALAR_EXPF},
+    {"exp2", LOOM_OP_SCALAR_EXP2F},
+    {"expm1", LOOM_OP_SCALAR_EXPM1F},
+    {"fabs", LOOM_OP_SCALAR_ABSF},
+    {"fdim"},
+    {"floor", LOOM_OP_SCALAR_FLOORF},
+    {"fma", LOOM_OP_SCALAR_FMAF},
+    {"fmax", LOOM_OP_SCALAR_MAXNUMF},
+    {"fmin", LOOM_OP_SCALAR_MINNUMF},
+    {"fmod", LOOM_OP_SCALAR_REMF},
+    {"fpclassify"},
+    {"frexp", LOOM_OP_KIND_UNKNOWN, MathResultForm::FractionAndExponent},
+    {"hypot"},
+    {"ilogb"},
+    {"isfinite", LOOM_OP_SCALAR_ISFINITEF},
+    {"isgreater"},
+    {"isgreaterequal"},
+    {"isinf", LOOM_OP_SCALAR_ISINFF},
+    {"isless"},
+    {"islessequal"},
+    {"islessgreater"},
+    {"isnan", LOOM_OP_SCALAR_ISNANF},
+    {"isnormal"},
+    {"isunordered"},
+    {"labs", LOOM_OP_SCALAR_ABSI},
+    {"ldexp", LOOM_OP_SCALAR_LDEXPF},
+    {"lgamma"},
+    {"llabs", LOOM_OP_SCALAR_ABSI},
+    {"llrint"},
+    {"llround"},
+    {"log", LOOM_OP_SCALAR_LOGF},
+    {"log10", LOOM_OP_SCALAR_LOG10F},
+    {"log1p", LOOM_OP_SCALAR_LOG1PF},
+    {"log2", LOOM_OP_SCALAR_LOG2F},
+    {"logb"},
+    {"lrint"},
+    {"lround"},
+    {"modf"},
+    {"nearbyint"},
+    {"nextafter"},
+    {"nexttoward"},
+    {"pow", LOOM_OP_SCALAR_POWF},
+    {"remainder"},
+    {"remquo"},
+    {"rint"},
+    {"round", LOOM_OP_SCALAR_ROUNDF},
+    {"roundeven", LOOM_OP_SCALAR_ROUNDEVENF},
+    {"rsqrt", LOOM_OP_SCALAR_RSQRTF, MathResultForm::Scalar,
+     MathPrototype::DeviceUnary},
+    {"scalbln"},
+    {"scalbn", LOOM_OP_SCALAR_LDEXPF},
+    {"signbit"},
+    {"sin", LOOM_OP_SCALAR_SINF},
+    {"sincos", LOOM_OP_KIND_UNKNOWN, MathResultForm::SineAndCosine},
+    {"sinh", LOOM_OP_SCALAR_SINHF},
+    {"sqrt", LOOM_OP_SCALAR_SQRTF},
+    {"tan", LOOM_OP_SCALAR_TANF},
+    {"tanh", LOOM_OP_SCALAR_TANHF},
+    {"tgamma"},
+    {"trunc", LOOM_OP_SCALAR_TRUNCF},
 };
 static_assert([] {
   for (size_t index = 1; index < std::size(kOperations); ++index) {
@@ -122,12 +125,29 @@ const MathOperation* find_operation(std::string_view name) {
              : nullptr;
 }
 
-// Reuse the frontend's signature catalog instead of duplicating C prototypes.
-// The spelling buffer is bounded by this table plus the builtin prefix and an
-// optional precision suffix; no temporary strings or symbols are allocated.
+// Ordinary declarations keep source linkage unless they match the complete
+// library prototype. Parameter and return types ignore top-level qualifiers.
 bool matches_library_signature(cxx::TranslationUnit& unit,
                                const cxx::FunctionType* signature,
+                               const MathOperation& operation,
                                std::string_view name) {
+  const auto same_type = [&](const cxx::Type* left, const cxx::Type* right) {
+    return unit.typeTraits().remove_cv(left) ==
+           unit.typeTraits().remove_cv(right);
+  };
+  if (operation.prototype == MathPrototype::DeviceUnary) {
+    const auto suffix = name.substr(operation.name().size());
+    const cxx::Type* element = unit.control()->getDoubleType();
+    if (suffix == "f") {
+      element = unit.control()->getFloatType();
+    } else if (!suffix.empty()) {
+      return false;
+    }
+    const auto& parameters = signature->parameterTypes();
+    return !signature->isVariadic() && parameters.size() == 1 &&
+           same_type(parameters[0], element) &&
+           same_type(signature->returnType(), element);
+  }
   constexpr std::string_view prefix = "__builtin_";
   constexpr size_t maximum_name_length = [] {
     size_t length = 0;
@@ -146,10 +166,6 @@ bool matches_library_signature(cxx::TranslationUnit& unit,
     return false;
   }
   const auto expected = cxx::decodeBuiltinSignature(unit.control(), catalog, 0);
-  const auto same_type = [&](const cxx::Type* left, const cxx::Type* right) {
-    return unit.typeTraits().remove_cv(left) ==
-           unit.typeTraits().remove_cv(right);
-  };
   return expected.type &&
          signature->isVariadic() == expected.type->isVariadic() &&
          same_type(signature->returnType(), expected.type->returnType()) &&
@@ -183,9 +199,9 @@ const MathOperation* math_binding(cxx::TranslationUnit& unit,
   if (!operation) {
     return nullptr;
   }
-  if (!builtin &&
-      !matches_library_signature(
-          unit, cxx::type_cast<cxx::FunctionType>(function->type()), name)) {
+  if (!builtin && !matches_library_signature(
+                      unit, cxx::type_cast<cxx::FunctionType>(function->type()),
+                      *operation, name)) {
     return nullptr;
   }
   const auto category = builtin ? "math builtin '" : "standard math function '";
@@ -195,7 +211,8 @@ const MathOperation* math_binding(cxx::TranslationUnit& unit,
                            "' requires long-double lowering; implicit "
                            "narrowing is not permitted");
   }
-  if (!operation->scalar && operation->result_form == MathResultForm::Scalar) {
+  if (operation->scalar == LOOM_OP_KIND_UNKNOWN &&
+      operation->result_form == MathResultForm::Scalar) {
     diagnostics.reject(
         unit, owner,
         std::string("unsupported ") + category + std::string(spelling) + "'");
