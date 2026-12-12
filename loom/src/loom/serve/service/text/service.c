@@ -736,12 +736,15 @@ static iree_status_t loom_serve_text_capture_prefix(
             session->request.consumer.self)) {
       continue;
     }
-    // A later checkpoint uses spare capacity near the prompt's end without
-    // forcing a new epoch boundary or replacing an already useful ancestor.
+    // Stable semantic thresholds choose naturally retired frontiers without
+    // making cache policy depend on the physical scheduling cut.
     const iree_host_size_t window = service->scheduling.chunk_size *
                                     service->scheduling.continuation_epochs;
     const iree_host_size_t input_count =
         session->request.input.origin + session->request.input.count;
+    const iree_host_size_t capture_start =
+        session->request.input.origin +
+        iree_min(session->request.input.count, window);
     const iree_host_size_t extension_start =
         input_count - iree_min(input_count, window);
     bool evicted = false;
@@ -749,7 +752,7 @@ static iree_status_t loom_serve_text_capture_prefix(
     status = loom_serve_text_prefix_cache_submit(
         &service->prefixes, &session->request.chat, session->row, count,
         iree_vm_buffer_const_data(session->request.input.storage),
-        session->request.input.origin, extension_start,
+        capture_start, extension_start, &session->request.prefix,
         service->pending.prepared.prefix, &evicted, &frontier);
     service->pool.trim.pending |= evicted;
     if (iree_status_is_ok(status) && frontier.semaphores[0]) {

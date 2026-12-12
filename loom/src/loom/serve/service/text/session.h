@@ -13,6 +13,7 @@
 #include "loom/serve/service/text/consumer.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/model.h"
+#include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/sequence.h"
 #include "loom/service/inspection.h"
 #include "loom/service/telemetry/record.h"
@@ -101,6 +102,8 @@ typedef struct loom_serve_text_session_t {
       // Appended input tokens already consumed by prefill.
       iree_host_size_t offset;
     } input;
+    // Unowned cache provenance used only at serialized capture boundaries.
+    loom_serve_text_prefix_request_t prefix;
     // Retained device tokens preceding this request's appended input.
     iree_host_size_t retained_count;
     // Selected output tokens, including EOS.

@@ -268,10 +268,18 @@ loom_cc_library(
 loom_cc_library(
     name = "prefix_service_tests",
     testonly = True,
-    srcs = ["prefix_service_test.cc"],
+    srcs = [
+        "prefix_cache_test.cc",
+        "prefix_service_test.cc",
+    ],
     target_compatible_with = _SOURCE_TEST_COMPATIBILITY,
     visibility = ["//loom/src/loom/serve:implementation"],
-    deps = [":source_service_fixture"],
+    deps = [
+        ":prefix_cache",
+        ":source_service_fixture",
+        "//loom/src/loom/runtime/device:pool",
+        "//loom/src/loom/runtime/execution:workspace",
+    ],
     alwayslink = True,
 )
 
@@ -1015,6 +1023,7 @@ loom_cc_library(
         ":consumer",
         ":media_projector",
         ":model",
+        ":prefix_cache",
         ":sequence",
         "//loom/src/loom/runtime/host:clock",
         "//loom/src/loom/service:inspection",
