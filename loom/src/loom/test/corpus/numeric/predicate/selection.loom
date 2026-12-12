@@ -8,8 +8,8 @@ func.def @predicate_selection_input(%trial: index, %input: buffer) {
   func.return
 }
 
-// Each runtime trial chooses one Boolean payload and one independent selector.
-// Both arm orders and a separately observed complement must preserve their bits.
+// Four runtime trials exhaust the two independent predicates. Observe the
+// complement separately and use it both as a payload and as an inverted guard.
 func.def @conditional_predicates(%input_buffer: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %input_view = buffer.view %input_buffer[%base] : buffer -> view<1xi32>
@@ -25,13 +25,25 @@ func.def @conditional_predicates(%input_buffer: buffer, %output: buffer) {
   %inverse = scalar.xori %input, %true : i1
   %selected = scf.select %enabled, %inverse, %input : i1
   %reversed = scf.select %enabled, %input, %inverse : i1
+  %both = scf.select %input, %enabled, %input : i1
+  %either = scf.select %input, %input, %enabled : i1
+  %both_inverse = scf.select %input, %inverse, %enabled : i1
+  %either_inverse = scf.select %input, %enabled, %inverse : i1
   %selected_word = scalar.extui %selected : i1 to i32
   %reversed_word = scalar.extui %reversed : i1 to i32
   %inverse_word = scalar.extui %inverse : i1 to i32
-  %out = buffer.view %output[%base] : buffer -> view<3xi32>
-  view.store %selected_word, %out[0] : i32, view<3xi32>
-  view.store %reversed_word, %out[1] : i32, view<3xi32>
-  view.store %inverse_word, %out[2] : i32, view<3xi32>
+  %both_word = scalar.extui %both : i1 to i32
+  %either_word = scalar.extui %either : i1 to i32
+  %both_inverse_word = scalar.extui %both_inverse : i1 to i32
+  %either_inverse_word = scalar.extui %either_inverse : i1 to i32
+  %out = buffer.view %output[%base] : buffer -> view<7xi32>
+  view.store %selected_word, %out[0] : i32, view<7xi32>
+  view.store %reversed_word, %out[1] : i32, view<7xi32>
+  view.store %inverse_word, %out[2] : i32, view<7xi32>
+  view.store %both_word, %out[3] : i32, view<7xi32>
+  view.store %either_word, %out[4] : i32, view<7xi32>
+  view.store %both_inverse_word, %out[5] : i32, view<7xi32>
+  view.store %either_inverse_word, %out[6] : i32, view<7xi32>
   func.return
 }
 
@@ -39,9 +51,9 @@ check.scenario @conditional_predicate_values {
   check.trial[4](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0) : tensor<1xi32>
     check.generate<@predicate_selection_input>(%trial, %input) : (index, tensor<1xi32>) -> ()
-    %output = check.generate.fill value(-123) : tensor<3xi32>
-    check.compare<@conditional_predicates>(%input, %output) : (tensor<1xi32>, tensor<3xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<3xi32>
+    %output = check.generate.fill value(-123) : tensor<7xi32>
+    check.compare<@conditional_predicates>(%input, %output) : (tensor<1xi32>, tensor<7xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<7xi32>
     }
   }
   check.return

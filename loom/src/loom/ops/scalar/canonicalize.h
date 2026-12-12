@@ -18,6 +18,24 @@ iree_status_t loom_scalar_subi_build_value(loom_op_t* op,
                                            loom_rewriter_t* rewriter,
                                            loom_value_id_t* out_value);
 
+// Returns the all-ones mask if |value| is a scalar.xori complement of
+// |input|, or LOOM_VALUE_ID_INVALID otherwise. The input may have a retained
+// alias on either side of the XOR. Only the actual producer of |value| can
+// supply the mask.
+loom_value_id_t loom_scalar_xori_complement_mask(
+    const loom_rewriter_t* rewriter, loom_value_id_t value,
+    loom_value_id_t input);
+
+// Matches a complement on either side of a pair of scalar integers.
+static inline loom_value_id_t loom_scalar_complement_mask(
+    const loom_rewriter_t* rewriter, loom_value_id_t lhs, loom_value_id_t rhs) {
+  const loom_value_id_t mask =
+      loom_scalar_xori_complement_mask(rewriter, lhs, rhs);
+  return mask != LOOM_VALUE_ID_INVALID
+             ? mask
+             : loom_scalar_xori_complement_mask(rewriter, rhs, lhs);
+}
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

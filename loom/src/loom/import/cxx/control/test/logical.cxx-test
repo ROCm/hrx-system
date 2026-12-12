@@ -343,19 +343,18 @@ func.def public @comparison_chain(%first: i32, %second: i32, %third: i32, %fourt
   %8 = scalar.constant 256 : i32
   %9 = scalar.cmpi ult, %first, %8 : i32
   %12 = scalar.cmpi ult, %second, %8 : i32
-  %44 = scf.select %9, %12, %9 : i1
+  %50 = scalar.andi %9, %12 : i1
   %15 = scalar.cmpi ult, %third, %8 : i32
-  %38 = scalar.constant false : i1
-  %43 = scf.select %44, %15, %38 : i1
+  %48 = scalar.andi %50, %15 : i1
   %18 = scalar.cmpi ult, %fourth, %8 : i32
-  %42 = scf.select %43, %18, %38 : i1
+  %46 = scalar.andi %48, %18 : i1
   %21 = scalar.cmpi ult, %fifth, %8 : i32
-  %41 = scf.select %42, %21, %38 : i1
+  %44 = scalar.andi %46, %21 : i1
   %24 = scalar.cmpi ult, %sixth, %8 : i32
-  %40 = scf.select %41, %24, %38 : i1
+  %42 = scalar.andi %44, %24 : i1
   %27 = scalar.cmpi ult, %seventh, %8 : i32
-  %39 = scf.select %40, %27, %38 : i1
-  %28 = scalar.extui %39 : i1 to i32
+  %40 = scalar.andi %42, %27 : i1
+  %28 = scalar.extui %40 : i1 to i32
   func.return %28 : i32
 }
 

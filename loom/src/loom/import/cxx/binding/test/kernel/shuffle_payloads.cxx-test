@@ -340,15 +340,14 @@ func.def inline @same_bits_float___attribute____ext_vector_type_4___(%left: vect
   %72 = vector.extract %a[1] : vector<4xi32> -> i32
   %71 = vector.extract %b[1] : vector<4xi32> -> i32
   %46 = scalar.cmpi eq, %72, %71 : i32
-  %81 = scf.select %38, %46, %38 : i1
+  %84 = scalar.andi %38, %46 : i1
   %70 = vector.extract %a[2] : vector<4xi32> -> i32
   %69 = vector.extract %b[2] : vector<4xi32> -> i32
   %54 = scalar.cmpi eq, %70, %69 : i32
-  %78 = scalar.constant false : i1
-  %80 = scf.select %81, %54, %78 : i1
+  %82 = scalar.andi %84, %54 : i1
   %68 = vector.extract %a[3] : vector<4xi32> -> i32
   %67 = vector.extract %b[3] : vector<4xi32> -> i32
   %62 = scalar.cmpi eq, %68, %67 : i32
-  %79 = scf.select %80, %62, %78 : i1
-  func.return %79 : i1
+  %80 = scalar.andi %82, %62 : i1
+  func.return %80 : i1
 }

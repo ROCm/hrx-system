@@ -246,9 +246,9 @@ func.def public @observe_builtin_compare() -> (i32, i32, i32, i32, i32, i32) {
     %47 = scalar.cmpi uge, %45, %46 : i32
     %49 = scalar.constant 9 : i32
     %50 = scalar.cmpi ult, %45, %49 : i32
-    %95 = scf.select %47, %50, %47 : i1
+    %96 = scalar.andi %47, %50 : i1
     %52 = scalar.constant 2 : i32
-    %wanted = scf.select %95, %52, %zero$i32 : i32
+    %wanted = scf.select %96, %52, %zero$i32 : i32
     %54 = scalar.extui %45 : i32 to i64
     %55 = scalar.assume %54 [range(%54, 0, 9)] : i64
     %56 = index.cast %55 : i64 to index

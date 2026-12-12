@@ -14,6 +14,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/ops/special_values.h"
 #include "loom/ops/test/ops.h"
 #include "loom/ops/vector/ops.h"
@@ -54,6 +55,9 @@ class CanonicalizerTest : public ::testing::Test {
     vtables = loom_scalar_dialect_vtables(&vtable_count);
     IREE_ASSERT_OK(loom_context_register_dialect(
         &context_, LOOM_DIALECT_SCALAR, vtables, (uint16_t)vtable_count));
+    vtables = loom_scf_dialect_vtables(&vtable_count);
+    IREE_ASSERT_OK(loom_context_register_dialect(
+        &context_, LOOM_DIALECT_SCF, vtables, (uint16_t)vtable_count));
     vtables = loom_vector_dialect_vtables(&vtable_count);
     IREE_ASSERT_OK(loom_context_register_dialect(
         &context_, LOOM_DIALECT_VECTOR, vtables, (uint16_t)vtable_count));
@@ -297,10 +301,16 @@ TEST_F(CanonicalizerTest, PreFoldPatternsKeepPriority) {
 
 class CanonicalizerValueBatchTest : public CanonicalizerTest,
                                     public ::testing::WithParamInterface<bool> {
+ protected:
+  static constexpr uint16_t kStages = 32;
+
+  // A competing rule must see every root. Otherwise the value builder
+  // should bound reevaluation of the dependent operations.
+  template <loom_op_kind_t kObservedKind>
+  void Rewrite(loom_op_kind_t root_kind);
 };
 
 TEST_P(CanonicalizerValueBatchTest, DependentSubstitutions) {
-  constexpr uint16_t kStages = 32;
   const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   loom_value_id_t input = LOOM_VALUE_ID_INVALID;
   IREE_ASSERT_OK(loom_builder_define_block_arg(
@@ -324,6 +334,57 @@ TEST_P(CanonicalizerValueBatchTest, DependentSubstitutions) {
   IREE_ASSERT_OK(loom_test_use_build(&builder_, &previous, 1,
                                      LOOM_LOCATION_UNKNOWN, &use));
 
+  Rewrite<LOOM_OP_SCALAR_MULI>(LOOM_OP_SCALAR_SUBI);
+  // Every product survives and sees its forwarded operand. Publishing each
+  // subtraction separately would evaluate all remaining products repeatedly.
+  previous = input;
+  for (loom_op_t* product : products) {
+    EXPECT_EQ(loom_scalar_muli_lhs(product), previous);
+    previous = loom_scalar_muli_result(product);
+  }
+  EXPECT_EQ(loom_test_use_values(use).values[0], previous);
+}
+
+TEST_P(CanonicalizerValueBatchTest, DependentBooleanGuards) {
+  const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
+  auto* block = loom_region_entry_block(body_);
+  loom_value_id_t input = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(&builder_, block, type, &input));
+  loom_value_id_t payloads[kStages];
+  for (auto& payload : payloads) {
+    IREE_ASSERT_OK(
+        loom_builder_define_block_arg(&builder_, block, type, &payload));
+  }
+  loom_value_id_t previous = input;
+  for (auto payload : payloads) {
+    loom_op_t* select = nullptr;
+    IREE_ASSERT_OK(loom_scf_select_build(&builder_, previous, payload, previous,
+                                         type, LOOM_LOCATION_UNKNOWN, &select));
+    previous = loom_scf_select_result(select);
+  }
+  loom_op_t* use = nullptr;
+  IREE_ASSERT_OK(loom_test_use_build(&builder_, &previous, 1,
+                                     LOOM_LOCATION_UNKNOWN, &use));
+
+  // Every substitution creates a new definition. Publishing them one by one
+  // repeatedly evaluates the guards in the already rewritten suffix.
+  Rewrite<LOOM_OP_SCALAR_ANDI>(LOOM_OP_SCF_SELECT);
+  previous = input;
+  const loom_op_t* guard = block->first_op;
+  for (auto payload : payloads) {
+    ASSERT_NE(guard, nullptr);
+    ASSERT_TRUE(loom_scalar_andi_isa(guard));
+    EXPECT_EQ(loom_scalar_andi_lhs(guard), previous);
+    EXPECT_EQ(loom_scalar_andi_rhs(guard), payload);
+    previous = loom_scalar_andi_result(guard);
+    guard = guard->next_op;
+  }
+  EXPECT_EQ(guard, use);
+  EXPECT_EQ(loom_test_use_values(use).values[0], previous);
+}
+
+template <loom_op_kind_t kObservedKind>
+void CanonicalizerValueBatchTest::Rewrite(loom_op_kind_t root_kind) {
   iree_arena_allocator_t arena;
   iree_arena_initialize(&block_pool_, &arena);
   loom_pass_value_fact_owner_t owner;
@@ -332,20 +393,19 @@ TEST_P(CanonicalizerValueBatchTest, DependentSubstitutions) {
   IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
       &owner, module_, loom_pass_value_fact_scope_function(func_like_),
       &facts));
-  uint32_t product_evaluations = 0;
-  facts->context.refine_operands.user_data = &product_evaluations;
+  uint32_t evaluations = 0;
+  facts->context.refine_operands.user_data = &evaluations;
   facts->context.refine_operands.fn =
       [](void* data, const loom_value_fact_table_t*, const loom_op_t* op,
          loom_value_facts_t*) {
-        if (loom_scalar_muli_isa(op)) {
+        if (op->kind == kObservedKind) {
           ++*static_cast<uint32_t*>(data);
         }
         return loom_op_const_operands(op);
       };
   CanonicalizerPhasePatternState state = {};
   const CanonicalizerPhasePatternData data = {&state};
-  const loom_rewrite_pattern_t pattern = {LOOM_OP_SCALAR_SUBI,
-                                          CountPatternVisit, &data};
+  const loom_rewrite_pattern_t pattern = {root_kind, CountPatternVisit, &data};
   loom_rewrite_pattern_registry_storage_t storage = {};
   InitializeSinglePatternRegistry(&pattern, &storage);
   const loom_canonicalizer_options_t options = {
@@ -362,21 +422,13 @@ TEST_P(CanonicalizerValueBatchTest, DependentSubstitutions) {
       module_, &arena, &owner, &kSpecialValuePolicy, nullptr, &canonicalizer));
   IREE_ASSERT_OK(loom_canonicalizer_run_function(&canonicalizer, func_like_,
                                                  &options, nullptr));
-  // Every product survives and sees its forwarded operand. Publishing each
-  // subtraction separately would evaluate all remaining products repeatedly.
-  previous = input;
-  for (loom_op_t* product : products) {
-    EXPECT_EQ(loom_scalar_muli_lhs(product), previous);
-    previous = loom_scalar_muli_result(product);
-  }
-  EXPECT_EQ(loom_test_use_values(use).values[0], previous);
-  EXPECT_GE(product_evaluations, kStages);
+  EXPECT_GE(evaluations, kStages);
   if (GetParam()) {
     // The registered post-type pattern must see every root before the
-    // lower-priority subtraction builder can replace it.
+    // lower-priority value builder can replace it.
     EXPECT_EQ(state.visit_count, kStages);
   } else {
-    EXPECT_LE(product_evaluations, 4 * kStages);
+    EXPECT_LE(evaluations, 4 * kStages);
   }
   loom_canonicalizer_deinitialize(&canonicalizer);
   loom_rewrite_pattern_registry_storage_deinitialize(&storage);

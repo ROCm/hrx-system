@@ -155,8 +155,8 @@ func.def public @destruction() -> (i32) {
 }
 
 func.def public @copies() -> (i32) {
-  %1081 = scalar.constant 1012 : i32
-  func.return %1081 : i32
+  %1083 = scalar.constant 1012 : i32
+  func.return %1083 : i32
 }
 
 func.def public @partial() -> (i32) {
@@ -165,13 +165,13 @@ func.def public @partial() -> (i32) {
 }
 
 func.def public @construction() -> (i32) {
-  %1092 = scalar.constant 1737 : i32
-  func.return %1092 : i32
+  %1094 = scalar.constant 1737 : i32
+  func.return %1094 : i32
 }
 
 func.def public @array_members() -> (i32) {
-  %1105 = scalar.constant 13228 : i32
-  func.return %1105 : i32
+  %1107 = scalar.constant 13228 : i32
+  func.return %1107 : i32
 }
 
 // ====
