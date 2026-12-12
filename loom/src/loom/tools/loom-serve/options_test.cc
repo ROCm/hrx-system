@@ -70,7 +70,7 @@ TEST_F(DeviceConfigurationOptionsTest, RequiresExactlyOneSource) {
 TEST_F(DeviceConfigurationOptionsTest,
        NamedConfigurationRejectsEverySingleDeviceOption) {
   iree_string_view_t device_uri = IREE_SV("task");
-  loom_serve_device_configuration_options_t cases[9] = {};
+  loom_serve_device_configuration_options_t cases[8] = {};
   for (auto& options : cases) {
     options.configuration_path = IREE_SV("not-opened.json");
   }
@@ -78,17 +78,15 @@ TEST_F(DeviceConfigurationOptionsTest,
       .count = 1,
       .values = &device_uri,
   };
-  cases[1].dispatch_queue_count = IREE_SV("2");
-  cases[2].pool_backing = IREE_SV("elastic");
-  cases[3].weight_slab_bytes = IREE_SV("0");
-  cases[4].state_slab_bytes = IREE_SV("0");
-  cases[5].memory_bytes = IREE_SV("0");
-  cases[6].workspace_idle_ms = IREE_SV("0");
-  cases[7].parameter_idle_ms = IREE_SV("0");
-  cases[8].memory_prewarm_bytes = IREE_SV("0");
+  cases[1].pool_backing = IREE_SV("elastic");
+  cases[2].weight_slab_bytes = IREE_SV("0");
+  cases[3].state_slab_bytes = IREE_SV("0");
+  cases[4].memory_bytes = IREE_SV("0");
+  cases[5].workspace_idle_ms = IREE_SV("0");
+  cases[6].parameter_idle_ms = IREE_SV("0");
+  cases[7].memory_prewarm_bytes = IREE_SV("0");
   const char* names[] = {
       "device",
-      "dispatch_queue_count",
       "pool_backing",
       "weight_slab_bytes",
       "state_slab_bytes",
@@ -108,7 +106,7 @@ TEST_F(DeviceConfigurationOptionsTest,
        NamedConfigurationLoadsAndAcceptsWaitOverride) {
   const std::string json = R"({
     "wait_mode":"blocking",
-    "devices":{"primary":{"uri":"task","dispatch_queue_count":2},
+    "devices":{"primary":{"uri":"task"},
                "secondary":{"uri":"task"}},
     "pools":{"shared":{"devices":["primary","secondary"],
                          "pool_backing":"fixed"}}
@@ -128,8 +126,6 @@ TEST_F(DeviceConfigurationOptionsTest,
   ASSERT_EQ(configuration_.pool_count, 1u);
   EXPECT_EQ(String(configuration_.options[0].name), "primary");
   EXPECT_EQ(String(configuration_.options[1].name), "secondary");
-  EXPECT_EQ(configuration_.options[0].dispatch_queue_count, 2u);
-  EXPECT_EQ(configuration_.options[1].dispatch_queue_count, 0u);
   EXPECT_EQ(configuration_.options[0].completion_wait_flags,
             IREE_ASYNC_WAIT_FLAG_ACTIVE);
   EXPECT_EQ(configuration_.options[1].completion_wait_flags,
@@ -143,7 +139,6 @@ TEST_F(DeviceConfigurationOptionsTest, MapsSingleDeviceValuesExactly) {
   const loom_serve_device_configuration_options_t options = {
       .device_uris = {.count = 1, .values = &device_uri},
       .wait_mode = IREE_SV("blocking"),
-      .dispatch_queue_count = IREE_SV("2"),
       .pool_backing = IREE_SV("elastic"),
       .weight_slab_bytes = IREE_SV("1gb"),
       .state_slab_bytes = IREE_SV("64mib"),
@@ -158,7 +153,6 @@ TEST_F(DeviceConfigurationOptionsTest, MapsSingleDeviceValuesExactly) {
   ASSERT_EQ(configuration_.pool_count, 1u);
   EXPECT_EQ(String(configuration_.options[0].name), "device");
   EXPECT_EQ(String(configuration_.options[0].uri), "task");
-  EXPECT_EQ(configuration_.options[0].dispatch_queue_count, 2u);
   EXPECT_EQ(configuration_.options[0].completion_wait_flags,
             IREE_ASYNC_WAIT_FLAG_NONE);
   const loom_runtime_pool_options_t& pool_options =
@@ -176,7 +170,6 @@ TEST_F(DeviceConfigurationOptionsTest, MapsSingleDeviceValuesExactly) {
 
 TEST_F(DeviceConfigurationOptionsTest, ErrorsNameTheCommandOption) {
   enum class Field {
-    kDispatchQueueCount,
     kPoolBacking,
     kWeightSlabBytes,
     kStateSlabBytes,
@@ -196,10 +189,6 @@ TEST_F(DeviceConfigurationOptionsTest, ErrorsNameTheCommandOption) {
     const char* diagnostic;
   };
   const InvalidCase cases[] = {
-      {Field::kDispatchQueueCount, IREE_SV("0"),
-       iree::StatusCode::kInvalidArgument, "dispatch_queue_count"},
-      {Field::kDispatchQueueCount, IREE_SV("4294967296"),
-       iree::StatusCode::kOutOfRange, "dispatch_queue_count"},
       {Field::kPoolBacking, IREE_SV("automatic"),
        iree::StatusCode::kInvalidArgument, "pool_backing"},
       {Field::kWeightSlabBytes, IREE_SV("123fb"),
@@ -222,9 +211,6 @@ TEST_F(DeviceConfigurationOptionsTest, ErrorsNameTheCommandOption) {
         .device_uris = {.count = 1, .values = &device_uri},
     };
     switch (invalid.field) {
-      case Field::kDispatchQueueCount:
-        options.dispatch_queue_count = invalid.value;
-        break;
       case Field::kPoolBacking:
         options.pool_backing = invalid.value;
         break;

@@ -15,7 +15,6 @@
           "--model",
           "--listen",
           "--workers",
-          "--dispatch_queue_count",
           "--pool_backing",
           "default 1 GiB",
           "--weight_slab_bytes",
