@@ -206,12 +206,12 @@ _OFFSET64_VALUE_IMMEDIATE = Immediate(
     unsigned_max=(2**63) - 1,
 )
 
-_ALLOW_CONTRACTION_IMMEDIATE = Immediate(
-    "allow_contraction",
+_FASTMATH_IMMEDIATE = Immediate(
+    "fastmath",
     ImmediateKind.UNSIGNED,
     flags=(ImmediateFlag.DEFAULT_VALUE,),
-    bit_width=1,
-    unsigned_max=1,
+    bit_width=7,
+    unsigned_max=0x7F,
 )
 
 
@@ -679,7 +679,7 @@ def _ordinary_vector_descriptor(
         else ()
     )
     if controls_contraction:
-        immediates += (_ALLOW_CONTRACTION_IMMEDIATE,)
+        immediates += (_FASTMATH_IMMEDIATE,)
     return Descriptor(
         key=row.key,
         mnemonic=row.mnemonic,
@@ -1547,9 +1547,7 @@ def _cooperative_matrix_arithmetic_descriptor(
 ) -> Descriptor:
     key = matrix_type.arithmetic_key(operation)
     names = ("lhs", "rhs") if operation.operand_count == 2 else ("value",)
-    immediates = (
-        (_ALLOW_CONTRACTION_IMMEDIATE,) if operation.controls_contraction else ()
-    )
+    immediates = (_FASTMATH_IMMEDIATE,) if operation.controls_contraction else ()
     return Descriptor(
         key=key,
         mnemonic=key.replace(f"spirv.op_{operation.suffix}", operation.mnemonic),
@@ -1647,7 +1645,7 @@ def _scalar_binary_descriptor(
         operands=(_id_result(), _id_operand("lhs"), _id_operand("rhs")),
         result_value_type=_scalar_alu_result_value_type(scalar),
         feature_bits=scalar.feature_bits,
-        immediates=((_ALLOW_CONTRACTION_IMMEDIATE,) if controls_contraction else ()),
+        immediates=((_FASTMATH_IMMEDIATE,) if controls_contraction else ()),
     )
 
 

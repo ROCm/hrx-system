@@ -214,6 +214,16 @@ from loom.target.contracts import (
     View,
 )
 
+# Keep operations equivalent in Low IR when only source approximation or
+# reciprocal permissions differ. Those permissions have already selected
+# the operation. Only these four bits influence Vulkan emission.
+_ARITHMETIC_FASTMATH = SourceOpProject.instance_flags(
+    mask=sum(
+        scalar_arithmetic.FastMathFlags.case(flag).value
+        for flag in ("contract", "nnan", "ninf", "nsz")
+    )
+)
+
 _I1 = Scalar("i1")
 _I32 = Scalar("i32")
 _INDEX = Scalar("index")
@@ -395,7 +405,7 @@ def _binary_rule(
     type_pattern: TypePattern,
     descriptor_key: str,
     *,
-    project_allow_contraction: bool = False,
+    project_fastmath: bool = False,
 ) -> DescriptorRule:
     descriptor = _descriptor(descriptor_key)
     return DescriptorRule(
@@ -414,13 +424,7 @@ def _binary_rule(
                 },
                 results={"dst": ValueRef.result("result")},
                 immediates=(
-                    {
-                        "allow_contraction": SourceOpProject.instance_flag(
-                            "fastmath", "contract"
-                        ),
-                    }
-                    if project_allow_contraction
-                    else None
+                    {"fastmath": _ARITHMETIC_FASTMATH} if project_fastmath else None
                 ),
             ),
         ),
@@ -1273,13 +1277,13 @@ def _scalar_binary_rule(
     operation: ScalarBinaryOperation,
     source_ops: dict[str, Op],
     *,
-    project_allow_contraction: bool = False,
+    project_fastmath: bool = False,
 ) -> DescriptorRule:
     return _binary_rule(
         source_ops[operation.source_op_key],
         _numeric_type_pattern(scalar),
         f"spirv.op_{operation.descriptor_suffix}.{scalar.suffix}",
-        project_allow_contraction=project_allow_contraction,
+        project_fastmath=project_fastmath,
     )
 
 
@@ -1304,7 +1308,7 @@ def _scalar_binary_rules() -> tuple[DescriptorRule, ...]:
             scalar,
             operation,
             _FLOAT_BINARY_SOURCE_OPS,
-            project_allow_contraction=True,
+            project_fastmath=True,
         )
         for scalar in FLOAT_SCALAR_ALU_TYPES
         for operation in FLOAT_BINARY_OPERATIONS
@@ -1327,7 +1331,7 @@ def _vector_float_binary_rules() -> tuple[DescriptorRule, ...]:
             Vector(scalar.source_type, lanes=lane_count),
             f"spirv.op_{operation.descriptor_suffix}."
             + (scalar.suffix if lane_count == 1 else f"v{lane_count}{scalar.suffix}"),
-            project_allow_contraction=True,
+            project_fastmath=True,
         )
         for scalar in FLOAT_SCALAR_ALU_TYPES
         for lane_count in (1, 2, 3, 4)
@@ -1366,9 +1370,7 @@ def _vector_float_scale_rules() -> tuple[DescriptorRule, ...]:
                                 },
                                 results={"dst": ValueRef.result("result")},
                                 immediates={
-                                    "allow_contraction": SourceOpProject.instance_flag(
-                                        "fastmath", "contract"
-                                    ),
+                                    "fastmath": _ARITHMETIC_FASTMATH,
                                 },
                             ),
                         ),

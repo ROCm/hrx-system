@@ -1,0 +1,30 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef LOOM_TRANSFORMS_MATH_FP8_ARITHMETIC_H_
+#define LOOM_TRANSFORMS_MATH_FP8_ARITHMETIC_H_
+
+#include "loom/ops/builder.h"
+#include "loom/target/math_policy.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Evaluates one binary operation on widened FP8 operands and rounds to the
+// source format. The finite recipe handles exceptional classes in integer
+// lanes.
+iree_status_t loom_math_build_fp8_arithmetic(
+    loom_builder_t* builder, const loom_op_t* op,
+    const loom_target_math_query_t* query, loom_target_math_recipe_t recipe,
+    const loom_value_id_t wide_operands[2], loom_type_t wide_type,
+    loom_value_id_t* out_result);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // LOOM_TRANSFORMS_MATH_FP8_ARITHMETIC_H_

@@ -841,11 +841,11 @@ def _assert_generated_ordinary_vector_instructions(
         if controls_contraction:
             assert len(descriptor.immediates) == 1
             immediate = descriptor.immediates[0]
-            assert immediate.field_name == "allow_contraction"
+            assert immediate.field_name == "fastmath"
             assert immediate.kind is ImmediateKind.UNSIGNED
             assert immediate.flags == (ImmediateFlag.DEFAULT_VALUE,)
-            assert immediate.bit_width == 1
-            assert immediate.unsigned_max == 1
+            assert immediate.bit_width == 7
+            assert immediate.unsigned_max == 0x7F
             assert immediate.default_value == 0
         else:
             assert descriptor.immediates == ()
@@ -908,8 +908,7 @@ def test_floating_packets_control_operation_contraction() -> None:
     arithmetic_keys.update(f"spirv.op_vector_times_scalar.v{lanes}{element}" for lanes in (2, 3, 4) for element in ("f16", "f32", "f64"))
     arithmetic_keys.update(cooperative_keys)
     assert {key for key, row in rows.items() if row.contraction_controlled} == arithmetic_keys
-    generated_fmul = _generated_row(generate_tables(), "spirv.op_fmul.f32")
-    assert (".flags = LOOM_SPIRV_PACKET_FLAG_NO_CONTRACTION | LOOM_SPIRV_PACKET_FLAG_CONTRACTION_CONTROLLED,") in generated_fmul
+    assert {key for key, row in rows.items() if row.special_value_controlled} == {key for key in arithmetic_keys if ".cooperative." not in key and not key.startswith("spirv.op_frem.")}
 
 
 def test_fma_packets_keep_three_operands_and_exclusive_arithmetic_controls() -> None:

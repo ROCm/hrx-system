@@ -109,7 +109,7 @@ from loom.target.low_descriptors import (
 )
 
 
-def test_float_arithmetic_descriptors_carry_contraction_control() -> None:
+def test_float_arithmetic_descriptors_carry_source_fastmath() -> None:
     descriptors = {
         descriptor.key: descriptor
         for descriptor in SPIRV_LOGICAL_CORE_DESCRIPTOR_SET.descriptors
@@ -136,8 +136,7 @@ def test_float_arithmetic_descriptors_carry_contraction_control() -> None:
         descriptor.key
         for descriptor in descriptors.values()
         if any(
-            immediate.field_name == "allow_contraction"
-            for immediate in descriptor.immediates
+            immediate.field_name == "fastmath" for immediate in descriptor.immediates
         )
     }
 
@@ -146,11 +145,11 @@ def test_float_arithmetic_descriptors_carry_contraction_control() -> None:
         descriptor = descriptors[key]
         assert len(descriptor.immediates) == 1
         immediate = descriptor.immediates[0]
-        assert immediate.field_name == "allow_contraction"
+        assert immediate.field_name == "fastmath"
         assert immediate.kind is ImmediateKind.UNSIGNED
         assert immediate.flags == (ImmediateFlag.DEFAULT_VALUE,)
-        assert immediate.bit_width == 1
-        assert immediate.unsigned_max == 1
+        assert immediate.bit_width == 7
+        assert immediate.unsigned_max == 0x7F
         assert immediate.default_value == 0
         assert descriptor.asm_forms[0].immediates == ()
 

@@ -304,7 +304,7 @@ enum loom_low_lower_attr_copy_kind_e {
   LOOM_LOW_LOWER_ATTR_COPY_SOURCE_MEMORY_DYNAMIC_BYTE_STRIDE = 14,
   // Emits a source enum attribute ordinal as an i64 packet attribute.
   LOOM_LOW_LOWER_ATTR_COPY_ENUM_ORDINAL = 15,
-  // Emits the source op instance flag bitmask as an i64 packet attribute.
+  // Emits the source instance flags selected by the mask in literal_i64.
   LOOM_LOW_LOWER_ATTR_COPY_SOURCE_OP_INSTANCE_FLAGS = 16,
   // Packs contiguous integer or enum source attributes into an i64 attribute,
   // with the first source attribute occupying the least-significant bitfield.
@@ -412,7 +412,7 @@ typedef struct loom_low_lower_attr_copy_t {
   // SOURCE_MEMORY quotient and remainder rows, divisor used by
   // I64_ARRAY_ELEMENT quotient and remainder rows, the width adjustment for
   // divisor magic projections, or the low 63 bits of a packed enum-remap
-  // table, or source instance flag selected by SOURCE_OP_INSTANCE_FLAG.
+  // table, or source instance flag mask for the instance-flag projections.
   int64_t literal_i64;
   // Rule-set string reference for the target low packet attribute name.
   loom_string_ref_t target_name_string_ref;

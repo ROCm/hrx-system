@@ -269,8 +269,12 @@ TEST(MathPolicyTest, BinaryArithmeticFamily) {
         EXPECT_EQ(decision.action,
                   native ? LOOM_TARGET_MATH_POLICY_ACTION_KEEP
                          : LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-        if (!native) {
+        if (type == LOOM_SCALAR_TYPE_BF16 ||
+            (!native && operation == LOOM_TARGET_MATH_OP_REMF)) {
           EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
+        } else if (!native) {
+          EXPECT_EQ(decision.recipe,
+                    LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC);
         }
         const auto supported_action = decision.action;
         query.target_bundle = &storage_only;
@@ -280,6 +284,79 @@ TEST(MathPolicyTest, BinaryArithmeticFamily) {
           EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
         } else {
           EXPECT_EQ(decision.action, supported_action);
+        }
+      }
+    }
+  }
+}
+
+TEST(MathPolicyTest, Fp8SpecialValuesAndQuotientRounding) {
+  loom_target_math_policy_registry_t registry = {};
+  loom_spirv_math_policy_registry_initialize(&registry);
+  const auto* policy = loom_target_math_policy_registry_lookup(
+      &registry, UINT64_C(0x5b86e123b2b92ba9));
+  ASSERT_NE(policy, nullptr);
+  constexpr uint64_t kPreserve =
+      LOOM_SPIRV_FEATURE_FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE;
+  constexpr uint8_t kRelaxed = LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN |
+                               LOOM_TARGET_MATH_FASTMATH_FLAG_NINF |
+                               LOOM_TARGET_MATH_FASTMATH_FLAG_NSZ;
+  constexpr auto kFinite = LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC;
+  constexpr auto kWide = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND;
+  constexpr auto kQuotient = LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32;
+  struct {
+    // Additional float controls available for the widened operation.
+    uint64_t controls;
+    // Permissions on the source operation.
+    loom_target_math_fastmath_flags_t permissions;
+    // Selected recipes for add/subtract/multiply, divide, and remainder.
+    loom_target_math_recipe_t recipes[3];
+  } cases[] = {
+      {0, LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT, {kFinite, kFinite, kWide}},
+      {0, LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN, {kFinite, kFinite, kWide}},
+      {0, kRelaxed, {kWide, kQuotient, kWide}},
+      {kPreserve, 0, {kWide, kQuotient, kWide}},
+      {kPreserve,
+       LOOM_TARGET_MATH_FASTMATH_FLAG_FAST,
+       {kWide, kQuotient, kWide}},
+  };
+  constexpr loom_target_math_op_t kOperations[] = {
+      LOOM_TARGET_MATH_OP_ADDF, LOOM_TARGET_MATH_OP_SUBF,
+      LOOM_TARGET_MATH_OP_MULF, LOOM_TARGET_MATH_OP_DIVF,
+      LOOM_TARGET_MATH_OP_REMF};
+  for (const auto& row : cases) {
+    SCOPED_TRACE(row.controls);
+    SCOPED_TRACE(+row.permissions);
+    const loom_target_config_t config = {
+        .contract_feature_bits = LOOM_SPIRV_FEATURE_INT8 | row.controls,
+    };
+    const loom_target_bundle_t bundle = {.config = &config};
+    for (const auto op : kOperations) {
+      SCOPED_TRACE(+op);
+      for (const auto type :
+           {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2}) {
+        SCOPED_TRACE(type);
+        for (int lanes : {0, 1, 3, 8}) {
+          SCOPED_TRACE(lanes);
+          const loom_target_math_query_t query = {
+              .target_bundle = &bundle,
+              .math_op = op,
+              .lane_domain = lanes ? LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR
+                                   : LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR,
+              .value_type =
+                  lanes ? loom_type_shaped_1d(LOOM_TYPE_VECTOR, type,
+                                              loom_dim_pack_static(lanes), 0)
+                        : loom_type_scalar(type),
+              .element_type = static_cast<loom_scalar_type_t>(type),
+              .fastmath_flags = row.permissions,
+          };
+          loom_target_math_policy_decision_t decision = {};
+          loom_target_math_policy_query(policy, &query, &decision);
+          EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+          const size_t family = op == LOOM_TARGET_MATH_OP_DIVF   ? 1
+                                : op == LOOM_TARGET_MATH_OP_REMF ? 2
+                                                                 : 0;
+          EXPECT_EQ(decision.recipe, row.recipes[family]);
         }
       }
     }

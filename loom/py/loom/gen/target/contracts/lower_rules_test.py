@@ -2534,7 +2534,12 @@ def test_generate_lower_rule_set_emits_source_instance_flags_projection() -> Non
         (
             SourceOpProject.instance_flags(),
             "LOOM_LOW_LOWER_ATTR_COPY_SOURCE_OP_INSTANCE_FLAGS",
-            None,
+            255,
+        ),
+        (
+            SourceOpProject.instance_flags(mask=0x2E),
+            "LOOM_LOW_LOWER_ATTR_COPY_SOURCE_OP_INSTANCE_FLAGS",
+            46,
         ),
         (
             SourceOpProject.instance_flag("fastmath", "contract"),

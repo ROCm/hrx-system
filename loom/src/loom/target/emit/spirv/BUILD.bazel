@@ -218,6 +218,7 @@ loom_cc_library(
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/target:facts",
+        "//loom/src/loom/target:math_policy",
         "//loom/src/loom/target:types",
         "//loom/src/loom/target/arch/spirv:features",
         "//loom/src/loom/target/arch/spirv:packet_rows",

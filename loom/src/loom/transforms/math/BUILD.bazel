@@ -23,6 +23,8 @@ loom_cc_library(
         "exponent.h",
         "exponential.c",
         "exponential.h",
+        "fp8_arithmetic.c",
+        "fp8_arithmetic.h",
         "inverse_hyperbolic.c",
         "inverse_hyperbolic.h",
         "legalize.c",

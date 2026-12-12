@@ -142,6 +142,16 @@ from loom.target.low_descriptors import (  # noqa: E402
 _PACKET_MAX_OPERAND_COUNT = 4
 _PACKET_OPERAND_TYPE_CAPACITY = 3
 _FLOAT_BINARY_OPCODES = frozenset(row.opcode for row in (*FLOAT_BINARY_OPERATIONS, *ORDINARY_VECTOR_FLOAT_SCALE_INSTRUCTIONS))
+# Core arithmetic covered by the legacy Vulkan preservation execution mode.
+_SPECIAL_VALUE_OPCODES = frozenset(
+    {
+        "LOOM_SPIRV_OP_F_ADD",
+        "LOOM_SPIRV_OP_F_SUB",
+        "LOOM_SPIRV_OP_F_MUL",
+        "LOOM_SPIRV_OP_F_DIV",
+        "LOOM_SPIRV_OP_VECTOR_TIMES_SCALAR",
+    }
+)
 _FLOAT_CONVERSION_OPCODES = frozenset(
     {
         "LOOM_SPIRV_OP_F_CONVERT",
@@ -261,6 +271,8 @@ class _PacketRow:
     contraction_controlled: bool = False
     # Preserve special values and evaluation order with FPFastMathMode None.
     fp_fast_math_none: bool = False
+    # Legacy float controls apply to this ordinary scalar or vector result.
+    special_value_controlled: bool = False
     coordinate_byte_shift: int = 0
     builtin_variable: str | None = None
     component_index: int | None = None
@@ -365,6 +377,8 @@ class _PacketRow:
             flags.append("LOOM_SPIRV_PACKET_FLAG_NO_CONTRACTION")
         if self.contraction_controlled:
             flags.append("LOOM_SPIRV_PACKET_FLAG_CONTRACTION_CONTROLLED")
+        if self.special_value_controlled:
+            flags.append("LOOM_SPIRV_PACKET_FLAG_SPECIAL_VALUE_CONTROLLED")
         if self.fp_fast_math_none:
             flags.append("LOOM_SPIRV_PACKET_FLAG_FP_FAST_MATH_NONE")
         if flags:
@@ -835,6 +849,7 @@ def _scalar_binary_row(scalar: ScalarAluType, operation: ScalarBinaryOperation) 
         immediate_count=int(controls_contraction),
         no_contraction=controls_contraction,
         contraction_controlled=controls_contraction,
+        special_value_controlled=operation.opcode in _SPECIAL_VALUE_OPCODES,
     )
 
 
@@ -982,6 +997,7 @@ def _ordinary_vector_rows() -> list[_PacketRow]:
                 trailing_literal=row.trailing_literal,
                 no_contraction=row.no_contraction or controls_contraction or row.opcode in _FLOAT_CONVERSION_OPCODES,
                 contraction_controlled=controls_contraction,
+                special_value_controlled=row.opcode in _SPECIAL_VALUE_OPCODES,
                 fp_fast_math_none=row.fp_fast_math_none,
             )
         )
@@ -1406,14 +1422,14 @@ def _validate_rows(rows: tuple[_PacketRow, ...], descriptors: tuple[Descriptor, 
                 row.no_contraction
                 and row.immediate_count == 1
                 and len(immediates) == 1
-                and immediates[0].field_name == "allow_contraction"
+                and immediates[0].field_name == "fastmath"
                 and immediates[0].kind is ImmediateKind.UNSIGNED
                 and immediates[0].flags == (ImmediateFlag.DEFAULT_VALUE,)
-                and immediates[0].bit_width == 1
-                and immediates[0].unsigned_max == 1
+                and immediates[0].bit_width == 7
+                and immediates[0].unsigned_max == 0x7F
                 and immediates[0].default_value == 0
             )
-            expected = "one defaulted 1-bit allow_contraction immediate"
+            expected = "one defaulted 7-bit fastmath immediate"
         else:
             valid_immediates = len(immediates) == row.immediate_count and all(
                 immediate.kind in (ImmediateKind.SIGNED, ImmediateKind.UNSIGNED, ImmediateKind.ENUM) and ImmediateFlag.DEFAULT_VALUE not in immediate.flags for immediate in immediates
