@@ -213,6 +213,72 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
   EXPECT_EQ(drains, (16u + 9) * 2);
 }
 
+// Both workers consume 4096 records. One shim reads short strided rows in
+// bulk. The other steps its descriptor once per row. The binding and its
+// relocation must cover the largest address reached in a period in both cases.
+TEST_F(ControllerTest, BindsWholeStridedPeriodsAcrossIndependentWorkers) {
+  const std::string source = std::string(kTarget) + R"(@consume() asm {
+  program.group 2
+  program.run @tile, 0, 2
+  fifo.load 0, 4294967296, 0, 12 {binding_stride = 24, capacity = 63, free_lock = 14, period = 128, records = 4096, tile_stride = 16}
+  program.run @tile, 1, 2
+  fifo.load 1, 64, 0, 16384 {binding_stride = 32768, capacity = 1, free_lock = 14, period = 64, records = 4096, tile_stride = 16384}
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %take = mov.r.long -1
+  %give = mov.r.long 1
+  %start = mov.r.long 4096
+  low.br ^loop(%start: reg<aie4.r>)
+^loop(%remaining: reg<aie4.r>):
+  acq %take, 63
+  rel %give, 62
+  %next = add.r.imm %remaining, -1
+  low.cond_br %next, ^body, ^exit : reg<aie4.r>
+^body:
+  low.br ^loop(%next: reg<aie4.r>)
+^exit:
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  const auto& entry = tables->entries[0];
+  ASSERT_EQ(entry.binding_count, 2u);
+  ASSERT_EQ(entry.dynamic_relocation_count, 2u);
+  const uint64_t origins[] = {UINT64_C(1) << 32, 64};
+  const uint32_t spans[] = {127 * 24 + 12, 63 * 32768 + 16384};
+  const auto& allocation = tables->allocations[0];
+  ASSERT_EQ(allocation.load_count, 1u);
+  std::vector<uint8_t> bytes(allocation.byte_length);
+  IREE_ASSERT_OK(
+      iree_hal_amd_xdna_image_load_allocation(image_, 0, bytes.data()));
+  for (size_t i = 0; i < 2; ++i) {
+    const auto& binding = tables->bindings[entry.first_binding + i];
+    const auto& field = tables->relocations[entry.first_dynamic_relocation + i];
+    EXPECT_EQ(binding.minimum_byte_length, origins[i] + spans[i]);
+    EXPECT_EQ(field.source_ordinal, i);
+    EXPECT_EQ(field.addend, static_cast<int64_t>(origins[i]));
+    EXPECT_EQ(field.maximum_value, (UINT64_C(1) << 57) - spans[i]);
+    ASSERT_LE(field.byte_offset + 36, bytes.size());
+    const auto* bd = bytes.data() + field.byte_offset;
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 8), i ? 4096u : 128u * 3);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 16), i ? 0u : 3u << 19);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 20), i ? 0u : 6u);
+    EXPECT_EQ(iree_unaligned_load_le_u32(bd + 28),
+              i ? (63u << 22) | 8192u : 0u);
+  }
+}
+
 // Each four runs start as a pair and two sequential singles. All programs
 // in the pair must be loaded before the first enable and both enabled before
 // either DONE poll. The byte oracle includes delay slots and fetch padding.
@@ -737,6 +803,61 @@ TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
 }
 aie4.target<core> @core
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  return
+}
+)";
+    ModulePtr module;
+    IREE_ASSERT_OK(
+        ParseModule(iree_make_cstring_view(source.c_str()), &module));
+    DiagnosticEmissionCapture capture;
+    bool emitted = false;
+    IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                           iree_allocator_system(), &emitted));
+    EXPECT_FALSE(emitted);
+    ASSERT_EQ(capture.emissions.size(), 1u);
+    EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_051);
+  }
+}
+
+TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
+  const std::string run = "program.run @tile, 0, 2\n";
+  const auto load = [](uint32_t free_lock, uint32_t slots = 2,
+                       uint32_t count = 4, uint32_t period = 2,
+                       uint32_t tile_stride = 16, uint32_t step = 16,
+                       uint64_t offset = 0) {
+    return "fifo.load 0, " + std::to_string(offset) + ", " +
+           std::to_string(64 * free_lock) +
+           ", 16 {free_lock = " + std::to_string(free_lock) +
+           ", capacity = " + std::to_string(slots) +
+           ", records = " + std::to_string(count) +
+           ", period = " + std::to_string(period) +
+           ", tile_stride = " + std::to_string(tile_stride) +
+           ", binding_stride = " + std::to_string(step) + "}\n";
+  };
+  for (const auto& schedule : {
+           load(0),                            // No worker.
+           run + load(0) + load(1),            // Overlapping credit pairs.
+           run + load(0) + load(2) + load(4),  // Only two receive engines.
+           run + load(15),                     // Missing ready lock.
+           run + load(0, 64),                  // Cannot initialize free count.
+           run + load(0, 2, 4097, 1),          // Too many task executions.
+           run + load(0, 2, 4, 3),             // Partial external period.
+           run + load(0, 2, 4, 2, 8),          // Two live slots overlap.
+           run + load(0, 2, 4, 2, 131056),     // Second slot hits private data.
+           run + load(0, 2, 4, 2, 16, 1u << 24),
+           run + load(0, 2, 4, 2, 16, 16, (UINT64_C(1) << 57) - 16),
+       }) {
+    SCOPED_TRACE(schedule);
+    const std::string source =
+        std::string(kTarget) + "@invalid() asm {\n" + schedule + R"(
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %storage = storage {byte_length = 64, byte_alignment = 64} : low.storage<private>
+  %scratch = storage_address %storage : low.storage<private> -> reg<aie4.p>
+  %value = mov.r 1
+  store.r.32 %value, %scratch, 0
   return
 }
 )";
