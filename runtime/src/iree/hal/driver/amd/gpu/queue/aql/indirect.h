@@ -26,6 +26,9 @@ typedef struct iree_hal_amd_gpu_aql_indirect_arguments_t {
   // GPU address of the target's runtime-owned native arguments, or zero when
   // every count offset is absent.
   uint64_t arguments;
+  // GPU address of the queue-owned cooperative grid state, or zero for an
+  // ordinary indirect dispatch.
+  uint64_t grid_sync;
   // Complete admitted dispatch header/setup DWORD, published last.
   uint32_t header;
   // Full workgroup size in X/Y/Z, copied from the admitted launch.
@@ -36,7 +39,7 @@ typedef struct iree_hal_amd_gpu_aql_indirect_arguments_t {
   // Initialized ABI padding, ignored by the shader.
   uint32_t reserved;
 } iree_hal_amd_gpu_aql_indirect_arguments_t;
-static_assert(sizeof(iree_hal_amd_gpu_aql_indirect_arguments_t) == 56,
+static_assert(sizeof(iree_hal_amd_gpu_aql_indirect_arguments_t) == 64,
               "indirect kernargs match the compiled ABI");
 
 // Returns relocation-free instructions and launch descriptor facts. This cold
@@ -52,7 +55,7 @@ void iree_hal_amd_gpu_aql_indirect_prepare(
     const iree_hal_amd_gpu_kernarg_layout_t* layout,
     const iree_hal_amd_gpu_dispatch_geometry_t* geometry,
     iree_hal_dispatch_flags_t flags, uint64_t packet, uint64_t counts,
-    uint64_t arguments, uint32_t header,
+    uint64_t arguments, uint64_t grid_sync, uint32_t header,
     iree_hal_amd_gpu_aql_indirect_arguments_t* out_arguments);
 
 // Ordered one-workitem producer. Both its argument bytes and the INVALID

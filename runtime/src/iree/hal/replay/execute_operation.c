@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "iree/hal/replay/atomic_params.h"
+#include "iree/hal/replay/dispatch_params.h"
 #include "iree/hal/replay/execute_file_transfer.h"
 #include "iree/hal/replay/execute_object.h"
 #include "iree/hal/replay/execute_pool.h"
@@ -1217,15 +1218,8 @@ static iree_status_t iree_hal_replay_executor_command_buffer_dispatch(
   }
   if (iree_status_is_ok(status)) {
     iree_hal_dispatch_config_t config;
-    memset(&config, 0, sizeof(config));
-    memcpy(config.workgroup_size, payload.workgroup_size,
-           sizeof(config.workgroup_size));
-    memcpy(config.workgroup_count, payload.workgroup_count,
-           sizeof(config.workgroup_count));
-    memcpy(config.workitem_count, payload.workitem_count,
-           sizeof(config.workitem_count));
-    config.dynamic_workgroup_local_memory =
-        payload.dynamic_workgroup_local_memory;
+    iree_hal_replay_dispatch_config_initialize(
+        &payload, (iree_hal_buffer_ref_t){0}, &config);
     iree_hal_executable_function_t function =
         iree_hal_executable_function_invalid();
     status = iree_hal_replay_executor_make_buffer_ref(
@@ -1315,15 +1309,8 @@ static iree_status_t iree_hal_replay_executor_queue_dispatch(
   iree_hal_replay_queue_completion_t* completion = NULL;
   if (iree_status_is_ok(status)) {
     iree_hal_dispatch_config_t config;
-    memset(&config, 0, sizeof(config));
-    memcpy(config.workgroup_size, payload.workgroup_size,
-           sizeof(config.workgroup_size));
-    memcpy(config.workgroup_count, payload.workgroup_count,
-           sizeof(config.workgroup_count));
-    memcpy(config.workitem_count, payload.workitem_count,
-           sizeof(config.workitem_count));
-    config.dynamic_workgroup_local_memory =
-        payload.dynamic_workgroup_local_memory;
+    iree_hal_replay_dispatch_config_initialize(
+        &payload, (iree_hal_buffer_ref_t){0}, &config);
     iree_hal_executable_function_t function =
         iree_hal_executable_function_invalid();
     status = iree_hal_replay_executor_make_buffer_ref(

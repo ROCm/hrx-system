@@ -53,13 +53,13 @@ TEST_P(IndirectProgramTest, EmbeddedInstructionsAndDescriptorMatchSource) {
             sizeof(iree_hal_amd_gpu_aql_indirect_arguments_t));
   EXPECT_EQ(metadata.private_segment_fixed_size, 0u);
   EXPECT_EQ(metadata.group_segment_fixed_size, 0u);
-  ASSERT_EQ(metadata.argument_count, 10u);
-  for (size_t i = 0; i < 3; ++i) {
+  ASSERT_EQ(metadata.argument_count, 11u);
+  for (size_t i = 0; i < 4; ++i) {
     EXPECT_EQ(metadata.arguments[i].offset, i * 8);
     EXPECT_EQ(metadata.arguments[i].size, 8u);
   }
-  for (size_t i = 3; i < 10; ++i) {
-    EXPECT_EQ(metadata.arguments[i].offset, 24 + (i - 3) * 4);
+  for (size_t i = 4; i < 11; ++i) {
+    EXPECT_EQ(metadata.arguments[i].offset, 32 + (i - 4) * 4);
     EXPECT_EQ(metadata.arguments[i].size, 4u);
   }
   iree_const_byte_span_t code;
@@ -135,10 +135,11 @@ TEST(IndirectTest, HiddenCountsUsePreparedOffsetsAndRespectNativeOwnership) {
           iree_hal_amd_gpu_aql_indirect_arguments_t arguments;
           iree_hal_amd_gpu_aql_indirect_prepare(
               layout, &geometry, flags, 0x100000000, 0x200000000, 0x300000000,
-              0x12345678, &arguments);
+              0x400000000, 0x12345678, &arguments);
           EXPECT_EQ(arguments.packet, 0x100000000u);
           EXPECT_EQ(arguments.counts, 0x200000000u);
           EXPECT_EQ(arguments.arguments, 0x300000000u);
+          EXPECT_EQ(arguments.grid_sync, 0x400000000u);
           EXPECT_EQ(arguments.header, 0x12345678u);
           EXPECT_EQ(arguments.reserved, 0u);
           for (size_t i = 0; i < 3; ++i) {

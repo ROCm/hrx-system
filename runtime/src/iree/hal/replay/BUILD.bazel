@@ -44,6 +44,17 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_library(
+    name = "dispatch_params",
+    srcs = ["dispatch_params.c"],
+    hdrs = ["dispatch_params.h"],
+    deps = [
+        ":format",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "format_x86_32_compile_test",
     testonly = True,
     srcs = ["format_x86_32_compile_test.c"],
@@ -131,6 +142,7 @@ iree_runtime_cc_library(
     deps = [
         ":atomic_params",
         ":digest",
+        ":dispatch_params",
         ":file_reader",
         ":format",
         "//runtime/src/iree/base",
@@ -173,6 +185,7 @@ iree_runtime_cc_library(
     ],
     deps = [
         ":digest",
+        ":dispatch_params",
         ":file_writer",
         ":format",
         "//runtime/src/iree/base",
@@ -181,6 +194,17 @@ iree_runtime_cc_library(
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/utils:file_transfer",
         "//runtime/src/iree/io:file_handle",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "dispatch_params_test",
+    srcs = ["dispatch_params_test.cc"],
+    deps = [
+        ":dispatch_params",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

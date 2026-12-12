@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <array>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -372,6 +373,273 @@ TEST_P(GpuCooperativeTest, QueueStateSurvivesMixedReplaysAndQueueReplacement) {
                                             sizeof(direct_values)));
     for (uint32_t group = 0; group < kGroups; ++group) {
       EXPECT_EQ(direct_values[group], values[group] + dispatches * sum);
+    }
+  }
+}
+
+TEST_P(GpuCooperativeTest,
+       DeviceProducedGeometryInitializesDirectAndRecordedGridState) {
+  options_.queue.ring_byte_length = 4096;
+  options_.queue.retirement_capacity = 8;
+  Create();
+  if (HasFatalFailure() || IsSkipped()) {
+    return;
+  }
+  const auto* family = iree_hal_queue_family(queues_[0]);
+  if (!(iree_hal_queue_family_spec(family)->supported_queue_features &
+        IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH)) {
+    GTEST_SKIP() << "Native family has no cooperative launch support";
+  }
+
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  params.features = IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH;
+  Ref<iree_hal_queue_t> queue;
+  IREE_ASSERT_OK(iree_hal_queue_acquire(family, &params, queue.out()));
+  const auto* target =
+      &iree_hal_device_spec_executables(iree_hal_device_spec(device_))
+           ->targets[0];
+  iree_hal_executable_load_params_t load;
+  iree_hal_executable_load_params_initialize(&load);
+  IREE_ASSERT_OK(LookupCodeObject(iree_hal_amd_gpu_cooperative_images_create(),
+                                  iree_hal_amd_gpu_cooperative_images_size(),
+                                  target->target_key, &load.executable_data));
+  Ref<iree_hal_executable_t> executable;
+  IREE_ASSERT_OK(
+      iree_hal_executable_load(family, target, &load, executable.out()));
+  iree_hal_executable_function_t producer, consumer;
+  IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
+      executable, IREE_SV("hrx_cooperative_indirect_parameters"), &producer));
+  IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
+      executable,
+      std::get<1>(GetParam()) == GridBarrier::kSplit
+          ? IREE_SV("hrx_cooperative_grid_sync_split")
+          : IREE_SV("hrx_cooperative_grid_sync"),
+      &consumer));
+
+  constexpr uint32_t kMaximumGroups = 4;
+  constexpr uint32_t kWorkgroupSize = 64;
+  iree_hal_queue_dispatch_concurrency_t concurrency;
+  IREE_ASSERT_OK(iree_hal_queue_query_dispatch_concurrency(
+      queue, executable, consumer, {{kWorkgroupSize, 1, 1}, 0}, 0,
+      &concurrency));
+  if (iree_hal_queue_dispatch_concurrency_total_workgroup_count(concurrency) <
+      kMaximumGroups) {
+    GTEST_SKIP() << "Cooperative queue cannot admit the test grid";
+  }
+
+  Ref<iree_hal_pool_t> pool;
+  IREE_ASSERT_OK(iree::hal::cts::CreateQueueSlabPool(
+      group_, family,
+      IREE_HAL_BUFFER_USAGE_STORAGE |
+          IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
+      {IREE_HAL_MEMORY_ACCESS_READ | IREE_HAL_MEMORY_ACCESS_WRITE,
+       IREE_HAL_MAPPING_MODE_SCOPED},
+      iree_allocator_system(), pool.out()));
+  constexpr uint32_t kParameterBytes =
+      sizeof(iree_hal_dispatch_cooperative_indirect_parameters_t);
+  constexpr uint32_t kOutputBytes = kMaximumGroups * sizeof(uint32_t);
+  const auto allocate = [&](uint32_t length, uint32_t alignment,
+                            Ref<iree_hal_buffer_t>* out_buffer) {
+    return iree_hal_pool_allocate_buffer(
+        pool, iree_hal_make_pool_reservation_request(length, alignment),
+        iree_infinite_timeout(), out_buffer->out());
+  };
+
+  // Reuse one device-authored row through changing and empty direct launches.
+  // No host completion separates the producer/consumer pairs, so state and
+  // parameter visibility must be established entirely by queue ordering.
+  constexpr uint32_t kDirectCases = 3;
+  const std::array<std::array<uint32_t, 3>, kDirectCases> direct_shapes = {
+      {{kMaximumGroups, 1, 1}, {0, 1, 1}, {2, 1, 1}}};
+  Ref<iree_hal_buffer_t> direct_parameters, direct_scratch, direct_output;
+  IREE_ASSERT_OK(allocate(kParameterBytes, 8, &direct_parameters));
+  IREE_ASSERT_OK(allocate(kOutputBytes, 4, &direct_scratch));
+  IREE_ASSERT_OK(allocate(kDirectCases * kOutputBytes, 4, &direct_output));
+  iree_hal_dispatch_cooperative_indirect_parameters_t poison;
+  std::memset(&poison, 0xff, sizeof(poison));
+  IREE_ASSERT_OK(
+      iree_hal_buffer_map_write(direct_parameters, 0, &poison, sizeof(poison)));
+  std::array<uint32_t, kDirectCases * kMaximumGroups> direct_values = {};
+  IREE_ASSERT_OK(iree_hal_buffer_map_write(
+      direct_output, 0, direct_values.data(), sizeof(direct_values)));
+
+  Ref<iree_hal_semaphore_t> direct_done;
+  CreateSemaphore(direct_done.out());
+  if (HasFatalFailure()) {
+    return;
+  }
+  auto* direct_semaphore = direct_done.get();
+  auto producer_config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  producer_config.workgroup_size[0] = kWorkgroupSize;
+  producer_config.workgroup_size[1] = producer_config.workgroup_size[2] = 1;
+  auto consumer_config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  consumer_config.workgroup_size[0] = kWorkgroupSize;
+  consumer_config.workgroup_size[1] = consumer_config.workgroup_size[2] = 1;
+  consumer_config.workgroup_count_ref =
+      iree_hal_make_buffer_ref(direct_parameters, 0, kParameterBytes);
+  const auto indirect_flags =
+      IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
+      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+  uint64_t completed = 0;
+  for (uint32_t i = 0; i < kDirectCases; ++i) {
+    const auto parameter_ref =
+        iree_hal_make_buffer_ref(direct_parameters, 0, kParameterBytes);
+    uint64_t produced = completed + 1;
+    IREE_ASSERT_OK(iree_hal_queue_dispatch(
+        queue, {completed ? 1u : 0u, &direct_semaphore, &completed},
+        {1, &direct_semaphore, &produced}, executable, producer,
+        producer_config,
+        iree_make_const_byte_span(direct_shapes[i].data(),
+                                  sizeof(direct_shapes[i])),
+        {1, &parameter_ref}, nullptr, IREE_HAL_DISPATCH_FLAG_NONE));
+    const uint32_t group_count = direct_shapes[i][0];
+    const std::array<uint32_t, 2> constants = {17 + i, group_count};
+    const iree_hal_buffer_ref_t bindings[] = {
+        iree_hal_make_buffer_ref(direct_scratch, 0, kOutputBytes),
+        iree_hal_make_buffer_ref(direct_output, i * kOutputBytes, kOutputBytes),
+    };
+    uint64_t consumed = produced + 1;
+    IREE_ASSERT_OK(iree_hal_queue_dispatch(
+        queue, {1, &direct_semaphore, &produced},
+        {1, &direct_semaphore, &consumed}, executable, consumer,
+        consumer_config,
+        iree_make_const_byte_span(constants.data(), sizeof(constants)),
+        {IREE_ARRAYSIZE(bindings), bindings}, nullptr, indirect_flags));
+    completed = consumed;
+  }
+  IREE_ASSERT_OK(iree_hal_semaphore_wait(direct_semaphore, completed,
+                                         iree_infinite_timeout(),
+                                         IREE_ASYNC_WAIT_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_buffer_map_read(
+      direct_output, 0, direct_values.data(), sizeof(direct_values)));
+  for (uint32_t i = 0; i < kDirectCases; ++i) {
+    const uint32_t groups = direct_shapes[i][0];
+    const uint32_t expected = (17 + i) * groups + groups * (groups - 1) / 2;
+    for (uint32_t group = 0; group < kMaximumGroups; ++group) {
+      EXPECT_EQ(direct_values[i * kMaximumGroups + group],
+                group < groups ? expected : 0u);
+    }
+  }
+  iree_hal_dispatch_cooperative_indirect_parameters_t final_parameters;
+  IREE_ASSERT_OK(iree_hal_buffer_map_read(
+      direct_parameters, 0, &final_parameters, sizeof(final_parameters)));
+  EXPECT_EQ(final_parameters.base.workgroup_count[0], 2u);
+  EXPECT_EQ(final_parameters.base.workgroup_count[1], 1u);
+  EXPECT_EQ(final_parameters.base.workgroup_count[2], 1u);
+  EXPECT_EQ(final_parameters.reserved0, 0u);
+  EXPECT_EQ(final_parameters.total_workgroup_count, 2u);
+  EXPECT_EQ(final_parameters.reserved1, 0u);
+
+  // Replay one producer/barrier/consumer program into independent bindings.
+  // All invocations are outstanding together; each must consume its own row
+  // and completely initialized synchronization state.
+  constexpr uint32_t kRecordedCases = 3;
+  Ref<iree_hal_buffer_t> recorded_parameters, recorded_scratch, recorded_output;
+  IREE_ASSERT_OK(
+      allocate(kRecordedCases * kParameterBytes, 8, &recorded_parameters));
+  IREE_ASSERT_OK(allocate(kRecordedCases * kOutputBytes, 4, &recorded_scratch));
+  IREE_ASSERT_OK(allocate(kRecordedCases * kOutputBytes, 4, &recorded_output));
+  std::array<iree_hal_dispatch_cooperative_indirect_parameters_t,
+             kRecordedCases>
+      recorded_rows;
+  std::memset(recorded_rows.data(), 0xff, sizeof(recorded_rows));
+  IREE_ASSERT_OK(iree_hal_buffer_map_write(
+      recorded_parameters, 0, recorded_rows.data(), sizeof(recorded_rows)));
+  std::array<uint32_t, kRecordedCases * kMaximumGroups> recorded_values = {};
+  IREE_ASSERT_OK(iree_hal_buffer_map_write(
+      recorded_output, 0, recorded_values.data(), sizeof(recorded_values)));
+
+  Ref<iree_hal_command_buffer_t> recording;
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      family, IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
+      IREE_HAL_COMMAND_CATEGORY_DISPATCH, 3, recording.out()));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
+  const iree_hal_barrier_t acquire = {
+      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
+                           IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+  };
+  IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &acquire));
+  const std::array<uint32_t, 3> recorded_shape = {3, 1, 1};
+  const auto recorded_parameter_ref =
+      iree_hal_make_indirect_buffer_ref(0, 0, kParameterBytes);
+  IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+      recording, executable, producer, producer_config,
+      iree_make_const_byte_span(recorded_shape.data(), sizeof(recorded_shape)),
+      {1, &recorded_parameter_ref}, IREE_HAL_DISPATCH_FLAG_NONE));
+  const iree_hal_memory_barrier_t indirect_memory = {
+      .source_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
+      .target_scope = IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ,
+  };
+  const iree_hal_barrier_t indirect_dependency = {
+      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS,
+      .memory_barrier_count = 1,
+      .memory_barriers = &indirect_memory,
+  };
+  IREE_ASSERT_OK(
+      iree_hal_command_buffer_barrier(recording, &indirect_dependency));
+  auto recorded_config = consumer_config;
+  recorded_config.workgroup_count_ref = recorded_parameter_ref;
+  const std::array<uint32_t, 2> recorded_constants = {29, 3};
+  const iree_hal_buffer_ref_t recorded_bindings[] = {
+      iree_hal_make_indirect_buffer_ref(1, 0, kOutputBytes),
+      iree_hal_make_indirect_buffer_ref(2, 0, kOutputBytes),
+  };
+  IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+      recording, executable, consumer, recorded_config,
+      iree_make_const_byte_span(recorded_constants.data(),
+                                sizeof(recorded_constants)),
+      {IREE_ARRAYSIZE(recorded_bindings), recorded_bindings}, indirect_flags));
+  const iree_hal_barrier_t release = {
+      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+      .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+  };
+  IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &release));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
+
+  std::array<Ref<iree_hal_semaphore_t>, kRecordedCases> recorded_done;
+  for (uint32_t i = 0; i < kRecordedCases; ++i) {
+    CreateSemaphore(recorded_done[i].out());
+    if (HasFatalFailure()) {
+      return;
+    }
+    auto* done = recorded_done[i].get();
+    uint64_t one = 1;
+    const std::array<iree_hal_buffer_binding_t, 3> table = {{
+        {recorded_parameters, i * kParameterBytes, kParameterBytes},
+        {recorded_scratch, i * kOutputBytes, kOutputBytes},
+        {recorded_output, i * kOutputBytes, kOutputBytes},
+    }};
+    IREE_ASSERT_OK(iree_hal_queue_execute(queue, {}, {1, &done, &one},
+                                          recording,
+                                          {table.size(), table.data()}, 0));
+  }
+  for (const auto& done : recorded_done) {
+    IREE_ASSERT_OK(iree_hal_semaphore_wait(done, 1, iree_infinite_timeout(),
+                                           IREE_ASYNC_WAIT_FLAG_NONE));
+  }
+  IREE_ASSERT_OK(iree_hal_buffer_map_read(
+      recorded_parameters, 0, recorded_rows.data(), sizeof(recorded_rows)));
+  for (uint32_t i = 0; i < kRecordedCases; ++i) {
+    const auto& row = recorded_rows[i];
+    EXPECT_EQ(row.base.workgroup_count[0], 3u);
+    EXPECT_EQ(row.base.workgroup_count[1], 1u);
+    EXPECT_EQ(row.base.workgroup_count[2], 1u);
+    EXPECT_EQ(row.reserved0, 0u);
+    EXPECT_EQ(row.total_workgroup_count, 3u);
+    EXPECT_EQ(row.reserved1, 0u);
+  }
+  IREE_ASSERT_OK(iree_hal_buffer_map_read(
+      recorded_output, 0, recorded_values.data(), sizeof(recorded_values)));
+  constexpr uint32_t kRecordedSum = 29 * 3 + 3;
+  for (uint32_t i = 0; i < kRecordedCases; ++i) {
+    for (uint32_t group = 0; group < kMaximumGroups; ++group) {
+      EXPECT_EQ(recorded_values[i * kMaximumGroups + group],
+                group < 3 ? kRecordedSum : 0u);
     }
   }
 }

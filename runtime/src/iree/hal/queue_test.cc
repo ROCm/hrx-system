@@ -4,9 +4,47 @@
 #include "iree/hal/queue.h"
 
 #include "iree/base/internal/debugging.h"
+#include "iree/hal/command_buffer.h"
 #include "iree/testing/gtest.h"
 
 namespace {
+
+TEST(DispatchIndirectParametersTest, FlagSelectedLayout) {
+  for (iree_hal_dispatch_flags_t mode : {
+           IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
+           IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS,
+       }) {
+    EXPECT_EQ(sizeof(iree_hal_dispatch_indirect_parameters_t),
+              iree_hal_dispatch_indirect_parameters_required_byte_length(mode));
+    EXPECT_EQ(iree_alignof(iree_hal_dispatch_indirect_parameters_t),
+              iree_hal_dispatch_indirect_parameters_required_alignment(mode));
+
+    const iree_hal_dispatch_flags_t cooperative =
+        mode | IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
+    EXPECT_EQ(sizeof(iree_hal_dispatch_cooperative_indirect_parameters_t),
+              iree_hal_dispatch_indirect_parameters_required_byte_length(
+                  cooperative));
+    EXPECT_EQ(
+        iree_alignof(iree_hal_dispatch_cooperative_indirect_parameters_t),
+        iree_hal_dispatch_indirect_parameters_required_alignment(cooperative));
+  }
+}
+
+TEST(DispatchGeometryTest, StaticEmptyUsesActiveRepresentation) {
+  EXPECT_TRUE(iree_hal_dispatch_is_statically_empty(
+      iree_hal_make_static_dispatch_config(1, 0, 1),
+      IREE_HAL_DISPATCH_FLAG_NONE));
+  EXPECT_FALSE(iree_hal_dispatch_is_statically_empty(
+      iree_hal_make_static_dispatch_config(0, 0, 0),
+      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS));
+
+  iree_hal_dispatch_config_t exact = {};
+  exact.workitem_count[0] = 1;
+  exact.workitem_count[1] = 1;
+  exact.workitem_count[2] = 1;
+  EXPECT_FALSE(iree_hal_dispatch_is_statically_empty(
+      exact, IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
+}
 
 TEST(TransferGeometryTest, BoundedSlicesPreserveEveryAddress) {
   // The oracle enumerates addressed byte pairs, independently of how the

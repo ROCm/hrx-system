@@ -936,6 +936,19 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
   const iree_hal_amd_gpu_pm4_dispatch_storage_t storage =
       iree_hal_amd_gpu_pm4_dispatch_storage(function, flags);
   const bool prepare_packet = function->packet && indirect_parameters;
+  uint32_t parameters_value = 0;
+  if (indirect_parameters) {
+    const uint32_t parameter_length =
+        (uint32_t)iree_hal_dispatch_indirect_parameters_required_byte_length(
+            flags);
+    const uint32_t parameter_alignment =
+        (uint32_t)iree_hal_dispatch_indirect_parameters_required_alignment(
+            flags);
+    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_command_inputs_add_binding(
+        &buffer->inputs, config.workgroup_count_ref,
+        IREE_HAL_AMD_GPU_PM4_SITE_QUEUE, parameter_length, parameter_alignment,
+        false, &parameters_value));
+  }
   if (prepare_packet || storage.count_offset) {
     buffer->pending_barrier.acquire_cache_control |=
         buffer->profile.command_processor_bypasses_l2 ? buffer->profile.acquire
@@ -954,22 +967,54 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
   if (flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_command_inputs_add_cooperative_state(
         &buffer->inputs, &grid_value));
+    if (indirect_parameters) {
+      // The parameter row can be produced by an earlier dispatch. Realize its
+      // release/acquire dependency before the command processor reads the
+      // total, and join any earlier cooperative grid before reusing the
+      // queue-local barrier state.
+      buffer->pending_barrier.execution |=
+          IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
+      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
+    }
     const iree_hal_amd_gpu_grid_sync_t grid =
-        iree_hal_amd_gpu_dispatch_grid_sync(&dispatch.geometry);
+        iree_hal_amd_gpu_dispatch_grid_sync(&dispatch.geometry, flags);
+    const uint32_t grid_word_count = sizeof(grid) / sizeof(uint32_t);
+    const uint32_t prefix_word_count = indirect_parameters ? 0 : 2;
+    const uint32_t fixed_word_count = prefix_word_count + 4 + grid_word_count;
     uint32_t command_offset = 0;
     uint32_t* commands = NULL;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_recording_commands(
-        &buffer->recording, 6 + sizeof(grid) / sizeof(uint32_t),
+        &buffer->recording, fixed_word_count + (indirect_parameters ? 6 : 0),
         &command_offset, &commands));
-    uint32_t* cursor = iree_hal_amd_gpu_pm4_emit_compute_flush(commands);
-    iree_hal_amd_gpu_pm4_emit_write(cursor, 0, sizeof(grid) / sizeof(uint32_t),
-                                    (const uint32_t*)&grid);
+    uint32_t* cursor = commands;
+    if (!indirect_parameters) {
+      cursor = iree_hal_amd_gpu_pm4_emit_compute_flush(cursor);
+    }
+    cursor = iree_hal_amd_gpu_pm4_emit_write(cursor, 0, grid_word_count,
+                                             (const uint32_t*)&grid);
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-        buffer, false, command_offset + 4 * 4, grid_value, 0, false));
-    // The reset joins previous users before the confirmed write. The following
-    // acquire makes the new record visible to this dispatch's shader caches.
-    buffer->pending_barrier.execution &=
-        ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
+        buffer, false, command_offset + (prefix_word_count + 2) * 4, grid_value,
+        0, false));
+    if (indirect_parameters) {
+      const uint32_t copy_offset = command_offset + fixed_word_count * 4;
+      iree_hal_amd_gpu_pm4_emit_copy64(cursor, 0, 0);
+      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
+          buffer, false, copy_offset + 2 * 4, parameters_value,
+          config.workgroup_count_ref.offset +
+              offsetof(iree_hal_dispatch_cooperative_indirect_parameters_t,
+                       total_workgroup_count),
+          false));
+      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
+          buffer, false, copy_offset + 4 * 4, grid_value,
+          offsetof(iree_hal_amd_gpu_grid_sync_t, workgroup_count), false));
+    }
+    // Confirmed CP writes precede this acquire, which exposes the complete new
+    // record to the dispatch. A fixed reset emitted its own preceding compute
+    // join; the indirect path already flushed the source dependency above.
+    if (!indirect_parameters) {
+      buffer->pending_barrier.execution &=
+          ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
+    }
     buffer->pending_barrier.acquire_cache_control |=
         buffer->profile.command_processor_bypasses_l2 ? buffer->profile.acquire
                                                       : buffer->profile.shader;
@@ -1135,13 +1180,9 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
         kernarg_value, kernarg_displacement, !indirect));
   }
   if (indirect_parameters) {
-    uint32_t parameters = 0;
-    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_command_inputs_add_binding(
-        &buffer->inputs, config.workgroup_count_ref,
-        IREE_HAL_AMD_GPU_PM4_SITE_QUEUE, 12, 4, false, &parameters));
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
         buffer, false, command_offset + (word_count - profile_words - 3) * 4,
-        parameters, config.workgroup_count_ref.offset, false));
+        parameters_value, config.workgroup_count_ref.offset, false));
     if (storage.count_offset) {
       const uint32_t count_offset = argument_offset + storage.count_offset;
       const uint32_t count_launch_offset =
@@ -1150,7 +1191,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
                ? IREE_HAL_AMD_GPU_PM4_DISPATCH_PREPARE_LAUNCH_WORDS * 4
                : 0);
       IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-          buffer, true, count_offset, parameters,
+          buffer, true, count_offset, parameters_value,
           config.workgroup_count_ref.offset, false));
       IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
           buffer, true, count_offset + 8, IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE,
@@ -1162,7 +1203,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
     if (prepare_packet) {
       const uint32_t prepare_offset = argument_offset + storage.prepare_offset;
       IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
-          buffer, true, prepare_offset, parameters,
+          buffer, true, prepare_offset, parameters_value,
           config.workgroup_count_ref.offset, false));
       IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
           buffer, true, prepare_offset + 8, IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE,

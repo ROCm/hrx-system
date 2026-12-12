@@ -120,6 +120,11 @@ static iree_status_t iree_hal_webgpu_queue_dispatch(
     const iree_hal_queue_barriers_t* barriers,
     iree_hal_dispatch_flags_t flags) {
   IREE_RETURN_IF_ERROR(iree_hal_webgpu_queue_validate_barriers(barriers));
+  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "WebGPU queue dispatch does not support indirect parameters");
+  }
   return iree_hal_webgpu_queue_submit_dispatch(
       (iree_hal_webgpu_queue_t*)base_queue, wait_semaphore_list,
       signal_semaphore_list, executable, function, config, constants, bindings,

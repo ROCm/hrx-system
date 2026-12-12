@@ -60,10 +60,14 @@ typedef struct iree_hal_amd_gpu_grid_sync_t {
 static_assert(sizeof(iree_hal_amd_gpu_grid_sync_t) == 48,
               "cooperative grid state must match the AMD device-library ABI");
 
-// Computes the complete private grid state from admitted geometry. The caller
-// owns the state allocation and supplies its address when authoring kernargs.
+// Computes the private grid state from admitted geometry. Indirect cooperative
+// dispatches initialize the fixed single-grid fields and leave the dynamic
+// workgroup count zero for the native protocol to populate from the parameter
+// row. The caller owns the state allocation and supplies its address when
+// authoring kernargs.
 iree_hal_amd_gpu_grid_sync_t iree_hal_amd_gpu_dispatch_grid_sync(
-    const iree_hal_amd_gpu_dispatch_geometry_t* dispatch);
+    const iree_hal_amd_gpu_dispatch_geometry_t* dispatch,
+    iree_hal_dispatch_flags_t flags);
 
 // Initializes a private invocation's grid state and its prepared hidden-pointer
 // destination. Geometry and residency were admitted by the queue. This neither
@@ -71,8 +75,8 @@ iree_hal_amd_gpu_grid_sync_t iree_hal_amd_gpu_dispatch_grid_sync(
 void iree_hal_amd_gpu_dispatch_emplace_grid_sync(
     const iree_hal_amd_gpu_kernarg_layout_t* layout,
     const iree_hal_amd_gpu_dispatch_geometry_t* dispatch,
-    uint64_t grid_sync_address, void* arguments,
-    iree_hal_amd_gpu_grid_sync_t* grid_sync);
+    iree_hal_dispatch_flags_t flags, uint64_t grid_sync_address,
+    void* arguments, iree_hal_amd_gpu_grid_sync_t* grid_sync);
 
 // Computes architectural residency for the queue's selected native compute
 // units using the loaded descriptor and device limits. Public HAL admission has

@@ -615,30 +615,31 @@ iree_status_t iree_hal_command_buffer_dispatch_validation(
 
   // Validate workgroup count buffers for indirect parameters.
   if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
-    const iree_device_size_t workgroup_count_length = 3 * sizeof(uint32_t);
-    if ((config.workgroup_count_ref.offset % sizeof(uint32_t)) != 0) {
+    const iree_device_size_t required_byte_length =
+        iree_hal_dispatch_indirect_parameters_required_byte_length(flags);
+    const iree_device_size_t required_alignment =
+        iree_hal_dispatch_indirect_parameters_required_alignment(flags);
+    if ((config.workgroup_count_ref.offset % required_alignment) != 0) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
-          "workgroup count offset does not match the "
-          "required natural alignment "
-          "of uint32_t (offset=%" PRIdsz ", min_byte_alignment=%" PRIhsz ")",
-          config.workgroup_count_ref.offset, sizeof(uint32_t));
+          "indirect parameter offset does not match the required alignment "
+          "(offset=%" PRIdsz ", min_byte_alignment=%" PRIdsz ")",
+          config.workgroup_count_ref.offset, required_alignment);
     } else if (config.workgroup_count_ref.length != IREE_HAL_WHOLE_BUFFER &&
-               config.workgroup_count_ref.length < workgroup_count_length) {
+               config.workgroup_count_ref.length < required_byte_length) {
       return iree_make_status(
           IREE_STATUS_OUT_OF_RANGE,
-          "workgroup count buffer does not have the capacity "
-          "to store the required 3 uint32_t values "
+          "indirect parameter buffer does not have the required capacity "
           "(length=%" PRIdsz ", min_length=%" PRIdsz ")",
-          config.workgroup_count_ref.length, workgroup_count_length);
+          config.workgroup_count_ref.length, required_byte_length);
     }
     iree_hal_buffer_ref_t workgroup_count_ref = config.workgroup_count_ref;
-    workgroup_count_ref.length = workgroup_count_length;
+    workgroup_count_ref.length = required_byte_length;
     const iree_hal_buffer_binding_requirements_t workgroups_reqs = {
         .usage = IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
         .access = IREE_HAL_MEMORY_ACCESS_READ,
         .type = IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE,
-        .min_byte_alignment = sizeof(uint32_t),
+        .min_byte_alignment = required_alignment,
     };
     IREE_RETURN_IF_ERROR(iree_hal_command_buffer_validate_buffer_requirements(
         command_buffer, validation_state, workgroup_count_ref,

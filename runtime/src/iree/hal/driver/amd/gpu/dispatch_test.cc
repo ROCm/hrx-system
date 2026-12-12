@@ -53,8 +53,9 @@ TEST_F(DispatchTest, CooperativeGridStateIsPrivateAndCompletelyReinitialized) {
   memset(&state, 0xa5, sizeof(state));
   const uint64_t address = UINT64_C(0x123456780000);
   for (int replay = 0; replay < 2; ++replay) {
-    iree_hal_amd_gpu_dispatch_emplace_grid_sync(&layout_, &dispatch_, address,
-                                                arguments, &state);
+    iree_hal_amd_gpu_dispatch_emplace_grid_sync(&layout_, &dispatch_,
+                                                IREE_HAL_DISPATCH_FLAG_NONE,
+                                                address, arguments, &state);
     EXPECT_EQ(state.multi_grid_sync, 0u);
     EXPECT_EQ(state.grid_ordinal, 0u);
     EXPECT_EQ(state.grid_count, 1u);
@@ -64,7 +65,8 @@ TEST_F(DispatchTest, CooperativeGridStateIsPrivateAndCompletelyReinitialized) {
     EXPECT_EQ(state.single_grid_sync[1], 0u);
     EXPECT_EQ(state.workgroup_count, 6u);
     EXPECT_EQ(state.reserved, 0u);
-    const auto calculated = iree_hal_amd_gpu_dispatch_grid_sync(&dispatch_);
+    const auto calculated = iree_hal_amd_gpu_dispatch_grid_sync(
+        &dispatch_, IREE_HAL_DISPATCH_FLAG_NONE);
     EXPECT_EQ(std::memcmp(&state, &calculated, sizeof(state)), 0);
     uint64_t pointer = 0;
     memcpy(&pointer, arguments + 13, sizeof(pointer));
@@ -77,6 +79,21 @@ TEST_F(DispatchTest, CooperativeGridStateIsPrivateAndCompletelyReinitialized) {
     state.single_grid_sync[0] = 0x01230004;
     state.single_grid_sync[1] = 7;
   }
+}
+
+TEST_F(DispatchTest, CooperativeIndirectGridStateHasDevicePatchedCount) {
+  const auto flags = IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
+                     IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+  const auto state = iree_hal_amd_gpu_dispatch_grid_sync(&dispatch_, flags);
+  EXPECT_EQ(state.multi_grid_sync, 0u);
+  EXPECT_EQ(state.grid_ordinal, 0u);
+  EXPECT_EQ(state.grid_count, 1u);
+  EXPECT_EQ(state.preceding_workitem_count, 0u);
+  EXPECT_EQ(state.total_workitem_count, 0u);
+  EXPECT_EQ(state.single_grid_sync[0], 0u);
+  EXPECT_EQ(state.single_grid_sync[1], 0u);
+  EXPECT_EQ(state.workgroup_count, 0u);
+  EXPECT_EQ(state.reserved, 0u);
 }
 
 TEST_F(DispatchTest, DefaultGeometryUsesRequiredMetadata) {
@@ -171,6 +188,20 @@ TEST_F(DispatchTest, DirectArgumentsRespectDenseAndNativeExtents) {
 #endif
 }
 
+TEST_F(DispatchTest, CooperativeDispatchRejectsCallerOwnedNativeArguments) {
+  auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  for (auto flags : {IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
+                         IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS,
+                     IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
+                         IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS,
+                     IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
+                         IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+                         IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS}) {
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
+                          Prepare(config, flags, {}, 1));
+  }
+}
+
 TEST_F(DispatchTest, DirectBindingRangesAcceptRemainingExtents) {
   std::array<uint32_t, 4> storage = {};
   iree_hal_buffer_t* buffer = nullptr;
@@ -217,8 +248,8 @@ TEST_F(DispatchTest, DirectBindingRangesAcceptRemainingExtents) {
   iree_hal_buffer_release(buffer);
 }
 
-TEST_F(DispatchTest, IndirectParameterReferencesCoverThreeAlignedCounts) {
-  std::array<uint32_t, 4> storage = {};
+TEST_F(DispatchTest, IndirectParameterReferencesUseSelectedLayout) {
+  std::array<uint32_t, 10> storage = {};
   iree_hal_buffer_t* buffer = nullptr;
   IREE_ASSERT_OK(iree_hal_heap_buffer_wrap(
       {}, IREE_HAL_MEMORY_TYPE_HOST_LOCAL, IREE_HAL_MEMORY_ACCESS_READ,
@@ -238,10 +269,26 @@ TEST_F(DispatchTest, IndirectParameterReferencesCoverThreeAlignedCounts) {
                           validate(iree_hal_make_buffer_ref(buffer, 4, 8)));
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_OUT_OF_RANGE,
-        validate(iree_hal_make_buffer_ref(buffer, 8, IREE_HAL_WHOLE_BUFFER)));
+        validate(iree_hal_make_buffer_ref(buffer, 32, IREE_HAL_WHOLE_BUFFER)));
     IREE_ASSERT_OK(validate(iree_hal_make_buffer_ref(buffer, 4, 12)));
     IREE_ASSERT_OK(
         validate(iree_hal_make_buffer_ref(buffer, 4, IREE_HAL_WHOLE_BUFFER)));
+
+    const auto cooperative = flags | IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
+    const auto validate_cooperative = [&](iree_hal_buffer_ref_t reference) {
+      return iree_hal_amd_gpu_dispatch_validate_direct_bindings(
+          &layout_, reference, {}, cooperative);
+    };
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        validate_cooperative(iree_hal_make_buffer_ref(buffer, 4, 24)));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_OUT_OF_RANGE,
+        validate_cooperative(iree_hal_make_buffer_ref(buffer, 8, 20)));
+    IREE_ASSERT_OK(
+        validate_cooperative(iree_hal_make_buffer_ref(buffer, 8, 24)));
+    IREE_ASSERT_OK(validate_cooperative(
+        iree_hal_make_buffer_ref(buffer, 8, IREE_HAL_WHOLE_BUFFER)));
   }
   iree_hal_buffer_release(buffer);
 }

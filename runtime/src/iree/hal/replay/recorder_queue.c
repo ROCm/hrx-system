@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/hal/pool.h"
+#include "iree/hal/replay/dispatch_params.h"
 #include "iree/hal/replay/recorder_allocator.h"
 #include "iree/hal/replay/recorder_barrier.h"
 #include "iree/hal/replay/recorder_buffer.h"
@@ -861,22 +862,15 @@ static iree_status_t iree_hal_replay_recorder_queue_dispatch(
         queue->recorder, bindings.values[i].buffer);
   }
 
-  iree_hal_replay_dispatch_payload_t payload;
-  memset(&payload, 0, sizeof(payload));
-  payload.executable_id = executable_id;
-  payload.flags = flags;
-  memcpy(payload.workgroup_size, config.workgroup_size,
-         sizeof(payload.workgroup_size));
-  memcpy(payload.workgroup_count, config.workgroup_count,
-         sizeof(payload.workgroup_count));
-  memcpy(payload.workitem_count, config.workitem_count,
-         sizeof(payload.workitem_count));
+  iree_hal_replay_buffer_ref_payload_t workgroup_count_ref;
   iree_hal_replay_recorder_queue_make_buffer_ref_payload(
       queue, config.workgroup_count_ref.buffer,
       config.workgroup_count_ref.offset, config.workgroup_count_ref.length,
-      &payload.workgroup_count_ref);
-  payload.dynamic_workgroup_local_memory =
-      config.dynamic_workgroup_local_memory;
+      &workgroup_count_ref);
+  iree_hal_replay_dispatch_payload_t payload;
+  iree_hal_replay_dispatch_payload_initialize(
+      executable_id, /*function_ordinal=*/0, config, workgroup_count_ref, flags,
+      &payload);
   payload.wait_semaphore_count = wait_semaphore_list.count;
   payload.signal_semaphore_count = signal_semaphore_list.count;
   payload.constants_length = constants.data_length;
