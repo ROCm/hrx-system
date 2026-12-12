@@ -523,12 +523,61 @@ uses 1, 22, and 18 from core to shim. Port IDs come from the selected
 tile and application mode. The switch registers have their own offsets.
 [Source port tables][aie4-ports] [Port selection][aie4-port-index]
 
+### Reusing a compute tile's FIFO
+
+To stream more records than fit in SRAM, start a finite DMA task on each
+end of the circuit and let the compute BD visit one local slot per
+repetition. For zero-based record `i`, the two byte addresses are
+
+```text
+shim     = binding_base + binding_offset + (i % period)   * binding_stride
+compute  = tile_offset                   + (i % capacity) * tile_stride
+```
+
+Both offsets name the first byte to transfer, including any offset
+within the record. Each endpoint moves the same number of words. For
+example, nine consecutive 64-byte input records can use one 144-word
+shim transfer. The compute task repeats a 16-word transfer nine times,
+alternating between two SRAM slots.
+
+The task queue's repeat field is the number of executions minus one
+(up to 4,096 executions). For a multi-slot ring, the compute BD's
+iteration step is the **literal stride in words** and its wrap is
+`capacity - 1`. Initialize the current iteration to zero. For strided
+external records the shim can traverse a period of rows with its
+dimension-0 wrap and dimension-1 step. For rows wider than the 12-bit
+wrap field, the shim iterator can visit up to 64 record positions.
+[DMA fields][aie4-dma-tables] [Compute BD encoding][aie4-compute-bd]
+
+Two local semaphore locks count free and ready slots. Initially the
+free count equals the capacity (1–63) and the ready count is zero.
+The compute BD indexes locks 0–15. The core addresses the same local
+locks with selectors 48–63. An acquire of −1 waits for a positive
+count and subtracts one. A release of +1 adds one.
+
+| Direction | Compute BD | Worker |
+| --- | --- | --- |
+| External → tile | Take free, write the slot, give ready. | Take ready, read the slot, give free. |
+| Tile → external | Take ready, send the slot, give free. | Take free, write the slot, give ready. |
+
+Core instructions must observe the lock and memory port timing,
+including the longer release distance for sub-word stores.
+[Core scheduling rules][aie4-lock-timing]
+The locks count slots in FIFO order. A worker that finishes the second
+read before the first holds both credits until it finishes the first,
+then returns two. A finite task can end in the middle of the ring.
+Reinitialize both locks and the BD iterators when starting a new run.
+
 ### Finishing the transfer
 
 Arm the receiving channel before the sender. The sending channel can finish
-while words are still in the stream. The controller joins both channels before
-enabling the core, waits for core DONE, then joins both output channels
-before ending the controller job.
+while words are still in the stream. For preloaded inputs, join both
+channels before enabling the core. For a FIFO that refills during
+execution, arm all receivers, start the senders, and enable the cores.
+The input DMA may already be waiting for the worker to free a slot.
+After core DONE, join both DMA endpoints of every stream. Returning
+a free output credit permits local slot reuse. Completion of the shim
+write is still required before the controller job can finish.
 
 For finite tasks without completion tokens, the controller can poll each
 channel's status for `(status & 0x01f8003c) == 0`. This checks the queued
@@ -674,6 +723,7 @@ observer requirements separately.
 [aie4-bd-sizes]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L36-L38
 [aie4-dma-tables]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L371-L989
 [aie4-compute-bd]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L1275-L1311
+[aie4-lock-timing]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4InstrInfo.cpp#L3585
 [aie4-ports]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L1104-L1724
 [aie4-port-index]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/stream_switch/xaie_ss.c#L227-L304
 [aie4-wait]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L476-L514
