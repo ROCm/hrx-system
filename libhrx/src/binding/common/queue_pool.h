@@ -51,10 +51,13 @@ void iree_hal_streaming_queue_pool_retain(
 void iree_hal_streaming_queue_pool_release(
     iree_hal_streaming_queue_pool_t* pool);
 
-// Assigns one exact queue class for a logical stream. Compatible slots are
-// reused, preferring an unused queue before rotating among the least-live
-// assignments. A new exact queue is acquired only on this cold lifecycle path.
-// |out_lease| must be empty and is unchanged on failure.
+// Assigns one exact queue class for a logical stream. Compatible ordinary
+// streams use unused slots before rotating among the least-live assignments,
+// except that duplicate compatible growth preserves the last unrealized slot
+// or idle cached queue for advertised cooperative dispatch. A requested
+// distinct class can consume that capacity. A new exact queue is acquired only
+// on this cold lifecycle path. |out_lease| must be empty and is unchanged on
+// failure.
 iree_status_t iree_hal_streaming_queue_pool_acquire(
     iree_hal_streaming_queue_pool_t* pool,
     const hrx_queue_params_t* requested_params,

@@ -41,6 +41,8 @@ struct iree_hal_streaming_queue_pool_t {
   // Immutable number of family execution resources; a complete explicit list
   // canonicalizes to the zero-count all-resource class.
   size_t execution_resource_count;
+  // Whether one specialized cooperative-dispatch class may be acquired.
+  bool supports_cooperative_dispatch;
   // Coallocated stable slot table.
   iree_hal_streaming_queue_pool_slot_t slots[];
 };
@@ -180,6 +182,8 @@ iree_status_t iree_hal_streaming_queue_pool_create(
   pool->next_slot_ordinal = 0;
   pool->default_placement = primary_params.placement;
   pool->execution_resource_count = family_info.execution_resource_count;
+  pool->supports_cooperative_dispatch =
+      (family_info.features & HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH) != 0;
 
   for (uint32_t i = 0; i < family_info.provisioned_queue_count; ++i) {
     hrx_queue_t queue = hrx_device_get_queue(device, family_ordinal, i);
@@ -241,14 +245,18 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
   bool selected_is_provisioned = false;
   uint32_t empty_distance = UINT32_MAX;
   uint32_t evictable_distance = UINT32_MAX;
+  uint32_t cooperative_evictable_distance = UINT32_MAX;
   uint32_t empty_ordinal = UINT32_MAX;
   uint32_t evictable_ordinal = UINT32_MAX;
+  uint32_t cooperative_evictable_ordinal = UINT32_MAX;
+  uint32_t growth_candidate_count = 0;
   bool has_cooperative_slot = false;
   for (uint32_t i = 0; i < pool->slot_count; ++i) {
     iree_hal_streaming_queue_pool_slot_t* slot = &pool->slots[i];
     const uint32_t distance =
         iree_hal_streaming_queue_pool_rotated_distance(pool, i);
     if (!slot->queue) {
+      ++growth_candidate_count;
       if (distance < empty_distance) {
         empty_ordinal = i;
         empty_distance = distance;
@@ -264,7 +272,10 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
     }
     achieved_params = iree_hal_streaming_queue_pool_canonicalize_params(
         pool, &achieved_params);
-    if (achieved_params.features & HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH) {
+    const bool slot_is_cooperative =
+        (achieved_params.features & HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH) !=
+        0;
+    if (slot_is_cooperative) {
       has_cooperative_slot = true;
     }
     if (iree_hal_streaming_queue_params_equal(&achieved_params, &params)) {
@@ -279,10 +290,15 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
         selected_distance = distance;
         selected_is_provisioned = slot->is_provisioned;
       }
-    } else if (!slot->is_provisioned && slot->live_lease_count == 0 &&
-               distance < evictable_distance) {
-      evictable_ordinal = i;
-      evictable_distance = distance;
+    } else if (!slot->is_provisioned && slot->live_lease_count == 0) {
+      ++growth_candidate_count;
+      if (slot_is_cooperative && distance < cooperative_evictable_distance) {
+        cooperative_evictable_ordinal = i;
+        cooperative_evictable_distance = distance;
+      } else if (!slot_is_cooperative && distance < evictable_distance) {
+        evictable_ordinal = i;
+        evictable_distance = distance;
+      }
     }
   }
 
@@ -291,10 +307,28 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
   // between candidates of the same kind; it must not turn cache locality into
   // needless queue teardown and reconstruction.
   const uint32_t growth_ordinal =
-      empty_ordinal != UINT32_MAX ? empty_ordinal : evictable_ordinal;
+      empty_ordinal != UINT32_MAX
+          ? empty_ordinal
+          : (evictable_ordinal != UINT32_MAX ? evictable_ordinal
+                                             : cooperative_evictable_ordinal);
+  const bool growth_replaces_cooperative =
+      cooperative_evictable_ordinal != UINT32_MAX &&
+      growth_ordinal == cooperative_evictable_ordinal;
+  // Do not spend the final candidate duplicating a compatible ordinary class
+  // when those streams can share and the family advertises an unrealized
+  // cooperative singleton. A requested distinct priority/resource class still
+  // consumes available capacity; the family maximum is not a per-feature
+  // reservation guarantee. Prefer empty and ordinary idle candidates before a
+  // cached cooperative class, and preserve that class from duplicate growth;
+  // a distinct requested class may replace it.
+  const bool preserve_cooperative_from_duplicate =
+      pool->supports_cooperative_dispatch && !requests_cooperative &&
+      ((!has_cooperative_slot && growth_candidate_count <= 1) ||
+       growth_replaces_cooperative);
   bool selected_needs_acquisition = false;
   if (selected_ordinal != UINT32_MAX && selected_live_count > 0 &&
-      !requests_cooperative && growth_ordinal != UINT32_MAX) {
+      !requests_cooperative && !preserve_cooperative_from_duplicate &&
+      growth_ordinal != UINT32_MAX) {
     selected_ordinal = growth_ordinal;
     selected_needs_acquisition = true;
   } else if (selected_ordinal == UINT32_MAX) {
