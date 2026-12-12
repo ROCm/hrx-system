@@ -414,11 +414,20 @@ The binding must reach the last byte of the last row. Workers writing
 separate bands of the same rows can run concurrently. The same view
 on the source side gathers rows into a contiguous local panel.
 
+On AIE2P and AIE4, a worker can send successive output panels through
+its FIFO without a second core to supervise the writes. Give the output
+a distinct alias scope with `buffer.assume.noalias` when the caller can
+guarantee it. Several workers can share that output if their records
+occupy disjoint bytes and no other strand observes the writes. Returning
+a FIFO slot allows the producer to reuse SRAM. Completion of the array
+program covers the final write to the external binding.
+
 On AIE4, the innermost dimension visits consecutive words. The shim
 has three further dimensions with steps of 1 to 4,194,303 words.
 Each inner dimension wraps after 1 to 4,095 positions. A FIFO period
 can extend the outermost dimension, use a spare dimension, or step
 between up to 64 record origins with the descriptor iterator.
 The [column example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/dma_columns.loom)
-gathers padded input and checks the entire destination, including the
-gaps between rows, on AIE2P and AIE4.
+gathers padded input and writes adjacent strips from two cores in one
+column. It checks the unused columns and a skipped row between pairs
+of output rows on both targets.

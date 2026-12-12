@@ -208,7 +208,8 @@ pipeline.def<kernel> public @short_input() run(%binding: buffer) {
 
 // Two workers per column each take two input streams and one output.
 // The seventh has a free tile but cannot share the first column's shim.
-// Check the concurrent worker count across seven copies of the same loop.
+// Each worker owns three columns of four rows. A gap between row pairs
+// makes the outer stride alone insufficient to prove independence.
 func.def inline @fifo(%memory: pool) -> (channel<tile<1xi32>>) {
   %origin = index.constant 0 : offset
   %bytes = index.constant 4 : offset
@@ -240,7 +241,12 @@ pipeline.def<kernel> @add(%column: index, %row: index, %base: index) run(%lhs: b
   %memory = pipeline.memory<workgroup>[%column, %row] : pool
   %a = func.call @fifo(%memory) : (pool) -> (channel<tile<1xi32>>)
   %b = func.call @fifo(%memory) : (pool) -> (channel<tile<1xi32>>)
-  %c = func.call @fifo(%memory) : (pool) -> (channel<tile<1xi32>>)
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x2x2xi32>
+  %c = channel.bind<fifo> %slots, %capacity : view<1x2x2xi32>, index -> channel<tile<2x2xi32>>
   pipeline.compose @feed[%column, %row](%lhs, %a) : [index, index](buffer, channel<tile<1xi32>>)
   pipeline.compose @feed[%column, %row](%rhs, %b) : [index, index](buffer, channel<tile<1xi32>>)
   %begin = index.constant 0 : index
@@ -255,21 +261,25 @@ pipeline.def<kernel> @add(%column: index, %row: index, %base: index) run(%lhs: b
       %sum = scalar.addi %vx, %vy : i32
       channel.release %rx : read<tile<1xi32>>
       channel.release %ry : read<tile<1xi32>>
-      %w, %dst = channel.reserve %c : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
-      view.store %sum, %dst[0] : i32, view<1xi32>
-      channel.publish %w : write<tile<1xi32>>
+      %difference = scalar.subi %vx, %vy : i32
+      %w, %dst = channel.reserve %c : channel<tile<2x2xi32>> -> (write<tile<2x2xi32>>, view<2x2xi32>)
+      view.store %vx, %dst[0, 0] : i32, view<2x2xi32>
+      view.store %vy, %dst[0, 1] : i32, view<2x2xi32>
+      view.store %sum, %dst[1, 0] : i32, view<2x2xi32>
+      view.store %difference, %dst[1, 1] : i32, view<2x2xi32>
+      channel.publish %w : write<tile<2x2xi32>>
     }
   }
   pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
     scf.for %i = [%begin to %end step %step] {
       %position = index.add %base, %i : index
       %offset = index.cast %position : index to offset
-      %dst = buffer.view %output[%offset] : buffer -> view<1xi32>
-      %r, %src = channel.acquire %c : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
-      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %dst = buffer.view %output[%offset] : buffer -> view<2x2xi32, #encoding.layout.strided<strides=[72, 24]>>
+      %r, %src = channel.acquire %c : channel<tile<2x2xi32>> -> (read<tile<2x2xi32>>, view<2x2xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<2x2xi32> to view<2x2xi32, #encoding.layout.strided<strides=[72, 24]>> -> kernel.async.token
       %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
       kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
-      channel.release %r : read<tile<1xi32>>
+      channel.release %r : read<tile<2x2xi32>>
     }
   }
 }

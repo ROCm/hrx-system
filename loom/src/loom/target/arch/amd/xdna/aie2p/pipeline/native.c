@@ -479,8 +479,7 @@ static bool loom_aie2p_native_select_autonomous_transfer(
     // cannot consume another stream's descriptor budget.
     if (!transport->destination_exclusive || !channel->balance.balanced ||
         realization->invocations.workers[worker_index].invocation->ordinal ||
-        channel->replay.record_count || phase->period != phase->transfers ||
-        phase->byte_stride < external->byte_length.facts.range_hi ||
+        channel->replay.record_count ||
         phase->transfers > (uint64_t)local_dma->maximum_task_repeat_count *
                                local_dma->task_queue_depth) {
       return false;

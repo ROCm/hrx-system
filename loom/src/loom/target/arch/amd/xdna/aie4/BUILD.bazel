@@ -252,6 +252,7 @@ loom_cc_library(
         ":layout",
         ":profile",
         "//loom/src/loom/analysis:source_storage_packing",
+        "//loom/src/loom/analysis:storage_geometry",
         "//loom/src/loom/codegen/low:builder",
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ops:type_registry",

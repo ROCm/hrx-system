@@ -65,6 +65,56 @@ TEST(StorageGeometryTest,
   EXPECT_FALSE(loom_storage_geometry_span_is_dense(&storage));
 }
 
+// Compare strip ownership to the addresses visited by three copies in a
+// matrix with a skipped row. Include duplicate origins, partial overwrites,
+// exact row boundaries and a second writer beginning in a later row.
+TEST(StorageGeometryTest, InterleavedCopiesMatchEnumeratedAddresses) {
+  for (uint64_t pitch = 3; pitch <= 15; ++pitch) {
+    const loom_storage_geometry_t geometry = {
+        LOOM_VALUE_FACT_ADDRESS_LAYOUT_STRIDED,
+        16,
+        3,
+        {{2, 3 * pitch}, {2, pitch}, {2, 1}},
+    };
+    for (uint64_t stride : {0, 1, 2}) {
+      std::vector<uint64_t> addresses;
+      for (uint64_t row : {0, 1, 3, 4}) {
+        for (uint64_t copy = 0; copy < 3; ++copy) {
+          addresses.push_back(row * pitch + copy * stride);
+          addresses.push_back(row * pitch + copy * stride + 1);
+        }
+      }
+      std::sort(addresses.begin(), addresses.end());
+      const bool disjoint =
+          std::adjacent_find(addresses.begin(), addresses.end()) ==
+          addresses.end();
+      loom_storage_geometry_band_t band;
+      ASSERT_EQ(
+          loom_storage_geometry_interleave(&geometry, 0, stride, 3, &band),
+          disjoint);
+      if (!disjoint) {
+        continue;
+      }
+      for (uint64_t offset = 0; offset < 2 * pitch; ++offset) {
+        const bool overlaps = std::any_of(
+            addresses.begin(), addresses.end(), [&](uint64_t address) {
+              return std::binary_search(addresses.begin(), addresses.end(),
+                                        address + offset);
+            });
+        loom_storage_geometry_band_t cover = band;
+        ASSERT_EQ(loom_storage_geometry_band_append(&cover, offset, band),
+                  !overlaps);
+        if (!overlaps) {
+          for (uint64_t address : addresses) {
+            EXPECT_LT(address % cover.period, cover.width);
+            EXPECT_LT((address + offset) % cover.period, cover.width);
+          }
+        }
+      }
+    }
+  }
+}
+
 // Enumerate addresses in logical order rather than reproducing the closed-form
 // span calculation. Includes repeated, padded, overlapping and permuted
 // layouts.

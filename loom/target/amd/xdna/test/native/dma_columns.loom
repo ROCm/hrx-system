@@ -1,5 +1,5 @@
-// Gather panels from padded input rows. Each worker returns four strips
-// into its own columns of a shared row-major destination.
+// Gather panels from padded input rows. Two workers in one column write
+// adjacent strips of a shared matrix, skipping a whole row between pairs.
 func.def inline @slots(%memory: pool) -> (channel<tile<4x8xi16>>) {
   %origin = index.constant 0 : offset
   %bytes = index.constant 128 : offset
@@ -43,16 +43,16 @@ pipeline.def<kernel> @columns(%tile: index, %first: index) run(%input: buffer, %
       channel.publish %write : write<tile<4x8xi16>>
     }
   }
-  // The neighboring core can retire a written record when required.
-  pipeline.strand workers([1, %tile], [1, 1], [1, 1]) {
+  pipeline.strand workers([0, %tile], [1, 1], [1, 1]) {
     %strip_bytes = index.constant 16 : index
     scf.for %i = [%c0 to %c4 step %c1] {
       %strip = index.add %first, %i : index
       %position = index.mul %strip, %strip_bytes : index
       %offset = index.cast %position : index to offset
-      %destination = buffer.view %output[%offset] : buffer -> view<4x8xi16, #encoding.layout.strided<strides=[68, 1]>>
+      %destination = buffer.view %output[%offset] : buffer -> view<2x2x8xi16, #encoding.layout.strided<strides=[204, 68, 1]>>
       %read, %slot = channel.acquire %outputs : channel<tile<4x8xi16>> -> (read<tile<4x8xi16>>, view<4x8xi16>)
-      %put = kernel.async.copy %slot to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<4x8xi16> to view<4x8xi16, #encoding.layout.strided<strides=[68, 1]>> -> kernel.async.token
+      %grouped = view.bitcast %slot : view<4x8xi16> -> view<2x2x8xi16>
+      %put = kernel.async.copy %grouped to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<2x2x8xi16> to view<2x2x8xi16, #encoding.layout.strided<strides=[204, 68, 1]>> -> kernel.async.token
       %writes = kernel.async.group %put : kernel.async.token -> kernel.async.group
       kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
       channel.release %read : read<tile<4x8xi16>>
@@ -74,18 +74,21 @@ pipeline.def<kernel> public retain @join() run(%source: buffer, %destination: bu
 func.def @reference(%source: buffer, %destination: buffer) {
   %origin = index.constant 0 : offset
   %input = buffer.view %source[%origin] : buffer -> view<8x4x16xi16>
-  %output = buffer.view %destination[%origin] : buffer -> view<4x68xi16>
+  %output = buffer.view %destination[%origin] : buffer -> view<5x68xi16>
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
   %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
   scf.for %row = [%c0 to %c4 step %c1] {
+    %gap = index.div %row, %c2 : index
+    %physical_row = index.add %row, %gap : index
     scf.for %strip = [%c0 to %c8 step %c1] {
       %base = index.mul %strip, %c8 : index
       scf.for %lane = [%c0 to %c8 step %c1] {
         %column = index.add %base, %lane : index
         %value = view.load %input[%strip, %row, %lane] : view<8x4x16xi16> -> i16
-        view.store %value, %output[%row, %column] : i16, view<4x68xi16>
+        view.store %value, %output[%physical_row, %column] : i16, view<5x68xi16>
       }
     }
   }
@@ -96,10 +99,10 @@ check.scenario @row_major {
   check.trial[3](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-32767 to 32767) : tensor<512xi16>
-    %output = check.generate.fill value(-32768) : tensor<272xi16>
-    check.compare<@join, @reference>(%input, %output) : (tensor<512xi16>, tensor<272xi16>) -> () {
+    %output = check.generate.fill value(-32768) : tensor<340xi16>
+    check.compare<@join, @reference>(%input, %output) : (tensor<512xi16>, tensor<340xi16>) -> () {
       check.expect.bitwise actual(%input) expected(%input) : tensor<512xi16>
-      check.expect.bitwise actual(%output) expected(%output) : tensor<272xi16>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<340xi16>
     }
   }
   check.return
