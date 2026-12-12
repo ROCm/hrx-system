@@ -168,6 +168,7 @@ void HrxLoader::load(const std::string& path) {
   LOAD(device_query_queue_execution_resource_group);
   LOAD(device_get_queue);
   LOAD(queue_acquire);
+  LOAD(queue_acquire_with_flags);
   LOAD(queue_retain);
   LOAD(queue_release);
   LOAD(queue_get_device);
