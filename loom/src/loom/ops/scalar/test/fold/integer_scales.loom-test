@@ -1,0 +1,156 @@
+// RUN: pass canonicalize
+
+// Repeated affine steps should leave one multiply and one add.
+func.def @compose(%x: i32) -> (i32) {
+  %c5 = scalar.constant 5 : i32
+  %first = scalar.muli %c5, %x : i32
+  %offset = scalar.addi %c5, %first : i32
+  %second = scalar.muli %offset, %c5 : i32
+  %biased = scalar.addi %second, %c5 : i32
+  %result = scalar.muli %c5, %biased : i32
+  func.return %result : i32
+}
+
+// ----
+func.def @compose(%x: i32) -> (i32) {
+  %13 = scalar.constant 125 : i32
+  %15 = scalar.muli %x, %13 : i32
+  %17 = scalar.constant 150 : i32
+  %result = scalar.addi %15, %17 : i32
+  func.return %result : i32
+}
+
+// ====
+
+// A composed product may become a power of two at the result width.
+func.def @byte_product(%x: i8) -> (i8) {
+  %first = scalar.constant -6 : i8
+  %second = scalar.constant 42 : i8
+  %inner = scalar.muli %x, %first : i8
+  %result = scalar.muli %second, %inner : i8
+  func.return %result : i8
+}
+
+// ----
+func.def @byte_product(%x: i8) -> (i8) {
+  %6 = scalar.constant 2 : i8
+  %result = scalar.shli %x, %6 : i8
+  func.return %result : i8
+}
+
+// ====
+
+// Either scale may have already been strength-reduced.
+func.def @shifts_and_multipliers(%x: i16) -> (i16, i16) {
+  %c3 = scalar.constant 3 : i16
+  %bias = scalar.constant -19 : i16
+  %shifted = scalar.shli %x, %c3 : i16
+  %offset = scalar.addi %shifted, %bias : i16
+  %product = scalar.muli %offset, %c3 : i16
+  %scaled = scalar.muli %x, %c3 : i16
+  %biased = scalar.addi %bias, %scaled : i16
+  %result = scalar.shli %biased, %c3 : i16
+  func.return %product, %result : i16, i16
+}
+
+// ----
+func.def @shifts_and_multipliers(%x: i16) -> (i16, i16) {
+  %15 = scalar.constant 24 : i16
+  %16 = scalar.constant -57 : i16
+  %17 = scalar.muli %x, %15 : i16
+  %product = scalar.addi %17, %16 : i16
+  %11 = scalar.constant 24 : i16
+  %12 = scalar.constant -152 : i16
+  %13 = scalar.muli %x, %11 : i16
+  %result = scalar.addi %13, %12 : i16
+  func.return %product, %result : i16, i16
+}
+
+// ====
+
+// Both shifts are defined. Their product vanishes modulo 2^64.
+func.def @sign_bit(%x: i64) -> (i64) {
+  %high = scalar.constant 63 : i64
+  %c1 = scalar.constant 1 : i64
+  %scaled = scalar.shli %x, %c1 : i64
+  %biased = scalar.addi %scaled, %c1 : i64
+  %result = scalar.shli %biased, %high : i64
+  func.return %result : i64
+}
+
+// ----
+func.def @sign_bit(%x: i64) -> (i64) {
+  %result = scalar.constant -9223372036854775808 : i64
+  func.return %result : i64
+}
+
+// ====
+
+func.def @unit_product(%x: i64) -> (i64) {
+  %maximum = scalar.constant 9223372036854775807 : i64
+  %first = scalar.muli %x, %maximum : i64
+  %result = scalar.muli %first, %maximum : i64
+  func.return %result : i64
+}
+
+// ----
+func.def @unit_product(%x: i64) -> (i64) {
+  func.return %x : i64
+}
+
+// ====
+
+func.def @logical_scale(%x: i1) -> (i1) {
+  %c1 = scalar.constant true : i1
+  %c0 = scalar.constant false : i1
+  %first = scalar.muli %c1, %x : i1
+  %result = scalar.shli %first, %c0 : i1
+  func.return %result : i1
+}
+
+// ----
+func.def @logical_scale(%x: i1) -> (i1) {
+  func.return %x : i1
+}
+
+// ====
+
+// Overflow promises constrain the intermediate, even if the composed
+// coefficient and offset would fit the result type.
+func.def @overflow(%x: i32) -> (i32, i32, i32) {
+  %c3 = scalar.constant 3 : i32
+  %first = scalar.muli<nsw> %x, %c3 : i32
+  %a = scalar.shli %first, %c3 : i32
+  %second = scalar.shli %x, %c3 : i32
+  %biased = scalar.addi<nuw> %second, %c3 : i32
+  %b = scalar.muli %biased, %c3 : i32
+  %third = scalar.muli %x, %c3 : i32
+  %c = scalar.shli<nuw> %third, %c3 : i32
+  func.return %a, %b, %c : i32, i32, i32
+}
+
+// ====
+
+// A return and a predicate each retain an intermediate scale.
+func.def @shared(%x: i32, %other: i32) -> (i32, i32, i32, i32) {
+  %c3 = scalar.constant 3 : i32
+  %first = scalar.muli %x, %c3 : i32
+  %product = scalar.muli %first, %c3 : i32
+  %second = scalar.shli %x, %c3 : i32
+  %shifted = scalar.shli %second, %c3 : i32
+  %equal = scalar.assume %other [eq(%other, %second)] : i32
+  func.return %first, %product, %shifted, %equal : i32, i32, i32, i32
+}
+
+// ====
+
+// An invalid inner count must survive even if the sum of counts is valid.
+func.def @invalid_counts(%x: i32) -> (i32, i32) {
+  %negative = scalar.constant -1 : i32
+  %c3 = scalar.constant 3 : i32
+  %left = scalar.shli %x, %negative : i32
+  %a = scalar.shli %left, %c3 : i32
+  %right = scalar.shrui %x, %negative : i32
+  %b = scalar.shrui %right, %c3 : i32
+  func.return %a, %b : i32, i32
+}

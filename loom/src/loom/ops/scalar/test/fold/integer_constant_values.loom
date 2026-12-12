@@ -19,6 +19,16 @@ func.def @byte_product(%value: i8) -> (i8) {
   func.return %product : i8
 }
 
+// The wrapping coefficient is 24 and the wrapping offset is -56.
+func.def @record_scale(%value: i32) -> (i32) {
+  %c3 = scalar.constant 3 : i32
+  %bias = scalar.constant -7 : i32
+  %product = scalar.muli %c3, %value : i32
+  %sum = scalar.addi %product, %bias : i32
+  %result = scalar.shli %sum, %c3 : i32
+  func.return %result : i32
+}
+
 func.def @wide_constants(%value: i64) -> (i64, i64, i64) {
   %maximum = scalar.constant 9223372036854775807 : i64
   %minimum = scalar.constant -9223372036854775808 : i64
@@ -63,6 +73,14 @@ check.case public @byte_all_ones {
   %actual = func.call @byte_product(%value) : (i8) -> (i8)
   %expected = check.literal value(122) : i8
   check.expect.equal actual(%actual) expected(%expected) : i8
+  check.return
+}
+
+check.case public @composed_scale_wraps {
+  %value = check.literal value(2147483647) : i32
+  %actual = func.call @record_scale(%value) : (i32) -> (i32)
+  %expected = check.literal value(-80) : i32
+  check.expect.equal actual(%actual) expected(%expected) : i32
   check.return
 }
 

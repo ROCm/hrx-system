@@ -29,6 +29,7 @@ loom_check_test_suite(
         "conversion_structural.loom-test",
         "conversioni.loom-test",
         "integer_constants.loom-test",
+        "integer_scales.loom-test",
         "mathf_structural.loom-test",
         "poison.loom-test",
         "remainder.loom-test",
