@@ -4,8 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#ifndef LOOM_TRANSFORMS_MATH_FP8_ARITHMETIC_H_
-#define LOOM_TRANSFORMS_MATH_FP8_ARITHMETIC_H_
+#ifndef LOOM_TRANSFORMS_MATH_NARROW_ARITHMETIC_H_
+#define LOOM_TRANSFORMS_MATH_NARROW_ARITHMETIC_H_
 
 #include "loom/ops/builder.h"
 #include "loom/target/math_policy.h"
@@ -31,4 +31,4 @@ iree_status_t loom_math_build_fp8_arithmetic(
 }
 #endif
 
-#endif  // LOOM_TRANSFORMS_MATH_FP8_ARITHMETIC_H_
+#endif  // LOOM_TRANSFORMS_MATH_NARROW_ARITHMETIC_H_
