@@ -578,6 +578,21 @@ static iree_status_t loom_math_legalize_build_value(
     IREE_BUILTIN_UNREACHABLE();
   }
 
+  loom_power_degree_t degree = {0};
+  if (decision.action == LOOM_TARGET_MATH_POLICY_ACTION_REJECT &&
+      query.math_op == LOOM_TARGET_MATH_OP_POWF &&
+      loom_powf_query_degree(op, rewriter, &degree)) {
+    // A short constant exponent needs only arithmetic. Each primitive keeps
+    // its ordinary target policy, including the accuracy requirement on sqrt.
+    decision = (loom_target_math_policy_decision_t){
+        .action = LOOM_TARGET_MATH_POLICY_ACTION_REWRITE,
+        .recipe = LOOM_TARGET_MATH_RECIPE_FIXED_POWER,
+    };
+    if (loom_scalar_type_bitwidth(query.element_type) < 32) {
+      decision.evaluation.kind = LOOM_TARGET_MATH_EVALUATION_WIDENED;
+      decision.evaluation.accumulator_element_type = LOOM_SCALAR_TYPE_F32;
+    }
+  }
   if (decision.action == LOOM_TARGET_MATH_POLICY_ACTION_REJECT) {
     IREE_RETURN_IF_ERROR(loom_math_legalize_record_report_row(
         state, op, &query, &decision,
@@ -604,6 +619,7 @@ static iree_status_t loom_math_legalize_build_value(
       .module = state->module,
       .query = query,
       .decision = decision,
+      .power_degree = degree,
   };
   const uint64_t created_op_count_before = rewriter->created_op_count;
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_elementwise_recipe(

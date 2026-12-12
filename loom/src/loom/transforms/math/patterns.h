@@ -10,6 +10,7 @@
 #define LOOM_TRANSFORMS_MATH_PATTERNS_H_
 
 #include "iree/base/api.h"
+#include "loom/ops/power.h"
 #include "loom/pass/types.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/math_policy.h"
@@ -27,6 +28,8 @@ typedef struct loom_math_legalize_recipe_context_t {
   loom_target_math_query_t query;
   // Target-policy decision that selected this recipe.
   loom_target_math_policy_decision_t decision;
+  // Reduced constant exponent selected for the fixed-power recipe.
+  loom_power_degree_t power_degree;
 } loom_math_legalize_recipe_context_t;
 
 // Builds the selected elementwise recipe immediately before its source.

@@ -139,6 +139,19 @@ static const loom_float_exact_format_t* loom_float_exact_format(
   return &formats[scalar_type - LOOM_SCALAR_TYPE_F8E4M3];
 }
 
+uint8_t loom_value_facts_float_precision(loom_scalar_type_t type,
+                                         loom_value_facts_t facts) {
+  uint8_t precision = loom_float_exact_format(type)->precision;
+  uint32_t formats = loom_value_facts_exact_float_types(facts);
+  while (formats) {
+    const loom_scalar_type_t exact =
+        (loom_scalar_type_t)iree_math_count_trailing_zeros_u32(formats);
+    precision = iree_min(precision, loom_float_exact_format(exact)->precision);
+    formats &= formats - 1;
+  }
+  return precision;
+}
+
 // Returns whether the finite binary64 |value| is exactly representable in
 // |format|. A binary value is exact when its least significant set bit is no
 // smaller than the destination spacing at that magnitude. Working from the

@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//build_tools/bazel:python.bzl", "iree_py_binary")
 load("//build_tools/bazel:query.bzl", "iree_assert_dependency_boundary")
 load(
     "//loom/build_tools/bazel:build_defs.bzl",
@@ -11,6 +12,7 @@ load(
     "loom_cc_library",
     "loom_cc_library_group",
     "loom_cc_test",
+    "loom_generated_source",
     "loom_generated_source_family",
 )
 load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test")
@@ -118,10 +120,23 @@ loom_cc_library(
     ],
 )
 
+iree_py_binary(
+    name = "generate_power_degrees",
+    srcs = ["generate_power_degrees.py"],
+)
+
+loom_generated_source(
+    name = "power_degrees",
+    generator = ":generate_power_degrees",
+    output = "power_degrees.inl",
+    output_flag = "--output",
+)
+
 loom_cc_library(
     name = "power",
     srcs = ["power.c"],
     hdrs = ["power.h"],
+    textual_hdrs = [":power_degrees.inl"],
     deps = [
         ":builders",
         "//loom/src/loom/ir",

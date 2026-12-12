@@ -387,6 +387,141 @@ check.scenario @unit_root_powers {
   check.return
 }
 
+// The two adjacent FP32 inputs straddle the overflow midpoint for x^-3.
+// On the negative side the same magnitude transition retains the odd sign.
+func.def @ordinary_inverse_cube_bits(%ordinal: index, %bits: i32) -> (i32) {
+  %base = scalar.bitcast %bits : i32 to f32
+  %exponent = scalar.constant -3.0 : f32
+  %power = scalar.powf %base, %exponent : f32
+  %result = scalar.bitcast %power : f32 to i32
+  func.return %result : i32
+}
+
+func.def @inverse_cube_input(%ordinal: index) -> (i32) {
+  %inputs = vector.constanti [706823447, 706823448, -1440660201, -1440660200, -2147483648, -8388608] : vector<6xi32>
+  %bits = vector.extract %inputs[%ordinal] : vector<6xi32> -> i32
+  func.return %bits : i32
+}
+
+func.def @inverse_cube_boundary_oracle(%ordinal: index, %bits: i32) -> (i32) {
+  %outputs = vector.constanti [2139095040, 2139095039, -8388608, -8388609, -8388608, -2147483648] : vector<6xi32>
+  %value = vector.extract %outputs[%ordinal] : vector<6xi32> -> i32
+  func.return %value : i32
+}
+
+check.scenario @ordinary_inverse_cube_boundaries {
+  check.trial[6](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate<@inverse_cube_input>(%trial) : (index) -> (i32)
+    check.compare<@ordinary_inverse_cube_bits, @inverse_cube_boundary_oracle>(%trial, %bits) : (index, i32) -> [actual(%result: i32), expected(%reference: i32)] {
+      check.expect.bitwise actual(%result) expected(%reference) : i32
+    }
+  }
+  check.return
+}
+
+// (2^-430)^(5/2) lands exactly halfway from zero to the minimum binary64
+// subnormal. Increasing the base by one representable step crosses that tie.
+func.def @ordinary_five_halves_pair(%low: i64, %high: i64) -> (i64, i64) {
+  %bits = vector.from_elements %low, %high : vector<2xi64>
+  %bases = vector.bitcast %bits : vector<2xi64> to vector<2xf64>
+  %degree = vector.splatf 2.5 : vector<2xf64>
+  %powers = vector.powf %bases, %degree : vector<2xf64>
+  %outputs = vector.bitcast %powers : vector<2xf64> to vector<2xi64>
+  %first = vector.extract %outputs[0] : vector<2xi64> -> i64
+  %second = vector.extract %outputs[1] : vector<2xi64> -> i64
+  func.return %first, %second : i64, i64
+}
+
+func.def @five_halves_boundary_oracle(%low: i64, %high: i64) -> (i64, i64) {
+  %rounded_tie = scalar.constant 0 : i64
+  %minimum = scalar.constant 1 : i64
+  func.return %rounded_tie, %minimum : i64, i64
+}
+
+func.def @ordinary_five_halves_scalar(%low: i64, %high: i64) -> (i64, i64) {
+  %a = scalar.bitcast %low : i64 to f64
+  %b = scalar.bitcast %high : i64 to f64
+  %degree = scalar.constant 2.5 : f64
+  %first = scalar.powf %a, %degree : f64
+  %second = scalar.powf %b, %degree : f64
+  %first_bits = scalar.bitcast %first : f64 to i64
+  %second_bits = scalar.bitcast %second : f64 to i64
+  func.return %first_bits, %second_bits : i64, i64
+}
+
+check.scenario @ordinary_five_halves_boundary {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %low = check.literal value(2670634579030704128) : i64
+    %high = check.literal value(2670634579030704129) : i64
+    check.compare<@ordinary_five_halves_scalar, @five_halves_boundary_oracle>(%low, %high) : (i64, i64) -> [actual(%first: i64, %second: i64), expected(%ref_first: i64, %ref_second: i64)] {
+      check.expect.bitwise actual(%first) expected(%ref_first) : i64
+      check.expect.bitwise actual(%second) expected(%ref_second) : i64
+    }
+  }
+  check.return
+}
+
+check.scenario @ordinary_vector_five_halves_boundary {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %low = check.literal value(2670634579030704128) : i64
+    %high = check.literal value(2670634579030704129) : i64
+    check.compare<@ordinary_five_halves_pair, @five_halves_boundary_oracle>(%low, %high) : (i64, i64) -> [actual(%first: i64, %second: i64), expected(%ref_first: i64, %ref_second: i64)] {
+      check.expect.bitwise actual(%first) expected(%ref_first) : i64
+      check.expect.bitwise actual(%second) expected(%ref_second) : i64
+    }
+  }
+  check.return
+}
+
+// Narrow inputs widen once for the product and roots. E4M3 saturates an
+// infinite input to 448, whose three-quarter power rounds to 96.
+func.def @ordinary_narrow_three_quarters(%ordinal: index, %x: f32) -> (f32, f32, f32, f32) {
+  %e4 = scalar.fptrunc %x : f32 to f8E4M3
+  %e4_degree = scalar.constant 0.75 : f8E4M3
+  %e4_power = scalar.powf %e4, %e4_degree : f8E4M3
+  %e4_result = scalar.extf %e4_power : f8E4M3 to f32
+  %e5 = scalar.fptrunc %x : f32 to f8E5M2
+  %e5_degree = scalar.constant 0.75 : f8E5M2
+  %e5_power = scalar.powf %e5, %e5_degree : f8E5M2
+  %e5_result = scalar.extf %e5_power : f8E5M2 to f32
+  %half = scalar.fptrunc %x : f32 to f16
+  %half_degree = scalar.constant 0.75 : f16
+  %half_power = scalar.powf %half, %half_degree : f16
+  %half_result = scalar.extf %half_power : f16 to f32
+  %brain = scalar.fptrunc %x : f32 to bf16
+  %brain_degree = scalar.constant 0.75 : bf16
+  %brain_power = scalar.powf %brain, %brain_degree : bf16
+  %brain_result = scalar.extf %brain_power : bf16 to f32
+  func.return %e4_result, %e5_result, %half_result, %brain_result : f32, f32, f32, f32
+}
+
+func.def @three_quarters_input(%ordinal: index) -> (f32) {
+  %inputs = vector.constantf [-16.0, -0.0, 0.0625, 16.0, 256.0, inf] : vector<6xf32>
+  %input = vector.extract %inputs[%ordinal] : vector<6xf32> -> f32
+  func.return %input : f32
+}
+
+func.def @narrow_three_quarters_oracle(%ordinal: index, %x: f32) -> (f32, f32, f32, f32) {
+  %unbounded = vector.constantf [nan, 0.0, 0.125, 8.0, 64.0, inf] : vector<6xf32>
+  %saturating = vector.constantf [nan, 0.0, 0.125, 8.0, 64.0, 96.0] : vector<6xf32>
+  %expected = vector.extract %unbounded[%ordinal] : vector<6xf32> -> f32
+  %e4 = vector.extract %saturating[%ordinal] : vector<6xf32> -> f32
+  func.return %e4, %expected, %expected, %expected : f32, f32, f32, f32
+}
+
+check.scenario @ordinary_narrow_root_products {
+  check.trial[6](%trial: index, %entropy: check.entropy) {
+    %base = check.generate<@three_quarters_input>(%trial) : (index) -> (f32)
+    check.compare<@ordinary_narrow_three_quarters, @narrow_three_quarters_oracle>(%trial, %base) : (index, f32) -> [actual(%e4: f32, %e5: f32, %half: f32, %brain: f32), expected(%ref_e4: f32, %ref_e5: f32, %ref_half: f32, %ref_brain: f32)] {
+      check.expect.approximate actual(%e4) expected(%ref_e4) atol(0.0) rtol(0.0) nan(same) : f32, f32
+      check.expect.approximate actual(%e5) expected(%ref_e5) atol(0.0) rtol(0.0) nan(same) : f32, f32
+      check.expect.approximate actual(%half) expected(%ref_half) atol(0.0) rtol(0.0) nan(same) : f32, f32
+      check.expect.approximate actual(%brain) expected(%ref_brain) atol(0.0) rtol(0.0) nan(same) : f32, f32
+    }
+  }
+  check.return
+}
+
 // The ordinary binary64 power implementation rounds once before narrowing.
 func.def @fixed_root_oracle(%x: f32) -> (f32, f32, f32, f32) {
   %wide = scalar.extf %x : f32 to f64
