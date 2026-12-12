@@ -314,8 +314,12 @@ loom_value_facts_t loom_value_facts_make_float_range(
     facts.range_hi = rounded_hi_bits;
     facts.flags |= LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE;
     const double minimum_normal = loom_float_type_minimum_normal(scalar_type);
-    if ((((rounded_lo_bits | rounded_hi_bits) & INT64_MAX) == 0) ||
-        rounded_hi <= -minimum_normal || rounded_lo >= minimum_normal) {
+    if (((rounded_lo_bits | rounded_hi_bits) & INT64_MAX) == 0) {
+      // Distinct zero encodings span both signs in either argument order.
+      facts.range_lo = INT64_MIN;  // -0.0
+      facts.range_hi = 0;          // +0.0
+      facts.flags |= LOOM_VALUE_FACT_NOT_SUBNORMAL;
+    } else if (rounded_hi <= -minimum_normal || rounded_lo >= minimum_normal) {
       facts.flags |= LOOM_VALUE_FACT_NOT_SUBNORMAL;
     }
   }
@@ -507,7 +511,7 @@ IREE_ATTRIBUTE_NOINLINE bool loom_value_facts_as_float_range(
          loom_value_facts_is_not_nan(*facts)))) {
     return false;
   }
-  if (facts->range_lo != INT64_MIN || facts->range_hi != INT64_MAX) {
+  if (loom_value_facts_has_float_endpoints(*facts)) {
     memcpy(out_lo, &facts->range_lo, sizeof(*out_lo));
     memcpy(out_hi, &facts->range_hi, sizeof(*out_hi));
   } else {

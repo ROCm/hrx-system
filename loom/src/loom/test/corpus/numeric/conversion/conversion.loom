@@ -36,7 +36,30 @@ func.def public @float_width_bits(%single_bits: i32, %double_bits: i64) -> (i64,
   func.return %wide_bits, %narrow_bits : i64, i32
 }
 
+func.def @extend_selected_zero(%trial: index) -> (i64) {
+  %first = index.constant 0 : index
+  %negative = index.cmp ne, %trial, %first : index
+  %if_clear = scalar.constant 0.0 : f32
+  %if_set = scalar.constant -0.0 : f32
+  %selected = scf.select %negative, %if_set, %if_clear : f32
+  %wide = scalar.extf %selected : f32 to f64
+  %bits = scalar.bitcast %wide : f64 to i64
+  func.return %bits : i64
+}
+
+func.def @wide_zero_sign_bit(%trial: index) -> (i64) {
+  %bit = index.cast %trial : index to i64
+  %shift = scalar.constant 63 : i64
+  %sign = scalar.shli %bit, %shift : i64
+  func.return %sign : i64
+}
+
 check.scenario @float_width_values {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    check.compare<@extend_selected_zero, @wide_zero_sign_bit>(%trial) : (index) -> [actual(%actual: i64), expected(%expected: i64)] {
+      check.expect.bitwise actual(%actual) expected(%expected) : i64
+    }
+  }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %single_bits = check.literal value(-2147483648) : i32
     %double_bits = check.literal value(-9223372036854775808) : i64

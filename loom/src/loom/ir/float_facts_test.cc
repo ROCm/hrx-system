@@ -988,13 +988,37 @@ TEST(FloatFacts, JoinsFiniteIntervalsAndSupportsAliasedOutput) {
                    -std::numeric_limits<float>::max(),
                    std::numeric_limits<float>::max());
 
-  const loom_value_facts_t negative_zero =
-      loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, -0.0);
-  const loom_value_facts_t positive_zero =
-      loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 0.0);
-  loom_value_facts_meet(&negative_zero, &positive_zero, &joined);
-  EXPECT_TRUE(loom_value_facts_is_finite(joined));
-  EXPECT_FALSE(loom_value_facts_is_exact(joined));
+  const loom_value_facts_t reversed_zeros =
+      loom_value_facts_make_float_range(LOOM_SCALAR_TYPE_F32, 0.0, -0.0);
+  ExpectFloatRange(LOOM_SCALAR_TYPE_F32, reversed_zeros, -0.0, 0.0);
+  EXPECT_FALSE(loom_value_facts_is_exact(reversed_zeros));
+}
+
+TEST(FloatFacts, JoinsSignedZerosAndSubnormalsInEitherOrder) {
+  constexpr uint64_t sign_bit = UINT64_C(1) << 63;
+  constexpr uint64_t ordered[] = {
+      sign_bit | 2, sign_bit | 1, sign_bit, 0, 1, 2};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(ordered); ++i) {
+    for (size_t j = i; j < IREE_ARRAYSIZE(ordered); ++j) {
+      const double lo = DoubleFromBits(ordered[i]);
+      const double hi = DoubleFromBits(ordered[j]);
+      const loom_value_facts_t lower =
+          loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F64, lo);
+      const loom_value_facts_t upper =
+          loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F64, hi);
+      loom_value_facts_t forward, reverse;
+      const iree_fpu_state_t saved =
+          iree_fpu_state_push(IREE_FPU_STATE_FLAG_FLUSH_DENORMALS_TO_ZERO |
+                              IREE_FPU_STATE_FLAG_MASK_EXCEPTIONS);
+      loom_value_facts_meet(&lower, &upper, &forward);
+      loom_value_facts_meet(&upper, &lower, &reverse);
+      iree_fpu_state_pop(saved);
+      ExpectFloatRange(LOOM_SCALAR_TYPE_F64, forward, lo, hi);
+      ExpectFloatRange(LOOM_SCALAR_TYPE_F64, reverse, lo, hi);
+      EXPECT_EQ(loom_value_facts_is_exact(forward), i == j);
+      EXPECT_EQ(loom_value_facts_is_exact(reverse), i == j);
+    }
+  }
 }
 
 TEST(FloatFacts, IntegerToFloatRetainsDeclaredTypeDomains) {
