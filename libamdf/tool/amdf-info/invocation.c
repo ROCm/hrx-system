@@ -91,7 +91,7 @@ static void amdf_info_query_endpoint(const amdf_info_library_t* library,
       }
     }
     amdf_info_query_location(library->api, endpoint, output, result);
-    amdf_info_report_queues_begin(output);
+    amdf_info_report_queues_begin(output, endpoint->info.queue_family_count);
     for (uint32_t i = 0;
          !output->failed && i < endpoint->info.queue_family_count; ++i) {
       amdf_queue_family_info_t info = {

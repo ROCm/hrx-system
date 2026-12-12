@@ -143,6 +143,24 @@ class InvocationTest(unittest.TestCase):
         self.report("select", scenario="empty", expected=3)
         self.report("--activate", scenario="empty", expected=3)
 
+    def test_endpoint_without_queue_families_remains_explicit(self):
+        report, calls = self.report(
+            "--device=" + FIRST_URI,
+            "--activate",
+            scenario="no_queue_families",
+        )
+        endpoint = report["endpoints"][0]
+        self.assertEqual(endpoint["queue_families"], [])
+        self.assertEqual(endpoint["activation"]["queue_placements"], [])
+        self.assertFalse(any(call.startswith("placement_query_info") for call in calls))
+        plain = self.invoke(
+            "--device=" + FIRST_URI,
+            "--activate",
+            scenario="no_queue_families",
+        ).stdout
+        self.assertIn("Queues       none (no execution mechanism)", plain)
+        self.assertIn("Activation: OK", plain)
+
     def test_denied_optional_queries_keep_other_facts_visible(self):
         report, _ = self.report(scenario="location_denied")
         self.assertFalse(report["result"]["complete"])

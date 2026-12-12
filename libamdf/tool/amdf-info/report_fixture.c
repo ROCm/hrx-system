@@ -181,7 +181,8 @@ static amdf_status_t AMDF_CALL endpoint_query_info(amdf_endpoint_t* endpoint,
   info->id = identities[endpoint->index];
   info->engine_kind =
       endpoint->index < 2 ? AMDF_ENGINE_KIND_GPU : AMDF_ENGINE_KIND_XDNA;
-  info->queue_family_count = 1;
+  info->queue_family_count =
+      endpoint->index == 0 && is_scenario("no_queue_families") ? 0 : 1;
   info->pci.vendor_id = 0x1002;
   info->pci.device_id = 0x1234;
   if (endpoint->index == 1) {

@@ -45,6 +45,12 @@ amdf-info --device=xdna --activate --details --format=json
 
 `--activate` creates each selected device, queries its achieved properties, queue placement contracts, and device-local memory pools, and checks destruction of the device, endpoint, and instance. It creates no queue, workload context, or allocation and submits no commands. GPU activation exercises the native execution connection and address-space setup; XDNA activation validates the native device interface. This checks whether the provider can acquire and release the device, not whether a particular program executes correctly.
 
+A successful activation can therefore coexist with an empty queue-family list.
+Text output calls this out explicitly as `Queues       none (no execution
+mechanism)`; JSON represents the same state with empty `queue_families` and
+`activation.queue_placements` arrays. It establishes device access, not an
+executable queue or dispatch witness.
+
 Live GPU records expose native memory/event features and reset epochs. Live XDNA records expose array geometry, context admission, placement modes, and instruction limits. Queue placement records distinguish placement support and host-publication requirements from the passive queue formats.
 
 Each device's memory pools appear beneath that device in text and under `activation.memory_pools` in JSON. Discrete GPUs report their local memory capacity; integrated GPUs mark local views of system RAM with `system_backed`, so those views are not added to the system capacity. Pool records include the physical endpoint identity, capacity, profile count, and sharing/observation flags. Capacity describes physical storage, not current free space or an allocation budget. Devices without local storage report an empty pool array. Cross-device access capabilities require separate access-set queries and are not inferred from PCI attachment.
