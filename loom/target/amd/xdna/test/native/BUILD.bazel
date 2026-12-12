@@ -123,16 +123,22 @@ loom_test(
     ],
 )
 
-loom_test(
-    name = "matrix_partition_execution_test",
-    srcs = ["matrix_partition.loom"],
-    benchmark_smoke = False,
-    execution_profiles = [xdna_hardware_profile(
-        "xdna_hardware",
-        columns = 2,
-        portable = True,
-    )],
-)
+[
+    loom_test(
+        name = name + "_execution_test",
+        srcs = [name + ".loom"],
+        benchmark_smoke = False,
+        execution_profiles = [xdna_hardware_profile(
+            "xdna_hardware",
+            columns = 2,
+            portable = True,
+        )],
+    )
+    for name in [
+        "matrix_partition",
+        "streamed_pairs",
+    ]
+]
 
 # This topology reserves all eight columns of the Strix Halo array.
 _XDNA_EIGHT_COLUMN_PROFILE = xdna_hardware_profile(
