@@ -83,6 +83,8 @@ _SCALAR_BANKS = {
     "rv8": (32, _candidates("mRv8")),
     "rs8": (32, _candidates("mRS8a")),
     "rsel": (32, _candidates("mR27_select")),
+    "rinsert": (32, _candidates("mR29_insert")),
+    "rdiv": (32, _candidates("mR31_divs")),
 }
 
 _CONTROL_REGISTERS = {
@@ -249,6 +251,24 @@ _OPERATIONS = (
         )
         for bank in ("r", "dj")
     ),
+    Operation(
+        "mov.dividend",
+        "MOV_alu_mv_mv_mv_scl",
+        (Register("dst", "rdiv"),),
+        (Register("src", "r"),),
+    ),
+    Operation(
+        "mov.quotient",
+        "MOV_alu_mv_mv_mv_scl",
+        (Register("dst", "r"),),
+        (Register("src", "rdiv"),),
+    ),
+    Operation(
+        "divs",
+        "DIVS",
+        (*_R_RESULT, Register("r31_out", "rdiv")),
+        (Register("r31", "rdiv"), *_R_SOURCES),
+    ),
     Operation("sel.nez", "SEL_NEZ", _R_RESULT, (*_R_SOURCES, Register("r27", "rsel"))),
     *(
         Operation(
@@ -267,7 +287,23 @@ _OPERATIONS = (
     Operation("mac.r", "MAC", _R_RESULT, (Register("a0", "r"), *_R_SOURCES)),
     *(
         Operation(f"{form.lower()}.r", form, _R_RESULT, _R_SOURCES)
-        for form in ("SUB", "MUL", "LSHL", "AND", "OR", "XOR")
+        for form in (
+            "SUB",
+            "MUL",
+            "LSHL",
+            "ASHL",
+            "AND",
+            "OR",
+            "XOR",
+            "MIN",
+            "MAX",
+            "MINU",
+            "MAXU",
+        )
+    ),
+    *(
+        Operation(f"{form.lower()}.r", form, _R_RESULT, _R_SOURCES[:1])
+        for form in ("CLZ", "POPCOUNT")
     ),
     *(
         Operation(f"cmp.{name}", form, _R_RESULT, _R_SOURCES[:count])
@@ -346,6 +382,19 @@ _OPERATIONS = (
         )
         for width in (8, 16, 32)
         for bank in ("x", "y")
+    ),
+    *(
+        Operation(
+            f"vinsert.{width}{suffix}",
+            f"VINSERT_{width}_{form}",
+            (Register("dst", "x"),),
+            (Register("s1", "x"), *index, Register("src", "r")),
+        )
+        for width in (8, 16, 32)
+        for suffix, form, index in (
+            (".zero", "mIdxImm0", ()),
+            (".r", "mR29_insert", (Register("r29", "rinsert"),)),
+        )
     ),
     *(
         Operation(
@@ -589,7 +638,7 @@ def _descriptors():
             bypass = schedule.bypass_class(timing, index) or "none"
             event = f"{'w' if result else 'r'}{stage}_{bypass.lower()}"
             events[event] = RegisterEvent("write" if result else "read", timing, index)
-            state = reg.bank in ("za", "zb") or reg.bank in _CONTROL_REGISTERS
+            state = reg.bank in ("za", "zb", "rdiv") or reg.bank in _CONTROL_REGISTERS
             kind = d.OperandFlag.STATE_WRITE if result else d.OperandFlag.STATE_READ
             pair = reg.bank in _PAIRS
             bank = _PAIRS[reg.bank][0] if pair else reg.bank
@@ -645,7 +694,9 @@ def _descriptors():
         )
         operand_names = [o.field_name for o in operands]
         branch = _ENCODINGS[op.form].delay_slot_count != 0
-        assignment = any(d.OperandFlag.STATE_WRITE in x.flags for x in operands)
+        assignment = (
+            len(op.results) == 1 and d.OperandFlag.STATE_WRITE in operands[0].flags
+        )
         descriptors.append(
             d.Descriptor(
                 key=f"{_KEY}.{op.name}",

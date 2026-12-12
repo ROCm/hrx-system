@@ -1,0 +1,47 @@
+// The quotient and remainder are both live. Keep the signed and unsigned
+// reductions adjacent so allocation must preserve both results across R31 reuse.
+func.def @word_results(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %rows = buffer.view %storage[%base] : buffer -> view<9x16xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %lhs = view.load %rows[0, %i] : view<9x16xi32> -> i32
+    %rhs = view.load %rows[1, %i] : view<9x16xi32> -> i32
+    %quotient, %remainder = scalar.divremui %lhs, %rhs : i32
+    %signed_quotient, %signed_remainder = scalar.divremsi %lhs, %rhs : i32
+    %leading = scalar.ctlzi %lhs : i32
+    %trailing = scalar.cttzi %lhs : i32
+    %population = scalar.ctpopi %lhs : i32
+    view.store %quotient, %rows[2, %i] : i32, view<9x16xi32>
+    view.store %remainder, %rows[3, %i] : i32, view<9x16xi32>
+    view.store %signed_quotient, %rows[4, %i] : i32, view<9x16xi32>
+    view.store %signed_remainder, %rows[5, %i] : i32, view<9x16xi32>
+    view.store %leading, %rows[6, %i] : i32, view<9x16xi32>
+    view.store %trailing, %rows[7, %i] : i32, view<9x16xi32>
+    view.store %population, %rows[8, %i] : i32, view<9x16xi32>
+  }
+  func.return
+}
+
+func.def @operands(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %rows = buffer.view %storage[%base] : buffer -> view<9x16xi32>
+  %numerators = vector.constanti [0, 1, -1, -2147483648, -2147483648, 2147483647, -15, 15, -15, 15, 16, -16, 32, -32, 1431655765, -1431655766] : vector<16xi32>
+  %divisors = vector.constanti [-1, -1, -2147483648, 1, -2147483648, -1, 4, -4, -4, 4, 15, -15, 33, -33, 7, -7] : vector<16xi32>
+  vector.store %numerators, %rows[0, 0] : vector<16xi32>, view<9x16xi32>
+  vector.store %divisors, %rows[1, 0] : vector<16xi32>, view<9x16xi32>
+  func.return
+}
+
+check.scenario @word_division_and_counts {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %rows = check.generate.fill value(-57) : tensor<9x16xi32>
+    check.generate<@operands>(%rows) : (tensor<9x16xi32>) -> ()
+    check.compare<@word_results>(%rows) : (tensor<9x16xi32>) -> () {
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<9x16xi32>
+    }
+  }
+  check.return
+}

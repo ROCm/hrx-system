@@ -13,6 +13,7 @@ from loom.target.arch.amd.xdna.aie.lanes import (
     extract_immediate,
     pair_extracts,
     view_extracts,
+    view_inserts,
 )
 from loom.target.arch.amd.xdna.aie.vector_views import (
     PairPrefix,
@@ -290,6 +291,15 @@ def lane_rules(descriptor, payloads):
         )
         for pair, first, last in views:
             yield from _broadcasts(descriptor, width, elements, pair, first, last)
+        if not paired_stream:
+            yield from view_inserts(
+                Scalar(elements),
+                Vector(elements, minimum_lanes=1, maximum_lanes=lanes),
+                lanes,
+                descriptor(f"vinsert.{width}.zero"),
+                descriptor(f"vinsert.{width}.r"),
+                descriptor("mov.r"),
+            )
         immediate = descriptor(f"vextract.{width}")
         register = descriptor(f"vextract.{width}.r")
         yield from view_extracts(

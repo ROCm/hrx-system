@@ -171,10 +171,10 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     ]
     assert [rule.descriptor.key for rule in index_count_rules] == [
         "amd.xdna.aie2p.clz.i32",
-        "amd.xdna.aie2p.select.zero.i32",
+        "amd.xdna.aie2p.popcount.i32",
         "amd.xdna.aie2p.popcount.i32",
     ]
-    assert [len(rule.emit) for rule in index_count_rules] == [1, 7, 1]
+    assert [len(rule.emit) for rule in index_count_rules] == [1, 5, 1]
 
     index_compare_rules = [rule for rule in rules if rule.source_op is index.index_cmp]
     assert len(index_compare_rules) == 28
@@ -1584,22 +1584,21 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         for rule in alias_rules
         if rule.source_op is scalar_conversion.scalar_bitcast
     ]
-    scalar_bitcast_type_groups = (
-        (Scalar("i8"), Scalar("f8E4M3"), Scalar("f8E5M2")),
-        (Scalar("i16"), Scalar("f16"), Scalar("bf16")),
-        (Scalar("i32"), Scalar("f32")),
-        (Scalar("i64"), Scalar("f64")),
-    )
-    assert [
-        (rule.guards[0].type_pattern, rule.guards[1].type_pattern)
-        for rule in scalar_bitcast_rules
-    ] == [
-        (source_type, result_type)
-        for type_group in scalar_bitcast_type_groups
-        for source_type in type_group
-        for result_type in type_group
-        if source_type != result_type
-    ]
+    # The scalar verifier owns equal widths. Every legal reinterpretation must
+    # share its physical carrier, including the two-word i64/f64 pair.
+    for elements in (
+        ("i8", "f8E4M3", "f8E5M2"),
+        ("i16", "f16", "bf16"),
+        ("i32", "f32"),
+        ("i64", "f64"),
+    ):
+        for source in elements:
+            for result in elements:
+                assert any(
+                    source in rule.guards[0].type_pattern.elements
+                    and result in rule.guards[1].type_pattern.elements
+                    for rule in scalar_bitcast_rules
+                )
     vector_bitcast_rules = [
         rule for rule in alias_rules if rule.source_op is vector.vector_bitcast
     ]

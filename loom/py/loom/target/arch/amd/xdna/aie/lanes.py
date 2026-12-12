@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Select a scalar from a native vector view or a pair of views."""
+"""Read and update scalar lanes in native vector views."""
 
 from collections.abc import Iterator
 
@@ -108,6 +108,61 @@ def view_extracts(
         yield _dynamic(
             register, types, (*setup, register_op(register, _RESULT, source, _INDEX))
         )
+
+
+def view_inserts(
+    scalar_type: TypePattern,
+    vector_type: TypePattern,
+    lanes: int,
+    zero: Descriptor,
+    indexed: Descriptor,
+    move: Descriptor,
+) -> Iterator[DescriptorRule]:
+    """Lane zero is immediate. Every other position uses the index register."""
+    guards = (
+        Guard.value_type("value", scalar_type),
+        Guard.value_type("dest", vector_type),
+        Guard.value_type("result", vector_type),
+    )
+    dest, value = ValueRef.operand("dest"), ValueRef.operand("value")
+    index_field = indexed.operands[2].field_name
+
+    def rule(op, count, first, last, emit):
+        return DescriptorRule(
+            source_op=vector.vector_insert,
+            descriptor=op,
+            guards=(
+                *guards,
+                Guard.operand_segment_count("indices", count),
+                Guard.i64_array_count("static_indices", 1),
+                Guard.i64_array_element_range("static_indices", 0, first, last),
+            ),
+            emit=emit,
+        )
+
+    def insert(position):
+        return register_op(
+            indexed, _RESULT, dest, position, value, copy_operands=(index_field,)
+        )
+
+    yield rule(zero, 0, 0, 0, (register_op(zero, _RESULT, dest, value),))
+    position = ValueRef.temporary("index")
+    yield rule(
+        indexed,
+        0,
+        1,
+        lanes - 1,
+        (
+            constant(
+                move,
+                position,
+                AttrProject.i64_array_element("static_indices", element=0),
+            ),
+            insert(position),
+        ),
+    )
+    dynamic = -(1 << 63)
+    yield rule(indexed, 1, dynamic, dynamic, (insert(_INDEX),))
 
 
 def pair_extracts(

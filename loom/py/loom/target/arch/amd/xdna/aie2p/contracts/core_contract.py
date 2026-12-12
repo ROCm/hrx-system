@@ -19,13 +19,15 @@ from loom.dialect.scalar import ALL_SCALAR_OPS
 from loom.dialect.scalar import arithmetic as scalar_arithmetic
 from loom.dialect.scalar import bitwise as scalar_bitwise
 from loom.dialect.scalar import comparison as scalar_comparison
+from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.scf import ALL_SCF_OPS
 from loom.dialect.vector import ALL_VECTOR_OPS
 from loom.dialect.vector import defs as vector
 from loom.dialect.view import ALL_VIEW_OPS
 from loom.dialect.view import defs as view
 from loom.target.arch.amd.xdna.aie import arithmetic
-from loom.target.arch.amd.xdna.aie.lanes import view_extracts
+from loom.target.arch.amd.xdna.aie.lanes import view_extracts, view_inserts
+from loom.target.arch.amd.xdna.aie.word_division import WordDivider
 from loom.target.arch.amd.xdna.aie2p.contracts import core as core_rules
 from loom.target.arch.amd.xdna.aie2p.contracts.bfp import (
     AIE2P_BFP_ENCODE_RULES,
@@ -113,6 +115,16 @@ from loom.target.contracts import (
     View,
 )
 
+_WORD_DIVIDER = WordDivider(
+    arithmetic_shift=core_rules._descriptor("amd.xdna.aie2p.ashl.i32"),
+    bit_xor=core_rules._descriptor("amd.xdna.aie2p.xor.i32"),
+    subtract=core_rules._descriptor("amd.xdna.aie2p.sub.i32"),
+    initialize=core_rules._descriptor("amd.xdna.aie2p.move.to.division-state"),
+    step=core_rules._descriptor("amd.xdna.aie2p.divide.step.unsigned.i32"),
+    quotient=core_rules._descriptor("amd.xdna.aie2p.move.from.division-state"),
+    constant=core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
+)
+
 
 def aie2p_core_cases() -> Sequence[ContractCase]:
     # Priorities order specialized cases for the same source op; authored order
@@ -169,15 +181,15 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             bit_or=core_rules._descriptor("amd.xdna.aie2p.or.i32"),
             bit_xor=core_rules._descriptor("amd.xdna.aie2p.xor.i32"),
         ),
-        core_rules._unsigned_division_rule(
+        _WORD_DIVIDER.rule(
             index.index_div,
             core_rules._INDEX,
-            return_quotient=True,
+            quotient="result",
         ),
-        core_rules._unsigned_division_rule(
+        _WORD_DIVIDER.rule(
             index.index_rem,
             core_rules._INDEX,
-            return_quotient=False,
+            remainder="result",
         ),
         core_rules._integer_minmax_rule(
             index.index_min,
@@ -192,15 +204,19 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             swap_compare_operands=True,
         ),
         arithmetic.binary(index.index_shli, core_rules._INDEX, shift_left),
-        *core_rules._right_shift_rules(
+        *arithmetic.right_shift_rules(
             index.index_shrsi,
             core_rules._INDEX,
-            "amd.xdna.aie2p.ashl.i32",
+            core_rules._descriptor("amd.xdna.aie2p.ashl.i32"),
+            move=core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
+            subtract=core_rules._descriptor("amd.xdna.aie2p.sub.i32"),
         ),
-        *core_rules._right_shift_rules(
+        *arithmetic.right_shift_rules(
             index.index_shrui,
             core_rules._INDEX,
-            "amd.xdna.aie2p.lshl.i32",
+            core_rules._descriptor("amd.xdna.aie2p.lshl.i32"),
+            move=core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
+            subtract=core_rules._descriptor("amd.xdna.aie2p.sub.i32"),
         ),
         core_rules._rotate_rule(index.index_rotli, core_rules._INDEX, rotate_left=True),
         core_rules._rotate_rule(
@@ -439,103 +455,23 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
         core_rules._vector_predicate_insert_rule(dynamic_index=True),
         *(
             rule
-            for scalar_type, vector_type, maximum_index, zero_key, register_key in (
-                (
-                    core_rules._I8,
-                    core_rules._I8_VECTOR,
-                    63,
-                    "amd.xdna.aie2p.insert.i8.zero",
-                    "amd.xdna.aie2p.insert.i8.register",
+            for elements, size, _ in VECTOR_CARRIER_SPECS
+            if size <= 4
+            for element in elements
+            for rule in view_inserts(
+                Scalar(element),
+                Vector(
+                    element,
+                    minimum_static_elements=1,
+                    maximum_static_elements=64 // size,
                 ),
-                (
-                    core_rules._F8E4M3,
-                    core_rules._F8E4M3_VECTOR,
-                    63,
-                    "amd.xdna.aie2p.insert.i8.zero",
-                    "amd.xdna.aie2p.insert.i8.register",
-                ),
-                (
-                    core_rules._F8E5M2,
-                    core_rules._F8E5M2_VECTOR,
-                    63,
-                    "amd.xdna.aie2p.insert.i8.zero",
-                    "amd.xdna.aie2p.insert.i8.register",
-                ),
-                (
-                    core_rules._I16,
-                    core_rules._I16_VECTOR,
-                    31,
-                    "amd.xdna.aie2p.insert.i16.zero",
-                    "amd.xdna.aie2p.insert.i16.register",
-                ),
-                (
-                    core_rules._F16,
-                    core_rules._F16_VECTOR,
-                    31,
-                    "amd.xdna.aie2p.insert.i16.zero",
-                    "amd.xdna.aie2p.insert.i16.register",
-                ),
-                (
-                    core_rules._BF16,
-                    core_rules._BF16_VECTOR,
-                    31,
-                    "amd.xdna.aie2p.insert.i16.zero",
-                    "amd.xdna.aie2p.insert.i16.register",
-                ),
-                (
-                    core_rules._I32,
-                    core_rules._I32_VECTOR,
-                    15,
-                    "amd.xdna.aie2p.insert.i32.zero",
-                    "amd.xdna.aie2p.insert.i32.register",
-                ),
-                (
-                    core_rules._F32,
-                    core_rules._F32_VECTOR,
-                    15,
-                    "amd.xdna.aie2p.insert.i32.zero",
-                    "amd.xdna.aie2p.insert.i32.register",
-                ),
-                (
-                    core_rules._INDEX,
-                    core_rules._INDEX_VECTOR,
-                    15,
-                    "amd.xdna.aie2p.insert.i32.zero",
-                    "amd.xdna.aie2p.insert.i32.register",
-                ),
-                (
-                    core_rules._OFFSET,
-                    core_rules._OFFSET_VECTOR,
-                    15,
-                    "amd.xdna.aie2p.insert.i32.zero",
-                    "amd.xdna.aie2p.insert.i32.register",
-                ),
-            )
-            for rule in (
-                core_rules._vector_insert_zero_rule(scalar_type, vector_type, zero_key),
-                core_rules._vector_insert_static_rule(
-                    scalar_type,
-                    vector_type,
-                    maximum_index,
-                    register_key,
-                ),
-                core_rules._vector_insert_dynamic_rule(
-                    scalar_type,
-                    vector_type,
-                    register_key,
-                ),
+                64 // size,
+                core_rules._descriptor(f"amd.xdna.aie2p.insert.i{8 * size}.zero"),
+                core_rules._descriptor(f"amd.xdna.aie2p.insert.i{8 * size}.register"),
+                core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
             )
         ),
-        core_rules._unsigned_division_rule(
-            scalar_arithmetic.scalar_divui,
-            core_rules._I32,
-            return_quotient=True,
-        ),
-        core_rules._unsigned_division_rule(
-            scalar_arithmetic.scalar_remui,
-            core_rules._I32,
-            return_quotient=False,
-        ),
+        *_WORD_DIVIDER.scalar_rules(),
         core_rules._unary_rule(
             scalar_arithmetic.scalar_absi,
             core_rules._I32,
@@ -880,18 +816,26 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             core_rules._whole_vector_select_rule(result_type)
             for result_type in core_rules._WHOLE_VECTOR_SELECT_TYPES
         ),
-        *core_rules._scalar_bitcast_alias_rules(),
+        core_rules._conversion_alias_rule(
+            scalar_conversion.scalar_bitcast,
+            Scalar(("i64", "f64")),
+            Scalar(("i64", "f64")),
+        ),
         *core_rules._vector_bitcast_alias_rules(),
         arithmetic.binary(scalar_bitwise.scalar_shli, core_rules._I32, shift_left),
-        *core_rules._right_shift_rules(
+        *arithmetic.right_shift_rules(
             scalar_bitwise.scalar_shrsi,
             core_rules._I32,
-            "amd.xdna.aie2p.ashl.i32",
+            core_rules._descriptor("amd.xdna.aie2p.ashl.i32"),
+            move=core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
+            subtract=core_rules._descriptor("amd.xdna.aie2p.sub.i32"),
         ),
-        *core_rules._right_shift_rules(
+        *arithmetic.right_shift_rules(
             scalar_bitwise.scalar_shrui,
             core_rules._I32,
-            "amd.xdna.aie2p.lshl.i32",
+            core_rules._descriptor("amd.xdna.aie2p.lshl.i32"),
+            move=core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
+            subtract=core_rules._descriptor("amd.xdna.aie2p.sub.i32"),
         ),
         core_rules._rotate_rule(
             scalar_bitwise.scalar_rotli,

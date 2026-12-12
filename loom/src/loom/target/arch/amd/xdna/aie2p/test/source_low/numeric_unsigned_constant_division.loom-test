@@ -158,9 +158,11 @@ func.def @runtime_divisor(%input: i32, %divisor: i32) -> (i32, i32) {
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @runtime_divisor(%input: reg<aie2p.er>, %divisor: reg<aie2p.er>) -> (reg<aie2p.er>, reg<aie2p.er>) asm {
-  %16 = mov.dividend %input
-  %17 = mov.short 0
-  %18, %19 = divs %16, %17, %divisor
+  %12 = mov.dividend %input
+  %13 = mov.short 0
+  %14, %15 = divs %12, %13, %divisor
+  %16, %17 = divs %15, %14, %divisor
+  %18, %19 = divs %17, %16, %divisor
   %20, %21 = divs %19, %18, %divisor
   %22, %23 = divs %21, %20, %divisor
   %24, %25 = divs %23, %22, %divisor
@@ -189,12 +191,8 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @runtime_divisor(%
   %70, %71 = divs %69, %68, %divisor
   %72, %73 = divs %71, %70, %divisor
   %74, %75 = divs %73, %72, %divisor
-  %76, %77 = divs %75, %74, %divisor
-  %78, %79 = divs %77, %76, %divisor
-  %80, %81 = divs %79, %78, %divisor
-  %quotient = mov.quotient %81
-  %83 = mul %quotient, %divisor
-  %remainder = sub %input, %83
+  %remainder, %77 = divs %75, %74, %divisor
+  %quotient = mov.quotient %77
   return %quotient, %remainder
 }
 

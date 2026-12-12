@@ -119,22 +119,19 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @aligned_compare()
   %103 = add.nc.immediate %100, -1
   %104 = and %102, %103
   %105 = popcount %104
-  %106 = mov.short 32
-  %107 = copy %100 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %108 = sel.eqz %106, %105, %107
-  %109 = mov.short -8
-  %110 = and %108, %109
-  %111 = mov.short 255
-  %113 = sub %81, %110
-  %114 = lshl %76, %113
-  %115 = and %114, %111
-  %117 = sub %81, %110
-  %118 = lshl %77, %117
-  %119 = and %118, %111
-  %120 = ltu %115, %119
-  %121 = copy %120 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %122 = sel.nez %83, %84, %121
-  low.br ^_bb9(%122: reg<aie2p.er>)
+  %106 = mov.short -8
+  %107 = and %105, %106
+  %108 = mov.short 255
+  %110 = sub %81, %107
+  %111 = lshl %76, %110
+  %112 = and %111, %108
+  %114 = sub %81, %107
+  %115 = lshl %77, %114
+  %116 = and %115, %108
+  %117 = ltu %112, %116
+  %118 = copy %117 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %119 = sel.nez %83, %84, %118
+  low.br ^_bb9(%119: reg<aie2p.er>)
 ^_bb8:
   low.br ^_bb9(%81: reg<aie2p.er>)
 ^_bb9(%order: reg<aie2p.er>):

@@ -147,6 +147,7 @@ iree_py_library(
         "//loom/py/loom/target/arch/amd/xdna/aie:memory",
         "//loom/py/loom/target/arch/amd/xdna/aie:vector_views",
         "//loom/py/loom/target/arch/amd/xdna/aie:word_casts",
+        "//loom/py/loom/target/arch/amd/xdna/aie:word_division",
         "//loom/py/loom/target/contracts",
     ],
 )

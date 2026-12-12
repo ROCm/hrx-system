@@ -85,6 +85,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "scalar_conversion",
         "vector_lanes",
         "vector_slices",
+        "word_division",
     ]
 ]
 

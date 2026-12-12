@@ -11,7 +11,7 @@ from enum import Enum, auto
 
 from loom.dialect.index import ALL_INDEX_OPS
 from loom.dialect.index import defs as index
-from loom.dialect.scalar import ALL_SCALAR_OPS, comparison
+from loom.dialect.scalar import ALL_SCALAR_OPS, bitwise, comparison
 from loom.dialect.scalar import arithmetic as scalar
 from loom.dialect.scalar import math as scalar_math
 from loom.dialect.scf import ALL_SCF_OPS
@@ -31,6 +31,7 @@ from loom.target.arch.amd.xdna.aie.memory import (
     transfer_bytes,
 )
 from loom.target.arch.amd.xdna.aie.word_casts import WordCasts
+from loom.target.arch.amd.xdna.aie.word_division import WordDivider
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_ADDRESS_INDEX_BITS,
     AIE4_CORE_DESCRIPTOR_SET,
@@ -83,6 +84,80 @@ def _word_rules():
     yield from arithmetic.word_comparisons(
         index.index_cmp, (_INDEX, _OFFSET), lambda mode: _descriptor(f"cmp.{mode}")
     )
+    divider = WordDivider(
+        arithmetic_shift=_descriptor("ashl.r"),
+        bit_xor=_descriptor("xor.r"),
+        subtract=_descriptor("sub.r"),
+        initialize=_descriptor("mov.dividend"),
+        step=_descriptor("divs"),
+        quotient=_descriptor("mov.quotient"),
+        constant=_descriptor("mov.r"),
+    )
+    yield divider.rule(index.index_div, _INDEX, quotient="result")
+    yield divider.rule(index.index_rem, _INDEX, remainder="result")
+    yield from divider.scalar_rules()
+    for element, left, signed_right, unsigned_right, clz, ctz, popcount in (
+        (
+            _INDEX,
+            index.index_shli,
+            index.index_shrsi,
+            index.index_shrui,
+            index.index_ctlzi,
+            index.index_cttzi,
+            index.index_ctpopi,
+        ),
+        (
+            Scalar("i32"),
+            bitwise.scalar_shli,
+            bitwise.scalar_shrsi,
+            bitwise.scalar_shrui,
+            bitwise.scalar_ctlzi,
+            bitwise.scalar_cttzi,
+            bitwise.scalar_ctpopi,
+        ),
+    ):
+        yield arithmetic.binary(left, element, _descriptor("lshl.r"))
+        for op, form in ((signed_right, "ashl.r"), (unsigned_right, "lshl.r")):
+            yield from arithmetic.right_shift_rules(
+                op,
+                element,
+                _descriptor(form),
+                move=_descriptor("mov.r"),
+                subtract=_descriptor("sub.r"),
+            )
+        yield arithmetic.trailing_zeros(
+            ctz,
+            element,
+            _descriptor("mov.r"),
+            _descriptor("add.r.imm"),
+            _descriptor("xor.r"),
+            _descriptor("and.r"),
+            _descriptor("popcount.r"),
+        )
+        for op, form in ((clz, "clz.r"), (popcount, "popcount.r")):
+            descriptor = _descriptor(form)
+            yield DescriptorRule(
+                source_op=op,
+                descriptor=descriptor,
+                guards=(
+                    Guard.value_type("input", element),
+                    Guard.value_type("result", element),
+                ),
+                emit=(
+                    register_op(
+                        descriptor, ValueRef.result("result"), ValueRef.operand("input")
+                    ),
+                ),
+            )
+    for op, element, form in (
+        (index.index_min, _INDEX, "min.r"),
+        (index.index_max, _INDEX, "max.r"),
+        (scalar.scalar_minsi, Scalar("i32"), "min.r"),
+        (scalar.scalar_maxsi, Scalar("i32"), "max.r"),
+        (scalar.scalar_minui, Scalar("i32"), "minu.r"),
+        (scalar.scalar_maxui, Scalar("i32"), "maxu.r"),
+    ):
+        yield arithmetic.binary(op, element, _descriptor(form))
     yield from _WORD_CASTS.address_rules()
 
 

@@ -130,10 +130,7 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @index_bitwise(%in
   %71 = xor %input, %70
   %72 = add.nc.immediate %input, -1
   %73 = and %71, %72
-  %74 = popcount %73
-  %75 = mov.short 32
-  %76 = copy %input : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %ctz = sel.eqz %75, %74, %76
+  %ctz = popcount %73
   %pop = popcount %input
   return %and, %or, %xor, %shl, %shrs, %shru, %rotl, %rotr, %clz, %ctz, %pop
 }
