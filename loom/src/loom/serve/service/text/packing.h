@@ -30,6 +30,17 @@ typedef struct loom_serve_packed_span_t {
   iree_host_size_t token_count;
 } loom_serve_packed_span_t;
 
+// Resident membership fixed under the hard token and span capacities. The
+// output spans contain exactly each admitted row's indivisible minimum.
+typedef struct loom_serve_packing_admission_t {
+  // Number of populated output spans.
+  iree_host_size_t span_count;
+  // Sum of the admitted indivisible minima.
+  iree_host_size_t minimum_token_count;
+  // First eligible resident omitted for lack of capacity, or row_count.
+  iree_host_size_t first_deferred_row;
+} loom_serve_packing_admission_t;
+
 // Selected partition and the producer-owned priority facts needed to continue
 // it. Resident priority and rotation within its compact cohort are distinct:
 // the first deferred resident may not belong to the cohort at all.
@@ -45,6 +56,32 @@ typedef struct loom_serve_packing_plan_t {
   // next_row names an eligible row omitted for lack of token or span capacity.
   bool deferred;
 } loom_serve_packing_plan_t;
+
+// Admits trusted ready spans under hard capacities without allocating,
+// modifying row state, or assigning optional work. Every admitted row receives
+// exactly its minimum_count. Rows whose minimum cannot ever fit token_capacity
+// are skipped; smaller later minima may fill the remaining gap.
+//
+// row_count, token_capacity, and span_capacity are positive. cursor is below
+// row_count. spans has room for min(row_count, span_capacity) entries.
+loom_serve_packing_admission_t loom_serve_admit_spans(
+    iree_host_size_t row_count, const loom_serve_ready_span_t* ready,
+    iree_host_size_t token_capacity, iree_host_size_t span_capacity,
+    iree_host_size_t cursor, loom_serve_packed_span_t* spans);
+
+// Assigns up to expansion_capacity additional tokens to an admitted partition.
+// chunk_size limits each row's total expansion, never its indivisible minimum.
+// admission and spans are the exact outputs of loom_serve_admit_spans for the
+// same ready rows and cursor. The caller keeps minimum_token_count plus
+// expansion_capacity within the hard token capacity used for admission.
+//
+// Returns the complete plan and its next resident/cohort priorities. A deferred
+// resident retains priority independently of which admitted span expanded.
+loom_serve_packing_plan_t loom_serve_expand_spans(
+    iree_host_size_t row_count, const loom_serve_ready_span_t* ready,
+    const loom_serve_packing_admission_t* admission,
+    iree_host_size_t expansion_capacity, iree_host_size_t chunk_size,
+    iree_host_size_t cursor, loom_serve_packed_span_t* spans);
 
 // Packs trusted ready spans without allocating or modifying row state. Every
 // admitted row gets its minimum_count before remaining capacity is filled from

@@ -96,6 +96,79 @@ TEST(PackingTest, PromptExpansionRotatesWhenAllRowsFit) {
   }
 }
 
+TEST(PackingTest, HardAdmissionFixesMembershipAndIndivisibleFloor) {
+  const loom_serve_ready_span_t ready[] = {{100, 1}, {4, 4}, {100, 1}};
+  loom_serve_packed_span_t spans[3];
+  const auto admission = loom_serve_admit_spans(3, ready, 8, 3, 0, spans);
+  ASSERT_EQ(admission.span_count, 3);
+  EXPECT_EQ(admission.minimum_token_count, 6);
+  EXPECT_EQ(admission.first_deferred_row, 3);
+  const auto plan =
+      loom_serve_expand_spans(3, ready, &admission, 0, 8, 0, spans);
+  ASSERT_EQ(plan.span_count, 3);
+  EXPECT_EQ(plan.token_count, 6);
+  EXPECT_EQ(spans[0].row_index, 0);
+  EXPECT_EQ(spans[0].token_count, 1);
+  EXPECT_EQ(spans[1].row_index, 1);
+  EXPECT_EQ(spans[1].token_count, 4);
+  EXPECT_EQ(spans[2].row_index, 2);
+  EXPECT_EQ(spans[2].token_count, 1);
+  EXPECT_FALSE(plan.deferred);
+}
+
+TEST(PackingTest, ExpansionAssignsOnlyOptionalPromptWork) {
+  const loom_serve_ready_span_t ready[] = {{100, 1}, {1, 1}, {100, 1}};
+  loom_serve_packed_span_t spans[3];
+  const auto admission = loom_serve_admit_spans(3, ready, 16, 3, 0, spans);
+  ASSERT_EQ(admission.minimum_token_count, 3);
+  const auto plan =
+      loom_serve_expand_spans(3, ready, &admission, 2, 16, 0, spans);
+  ASSERT_EQ(plan.span_count, 3);
+  EXPECT_EQ(plan.token_count, 5);
+  EXPECT_EQ(spans[0].token_count, 3);
+  EXPECT_EQ(spans[1].token_count, 1);
+  EXPECT_EQ(spans[2].token_count, 1);
+  EXPECT_EQ(plan.next_row, 1);
+  EXPECT_EQ(plan.next_span, 1);
+}
+
+TEST(PackingTest, HardAdmissionRetainsFirstDeferredResidentAcrossGapFill) {
+  const loom_serve_ready_span_t ready[] = {{4, 4}, {4, 4}, {1, 1}};
+  loom_serve_packed_span_t spans[3];
+  const auto admission = loom_serve_admit_spans(3, ready, 5, 3, 0, spans);
+  ASSERT_EQ(admission.span_count, 2);
+  EXPECT_EQ(admission.minimum_token_count, 5);
+  EXPECT_EQ(admission.first_deferred_row, 1);
+  EXPECT_EQ(spans[0].row_index, 0);
+  EXPECT_EQ(spans[0].token_count, 4);
+  EXPECT_EQ(spans[1].row_index, 2);
+  EXPECT_EQ(spans[1].token_count, 1);
+  const auto plan =
+      loom_serve_expand_spans(3, ready, &admission, 0, 5, 0, spans);
+  EXPECT_TRUE(plan.deferred);
+  EXPECT_EQ(plan.next_row, 1);
+}
+
+TEST(PackingTest, WideAdmissionAndExpansionExactlyMatchOrdinaryPacking) {
+  const loom_serve_ready_span_t ready[] = {
+      {80, 1}, {4, 4}, {3, 1}, {0, 0}, {50, 1}};
+  loom_serve_packed_span_t ordinary[5];
+  loom_serve_packed_span_t limited[5];
+  const auto expected = loom_serve_pack_spans(5, ready, 32, 5, 11, 4, ordinary);
+  const auto admission = loom_serve_admit_spans(5, ready, 32, 5, 4, limited);
+  const auto actual = loom_serve_expand_spans(
+      5, ready, &admission, 32 - admission.minimum_token_count, 11, 4, limited);
+  EXPECT_EQ(actual.span_count, expected.span_count);
+  EXPECT_EQ(actual.token_count, expected.token_count);
+  EXPECT_EQ(actual.next_row, expected.next_row);
+  EXPECT_EQ(actual.next_span, expected.next_span);
+  EXPECT_EQ(actual.deferred, expected.deferred);
+  for (iree_host_size_t i = 0; i < expected.span_count; ++i) {
+    EXPECT_EQ(limited[i].row_index, ordinary[i].row_index);
+    EXPECT_EQ(limited[i].token_count, ordinary[i].token_count);
+  }
+}
+
 TEST(PackingTest, PromptExpansionSkipsIndivisiblePeers) {
   const loom_serve_ready_span_t ready[] = {{1, 1},     {1, 1}, {1, 1}, {1, 1},
                                            {1, 1},     {1, 1}, {1, 1}, {1, 1},
