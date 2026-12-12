@@ -15,6 +15,13 @@
 extern "C" {
 #endif
 
+// Forwards or builds the canonical value of scf.select, leaving the select
+// intact for substitution. Sets |*out_value| to LOOM_VALUE_ID_INVALID when
+// unchanged.
+iree_status_t loom_scf_select_build_value(loom_op_t* op,
+                                          loom_rewriter_t* rewriter,
+                                          loom_value_id_t* out_value);
+
 // Combines an ordered integer comparison selecting its own operands into
 // min/max. Only run before target legalization: targets without native extrema
 // decompose them into the same comparison and selection.

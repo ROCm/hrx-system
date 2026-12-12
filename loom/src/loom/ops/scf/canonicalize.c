@@ -323,18 +323,90 @@ iree_status_t loom_scf_select_combine_integer_extremum(
   return iree_ok_status();
 }
 
-static iree_status_t loom_scf_select_replace_with_xori(
-    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t false_value) {
+static iree_status_t loom_scf_select_build_logic(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_op_kind_t kind,
+    loom_value_id_t lhs, loom_value_id_t rhs, loom_value_id_t* out_value) {
+  // SCF can be registered without scalar arithmetic.
+  if (!loom_context_resolve_op(rewriter->module->context, kind)) {
+    return iree_ok_status();
+  }
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_op_t* replacement_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_scalar_xori_build(
-      &rewriter->builder, loom_scf_select_condition(op), false_value,
+  IREE_RETURN_IF_ERROR(loom_builder_build_binary_op(
+      &rewriter->builder, kind, /*instance_flags=*/0, lhs, rhs,
       loom_type_scalar(LOOM_SCALAR_TYPE_I1), op->location, &replacement_op));
-  loom_value_id_t replacement = loom_scalar_xori_result(replacement_op);
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, checkpoint));
-  return loom_scf_replace_results_and_erase(op, rewriter, &replacement, 1);
+  *out_value = loom_op_results(replacement_op)[0];
+  return loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, out_value, 1, checkpoint);
+}
+
+// Both arms already dominate the select. Boolean selection and scalar logic
+// are pure and propagate poison from any operand.
+static iree_status_t loom_scf_select_build_boolean(loom_op_t* op,
+                                                   loom_rewriter_t* rewriter,
+                                                   loom_value_id_t* out_value) {
+  const loom_value_id_t condition = loom_scf_select_condition(op);
+  const loom_value_id_t true_value = loom_scf_select_true_value(op);
+  const loom_value_id_t false_value = loom_scf_select_false_value(op);
+
+  // An arm carrying the selector is exact on its own edge, even if the
+  // selector is dynamic. Keep this truth local to the select.
+  const loom_value_id_t selector =
+      loom_rewriter_value_identity(rewriter, condition);
+  bool true_arm = true;
+  bool false_arm = false;
+  const bool true_known =
+      loom_rewriter_value_identity(rewriter, true_value) == selector ||
+      loom_value_facts_as_exact_bool(
+          loom_rewriter_value_facts(rewriter, true_value), &true_arm);
+  const bool false_known =
+      loom_rewriter_value_identity(rewriter, false_value) == selector ||
+      loom_value_facts_as_exact_bool(
+          loom_rewriter_value_facts(rewriter, false_value), &false_arm);
+  if (true_known && false_known) {
+    if (true_arm == false_arm) {
+      // If both are true, the false arm is unconditionally true. If both
+      // are false, the true arm is unconditionally false.
+      *out_value = true_arm ? false_value : true_value;
+      return iree_ok_status();
+    }
+    if (true_arm) {
+      *out_value = condition;
+      return iree_ok_status();
+    }
+    return loom_scf_select_build_logic(op, rewriter, LOOM_OP_SCALAR_XORI,
+                                       condition, false_value, out_value);
+  }
+
+  // Complementary arms conditionally flip the false arm. Keep this form
+  // even when one of the arms is the selector, so XOR can cancel it.
+  if (loom_scalar_complement_mask(rewriter, true_value, false_value) !=
+      LOOM_VALUE_ID_INVALID) {
+    return loom_scf_select_build_logic(op, rewriter, LOOM_OP_SCALAR_XORI,
+                                       condition, false_value, out_value);
+  }
+  if (true_known && true_arm) {
+    return loom_scf_select_build_logic(op, rewriter, LOOM_OP_SCALAR_ORI,
+                                       condition, false_value, out_value);
+  }
+  if (false_known && !false_arm) {
+    return loom_scf_select_build_logic(op, rewriter, LOOM_OP_SCALAR_ANDI,
+                                       condition, true_value, out_value);
+  }
+  // When an arm is the selector's complement, it supplies the opposite
+  // guard directly. Neither polarity needs a new inversion.
+  if (loom_scalar_complement_mask(rewriter, condition, true_value) !=
+      LOOM_VALUE_ID_INVALID) {
+    return loom_scf_select_build_logic(op, rewriter, LOOM_OP_SCALAR_ANDI,
+                                       true_value, false_value, out_value);
+  }
+  if (loom_scalar_complement_mask(rewriter, condition, false_value) !=
+      LOOM_VALUE_ID_INVALID) {
+    return loom_scf_select_build_logic(op, rewriter, LOOM_OP_SCALAR_ORI,
+                                       false_value, true_value, out_value);
+  }
+  return iree_ok_status();
 }
 
 // Both arm extensions must disappear when selection moves into the predicate
@@ -361,8 +433,8 @@ static const loom_op_t* loom_scf_owned_boolean_extension(
   return producer;
 }
 
-static iree_status_t loom_scf_select_extended_inversion(
-    loom_op_t* op, loom_rewriter_t* rewriter) {
+static iree_status_t loom_scf_select_build_extended_inversion(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
   const loom_op_t* true_extension = loom_scf_owned_boolean_extension(
       rewriter, loom_scf_select_true_value(op));
   if (!true_extension) {
@@ -401,19 +473,17 @@ static iree_status_t loom_scf_select_extended_inversion(
         &rewriter->builder, loom_scalar_xori_result(exclusive), predicate_type,
         result_type, op->location, &extension));
   }
-  loom_value_id_t replacement = loom_op_results(extension)[0];
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, checkpoint));
-  return loom_scf_replace_results_and_erase(op, rewriter, &replacement, 1);
+  *out_value = loom_op_results(extension)[0];
+  return loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, out_value, 1, checkpoint);
 }
 
-iree_status_t loom_scf_select_canonicalize(loom_op_t* op,
-                                           loom_rewriter_t* rewriter) {
-  loom_value_id_t true_value = loom_scf_select_true_value(op);
-  loom_value_id_t false_value = loom_scf_select_false_value(op);
-  loom_value_id_t value = loom_select_forwarded_value(op, rewriter);
-  if (value != LOOM_VALUE_ID_INVALID) {
-    return loom_scf_replace_results_and_erase(op, rewriter, &value, 1);
+iree_status_t loom_scf_select_build_value(loom_op_t* op,
+                                          loom_rewriter_t* rewriter,
+                                          loom_value_id_t* out_value) {
+  *out_value = loom_select_forwarded_value(op, rewriter);
+  if (*out_value != LOOM_VALUE_ID_INVALID) {
+    return iree_ok_status();
   }
 
   loom_type_t result_type =
@@ -422,35 +492,18 @@ iree_status_t loom_scf_select_canonicalize(loom_op_t* op,
     return iree_ok_status();
   }
   if (loom_type_element_type(result_type) == LOOM_SCALAR_TYPE_I1) {
-    bool true_arm = false;
-    bool false_arm = false;
-    if (loom_value_facts_as_exact_bool(
-            loom_rewriter_value_facts(rewriter, true_value), &true_arm) &&
-        loom_value_facts_as_exact_bool(
-            loom_rewriter_value_facts(rewriter, false_value), &false_arm) &&
-        true_arm != false_arm) {
-      loom_value_id_t condition_value = loom_scf_select_condition(op);
-      if (true_arm) {
-        return loom_scf_replace_results_and_erase(op, rewriter,
-                                                  &condition_value, 1);
-      }
-      // A context can register SCF without scalar arithmetic. Only materialize
-      // the complement when its operation belongs to the registered vocabulary.
-      if (loom_context_resolve_op(rewriter->module->context,
-                                  LOOM_OP_SCALAR_XORI)) {
-        return loom_scf_select_replace_with_xori(op, rewriter, false_value);
-      }
-    }
-    // Selecting between a Boolean and its complement conditionally flips the
-    // false arm. Both arms observe the same value, so XOR preserves
-    // definedness.
-    if (loom_scalar_complement_mask(rewriter, true_value, false_value) !=
-        LOOM_VALUE_ID_INVALID) {
-      return loom_scf_select_replace_with_xori(op, rewriter, false_value);
-    }
-    return iree_ok_status();
+    return loom_scf_select_build_boolean(op, rewriter, out_value);
   }
-  return loom_scf_select_extended_inversion(op, rewriter);
+  return loom_scf_select_build_extended_inversion(op, rewriter, out_value);
+}
+
+iree_status_t loom_scf_select_canonicalize(loom_op_t* op,
+                                           loom_rewriter_t* rewriter) {
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scf_select_build_value(op, rewriter, &value));
+  return value != LOOM_VALUE_ID_INVALID
+             ? loom_scf_replace_results_and_erase(op, rewriter, &value, 1)
+             : iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//

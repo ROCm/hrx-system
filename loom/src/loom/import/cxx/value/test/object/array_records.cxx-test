@@ -321,23 +321,23 @@ func.def public @narrow_copy(%index: i32) -> (i32) {
   %original_flags_1 = scalar.xori %11, %16 : i1
   %copy_narrow_0$23, %copy_narrow_1$24, %copy_flags_0$25, %copy_flags_1$26 = func.call pure @forward(%original_narrow_0, %original_narrow_1, %11, %original_flags_1) : (i16, i16, i1, i1) -> (i16, i16, i1, i1)
   %27 = scalar.constant 5 : i32
-  %83 = scf.select %11, %copy_narrow_0$23, %copy_narrow_1$24 : i16
-  %31 = scalar.extsi %83 : i16 to i32
+  %84 = scf.select %11, %copy_narrow_0$23, %copy_narrow_1$24 : i16
+  %31 = scalar.extsi %84 : i16 to i32
   %32 = scalar.addi %31, %27 : i32
   %33 = scalar.trunci %32 : i32 to i16
-  %copy_narrow_0$82 = scf.select %11, %33, %copy_narrow_0$23 : i16
-  %copy_narrow_1$81 = scf.select %11, %copy_narrow_1$24, %33 : i16
+  %copy_narrow_0$83 = scf.select %11, %33, %copy_narrow_0$23 : i16
+  %copy_narrow_1$82 = scf.select %11, %copy_narrow_1$24, %33 : i16
   %40 = scalar.constant 0 : i1
-  %copy_flags_0$80 = scf.select %11, %40, %copy_flags_0$25 : i1
-  %copy_flags_1$79 = scf.select %11, %copy_flags_1$26, %40 : i1
-  %78 = scf.select %11, %copy_narrow_0$82, %copy_narrow_1$81 : i16
+  %copy_flags_0$81 = scf.select %11, %40, %copy_flags_0$25 : i1
+  %copy_flags_1$80 = scalar.andi %11, %copy_flags_1$26 : i1
+  %78 = scf.select %11, %copy_narrow_0$83, %copy_narrow_1$82 : i16
   %50 = scalar.extsi %78 : i16 to i32
-  %72 = scf.select %11, %copy_flags_0$80, %copy_flags_1$79 : i1
+  %72 = scf.select %11, %copy_flags_0$81, %copy_flags_1$80 : i1
   %61 = scalar.extui %72 : i1 to i32
-  %90 = scalar.addi %50, %61 : i32
-  %92 = scalar.constant 8 : i32
-  %93 = scalar.addi %90, %92 : i32
-  func.return %93 : i32
+  %91 = scalar.addi %50, %61 : i32
+  %93 = scalar.constant 8 : i32
+  %94 = scalar.addi %91, %93 : i32
+  func.return %94 : i32
 }
 
 func.def @forward(%value_narrow_0: i16, %value_narrow_1: i16, %value_flags_0: i1, %value_flags_1: i1) -> (i16, i16, i1, i1) {

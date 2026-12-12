@@ -235,13 +235,12 @@ func.def @selected_guard_false_arm(%requested_start: index, %keep_going: i1) -> 
   %initial = index.assume %requested_start [range(%requested_start, 0, 63)] : index
   %position_limit = index.constant 37 : index
   %position_step = index.constant 1 : index
-  %stop = scalar.constant false : i1
   %result = scf.while(%before = %initial : index) -> (index) {
     %header_low = scalar.constant 0 : i64
     %header_high = scalar.constant 63 : i64
     test.use %header_low, %header_high : i64, i64
     %in_range = index.cmp slt, %before, %position_limit : index
-    %continue = scf.select %in_range, %keep_going, %stop : i1
+    %continue = scalar.andi %in_range, %keep_going : i1
     scf.condition %continue, %before : i1, index
   } do(%current: index) {
     %next = index.add %current, %position_step : index
@@ -387,7 +386,7 @@ func.def @second_if_result_guard(%requested_start: index, %keep_going: i1, %insi
     test.use %header_low, %header_high : i64, i64
     %in_range = index.cmp slt, %before, %position_limit : index
     %marker = scf.select %in_range, %inside_marker, %outside_marker : i1
-    %continue = scf.select %in_range, %keep_going, %in_range : i1
+    %continue = scalar.andi %in_range, %keep_going : i1
     test.use %marker : i1
     scf.condition %continue, %before : i1, index
   } do(%current: index) {

@@ -62,9 +62,8 @@ func.def target(@target) @exponent_four(%input: f8E4M3) -> (bf16) {
   %57 = scalar.cmpi eq, %15, %56 : i32
   %58 = scalar.constant 32704 : i32
   %60 = scalar.cmpi eq, %17, %16 : i32
-  %61 = scalar.constant 0 : i1
-  %62 = scf.select %57, %60, %61 : i1
-  %63 = scf.select %62, %58, %55 : i32
+  %121 = scalar.andi %57, %60 : i1
+  %63 = scf.select %121, %58, %55 : i32
   %64 = scalar.trunci %63 : i32 to i16
   %result = scalar.bitcast %64 : i16 to bf16
   func.return %result : bf16

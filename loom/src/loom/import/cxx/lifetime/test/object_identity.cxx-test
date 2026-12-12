@@ -75,9 +75,8 @@ func.def public @parameter_identity(%value: i32) -> (i1) {
   %same, %count$12 = func.call @consume(%6, %7, %observed, %observed_byte_offset, %count$4) : (buffer, index, buffer, index, i32) -> (i1, i32)
   %14 = scalar.constant 1 : i32
   %15 = scalar.cmpi eq, %count$12, %14 : i32
-  %45 = scalar.constant false : i1
-  %46 = scf.select %same, %15, %45 : i1
-  func.return %46 : i1
+  %47 = scalar.andi %same, %15 : i1
+  func.return %47 : i1
 }
 
 func.def noinline @consume(%object: buffer, %object_byte_offset: index, %observed: buffer, %observed_byte_offset: index, %count$20: i32) -> (i1, i32) {

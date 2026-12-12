@@ -6,10 +6,7 @@ spirv.target<vulkan1_3> @target {contract_feature_bits = 33254}
 func.def target(@target) @integer_boolean_matrix(%flag: i1, %i8_input: i8, %i16_input: i16, %i32_input: i32, %i64_input: i64) -> (i1, i1, i8, i16, i32, i64) {
   %false = scalar.constant false : i1
   %true = scalar.constant true : i1
-  %bool_and = scalar.andi %flag, %true : i1
-  %bool_or = scalar.ori %bool_and, %false : i1
-  %bool_xor = scalar.xori %true, %false : i1
-  %bool_select = scf.select %flag, %bool_xor, %bool_or : i1
+  %bool_xor = scalar.xori %flag, %true : i1
 
   %i8_min = scalar.constant -128 : i8
   %i8_rhs = scalar.constant 3 : i8
@@ -150,6 +147,8 @@ func.def target(@target) @integer_boolean_matrix(%flag: i1, %i8_input: i8, %i16_
   %i64_cmp7 = scalar.xori %i64_cmp5, %i64_cmp6 : i1
   %i64_condition = scalar.ori %i64_cmp7, %i64_cmp4 : i1
   %i64_select = scf.select %i64_condition, %i64_bits, %i64_min : i64
+  // Independent predicates keep the Boolean OpSelect live through cleanup.
+  %bool_select = scf.select %bool_xor, %i8_eq, %i64_eq : i1
   func.return %false, %bool_select, %i8_select, %i16_select, %i32_select, %i64_select : i1, i1, i8, i16, i32, i64
 }
 
@@ -176,8 +175,8 @@ func.def target(@target) @integer_boolean_matrix(%flag: i1, %i8_input: i8, %i16_
                OpName %i32_input "i32_input"
                OpName %i64_input "i64_input"
                OpName %false "false"
+               OpName %true "true"
                OpName %bool_xor "bool_xor"
-               OpName %bool_select "bool_select"
                OpName %i8_min "i8_min"
                OpName %i8_rhs "i8_rhs"
                OpName %i8_shift "i8_shift"
@@ -314,6 +313,7 @@ func.def target(@target) @integer_boolean_matrix(%flag: i1, %i8_input: i8, %i16_
                OpName %i64_cmp7 "i64_cmp7"
                OpName %i64_condition "i64_condition"
                OpName %i64_select "i64_select"
+               OpName %bool_select "bool_select"
                OpMemberDecorate %_struct_6 0 Offset 0
                OpDecorate %_struct_6 Block
                OpDecorate %4 DescriptorSet 0
@@ -376,7 +376,7 @@ func.def target(@target) @integer_boolean_matrix(%flag: i1, %i8_input: i8, %i16_
        %void = OpTypeVoid
          %32 = OpTypeFunction %void
       %false = OpConstantFalse %bool
-   %bool_xor = OpConstantTrue %bool
+       %true = OpConstantTrue %bool
      %i8_min = OpConstant %char -128
      %i8_rhs = OpConstant %char 3
    %i8_shift = OpConstant %char 1
@@ -407,7 +407,7 @@ func.def target(@target) @integer_boolean_matrix(%flag: i1, %i8_input: i8, %i16_
   %i32_input = OpLoad %int %41 Aligned 4
          %43 = OpAccessChain %_ptr_StorageBuffer_long %20 %int_0
   %i64_input = OpLoad %long %43 Aligned 8
-%bool_select = OpSelect %bool %flag %bool_xor %flag
+   %bool_xor = OpLogicalNotEqual %bool %flag %true
      %i8_and = OpBitwiseAnd %char %i8_input %i8_rhs
       %i8_or = OpBitwiseOr %char %i8_input %i8_rhs
      %i8_xor = OpBitwiseXor %char %i8_input %i8_min
@@ -540,19 +540,20 @@ func.def target(@target) @integer_boolean_matrix(%flag: i1, %i8_input: i8, %i16_
    %i64_cmp7 = OpLogicalNotEqual %bool %i64_cmp5 %i64_cmp6
 %i64_condition = OpLogicalOr %bool %i64_cmp7 %i64_cmp4
  %i64_select = OpSelect %long %i64_condition %i64_bits %i64_min
-        %197 = OpSelect %int %false %int_1 %int_0
-        %198 = OpAccessChain %_ptr_StorageBuffer_int %25 %int_0
-               OpStore %198 %197 Aligned 4
-        %199 = OpSelect %int %bool_select %int_1 %int_0
-        %200 = OpAccessChain %_ptr_StorageBuffer_int %26 %int_0
-               OpStore %200 %199 Aligned 4
-        %201 = OpAccessChain %_ptr_StorageBuffer_char %27 %int_0
-               OpStore %201 %i8_select Aligned 1
-        %202 = OpAccessChain %_ptr_StorageBuffer_short %28 %int_0
-               OpStore %202 %i16_select Aligned 2
-        %203 = OpAccessChain %_ptr_StorageBuffer_int %29 %int_0
-               OpStore %203 %i32_select Aligned 4
-        %204 = OpAccessChain %_ptr_StorageBuffer_long %30 %int_0
-               OpStore %204 %i64_select Aligned 8
+%bool_select = OpSelect %bool %bool_xor %i8_eq %i64_eq
+        %198 = OpSelect %int %false %int_1 %int_0
+        %199 = OpAccessChain %_ptr_StorageBuffer_int %25 %int_0
+               OpStore %199 %198 Aligned 4
+        %200 = OpSelect %int %bool_select %int_1 %int_0
+        %201 = OpAccessChain %_ptr_StorageBuffer_int %26 %int_0
+               OpStore %201 %200 Aligned 4
+        %202 = OpAccessChain %_ptr_StorageBuffer_char %27 %int_0
+               OpStore %202 %i8_select Aligned 1
+        %203 = OpAccessChain %_ptr_StorageBuffer_short %28 %int_0
+               OpStore %203 %i16_select Aligned 2
+        %204 = OpAccessChain %_ptr_StorageBuffer_int %29 %int_0
+               OpStore %204 %i32_select Aligned 4
+        %205 = OpAccessChain %_ptr_StorageBuffer_long %30 %int_0
+               OpStore %205 %i64_select Aligned 8
                OpReturn
                OpFunctionEnd

@@ -198,9 +198,8 @@ func.def inline @mismatch_unsigned_long_long(%actual_value: i64, %actual_valid: 
     %262 = scalar.constant 3 : i32
     %263 = scalar.andi %168, %262 : i32
     %173 = scalar.cmpi ne, %263, %262 : i32
-    %258 = scalar.constant false : i1
-    %267 = scf.select %in_range, %173, %258 : i1
-    %174 = scf.if %267 -> (i1) {
+    %268 = scalar.andi %in_range, %173 : i1
+    %174 = scf.if %268 -> (i1) {
       %175 = scalar.extui %168 : i32 to i64
       %176 = index.cast %175 : i64 to index
       %177 = index.constant 4 : index
@@ -210,7 +209,8 @@ func.def inline @mismatch_unsigned_long_long(%actual_value: i64, %actual_valid: 
       %182 = scalar.cmpi eq, %181, %source_lane : i32
       scf.yield %182 : i1
     } else {
-      scf.yield %258 : i1
+      %257 = scalar.constant false : i1
+      scf.yield %257 : i1
     }
     %183 = scf.if %174 -> (i1) {
       %184 = scalar.extui %168 : i32 to i64
@@ -222,7 +222,8 @@ func.def inline @mismatch_unsigned_long_long(%actual_value: i64, %actual_valid: 
       %191 = scalar.cmpi eq, %190, %subgroup : i32
       scf.yield %191 : i1
     } else {
-      scf.yield %258 : i1
+      %256 = scalar.constant false : i1
+      scf.yield %256 : i1
     }
     %found$192, %expected$193 = scf.if %183 -> (i1, i64) {
       %found = scalar.constant 1 : i1
@@ -245,20 +246,20 @@ func.def inline @mismatch_unsigned_long_long(%actual_value: i64, %actual_valid: 
   %206 = scalar.extui %found$166 : i1 to i32
   %207 = scalar.cmpi ne, %205, %206 : i32
   %difference$208 = scalar.extui %207 : i1 to i32
-  %255 = scalar.constant false : i1
-  %269 = scf.select %actual_valid, %found$166, %255 : i1
-  %210 = scf.if %269 -> (i1) {
+  %271 = scalar.andi %actual_valid, %found$166 : i1
+  %210 = scf.if %271 -> (i1) {
     %211 = func.call pure @same_bits_unsigned_long_long(%actual_value, %expected$167) : (i64, i64) -> (i1)
     %212 = scalar.constant 1 : i1
     %213 = scalar.xori %211, %212 : i1
     scf.yield %213 : i1
   } else {
-    scf.yield %255 : i1
+    %254 = scalar.constant false : i1
+    scf.yield %254 : i1
   }
   %215 = scalar.constant 2 : i32
   %difference$216 = scalar.ori %difference$208, %215 : i32
-  %difference$268 = scf.select %210, %difference$216, %difference$208 : i32
-  func.return %difference$268 : i32
+  %difference$269 = scf.select %210, %difference$216, %difference$208 : i32
+  func.return %difference$269 : i32
 }
 
 func.def inline @same_bits_unsigned_long_long(%left: i64, %right: i64) -> (i1) {

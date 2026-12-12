@@ -308,3 +308,93 @@ func.def @switch_in_condition(%initial: vector<2xi32>, %limit: index, %selector:
   }
   func.return %result_slot_0, %result_slot_1 : i32, i32
 }
+
+// ====
+// RUN: pass combine,unroll-scf-for,combine,sroa-vector-banks,canonicalize,cse
+
+// In the tail, count is at most three. Each reachable lane must have a
+// static index after unrolling. Lane three must yield padding without a
+// load, so the whole bank can be projected through the branch.
+func.def @tail_gather(%source: view<4xf32>, %length: i32, %enabled: i1, %padding: f32) -> (f32, f32, f32, f32) {
+  %width = scalar.constant 4 : i32
+  %count = scalar.minui %length, %width : i32
+  %full = scalar.cmpi eq, %count, %width : i32
+  %empty = vector.splat %padding : vector<4xf32>
+  %result = scf.if %full -> (vector<4xf32>) {
+    %all = vector.load %source[0] : view<4xf32> -> vector<4xf32>
+    scf.yield %all : vector<4xf32>
+  } else {
+    %begin = index.constant 0 : offset
+    %end = index.constant 4 : offset
+    %step = index.constant 1 : offset
+    %tail = scf.for %slot = [%begin to %end step %step](%bank = %empty : vector<4xf32>) -> (vector<4xf32>) unroll {
+      %lane = index.cast %slot : offset to i32
+      %inside = scalar.cmpi ult, %lane, %count : i32
+      %active = scf.select %enabled, %inside, %enabled : i1
+      %next = scf.if %active -> (vector<4xf32>) {
+        %position = index.cast %lane : i32 to index
+        %value = view.load %source[%position] : view<4xf32> -> f32
+        %updated = vector.insert %value into %bank[%position] : f32, vector<4xf32>
+        scf.yield %updated : vector<4xf32>
+      } else {
+        scf.yield %bank : vector<4xf32>
+      }
+      scf.yield %next : vector<4xf32>
+    }
+    scf.yield %tail : vector<4xf32>
+  }
+  %first = vector.extract %result[0] : vector<4xf32> -> f32
+  %second = vector.extract %result[1] : vector<4xf32> -> f32
+  %third = vector.extract %result[2] : vector<4xf32> -> f32
+  %last = vector.extract %result[3] : vector<4xf32> -> f32
+  func.return %first, %second, %third, %last : f32, f32, f32, f32
+}
+
+// ----
+func.def @tail_gather(%source: view<4xf32>, %length: i32, %enabled: i1, %padding: f32) -> (f32, f32, f32, f32) {
+  %width = scalar.constant 4 : i32
+  %count = scalar.minui %length, %width : i32
+  %full = scalar.cmpi eq, %count, %width : i32
+  %first, %second, %third, %last = scf.if %full -> (f32, f32, f32, f32) {
+    %all = vector.load %source[0] : view<4xf32> -> vector<4xf32>
+    %101 = vector.extract %all[0] : vector<4xf32> -> f32
+    %102 = vector.extract %all[1] : vector<4xf32> -> f32
+    %103 = vector.extract %all[2] : vector<4xf32> -> f32
+    %104 = vector.extract %all[3] : vector<4xf32> -> f32
+    scf.yield %101, %102, %103, %104 : f32, f32, f32, f32
+  } else {
+    %31 = scalar.assume %count [ne(%count, 4)] : i32
+    %lane = scalar.constant 0 : i32
+    %inside = scalar.cmpi ne, %31, %lane : i32
+    %active = scalar.andi %enabled, %inside : i1
+    %115 = scf.if %active -> (f32) {
+      %position = index.constant 0 : index
+      %value = view.load %source[%position] : view<4xf32> -> f32
+      scf.yield %value : f32
+    } else {
+      scf.yield %padding : f32
+    }
+    %lane_1 = scalar.constant 1 : i32
+    %inside_1 = scalar.cmpi ugt, %31, %lane_1 : i32
+    %active_1 = scalar.andi %enabled, %inside_1 : i1
+    %114 = scf.if %active_1 -> (f32) {
+      %position = index.constant 1 : index
+      %value = view.load %source[%position] : view<4xf32> -> f32
+      scf.yield %value : f32
+    } else {
+      scf.yield %padding : f32
+    }
+    %lane_2 = scalar.constant 2 : i32
+    %inside_2 = scalar.cmpi ugt, %31, %lane_2 : i32
+    %active_2 = scalar.andi %enabled, %inside_2 : i1
+    %113 = scf.if %active_2 -> (f32) {
+      %position = index.constant 2 : index
+      %value = view.load %source[%position] : view<4xf32> -> f32
+      scf.yield %value : f32
+    } else {
+      scf.yield %padding : f32
+    }
+    scf.yield %115, %114, %113, %padding : f32, f32, f32, f32
+  }
+  func.return %first, %second, %third, %last : f32, f32, f32, f32
+}

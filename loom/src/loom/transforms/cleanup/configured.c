@@ -11,6 +11,7 @@
 #include "loom/ops/power.h"
 #include "loom/ops/scalar/canonicalize.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/canonicalize.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/special_values.h"
 #include "loom/ops/vector/ops.h"
@@ -151,9 +152,8 @@ static const loom_rewrite_pattern_provider_t* const
         &loom_vector_universal_pre_fold_pattern_provider,
 };
 
-static iree_status_t loom_configured_build_select(loom_op_t* op,
-                                                  loom_rewriter_t* rewriter,
-                                                  loom_value_id_t* out_value) {
+static iree_status_t loom_configured_build_vector_select(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
   *out_value = loom_select_forwarded_value(op, rewriter);
   return iree_ok_status();
 }
@@ -162,8 +162,9 @@ static loom_cleanup_build_value_fn_t loom_configured_lookup_value_builder(
     loom_op_kind_t kind) {
   switch (kind) {
     case LOOM_OP_SCF_SELECT:
+      return loom_scf_select_build_value;
     case LOOM_OP_VECTOR_SELECT:
-      return loom_configured_build_select;
+      return loom_configured_build_vector_select;
     case LOOM_OP_SCALAR_SUBI:
       return loom_scalar_subi_build_value;
     case LOOM_OP_SCALAR_ADDF:

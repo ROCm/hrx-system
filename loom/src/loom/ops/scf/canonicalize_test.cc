@@ -76,33 +76,60 @@ class ScfCanonicalizeTest : public ::testing::TestWithParam<bool> {
   loom_rewriter_t rewriter_ = {};
 };
 
-TEST_P(ScfCanonicalizeTest, ComplementUsesRegisteredScalarVocabulary) {
+TEST_P(ScfCanonicalizeTest, BooleanSelectUsesRegisteredScalarVocabulary) {
+  const auto type = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
+  loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t payload = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_module_block(module_), type, &condition));
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_module_block(module_), type, &payload));
+  const auto false_value = Constant(false);
+  const auto true_value = Constant(true);
+  auto check = [&](loom_value_id_t on_true, loom_value_id_t on_false,
+                   loom_op_kind_t kind, loom_value_id_t rhs) {
+    SCOPED_TRACE(kind);
+    loom_op_t* select = nullptr;
+    IREE_ASSERT_OK(loom_scf_select_build(&builder_, condition, on_true,
+                                         on_false, type, LOOM_LOCATION_UNKNOWN,
+                                         &select));
+    IREE_ASSERT_OK(loom_scf_select_canonicalize(select, &rewriter_));
+    auto* last = loom_module_block(module_)->last_op;
+    if (GetParam()) {
+      ASSERT_EQ(last->kind, kind);
+      EXPECT_EQ(loom_op_const_operands(last)[0], condition);
+      EXPECT_EQ(loom_op_const_operands(last)[1], rhs);
+      EXPECT_TRUE(select->flags & LOOM_OP_FLAG_DEAD);
+    } else {
+      EXPECT_EQ(last, select);
+      EXPECT_FALSE(select->flags & LOOM_OP_FLAG_DEAD);
+    }
+  };
+  check(false_value, true_value, LOOM_OP_SCALAR_XORI, true_value);
+  check(payload, condition, LOOM_OP_SCALAR_ANDI, payload);
+  check(condition, payload, LOOM_OP_SCALAR_ORI, payload);
+  EXPECT_EQ(rewriter_.created_op_count, GetParam() ? 3u : 0u);
+  EXPECT_EQ(rewriter_.erased_op_count, GetParam() ? 3u : 0u);
+}
+
+TEST_P(ScfCanonicalizeTest, CarriedConditionForwardsConstantWithoutArithmetic) {
   const auto type = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
   loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
   IREE_ASSERT_OK(loom_builder_define_block_arg(
       &builder_, loom_module_block(module_), type, &condition));
   const auto false_value = Constant(false);
-  const auto true_value = Constant(true);
   loom_op_t* select = nullptr;
   IREE_ASSERT_OK(loom_scf_select_build(&builder_, condition, false_value,
-                                       true_value, type, LOOM_LOCATION_UNKNOWN,
+                                       condition, type, LOOM_LOCATION_UNKNOWN,
                                        &select));
+  loom_op_t* use = nullptr;
+  IREE_ASSERT_OK(loom_test_use_build(&builder_, loom_op_const_results(select),
+                                     1, LOOM_LOCATION_UNKNOWN, &use));
 
   IREE_ASSERT_OK(loom_scf_select_canonicalize(select, &rewriter_));
-  auto* last = loom_module_block(module_)->last_op;
-  if (GetParam()) {
-    ASSERT_TRUE(loom_scalar_xori_isa(last));
-    EXPECT_EQ(loom_scalar_xori_lhs(last), condition);
-    EXPECT_EQ(loom_scalar_xori_rhs(last), true_value);
-    EXPECT_TRUE(select->flags & LOOM_OP_FLAG_DEAD);
-    EXPECT_EQ(rewriter_.created_op_count, 1u);
-    EXPECT_EQ(rewriter_.erased_op_count, 1u);
-  } else {
-    EXPECT_EQ(last, select);
-    EXPECT_FALSE(select->flags & LOOM_OP_FLAG_DEAD);
-    EXPECT_EQ(rewriter_.created_op_count, 0u);
-    EXPECT_EQ(rewriter_.erased_op_count, 0u);
-  }
+  EXPECT_EQ(loom_test_use_values(use).values[0], false_value);
+  EXPECT_TRUE(select->flags & LOOM_OP_FLAG_DEAD);
+  EXPECT_EQ(rewriter_.created_op_count, 0u);
 }
 
 TEST_P(ScfCanonicalizeTest, EmptyThenInversionPreservesGuardedEffects) {

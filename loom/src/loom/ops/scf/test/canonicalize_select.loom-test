@@ -330,3 +330,131 @@ func.def @select_integer_complement(%condition: i1, %value: i32) -> (i32) {
   %result = scf.select %condition, %inverse, %value : i32
   func.return %result : i32
 }
+
+// ====
+
+// The carried condition is true on the true edge and false on the false edge.
+func.def @select_condition_and_constant(%condition: i1) -> (i1, i1, i1, i1) {
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %never = scf.select %condition, %false, %condition : i1
+  %always = scf.select %condition, %condition, %true : i1
+  %left = scf.select %condition, %condition, %false : i1
+  %right = scf.select %condition, %true, %condition : i1
+  func.return %never, %always, %left, %right : i1, i1, i1, i1
+}
+
+// ----
+func.def @select_condition_and_constant(%condition: i1) -> (i1, i1, i1, i1) {
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  func.return %false, %true, %condition, %condition : i1, i1, i1, i1
+}
+
+// ====
+
+// Identity can survive on distinct SSA values. The assumption still has
+// an independent user and remains the selector of the second guard.
+func.def @select_retained_condition(%condition: i1, %value: i1, %bound: i1) -> (i1, i1, i1, i1) {
+  %alias = scalar.assume %condition [le(%condition, %bound)] : i1
+  %both = scf.select %condition, %value, %alias : i1
+  %either = scf.select %alias, %condition, %value : i1
+  %repeated = scf.select %condition, %alias, %condition : i1
+  func.return %alias, %both, %either, %repeated : i1, i1, i1, i1
+}
+
+// ----
+func.def @select_retained_condition(%condition: i1, %value: i1, %bound: i1) -> (i1, i1, i1, i1) {
+  %alias = scalar.assume %condition [le(%condition, %bound)] : i1
+  %both = scalar.andi %condition, %value : i1
+  %either = scalar.ori %alias, %value : i1
+  func.return %alias, %both, %either, %condition : i1, i1, i1, i1
+}
+
+// ====
+
+// The opposite guard can be supplied by the selected arm or by inverting
+// the selector. Reuse the available value in both operand orders.
+func.def @select_opposite_guard(%condition: i1, %value: i1) -> (i1, i1, i1, i1) {
+  %true = scalar.constant true : i1
+  %inverse = scalar.xori %condition, %true : i1
+  %both_inverse = scf.select %condition, %inverse, %value : i1
+  %either_inverse = scf.select %condition, %value, %inverse : i1
+  %both = scf.select %inverse, %condition, %value : i1
+  %either = scf.select %inverse, %value, %condition : i1
+  func.return %both_inverse, %either_inverse, %both, %either : i1, i1, i1, i1
+}
+
+// ----
+func.def @select_opposite_guard(%condition: i1, %value: i1) -> (i1, i1, i1, i1) {
+  %true = scalar.constant true : i1
+  %inverse = scalar.xori %condition, %true : i1
+  %both_inverse = scalar.andi %inverse, %value : i1
+  %either_inverse = scalar.ori %inverse, %value : i1
+  %both = scalar.andi %condition, %value : i1
+  %either = scalar.ori %condition, %value : i1
+  func.return %both_inverse, %either_inverse, %both, %either : i1, i1, i1, i1
+}
+
+// ====
+
+// A lone constant in the opposite polarity would require a new inversion.
+// A runtime XOR mask does not prove that the inverse is already available.
+func.def @select_without_opposite_guard(%condition: i1, %value: i1, %mask: i1) -> (i1, i1, i1) {
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %masked = scalar.xori %condition, %mask : i1
+  %unless = scf.select %condition, %false, %value : i1
+  %implies = scf.select %condition, %value, %true : i1
+  %dynamic = scf.select %condition, %value, %masked : i1
+  func.return %unless, %implies, %dynamic : i1, i1, i1
+}
+
+// ====
+// RUN: pass canonicalize,cse
+
+// A literal and a carried selector describe the same guard.
+func.def @select_shared_guards(%condition: i1, %value: i1) -> (i1, i1, i1, i1) {
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %both = scf.select %condition, %value, %condition : i1
+  %either = scf.select %condition, %condition, %value : i1
+  %both_literal = scf.select %condition, %value, %false : i1
+  %either_literal = scf.select %condition, %true, %value : i1
+  func.return %both, %either, %both_literal, %either_literal : i1, i1, i1, i1
+}
+
+// ----
+func.def @select_shared_guards(%condition: i1, %value: i1) -> (i1, i1, i1, i1) {
+  %both = scalar.andi %condition, %value : i1
+  %either = scalar.ori %condition, %value : i1
+  func.return %both, %either, %both, %either : i1, i1, i1, i1
+}
+
+// ====
+// RUN: pass canonicalize,unroll-scf-for,canonicalize
+
+// The guards normalize before the mask is known. In the second iteration
+// the two operands become complements, so neither guard stays dynamic.
+func.def @late_complement(%condition: i1) {
+  %begin = index.constant 0 : index
+  %end = index.constant 2 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] unroll {
+    %invert = index.cmp ne, %i, %begin : index
+    %value = scalar.xori %condition, %invert : i1
+    %both = scf.select %condition, %value, %condition : i1
+    %either = scf.select %condition, %condition, %value : i1
+    test.use %both, %either : i1, i1
+  }
+  func.return
+}
+
+// ----
+func.def @late_complement(%condition: i1) {
+  test.use %condition, %condition : i1, i1
+  %invert_1 = scalar.constant true : i1
+  %both_1 = scalar.constant false : i1
+  test.use %both_1, %invert_1 : i1, i1
+  func.return
+}
