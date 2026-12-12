@@ -56,3 +56,20 @@ func.def public target(@gpu) @oversized(%angles: vector<65536xf64>) -> (vector<6
   %sine = vector.sinf %angles : vector<65536xf64>
   func.return %sine : vector<65536xf64>
 }
+
+// ====
+
+// Equal vector shapes at different source widths need distinct numerical
+// functions. These two calls select their adapters from the full module.
+// RUN: with-checks pass materialize-math-functions
+amdgpu.target<gfx1151> @gpu
+
+func.def public target(@gpu) @mixed(%single: vector<2xf32>, %wide: vector<2xf64>) -> (vector<2xf32>, vector<2xf64>) {
+  %sine = vector.sinf %single : vector<2xf32>
+  %cosine = vector.cosf %wide : vector<2xf64>
+  func.return %sine, %cosine : vector<2xf32>, vector<2xf64>
+}
+
+// ----
+CHECK: * = func.call readonly @__loom_math_1(%single) : (vector<2xf32>) -> (vector<2xf32>, vector<2xf32>)
+CHECK: * = func.call readonly @__loom_math_3(%wide) : (vector<2xf64>) -> (vector<2xf64>, vector<2xf64>)

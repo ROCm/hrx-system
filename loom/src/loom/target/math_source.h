@@ -15,12 +15,19 @@
 extern "C" {
 #endif
 
-// Module-local realizations of one source function, shared by all sites that
-// select it. An unused function owns no symbols or arena storage.
+// Numerical definitions selected by target policy. Equal lane counts can
+// share an adapter only when they call the same definition.
+typedef enum loom_target_math_source_id_e {
+  LOOM_TARGET_MATH_SOURCE_SINCOS_F32,
+  LOOM_TARGET_MATH_SOURCE_SINCOS_F64,
+  LOOM_TARGET_MATH_SOURCE_COUNT,
+} loom_target_math_source_id_t;
+
+// Module-local scalar definitions and vector adapters, shared by call sites.
 typedef struct loom_target_math_source_cache_t {
-  // Published scalar definition, or null until the first use.
-  loom_symbol_ref_t scalar;
-  // Maps the static lane count to its flat adapter's symbol ID.
+  // Published scalar symbol per numerical definition, or null until first use.
+  loom_symbol_ref_t scalars[LOOM_TARGET_MATH_SOURCE_COUNT];
+  // Maps (numerical definition, static lane count) to a flat adapter symbol.
   loom_ordinal_map_t vectors;
   // Monotonic suffix for fresh private symbols across authored collisions.
   uint32_t next_suffix;
@@ -34,7 +41,9 @@ typedef struct loom_target_math_source_function_t {
   // Replaces a selected source operation by its projection of the function.
   iree_status_t (*materialize)(loom_pass_t* pass, loom_rewriter_t* rewriter,
                                loom_target_math_source_cache_t* cache,
-                               loom_op_t* op, iree_const_byte_span_t bytecode,
+                               loom_op_t* op,
+                               loom_target_math_source_id_t definition,
+                               iree_const_byte_span_t bytecode,
                                uint16_t projection);
 } loom_target_math_source_function_t;
 

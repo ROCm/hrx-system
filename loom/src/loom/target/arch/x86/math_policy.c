@@ -9,6 +9,7 @@
 #include <stddef.h>
 
 #include "loom/target/arch/x86/feature_bits.h"
+#include "loom/transforms/math/library/sincos.h"
 
 enum loom_x86_math_policy_feature_bits_e {
   LOOM_X86_MATH_POLICY_FEATURE_NONE = 0u,
@@ -68,6 +69,8 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
   _(RECIPE_APPROXIMATE_EXPONENTIAL, recipe_approximate_exponential,          \
     "math.recipe.approximate_exponential")                                   \
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
+  _(RECIPE_REDUCED_RADIANS, recipe_reduced_radians,                          \
+    "math.recipe.reduced_radians")                                           \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
   _(RECIPE_APPROXIMATE_SIN_TURNS_F32, recipe_approximate_sin_turns_f32,      \
@@ -93,8 +96,7 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
   _(RECIPE_SIN_TURNS_F32, recipe_sin_turns_f32, "math.recipe.sin_turns_f32") \
   _(RECIPE_TANH_LOGISTIC_F32, recipe_tanh_logistic_f32,                      \
     "math.recipe.tanh_logistic_f32")                                         \
-  _(TANH_EXACT_F32, tanh_exact_f32, "math.tanh.exact_f32")                   \
-  _(TRIG_EXACT_F32, trig_exact_f32, "math.trig.exact_f32")
+  _(TANH_EXACT_F32, tanh_exact_f32, "math.tanh.exact_f32")
 
 enum loom_x86_math_constraint_e {
   LOOM_X86_MATH_CONSTRAINT_NONE = 0,
@@ -205,11 +207,11 @@ static const loom_target_math_policy_direct_rule_t
                                        RECIPE_GELU_LOGISTIC_F32,
                                        ACTIVATION_EXACT_F32),
         LOOM_X86_MATH_APPROXIMATE_RULE(SINF, SIN_TURNS_F32,
-                                       RECIPE_SIN_TURNS_F32, TRIG_EXACT_F32),
+                                       RECIPE_SIN_TURNS_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(SINPIF, SIN_TURNS_F32,
                                        RECIPE_SIN_TURNS_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(COSF, COS_TURNS_F32,
-                                       RECIPE_COS_TURNS_F32, TRIG_EXACT_F32),
+                                       RECIPE_COS_TURNS_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(COSPIF, COS_TURNS_F32,
                                        RECIPE_COS_TURNS_F32, NONE),
         LOOM_X86_MATH_APPROXIMATE_RULE(SINTURNSF, APPROXIMATE_SIN_TURNS_F32,
@@ -290,6 +292,7 @@ enum loom_x86_math_rule_e {
   LOOM_X86_MATH_RULE_NATIVE_FP16,
   LOOM_X86_MATH_RULE_WIDEN_NARROW,
   LOOM_X86_MATH_RULE_FOLDED_TURNS,
+  LOOM_X86_MATH_RULE_REDUCED_RADIANS,
   LOOM_X86_MATH_RULE_EXPONENTIAL_F64,
   LOOM_X86_MATH_RULE_APPROXIMATE_NARROW,
   LOOM_X86_MATH_RULE_RSQRT_ESTIMATE_F64,
@@ -351,6 +354,18 @@ static const loom_target_math_policy_rule_t
                 .evaluation = LOOM_X86_MATH_EVALUATION_WIDENED_F64,
                 .decision_constraint =
                     LOOM_X86_MATH_CONSTRAINT_RECIPE_FOLDED_TURNS,
+            },
+        [LOOM_X86_MATH_RULE_REDUCED_RADIANS] =
+            {
+                .match = LOOM_X86_MATH_MATCH(
+                    LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
+                    LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                    LOOM_TARGET_MATH_POLICY_SHAPE_STATIC_ELEMENTS, 0, 0,
+                    LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+                    LOOM_X86_MATH_FEATURE_CLASS_NONE),
+                .recipe = LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS,
+                .decision_constraint =
+                    LOOM_X86_MATH_CONSTRAINT_RECIPE_REDUCED_RADIANS,
             },
         [LOOM_X86_MATH_RULE_EXPONENTIAL_F64] =
             {
@@ -541,8 +556,6 @@ static const loom_target_math_policy_rule_span_t
         LOOM_X86_MATH_F32_SPAN(GELUF_ERF),
         LOOM_X86_MATH_F32_SPAN(GELUF_TANH),
         LOOM_X86_MATH_F32_SPAN(GELUF_LOGISTIC),
-        LOOM_X86_MATH_F32_SPAN(SINF),
-        LOOM_X86_MATH_F32_SPAN(COSF),
         LOOM_X86_MATH_F32_SPAN(TANHF),
         LOOM_X86_MATH_F32_SPAN(POWF),
         LOOM_X86_MATH_F32_SPAN(ASINHF),
@@ -558,6 +571,12 @@ static const loom_target_math_policy_rule_span_t
         LOOM_X86_MATH_PERIODIC_SPAN(SINPIF),
         LOOM_X86_MATH_PERIODIC_SPAN(COSPIF),
 #undef LOOM_X86_MATH_PERIODIC_SPAN
+        [LOOM_TARGET_MATH_OP_SINF] =
+            LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_REDUCED_RADIANS, 1,
+                               LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT),
+        [LOOM_TARGET_MATH_OP_COSF] =
+            LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_REDUCED_RADIANS, 1,
+                               LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT),
         [LOOM_TARGET_MATH_OP_EXPF] =
             LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_EXPONENTIAL_F64, 2,
                                LOOM_X86_MATH_CONSTRAINT_EXPONENTIAL_AFN),
@@ -655,6 +674,7 @@ static const loom_target_math_policy_match_t kX86MathFmaForms[] = {
 #undef LOOM_X86_MATH_MATCH
 
 static const loom_target_math_policy_table_t kX86MathPolicyTable = {
+    .reduced_radians = loom_math_sincos_library,
     .operation_spans = kX86MathOperationSpans,
     .rules = kX86MathRules,
     .evaluations = kX86MathEvaluations,

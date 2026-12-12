@@ -48,8 +48,10 @@ iree_status_t loom_materialize_math_functions_run(loom_pass_t* pass,
   loom_symbol_fact_table_t facts;
   loom_symbol_fact_table_initialize(&facts, pass->arena);
   loom_target_execution_scope_table_t workers = {0};
-  loom_target_math_source_cache_t functions = {.scalar =
-                                                   loom_symbol_ref_null()};
+  loom_target_math_source_cache_t functions = {0};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(functions.scalars); ++i) {
+    functions.scalars[i] = loom_symbol_ref_null();
+  }
   loom_ordinal_map_initialize(pass->arena, &functions.vectors);
   loom_rewriter_t rewriter;
   loom_rewriter_initialize(&rewriter, module, pass->arena);
@@ -64,15 +66,16 @@ iree_status_t loom_materialize_math_functions_run(loom_pass_t* pass,
         &workers, references, &module->symbols.entries[site.symbol],
         site.execution_scope, &versions, &facts, pass->arena, &target);
     if (iree_status_is_ok(status) && target.facts) {
+      loom_target_math_source_id_t definition;
       uint16_t projection;
       const loom_target_math_source_function_t* library =
           loom_math_source_function_query(module, site.op,
                                           &target.facts->storage.bundle,
-                                          policies, &projection);
+                                          policies, &definition, &projection);
       if (library) {
         status = library->materialize(pass, &rewriter, &functions,
-                                      (loom_op_t*)site.op, library->bytecode,
-                                      projection);
+                                      (loom_op_t*)site.op, definition,
+                                      library->bytecode, projection);
       }
     }
   }

@@ -24,20 +24,29 @@ iree_py_binary(
     ],
 )
 
-loom_generated_source(
-    name = "sincos_f64_bytecode",
-    args = ["$(rootpath sincos_f64.loom)"],
-    generator = ":embed_unary_pair",
-    inputs = ["sincos_f64.loom"],
-    output = "sincos_f64.inl",
-    output_flag = "--output",
-)
+[
+    loom_generated_source(
+        name = source + "_bytecode",
+        args = ["$(rootpath " + source + ".loom)"],
+        generator = ":embed_unary_pair",
+        inputs = [source + ".loom"],
+        output = source + ".inl",
+        output_flag = "--output",
+    )
+    for source in [
+        "sincos_f32",
+        "sincos_f64",
+    ]
+]
 
 loom_cc_library(
-    name = "sincos_f64",
-    srcs = ["sincos_f64.c"],
-    hdrs = ["sincos_f64.h"],
-    textual_hdrs = [":sincos_f64.inl"],
+    name = "sincos",
+    srcs = ["sincos.c"],
+    hdrs = ["sincos.h"],
+    textual_hdrs = [
+        ":sincos_f32.inl",
+        ":sincos_f64.inl",
+    ],
     deps = [
         ":unary_pair",
         "//loom/src/loom/target:math_source",

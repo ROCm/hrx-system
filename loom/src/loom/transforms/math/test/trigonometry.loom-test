@@ -144,3 +144,13 @@ func.def @half_turn_native(%value: f32, %lanes: vector<2xf16>) -> (f32, vector<2
   %cosine = vector.fptrunc %11 : vector<2xf32> to vector<2xf16>
   func.return %sine, %cosine : f32, vector<2xf16>
 }
+
+// ====
+
+// RUN: pass target=amdgpu:gfx1151 legalize-math
+
+func.def @narrow_radians(%phase: f16) -> (f16) {
+  // ERROR@+1: LOWERING/036 {op_name="scalar.sinf", phase_name="legalize-math", policy_name="amdgpu-math", math_op="sinf", lane_domain="scalar", element_type="f16", constraint_key="math.element.native_float"}
+  %sine = scalar.sinf %phase : f16
+  func.return %sine : f16
+}

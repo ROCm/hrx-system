@@ -62,6 +62,7 @@ loom_corpus_test(
             "numeric/float/exponent.loom",
             "numeric/float/exponential.loom",
             "numeric/float/fused_arithmetic.loom",
+            "numeric/float/trigonometry_f32.loom",
             "numeric/float/trigonometry_f64.loom",
             "numeric/float/logarithm.loom",
             "numeric/float/reciprocal.loom",
@@ -114,8 +115,6 @@ loom_corpus_test(
             "numeric/float/exponential.loom:@exponential_difference_values": "LOWERING/036",
             "numeric/float/exponential.loom:@power_values": "LOWERING/036",
             "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
-            "numeric/float/trigonometry_f64.loom:@radian_pair_f64_values": "LOWERING/036",
-            "numeric/float/trigonometry_f64.loom:@radian_pair_f64_vector_values": "LOWERING/036",
         },
     },
 )

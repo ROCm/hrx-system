@@ -267,7 +267,7 @@ scalar_cbrtf = unary_op(
 
 scalar_sinf = unary_op(
     "scalar.sinf",
-    source_function_types=(ScalarTypeKind.F64,),
+    source_function_types=(ScalarTypeKind.F32, ScalarTypeKind.F64),
     group=scalar_ops,
     phase=OpPhase.EXECUTABLE,
     type_constraint=FLOAT,
@@ -281,7 +281,7 @@ scalar_sinf = unary_op(
 )
 scalar_cosf = unary_op(
     "scalar.cosf",
-    source_function_types=(ScalarTypeKind.F64,),
+    source_function_types=(ScalarTypeKind.F32, ScalarTypeKind.F64),
     group=scalar_ops,
     phase=OpPhase.EXECUTABLE,
     type_constraint=FLOAT,

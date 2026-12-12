@@ -59,6 +59,7 @@ loom_cc_library(
         "//loom/src/loom/rewrite:rewriter",
         "//loom/src/loom/target:legalization",
         "//loom/src/loom/target:math_policy",
+        "//loom/src/loom/target:math_source",
         "//loom/src/loom/target:pass_environment",
         "//loom/src/loom/target/reporting:report",
         "//loom/src/loom/util:fact_table_api",

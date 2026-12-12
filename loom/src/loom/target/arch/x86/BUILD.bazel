@@ -107,6 +107,7 @@ loom_cc_library(
     deps = [
         ":feature_bits",
         "//loom/src/loom/target:math_policy",
+        "//loom/src/loom/transforms/math/library:sincos",
         "//runtime/src/iree/base",
     ],
 )
