@@ -55,7 +55,7 @@ typedef struct hrx_stream_submission_t {
   uint64_t predecessor_value;
   // Candidate next point, published only after queue acceptance.
   uint64_t signal_value;
-  // Locked active or newly reserved lane, or NULL for the primary queue.
+  // Locked active or newly reserved lane whose reservation tail advances.
   struct hrx_stream_lane_s* lane;
   // True when publication must attach the detached reserved |lane|.
   bool attaches_lane;
@@ -83,9 +83,10 @@ extern const iree_hal_barrier_t hrx_stream_release_to_system;
 iree_status_t hrx_stream_submission_prepare(
     hrx_stream_t stream, hrx_stream_submission_t* out_submission);
 
-// Prepares a transition on |queue| while retaining any active lane lock for
-// canonical-tail ownership. The alternate queue has already been validated as
-// compatible with the immutable primary.
+// Prepares a transition on |queue| while retaining any active lane lock. On
+// publication the transition advances the tail reserving that lane even though
+// execution uses the compatible alternate queue. The alternate queue has
+// already been validated against the immutable primary.
 iree_status_t hrx_stream_submission_prepare_on_queue(
     hrx_stream_t stream, iree_hal_queue_t* queue,
     hrx_stream_submission_t* out_submission);
@@ -191,8 +192,11 @@ iree_status_t hrx_stream_flush_pending_with_locked_lane(
 
 // Advances |stream| after one retained native point. When
 // |requires_independent_lane| is true, the dependency is accepted on an exact
-// matching lane and that lane remains the stream's canonical queue until its
-// published tail completes. The caller keeps |semaphore| live through return.
+// matching lane and that lane remains reserved until its published tail
+// completes. Ordinary operations execute on the lane; explicitly compatible
+// alternate-queue operations remain ordered by the canonical timeline and
+// extend the lane's reservation tail. The caller keeps |semaphore| live through
+// return.
 iree_status_t hrx_stream_wait_on_native(hrx_stream_t stream,
                                         iree_hal_semaphore_t* semaphore,
                                         uint64_t value,
