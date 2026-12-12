@@ -256,6 +256,48 @@ def _accumulator_views(descriptor):
     )
 
 
+def _packed_bitcasts(descriptor, payloads):
+    elements = tuple(element for _, group in payloads for element in group)
+    destination = Vector(
+        elements, minimum_static_elements=1, maximum_static_elements=128
+    )
+    # Only request a register mapping for source values that fit in X or Y.
+    # The verified bit count bounds the destination too. Equal X unit counts
+    # then imply the same ordered payload, including partial packets.
+    for element_bytes, group in payloads:
+        yield bitcast_alias(
+            Vector(
+                group,
+                minimum_static_elements=1,
+                maximum_static_elements=128 // element_bytes,
+            ),
+            destination,
+            bank="aie4.x",
+        )
+
+    # Short F32 values occupy the low X of a Y pair. All other packed
+    # elements covering those same bits use a single X.
+    prefix = Vector("f32", minimum_static_elements=1, maximum_static_elements=16)
+    single = Vector(
+        tuple(element for element in elements if element != "f32"),
+        minimum_static_elements=1,
+        maximum_static_elements=64,
+    )
+    source = ValueRef.operand("input")
+    yield DescriptorRule(
+        source_op=vector.vector_bitcast,
+        guards=(Guard.value_type("input", prefix), Guard.value_type("result", single)),
+        emit=(EmitRegisterSlice(source, _RESULT, unit_offset=0),),
+    )
+    widen = descriptor("vmov.y.low")
+    yield DescriptorRule(
+        source_op=vector.vector_bitcast,
+        descriptor=widen,
+        guards=(Guard.value_type("input", single), Guard.value_type("result", prefix)),
+        emit=(register_op(widen, _RESULT, source),),
+    )
+
+
 def lane_rules(descriptor, payloads):
     ordinary = VectorViews(descriptor("mov.r"), descriptor("vshift.x"))
     paired = VectorViews(
@@ -263,16 +305,12 @@ def lane_rules(descriptor, payloads):
         ordinary.shift,
         PairPrefix(descriptor("vmov.y.low"), descriptor("vshift.y.low")),
     )
+    yield from _packed_bitcasts(descriptor, payloads)
     for size, elements in payloads:
         width = 8 * size
         lanes = 512 // width
         paired_stream = "f32" in elements
         packets = paired if paired_stream else ordinary
-        yield bitcast_alias(
-            Vector(
-                elements, minimum_static_elements=1, maximum_static_elements=2 * lanes
-            )
-        )
         yield from packets.slices(elements, size, 2 * lanes)
         yield from packets.dynamic_slices(
             elements,
