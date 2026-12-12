@@ -17,6 +17,12 @@ _PORTABLE_PROFILE = xdna_hardware_profile(
 
 loom_corpus_test(
     name = "execution",
+    allowed_failures = {
+        _PORTABLE_PROFILE.name: {
+            # AIE2P executes the F64 case. AIE4 lacks scalar i64 loads.
+            "numeric/float/classification.loom:@float_classification_f64_values": "TARGET/002",
+        },
+    },
     args = ["--execution-progress"],
     catalog = LOOM_CORPUS,
     excludes = {
@@ -29,6 +35,7 @@ loom_corpus_test(
     ],
     profile_sources = {
         _PORTABLE_PROFILE.name: [
+            "numeric/float/classification.loom",
             "numeric/float/remainder_f16.loom",
             "numeric/float/remainder_fp8.loom",
             "numeric/vector/integer_selection.loom",

@@ -102,6 +102,28 @@ def test_loop_end_relative_lower_bits_follow_upper_bits() -> None:
 
 
 @pytest.mark.parametrize(
+    ("operation", "dst", "lhs", "rhs", "expected"),
+    [
+        ("VBAND", "x3", "x11", "x3", "7c f8 32 3b"),
+        ("VBAND", "y4", "y3", "y6", "7c aa 17 8f"),
+        ("VBOR", "x5", "x0", "x0", "7c f8 06 50"),
+        ("VBOR", "y6", "y3", "y5", "7c aa b7 ce"),
+        ("VBXOR", "x15", "x11", "x13", "7c f8 da fb"),
+        ("VBXOR", "y6", "y6", "y1", "7c aa d7 d8"),
+    ],
+)
+def test_vector_logic_move_slot(
+    operation: str, dst: str, lhs: str, rhs: str, expected: str
+) -> None:
+    # LLVM-AIE BinaryOutput/{vband,vbor,vbxor}.mir. The X and Y forms
+    # place all three register fields at different bit offsets.
+    wide = dst.startswith("y")
+    form = operation + ("_vec_log_y" if wide else "_vec_log")
+    fields = {"i" if wide else "d": dst, "s1": lhs, "s2": rhs}
+    assert _packet("I32_MV", _op(form, **fields)) == bytes.fromhex(expected)
+
+
+@pytest.mark.parametrize(
     ("transfer", "expected"),
     [
         (
