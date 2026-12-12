@@ -824,13 +824,14 @@ HRX_API hrx_status_t hrx_stream_dispatch(
     size_t constants_size, const hrx_buffer_ref_t* bindings,
     size_t binding_count, uint32_t flags);
 
-// Immediately dispatches on a compatible alternate queue while publishing the
-// operation on |stream|'s canonical timeline. |queue| must belong to the same
-// exact device and family and preserve the stream queue's priority, placement,
-// and execution-resource selection. Additional queue features may satisfy the
-// dispatch requirements. After validation, pending stream work is submitted
-// first. An attached independent lane remains reserved; the canonical timeline
-// orders this dispatch between the preceding and following lane operations.
+// Immediately dispatches on a selected compatible queue while publishing the
+// operation on |stream|'s canonical timeline. |queue| may be the stream's
+// primary or an alternate from the same exact device and family, and must
+// preserve the stream queue's priority, placement, and execution-resource
+// selection. Additional queue features may satisfy the dispatch requirements.
+// After validation, pending stream work is submitted first. An attached
+// independent lane remains reserved; the canonical timeline orders this
+// dispatch between the preceding and following lane operations.
 HRX_API hrx_status_t hrx_stream_dispatch_on_queue(
     hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
     uint32_t export_ordinal, const hrx_dispatch_config_t* config,

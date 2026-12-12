@@ -66,7 +66,7 @@ iree_status_t hrx_stream_transfer_native(
   }
   if (alternate_queue) {
     IREE_RETURN_IF_ERROR(
-        hrx_queue_validate_stream_alternate(stream, alternate_queue));
+        hrx_queue_validate_stream_compatible(stream, alternate_queue));
   }
   IREE_RETURN_IF_ERROR(hrx_status_to_iree(hrx_stream_flush(stream)));
   hrx_stream_submission_t submission;
