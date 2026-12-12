@@ -36,6 +36,10 @@ fifo.replay gathers one binding period into the column's memory tile before
 starting the group. via_offset names scratch bytes there, disjoint from all
 other live storage. The memory tile sends the packed period repeatedly to the
 same ring. A zero binding stride needs only one scratch record.
+
+fifo.receive branches an earlier fifo.load or fifo.replay to a different core
+in the same column. The source index counts FIFO instructions from zero in
+the enclosing program group. Each receiver supplies its own ring and locks.
 """
 
 from pathlib import Path
@@ -113,7 +117,8 @@ def _operation(
 
 _TRANSFER = ("binding", "binding_offset", "column", "row", "tile_offset", "length")
 _RECORD = ("binding", "binding_offset", "tile_offset", "length")
-_RING = ("records", "period", "binding_stride", "capacity", "tile_stride", "free_lock")
+_SLOTS = ("capacity", "tile_stride", "free_lock")
+_RING = ("records", "period", "binding_stride", *_SLOTS)
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,
@@ -148,6 +153,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("fifo.load", _RECORD, _RING + _WORD_DIMENSIONS),
         _operation("fifo.store", _RECORD, _RING + _WORD_DIMENSIONS),
         _operation("fifo.replay", _RECORD, (*_RING, "via_offset", *_WORD_DIMENSIONS)),
+        _operation("fifo.receive", ("source", "tile_offset"), _SLOTS),
     ),
     requires_explicit_asm_surface=True,
 )

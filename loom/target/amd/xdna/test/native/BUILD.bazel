@@ -154,22 +154,35 @@ loom_test(
     ],
 )
 
+_XDNA_TWO_COLUMN_PROFILE = xdna_hardware_profile(
+    "xdna_hardware",
+    columns = 2,
+    portable = True,
+)
+
 [
     loom_test(
         name = name + "_execution_test",
         srcs = [name + ".loom"],
         benchmark_smoke = False,
-        execution_profiles = [xdna_hardware_profile(
-            "xdna_hardware",
-            columns = 2,
-            portable = True,
-        )],
+        execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
     )
     for name in [
         "matrix_partition",
         "streamed_pairs",
     ]
 ]
+
+loom_test(
+    name = "fanout_execution_test",
+    srcs = ["streamed_fanout.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
+    workloads = {
+        "single": {"config": {"records": "1"}},
+        "streamed": {},
+    },
+)
 
 # This topology reserves all eight columns of the Strix Halo array.
 _XDNA_EIGHT_COLUMN_PROFILE = xdna_hardware_profile(

@@ -583,6 +583,20 @@ credits. A full local ring stalls the stream until the worker returns
 a credit. Keep the packed period intact until the memory sender
 finishes. [DMA task fields][aie4-dma-tables]
 
+### Sending one stream to several cores
+
+Two destinations on an AIE4 stream switch can select the same source
+port. For example, on the first compute tile, connect the incoming
+south port to both a local S2MM channel and a north port leading to
+another tile. The path up to this branch uses one circuit. A single
+shim or memory-tile MM2S task supplies all the receivers.
+
+Each S2MM task has its own slot iterator and lock pair. The receivers
+must accept the same word count. Their capacities can differ. If
+any receiver stops accepting words, backpressure can stall the sender
+and the other receivers. Two cores that drain two shared streams in
+opposite orders can therefore deadlock when their rings fill.
+
 ### Finishing the transfer
 
 Arm the receiving channel before the sender. The sending channel can finish
@@ -590,7 +604,8 @@ while words are still in the stream. For preloaded inputs, join both
 channels before enabling the core. For a FIFO that refills during
 execution, arm all receivers, start the senders, and enable the cores.
 The input DMA may already be waiting for the worker to free a slot.
-After core DONE, join both DMA endpoints of every stream. Returning
+After core DONE, join each sender once and every receiver before
+disconnecting any shared part of the circuit. Returning
 a free output credit permits local slot reuse. Completion of the shim
 write is still required before the controller job can finish.
 

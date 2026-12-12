@@ -230,16 +230,20 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
   EXPECT_EQ(drains, (18u + 16u + 9u) * 2);
 }
 
-// Both workers consume 4096 records. One shim reads short strided rows in
-// bulk. The other steps its descriptor once per row. The binding and its
-// relocation must cover the largest address reached in a period in both cases.
-TEST_F(ControllerTest, BindsWholeStridedPeriodsAcrossIndependentWorkers) {
+// Each pair consumes 4096 records through unequal rings. One shim reads
+// short strided rows in bulk. The other steps its descriptor once per row.
+// Each binding needs one relocation covering the whole period.
+TEST_F(ControllerTest, BindsEachStridedPeriodOnceAcrossItsReceivers) {
   const std::string source = std::string(kTarget) + R"(@consume() asm {
-  program.group 2
+  program.group 4
   program.run @tile, 0, 2
   fifo.load 0, 4294967296, 0, 12 {binding_stride = 24, capacity = 63, free_lock = 14, period = 128, records = 4096, tile_stride = 16}
   program.run @tile, 1, 2
   fifo.load 1, 64, 0, 16384 {binding_stride = 32768, capacity = 1, free_lock = 14, period = 64, records = 4096, tile_stride = 16384}
+  program.run @tile, 0, 5
+  fifo.receive 0, 256 {capacity = 1, free_lock = 14, tile_stride = 16}
+  program.run @tile, 1, 4
+  fifo.receive 1, 64 {capacity = 3, free_lock = 14, tile_stride = 16384}
   return
 }
 aie4.target<core> @core
@@ -909,6 +913,13 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            "via_offset = " +
            std::to_string(offset) + "}\n";
   };
+  const std::string pair = "program.group 2\n" + run;
+  const std::string next = "program.run @tile, 0, 3\n";
+  const std::string receive =
+      "fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 16}\n";
+  const std::string store =
+      "fifo.store 0, 0, 0, 16 {capacity = 1, free_lock = 0, records = 4, "
+      "period = 4, tile_stride = 16, binding_stride = 16}\n";
   for (const auto& schedule : {
            load(0),                            // No worker.
            run + load(0) + load(1),            // Overlapping credit pairs.
@@ -923,8 +934,17 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + load(0, 2, 4, 2, 16, 16, (UINT64_C(1) << 57) - 16),
            run + replay(2),                     // Misaligned staging address.
            run + replay(3 * 1024 * 1024 - 60),  // Last word outside SRAM.
-           "program.group 2\n" + run + replay(0) + "program.run @tile, 0, 3\n" +
-               replay(60),
+           pair + replay(0) + next + replay(60),
+           run + receive,                   // No sender yet.
+           run + load(2) + receive,         // Same core.
+           run + load(0) + next + receive,  // Sender has already drained.
+           pair + load(0) + "program.run @tile, 1, 3\n" + receive,
+           pair + load(0) + next + receive + load(0),  // Credit collision.
+           pair + store + next + receive,  // An output has no siblings.
+           "program.group 3\n" + run + load(0) + next + receive +
+               "program.run @tile, 0, 4\n"
+               "fifo.receive 1, 0 {capacity = 1, free_lock = 0, tile_stride = "
+               "16}\n",
        }) {
     SCOPED_TRACE(schedule);
     const std::string source =
