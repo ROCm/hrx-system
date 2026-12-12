@@ -591,15 +591,18 @@ explicit checkpoint. `session_cache_capacity` retains additional named
 histories beyond execution rows, while `prefix_cache_capacity` captures shared
 intermediate input prefixes. Both remain separately configured limits.
 
-Prefix caching retains exact state at natural prefill boundaries. An unused
-cache slot can also retain a later boundary near the prompt's end, reducing
-replay when a client drops generated reasoning or changes a later message.
-In a full table, a later boundary can replace the deepest matching checkpoint
-when an earlier checkpoint on that branch remains. This advances a growing
-conversation while keeping a shared restart point for shorter requests and
-sibling branches. New branches and memory pressure can still reclaim entries.
-Reuse depends on exact token and media identity. Message labels do not select
-an entry. `cached_tokens` reports the prefix actually used.
+Prefix caching retains exact state at natural prefill boundaries after a
+request advances one configured prefill window beyond its restored origin. A
+smaller physical scheduling cut does not create an earlier cache boundary. A
+later boundary near the prompt's end reduces replay when a client drops
+generated reasoning or changes a later message. In a full table, a request can
+advance its own unchanged frontier; a restored descendant can advance while an
+earlier checkpoint on that branch remains. Frontiers borrowed by another
+request remain shared instead. This keeps useful restart points for shorter
+requests and sibling branches without pinning cache entries for active-request
+lifetimes. New branches and memory pressure can still reclaim entries. Reuse
+depends on exact token and media identity. Message labels do not select an
+entry. `cached_tokens` reports the prefix actually used.
 
 `X-Loom-Checkpoint: NAME` requests an explicit immutable endpoint for the
 destination session. It is not best effort: an unknown name returns 404 and a

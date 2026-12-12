@@ -29,6 +29,10 @@ TEST(TextTelemetry, EpochPreservesSchedulingModeAndActualDraftWork) {
           .spans = 2,
           .schedule_mode = static_cast<uint8_t>(mode),
           .packing_mode = static_cast<uint8_t>(packing),
+          .scheduling_quantum_state =
+              LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_TRACK,
+          .scheduling_quantum_contended = 1,
+          .minimum_scheduled_tokens = 7,
           .scheduled_tokens = 11,
           .prefill_tokens = 6,
           .decode_tokens = 2,
@@ -38,6 +42,8 @@ TEST(TextTelemetry, EpochPreservesSchedulingModeAndActualDraftWork) {
           .verifications = 2,
           .accepted_draft_inputs = 4,
           .proposed_tokens = 5,
+          .selected_token_limit = 9,
+          .scheduling_quantum_target_ns = 4000000000,
       };
       loom_service_text_record(stream, &LOOM_SERVICE_TEXT_EPOCH, 0, &epoch,
                                sizeof(epoch));
@@ -85,6 +91,19 @@ TEST(TextTelemetry, EpochPreservesSchedulingModeAndActualDraftWork) {
                  EXPECT_STREQ(draft[1].name, "proposed_tokens");
                  EXPECT_EQ(draft[1].value.uint64_value, 5u);
                  EXPECT_EQ(draft[2].value.uint64_value, 4u);
+               } else if (std::strcmp(field.name, "scheduling_quantum") == 0) {
+                 EXPECT_EQ(field.kind, LOOM_RUNTIME_TELEMETRY_FIELD_OBJECT);
+                 EXPECT_EQ(field.value.object_value.count, 5u);
+                 const auto* quantum = field.value.object_value.fields;
+                 EXPECT_STREQ(quantum[0].name, "target_ns");
+                 EXPECT_EQ(quantum[0].value.uint64_value, 4000000000u);
+                 EXPECT_STREQ(quantum[1].name, "state");
+                 EXPECT_TRUE(iree_string_view_equal(
+                     quantum[1].value.string_value, IREE_SV("track")));
+                 EXPECT_STREQ(quantum[2].name, "contended");
+                 EXPECT_TRUE(quantum[2].value.bool_value);
+                 EXPECT_EQ(quantum[3].value.uint64_value, 7u);
+                 EXPECT_EQ(quantum[4].value.uint64_value, 9u);
                }
              }
              return iree_ok_status();

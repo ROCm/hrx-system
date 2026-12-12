@@ -766,6 +766,7 @@ static iree_status_t loom_serve_text_registration_prepare(
         .session_cache_capacity = cache.session_capacity,
         .prefix_cache_capacity = cache.prefix_capacity,
         .admission_overtakes = text->admission_overtakes,
+        .scheduling_quantum = configuration->scheduling_quantum,
         .heartbeat_interval = registration->options->heartbeat_interval,
         .schedule_mode = LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
         .packing_mode = LOOM_SERVICE_TEXT_PACKING_MIXED,

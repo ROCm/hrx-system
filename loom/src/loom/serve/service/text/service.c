@@ -501,23 +501,17 @@ static iree_status_t loom_serve_text_try_submit_epoch(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_text_submit_epoch(
-    loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
-    const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded,
-    bool* out_submitted) {
-  *out_submitted = false;
-  IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(
-      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
-              .ordinal);
-  loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
-  const iree_host_size_t count = plan->span_count;
+static bool loom_serve_text_prepare_epoch_rows(
+    const loom_serve_text_service_t* service, iree_host_size_t count,
+    const loom_serve_packed_span_t* scheduled,
+    loom_serve_text_epoch_row_t* rows) {
+  bool has_prefill = false;
   for (iree_host_size_t i = 0; i < count; ++i) {
     const iree_host_size_t row = scheduled[i].row_index;
     const loom_serve_text_session_t* session = service->sessions[row];
     const bool prefill =
         session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL;
+    has_prefill |= prefill;
     const int32_t* tokens =
         iree_vm_buffer_const_data(session->request.input.storage);
     rows[i] = (loom_serve_text_epoch_row_t){
@@ -538,10 +532,26 @@ static iree_status_t loom_serve_text_submit_epoch(
         .token = prefill ? 0 : loom_serve_text_row_token(session->row),
     };
   }
+  return has_prefill;
+}
+
+static iree_status_t loom_serve_text_submit_epoch(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_publication_admission_t* admission,
+    iree_host_size_t token_limit, iree_host_size_t excluded,
+    bool* out_submitted) {
+  *out_submitted = false;
+  IREE_TRACE_ZONE_BEGIN(z0);
+  IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(
+      z0, loom_runtime_telemetry_stream_identity(service->telemetry.stream)
+              .ordinal);
+  loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
+  const iree_host_size_t count = admission->first.span_count;
   loom_serve_text_continuation_t continuation;
   const iree_host_size_t cursor = service->cursor;
-  service->cursor = loom_serve_text_epoch_prepare(
-      &service->scheduling, rows, service->row_count, plan, scheduled,
+  service->cursor = loom_serve_text_epoch_prepare_publication(
+      &service->scheduling, rows, service->row_count, admission, token_limit,
       &service->epoch, &continuation);
   if (excluded < service->row_count) {
     service->cursor = loom_serve_text_limit_rotation(
@@ -586,12 +596,34 @@ static iree_status_t loom_serve_text_submit_epoch(
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
-static void loom_serve_text_publish_epoch(loom_serve_text_service_t* service) {
+static void loom_serve_text_publish_epoch(loom_serve_text_service_t* service,
+                                          bool complete_group) {
   const iree_time_t completed = iree_time_now();
+  const loom_serve_text_scheduling_quantum_publication_t* publication =
+      &service->scheduling_quantum.publication;
+  if (complete_group) {
+    const loom_serve_text_scheduling_quantum_observation_t observation = {
+        .contended = publication->demand.contended,
+        .state = publication->selection.state,
+        .minimum_token_count = publication->demand.minimum_token_count,
+        .maximum_token_count = publication->demand.maximum_token_count,
+        .requested_token_limit = publication->selection.requested_token_limit,
+        .token_limit = publication->selection.token_limit,
+        .scheduled_token_count = service->epoch.input_count +
+                                 service->epoch.continuation_token_count,
+        .prefill_token_count = service->epoch.prefill_token_count,
+        .device_epoch_count = service->epoch.device_epochs,
+        .growth_eligible = publication->selection.growth_eligible,
+        .duration = completed - service->epoch.start.time,
+    };
+    loom_serve_text_scheduling_quantum_observe(
+        &service->scheduling_quantum.policy, &observation);
+  }
   loom_serve_text_telemetry_epoch(
       &service->telemetry, &service->heartbeat,
       service->scheduling.schedule_mode, service->scheduling.packing_mode,
-      &service->epoch, service->sessions, completed);
+      service->scheduling_quantum.policy.target, publication, &service->epoch,
+      service->sessions, completed);
   loom_serve_text_observe(service, "output");
   for (iree_host_size_t i = 0; i < service->epoch.count; ++i) {
     loom_serve_text_session_t* session =
@@ -729,12 +761,15 @@ static iree_status_t loom_serve_text_capture_prefix(
             session->request.consumer.self)) {
       continue;
     }
-    // A later checkpoint uses spare capacity near the prompt's end without
-    // forcing a new epoch boundary or replacing an already useful ancestor.
+    // Stable semantic thresholds choose naturally retired frontiers without
+    // making cache policy depend on the physical scheduling cut.
     const iree_host_size_t window = service->scheduling.chunk_size *
                                     service->scheduling.continuation_epochs;
     const iree_host_size_t input_count =
         session->request.input.origin + session->request.input.count;
+    const iree_host_size_t capture_start =
+        session->request.input.origin +
+        iree_min(session->request.input.count, window);
     const iree_host_size_t extension_start =
         input_count - iree_min(input_count, window);
     bool evicted = false;
@@ -742,7 +777,7 @@ static iree_status_t loom_serve_text_capture_prefix(
     status = loom_serve_text_prefix_cache_submit(
         &service->prefixes, &session->request.chat, session->row, count,
         iree_vm_buffer_const_data(session->request.input.storage),
-        session->request.input.origin, extension_start,
+        capture_start, extension_start, &session->request.prefix,
         service->pending.prepared.prefix, &evicted, &frontier);
     service->pool.trim.pending |= evicted;
     if (iree_status_is_ok(status) && frontier.semaphores[0]) {
@@ -773,7 +808,7 @@ static iree_status_t loom_serve_text_complete_epoch(
       // Only these isolated spans were submitted; the remainder never ran.
       service->epoch.count = service->epoch.cursor;
     }
-    loom_serve_text_publish_epoch(service);
+    loom_serve_text_publish_epoch(service, /*complete_group=*/false);
     service->epoch.count = 0;
     IREE_RETURN_AND_END_ZONE(z0, iree_ok_status());
   }
@@ -790,7 +825,7 @@ static iree_status_t loom_serve_text_complete_epoch(
         loom_serve_text_await_work(service, TEXT_WORK_EPOCH);
     IREE_RETURN_AND_END_ZONE(z0, status);
   }
-  loom_serve_text_publish_epoch(service);
+  loom_serve_text_publish_epoch(service, /*complete_group=*/true);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(z0,
                                     loom_serve_text_capture_prefix(service));
   if (service->completion.work == TEXT_WORK_NONE) {
@@ -947,6 +982,12 @@ iree_status_t loom_serve_text_service_allocate(
   const loom_serve_text_mode_t model_mode = loom_serve_text_model_mode(model);
   const iree_host_size_t span_capacity =
       loom_serve_text_model_span_capacity(model);
+  if (options->scheduling_quantum < 0 ||
+      options->scheduling_quantum >= IREE_TIME_INFINITE_FUTURE) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "scheduling quantum must be a finite nonnegative duration");
+  }
   if (!span_capacity &&
       (options->schedule_mode == LOOM_SERVICE_TEXT_SCHEDULE_PACKED ||
        options->image)) {
@@ -957,11 +998,11 @@ iree_status_t loom_serve_text_service_allocate(
   if (model_mode == LOOM_SERVE_TEXT_MODE_ENCODE &&
       (options->schedule_mode != LOOM_SERVICE_TEXT_SCHEDULE_PACKED ||
        options->image || options->prefix_cache_capacity ||
-       options->continuation_epochs != 1)) {
+       options->continuation_epochs != 1 || options->scheduling_quantum)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "known-input sequences require packed token-only scheduling with one "
-        "epoch; "
+        "epoch and no generative scheduling quantum; "
         "use session cache or explicit checkpoints, not chat prefix caching");
   }
   if ((draft_depth &&
@@ -1051,6 +1092,11 @@ iree_status_t loom_serve_text_service_allocate(
         options->variant_capacity, host_allocator, &service->reconfiguration);
   }
   if (iree_status_is_ok(status)) {
+    loom_serve_text_scheduling_quantum_initialize(
+        options->scheduling_quantum,
+        loom_service_execution_reconfiguration_selected(
+            service->reconfiguration),
+        &service->scheduling_quantum.policy);
     loom_serve_text_heartbeat_configure(
         &service->heartbeat, proactor, service->telemetry.stream,
         &service->telemetry.counters, options->heartbeat_interval);
@@ -1280,6 +1326,10 @@ static iree_status_t loom_serve_text_advance_work(
   }
   *out_progress |= loom_service_execution_reconfiguration_advance(
       service->reconfiguration, /*quiescent=*/true, /*stopping=*/false);
+  loom_serve_text_scheduling_quantum_set_execution_variant(
+      &service->scheduling_quantum.policy,
+      loom_service_execution_reconfiguration_selected(
+          service->reconfiguration));
   // Release/suspend controls can free capacity for a stalled generation queue.
   // They run only after the previous epoch relinquishes its retained views.
   if (service->control.consumer.self &&
@@ -1316,10 +1366,18 @@ static iree_status_t loom_serve_text_advance_work(
   }
   loom_serve_ready_span_t* ready = service->ready;
   memset(ready, 0, service->row_count * sizeof(*ready));
+  bool ready_prefill = false;
+  bool ready_generation = false;
   for (iree_host_size_t i = 0;
        i < service->row_count && iree_status_is_ok(status); ++i) {
     status = loom_serve_text_prepare_ready(service, service->sessions[i],
                                            out_progress, &ready[i]);
+    if (iree_status_is_ok(status) && ready[i].token_count) {
+      const bool prefill = service->sessions[i]->request.phase ==
+                           LOOM_SERVE_TEXT_REQUEST_PREFILL;
+      ready_prefill |= prefill;
+      ready_generation |= !prefill;
+    }
   }
   if (iree_status_is_ok(status) && service->pool.trim.pending &&
       !loom_serve_text_model_is_reclaiming(service->model)) {
@@ -1332,15 +1390,35 @@ static iree_status_t loom_serve_text_advance_work(
         LOOM_SERVICE_TEXT_PACKING_SEPARATE) {
       excluded = loom_serve_text_separate_ready(service, ready);
     }
-    loom_serve_packed_span_t* spans = service->epoch.planning.scheduled;
-    const loom_serve_packing_plan_t plan = loom_serve_pack_spans(
+    loom_serve_packed_span_t* spans = service->epoch.planning.first;
+    const loom_serve_packing_admission_t first = loom_serve_admit_spans(
         service->row_count, ready, service->scheduling.token_capacity,
-        service->scheduling.span_capacity, service->scheduling.chunk_size,
-        service->cursor, spans);
-    if (plan.span_count) {
+        service->scheduling.span_capacity, service->cursor, spans);
+    if (first.span_count) {
+      loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
+      const bool publication_prefill = loom_serve_text_prepare_epoch_rows(
+          service, first.span_count, spans, rows);
+      const loom_serve_text_publication_admission_t publication =
+          loom_serve_text_epoch_admit(&service->scheduling, rows,
+                                      service->row_count, &first, spans,
+                                      &service->epoch);
+      const loom_serve_text_scheduling_quantum_demand_t demand = {
+          .contended = ready_prefill && ready_generation && publication_prefill,
+          .minimum_token_count = publication.minimum_token_count,
+          .maximum_token_count = publication.maximum_token_count,
+          .device_epoch_count = publication.device_epoch_count,
+      };
+      const loom_serve_text_scheduling_quantum_selection_t selection =
+          loom_serve_text_scheduling_quantum_select(
+              &service->scheduling_quantum.policy, &demand);
       bool submitted = false;
-      status = loom_serve_text_submit_epoch(service, &plan, spans, excluded,
-                                            &submitted);
+      status = loom_serve_text_submit_epoch(
+          service, &publication, selection.token_limit, excluded, &submitted);
+      if (iree_status_is_ok(status) && submitted) {
+        service->scheduling_quantum.publication =
+            (loom_serve_text_scheduling_quantum_publication_t){demand,
+                                                               selection};
+      }
       *out_progress |= submitted;
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.

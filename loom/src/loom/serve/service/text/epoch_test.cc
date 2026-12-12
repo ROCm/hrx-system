@@ -594,4 +594,290 @@ TEST(TextEpochTest, CompactContinuationMatchesResidentDomainRotation) {
   }
 }
 
+TEST(TextEpochTest, PublicationAdmissionPreservesWideAndBoundsEveryLimit) {
+  constexpr iree_host_size_t kRowCount = 4;
+  const int32_t tokens[16] = {};
+  Epoch expected_epoch(kRowCount);
+  Epoch actual_epoch(kRowCount);
+  bool saw_reduced_interval = false;
+  bool saw_wide_only_phase_transition = false;
+  for (iree_host_size_t width : {2u, 4u}) {
+    const loom_serve_ready_span_t states[] = {
+        {0, 0}, {width, width}, {1, 1}, {9, 1}};
+    for (iree_host_size_t continuation_epochs : {1u, 2u}) {
+      for (uint32_t layout = 0; layout < 256; ++layout) {
+        for (iree_host_size_t cursor = 0; cursor < kRowCount; ++cursor) {
+          for (iree_host_size_t token_capacity : {4u, 8u}) {
+            for (iree_host_size_t span_capacity : {2u, 4u}) {
+              for (iree_host_size_t chunk_size : {2u, 8u}) {
+                for (loom_service_text_packing_mode_t packing_mode :
+                     {LOOM_SERVICE_TEXT_PACKING_MIXED,
+                      LOOM_SERVICE_TEXT_PACKING_SEPARATE}) {
+                  SCOPED_TRACE(::testing::Message()
+                               << width << "/" << continuation_epochs << "/"
+                               << layout << "/" << cursor << "/"
+                               << token_capacity << "/" << span_capacity << "/"
+                               << chunk_size << "/" << packing_mode);
+                  loom_serve_ready_span_t ready[kRowCount];
+                  iree_host_size_t input_counts[kRowCount] = {};
+                  for (iree_host_size_t row = 0; row < kRowCount; ++row) {
+                    const uint32_t kind = (layout >> (row * 2)) & 3;
+                    ready[row] = states[kind];
+                    input_counts[row] = kind >= 2 ? ready[row].token_count : 0;
+                  }
+                  if (packing_mode == LOOM_SERVICE_TEXT_PACKING_SEPARATE) {
+                    for (iree_host_size_t i = 0; i < kRowCount; ++i) {
+                      const iree_host_size_t row = (cursor + i) % kRowCount;
+                      if (!ready[row].token_count) {
+                        continue;
+                      }
+                      const iree_host_size_t minimum = ready[row].minimum_count;
+                      for (iree_host_size_t j = 0; j < kRowCount; ++j) {
+                        if (ready[j].minimum_count != minimum) {
+                          ready[j] = {};
+                        }
+                      }
+                      break;
+                    }
+                  }
+
+                  loom_serve_packed_span_t admitted_spans[kRowCount];
+                  const auto first = loom_serve_admit_spans(
+                      kRowCount, ready, token_capacity, span_capacity, cursor,
+                      admitted_spans);
+                  if (!first.span_count) {
+                    continue;
+                  }
+                  loom_serve_text_epoch_row_t rows[kRowCount] = {};
+                  for (iree_host_size_t i = 0; i < first.span_count; ++i) {
+                    const iree_host_size_t row = admitted_spans[i].row_index;
+                    rows[i] = {
+                        .input_tokens = input_counts[row] ? tokens : nullptr,
+                        .input_count = input_counts[row],
+                        .input_offset = 100 + row * 16,
+                        .output_count = 32,
+                        .position = 0,
+                        .token = static_cast<int32_t>(1000 + row),
+                    };
+                  }
+                  const loom_serve_text_epoch_options_t options = {
+                      .model_mode = LOOM_SERVE_TEXT_MODE_GENERATE,
+                      .context_capacity = 64,
+                      .chunk_size = chunk_size,
+                      .continuation_epochs = continuation_epochs,
+                      .draft_depth = width - 1,
+                      .packing_mode = packing_mode,
+                      .token_capacity = token_capacity,
+                      .span_capacity = span_capacity,
+                  };
+
+                  loom_serve_packed_span_t expected_spans[kRowCount];
+                  const auto expected_plan = loom_serve_pack_spans(
+                      kRowCount, ready, token_capacity, span_capacity,
+                      chunk_size, cursor, expected_spans);
+                  loom_serve_text_continuation_t expected_continuation;
+                  const iree_host_size_t expected_cursor =
+                      loom_serve_text_epoch_prepare(
+                          &options, rows, kRowCount, &expected_plan,
+                          expected_spans, &expected_epoch,
+                          &expected_continuation);
+
+                  const auto publication = loom_serve_text_epoch_admit(
+                      &options, rows, kRowCount, &first, admitted_spans,
+                      &actual_epoch);
+                  EXPECT_LE(publication.minimum_token_count,
+                            publication.maximum_token_count);
+                  saw_reduced_interval |= publication.minimum_token_count <
+                                          publication.maximum_token_count;
+                  saw_wide_only_phase_transition |=
+                      continuation_epochs == 2 &&
+                      publication.minimum_token_count ==
+                          publication.maximum_token_count &&
+                      first.minimum_token_count <
+                          publication.maximum_token_count;
+                  EXPECT_EQ(publication.maximum_token_count,
+                            expected_epoch.input_count +
+                                expected_epoch.continuation_token_count);
+                  EXPECT_EQ(publication.device_epoch_count,
+                            expected_epoch.device_epochs);
+                  loom_serve_text_continuation_t actual_continuation;
+                  const iree_host_size_t actual_cursor =
+                      loom_serve_text_epoch_prepare_publication(
+                          &options, rows, kRowCount, &publication,
+                          publication.maximum_token_count, &actual_epoch,
+                          &actual_continuation);
+                  EXPECT_EQ(actual_cursor, expected_cursor);
+                  EXPECT_EQ(actual_epoch.count, expected_epoch.count);
+                  EXPECT_EQ(actual_epoch.input_count,
+                            expected_epoch.input_count);
+                  EXPECT_EQ(actual_epoch.continuation_token_count,
+                            expected_epoch.continuation_token_count);
+                  EXPECT_EQ(actual_epoch.proposal_count,
+                            expected_epoch.proposal_count);
+                  EXPECT_EQ(actual_epoch.device_epochs,
+                            expected_epoch.device_epochs);
+                  EXPECT_EQ(actual_epoch.continued_prefill_count,
+                            expected_epoch.continued_prefill_count);
+                  EXPECT_EQ(actual_epoch.prefill_token_count,
+                            expected_epoch.prefill_token_count);
+                  ASSERT_EQ(actual_continuation.span_count,
+                            expected_continuation.span_count);
+                  for (iree_host_size_t i = 0; i < actual_epoch.count; ++i) {
+                    EXPECT_EQ(actual_epoch.spans[i].row_index,
+                              expected_epoch.spans[i].row_index);
+                    EXPECT_EQ(actual_epoch.spans[i].token_count,
+                              expected_epoch.spans[i].token_count);
+                    EXPECT_EQ(actual_epoch.spans[i].flags,
+                              expected_epoch.spans[i].flags);
+                    EXPECT_EQ(actual_epoch.spans[i].input_offset,
+                              expected_epoch.spans[i].input_offset);
+                    EXPECT_EQ(actual_epoch.spans[i].media,
+                              expected_epoch.spans[i].media);
+                    if (rows[i].input_count) {
+                      EXPECT_EQ(actual_epoch.spans[i].token_ids,
+                                expected_epoch.spans[i].token_ids);
+                    } else {
+                      EXPECT_EQ(*actual_epoch.spans[i].token_ids,
+                                *expected_epoch.spans[i].token_ids);
+                    }
+                    EXPECT_EQ(actual_epoch.output_limits[i],
+                              expected_epoch.output_limits[i]);
+                    EXPECT_EQ(actual_epoch.positions[i],
+                              expected_epoch.positions[i]);
+                    EXPECT_EQ(actual_epoch.prefill[i],
+                              expected_epoch.prefill[i]);
+                  }
+                  for (iree_host_size_t i = 0;
+                       i < actual_continuation.span_count; ++i) {
+                    EXPECT_EQ(actual_continuation.spans[i].row_index,
+                              expected_continuation.spans[i].row_index);
+                    EXPECT_EQ(actual_continuation.spans[i].token_count,
+                              expected_continuation.spans[i].token_count);
+                    EXPECT_EQ(actual_continuation.spans[i].flags,
+                              expected_continuation.spans[i].flags);
+                    EXPECT_EQ(actual_continuation.spans[i].token_ids,
+                              expected_continuation.spans[i].token_ids);
+                    EXPECT_EQ(actual_continuation.spans[i].input_offset,
+                              expected_continuation.spans[i].input_offset);
+                    EXPECT_EQ(actual_continuation.spans[i].media,
+                              expected_continuation.spans[i].media);
+                    EXPECT_EQ(actual_continuation.output_limits[i],
+                              expected_continuation.output_limits[i]);
+                  }
+
+                  iree_host_size_t previous_total = 0;
+                  for (iree_host_size_t limit = publication.minimum_token_count;
+                       limit < publication.maximum_token_count; ++limit) {
+                    const auto limited_publication =
+                        loom_serve_text_epoch_admit(&options, rows, kRowCount,
+                                                    &first, admitted_spans,
+                                                    &actual_epoch);
+                    loom_serve_text_continuation_t limited_continuation;
+                    loom_serve_text_epoch_prepare_publication(
+                        &options, rows, kRowCount, &limited_publication, limit,
+                        &actual_epoch, &limited_continuation);
+                    const iree_host_size_t total =
+                        actual_epoch.input_count +
+                        actual_epoch.continuation_token_count;
+                    EXPECT_LE(total, limit);
+                    EXPECT_GE(total, publication.minimum_token_count);
+                    EXPECT_GE(total, previous_total);
+                    EXPECT_EQ(actual_epoch.device_epochs,
+                              publication.device_epoch_count);
+                    EXPECT_LE(actual_epoch.prefill_token_count, total);
+                    ASSERT_EQ(actual_epoch.count, first.span_count);
+                    for (iree_host_size_t i = 0; i < first.span_count; ++i) {
+                      const iree_host_size_t row = admitted_spans[i].row_index;
+                      EXPECT_EQ(actual_epoch.spans[i].row_index, row);
+                      EXPECT_GE(actual_epoch.spans[i].token_count,
+                                admitted_spans[i].token_count);
+                      if (continuation_epochs == 2 &&
+                          input_counts[row] > admitted_spans[i].token_count) {
+                        EXPECT_LT(actual_epoch.spans[i].token_count,
+                                  input_counts[row]);
+                      }
+                    }
+                    ASSERT_EQ(limited_continuation.span_count,
+                              limited_publication.continuation.span_count);
+                    for (iree_host_size_t i = 0;
+                         i < limited_continuation.span_count; ++i) {
+                      const auto& following = limited_continuation.spans[i];
+                      iree_host_size_t compact = first.span_count;
+                      for (iree_host_size_t j = 0; j < first.span_count; ++j) {
+                        if (actual_epoch.spans[j].row_index ==
+                            following.row_index) {
+                          compact = j;
+                          break;
+                        }
+                      }
+                      ASSERT_LT(compact, first.span_count);
+                      if (iree_any_bit_set(following.flags, kPropose)) {
+                        EXPECT_EQ(following.token_count, width);
+                        EXPECT_EQ(following.token_ids, nullptr);
+                      } else {
+                        ASSERT_GT(rows[compact].input_count,
+                                  actual_epoch.spans[compact].token_count);
+                        const iree_host_size_t remaining =
+                            rows[compact].input_count -
+                            actual_epoch.spans[compact].token_count;
+                        EXPECT_LE(following.token_count, remaining);
+                        EXPECT_EQ(following.token_ids,
+                                  rows[compact].input_tokens +
+                                      actual_epoch.spans[compact].token_count);
+                      }
+                    }
+                    previous_total = total;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(saw_reduced_interval);
+  EXPECT_TRUE(saw_wide_only_phase_transition);
+}
+
+TEST(TextEpochTest, ReducedPublicationPreservesMediaAcrossBothEpochs) {
+  const loom_serve_text_epoch_options_t options = {
+      .model_mode = LOOM_SERVE_TEXT_MODE_GENERATE,
+      .context_capacity = 64,
+      .chunk_size = 8,
+      .continuation_epochs = 2,
+      .token_capacity = 8,
+      .span_capacity = 2,
+  };
+  const int32_t tokens[10] = {};
+  const loom_serve_text_media_input_t media = {};
+  const loom_serve_ready_span_t ready[] = {{10, 1}, {1, 1}};
+  loom_serve_packed_span_t admitted_spans[2];
+  const auto first = loom_serve_admit_spans(2, ready, 8, 2, 0, admitted_spans);
+  const loom_serve_text_epoch_row_t rows[] = {
+      {
+          .input_tokens = tokens,
+          .input_count = 10,
+          .input_offset = 7,
+          .media = &media,
+          .output_count = 8,
+      },
+      {.output_count = 8, .token = 42},
+  };
+  Epoch epoch(2);
+  const auto publication = loom_serve_text_epoch_admit(
+      &options, rows, 2, &first, admitted_spans, &epoch);
+  loom_serve_text_continuation_t continuation;
+  loom_serve_text_epoch_prepare_publication(&options, rows, 2, &publication,
+                                            publication.minimum_token_count,
+                                            &epoch, &continuation);
+  ASSERT_EQ(epoch.count, 2);
+  EXPECT_EQ(epoch.spans[0].media, &media);
+  ASSERT_EQ(continuation.span_count, 1);
+  EXPECT_EQ(continuation.spans[0].row_index, 0);
+  EXPECT_EQ(continuation.spans[0].media, &media);
+  EXPECT_EQ(continuation.spans[0].token_ids, tokens + 1);
+  EXPECT_EQ(continuation.spans[0].input_offset, 8u);
+}
+
 }  // namespace

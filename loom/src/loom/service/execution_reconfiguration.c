@@ -106,10 +106,17 @@ static iree_status_t loom_service_execution_reconfiguration_stage(
   return status;
 }
 
+loom_runtime_variant_id_t loom_service_execution_reconfiguration_selected(
+    const loom_service_execution_reconfiguration_t* reconfiguration) {
+  return reconfiguration
+             ? loom_runtime_variant_entry_id(reconfiguration->selected)
+             : 0;
+}
+
 static loom_runtime_variant_id_t
-loom_service_execution_reconfiguration_selected(void* self) {
+loom_service_execution_reconfiguration_selected_callback(void* self) {
   const loom_service_execution_reconfiguration_t* reconfiguration = self;
-  return loom_runtime_variant_entry_id(reconfiguration->selected);
+  return loom_service_execution_reconfiguration_selected(reconfiguration);
 }
 
 static iree_status_t loom_service_execution_reconfiguration_select(
@@ -259,5 +266,5 @@ loom_service_reconfiguration_t loom_service_execution_reconfiguration_interface(
       .pool = reconfiguration->pool,
       .stage_native = loom_service_execution_reconfiguration_stage,
       .select = loom_service_execution_reconfiguration_select,
-      .selected = loom_service_execution_reconfiguration_selected};
+      .selected = loom_service_execution_reconfiguration_selected_callback};
 }

@@ -180,14 +180,13 @@ TEST_F(PrefixServiceTest, FullCacheFollowsBranchFromRestoredSharedRoot) {
 
 TEST_F(PrefixServiceTest, DescendantsDoNotEvictCoveredBranches) {
   Start(4);
-  // A cold unrelated request receives its first natural frontier but does not
-  // evict the other root's late frontier for a second checkpoint in the same
-  // request.
+  // Each cold request advances the frontier it created without evicting the
+  // other branch's late endpoint.
   const std::pair<std::string, size_t> cases[] = {
       {"abxabbxaxabbax", 0},
       {"baxaxabbxabbax", 0},
       {"abxabbxaxabbxx", 12},
-      {"baxaxabbxabbxx", 4},
+      {"baxaxabbxabbxx", 12},
   };
   for (const auto& [prompt, cached] : cases) {
     ExpectResponse(Read(Send(Request(Message("user", prompt), 2))), prompt, 2,
@@ -195,12 +194,15 @@ TEST_F(PrefixServiceTest, DescendantsDoNotEvictCoveredBranches) {
   }
 }
 
-TEST_F(SinglePrefixServiceTest, KeepsSharedAncestorWithoutSpareCapacity) {
+TEST_F(SinglePrefixServiceTest, AdvancesUnsharedFrontierWithoutSpareCapacity) {
   Start(4);
+  // The cold request owns the only endpoint until it is reused, so its useful
+  // late frontier can replace its earlier capture. An earlier divergence no
+  // longer matches once that unshared frontier advances.
   const std::pair<std::string, size_t> cases[] = {
       {"abxabbxaxabbax", 0},
-      {"abxabbxaxabbxx", 4},
-      {"abxaxbb", 4},
+      {"abxabbxaxabbxx", 12},
+      {"abxaxbb", 0},
   };
   for (const auto& [prompt, cached] : cases) {
     ExpectResponse(Read(Send(Request(Message("user", prompt), 2))), prompt, 2,

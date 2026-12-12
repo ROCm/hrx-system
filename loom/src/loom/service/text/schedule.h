@@ -31,6 +31,21 @@ typedef enum loom_service_text_packing_mode_e {
   LOOM_SERVICE_TEXT_PACKING_SEPARATE,
 } loom_service_text_packing_mode_t;
 
+// Service-owned scheduling state that produced one immutable publication.
+typedef enum loom_service_text_scheduling_quantum_state_e {
+  // The deployment target is zero; exact wide scheduling is selected.
+  LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_DISABLED = 0,
+  // No decode-versus-prefill contention exists; exact wide scheduling is
+  // selected without discarding a learned contended limit.
+  LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_WIDE,
+  // The first contended publication is establishing a desired token limit.
+  LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_SEARCH,
+  // A learned desired token limit is active for this publication.
+  LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_TRACK,
+  // An indivisible semantic minimum raised the desired token limit.
+  LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_FLOOR,
+} loom_service_text_scheduling_quantum_state_t;
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

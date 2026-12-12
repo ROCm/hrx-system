@@ -15,6 +15,21 @@ using loom_serve::testing::text::RegisteredSourceTextServiceTest;
 using loom_serve::testing::text::SourceTextServiceTest;
 using loom_serve::testing::text::StalledClient;
 
+TEST_F(SourceTextServiceTest, RejectsInvalidSchedulingQuantumDurations) {
+  for (const iree_duration_t scheduling_quantum :
+       {iree_duration_t{-1}, IREE_TIME_INFINITE_FUTURE}) {
+    SCOPED_TRACE(scheduling_quantum);
+    auto options = ServiceOptions();
+    options.scheduling_quantum = scheduling_quantum;
+    loom_serve_text_service_t* service = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_text_service_allocate(model_, &options, nullptr,
+                                         host_allocator_, &service));
+    EXPECT_EQ(service, nullptr);
+  }
+}
+
 TEST_F(SourceTextServiceTest, IdleSessionOwnsOnlyOutputStorage) {
   for (const auto mode :
        {LOOM_SERVE_TEXT_MODE_ENCODE, LOOM_SERVE_TEXT_MODE_GENERATE}) {

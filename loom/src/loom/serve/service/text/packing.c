@@ -11,6 +11,17 @@ loom_serve_packing_plan_t loom_serve_pack_spans(
     iree_host_size_t token_capacity, iree_host_size_t span_capacity,
     iree_host_size_t chunk_size, iree_host_size_t cursor,
     loom_serve_packed_span_t* spans) {
+  const loom_serve_packing_admission_t admission = loom_serve_admit_spans(
+      row_count, ready, token_capacity, span_capacity, cursor, spans);
+  return loom_serve_expand_spans(row_count, ready, &admission,
+                                 token_capacity - admission.minimum_token_count,
+                                 chunk_size, cursor, spans);
+}
+
+loom_serve_packing_admission_t loom_serve_admit_spans(
+    iree_host_size_t row_count, const loom_serve_ready_span_t* ready,
+    iree_host_size_t token_capacity, iree_host_size_t span_capacity,
+    iree_host_size_t cursor, loom_serve_packed_span_t* spans) {
   iree_host_size_t count = 0;
   iree_host_size_t remaining = token_capacity;
   iree_host_size_t deferred_row = row_count;
@@ -33,6 +44,21 @@ loom_serve_packing_plan_t loom_serve_pack_spans(
       break;
     }
   }
+  return (loom_serve_packing_admission_t){
+      .span_count = count,
+      .minimum_token_count = token_capacity - remaining,
+      .first_deferred_row = deferred_row,
+  };
+}
+
+loom_serve_packing_plan_t loom_serve_expand_spans(
+    iree_host_size_t row_count, const loom_serve_ready_span_t* ready,
+    const loom_serve_packing_admission_t* admission,
+    iree_host_size_t expansion_capacity, iree_host_size_t chunk_size,
+    iree_host_size_t cursor, loom_serve_packed_span_t* spans) {
+  const iree_host_size_t count = admission->span_count;
+  iree_host_size_t remaining = expansion_capacity;
+  iree_host_size_t token_count = admission->minimum_token_count;
   iree_host_size_t expanded_span = count;
   for (iree_host_size_t i = 0; i < count && remaining; ++i) {
     loom_serve_packed_span_t* span = &spans[i];
@@ -46,6 +72,7 @@ loom_serve_packing_plan_t loom_serve_pack_spans(
     }
     span->token_count += extra;
     remaining -= extra;
+    token_count += extra;
   }
   iree_host_size_t next_row = cursor;
   iree_host_size_t next_span = 0;
@@ -55,11 +82,11 @@ loom_serve_packing_plan_t loom_serve_pack_spans(
     next_row = following == row_count ? 0 : following;
     next_span = first + 1 == count ? 0 : first + 1;
   }
-  const bool deferred = deferred_row < row_count;
+  const bool deferred = admission->first_deferred_row < row_count;
   return (loom_serve_packing_plan_t){
       .span_count = count,
-      .token_count = token_capacity - remaining,
-      .next_row = deferred ? deferred_row : next_row,
+      .token_count = token_count,
+      .next_row = deferred ? admission->first_deferred_row : next_row,
       .next_span = next_span,
       .deferred = deferred,
   };

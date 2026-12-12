@@ -113,6 +113,25 @@ static iree_status_t loom_serve_model_configuration_size(
   return iree_ok_status();
 }
 
+static iree_status_t loom_serve_model_configuration_duration_ms(
+    const loom_serve_model_configuration_field_t* field,
+    iree_duration_t* value) {
+  if (!field->value.data) {
+    return iree_ok_status();
+  }
+  uint64_t milliseconds = 0;
+  IREE_RETURN_IF_ERROR(iree_json_parse_uint64(field->value, &milliseconds));
+  const uint64_t maximum =
+      (uint64_t)(IREE_TIME_INFINITE_FUTURE - 1) / 1000000ull;
+  if (milliseconds > maximum) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "model field '%s' must be in [0, %" PRIu64 "]",
+                            field->name, maximum);
+  }
+  *value = iree_make_duration_ms((int64_t)milliseconds);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_serve_model_configuration_validate_name(
     iree_string_view_t name) {
   for (iree_host_size_t i = 0; i < name.size; ++i) {
@@ -249,6 +268,7 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_MAX_TOKENS,
   DEFINITION_DRAFT_DEPTH,
   DEFINITION_CONTINUATION_EPOCHS,
+  DEFINITION_SCHEDULING_QUANTUM_MS,
   DEFINITION_CHECKPOINT,
   DEFINITION_ADAPTER,
   DEFINITION_WIDTH,
@@ -431,6 +451,10 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
                                           IREE_JSON_VALUE_TYPE_NUMBER,
                                           .kinds =
                                               (1u << LOOM_SERVICE_KIND_TEXT)},
+      [DEFINITION_SCHEDULING_QUANTUM_MS] = {"scheduling_quantum_ms",
+                                            IREE_JSON_VALUE_TYPE_NUMBER,
+                                            .kinds =
+                                                (1u << LOOM_SERVICE_KIND_TEXT)},
       [DEFINITION_CHECKPOINT] = {"checkpoint", IREE_JSON_VALUE_TYPE_STRING,
                                  .kinds = (1u << LOOM_SERVICE_KIND_IMAGE)},
       [DEFINITION_ADAPTER] = {"adapter", IREE_JSON_VALUE_TYPE_STRING,
@@ -618,6 +642,8 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_VARIANT_CAPACITY], 0, INT32_MAX,
       &model->variant_capacity));
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_duration_ms(
+      &fields[DEFINITION_SCHEDULING_QUANTUM_MS], &model->scheduling_quantum));
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_options(
       &fields[DEFINITION_OPTIONS], host_allocator, &model->options));
   if (model->kind == LOOM_SERVICE_KIND_TEXT ||

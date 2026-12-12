@@ -263,6 +263,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->request.phase = LOOM_SERVE_TEXT_REQUEST_PREFILL;
   session->request.input.count = input_count;
   session->request.input.origin = input_origin;
+  loom_serve_text_prefix_request_initialize(prefix, &session->request.prefix);
   session->request.retained_count = retained_count;
   session->request.start_time = iree_time_now();
   session->request.queue_duration =

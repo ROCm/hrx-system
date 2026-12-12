@@ -105,11 +105,33 @@ loom_cc_library(
     deps = ["//runtime/src/iree/base"],
 )
 
+loom_cc_library(
+    name = "scheduling_quantum",
+    srcs = ["scheduling_quantum.c"],
+    hdrs = ["scheduling_quantum.h"],
+    deps = [
+        "//loom/src/loom/runtime/program:variant_pool",
+        "//loom/src/loom/service/text:schedule",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+    ],
+)
+
 loom_cc_test(
     name = "cache_policy_test",
     srcs = ["cache_policy_test.cc"],
     deps = [
         ":cache_policy",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "scheduling_quantum_test",
+    srcs = ["scheduling_quantum_test.cc"],
+    deps = [
+        ":scheduling_quantum",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
@@ -268,10 +290,18 @@ loom_cc_library(
 loom_cc_library(
     name = "prefix_service_tests",
     testonly = True,
-    srcs = ["prefix_service_test.cc"],
+    srcs = [
+        "prefix_cache_test.cc",
+        "prefix_service_test.cc",
+    ],
     target_compatible_with = _SOURCE_TEST_COMPATIBILITY,
     visibility = ["//loom/src/loom/serve:implementation"],
-    deps = [":source_service_fixture"],
+    deps = [
+        ":prefix_cache",
+        ":source_service_fixture",
+        "//loom/src/loom/runtime/device:pool",
+        "//loom/src/loom/runtime/execution:workspace",
+    ],
     alwayslink = True,
 )
 
@@ -925,6 +955,7 @@ loom_cc_library(
     deps = [
         ":epoch",
         ":heartbeat",
+        ":scheduling_quantum",
         ":session",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/service/telemetry:latency",
@@ -1015,6 +1046,7 @@ loom_cc_library(
         ":consumer",
         ":media_projector",
         ":model",
+        ":prefix_cache",
         ":sequence",
         "//loom/src/loom/runtime/host:clock",
         "//loom/src/loom/service:inspection",
@@ -1378,6 +1410,7 @@ loom_cc_library(
         ":pending_request",
         ":prefix_cache",
         ":reconfiguration",
+        ":scheduling_quantum",
         ":sequence",
         ":session",
         ":session_cache",

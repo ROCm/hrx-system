@@ -10,6 +10,7 @@
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/service/text/epoch.h"
 #include "loom/serve/service/text/heartbeat.h"
+#include "loom/serve/service/text/scheduling_quantum.h"
 #include "loom/serve/service/text/session.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/record.h"
@@ -97,6 +98,8 @@ void loom_serve_text_telemetry_epoch(
     loom_serve_text_heartbeat_t* heartbeat,
     loom_service_text_schedule_mode_t schedule_mode,
     loom_service_text_packing_mode_t packing_mode,
+    iree_duration_t scheduling_quantum_target,
+    const loom_serve_text_scheduling_quantum_publication_t* publication,
     const loom_serve_text_epoch_t* cohort,
     loom_serve_text_session_t* const* sessions, iree_time_t completed);
 

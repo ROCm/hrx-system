@@ -52,6 +52,11 @@ void loom_service_execution_reconfiguration_set_observer(
     loom_runtime_wake_callback_t observer);
 bool loom_service_execution_reconfiguration_pending(
     const loom_service_execution_reconfiguration_t* reconfiguration);
+// Process-lifetime identity of the execution used by subsequent invocations.
+// Zero denotes an absent reconfiguration capability. A queued or failed
+// selection leaves the previously selected identity unchanged.
+loom_runtime_variant_id_t loom_service_execution_reconfiguration_selected(
+    const loom_service_execution_reconfiguration_t* reconfiguration);
 
 // Admits at most one queued compilation and collects completed results
 // independently of inference. Selects only when the service declares

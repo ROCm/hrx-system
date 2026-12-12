@@ -59,9 +59,49 @@ loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find(
   return selected;
 }
 
+static uint64_t loom_serve_text_prefix_cache_next_serial(
+    loom_serve_text_prefix_cache_t* cache) {
+  ++cache->serial;
+  if (!cache->serial) {
+    ++cache->serial;
+  }
+  return cache->serial;
+}
+
 void loom_serve_text_prefix_cache_touch(loom_serve_text_prefix_cache_t* cache,
                                         loom_serve_text_prefix_entry_t* entry) {
-  entry->serial = ++cache->serial;
+  entry->serial = loom_serve_text_prefix_cache_next_serial(cache);
+}
+
+static loom_serve_text_prefix_reference_t loom_serve_text_prefix_reference(
+    const loom_serve_text_prefix_entry_t* entry) {
+  return entry ? (loom_serve_text_prefix_reference_t){
+                     .entry = entry,
+                     .incarnation = entry->incarnation,
+                     .serial = entry->serial,
+                 }
+               : (loom_serve_text_prefix_reference_t){0};
+}
+
+void loom_serve_text_prefix_request_initialize(
+    const loom_serve_text_prefix_entry_t* restored_entry,
+    loom_serve_text_prefix_request_t* out_request) {
+  *out_request = (loom_serve_text_prefix_request_t){
+      .restored = loom_serve_text_prefix_reference(restored_entry)};
+}
+
+static bool loom_serve_text_prefix_reference_matches(
+    const loom_serve_text_prefix_reference_t* reference,
+    const loom_serve_text_prefix_entry_t* entry) {
+  return reference->entry == entry && entry && entry->state &&
+         reference->incarnation == entry->incarnation;
+}
+
+static bool loom_serve_text_prefix_reference_unchanged(
+    const loom_serve_text_prefix_reference_t* reference,
+    const loom_serve_text_prefix_entry_t* entry) {
+  return loom_serve_text_prefix_reference_matches(reference, entry) &&
+         reference->serial == entry->serial;
 }
 
 void loom_serve_text_prefix_cache_release(
@@ -122,30 +162,32 @@ bool loom_serve_text_prefix_cache_evict(
 iree_status_t loom_serve_text_prefix_cache_submit(
     loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
     loom_serve_text_row_t* row, iree_host_size_t count, const int32_t* tokens,
-    iree_host_size_t restored_prefix_count, iree_host_size_t extension_start,
+    iree_host_size_t capture_start, iree_host_size_t extension_start,
+    loom_serve_text_prefix_request_t* request,
     const loom_serve_text_prefix_entry_t* protected_entry, bool* out_evicted,
     loom_runtime_execution_frontier_t* out_frontier) {
   *out_evicted = false;
   *out_frontier = (loom_runtime_execution_frontier_t){0};
+  if (count < capture_start) {
+    return iree_ok_status();
+  }
+  // A successfully captured frontier keeps the request on the semantic late
+  // threshold even if ordinary cache pressure evicts that endpoint meanwhile.
+  // This avoids turning every smaller physical cut into a new LRU capture.
+  if (request->created.entry && count < extension_start) {
+    return iree_ok_status();
+  }
   // Include equality when checking ancestors; admission itself is strict.
   loom_serve_text_prefix_entry_t* ancestor =
       loom_serve_text_prefix_cache_find(cache, chat, count + 1, tokens);
-  // A full cache advances only when the branch retains a shallower checkpoint.
+  // A restored descendant advances only while a shallower checkpoint remains.
   const loom_serve_text_prefix_entry_t* predecessor = NULL;
   if (ancestor && cache->count == cache->capacity) {
     predecessor =
         loom_serve_text_prefix_cache_find(cache, chat, ancestor->count, tokens);
   }
-  // A request that actually restored a sole shared ancestor may spend another
-  // record on its late frontier. A cold request cannot consume two full-table
-  // records merely because its first natural frontier was captured in flight.
-  const bool follows_restored_ancestor =
-      ancestor && !predecessor && cache->count == cache->capacity &&
-      ancestor->count == restored_prefix_count;
   if (ancestor &&
-      ((cache->count == cache->capacity && !predecessor &&
-        !follows_restored_ancestor) ||
-       count < extension_start || ancestor->count >= extension_start)) {
+      (count < extension_start || ancestor->count >= extension_start)) {
     return iree_ok_status();
   }
   loom_serve_text_prefix_entry_t* entry = NULL;
@@ -155,20 +197,31 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     }
   }
   if (!entry) {
-    if (predecessor) {
-      // Advance the deepest frontier while preserving an earlier checkpoint
-      // for shorter requests and sibling branches.
+    const bool created = ancestor && loom_serve_text_prefix_reference_unchanged(
+                                         &request->created, ancestor);
+    const bool restored = ancestor && loom_serve_text_prefix_reference_matches(
+                                          &request->restored, ancestor);
+    const bool unchanged_restored =
+        restored && loom_serve_text_prefix_reference_unchanged(
+                        &request->restored, ancestor);
+    if (created || (predecessor && unchanged_restored)) {
+      // Advance only the exact unchanged request-associated frontier. A
+      // restored descendant additionally leaves its predecessor in place.
       if (!loom_serve_text_prefix_cache_eligible(ancestor, protected_entry)) {
         return iree_ok_status();
       }
       entry = ancestor;
-    } else if (ancestor) {
+    } else if (restored && !predecessor) {
       // Preserve the shared root this request restored and let its late
       // frontier replace the least recently used independent branch.
       entry =
           loom_serve_text_prefix_cache_oldest(cache, protected_entry, ancestor);
-    } else {
+    } else if (!ancestor) {
       entry = loom_serve_text_prefix_cache_oldest(cache, protected_entry, NULL);
+    } else {
+      // Matching tokens do not establish cache-entry ownership. The ancestor
+      // was shared, replaced, or appeared after this request was admitted.
+      return iree_ok_status();
     }
   }
   if (!entry) {
@@ -192,11 +245,13 @@ iree_status_t loom_serve_text_prefix_cache_submit(
   }
   status = loom_serve_text_row_submit_pin(row, &entry->state, out_frontier);
   if (iree_status_is_ok(status) && entry->state) {
+    entry->incarnation = loom_serve_text_prefix_cache_next_serial(cache);
     entry->tokens = copy;
     entry->count = count;
     entry->media = media;
-    loom_serve_text_prefix_cache_touch(cache, entry);
+    entry->serial = entry->incarnation;
     ++cache->count;
+    request->created = loom_serve_text_prefix_reference(entry);
   } else {
     iree_allocator_free(cache->host_allocator, copy);
     loom_serve_text_chat_media_identity_deinitialize(&media);
