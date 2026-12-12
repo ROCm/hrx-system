@@ -279,9 +279,8 @@ static bool loom_aie4_select_copy(loom_aie4_pipeline_t* pipeline,
                               action)) {
     return false;
   }
-  // Compare only the live group. Its size is bounded by the number of
-  // distinct native selectors in a single issue window.
-  if (pipeline->count - pipeline->first_transfer == LOOM_AIE4_DMA_SLOT_COUNT) {
+  // Only compare transfers that can share a single shim issue window.
+  if (pipeline->count - pipeline->first_transfer == LOOM_AIE4_TRANSFER_LIMIT) {
     pipeline->first_transfer = pipeline->count;
   }
   for (iree_host_size_t i = pipeline->first_transfer; i < pipeline->count;
@@ -493,14 +492,12 @@ static bool loom_aie4_stream_group_fits(const loom_aie4_pipeline_t* pipeline,
       &loom_xdna_array_tile_facts(pipeline->family,
                                   (loom_xdna_tile_coordinate_t){column, 0})
            ->dma;
-  uint32_t total = 0;
   uint32_t engines[2] = {0};
   for (iree_host_size_t i = first; i < pipeline->count; ++i) {
     const loom_aie4_action_t* run = &pipeline->actions[i];
     for (const loom_aie4_stream_t* stream =
              pipeline->workers[run->ordinal].streams;
          stream; stream = stream->next) {
-      ++total;
       if (run->tile.column == column) {
         ++engines[!loom_aie4_ingress(stream)];
       }
@@ -517,8 +514,7 @@ static bool loom_aie4_stream_group_fits(const loom_aie4_pipeline_t* pipeline,
       }
     }
   }
-  return total <= LOOM_AIE4_DMA_SLOT_COUNT &&
-         engines[0] <= shim->channel_counts[0] &&
+  return engines[0] <= shim->channel_counts[0] &&
          engines[1] <= shim->channel_counts[1];
 }
 
@@ -1141,7 +1137,7 @@ static iree_status_t loom_aie4_worker(
       &realization->instances[worker_index].channels;
   const loom_channel_plan_t* plan = &instance->plan;
   const loom_aie4_progress_t* worker = &pipeline->workers[worker_index];
-  loom_aie4_endpoint_t endpoints[LOOM_AIE4_DMA_SLOT_COUNT];
+  loom_aie4_endpoint_t endpoints[LOOM_AIE4_CORE_STREAM_LIMIT];
   loom_aie4_bindings_t bindings = {.pipeline = pipeline,
                                    .source = realization,
                                    .worker_index = worker_index,
@@ -1198,7 +1194,7 @@ static iree_status_t loom_aie4_worker(
           !loom_module_value_has_uses(rewriter->module, payload);
     }
   }
-  loom_value_id_t initial_state[LOOM_AIE4_DMA_SLOT_COUNT];
+  loom_value_id_t initial_state[LOOM_AIE4_CORE_STREAM_LIMIT];
   iree_host_size_t state_count = 0;
   if (worker->streams) {
     IREE_RETURN_IF_ERROR(loom_aie4_bind_streams(&bindings, rewriter, worker,

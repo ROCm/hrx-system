@@ -217,7 +217,8 @@ static const loom_xdna_tile_facts_t kTiles[] = {
      .first_row = 0,
      .row_count = 1,
      .dma = {.stream_port = LOOM_XDNA_STREAM_PORT_DMA,
-             .channel_counts = {4, 2},
+             .channel_counts = {LOOM_AIE4_SHIM_SENDERS,
+                                LOOM_AIE4_SHIM_RECEIVERS},
              .channels = {kChannels + 0, kChannels + 4},
              .address_maximum = UINT64_C(1) << 57,
              .address_alignment = 4,
@@ -258,7 +259,8 @@ static const loom_xdna_tile_facts_t kTiles[] = {
                 .program_capacity = 32 * 1024,
                 .program_configuration_offset = 0x80000},
      .dma = {.stream_port = LOOM_XDNA_STREAM_PORT_DMA,
-             .channel_counts = {1, 2},
+             .channel_counts = {LOOM_AIE4_CORE_SENDERS,
+                                LOOM_AIE4_CORE_RECEIVERS},
              .channels = {kChannels + 24, kChannels + 25},
              .address_maximum = AIE4_LOCAL_CAPACITY,
              .address_alignment = 4,
@@ -294,6 +296,9 @@ static const loom_xdna_tile_facts_t kTiles[] = {
 const loom_xdna_array_family_t loom_aie4_partitions[] = {
     LOOM_AIE4_PARTITIONS(LOOM_AIE4_LAYOUT)};
 #undef LOOM_AIE4_LAYOUT
+
+static_assert(IREE_ARRAYSIZE(loom_aie4_partitions) == LOOM_AIE4_COLUMN_LIMIT,
+              "DMA windows must cover the widest partition");
 
 loom_aie4_switch_port_t loom_aie4_switch_port(
     const loom_xdna_stream_port_range_t* range, uint8_t channel) {
