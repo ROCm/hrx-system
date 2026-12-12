@@ -29,6 +29,7 @@ from loom.target.arch.amd.xdna.aie.descriptor import (
 from loom.target.arch.amd.xdna.aie.machine import (
     MachineOperandKind,
     aggregate_register_units,
+    has_property,
     storage_unit_count,
 )
 from loom.target.arch.amd.xdna.aie4.core_encoding_data import CORE_ENCODING_TABLE
@@ -166,6 +167,13 @@ def _locks() -> Iterator[Operation]:
                 )
 
 
+_SCALAR_TRANSFERS = (
+    (8, "LDA_u8", "ST_s8"),
+    (16, "LDA_u16", "ST_s16"),
+    (32, "LDA_dms_lda_scalar_ld", "ST_dms_sts_scalar_st"),
+)
+
+
 _VECTOR_TRANSFERS = (
     (128, "VLDB_128", "VST_128_st"),
     (256, "VLDB_dmw_ldb", "VST_dmw_sts_w_st"),
@@ -222,11 +230,7 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
                 address,
                 access_bits=bits,
             )
-            for bits, load in (
-                (8, "LDA_u8"),
-                (16, "LDA_u16"),
-                (32, "LDA_dms_lda_scalar_ld"),
-            )
+            for bits, load, _ in _SCALAR_TRANSFERS
         ),
         *(
             Operation(
@@ -236,11 +240,7 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
                 (Register("src", "r"), *address),
                 access_bits=bits,
             )
-            for bits, store in (
-                (8, "ST_s8"),
-                (16, "ST_s16"),
-                (32, "ST_dms_sts_scalar_st"),
-            )
+            for bits, _, store in _SCALAR_TRANSFERS
         ),
         *vectors,
         Operation(
@@ -263,6 +263,26 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
     )
 
 
+def _cursor_transfers() -> Iterator[Operation]:
+    pointer = Register("ptr", "p")
+    advanced = Register("ptr_out", "p")
+    for bits, load, store in _SCALAR_TRANSFERS:
+        yield Operation(
+            f"load.r.{bits}.post",
+            f"{load}_pstm_nrm_imm",
+            (Register("dst", "r"), advanced),
+            (pointer,),
+            access_bits=bits,
+        )
+        yield Operation(
+            f"store.r.{bits}.post",
+            f"{store}_pstm_nrm_imm",
+            (advanced,),
+            (Register("src", "r"), pointer),
+            access_bits=bits,
+        )
+
+
 _MMAC = "MMAC_i_mmac_i_X_Z_mDM_imm"
 _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
@@ -277,11 +297,17 @@ _OPERATIONS = (
         (Register("dst", "dj"),),
         (Register("src", "r"),),
     ),
+    Operation(
+        "mov.r.p",
+        "MOV_alu_mv_mv_mv_scl",
+        (Register("dst", "r"),),
+        (Register("src", "p"),),
+    ),
     *(
         Operation(
             f"add.{bank}", "ADDM_NC_mv_add_rr", (Register("dst", bank),), _R_SOURCES
         )
-        for bank in ("r", "dj")
+        for bank in ("r", "dj", "p")
     ),
     Operation(
         "mov.dividend",
@@ -381,6 +407,16 @@ _OPERATIONS = (
     Operation("mov.dj", "MOVXM_lng_cg", (Register("dst", "dj"),)),
     *_transfers(register_offset=False),
     *_transfers(register_offset=True),
+    *_cursor_transfers(),
+    *(
+        Operation(
+            f"vpush.hi.{bits}",
+            f"VPUSH_hi_{bits}",
+            (Register("d", "x"),),
+            (Register("s2", "r"), Register("s1", "x")),
+        )
+        for bits, _, _ in _SCALAR_TRANSFERS
+    ),
     Operation(
         "vmov.y.low",
         "VMOV_alu_mv_mv_mv_512_mv_512_x_x",
@@ -758,7 +794,9 @@ def _descriptors():
         if bool(timing.memory) != bool(op.access_bits):
             raise ValueError(f"{op.form} has an inconsistent memory footprint")
         if timing.memory:
-            load = bool(op.results)
+            # Cursor updates are register writes on both loads and stores.
+            # Subword stores also read SRAM internally to preserve other bytes.
+            load = not has_property(_FORMS[op.form], "mayStore")
             prefix = "ld" if load else "st"
             event = f"{prefix}{timing.memory.first_cycle}_{timing.memory.last_cycle}"
             events[event] = timing.memory
