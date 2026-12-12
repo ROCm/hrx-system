@@ -1471,6 +1471,38 @@ iree_status_t loom_scalar_truncf_canonicalize(loom_op_t* op,
 // Bitwise
 //===----------------------------------------------------------------------===//
 
+static loom_value_id_t loom_scalar_xori_mask(const loom_rewriter_t* rewriter,
+                                             loom_value_id_t value,
+                                             loom_value_id_t input) {
+  const loom_op_t* producer = loom_rewriter_value_defining_op(rewriter, value);
+  if (!producer || !loom_scalar_xori_isa(producer)) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  const loom_value_id_t lhs = loom_scalar_xori_lhs(producer);
+  const loom_value_id_t rhs = loom_scalar_xori_rhs(producer);
+  if (loom_rewriter_values_equal(rewriter, lhs, input)) {
+    return rhs;
+  }
+  return loom_rewriter_values_equal(rewriter, rhs, input)
+             ? lhs
+             : LOOM_VALUE_ID_INVALID;
+}
+
+loom_value_id_t loom_scalar_xori_complement_mask(
+    const loom_rewriter_t* rewriter, loom_value_id_t value,
+    loom_value_id_t input) {
+  const loom_value_id_t mask = loom_scalar_xori_mask(rewriter, value, input);
+  int64_t bits = 0;
+  if (mask == LOOM_VALUE_ID_INVALID ||
+      !loom_value_facts_as_exact_i64(loom_rewriter_value_facts(rewriter, mask),
+                                     &bits) ||
+      !loom_scalar_integer_value_is_all_ones(
+          loom_module_value_type(rewriter->module, mask), bits)) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  return mask;
+}
+
 static bool loom_scalar_match_xori_with_exact_operand(
     loom_rewriter_t* rewriter, loom_value_id_t value, int32_t bit_count,
     loom_value_id_t* out_input, loom_value_id_t* out_constant,
@@ -1584,6 +1616,10 @@ iree_status_t loom_scalar_andi_canonicalize(loom_op_t* op,
     return loom_scalar_push_andi_through_constant_xori(
         op, rewriter, input, xor_constant, xor_constant_bits, lhs, mask_bits);
   }
+  if (loom_scalar_complement_mask(rewriter, lhs, rhs) !=
+      LOOM_VALUE_ID_INVALID) {
+    return loom_scalar_replace_single_result_with_i64_constant(op, rewriter, 0);
+  }
   return iree_ok_status();
 }
 
@@ -1611,6 +1647,10 @@ iree_status_t loom_scalar_ori_canonicalize(loom_op_t* op,
       loom_scalar_integer_value_is_all_ones(type, rhs_value)) {
     return loom_scalar_replace_single_result_with_value(op, rewriter, rhs);
   }
+  const loom_value_id_t mask = loom_scalar_complement_mask(rewriter, lhs, rhs);
+  if (mask != LOOM_VALUE_ID_INVALID) {
+    return loom_scalar_replace_single_result_with_value(op, rewriter, mask);
+  }
   return iree_ok_status();
 }
 
@@ -1628,31 +1668,12 @@ iree_status_t loom_scalar_xori_canonicalize(loom_op_t* op,
     return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
   }
 
-  loom_op_t* lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
-  if (lhs_def && loom_scalar_xori_isa(lhs_def)) {
-    if (loom_rewriter_values_equal(rewriter, loom_scalar_xori_lhs(lhs_def),
-                                   rhs)) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, loom_scalar_xori_rhs(lhs_def));
-    }
-    if (loom_rewriter_values_equal(rewriter, loom_scalar_xori_rhs(lhs_def),
-                                   rhs)) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, loom_scalar_xori_lhs(lhs_def));
-    }
+  loom_value_id_t mask = loom_scalar_xori_mask(rewriter, lhs, rhs);
+  if (mask == LOOM_VALUE_ID_INVALID) {
+    mask = loom_scalar_xori_mask(rewriter, rhs, lhs);
   }
-  loom_op_t* rhs_def = loom_rewriter_value_defining_op(rewriter, rhs);
-  if (rhs_def && loom_scalar_xori_isa(rhs_def)) {
-    if (loom_rewriter_values_equal(rewriter, loom_scalar_xori_lhs(rhs_def),
-                                   lhs)) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, loom_scalar_xori_rhs(rhs_def));
-    }
-    if (loom_rewriter_values_equal(rewriter, loom_scalar_xori_rhs(rhs_def),
-                                   lhs)) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, loom_scalar_xori_lhs(rhs_def));
-    }
+  if (mask != LOOM_VALUE_ID_INVALID) {
+    return loom_scalar_replace_single_result_with_value(op, rewriter, mask);
   }
   return iree_ok_status();
 }

@@ -24,6 +24,62 @@ func.def @bitwise_identities(%x: i32) -> (i32, i32, i32, i32, i32, i32, i32, i32
 
 // ====
 
+// A predicate and its complement decide both guards even when the
+// complement also has an independent user.
+func.def @complementary_predicates(%value: i1) -> (i1, i1, i1) {
+  %set = scalar.constant true : i1
+  %inverse = scalar.xori %value, %set : i1
+  %never = scalar.andi %value, %inverse : i1
+  %always = scalar.ori %inverse, %value : i1
+  func.return %never, %always, %inverse : i1, i1, i1
+}
+
+// ----
+func.def @complementary_predicates(%value: i1) -> (i1, i1, i1) {
+  %set = scalar.constant true : i1
+  %inverse = scalar.xori %value, %set : i1
+  %never = scalar.constant false : i1
+  func.return %never, %set, %inverse : i1, i1, i1
+}
+
+// ====
+
+// The mask may come first and the shared operand may carry a refinement.
+func.def @complementary_integers(%value: i64) -> (i64, i64, i64) {
+  %mask = scalar.constant -1 : i64
+  %alias = scalar.assume %value [ne(%value, 0)] : i64
+  %inverse = scalar.xori %mask, %alias : i64
+  %clear = scalar.andi %inverse, %value : i64
+  %set = scalar.ori %value, %inverse : i64
+  func.return %clear, %set, %alias : i64, i64, i64
+}
+
+// ----
+func.def @complementary_integers(%value: i64) -> (i64, i64, i64) {
+  %mask = scalar.constant -1 : i64
+  %alias = scalar.assume %value [ne(%value, 0)] : i64
+  %clear = scalar.constant 0 : i64
+  func.return %clear, %mask, %alias : i64, i64, i64
+}
+
+// ====
+
+// A nonzero mask need not be a full-width complement. A runtime mask
+// and an inversion of a different value are independent as well.
+func.def @independent_bits(%value: i8, %other: i8, %mask: i8) -> (i8, i8, i8) {
+  %low_bit = scalar.constant 1 : i8
+  %all_bits = scalar.constant -1 : i8
+  %partial = scalar.xori %value, %low_bit : i8
+  %dynamic = scalar.xori %mask, %value : i8
+  %unrelated = scalar.xori %other, %all_bits : i8
+  %low = scalar.andi %value, %partial : i8
+  %high = scalar.ori %dynamic, %value : i8
+  %mixed = scalar.andi %unrelated, %value : i8
+  func.return %low, %high, %mixed : i8, i8, i8
+}
+
+// ====
+
 func.def @andi_low_bit_mask_identity_from_facts(%x: i8) -> (i32, i32) {
   %wide = scalar.extui %x : i8 to i32
   %byte_mask = scalar.constant 255 : i32

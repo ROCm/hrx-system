@@ -17,6 +17,7 @@
 #include "loom/ops/elementwise_fold.h"
 #include "loom/ops/index/carrier.h"
 #include "loom/ops/op_defs.h"
+#include "loom/ops/scalar/canonicalize.h"
 #include "loom/ops/scalar/compare.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -322,29 +323,6 @@ iree_status_t loom_scf_select_combine_integer_extremum(
   return iree_ok_status();
 }
 
-static bool loom_scf_is_boolean_complement(loom_rewriter_t* rewriter,
-                                           loom_value_id_t value,
-                                           loom_value_id_t other) {
-  const loom_op_t* producer = loom_rewriter_value_defining_op(rewriter, value);
-  if (!producer || !loom_scalar_xori_isa(producer)) {
-    return false;
-  }
-  const loom_value_id_t lhs = loom_scalar_xori_lhs(producer);
-  const loom_value_id_t rhs = loom_scalar_xori_rhs(producer);
-  loom_value_id_t complement = LOOM_VALUE_ID_INVALID;
-  if (loom_rewriter_values_equal(rewriter, lhs, other)) {
-    complement = rhs;
-  } else if (loom_rewriter_values_equal(rewriter, rhs, other)) {
-    complement = lhs;
-  } else {
-    return false;
-  }
-  bool is_true = false;
-  return loom_value_facts_as_exact_bool(
-             loom_rewriter_value_facts(rewriter, complement), &is_true) &&
-         is_true;
-}
-
 static iree_status_t loom_scf_select_replace_with_xori(
     loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t false_value) {
   loom_builder_set_before(&rewriter->builder, op);
@@ -399,8 +377,8 @@ static iree_status_t loom_scf_select_extended_inversion(
       loom_op_const_operands(true_extension)[0];
   const loom_value_id_t false_predicate =
       loom_op_const_operands(false_extension)[0];
-  if (!loom_scf_is_boolean_complement(rewriter, true_predicate,
-                                      false_predicate)) {
+  if (loom_scalar_xori_complement_mask(
+          rewriter, true_predicate, false_predicate) == LOOM_VALUE_ID_INVALID) {
     return iree_ok_status();
   }
 
@@ -466,8 +444,8 @@ iree_status_t loom_scf_select_canonicalize(loom_op_t* op,
     // Selecting between a Boolean and its complement conditionally flips the
     // false arm. Both arms observe the same value, so XOR preserves
     // definedness.
-    if (loom_scf_is_boolean_complement(rewriter, true_value, false_value) ||
-        loom_scf_is_boolean_complement(rewriter, false_value, true_value)) {
+    if (loom_scalar_complement_mask(rewriter, true_value, false_value) !=
+        LOOM_VALUE_ID_INVALID) {
       return loom_scf_select_replace_with_xori(op, rewriter, false_value);
     }
     return iree_ok_status();
