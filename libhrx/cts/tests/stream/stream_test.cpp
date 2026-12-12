@@ -16,7 +16,8 @@ struct StreamGraphResources {
     const bool supports_acquisition =
         family.maximum_queue_count > family.provisioned_queue_count;
     if (supports_acquisition) {
-      REQUIRE_OK(hrx().queue_acquire(device, family_ordinal, nullptr, &queue));
+      REQUIRE_OK(AcquireQueueWaitingForRetirement(device, family_ordinal,
+                                                  nullptr, &queue));
     } else {
       queue = hrx().device_get_queue(device, family_ordinal, 0);
     }

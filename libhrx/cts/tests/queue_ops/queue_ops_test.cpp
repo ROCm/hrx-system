@@ -87,7 +87,8 @@ TEST_CASE_METHOD(HrxTestFixture,
       .execution_resources = {ordinals.size(), ordinals.data()},
   };
   QueueTransferResources resources;
-  REQUIRE_OK(hrx().queue_acquire(device_, family, &params, &resources.queue));
+  REQUIRE_OK(AcquireQueueWaitingForRetirement(device_, family, &params,
+                                              &resources.queue));
   hrx_queue_params_t achieved;
   REQUIRE_OK(hrx().queue_query_params(resources.queue, &achieved));
   REQUIRE(achieved.priority == params.priority);
@@ -109,7 +110,8 @@ TEST_CASE_METHOD(HrxTestFixture,
     SKIP("Queue family does not support dynamic acquisition");
   }
   QueueTransferResources resources;
-  REQUIRE_OK(hrx().queue_acquire(device_, family, nullptr, &resources.queue));
+  REQUIRE_OK(AcquireQueueWaitingForRetirement(device_, family, nullptr,
+                                              &resources.queue));
   REQUIRE(resources.queue != transfer_queue_);
   REQUIRE(hrx().queue_get_device(resources.queue) == device_);
   REQUIRE(hrx().queue_get_family_ordinal(resources.queue) == family);

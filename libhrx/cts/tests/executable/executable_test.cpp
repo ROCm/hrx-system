@@ -113,7 +113,8 @@ class GraphVisibilityTest : public HrxTestFixture {
       SKIP("compute queue family does not support acquiring another queue");
     }
     hrx_queue_t queue = nullptr;
-    REQUIRE_OK(hrx().queue_acquire(device_, family_ordinal, nullptr, &queue));
+    REQUIRE_OK(AcquireQueueWaitingForRetirement(device_, family_ordinal,
+                                                nullptr, &queue));
     hrx_status_t status = hrx().stream_create(queue, 0, &other_stream_);
     hrx().queue_release(queue);
     REQUIRE_OK(status);
@@ -551,8 +552,8 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
         .features = HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH,
     };
     hrx_queue_t cooperative_queue = nullptr;
-    REQUIRE_OK(hrx().queue_acquire(device_, dispatch_family,
-                                   &cooperative_params, &cooperative_queue));
+    REQUIRE_OK(AcquireQueueWaitingForRetirement(
+        device_, dispatch_family, &cooperative_params, &cooperative_queue));
     hrx_queue_params_t acquired_params = {};
     REQUIRE_OK(hrx().queue_query_params(cooperative_queue, &acquired_params));
     REQUIRE(acquired_params.features == HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH);
