@@ -1585,19 +1585,8 @@ iree_status_t loom_value_fact_table_widen_for_type(
     // Classifications have finite height. Retained intervals do not: a loop
     // can expand one endpoint on every visit. Keep a stable interval, but
     // forget changing bounds after the two precise feedback rounds above.
-    const loom_scalar_type_t scalar_type = loom_type_element_type(type);
-    double previous_lo = 0.0;
-    double previous_hi = 0.0;
-    double next_lo = 0.0;
-    double next_hi = 0.0;
-    const bool previous_has_range = loom_value_facts_as_float_range(
-        scalar_type, previous, &previous_lo, &previous_hi);
-    const bool next_has_range =
-        loom_value_facts_as_float_range(scalar_type, next, &next_lo, &next_hi);
-    if ((previous_has_range || next_has_range) &&
-        (previous_has_range != next_has_range ||
-         previous.range_lo != next.range_lo ||
-         previous.range_hi != next.range_hi)) {
+    if (previous.range_lo != next.range_lo ||
+        previous.range_hi != next.range_hi) {
       loom_value_facts_drop_float_range(out_facts);
     }
   } else {

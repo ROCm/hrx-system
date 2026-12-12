@@ -67,7 +67,7 @@ static iree_status_t loom_power_first_root(
       vector ? LOOM_OP_VECTOR_ABSF : LOOM_OP_SCALAR_ABSF;
   double lower = 0.0, upper = 0.0;
   const bool bounded = loom_value_facts_as_float_range(
-      loom_type_element_type(type), facts, &lower, &upper);
+      loom_type_element_type(type), &facts, &lower, &upper);
   const bool positive =
       loom_value_facts_is_positive(facts) || (bounded && lower > 0.0);
   const bool sign_clear = positive || loom_value_facts_float_sign_clear(facts);

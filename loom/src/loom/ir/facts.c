@@ -6,8 +6,6 @@
 
 #include "loom/ir/facts.h"
 
-#include <string.h>
-
 #include "iree/base/internal/math.h"
 
 // Float type ordinals 8 through 13 are encoded in fact flag bits 14 through
@@ -60,9 +58,9 @@ loom_value_facts_t loom_value_facts_narrow(loom_scalar_type_t scalar_type,
                                            loom_value_facts_t next) {
   loom_value_facts_t result;
   if (loom_value_facts_is_float(previous) || loom_value_facts_is_float(next)) {
-    const bool has_interval =
-        previous.range_lo != INT64_MIN || previous.range_hi != INT64_MAX;
-    result = has_interval && !loom_value_facts_is_exact(next) ? previous : next;
+    const bool keep_interval = loom_value_facts_has_float_endpoints(previous) &&
+                               !loom_value_facts_is_exact(next);
+    result = keep_interval ? previous : next;
     result.flags |=
         (previous.flags | next.flags) & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
     if (loom_value_facts_float_sign_clear(previous) ||
@@ -168,16 +166,11 @@ void loom_value_facts_propagate_ternary_distribution(loom_value_facts_t a,
   }
 }
 
-static bool loom_value_facts_decode_finite_float_range(loom_value_facts_t facts,
-                                                       double* out_lo,
-                                                       double* out_hi) {
-  if (!loom_value_facts_is_float(facts) || !loom_value_facts_is_finite(facts) ||
-      (facts.range_lo == INT64_MIN && facts.range_hi == INT64_MAX)) {
-    return false;
-  }
-  memcpy(out_lo, &facts.range_lo, sizeof(*out_lo));
-  memcpy(out_hi, &facts.range_hi, sizeof(*out_hi));
-  return true;
+// Finite binary64 endpoints order by magnitude within each sign, reversed for
+// negatives. Ordering the encodings keeps -0 below +0 and distinguishes
+// subnormals regardless of the host's floating-point mode.
+static bool loom_float_endpoint_less(int64_t lhs, int64_t rhs) {
+  return lhs < 0 && rhs < 0 ? lhs > rhs : lhs < rhs;
 }
 
 void loom_value_facts_meet_float(const loom_value_facts_t* a,
@@ -196,16 +189,15 @@ void loom_value_facts_meet_float(const loom_value_facts_t* a,
                    LOOM_VALUE_FACT_NOT_SUBNORMAL |
                    LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK));
 
-    double lhs_lo = 0.0;
-    double lhs_hi = 0.0;
-    double rhs_lo = 0.0;
-    double rhs_hi = 0.0;
-    if (loom_value_facts_decode_finite_float_range(lhs, &lhs_lo, &lhs_hi) &&
-        loom_value_facts_decode_finite_float_range(rhs, &rhs_lo, &rhs_hi)) {
-      const double range_lo = lhs_lo < rhs_lo ? lhs_lo : rhs_lo;
-      const double range_hi = lhs_hi > rhs_hi ? lhs_hi : rhs_hi;
-      memcpy(&out->range_lo, &range_lo, sizeof(range_lo));
-      memcpy(&out->range_hi, &range_hi, sizeof(range_hi));
+    if (loom_value_facts_is_finite(*out) &&
+        loom_value_facts_has_float_endpoints(lhs) &&
+        loom_value_facts_has_float_endpoints(rhs)) {
+      out->range_lo = loom_float_endpoint_less(lhs.range_lo, rhs.range_lo)
+                          ? lhs.range_lo
+                          : rhs.range_lo;
+      out->range_hi = loom_float_endpoint_less(lhs.range_hi, rhs.range_hi)
+                          ? rhs.range_hi
+                          : lhs.range_hi;
     }
     if (loom_value_facts_is_exact(lhs) && loom_value_facts_is_exact(rhs) &&
         lhs.range_lo == rhs.range_lo && lhs.range_hi == rhs.range_hi) {

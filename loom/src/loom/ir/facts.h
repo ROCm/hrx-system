@@ -483,6 +483,12 @@ static inline bool loom_value_facts_is_float(loom_value_facts_t facts) {
   return (facts.flags & LOOM_VALUE_FACT_FLOAT) != 0;
 }
 
+// Returns whether floating facts store explicit binary64 endpoints.
+static inline bool loom_value_facts_has_float_endpoints(
+    loom_value_facts_t facts) {
+  return facts.range_lo != INT64_MIN || facts.range_hi != INT64_MAX;
+}
+
 static inline bool loom_value_facts_float_sign_clear(loom_value_facts_t facts) {
   return iree_all_bits_set(
       facts.flags, LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR);

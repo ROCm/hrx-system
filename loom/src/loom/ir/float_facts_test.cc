@@ -90,7 +90,7 @@ static void ExpectFloatRange(loom_scalar_type_t scalar_type,
                              double expected_hi) {
   double actual_lo = 0.0;
   double actual_hi = 0.0;
-  ASSERT_TRUE(loom_value_facts_as_float_range(scalar_type, facts, &actual_lo,
+  ASSERT_TRUE(loom_value_facts_as_float_range(scalar_type, &facts, &actual_lo,
                                               &actual_hi));
   EXPECT_EQ(DoubleBits(actual_lo), DoubleBits(expected_lo));
   EXPECT_EQ(DoubleBits(actual_hi), DoubleBits(expected_hi));
@@ -309,15 +309,16 @@ TEST(FloatFacts, RetainsRoundedFiniteIntervals) {
                      LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE;
   double lo = 0.0;
   double hi = 0.0;
-  EXPECT_FALSE(loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, class_only,
-                                               &lo, &hi));
+  ExpectFloatRange(LOOM_SCALAR_TYPE_F32, class_only,
+                   -std::numeric_limits<float>::max(),
+                   std::numeric_limits<float>::max());
 
   const loom_value_facts_t overflow = loom_value_facts_make_float_range(
       LOOM_SCALAR_TYPE_F16, -70000.0, 70000.0);
   EXPECT_TRUE(loom_value_facts_is_float(overflow));
   EXPECT_TRUE(loom_value_facts_is_not_nan(overflow));
   EXPECT_FALSE(loom_value_facts_is_finite(overflow));
-  EXPECT_FALSE(loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F16, overflow,
+  EXPECT_FALSE(loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F16, &overflow,
                                                &lo, &hi));
   EXPECT_TRUE(loom_value_facts_is_unknown(
       loom_value_facts_make_float_range(LOOM_SCALAR_TYPE_F32, 2.0, 1.0)));
@@ -823,30 +824,32 @@ TEST(FloatFacts, ConversionRetainsClassFactsAcrossFormatsAndPolicies) {
   struct Format {
     // Source format of the class-only facts.
     loom_scalar_type_t type;
+    // Largest finite magnitude, independently of the conversion policy.
+    double maximum;
     // Destinations that cannot overflow a finite source, including saturation.
     loom_scalar_type_set_t finite_destinations;
     // Destinations that keep a normal-or-zero source out of subnormals.
     loom_scalar_type_set_t normal_destinations;
   };
   const Format formats[] = {
-      {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_SET_FLOAT,
+      {LOOM_SCALAR_TYPE_F8E4M3, 448.0, LOOM_SCALAR_TYPE_SET_FLOAT,
        LOOM_SCALAR_TYPE_SET_FLOAT},
-      {LOOM_SCALAR_TYPE_F8E5M2, LOOM_SCALAR_TYPE_SET_FLOAT,
+      {LOOM_SCALAR_TYPE_F8E5M2, 57344.0, LOOM_SCALAR_TYPE_SET_FLOAT,
        LOOM_SCALAR_TYPE_SET_FLOAT & ~LOOM_SCALAR_TYPE_SET_F8E4M3},
-      {LOOM_SCALAR_TYPE_F16,
+      {LOOM_SCALAR_TYPE_F16, 65504.0,
        LOOM_SCALAR_TYPE_SET_FLOAT & ~LOOM_SCALAR_TYPE_SET_F8E5M2,
        LOOM_SCALAR_TYPE_SET_FLOAT & ~LOOM_SCALAR_TYPE_SET_F8E4M3},
-      {LOOM_SCALAR_TYPE_BF16,
+      {LOOM_SCALAR_TYPE_BF16, 0x1.fep127,
        LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_BF16 |
            LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
        LOOM_SCALAR_TYPE_SET_BF16 | LOOM_SCALAR_TYPE_SET_F32 |
            LOOM_SCALAR_TYPE_SET_F64},
-      {LOOM_SCALAR_TYPE_F32,
+      {LOOM_SCALAR_TYPE_F32, std::numeric_limits<float>::max(),
        LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F32 |
            LOOM_SCALAR_TYPE_SET_F64,
        LOOM_SCALAR_TYPE_SET_BF16 | LOOM_SCALAR_TYPE_SET_F32 |
            LOOM_SCALAR_TYPE_SET_F64},
-      {LOOM_SCALAR_TYPE_F64,
+      {LOOM_SCALAR_TYPE_F64, std::numeric_limits<double>::max(),
        LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F64,
        LOOM_SCALAR_TYPE_SET_F64},
   };
@@ -863,6 +866,13 @@ TEST(FloatFacts, ConversionRetainsClassFactsAcrossFormatsAndPolicies) {
   };
   for (const Format& source : formats) {
     SCOPED_TRACE(loom_scalar_type_name(source.type));
+    const loom_value_facts_t unknown = loom_value_facts_unknown();
+    loom_value_facts_t extended;
+    loom_value_facts_eval_float_conversion(source.type, LOOM_SCALAR_TYPE_F64,
+                                           {}, &unknown, &extended);
+    loom_value_facts_assume_float_class(&extended, true, true);
+    ExpectFloatRange(LOOM_SCALAR_TYPE_F64, extended, -source.maximum,
+                     source.maximum);
     for (const Format& destination : formats) {
       SCOPED_TRACE(loom_scalar_type_name(destination.type));
       for (uint32_t classification : classes) {
@@ -895,6 +905,21 @@ TEST(FloatFacts, ConversionRetainsClassFactsAcrossFormatsAndPolicies) {
             EXPECT_EQ(loom_value_facts_is_not_nan(result), not_nan);
             EXPECT_EQ(loom_value_facts_is_not_inf(result), not_inf);
             EXPECT_EQ(loom_value_facts_is_finite(result), not_nan && not_inf);
+            double lo = 0.0, hi = 0.0;
+            EXPECT_EQ(loom_value_facts_as_float_range(destination.type, &result,
+                                                      &lo, &hi),
+                      not_nan && not_inf);
+            if (not_nan && not_inf) {
+              const double input_limit =
+                  source.type == LOOM_SCALAR_TYPE_F8E4M3 ||
+                          loom_value_facts_is_not_inf(input)
+                      ? source.maximum
+                      : std::numeric_limits<double>::infinity();
+              const double limit =
+                  RoundToScalarType(destination.type, input_limit);
+              EXPECT_EQ(lo, -limit);
+              EXPECT_EQ(hi, limit);
+            }
             EXPECT_EQ(loom_value_facts_is_nan(result),
                       loom_value_facts_is_nan(input));
             EXPECT_EQ(loom_value_facts_is_inf(result),
@@ -936,7 +961,7 @@ TEST(FloatFacts, FlushedSubnormalAlternativesRetainFormatsButNotExactValues) {
     EXPECT_FALSE(loom_value_facts_is_exact(narrow));
     double range_lo = 0.0;
     double range_hi = 0.0;
-    ASSERT_TRUE(loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_BF16, narrow,
+    ASSERT_TRUE(loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_BF16, &narrow,
                                                 &range_lo, &range_hi));
     EXPECT_DOUBLE_EQ(range_lo, sign < 0.0 ? -0x1p-133 : 0.0);
     EXPECT_DOUBLE_EQ(range_hi, sign < 0.0 ? -0.0 : 0x1p-133);
@@ -959,18 +984,41 @@ TEST(FloatFacts, JoinsFiniteIntervalsAndSupportsAliasedOutput) {
   loom_value_facts_t joined = loom_value_facts_unknown();
   loom_value_facts_meet(&lhs, &class_only, &joined);
   EXPECT_TRUE(loom_value_facts_is_finite(joined));
-  double lo = 0.0;
-  double hi = 0.0;
-  EXPECT_FALSE(
-      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, joined, &lo, &hi));
+  ExpectFloatRange(LOOM_SCALAR_TYPE_F32, joined,
+                   -std::numeric_limits<float>::max(),
+                   std::numeric_limits<float>::max());
 
-  const loom_value_facts_t negative_zero =
-      loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, -0.0);
-  const loom_value_facts_t positive_zero =
-      loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 0.0);
-  loom_value_facts_meet(&negative_zero, &positive_zero, &joined);
-  EXPECT_TRUE(loom_value_facts_is_finite(joined));
-  EXPECT_FALSE(loom_value_facts_is_exact(joined));
+  const loom_value_facts_t reversed_zeros =
+      loom_value_facts_make_float_range(LOOM_SCALAR_TYPE_F32, 0.0, -0.0);
+  ExpectFloatRange(LOOM_SCALAR_TYPE_F32, reversed_zeros, -0.0, 0.0);
+  EXPECT_FALSE(loom_value_facts_is_exact(reversed_zeros));
+}
+
+TEST(FloatFacts, JoinsSignedZerosAndSubnormalsInEitherOrder) {
+  constexpr uint64_t sign_bit = UINT64_C(1) << 63;
+  constexpr uint64_t ordered[] = {
+      sign_bit | 2, sign_bit | 1, sign_bit, 0, 1, 2};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(ordered); ++i) {
+    for (size_t j = i; j < IREE_ARRAYSIZE(ordered); ++j) {
+      const double lo = DoubleFromBits(ordered[i]);
+      const double hi = DoubleFromBits(ordered[j]);
+      const loom_value_facts_t lower =
+          loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F64, lo);
+      const loom_value_facts_t upper =
+          loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F64, hi);
+      loom_value_facts_t forward, reverse;
+      const iree_fpu_state_t saved =
+          iree_fpu_state_push(IREE_FPU_STATE_FLAG_FLUSH_DENORMALS_TO_ZERO |
+                              IREE_FPU_STATE_FLAG_MASK_EXCEPTIONS);
+      loom_value_facts_meet(&lower, &upper, &forward);
+      loom_value_facts_meet(&upper, &lower, &reverse);
+      iree_fpu_state_pop(saved);
+      ExpectFloatRange(LOOM_SCALAR_TYPE_F64, forward, lo, hi);
+      ExpectFloatRange(LOOM_SCALAR_TYPE_F64, reverse, lo, hi);
+      EXPECT_EQ(loom_value_facts_is_exact(forward), i == j);
+      EXPECT_EQ(loom_value_facts_is_exact(reverse), i == j);
+    }
+  }
 }
 
 TEST(FloatFacts, IntegerToFloatRetainsDeclaredTypeDomains) {
@@ -1256,7 +1304,7 @@ TEST(FloatFacts, IntegerToFloatDropsOverflowingIntervals) {
   double lo = 0.0;
   double hi = 0.0;
   EXPECT_FALSE(
-      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F16, result, &lo, &hi));
+      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F16, &result, &lo, &hi));
 
   const loom_value_facts_t saturated = EvaluateIntegerToFloat(
       LOOM_SCALAR_TYPE_I16, LOOM_SCALAR_TYPE_F8E4M3,
@@ -1987,7 +2035,7 @@ TEST(FloatFacts, Binary64SubnormalIntervalUnderFlushToZero) {
   EXPECT_FALSE(loom_value_facts_is_not_subnormal(range));
   double lo, hi;
   ASSERT_TRUE(
-      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F64, range, &lo, &hi));
+      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F64, &range, &lo, &hi));
   EXPECT_EQ(DoubleBits(lo), 1u);
   EXPECT_EQ(DoubleBits(hi), 3u);
 }
