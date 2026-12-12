@@ -189,7 +189,8 @@ class StreamVisibilityTest : public HrxTestFixture {
       SKIP("selected family cannot acquire an independent consumer queue");
     }
     hrx_queue_t queue = nullptr;
-    REQUIRE_OK(hrx().queue_acquire(device_, ordinal, nullptr, &queue));
+    REQUIRE_OK(
+        AcquireQueueWaitingForRetirement(device_, ordinal, nullptr, &queue));
     const hrx_status_t status = hrx().stream_create(queue, 0, &streams_[1]);
     hrx().queue_release(queue);
     REQUIRE_OK(status);
