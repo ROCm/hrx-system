@@ -134,6 +134,7 @@ from loom.dsl import (
     value_duplication_op,
     value_refinement_op,
 )
+from loom.scalar_type import ScalarTypeKind
 
 # ============================================================================
 # Group and shared attrs
@@ -3648,6 +3649,7 @@ vector_cbrtf = _lanewise_unary(
 
 vector_sinf = _lanewise_unary(
     "vector.sinf",
+    source_function_types=(ScalarTypeKind.F64,),
     result_constraint=FLOAT_ELEMENT,
     doc=("Lanewise sine in radians, with the same math contract as scalar.sinf."),
     flags=_TRIG_MATH,
@@ -3660,6 +3662,7 @@ vector_sinf = _lanewise_unary(
 
 vector_cosf = _lanewise_unary(
     "vector.cosf",
+    source_function_types=(ScalarTypeKind.F64,),
     result_constraint=FLOAT_ELEMENT,
     doc=("Lanewise cosine in radians, with the same math contract as scalar.cosf."),
     flags=_TRIG_MATH,

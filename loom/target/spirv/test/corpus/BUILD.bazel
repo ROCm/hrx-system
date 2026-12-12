@@ -108,6 +108,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/float/trigonometry_f8e4m3.loom",
     "numeric/float/trigonometry_f8e5m2.loom",
     "numeric/float/trigonometry_f32.loom",
+    "numeric/float/trigonometry_f64.loom",
     "numeric/integer/bit_count.loom",
     "numeric/integer/constant_division.loom",
     "numeric/integer/arithmetic.loom",
@@ -551,6 +552,8 @@ _SPIRV_EXECUTION_XFAILS = {
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_values": "EXPECT/002",
     "numeric/float/scalar_f32.loom:@scalar_f32_values": "LOWERING/036",
     "numeric/float/trigonometry.loom:@ordinary_trigonometry": "LOWERING/036",
+    "numeric/float/trigonometry_f64.loom:@radian_pair_f64_values": "LOWERING/036",
+    "numeric/float/trigonometry_f64.loom:@radian_pair_f64_vector_values": "LOWERING/036",
     "numeric/matrix/nvfp4.loom:@nvfp4_matrix_values": "TARGET/031",
     # BF16-capable profiles reject unsupported BF16 FMA; other devices reject
     # the narrow carrier before arithmetic selection.

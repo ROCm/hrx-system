@@ -106,11 +106,13 @@ loom_cc_library(
     hdrs = ["execution_scope.h"],
     deps = [
         ":facts_builder",
+        ":function_version",
         ":provider",
         ":resolved_target",
         "//loom/src/loom/analysis:symbol_facts",
         "//loom/src/loom/analysis:symbol_references",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/target",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
@@ -572,6 +574,16 @@ loom_cc_library(
         ":types",
         "//loom/src/loom/codegen/low:descriptors",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "math_source",
+    hdrs = ["math_source.h"],
+    deps = [
+        "//loom/src/loom/ir:headers",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/util:ordinal_map",
     ],
 )
 

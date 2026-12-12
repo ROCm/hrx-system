@@ -10,6 +10,7 @@
 
 #include "loom/target/arch/amdgpu/lower/kinds.h"
 #include "loom/target/arch/amdgpu/target_info_defs.h"
+#include "loom/transforms/math/library/sincos_f64.h"
 
 enum loom_amdgpu_math_policy_feature_bits_e {
   LOOM_AMDGPU_MATH_POLICY_FEATURE_NONE = 0u,
@@ -70,6 +71,8 @@ static const loom_target_math_policy_feature_bits_t
     "math.recipe.softplus_exp2_f32")                                         \
   _(RECIPE_TANH_LOGISTIC_F32, recipe_tanh_logistic_f32,                      \
     "math.recipe.tanh_logistic_f32")                                         \
+  _(RECIPE_REDUCED_RADIANS, recipe_reduced_radians,                          \
+    "math.recipe.reduced_radians")                                           \
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
@@ -167,6 +170,11 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
   _(FOLDED_TURNS, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, ALL,    \
     ANY, 0, 0, NONE, NONE, FOLDED_TURNS, NONE, NONE, WIDENED_F64,              \
     RECIPE_FOLDED_TURNS, NONE)                                                 \
+  _(REDUCED_RADIANS, LOOM_SCALAR_TYPE_SET_F64, SCALAR, ANY, 0, 0, NONE, NONE,  \
+    REDUCED_RADIANS, NONE, NONE, NONE, RECIPE_REDUCED_RADIANS, NONE)           \
+  _(REDUCED_RADIANS_VECTOR, LOOM_SCALAR_TYPE_SET_F64, VECTOR, STATIC_ELEMENTS, \
+    0, 0, NONE, NONE, REDUCED_RADIANS, NONE, NONE, NONE,                       \
+    RECIPE_REDUCED_RADIANS, NONE)                                              \
   _(SUB_NATIVE_BF16, LOOM_SCALAR_TYPE_SET_BF16, VECTOR, RANK_ONE_EVEN, 1,      \
     LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES, NONE, NATIVE_PACKED_BF16,        \
     UNKNOWN, NONE, NONE, NONE, OP_NATIVE_PACKED_BF16, NONE)                    \
@@ -363,8 +371,8 @@ static const loom_target_math_policy_direct_rule_t
   _(LOG2F, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                 \
   _(LOG10F, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                \
   _(LOG1PF, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                \
-  _(SINF, 0, 0, ELEMENT_F32)                                                 \
-  _(COSF, 0, 0, ELEMENT_F32)                                                 \
+  _(SINF, LOOM_AMDGPU_MATH_RULE_REDUCED_RADIANS, 2, ELEMENT_F32)             \
+  _(COSF, LOOM_AMDGPU_MATH_RULE_REDUCED_RADIANS, 2, ELEMENT_F32)             \
   _(SINTURNSF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)          \
   _(COSTURNSF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)          \
   _(TANHF, 0, 0, ELEMENT_F32)                                                \
@@ -425,6 +433,7 @@ static const loom_target_math_policy_match_t kAmdgpuMathFmaForms[] = {
 };
 
 static const loom_target_math_policy_table_t kAmdgpuMathPolicyTable = {
+    .reduced_radians = &loom_math_sincos_f64_library,
     .operation_spans = kAmdgpuMathOperationSpans,
     .rules = kAmdgpuMathRules,
     .fma_forms = kAmdgpuMathFmaForms,

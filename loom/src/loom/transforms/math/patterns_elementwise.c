@@ -1001,6 +1001,7 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER:
     case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
     case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
+    case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       IREE_ASSERT_UNREACHABLE("recipe is not elementwise math legalization");
       IREE_BUILTIN_UNREACHABLE();
@@ -1071,6 +1072,7 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
     case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       return true;
+    case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
     case LOOM_TARGET_MATH_RECIPE_UNKNOWN:
       return false;
   }

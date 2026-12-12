@@ -1,0 +1,63 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:python.bzl", "iree_py_binary")
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library", "loom_generated_source")
+
+package(
+    default_visibility = ["//visibility:public"],
+    licenses = ["notice"],
+)
+
+exports_files(["LICENSE.ocml"])
+
+iree_py_binary(
+    name = "embed_unary_pair",
+    srcs = ["embed_unary_pair.py"],
+    deps = [
+        "//loom/py/loom:core",
+        "//loom/py/loom/format:source",
+        "//loom/py/loom/format/bytecode",
+    ],
+)
+
+loom_generated_source(
+    name = "sincos_f64_bytecode",
+    args = ["$(rootpath sincos_f64.loom)"],
+    generator = ":embed_unary_pair",
+    inputs = ["sincos_f64.loom"],
+    output = "sincos_f64.inl",
+    output_flag = "--output",
+)
+
+loom_cc_library(
+    name = "sincos_f64",
+    srcs = ["sincos_f64.c"],
+    hdrs = ["sincos_f64.h"],
+    textual_hdrs = [":sincos_f64.inl"],
+    deps = [
+        ":unary_pair",
+        "//loom/src/loom/target:math_source",
+    ],
+)
+
+loom_cc_library(
+    name = "unary_pair",
+    srcs = ["unary_pair.c"],
+    hdrs = ["unary_pair.h"],
+    deps = [
+        "//loom/src/loom/error:error_defs",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/format/bytecode:reader",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/func:builders",
+        "//loom/src/loom/ops/vector:builders",
+        "//loom/src/loom/rewrite:materialize",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:math_source",
+        "//runtime/src/iree/base",
+    ],
+)

@@ -65,6 +65,11 @@ typedef struct loom_symbol_reference_observer_t {
       void* user_data, const loom_op_t* op, loom_symbol_id_t source_symbol_id,
       uint8_t source_root_region_index_plus_one,
       loom_symbol_reference_execution_scope_id_t execution_scope);
+  // Receives an operation whose target can select a source function, with the
+  // symbol and independent worker established by this traversal.
+  iree_status_t (*source_function)(
+      void* user_data, const loom_op_t* op, loom_symbol_id_t source_symbol_id,
+      loom_symbol_reference_execution_scope_id_t execution_scope);
   // Collection state owned by the reference table's caller.
   void* user_data;
 } loom_symbol_reference_observer_t;

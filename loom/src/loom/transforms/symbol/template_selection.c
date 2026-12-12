@@ -484,82 +484,18 @@ static iree_string_view_t loom_template_selection_outcome(
   }
 }
 
-static iree_status_t loom_template_selection_lookup_target_facts(
-    loom_template_selection_state_t* state, loom_symbol_ref_t target_ref,
-    const loom_target_facts_t** out_target) {
-  *out_target = NULL;
-  if (!loom_symbol_ref_is_valid(target_ref)) {
-    return iree_ok_status();
-  }
-  const loom_symbol_facts_base_t* base_facts = NULL;
-  IREE_RETURN_IF_ERROR(loom_symbol_fact_table_lookup_ref(
-      &state->fact_table, state->module, target_ref, &base_facts));
-  const loom_target_symbol_facts_t* target_facts =
-      loom_target_symbol_facts_cast(base_facts);
-  if (target_facts == NULL) {
-    return iree_ok_status();
-  }
-  *out_target = target_facts->projection;
-  return iree_ok_status();
-}
-
-static iree_status_t loom_template_selection_resolve_function_target(
-    loom_template_selection_state_t* state,
-    const loom_symbol_liveness_contributor_context_t* context,
-    loom_template_applicability_target_t* out_target) {
-  *out_target = (loom_template_applicability_target_t){
-      .witness = loom_symbol_ref_null(),
-  };
-  if (!context || !context->source_symbol ||
-      !context->source_symbol->defining_op) {
-    return iree_ok_status();
-  }
-  loom_func_like_t source_function =
-      loom_func_like_cast(state->module, context->source_symbol->defining_op);
-  if (!loom_func_like_isa(source_function)) {
-    return iree_ok_status();
-  }
-  out_target->witness = loom_func_like_target(source_function);
-  const loom_symbol_ref_t source_ref = loom_func_like_callee(source_function);
-  IREE_ASSERT(loom_symbol_ref_is_valid(source_ref));
-  IREE_ASSERT(source_ref.module_id == 0);
-  IREE_ASSERT(source_ref.symbol_id < state->module->symbols.count);
-  const loom_target_function_version_t* function_version =
-      loom_target_function_version_snapshot_at(state->target_versions,
-                                               source_ref.symbol_id);
-  if (function_version != NULL) {
-    out_target->facts = function_version->function_target_facts;
-    return iree_ok_status();
-  }
-  return loom_template_selection_lookup_target_facts(state, out_target->witness,
-                                                     &out_target->facts);
-}
-
 static iree_status_t loom_template_selection_resolve_application_target(
     loom_template_selection_state_t* state,
     const loom_symbol_liveness_contributor_context_t* context,
     loom_symbol_reference_execution_scope_id_t execution_scope,
     loom_template_applicability_target_t* out_target) {
-  if (!execution_scope) {
-    return loom_template_selection_resolve_function_target(state, context,
-                                                           out_target);
-  }
-  loom_template_applicability_target_t inherited = {0};
-  if (!loom_symbol_ref_is_valid(
-          state->references->execution_scopes.values[execution_scope - 1]
-              .target)) {
-    IREE_RETURN_IF_ERROR(loom_template_selection_resolve_function_target(
-        state, context, &inherited));
-  }
-  const loom_target_execution_scope_t* target = NULL;
-  IREE_RETURN_IF_ERROR(loom_target_execution_scope_resolve(
-      &state->worker_targets, state->references, execution_scope, state->module,
-      &state->fact_table, NULL,
-      (loom_target_execution_scope_t){.witness = inherited.witness,
-                                      .facts = inherited.facts},
-      state->arena, &target));
+  loom_target_execution_scope_t target;
+  IREE_RETURN_IF_ERROR(loom_target_execution_scope_resolve_site(
+      &state->worker_targets, state->references,
+      context ? context->source_symbol : NULL, execution_scope,
+      state->target_versions, &state->fact_table, state->arena, &target));
   *out_target = (loom_template_applicability_target_t){
-      .witness = target->witness, .facts = target->facts};
+      .witness = target.witness, .facts = target.facts};
   return iree_ok_status();
 }
 
@@ -974,8 +910,8 @@ static iree_status_t loom_template_selection_prepare_application_facts(
     // Captures keep the facts of their defining context. Region inference
     // selects worker targets within this enclosing function's fact table.
     loom_template_applicability_target_t function_target = {0};
-    IREE_RETURN_IF_ERROR(loom_template_selection_resolve_function_target(
-        state, context, &function_target));
+    IREE_RETURN_IF_ERROR(loom_template_selection_resolve_application_target(
+        state, context, 0, &function_target));
     loom_template_selection_reset_application_scope(state);
     const loom_pass_value_fact_scope_t scope =
         loom_pass_value_fact_scope_function_for_target(source_function,

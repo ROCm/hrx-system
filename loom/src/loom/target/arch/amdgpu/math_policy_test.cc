@@ -75,4 +75,45 @@ TEST(MathPolicyTest, ExponentialFamily) {
   }
 }
 
+TEST(MathPolicyTest, FullRangeBinary64Radians) {
+  loom_target_math_policy_registry_t registry = {};
+  loom_amdgpu_math_policy_registry_initialize(&registry);
+  const loom_target_config_t config = {};
+  const loom_target_bundle_t bundle = {.config = &config};
+  ASSERT_GT(registry.entry_count, 0);
+  for (iree_host_size_t i = 0; i < registry.entry_count; ++i) {
+    const auto& entry = registry.entries[i];
+    SCOPED_TRACE(entry.contract_set_stable_id);
+    for (auto operation :
+         {LOOM_TARGET_MATH_OP_SINF, LOOM_TARGET_MATH_OP_COSF}) {
+      for (auto type : {loom_type_scalar(LOOM_SCALAR_TYPE_F64),
+                        loom_type_shaped_1d(LOOM_TYPE_VECTOR,
+                                            LOOM_SCALAR_TYPE_F64, 4, 0)}) {
+        for (auto flags : {LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+                           LOOM_TARGET_MATH_FASTMATH_FLAG_AFN}) {
+          for (uint8_t required :
+               {0,
+                static_cast<int>(LOOM_TARGET_MATH_REQUIREMENT_FLAG_PRESERVE)}) {
+            const loom_target_math_query_t query = {
+                .target_bundle = &bundle,
+                .math_op = static_cast<loom_target_math_op_t>(operation),
+                .lane_domain = loom_type_is_vector(type)
+                                   ? LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR
+                                   : LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR,
+                .value_type = type,
+                .element_type = LOOM_SCALAR_TYPE_F64,
+                .fastmath_flags =
+                    static_cast<loom_target_math_fastmath_flags_t>(flags),
+                .requirement_flags = required,
+            };
+            loom_target_math_policy_decision_t decision = {};
+            loom_target_math_policy_query(entry.policy, &query, &decision);
+            EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS);
+          }
+        }
+      }
+    }
+  }
+}
+
 }  // namespace

@@ -132,6 +132,9 @@ def _op_semantics_row(op: Op, condition_refinement_index: int = 0) -> list[str]:
         row.append(f".eager_execution_cost = {op.eager_execution_cost},")
     if op.lifetime_effects_only:
         row.append(".lifetime_effects_only = true,")
+    if op.source_function_types:
+        types = " | ".join(f"LOOM_SCALAR_TYPE_SET_{kind.name}" for kind in op.source_function_types)
+        row.append(f".source_function_types = {types},")
     if op.invocation_input:
         row.append(".invocation_input = true,")
     if op.callable_effect_contract is not None:

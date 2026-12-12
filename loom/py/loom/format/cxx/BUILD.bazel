@@ -28,7 +28,6 @@ iree_py_library(
         "naming.py",
         "pipelines.py",
         "printer.py",
-        "registry.py",
         "renderer.py",
         "translation_unit.py",
         "types.py",
@@ -36,16 +35,9 @@ iree_py_library(
         "view_access.py",
     ],
     deps = [
-        "//loom/py/loom:package",
-        "//loom/py/loom/dialect/config",
-        "//loom/py/loom/dialect/encoding",
+        "//loom/py/loom:core",
         "//loom/py/loom/dialect/func",
-        "//loom/py/loom/dialect/target",
-        "//loom/py/loom/dialect/template",
-        "//loom/py/loom/dialect/test",
-        "//loom/py/loom/format/bytecode",
-        "//loom/py/loom/format/text",
-        "//loom/py/loom/target/arch:dialects",
+        "//loom/py/loom/format:source",
     ],
 )
 
@@ -76,6 +68,7 @@ iree_py_test(
     main = "pytest_style_runner.py",
     deps = [
         ":cxx",
+        "//loom/py/loom/format:source",
         "//loom/py/loom/format/bytecode",
         "//loom/py/loom/format/text",
     ],

@@ -446,7 +446,8 @@ bool loom_target_math_policy_prefers_fma(
     "range-reduced-logarithm")                                                 \
   _(APPROXIMATE_EXPONENTIAL, recipe_approximate_exponential,                   \
     "approximate-exponential")                                                 \
-  _(FOLDED_TURNS, recipe_folded_turns, "folded-turns")
+  _(FOLDED_TURNS, recipe_folded_turns, "folded-turns")                         \
+  _(REDUCED_RADIANS, recipe_reduced_radians, "reduced-radians")
 
 typedef struct loom_target_math_name_strings_t {
 #define LOOM_TARGET_MATH_NAME_FIELD(name, field, value) \

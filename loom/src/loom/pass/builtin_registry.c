@@ -46,6 +46,7 @@
 #include "loom/transforms/loop/licm.h"
 #include "loom/transforms/loop/loop_fusion.h"
 #include "loom/transforms/math/legalize.h"
+#include "loom/transforms/math/source_functions.h"
 #include "loom/transforms/ownership/ownership_lifetime.h"
 #include "loom/transforms/pipeline/outline.h"
 #include "loom/transforms/pipeline/workgroup.h"
@@ -589,6 +590,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .key = IREE_SVL("materialize-locations"),
         .info = loom_materialize_locations_pass_info,
         .module_run = loom_materialize_locations_run,
+    },
+    {
+        .key = IREE_SVL("materialize-math-functions"),
+        .info = loom_materialize_math_functions_pass_info,
+        .module_run = loom_materialize_math_functions_run,
     },
     {
         .key = IREE_SVL("normalize-kernel-resources"),

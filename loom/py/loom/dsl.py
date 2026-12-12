@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from loom import constraint_validation
 from loom.assembly import AssemblyFormat, FormatElement, OptionalGroup
 from loom.errors import ErrorDef
-from loom.scalar_type import SCALAR_TYPE_SPELLINGS
+from loom.scalar_type import SCALAR_TYPE_SPELLINGS, ScalarTypeKind
 
 if TYPE_CHECKING:
     from loom.assembly import BlockArgs, FuncArgs
@@ -6863,6 +6863,8 @@ class Op:
         and only publishes its own results. Publications include extensions and
         retained numeric origins; execution context and independently changing
         values are separate dependencies.
+    source_function_types: Element types for which target policy can realize this
+        unary operation with a private source function.
     invocation_input: Whether this pure zero-operand query reads a stable value
         from the current execution invocation that helpers can receive as an
         ordinary argument. The operation kind, attributes, and result type
@@ -6900,6 +6902,7 @@ class Op:
     facts: str = ""  # C function name for fact inference, or "".
     facts_from_operands: bool = False
     invocation_input: bool = False
+    source_function_types: tuple[ScalarTypeKind, ...] = ()
     type_transfer: str = ""  # C function name for semantic type transfer, or "".
     condition_refinement: ConditionRefinement | None = None
     execution_condition: ExecutionCondition | None = None
@@ -6945,6 +6948,7 @@ class Op:
         facts: str = "",
         facts_from_operands: bool = False,
         invocation_input: bool = False,
+        source_function_types: tuple[ScalarTypeKind, ...] = (),
         type_transfer: str = "",
         condition_refinement: ConditionRefinement | None = None,
         execution_condition: ExecutionCondition | None = None,
@@ -7098,6 +7102,11 @@ class Op:
                 "and closed enum parameters"
             )
         object.__setattr__(self, "invocation_input", invocation_input)
+        if source_function_types and (len(operands) != 1 or len(results) != 1):
+            raise ValueError(
+                f"{name}: source function candidates require one operand and one result"
+            )
+        object.__setattr__(self, "source_function_types", source_function_types)
         object.__setattr__(self, "type_transfer", type_transfer)
         object.__setattr__(self, "condition_refinement", condition_refinement)
         object.__setattr__(self, "execution_condition", execution_condition)

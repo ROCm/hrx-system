@@ -11,6 +11,7 @@
 
 #include "loom/pass/types.h"
 #include "loom/target/legalization.h"
+#include "loom/target/math_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,6 +22,14 @@ extern "C" {
 // target's contracts and math policy without another function traversal.
 const loom_target_legalizer_provider_t* loom_math_target_legalizer_provider(
     void);
+
+// Returns the selected binary64 radian function and its result ordinal, or
+// NULL when the target realizes the source operation by another mechanism.
+const loom_target_math_source_function_t* loom_math_source_function_query(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_target_bundle_t* bundle,
+    const loom_target_math_policy_registry_t* policies,
+    uint16_t* out_projection);
 
 // Returns immutable metadata for the legalize-math pass.
 const loom_pass_info_t* loom_math_legalize_pass_info(void);

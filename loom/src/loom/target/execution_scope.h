@@ -9,6 +9,7 @@
 
 #include "loom/analysis/symbol_facts.h"
 #include "loom/analysis/symbol_references.h"
+#include "loom/target/function_version.h"
 #include "loom/target/resolved_target.h"
 
 #ifdef __cplusplus
@@ -52,6 +53,18 @@ iree_status_t loom_target_execution_scope_resolve(
     const loom_target_environment_t* environment,
     loom_target_execution_scope_t inherited, iree_arena_allocator_t* arena,
     const loom_target_execution_scope_t** out_scope);
+
+// Resolves a source operation in its specialized function or independent
+// worker. A worker's explicit target takes precedence even if it cannot be
+// resolved.
+iree_status_t loom_target_execution_scope_resolve_site(
+    loom_target_execution_scope_table_t* table,
+    const loom_symbol_reference_table_t* references,
+    const loom_symbol_t* symbol,
+    loom_symbol_reference_execution_scope_id_t scope,
+    const loom_target_function_version_snapshot_t* versions,
+    loom_symbol_fact_table_t* symbol_facts, iree_arena_allocator_t* arena,
+    loom_target_execution_scope_t* out_target);
 
 #ifdef __cplusplus
 }

@@ -28,6 +28,8 @@
 extern "C" {
 #endif
 
+typedef struct loom_target_math_source_function_t
+    loom_target_math_source_function_t;
 typedef struct loom_target_math_policy_t loom_target_math_policy_t;
 typedef struct loom_target_math_policy_registry_t
     loom_target_math_policy_registry_t;
@@ -183,11 +185,12 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC = 30,
   // Reduce exact counts of FP8 minimum subnormals using unsigned remainder.
   LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER = 31,
+  LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS = 32,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
@@ -411,6 +414,9 @@ typedef struct loom_target_math_policy_table_t {
   loom_string_pool_t constraint_strings;
   // One-based evaluation descriptors referenced by rules.
   const loom_target_math_evaluation_t* evaluations;
+  // Private bytecode defining the shared binary64 radian pair for a policy
+  // that selects REDUCED_RADIANS. NULL for targets with other realizations.
+  const loom_target_math_source_function_t* reduced_radians;
   // One-based target feature masks referenced by rule matches.
   const uint64_t* target_feature_masks;
   // One-based policy feature masks referenced by rule matches.

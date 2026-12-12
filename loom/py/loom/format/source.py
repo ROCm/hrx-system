@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Complete source IR registry and input loading for C++ rendering."""
+"""Complete source IR registry and input loading for source tools."""
 
 from __future__ import annotations
 

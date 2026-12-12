@@ -361,6 +361,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/loop:licm",
         "//loom/src/loom/transforms/loop:loop_fusion",
         "//loom/src/loom/transforms/math:legalize",
+        "//loom/src/loom/transforms/math:source_functions",
         "//loom/src/loom/transforms/ownership:ownership_lifetime",
         "//loom/src/loom/transforms/pipeline:outline",
         "//loom/src/loom/transforms/pipeline:workgroup",

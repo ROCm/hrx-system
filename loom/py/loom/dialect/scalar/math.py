@@ -34,6 +34,7 @@ from loom.dsl import (
     binary_op,
     unary_op,
 )
+from loom.scalar_type import ScalarTypeKind
 
 __all__ = ["ALL_MATH_OPS"]
 
@@ -266,6 +267,7 @@ scalar_cbrtf = unary_op(
 
 scalar_sinf = unary_op(
     "scalar.sinf",
+    source_function_types=(ScalarTypeKind.F64,),
     group=scalar_ops,
     phase=OpPhase.EXECUTABLE,
     type_constraint=FLOAT,
@@ -279,6 +281,7 @@ scalar_sinf = unary_op(
 )
 scalar_cosf = unary_op(
     "scalar.cosf",
+    source_function_types=(ScalarTypeKind.F64,),
     group=scalar_ops,
     phase=OpPhase.EXECUTABLE,
     type_constraint=FLOAT,

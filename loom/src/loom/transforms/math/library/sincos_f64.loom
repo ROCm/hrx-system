@@ -1,0 +1,349 @@
+// Binary64 sine and cosine in radians. Both projections share one
+// quadrant reduction and one compensated residual.
+//
+// Reduced-interval coefficients and reconstruction use ROCm Device Libraries
+// ocml/src/sincosredepD.cl at 2bca1036d40760eb25c1521600261814db549136.
+// The large reduction uses a byte-indexed fixed-point window of 2/pi.
+// The adjacent LICENSE.ocml accompanies the reduced-interval coefficients.
+
+func.def readonly @sincos_f64(%phase: f64) -> (f64, f64) {
+  // Little-endian fixed point: floor((2/pi) * 2^1197) << 5. The exponent
+  // selects a 192-bit window. High zero padding permits four aligned loads
+  // even when the window crosses a word boundary.
+  %reciprocal_storage = buffer.constant align(8) bytes("e0f11bc10c582174357ec47eedafa94b4a29dee71cf4ecc597af1feb9ed4b5a87f799afd183ddd262c9f3cfbd9b47db429682d46bcbc3f601678ff5fe27feca0e4f72e7e1172d2e74c0de65847e604f97dd19ac071a61312edbad4d708a2fb9ca6c472ac77f873484627a8bb2419804b3709e9b891dc8615ef7aaf8e45f907410ef164568a6d0377d3d4475f9df0a7541039b90de68b02000000000000000000") : buffer
+  %start = index.constant 0 : index
+  %reciprocal = buffer.view %reciprocal_storage[%start] : buffer -> view<20xi64>
+  %input_bits = scalar.bitcast %phase : f64 to i64
+  %magnitude_mask = scalar.constant 9223372036854775807 : i64
+  %magnitude = scalar.andi %input_bits, %magnitude_mask : i64
+  %absolute = scalar.absf %phase : f64
+  %c0 = scalar.constant 0 : i32
+  %medium_limit = scalar.constant 1048576.0 : f64
+  %is_medium = scalar.cmpf olt, %absolute, %medium_limit : f64
+
+  // Cody-Waite reduction below 2^20. Subtract three parts of pi/2 and
+  // retain the rounding error for angles close to a quadrant boundary.
+  %quadrant, %head, %tail_angle = scf.if %is_medium -> (i32, f64, f64) {
+    %two_over_pi = scalar.constant 0.63661977236758138 : f64
+    %scaled = scalar.mulf %absolute, %two_over_pi : f64
+    %nearest = scalar.roundevenf %scaled : f64
+    %quarter_turns = scalar.fptoui %nearest : f64 to i32
+    %minus_nearest = scalar.negf %nearest : f64
+    %half_pi = scalar.constant 1.5707963267948966 : f64
+    %first_remainder = scalar.fmaf %minus_nearest, %half_pi, %absolute : f64
+    %half_pi_middle = scalar.constant 6.1232339953846099e-17 : f64
+    %middle_product = scalar.mulf %nearest, %half_pi_middle : f64
+    %second_remainder = scalar.subf %first_remainder, %middle_product : f64
+    %half_pi_low = scalar.constant 3.5215598651832002e-27 : f64
+    %recovered_middle = scalar.subf %first_remainder, %second_remainder : f64
+    %subtraction_error = scalar.subf %recovered_middle, %middle_product : f64
+    %compensation = scalar.fmaf %minus_nearest, %half_pi_low, %subtraction_error : f64
+    %head = scalar.addf %second_remainder, %compensation : f64
+    %head_error = scalar.subf %second_remainder, %head : f64
+    %tail_angle = scalar.addf %head_error, %compensation : f64
+    scf.yield %quarter_turns, %head, %tail_angle : i32, f64, f64
+  } else {
+    %infinity_bits = scalar.constant 9218868437227405312 : i64
+    %is_finite_large = scalar.cmpi ult, %magnitude, %infinity_bits : i64
+    %quarter_turns, %head, %tail_angle = scf.if %is_finite_large -> (i32, f64, f64) {
+      // Payne-Hanek reduction. The exponent selects a byte of 2/pi. Fold
+      // its remaining three bits into the normalized 53-bit significand.
+      %finite_magnitude = scalar.assume %magnitude [lt(%magnitude, 9218868437227405312)] : i64
+      %mantissa_width = scalar.constant 52 : i64
+      %exponent_bits64 = scalar.shrui %finite_magnitude, %mantissa_width : i64
+      %biased_exponent = scalar.trunci %exponent_bits64 : i64 to i32
+      %negative_bias = scalar.constant -1023 : i32
+      %exponent = scalar.addi %biased_exponent, %negative_bias : i32
+      %reciprocal_origin = scalar.constant 133 : i32
+      %byte_shift = scalar.constant 3 : i32
+      %exponent_bytes = scalar.shrui %exponent, %byte_shift : i32
+      %byte_offset = scalar.subi %reciprocal_origin, %exponent_bytes : i32
+      %word_index = scalar.shrui %byte_offset, %byte_shift : i32
+      %byte_mask = scalar.constant 7 : i32
+      %intra_word_byte = scalar.andi %byte_offset, %byte_mask : i32
+      %bit_offset = scalar.shli %intra_word_byte, %byte_shift : i32
+      %first_index64 = scalar.extui %word_index : i32 to i64
+      %first_bounded = scalar.assume %first_index64 [range(%first_index64, 0, 19)] : i64
+      %first_index = index.cast %first_bounded : i64 to index
+      %word0 = view.load<type_disjoint> %reciprocal[%first_index] : view<20xi64> -> i64
+      %c1 = scalar.constant 1 : i32
+      %second_word = scalar.addi %word_index, %c1 : i32
+      %second_index64 = scalar.extui %second_word : i32 to i64
+      %second_bounded = scalar.assume %second_index64 [range(%second_index64, 0, 19)] : i64
+      %second_index = index.cast %second_bounded : i64 to index
+      %word1 = view.load<type_disjoint> %reciprocal[%second_index] : view<20xi64> -> i64
+      %c2 = scalar.constant 2 : i32
+      %third_word = scalar.addi %word_index, %c2 : i32
+      %third_index64 = scalar.extui %third_word : i32 to i64
+      %third_bounded = scalar.assume %third_index64 [range(%third_index64, 0, 19)] : i64
+      %third_index = index.cast %third_bounded : i64 to index
+      %word2 = view.load<type_disjoint> %reciprocal[%third_index] : view<20xi64> -> i64
+      %fourth_word = scalar.addi %word_index, %byte_shift : i32
+      %fourth_index64 = scalar.extui %fourth_word : i32 to i64
+      %fourth_bounded = scalar.assume %fourth_index64 [range(%fourth_index64, 0, 19)] : i64
+      %fourth_index = index.cast %fourth_bounded : i64 to index
+      %word3 = view.load<type_disjoint> %reciprocal[%fourth_index] : view<20xi64> -> i64
+
+      // Join adjacent words only at nonzero shifts. Each digit then
+      // contains 64 consecutive bits, including at word-aligned offsets.
+      %unaligned = scalar.cmpi ne, %bit_offset, %c0 : i32
+      // Realign one digit at a time. Keeping the three joins independent
+      // lets a backend consume each word pair before materializing the next.
+      %digit0 = scf.if %unaligned -> (i64) {
+        %shift0 = scalar.assume %bit_offset [ne(%bit_offset, 0)] : i32
+        %right_count0 = scalar.extui %shift0 : i32 to i64
+        %nonzero_count0 = scalar.assume %right_count0 [ne(%right_count0, 0)] : i64
+        %right0 = scalar.shrui %word0, %nonzero_count0 : i64
+        %word_bits0 = scalar.constant 64 : i32
+        %complement0 = scalar.subi %word_bits0, %shift0 : i32
+        %left_count0 = scalar.extui %complement0 : i32 to i64
+        %left0 = scalar.shli %word1, %left_count0 : i64
+        %joined0 = scalar.ori %right0, %left0 : i64
+        scf.yield %joined0 : i64
+      } else {
+        scf.yield %word0 : i64
+      }
+      %digit1 = scf.if %unaligned -> (i64) {
+        %shift1 = scalar.assume %bit_offset [ne(%bit_offset, 0)] : i32
+        %right_count1 = scalar.extui %shift1 : i32 to i64
+        %nonzero_count1 = scalar.assume %right_count1 [ne(%right_count1, 0)] : i64
+        %right1 = scalar.shrui %word1, %nonzero_count1 : i64
+        %word_bits1 = scalar.constant 64 : i32
+        %complement1 = scalar.subi %word_bits1, %shift1 : i32
+        %left_count1 = scalar.extui %complement1 : i32 to i64
+        %left1 = scalar.shli %word2, %left_count1 : i64
+        %joined1 = scalar.ori %right1, %left1 : i64
+        scf.yield %joined1 : i64
+      } else {
+        scf.yield %word1 : i64
+      }
+      %digit2 = scf.if %unaligned -> (i64) {
+        %shift2 = scalar.assume %bit_offset [ne(%bit_offset, 0)] : i32
+        %right_count2 = scalar.extui %shift2 : i32 to i64
+        %nonzero_count2 = scalar.assume %right_count2 [ne(%right_count2, 0)] : i64
+        %right2 = scalar.shrui %word2, %nonzero_count2 : i64
+        %word_bits2 = scalar.constant 64 : i32
+        %complement2 = scalar.subi %word_bits2, %shift2 : i32
+        %left_count2 = scalar.extui %complement2 : i32 to i64
+        %left2 = scalar.shli %word3, %left_count2 : i64
+        %joined2 = scalar.ori %right2, %left2 : i64
+        scf.yield %joined2 : i64
+      } else {
+        scf.yield %word2 : i64
+      }
+      %mantissa_mask = scalar.constant 4503599627370495 : i64
+      %mantissa = scalar.andi %finite_magnitude, %mantissa_mask : i64
+      %implicit_one = scalar.constant 4503599627370496 : i64
+      %normalized_mantissa = scalar.ori %mantissa, %implicit_one : i64
+      %exponent_mod_eight = scalar.andi %exponent, %byte_mask : i32
+      %exponent_mod_eight64 = scalar.extui %exponent_mod_eight : i32 to i64
+      %significand = scalar.shli %normalized_mantissa, %exponent_mod_eight64 : i64
+
+      // Split the significand once. The low and middle digits each need
+      // both halves of their product. The top digit needs only the low half.
+      %significand_low32 = scalar.trunci %significand : i64 to i32
+      %significand_low = scalar.extui %significand_low32 : i32 to i64
+      %word_half = scalar.constant 32 : i64
+      %significand_high = scalar.shrui %significand, %word_half : i64
+      %low_rhs_low32 = scalar.trunci %digit0 : i64 to i32
+      %low_rhs_low = scalar.extui %low_rhs_low32 : i32 to i64
+      %low_rhs_high = scalar.shrui %digit0, %word_half : i64
+      %low_high_low = scalar.muli %significand_high, %low_rhs_low : i64
+      %low_low_low = scalar.muli %significand_low, %low_rhs_low : i64
+      %low_carry00 = scalar.shrui %low_low_low, %word_half : i64
+      %low_cross0 = scalar.addi %low_high_low, %low_carry00 : i64
+      %low_low_high = scalar.muli %significand_low, %low_rhs_high : i64
+      %low_cross0_low32 = scalar.trunci %low_cross0 : i64 to i32
+      %low_cross0_low = scalar.extui %low_cross0_low32 : i32 to i64
+      %low_cross1 = scalar.addi %low_low_high, %low_cross0_low : i64
+      %low_high_high = scalar.muli %significand_high, %low_rhs_high : i64
+      %low_carry10 = scalar.shrui %low_cross0, %word_half : i64
+      %low_upper_part = scalar.addi %low_high_high, %low_carry10 : i64
+      %low_carry_cross = scalar.shrui %low_cross1, %word_half : i64
+      %low_upper = scalar.addi %low_upper_part, %low_carry_cross : i64
+      %low_bottom32 = scalar.trunci %low_low_low : i64 to i32
+      %low_bottom = scalar.extui %low_bottom32 : i32 to i64
+      %low_top = scalar.shli %low_cross1, %word_half : i64
+      %low_lower = scalar.ori %low_top, %low_bottom : i64
+      %middle_rhs_low32 = scalar.trunci %digit1 : i64 to i32
+      %middle_rhs_low = scalar.extui %middle_rhs_low32 : i32 to i64
+      %middle_rhs_high = scalar.shrui %digit1, %word_half : i64
+      %middle_high_low = scalar.muli %significand_high, %middle_rhs_low : i64
+      %middle_low_low = scalar.muli %significand_low, %middle_rhs_low : i64
+      %middle_carry00 = scalar.shrui %middle_low_low, %word_half : i64
+      %middle_cross0 = scalar.addi %middle_high_low, %middle_carry00 : i64
+      %middle_low_high = scalar.muli %significand_low, %middle_rhs_high : i64
+      %middle_cross0_low32 = scalar.trunci %middle_cross0 : i64 to i32
+      %middle_cross0_low = scalar.extui %middle_cross0_low32 : i32 to i64
+      %middle_cross1 = scalar.addi %middle_low_high, %middle_cross0_low : i64
+      %middle_high_high = scalar.muli %significand_high, %middle_rhs_high : i64
+      %middle_carry10 = scalar.shrui %middle_cross0, %word_half : i64
+      %middle_upper_part = scalar.addi %middle_high_high, %middle_carry10 : i64
+      %middle_carry_cross = scalar.shrui %middle_cross1, %word_half : i64
+      %middle_upper = scalar.addi %middle_upper_part, %middle_carry_cross : i64
+      %middle_bottom32 = scalar.trunci %middle_low_low : i64 to i32
+      %middle_bottom = scalar.extui %middle_bottom32 : i32 to i64
+      %middle_top = scalar.shli %middle_cross1, %word_half : i64
+      %middle_lower = scalar.ori %middle_top, %middle_bottom : i64
+
+      // Add the three products modulo 2^192. Bits 191:190 are the
+      // quadrant modulo four and bit 189 rounds to the nearest quadrant.
+      %product_middle = scalar.addi %middle_lower, %low_upper : i64
+      %top_low = scalar.muli %significand, %digit2 : i64
+      %top_with_carry = scalar.addi %top_low, %middle_upper : i64
+      %middle_wrapped = scalar.cmpi ult, %product_middle, %low_upper : i64
+      %middle_carry = scalar.extui %middle_wrapped : i1 to i64
+      %product_high = scalar.addi %top_with_carry, %middle_carry : i64
+      %round_position = scalar.constant 61 : i64
+      %round_and_quadrant = scalar.shrui %product_high, %round_position : i64
+      %one64 = scalar.constant 1 : i64
+      %round_up = scalar.andi %round_and_quadrant, %one64 : i64
+      %quadrant_position = scalar.constant 62 : i64
+      %quadrant_bits = scalar.shrui %product_high, %quadrant_position : i64
+      %quadrant_base = scalar.trunci %quadrant_bits : i64 to i32
+      %quadrant_increment = scalar.trunci %round_up : i64 to i32
+      %quarter_turns = scalar.addi %quadrant_base, %quadrant_increment : i32
+
+      // Center the unsigned fraction about the nearest quadrant. Align its
+      // leading bit, then construct two doubles from its first 105 bits.
+      // Subtracting the tail exponent alone recovers its mantissa exactly.
+      // The leading fraction word cannot vanish for a binary64 input:
+      // best rational approximations to (2/pi)*2^(e-52), for 20 <= e <= 1023
+      // and significands below 2^53, bound the distance to an integer above
+      // 2^-62. The closest input is 0x1.6ac5b262ca1ffp+849.
+      %zero64 = scalar.constant 0 : i64
+      %fixed_width = scalar.constant 64 : i64
+      %fixed_mask = scalar.subi %zero64, %round_up : i64
+      %fraction_mask = scalar.constant 4611686018427387903 : i64
+      %signed_high = scalar.xori %product_high, %fixed_mask : i64
+      %fraction_high = scalar.andi %signed_high, %fraction_mask : i64
+      %fraction_middle = scalar.xori %product_middle, %fixed_mask : i64
+      %fraction_low = scalar.xori %low_lower, %fixed_mask : i64
+      %leading_zeros = scalar.ctlzi %fraction_high : i64
+      %trailing_shift = scalar.subi %fixed_width, %leading_zeros : i64
+      %upper_left = scalar.shli %fraction_high, %leading_zeros : i64
+      %upper_right = scalar.shrui %fraction_middle, %trailing_shift : i64
+      %aligned_high = scalar.ori %upper_left, %upper_right : i64
+      %lower_left = scalar.shli %fraction_middle, %leading_zeros : i64
+      %lower_right = scalar.shrui %fraction_low, %trailing_shift : i64
+      %aligned_low = scalar.ori %lower_left, %lower_right : i64
+      %sign_position = scalar.constant 63 : i64
+      %fraction_sign = scalar.shli %round_up, %sign_position : i64
+      %scaled_bias = scalar.constant 1024 : i64
+      %fraction_biased_exponent = scalar.subi %scaled_bias, %leading_zeros : i64
+      %hidden_and_exponent_bits = scalar.constant 11 : i64
+      %fraction_shift = scalar.shrui %aligned_high, %hidden_and_exponent_bits : i64
+      %fraction_mantissa = scalar.andi %fraction_shift, %mantissa_mask : i64
+      %fraction_exponent = scalar.shli %fraction_biased_exponent, %mantissa_width : i64
+      %fraction_signed = scalar.ori %fraction_exponent, %fraction_sign : i64
+      %fraction_payload = scalar.ori %fraction_signed, %fraction_mantissa : i64
+      %fraction = scalar.bitcast %fraction_payload : i64 to f64
+      %tail_mantissa_mask = scalar.constant 2047 : i64
+      %tail_upper = scalar.andi %aligned_high, %tail_mantissa_mask : i64
+      %tail_shift_left = scalar.constant 41 : i64
+      %tail_high = scalar.shli %tail_upper, %tail_shift_left : i64
+      %tail_shift_right = scalar.constant 23 : i64
+      %tail_low = scalar.shrui %aligned_low, %tail_shift_right : i64
+      %tail_mantissa = scalar.ori %tail_high, %tail_low : i64
+      %negative_mantissa_width = scalar.constant -52 : i64
+      %tail_exp = scalar.addi %fraction_biased_exponent, %negative_mantissa_width : i64
+      %tail_exp_bits = scalar.shli %tail_exp, %mantissa_width : i64
+      %tail_signed = scalar.ori %tail_exp_bits, %fraction_sign : i64
+      %tail_encoded = scalar.ori %tail_signed, %tail_mantissa : i64
+      %tail_origin = scalar.bitcast %tail_signed : i64 to f64
+      %tail_offset = scalar.bitcast %tail_encoded : i64 to f64
+      %tail = scalar.subf %tail_offset, %tail_origin : f64
+
+      // Convert the fixed-point turn fraction to a two-part radian residual.
+      %half_pi_large = scalar.constant 1.5707963267948966 : f64
+      %product = scalar.mulf %fraction, %half_pi_large : f64
+      %half_pi_error = scalar.constant 6.123233995736766e-17 : f64
+      %minus_product = scalar.negf %product : f64
+      %product_roundoff = scalar.fmaf %fraction, %half_pi_large, %minus_product : f64
+      %head_correction = scalar.fmaf %fraction, %half_pi_error, %product_roundoff : f64
+      %correction = scalar.fmaf %tail, %half_pi_large, %head_correction : f64
+      %head = scalar.addf %product, %correction : f64
+      %recovered_correction = scalar.subf %product, %head : f64
+      %tail_angle = scalar.addf %recovered_correction, %correction : f64
+      scf.yield %quarter_turns, %head, %tail_angle : i32, f64, f64
+    } else {
+      %head = scalar.constant 0.0 : f64
+      scf.yield %c0, %head, %head : i32, f64, f64
+    }
+    scf.yield %quarter_turns, %head, %tail_angle : i32, f64, f64
+  }
+
+  // Evaluate the OCML reduced-interval polynomials with fused operations.
+  // The low part of the angle corrects both results near an axis.
+  %square = scalar.mulf %head, %head : f64
+  %sine_c5 = scalar.constant 1.5918144304485914e-10 : f64
+  %sine_c4 = scalar.constant -2.5051132068021698e-08 : f64
+  %sine_p4 = scalar.fmaf %square, %sine_c5, %sine_c4 : f64
+  %sine_c3 = scalar.constant 2.7557316103728802e-06 : f64
+  %sine_p3 = scalar.fmaf %square, %sine_p4, %sine_c3 : f64
+  %sine_c2 = scalar.constant -0.00019841269836761127 : f64
+  %sine_p2 = scalar.fmaf %square, %sine_p3, %sine_c2 : f64
+  %sine_c1 = scalar.constant 0.0083333333333309497 : f64
+  %sine_p1 = scalar.fmaf %square, %sine_p2, %sine_c1 : f64
+  %sine_c0 = scalar.constant -0.16666666666666666 : f64
+  %sine_polynomial = scalar.fmaf %square, %sine_p1, %sine_c0 : f64
+  %minus_half = scalar.constant -0.5 : f64
+  %cosine_constant = scalar.constant 1.0 : f64
+  %cosine_leading = scalar.fmaf %square, %minus_half, %cosine_constant : f64
+  %cube = scalar.mulf %head, %square : f64
+  %sine_tail = scalar.mulf %tail_angle, %cosine_leading : f64
+  %sine_correction = scalar.fmaf %cube, %sine_polynomial, %sine_tail : f64
+  %sine_reduced = scalar.addf %head, %sine_correction : f64
+  %cosine_c5 = scalar.constant -1.1382639806794487e-11 : f64
+  %cosine_c4 = scalar.constant 2.0876146382232963e-09 : f64
+  %cosine_p4 = scalar.fmaf %square, %cosine_c5, %cosine_c4 : f64
+  %cosine_c3 = scalar.constant -2.7557317272344188e-07 : f64
+  %cosine_p3 = scalar.fmaf %square, %cosine_p4, %cosine_c3 : f64
+  %cosine_c2 = scalar.constant 2.4801587298767041e-05 : f64
+  %cosine_p2 = scalar.fmaf %square, %cosine_p3, %cosine_c2 : f64
+  %cosine_c1 = scalar.constant -0.0013888888888887398 : f64
+  %cosine_p1 = scalar.fmaf %square, %cosine_p2, %cosine_c1 : f64
+  %cosine_c0 = scalar.constant 0.041666666666666664 : f64
+  %cosine_polynomial = scalar.fmaf %square, %cosine_p1, %cosine_c0 : f64
+  %recovered_half_square = scalar.subf %cosine_constant, %cosine_leading : f64
+  %cosine_roundoff = scalar.fmaf %square, %minus_half, %recovered_half_square : f64
+  %fourth_power = scalar.mulf %square, %square : f64
+  %minus_head = scalar.negf %head : f64
+  %cosine_tail = scalar.fmaf %minus_head, %tail_angle, %cosine_roundoff : f64
+  %cosine_correction = scalar.fmaf %fourth_power, %cosine_polynomial, %cosine_tail : f64
+  %cosine_reduced = scalar.addf %cosine_leading, %cosine_correction : f64
+
+  // Odd quadrants exchange the polynomials. Apply the quadrant signs
+  // and the original sine sign by bit operations to preserve signed zero.
+  %quadrant_one = scalar.constant 1 : i32
+  %odd_bit = scalar.andi %quadrant, %quadrant_one : i32
+  %swap = scalar.cmpi ne, %odd_bit, %c0 : i32
+  %sine_magnitude = scf.select %swap, %cosine_reduced, %sine_reduced : f64
+  %cosine_magnitude = scf.select %swap, %sine_reduced, %cosine_reduced : f64
+  %sign_mask = scalar.constant -9223372036854775808 : i64
+  %input_sign = scalar.andi %input_bits, %sign_mask : i64
+  %sine_half_turns = scalar.shrui %quadrant, %quadrant_one : i32
+  %sine_negate = scalar.andi %sine_half_turns, %quadrant_one : i32
+  %sine_negate64 = scalar.extui %sine_negate : i32 to i64
+  %sign_bit = scalar.constant 63 : i64
+  %sine_quadrant_sign = scalar.shli %sine_negate64, %sign_bit : i64
+  %sine_sign = scalar.xori %input_sign, %sine_quadrant_sign : i64
+  %cosine_quadrant = scalar.addi %quadrant, %quadrant_one : i32
+  %cosine_half_turns = scalar.shrui %cosine_quadrant, %quadrant_one : i32
+  %cosine_negate = scalar.andi %cosine_half_turns, %quadrant_one : i32
+  %cosine_negate64 = scalar.extui %cosine_negate : i32 to i64
+  %cosine_sign = scalar.shli %cosine_negate64, %sign_bit : i64
+  %quiet_nan_bits = scalar.constant 9221120237041090560 : i64
+  %nan = scalar.bitcast %quiet_nan_bits : i64 to f64
+  %positive_infinity = scalar.constant 9218868437227405312 : i64
+  %finite = scalar.cmpi ult, %magnitude, %positive_infinity : i64
+  %sine_bits = scalar.bitcast %sine_magnitude : f64 to i64
+  %signed_sine_bits = scalar.xori %sine_bits, %sine_sign : i64
+  %signed_sine = scalar.bitcast %signed_sine_bits : i64 to f64
+  %sine = scf.select %finite, %signed_sine, %nan : f64
+  %cosine_bits = scalar.bitcast %cosine_magnitude : f64 to i64
+  %signed_cosine_bits = scalar.xori %cosine_bits, %cosine_sign : i64
+  %signed_cosine = scalar.bitcast %signed_cosine_bits : i64 to f64
+  %cosine = scf.select %finite, %signed_cosine, %nan : f64
+  func.return %sine, %cosine : f64, f64
+}

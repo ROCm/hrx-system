@@ -822,6 +822,8 @@ static iree_status_t loom_target_pipeline_build_expanded_source_body(
       builder, loom_target_pipeline_build_cleanup_expanded_target_functions,
       NULL));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("materialize-math-functions")));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("materialize-buffer-constants")));
   return loom_target_pipeline_build_run(builder,
                                         IREE_SV("materialize-locations"));
