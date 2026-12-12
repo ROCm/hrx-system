@@ -128,6 +128,9 @@ typedef struct loom_serve_model_configuration_t {
   // Retained execution choices, including original/pending/failed attempts.
   // Zero disables reconfiguration independently of modality admission.
   iree_host_size_t variant_capacity;
+  // Soft target for one contended service scheduling turn in nanoseconds.
+  // Zero disables adaptive bounds. Currently accepted by generative text.
+  iree_duration_t scheduling_quantum;
   // Idle source-selected request executables for finite vector/image
   // deployments.
   loom_runtime_variant_cache_options_t specialization_cache;

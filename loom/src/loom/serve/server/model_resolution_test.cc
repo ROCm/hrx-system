@@ -153,14 +153,14 @@ TEST_F(ModelResolutionTest, DeploymentCanDisableCardCacheDefaults) {
   std::string card = kCard;
   card.insert(
       card.find("\"max_tokens\""),
-      R"("session_cache_capacity":4,"prefix_cache_capacity":2,"cache_target_bytes":65536,)");
+      R"("session_cache_capacity":4,"prefix_cache_capacity":2,"cache_target_bytes":65536,"scheduling_quantum_ms":4000,)");
   for (bool disabled : {false, true}) {
     SCOPED_TRACE(disabled);
     std::string deployment = kDeployment;
     if (disabled) {
       deployment.insert(
           deployment.find("\"rows\""),
-          R"("session_cache_capacity":0,"prefix_cache_capacity":0,"cache_target_bytes":0,)");
+          R"("session_cache_capacity":0,"prefix_cache_capacity":0,"cache_target_bytes":0,"scheduling_quantum_ms":0,)");
     }
     Initialize(card, deployment);
     loom_serve_model_resolution_t* resolution = nullptr;
@@ -175,6 +175,8 @@ TEST_F(ModelResolutionTest, DeploymentCanDisableCardCacheDefaults) {
     EXPECT_EQ(resolved.text.session_cache_capacity, disabled ? 0u : 4u);
     EXPECT_EQ(resolved.text.prefix_cache_capacity, disabled ? 0u : 2u);
     EXPECT_EQ(resolved.text.cache_target_bytes, disabled ? 0u : 65536u);
+    EXPECT_EQ(resolved.scheduling_quantum,
+              disabled ? 0 : iree_make_duration_ms(4000));
     loom_serve_model_configuration_deinitialize(&resolved);
   }
 }

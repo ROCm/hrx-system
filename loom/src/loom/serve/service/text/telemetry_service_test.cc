@@ -16,6 +16,7 @@
 namespace {
 
 using loom_serve::testing::text::Oracle;
+using loom_serve::testing::text::RegisteredSourceTextServiceTest;
 using loom_serve::testing::text::SourceTextServiceTest;
 
 const loom_runtime_telemetry_field_t* FindField(
@@ -355,6 +356,26 @@ TEST_F(SourceTextServiceTest, CopiedTelemetryOutlivesOwnersAndNameReuse) {
   }
   EXPECT_GE(epochs, 3u);
   EXPECT_EQ(ends, 9u);
+}
+
+TEST_F(RegisteredSourceTextServiceTest,
+       ModelSchedulingQuantumReachesNativeTelemetry) {
+  StartManaged();
+  const auto registered =
+      Read(Send(Declaration("fixture-text", directory_, "open",
+                            R"(,"scheduling_quantum_ms":4000)"),
+                "", "/v1/models/register"));
+  ASSERT_EQ(registered.find("HTTP/1.1 202"), 0u) << registered;
+  WaitModelState("fixture-text", R"("registration":"ready")");
+  EXPECT_EQ(Content(Read(Send(Request(Message("user", "abxa"), 2)))),
+            Oracle::Complete("abxa", 2));
+  const auto logs =
+      Read(Send("", "X-Loom-Model: fixture-text\r\n", "/logz", "GET"));
+  EXPECT_NE(logs.find(R"("scheduling_quantum":{"target_ns":4000000000,)"),
+            std::string::npos)
+      << logs;
+  EXPECT_NE(logs.find(R"("state":"wide","contended":false)"), std::string::npos)
+      << logs;
 }
 
 }  // namespace

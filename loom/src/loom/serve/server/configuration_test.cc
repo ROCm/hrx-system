@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 #include "iree/io/file_contents.h"
 #include "iree/testing/gtest.h"
@@ -699,12 +700,13 @@ TEST_F(ConfigurationTest,
   EXPECT_EQ(model_.text.max_tokens, 512u);
   EXPECT_EQ(model_.text.draft_depth, 0u);
   EXPECT_EQ(model_.text.continuation_epochs, 1u);
+  EXPECT_EQ(model_.scheduling_quantum, 0);
   EXPECT_EQ(model_.text.session_cache_capacity, IREE_HOST_SIZE_MAX);
   EXPECT_EQ(model_.text.prefix_cache_capacity, IREE_HOST_SIZE_MAX);
   EXPECT_EQ(model_.text.cache_target_bytes, IREE_HOST_SIZE_MAX);
   EXPECT_EQ(String(model_.options), "{}");
   IREE_ASSERT_OK(Parse(Text(
-      R"(,"rows":8,"context_capacity":262144,"prefill_capacity":128,"draft_depth":3,"continuation_epochs":2,"checkpoint_capacity":2,"session_cache_capacity":24,"prefix_cache_capacity":4,"pending_requests":17,"max_tokens":128,"admission_overtakes":0,"options":{"draft_weights":"draft.gguf"})")));
+      R"(,"rows":8,"context_capacity":262144,"prefill_capacity":128,"draft_depth":3,"continuation_epochs":2,"scheduling_quantum_ms":4000,"checkpoint_capacity":2,"session_cache_capacity":24,"prefix_cache_capacity":4,"pending_requests":17,"max_tokens":128,"admission_overtakes":0,"options":{"draft_weights":"draft.gguf"})")));
   EXPECT_EQ(model_.text.rows, 8u);
   EXPECT_EQ(model_.text.admission_overtakes, 0u);
   EXPECT_EQ(model_.text.context_capacity, 262144u);
@@ -714,7 +716,43 @@ TEST_F(ConfigurationTest,
   EXPECT_EQ(model_.text.prefix_cache_capacity, 4u);
   EXPECT_EQ(model_.pending_requests, 17u);
   EXPECT_EQ(model_.text.max_tokens, 128u);
+  EXPECT_EQ(model_.scheduling_quantum, iree_make_duration_ms(4000));
   EXPECT_EQ(String(model_.options), R"({"draft_weights":"draft.gguf"})");
+}
+
+TEST_F(ConfigurationTest, SchedulingQuantumUsesFiniteIntegerMilliseconds) {
+  IREE_ASSERT_OK(Parse(Text(R"(,"scheduling_quantum_ms":0)")));
+  EXPECT_EQ(model_.scheduling_quantum, 0);
+  IREE_ASSERT_OK(Parse(Text(R"(,"scheduling_quantum_ms":9223372036854)")));
+  EXPECT_EQ(model_.scheduling_quantum, iree_make_duration_ms(9223372036854ll));
+  for (const char* value : {"-1", "1.5", "9223372036855", "\"4000\"", "null",
+                            "4000,\"scheduling_quantum_ms\":1"}) {
+    SCOPED_TRACE(value);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        Parse(Text(std::string(",\"scheduling_quantum_ms\":") + value)));
+    EXPECT_EQ(model_.name.data, nullptr);
+  }
+}
+
+TEST_F(ConfigurationTest, SchedulingQuantumIsGenerativeTextOnly) {
+  const std::pair<const char*, const char*> definitions[] = {
+      {"sequence", R"(,"weights":"model.irpa")"},
+      {"image", R"(,"checkpoint":"assets")"},
+      {"embedding", R"(,"assets":"weights")"},
+      {"decision", R"(,"assets":"weights")"},
+      {"speech", R"(,"assets":"weights")"},
+      {"recognition", R"(,"assets":"weights")"},
+      {"activity", R"(,"assets":"weights")"},
+  };
+  for (const auto& [kind, fields] : definitions) {
+    SCOPED_TRACE(kind);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        Parse(Document(kind,
+                       std::string(fields) + R"(,"scheduling_quantum_ms":0)")));
+    EXPECT_EQ(model_.name.data, nullptr);
+  }
 }
 
 TEST_F(ConfigurationTest, ContextCapacityHasNoModelLocalPoolQuota) {

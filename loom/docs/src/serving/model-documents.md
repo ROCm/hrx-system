@@ -354,7 +354,7 @@ model packages can define sampling defaults without native per-model flags.
 
 Direct text definitions require `weights`, a checkpoint file, and `tokenizer`,
 a tokenizer JSON file. Card references supply their typed inputs instead.
-Native capacity fields are:
+Native serving fields are:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -370,6 +370,7 @@ Native capacity fields are:
 | `max_tokens` | `512` | Default request output limit, fitting a positive signed 32-bit count. Prompt and output together must fit the configured context. |
 | `draft_depth` | `0` | Maximum proposals after each anchor, from 0 through 15. The model source determines how many it can supply from its predictor or accepted history. |
 | `continuation_epochs` | `1` | Device-fed epochs per scheduling turn, either 1 or 2. |
+| `scheduling_quantum_ms` | `0` | Soft host-observed duration target for one contended scheduling turn, as an integer from 0 through 9,223,372,036,854 milliseconds. Zero disables adaptive bounds. |
 
 Context and prefill capacities fit positive signed 32-bit counts. Packed token capacity may exceed
 an individual context limit: one epoch can combine many short sessions. It must
@@ -398,6 +399,39 @@ histories release resident page IDs and do not consume that address space.
 Two-epoch continuation requires nonzero draft depth. A source can impose tighter
 shape limits or reject unsupported drafting modes. Endpoint capacities are
 nonnegative and their combined native index space must fit signed 32-bit indices.
+
+`scheduling_quantum_ms` is deployment-local serving policy for generative text,
+not a request parameter or a model-program ABI. Omission or zero preserves exact
+wide scheduling. A positive target becomes active only when ready prompt work
+competes with generation that has output credit; without that contention, the
+next turn is immediately wide. Separate deployments can therefore choose
+different responsiveness objectives for the same model card without a global
+server flag.
+
+For example, this deployment opts into a four-second contended turn target
+without changing its reusable card:
+
+```json
+{
+  "name": "chat",
+  "model": {"path": "models/chat/model.json"},
+  "definition": {"kind": "text", "scheduling_quantum_ms": 4000}
+}
+```
+
+The service measures a complete retired publication, including a device-fed
+continuation, and uses that observation to bound a later legal publication. It
+does not interrupt submitted work, split an indivisible span, or expose
+scheduler state to model stages. A turn's semantic minimum can exceed the soft
+target. ABI 1 and ABI 2 programs continue to receive ordinary immutable packet
+plans; model authors add no scheduling callback or shape-selection logic.
+
+The `scheduling_quantum` object on each `epoch` record in `/logz` reports the
+configured `target_ns`, controller `state`, whether the turn was `contended`,
+its `minimum_tokens`, and the selected `token_limit`, alongside the turn's
+actual `model_ns`. These content-free fields show whether a target is
+binding or a semantic floor dominates. Known-token sequence and other service
+kinds reject `scheduling_quantum_ms` instead of accepting an inert setting.
 
 A minimal text deployment automatically retains useful shared prefixes and
 displaced named conversations. During preparation, the server evaluates the
@@ -495,7 +529,8 @@ known positions, rounded to cache blocks; it does not reserve generated tokens.
 Execution uses packed epochs and the same row/cache/checkpoint ownership.
 
 `tokenizer`, `max_tokens`, `draft_depth`, `continuation_epochs`,
-`prefix_cache_capacity`, `cache_target_bytes`, and `image` are not sequence fields.
+`scheduling_quantum_ms`, `prefix_cache_capacity`, `cache_target_bytes`, and
+`image` are not sequence fields.
 Sequence cache counts default to zero. Reuse is explicit
 through a retained sequence handle or a named checkpoint, not automatic chat
 prefix matching. Source-defined request policy belongs in `options`.
