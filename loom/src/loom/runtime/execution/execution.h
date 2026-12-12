@@ -22,10 +22,12 @@ extern "C" {
 // Completion values belong to this object and the method's named timeline.
 typedef struct loom_runtime_execution_t loom_runtime_execution_t;
 
-// Acquires a queue binding and retains the shared workspace. The device owner
-// serializes creation through this queue set; final releases may occur on
-// other threads. Both selected families must be admitted by the workspace's
-// backing scope. Other domains may use different devices in that scope.
+// Acquires a cold model queue binding and retains the shared workspace. Binding
+// may acquire an additional exact dispatch queue or wait for a previously
+// returned generation to retire; request submission does neither. The queue
+// owner serializes binding; final releases may occur on other threads. Both
+// selected families must be admitted by the workspace's backing scope. Other
+// domains may use different devices in that scope.
 // The queues' device belongs to the workspace's live group, whose lifetime
 // encloses the execution domain and all its work. The binding returns only
 // when the last execution reference is released, including constructor failure.

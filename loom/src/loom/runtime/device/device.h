@@ -53,11 +53,12 @@ typedef struct loom_runtime_device_options_t {
 
 // Creates every requested HAL device from its application-selected driver,
 // seals one group, then constructs each record's JIT cache and execution queues
-// from its selected dispatch/transfer families. Every model execution shares
-// one dispatch queue. A distinct transfer family retains its provisioned queues
-// and balances model bindings across them. Storage pools are constructed
-// separately before models or observers attach. Missing roles or unavailable
-// required queues fail creation.
+// from its selected dispatch/transfer families. Provisioned queues remain
+// retained; cold model binding lazily acquires additional dispatch queues while
+// family capacity is available and shares them when it is not. A distinct
+// transfer family balances model bindings across its retained queues. Storage
+// pools are constructed separately before models or observers attach. Missing
+// roles or unavailable required startup queues fail creation.
 // device_count must be nonzero and within the HAL topology limit; options are
 // borrowed only during creation.
 // This establishes runtime ownership, not compiler support or cross-device
@@ -174,15 +175,16 @@ iree_hal_queue_t* loom_runtime_device_dispatch_queue(
     const loom_runtime_device_t* device);
 iree_hal_queue_t* loom_runtime_device_transfer_queue(
     const loom_runtime_device_t* device);
-// Creates an owned model timeline over the explicitly selected pool. Every
-// execution shares the device dispatch queue; a distinct transfer family uses
-// its least borrowed retained queue. Final execution release returns that
-// binding, including retained result and VM references. A shared family
-// supplies one exact queue for both roles.
+// Creates an owned model timeline over the explicitly selected pool. An idle
+// retained dispatch queue is used first; another is acquired while optional
+// family capacity remains, then live executions share the least-borrowed queue.
+// A distinct transfer family uses its least-borrowed retained queue. Final
+// execution release returns that binding, including retained result and VM
+// references. A shared family supplies one exact queue for both roles.
 // The domain must retire before the device owner. Sharing physical backing
-// introduces no dependency edges between models. Transfer placement counts
-// live executions, not requests or priority, and creates no queues on this
-// path.
+// introduces no dependency edges between models. Placement counts live
+// executions, not requests or priority. This is opportunistic placement, not
+// reserved or exclusive execution capacity.
 iree_status_t loom_runtime_device_create_execution(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     loom_runtime_execution_t** out_execution);

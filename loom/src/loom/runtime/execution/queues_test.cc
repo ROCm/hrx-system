@@ -75,9 +75,12 @@ class ExecutionQueuesTest : public ::testing::TestWithParam<bool> {
                      IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH);
       }
     }
+    const auto* dispatch_spec = iree_hal_queue_family_spec(dispatch_family_);
+    dispatch_capacity_ = dispatch_spec->maximum_queue_count;
+    ASSERT_GT(dispatch_capacity_, 0u);
     transfer_count_ =
         dispatch_family_ == transfer_family_
-            ? 1
+            ? 0
             : std::max(1u, iree_hal_queue_family_spec(transfer_family_)
                                ->provisioned_queue_count);
     IREE_ASSERT_OK(loom_runtime_execution_queues_create(
@@ -85,28 +88,27 @@ class ExecutionQueuesTest : public ::testing::TestWithParam<bool> {
     dispatch_queue_ = loom_runtime_execution_queues_dispatch_queue(queues_);
     iree_hal_queue_t* primary_transfer =
         loom_runtime_execution_queues_transfer_queue(queues_);
-    for (uint32_t i = 0; i < transfer_count_; ++i) {
-      auto binding = loom_runtime_execution_queues_acquire(queues_);
-      bindings_.push_back(binding);
-      ASSERT_LT(binding.transfer_ordinal, transfer_count_);
-      if (transfer_queues_.size() <= binding.transfer_ordinal) {
-        transfer_queues_.resize(binding.transfer_ordinal + 1);
+    if (transfer_count_) {
+      transfer_queues_.resize(transfer_count_);
+      const uint32_t provisioned_count =
+          iree_hal_queue_family_spec(transfer_family_)->provisioned_queue_count;
+      for (uint32_t i = 0; i < transfer_count_; ++i) {
+        transfer_queues_[i] =
+            provisioned_count
+                ? iree_hal_device_queue(
+                      device_, iree_hal_queue_family_ordinal(transfer_family_),
+                      i)
+                : primary_transfer;
+        ASSERT_NE(transfer_queues_[i], nullptr);
+        for (uint32_t j = 0; j < i; ++j) {
+          EXPECT_NE(transfer_queues_[i], transfer_queues_[j]);
+        }
       }
-      EXPECT_EQ(binding.dispatch, dispatch_queue_);
-      transfer_queues_[binding.transfer_ordinal] = binding.transfer;
+      EXPECT_EQ(primary_transfer, transfer_queues_[0]);
+    } else {
+      EXPECT_EQ(primary_transfer, dispatch_queue_);
     }
-    while (!bindings_.empty()) {
-      ReleaseLast();
-    }
-    ASSERT_EQ(transfer_queues_.size(), transfer_count_);
-    for (uint32_t i = 0; i < transfer_count_; ++i) {
-      ASSERT_NE(transfer_queues_[i], nullptr);
-      for (uint32_t j = 0; j < i; ++j) {
-        EXPECT_NE(transfer_queues_[i], transfer_queues_[j]);
-      }
-    }
-    EXPECT_EQ(primary_transfer, transfer_queues_[0]);
-    if (iree_hal_queue_family_spec(dispatch_family_)->provisioned_queue_count) {
+    if (dispatch_spec->provisioned_queue_count) {
       EXPECT_EQ(
           dispatch_queue_,
           iree_hal_device_queue(
@@ -181,8 +183,11 @@ class ExecutionQueuesTest : public ::testing::TestWithParam<bool> {
   }
 
   loom_runtime_execution_binding_t Acquire() {
-    auto binding = loom_runtime_execution_queues_acquire(queues_);
-    bindings_.push_back(binding);
+    loom_runtime_execution_binding_t binding = {};
+    IREE_EXPECT_OK(loom_runtime_execution_queues_acquire(queues_, &binding));
+    if (binding.owner) {
+      bindings_.push_back(binding);
+    }
     return binding;
   }
 
@@ -191,12 +196,17 @@ class ExecutionQueuesTest : public ::testing::TestWithParam<bool> {
     bindings_.pop_back();
   }
 
-  void Check(loom_runtime_execution_binding_t binding, uint32_t transfer) {
+  void Check(loom_runtime_execution_binding_t binding) {
     EXPECT_EQ(iree_hal_queue_family(binding.dispatch), dispatch_family_);
     EXPECT_EQ(iree_hal_queue_family(binding.transfer), transfer_family_);
-    EXPECT_EQ(binding.dispatch, dispatch_queue_);
-    EXPECT_EQ(binding.transfer, transfer_queues_[transfer]);
-    EXPECT_EQ(binding.transfer_ordinal, transfer);
+    EXPECT_LT(binding.dispatch_ordinal, dispatch_capacity_);
+    if (transfer_count_) {
+      EXPECT_LT(binding.transfer_ordinal, transfer_count_);
+      EXPECT_EQ(binding.transfer, transfer_queues_[binding.transfer_ordinal]);
+    } else {
+      EXPECT_EQ(binding.transfer, binding.dispatch);
+      EXPECT_EQ(binding.transfer_ordinal, binding.dispatch_ordinal);
+    }
     for (auto* queue : {binding.dispatch, binding.transfer}) {
       ++completion_value_;
       const iree_hal_semaphore_list_t signals = {1, &completion_,
@@ -221,11 +231,13 @@ class ExecutionQueuesTest : public ::testing::TestWithParam<bool> {
   const iree_hal_queue_family_t* dispatch_family_ = nullptr;
   // Borrowed transfer family, optionally distinct from dispatch.
   const iree_hal_queue_family_t* transfer_family_ = nullptr;
-  // Distinct transfer inventory count, or one for the shared dispatch queue.
+  // Maximum simultaneous exact queues advertised by the dispatch family.
+  uint32_t dispatch_capacity_ = 0;
+  // Retained entries in a distinct transfer inventory; zero when shared.
   uint32_t transfer_count_ = 0;
   // Shared queue owner whose returned bindings are the test subject.
   loom_runtime_execution_queues_t* queues_ = nullptr;
-  // Exact dispatch queue shared by every binding.
+  // Primary retained dispatch queue used for device-level work.
   iree_hal_queue_t* dispatch_queue_ = nullptr;
   // Exact transfer queues in selection order.
   std::vector<iree_hal_queue_t*> transfer_queues_;
@@ -245,9 +257,118 @@ class ExecutionQueuesTest : public ::testing::TestWithParam<bool> {
   uint64_t completion_value_ = 0;
 };
 
-TEST_P(ExecutionQueuesTest, SharesDispatchAndBalancesDistinctTransferQueues) {
+TEST_P(ExecutionQueuesTest, LazilyBindsIndependentModelQueues) {
+  const auto first = Acquire();
+  ASSERT_NE(first.owner, nullptr);
+  ASSERT_NO_FATAL_FAILURE(Check(first));
+  EXPECT_EQ(first.dispatch, dispatch_queue_);
+  EXPECT_EQ(first.dispatch_ordinal, 0u);
+
+  const auto second = Acquire();
+  ASSERT_NE(second.owner, nullptr);
+  ASSERT_NO_FATAL_FAILURE(Check(second));
+  if (dispatch_capacity_ > 1) {
+    EXPECT_NE(second.dispatch, first.dispatch);
+    EXPECT_NE(second.dispatch_ordinal, first.dispatch_ordinal);
+  } else {
+    EXPECT_EQ(second.dispatch, first.dispatch);
+    EXPECT_EQ(second.dispatch_ordinal, first.dispatch_ordinal);
+  }
+}
+
+TEST_P(ExecutionQueuesTest, IndependentQueuesProgressConsumerFirst) {
+  if (dispatch_capacity_ < 2) {
+    GTEST_SKIP() << "Dispatch family has one exact queue";
+  }
+  const auto producer = Acquire();
+  const auto consumer = Acquire();
+  ASSERT_NE(producer.dispatch, consumer.dispatch);
+
+  iree_hal_semaphore_t* dependency = nullptr;
+  iree_hal_semaphore_t* completion = nullptr;
+  IREE_ASSERT_OK(
+      iree_hal_semaphore_create(device_, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
+                                IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &dependency));
+  const std::unique_ptr<iree_hal_semaphore_t,
+                        decltype(&iree_hal_semaphore_release)>
+      dependency_owner(dependency, iree_hal_semaphore_release);
+  IREE_ASSERT_OK(
+      iree_hal_semaphore_create(device_, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
+                                IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &completion));
+  const std::unique_ptr<iree_hal_semaphore_t,
+                        decltype(&iree_hal_semaphore_release)>
+      completion_owner(completion, iree_hal_semaphore_release);
+  uint64_t value = 1;
+  const iree_hal_semaphore_list_t waits = {1, &dependency, &value};
+  const iree_hal_semaphore_list_t dependency_signal = {1, &dependency, &value};
+  const iree_hal_semaphore_list_t completion_signal = {1, &completion, &value};
+  IREE_ASSERT_OK(iree_hal_queue_barrier(consumer.dispatch, waits,
+                                        completion_signal, nullptr,
+                                        IREE_HAL_QUEUE_BARRIER_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_queue_barrier(
+      producer.dispatch, iree_hal_semaphore_list_empty(), dependency_signal,
+      nullptr, IREE_HAL_QUEUE_BARRIER_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+      completion_signal, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+}
+
+TEST_P(ExecutionQueuesTest, SharesLeastBorrowedQueueAtFamilyLimit) {
+  if (dispatch_capacity_ > 8) {
+    GTEST_SKIP() << "Family limit is too large for a focused lifecycle test";
+  }
+  std::vector<iree_hal_queue_t*> exact_queues;
+  exact_queues.reserve(dispatch_capacity_);
+  for (uint32_t i = 0; i < dispatch_capacity_; ++i) {
+    const auto binding = Acquire();
+    ASSERT_NE(binding.owner, nullptr);
+    EXPECT_EQ(binding.dispatch_ordinal, i);
+    for (iree_hal_queue_t* existing : exact_queues) {
+      EXPECT_NE(binding.dispatch, existing);
+    }
+    exact_queues.push_back(binding.dispatch);
+  }
+  const auto shared = Acquire();
+  ASSERT_NE(shared.owner, nullptr);
+  EXPECT_EQ(shared.dispatch, exact_queues[0]);
+  EXPECT_EQ(shared.dispatch_ordinal, 0u);
+}
+
+TEST_P(ExecutionQueuesTest, SharesWhenNativeCapacityIsHeldElsewhere) {
+  const auto* spec = iree_hal_queue_family_spec(dispatch_family_);
+  if (dispatch_capacity_ > 8 || !spec->provisioned_queue_count ||
+      !iree_any_bit_set(spec->flags,
+                        IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION)) {
+    GTEST_SKIP() << "Family has no small external dynamic capacity";
+  }
+  using Queue =
+      std::unique_ptr<iree_hal_queue_t, decltype(&iree_hal_queue_release)>;
+  std::vector<Queue> external_queues;
+  for (uint32_t i = spec->provisioned_queue_count;
+       i < spec->maximum_queue_count; ++i) {
+    iree_hal_queue_params_t params;
+    iree_hal_queue_params_initialize(&params);
+    iree_hal_queue_t* queue = nullptr;
+    IREE_ASSERT_OK(iree_hal_queue_acquire(dispatch_family_, &params, &queue));
+    external_queues.emplace_back(queue, iree_hal_queue_release);
+  }
+
+  const auto first = Acquire();
+  const auto shared = Acquire();
+  ASSERT_NE(first.owner, nullptr);
+  ASSERT_NE(shared.owner, nullptr);
+  EXPECT_EQ(shared.dispatch, first.dispatch);
+  EXPECT_EQ(shared.dispatch_ordinal, first.dispatch_ordinal);
+}
+
+TEST_P(ExecutionQueuesTest, BalancesDistinctTransferQueues) {
+  if (!transfer_count_) {
+    GTEST_SKIP() << "One family supplies dispatch and transfer";
+  }
   for (uint32_t i = 0; i < transfer_count_ + 1; ++i) {
-    ASSERT_NO_FATAL_FAILURE(Check(Acquire(), i % transfer_count_));
+    const auto binding = Acquire();
+    ASSERT_NE(binding.owner, nullptr);
+    EXPECT_EQ(binding.transfer_ordinal, i % transfer_count_);
+    ASSERT_NO_FATAL_FAILURE(Check(binding));
   }
 }
 
@@ -421,9 +542,18 @@ TEST_P(ExecutionQueuesTest, ControlUploadsCaptureBeforeTheirDeviceWait) {
 }
 
 TEST_P(ExecutionQueuesTest, ReloadsReuseQueuesBesideLivePeer) {
-  ASSERT_NO_FATAL_FAILURE(Check(Acquire(), 0));
+  const auto peer = Acquire();
+  ASSERT_NE(peer.owner, nullptr);
+  ASSERT_NO_FATAL_FAILURE(Check(peer));
   for (uint32_t i = 0; i < 4; ++i) {
-    ASSERT_NO_FATAL_FAILURE(Check(Acquire(), 1 % transfer_count_));
+    const auto reloaded = Acquire();
+    ASSERT_NE(reloaded.owner, nullptr);
+    ASSERT_NO_FATAL_FAILURE(Check(reloaded));
+    if (dispatch_capacity_ > 1) {
+      EXPECT_NE(reloaded.dispatch, peer.dispatch);
+    } else {
+      EXPECT_EQ(reloaded.dispatch, peer.dispatch);
+    }
     ReleaseLast();
   }
 }
@@ -432,7 +562,7 @@ TEST_P(ExecutionQueuesTest, BindingKeepsQueuesAlive) {
   const auto binding = Acquire();
   loom_runtime_execution_queues_release(queues_);
   queues_ = nullptr;
-  ASSERT_NO_FATAL_FAILURE(Check(binding, 0));
+  ASSERT_NO_FATAL_FAILURE(Check(binding));
 }
 
 TEST_P(ExecutionQueuesTest, FinalExecutionReferenceReturnsBinding) {
@@ -440,7 +570,12 @@ TEST_P(ExecutionQueuesTest, FinalExecutionReferenceReturnsBinding) {
       queues_, workspace_, iree_allocator_system(), &execution_));
   loom_runtime_execution_retain(execution_);
   loom_runtime_execution_release(execution_);
-  ASSERT_NO_FATAL_FAILURE(Check(Acquire(), 1 % transfer_count_));
+  const auto peer = Acquire();
+  ASSERT_NE(peer.owner, nullptr);
+  ASSERT_NO_FATAL_FAILURE(Check(peer));
+  if (dispatch_capacity_ > 1) {
+    EXPECT_NE(peer.dispatch, dispatch_queue_);
+  }
   // Final release may run in a result's completion callback while the model
   // owner binds another execution. It publishes no device-completion signal.
   std::thread release(
@@ -449,11 +584,17 @@ TEST_P(ExecutionQueuesTest, FinalExecutionReferenceReturnsBinding) {
   Acquire();
   ReleaseLast();
   release.join();
-  ASSERT_NO_FATAL_FAILURE(Check(Acquire(), 0));
+  const auto returned = Acquire();
+  ASSERT_NE(returned.owner, nullptr);
+  EXPECT_EQ(returned.dispatch, dispatch_queue_);
+  EXPECT_EQ(returned.dispatch_ordinal, 0u);
+  ASSERT_NO_FATAL_FAILURE(Check(returned));
 }
 
 TEST_P(ExecutionQueuesTest, ConstructionFailureReturnsBinding) {
-  ASSERT_NO_FATAL_FAILURE(Check(Acquire(), 0));
+  const auto peer = Acquire();
+  ASSERT_NE(peer.owner, nullptr);
+  ASSERT_NO_FATAL_FAILURE(Check(peer));
   fail_scope_ = true;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -461,7 +602,12 @@ TEST_P(ExecutionQueuesTest, ConstructionFailureReturnsBinding) {
                                     iree_allocator_system(), &execution_));
   fail_scope_ = false;
   EXPECT_EQ(execution_, nullptr);
-  ASSERT_NO_FATAL_FAILURE(Check(Acquire(), 1 % transfer_count_));
+  const auto recovered = Acquire();
+  ASSERT_NE(recovered.owner, nullptr);
+  ASSERT_NO_FATAL_FAILURE(Check(recovered));
+  if (dispatch_capacity_ > 1) {
+    EXPECT_NE(recovered.dispatch, peer.dispatch);
+  }
   ReleaseLast();
   IREE_ASSERT_OK(loom_runtime_execution_create(
       queues_, workspace_, iree_allocator_system(), &execution_));

@@ -57,7 +57,9 @@ void loom_runtime_execution_release(loom_runtime_execution_t* execution) {
     iree_slim_mutex_deinitialize(&execution->mutex);
     iree_hal_semaphore_release(execution->feedback.semaphore);
     iree_hal_semaphore_release(execution->work.semaphore);
-    loom_runtime_execution_binding_release(execution->binding);
+    if (execution->binding.owner) {
+      loom_runtime_execution_binding_release(execution->binding);
+    }
     iree_allocator_free(execution->host_allocator, execution);
   }
 }
@@ -225,11 +227,15 @@ iree_status_t loom_runtime_execution_create(
   execution->host_allocator = host_allocator;
   execution->workspace = workspace;
   loom_runtime_workspace_retain(workspace);
-  execution->binding = loom_runtime_execution_queues_acquire(queues);
-  iree_hal_device_t* device = iree_hal_queue_family_device(
-      iree_hal_queue_family(execution->binding.dispatch));
-  iree_status_t status = loom_runtime_workspace_scope_allocate(
-      workspace, /*tracks_workspace=*/true, &execution->scope);
+  iree_status_t status =
+      loom_runtime_execution_queues_acquire(queues, &execution->binding);
+  iree_hal_device_t* device = NULL;
+  if (iree_status_is_ok(status)) {
+    device = iree_hal_queue_family_device(
+        iree_hal_queue_family(execution->binding.dispatch));
+    status = loom_runtime_workspace_scope_allocate(
+        workspace, /*tracks_workspace=*/true, &execution->scope);
+  }
   if (iree_status_is_ok(status)) {
     status = iree_hal_semaphore_create(
         device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,

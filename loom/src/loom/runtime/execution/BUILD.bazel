@@ -44,6 +44,7 @@ loom_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
         "//runtime/src/iree/hal",
     ],
 )

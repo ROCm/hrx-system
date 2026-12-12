@@ -21,11 +21,11 @@ The shared foundation consists of:
 - [`runtime/execution`](../runtime/execution/execution.h): model-local work and
   feedback timelines, direct dispatch, queue-ordered transient workspace, and
   final buffer retirement. The [queue owner](../runtime/execution/queues.h)
-  retains one dispatch queue for models on the device; binding performs no
-  native queue creation. Final execution release returns the binding, including
-  retained result and VM references. Sharing a workspace does not serialize
-  model timelines; owners distinguish completion from release of accepted
-  consumers.
+  retains provisioned dispatch queues and lazily acquires another for a cold
+  model binding while family capacity remains. Final execution release returns
+  the binding and retires an unborrowed dynamic queue. Request submission never
+  acquires queues. Sharing a workspace does not serialize model timelines;
+  owners distinguish completion from release of accepted consumers.
 - [`runtime/program`](../runtime/program/jit.h): source catalogs, task-based JIT,
   command materialization, and the native capabilities available to source VM
   programs. Compiled stages retain their code independently of their catalog.

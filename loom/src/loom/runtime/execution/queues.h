@@ -13,27 +13,28 @@ extern "C" {
 #endif
 
 // Device-owned queues shared by independently retained model executions.
-// Every binding uses one dispatch queue. A distinct transfer family may balance
-// bindings across its provisioned queues; those borrower counts describe live
-// execution domains, not active requests, device occupancy, or priority.
-// Binding never creates or destroys a native queue.
+// Provisioned queues remain retained for device lifetime. Additional dispatch
+// queues are acquired for cold model bindings while family capacity is
+// available and returned after the final binding borrower retires. Borrower
+// counts describe live execution domains, not active requests, device
+// occupancy, priority, or exclusive native capacity.
 typedef struct loom_runtime_execution_queues_t loom_runtime_execution_queues_t;
 
-// Retains the first provisioned dispatch queue, or acquires one when none is
-// provisioned. A distinct transfer family retains its provisioned inventory,
-// or acquires one queue when none is provisioned. Acquisition failures
-// propagate directly. Both families belong to the same retained device, whose
-// live group must enclose every binding. A shared family uses the one dispatch
-// queue for both roles.
+// Retains every provisioned dispatch queue, or acquires one when none is
+// provisioned. A distinct transfer family likewise retains its provisioned
+// inventory, or acquires one queue when none is provisioned. Both families
+// belong to the same retained device, whose live group must enclose every
+// binding. A shared family uses each binding's dispatch queue for both roles.
 iree_status_t loom_runtime_execution_queues_create(
     const iree_hal_queue_family_t* dispatch_family,
     const iree_hal_queue_family_t* transfer_family,
     iree_allocator_t host_allocator,
     loom_runtime_execution_queues_t** out_queues);
 
-// Reference ownership; NULL is accepted. The device owner retains the queues
-// through execution retirement. Final release destroys any acquired queues on
-// that owner, after all submissions and their callbacks have been joined.
+// Reference ownership; NULL is accepted. The device owner retains the startup
+// queues through execution retirement. Dynamic dispatch queues return when
+// their final binding does; final owner release releases the retained startup
+// inventory before its parent device.
 void loom_runtime_execution_queues_retain(
     loom_runtime_execution_queues_t* queues);
 void loom_runtime_execution_queues_release(
@@ -47,24 +48,30 @@ iree_hal_queue_t* loom_runtime_execution_queues_transfer_queue(
     const loom_runtime_execution_queues_t* queues);
 
 typedef struct loom_runtime_execution_binding_t {
-  // Retained owner of both exact queues and transfer borrower counters.
+  // Retained owner of both exact queues and their borrower counters.
   loom_runtime_execution_queues_t* owner;
   // Exact command queue, borrowed through binding release.
   iree_hal_queue_t* dispatch;
   // Exact transfer queue, borrowed through binding release.
   iree_hal_queue_t* transfer;
-  // Borrowed queue's index within a distinct transfer inventory; zero when the
-  // dispatch queue supplies both roles.
+  // Borrowed queue's slot within the dispatch inventory.
+  iree_hal_queue_ordinal_t dispatch_ordinal;
+  // Borrowed queue's slot within the transfer inventory. Equals
+  // |dispatch_ordinal| when one family supplies both roles.
   iree_hal_queue_ordinal_t transfer_ordinal;
 } loom_runtime_execution_binding_t;
 
-// Uses the retained dispatch queue and selects the least observed borrower
-// count from a distinct transfer family, breaking ties by ordinal. The device
-// owner serializes acquisitions; releases may occur on other threads. The same
-// family supplies one exact queue for both roles. Cold model binding only: no
-// allocation, native queue creation, or host wait.
-loom_runtime_execution_binding_t loom_runtime_execution_queues_acquire(
-    loom_runtime_execution_queues_t* queues);
+// Selects an idle retained dispatch queue, or acquires an additional exact
+// queue while the family has capacity. Exhausted or temporarily unavailable
+// optional capacity shares the least-borrowed retained queue instead. A
+// distinct transfer family selects its least-borrowed retained queue; the same
+// family supplies one exact queue for both roles. Ties choose the lowest slot.
+// Cold model binding only: native acquisition may allocate or wait for a queue
+// generation previously returned by this owner to finish retiring. The owner
+// serializes binding and return; request submission never acquires a queue.
+iree_status_t loom_runtime_execution_queues_acquire(
+    loom_runtime_execution_queues_t* queues,
+    loom_runtime_execution_binding_t* out_binding);
 
 typedef struct loom_runtime_execution_transfer_plan_t {
   // Borrowed exact queue for the complete transfer transaction.
@@ -82,9 +89,10 @@ loom_runtime_execution_binding_plan_transfer(
     const iree_hal_transfer_operation_t* operations);
 
 // Consumes one acquired binding after its final execution reference retires.
-// May run on a completion callback. Transfer counts are placement hints, not
-// completion signals. While the device owner retains the queues, returning a
-// binding neither waits nor destroys them.
+// May run on a completion callback and never waits for device completion.
+// Provisioned queues remain retained; an unborrowed dynamically acquired
+// dispatch queue begins asynchronous HAL retirement. Counts are placement
+// hints, not completion signals.
 void loom_runtime_execution_binding_release(
     loom_runtime_execution_binding_t binding);
 
