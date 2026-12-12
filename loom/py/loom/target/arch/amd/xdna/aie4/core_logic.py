@@ -4,13 +4,14 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Native integer comparisons and bit-preserving selection on AIE4."""
+"""Bitwise operations, lane comparisons, and selection on AIE4."""
 
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.contracts import (
     DescriptorRule,
     EmitRegisterConcat,
+    EmitRegisterCopy,
     EmitRegisterSlice,
     Guard,
     ValueRef,
@@ -96,7 +97,79 @@ def _compares(descriptor, width):
             )
 
 
-def predicate_rules(descriptor):
+def _word_pair(op):
+    # A 33-64 lane predicate occupies adjacent R registers. Scalar bitwise
+    # instructions address the two words independently.
+    emits = []
+    words = []
+    for part in range(2):
+        lhs = ValueRef.temporary(f"lhs_{part}")
+        rhs = ValueRef.temporary(f"rhs_{part}")
+        word = ValueRef.temporary(f"result_{part}")
+        emits.extend(
+            (
+                EmitRegisterSlice(_LHS, lhs, unit_offset=part, unit_count=1),
+                EmitRegisterSlice(_RHS, rhs, unit_offset=part, unit_count=1),
+                register_op(op, word, lhs, rhs),
+            )
+        )
+        words.append(word)
+    return (*emits, EmitRegisterConcat(sources=words, result=_RESULT))
+
+
+def _bitwise(descriptor, source_op, name):
+    def rule(element, first, last, op, emit):
+        return DescriptorRule(
+            source_op=source_op,
+            descriptor=op,
+            guards=(
+                Guard.value_type(
+                    "result",
+                    Vector(
+                        element,
+                        minimum_static_elements=first,
+                        maximum_static_elements=last,
+                    ),
+                ),
+            ),
+            emit=emit,
+        )
+
+    # Data logic treats each bit independently, including both halves of
+    # each i64 lane. A Y instruction covers two adjacent X registers.
+    x, y = (descriptor(f"vb{name}.{bank}") for bank in ("x", "y"))
+    single = (register_op(x, _RESULT, _LHS, _RHS),)
+    double = (register_op(y, _RESULT, _LHS, _RHS),)
+    for width in (8, 16, 32, 64):
+        lanes = 512 // width
+        yield rule(f"i{width}", 1, lanes, x, single)
+        yield rule(f"i{width}", lanes + 1, 2 * lanes, y, double)
+
+    # The ALU can use all R registers even when a comparison produced the
+    # mask in the high half. Keep the restricted class at the mask boundary.
+    word = descriptor(f"{name}.r")
+    value = ValueRef.temporary("word")
+    yield rule(
+        "i1",
+        1,
+        32,
+        word,
+        (
+            register_op(word, value, _LHS, _RHS, copy_operands=("s0", "s1")),
+            EmitRegisterCopy(value, _RESULT),
+        ),
+    )
+    yield rule("i1", 33, 64, word, _word_pair(word))
+    yield rule("i1", 65, 128, x, single)
+
+
+def logic_rules(descriptor):
+    for op, name in (
+        (vector.vector_andi, "and"),
+        (vector.vector_ori, "or"),
+        (vector.vector_xori, "xor"),
+    ):
+        yield from _bitwise(descriptor, op, name)
     for width, elements in (
         (8, ("i8", "f8E4M3", "f8E5M2")),
         (16, ("i16", "f16", "bf16")),

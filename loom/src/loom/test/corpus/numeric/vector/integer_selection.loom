@@ -107,3 +107,41 @@ check.scenario @select_unsigned_bytes_values {
   }
   check.return
 }
+
+// Observe all three operations on the same predicates across the 32-lane boundary.
+func.def @sign_mask_logic(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<48xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<48xi8>
+  %result = buffer.view %out[%origin] : buffer -> view<144xi8>
+  %x = vector.load %left[0] : view<48xi8> -> vector<48xi8>
+  %y = vector.load %right[0] : view<48xi8> -> vector<48xi8>
+  %clear = vector.splati 0 : vector<48xi8>
+  %set = vector.splati 1 : vector<48xi8>
+  %x_negative = vector.cmpi slt, %x, %clear : vector<48xi8> -> vector<48xi1>
+  %y_negative = vector.cmpi slt, %y, %clear : vector<48xi8> -> vector<48xi1>
+  %both = vector.andi %x_negative, %y_negative : vector<48xi1>
+  %either = vector.ori %x_negative, %y_negative : vector<48xi1>
+  %different = vector.xori %x_negative, %y_negative : vector<48xi1>
+  %both_bytes = vector.select %both, %set, %clear : vector<48xi8>
+  %either_bytes = vector.select %either, %set, %clear : vector<48xi8>
+  %different_bytes = vector.select %different, %set, %clear : vector<48xi8>
+  vector.store %both_bytes, %result[0] : vector<48xi8>, view<144xi8>
+  vector.store %either_bytes, %result[48] : vector<48xi8>, view<144xi8>
+  vector.store %different_bytes, %result[96] : vector<48xi8>, view<144xi8>
+  func.return
+}
+
+check.scenario @sign_mask_logic_values {
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<48xi8>
+    %rhs_seed = check.entropy.read %entropy[48] : check.entropy -> i64
+    %rhs = check.generate.random.uniform seed(%rhs_seed) range(-128 to 127) : tensor<48xi8>
+    %out = check.generate.fill value(86) : tensor<144xi8>
+    check.compare<@sign_mask_logic>(%lhs, %rhs, %out) : (tensor<48xi8>, tensor<48xi8>, tensor<144xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<144xi8>
+    }
+  }
+  check.return
+}

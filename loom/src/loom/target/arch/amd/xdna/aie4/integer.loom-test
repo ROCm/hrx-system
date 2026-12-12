@@ -69,3 +69,46 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @two_product
   %right = mac.r %19, %a, %c
   return %ab, %left, %right
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The same logical operations cover whole data packets and packed masks.
+func.def target(@core) @data_bits(%words: vector<9xi32>, %word_mask: vector<9xi32>, %pairs: vector<16xi64>, %pair_mask: vector<16xi64>) -> (vector<9xi32>, vector<16xi64>) {
+  %kept = vector.andi %words, %word_mask : vector<9xi32>
+  %flipped = vector.xori %pairs, %pair_mask : vector<16xi64>
+  func.return %kept, %flipped : vector<9xi32>, vector<16xi64>
+}
+
+func.def target(@core) @mask_bits(%left: vector<16xi1>, %right: vector<16xi1>, %other_left: vector<48xi1>, %other_right: vector<48xi1>, %full_left: vector<128xi1>, %full_right: vector<128xi1>) -> (vector<16xi1>, vector<48xi1>, vector<128xi1>) {
+  %either = vector.ori %left, %right : vector<16xi1>
+  %different = vector.xori %other_left, %other_right : vector<48xi1>
+  %both = vector.andi %full_left, %full_right : vector<128xi1>
+  func.return %either, %different, %both : vector<16xi1>, vector<48xi1>, vector<128xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @data_bits(%words: reg<aie4.x>, %word_mask: reg<aie4.x>, %pairs: reg<aie4.x x2>, %pair_mask: reg<aie4.x x2>) -> (reg<aie4.x>, reg<aie4.x x2>) asm {
+  %kept = vband.x %words, %word_mask
+  %flipped = vbxor.y %pairs, %pair_mask
+  return %kept, %flipped
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @mask_bits(%left: reg<aie4.rcmp>, %right: reg<aie4.rcmp>, %other_left: reg<aie4.r x2>, %other_right: reg<aie4.r x2>, %full_left: reg<aie4.x>, %full_right: reg<aie4.x>) -> (reg<aie4.rcmp>, reg<aie4.r x2>, reg<aie4.x>) asm {
+  %37 = copy %left : reg<aie4.rcmp> -> reg<aie4.r>
+  %38 = copy %right : reg<aie4.rcmp> -> reg<aie4.r>
+  %39 = or.r %37, %38
+  %either = copy %39 : reg<aie4.r> -> reg<aie4.rcmp>
+  %41 = slice %other_left[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %42 = slice %other_right[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %43 = xor.r %41, %42
+  %44 = slice %other_left[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %45 = slice %other_right[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %46 = xor.r %44, %45
+  %different = concat(%43, %46) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  %both = vband.x %full_left, %full_right
+  return %either, %different, %both
+}

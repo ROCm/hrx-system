@@ -301,11 +301,14 @@ _R_SOURCES = (Register("s0", "r"), Register("s1", "r"))
 _R_RESULT = (Register("d0", "r"),)
 
 
-def _vector_predicates() -> Iterator[Operation]:
+def _vector_logic() -> Iterator[Operation]:
     for bank, suffix, destination in (("x", "", "d"), ("y", "_y", "i")):
         payload = (Register("s1", bank), Register("s2", bank))
         result = (Register(destination, bank),)
-        yield Operation(f"vbxor.{bank}", f"VBXOR_vec_log{suffix}", result, payload)
+        for name in ("vband", "vbor", "vbxor"):
+            yield Operation(
+                f"{name}.{bank}", f"{name.upper()}_vec_log{suffix}", result, payload
+            )
         for width in (8, 16, 32):
             lanes = (512 if bank == "x" else 1024) // width
             storage = {16: "rcmp", 32: "rcmp", 64: "l", 128: "x"}[lanes]
@@ -573,12 +576,6 @@ _OPERATIONS = (
             Register("crSat", "sat"),
         ),
     ),
-    Operation(
-        "vbor.x",
-        "VBOR_vec_log",
-        (Register("d", "x"),),
-        (Register("s1", "x"), Register("s2", "x")),
-    ),
     *(
         operation
         for element, native in (("bf16", "bf16"), ("f16", "fp16"))
@@ -682,7 +679,7 @@ _OPERATIONS = (
         (Register("src", "y"),),
     ),
     *_locks(),
-    *_vector_predicates(),
+    *_vector_logic(),
 )
 
 

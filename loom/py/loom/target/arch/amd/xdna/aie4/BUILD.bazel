@@ -146,8 +146,8 @@ iree_py_library(
     srcs = [
         "core_contract.py",
         "core_lanes.py",
+        "core_logic.py",
         "core_panels.py",
-        "core_predicates.py",
     ],
     visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
     deps = [
