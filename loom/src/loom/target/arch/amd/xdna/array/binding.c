@@ -57,13 +57,16 @@ static bool loom_xdna_array_binding_append_dimension(
   }
 
   const uint64_t step_size = step_bits / address_granularity_bits;
-  const uint64_t maximum_step_size = UINT64_C(1) << dma_facts->step_size_bits;
+  const uint64_t maximum_step_size =
+      (UINT64_C(1) << dma_facts->step_size_bits) -
+      iree_any_bit_set(dma_facts->feature_bits,
+                       LOOM_XDNA_DMA_FEATURE_LITERAL_STEP);
   const uint64_t maximum_wrap = (UINT64_C(1) << dma_facts->wrap_bits) - 1;
   if (step_size == 0 || step_size > maximum_step_size) {
     return loom_xdna_array_reject_binding_transfer(
         IREE_SV("an address dimension exceeds the DMA step field"), out_reason);
   }
-  // Step fields encode step_size - 1; wrap fields encode the actual count.
+  // Wrap fields encode the actual count.
   // Zero disables wrapping and cannot represent one past the field maximum.
   if (has_outer_dimension && (wrap == 0 || wrap > maximum_wrap)) {
     return loom_xdna_array_reject_binding_transfer(
@@ -198,8 +201,13 @@ bool loom_xdna_array_resolve_binding_transfer(
       // elements share each word. Later wraps count logical positions.
       const uint64_t maximum_inner_extent =
           maximum_wrap * unit_bits / axis_bits;
-      // A wide scalar supplies an implicit innermost run of native words.
-      const uint16_t words = wide ? element_bit_width / unit_bits : 0;
+      // An engine with a fixed inner step visits one consecutive word even
+      // when the first logical stride skips words. A wide scalar visits all
+      // its words before advancing to the next scalar on either engine.
+      const bool unit_step = iree_any_bit_set(
+          dma_facts->feature_bits, LOOM_XDNA_DMA_FEATURE_UNIT_INNER_STEP);
+      const uint16_t words =
+          wide || unit_step ? element_bit_width / unit_bits : 0;
       loom_storage_geometry_axis_t inner = {.extent = words,
                                             .element_stride = 1};
       for (uint8_t axis = source_rank; axis-- > first_transfer_axis;) {

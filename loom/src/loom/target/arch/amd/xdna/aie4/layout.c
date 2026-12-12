@@ -221,6 +221,7 @@ static const loom_xdna_tile_facts_t kTiles[] = {
                                 LOOM_AIE4_SHIM_RECEIVERS},
              .channels = {kChannels + 0, kChannels + 4},
              .address_maximum = UINT64_C(1) << 57,
+             .address_dimension_count = 1 + LOOM_AIE4_SHIM_OUTER_AXES,
              .address_alignment = 4,
              .address_encoding_shift = 0,
              .maximum_encoded_transfer_length = UINT32_MAX,
@@ -229,7 +230,9 @@ static const loom_xdna_tile_facts_t kTiles[] = {
              .wrap_bits = 12,
              .iteration_bits = 6,
              .transfer_length_granularity = 4,
-             .buffer_descriptor_count = 32}},
+             .buffer_descriptor_count = 32,
+             .feature_bits = LOOM_XDNA_DMA_FEATURE_UNIT_INNER_STEP |
+                             LOOM_XDNA_DMA_FEATURE_LITERAL_STEP}},
     {.kind = LOOM_XDNA_TILE_KIND_MEMORY,
      .first_row = 1,
      .row_count = 1,
@@ -283,6 +286,7 @@ static const loom_xdna_tile_facts_t kTiles[] = {
    .address_row_count = IREE_ARRAYSIZE(kLastRows),   \
    .column_shift = 25,                               \
    .row_shift = 20,                                  \
+   .address_generation_granularity_bits = 32,        \
    .dma_channels_per_column = {18, 18},              \
    .rows = kRows,                                    \
    .last_address_rows = kLastRows,                   \

@@ -23,11 +23,25 @@
 #include "loom/target/arch/amd/xdna/aie4/layout.h"
 #include "loom/target/arch/amd/xdna/aie4/profile.h"
 #include "loom/target/arch/amd/xdna/array/abi_layout.h"
+#include "loom/target/arch/amd/xdna/array/binding.h"
 #include "loom/target/arch/amd/xdna/array/invocation.h"
 #include "loom/target/arch/amd/xdna/array/kernel_realization.h"
 #include "loom/target/arch/amd/xdna/array/worker.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/util/cfg_execution.h"
+
+// A noncontiguous record or a sequence of separated records. Contiguous
+// transfers need only their bounding span.
+typedef struct loom_aie4_binding_pattern_t {
+  // Distance in bytes between repeated bands in the binding.
+  uint32_t pitch;
+  // Bytes covered in each band, capped at pitch when there is no gap.
+  uint32_t width;
+  // Number of trailing word-dimension immediates for one record.
+  uint32_t field_count;
+  // Inner wrap, outer step pairs in native word units.
+  uint32_t fields[2 * LOOM_AIE4_SHIM_OUTER_AXES];
+} loom_aie4_binding_pattern_t;
 
 typedef struct loom_aie4_action_t {
   // Selected native instruction.
@@ -36,15 +50,19 @@ typedef struct loom_aie4_action_t {
   uint16_t group_size;
   // Source effect used for diagnostics on the resulting array instruction.
   loom_location_id_t location;
-  // Worker index, binding index or member count of a group instruction.
+  // Worker index or binding index.
   uint64_t ordinal;
   // External byte displacement within the caller binding.
   uint64_t binding_offset;
+  // Extent reached in one external address period, including gaps.
+  uint64_t binding_span;
+  // Word dimensions and disjointness evidence for noncontiguous accesses.
+  const loom_aie4_binding_pattern_t* pattern;
   // Placement of the worker or SRAM endpoint in the admitted partition.
   loom_xdna_tile_coordinate_t tile;
   // Transfer displacement or first free SRAM byte for a worker.
   uint32_t tile_offset;
-  // Size of the transferred span in bytes.
+  // Payload bytes per record, contiguous in SRAM.
   uint32_t length;
   // Comparable alias scope when the binding itself is the storage root.
   loom_value_fact_alias_scope_id_t binding_scope;
@@ -62,8 +80,6 @@ typedef struct loom_aie4_stream_t {
   const loom_pipeline_worker_t* owner;
   // Other concurrent streams of the same worker.
   struct loom_aie4_stream_t* next;
-  // Extent reached in one external address period, including gaps.
-  uint64_t binding_span;
   // Complete ring storage before projection onto the transferred bytes.
   const loom_xdna_channel_storage_t* storage;
   // Number of local records.
@@ -141,16 +157,29 @@ typedef struct loom_aie4_pipeline_t {
 // concurrent accesses in its address space. FIFO offsets are tile-relative.
 // Different caller bindings can still alias unless their roots are disjoint.
 static bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
-                                           uint64_t a_span,
-                                           const loom_aie4_action_t* b,
-                                           uint64_t b_span) {
+                                           const loom_aie4_action_t* b) {
   if (a->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD &&
       b->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     return true;
   }
   if (a->ordinal == b->ordinal) {
-    return a->binding_offset >= b->binding_offset + b_span ||
-           b->binding_offset >= a->binding_offset + a_span;
+    if (a->binding_offset > b->binding_offset) {
+      const loom_aie4_action_t* earlier = b;
+      b = a;
+      a = earlier;
+    }
+    const uint64_t distance = b->binding_offset - a->binding_offset;
+    if (distance >= a->binding_span || !b->binding_span) {
+      return true;
+    }
+    if (!a->pattern || !b->pattern || a->pattern->pitch != b->pattern->pitch) {
+      return false;
+    }
+    // Project both bands onto one period. B must fit entirely in A's gap,
+    // including when B begins several rows after A.
+    const uint32_t pitch = a->pattern->pitch;
+    const uint32_t offset = (uint32_t)(distance % pitch);
+    return offset >= a->pattern->width && b->pattern->width <= pitch - offset;
   }
   return a->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
          b->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
@@ -167,20 +196,47 @@ static bool loom_aie4_transfers_independent(const loom_aie4_action_t* a,
       b->tile_offset < a->tile_offset + a->length) {
     return false;
   }
-  return loom_aie4_bindings_independent(a, a->length, b, b->length);
+  return loom_aie4_bindings_independent(a, b);
+}
+
+// Removing one axis leaves a bounding interval for all remaining coordinates.
+// Reinstating the axis repeats that interval at its stride. Use the greatest
+// stride so adjacent slices of the same rows can advance independently.
+static void loom_aie4_binding_pattern(
+    const loom_xdna_array_binding_transfer_t* record, uint32_t period,
+    uint32_t stride, uint64_t span, loom_aie4_binding_pattern_t* pattern) {
+  uint32_t pitch = period > 1 ? stride : 0;
+  uint32_t count = period;
+  uint32_t remaining = record->byte_length / 4;
+  pattern->field_count = 0;
+  for (uint8_t i = 1; i < record->dimension_count; ++i) {
+    const uint32_t wrap = record->dimensions[i - 1].wrap;
+    const uint32_t step = record->dimensions[i].step_size;
+    pattern->fields[pattern->field_count++] = wrap;
+    pattern->fields[pattern->field_count++] = step;
+    remaining /= wrap;
+    if (step * 4 > pitch) {
+      pitch = step * 4;
+      count =
+          record->dimensions[i].wrap ? record->dimensions[i].wrap : remaining;
+    }
+  }
+  const uint64_t width = span - (uint64_t)(count - 1) * pitch;
+  pattern->pitch = pitch;
+  pattern->width = (uint32_t)iree_min(width, pitch);
 }
 
 // Consume the canonical copy and channel ownership facts. A borrowed view's
 // projection is relative to its admitted FIFO slot, while an external view
 // is relative to the caller's binding.
-static bool loom_aie4_project_copy(loom_aie4_pipeline_t* pipeline,
-                                   const loom_module_t* module,
-                                   const loom_pipeline_realization_t* source,
-                                   const loom_pipeline_worker_t* worker,
-                                   const loom_movement_request_t* copy,
-                                   int64_t binding_offset, int64_t projection,
-                                   loom_xdna_channel_storage_t storage,
-                                   uint32_t slot, loom_aie4_action_t* action) {
+static iree_status_t loom_aie4_project_copy(
+    loom_aie4_pipeline_t* pipeline, const loom_module_t* module,
+    const loom_pipeline_realization_t* source,
+    const loom_pipeline_worker_t* worker, const loom_movement_request_t* copy,
+    int64_t binding_offset, uint32_t period, uint32_t stride,
+    int64_t projection, loom_xdna_channel_storage_t storage, uint32_t slot,
+    loom_aie4_action_t* action, bool* out_valid) {
+  *out_valid = false;
   const bool load =
       copy->source.memory_space == LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL;
   const loom_movement_endpoint_t* external = load ? &copy->source : &copy->dest;
@@ -191,38 +247,71 @@ static bool loom_aie4_project_copy(loom_aie4_pipeline_t* pipeline,
       external->memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL ||
       local->memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP ||
       binding_offset < 0 || length > UINT32_MAX ||
-      (uint64_t)binding_offset > (UINT64_C(1) << 57) - length ||
       loom_movement_endpoint_minimum_byte_alignment(external) < 4) {
-    return false;
-  }
-  const loom_type_t endpoints[] = {external->type, local->type};
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(endpoints); ++i) {
-    loom_storage_geometry_t geometry;
-    loom_storage_geometry_span_t span;
-    if (!loom_storage_geometry_query(&worker->facts.context, module,
-                                     endpoints[i], &geometry) ||
-        !loom_storage_geometry_measure(&geometry, 0, &span) ||
-        !loom_storage_geometry_span_is_dense(&span)) {
-      return false;
-    }
+    return loom_xdna_worker_reject(
+        pipeline->pass, copy->op,
+        IREE_SV("a static transfer between a word-aligned binding and SRAM"));
   }
   const loom_block_t* entry =
       loom_region_entry_block(loom_func_like_body(source->function));
   const loom_value_t* root =
       loom_module_value(module, external->byte_origin_value_id);
   if (!loom_value_is_block_arg(root) || loom_value_def_block(root) != entry) {
-    return false;
+    return loom_xdna_worker_reject(pipeline->pass, copy->op,
+                                   IREE_SV("an invocation binding"));
   }
-  if (projection < 0 || (uint64_t)projection + length > storage.length) {
-    return false;
+  loom_storage_geometry_t geometry;
+  loom_storage_geometry_span_t span;
+  if (projection < 0 || (uint64_t)projection + length > storage.length ||
+      !loom_storage_geometry_query(&worker->facts.context, module, local->type,
+                                   &geometry) ||
+      !loom_storage_geometry_measure(&geometry, 0, &span) ||
+      !loom_storage_geometry_span_is_dense(&span)) {
+    return loom_xdna_worker_reject(
+        pipeline->pass, copy->op,
+        IREE_SV("a contiguous span inside one SRAM record"));
   }
   const uint64_t offset =
       storage.offset + slot * storage.stride + (uint64_t)projection;
   const uint64_t address = (uint64_t)binding_offset;
-  if ((offset | address | length) & 3u) {
-    return false;
+  if (((offset | address | length | stride) & 3u) ||
+      !loom_storage_geometry_query(&worker->facts.context, module,
+                                   external->type, &geometry)) {
+    return loom_xdna_worker_reject(
+        pipeline->pass, copy->op,
+        IREE_SV("static external dimensions and whole, aligned DMA words"));
   }
   const uint64_t* tile = pipeline->inventory.memories[storage.pool].coordinates;
+  const loom_xdna_dma_facts_t* shim =
+      &loom_xdna_array_tile_facts(
+           pipeline->family,
+           (loom_xdna_tile_coordinate_t){(uint16_t)tile[0], 0})
+           ->dma;
+  loom_xdna_array_binding_transfer_t record;
+  record.byte_length = (uint32_t)length;
+  record.span_byte_length = length;
+  record.dimension_count = 0;
+  if (length && geometry.layout_kind != LOOM_VALUE_FACT_ADDRESS_LAYOUT_DENSE) {
+    iree_string_view_t reason;
+    if (!loom_xdna_array_resolve_binding_transfer(
+            &geometry, geometry.rank, pipeline->family, address, false, 0,
+            (uint32_t)length, 1, shim, &record, &reason)) {
+      return loom_xdna_worker_reject(pipeline->pass, copy->op, reason);
+    }
+  }
+  const uint64_t reach =
+      (uint64_t)(period - 1) * stride + record.span_byte_length;
+  if (address + reach > shim->address_maximum) {
+    return loom_xdna_worker_reject(
+        pipeline->pass, copy->op,
+        IREE_SV("a complete period in the shim address domain"));
+  }
+  loom_aie4_binding_pattern_t* pattern = NULL;
+  if (record.dimension_count > 1 || (period > 1 && stride > length)) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate(
+        pipeline->pass->arena, sizeof(*pattern), (void**)&pattern));
+    loom_aie4_binding_pattern(&record, period, stride, reach, pattern);
+  }
   *action = (loom_aie4_action_t){
       .descriptor = load ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD
                          : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_STORE,
@@ -230,26 +319,31 @@ static bool loom_aie4_project_copy(loom_aie4_pipeline_t* pipeline,
       .ordinal = loom_value_def_index(root),
       .tile = {(uint16_t)tile[0], (uint16_t)tile[1]},
       .binding_offset = address,
+      .binding_span = reach,
+      .pattern = pattern,
       .tile_offset = (uint32_t)offset,
       .length = (uint32_t)length,
       .binding_scope = external->root_value_id == external->byte_origin_value_id
                            ? external->alias_scope_id
                            : LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE};
-  return true;
+  *out_valid = true;
+  return iree_ok_status();
 }
 
-static bool loom_aie4_select_copy(loom_aie4_pipeline_t* pipeline,
-                                  const loom_module_t* module,
-                                  const loom_pipeline_realization_t* source,
-                                  const loom_pipeline_worker_t* worker,
-                                  const loom_movement_request_t* copy,
-                                  const uint32_t* slots) {
+static iree_status_t loom_aie4_select_copy(
+    loom_aie4_pipeline_t* pipeline, const loom_module_t* module,
+    const loom_pipeline_realization_t* source,
+    const loom_pipeline_worker_t* worker, const loom_movement_request_t* copy,
+    const uint32_t* slots, bool* out_valid) {
+  *out_valid = false;
   const bool load =
       copy->source.memory_space == LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL;
   const loom_movement_endpoint_t* external = load ? &copy->source : &copy->dest;
   const loom_movement_endpoint_t* local = load ? &copy->dest : &copy->source;
   if (!iree_any_bit_set(external->flags, LOOM_MOVEMENT_ENDPOINT_STATIC_BEGIN)) {
-    return false;
+    return loom_xdna_worker_reject(
+        pipeline->pass, copy->op,
+        IREE_SV("a static offset in the caller binding"));
   }
   const loom_view_region_t* view;
   loom_channel_payload_record_t record;
@@ -259,7 +353,8 @@ static bool loom_aie4_select_copy(loom_aie4_pipeline_t* pipeline,
           &worker->asynchronous.movement.view_regions, local->value_id,
           &view) ||
       !loom_symbolic_expr_is_constant(&view->projection_byte_offset)) {
-    return false;
+    return loom_xdna_worker_reject(pipeline->pass, copy->op,
+                                   IREE_SV("a statically addressed FIFO slot"));
   }
   const loom_channel_identity_t* identity =
       loom_channel_plan_channel(&worker->channels, record.value_id);
@@ -272,12 +367,13 @@ static bool loom_aie4_select_copy(loom_aie4_pipeline_t* pipeline,
     slot = slots[worker->channels.admissions[ordinal]];
   }
   loom_aie4_action_t* action = &pipeline->actions[pipeline->count];
-  if (!loom_aie4_project_copy(pipeline, module, source, worker, copy,
-                              external->static_begin_byte_offset,
-                              view->projection_byte_offset.facts.range_lo,
-                              pipeline->channels[channel].storage, slot,
-                              action)) {
-    return false;
+  IREE_RETURN_IF_ERROR(loom_aie4_project_copy(
+      pipeline, module, source, worker, copy,
+      external->static_begin_byte_offset, 1, 0,
+      view->projection_byte_offset.facts.range_lo,
+      pipeline->channels[channel].storage, slot, action, out_valid));
+  if (!*out_valid) {
+    return iree_ok_status();
   }
   // Only compare transfers that can share a single shim issue window.
   if (pipeline->count - pipeline->first_transfer == LOOM_AIE4_TRANSFER_LIMIT) {
@@ -292,7 +388,7 @@ static bool loom_aie4_select_copy(loom_aie4_pipeline_t* pipeline,
   }
   ++pipeline->actions[pipeline->first_transfer].group_size;
   ++pipeline->count;
-  return true;
+  return iree_ok_status();
 }
 
 static bool loom_aie4_advance_channel(const loom_pipeline_realization_t* source,
@@ -379,17 +475,12 @@ static iree_status_t loom_aie4_select_stream(
         IREE_SV("one transport and one core endpoint per AIE4 stream"));
   }
   const loom_movement_request_t* copy = &phase->transfer->request;
-  loom_aie4_action_t transfer;
-  if (!loom_aie4_project_copy(
-          pipeline, module, source, worker, copy, phase->base_byte_offset,
-          phase->record_byte_offset, channel->storage, 0, &transfer)) {
-    return loom_xdna_worker_reject(
-        pipeline->pass, copy->op,
-        IREE_SV("a dense word-aligned transfer between a binding and one FIFO "
-                "record"));
-  }
-  const loom_xdna_tile_facts_t* tile =
-      loom_xdna_array_tile_facts(pipeline->family, transfer.tile);
+  const uint64_t* coordinates =
+      pipeline->inventory.memories[channel->storage.pool].coordinates;
+  const loom_xdna_tile_facts_t* tile = loom_xdna_array_tile_facts(
+      pipeline->family,
+      (loom_xdna_tile_coordinate_t){(uint16_t)coordinates[0],
+                                    (uint16_t)coordinates[1]});
   const loom_pipeline_resource_channel_t* fifo =
       source->invocations.channels[index].source;
   if (!fifo->geometry->slots_disjoint) {
@@ -405,16 +496,21 @@ static iree_status_t loom_aie4_select_stream(
         IREE_SV("local compute slots and a record count within the native "
                 "lock and DMA task limits"));
   }
+  loom_aie4_action_t transfer;
+  IREE_RETURN_IF_ERROR(loom_aie4_project_copy(
+      pipeline, module, source, worker, copy, phase->base_byte_offset,
+      (uint32_t)phase->period, (uint32_t)phase->byte_stride,
+      phase->record_byte_offset, channel->storage, 0, &transfer, out_valid));
+  if (!*out_valid) {
+    return iree_ok_status();
+  }
   IREE_RETURN_IF_ERROR(iree_arena_allocate(pipeline->pass->arena,
                                            sizeof(*channel->stream),
                                            (void**)&channel->stream));
-  *channel->stream = (loom_aie4_stream_t){
-      .transfer = transfer,
-      .phase = phase,
-      .storage = &channel->storage,
-      .binding_span =
-          (phase->period - 1) * (uint64_t)phase->byte_stride + transfer.length,
-      .capacity = (uint32_t)fifo->capacity};
+  *channel->stream = (loom_aie4_stream_t){.transfer = transfer,
+                                          .phase = phase,
+                                          .storage = &channel->storage,
+                                          .capacity = (uint32_t)fifo->capacity};
   ++pipeline->unmatched_streams;
   *out_valid = true;
   return iree_ok_status();
@@ -461,9 +557,8 @@ static iree_string_view_t loom_aie4_attach_stream(
           prior->storage->offset < loom_aie4_ring_end(stream)) {
         return IREE_SV("disjoint SRAM slots for simultaneous AIE4 streams");
       }
-      if (!loom_aie4_bindings_independent(
-              &stream->transfer, stream->binding_span, &prior->transfer,
-              prior->binding_span)) {
+      if (!loom_aie4_bindings_independent(&stream->transfer,
+                                          &prior->transfer)) {
         return IREE_SV(
             "disjoint binding ranges or buffer.assume.noalias for "
             "concurrent AIE4 stream writes");
@@ -506,9 +601,8 @@ static bool loom_aie4_stream_group_fits(const loom_aie4_pipeline_t* pipeline,
       }
       for (const loom_aie4_stream_t* other = added; other;
            other = other->next) {
-        if (!loom_aie4_bindings_independent(
-                &stream->transfer, stream->binding_span, &other->transfer,
-                other->binding_span)) {
+        if (!loom_aie4_bindings_independent(&stream->transfer,
+                                            &other->transfer)) {
           return false;
         }
       }
@@ -702,11 +796,13 @@ static void loom_aie4_schedule_core(loom_aie4_pipeline_t* pipeline,
 
 // Transport can yield between any two completed transfers. A blocked FIFO
 // action stays at the head until a different strand produces its credit.
-static bool loom_aie4_schedule_transport(
+static iree_status_t loom_aie4_schedule_transport(
     loom_aie4_pipeline_t* pipeline, const loom_module_t* module,
-    const loom_pipeline_realization_t* source, iree_host_size_t index) {
+    const loom_pipeline_realization_t* source, iree_host_size_t index,
+    bool* out_valid) {
   const loom_pipeline_worker_t* worker = &source->workers[index];
   loom_aie4_progress_t* cursor = &pipeline->workers[index];
+  *out_valid = true;
   while (cursor->next < cursor->count) {
     const loom_pipeline_transport_step_t* step =
         &worker->transport.steps[cursor->next];
@@ -715,15 +811,17 @@ static bool loom_aie4_schedule_transport(
                                    pipeline->channels, cursor->slots)) {
       break;
     }
-    if (step->kind == LOOM_PIPELINE_TRANSPORT_STEP_TRANSFER &&
-        !loom_aie4_select_copy(pipeline, module, source, worker,
-                               &step->source.transfer->request,
-                               cursor->slots)) {
-      return false;
+    if (step->kind == LOOM_PIPELINE_TRANSPORT_STEP_TRANSFER) {
+      IREE_RETURN_IF_ERROR(loom_aie4_select_copy(
+          pipeline, module, source, worker, &step->source.transfer->request,
+          cursor->slots, out_valid));
+      if (!*out_valid) {
+        break;
+      }
     }
     ++cursor->next;
   }
-  return true;
+  return iree_ok_status();
 }
 
 static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
@@ -825,14 +923,12 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
       }
       loom_pipeline_worker_t* worker = &source->workers[i];
       loom_local_value_domain_restore(&worker->value_domain);
-      const bool valid =
-          loom_aie4_schedule_transport(pipeline, module, source, i);
+      bool valid = false;
+      iree_status_t status =
+          loom_aie4_schedule_transport(pipeline, module, source, i, &valid);
       loom_local_value_domain_release(&worker->value_domain);
-      if (!valid) {
-        return loom_xdna_worker_reject(
-            pass, worker->transport.steps[cursor->next].op,
-            IREE_SV("a dense word-aligned transfer between a caller binding "
-                    "and a FIFO slot"));
+      if (!iree_status_is_ok(status) || !valid) {
+        return status;
       }
       remaining -= cursor->next - next;
     }
@@ -1236,28 +1332,35 @@ static iree_status_t loom_aie4_programs(
 // canonical dictionary ordering for both generated and authored operations.
 static iree_status_t loom_aie4_emit_instruction(
     loom_builder_t* builder, const loom_low_descriptor_set_t* set,
-    uint16_t descriptor_index, loom_symbol_ref_t entry, const uint64_t* values,
-    loom_location_id_t location) {
+    uint16_t descriptor_index, loom_symbol_ref_t entry,
+    iree_host_size_t value_count, const uint64_t* values,
+    const loom_aie4_binding_pattern_t* pattern, loom_location_id_t location) {
   const loom_low_descriptor_t* descriptor = &set->descriptors[descriptor_index];
   const loom_low_descriptor_layout_t* fields =
       loom_low_descriptor_layout(set, descriptor);
-  loom_named_attr_t attributes[10];
-  for (iree_host_size_t j = 0; j < fields->immediate_count; ++j) {
+  loom_named_attr_t attributes[10 + 2 * LOOM_AIE4_SHIM_OUTER_AXES];
+  const iree_host_size_t count =
+      value_count + (pattern ? pattern->field_count : 0);
+  for (iree_host_size_t j = 0; j < count; ++j) {
     const loom_low_immediate_t* field =
         &set->immediates[fields->immediate_start + j];
     IREE_RETURN_IF_ERROR(loom_module_intern_string(
         builder->module,
         loom_low_descriptor_set_string(set, field->field_name_string_ref),
         &attributes[j].name_id));
-    attributes[j].value = j == 0 && loom_symbol_ref_is_valid(entry)
-                              ? loom_attr_symbol(entry)
-                              : loom_attr_i64((int64_t)values[j]);
+    if (j == 0 && loom_symbol_ref_is_valid(entry)) {
+      attributes[j].value = loom_attr_symbol(entry);
+    } else {
+      attributes[j].value =
+          loom_attr_i64(j < value_count ? (int64_t)values[j]
+                                        : pattern->fields[j - value_count]);
+    }
   }
   loom_op_t* op;
   return loom_low_build_resolved_descriptor_op(
       builder, set, descriptor, 0, NULL, 0,
-      loom_make_named_attr_slice(attributes, fields->immediate_count), NULL, 0,
-      NULL, 0, location, &op);
+      loom_make_named_attr_slice(attributes, count), NULL, 0, NULL, 0, location,
+      &op);
 }
 
 static iree_status_t loom_aie4_emit_action(
@@ -1274,8 +1377,10 @@ static iree_status_t loom_aie4_emit_action(
                              action->tile.column, action->tile.row,
                              action->tile_offset, action->length};
   // A run takes an entry symbol followed immediately by its coordinates.
+  const iree_host_size_t count = run ? 4 : IREE_ARRAYSIZE(values);
   return loom_aie4_emit_instruction(builder, set, action->descriptor, entry,
-                                    values + run, action->location);
+                                    count, values + run, action->pattern,
+                                    action->location);
 }
 
 static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
@@ -1295,9 +1400,9 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
   const uint16_t descriptor = loom_aie4_ingress(stream)
                                   ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD
                                   : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE;
-  return loom_aie4_emit_instruction(builder, set, descriptor,
-                                    loom_symbol_ref_null(), values,
-                                    transfer->location);
+  return loom_aie4_emit_instruction(
+      builder, set, descriptor, loom_symbol_ref_null(), IREE_ARRAYSIZE(values),
+      values, transfer->pattern, transfer->location);
 }
 
 static iree_status_t loom_aie4_entry(
@@ -1349,15 +1454,14 @@ static iree_status_t loom_aie4_entry(
   for (iree_host_size_t i = 0; i < pipeline->count; ++i) {
     const loom_aie4_action_t* action = &pipeline->actions[i];
     if (action->group_size > 1) {
-      const loom_aie4_action_t group = {
-          .descriptor =
-              action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN
-                  ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_GROUP
-                  : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_GROUP,
-          .location = action->location,
-          .ordinal = action->group_size};
-      IREE_RETURN_IF_ERROR(
-          loom_aie4_emit_action(&builder, set, source, &group));
+      const uint16_t descriptor =
+          action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN
+              ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_GROUP
+              : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_GROUP;
+      const uint64_t count = action->group_size;
+      IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+          &builder, set, descriptor, loom_symbol_ref_null(), 1, &count, NULL,
+          action->location));
     }
     IREE_RETURN_IF_ERROR(loom_aie4_emit_action(&builder, set, source, action));
     if (action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN) {
