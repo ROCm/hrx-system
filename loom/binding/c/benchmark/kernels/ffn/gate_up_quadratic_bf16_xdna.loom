@@ -1,7 +1,9 @@
-// One BF16 gate/up output with F32 dot accumulation and quadratic gating.
-// Gate and up are rounded to BF16 before gate * (0.5 + 0.25 * gate) * up;
-// every epilogue operation rounds to BF16. The F32 output carries that value.
+// Retain both weight rows in SRAM and produce one value per activation row.
+// Round both F32 dot products to BF16, then evaluate gate * (0.5 + 0.25 * gate)
+// * up with BF16 rounding at each step. Store the result in F32.
 config.decl @ffn_gate_up.input_size : %value: index where [range(%value, 512, 4096), multiple_of(%value, 32)]
+
+config.def @ffn_gate_up.rows = 1 : %value: index where [range(%value, 1, 4096)]
 
 func.def inline @bf16_product(%lhs: vector<16xbf16>, %rhs: vector<16xbf16>) -> (vector<16xbf16>) {
   %c0 = vector.splatf 0.0 : vector<16xbf16>
@@ -88,10 +90,12 @@ func.def inline @drain_output(%record: index, %outputs: channel<tile<1xf32>>, %o
 // --8<-- [end:drain-output]
 pipeline.def<kernel> public retain @ffn_gate_up_quadratic_bf16() run(%input_arg: buffer, %weights_arg: buffer, %output_arg: buffer) {
   %input_size = config.get @ffn_gate_up.input_size : index
-  %record_count = index.constant 1 : index
-  %input, %weights, %output = buffer.assume.alignment %input_arg, %weights_arg, %output_arg {minimum_alignment = 64} : buffer, buffer, buffer
+  %record_count = config.get @ffn_gate_up.rows : index
+  %x, %w, %y = buffer.assume.noalias %input_arg, %weights_arg, %output_arg : buffer, buffer, buffer
+  %input, %weights, %output = buffer.assume.alignment %x, %w, %y {minimum_alignment = 64} : buffer, buffer, buffer
   %tile_memory = pipeline.memory<workgroup>[0, 3] : pool
   %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
   %single = index.constant 1 : index
   %double_buffer = index.constant 2 : index
   %element_bytes = index.constant 2 : index
@@ -116,27 +120,23 @@ pipeline.def<kernel> public retain @ffn_gate_up_quadratic_bf16() run(%input_arg:
     %weight_pending = kernel.async.group %weight_copy : kernel.async.token -> kernel.async.group
     kernel.async.wait %weight_pending {newer_groups = 0} : kernel.async.group
     channel.publish %weight_write : write<tile<2x[%input_size]xbf16>>
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    %prefetch_count = index.min %double_buffer, %record_count : index
-    scf.for %record = [%begin to %prefetch_count step %step] {
+  }
+
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %record = [%begin to %record_count step %single] {
       func.call @fill_input(%input_size, %record, %input, %inputs) : (index, index, buffer, channel<tile<[%input_size]xbf16>>)
     }
-    scf.for %record = [%begin to %record_count step %step] {
+  }
+
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %record = [%begin to %record_count step %single] {
       func.call @drain_output(%record, %outputs, %output) : (index, channel<tile<1xf32>>, buffer)
-      %next_record = index.add %record, %prefetch_count : index
-      %has_next = index.cmp ult, %next_record, %record_count : index
-      scf.if %has_next {
-        func.call @fill_input(%input_size, %next_record, %input, %inputs) : (index, index, buffer, channel<tile<[%input_size]xbf16>>)
-      }
     }
   }
 
   pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
     %weight_read, %weight_values = channel.acquire %resident_weights : channel<tile<2x[%input_size]xbf16>> -> (read<tile<2x[%input_size]xbf16>>, view<2x[%input_size]xbf16>)
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    scf.for %record = [%begin to %record_count step %step] {
+    scf.for %record = [%begin to %record_count step %single] {
       %input_read, %input_values = channel.acquire %inputs : channel<tile<[%input_size]xbf16>> -> (read<tile<[%input_size]xbf16>>, view<[%input_size]xbf16>)
       %output_write, %output_values = channel.reserve %outputs : channel<tile<1xf32>> -> (write<tile<1xf32>>, view<1xf32>)
       func.call @gate_up_tile(%input_size, %input_values, %weight_values, %output_values) : (index, view<[%input_size]xbf16>, view<2x[%input_size]xbf16>, view<1xf32>)

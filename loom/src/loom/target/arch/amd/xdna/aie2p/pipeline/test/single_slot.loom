@@ -79,3 +79,71 @@ check.scenario public @single_slot_replay {
   }
   check.return
 }
+
+// Reserving the only slot again orders the next read after the preceding
+// write to external memory. Both strands use the same noalias root.
+pipeline.def<kernel> public retain target(@array_target) @feedback() run(%argument: buffer) {
+  %unique = buffer.assume.noalias %argument : buffer
+  %data = buffer.assume.alignment %unique {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %c1 = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slot = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %records = channel.bind<fifo> %slot, %c1 : view<1x1xi32>, index -> channel<tile<1xi32>>
+  %begin = index.constant 0 : index
+  %count = index.constant 7 : index
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %increment = scalar.constant 1 : i32
+    scf.for %i = [%begin to %count step %c1] {
+      %write, %payload = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      %offset = index.scale %i, %bytes : index, offset -> offset
+      %previous = buffer.view %data[%offset] : buffer -> view<1xi32>
+      %copy = kernel.async.copy %previous to %payload {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+      %value = view.load %payload[0] : view<1xi32> -> i32
+      %next = scalar.addi %value, %increment : i32
+      view.store %next, %payload[0] : i32, view<1xi32>
+      channel.publish %write : write<tile<1xi32>>
+    }
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %count step %c1] {
+      %read, %payload = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %next = index.add %i, %c1 : index
+      %offset = index.scale %next, %bytes : index, offset -> offset
+      %result = buffer.view %data[%offset] : buffer -> view<1xi32>
+      %copy = kernel.async.copy %payload to %result {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+      channel.release %read : read<tile<1xi32>>
+    }
+  }
+}
+
+func.def @feedback_reference(%data: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %data[%origin] : buffer -> view<8xi32>
+  %seed = view.load %values[0] : view<8xi32> -> i32
+  %c1 = index.constant 1 : index
+  %end = index.constant 8 : index
+  scf.for %i = [%c1 to %end step %c1] {
+    %delta = index.cast %i : index to i32
+    %value = scalar.addi %seed, %delta : i32
+    view.store %value, %values[%i] : i32, view<8xi32>
+  }
+  func.return
+}
+
+check.scenario public @observes_previous_write {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %data = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<8xi32>
+    check.compare<@feedback, @feedback_reference>(%data) : (tensor<8xi32>) -> () {
+      check.expect.equal actual(%data) expected(%data) : tensor<8xi32>
+    }
+  }
+  check.return
+}

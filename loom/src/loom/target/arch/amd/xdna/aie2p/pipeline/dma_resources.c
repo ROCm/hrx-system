@@ -364,6 +364,10 @@ iree_status_t loom_aie2p_native_select_task_descriptors(
     const loom_aie2p_native_transfer_t* transfer = task->first_transfer;
     for (unsigned endpoint = 0; endpoint < 2; ++endpoint) {
       const bool shim = endpoint != 0;
+      const loom_xdna_dma_direction_t direction =
+          shim == task->path->ingress
+              ? LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
+              : LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY;
       loom_aie2p_native_tile_t* tile =
           shim ? task->path->shim : task->path->local;
       loom_aie2p_native_dma_descriptor_t* descriptor;
@@ -378,18 +382,14 @@ iree_status_t loom_aie2p_native_select_task_descriptors(
       bool valid;
       if (shim) {
         IREE_RETURN_IF_ERROR(loom_aie2p_native_select_sequence(
-            context, tile, task->path->shim_engine,
-            LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM, NULL,
+            context, tile, task->path->shim_engine, direction, NULL,
             worker->repetition.shim_repetitions, 1, 0, 0, 1, 0,
             transfer->shim_words, &descriptor->sequence, &reason, &valid));
       } else {
         IREE_RETURN_IF_ERROR(loom_aie2p_native_select_sequence(
-            context, tile, task->path->local_engine,
-            LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY, transfer->local_channel,
-            worker->repetition.count,
-            transfer->local_channel->replay.record_count
-                ? 1
-                : transfer->local_channel->source->capacity,
+            context, tile, task->path->local_engine, direction,
+            transfer->local_channel, worker->repetition.count,
+            loom_aie2p_native_dma_slots(transfer->local_channel),
             transfer->local_channel->byte_offset +
                 (uint32_t)transfer->local_view->projection_byte_offset.constant,
             transfer->local_channel->byte_stride, 1, 0, transfer->local_words,

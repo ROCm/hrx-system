@@ -2,6 +2,7 @@
 // initializes the record once, returns input credit after every panel, and
 // publishes only the completed value. Three frames and depth-two rings exercise
 // both input and output wrap without coupling progress between the three roles.
+// They share a tile, so only the arithmetic can occupy its instruction engine.
 pipeline.def<kernel> public retain @source_owned_accumulation() run(%input_arg: buffer, %output_arg: buffer) {
   %input_binding, %output_binding = buffer.assume.noalias %input_arg, %output_arg : buffer, buffer
   %input, %output = buffer.assume.alignment %input_binding, %output_binding {minimum_alignment = 64} : buffer, buffer
@@ -22,7 +23,7 @@ pipeline.def<kernel> public retain @source_owned_accumulation() run(%input_arg: 
   %step = index.constant 1 : index
   %record_bytes = index.constant 64 : index
 
-  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
     scf.for %record = [%begin to %input_record_count step %step] {
       %byte_index = index.mul %record, %record_bytes : index
       %byte_offset = index.cast %byte_index : index to offset
@@ -35,7 +36,7 @@ pipeline.def<kernel> public retain @source_owned_accumulation() run(%input_arg: 
     }
   }
 
-  pipeline.strand workers([0, 4], [1, 1], [1, 1]) {
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
     scf.for %frame = [%begin to %frame_count step %step] {
       %read, %source = channel.acquire %output_records : channel<tile<16xf32>> -> (read<tile<16xf32>>, view<16xf32>)
       %byte_index = index.mul %frame, %record_bytes : index

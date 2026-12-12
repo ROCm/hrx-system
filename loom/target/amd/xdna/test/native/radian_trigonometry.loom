@@ -14,7 +14,9 @@ pipeline.def<kernel> public retain target(@npu) @radian_trigonometry() run(%inpu
   %output_slots = buffer.view %output_storage[%origin] : buffer -> view<1x32xf32>
   %output_records = channel.bind<fifo> %output_slots, %capacity : view<1x32xf32>, index -> channel<tile<32xf32>>
 
-  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+  // One tile computes both results. DMA publishes the first input and leaves
+  // the configuration engine free to drain the output on the same tile.
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
     %external = buffer.view %input[%origin] : buffer -> view<16xf32>
     %write, %destination = channel.reserve %input_records : channel<tile<16xf32>> -> (write<tile<16xf32>>, view<16xf32>)
     %copy = kernel.async.copy %external to %destination {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xf32> to view<16xf32> -> kernel.async.token
@@ -23,7 +25,7 @@ pipeline.def<kernel> public retain target(@npu) @radian_trigonometry() run(%inpu
     channel.publish %write : write<tile<16xf32>>
   }
 
-  pipeline.strand workers([0, 4], [1, 1], [1, 1]) {
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
     %read, %source = channel.acquire %output_records : channel<tile<32xf32>> -> (read<tile<32xf32>>, view<32xf32>)
     %external = buffer.view %output[%origin] : buffer -> view<32xf32>
     %copy = kernel.async.copy %source to %external {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<32xf32> to view<32xf32> -> kernel.async.token

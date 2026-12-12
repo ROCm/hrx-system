@@ -106,6 +106,10 @@ loom_test(
     benchmark_smoke = False,
     config = {"ffn_gate_up.input_size": "4096"},
     execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    workloads = {
+        "single": {},
+        "streamed": {"config": {"ffn_gate_up.rows": "7"}},
+    },
 )
 
 # A single worker must also load in a partition wider than its occupied tiles.

@@ -1,9 +1,9 @@
 // RUN: with-checks emit aie2p-xdna input=source-low output=pipeline-report
 
 // A retained 64-record batch exceeds a hardware semaphore's 63-credit limit,
-// but its whole lifetime uses one credit. The ordinary ring rejection is
-// covered by native_admission.loom-test; this source must preserve all slots.
-// The receiver is in another column, reached through the compute stream row.
+// but its whole lifetime uses one credit. DMA fills all 64 slots, replays
+// them twice to a receiver in the next column, and drains 128 private
+// records without running any core instructions.
 #include <loomcxx/kernel.h>
 #include <loomcxx/pipeline.h>
 #include <loomcxx/target/aie2p.h>
@@ -135,5 +135,5 @@ void retained_64([[loom::launch]] Bytes input_arg, Bytes output_arg) {
 // ----
 CHECK: COMPILE-REPORT: pipeline.copy root=retained_64 phase=retained_64 occurrence=0 binding=0 direction=read bytes_per_copy=64 copies_per_phase_call=64 reserved_fifo=* reserved_fifo_capacity=64 reservations_per_worker=64
 CHECK: COMPILE-REPORT: pipeline.copy root=retained_64 phase=retained_64 occurrence=0 binding=1 direction=write bytes_per_copy=64 copies_per_phase_call=128
-CHECK: COMPILE-REPORT: pipeline root=retained_64 realization=resident-configuration workers=1 binding_count=2 *
+CHECK: COMPILE-REPORT: pipeline root=retained_64 realization=resident-configuration workers=0 binding_count=2 *
 CHECK: COMPILE-REPORT: pipeline.memory[0] placement=0,1 memory_index=0 reserved_byte_count=4096 *

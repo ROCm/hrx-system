@@ -187,14 +187,14 @@ loom_cc_library(
         "invocations.c",
         "lifetime_layout.c",
         "lifetimes.c",
-        "source_stability.c",
+        "transport_access.c",
     ],
     hdrs = [
         "construction_storage.h",
         "invocations.h",
         "lifetime_layout.h",
         "lifetimes.h",
-        "source_stability.h",
+        "transport_access.h",
     ],
     deps = [
         ":arguments",
