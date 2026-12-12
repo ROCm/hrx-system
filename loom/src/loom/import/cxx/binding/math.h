@@ -22,13 +22,14 @@ namespace loom::cxx_import {
 enum class MathResultForm : uint8_t {
   Scalar,
   FractionAndExponent,
-  SineAndCosine,
+  RadianSineAndCosine,
+  HalfTurnSineAndCosine,
 };
 
 // Standard declarations take their prototypes from the frontend builtin
-// catalog. Device unary functions take and return the precision selected by the
-// suffix.
-enum class MathPrototype : uint8_t { Builtin, DeviceUnary };
+// catalog. Device declarations use the spelling's precision for the input
+// and each result, including results written through pointers.
+enum class MathPrototype : uint8_t { Builtin, Device };
 
 // Source signature and result convention selected at declaration admission.
 struct MathOperation {
