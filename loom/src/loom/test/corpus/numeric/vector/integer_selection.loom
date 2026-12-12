@@ -1,0 +1,109 @@
+// Compare signed bytes, then use their mask to select unrelated halfwords.
+func.def @select_halfwords_from_bytes(%lhs: buffer, %rhs: buffer, %on: buffer, %off: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<36xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<36xi8>
+  %selected = buffer.view %on[%origin] : buffer -> view<36xi16>
+  %otherwise = buffer.view %off[%origin] : buffer -> view<36xi16>
+  %result = buffer.view %out[%origin] : buffer -> view<36xi16>
+  %x = vector.load %left[0] : view<36xi8> -> vector<36xi8>
+  %y = vector.load %right[0] : view<36xi8> -> vector<36xi8>
+  %a = vector.load %selected[0] : view<36xi16> -> vector<36xi16>
+  %b = vector.load %otherwise[0] : view<36xi16> -> vector<36xi16>
+  %mask = vector.cmpi slt, %x, %y : vector<36xi8> -> vector<36xi1>
+  %value = vector.select %mask, %a, %b : vector<36xi16>
+  vector.store %value, %result[0] : vector<36xi16>, view<36xi16>
+  func.return
+}
+
+func.def @select_halfwords_from_bytes_reference(%lhs: buffer, %rhs: buffer, %on: buffer, %off: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<36xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<36xi8>
+  %selected = buffer.view %on[%origin] : buffer -> view<36xi16>
+  %otherwise = buffer.view %off[%origin] : buffer -> view<36xi16>
+  %result = buffer.view %out[%origin] : buffer -> view<36xi16>
+  %begin = index.constant 0 : index
+  %lanes = index.constant 36 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %lanes step %step] {
+    %x = view.load %left[%lane] : view<36xi8> -> i8
+    %y = view.load %right[%lane] : view<36xi8> -> i8
+    %a = view.load %selected[%lane] : view<36xi16> -> i16
+    %b = view.load %otherwise[%lane] : view<36xi16> -> i16
+    %condition = scalar.cmpi slt, %x, %y : i8
+    %value = scf.select %condition, %a, %b : i16
+    view.store %value, %result[%lane] : i16, view<36xi16>
+  }
+  func.return
+}
+
+check.scenario @select_halfwords_from_bytes_values {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<36xi8>
+    %rhs = check.generate.iota offset(-64) step(1) : tensor<36xi8>
+    %on = check.generate.iota offset(91) step(-1) : tensor<36xi16>
+    %off = check.generate.iota offset(-126) step(1) : tensor<36xi16>
+    %out = check.generate.fill value(42) : tensor<36xi16>
+    check.compare<@select_halfwords_from_bytes, @select_halfwords_from_bytes_reference>(%lhs, %rhs, %on, %off, %out) : (tensor<36xi8>, tensor<36xi8>, tensor<36xi16>, tensor<36xi16>, tensor<36xi16>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<36xi16>
+    }
+  }
+  check.return
+}
+
+// Use the high half of a byte mask and preserve the final destination byte.
+func.def @select_unsigned_bytes(%lhs: buffer, %rhs: buffer, %on: buffer, %off: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<128xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<128xi8>
+  %selected = buffer.view %on[%origin] : buffer -> view<128xi8>
+  %otherwise = buffer.view %off[%origin] : buffer -> view<128xi8>
+  %result = buffer.view %out[%origin] : buffer -> view<128xi8>
+  %x = vector.load %left[0] : view<128xi8> -> vector<127xi8>
+  %y = vector.load %right[0] : view<128xi8> -> vector<127xi8>
+  %a = vector.load %selected[0] : view<128xi8> -> vector<127xi8>
+  %b = vector.load %otherwise[0] : view<128xi8> -> vector<127xi8>
+  %mask = vector.cmpi uge, %x, %y : vector<127xi8> -> vector<127xi1>
+  %value = vector.select %mask, %a, %b : vector<127xi8>
+  vector.store %value, %result[0] : vector<127xi8>, view<128xi8>
+  func.return
+}
+
+func.def @select_unsigned_bytes_reference(%lhs: buffer, %rhs: buffer, %on: buffer, %off: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<128xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<128xi8>
+  %selected = buffer.view %on[%origin] : buffer -> view<128xi8>
+  %otherwise = buffer.view %off[%origin] : buffer -> view<128xi8>
+  %result = buffer.view %out[%origin] : buffer -> view<128xi8>
+  %begin = index.constant 0 : index
+  %lanes = index.constant 127 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %lanes step %step] {
+    %x = view.load %left[%lane] : view<128xi8> -> i8
+    %y = view.load %right[%lane] : view<128xi8> -> i8
+    %a = view.load %selected[%lane] : view<128xi8> -> i8
+    %b = view.load %otherwise[%lane] : view<128xi8> -> i8
+    %condition = scalar.cmpi uge, %x, %y : i8
+    %value = scf.select %condition, %a, %b : i8
+    view.store %value, %result[%lane] : i8, view<128xi8>
+  }
+  func.return
+}
+
+check.scenario @select_unsigned_bytes_values {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<128xi8>
+    %rhs = check.generate.iota offset(-64) step(1) : tensor<128xi8>
+    %on = check.generate.iota offset(91) step(-1) : tensor<128xi8>
+    %off = check.generate.iota offset(-126) step(1) : tensor<128xi8>
+    %out = check.generate.fill value(42) : tensor<128xi8>
+    check.compare<@select_unsigned_bytes, @select_unsigned_bytes_reference>(%lhs, %rhs, %on, %off, %out) : (tensor<128xi8>, tensor<128xi8>, tensor<128xi8>, tensor<128xi8>, tensor<128xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<128xi8>
+    }
+  }
+  check.return
+}

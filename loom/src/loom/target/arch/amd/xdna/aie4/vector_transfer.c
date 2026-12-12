@@ -21,6 +21,10 @@
 enum {
   // Bytes in one X register. Y is a consecutive pair of X registers.
   LOOM_AIE4_X_BYTES = 64,
+  // Independent scalar displacement registers in the SRAM address unit.
+  LOOM_AIE4_DISPLACEMENT_REGISTER_COUNT = 8,
+  // Smallest naturally aligned vector transfer.
+  LOOM_AIE4_MIN_TRANSFER_BYTES = 16,
 };
 
 static loom_value_id_t loom_aie4_transfer_value(const loom_op_t* op) {
@@ -29,7 +33,8 @@ static loom_value_id_t loom_aie4_transfer_value(const loom_op_t* op) {
 }
 
 static bool loom_aie4_has_cursor_shape(const loom_module_t* module,
-                                       const loom_op_t* op) {
+                                       const loom_op_t* op,
+                                       uint32_t projected_lanes) {
   const loom_type_t type =
       loom_module_value_type(module, loom_aie4_transfer_value(op));
   if (loom_type_rank(type) != 1 || loom_type_dim_is_dynamic_at(type, 0)) {
@@ -37,11 +42,20 @@ static bool loom_aie4_has_cursor_shape(const loom_module_t* module,
   }
   const loom_scalar_type_t element = loom_type_element_type(type);
   const uint32_t bits = loom_scalar_type_bitwidth(element);
-  const int64_t lanes = loom_type_dim_static_size_at(type, 0);
   if (!loom_scalar_type_set_contains(
           LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD | LOOM_SCALAR_TYPE_SET_FLOAT,
           element) ||
-      bits < 8 || lanes <= 0 || lanes > 2 * LOOM_AIE4_X_BYTES * 8 / bits) {
+      bits < 8) {
+    return false;
+  }
+  if (projected_lanes) {
+    // Retain a residual as one vector access when it is too small for a
+    // native transfer but would need more scalar displacements than exist.
+    return projected_lanes > LOOM_AIE4_DISPLACEMENT_REGISTER_COUNT &&
+           (uint64_t)projected_lanes * bits < LOOM_AIE4_MIN_TRANSFER_BYTES * 8;
+  }
+  const int64_t lanes = loom_type_dim_static_size_at(type, 0);
+  if (lanes <= 0 || lanes > 2 * LOOM_AIE4_X_BYTES * 8 / bits) {
     return false;
   }
   // A short naturally aligned vector fits in the displacement registers.
@@ -58,7 +72,7 @@ static bool loom_aie4_has_cursor_shape(const loom_module_t* module,
 }
 
 static bool loom_aie4_cursor_access(
-    const loom_low_source_memory_access_plan_t* access) {
+    const loom_low_source_memory_access_plan_t* access, uint32_t packet_lanes) {
   switch (access->memory_space) {
     case LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN:
     case LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC:
@@ -73,12 +87,13 @@ static bool loom_aie4_cursor_access(
     default:
       return false;
   }
-  const uint32_t bytes = access->vector_lane_count * access->element_byte_count;
-  if (access->minimum_alignment >= 16) {
-    // Keep native packetization for every aligned prefix. Below one native
-    // transfer, fixed scalar offsets can address narrow lanes directly.
-    if (bytes >= 16 ||
-        (!access->dynamic_term_count && access->element_byte_count != 8)) {
+  const uint32_t bytes = packet_lanes * access->element_byte_count;
+  if (access->minimum_alignment >= LOOM_AIE4_MIN_TRANSFER_BYTES) {
+    // Aligned prefixes use vector instructions. A short static tail can use
+    // fixed displacements until they exhaust the physical register file.
+    if (bytes >= LOOM_AIE4_MIN_TRANSFER_BYTES ||
+        (!access->dynamic_term_count && access->element_byte_count != 8 &&
+         packet_lanes <= LOOM_AIE4_DISPLACEMENT_REGISTER_COUNT)) {
       return false;
     }
   }
@@ -88,8 +103,10 @@ static bool loom_aie4_cursor_access(
     return false;
   }
   int64_t last;
-  return iree_checked_add_i64(access->static_byte_offset, (int64_t)bytes - 1,
-                              &last) &&
+  // A projected packet may start anywhere inside the authored transfer.
+  const int64_t extent =
+      (int64_t)access->vector_lane_count * access->element_byte_count;
+  return iree_checked_add_i64(access->static_byte_offset, extent - 1, &last) &&
          loom_low_source_memory_dynamic_offset_fits_unsigned_bit_count(
              access, access->static_byte_offset, 32) &&
          loom_low_source_memory_dynamic_offset_fits_unsigned_bit_count(
@@ -100,8 +117,9 @@ iree_status_t loom_aie4_query_vector_transfer(
     const loom_target_contract_query_environment_t* environment,
     const loom_op_t* op, loom_target_contract_query_result_t* out_result) {
   *out_result = loom_target_contract_query_result_empty();
-  if (environment->vector_lane_projection.source_lane_count ||
-      !loom_aie4_has_cursor_shape(environment->module, op)) {
+  const uint32_t projected =
+      environment->vector_lane_projection.projected_lane_count;
+  if (!loom_aie4_has_cursor_shape(environment->module, op, projected)) {
     return iree_ok_status();
   }
   loom_target_contract_query_environment_t analyzed = *environment;
@@ -111,7 +129,8 @@ iree_status_t loom_aie4_query_vector_transfer(
   loom_low_source_memory_access_diagnostic_t diagnostic;
   if (loom_low_source_memory_access_plan_build(analyzed.view_regions, op, NULL,
                                                &access, &diagnostic) &&
-      loom_aie4_cursor_access(&access)) {
+      loom_aie4_cursor_access(
+          &access, projected ? projected : access.vector_lane_count)) {
     out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   }
   return iree_ok_status();
@@ -121,13 +140,14 @@ void loom_aie4_select_vector_transfer(loom_low_lower_context_t* context,
                                       const loom_op_t* op,
                                       loom_low_lower_plan_id_t id,
                                       loom_low_lower_plan_t* out_plan) {
-  if (!loom_aie4_has_cursor_shape(loom_low_lower_context_module(context), op)) {
+  if (!loom_aie4_has_cursor_shape(loom_low_lower_context_module(context), op,
+                                  /*projected_lanes=*/0)) {
     return;
   }
   loom_low_source_memory_access_diagnostic_t diagnostic;
   const loom_low_source_memory_access_plan_t* access =
       loom_low_lower_source_memory_access(context, op, &diagnostic);
-  if (access && loom_aie4_cursor_access(access)) {
+  if (access && loom_aie4_cursor_access(access, access->vector_lane_count)) {
     *out_plan = loom_low_lower_plan_make(id, access);
     out_plan->access_flags = access->access_flags;
   }
