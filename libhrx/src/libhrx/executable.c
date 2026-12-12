@@ -635,17 +635,41 @@ iree_status_t hrx_executable_command_buffer_dispatch(
       constants, bindings, flags);
 }
 
-iree_status_t hrx_executable_query_dispatch_concurrency(
-    iree_hal_queue_t* queue, hrx_executable_t executable,
-    uint32_t export_ordinal,
-    iree_hal_queue_dispatch_concurrency_params_t params,
-    iree_hal_queue_dispatch_concurrency_flags_t flags,
-    iree_hal_queue_dispatch_concurrency_t* out_concurrency) {
-  IREE_ASSERT_ARGUMENT(queue);
-  IREE_ASSERT_ARGUMENT(executable);
-  IREE_ASSERT_ARGUMENT(out_concurrency);
-  return iree_hal_queue_query_dispatch_concurrency(
-      queue, executable->hal_executable,
-      iree_hal_executable_function_from_index(export_ordinal), params, flags,
-      out_concurrency);
+hrx_status_t hrx_queue_query_dispatch_concurrency(
+    hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_dispatch_concurrency_params_t* params,
+    hrx_dispatch_concurrency_t* out_concurrency) {
+  if (!queue || !executable || !params || !out_concurrency) {
+    return hrx_make_status(
+        HRX_STATUS_INVALID_ARGUMENT,
+        "queue, executable, params, or concurrency output is NULL");
+  }
+  if (executable->device != queue->device) {
+    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                           "executable was loaded by another device");
+  }
+  if (export_ordinal >= executable->export_count) {
+    return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
+                           "executable export ordinal is out of range");
+  }
+
+  const iree_hal_queue_dispatch_concurrency_params_t hal_params = {
+      .workgroup_size = {params->workgroup_size[0], params->workgroup_size[1],
+                         params->workgroup_size[2]},
+      .dynamic_workgroup_local_memory =
+          params->dynamic_workgroup_local_memory_bytes,
+  };
+  iree_hal_queue_dispatch_concurrency_t hal_concurrency;
+  iree_status_t status = iree_hal_queue_query_dispatch_concurrency(
+      queue->hal_queue, executable->hal_executable,
+      iree_hal_executable_function_from_index(export_ordinal), hal_params,
+      IREE_HAL_QUEUE_DISPATCH_CONCURRENCY_FLAG_NONE, &hal_concurrency);
+  if (iree_status_is_ok(status)) {
+    *out_concurrency = (hrx_dispatch_concurrency_t){
+        .scheduling_domain_count = hal_concurrency.scheduling_domain_count,
+        .maximum_concurrent_workgroup_count_per_domain =
+            hal_concurrency.maximum_concurrent_workgroup_count_per_domain,
+    };
+  }
+  return hrx_status_from_iree(status);
 }

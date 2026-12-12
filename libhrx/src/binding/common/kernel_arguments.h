@@ -35,7 +35,8 @@ iree_status_t iree_hal_streaming_validate_raw_argument_list(
 iree_status_t iree_hal_streaming_unpack_parameters(
     iree_hal_streaming_context_t* context,
     const iree_hal_streaming_symbol_t* symbol, const void* parameter_buffer,
-    void* out_constants, iree_hal_buffer_ref_list_t* out_bindings);
+    iree_host_size_t binding_count, void* out_constants,
+    hrx_buffer_ref_t* out_bindings);
 
 // Packs a pointer-array launch parameter list into one initialized native ABI
 // image in source order. Each list element points at the bytes of the matching

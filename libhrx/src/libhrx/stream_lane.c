@@ -245,8 +245,9 @@ static iree_status_t hrx_stream_lane_acquire_queue_locked(
     iree_hal_queue_t* primary, hrx_stream_lane_t* lane) {
   iree_hal_queue_params_t params;
   hrx_stream_lane_make_params(primary, &params);
-  return iree_hal_queue_acquire(lane->family->queue_family, &params,
-                                &lane->queue);
+  return iree_hal_queue_acquire_with_flags(
+      lane->family->queue_family, &params,
+      IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, &lane->queue);
 }
 
 // Scans only after exact native capacity rejects acquisition. A transferred

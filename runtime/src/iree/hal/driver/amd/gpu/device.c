@@ -1706,9 +1706,12 @@ iree_hal_amd_gpu_device_query_semaphore_compatibility(
 
 static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
     iree_hal_device_t* base, const iree_hal_queue_family_t* family,
-    const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue) {
+    const iree_hal_queue_params_t* params, iree_hal_queue_acquire_flags_t flags,
+    iree_hal_queue_t** out_queue) {
   iree_hal_amd_gpu_device_t* device = (void*)base;
   iree_hal_amd_gpu_queue_family_t* owned_family = (void*)family;
+  const bool wait_for_retiring_capacity = iree_all_bits_set(
+      flags, IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY);
   if (params->features & IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH) {
     if (params->priority != IREE_HAL_QUEUE_PRIORITY_NORMAL ||
         params->execution_resources.count) {
@@ -1725,9 +1728,14 @@ static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
           IREE_STATUS_UNAVAILABLE,
           "the shared cooperative queue has a different placement");
     } else if (!queue) {
-      status = iree_hal_amd_gpu_queue_membership_acquire(
-          &device->membership, owned_family, params,
-          &device->cooperative.queue);
+      status =
+          wait_for_retiring_capacity
+              ? iree_hal_amd_gpu_queue_membership_acquire_after_retiring_capacity(
+                    &device->membership, owned_family, params,
+                    &device->cooperative.queue)
+              : iree_hal_amd_gpu_queue_membership_acquire(
+                    &device->membership, owned_family, params,
+                    &device->cooperative.queue);
       queue = device->cooperative.queue;
     }
     if (iree_status_is_ok(status)) {
@@ -1737,8 +1745,11 @@ static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
     iree_slim_mutex_unlock(&device->cooperative.mutex);
     return status;
   }
-  return iree_hal_amd_gpu_queue_membership_acquire(
-      &device->membership, owned_family, params, out_queue);
+  return wait_for_retiring_capacity
+             ? iree_hal_amd_gpu_queue_membership_acquire_after_retiring_capacity(
+                   &device->membership, owned_family, params, out_queue)
+             : iree_hal_amd_gpu_queue_membership_acquire(
+                   &device->membership, owned_family, params, out_queue);
 }
 
 static iree_status_t iree_hal_amd_gpu_device_sample_observation(

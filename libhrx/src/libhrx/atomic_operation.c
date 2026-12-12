@@ -738,18 +738,6 @@ hrx_status_t hrx_stream_atomic_batch(hrx_stream_t stream,
     return hrx_status_from_iree(status);
   }
 
-  if (submission.lane) {
-    hrx_stream_submission_publish_keep_lane_locked(stream, &submission);
-  } else {
-    hrx_stream_submission_publish(stream, &submission);
-  }
-  status = iree_hal_queue_flush(submission.queue);
-  if (!iree_status_is_ok(status)) {
-    hrx_stream_submission_fail_after_publish(stream, &submission, status);
-    return hrx_status_from_iree(status);
-  }
-  if (submission.lane) {
-    hrx_stream_lane_unlock(submission.lane);
-  }
-  return hrx_ok_status();
+  return hrx_status_from_iree(
+      hrx_stream_submission_publish_and_flush(stream, &submission));
 }

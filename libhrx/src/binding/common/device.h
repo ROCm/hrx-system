@@ -11,6 +11,7 @@
 #include "common/execution_resource.h"
 #include "common/host_callback.h"
 #include "common/mem_pool.h"
+#include "common/queue_pool.h"
 #include "common/tls.h"
 #include "hrx_runtime.h"
 #include "iree/base/internal/arena.h"
@@ -52,6 +53,14 @@ typedef struct iree_hal_streaming_device_t {
   // shares internal representations. Accessed via hrx_device_hal().
   iree_hal_device_t* hal_device;
   iree_hal_device_info_t info;
+
+  // Borrowed provisioned HAL queue selected once for every context belonging
+  // to this exact device generation.
+  iree_hal_queue_t* primary_queue;
+  // Borrowed HRX view of |primary_queue| owned by the registry's sealed group.
+  hrx_queue_t primary_hrx_queue;
+  // Device-owned bounded placement shared by every compatibility context.
+  iree_hal_streaming_queue_pool_t* queue_pool;
 
   // Borrowed callout owner shared by every device in this frontend registry.
   iree_hal_streaming_host_callback_queue_t* host_callbacks;
@@ -206,14 +215,10 @@ iree_status_t iree_hal_streaming_device_select_primary_queue(
 iree_status_t iree_hal_streaming_device_acquire_primary_queue(
     iree_hal_streaming_device_t* device, iree_hal_queue_t** out_queue);
 
-// Acquires a bulk-transfer queue matching |primary_queue|'s family, placement,
-// priority, features, and execution resources. Reuses another provisioned queue
-// before acquiring dynamically. A static family with no compatible secondary
-// retains its primary queue. The caller owns one reference and keeps the device
-// alive; native allocation failures propagate without changing the policy.
-iree_status_t iree_hal_streaming_device_acquire_transfer_queue(
-    iree_hal_streaming_device_t* device, iree_hal_queue_t* primary_queue,
-    iree_hal_queue_t** out_queue);
+// Selects the exact primary HAL/HRX queue pair and creates its device-wide
+// logical-stream placement pool. Called once while constructing |device|.
+iree_status_t iree_hal_streaming_device_initialize_queue_pool(
+    iree_hal_streaming_device_t* device, iree_allocator_t host_allocator);
 
 // Retains the exact source pool for one virtual-memory backing class. Sources
 // span every family in the frontend's sealed device group and are constructed

@@ -113,6 +113,11 @@ TEST_F(CpuQueueTest, InvalidAcquisitionDoesNotSubstituteProvisionedQueue) {
                         hrx_status_to_iree(hrx_queue_acquire(
                             device_, UINT32_MAX, nullptr, &queue)));
   EXPECT_EQ(queue, nullptr);
+  queue = hrx_device_get_queue(device_, 0, 0);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        hrx_status_to_iree(hrx_queue_acquire_with_flags(
+                            device_, 0, nullptr, UINT32_MAX, &queue)));
+  EXPECT_EQ(queue, nullptr);
   hrx_queue_family_info_t family;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         hrx_status_to_iree(hrx_device_query_queue_family(

@@ -238,6 +238,7 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
   uint32_t selected_ordinal = UINT32_MAX;
   uint32_t selected_live_count = UINT32_MAX;
   uint32_t selected_distance = UINT32_MAX;
+  bool selected_is_provisioned = false;
   uint32_t empty_distance = UINT32_MAX;
   uint32_t evictable_distance = UINT32_MAX;
   uint32_t empty_ordinal = UINT32_MAX;
@@ -269,10 +270,14 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
     if (iree_hal_streaming_queue_params_equal(&achieved_params, &params)) {
       if (slot->live_lease_count < selected_live_count ||
           (slot->live_lease_count == selected_live_count &&
+           slot->is_provisioned && !selected_is_provisioned) ||
+          (slot->live_lease_count == selected_live_count &&
+           slot->is_provisioned == selected_is_provisioned &&
            distance < selected_distance)) {
         selected_ordinal = i;
         selected_live_count = slot->live_lease_count;
         selected_distance = distance;
+        selected_is_provisioned = slot->is_provisioned;
       }
     } else if (!slot->is_provisioned && slot->live_lease_count == 0 &&
                distance < evictable_distance) {
@@ -317,8 +322,9 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
       slot->queue = NULL;
     }
     hrx_queue_t queue = NULL;
-    status = HRX_CALL(
-        hrx_queue_acquire(pool->device, pool->family_ordinal, &params, &queue));
+    status = HRX_CALL(hrx_queue_acquire_with_flags(
+        pool->device, pool->family_ordinal, &params,
+        HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, &queue));
     if (iree_status_is_ok(status)) {
       slot->queue = queue;
       slot->is_provisioned = false;

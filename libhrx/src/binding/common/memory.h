@@ -20,6 +20,8 @@ extern "C" {
 
 typedef struct iree_hal_streaming_buffer_t iree_hal_streaming_buffer_t;
 typedef struct iree_hal_streaming_context_t iree_hal_streaming_context_t;
+typedef struct iree_hal_streaming_context_import_t
+    iree_hal_streaming_context_import_t;
 typedef struct iree_hal_streaming_retained_buffer_ref_t
     iree_hal_streaming_retained_buffer_ref_t;
 typedef struct iree_hal_streaming_stream_t iree_hal_streaming_stream_t;
@@ -71,17 +73,6 @@ typedef enum iree_hal_streaming_buffer_context_ownership_e {
   // The wrapper owns a reference to its context.
   IREE_HAL_STREAMING_BUFFER_CONTEXT_RETAINED = 1,
 } iree_hal_streaming_buffer_context_ownership_t;
-
-typedef struct iree_hal_streaming_context_import_t {
-  // Next imported HAL buffer wrapper for the same HIP-visible allocation.
-  struct iree_hal_streaming_context_import_t* next;
-  // Context whose allocator imported |buffer|.
-  iree_hal_streaming_context_t* context;
-  // Imported HAL buffer wrapper over the original allocation.
-  iree_hal_buffer_t* buffer;
-  // Explicit source retained while |buffer| borrows its native policy.
-  iree_hal_pool_t* pool;
-} iree_hal_streaming_context_import_t;
 
 // Buffer wrapper for device memory.
 typedef struct iree_hal_streaming_buffer_t {
@@ -209,10 +200,10 @@ typedef struct iree_hal_streaming_retained_buffer_ref_t {
   iree_hal_streaming_buffer_t* owner_wrapper;
   // HRX allocation retaining the HAL buffer and its physical backing.
   hrx_buffer_t owner;
-  // HAL buffer valid in the operation's context. Retained independently
-  // because cross-context operations may require an imported wrapper.
-  iree_hal_buffer_t* buffer;
-  // Byte offset of the requested pointer into |buffer|.
+  // HRX buffer valid in the operation's context. A cross-context projection
+  // transitively retains |owner| and the native import policy it selected.
+  hrx_buffer_t execution_buffer;
+  // Byte offset of the requested pointer into |execution_buffer|.
   iree_device_size_t offset;
   // Memory type captured while the allocation is retained.
   iree_hal_memory_type_t memory_type;
@@ -462,6 +453,7 @@ iree_status_t iree_hal_streaming_memory_memset(
 // after the operation; managed or host-only targets join the stream and are
 // filled directly before return. The allocation remains caller-owned.
 iree_status_t iree_hal_streaming_memory_memset_resolved(
+    iree_hal_streaming_context_t* execution_context,
     iree_hal_streaming_buffer_ref_t dst_ref, const void* pattern,
     iree_host_size_t pattern_length, const iree_hal_fill_region_t* region,
     iree_hal_streaming_stream_t* stream);
@@ -501,12 +493,13 @@ iree_status_t iree_hal_streaming_memcpy_device_to_device(
 // Executes already-resolved, range-checked copy operands without pointer-table
 // lookups or capture recording. References and host storage are borrowed under
 // the same asynchronous/snapshot/blocking rules as the pointer helpers above.
-// |context| owns the device operand(s); an empty host reference denotes
-// pageable storage. The caller has handled capture and established any
-// preceding dependencies, including context synchronization for NULL-stream
-// copies.
+// |owner_context| owns the device operand and |execution_context| owns
+// |stream|; an empty host reference denotes pageable storage. The caller has
+// handled capture and established any preceding dependencies, including context
+// synchronization for NULL-stream copies.
 iree_status_t iree_hal_streaming_memcpy_host_to_device_resolved(
-    iree_hal_streaming_context_t* context,
+    iree_hal_streaming_context_t* owner_context,
+    iree_hal_streaming_context_t* execution_context,
     iree_hal_streaming_buffer_ref_t dst_ref, const void* src,
     iree_hal_streaming_buffer_ref_t src_ref,
     const iree_hal_transfer_region_t* region,
@@ -515,7 +508,8 @@ iree_status_t iree_hal_streaming_memcpy_host_to_device_resolved(
 // Downloads a checked source to either the registered |dst_ref| or pageable
 // |dst|. Same ownership, ordering, and capture preconditions as upload above.
 iree_status_t iree_hal_streaming_memcpy_device_to_host_resolved(
-    iree_hal_streaming_context_t* context, void* dst,
+    iree_hal_streaming_context_t* owner_context,
+    iree_hal_streaming_context_t* execution_context, void* dst,
     iree_hal_streaming_buffer_ref_t dst_ref,
     iree_hal_streaming_buffer_ref_t src_ref,
     const iree_hal_transfer_region_t* region,
@@ -545,14 +539,14 @@ typedef struct iree_hal_streaming_memory_range_match_t {
   iree_device_size_t offset;
 } iree_hal_streaming_memory_range_match_t;
 
-// Returns the HAL buffer representing |buffer| in |execution_context|.
+// Returns the HRX buffer representing |buffer| in |execution_context|.
 // Cross-context device-local imports are admitted only when the caller has
 // already established peer access. The returned buffer is borrowed from the
 // allocation and remains valid while the allocation remains live.
 iree_status_t iree_hal_streaming_memory_buffer_for_context(
     iree_hal_streaming_context_t* execution_context,
     iree_hal_streaming_buffer_t* buffer, bool allow_peer_device_allocation,
-    iree_hal_buffer_t** out_buffer);
+    hrx_buffer_t* out_buffer);
 
 // Resolves every requested range and retains each unique allocation once.
 // Cross-context device allocations require enabled peer access. On success,

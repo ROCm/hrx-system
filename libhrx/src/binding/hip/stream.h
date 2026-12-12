@@ -20,28 +20,16 @@ extern "C" {
 typedef struct iree_hal_streaming_context_t iree_hal_streaming_context_t;
 typedef struct iree_hal_streaming_stream_t iree_hal_streaming_stream_t;
 
-// Binding-private ownership and lifetime state behind a public HIP stream
-// handle. The common stream remains the execution engine while this object
-// provides a stable API identity that can outlive execution-context teardown.
-struct hipStream_st {
-  // Reference count including the live public-handle ownership.
-  iree_atomic_ref_count_t ref_count;
+// Converts between the opaque ABI handle and its binding policy object.
+static inline iree_hal_streaming_stream_t* iree_hip_stream_handle_stream(
+    hipStream_t handle) {
+  return (iree_hal_streaming_stream_t*)(uintptr_t)handle;
+}
 
-  // Serializes access to attachment and execution-context membership.
-  iree_slim_mutex_t mutex;
-
-  // Common stream owning the exact HAL queue, or NULL after detachment.
-  iree_hal_streaming_stream_t* stream;
-
-  // Execution context whose membership owns one reference, or NULL.
-  hipExecutionCtx_t execution_context;
-
-  // Next stream in the execution context membership list.
-  hipStream_t next_execution_context_stream;
-
-  // Host allocator owning this handle allocation.
-  iree_allocator_t host_allocator;
-};
+static inline hipStream_t iree_hip_stream_from_stream(
+    iree_hal_streaming_stream_t* stream) {
+  return (hipStream_t)(uintptr_t)stream;
+}
 
 // Maps the sorted HAL scheduling-priority levels accepted by |queue_family|
 // into a dense HIP range centered on normal priority. Either output may be
@@ -57,14 +45,16 @@ iree_hal_queue_priority_t iree_hip_queue_family_select_priority(
     const iree_hal_queue_family_t* queue_family, int requested_priority,
     int* out_hip_priority);
 
-// Creates and publishes a HIP stream that submits through the exact hardware
-// |queue|. The common stream retains |queue| and records the clamped HIP
-// |priority| for compatibility queries. |initial_wait_semaphores| orders the
-// stream before its public handle becomes visible. |out_handle| is unchanged
-// on failure.
+// Creates and publishes a HIP stream on the exact queue class described by
+// |queue_params|, or the primary ordinary class when NULL. The clamped HIP
+// |priority| is retained for compatibility queries. A nonempty
+// |initial_wait_semaphores| names the owning execution context's isolated
+// coordination point and orders the stream before its public handle becomes
+// visible without acquiring another independent lane. |out_handle| is
+// unchanged on failure.
 iree_status_t iree_hip_stream_create(
-    iree_hal_streaming_context_t* context, iree_hal_queue_t* queue,
-    unsigned int flags, int priority,
+    iree_hal_streaming_context_t* context,
+    const hrx_queue_params_t* queue_params, unsigned int flags, int priority,
     iree_hal_semaphore_list_t initial_wait_semaphores, hipStream_t* out_handle);
 
 // Publishes |stream| as an opaque HIP stream handle. On success the handle
@@ -72,7 +62,6 @@ iree_status_t iree_hip_stream_create(
 // its public identity. On failure ownership remains with the caller and
 // |out_handle| is unchanged.
 iree_status_t iree_hip_stream_publish(iree_hal_streaming_stream_t* stream,
-                                      iree_allocator_t host_allocator,
                                       hipStream_t* out_handle);
 
 // Looks up and retains a live explicit stream handle. |out_handle| is unchanged

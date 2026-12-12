@@ -379,8 +379,16 @@ TEST_P(QueueTest, QueueAcquisitionRejectsInvalidRequests) {
       reinterpret_cast<iree_hal_queue_t*>(uintptr_t{1});
   iree_hal_queue_t* output = sentinel;
 
-  iree_hal_queue_priority_t unsupported_priority = 0;
   iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_queue_acquire_with_flags(
+          family.identity, &params,
+          static_cast<iree_hal_queue_acquire_flags_t>(UINT32_MAX), &output));
+  EXPECT_EQ(sentinel, output);
+
+  iree_hal_queue_priority_t unsupported_priority = 0;
   if (FindUnsupportedPriority(family.spec, &unsupported_priority)) {
     iree_hal_queue_params_initialize(&params);
     params.priority = unsupported_priority;

@@ -143,6 +143,18 @@ typedef struct iree_hal_queue_params_t {
   iree_hal_queue_execution_resource_list_t execution_resources;
 } iree_hal_queue_params_t;
 
+// Bitfield controlling exact queue acquisition behavior.
+typedef uint32_t iree_hal_queue_acquire_flags_t;
+enum iree_hal_queue_acquire_flag_bits_e {
+  // Returns immediately when native capacity is unavailable.
+  IREE_HAL_QUEUE_ACQUIRE_FLAG_NONE = 0u,
+
+  // Waits for already-released queue generations to finish native retirement
+  // before deciding that family capacity is exhausted. This never waits for a
+  // live caller-owned queue to be released.
+  IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY = 1u << 0,
+};
+
 // Initializes |out_params| to normal priority, default placement, no features,
 // and the complete execution-resource set advertised by a queue family.
 IREE_API_EXPORT void iree_hal_queue_params_initialize(
@@ -1117,6 +1129,13 @@ IREE_API_EXPORT const iree_hal_queue_family_spec_t* iree_hal_queue_family_spec(
 IREE_API_EXPORT iree_status_t iree_hal_queue_acquire(
     const iree_hal_queue_family_t* queue_family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
+
+// Acquires an exact queue with explicit cold-path |flags|. The ordinary
+// iree_hal_queue_acquire call is equivalent to FLAG_NONE.
+IREE_API_EXPORT iree_status_t iree_hal_queue_acquire_with_flags(
+    const iree_hal_queue_family_t* queue_family,
+    const iree_hal_queue_params_t* params, iree_hal_queue_acquire_flags_t flags,
+    iree_hal_queue_t** out_queue);
 
 // Retains |queue| for the caller.
 // The parent device must remain live until the reference is released.

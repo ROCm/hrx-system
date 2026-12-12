@@ -257,10 +257,15 @@ struct ObservedDispatchQueue {
         config, constants, bindings, barriers, flags);
   }
 
+  static iree_status_t Flush(iree_hal_queue_t* queue) {
+    return iree_hal_queue_flush(Cast(queue)->target);
+  }
+
   void Initialize(iree_hal_queue_t* exact_queue, bool change_priority = false) {
     static const iree_hal_queue_vtable_t vtable = {
         .destroy = Destroy,
         .dispatch = Dispatch,
+        .flush = Flush,
     };
     target = exact_queue;
     iree_hal_queue_retain(target);
@@ -541,6 +546,43 @@ TEST_P(GraphKernelTest, RejectedAlternateDispatchPreservesPendingBatch) {
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
   EXPECT_EQ(pipeline_results_[0], 19u);
+}
+
+TEST_P(GraphKernelTest, RejectedPrimaryDispatchPreservesPendingBatch) {
+  pipeline_results_[0] = 0;
+  KernelArguments pending_arguments = {&pipeline_results_[0], 23};
+  auto attrs = KernelAttrs(GetParam());
+  attrs.constants = &pending_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_dispatch(stream_, attrs.executable, attrs.export_ordinal,
+                          &attrs.config, attrs.constants, attrs.constants_size,
+                          attrs.bindings, attrs.binding_count, attrs.flags)));
+  iree_hal_command_buffer_t* pending_command_buffer = stream_->pending_cb;
+  ASSERT_NE(pending_command_buffer, nullptr);
+  const uint64_t pending_timepoint = stream_->timepoint;
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      hrx_status_to_iree(hrx_stream_dispatch(
+          stream_, attrs.executable, attrs.export_ordinal, &attrs.config,
+          attrs.constants, attrs.constants_size - 1, attrs.bindings,
+          attrs.binding_count, attrs.flags)));
+  EXPECT_EQ(stream_->pending_cb, pending_command_buffer);
+  EXPECT_EQ(stream_->timepoint, pending_timepoint);
+
+  const hrx_buffer_ref_t invalid_binding = {};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      hrx_status_to_iree(hrx_stream_dispatch(
+          stream_, attrs.executable, attrs.export_ordinal, &attrs.config,
+          attrs.constants, attrs.constants_size, &invalid_binding, 1,
+          attrs.flags)));
+  EXPECT_EQ(stream_->pending_cb, pending_command_buffer);
+  EXPECT_EQ(stream_->timepoint, pending_timepoint);
+
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(pipeline_results_[0], 23u);
 }
 
 TEST_P(GraphKernelTest, ExtendedGeometryDoesNotEnlargeOrdinaryNodes) {

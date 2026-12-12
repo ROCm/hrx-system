@@ -90,6 +90,8 @@ class GraphRecordingTest : public ::testing::TestWithParam<EditKind> {
     IREE_ASSERT_OK(HRX_CALL(status));
     device_.hrx_device = hrx_device_group_get_device(group_, 0);
     device_.hal_device = hrx_device_hal(device_.hrx_device);
+    IREE_ASSERT_OK(
+        iree_hal_streaming_device_initialize_queue_pool(&device_, allocator));
     device_.host_callbacks = &host_callbacks_;
     iree_slim_mutex_initialize(&device_.primary_context_mutex);
     iree_slim_mutex_initialize(&device_.graph_memory_mutex);
@@ -100,8 +102,8 @@ class GraphRecordingTest : public ::testing::TestWithParam<EditKind> {
     IREE_ASSERT_OK(iree_hal_streaming_context_create(&device_, flags, allocator,
                                                      &context_));
     IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-        context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE, 0,
-        allocator, &stream_));
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        0, allocator, &stream_));
   }
 
   void TearDown() override {
@@ -115,6 +117,7 @@ class GraphRecordingTest : public ::testing::TestWithParam<EditKind> {
     iree_hal_streaming_host_callback_queue_stop(&host_callbacks_);
     iree_hal_streaming_stream_release(stream_);
     iree_hal_streaming_context_release(context_);
+    iree_hal_streaming_queue_pool_release(device_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_.block_pool);
     iree_slim_mutex_deinitialize(&device_.graph_memory_mutex);
     iree_slim_mutex_deinitialize(&device_.primary_context_mutex);

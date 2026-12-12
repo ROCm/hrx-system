@@ -8,8 +8,9 @@
 
 #include "common/context.h"
 #include "common/device.h"
+#include "common/hrx_bridge.h"
 #include "common/stream.h"
-#include "common/stream_queue.h"
+#include "queue.h"
 #include "transfer.h"
 
 // Internal producers have already validated the operations and byte ranges.
@@ -30,14 +31,16 @@ static bool iree_hal_streaming_direct_transfer_is_bulk(
 }
 
 static iree_status_t iree_hal_streaming_direct_transfer_queue(
-    iree_hal_streaming_context_t* context, iree_hal_queue_t** out_queue) {
+    iree_hal_streaming_context_t* context, hrx_queue_t* out_queue) {
   iree_slim_mutex_lock(&context->transfer_queue_mutex);
   iree_status_t status = iree_ok_status();
-  if (!context->transfer_queue) {
-    status = iree_hal_streaming_device_acquire_transfer_queue(
-        context->device_entry, context->queue, &context->transfer_queue);
+  if (!context->transfer_queue_lease.pool) {
+    status = iree_hal_streaming_queue_pool_acquire(
+        context->device_entry->queue_pool, /*requested_params=*/NULL,
+        &context->transfer_queue_lease);
   }
-  *out_queue = context->transfer_queue;
+  *out_queue =
+      iree_hal_streaming_queue_lease_queue(&context->transfer_queue_lease);
   iree_slim_mutex_unlock(&context->transfer_queue_mutex);
   return status;
 }
@@ -47,109 +50,61 @@ static iree_status_t iree_hal_streaming_direct_transfer_queue(
 iree_status_t iree_hal_streaming_direct_transfer_context_and_wait(
     iree_hal_streaming_context_t* context, iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations) {
-  iree_hal_queue_t* queue = context->queue;
+  hrx_queue_t queue = context->hrx_queue;
   if (iree_hal_streaming_direct_transfer_is_bulk(operation_count, operations)) {
     IREE_RETURN_IF_ERROR(
         iree_hal_streaming_direct_transfer_queue(context, &queue));
   }
-  return hrx_hal_queue_transfer_and_wait(
+  return hrx_queue_transfer_native_and_wait(
       queue, operation_count, operations,
       iree_hal_streaming_context_wait_flags(context));
 }
 
 // Accepts the native batch before exposing its stream dependency to another
-// caller. A blocking copy adds an independent completion proof so a later
-// public timeline failure cannot release its borrowed host bytes early.
+// caller. HRX joins accepted work after an ambiguous publication failure before
+// returning ownership of borrowed descriptors.
 static iree_status_t iree_hal_streaming_direct_transfer_submit(
-    iree_hal_streaming_stream_t* stream, iree_host_size_t operation_count,
-    const iree_hal_transfer_operation_t* operations,
-    iree_hal_semaphore_t* completion_semaphore, bool* out_accepted) {
-  *out_accepted = false;
-  iree_hal_queue_t* queue = stream->queue;
-  if (queue == stream->context->queue &&
+    iree_hal_streaming_stream_t* stream, iree_hal_streaming_context_t* context,
+    iree_host_size_t operation_count,
+    const iree_hal_transfer_operation_t* operations) {
+  hrx_queue_t alternate_queue = NULL;
+  hrx_queue_t primary_queue =
+      iree_hal_streaming_queue_lease_queue(&stream->queue_lease);
+  if (primary_queue == context->hrx_queue &&
       iree_hal_streaming_direct_transfer_is_bulk(operation_count, operations)) {
-    iree_slim_mutex_lock(&stream->mutex);
-    const bool needs_transfer_queue = stream->value_wait_lane == NULL;
-    iree_slim_mutex_unlock(&stream->mutex);
-    if (needs_transfer_queue) {
-      // Native queue construction can join completion callbacks. Keep it
-      // outside the stream lock, then honor any lease acquired in the meantime.
-      IREE_RETURN_IF_ERROR(
-          iree_hal_streaming_direct_transfer_queue(stream->context, &queue));
-    }
+    // Native queue construction can join completion callbacks. Keep it outside
+    // the stream lock; HRX reconciles any active correctness lane while
+    // preparing the canonical alternate-queue transition below.
+    IREE_RETURN_IF_ERROR(
+        iree_hal_streaming_direct_transfer_queue(context, &alternate_queue));
   }
   iree_slim_mutex_lock(&stream->mutex);
-  iree_status_t status = iree_hal_streaming_stream_flush_locked(stream);
-  uint64_t wait_value = 0;
-  uint64_t signal_value = 0;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_stream_reserve_next_value_locked(
-        stream, &wait_value, &signal_value);
-  }
-  iree_hal_streaming_submission_t submission = {0};
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_submission_prepare_locked(
-        stream, stream->value_wait_lane ? stream->queue : queue, signal_value,
-        IREE_HAL_STREAMING_SUBMISSION_FLAG_NONE, &submission);
-  }
-  if (iree_status_is_ok(status)) {
-    const iree_hal_semaphore_list_t waits = {
-        .count = wait_value > 0 ? 1 : 0,
-        .semaphores = &stream->timeline_semaphore,
-        .payload_values = &wait_value,
-    };
-    iree_hal_semaphore_t* signal_semaphores[3];
-    uint64_t signal_values[3];
-    iree_hal_semaphore_list_t signals = submission.signals;
-    if (completion_semaphore) {
-      for (iree_host_size_t i = 0; i < signals.count; ++i) {
-        signal_semaphores[i] = signals.semaphores[i];
-        signal_values[i] = signals.payload_values[i];
-      }
-      signal_semaphores[signals.count] = completion_semaphore;
-      signal_values[signals.count] = 1;
-      signals = (iree_hal_semaphore_list_t){
-          .count = signals.count + 1,
-          .semaphores = signal_semaphores,
-          .payload_values = signal_values,
-      };
-    }
-    // Publish transfer writes before the stream value can escape through a
-    // wait, query, event, or host callback. The next operation acquires its
-    // inputs; this exit has no consumer requiring an additional acquisition.
-    static const iree_hal_barrier_t release = {
-        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
-        .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
-    };
-    static const iree_hal_barrier_list_t after = {
-        .count = 1,
-        .values = &release,
-    };
-    static const iree_hal_queue_barriers_t barriers = {.after = &after};
-    status = iree_hal_queue_transfer(submission.queue, waits, signals,
-                                     operation_count, operations, &barriers);
-  }
-  const bool accepted = iree_status_is_ok(status);
-  iree_hal_streaming_submission_finish_locked(stream, &submission, accepted);
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_queue_flush(submission.queue);
-  }
+  bool accepted = false;
+  iree_status_t status =
+      stream->context == context
+          ? hrx_stream_transfer_native(
+                stream->hrx_stream, alternate_queue, operation_count,
+                operations, /*completion_semaphore=*/NULL,
+                (hrx_wait_flags_t)iree_hal_streaming_context_wait_flags(
+                    context),
+                &accepted)
+          : iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                             "stream execution context has been destroyed");
   iree_slim_mutex_unlock(&stream->mutex);
-  *out_accepted = accepted;
   return status;
 }
 
 iree_status_t iree_hal_streaming_direct_transfer_enqueue(
     iree_hal_streaming_stream_t* stream, iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations) {
-  bool accepted = false;
-  iree_status_t status = iree_hal_streaming_direct_transfer_submit(
-      stream, operation_count, operations, /*completion_semaphore=*/NULL,
-      &accepted);
-  if (accepted && !iree_status_is_ok(status)) {
-    status =
-        iree_status_join(status, iree_hal_streaming_stream_synchronize(stream));
+  iree_hal_streaming_context_t* context = NULL;
+  if (!iree_hal_streaming_stream_retain_context(stream, &context)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "stream execution context has been destroyed");
   }
+  iree_status_t status = iree_hal_streaming_direct_transfer_submit(
+      stream, context, operation_count, operations);
+  iree_hal_streaming_context_release(context);
   return status;
 }
 
@@ -221,24 +176,50 @@ iree_status_t iree_hal_streaming_direct_transfer_d2h(
 iree_status_t iree_hal_streaming_direct_transfer_and_wait(
     iree_hal_streaming_stream_t* stream, iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations) {
-  const iree_hal_queue_family_t* family = iree_hal_queue_family(stream->queue);
-  iree_hal_semaphore_t* completion_semaphore = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_semaphore_create(
-      iree_hal_queue_family_device(family),
-      iree_hal_make_queue_family_affinity(
-          iree_hal_queue_family_ordinal(family)),
-      /*initial_value=*/0, IREE_HAL_SEMAPHORE_FLAG_NONE,
-      &completion_semaphore));
+  iree_hal_streaming_context_t* context = NULL;
+  if (!iree_hal_streaming_stream_retain_context(stream, &context)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "stream execution context has been destroyed");
+  }
+  hrx_queue_t alternate_queue = NULL;
+  hrx_queue_t primary_queue =
+      iree_hal_streaming_queue_lease_queue(&stream->queue_lease);
+  iree_status_t status = iree_ok_status();
+  if (primary_queue == context->hrx_queue &&
+      iree_hal_streaming_direct_transfer_is_bulk(operation_count, operations)) {
+    status =
+        iree_hal_streaming_direct_transfer_queue(context, &alternate_queue);
+  }
+  hrx_semaphore_t completion_semaphore = NULL;
+  if (iree_status_is_ok(status)) {
+    status = HRX_CALL(hrx_semaphore_create(context->device_entry->hrx_device,
+                                           /*initial_value=*/0,
+                                           &completion_semaphore));
+  }
   bool accepted = false;
-  iree_status_t status = iree_hal_streaming_direct_transfer_submit(
-      stream, operation_count, operations, completion_semaphore, &accepted);
+  if (iree_status_is_ok(status)) {
+    iree_slim_mutex_lock(&stream->mutex);
+    status =
+        stream->context == context
+            ? hrx_stream_transfer_native(
+                  stream->hrx_stream, alternate_queue, operation_count,
+                  operations, completion_semaphore,
+                  (hrx_wait_flags_t)iree_hal_streaming_context_wait_flags(
+                      context),
+                  &accepted)
+            : iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                               "stream execution context has been destroyed");
+    iree_slim_mutex_unlock(&stream->mutex);
+  }
   if (accepted) {
     status = iree_status_join(
-        status, iree_hal_semaphore_wait(
-                    completion_semaphore, 1, iree_infinite_timeout(),
-                    iree_hal_streaming_context_wait_flags(stream->context)));
+        status,
+        HRX_CALL(hrx_semaphore_wait(
+            completion_semaphore, 1, UINT64_MAX,
+            (hrx_wait_flags_t)iree_hal_streaming_context_wait_flags(context))));
   }
-  iree_hal_semaphore_release(completion_semaphore);
+  hrx_semaphore_release(completion_semaphore);
+  iree_hal_streaming_context_release(context);
   return status;
 }
 
@@ -290,7 +271,14 @@ iree_status_t iree_hal_streaming_direct_transfer_on_context_and_wait(
     iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream,
     iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations) {
-  if (context->device == stream->context->device) {
+  iree_hal_streaming_context_t* stream_context = NULL;
+  if (!iree_hal_streaming_stream_retain_context(stream, &stream_context)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "stream execution context has been destroyed");
+  }
+  const bool same_device = context->device == stream_context->device;
+  iree_hal_streaming_context_release(stream_context);
+  if (same_device) {
     return iree_hal_streaming_direct_transfer_and_wait(stream, operation_count,
                                                        operations);
   }

@@ -676,83 +676,78 @@ TEST_F(HipStreamValueApiTest, FailedWaitLaneDoesNotPoisonOtherStreams) {
     FAIL() << "cross-context wait-lane setup failed with " << setup_result;
   }
 
-  for (bool synchronize_owner_first : {false, true}) {
-    ASSERT_EQ(hipSuccess,
-              api_.memcpy(blocked_signal, &blocked_value, sizeof(blocked_value),
-                          hipMemcpyHostToDevice));
-    hipStream_t owner_stream = nullptr;
-    hipStream_t peer_stream = nullptr;
-    hipStream_t fresh_stream = nullptr;
-    ASSERT_EQ(hipSuccess, api_.stream_create(&owner_stream));
-    context_streams.push_back(owner_stream);
-    ASSERT_EQ(hipSuccess, api_.stream_create(&peer_stream));
-    context_streams.push_back(peer_stream);
-    ASSERT_EQ(hipSuccess, api_.stream_create(&fresh_stream));
-    context_streams.push_back(fresh_stream);
+  hipStream_t owner_stream = nullptr;
+  hipStream_t peer_stream = nullptr;
+  hipStream_t fresh_stream = nullptr;
+  ASSERT_EQ(hipSuccess, api_.stream_create(&owner_stream));
+  context_streams.push_back(owner_stream);
+  ASSERT_EQ(hipSuccess, api_.stream_create(&peer_stream));
+  context_streams.push_back(peer_stream);
+  ASSERT_EQ(hipSuccess, api_.stream_create(&fresh_stream));
+  context_streams.push_back(fresh_stream);
 
-    ASSERT_EQ(hipSuccess,
-              api_.wait_value_32(owner_stream, blocked_signal, ready_value,
-                                 hipStreamWaitValueEq, UINT32_MAX));
+  ASSERT_EQ(hipSuccess,
+            api_.wait_value_32(owner_stream, blocked_signal, ready_value,
+                               hipStreamWaitValueEq, UINT32_MAX));
 
-    hipStreamBatchMemOpParams invalid_operations[2] = {};
-    invalid_operations[0].writeValue.operation = hipStreamMemOpWriteValue32;
-    invalid_operations[0].writeValue.address =
-        (hipDeviceptr_t)(uintptr_t)imported_target;
-    invalid_operations[0].writeValue.value = 1;
-    invalid_operations[0].writeValue.flags = hipStreamWriteValueDefault;
-    invalid_operations[1].writeValue.operation = hipStreamMemOpWriteValue64;
-    invalid_operations[1].writeValue.address =
-        (hipDeviceptr_t)(uintptr_t)imported_target;
-    invalid_operations[1].writeValue.value64 = 1;
-    invalid_operations[1].writeValue.flags = hipStreamWriteValueDefault;
+  hipStreamBatchMemOpParams invalid_operations[2] = {};
+  invalid_operations[0].writeValue.operation = hipStreamMemOpWriteValue32;
+  invalid_operations[0].writeValue.address =
+      (hipDeviceptr_t)(uintptr_t)imported_target;
+  invalid_operations[0].writeValue.value = 1;
+  invalid_operations[0].writeValue.flags = hipStreamWriteValueDefault;
+  invalid_operations[1].writeValue.operation = hipStreamMemOpWriteValue64;
+  invalid_operations[1].writeValue.address =
+      (hipDeviceptr_t)(uintptr_t)imported_target;
+  invalid_operations[1].writeValue.value64 = 1;
+  invalid_operations[1].writeValue.flags = hipStreamWriteValueDefault;
 
-    const hipError_t batch_result =
-        api_.batch_mem_op(owner_stream, 2, invalid_operations, /*flags=*/0);
-    ASSERT_TRUE(batch_result == hipSuccess ||
-                batch_result == hipErrorInvalidValue);
-    const hipError_t owner_completion =
-        batch_result == hipSuccess ? hipErrorInvalidValue : hipSuccess;
-    const hipError_t owner_query_result = api_.stream_query(owner_stream);
-    if (batch_result == hipSuccess) {
-      ASSERT_TRUE(owner_query_result == hipErrorNotReady ||
-                  owner_query_result == hipErrorInvalidValue);
-    } else {
-      EXPECT_EQ(hipErrorNotReady, owner_query_result);
-    }
-    EXPECT_EQ(blocked_value,
-              __atomic_load_n(static_cast<uint32_t*>(blocked_signal),
-                              __ATOMIC_ACQUIRE));
-
-    // Rejecting the later batch must not release the owner's accepted wait or
-    // obstruct unrelated streams. A recording-time rejection leaves the owner
-    // healthy; an accepted batch reports its deferred error on synchronization.
-    EXPECT_EQ(hipSuccess,
-              api_.wait_value_32(peer_stream, ready_signal, ready_value,
-                                 hipStreamWaitValueEq, UINT32_MAX));
-    EXPECT_EQ(hipSuccess, api_.stream_synchronize(peer_stream));
-    EXPECT_EQ(hipSuccess,
-              api_.wait_value_32(fresh_stream, ready_signal, ready_value,
-                                 hipStreamWaitValueEq, UINT32_MAX));
-    EXPECT_EQ(hipSuccess, api_.stream_synchronize(fresh_stream));
-    __atomic_store_n(static_cast<uint32_t*>(blocked_signal), ready_value,
-                     __ATOMIC_RELEASE);
-
-    if (synchronize_owner_first) {
-      EXPECT_EQ(owner_completion, api_.stream_synchronize(owner_stream));
-    }
-    EXPECT_EQ(hipSuccess,
-              api_.wait_value_32(peer_stream, ready_signal, ready_value,
-                                 hipStreamWaitValueEq, UINT32_MAX));
-    EXPECT_EQ(hipSuccess, api_.stream_synchronize(peer_stream));
-    if (!synchronize_owner_first) {
-      EXPECT_EQ(owner_completion, api_.stream_synchronize(owner_stream));
-    }
-
-    EXPECT_EQ(owner_completion, api_.stream_destroy(owner_stream));
-    EXPECT_EQ(hipSuccess, api_.stream_destroy(peer_stream));
-    EXPECT_EQ(hipSuccess, api_.stream_destroy(fresh_stream));
-    context_streams.clear();
+  const hipError_t batch_result =
+      api_.batch_mem_op(owner_stream, 2, invalid_operations, /*flags=*/0);
+  ASSERT_TRUE(batch_result == hipSuccess ||
+              batch_result == hipErrorInvalidValue);
+  const hipError_t owner_completion =
+      batch_result == hipSuccess ? hipErrorInvalidValue : hipSuccess;
+  const hipError_t owner_query_result = api_.stream_query(owner_stream);
+  if (batch_result == hipSuccess) {
+    ASSERT_TRUE(owner_query_result == hipErrorNotReady ||
+                owner_query_result == hipErrorInvalidValue);
+  } else {
+    EXPECT_EQ(hipErrorNotReady, owner_query_result);
   }
+  EXPECT_EQ(blocked_value,
+            __atomic_load_n(static_cast<uint32_t*>(blocked_signal),
+                            __ATOMIC_ACQUIRE));
+
+  // The family has one soft correctness lane. While the owner's accepted wait
+  // occupies it, a second independent wait fails before acceptance instead of
+  // sharing the blocked queue and deadlocking.
+  EXPECT_EQ(hipErrorOutOfMemory,
+            api_.wait_value_32(peer_stream, ready_signal, ready_value,
+                               hipStreamWaitValueEq, UINT32_MAX));
+  EXPECT_EQ(hipErrorOutOfMemory,
+            api_.wait_value_32(fresh_stream, ready_signal, ready_value,
+                               hipStreamWaitValueEq, UINT32_MAX));
+
+  // Observing the owner retires either its successful wait lane or the lane
+  // carrying the deferred batch failure. The same native capacity must then be
+  // reusable by unrelated streams.
+  __atomic_store_n(static_cast<uint32_t*>(blocked_signal), ready_value,
+                   __ATOMIC_RELEASE);
+  EXPECT_EQ(owner_completion, api_.stream_synchronize(owner_stream));
+  EXPECT_EQ(hipSuccess,
+            api_.wait_value_32(peer_stream, ready_signal, ready_value,
+                               hipStreamWaitValueEq, UINT32_MAX));
+  EXPECT_EQ(hipSuccess, api_.stream_synchronize(peer_stream));
+  EXPECT_EQ(hipSuccess,
+            api_.wait_value_32(fresh_stream, ready_signal, ready_value,
+                               hipStreamWaitValueEq, UINT32_MAX));
+  EXPECT_EQ(hipSuccess, api_.stream_synchronize(fresh_stream));
+
+  EXPECT_EQ(owner_completion, api_.stream_destroy(owner_stream));
+  EXPECT_EQ(hipSuccess, api_.stream_destroy(peer_stream));
+  EXPECT_EQ(hipSuccess, api_.stream_destroy(fresh_stream));
+  context_streams.clear();
   ASSERT_EQ(hipSuccess, api_.ctx_set_current(owner_context));
   uint64_t actual = UINT64_MAX;
   ASSERT_EQ(hipSuccess, api_.memcpy(&actual, imported_target, sizeof(actual),
@@ -1091,7 +1086,7 @@ TEST_F(HipStreamValueApiTest, BatchDoesNotInterleaveWithSameStreamCall) {
   }
 }
 
-TEST_F(HipStreamValueApiTest, IndependentStreamWaitsDoNotShareAQueueLane) {
+TEST_F(HipStreamValueApiTest, ConcurrentWaitLaneExhaustionIsTransient) {
   if (!supports_value_waits_) {
     GTEST_SKIP() << "backend does not provide native signal waits";
   }
@@ -1145,13 +1140,27 @@ TEST_F(HipStreamValueApiTest, IndependentStreamWaitsDoNotShareAQueueLane) {
   producer[3].writeValue.address = (hipDeviceptr_t)(uintptr_t)value_x_64;
   producer[3].writeValue.value64 = 1;
   producer[3].writeValue.flags = hipStreamWriteValueDefault;
-  ASSERT_EQ(hipSuccess, api_.batch_mem_op(stream_b, 4, producer, /*flags=*/0));
+  // stream_a owns the one soft correctness lane. A second independent wait
+  // must fail before acceptance instead of sharing that blocked queue.
+  ASSERT_EQ(hipErrorOutOfMemory,
+            api_.batch_mem_op(stream_b, 4, producer, /*flags=*/0));
 
+  // Rejection leaves stream_b healthy and runnable on its stable queue. It can
+  // release stream_a without depending on another correctness lane.
+  ASSERT_EQ(hipSuccess, api_.stream_synchronize(stream_b));
+  ASSERT_EQ(hipSuccess, api_.write_value_32(stream_b, value_x, 1,
+                                            hipStreamWriteValueDefault));
+  ASSERT_EQ(hipSuccess, api_.write_value_64(stream_b, value_x_64, 1,
+                                            hipStreamWriteValueDefault));
   EXPECT_EQ(hipSuccess, api_.stream_synchronize(stream_b));
   EXPECT_EQ(hipSuccess, api_.stream_synchronize(stream_a));
+
+  // Retiring stream_a's completed lane makes the exact same batch admissible.
+  ASSERT_EQ(hipSuccess, api_.batch_mem_op(stream_b, 4, producer, /*flags=*/0));
+  EXPECT_EQ(hipSuccess, api_.stream_synchronize(stream_b));
 }
 
-TEST_F(HipStreamValueApiTest, DependentEventWaitLeavesProducerRunnable) {
+TEST_F(HipStreamValueApiTest, EventWaitHeadroomExhaustionIsTransient) {
   if (!supports_value_waits_) {
     GTEST_SKIP() << "backend does not provide native signal waits";
   }
@@ -1190,15 +1199,19 @@ TEST_F(HipStreamValueApiTest, DependentEventWaitLeavesProducerRunnable) {
   ASSERT_EQ(hipSuccess, api_.wait_value_32(source, signal, 1,
                                            hipStreamWaitValueEq, UINT32_MAX));
   ASSERT_EQ(hipSuccess, event_record(event, source));
-  ASSERT_EQ(hipSuccess, wait_event(consumer, event, 0));
-  ASSERT_EQ(hipSuccess, api_.write_value_32(consumer, result, 7,
-                                            hipStreamWriteValueDefault));
-  // Query flushes the ordinary recorded write after the event wait. The
-  // consumer is pending, but must not occupy the later producer's queue.
-  EXPECT_EQ(hipErrorNotReady, api_.stream_query(consumer));
+  ASSERT_EQ(hipErrorOutOfMemory, wait_event(consumer, event, 0));
+
+  // The rejected consumer wait cannot strand the stable producer queue.
   ASSERT_EQ(hipSuccess, api_.write_value_32(producer, signal, 1,
                                             hipStreamWriteValueDefault));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(producer));
+  ASSERT_EQ(hipSuccess, api_.stream_synchronize(source));
+
+  // Once the source point has completed and its lane is retired, retrying the
+  // event wait succeeds and preserves ordinary consumer ordering.
+  ASSERT_EQ(hipSuccess, wait_event(consumer, event, 0));
+  ASSERT_EQ(hipSuccess, api_.write_value_32(consumer, result, 7,
+                                            hipStreamWriteValueDefault));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(consumer));
   uint32_t actual = 0;
   ASSERT_EQ(hipSuccess, api_.memcpy(&actual, result, sizeof(actual),
@@ -1206,7 +1219,7 @@ TEST_F(HipStreamValueApiTest, DependentEventWaitLeavesProducerRunnable) {
   EXPECT_EQ(7u, actual);
 }
 
-TEST_F(HipStreamValueApiTest, GraphReplayDependencyLeavesProducerRunnable) {
+TEST_F(HipStreamValueApiTest, GraphReplayHeadroomExhaustionIsTransient) {
   if (!supports_value_waits_) {
     GTEST_SKIP() << "backend does not provide native signal waits";
   }
@@ -1239,15 +1252,19 @@ TEST_F(HipStreamValueApiTest, GraphReplayDependencyLeavesProducerRunnable) {
   ASSERT_EQ(hipSuccess, api_.wait_value_32(source, signal, 1,
                                            hipStreamWaitValueEq, UINT32_MAX));
   ASSERT_EQ(hipSuccess, api_.graph_launch(executable, source));
-  ASSERT_EQ(hipSuccess, api_.graph_launch(executable, consumer));
-  ASSERT_EQ(hipSuccess, api_.write_value_32(consumer, result, 9,
-                                            hipStreamWriteValueDefault));
-  EXPECT_EQ(hipErrorNotReady, api_.stream_query(consumer));
-  // The consumer inherits the graph's independent queue requirement. Its
-  // implicit replay dependency must leave this later producer runnable.
+  ASSERT_EQ(hipErrorOutOfMemory, api_.graph_launch(executable, consumer));
+
+  // A rejected cross-stream replay leaves the ordinary producer runnable.
   ASSERT_EQ(hipSuccess, api_.write_value_32(producer, signal, 1,
                                             hipStreamWriteValueDefault));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(producer));
+  ASSERT_EQ(hipSuccess, api_.stream_synchronize(source));
+
+  // The failed replay was transactional. After the source lane retires, the
+  // same replay and its implicit prior-launch dependency can be admitted.
+  ASSERT_EQ(hipSuccess, api_.graph_launch(executable, consumer));
+  ASSERT_EQ(hipSuccess, api_.write_value_32(consumer, result, 9,
+                                            hipStreamWriteValueDefault));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(consumer));
   uint32_t actual = 0;
   ASSERT_EQ(hipSuccess, api_.memcpy(&actual, result, sizeof(actual),

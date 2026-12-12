@@ -10,6 +10,7 @@
 #include "common/device.h"
 #include "common/event.h"
 #include "common/graph.h"
+#include "libhrx/src/libhrx/atomic_operation.h"
 #include "libhrx/src/libhrx/command_recording.h"
 #include "libhrx/src/libhrx/device.h"
 
@@ -567,6 +568,12 @@ static iree_status_t iree_hal_streaming_graph_recording_compile(
         compiler->params->graph->node_count,
         compiler->params->node_disabled_states,
         compiler->params->node_disabled_state_count, copy_dependencies, &arena,
+        &schedule);
+  }
+  if (iree_status_is_ok(status)) {
+    status = hrx_graph_schedule_resolve_atomic_commands(
+        compiler->params->context->device_entry->hrx_device,
+        iree_hal_queue_family(compiler->params->context->queue), &arena,
         &schedule);
   }
   if (iree_status_is_ok(status)) {

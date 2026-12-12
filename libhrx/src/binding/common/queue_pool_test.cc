@@ -125,6 +125,31 @@ TEST_F(QueuePoolTest, ReusesReleasedCompatibleQueueWithoutGrowth) {
   iree_hal_streaming_queue_lease_release(&second);
 }
 
+TEST_F(QueuePoolTest, PrefersIdleProvisionedQueueAfterDynamicUse) {
+  if (StableQueueCount() < 2) {
+    GTEST_SKIP() << "queue family has no dynamic stable-placement slot";
+  }
+
+  iree_hal_streaming_queue_lease_t provisioned =
+      IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY;
+  iree_hal_streaming_queue_lease_t dynamic =
+      IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY;
+  IREE_ASSERT_OK(
+      iree_hal_streaming_queue_pool_acquire(pool_, nullptr, &provisioned));
+  IREE_ASSERT_OK(
+      iree_hal_streaming_queue_pool_acquire(pool_, nullptr, &dynamic));
+  hrx_queue_t provisioned_queue =
+      iree_hal_streaming_queue_lease_queue(&provisioned);
+  ASSERT_NE(provisioned_queue, iree_hal_streaming_queue_lease_queue(&dynamic));
+  iree_hal_streaming_queue_lease_release(&dynamic);
+  iree_hal_streaming_queue_lease_release(&provisioned);
+
+  iree_hal_streaming_queue_lease_t next = IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY;
+  IREE_ASSERT_OK(iree_hal_streaming_queue_pool_acquire(pool_, nullptr, &next));
+  EXPECT_EQ(provisioned_queue, iree_hal_streaming_queue_lease_queue(&next));
+  iree_hal_streaming_queue_lease_release(&next);
+}
+
 TEST_F(QueuePoolTest, FailedAcquisitionLeavesLeaseEmpty) {
   const hrx_queue_params_t unsupported = {
       .features = UINT64_C(1) << 63,
