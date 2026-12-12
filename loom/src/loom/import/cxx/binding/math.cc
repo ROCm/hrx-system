@@ -7,6 +7,7 @@
 #include "loom/import/cxx/binding/math.h"
 
 #include <cxx/builtin_signature.h>
+#include <cxx/control.h>
 #include <cxx/names.h>
 #include <cxx/symbols.h>
 #include <cxx/token.h>
@@ -90,6 +91,8 @@ constexpr MathOperation kOperations[] = {
     {"rint"},
     {"round", LOOM_OP_SCALAR_ROUNDF},
     {"roundeven", LOOM_OP_SCALAR_ROUNDEVENF},
+    {"rsqrt", LOOM_OP_SCALAR_RSQRTF, MathResultForm::Scalar,
+     MathPrototype::DeviceUnary},
     {"scalbln"},
     {"scalbn", LOOM_OP_SCALAR_LDEXPF},
     {"signbit"},
@@ -122,12 +125,29 @@ const MathOperation* find_operation(std::string_view name) {
              : nullptr;
 }
 
-// Reuse the frontend's signature catalog instead of duplicating C prototypes.
-// The spelling buffer is bounded by this table plus the builtin prefix and an
-// optional precision suffix; no temporary strings or symbols are allocated.
+// Ordinary declarations keep source linkage unless they match the complete
+// library prototype. Parameter and return types ignore top-level qualifiers.
 bool matches_library_signature(cxx::TranslationUnit& unit,
                                const cxx::FunctionType* signature,
+                               const MathOperation& operation,
                                std::string_view name) {
+  const auto same_type = [&](const cxx::Type* left, const cxx::Type* right) {
+    return unit.typeTraits().remove_cv(left) ==
+           unit.typeTraits().remove_cv(right);
+  };
+  if (operation.prototype == MathPrototype::DeviceUnary) {
+    const auto suffix = name.substr(operation.name().size());
+    const cxx::Type* element = unit.control()->getDoubleType();
+    if (suffix == "f") {
+      element = unit.control()->getFloatType();
+    } else if (!suffix.empty()) {
+      return false;
+    }
+    const auto& parameters = signature->parameterTypes();
+    return !signature->isVariadic() && parameters.size() == 1 &&
+           same_type(parameters[0], element) &&
+           same_type(signature->returnType(), element);
+  }
   constexpr std::string_view prefix = "__builtin_";
   constexpr size_t maximum_name_length = [] {
     size_t length = 0;
@@ -146,10 +166,6 @@ bool matches_library_signature(cxx::TranslationUnit& unit,
     return false;
   }
   const auto expected = cxx::decodeBuiltinSignature(unit.control(), catalog, 0);
-  const auto same_type = [&](const cxx::Type* left, const cxx::Type* right) {
-    return unit.typeTraits().remove_cv(left) ==
-           unit.typeTraits().remove_cv(right);
-  };
   return expected.type &&
          signature->isVariadic() == expected.type->isVariadic() &&
          same_type(signature->returnType(), expected.type->returnType()) &&
@@ -183,9 +199,9 @@ const MathOperation* math_binding(cxx::TranslationUnit& unit,
   if (!operation) {
     return nullptr;
   }
-  if (!builtin &&
-      !matches_library_signature(
-          unit, cxx::type_cast<cxx::FunctionType>(function->type()), name)) {
+  if (!builtin && !matches_library_signature(
+                      unit, cxx::type_cast<cxx::FunctionType>(function->type()),
+                      *operation, name)) {
     return nullptr;
   }
   const auto category = builtin ? "math builtin '" : "standard math function '";
