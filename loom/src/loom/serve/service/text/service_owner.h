@@ -16,6 +16,7 @@
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/input_count.h"
 #include "loom/serve/service/text/pending_queue.h"
+#include "loom/serve/service/text/scheduling_quantum.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/service_capacity.h"
 #include "loom/service/execution_reconfiguration.h"
@@ -73,6 +74,13 @@ struct loom_serve_text_service_t {
   iree_host_size_t default_max_tokens;
   // Immutable model epoch geometry and execution choices.
   loom_serve_text_epoch_options_t scheduling;
+  // Owner-local policy and the immutable decision retained through completion.
+  struct {
+    // Deployment objective and bounded feedback state.
+    loom_serve_text_scheduling_quantum_t policy;
+    // Demand and selection for the currently submitted publication group.
+    loom_serve_text_scheduling_quantum_publication_t publication;
+  } scheduling_quantum;
   // Rotating admission priority, independent of row or request identity.
   iree_host_size_t cursor;
   // Irreversible admission seal after stop or a terminal service failure.

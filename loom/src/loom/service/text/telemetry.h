@@ -97,6 +97,12 @@ typedef struct loom_service_text_epoch_record_t {
   uint8_t schedule_mode;
   // Whether prompt inputs and verifiers may share a cohort.
   uint8_t packing_mode;
+  // One loom_service_text_scheduling_quantum_state_t.
+  uint8_t scheduling_quantum_state;
+  // Nonzero when generation and prefill demand coexisted at selection.
+  uint8_t scheduling_quantum_contended;
+  // Complete publication group's indivisible semantic token floor.
+  uint32_t minimum_scheduled_tokens;
   // Input tokens scheduled across both epochs before device-side acceptance.
   uint64_t scheduled_tokens;
   // Prompt tokens consumed, excluding retained history.
@@ -120,6 +126,10 @@ typedef struct loom_service_text_epoch_record_t {
   // Actual candidates presented to the target, including rejected candidates.
   // UINT64_MAX when the publisher does not expose the count.
   uint64_t proposed_tokens;
+  // Aggregate token limit selected across the complete publication group.
+  uint32_t selected_token_limit;
+  // Configured contended scheduling-turn target in nanoseconds; zero disables.
+  uint64_t scheduling_quantum_target_ns;
 } loom_service_text_epoch_record_t;
 
 typedef struct loom_service_text_span_record_t {

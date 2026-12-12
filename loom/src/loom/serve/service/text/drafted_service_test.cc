@@ -27,7 +27,8 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
   void StartOwner(
       size_t epochs,
       loom_service_text_packing_mode_t mode = LOOM_SERVICE_TEXT_PACKING_MIXED,
-      size_t rows = 2, size_t tokens = 8, size_t spans = 2) {
+      size_t rows = 2, size_t tokens = 8, size_t spans = 2,
+      iree_duration_t scheduling_quantum = 0) {
     auto model_options = ModelOptions();
     model_options.row_count = rows;
     model_options.span_capacity = spans;
@@ -40,6 +41,7 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
     options.chunk_size = model_options.prefill_capacity;
     options.continuation_epochs = epochs;
     options.packing_mode = mode;
+    options.scheduling_quantum = scheduling_quantum;
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
         model_, &options, nullptr, host_allocator_, &service_));
     interface_ = loom_serve_text_service_interface(service_);
@@ -115,6 +117,18 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
                   request.counters.output_tokens > 0;
     }
     return selected == 2;
+  }
+
+  bool RequestHasOutput(uint64_t request_id) const {
+    loom_service_request_snapshot_t request;
+    for (size_t i = 0;
+         interface_.inspection.request_at(interface_.runtime.self, i, &request);
+         ++i) {
+      if (request.id == request_id) {
+        return request.counters.output_tokens > 0;
+      }
+    }
+    return false;
   }
 
   struct Cohort {
@@ -311,6 +325,59 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
     }
   }
 
+  void CheckAdaptiveSchedulingQuantum(size_t epochs) {
+    ASSERT_NO_FATAL_FAILURE(StartOwner(epochs, LOOM_SERVICE_TEXT_PACKING_MIXED,
+                                       2, 8, 2,
+                                       /*scheduling_quantum=*/1));
+    const auto generation = Queue("a", 10);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
+        interface_, [&] { return Idle() || RequestHasOutput(1); }));
+    ASSERT_FALSE(Idle());
+
+    const std::string prompt(37, 'x');
+    const auto prefill = Queue(prompt, 2);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    CheckReply(generation, "a", 10);
+    CheckReply(prefill, prompt, 2);
+
+    std::vector<Cohort> cohorts;
+    ASSERT_NO_FATAL_FAILURE(ReadCohorts(cohorts));
+    const loom_service_text_epoch_record_t* search = nullptr;
+    const loom_service_text_epoch_record_t* reduced = nullptr;
+    for (const auto& cohort : cohorts) {
+      const auto& epoch = cohort.epoch;
+      EXPECT_EQ(epoch.scheduling_quantum_target_ns, 1u);
+      EXPECT_LE(epoch.minimum_scheduled_tokens, epoch.selected_token_limit);
+      EXPECT_LE(epoch.scheduled_tokens, epoch.selected_token_limit);
+      if (!epoch.scheduling_quantum_contended) {
+        continue;
+      }
+      EXPECT_GT(epoch.prefill_tokens, 0u);
+      if (!search && epoch.scheduling_quantum_state ==
+                         LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_SEARCH) {
+        search = &epoch;
+      } else if (search &&
+                 epoch.scheduling_quantum_state !=
+                     LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_SEARCH &&
+                 epoch.selected_token_limit < search->selected_token_limit) {
+        reduced = &epoch;
+      }
+    }
+    ASSERT_NE(search, nullptr);
+    ASSERT_NE(reduced, nullptr);
+    EXPECT_TRUE(reduced->scheduling_quantum_state ==
+                    LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_TRACK ||
+                reduced->scheduling_quantum_state ==
+                    LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_FLOOR);
+    if (reduced->scheduling_quantum_state ==
+        LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_FLOOR) {
+      EXPECT_EQ(reduced->selected_token_limit,
+                reduced->minimum_scheduled_tokens);
+    }
+  }
+
   // Released before the underlying model and transport.
   loom_serve_text_service_t* service_ = nullptr;
   // The test drives the production owner at submission and retirement
@@ -355,6 +422,15 @@ TEST_F(DraftedTextServiceTest, DeviceContinuationPreservesTargetSequence) {
   EXPECT_GT(paired, 0u);
   EXPECT_GT(accepted, 0u);
   EXPECT_GT(proposed, accepted);
+}
+
+TEST_F(DraftedTextServiceTest, AdaptiveQuantumReducesContendedPublication) {
+  CheckAdaptiveSchedulingQuantum(1);
+}
+
+TEST_F(DraftedTextServiceTest,
+       AdaptiveQuantumBudgetsCompleteContinuationGroup) {
+  CheckAdaptiveSchedulingQuantum(2);
 }
 
 TEST_F(DraftedTextServiceTest, CallerProposalsStopAtFirstMismatch) {

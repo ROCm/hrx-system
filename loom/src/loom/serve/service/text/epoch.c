@@ -186,6 +186,7 @@ static void loom_serve_text_epoch_prepare_first(
   iree_host_size_t* positions = epoch->positions;
   uint32_t* output_limits = epoch->output_limits;
   iree_host_size_t proposal_count = 0;
+  iree_host_size_t prefill_token_count = 0;
   const iree_host_size_t width = options->draft_depth + 1;
   const iree_host_size_t output_capacity =
       iree_min(width * options->continuation_epochs,
@@ -196,6 +197,7 @@ static void loom_serve_text_epoch_prepare_first(
     const loom_serve_text_epoch_row_t* input = &rows[i];
     const bool prefill = input->input_count != 0;
     epoch->prefill[i] = prefill;
+    prefill_token_count += prefill ? scheduled[i].token_count : 0;
     const bool select =
         options->model_mode == LOOM_SERVE_TEXT_MODE_GENERATE &&
         (!prefill || scheduled[i].token_count == input->input_count);
@@ -220,6 +222,7 @@ static void loom_serve_text_epoch_prepare_first(
   }
   epoch->input_count = plan->token_count;
   epoch->proposal_count = proposal_count;
+  epoch->prefill_token_count = prefill_token_count;
 }
 
 static iree_host_size_t loom_serve_text_epoch_prepare_continuation(
@@ -300,6 +303,7 @@ static void loom_serve_text_epoch_finish(
   }
   epoch->device_epochs = continuation->span_count ? 2 : 1;
   epoch->continued_prefill_count = continued_prefill_count;
+  epoch->prefill_token_count += continued_prefill_count;
 }
 
 loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
@@ -346,6 +350,7 @@ loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
 
   loom_serve_text_publication_admission_t admission = {
       .first = *first,
+      .device_epoch_count = wide_continuation.span_count ? 2 : 1,
       .minimum_token_count = first->minimum_token_count,
       .maximum_token_count = wide_first.token_count + wide_next.token_count,
       .wide_continuation_span_count = wide_continuation.span_count,

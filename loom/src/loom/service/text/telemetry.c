@@ -126,7 +126,7 @@ static iree_status_t loom_service_text_epoch_fields(
     const loom_runtime_telemetry_record_t* record,
     loom_runtime_telemetry_field_sink_t sink) {
   loom_service_text_epoch_record_t value;
-  static_assert(sizeof(value) <= sizeof(record->data), "record capacity");
+  static_assert(sizeof(value) == sizeof(record->data), "record capacity");
   memcpy(&value, record->data.words, sizeof(value));
   const char* schedule =
       value.schedule_mode == LOOM_SERVICE_TEXT_SCHEDULE_PACKED    ? "packed"
@@ -137,6 +137,21 @@ static iree_status_t loom_service_text_epoch_fields(
       loom_service_text_proposals_field(value.proposed_tokens),
       loom_runtime_telemetry_field_uint64("accepted_draft_inputs",
                                           value.accepted_draft_inputs),
+  };
+  const char* quantum_states[] = {"disabled", "wide", "search", "track",
+                                  "floor"};
+  const loom_runtime_telemetry_field_t scheduling_quantum[] = {
+      loom_runtime_telemetry_field_uint64("target_ns",
+                                          value.scheduling_quantum_target_ns),
+      loom_runtime_telemetry_field_string(
+          "state", iree_make_cstring_view(
+                       quantum_states[value.scheduling_quantum_state])),
+      loom_runtime_telemetry_field_bool(
+          "contended", value.scheduling_quantum_contended != 0),
+      loom_runtime_telemetry_field_uint64("minimum_tokens",
+                                          value.minimum_scheduled_tokens),
+      loom_runtime_telemetry_field_uint64("token_limit",
+                                          value.selected_token_limit),
   };
   const loom_runtime_telemetry_field_t fields[] = {
       loom_runtime_telemetry_field_uint64("epoch", value.epoch),
@@ -161,6 +176,9 @@ static iree_status_t loom_service_text_epoch_fields(
       loom_runtime_telemetry_field_uint64("device_epochs", value.device_epochs),
       loom_runtime_telemetry_field_uint64("continued_prefill_tokens",
                                           value.continued_prefill_tokens),
+      loom_runtime_telemetry_field_object("scheduling_quantum",
+                                          IREE_ARRAYSIZE(scheduling_quantum),
+                                          scheduling_quantum),
       loom_runtime_telemetry_field_object("draft", IREE_ARRAYSIZE(draft),
                                           draft),
   };

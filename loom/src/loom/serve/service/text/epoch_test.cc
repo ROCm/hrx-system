@@ -698,6 +698,8 @@ TEST(TextEpochTest, PublicationAdmissionPreservesWideAndBoundsEveryLimit) {
                   EXPECT_EQ(publication.maximum_token_count,
                             expected_epoch.input_count +
                                 expected_epoch.continuation_token_count);
+                  EXPECT_EQ(publication.device_epoch_count,
+                            expected_epoch.device_epochs);
                   loom_serve_text_continuation_t actual_continuation;
                   const iree_host_size_t actual_cursor =
                       loom_serve_text_epoch_prepare_publication(
@@ -716,6 +718,8 @@ TEST(TextEpochTest, PublicationAdmissionPreservesWideAndBoundsEveryLimit) {
                             expected_epoch.device_epochs);
                   EXPECT_EQ(actual_epoch.continued_prefill_count,
                             expected_epoch.continued_prefill_count);
+                  EXPECT_EQ(actual_epoch.prefill_token_count,
+                            expected_epoch.prefill_token_count);
                   ASSERT_EQ(actual_continuation.span_count,
                             expected_continuation.span_count);
                   for (iree_host_size_t i = 0; i < actual_epoch.count; ++i) {
@@ -778,6 +782,9 @@ TEST(TextEpochTest, PublicationAdmissionPreservesWideAndBoundsEveryLimit) {
                     EXPECT_LE(total, limit);
                     EXPECT_GE(total, publication.minimum_token_count);
                     EXPECT_GE(total, previous_total);
+                    EXPECT_EQ(actual_epoch.device_epochs,
+                              publication.device_epoch_count);
+                    EXPECT_LE(actual_epoch.prefill_token_count, total);
                     ASSERT_EQ(actual_epoch.count, first.span_count);
                     for (iree_host_size_t i = 0; i < first.span_count; ++i) {
                       const iree_host_size_t row = admitted_spans[i].row_index;

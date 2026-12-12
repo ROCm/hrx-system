@@ -8,25 +8,11 @@
 #define LOOM_SERVE_SERVICE_TEXT_SCHEDULING_QUANTUM_H_
 
 #include "loom/runtime/program/variant_pool.h"
+#include "loom/service/text/schedule.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// Service-owned scheduling state that produced one immutable publication.
-typedef enum loom_serve_text_scheduling_quantum_state_e {
-  // The deployment target is zero; exact wide scheduling is selected.
-  LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_DISABLED = 0,
-  // No decode-versus-prefill contention exists; exact wide scheduling is
-  // selected without discarding a learned contended limit.
-  LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_WIDE,
-  // The first contended publication is establishing a desired token limit.
-  LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_SEARCH,
-  // A learned desired token limit is active for this publication.
-  LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_TRACK,
-  // An indivisible semantic minimum raised the desired token limit.
-  LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_FLOOR,
-} loom_serve_text_scheduling_quantum_state_t;
 
 // Complete publication demand at one legal host scheduling boundary.
 typedef struct loom_serve_text_scheduling_quantum_demand_t {
@@ -43,7 +29,7 @@ typedef struct loom_serve_text_scheduling_quantum_demand_t {
 // One immutable token-limit decision retained through model completion.
 typedef struct loom_serve_text_scheduling_quantum_selection_t {
   // Controller state that produced this selection.
-  loom_serve_text_scheduling_quantum_state_t state;
+  loom_service_text_scheduling_quantum_state_t state;
   // Unclamped controller request used to attribute a legal bound.
   iree_host_size_t requested_token_limit;
   // Total input limit across the complete publication group.
@@ -58,7 +44,7 @@ typedef struct loom_serve_text_scheduling_quantum_observation_t {
   // Whether credited generation and ready prefill work coexisted.
   bool contended;
   // Controller state that produced the retired publication.
-  loom_serve_text_scheduling_quantum_state_t state;
+  loom_service_text_scheduling_quantum_state_t state;
   // Sum of indivisible work in the immutable publication group.
   iree_host_size_t minimum_token_count;
   // Exact work-conserving endpoint for the immutable publication group.
@@ -78,6 +64,14 @@ typedef struct loom_serve_text_scheduling_quantum_observation_t {
   // Host submission-to-owner-readiness duration in nanoseconds.
   iree_duration_t duration;
 } loom_serve_text_scheduling_quantum_observation_t;
+
+// One selected demand retained unchanged through model completion.
+typedef struct loom_serve_text_scheduling_quantum_publication_t {
+  // Complete immutable work interval presented to the controller.
+  loom_serve_text_scheduling_quantum_demand_t demand;
+  // Selected aggregate limit and its bound attribution.
+  loom_serve_text_scheduling_quantum_selection_t selection;
+} loom_serve_text_scheduling_quantum_publication_t;
 
 // Allocation-free state owned and mutated only by the serialized text service.
 typedef struct loom_serve_text_scheduling_quantum_t {

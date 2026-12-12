@@ -70,6 +70,8 @@ typedef struct loom_serve_text_publication_admission_t {
   loom_serve_packing_admission_t continuation;
   // Fixed compact priority used to derive every reduced continuation.
   iree_host_size_t continuation_cursor;
+  // Device-epoch topology shared by the wide and every reduced endpoint.
+  iree_host_size_t device_epoch_count;
   // Complete first-plus-continuation semantic token floor.
   iree_host_size_t minimum_token_count;
   // Exact current work-conserving first-plus-continuation token count.
@@ -108,6 +110,8 @@ typedef struct loom_serve_text_epoch_t {
   iree_host_size_t continuation_token_count;
   // Known inputs scheduled in the second device epoch.
   iree_host_size_t continued_prefill_count;
+  // Prompt inputs scheduled across the first and continuation packets.
+  iree_host_size_t prefill_token_count;
   // Total first-epoch input slots, including speculative proposals.
   iree_host_size_t input_count;
   // Retained row associations, known IDs and selection flags.

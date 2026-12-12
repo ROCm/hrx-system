@@ -67,8 +67,8 @@ loom_serve_text_scheduling_quantum_select(
     loom_serve_text_scheduling_quantum_t* policy,
     const loom_serve_text_scheduling_quantum_demand_t* demand) {
   loom_serve_text_scheduling_quantum_selection_t selection = {
-      .state = policy->target ? LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_WIDE
-                              : LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_DISABLED,
+      .state = policy->target ? LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_WIDE
+                              : LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_DISABLED,
       .requested_token_limit = demand->maximum_token_count,
       .token_limit = demand->maximum_token_count,
   };
@@ -82,10 +82,10 @@ loom_serve_text_scheduling_quantum_select(
   }
 
   if (policy->desired_token_limit) {
-    selection.state = LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_TRACK;
+    selection.state = LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_TRACK;
     selection.requested_token_limit = policy->desired_token_limit;
   } else {
-    selection.state = LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_SEARCH;
+    selection.state = LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_SEARCH;
     iree_host_size_t wide_index = demand->device_epoch_count - 1;
     IREE_ASSERT(wide_index < IREE_ARRAYSIZE(policy->wide));
     // Uncontended prefill may not require a configured continuation epoch.
@@ -103,7 +103,7 @@ loom_serve_text_scheduling_quantum_select(
   selection.token_limit =
       iree_min(selection.requested_token_limit, demand->maximum_token_count);
   if (selection.token_limit < demand->minimum_token_count) {
-    selection.state = LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_FLOOR;
+    selection.state = LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_FLOOR;
     selection.token_limit = demand->minimum_token_count;
   }
   selection.growth_eligible =
@@ -118,7 +118,7 @@ void loom_serve_text_scheduling_quantum_observe(
   if (!policy->target) {
     return;
   }
-  if (observation->state == LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_WIDE) {
+  if (observation->state == LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_WIDE) {
     if (observation->prefill_token_count &&
         observation->minimum_token_count < observation->maximum_token_count &&
         observation->scheduled_token_count ==
@@ -138,7 +138,7 @@ void loom_serve_text_scheduling_quantum_observe(
     return;
   }
   if (!observation->contended || !observation->prefill_token_count ||
-      observation->state == LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_DISABLED) {
+      observation->state == LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_DISABLED) {
     return;
   }
 

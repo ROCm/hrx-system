@@ -51,7 +51,7 @@ class SchedulingQuantumTest : public ::testing::Test {
 TEST_F(SchedulingQuantumTest, DisabledAlwaysSelectsExactWideDemand) {
   Initialize(0);
   const auto selection = Select(true, 7, 123, 2);
-  EXPECT_EQ(selection.state, LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_DISABLED);
+  EXPECT_EQ(selection.state, LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_DISABLED);
   EXPECT_EQ(selection.requested_token_limit, 123u);
   EXPECT_EQ(selection.token_limit, 123u);
   EXPECT_FALSE(selection.growth_eligible);
@@ -60,7 +60,7 @@ TEST_F(SchedulingQuantumTest, DisabledAlwaysSelectsExactWideDemand) {
 TEST_F(SchedulingQuantumTest, FirstContendedDemandSearchesWideWithoutSeed) {
   Initialize();
   const auto selection = Select(true, 7, 123, 2);
-  EXPECT_EQ(selection.state, LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_SEARCH);
+  EXPECT_EQ(selection.state, LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_SEARCH);
   EXPECT_EQ(selection.requested_token_limit, 123u);
   EXPECT_EQ(selection.token_limit, 123u);
   EXPECT_TRUE(selection.growth_eligible);
@@ -72,7 +72,7 @@ TEST_F(SchedulingQuantumTest, WideObservationSeedsExactAndFallbackTopology) {
   Observe(wide, 8000, 200, 180, 4, 200, 2, false);
 
   const auto seeded = Select(true, 5, 200, 2);
-  EXPECT_EQ(seeded.state, LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_SEARCH);
+  EXPECT_EQ(seeded.state, LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_SEARCH);
   EXPECT_EQ(seeded.requested_token_limit, 100u);
   EXPECT_EQ(seeded.token_limit, 100u);
   EXPECT_TRUE(seeded.growth_eligible);
@@ -133,13 +133,13 @@ TEST_F(SchedulingQuantumTest, DemandBoundsRetainRequestAttribution) {
   EXPECT_EQ(policy_.desired_token_limit, 50u);
 
   const auto floor = Select(true, 70, 100);
-  EXPECT_EQ(floor.state, LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_FLOOR);
+  EXPECT_EQ(floor.state, LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_FLOOR);
   EXPECT_EQ(floor.requested_token_limit, 50u);
   EXPECT_EQ(floor.token_limit, 70u);
   EXPECT_FALSE(floor.growth_eligible);
 
   const auto maximum = Select(true, 1, 40);
-  EXPECT_EQ(maximum.state, LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_TRACK);
+  EXPECT_EQ(maximum.state, LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_TRACK);
   EXPECT_EQ(maximum.requested_token_limit, 50u);
   EXPECT_EQ(maximum.token_limit, 40u);
   EXPECT_FALSE(maximum.growth_eligible);
@@ -283,7 +283,7 @@ TEST_F(SchedulingQuantumTest,
   ASSERT_EQ(Select(true, 1, 100).token_limit, 50u);
 
   const auto wide = Select(false, 1, 321);
-  EXPECT_EQ(wide.state, LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_WIDE);
+  EXPECT_EQ(wide.state, LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_WIDE);
   EXPECT_EQ(wide.token_limit, 321u);
   EXPECT_EQ(Select(true, 1, 100).token_limit, 50u);
 }
@@ -298,7 +298,7 @@ TEST_F(SchedulingQuantumTest, ExecutionIdentityChangeAloneResetsLearning) {
   EXPECT_EQ(Select(true, 1, 100).token_limit, 50u);
   loom_serve_text_scheduling_quantum_set_execution_variant(&policy_, 12);
   const auto reset = Select(true, 1, 100);
-  EXPECT_EQ(reset.state, LOOM_SERVE_TEXT_SCHEDULING_QUANTUM_SEARCH);
+  EXPECT_EQ(reset.state, LOOM_SERVICE_TEXT_SCHEDULING_QUANTUM_SEARCH);
   EXPECT_EQ(reset.token_limit, 100u);
 }
 

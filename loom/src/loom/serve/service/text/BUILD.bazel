@@ -111,6 +111,7 @@ loom_cc_library(
     hdrs = ["scheduling_quantum.h"],
     deps = [
         "//loom/src/loom/runtime/program:variant_pool",
+        "//loom/src/loom/service/text:schedule",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
     ],
@@ -954,6 +955,7 @@ loom_cc_library(
     deps = [
         ":epoch",
         ":heartbeat",
+        ":scheduling_quantum",
         ":session",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/service/telemetry:latency",
@@ -1408,6 +1410,7 @@ loom_cc_library(
         ":pending_request",
         ":prefix_cache",
         ":reconfiguration",
+        ":scheduling_quantum",
         ":sequence",
         ":session",
         ":session_cache",

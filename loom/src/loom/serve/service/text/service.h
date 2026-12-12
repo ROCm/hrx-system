@@ -51,6 +51,9 @@ typedef struct loom_serve_text_service_options_t {
   // Exact intermediate token prefixes shared across sessions; zero disables.
   // Native endpoints are reserved separately from idle histories/explicit pins.
   iree_host_size_t prefix_cache_capacity;
+  // Soft target for one contended scheduling turn in nanoseconds. Zero keeps
+  // exact wide scheduling. An indivisible turn may exceed this target.
+  iree_duration_t scheduling_quantum;
   // Reporting interval in nanoseconds; zero disables periodic heartbeats.
   iree_duration_t heartbeat_interval;
   // Execution choice; the planner and HTTP lifecycle are shared by all modes.
