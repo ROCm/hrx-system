@@ -352,6 +352,10 @@ All streams attached to one AIE4 worker run together. They need
 disjoint local storage and independent external writes, including
 across repeated records. A tile can receive two streams and send one.
 Each column can receive four from external memory and send two back.
+For example, two workers per column can each stream activations and
+weights and write a separate result. In a three-column partition all
+six workers can run together. Two independent input streams reading
+the same weights each transfer a copy to their own tile.
 Workers that need the same tile or exceed the available channels run
 in successive groups. Each group finishes its workers and all their
 transfers before the next uses those resources.

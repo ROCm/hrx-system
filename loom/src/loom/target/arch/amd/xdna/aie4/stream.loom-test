@@ -201,3 +201,102 @@ pipeline.def<kernel> public @short_input() run(%binding: buffer) {
     }
   }
 }
+
+// ====
+
+// RUN: with-checks emit source-low @add_streams target=amd.xdna.aie4:3x6 output=low
+
+// Two workers per column each take two input streams and one output.
+// The seventh has a free tile but cannot share the first column's shim.
+// Check the concurrent worker count across seven copies of the same loop.
+func.def inline @fifo(%memory: pool) -> (channel<tile<1xi32>>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  func.return %records : channel<tile<1xi32>>
+}
+
+pipeline.def<kernel> @feed(%column: index, %row: index) run(%source: buffer, %records: channel<tile<1xi32>>) {
+  pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
+    %begin = index.constant 0 : index
+    %step = index.constant 4 : index
+    %end = index.constant 12 : index
+    scf.for %i = [%begin to %end step %step] {
+      %offset = index.cast %i : index to offset
+      %src = buffer.view %source[%offset] : buffer -> view<1xi32>
+      %w, %dst = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %reads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %reads {newer_groups = 0} : kernel.async.group
+      channel.publish %w : write<tile<1xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> @add(%column: index, %row: index, %base: index) run(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %memory = pipeline.memory<workgroup>[%column, %row] : pool
+  %a = func.call @fifo(%memory) : (pool) -> (channel<tile<1xi32>>)
+  %b = func.call @fifo(%memory) : (pool) -> (channel<tile<1xi32>>)
+  %c = func.call @fifo(%memory) : (pool) -> (channel<tile<1xi32>>)
+  pipeline.compose @feed[%column, %row](%lhs, %a) : [index, index](buffer, channel<tile<1xi32>>)
+  pipeline.compose @feed[%column, %row](%rhs, %b) : [index, index](buffer, channel<tile<1xi32>>)
+  %begin = index.constant 0 : index
+  %step = index.constant 4 : index
+  %end = index.constant 12 : index
+  pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %end step %step] {
+      %rx, %x = channel.acquire %a : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %ry, %y = channel.acquire %b : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %vx = view.load %x[0] : view<1xi32> -> i32
+      %vy = view.load %y[0] : view<1xi32> -> i32
+      %sum = scalar.addi %vx, %vy : i32
+      channel.release %rx : read<tile<1xi32>>
+      channel.release %ry : read<tile<1xi32>>
+      %w, %dst = channel.reserve %c : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      view.store %sum, %dst[0] : i32, view<1xi32>
+      channel.publish %w : write<tile<1xi32>>
+    }
+  }
+  pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %end step %step] {
+      %position = index.add %base, %i : index
+      %offset = index.cast %position : index to offset
+      %dst = buffer.view %output[%offset] : buffer -> view<1xi32>
+      %r, %src = channel.acquire %c : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
+      channel.release %r : read<tile<1xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain @add_streams() run(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %x, %y, %z = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
+  %a, %b, %c = buffer.assume.alignment %x, %y, %z {minimum_alignment = 4} : buffer, buffer, buffer
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c12 = index.constant 12 : index
+  %c24 = index.constant 24 : index
+  %c36 = index.constant 36 : index
+  %c48 = index.constant 48 : index
+  %c60 = index.constant 60 : index
+  %c72 = index.constant 72 : index
+  pipeline.compose @add[%c0, %c4, %c0](%a, %b, %c) : [index, index, index](buffer, buffer, buffer)
+  pipeline.compose @add[%c0, %c5, %c12](%a, %b, %c) : [index, index, index](buffer, buffer, buffer)
+  pipeline.compose @add[%c1, %c4, %c24](%a, %b, %c) : [index, index, index](buffer, buffer, buffer)
+  pipeline.compose @add[%c1, %c5, %c36](%a, %b, %c) : [index, index, index](buffer, buffer, buffer)
+  pipeline.compose @add[%c2, %c4, %c48](%a, %b, %c) : [index, index, index](buffer, buffer, buffer)
+  pipeline.compose @add[%c2, %c5, %c60](%a, %b, %c) : [index, index, index](buffer, buffer, buffer)
+  pipeline.compose @add[%c0, %c3, %c72](%a, %b, %c) : [index, index, index](buffer, buffer, buffer)
+}
+
+// ----
+CHECK: program.group 6

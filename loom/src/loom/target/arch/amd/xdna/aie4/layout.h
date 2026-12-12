@@ -51,8 +51,20 @@ typedef struct loom_aie4_dma_engine_t {
   uint32_t status;
 } loom_aie4_dma_engine_t;
 
-// One task selects an ordinal in the pool addressed by (tile, pool_base).
-enum { LOOM_AIE4_DMA_SLOT_COUNT = 16 };
+// A concurrent external transfer occupies one shim engine. Worker-local
+// FIFO state is instead bounded by the engines on a single compute tile.
+enum {
+  LOOM_AIE4_COLUMN_LIMIT = 3,
+  LOOM_AIE4_SHIM_SENDERS = 4,
+  LOOM_AIE4_SHIM_RECEIVERS = 2,
+  LOOM_AIE4_CORE_SENDERS = 1,
+  LOOM_AIE4_CORE_RECEIVERS = 2,
+  LOOM_AIE4_TRANSFER_LIMIT =
+      LOOM_AIE4_COLUMN_LIMIT *
+      (LOOM_AIE4_SHIM_SENDERS + LOOM_AIE4_SHIM_RECEIVERS),
+  LOOM_AIE4_CORE_STREAM_LIMIT =
+      LOOM_AIE4_CORE_SENDERS + LOOM_AIE4_CORE_RECEIVERS,
+};
 
 loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
                                             loom_xdna_dma_direction_t direction,

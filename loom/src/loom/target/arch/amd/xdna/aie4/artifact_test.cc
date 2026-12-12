@@ -110,11 +110,23 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) abi_
   }
 }
 
-// The fifth load in each column must wait for a shim engine. Other
-// columns can start, including both receivers sharing one compute pool.
-// Full-tile loads carry a one-word tail into a later issue window.
+// Use every shim engine and all three channels sharing each core's pool.
+// Then oversubscribe the senders. The fifth load in each column and the
+// one-word tails of full-tile loads must wait for a later issue window.
 TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
-  std::string source = std::string(kTarget) + "@load() asm {\n  dma.group 17\n";
+  std::string source = std::string(kTarget) + "@move() asm {\n  dma.group 18\n";
+  for (uint16_t column = 0; column < 3; ++column) {
+    for (uint16_t row = 4; row <= 5; ++row) {
+      const auto tile =
+          std::to_string(column) + ", " + std::to_string(row) + ", ";
+      source += "  dma.load 0, 0, " + tile + "0, 64\n";
+      source += "  dma.load 0, 64, " + tile + "64, 64\n";
+      source += "  dma.store 1, " +
+                std::to_string(64 * (2 * column + row - 4)) + ", " + tile +
+                "128, 64\n";
+    }
+  }
+  source += "  dma.group 17\n";
   source += "  dma.load 7, 0, 0, 1, 0, 0\n";
   for (uint16_t column = 0; column < 3; ++column) {
     const auto prefix = "  dma.load 0, 0, " + std::to_string(column) + ", ";
@@ -134,7 +146,7 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
       artifact_.contents, &target, iree_allocator_system(), &image_));
   const auto* tables = iree_hal_amd_xdna_image_tables(image_);
-  EXPECT_EQ(tables->entries[0].binding_count, 1u);
+  EXPECT_EQ(tables->entries[0].binding_count, 2u);
   const auto& allocation = tables->allocations[0];
   ASSERT_GT(allocation.load_count, 1u);
   std::vector<uint8_t> bytes(allocation.byte_length);
@@ -155,12 +167,14 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
       const auto* facts = loom_xdna_array_tile_facts(family, tile);
       const auto base =
           static_cast<uint32_t>(loom_xdna_array_tile_address(family, tile, 0));
-      const auto direction = row ? LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY
-                                 : LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM;
-      for (uint8_t i = 0; i < facts->dma.channel_counts[direction - 1]; ++i) {
-        const auto engine = loom_aie4_dma_engine(facts->kind, direction, i);
-        queues[base + engine.control + 4] = {
-            base + engine.pool_base, row < 2 ? 48u : 32u, base + engine.status};
+      for (const auto direction : {LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
+                                   LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY}) {
+        for (uint8_t i = 0; i < facts->dma.channel_counts[direction - 1]; ++i) {
+          const auto engine = loom_aie4_dma_engine(facts->kind, direction, i);
+          queues[base + engine.control + 4] = {base + engine.pool_base,
+                                               row < 2 ? 48u : 32u,
+                                               base + engine.status};
+        }
       }
     }
   }
@@ -196,9 +210,12 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
       } else {
         ASSERT_EQ(command, 0x14u);
         ASSERT_LE(i + 16, length);
-        if (drains++ == 0) {
+        if (drains == 0) {
+          EXPECT_EQ(active.size(), 18u * 2);
+        } else if (drains == 18u * 2) {
           EXPECT_EQ(active.size(), 12u * 2);
         }
+        ++drains;
         const auto it = active.find(iree_unaligned_load_le_u32(base + i + 4));
         ASSERT_NE(it, active.end());
         EXPECT_EQ(descriptors.erase(it->second), 1u);
@@ -209,8 +226,8 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
     EXPECT_TRUE(descriptors.empty());
     EXPECT_TRUE(active.empty());
   }
-  // Sixteen nonempty transfers and nine tails each drain two endpoints.
-  EXPECT_EQ(drains, (16u + 9) * 2);
+  // Both endpoints drain for each transfer and again for each tail.
+  EXPECT_EQ(drains, (18u + 16u + 9u) * 2);
 }
 
 // Both workers consume 4096 records. One shim reads short strided rows in
