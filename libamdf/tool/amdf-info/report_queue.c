@@ -158,9 +158,13 @@ static void amdf_info_report_atomics(amdf_info_output_t* output,
   }
 }
 
-void amdf_info_report_queues_begin(amdf_info_output_t* output) {
+void amdf_info_report_queues_begin(amdf_info_output_t* output,
+                                   uint32_t queue_family_count) {
   if (output->format == AMDF_INFO_FORMAT_JSON) {
     amdf_info_json_begin(output, "queue_families", '[');
+  } else if (queue_family_count == 0) {
+    amdf_info_output_print(output,
+                           "  Queues       none (no execution mechanism)\n");
   }
 }
 

@@ -70,7 +70,8 @@ void amdf_info_report_host_locality(amdf_info_output_t* output,
 void amdf_info_report_endpoint_end(amdf_info_output_t* output);
 void amdf_info_report_endpoints_end(amdf_info_output_t* output);
 
-void amdf_info_report_queues_begin(amdf_info_output_t* output);
+void amdf_info_report_queues_begin(amdf_info_output_t* output,
+                                   uint32_t queue_family_count);
 void amdf_info_report_queue(amdf_info_output_t* output,
                             const amdf_queue_family_info_t* info);
 void amdf_info_report_queues_end(amdf_info_output_t* output);

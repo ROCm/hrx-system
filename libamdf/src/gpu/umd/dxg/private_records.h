@@ -21,6 +21,21 @@ extern "C" {
 // Number of scheduler identifiers published by one extended adapter record.
 #define AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT 32u
 
+// Scheduler identifiers used by the DXG compute and transfer interfaces.
+typedef uint8_t amdf_dxg_private_scheduler_id_t;
+enum amdf_dxg_private_scheduler_id_e {
+  // Graphics scheduler. libamdf does not expose graphics queues.
+  AMDF_DXG_PRIVATE_SCHEDULER_ID_GRAPHICS = 0,
+  // First SDMA scheduler.
+  AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA0 = 4,
+  // COMPUTE0 scheduler used for immutable PM4 command streams.
+  AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0 = 5,
+  // COMPUTE1 scheduler used by drivers that admit native AQL there.
+  AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1 = 6,
+  // Second SDMA scheduler.
+  AMDF_DXG_PRIVATE_SCHEDULER_ID_SDMA1 = 7,
+};
+
 // Caller-owned transient storage required by a linked-adapter query.
 #define AMDF_DXG_PRIVATE_LINKED_QUERY_SCRATCH_BYTE_LENGTH 0xF160u
 
@@ -103,14 +118,13 @@ typedef struct amdf_dxg_private_adapter_info_t {
   uint32_t supports_platform_atomics;
   // Native persistent user-queue byte length, or zero when absent.
   uint32_t user_queue_byte_length;
-  // Compute scheduler selected for immutable PM4 command streams.
-  uint8_t pm4_scheduler_id;
   // AMDF_DXG_PRIVATE_NATIVE_QUEUE_* capabilities published by the driver.
   uint8_t native_queue_flags;
   // Device-local heap bytes that are not CPU visible.
   uint64_t invisible_local_heap_byte_length;
   // Scheduler identifier for each D3DKMT node ordinal.
-  uint8_t scheduler_ids[AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT];
+  amdf_dxg_private_scheduler_id_t
+      scheduler_ids[AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT];
   // Bit i is set when scheduler_ids[i] uses hardware scheduling.
   uint64_t hardware_scheduling_node_mask;
 } amdf_dxg_private_adapter_info_t;
@@ -126,7 +140,7 @@ enum amdf_dxg_private_native_queue_flag_bits_e {
 // Immutable scheduler facts for one native command family.
 typedef struct amdf_dxg_private_queue_profile_t {
   // Scheduler identifier encoded into the private context record.
-  uint32_t scheduler_id;
+  amdf_dxg_private_scheduler_id_t scheduler_id;
   // D3DKMT node ordinal used to create the execution context.
   uint32_t node_ordinal;
   // Nonzero when the driver exposes a usable scheduler.

@@ -171,9 +171,13 @@ and scheduling strategy.
 An advertised command/publication pair promises a matching queue implementation
 for that endpoint, subject to normal live admission and resource availability.
 Missing families describe the provider's services, not necessarily every
-capability of the silicon. Windows GPU PM4/SDMA families require the loaded KMT
-surface and decoded scheduler profiles to provide usable queues; the XDNA
-family requires the KMT operations needed by its native path.
+capability of the silicon. DXG GPU PM4/SDMA families require the loaded KMT
+surface and decoded scheduler profiles to provide usable queues. The
+[DXG scheduler contract](gpu.md#dxg-scheduler-admission)
+defines those profiles and keeps PM4, native AQL, and SDMA admission separate.
+An endpoint with no admitted family remains valid for identity and device
+queries but supplies no libamdf execution service. The XDNA family requires the
+KMT operations needed by its native path.
 
 `endpoint_query_queue_family_info` copies cached records. It allocates nothing,
 performs no system call, and neither initializes nor waits for a device. A HAL
