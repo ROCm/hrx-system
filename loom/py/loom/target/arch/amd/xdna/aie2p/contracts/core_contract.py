@@ -26,7 +26,11 @@ from loom.dialect.vector import defs as vector
 from loom.dialect.view import ALL_VIEW_OPS
 from loom.dialect.view import defs as view
 from loom.target.arch.amd.xdna.aie import arithmetic
-from loom.target.arch.amd.xdna.aie.lanes import view_extracts, view_inserts
+from loom.target.arch.amd.xdna.aie.lanes import (
+    PairLaneInsert,
+    view_extracts,
+    view_inserts,
+)
 from loom.target.arch.amd.xdna.aie.word_division import WordDivider
 from loom.target.arch.amd.xdna.aie2p.contracts import core as core_rules
 from loom.target.arch.amd.xdna.aie2p.contracts.bfp import (
@@ -108,6 +112,7 @@ from loom.target.contracts import (
     Guard,
     RecipeRule,
     Scalar,
+    UnsupportedRule,
     ValueAliasRule,
     ValueProject,
     ValueRef,
@@ -140,6 +145,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
     f32_bits = ValueProject.float_as_f32_i32("result")
     vector_register_guard = Guard.low_value_register_class("result", "aie2p.vec256")
     return (
+        UnsupportedRule(source_op=scalar_arithmetic.scalar_remf),
         ValueAliasRule(
             source_op=view.view_refine,
             source=ValueRef.operand("source"),
@@ -455,20 +461,29 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
         core_rules._vector_predicate_insert_rule(dynamic_index=True),
         *(
             rule
-            for elements, size, _ in VECTOR_CARRIER_SPECS
+            for elements, size, max_lanes in VECTOR_CARRIER_SPECS
             if size <= 4
-            for element in elements
+            for paired in (False, True)
             for rule in view_inserts(
-                Scalar(element),
+                Scalar(elements),
                 Vector(
-                    element,
-                    minimum_static_elements=1,
-                    maximum_static_elements=64 // size,
+                    elements,
+                    minimum_lanes=64 // size + 1 if paired else 1,
+                    maximum_lanes=max_lanes if paired else 64 // size,
                 ),
                 64 // size,
                 core_rules._descriptor(f"amd.xdna.aie2p.insert.i{8 * size}.zero"),
                 core_rules._descriptor(f"amd.xdna.aie2p.insert.i{8 * size}.register"),
                 core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
+                pair=PairLaneInsert(
+                    core_rules._descriptor(
+                        f"amd.xdna.aie2p.extract.i{8 * size}.register"
+                    ),
+                    core_rules._descriptor("amd.xdna.aie2p.and.i32"),
+                    core_rules._descriptor("amd.xdna.aie2p.select.nonzero.i32"),
+                )
+                if paired
+                else None,
             )
         ),
         *_WORD_DIVIDER.scalar_rules(),

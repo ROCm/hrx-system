@@ -53,6 +53,7 @@ from loom.target.contracts import (
     SourceMemoryAddressLayout,
     SourceMemoryByteOffsetMaterializer,
     SourceMemoryOperation,
+    UnsupportedRule,
     ValueAliasRule,
     ValueRef,
     Vector,
@@ -469,6 +470,8 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
     descriptor_set=AIE4_CORE_DESCRIPTOR_SET,
     public_header="loom/target/arch/amd/xdna/aie4/core_contract.h",
     cases=(
+        # Scalarized lanes use the same math recipe as an authored scalar.
+        UnsupportedRule(source_op=scalar.scalar_remf),
         *_word_rules(),
         *arithmetic.word_constants(_descriptor("mov.r"), _descriptor("mov.r.long")),
         arithmetic.word_select(

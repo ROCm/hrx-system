@@ -331,3 +331,40 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @separate_ro
   store.y %34, %aligned, 640
   return
 }
+
+// ====
+
+aie4.target<core> @core
+
+// A constant position writes only its X; a runtime position can name
+// either X. All other lanes of the pair must survive both updates.
+func.def target(@core) @update_pair(%source: vector<128xi8>, %value: i8, %lane: index) -> (vector<128xi8>) {
+  %fixed = vector.insert %value into %source[65] : i8, vector<128xi8>
+  %result = vector.insert %value into %fixed[%lane] : i8, vector<128xi8>
+  func.return %result : vector<128xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @update_pair(%source: reg<aie4.x x2>, %value: reg<aie4.r>, %lane: reg<aie4.r>) -> (reg<aie4.x x2>) asm {
+  %10 = slice %source[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %11 = slice %source[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %12 = mov.r 1
+  %13 = copy %12 : reg<aie4.r> -> reg<aie4.rinsert>
+  %14 = vinsert.8.r %11, %13, %value
+  %18 = mov.r 63
+  %19 = mov.r 64
+  %20 = and.r %lane, %18
+  %21 = and.r %lane, %19
+  %22 = vextract.8.r %10, %20
+  %23 = copy %21 : reg<aie4.r> -> reg<aie4.rsel>
+  %24 = sel.nez %22, %value, %23
+  %25 = copy %20 : reg<aie4.r> -> reg<aie4.rinsert>
+  %26 = vinsert.8.r %10, %25, %24
+  %27 = vextract.8.r %14, %20
+  %28 = copy %21 : reg<aie4.r> -> reg<aie4.rsel>
+  %29 = sel.nez %value, %27, %28
+  %30 = copy %20 : reg<aie4.r> -> reg<aie4.rinsert>
+  %31 = vinsert.8.r %14, %30, %29
+  %result = concat(%26, %31) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  return %result
+}

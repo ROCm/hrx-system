@@ -25,12 +25,12 @@ func.def @i32x32_insert_static(%values: vector<32xi32>, %value: i32) -> (vector<
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i32x32_insert_static(%values: reg<aie2p.vec256 x4>, %value: reg<aie2p.er>) -> (reg<aie2p.vec256 x4>) asm {
-  %11 = slice %values[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %12 = slice %values[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %13 = mov.short 1
-  %14 = copy %13 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
-  %15 = vinsert.32.reg %12, %14, %value
-  %result = concat(%11, %15) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  %7 = slice %values[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %8 = slice %values[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %9 = mov.short 1
+  %10 = copy %9 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
+  %11 = vinsert.32.reg %8, %10, %value
+  %result = concat(%7, %11) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
   return %result
 }
 

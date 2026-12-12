@@ -20,6 +20,7 @@
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/registers.h"
 #include "loom/transforms/scalar/multiply_add.h"
+#include "loom/transforms/vector/target_legalization.h"
 
 // Controlled VADD takes one accumulator half and one vector. Its signed
 // word mode uses crVecSat=1 to include INT32_MIN in the saturation range.
@@ -139,33 +140,32 @@ static bool loom_aie4_vector_supported(
   return loom_aie4_vector_class(type, &units) != UINT16_MAX;
 }
 
+// Every scalar payload that fits in R is also legal on a CFG edge.
+static bool loom_aie4_word_supported(void* user_data,
+                                     const loom_module_t* module,
+                                     loom_type_t type) {
+  return loom_type_is_scalar(type) &&
+         loom_scalar_type_set_contains(
+             LOOM_SCALAR_TYPE_SET_ADDRESS | LOOM_SCALAR_TYPE_SET_I1 |
+                 LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32 |
+                 LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
+             loom_type_element_type(type));
+}
+
 static iree_status_t loom_aie4_map_type(void* user_data,
                                         loom_low_lower_context_t* context,
                                         const loom_op_t* source_op,
                                         loom_type_t type,
                                         loom_type_t* out_type) {
   uint16_t units = 1;
-  uint16_t reg_class = loom_type_is_buffer(type)
-                           ? AIE4_CORE_REG_CLASS_ID_AIE4_P
-                           : loom_aie4_vector_class(type, &units);
-  if (loom_type_is_scalar(type)) {
-    switch (loom_type_element_type(type)) {
-      case LOOM_SCALAR_TYPE_INDEX:
-      case LOOM_SCALAR_TYPE_OFFSET:
-      case LOOM_SCALAR_TYPE_I1:
-      case LOOM_SCALAR_TYPE_I8:
-      case LOOM_SCALAR_TYPE_I16:
-      case LOOM_SCALAR_TYPE_I32:
-      case LOOM_SCALAR_TYPE_F8E4M3:
-      case LOOM_SCALAR_TYPE_F8E5M2:
-      case LOOM_SCALAR_TYPE_BF16:
-      case LOOM_SCALAR_TYPE_F16:
-      case LOOM_SCALAR_TYPE_F32:
-        reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_R;
-        break;
-      default:
-        break;
-    }
+  uint16_t reg_class;
+  if (loom_type_is_buffer(type)) {
+    reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_P;
+  } else if (loom_aie4_word_supported(
+                 user_data, loom_low_lower_context_module(context), type)) {
+    reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_R;
+  } else {
+    reg_class = loom_aie4_vector_class(type, &units);
   }
   if (reg_class == UINT16_MAX) {
     return loom_low_lower_emit_source_type_unsupported(context, source_op,
@@ -383,7 +383,19 @@ static bool loom_aie4_match_vector_memory(
              loom_type_dim_static_size_at(type, 0));
 }
 
+// Four independent FP8 lanes fit in the scalar register file. For longer
+// vectors keep the inputs in X and feed the one R31 divider from a loop.
+static iree_status_t loom_aie4_legalize_fp8_remainder(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  return loom_vector_legalize_bounded_lanes(4, context, op, out_result);
+}
+
 static const loom_target_legalizer_rule_t kCoreRules[] = {
+    {.root_kind = LOOM_OP_VECTOR_REMF,
+     .first_operand_element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+     .legalize = loom_aie4_legalize_fp8_remainder},
     {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
      .root_kind = LOOM_OP_SCALAR_MULI,
      .first_operand_element_types = LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,
@@ -428,6 +440,7 @@ static const loom_low_lower_policy_t kCore = {
     .function_storage = {kStorage, IREE_ARRAYSIZE(kStorage)},
     .name = IREE_SVL("amd-xdna-aie4-core-low-lower"),
     .error_catalog = &loom_xdna_error_catalog,
+    .source_type_supported = {.fn = loom_aie4_word_supported},
     .source_vector_carrier_supported = {.fn = loom_aie4_vector_supported},
     .map_type = {.fn = loom_aie4_map_type},
     .contract = LOOM_AIE4_CORE_CONTRACT,

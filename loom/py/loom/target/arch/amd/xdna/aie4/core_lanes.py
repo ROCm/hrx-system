@@ -10,6 +10,7 @@ from loom.dialect.scalar import conversion as scalar
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.lanes import (
+    PairLaneInsert,
     extract_immediate,
     pair_extracts,
     view_extracts,
@@ -291,17 +292,25 @@ def lane_rules(descriptor, payloads):
         )
         for pair, first, last in views:
             yield from _broadcasts(descriptor, width, elements, pair, first, last)
-        if not paired_stream:
+        immediate = descriptor(f"vextract.{width}")
+        register = descriptor(f"vextract.{width}.r")
+        pair_insert = PairLaneInsert(
+            register, descriptor("and.r"), descriptor("sel.nez")
+        )
+        for pair, first, last in (
+            (paired_stream, 1, lanes),
+            (True, lanes + 1, 2 * lanes),
+        ):
             yield from view_inserts(
                 Scalar(elements),
-                Vector(elements, minimum_lanes=1, maximum_lanes=lanes),
+                Vector(elements, minimum_lanes=first, maximum_lanes=last),
                 lanes,
                 descriptor(f"vinsert.{width}.zero"),
                 descriptor(f"vinsert.{width}.r"),
                 descriptor("mov.r"),
+                pair=pair_insert if pair else None,
+                low_view=paired_stream and last == lanes,
             )
-        immediate = descriptor(f"vextract.{width}")
-        register = descriptor(f"vextract.{width}.r")
         yield from view_extracts(
             Vector(elements, minimum_lanes=1, maximum_lanes=lanes),
             Scalar(elements),

@@ -397,62 +397,6 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     vector_insert_rules = [
         rule for rule in rules if rule.source_op is vector.vector_insert
     ]
-    expected_insert_rows = [
-        ("i64", "i64", "amd.xdna.aie2p.insert.i64.zero"),
-        ("i64", "i64", "amd.xdna.aie2p.insert.i64.register"),
-        ("i64", "i64", "amd.xdna.aie2p.insert.i64.register"),
-        ("f64", "f64", "amd.xdna.aie2p.insert.i64.zero"),
-        ("f64", "f64", "amd.xdna.aie2p.insert.i64.register"),
-        ("f64", "f64", "amd.xdna.aie2p.insert.i64.register"),
-        ("i1", "i1", "amd.xdna.aie2p.insert.i8.zero"),
-        ("i1", "i1", "amd.xdna.aie2p.insert.i8.register"),
-        ("i1", "i1", "amd.xdna.aie2p.insert.i8.register"),
-    ]
-    for element_type, storage in (
-        ("i8", "i8"),
-        ("f8E4M3", "i8"),
-        ("f8E5M2", "i8"),
-        ("i16", "i16"),
-        ("f16", "i16"),
-        ("bf16", "i16"),
-        ("i32", "i32"),
-        ("f32", "i32"),
-        ("index", "i32"),
-        ("offset", "i32"),
-    ):
-        expected_insert_rows.extend(
-            (
-                (element_type, element_type, f"amd.xdna.aie2p.insert.{storage}.zero"),
-                (
-                    element_type,
-                    element_type,
-                    f"amd.xdna.aie2p.insert.{storage}.register",
-                ),
-                (
-                    element_type,
-                    element_type,
-                    f"amd.xdna.aie2p.insert.{storage}.register",
-                ),
-            )
-        )
-    assert [
-        (
-            rule.guards[0].type_pattern.element,
-            rule.guards[1].type_pattern.element,
-            rule.descriptor.key,
-        )
-        for rule in vector_insert_rules
-    ] == expected_insert_rows
-    numeric_insert_rules = [
-        rule
-        for rule in vector_insert_rules
-        if rule.guards[0].type_pattern.element != "i1"
-    ]
-    for rule in numeric_insert_rules:
-        expected_copy_operands = (
-            ("idx",) if rule.descriptor.key.endswith(".register") else ()
-        )
-        assert rule.emit[-1].copy_operands == expected_copy_operands
     predicate_insert_rules = [
         rule
         for rule in vector_insert_rules
@@ -1652,6 +1596,43 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         len([rule for rule in alias_rules if rule.source_op is vector.vector_broadcast])
         == 3
     )
+
+
+def test_numeric_lane_insertion_uses_the_payload_width_and_fixed_index() -> None:
+    vector_insert_rules = [
+        rule
+        for rule in AIE2P_CORE_CONTRACT_FRAGMENT.cases
+        if isinstance(rule, DescriptorRule) and rule.source_op is vector.vector_insert
+    ]
+    # Every scalar payload has a zero-lane instruction and an indexed one.
+    # The indexed form must copy its position into the fixed index register,
+    # including when a pair update preserves the neighboring register.
+    for width, elements in (
+        (8, ("i1", "i8", "f8E4M3", "f8E5M2")),
+        (16, ("i16", "f16", "bf16")),
+        (32, ("i32", "f32", "index", "offset")),
+        (64, ("i64", "f64")),
+    ):
+        for element in elements:
+            forms = set()
+            for rule in vector_insert_rules:
+                pattern = rule.guards[0].type_pattern
+                if element not in (pattern.elements or (pattern.element,)):
+                    continue
+                forms.add(rule.descriptor.key)
+                if element != "i1":
+                    for emit in rule.emit:
+                        if getattr(emit, "descriptor", None) == rule.descriptor:
+                            expected = (
+                                ("idx",)
+                                if rule.descriptor.key.endswith(".register")
+                                else ()
+                            )
+                            assert emit.copy_operands == expected
+            assert forms == {
+                f"amd.xdna.aie2p.insert.i{width}.zero",
+                f"amd.xdna.aie2p.insert.i{width}.register",
+            }
 
 
 def test_f32_extremum_reductions_use_packed_trees() -> None:

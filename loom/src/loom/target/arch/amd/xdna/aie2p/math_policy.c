@@ -150,8 +150,10 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
    LOOM_SCALAR_TYPE_SET_F32)
 
 #define LOOM_AIE2P_MATH_RULES(_)                                               \
-  _(FP8_REMAINDER, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT, ALL, ANY, 0, 0, NONE,      \
-    FP8_REMAINDER, NONE, RECIPE_FP8_REMAINDER, NONE, NONE, NONE)               \
+  _(FP8_REMAINDER, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT, ALL, STATIC_ELEMENTS, 1,   \
+    4, NONE, FP8_REMAINDER, NONE, RECIPE_FP8_REMAINDER, NONE, NONE, NONE)      \
+  _(FP8_VECTOR_REMAINDER, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT, VECTOR, ANY, 0, 0,  \
+    NONE, UNKNOWN, NONE, OP_SUPPORTED, NONE, NONE, NONE)                       \
   _(EXP2, LOOM_SCALAR_TYPE_SET_F32, ALL, STATIC_ELEMENTS, 1, 0, AFN, UNKNOWN,  \
     NONE, OP_NATIVE_BF16_EXP2, ELEMENT_F32, SHAPE_STATIC_F32_EXP2,             \
     EXP2_EXACT_F32)                                                            \
@@ -297,7 +299,7 @@ static const loom_target_math_policy_rule_t
 
 static const loom_target_math_policy_rule_span_t
     kAie2pMathOperationSpans[LOOM_TARGET_MATH_OP_COUNT] = {
-        [LOOM_TARGET_MATH_OP_REMF] = LOOM_AIE2P_MATH_SPAN(FP8_REMAINDER, 1),
+        [LOOM_TARGET_MATH_OP_REMF] = LOOM_AIE2P_MATH_SPAN(FP8_REMAINDER, 2),
         [LOOM_TARGET_MATH_OP_EXP2F] = LOOM_AIE2P_MATH_SPAN(EXP2, 1),
         [LOOM_TARGET_MATH_OP_SQRTF] = LOOM_AIE2P_MATH_SPAN(SQRT, 1),
         [LOOM_TARGET_MATH_OP_RSQRTF] = LOOM_AIE2P_MATH_SPAN(RSQRT, 1),

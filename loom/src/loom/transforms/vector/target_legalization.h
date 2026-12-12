@@ -16,6 +16,12 @@
 extern "C" {
 #endif
 
+// Scalarizes a vector lane program during final legalization. Static vectors
+// up to |max_unrolled_lanes| expand inline. Wider vectors reuse one loop body.
+iree_status_t loom_vector_legalize_bounded_lanes(
+    uint32_t max_unrolled_lanes, loom_target_legalization_context_t* context,
+    loom_op_t* op, loom_target_legalizer_result_t* out_result);
+
 // Expands one vector.constanti or vector.constantf into its exact scalar lanes
 // and vector.from_elements base without consuming any vector.insert users.
 // Target providers use this when retaining the literal base separately from

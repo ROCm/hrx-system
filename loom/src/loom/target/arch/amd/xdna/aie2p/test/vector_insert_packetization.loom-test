@@ -196,30 +196,27 @@ func.def @i16x2x2x16_insert_dynamic(%values: vector<2x2x16xi16>, %value: i16, %p
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i16x2x2x16_insert_dynamic(%values: reg<aie2p.vec256 x4>, %value: reg<aie2p.er>, %plane: reg<aie2p.er>, %lane: reg<aie2p.er>) -> (reg<aie2p.vec256 x4>) asm {
-  %39 = mov.short 32
-  %40 = copy %lane : reg<aie2p.er> -> reg<aie2p.er>
-  %41 = mac %40, %plane, %39
-  %42 = mov.short 16
-  %43 = add.nc %41, %42
-  %44 = mov.short 0
-  %45 = ltu %43, %39
-  %46 = geu %43, %39
-  %47 = slice %values[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %48 = copy %45 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %49 = sel.nez %43, %44, %48
-  %50 = copy %49 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
-  %51 = vinsert.16.reg %47, %50, %value
-  %52 = select.mask %45, -1
-  %53 = vsel.32 %51, %47, %52
-  %54 = slice %values[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %55 = copy %46 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %56 = sel.nez %43, %39, %55
-  %57 = sub %56, %39
-  %58 = copy %57 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
-  %59 = vinsert.16.reg %54, %58, %value
-  %60 = select.mask %46, -1
-  %61 = vsel.32 %59, %54, %60
-  %result = concat(%53, %61) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  %20 = mov.short 32
+  %21 = copy %lane : reg<aie2p.er> -> reg<aie2p.er>
+  %22 = mac %21, %plane, %20
+  %23 = mov.short 16
+  %24 = add.nc %22, %23
+  %25 = slice %values[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %26 = slice %values[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %27 = mov.short 31
+  %29 = and %24, %27
+  %30 = and %24, %20
+  %31 = vextract.16.reg %25, %29
+  %32 = copy %30 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %33 = sel.nez %31, %value, %32
+  %34 = copy %29 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
+  %35 = vinsert.16.reg %25, %34, %33
+  %36 = vextract.16.reg %26, %29
+  %37 = copy %30 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %38 = sel.nez %value, %36, %37
+  %39 = copy %29 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
+  %40 = vinsert.16.reg %26, %39, %38
+  %result = concat(%35, %40) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
   return %result
 }
 
@@ -267,46 +264,40 @@ func.def @i8x64x2_insert_dynamic_pair(%pair: vector<2xi8>, %values: vector<64x2x
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i8x64x2_insert_dynamic_pair(%pair: reg<aie2p.vec256 x2>, %values: reg<aie2p.vec256 x4>, %position: reg<aie2p.er>) -> (reg<aie2p.vec256 x4>) asm {
-  %60 = mov.short 1
-  %61 = lshl %position, %60
-  %62 = vextract.8.imm %pair, 0
-  %63 = mov.short 0
-  %64 = mov.short 64
-  %65 = ltu %61, %64
-  %66 = geu %61, %64
-  %67 = slice %values[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %68 = copy %65 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %69 = sel.nez %61, %63, %68
-  %70 = copy %69 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
-  %71 = vinsert.8.reg %67, %70, %62
-  %72 = select.mask %65, -1
-  %73 = vsel.32 %71, %67, %72
-  %74 = slice %values[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %75 = copy %66 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %76 = sel.nez %61, %64, %75
-  %77 = sub %76, %64
-  %78 = copy %77 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
-  %79 = vinsert.8.reg %74, %78, %62
-  %80 = select.mask %66, -1
-  %81 = vsel.32 %79, %74, %80
-  %82 = add.nc %61, %60
-  %83 = vextract.8.imm %pair, 1
-  %84 = ltu %82, %64
-  %85 = geu %82, %64
-  %86 = copy %84 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %87 = sel.nez %82, %63, %86
-  %88 = copy %87 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
-  %89 = vinsert.8.reg %73, %88, %83
-  %90 = select.mask %84, -1
-  %91 = vsel.32 %89, %73, %90
-  %92 = copy %85 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %93 = sel.nez %82, %64, %92
-  %94 = sub %93, %64
-  %95 = copy %94 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
-  %96 = vinsert.8.reg %81, %95, %83
-  %97 = select.mask %85, -1
-  %98 = vsel.32 %96, %81, %97
-  %result = concat(%91, %98) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  %22 = mov.short 1
+  %23 = lshl %position, %22
+  %24 = vextract.8.imm %pair, 0
+  %25 = slice %values[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %26 = slice %values[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %27 = mov.short 63
+  %28 = mov.short 64
+  %29 = and %23, %27
+  %30 = and %23, %28
+  %31 = vextract.8.reg %25, %29
+  %32 = copy %30 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %33 = sel.nez %31, %24, %32
+  %34 = copy %29 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
+  %35 = vinsert.8.reg %25, %34, %33
+  %36 = vextract.8.reg %26, %29
+  %37 = copy %30 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %38 = sel.nez %24, %36, %37
+  %39 = copy %29 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
+  %40 = vinsert.8.reg %26, %39, %38
+  %42 = add.nc %23, %22
+  %43 = vextract.8.imm %pair, 1
+  %48 = and %42, %27
+  %49 = and %42, %28
+  %50 = vextract.8.reg %35, %48
+  %51 = copy %49 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %52 = sel.nez %50, %43, %51
+  %53 = copy %48 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
+  %54 = vinsert.8.reg %35, %53, %52
+  %55 = vextract.8.reg %40, %48
+  %56 = copy %49 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %57 = sel.nez %43, %55, %56
+  %58 = copy %48 : reg<aie2p.er> -> reg<aie2p.mr29_insert>
+  %59 = vinsert.8.reg %40, %58, %57
+  %result = concat(%54, %59) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
   return %result
 }
 

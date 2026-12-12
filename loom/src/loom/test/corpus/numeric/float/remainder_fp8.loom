@@ -14,10 +14,11 @@ func.def @remainder_bytes(%lhs: buffer, %rhs: buffer) {
 }
 
 func.def @remainder_bits_f8E4M3(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %left, %right, %destination = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
   %base = index.constant 0 : offset
-  %numerators = buffer.view %lhs[%base] : buffer -> view<16xf8E4M3>
-  %divisors = buffer.view %rhs[%base] : buffer -> view<16xf8E4M3>
-  %results = buffer.view %output[%base] : buffer -> view<2x16xf8E4M3>
+  %numerators = buffer.view %left[%base] : buffer -> view<16xf8E4M3>
+  %divisors = buffer.view %right[%base] : buffer -> view<16xf8E4M3>
+  %results = buffer.view %destination[%base] : buffer -> view<2x16xf8E4M3>
   %begin = index.constant 0 : index
   %end = index.constant 16 : index
   %step = index.constant 1 : index
@@ -67,10 +68,11 @@ check.scenario @remainder_bits_f8E4M3_values {
 }
 
 func.def @remainder_bits_f8E5M2(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %left, %right, %destination = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
   %base = index.constant 0 : offset
-  %numerators = buffer.view %lhs[%base] : buffer -> view<16xf8E5M2>
-  %divisors = buffer.view %rhs[%base] : buffer -> view<16xf8E5M2>
-  %results = buffer.view %output[%base] : buffer -> view<2x16xf8E5M2>
+  %numerators = buffer.view %left[%base] : buffer -> view<16xf8E5M2>
+  %divisors = buffer.view %right[%base] : buffer -> view<16xf8E5M2>
+  %results = buffer.view %destination[%base] : buffer -> view<2x16xf8E5M2>
   %begin = index.constant 0 : index
   %end = index.constant 16 : index
   %step = index.constant 1 : index
