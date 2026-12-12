@@ -53,7 +53,7 @@ check.scenario @select_halfwords_from_bytes_values {
   check.return
 }
 
-// Observe every lane of a byte mask, including the high half of the vector.
+// Use the high half of a byte mask and preserve the final destination byte.
 func.def @select_unsigned_bytes(%lhs: buffer, %rhs: buffer, %on: buffer, %off: buffer, %out: buffer) {
   %origin = index.constant 0 : offset
   %left = buffer.view %lhs[%origin] : buffer -> view<128xi8>
@@ -61,13 +61,13 @@ func.def @select_unsigned_bytes(%lhs: buffer, %rhs: buffer, %on: buffer, %off: b
   %selected = buffer.view %on[%origin] : buffer -> view<128xi8>
   %otherwise = buffer.view %off[%origin] : buffer -> view<128xi8>
   %result = buffer.view %out[%origin] : buffer -> view<128xi8>
-  %x = vector.load %left[0] : view<128xi8> -> vector<128xi8>
-  %y = vector.load %right[0] : view<128xi8> -> vector<128xi8>
-  %a = vector.load %selected[0] : view<128xi8> -> vector<128xi8>
-  %b = vector.load %otherwise[0] : view<128xi8> -> vector<128xi8>
-  %mask = vector.cmpi uge, %x, %y : vector<128xi8> -> vector<128xi1>
-  %value = vector.select %mask, %a, %b : vector<128xi8>
-  vector.store %value, %result[0] : vector<128xi8>, view<128xi8>
+  %x = vector.load %left[0] : view<128xi8> -> vector<127xi8>
+  %y = vector.load %right[0] : view<128xi8> -> vector<127xi8>
+  %a = vector.load %selected[0] : view<128xi8> -> vector<127xi8>
+  %b = vector.load %otherwise[0] : view<128xi8> -> vector<127xi8>
+  %mask = vector.cmpi uge, %x, %y : vector<127xi8> -> vector<127xi1>
+  %value = vector.select %mask, %a, %b : vector<127xi8>
+  vector.store %value, %result[0] : vector<127xi8>, view<128xi8>
   func.return
 }
 
@@ -79,7 +79,7 @@ func.def @select_unsigned_bytes_reference(%lhs: buffer, %rhs: buffer, %on: buffe
   %otherwise = buffer.view %off[%origin] : buffer -> view<128xi8>
   %result = buffer.view %out[%origin] : buffer -> view<128xi8>
   %begin = index.constant 0 : index
-  %lanes = index.constant 128 : index
+  %lanes = index.constant 127 : index
   %step = index.constant 1 : index
   scf.for %lane = [%begin to %lanes step %step] {
     %x = view.load %left[%lane] : view<128xi8> -> i8
