@@ -4,24 +4,23 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/target/arch/amd/xdna/aie2p/array/binding.h"
+#include "loom/target/arch/amd/xdna/array/binding.h"
 
 #include <string.h>
 
-static bool loom_aie2p_array_reject_binding_transfer(
+static bool loom_xdna_array_reject_binding_transfer(
     iree_string_view_t reason, iree_string_view_t* out_reason) {
   *out_reason = reason;
   return false;
 }
 
-static bool loom_aie2p_array_binding_append_dimension(
+static bool loom_xdna_array_binding_append_dimension(
     loom_storage_geometry_axis_t axis, uint16_t element_bit_width,
     uint8_t address_granularity_bits, bool has_outer_dimension,
     const loom_xdna_dma_facts_t* dma_facts, uint8_t* dimension_count,
-    loom_aie2p_array_binding_dma_dimension_t* dimensions,
-    iree_string_view_t* out_reason) {
+    loom_xdna_dma_dimension_t* dimensions, iree_string_view_t* out_reason) {
   if (*dimension_count == dma_facts->address_dimension_count) {
-    return loom_aie2p_array_reject_binding_transfer(
+    return loom_xdna_array_reject_binding_transfer(
         IREE_SV("the strided transfer requires more address dimensions "
                 "than DMA provides"),
         out_reason);
@@ -34,7 +33,7 @@ static bool loom_aie2p_array_binding_append_dimension(
         !iree_checked_mul_u64(axis.extent, (uint64_t)element_bit_width,
                               &packed_dimension_bits) ||
         packed_dimension_bits % address_granularity_bits != 0) {
-      return loom_aie2p_array_reject_binding_transfer(
+      return loom_xdna_array_reject_binding_transfer(
           IREE_SV("the innermost transfer dimension must form packed native "
                   "address units"),
           out_reason);
@@ -47,7 +46,7 @@ static bool loom_aie2p_array_binding_append_dimension(
     if (!iree_checked_mul_u64(axis.element_stride, (uint64_t)element_bit_width,
                               &step_bits) ||
         step_bits % address_granularity_bits != 0) {
-      return loom_aie2p_array_reject_binding_transfer(
+      return loom_xdna_array_reject_binding_transfer(
           IREE_SV("every transfer stride must form whole native address "
                   "units"),
           out_reason);
@@ -61,30 +60,30 @@ static bool loom_aie2p_array_binding_append_dimension(
   const uint64_t maximum_step_size = UINT64_C(1) << dma_facts->step_size_bits;
   const uint64_t maximum_wrap = (UINT64_C(1) << dma_facts->wrap_bits) - 1;
   if (step_size == 0 || step_size > maximum_step_size) {
-    return loom_aie2p_array_reject_binding_transfer(
+    return loom_xdna_array_reject_binding_transfer(
         IREE_SV("an address dimension exceeds the DMA step field"), out_reason);
   }
   // Step fields encode step_size - 1; wrap fields encode the actual count.
   // Zero disables wrapping and cannot represent one past the field maximum.
   if (has_outer_dimension && (wrap == 0 || wrap > maximum_wrap)) {
-    return loom_aie2p_array_reject_binding_transfer(
+    return loom_xdna_array_reject_binding_transfer(
         IREE_SV("an address dimension exceeds the nonzero DMA wrap field"),
         out_reason);
   }
-  dimensions[(*dimension_count)++] = (loom_aie2p_array_binding_dma_dimension_t){
+  dimensions[(*dimension_count)++] = (loom_xdna_dma_dimension_t){
       .step_size = (uint32_t)step_size,
       .wrap = (uint32_t)wrap,
   };
   return true;
 }
 
-bool loom_aie2p_array_resolve_binding_transfer(
+bool loom_xdna_array_resolve_binding_transfer(
     const loom_storage_geometry_t* geometry, uint8_t record_rank,
     const loom_xdna_array_family_t* family, uint64_t binding_view_byte_offset,
     bool partitioned, uint32_t partition_lane,
     uint32_t logical_record_byte_length, uint32_t logical_record_count,
     const loom_xdna_dma_facts_t* dma_facts,
-    loom_aie2p_array_binding_plan_t* binding_plan,
+    loom_xdna_array_binding_transfer_t* out_transfer,
     iree_string_view_t* out_reason) {
   *out_reason = iree_string_view_empty();
   const uint64_t logical_transfer_byte_length =
@@ -95,8 +94,8 @@ bool loom_aie2p_array_resolve_binding_transfer(
   uint64_t transfer_byte_length = logical_transfer_byte_length;
   uint64_t task_repeat_count = 1;
   uint8_t dma_dimension_count = 0;
-  loom_aie2p_array_binding_dma_dimension_t
-      dma_dimensions[LOOM_AIE2P_ARRAY_BINDING_DMA_DIMENSION_CAPACITY] = {0};
+  loom_xdna_dma_dimension_t dma_dimensions[LOOM_XDNA_DMA_DIMENSION_CAPACITY] = {
+      0};
 
   if (geometry->layout_kind == LOOM_VALUE_FACT_ADDRESS_LAYOUT_DENSE) {
     if (partitioned) {
@@ -105,7 +104,7 @@ bool loom_aie2p_array_resolve_binding_transfer(
                                 &partition_byte_offset) ||
           !iree_checked_add_u64(binding_byte_offset, partition_byte_offset,
                                 &binding_byte_offset)) {
-        return loom_aie2p_array_reject_binding_transfer(
+        return loom_xdna_array_reject_binding_transfer(
             IREE_SV("the selected partition offset must fit in 64 bits"),
             out_reason);
       }
@@ -124,14 +123,14 @@ bool loom_aie2p_array_resolve_binding_transfer(
           !iree_checked_mul_u64(binding_bit_offset, (uint64_t)element_bit_width,
                                 &binding_bit_offset) ||
           (binding_bit_offset & 7u) != 0) {
-        return loom_aie2p_array_reject_binding_transfer(
+        return loom_xdna_array_reject_binding_transfer(
             IREE_SV("the selected partition must begin at a whole-byte "
                     "representable offset"),
             out_reason);
       }
       if (!iree_checked_add_u64(binding_byte_offset, binding_bit_offset / 8u,
                                 &binding_byte_offset)) {
-        return loom_aie2p_array_reject_binding_transfer(
+        return loom_xdna_array_reject_binding_transfer(
             IREE_SV("the selected partition offset must fit in 64 bits"),
             out_reason);
       }
@@ -160,7 +159,7 @@ bool loom_aie2p_array_resolve_binding_transfer(
       }
       ++transfer_rank;
       if (geometry->axes[axis].element_stride == 0) {
-        return loom_aie2p_array_reject_binding_transfer(
+        return loom_xdna_array_reject_binding_transfer(
             IREE_SV("only leading source sequence axes may use zero stride "
                     "for task repetition"),
             out_reason);
@@ -168,7 +167,7 @@ bool loom_aie2p_array_resolve_binding_transfer(
     }
     loom_storage_geometry_span_t span = {0};
     if (!loom_storage_geometry_measure(geometry, first_transfer_axis, &span)) {
-      return loom_aie2p_array_reject_binding_transfer(
+      return loom_xdna_array_reject_binding_transfer(
           IREE_SV("the transfer shape and source address span must fit in "
                   "64 bits"),
           out_reason);
@@ -182,7 +181,7 @@ bool loom_aie2p_array_resolve_binding_transfer(
                               &binding_span_bit_length) ||
         (transfer_bit_length & 7u) != 0 ||
         (binding_span_bit_length & 7u) != 0) {
-      return loom_aie2p_array_reject_binding_transfer(
+      return loom_xdna_array_reject_binding_transfer(
           IREE_SV("the transfer shape must form whole-byte transfer and "
                   "address spans"),
           out_reason);
@@ -227,14 +226,14 @@ bool loom_aie2p_array_resolve_binding_transfer(
           continue;
         }
         if (inner.extent &&
-            !loom_aie2p_array_binding_append_dimension(
+            !loom_xdna_array_binding_append_dimension(
                 inner, axis_bits, unit_bits, true, dma_facts,
                 &dma_dimension_count, dma_dimensions, out_reason)) {
           return false;
         }
         inner = source_axis;
       }
-      if (!loom_aie2p_array_binding_append_dimension(
+      if (!loom_xdna_array_binding_append_dimension(
               inner, axis_bits, unit_bits, false, dma_facts,
               &dma_dimension_count, dma_dimensions, out_reason)) {
         return false;
@@ -253,13 +252,13 @@ bool loom_aie2p_array_resolve_binding_transfer(
       transfer_byte_length % dma_facts->transfer_length_granularity != 0 ||
       scaled_transfer_length < minimum_transfer_units ||
       scaled_transfer_length > maximum_transfer_units) {
-    return loom_aie2p_array_reject_binding_transfer(
+    return loom_xdna_array_reject_binding_transfer(
         IREE_SV("the transfer length must fit the DMA length field in "
                 "native units"),
         out_reason);
   }
   if (task_repeat_count > dma_facts->maximum_task_repeat_count) {
-    return loom_aie2p_array_reject_binding_transfer(
+    return loom_xdna_array_reject_binding_transfer(
         IREE_SV("the repeated task count exceeds the DMA queue field"),
         out_reason);
   }
@@ -268,18 +267,18 @@ bool loom_aie2p_array_resolve_binding_transfer(
       binding_span_byte_length > dma_facts->address_maximum ||
       binding_byte_offset >
           dma_facts->address_maximum - binding_span_byte_length) {
-    return loom_aie2p_array_reject_binding_transfer(
+    return loom_xdna_array_reject_binding_transfer(
         IREE_SV("the aligned binding offset and reachable span must fit the "
                 "DMA address domain"),
         out_reason);
   }
 
-  binding_plan->binding_byte_offset = binding_byte_offset;
-  binding_plan->binding_span_byte_length = binding_span_byte_length;
-  binding_plan->transfer_byte_length = (uint32_t)transfer_byte_length;
-  binding_plan->task_repeat_count = (uint16_t)task_repeat_count;
-  binding_plan->dma_dimension_count = dma_dimension_count;
-  memcpy(binding_plan->dma_dimensions, dma_dimensions,
-         sizeof(binding_plan->dma_dimensions));
+  out_transfer->byte_offset = binding_byte_offset;
+  out_transfer->span_byte_length = binding_span_byte_length;
+  out_transfer->byte_length = (uint32_t)transfer_byte_length;
+  out_transfer->task_repeat_count = (uint16_t)task_repeat_count;
+  out_transfer->dimension_count = dma_dimension_count;
+  memcpy(out_transfer->dimensions, dma_dimensions,
+         sizeof(out_transfer->dimensions));
   return true;
 }

@@ -327,10 +327,12 @@ TEST_P(Aie2pCompletionRouteTest, EmitsSelectedPacketResources) {
       .partition_lane = 0,
       .partition_lane_count = 1,
       .completion_route_index = 0,
-      .binding_byte_offset = 0,
-      .binding_span_byte_length = 64,
-      .transfer_byte_length = 64,
-      .task_repeat_count = 1,
+      .transfer =
+          {
+              .span_byte_length = 64,
+              .byte_length = 64,
+              .task_repeat_count = 1,
+          },
   };
   const loom_aie2p_array_dma_plan_t dma = {
       .channel_index = 0,
