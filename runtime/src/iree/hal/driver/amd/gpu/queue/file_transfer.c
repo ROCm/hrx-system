@@ -14,7 +14,7 @@
 #include "iree/hal/driver/amd/status.h"
 #include "iree/hal/utils/memory_file.h"
 
-#define IREE_HAL_AMD_GPU_FILE_WINDOW_CAPACITY 32
+#define IREE_HAL_AMD_GPU_FILE_WINDOW_CAPACITY 256
 #define IREE_HAL_AMD_GPU_FILE_DRAINING (INT64_C(1) << 32)
 #define IREE_HAL_AMD_GPU_FILE_METADATA_READY (INT64_C(1) << 33)
 
