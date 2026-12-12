@@ -22,7 +22,7 @@ typedef enum hrx_stream_lane_state_e {
   HRX_STREAM_LANE_STATE_STANDBY,
   // Shell and queue are reserved by one admission transaction.
   HRX_STREAM_LANE_STATE_RESERVED,
-  // Shell and queue carry the canonical tail of |owner|.
+  // Shell and queue are reserved by the canonical tail of |owner|.
   HRX_STREAM_LANE_STATE_ATTACHED,
 } hrx_stream_lane_state_t;
 
@@ -41,9 +41,9 @@ struct hrx_stream_lane_s {
   hrx_stream_lane_family_t* family;
   // Exact native queue owned while non-NULL.
   iree_hal_queue_t* queue;
-  // Borrowed stream whose canonical tail is executing on |queue|.
+  // Borrowed stream whose canonical tail reserves |queue|.
   struct hrx_stream_s* owner;
-  // Last canonical stream point accepted by |queue| while attached.
+  // Last canonical stream point retaining this lane reservation.
   uint64_t tail;
   // Current ownership state, protected by |mutex|.
   hrx_stream_lane_state_t state;
@@ -104,7 +104,7 @@ iree_status_t hrx_stream_lane_lock_for_wait(struct hrx_stream_s* stream,
 void hrx_stream_lane_attach_locked(struct hrx_stream_s* stream,
                                    hrx_stream_lane_t* lane);
 
-// Records one accepted canonical tail on a locked attached lane.
+// Records one accepted canonical tail retaining a locked attached lane.
 void hrx_stream_lane_publish_locked(hrx_stream_lane_t* lane, uint64_t tail);
 
 // Returns the native exact queue from a locked lane.

@@ -450,8 +450,10 @@ HRX_API hrx_status_t hrx_slab_pool_signal_releases(hrx_mem_pool_t source_pool,
 
 // Retains |queue| and its parent device for the stream's lifetime. Creation
 // acquires no native queue. Operations use this exact primary unless an atomic
-// wait lazily attaches an exact-matching independent lane; every later stream
-// operation stays on that lane until its canonical tail is observed complete.
+// wait lazily attaches an exact-matching independent lane. Ordinary operations
+// then use that lane until its canonical tail is observed complete. Explicitly
+// compatible alternate-queue operations remain ordered on the same timeline
+// and extend the tail that reserves the lane.
 HRX_API hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
                                        hrx_stream_t* out_stream);
 
@@ -827,7 +829,8 @@ HRX_API hrx_status_t hrx_stream_dispatch(
 // exact device and family and preserve the stream queue's priority, placement,
 // and execution-resource selection. Additional queue features may satisfy the
 // dispatch requirements. After validation, pending stream work is submitted
-// first.
+// first. An attached independent lane remains reserved; the canonical timeline
+// orders this dispatch between the preceding and following lane operations.
 HRX_API hrx_status_t hrx_stream_dispatch_on_queue(
     hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
     uint32_t export_ordinal, const hrx_dispatch_config_t* config,

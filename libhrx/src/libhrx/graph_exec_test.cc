@@ -15,6 +15,7 @@
 #include "iree/hal/driver/task/executable/library/abi.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "stream_lane.h"
 
 namespace {
 
@@ -283,6 +284,11 @@ struct ObservedDispatchQueue {
   }
 };
 
+static hrx_stream_lane_t* ActiveLane(hrx_stream_t stream) {
+  return reinterpret_cast<hrx_stream_lane_t*>(
+      iree_atomic_load(&stream->lane, iree_memory_order_acquire));
+}
+
 class GraphKernelTest : public GraphExecSemaphoreTest,
                         public ::testing::WithParamInterface<uint32_t> {
  protected:
@@ -468,6 +474,79 @@ TEST_P(GraphKernelTest, AlternateQueueDispatchPreservesCanonicalOrder) {
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
 
+  EXPECT_EQ(observed_queue.dispatch_count, 1u);
+  EXPECT_TRUE(observed_queue.saw_stream_boundaries);
+  EXPECT_EQ(pipeline_results_[0], 5u);
+  EXPECT_EQ(pipeline_results_[1], 12u);
+}
+
+TEST_P(GraphKernelTest, AlternateQueueDispatchPreservesAttachedLaneOrder) {
+  hrx::runtime::buffer_ptr wait_target;
+  const uint32_t ready = 1;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(stream_, sizeof(ready), HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, wait_target.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_copy_h2d_linear(
+      stream_, &ready, wait_target.get(), 0, sizeof(ready))));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+
+  hrx::runtime::queue_ptr exact_queue;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_queue_acquire(device_, 0, nullptr, exact_queue.for_output())));
+  ObservedDispatchQueue observed_queue;
+  observed_queue.Initialize(exact_queue.get()->hal_queue);
+  hrx_queue_s alternate = {
+      .device = device_,
+      .hal_queue = &observed_queue.base,
+  };
+
+  const hrx_atomic_operation_t wait = {
+      .kind = HRX_ATOMIC_OPERATION_WAIT,
+      .width = HRX_ATOMIC_WIDTH_32,
+      .target = wait_target.get(),
+      .params =
+          {
+              .wait =
+                  {
+                      .value = ready,
+                      .mask = UINT32_MAX,
+                      .condition = HRX_ATOMIC_WAIT_CONDITION_EQUAL,
+                  },
+          },
+  };
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_atomic_batch(stream_, 1, &wait)));
+  hrx_stream_lane_t* lane = ActiveLane(stream_);
+  ASSERT_NE(lane, nullptr);
+  ASSERT_NE(lane->queue, nullptr);
+  EXPECT_NE(lane->queue, observed_queue.target);
+  EXPECT_EQ(lane->tail, stream_->timepoint);
+
+  pipeline_results_[0] = 0;
+  KernelArguments alternate_arguments = {&pipeline_results_[0], 5};
+  auto attrs = KernelAttrs(GetParam());
+  attrs.constants = &alternate_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_dispatch_on_queue(
+      stream_, &alternate, attrs.executable, attrs.export_ordinal,
+      &attrs.config, attrs.constants, attrs.constants_size, attrs.bindings,
+      attrs.binding_count, attrs.flags)));
+  EXPECT_EQ(ActiveLane(stream_), lane);
+  EXPECT_EQ(lane->tail, stream_->timepoint);
+
+  pipeline_results_[1] = 0;
+  KernelArguments lane_arguments = {&pipeline_results_[1], 7,
+                                    &pipeline_results_[0]};
+  attrs.constants = &lane_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_dispatch(stream_, attrs.executable, attrs.export_ordinal,
+                          &attrs.config, attrs.constants, attrs.constants_size,
+                          attrs.bindings, attrs.binding_count, attrs.flags)));
+  EXPECT_EQ(ActiveLane(stream_), lane);
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+
+  EXPECT_EQ(ActiveLane(stream_), nullptr);
   EXPECT_EQ(observed_queue.dispatch_count, 1u);
   EXPECT_TRUE(observed_queue.saw_stream_boundaries);
   EXPECT_EQ(pipeline_results_[0], 5u);
