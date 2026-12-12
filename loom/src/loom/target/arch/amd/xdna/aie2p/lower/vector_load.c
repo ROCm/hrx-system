@@ -18,6 +18,8 @@
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
 
 enum {
+  // Bytes in the X register filled by each cursor.
+  LOOM_AIE2P_VECTOR_LOAD_PACKET_BYTES = 64,
   LOOM_AIE2P_VECTOR_LOAD_OFFSET_CHUNK_MAXIMUM = 127,
 };
 
@@ -26,12 +28,11 @@ typedef struct loom_aie2p_vector_load_plan_t {
   const loom_low_source_memory_access_plan_t* access;
   // Function-owned dynamic memory-effect proof for the canonical access.
   const loom_low_lower_memory_origin_t* origin;
-  // Number of logical source lanes.
-  uint16_t lane_count;
-  // Physical width of one source lane.
-  uint8_t element_bit_count;
-  // Logical source lanes represented by one X packet.
-  uint8_t packet_lane_count;
+  // Exact byte extent of the source vector.
+  uint16_t byte_count;
+  // Bytes inserted into the X packet per push. An eight-byte push uses two
+  // word-aligned SRAM loads.
+  uint8_t push_byte_count;
   // Number of packets containing logical source lanes.
   uint8_t logical_packet_count;
   // Native result carrier family.
@@ -114,16 +115,15 @@ static bool loom_aie2p_vector_load_plan_match(
   }
   const loom_aie2p_vector_carrier_t carrier =
       loom_aie2p_vector_carrier_for_type(result_type);
-  if (carrier.kind == LOOM_AIE2P_VECTOR_CARRIER_NONE ||
-      carrier.unit_count > UINT8_MAX) {
+  if (carrier.kind == LOOM_AIE2P_VECTOR_CARRIER_NONE) {
     return false;
   }
 
-  int64_t access_byte_count = 0;
+  // An admitted carrier contains at most four X packets.
+  const uint32_t byte_count =
+      access->vector_lane_count * access->element_byte_count;
   int64_t final_byte_offset = 0;
-  if (!iree_checked_mul_i64(lane_count, access->element_byte_count,
-                            &access_byte_count) ||
-      !iree_checked_add_i64(access->static_byte_offset, access_byte_count - 1,
+  if (!iree_checked_add_i64(access->static_byte_offset, byte_count - 1,
                             &final_byte_offset) ||
       !loom_low_source_memory_dynamic_offset_fits_unsigned_bit_count(
           access, access->static_byte_offset, 32) ||
@@ -132,18 +132,17 @@ static bool loom_aie2p_vector_load_plan_match(
     return false;
   }
 
-  const uint8_t packet_lane_count = (uint8_t)(512 / element_bit_count);
-  const uint8_t logical_packet_count =
-      (uint8_t)((lane_count + packet_lane_count - 1) / packet_lane_count);
-  if (logical_packet_count == 0 ||
-      logical_packet_count > LOOM_AIE2P_VECTOR_PACKET_MAX_COUNT) {
-    return false;
-  }
+  // Narrow packed fields feed byte or halfword pushes directly. Once word
+  // loads are legal, a doubleword element can keep its paired-word push.
+  const uint32_t push_bytes =
+      access->minimum_alignment >= 4
+          ? access->element_byte_count
+          : iree_min(access->element_byte_count, access->minimum_alignment);
   *out_plan = (loom_aie2p_vector_load_plan_t){
-      .lane_count = (uint16_t)lane_count,
-      .element_bit_count = (uint8_t)element_bit_count,
-      .packet_lane_count = packet_lane_count,
-      .logical_packet_count = logical_packet_count,
+      .byte_count = (uint16_t)byte_count,
+      .push_byte_count = (uint8_t)push_bytes,
+      .logical_packet_count =
+          (uint8_t)(1 + (byte_count - 1) / LOOM_AIE2P_VECTOR_LOAD_PACKET_BYTES),
       .carrier_kind = carrier.kind,
       .carrier_unit_count = (uint8_t)carrier.unit_count,
   };
@@ -336,11 +335,10 @@ static uint32_t loom_aie2p_vector_load_descriptor(uint8_t byte_count,
 
 static iree_status_t loom_aie2p_vector_load_emit_word(
     loom_aie2p_vector_packet_emitter_t* emitter,
-    const loom_low_source_memory_access_plan_t* access,
-    const loom_low_lower_memory_origin_t* origin, uint16_t lane,
-    uint8_t word_byte_offset, uint8_t word_byte_count, int64_t increment,
-    loom_type_t pointer_type, loom_value_id_t* cursor,
-    loom_value_id_t* out_word) {
+    const loom_aie2p_vector_load_plan_t* plan, uint32_t byte_offset,
+    uint8_t word_byte_count, int64_t increment, loom_type_t pointer_type,
+    loom_value_id_t* cursor, loom_value_id_t* out_word) {
+  const loom_low_source_memory_access_plan_t* access = plan->access;
   const bool is_volatile =
       iree_any_bit_set(access->access_flags, LOOM_MEMORY_ACCESS_FLAG_VOLATILE);
   const uint32_t descriptor_ordinal =
@@ -369,42 +367,37 @@ static iree_status_t loom_aie2p_vector_load_emit_word(
   *cursor = results.values[1];
 
   const loom_low_lower_memory_packet_geometry_t geometry = {
-      .static_byte_offset = access->static_byte_offset +
-                            (int64_t)lane * access->element_byte_count +
-                            word_byte_offset,
+      .static_byte_offset = access->static_byte_offset + byte_offset,
       .element_byte_count = word_byte_count,
       .vector_lane_count = 1,
       .vector_lane_byte_stride = word_byte_count,
   };
   return loom_low_lower_record_memory_packet(
-      emitter->context, low_op, descriptor, origin, access, &geometry,
+      emitter->context, low_op, descriptor, plan->origin, access, &geometry,
       loom_value_facts_exact_i64(0));
 }
 
 static iree_status_t loom_aie2p_vector_load_emit_scalar(
     loom_aie2p_vector_packet_emitter_t* emitter,
-    const loom_low_source_memory_access_plan_t* access,
-    const loom_low_lower_memory_origin_t* origin,
-    const loom_aie2p_vector_load_plan_t* plan, uint16_t lane, bool reverse,
-    loom_type_t pointer_type, loom_type_t wide_scalar_type,
+    const loom_aie2p_vector_load_plan_t* plan, uint32_t byte_offset,
+    bool reverse, loom_type_t pointer_type, loom_type_t wide_scalar_type,
     loom_value_id_t* cursor, loom_value_id_t* out_scalar) {
-  const uint8_t element_byte_count = (uint8_t)access->element_byte_count;
-  if (plan->element_bit_count != 64) {
+  if (plan->push_byte_count != 8) {
     const int64_t increment =
-        reverse ? -(int64_t)element_byte_count : element_byte_count;
-    return loom_aie2p_vector_load_emit_word(
-        emitter, access, origin, lane, /*word_byte_offset=*/0,
-        element_byte_count, increment, pointer_type, cursor, out_scalar);
+        reverse ? -(int64_t)plan->push_byte_count : plan->push_byte_count;
+    return loom_aie2p_vector_load_emit_word(emitter, plan, byte_offset,
+                                            plan->push_byte_count, increment,
+                                            pointer_type, cursor, out_scalar);
   }
 
   loom_value_id_t words[2] = {LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID};
   IREE_RETURN_IF_ERROR(loom_aie2p_vector_load_emit_word(
-      emitter, access, origin, lane, /*word_byte_offset=*/0,
+      emitter, plan, byte_offset,
       /*word_byte_count=*/4, /*increment=*/4, pointer_type, cursor, &words[0]));
-  IREE_RETURN_IF_ERROR(loom_aie2p_vector_load_emit_word(
-      emitter, access, origin, lane, /*word_byte_offset=*/4,
-      /*word_byte_count=*/4, reverse ? -12 : 4, pointer_type, cursor,
-      &words[1]));
+  IREE_RETURN_IF_ERROR(
+      loom_aie2p_vector_load_emit_word(emitter, plan, byte_offset + 4,
+                                       /*word_byte_count=*/4, reverse ? -12 : 4,
+                                       pointer_type, cursor, &words[1]));
   loom_op_t* concat_op = NULL;
   IREE_RETURN_IF_ERROR(
       loom_low_concat_build(loom_low_lower_context_builder(emitter->context),
@@ -433,7 +426,8 @@ iree_status_t loom_aie2p_emit_vector_load_plan(
       context, AIE2P_CORE_REG_CLASS_ID_AIE2P_EP, 1, &pointer_type));
   IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
       context, AIE2P_CORE_REG_CLASS_ID_AIE2P_EM, 1, &modifier_type));
-  if (load_plan->element_bit_count == 64) {
+  const uint8_t push_bytes = load_plan->push_byte_count;
+  if (push_bytes == 8) {
     IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
         context, AIE2P_CORE_REG_CLASS_ID_AIE2P_ER, 2, &wide_scalar_type));
   }
@@ -447,7 +441,6 @@ iree_status_t loom_aie2p_emit_vector_load_plan(
           source_op, access, &complete_byte_offset));
   const loom_value_id_t root = loom_low_lower_lookup_value(
       context, loom_low_source_memory_access_address_value_id(access));
-  const loom_low_lower_memory_origin_t* origin = load_plan->origin;
   loom_value_id_t packets[LOOM_AIE2P_VECTOR_PACKET_MAX_COUNT] = {
       LOOM_VALUE_ID_INVALID,
       LOOM_VALUE_ID_INVALID,
@@ -455,37 +448,34 @@ iree_status_t loom_aie2p_emit_vector_load_plan(
       LOOM_VALUE_ID_INVALID,
   };
   for (uint8_t packet = 0; packet < load_plan->logical_packet_count; ++packet) {
-    const uint16_t packet_lane_begin =
-        (uint16_t)(packet * load_plan->packet_lane_count);
-    const uint16_t packet_lane_count =
-        (uint16_t)iree_min(load_plan->lane_count - packet_lane_begin,
-                           load_plan->packet_lane_count);
-    const bool reverse = packet_lane_count != load_plan->packet_lane_count;
-    const uint16_t seed_lane =
-        (uint16_t)(packet_lane_begin + (reverse ? packet_lane_count - 1 : 0));
-    const uint32_t packet_byte_offset =
-        (uint32_t)seed_lane * access->element_byte_count;
+    const uint32_t packet_start = packet * LOOM_AIE2P_VECTOR_LOAD_PACKET_BYTES;
+    const uint32_t packet_bytes = iree_min(load_plan->byte_count - packet_start,
+                                           LOOM_AIE2P_VECTOR_LOAD_PACKET_BYTES);
+    // Fill a complete packet forwards. A partial packet starts at the final
+    // push and fills downwards so its first source byte lands at byte zero.
+    const bool reverse = packet_bytes < LOOM_AIE2P_VECTOR_LOAD_PACKET_BYTES;
+    const uint32_t first_byte =
+        packet_start + (reverse ? packet_bytes - push_bytes : 0);
     loom_value_id_t cursor = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_aie2p_vector_load_emit_cursor(
-        &emitter, root, complete_byte_offset, packet_byte_offset, pointer_type,
+        &emitter, root, complete_byte_offset, first_byte, pointer_type,
         modifier_type, &cursor));
 
     loom_value_id_t packet_value = LOOM_VALUE_ID_INVALID;
-    for (uint16_t packet_lane = 0; packet_lane < packet_lane_count;
-         ++packet_lane) {
-      const uint16_t lane = reverse ? (uint16_t)(seed_lane - packet_lane)
-                                    : (uint16_t)(seed_lane + packet_lane);
+    for (uint32_t offset = 0; offset < packet_bytes; offset += push_bytes) {
+      const uint32_t byte_offset =
+          reverse ? first_byte - offset : first_byte + offset;
       loom_value_id_t scalar = LOOM_VALUE_ID_INVALID;
       IREE_RETURN_IF_ERROR(loom_aie2p_vector_load_emit_scalar(
-          &emitter, access, origin, load_plan, lane, reverse, pointer_type,
+          &emitter, load_plan, byte_offset, reverse, pointer_type,
           wide_scalar_type, &cursor, &scalar));
-      if (packet_lane == 0) {
+      if (offset == 0) {
         IREE_RETURN_IF_ERROR(loom_aie2p_vector_packet_emit_scalar_splat(
-            &emitter, load_plan->element_bit_count, scalar, &packet_value));
+            &emitter, push_bytes * 8, scalar, &packet_value));
       } else {
         IREE_RETURN_IF_ERROR(loom_aie2p_vector_packet_emit_scalar_push(
-            &emitter, load_plan->element_bit_count, /*push_high=*/!reverse,
-            packet_value, scalar, &packet_value));
+            &emitter, push_bytes * 8, /*push_high=*/!reverse, packet_value,
+            scalar, &packet_value));
       }
     }
     packets[packet] = packet_value;
