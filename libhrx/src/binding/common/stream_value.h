@@ -22,7 +22,7 @@ typedef struct iree_hal_streaming_value_flush_timer_t
 
 // Validates one fully resolved operation, including its target range.
 iree_status_t iree_hal_streaming_value_operation_validate(
-    const hrx_atomic_operation_t* operation);
+    const hrx_resolved_atomic_operation_t* operation);
 
 // Returns true when |family_spec| can dedicate an exact queue to a memory wait.
 // Waits must consume no dispatch resources so kernels that satisfy their
@@ -40,7 +40,7 @@ bool iree_hal_streaming_queue_family_supports_value_waits(
 // stream commands before enqueueing.
 iree_status_t iree_hal_streaming_queue_value_operations(
     iree_hal_streaming_stream_t* stream, iree_host_size_t operation_count,
-    const hrx_atomic_operation_t* operations);
+    const hrx_resolved_atomic_operation_t* operations);
 
 // Enqueues a device-side value wait at the current stream timeline point.
 // Synchronization: flushes pending stream commands before enqueueing.

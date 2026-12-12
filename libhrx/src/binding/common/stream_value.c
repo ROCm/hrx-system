@@ -141,9 +141,9 @@ bool iree_hal_streaming_queue_family_supports_value_waits(
 
 static bool iree_hal_streaming_value_operations_contain_wait(
     iree_host_size_t operation_count,
-    const hrx_atomic_operation_t* operations) {
+    const hrx_resolved_atomic_operation_t* operations) {
   for (iree_host_size_t i = 0; i < operation_count; ++i) {
-    if (operations[i].kind == HRX_ATOMIC_OPERATION_WAIT) {
+    if (operations[i].kind == HRX_RESOLVED_ATOMIC_OPERATION_WAIT) {
       return true;
     }
   }
@@ -151,7 +151,7 @@ static bool iree_hal_streaming_value_operations_contain_wait(
 }
 
 static iree_status_t iree_hal_streaming_value_operation_target_ref(
-    const hrx_atomic_operation_t* operation,
+    const hrx_resolved_atomic_operation_t* operation,
     iree_hal_buffer_ref_t* out_target_ref) {
   IREE_ASSERT_ARGUMENT(operation);
   IREE_ASSERT_ARGUMENT(out_target_ref);
@@ -162,14 +162,14 @@ static iree_status_t iree_hal_streaming_value_operation_target_ref(
 
   iree_hal_atomic_width_t width = IREE_HAL_ATOMIC_WIDTH_32;
   switch (operation->kind) {
-    case HRX_ATOMIC_OPERATION_WAIT:
+    case HRX_RESOLVED_ATOMIC_OPERATION_WAIT:
       width = operation->params.wait.width;
       break;
-    case HRX_ATOMIC_OPERATION_STORE:
+    case HRX_RESOLVED_ATOMIC_OPERATION_STORE:
       width = operation->params.store.width;
       break;
-    case HRX_ATOMIC_OPERATION_UPDATE:
-      width = operation->params.update.width;
+    case HRX_RESOLVED_ATOMIC_OPERATION_RMW:
+      width = operation->params.rmw.width;
       break;
     default:
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -188,7 +188,7 @@ static iree_status_t iree_hal_streaming_value_operation_target_ref(
 }
 
 iree_status_t iree_hal_streaming_value_operation_validate(
-    const hrx_atomic_operation_t* operation) {
+    const hrx_resolved_atomic_operation_t* operation) {
   iree_hal_buffer_ref_t target_ref = {0};
   IREE_RETURN_IF_ERROR(
       iree_hal_streaming_value_operation_target_ref(operation, &target_ref));
@@ -198,7 +198,8 @@ iree_status_t iree_hal_streaming_value_operation_validate(
 
 static iree_status_t iree_hal_streaming_record_value_operations(
     const iree_hal_queue_family_t* queue_family,
-    iree_host_size_t operation_count, const hrx_atomic_operation_t* operations,
+    iree_host_size_t operation_count,
+    const hrx_resolved_atomic_operation_t* operations,
     iree_hal_command_buffer_t** out_command_buffer) {
   IREE_ASSERT_ARGUMENT(queue_family);
   IREE_ASSERT_ARGUMENT(out_command_buffer);
@@ -255,7 +256,7 @@ static iree_status_t iree_hal_streaming_validate_value_stream_locked(
 // by its owning context before this stream is flushed.
 static iree_status_t iree_hal_streaming_record_write_batch_locked(
     iree_hal_streaming_stream_t* stream, iree_host_size_t operation_count,
-    const hrx_atomic_operation_t* operations) {
+    const hrx_resolved_atomic_operation_t* operations) {
   IREE_RETURN_IF_ERROR(iree_hal_streaming_validate_value_stream_locked(stream));
   IREE_RETURN_IF_ERROR(iree_hal_streaming_stream_flush_locked(stream));
 
@@ -286,7 +287,7 @@ static iree_status_t iree_hal_streaming_record_write_batch_locked(
 
 static iree_status_t iree_hal_streaming_submit_value_operations_locked(
     iree_hal_streaming_stream_t* stream, iree_host_size_t operation_count,
-    const hrx_atomic_operation_t* operations,
+    const hrx_resolved_atomic_operation_t* operations,
     iree_hal_command_buffer_t* command_buffer) {
   uint64_t wait_value = 0;
   uint64_t signal_value = 0;
@@ -303,25 +304,25 @@ static iree_status_t iree_hal_streaming_submit_value_operations_locked(
   };
   iree_status_t status = iree_ok_status();
   if (operation_count == 1) {
-    const hrx_atomic_operation_t* operation = &operations[0];
+    const hrx_resolved_atomic_operation_t* operation = &operations[0];
     switch (operation->kind) {
-      case HRX_ATOMIC_OPERATION_WAIT:
+      case HRX_RESOLVED_ATOMIC_OPERATION_WAIT:
         status = iree_hal_queue_atomic_wait(
             submission.queue, wait_semaphores, submission.signals,
             operation->target_buffer, operation->target_offset,
             operation->params.wait, /*barriers=*/NULL);
         break;
-      case HRX_ATOMIC_OPERATION_STORE:
+      case HRX_RESOLVED_ATOMIC_OPERATION_STORE:
         status = iree_hal_queue_atomic_store(
             submission.queue, wait_semaphores, submission.signals,
             operation->target_buffer, operation->target_offset,
             operation->params.store, /*barriers=*/NULL);
         break;
-      case HRX_ATOMIC_OPERATION_UPDATE:
+      case HRX_RESOLVED_ATOMIC_OPERATION_RMW:
         status = iree_hal_queue_atomic_rmw(
             submission.queue, wait_semaphores, submission.signals,
             operation->target_buffer, operation->target_offset,
-            operation->params.update, /*barriers=*/NULL);
+            operation->params.rmw, /*barriers=*/NULL);
         break;
       default:
         IREE_ASSERT_UNREACHABLE("stream value operation must be valid");
@@ -343,7 +344,7 @@ static iree_status_t iree_hal_streaming_submit_value_operations_locked(
 
 iree_status_t iree_hal_streaming_queue_value_operations(
     iree_hal_streaming_stream_t* stream, iree_host_size_t operation_count,
-    const hrx_atomic_operation_t* operations) {
+    const hrx_resolved_atomic_operation_t* operations) {
   IREE_ASSERT_ARGUMENT(stream);
   if (IREE_UNLIKELY(operation_count == 0 || !operations)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -422,8 +423,8 @@ iree_status_t iree_hal_streaming_queue_value_operations(
 iree_status_t iree_hal_streaming_queue_wait_value(
     iree_hal_streaming_stream_t* stream, iree_hal_buffer_t* target_buffer,
     iree_device_size_t target_offset, iree_hal_atomic_wait_params_t params) {
-  const hrx_atomic_operation_t operation = {
-      .kind = HRX_ATOMIC_OPERATION_WAIT,
+  const hrx_resolved_atomic_operation_t operation = {
+      .kind = HRX_RESOLVED_ATOMIC_OPERATION_WAIT,
       .target_buffer = target_buffer,
       .target_offset = target_offset,
       .params.wait = params,
@@ -434,8 +435,8 @@ iree_status_t iree_hal_streaming_queue_wait_value(
 iree_status_t iree_hal_streaming_queue_store_value(
     iree_hal_streaming_stream_t* stream, iree_hal_buffer_t* target_buffer,
     iree_device_size_t target_offset, iree_hal_atomic_store_params_t params) {
-  const hrx_atomic_operation_t operation = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
+  const hrx_resolved_atomic_operation_t operation = {
+      .kind = HRX_RESOLVED_ATOMIC_OPERATION_STORE,
       .target_buffer = target_buffer,
       .target_offset = target_offset,
       .params.store = params,
@@ -446,11 +447,11 @@ iree_status_t iree_hal_streaming_queue_store_value(
 iree_status_t iree_hal_streaming_queue_update_value(
     iree_hal_streaming_stream_t* stream, iree_hal_buffer_t* target_buffer,
     iree_device_size_t target_offset, iree_hal_atomic_rmw_params_t params) {
-  const hrx_atomic_operation_t operation = {
-      .kind = HRX_ATOMIC_OPERATION_UPDATE,
+  const hrx_resolved_atomic_operation_t operation = {
+      .kind = HRX_RESOLVED_ATOMIC_OPERATION_RMW,
       .target_buffer = target_buffer,
       .target_offset = target_offset,
-      .params.update = params,
+      .params.rmw = params,
   };
   return iree_hal_streaming_queue_value_operations(stream, 1, &operation);
 }

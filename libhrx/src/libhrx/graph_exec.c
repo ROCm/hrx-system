@@ -13,6 +13,7 @@
 #include "hrx_internal.h"
 #include "iree/base/api.h"
 #include "iree/hal/utils/resource_set.h"
+#include "stream_lane.h"
 
 //===----------------------------------------------------------------------===//
 // Block types and structures
@@ -30,6 +31,87 @@ static inline hrx_graph_host_call_node_attrs_t* hrx_graph_block_host_call(
 //===----------------------------------------------------------------------===//
 // Instantiation
 //===----------------------------------------------------------------------===//
+
+static iree_status_t hrx_graph_recording_resolve_atomic_commands(
+    const iree_hal_queue_family_t* queue_family,
+    iree_arena_allocator_t* temporary_arena, hrx_graph_schedule_t* schedule,
+    hrx_graph_recording_t* recording) {
+  const iree_hal_queue_family_spec_t* family_spec =
+      iree_hal_queue_family_spec(queue_family);
+  hrx_stream_lane_family_t* lane_family =
+      hrx_stream_lane_family_lookup(recording->graph->device, queue_family);
+  if (!lane_family) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "recording queue family has no HRX policy");
+  }
+  if (recording->requires_independent_lane &&
+      !lane_family->supports_independent_wait) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "recording queue family cannot acquire an "
+                            "independent atomic-wait lane");
+  }
+
+  iree_status_t status = iree_ok_status();
+  for (uint32_t i = 0; i < schedule->node_count && iree_status_is_ok(status);
+       ++i) {
+    if ((schedule->flags[i] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) !=
+        HRX_GRAPH_ANALYSIS_NODE_RECORDABLE) {
+      continue;
+    }
+    const hrx_command_t* source = schedule->sources[i];
+    if (source->kind != HRX_COMMAND_ATOMIC_BATCH) {
+      continue;
+    }
+
+    const hrx_command_atomic_batch_semantic_t* semantic = (const void*)source;
+    iree_host_size_t operations_offset = 0;
+    iree_host_size_t operations_size = 0;
+    iree_host_size_t allocation_size = 0;
+    if (!iree_host_size_checked_align(
+            sizeof(hrx_command_atomic_batch_t),
+            iree_alignof(hrx_resolved_atomic_operation_t),
+            &operations_offset) ||
+        !iree_host_size_checked_mul(semantic->operation_count,
+                                    sizeof(hrx_resolved_atomic_operation_t),
+                                    &operations_size) ||
+        !iree_host_size_checked_add(operations_offset, operations_size,
+                                    &allocation_size)) {
+      status = iree_make_status(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          "resolved graph atomic batch exceeds addressable storage");
+      break;
+    }
+
+    hrx_command_atomic_batch_t* resolved = NULL;
+    status = iree_arena_allocate(temporary_arena, allocation_size,
+                                 (void**)&resolved);
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    *resolved = (hrx_command_atomic_batch_t){
+        .command.kind = HRX_COMMAND_ATOMIC_BATCH,
+        .operation_count = semantic->operation_count,
+        .operations = (hrx_resolved_atomic_operation_t*)((uint8_t*)resolved +
+                                                         operations_offset),
+        .source_stage = IREE_HAL_EXECUTION_STAGE_DISPATCH |
+                        IREE_HAL_EXECUTION_STAGE_TRANSFER |
+                        IREE_HAL_EXECUTION_STAGE_ATOMIC,
+        .target_stage = IREE_HAL_EXECUTION_STAGE_ATOMIC,
+    };
+    for (iree_host_size_t j = 0;
+         j < semantic->operation_count && iree_status_is_ok(status); ++j) {
+      status = hrx_atomic_operation_resolve_validated(
+          &semantic->operations[j], queue_family,
+          lane_family->queue_memory_scope, &family_spec->atomic_capabilities,
+          &family_spec->zero_compute_atomic_capabilities,
+          &resolved->operations[j]);
+    }
+    if (iree_status_is_ok(status)) {
+      schedule->sources[i] = resolved;
+    }
+  }
+  return status;
+}
 
 static iree_status_t hrx_graph_recording_compile_schedule(
     const iree_hal_queue_family_t* queue_family,
@@ -130,6 +212,10 @@ static iree_status_t hrx_graph_recording_compile(
   iree_status_t status =
       hrx_graph_schedule_nodes(graph->node_blocks, graph->node_count,
                                graph->additional_edges, &arena, &schedule);
+  if (iree_status_is_ok(status) && graph->has_atomic_batches) {
+    status = hrx_graph_recording_resolve_atomic_commands(queue_family, &arena,
+                                                         &schedule, recording);
+  }
   if (iree_status_is_ok(status)) {
     status = hrx_graph_recording_compile_schedule(queue_family, &schedule,
                                                   recording);
@@ -159,6 +245,7 @@ static iree_status_t hrx_graph_recording_initialize(
   iree_arena_initialize(&graph->device->block_pool,
                         &out_recording->arena_allocator);
   out_recording->required_queue_features = graph->required_queue_features;
+  out_recording->requires_independent_lane = graph->requires_independent_lane;
   if (!iree_all_bits_set(
           iree_hal_queue_family_spec(queue_family)->supported_queue_features,
           out_recording->required_queue_features)) {
@@ -288,17 +375,31 @@ static iree_hal_semaphore_t* hrx_graph_exec_record_launch(
   return previous_semaphore;
 }
 
-// Makes a partially accepted launch terminal. No failed completion point is
-// interpreted as proof that the accepted prefix retired.
-static void hrx_graph_exec_fail_launch(
-    hrx_graph_exec_t exec, hrx_stream_t stream,
-    const hrx_stream_submission_t* submission, const iree_status_t status) {
+static void hrx_graph_exec_fail_recording(hrx_graph_exec_t exec,
+                                          const iree_status_t status) {
   exec->terminal_status = iree_status_clone(status);
   for (uint32_t i = 0; i < exec->recording.blocks.semaphore_count; ++i) {
     iree_hal_semaphore_fail(exec->recording.blocks.semaphores[i],
                             iree_status_clone(status));
   }
+}
+
+// Makes a partially accepted launch terminal. No failed completion point is
+// interpreted as proof that the accepted prefix retired.
+static void hrx_graph_exec_fail_launch(
+    hrx_graph_exec_t exec, hrx_stream_t stream,
+    const hrx_stream_submission_t* submission, const iree_status_t status) {
+  hrx_graph_exec_fail_recording(exec, status);
   hrx_stream_submission_fail(stream, submission, status);
+}
+
+// Makes an accepted launch terminal when publishing its exact queue fails.
+// The canonical point and executable generation remain owned by that launch.
+static void hrx_graph_exec_fail_after_publish(
+    hrx_graph_exec_t exec, hrx_stream_t stream,
+    const hrx_stream_submission_t* submission, const iree_status_t status) {
+  hrx_graph_exec_fail_recording(exec, status);
+  hrx_stream_submission_fail_after_publish(stream, submission, status);
 }
 
 // An empty replacement has no payload, but a different stream must still join
@@ -328,7 +429,7 @@ static iree_status_t hrx_graph_exec_launch_empty(
   const iree_hal_barrier_list_t empty_list = {0};
   const iree_hal_queue_barriers_t barriers = {&empty_list, &empty_list};
   iree_status_t status =
-      iree_hal_queue_barrier(stream->hal_queue, waits, signals, &barriers,
+      iree_hal_queue_barrier(submission.queue, waits, signals, &barriers,
                              IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
   if (iree_status_is_ok(status)) {
     hrx_stream_submission_publish(stream, &submission);
@@ -338,6 +439,18 @@ static iree_status_t hrx_graph_exec_launch_empty(
     hrx_stream_submission_reject(stream, &submission);
   }
   return status;
+}
+
+static void hrx_graph_exec_cancel_lane(hrx_stream_lane_t* lane,
+                                       bool attaches_lane) {
+  if (!lane) {
+    return;
+  }
+  if (attaches_lane) {
+    hrx_stream_lane_cancel_reservation_locked(lane);
+  } else {
+    hrx_stream_lane_unlock(lane);
+  }
 }
 
 hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
@@ -351,12 +464,6 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
   }
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Flush pending stream work before graph launch.
-  hrx_status_t flush_status = hrx_stream_flush(stream);
-  if (!hrx_status_is_ok(flush_status)) {
-    HRX_RETURN_AND_END_ZONE(z0, flush_status);
-  }
-
   // Reservations describe submitted work, not completed payloads. Each edge
   // has one producer per launch; the previous launch must finish before any
   // producer can publish the next generation and satisfy an earlier reader.
@@ -367,12 +474,56 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
     status = hrx_queue_validate_features(stream->queue,
                                          recording->required_queue_features);
   }
+  if (iree_status_is_ok(status) &&
+      !iree_status_is_ok(stream->terminal_status)) {
+    status = iree_status_clone(stream->terminal_status);
+  }
+  const bool has_blocks = recording->blocks.count != 0;
+  if (iree_status_is_ok(status) && has_blocks &&
+      IREE_UNLIKELY(exec->launch_generation >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
+    status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "graph launch generation exhausted");
+  }
+
+  const bool needs_empty_join =
+      !has_blocks && exec->last_launch_semaphore &&
+      exec->last_launch_semaphore != stream->semaphore->hal_semaphore;
+  const uint64_t transition_count =
+      (stream->pending_cb || stream->pending_full_barrier ? 1 : 0) +
+      (has_blocks || needs_empty_join ? 1 : 0);
+  if (iree_status_is_ok(status) &&
+      transition_count > IREE_HAL_SEMAPHORE_MAX_VALUE - stream->timepoint) {
+    status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "stream timeline value exhausted");
+  }
   if (!iree_status_is_ok(status)) {
     iree_slim_mutex_unlock(&exec->launch_mutex);
     IREE_TRACE_ZONE_END(z0);
     return hrx_status_from_iree(status);
   }
-  if (recording->blocks.count == 0) {
+
+  // A graph containing a wait reserves its independent exact lane before any
+  // pending recording is submitted. An attached lane carries pending work;
+  // a new reservation leaves earlier pending work on the primary queue.
+  hrx_stream_lane_t* lane = NULL;
+  bool attaches_lane = false;
+  if (has_blocks && recording->requires_independent_lane) {
+    status = hrx_stream_lane_lock_for_wait(stream, &lane, &attaches_lane);
+  }
+  if (iree_status_is_ok(status) &&
+      (stream->pending_cb || stream->pending_full_barrier)) {
+    status = lane && !attaches_lane
+                 ? hrx_stream_flush_pending_with_locked_lane(stream, lane)
+                 : hrx_status_to_iree(hrx_stream_flush(stream));
+  }
+  if (!iree_status_is_ok(status)) {
+    hrx_graph_exec_cancel_lane(lane, attaches_lane);
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    IREE_TRACE_ZONE_END(z0);
+    return hrx_status_from_iree(status);
+  }
+
+  if (!has_blocks) {
     iree_hal_semaphore_t* previous_semaphore = NULL;
     status = hrx_graph_exec_launch_empty(exec, stream, &previous_semaphore);
     iree_slim_mutex_unlock(&exec->launch_mutex);
@@ -380,19 +531,16 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
     IREE_TRACE_ZONE_END(z0);
     return hrx_status_from_iree(status);
   }
+
   hrx_stream_submission_t submission;
-  status = hrx_stream_submission_prepare(stream, &submission);
+  status = lane ? hrx_stream_submission_prepare_with_locked_lane(
+                      stream, lane, attaches_lane, &submission)
+                : hrx_stream_submission_prepare(stream, &submission);
   if (!iree_status_is_ok(status)) {
+    hrx_graph_exec_cancel_lane(lane, attaches_lane);
     iree_slim_mutex_unlock(&exec->launch_mutex);
     IREE_TRACE_ZONE_END(z0);
     return hrx_status_from_iree(status);
-  }
-  if (IREE_UNLIKELY(exec->launch_generation >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
-    hrx_stream_submission_reject(stream, &submission);
-    iree_slim_mutex_unlock(&exec->launch_mutex);
-    IREE_TRACE_ZONE_END(z0);
-    return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
-                           "graph launch generation exhausted");
   }
   const uint64_t generation = exec->launch_generation + 1;
 
@@ -426,7 +574,7 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
   uint32_t block_index = 0;
   status = iree_ok_status();
   while (iree_status_is_ok(status) && block_index < recording->blocks.count) {
-    status = hrx_graph_blocks_submit(&recording->blocks, stream->hal_queue,
+    status = hrx_graph_blocks_submit(&recording->blocks, submission.queue,
                                      values, entry_waits, exit_signals,
                                      &barriers, &block_index);
     if (!iree_status_is_ok(status) || block_index == recording->blocks.count) {
@@ -448,7 +596,7 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
         (uint64_t)(uintptr_t)host_call->user_data,
     };
     status = iree_hal_queue_host_call(
-        stream->hal_queue, wait_semaphores, signal_semaphores,
+        submission.queue, wait_semaphores, signal_semaphores,
         iree_hal_make_host_call(hrx_graph_host_callback, NULL), call_args,
         IREE_HAL_HOST_CALL_FLAG_NONE);
     if (iree_status_is_ok(status)) {
@@ -459,9 +607,24 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
   iree_hal_semaphore_t* previous_semaphore = NULL;
   if (iree_status_is_ok(status)) {
     exec->launch_generation = generation;
-    hrx_stream_submission_publish(stream, &submission);
+    if (recording->requires_independent_lane) {
+      hrx_stream_submission_publish_keep_lane_locked(stream, &submission);
+    } else {
+      hrx_stream_submission_publish(stream, &submission);
+    }
     previous_semaphore = hrx_graph_exec_record_launch(exec, submission.timeline,
                                                       submission.signal_value);
+    if (recording->requires_independent_lane) {
+      // A wait-bearing graph must make its accepted exact lane promptly
+      // visible; otherwise the lane can remain locally batched behind the
+      // producer it was acquired to avoid blocking.
+      status = iree_hal_queue_flush(submission.queue);
+      if (iree_status_is_ok(status)) {
+        hrx_stream_lane_unlock(submission.lane);
+      } else {
+        hrx_graph_exec_fail_after_publish(exec, stream, &submission, status);
+      }
+    }
   } else if (block_index > 0) {
     exec->launch_generation = generation;
     hrx_graph_exec_fail_launch(exec, stream, &submission, status);

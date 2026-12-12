@@ -987,6 +987,10 @@ def package_core(args: argparse.Namespace) -> None:
     require_path(public_install_dir / "bin" / "hrx-info.exe", "public hrx-info.exe")
     require_path(public_install_dir / "lib" / "hrx.lib", "public hrx.lib")
     require_path(
+        public_install_dir / "include" / "hrx" / "hrx_atomic.h",
+        "public HRX atomic header",
+    )
+    require_path(
         public_install_dir / "include" / "hrx" / "hrx_runtime.h",
         "public HRX C runtime header",
     )

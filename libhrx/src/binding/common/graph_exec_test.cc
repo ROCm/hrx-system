@@ -1288,8 +1288,8 @@ TEST_F(GraphExecTest, BatchMemoryNodePreservesResolvedWriteSemantics) {
       .width = IREE_HAL_ATOMIC_WIDTH_64,
       .reserved = {},
   };
-  hrx_atomic_operation_t operation = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
+  hrx_resolved_atomic_operation_t operation = {
+      .kind = HRX_RESOLVED_ATOMIC_OPERATION_STORE,
       .target_buffer = target.buffer,
       .target_offset = target.offset,
   };

@@ -62,7 +62,7 @@ static hrx_status_t hrx_stream_transfer(
   const iree_hal_semaphore_list_t signal_semaphores =
       hrx_stream_submission_signals(&submission);
   iree_status = iree_hal_queue_transfer(
-      stream->hal_queue, wait_semaphores, signal_semaphores,
+      submission.queue, wait_semaphores, signal_semaphores,
       /*operation_count=*/1, operation, /*barriers=*/NULL);
   if (iree_status_is_ok(iree_status)) {
     hrx_stream_submission_publish(stream, &submission);

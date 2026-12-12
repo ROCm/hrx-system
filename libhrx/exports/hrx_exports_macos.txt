@@ -35,6 +35,8 @@ _hrx_queue_release
 _hrx_queue_get_device
 _hrx_queue_get_family_ordinal
 _hrx_queue_query_params
+_hrx_queue_query_atomic_capabilities
+_hrx_queue_query_zero_compute_atomic_capabilities
 _hrx_device_get_type
 _hrx_device_retain
 _hrx_device_release
@@ -81,6 +83,7 @@ _hrx_queue_copy_linear
 _hrx_queue_barrier
 _hrx_queue_dispatch
 _hrx_stream_dispatch
+_hrx_stream_atomic_batch
 _hrx_queue_host_call
 _hrx_stream_barrier
 _hrx_stream_flush_with_barrier
@@ -139,6 +142,7 @@ _hrx_graph_add_kernel_node
 _hrx_graph_add_copy_buffer_node
 _hrx_graph_add_fill_buffer_node
 _hrx_graph_add_host_call_node
+_hrx_graph_add_atomic_batch_node
 _hrx_graph_add_dependencies
 _hrx_graph_size
 _hrx_graph_get_nodes

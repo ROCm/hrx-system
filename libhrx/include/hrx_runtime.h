@@ -14,17 +14,13 @@ extern "C" {
 // Opaque handle types
 //===----------------------------------------------------------------------===//
 
-typedef struct hrx_queue_s* hrx_queue_t;
 typedef struct hrx_semaphore_s* hrx_semaphore_t;
-typedef struct hrx_stream_s* hrx_stream_t;
 typedef struct hrx_fence_s* hrx_fence_t;
 typedef struct hrx_buffer_view_s* hrx_buffer_view_t;
 typedef const struct hrx_executable_target_s* hrx_executable_target_t;
 typedef struct hrx_executable_s* hrx_executable_t;
 typedef struct hrx_event_s* hrx_event_t;
-typedef struct hrx_graph_s* hrx_graph_t;
 typedef struct hrx_graph_exec_s* hrx_graph_exec_t;
-typedef struct hrx_graph_node_s* hrx_graph_node_t;
 
 //===----------------------------------------------------------------------===//
 // Dispatch flags
@@ -435,9 +431,10 @@ HRX_API hrx_status_t hrx_slab_pool_signal_releases(hrx_mem_pool_t source_pool,
 // publish the stream-owned timeline.
 //===----------------------------------------------------------------------===//
 
-// Retains |queue| and its parent device for the stream's lifetime. No native
-// queue is acquired. Operations use this exact queue and must be supported by
-// its family; no other execution or transfer queue is selected implicitly.
+// Retains |queue| and its parent device for the stream's lifetime. Creation
+// acquires no native queue. Operations use this exact primary unless an atomic
+// wait lazily attaches an exact-matching independent lane; every later stream
+// operation stays on that lane until its canonical tail is observed complete.
 HRX_API hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
                                        hrx_stream_t* out_stream);
 
@@ -1057,6 +1054,7 @@ typedef enum hrx_graph_node_type_t {
   HRX_GRAPH_NODE_MEMSET = 3,
   HRX_GRAPH_NODE_HOST_CALL = 4,
   HRX_GRAPH_NODE_GRAPH = 5,
+  HRX_GRAPH_NODE_ATOMIC_BATCH = 6,
 } hrx_graph_node_type_t;
 
 typedef struct hrx_graph_kernel_node_attrs_t {
@@ -1156,8 +1154,10 @@ HRX_API void hrx_graph_exec_release(hrx_graph_exec_t exec);
 // Enqueues the graph after prior work on |stream|. Stream completion includes
 // every graph workstream. Replays of the same executable are ordered, including
 // launches on different streams; distinct executables may run concurrently.
-// Every block uses the stream's exact queue. A stream from a different family
-// is rejected before flushing pending work or submitting any graph block.
+// Every block uses the stream's exact queue selected for its current canonical
+// epoch, including an attached independent atomic-wait lane. A stream from a
+// different family is rejected before flushing pending work or submitting any
+// graph block.
 // Calls targeting one stream require external serialization. Failure submitting
 // graph blocks permanently fails the internal and stream timelines; neither may
 // be reused. Failure does not establish device retirement.

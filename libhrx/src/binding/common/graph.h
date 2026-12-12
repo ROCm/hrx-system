@@ -682,14 +682,16 @@ iree_status_t iree_hal_streaming_graph_add_batch_mem_op_node(
     iree_hal_streaming_graph_node_t** dependencies,
     iree_host_size_t dependency_count, const void* params,
     iree_host_size_t params_size, const void* param_array,
-    iree_host_size_t param_array_size, const hrx_atomic_operation_t* operations,
+    iree_host_size_t param_array_size,
+    const hrx_resolved_atomic_operation_t* operations,
     const hrx_buffer_t* owners, iree_host_size_t operation_count,
     iree_hal_streaming_graph_node_t** out_node);
 
 iree_status_t iree_hal_streaming_graph_set_batch_mem_op_node_params(
     iree_hal_streaming_graph_node_t* node, const void* params,
     iree_host_size_t params_size, const void* param_array,
-    iree_host_size_t param_array_size, const hrx_atomic_operation_t* operations,
+    iree_host_size_t param_array_size,
+    const hrx_resolved_atomic_operation_t* operations,
     const hrx_buffer_t* owners, iree_host_size_t operation_count);
 
 // Removes an ordinary operation and its helpers. Allocation and free nodes

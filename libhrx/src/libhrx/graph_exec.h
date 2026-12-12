@@ -31,6 +31,8 @@ typedef struct hrx_graph_recording_t {
   iree_hal_resource_set_t* resource_set;
   // Exact queue features required before submitting any compiled block.
   iree_hal_queue_feature_flags_t required_queue_features;
+  // True when launch must reserve and retain an exact independent queue.
+  bool requires_independent_lane;
 } hrx_graph_recording_t;
 
 typedef struct hrx_graph_exec_s {

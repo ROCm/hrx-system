@@ -1,8 +1,8 @@
 // Copyright 2026 The HRX Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Each stream batches operations on one queue and publishes a timeline point
-// when that queue accepts the batch.
+// Each stream batches operations on one selected exact queue per active epoch
+// and publishes a timeline point when that queue accepts the batch.
 
 #include "stream.h"
 
@@ -12,6 +12,7 @@
 #include "command_recording.h"
 #include "executable.h"
 #include "hrx_internal.h"
+#include "stream_lane.h"
 #include "timeline_semaphore.h"
 #include "transfer.h"
 
@@ -31,12 +32,12 @@ static_assert(offsetof(hrx_stream_storage_t, semaphore) == 0,
 // Acquire the preceding stream point before the device sequence and release
 // its writes before signaling the next point. Both submission paths use the
 // same descriptors.
-static const iree_hal_barrier_t hrx_stream_acquire_from_system = {
+const iree_hal_barrier_t hrx_stream_acquire_from_system = {
     .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
     .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
     .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
 };
-static const iree_hal_barrier_t hrx_stream_release_to_system = {
+const iree_hal_barrier_t hrx_stream_release_to_system = {
     .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
     .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
 };
@@ -120,8 +121,9 @@ static void hrx_stream_finish_command(hrx_stream_t stream,
   }
 }
 
-iree_status_t hrx_stream_submission_prepare(
-    hrx_stream_t stream, hrx_stream_submission_t* out_submission) {
+static iree_status_t hrx_stream_submission_prepare_locked(
+    hrx_stream_t stream, hrx_stream_lane_t* lane, bool attaches_lane,
+    hrx_stream_submission_t* out_submission) {
   if (!iree_status_is_ok(stream->terminal_status)) {
     return iree_status_clone(stream->terminal_status);
   }
@@ -129,31 +131,109 @@ iree_status_t hrx_stream_submission_prepare(
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "stream timeline value exhausted");
   }
+  out_submission->queue =
+      lane ? hrx_stream_lane_queue_locked(lane) : stream->hal_queue;
   out_submission->timeline = stream->semaphore->hal_semaphore;
   out_submission->predecessor_value = stream->timepoint;
   out_submission->signal_value = stream->timepoint + 1;
+  out_submission->lane = lane;
+  out_submission->attaches_lane = attaches_lane;
   return iree_ok_status();
+}
+
+iree_status_t hrx_stream_submission_prepare(
+    hrx_stream_t stream, hrx_stream_submission_t* out_submission) {
+  hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream);
+  iree_status_t status = hrx_stream_submission_prepare_locked(
+      stream, lane, /*attaches_lane=*/false, out_submission);
+  if (!iree_status_is_ok(status) && lane) {
+    hrx_stream_lane_unlock(lane);
+  }
+  return status;
+}
+
+iree_status_t hrx_stream_submission_prepare_with_locked_lane(
+    hrx_stream_t stream, hrx_stream_lane_t* lane, bool attaches_lane,
+    hrx_stream_submission_t* out_submission) {
+  return hrx_stream_submission_prepare_locked(stream, lane, attaches_lane,
+                                              out_submission);
+}
+
+static void hrx_stream_submission_publish_locked(
+    hrx_stream_t stream, const hrx_stream_submission_t* submission) {
+  if (submission->attaches_lane) {
+    hrx_stream_lane_attach_locked(stream, submission->lane);
+  }
+  stream->timepoint = submission->signal_value;
+  if (submission->lane) {
+    hrx_stream_lane_publish_locked(submission->lane, submission->signal_value);
+  }
+}
+
+void hrx_stream_submission_publish_keep_lane_locked(
+    hrx_stream_t stream, const hrx_stream_submission_t* submission) {
+  hrx_stream_submission_publish_locked(stream, submission);
 }
 
 void hrx_stream_submission_publish(hrx_stream_t stream,
                                    const hrx_stream_submission_t* submission) {
-  stream->timepoint = submission->signal_value;
+  hrx_stream_submission_publish_locked(stream, submission);
+  if (submission->lane) {
+    hrx_stream_lane_unlock(submission->lane);
+  }
 }
 
 void hrx_stream_submission_reject(hrx_stream_t stream,
                                   const hrx_stream_submission_t* submission) {
   (void)stream;
-  (void)submission;
+  if (!submission->lane) {
+    return;
+  }
+  if (submission->attaches_lane) {
+    hrx_stream_lane_cancel_reservation_locked(submission->lane);
+  } else {
+    hrx_stream_lane_unlock(submission->lane);
+  }
+}
+
+void hrx_stream_submission_fail_after_publish(
+    hrx_stream_t stream, const hrx_stream_submission_t* submission,
+    const iree_status_t status) {
+  if (iree_status_is_ok(stream->terminal_status)) {
+    stream->terminal_status = iree_status_clone(status);
+  }
+  iree_hal_semaphore_fail(submission->timeline, iree_status_clone(status));
+  if (submission->lane) {
+    hrx_stream_lane_fail_locked(stream, submission->lane);
+  }
 }
 
 void hrx_stream_submission_fail(hrx_stream_t stream,
                                 const hrx_stream_submission_t* submission,
                                 const iree_status_t status) {
-  hrx_stream_submission_publish(stream, submission);
-  if (iree_status_is_ok(stream->terminal_status)) {
-    stream->terminal_status = iree_status_clone(status);
+  hrx_stream_submission_publish_locked(stream, submission);
+  hrx_stream_submission_fail_after_publish(stream, submission, status);
+}
+
+void hrx_stream_observe_wait_result(hrx_stream_t stream,
+                                    const iree_status_t status) {
+  if (iree_status_is_ok(status)) {
+    hrx_stream_lane_offer_completed(stream);
+    return;
   }
-  iree_hal_semaphore_fail(submission->timeline, iree_status_clone(status));
+
+  // A host wait can fail for policy or backend reasons while the canonical
+  // semaphore remains healthy. Query only on this cold path to distinguish a
+  // terminal timeline from an incomplete observation.
+  uint64_t current = 0;
+  iree_status_t query_status =
+      iree_hal_semaphore_query(stream->semaphore->hal_semaphore, &current);
+  if (!iree_status_is_ok(query_status)) {
+    hrx_stream_lane_destroy_on_failed_observation(stream, query_status);
+    iree_status_free(query_status);
+  } else if (current >= stream->timepoint) {
+    hrx_stream_lane_offer_completed(stream);
+  }
 }
 
 hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
@@ -179,8 +259,12 @@ hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
   s->queue = queue;
   hrx_queue_retain(queue);
   s->hal_queue = queue->hal_queue;
+  s->lane = IREE_ATOMIC_VAR_INIT(0);
+  // Atomic calls use standalone direct operations or command buffers so their
+  // complete batch can be prepared before mutating the pending recording.
   s->command_categories =
-      hrx_queue_family_command_categories(iree_hal_queue_family(s->hal_queue));
+      hrx_queue_family_command_categories(iree_hal_queue_family(s->hal_queue)) &
+      (IREE_HAL_COMMAND_CATEGORY_DISPATCH | IREE_HAL_COMMAND_CATEGORY_TRANSFER);
   s->flags = flags;
 
   // Create the stream's timeline semaphore.
@@ -219,6 +303,11 @@ void hrx_stream_release(hrx_stream_t stream) {
                                        stream->semaphore, stream->timepoint,
                                        UINT64_MAX, HRX_WAIT_FLAG_NONE)));
     }
+    if (iree_status_is_ok(status)) {
+      hrx_stream_lane_offer_completed(stream);
+    } else {
+      hrx_stream_lane_destroy_on_failed_observation(stream, status);
+    }
     hrx_device_report_failure(stream->queue->device, status);
     iree_status_free(stream->terminal_status);
     hrx_queue_release(stream->queue);
@@ -233,8 +322,9 @@ hrx_queue_t hrx_stream_get_queue(hrx_stream_t stream) {
 }
 
 static iree_status_t hrx_stream_submit_recording(
-    hrx_stream_t stream, iree_hal_semaphore_list_t waits,
-    iree_hal_semaphore_list_t signals, const iree_hal_barrier_t* terminal) {
+    hrx_stream_t stream, iree_hal_queue_t* queue,
+    iree_hal_semaphore_list_t waits, iree_hal_semaphore_list_t signals,
+    const iree_hal_barrier_t* terminal) {
   iree_hal_command_buffer_t* command_buffer = stream->pending_cb;
   if (terminal) {
     // An invalid terminal descriptor leaves the earlier batch available.
@@ -249,8 +339,7 @@ static iree_status_t hrx_stream_submit_recording(
     status = iree_hal_command_buffer_end(command_buffer);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_hal_queue_execute(stream->hal_queue, waits, signals,
-                                    command_buffer,
+    status = iree_hal_queue_execute(queue, waits, signals, command_buffer,
                                     iree_hal_buffer_binding_table_empty(),
                                     IREE_HAL_QUEUE_EXECUTE_FLAG_NONE);
   }
@@ -259,8 +348,9 @@ static iree_status_t hrx_stream_submit_recording(
 }
 
 static iree_status_t hrx_stream_submit_barrier(
-    hrx_stream_t stream, iree_hal_semaphore_list_t waits,
-    iree_hal_semaphore_list_t signals, const iree_hal_barrier_t* terminal) {
+    hrx_stream_t stream, iree_hal_queue_t* queue,
+    iree_hal_semaphore_list_t waits, iree_hal_semaphore_list_t signals,
+    const iree_hal_barrier_t* terminal) {
   iree_hal_barrier_t entry[3];
   entry[0] = hrx_stream_acquire_from_system;
   iree_host_size_t count = 1;
@@ -275,9 +365,8 @@ static iree_status_t hrx_stream_submit_barrier(
       .count = 1, .values = &hrx_stream_release_to_system};
   const iree_hal_queue_barriers_t barriers = {.before = &before,
                                               .after = &after};
-  iree_status_t status =
-      iree_hal_queue_barrier(stream->hal_queue, waits, signals, &barriers,
-                             IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
+  iree_status_t status = iree_hal_queue_barrier(
+      queue, waits, signals, &barriers, IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
   // A rejected terminal descriptor has not consumed the preceding full barrier.
   if (iree_status_is_ok(status) || !terminal) {
     stream->pending_full_barrier = false;
@@ -300,13 +389,41 @@ static iree_status_t hrx_stream_flush_pending(
   const iree_hal_semaphore_list_t signals =
       hrx_stream_submission_signals(&submission);
   iree_status_t status =
-      stream->pending_cb
-          ? hrx_stream_submit_recording(stream, waits, signals, terminal)
-          : hrx_stream_submit_barrier(stream, waits, signals, terminal);
+      stream->pending_cb ? hrx_stream_submit_recording(stream, submission.queue,
+                                                       waits, signals, terminal)
+                         : hrx_stream_submit_barrier(stream, submission.queue,
+                                                     waits, signals, terminal);
   if (iree_status_is_ok(status)) {
     hrx_stream_submission_publish(stream, &submission);
   } else {
     hrx_stream_submission_reject(stream, &submission);
+  }
+  return status;
+}
+
+iree_status_t hrx_stream_flush_pending_with_locked_lane(
+    hrx_stream_t stream, hrx_stream_lane_t* lane) {
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return iree_status_clone(stream->terminal_status);
+  }
+  if (!stream->pending_cb && !stream->pending_full_barrier) {
+    return iree_ok_status();
+  }
+  hrx_stream_submission_t submission;
+  IREE_RETURN_IF_ERROR(hrx_stream_submission_prepare_with_locked_lane(
+      stream, lane, /*attaches_lane=*/false, &submission));
+  const iree_hal_semaphore_list_t waits =
+      hrx_stream_submission_waits(&submission);
+  const iree_hal_semaphore_list_t signals =
+      hrx_stream_submission_signals(&submission);
+  iree_status_t status =
+      stream->pending_cb
+          ? hrx_stream_submit_recording(stream, submission.queue, waits,
+                                        signals, /*terminal=*/NULL)
+          : hrx_stream_submit_barrier(stream, submission.queue, waits, signals,
+                                      /*terminal=*/NULL);
+  if (iree_status_is_ok(status)) {
+    hrx_stream_submission_publish_keep_lane_locked(stream, &submission);
   }
   return status;
 }
@@ -360,6 +477,7 @@ hrx_status_t hrx_stream_wait(hrx_stream_t stream, hrx_wait_flags_t flags) {
     status = hrx_status_to_iree(hrx_semaphore_wait(
         stream->semaphore, stream->timepoint, UINT64_MAX, flags));
   }
+  hrx_stream_observe_wait_result(stream, status);
   status = iree_status_join(status,
                             hrx_runtime_profile_flush(stream->queue->device));
   HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
@@ -375,11 +493,16 @@ hrx_status_t hrx_stream_query(hrx_stream_t stream, bool* complete) {
     return hrx_ok_status();
   }
   uint64_t current = 0;
-  hrx_status_t status = hrx_semaphore_query(stream->semaphore, &current);
-  if (!hrx_status_is_ok(status)) {
-    return status;
+  iree_status_t status =
+      iree_hal_semaphore_query(stream->semaphore->hal_semaphore, &current);
+  if (!iree_status_is_ok(status)) {
+    hrx_stream_lane_destroy_on_failed_observation(stream, status);
+    return hrx_status_from_iree(status);
   }
   *complete = (current >= stream->timepoint);
+  if (*complete) {
+    hrx_stream_lane_offer_completed(stream);
+  }
   return hrx_ok_status();
 }
 
@@ -460,7 +583,7 @@ hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
   };
 
   iree_status_t iree_status = iree_hal_queue_barrier(
-      stream->hal_queue, wait_list, signal_list, /*barriers=*/NULL,
+      submission.queue, wait_list, signal_list, /*barriers=*/NULL,
       IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
   if (!iree_status_is_ok(iree_status)) {
     hrx_stream_submission_reject(stream, &submission);

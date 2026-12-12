@@ -4,13 +4,13 @@
 #ifndef HRX_MEMORY_H_
 #define HRX_MEMORY_H_
 
+#include "hrx_atomic.h"
 #include "hrx_device.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct hrx_buffer_s* hrx_buffer_t;
 typedef struct hrx_mem_pool_s* hrx_mem_pool_t;
 
 // Memory type bitfield. Values match iree_hal_memory_type_t.
@@ -168,26 +168,6 @@ typedef uint32_t hrx_host_memory_properties_t;
 #define HRX_HOST_MEMORY_PROPERTY_READ_UNCACHED (1u << 1)
 #define HRX_HOST_MEMORY_PROPERTY_WRITE_BACK (1u << 2)
 #define HRX_HOST_MEMORY_PROPERTY_WRITE_COMBINED (1u << 3)
-
-typedef uint32_t hrx_atomic_operation_flags_t;
-#define HRX_ATOMIC_OPERATION_FLAG_WAIT (1u << 0)
-#define HRX_ATOMIC_OPERATION_FLAG_STORE (1u << 1)
-#define HRX_ATOMIC_OPERATION_FLAG_RMW_ADD (1u << 2)
-#define HRX_ATOMIC_OPERATION_FLAG_RMW_SUBTRACT (1u << 3)
-#define HRX_ATOMIC_OPERATION_FLAG_RMW_AND (1u << 4)
-#define HRX_ATOMIC_OPERATION_FLAG_RMW_OR (1u << 5)
-#define HRX_ATOMIC_OPERATION_FLAG_RMW_XOR (1u << 6)
-
-typedef struct hrx_atomic_operation_capabilities_t {
-  // Operations on 32-bit values in the device coherence domain.
-  hrx_atomic_operation_flags_t device_scope_32;
-  // Operations on 64-bit values in the device coherence domain.
-  hrx_atomic_operation_flags_t device_scope_64;
-  // Operations on 32-bit values in the system coherence domain.
-  hrx_atomic_operation_flags_t system_scope_32;
-  // Operations on 64-bit values in the system coherence domain.
-  hrx_atomic_operation_flags_t system_scope_64;
-} hrx_atomic_operation_capabilities_t;
 
 typedef uint32_t hrx_pool_access_requirements_t;
 #define HRX_POOL_ACCESS_REQUIRE_COHERENT_WITH_HOST (1u << 0)

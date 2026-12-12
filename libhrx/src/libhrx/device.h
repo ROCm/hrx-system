@@ -31,6 +31,8 @@ typedef struct hrx_device_s {
   iree_hal_device_t* hal_device;
   // Device-owned HRX handles in family-major provisioned queue order.
   struct hrx_queue_s* queues;
+  // Device-owned independent-lane policy indexed by queue family ordinal.
+  struct hrx_stream_lane_family_s* stream_lane_families;
   // Borrowed provisioned queue for device-scoped compatibility operations.
   iree_hal_queue_t* dispatch_queue;
   // Borrowed native topology owner, retained once by |group|.

@@ -385,8 +385,8 @@ TEST_F(CommandRecordingTest,
       .pattern_size = 4,
       .target = iree_hal_make_buffer_ref(target_.get()->hal_buffer, 0, 4),
   };
-  hrx_atomic_operation_t operation = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
+  hrx_resolved_atomic_operation_t operation = {
+      .kind = HRX_RESOLVED_ATOMIC_OPERATION_STORE,
       .target_buffer = target_.get()->hal_buffer,
   };
   operation.params.store = {.value = 1, .width = IREE_HAL_ATOMIC_WIDTH_32};
