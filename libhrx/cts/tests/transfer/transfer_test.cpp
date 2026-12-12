@@ -38,15 +38,9 @@ struct StreamTransferResources {
 
 TEST_CASE_METHOD(HrxTestFixture, "synchronous_h2d_linear basic",
                  "[transfer][h2d]") {
-  hrx_allocator_t alloc = hrx().device_allocator(device_);
-
-  hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_DEVICE_VISIBLE,
-      .usage = HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SCOPED,
-  };
-
   hrx_buffer_t buf = nullptr;
-  REQUIRE_OK(hrx().allocator_allocate_buffer(alloc, params, 256, &buf));
+  REQUIRE_OK(
+      hrx().mem_pool_allocate_buffer(host_visible_source(), {256, 0}, &buf));
 
   uint8_t src[256];
   memset(src, 0x42, sizeof(src));
@@ -64,15 +58,9 @@ TEST_CASE_METHOD(HrxTestFixture, "synchronous_h2d_linear basic",
 
 TEST_CASE_METHOD(HrxTestFixture, "synchronous_d2h_linear basic",
                  "[transfer][d2h]") {
-  hrx_allocator_t alloc = hrx().device_allocator(device_);
-
-  hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_DEVICE_VISIBLE,
-      .usage = HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SCOPED,
-  };
-
   hrx_buffer_t buf = nullptr;
-  REQUIRE_OK(hrx().allocator_allocate_buffer(alloc, params, 256, &buf));
+  REQUIRE_OK(
+      hrx().mem_pool_allocate_buffer(host_visible_source(), {256, 0}, &buf));
 
   // Write via map.
   void* mapped = nullptr;
@@ -93,15 +81,9 @@ TEST_CASE_METHOD(HrxTestFixture, "synchronous_d2h_linear basic",
 
 TEST_CASE_METHOD(HrxTestFixture, "synchronous h2d then d2h roundtrip",
                  "[transfer][roundtrip]") {
-  hrx_allocator_t alloc = hrx().device_allocator(device_);
-
-  hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_DEVICE_VISIBLE,
-      .usage = HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SCOPED,
-  };
-
   hrx_buffer_t buf = nullptr;
-  REQUIRE_OK(hrx().allocator_allocate_buffer(alloc, params, 1024, &buf));
+  REQUIRE_OK(
+      hrx().mem_pool_allocate_buffer(host_visible_source(), {1024, 0}, &buf));
 
   // Write pattern.
   uint32_t pattern[256];
@@ -157,15 +139,9 @@ TEST_CASE_METHOD(HrxTestFixture,
 
 TEST_CASE_METHOD(HrxTestFixture, "synchronous_h2d_linear out of range fails",
                  "[transfer][error]") {
-  hrx_allocator_t alloc = hrx().device_allocator(device_);
-
-  hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_DEVICE_VISIBLE,
-      .usage = HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SCOPED,
-  };
-
   hrx_buffer_t buf = nullptr;
-  REQUIRE_OK(hrx().allocator_allocate_buffer(alloc, params, 64, &buf));
+  REQUIRE_OK(
+      hrx().mem_pool_allocate_buffer(host_visible_source(), {64, 0}, &buf));
 
   uint8_t src[128];
   // Try to write 128 bytes into a 64-byte buffer.

@@ -20,7 +20,6 @@ package(
 )
 
 HRX_SRCS = [
-    "allocator.c",
     "barrier.c",
     "buffer.c",
     "buffer_table.c",

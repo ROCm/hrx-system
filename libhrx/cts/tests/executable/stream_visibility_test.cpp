@@ -68,17 +68,9 @@ class StreamVisibilityTest : public HrxTestFixture {
     REQUIRE_OK(hrx().stream_create(queue, 0, &streams_[0]));
     for (size_t i = 0; i < buffers_.size(); ++i) {
       const bool mapped = i != 1;
-      const hrx_buffer_params_t params = {
-          .type = mapped ? HRX_MEMORY_TYPE_HOST_LOCAL |
-                               HRX_MEMORY_TYPE_HOST_COHERENT |
-                               HRX_MEMORY_TYPE_DEVICE_VISIBLE
-                         : HRX_MEMORY_TYPE_DEVICE_LOCAL,
-          .access = HRX_MEMORY_ACCESS_ALL,
-          .usage = HRX_BUFFER_USAGE_DEFAULT |
-                   (mapped ? HRX_BUFFER_USAGE_MAPPING_PERSISTENT : 0u),
-      };
-      REQUIRE_OK(hrx().allocator_allocate_buffer(
-          hrx().device_allocator(device_), params, kByteLength, &buffers_[i]));
+      REQUIRE_OK(hrx().mem_pool_allocate_buffer(
+          mapped ? host_visible_source() : execution_source(), {kByteLength, 0},
+          &buffers_[i]));
       if (mapped) {
         void* data = nullptr;
         REQUIRE_OK(hrx().buffer_map(buffers_[i], HRX_MAP_READ | HRX_MAP_WRITE,

@@ -46,13 +46,15 @@ TEST(DeviceGroupTest, RetainedDeviceKeepsGroupAndServicesUsable) {
   ASSERT_TRUE(Check(hrx_semaphore_create(first, 0, semaphore.for_output())));
   ASSERT_TRUE(semaphore);
   hrx::runtime::buffer_ptr buffer;
-  const hrx_buffer_params_t buffer_params = {
-      .type = HRX_MEMORY_TYPE_HOST_LOCAL,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_DEFAULT,
-  };
-  ASSERT_TRUE(Check(hrx_allocator_allocate_buffer(
-      hrx_device_allocator(second), buffer_params, 256, buffer.for_output())));
+  hrx::runtime::stream_ptr allocation_stream;
+  ASSERT_TRUE(Check(hrx_stream_create(hrx_device_get_queue(second, 0, 0), 0,
+                                      allocation_stream.for_output())));
+  ASSERT_TRUE(Check(
+      hrx_buffer_allocate(allocation_stream, 256, HRX_MEMORY_TYPE_HOST_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, buffer.for_output())));
+  ASSERT_TRUE(
+      Check(hrx_stream_synchronize(allocation_stream, HRX_WAIT_FLAG_NONE)));
+  allocation_stream.reset();
   ASSERT_TRUE(buffer);
   uint64_t value = 1;
   hrx_semaphore_t signal = semaphore;
@@ -150,12 +152,6 @@ class DeviceGroupLifetimeTest : public testing::Test {
   hrx::runtime::device_group_ptr group_;
   // Borrowed view, valid while any test resource keeps its group alive.
   hrx_device_t device_ = nullptr;
-};
-
-constexpr hrx_buffer_params_t kHostBufferParams = {
-    .type = HRX_MEMORY_TYPE_HOST_LOCAL,
-    .access = HRX_MEMORY_ACCESS_ALL,
-    .usage = HRX_BUFFER_USAGE_DEFAULT,
 };
 
 TEST(DeviceGroupTest, SharedReservationHasPerDeviceAddressesAndGraphAccess) {
@@ -304,9 +300,15 @@ TEST(DeviceGroupTest, SharedReservationHasPerDeviceAddressesAndGraphAccess) {
 
 TEST_F(DeviceGroupLifetimeTest, ViewKeepsAllocationAndServicesAlive) {
   hrx::runtime::buffer_ptr buffer;
-  ASSERT_TRUE(Check(hrx_allocator_allocate_buffer(hrx_device_allocator(device_),
-                                                  kHostBufferParams, 256,
-                                                  buffer.for_output())));
+  hrx::runtime::stream_ptr allocation_stream;
+  ASSERT_TRUE(Check(hrx_stream_create(hrx_device_get_queue(device_, 0, 0), 0,
+                                      allocation_stream.for_output())));
+  ASSERT_TRUE(Check(
+      hrx_buffer_allocate(allocation_stream, 256, HRX_MEMORY_TYPE_HOST_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, buffer.for_output())));
+  ASSERT_TRUE(
+      Check(hrx_stream_synchronize(allocation_stream, HRX_WAIT_FLAG_NONE)));
+  allocation_stream.reset();
   ASSERT_TRUE(buffer);
   hrx_buffer_t borrowed_buffer = buffer;
   const int64_t shape[] = {8, 8};
@@ -450,22 +452,37 @@ TEST_F(DeviceGroupLifetimeTest, SingleTimepointFenceRetainsTimeline) {
 }
 
 TEST_F(DeviceGroupLifetimeTest, GraphKeepsRecordingAndExecutionOwnersAlive) {
-  alignas(64) uint32_t values[16] = {};
+  constexpr size_t kByteLength = 16 * sizeof(uint32_t);
   hrx::runtime::buffer_ptr buffer;
-  ASSERT_TRUE(Check(hrx_allocator_import_buffer(
-      hrx_device_allocator(device_), kHostBufferParams, values, sizeof(values),
+  hrx::runtime::stream_ptr allocation_stream;
+  ASSERT_TRUE(Check(hrx_stream_create(hrx_device_get_queue(device_, 0, 0), 0,
+                                      allocation_stream.for_output())));
+  ASSERT_TRUE(Check(hrx_buffer_allocate(
+      allocation_stream, kByteLength, HRX_MEMORY_TYPE_HOST_LOCAL,
+      HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SCOPED,
       buffer.for_output())));
+  ASSERT_TRUE(
+      Check(hrx_stream_synchronize(allocation_stream, HRX_WAIT_FLAG_NONE)));
+  allocation_stream.reset();
   ASSERT_TRUE(buffer);
+  hrx_memory_scope_t program_scope;
+  ASSERT_TRUE(Check(hrx_device_query_queue_family_memory_scope(
+      device_, 0, HRX_MEMORY_SITE_PROGRAM, &program_scope)));
+  uint64_t host_address = 0;
+  ASSERT_TRUE(Check(hrx_buffer_query_address(
+      buffer, program_scope, HRX_BUFFER_INTERFACE_HOST, &host_address)));
+  ASSERT_NE(host_address, 0u);
+  const auto* values = reinterpret_cast<const uint32_t*>(host_address);
   hrx::runtime::hrx_ptr<hrx_graph_t, hrx_graph_retain, hrx_graph_release> graph;
   ASSERT_TRUE(Check(hrx_graph_create(device_, 0, graph.for_output())));
   ASSERT_TRUE(graph);
   const hrx_graph_fill_buffer_node_attrs_t fill = {
-      .dst = {buffer, 0, sizeof(values)},
+      .dst = {buffer, 0, kByteLength},
       .pattern = 0xA5A5A5A5u,
       .pattern_size = 4,
       .region =
           {
-              .row_length = sizeof(values),
+              .row_length = kByteLength,
               .row_count = 1,
               .slice_count = 1,
           },
@@ -492,8 +509,8 @@ TEST_F(DeviceGroupLifetimeTest, GraphKeepsRecordingAndExecutionOwnersAlive) {
   ASSERT_TRUE(Check(hrx_graph_exec_launch(executable, stream)));
   ASSERT_TRUE(Check(hrx_stream_synchronize(stream, HRX_WAIT_FLAG_NONE)));
   stream.reset();
-  for (uint32_t value : values) {
-    EXPECT_EQ(value, 0xA5A5A5A5u);
+  for (size_t i = 0; i < kByteLength / sizeof(uint32_t); ++i) {
+    EXPECT_EQ(values[i], 0xA5A5A5A5u);
   }
 }
 

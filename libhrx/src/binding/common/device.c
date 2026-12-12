@@ -118,6 +118,207 @@ iree_status_t iree_hal_streaming_device_acquire_transfer_queue(
   return iree_ok_status();
 }
 
+static hrx_buffer_usage_t iree_hal_streaming_virtual_memory_source_family_usage(
+    hrx_queue_role_flags_t roles) {
+  hrx_buffer_usage_t usage = HRX_BUFFER_USAGE_NONE;
+  if (roles & HRX_QUEUE_ROLE_TRANSFER) {
+    usage |= HRX_BUFFER_USAGE_TRANSFER;
+  }
+  if (roles & HRX_QUEUE_ROLE_DISPATCH) {
+    usage |= HRX_BUFFER_USAGE_DISPATCH;
+  }
+  return usage;
+}
+
+static iree_status_t iree_hal_streaming_device_create_virtual_memory_source(
+    iree_hal_streaming_device_t* device,
+    iree_hal_streaming_virtual_memory_source_kind_t kind,
+    hrx_mem_pool_t* out_source) {
+  *out_source = NULL;
+  iree_hal_streaming_device_registry_t* registry =
+      iree_hal_streaming_device_registry();
+  if (!registry || !registry->group) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "device registry not initialized");
+  }
+
+  const size_t device_count = hrx_device_group_device_count(registry->group);
+  size_t family_count = 0;
+  for (size_t i = 0; i < device_count; ++i) {
+    hrx_device_t participant = hrx_device_group_get_device(registry->group, i);
+    if (!iree_host_size_checked_add(family_count,
+                                    hrx_device_queue_family_count(participant),
+                                    &family_count)) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "virtual-memory family count overflows");
+    }
+  }
+
+  hrx_pool_family_access_t* families = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc_array(registry->host_allocator, family_count,
+                                  sizeof(*families), (void**)&families));
+
+  const bool uncached =
+      kind == IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_DEVICE ||
+      kind == IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_HOST;
+  const bool host_local =
+      kind == IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_HOST ||
+      kind == IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_HOST;
+  const hrx_pool_access_requirements_t requirements =
+      (uncached ? HRX_POOL_ACCESS_REQUIRE_UNCACHED : 0) |
+      (host_local ? HRX_POOL_ACCESS_REQUIRE_COHERENT_WITH_HOST : 0);
+
+  iree_status_t status = iree_ok_status();
+  size_t family_index = 0;
+  for (size_t i = 0; i < device_count && iree_status_is_ok(status); ++i) {
+    hrx_device_t participant = hrx_device_group_get_device(registry->group, i);
+    const size_t participant_family_count =
+        hrx_device_queue_family_count(participant);
+    if (participant_family_count > UINT32_MAX) {
+      status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "device queue-family count exceeds HRX ABI");
+      break;
+    }
+    for (size_t j = 0;
+         j < participant_family_count && iree_status_is_ok(status); ++j) {
+      hrx_queue_family_info_t info;
+      status = HRX_CALL(
+          hrx_device_query_queue_family(participant, (uint32_t)j, &info));
+      if (iree_status_is_ok(status)) {
+        families[family_index++] = (hrx_pool_family_access_t){
+            .device = participant,
+            .family_ordinal = (uint32_t)j,
+            .usage = iree_hal_streaming_virtual_memory_source_family_usage(
+                info.roles),
+            .interfaces =
+                HRX_BUFFER_INTERFACE_BIT(HRX_BUFFER_INTERFACE_MAPPING_SOURCE),
+            .requirements = requirements,
+        };
+      }
+    }
+  }
+
+  hrx_accelerator_type_t device_type = HRX_ACCELERATOR_GPU;
+  if (iree_status_is_ok(status)) {
+    status = HRX_CALL(hrx_device_get_type(device->hrx_device, &device_type));
+  }
+
+  const hrx_pool_host_access_t host_access = {
+      .access = HRX_MEMORY_ACCESS_ALL,
+      .modes = HRX_MAPPING_MODE_SCOPED | HRX_MAPPING_MODE_PERSISTENT,
+  };
+  hrx_pool_scope_t scope = {
+      .family_count = family_count,
+      .families = families,
+  };
+  hrx_slab_pool_options_t options = {0};
+  switch (kind) {
+    case IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE:
+      options.trace_name = "hip-vmm-device-source";
+      break;
+    case IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_DEVICE:
+      options.trace_name = "hip-vmm-uncached-device-source";
+      break;
+    case IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_HOST:
+      options.trace_name = "hip-vmm-host-source";
+      break;
+    case IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_HOST:
+      options.trace_name = "hip-vmm-uncached-host-source";
+      break;
+    case IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_COUNT:
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "invalid virtual-memory source kind");
+      break;
+  }
+  if (host_local || (kind == IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE &&
+                     device_type == HRX_ACCELERATOR_CPU)) {
+    scope.host = host_access;
+  } else if (kind == IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE) {
+    options.preferences.host = host_access;
+  }
+
+  if (iree_status_is_ok(status) && !host_local &&
+      device_type != HRX_ACCELERATOR_CPU) {
+    iree_hal_queue_t* primary_queue = NULL;
+    status =
+        iree_hal_streaming_device_select_primary_queue(device, &primary_queue);
+    if (iree_status_is_ok(status)) {
+      const uint32_t family_ordinal =
+          iree_hal_queue_family_ordinal(iree_hal_queue_family(primary_queue));
+      const size_t topology_node_count =
+          hrx_device_group_topology_node_count(registry->group);
+      uint64_t physical_device_affinity = 0;
+      for (size_t i = 0; i < topology_node_count && iree_status_is_ok(status);
+           ++i) {
+        hrx_topology_node_t node;
+        status = HRX_CALL(
+            hrx_device_group_query_topology_node(registry->group, i, &node));
+        if (iree_status_is_ok(status) &&
+            node.kind == HRX_TOPOLOGY_NODE_KIND_QUEUE_FAMILY &&
+            node.device_ordinal == device->ordinal &&
+            node.local_ordinal == family_ordinal) {
+          physical_device_affinity = node.physical_device_affinity;
+          break;
+        }
+      }
+      for (size_t i = 0; i < topology_node_count && iree_status_is_ok(status);
+           ++i) {
+        hrx_topology_node_t node;
+        status = HRX_CALL(
+            hrx_device_group_query_topology_node(registry->group, i, &node));
+        if (iree_status_is_ok(status) &&
+            node.kind == HRX_TOPOLOGY_NODE_KIND_PHYSICAL_DEVICE &&
+            node.device_ordinal == device->ordinal &&
+            (node.physical_device_affinity & physical_device_affinity)) {
+          options.placement.mode = HRX_POOL_PLACEMENT_PREFERRED;
+          options.placement.node = node.ordinal;
+          break;
+        }
+      }
+    }
+  }
+
+  if (iree_status_is_ok(status)) {
+    status = HRX_CALL(
+        hrx_slab_pool_create(registry->group, scope, &options, out_source));
+  }
+  iree_allocator_free(registry->host_allocator, families);
+  return status;
+}
+
+iree_status_t iree_hal_streaming_device_retain_virtual_memory_source(
+    iree_hal_streaming_device_t* device,
+    iree_hal_streaming_virtual_memory_source_kind_t kind,
+    hrx_mem_pool_t* out_source) {
+  IREE_ASSERT_ARGUMENT(device);
+  IREE_ASSERT_ARGUMENT(out_source);
+  if ((uint32_t)kind >= IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_COUNT) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid virtual-memory source kind %u",
+                            (uint32_t)kind);
+  }
+
+  iree_slim_mutex_lock(&device->virtual_memory_source_mutex);
+  hrx_mem_pool_t source = device->virtual_memory_sources[kind];
+  iree_status_t status = iree_ok_status();
+  if (!source) {
+    status = iree_hal_streaming_device_create_virtual_memory_source(
+        device, kind, &source);
+    if (iree_status_is_ok(status)) {
+      device->virtual_memory_sources[kind] = source;
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    hrx_mem_pool_retain(source);
+  }
+  iree_slim_mutex_unlock(&device->virtual_memory_source_mutex);
+  if (iree_status_is_ok(status)) {
+    *out_source = source;
+  }
+  return status;
+}
+
 // Reports a missing entry after iree_hal_streaming_device_entry returns NULL.
 static iree_status_t iree_hal_streaming_device_ordinal_error(
     iree_hal_streaming_device_ordinal_t ordinal) {

@@ -29,6 +29,16 @@ extern "C" {
 // This avoids dynamic enumeration overhead during initialization.
 #define IREE_HAL_STREAMING_MAX_DEVICES 64
 
+// Physical backing classes admitted by the compatibility frontend's virtual
+// address APIs. Each class owns one exact mapping-source pool per device.
+typedef enum iree_hal_streaming_virtual_memory_source_kind_e {
+  IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE = 0,
+  IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_DEVICE,
+  IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_HOST,
+  IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_HOST,
+  IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_COUNT,
+} iree_hal_streaming_virtual_memory_source_kind_t;
+
 // Device registry entry for multi-device support.
 typedef struct iree_hal_streaming_device_t {
   // Device ordinal in the global registry.
@@ -104,6 +114,12 @@ typedef struct iree_hal_streaming_device_t {
   iree_hal_streaming_mem_pool_t* default_mem_pool;
   // Current device allocation pool, protected by primary_context_mutex.
   iree_hal_streaming_mem_pool_t* current_mem_pool;
+
+  // Serializes lazy construction of explicit virtual-memory backing sources.
+  iree_slim_mutex_t virtual_memory_source_mutex;
+  // Device-owned mapping sources indexed by backing class.
+  hrx_mem_pool_t
+      virtual_memory_sources[IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_COUNT];
 
   // Guards graph-memory accounting and cached physical blocks.
   iree_slim_mutex_t graph_memory_mutex;
@@ -198,6 +214,16 @@ iree_status_t iree_hal_streaming_device_acquire_primary_queue(
 iree_status_t iree_hal_streaming_device_acquire_transfer_queue(
     iree_hal_streaming_device_t* device, iree_hal_queue_t* primary_queue,
     iree_hal_queue_t** out_queue);
+
+// Retains the exact source pool for one virtual-memory backing class. Sources
+// span every family in the frontend's sealed device group and are constructed
+// lazily without allocating physical payload. |out_source| is unchanged on
+// failure. The caller releases its reference after all allocations and uses
+// borrowing the pool have retired.
+iree_status_t iree_hal_streaming_device_retain_virtual_memory_source(
+    iree_hal_streaming_device_t* device,
+    iree_hal_streaming_virtual_memory_source_kind_t kind,
+    hrx_mem_pool_t* out_source);
 
 // Synchronization: none (queries device properties).
 iree_status_t iree_hal_streaming_device_name(

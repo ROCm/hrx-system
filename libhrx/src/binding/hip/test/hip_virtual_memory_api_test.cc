@@ -197,6 +197,38 @@ TEST_F(HipVirtualMemoryApiTest, PermissionsPreserveAliasesAndHandleLifetime) {
 }
 
 TEST_F(HipVirtualMemoryApiTest,
+       NativeUncachedDeviceBackingPreservesMappingsAndLifetime) {
+  auto properties = Properties();
+  properties.type = hipMemAllocationTypeUncached;
+  ASSERT_EQ(hipSuccess, granularity_(&unit_, &properties,
+                                     hipMemAllocationGranularityMinimum));
+  ASSERT_GT(unit_, 0u);
+  ASSERT_EQ(hipSuccess, reserve_(&address_, 3 * unit_, unit_, nullptr, 0));
+  ASSERT_EQ(hipSuccess, create_(&handles_[0], unit_, &properties, 0));
+  hipMemAllocationProp observed_properties = {};
+  ASSERT_EQ(hipSuccess, get_properties_(&observed_properties, handles_[0]));
+  EXPECT_EQ(observed_properties.type, hipMemAllocationTypeUncached);
+  EXPECT_EQ(observed_properties.location.type, hipMemLocationTypeDevice);
+  EXPECT_EQ(observed_properties.location.id, device_);
+  ASSERT_EQ(hipSuccess, map_(address_, unit_, 0, handles_[0], 0));
+  mapped_[0] = true;
+  const hipMemAccessDesc access = {
+      .location = properties.location,
+      .flags = hipMemAccessFlagsProtReadWrite,
+  };
+  ASSERT_EQ(hipSuccess, set_access_(address_, unit_, &access, 1));
+  ASSERT_EQ(hipSuccess, release_(handles_[0]));
+  handles_[0] = nullptr;
+  const std::array<uint32_t, 4> expected = {31, 37, 41, 43};
+  ASSERT_EQ(hipSuccess, copy_(address_, expected.data(), sizeof(expected),
+                              hipMemcpyHostToDevice));
+  std::array<uint32_t, 4> observed = {};
+  ASSERT_EQ(hipSuccess, copy_(observed.data(), address_, sizeof(observed),
+                              hipMemcpyDeviceToHost));
+  EXPECT_EQ(observed, expected);
+}
+
+TEST_F(HipVirtualMemoryApiTest,
        NativeHostAccessPreservesTheSinglePointerContract) {
   auto properties = Properties();
   properties.location = {.type = hipMemLocationTypeHost, .id = 0};

@@ -12,6 +12,7 @@
 #include "iree/base/threading/mutex.h"
 #include "iree/base/threading/notification.h"
 #include "iree/hal/memory/tracing.h"
+#include "iree/hal/semaphore.h"
 
 enum { IREE_HAL_PASSTHROUGH_POOL_INLINE_TRANSACTION_CAPACITY = 8 };
 
@@ -23,6 +24,10 @@ typedef struct iree_hal_passthrough_pool_reservation_state_t
     iree_hal_passthrough_pool_reservation_state_t;
 typedef struct iree_hal_passthrough_pool_allocation_state_t
     iree_hal_passthrough_pool_allocation_state_t;
+typedef struct iree_hal_passthrough_pool_release_signal_t
+    iree_hal_passthrough_pool_release_signal_t;
+typedef struct iree_hal_passthrough_pool_release_dispatcher_t
+    iree_hal_passthrough_pool_release_dispatcher_t;
 
 // Queue identities may be registered after allocation. Capture the complete
 // representable release history without allocating on the release path.
@@ -60,6 +65,15 @@ typedef struct iree_hal_passthrough_pool_state_t {
   // Every native allocation still owned, including pending retirement.
   iree_hal_passthrough_pool_allocation_state_t* allocation_head;
 
+  // Ordered publication owner independent of public pool destruction.
+  iree_hal_passthrough_pool_release_dispatcher_t* release_dispatcher;
+
+  // Sequence assigned to the most recently issued final release.
+  uint64_t release_sequence;
+
+  // Issued final releases which have not reached a terminal result.
+  iree_host_size_t pending_release_count;
+
   // True after the caller has retired execution and begun pool teardown.
   bool shutting_down;
 
@@ -69,6 +83,9 @@ typedef struct iree_hal_passthrough_pool_state_t {
   // First cleanup cause which abandoned owned backing. Unlike failed execution
   // prerequisites, this does not poison subsequent acquisitions.
   iree_atomic_intptr_t abandonment_status;
+
+  // First native cleanup failure retained for future release signals.
+  iree_atomic_intptr_t release_failure_status;
 
   // Provider-owned allocator for private metadata and native retirement state.
   iree_allocator_t host_allocator;
@@ -156,6 +173,9 @@ struct iree_hal_passthrough_pool_allocation_state_t {
   // Protected by the pool's retirement mutex after the allocation returns.
   iree_hal_passthrough_pool_retirement_state_t retirement_state;
 
+  // Nonzero sequence while this issued final release remains nonterminal.
+  uint64_t release_sequence;
+
   // Native return descriptor secured before acquisition is published.
   iree_hal_slab_release_request_t release_request;
 
@@ -164,6 +184,50 @@ struct iree_hal_passthrough_pool_allocation_state_t {
 
   // Callback-owned outcome consumed when native submission and completion join.
   iree_hal_slab_release_info_t release_info;
+};
+
+// One accepted caller publication for an atomic native-release prefix.
+struct iree_hal_passthrough_pool_release_signal_t {
+  // Next accepted publication in source order.
+  iree_hal_passthrough_pool_release_signal_t* next;
+
+  // Independently owned signal list published at terminal completion.
+  iree_hal_semaphore_list_t signals;
+
+  // Last issued release included in the atomic capture.
+  uint64_t release_sequence;
+
+  // Captured releases which have not reached a terminal result.
+  iree_host_size_t pending_release_count;
+
+  // Owned first source failure affecting this capture.
+  iree_status_t status;
+};
+
+// Serializes accepted release publications without retaining the public pool.
+// The native provider retention keeps the metadata allocator alive when a
+// synchronous semaphore callback drops the last public source reference.
+struct iree_hal_passthrough_pool_release_dispatcher_t {
+  // Pool ownership, accepted records, and active publication claims.
+  iree_atomic_ref_count_t ref_count;
+
+  // Protects the accepted publication queue and dispatch claim.
+  iree_slim_mutex_t mutex;
+
+  // Provider retained to preserve the metadata allocator through callbacks.
+  iree_hal_slab_provider_t* slab_provider;
+
+  // Provider-owned allocator used for this object and accepted records.
+  iree_allocator_t host_allocator;
+
+  // First release-completion signal in atomic capture order.
+  iree_hal_passthrough_pool_release_signal_t* head;
+
+  // Last release-completion signal in atomic capture order.
+  iree_hal_passthrough_pool_release_signal_t* tail;
+
+  // Whether one thread owns ordered release-signal publication.
+  bool active;
 };
 
 // Per-reservation state owned by the reservation until release.
@@ -269,6 +333,91 @@ static bool iree_hal_passthrough_pool_is_retired(void* user_data) {
   return retired;
 }
 
+static iree_status_t iree_hal_passthrough_pool_release_dispatcher_create(
+    iree_hal_slab_provider_t* slab_provider,
+    iree_hal_passthrough_pool_release_dispatcher_t** out_dispatcher) {
+  *out_dispatcher = NULL;
+  iree_hal_passthrough_pool_release_dispatcher_t* dispatcher = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+      slab_provider->host_allocator, sizeof(*dispatcher), (void**)&dispatcher));
+  iree_atomic_ref_count_init(&dispatcher->ref_count);
+  iree_slim_mutex_initialize(&dispatcher->mutex);
+  dispatcher->slab_provider = slab_provider;
+  iree_hal_slab_provider_retain(slab_provider);
+  dispatcher->host_allocator = slab_provider->host_allocator;
+  *out_dispatcher = dispatcher;
+  return iree_ok_status();
+}
+
+static void iree_hal_passthrough_pool_release_dispatcher_retain(
+    iree_hal_passthrough_pool_release_dispatcher_t* dispatcher) {
+  if (!dispatcher) {
+    return;
+  }
+  iree_atomic_ref_count_inc(&dispatcher->ref_count);
+}
+
+static void iree_hal_passthrough_pool_release_dispatcher_release(
+    iree_hal_passthrough_pool_release_dispatcher_t* dispatcher) {
+  if (!dispatcher) {
+    return;
+  }
+  if (iree_atomic_ref_count_dec(&dispatcher->ref_count) != 1) {
+    return;
+  }
+  IREE_ASSERT(!dispatcher->head);
+  IREE_ASSERT(!dispatcher->active);
+  iree_hal_slab_provider_t* slab_provider = dispatcher->slab_provider;
+  iree_allocator_t host_allocator = dispatcher->host_allocator;
+  iree_slim_mutex_deinitialize(&dispatcher->mutex);
+  iree_allocator_free(host_allocator, dispatcher);
+  iree_hal_slab_provider_release(slab_provider);
+}
+
+// Claims ordered publication when the accepted head has completed. The
+// independent dispatcher reference allows a ready prefix to outlive the public
+// pool when signaling runs reentrant user callbacks.
+static bool iree_hal_passthrough_pool_try_start_release_dispatch_locked(
+    iree_hal_passthrough_pool_release_dispatcher_t* dispatcher) {
+  if (dispatcher->active || !dispatcher->head ||
+      dispatcher->head->pending_release_count) {
+    return false;
+  }
+  dispatcher->active = true;
+  iree_hal_passthrough_pool_release_dispatcher_retain(dispatcher);
+  return true;
+}
+
+static void iree_hal_passthrough_pool_dispatch_release_signals(
+    iree_hal_passthrough_pool_release_dispatcher_t* dispatcher) {
+  while (true) {
+    iree_slim_mutex_lock(&dispatcher->mutex);
+    iree_hal_passthrough_pool_release_signal_t* signal = dispatcher->head;
+    if (!signal || signal->pending_release_count) {
+      dispatcher->active = false;
+      iree_slim_mutex_unlock(&dispatcher->mutex);
+      break;
+    }
+    dispatcher->head = signal->next;
+    if (!dispatcher->head) {
+      dispatcher->tail = NULL;
+    }
+    iree_slim_mutex_unlock(&dispatcher->mutex);
+
+    if (iree_status_is_ok(signal->status)) {
+      signal->status = iree_hal_semaphore_list_signal(signal->signals, NULL);
+    }
+    if (!iree_status_is_ok(signal->status)) {
+      iree_hal_semaphore_list_fail(signal->signals, signal->status);
+      signal->status = iree_ok_status();
+    }
+    iree_hal_semaphore_list_free(signal->signals, dispatcher->host_allocator);
+    iree_allocator_free(dispatcher->host_allocator, signal);
+    iree_hal_passthrough_pool_release_dispatcher_release(dispatcher);
+  }
+  iree_hal_passthrough_pool_release_dispatcher_release(dispatcher);
+}
+
 static void iree_hal_passthrough_pool_free_body(
     iree_hal_passthrough_pool_state_t* pool) {
   iree_allocator_t host_allocator = pool->host_allocator;
@@ -280,8 +429,13 @@ static void iree_hal_passthrough_pool_free_body(
                                                    iree_memory_order_relaxed));
   iree_status_free((iree_status_t)iree_atomic_load(&pool->abandonment_status,
                                                    iree_memory_order_relaxed));
+  iree_status_free((iree_status_t)iree_atomic_load(
+      &pool->release_failure_status, iree_memory_order_relaxed));
+  iree_hal_passthrough_pool_release_dispatcher_t* release_dispatcher =
+      pool->release_dispatcher;
   iree_slim_mutex_deinitialize(&pool->retirement_mutex);
   iree_allocator_free(host_allocator, pool);
+  iree_hal_passthrough_pool_release_dispatcher_release(release_dispatcher);
   iree_hal_slab_provider_release(provider);
 }
 
@@ -298,10 +452,9 @@ static void iree_hal_passthrough_pool_link_allocation(
   iree_slim_mutex_unlock(&pool->retirement_mutex);
 }
 
-static void iree_hal_passthrough_pool_unlink_allocation(
+static void iree_hal_passthrough_pool_unlink_allocation_locked(
     iree_hal_passthrough_pool_state_t* pool,
     iree_hal_passthrough_pool_allocation_state_t* state) {
-  iree_slim_mutex_lock(&pool->retirement_mutex);
   if (state->previous) {
     state->previous->next = state->next;
   } else {
@@ -310,7 +463,69 @@ static void iree_hal_passthrough_pool_unlink_allocation(
   if (state->next) {
     state->next->previous = state->previous;
   }
-  iree_slim_mutex_unlock(&pool->retirement_mutex);
+}
+
+// Marks one issued final release terminal and updates every accepted capture
+// containing it. Must be called with the retirement mutex held. A zero sequence
+// means that a failed frontier already published this release before
+// caller-quiescent destruction attempted the native cleanup.
+static bool iree_hal_passthrough_pool_mark_release_terminal_locked(
+    iree_hal_passthrough_pool_state_t* pool,
+    iree_hal_passthrough_pool_allocation_state_t* state, iree_status_t status) {
+  const uint64_t release_sequence = state->release_sequence;
+  if (!release_sequence) {
+    return false;
+  }
+  state->release_sequence = 0;
+  IREE_ASSERT_GT(pool->pending_release_count, 0u);
+  --pool->pending_release_count;
+  iree_hal_passthrough_pool_release_dispatcher_t* dispatcher =
+      pool->release_dispatcher;
+  iree_slim_mutex_lock(&dispatcher->mutex);
+  for (iree_hal_passthrough_pool_release_signal_t* signal = dispatcher->head;
+       signal; signal = signal->next) {
+    if (signal->release_sequence < release_sequence) {
+      continue;
+    }
+    IREE_ASSERT_GT(signal->pending_release_count, 0u);
+    --signal->pending_release_count;
+    if (iree_status_is_ok(signal->status) && !iree_status_is_ok(status)) {
+      signal->status = iree_status_clone(status);
+    }
+  }
+  const bool dispatch_release_signals =
+      iree_hal_passthrough_pool_try_start_release_dispatch_locked(dispatcher);
+  iree_slim_mutex_unlock(&dispatcher->mutex);
+  return dispatch_release_signals;
+}
+
+// Enters the final-release ledger at the same serialized point used by source
+// captures. Buffers which have not reached this point remain live and are
+// deliberately excluded from the current release epoch.
+static void iree_hal_passthrough_pool_issue_release_locked(
+    iree_hal_passthrough_pool_state_t* pool,
+    iree_hal_passthrough_pool_allocation_state_t* state,
+    iree_hal_passthrough_pool_retirement_state_t retirement_state) {
+  IREE_ASSERT_EQ(state->retirement_state,
+                 IREE_HAL_PASSTHROUGH_POOL_RETIREMENT_LIVE);
+  IREE_ASSERT_EQ(state->release_sequence, 0u);
+  state->retirement_state = retirement_state;
+  state->release_sequence = ++pool->release_sequence;
+  ++pool->pending_release_count;
+}
+
+static void iree_hal_passthrough_pool_record_release_failure(
+    iree_hal_passthrough_pool_state_t* pool, iree_status_t status) {
+  if (iree_status_is_ok(status)) {
+    return;
+  }
+  iree_status_t cloned_status = iree_status_clone(status);
+  intptr_t expected = (intptr_t)iree_ok_status();
+  if (!iree_atomic_compare_exchange_strong(
+          &pool->release_failure_status, &expected, (intptr_t)cloned_status,
+          iree_memory_order_release, iree_memory_order_relaxed)) {
+    iree_status_free(cloned_status);
+  }
 }
 
 // Accounts for a consumed native owner. Failed unpublished construction has
@@ -324,6 +539,7 @@ static void iree_hal_passthrough_pool_record_release(
   iree_status_t credit_status = credit->budget
                                     ? iree_status_clone(release_info.status)
                                     : iree_ok_status();
+  iree_hal_passthrough_pool_record_release_failure(pool, release_info.status);
   if (release_info.abandoned_byte_length) {
     intptr_t expected = (intptr_t)iree_ok_status();
     if (!iree_atomic_compare_exchange_strong(
@@ -354,19 +570,34 @@ static void iree_hal_passthrough_pool_release_join(void* user_data) {
     return;
   }
   iree_hal_passthrough_pool_state_t* pool = state->pool;
+  iree_status_t release_status = iree_status_clone(state->release_info.status);
   iree_hal_external_storage_release(&state->external_storage);
   if (state->charged_length) {
     iree_atomic_fetch_sub(&pool->slab_count, 1, iree_memory_order_relaxed);
   }
   iree_hal_passthrough_pool_record_release(pool, state->charged_length,
                                            state->release_info, &state->credit);
-  iree_hal_passthrough_pool_unlink_allocation(pool, state);
+  iree_hal_passthrough_pool_release_dispatcher_t* release_dispatcher =
+      pool->release_dispatcher;
+  iree_slim_mutex_lock(&pool->retirement_mutex);
+  iree_hal_passthrough_pool_unlink_allocation_locked(pool, state);
+  const bool dispatch_release_signals =
+      iree_hal_passthrough_pool_mark_release_terminal_locked(pool, state,
+                                                             release_status);
+  iree_slim_mutex_unlock(&pool->retirement_mutex);
+  iree_status_free(release_status);
   iree_allocator_free(pool->host_allocator, state);
   // Physical capacity becomes available only after the native free returns.
   // Budget observers must recheck then, not just at logical reservation return.
   iree_async_notification_signal_if_observed(pool->notification,
                                              IREE_ALL_WAITERS);
+  // Publication may synchronously run a callback that drops the last public
+  // pool reference. Relinquish the allocation's pool-body claim first and use
+  // only the independent dispatcher from this point onward.
   iree_hal_passthrough_pool_release_body(pool);
+  if (dispatch_release_signals) {
+    iree_hal_passthrough_pool_dispatch_release_signals(release_dispatcher);
+  }
 }
 
 static void iree_hal_passthrough_pool_release_completed(
@@ -402,11 +633,14 @@ static void iree_hal_passthrough_pool_frontier_join(
   iree_status_t status = reservation_state->wait_status;
   reservation_state->wait_status = iree_ok_status();
   const bool failed = !iree_status_is_ok(status);
+  iree_hal_passthrough_pool_release_dispatcher_t* release_dispatcher =
+      pool->release_dispatcher;
   // Shutdown may claim a quarantined allocation immediately after publication.
   // Keep its notification owner alive through this callback's final access.
   iree_atomic_ref_count_inc(&pool->body_ref_count);
   iree_slim_mutex_lock(&pool->retirement_mutex);
   const bool may_retire = !failed || pool->shutting_down;
+  const iree_status_t terminal_status = status;
   if (failed) {
     const iree_status_t failure = (iree_status_t)iree_atomic_load(
         &pool->failure_status, iree_memory_order_relaxed);
@@ -419,6 +653,9 @@ static void iree_hal_passthrough_pool_frontier_join(
   state->retirement_state =
       may_retire ? IREE_HAL_PASSTHROUGH_POOL_RETIREMENT_QUEUED
                  : IREE_HAL_PASSTHROUGH_POOL_RETIREMENT_QUARANTINED;
+  const bool dispatch_release_signals =
+      failed && iree_hal_passthrough_pool_mark_release_terminal_locked(
+                    pool, state, terminal_status);
   iree_slim_mutex_unlock(&pool->retirement_mutex);
   // The first failure owns the diagnostic; later failed prerequisites do not
   // establish native retirement or replace the original cause.
@@ -426,10 +663,17 @@ static void iree_hal_passthrough_pool_frontier_join(
   if (failed) {
     iree_async_notification_signal_if_observed(pool->notification, INT32_MAX);
   }
+  // Relinquish the callback's temporary pool-body claim before native
+  // completion can publish a user semaphore. A synchronous signal callback may
+  // drop the last public pool reference and must not wait for this callback to
+  // return. The allocation's body claim keeps queued retirement state alive.
+  iree_hal_passthrough_pool_release_body(pool);
   if (may_retire) {
     iree_hal_passthrough_pool_retire_allocation(state);
   }
-  iree_hal_passthrough_pool_release_body(pool);
+  if (dispatch_release_signals) {
+    iree_hal_passthrough_pool_dispatch_release_signals(release_dispatcher);
+  }
 }
 
 static void iree_hal_passthrough_pool_frontier_resolved(void* user_data,
@@ -454,7 +698,8 @@ static void iree_hal_passthrough_pool_reservation_state_release_reference(
   iree_atomic_store(&reservation_state->wait_pending, 2,
                     iree_memory_order_relaxed);
   iree_slim_mutex_lock(&pool->retirement_mutex);
-  allocation->retirement_state = IREE_HAL_PASSTHROUGH_POOL_RETIREMENT_WAITING;
+  iree_hal_passthrough_pool_issue_release_locked(
+      pool, allocation, IREE_HAL_PASSTHROUGH_POOL_RETIREMENT_WAITING);
   iree_slim_mutex_unlock(&pool->retirement_mutex);
   iree_status_t status = iree_async_frontier_tracker_wait(
       pool->frontier_tracker,
@@ -615,6 +860,11 @@ iree_status_t iree_hal_passthrough_pool_create(
   iree_hal_passthrough_pool_state_t* pool = NULL;
   iree_status_t status = iree_allocator_malloc(slab_provider->host_allocator,
                                                pool_size, (void**)&pool);
+  iree_hal_passthrough_pool_release_dispatcher_t* release_dispatcher = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_passthrough_pool_release_dispatcher_create(
+        slab_provider, &release_dispatcher);
+  }
   if (iree_status_is_ok(status)) {
     status = iree_hal_pool_initialize(
         &iree_hal_passthrough_pool_vtable, options.memory_contract,
@@ -622,6 +872,7 @@ iree_status_t iree_hal_passthrough_pool_create(
         host_allocator, &public_pool->base);
   }
   if (!iree_status_is_ok(status)) {
+    iree_hal_passthrough_pool_release_dispatcher_release(release_dispatcher);
     iree_allocator_free(slab_provider->host_allocator, pool);
     iree_allocator_free(host_allocator, public_pool);
     IREE_TRACE_ZONE_END(z0);
@@ -629,6 +880,7 @@ iree_status_t iree_hal_passthrough_pool_create(
   }
   public_pool->state = pool;
   pool->host_allocator = slab_provider->host_allocator;
+  pool->release_dispatcher = release_dispatcher;
   public_pool->base.epoch_query = options.epoch_query;
   public_pool->base.asan_enabled =
       iree_hal_asan_pool_options_is_enabled(&options.asan);
@@ -762,9 +1014,8 @@ static void iree_hal_passthrough_pool_imported_buffer_release(
                              iree_hal_passthrough_pool_trace_address(
                                  &allocation->slab, buffer->memory.offset));
   iree_slim_mutex_lock(&pool->retirement_mutex);
-  IREE_ASSERT_EQ(allocation->retirement_state,
-                 IREE_HAL_PASSTHROUGH_POOL_RETIREMENT_LIVE);
-  allocation->retirement_state = IREE_HAL_PASSTHROUGH_POOL_RETIREMENT_QUEUED;
+  iree_hal_passthrough_pool_issue_release_locked(
+      pool, allocation, IREE_HAL_PASSTHROUGH_POOL_RETIREMENT_QUEUED);
   iree_slim_mutex_unlock(&pool->retirement_mutex);
   iree_hal_passthrough_pool_retire_allocation(allocation);
 }
@@ -990,6 +1241,56 @@ static iree_status_t iree_hal_passthrough_pool_query_allocation_cost(
     *out_byte_length = total;
   }
   return status;
+}
+
+static iree_status_t iree_hal_passthrough_pool_signal_releases(
+    iree_hal_pool_t* base_pool,
+    iree_hal_semaphore_list_t signal_semaphore_list) {
+  iree_hal_passthrough_pool_state_t* pool =
+      iree_hal_passthrough_pool_state(base_pool);
+  iree_hal_passthrough_pool_release_dispatcher_t* dispatcher =
+      pool->release_dispatcher;
+  iree_hal_passthrough_pool_release_signal_t* signal = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(dispatcher->host_allocator,
+                                             sizeof(*signal), (void**)&signal));
+  iree_status_t status = iree_hal_semaphore_list_clone(
+      &signal_semaphore_list, dispatcher->host_allocator, &signal->signals);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(dispatcher->host_allocator, signal);
+    return status;
+  }
+
+  bool dispatch_release_signals = false;
+  iree_slim_mutex_lock(&pool->retirement_mutex);
+  signal->release_sequence = pool->release_sequence;
+  signal->pending_release_count = pool->pending_release_count;
+  const iree_status_t failure_status = (iree_status_t)iree_atomic_load(
+      &pool->failure_status, iree_memory_order_acquire);
+  if (!iree_status_is_ok(failure_status)) {
+    signal->status = iree_status_clone(failure_status);
+  } else {
+    const iree_status_t release_failure_status =
+        (iree_status_t)iree_atomic_load(&pool->release_failure_status,
+                                        iree_memory_order_acquire);
+    signal->status = iree_status_clone(release_failure_status);
+  }
+  iree_slim_mutex_lock(&dispatcher->mutex);
+  if (dispatcher->tail) {
+    dispatcher->tail->next = signal;
+  } else {
+    dispatcher->head = signal;
+  }
+  dispatcher->tail = signal;
+  iree_hal_passthrough_pool_release_dispatcher_retain(dispatcher);
+  dispatch_release_signals =
+      iree_hal_passthrough_pool_try_start_release_dispatch_locked(dispatcher);
+  iree_slim_mutex_unlock(&dispatcher->mutex);
+  iree_slim_mutex_unlock(&pool->retirement_mutex);
+
+  if (dispatch_release_signals) {
+    iree_hal_passthrough_pool_dispatch_release_signals(dispatcher);
+  }
+  return iree_ok_status();
 }
 
 // Native growth is cold: all independent release records and one batch
@@ -1568,6 +1869,7 @@ static const iree_hal_pool_vtable_t iree_hal_passthrough_pool_vtable = {
     .destroy = iree_hal_passthrough_pool_destroy,
     .query_allocation_cost = iree_hal_passthrough_pool_query_allocation_cost,
     .acquire_with_credit = iree_hal_passthrough_pool_acquire_with_credit,
+    .signal_releases = iree_hal_passthrough_pool_signal_releases,
     .acquire_reservations = iree_hal_passthrough_pool_acquire_reservations,
     .release_reservations = iree_hal_passthrough_pool_release_reservations,
     .materialize_reservations =

@@ -59,6 +59,10 @@ typedef struct iree_hip_vmm_reservation_t {
   hrx_queue_t mapping_queue;
   // HRX virtual address reservation.
   hrx_buffer_t virtual_buffer;
+  // Retained exact backing sources admitted by the reservation.
+  hrx_mem_pool_t* sources;
+  // Number of retained entries in |sources|.
+  size_t source_count;
   // Owned mapping timeline.
   hrx_semaphore_t mapping_completion;
   // Last accepted mapping completion point, serialized by |mutex|.
@@ -100,6 +104,8 @@ struct iree_hip_vmm_allocation_t {
   int device_ordinal;
   // Ordinary prepared backing retained until all HIP references are released.
   hrx_buffer_t backing;
+  // Exact source retained through final backing retirement.
+  hrx_mem_pool_t source;
   // Properties reported through the HIP handle query API.
   hipMemAllocationProp properties;
   // Physical allocation length in bytes.
@@ -251,6 +257,10 @@ static void iree_hip_vmm_reservation_release(
   iree_allocator_free(iree_allocator_system(), reservation->access_ranges);
   iree_allocator_free(iree_allocator_system(), reservation->mappings);
   hrx_semaphore_release(reservation->mapping_completion);
+  for (size_t i = 0; i < reservation->source_count; ++i) {
+    hrx_mem_pool_release(reservation->sources[i]);
+  }
+  iree_allocator_free(iree_allocator_system(), reservation->sources);
   iree_slim_mutex_deinitialize(&reservation->mutex);
   hrx_device_release(reservation->device);
   iree_allocator_free(iree_allocator_system(), reservation);
@@ -476,25 +486,21 @@ static hipError_t iree_hip_vmm_validate_properties(
              : hipErrorInvalidDevice;
 }
 
-static hrx_memory_type_t iree_hip_vmm_memory_type(
+static iree_hal_streaming_virtual_memory_source_kind_t iree_hip_vmm_source_kind(
     const hipMemAllocationProp* properties) {
-  const hrx_memory_type_t cache_type =
-      properties->type == hipMemAllocationTypeUncached
-          ? HRX_MEMORY_TYPE_DEVICE_UNCACHED
-          : HRX_MEMORY_TYPE_NONE;
   if (properties->location.type == hipMemLocationTypeHost) {
-    // The location selects the physical backing owner, not merely which agent
-    // may access the eventual mapping. Host backing remains device-visible so
-    // access can be granted independently to host and device agents.
-    return HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_HOST_COHERENT |
-           HRX_MEMORY_TYPE_DEVICE_VISIBLE | cache_type;
+    return properties->type == hipMemAllocationTypeUncached
+               ? IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_HOST
+               : IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_HOST;
   }
-  return HRX_MEMORY_TYPE_DEVICE_LOCAL | cache_type;
+  return properties->type == hipMemAllocationTypeUncached
+             ? IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_UNCACHED_DEVICE
+             : IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE;
 }
 
 static hipError_t iree_hip_vmm_get_device_for_properties(
     const hipMemAllocationProp* properties, int* out_device_ordinal,
-    hrx_device_t* out_device) {
+    iree_hal_streaming_device_t** out_device) {
   int device_ordinal = properties->location.id;
   if (properties->location.type == hipMemLocationTypeHost) {
     hipError_t result = hipGetDevice(&device_ordinal);
@@ -503,83 +509,141 @@ static hipError_t iree_hip_vmm_get_device_for_properties(
     }
   }
   *out_device_ordinal = device_ordinal;
-  *out_device = iree_hal_streaming_device_entry(device_ordinal)->hrx_device;
+  *out_device = iree_hal_streaming_device_entry(device_ordinal);
   return hipSuccess;
 }
 
-static void iree_hip_vmm_prepare_scope(
-    hrx_device_t device, hrx_device_t* devices,
-    iree_hal_streaming_virtual_buffer_source_t* sources,
-    iree_hal_streaming_virtual_buffer_scope_t* out_scope,
-    iree_hal_streaming_virtual_buffer_sources_t* out_sources) {
-  iree_hal_streaming_device_registry_t* registry =
-      iree_hal_streaming_device_registry();
-  size_t index = 1;
-  devices[0] = device;
-  for (size_t i = 0; i < registry->device_count; ++i) {
-    hrx_device_t participant = registry->devices[i].hrx_device;
-    if (participant != device) {
-      devices[index++] = participant;
-    }
+typedef struct iree_hip_vmm_source_set_t {
+  // Target-first devices borrowed from the immutable frontend registry.
+  hrx_device_t devices[IREE_HAL_STREAMING_MAX_DEVICES];
+  // Number of entries in |devices|.
+  size_t device_count;
+  // Retained explicit sources, transferable to a reservation.
+  hrx_mem_pool_t* sources;
+  // Number of retained entries in |sources|.
+  size_t source_count;
+  // Required target source borrowed from |sources|.
+  hrx_mem_pool_t required_source;
+} iree_hip_vmm_source_set_t;
+
+static void iree_hip_vmm_source_set_deinitialize(
+    iree_hip_vmm_source_set_t* source_set) {
+  for (size_t i = 0; i < source_set->source_count; ++i) {
+    hrx_mem_pool_release(source_set->sources[i]);
   }
-  *out_scope = (iree_hal_streaming_virtual_buffer_scope_t){
-      .device_count = index,
-      .devices = devices,
-      .host_access = HRX_MEMORY_ACCESS_ALL,
-  };
-  // hipMemAddressReserve precedes physical allocation. Its immutable contract
-  // must admit ordinary device backing for GPUs and coherent shared backing
-  // for CPU/GPU aliases, independently of the permissions later granted by
-  // hipMemSetAccess. Device backing does not imply remappable CPU access.
-  for (size_t i = 0; i < index; ++i) {
-    sources[2 * i] = (iree_hal_streaming_virtual_buffer_source_t){
-        .device = devices[i],
-        .memory_type = HRX_MEMORY_TYPE_DEVICE_LOCAL,
-    };
-    sources[2 * i + 1] = (iree_hal_streaming_virtual_buffer_source_t){
-        .device = devices[i],
-        .memory_type = HRX_MEMORY_TYPE_HOST_LOCAL,
-    };
-  }
-  *out_sources = (iree_hal_streaming_virtual_buffer_sources_t){
-      .source_count = 2 * index,
-      .sources = sources,
-  };
+  iree_allocator_free(iree_allocator_system(), source_set->sources);
+  memset(source_set, 0, sizeof(*source_set));
 }
 
-static hipError_t iree_hip_vmm_query_granularity(hrx_device_t device,
-                                                 hrx_memory_type_t memory_type,
-                                                 size_t* out_minimum,
-                                                 size_t* out_recommended) {
-  hrx_device_t devices[IREE_HAL_STREAMING_MAX_DEVICES];
-  iree_hal_streaming_virtual_buffer_source_t
-      sources[2 * IREE_HAL_STREAMING_MAX_DEVICES];
-  iree_hal_streaming_virtual_buffer_scope_t scope;
-  iree_hal_streaming_virtual_buffer_sources_t accepted_sources;
-  iree_hip_vmm_prepare_scope(device, devices, sources, &scope,
-                             &accepted_sources);
+static iree_status_t iree_hip_vmm_source_set_initialize(
+    iree_hal_streaming_device_t* target,
+    iree_hal_streaming_virtual_memory_source_kind_t required_kind,
+    iree_hip_vmm_source_set_t* out_source_set) {
+  memset(out_source_set, 0, sizeof(*out_source_set));
+  iree_hal_streaming_device_registry_t* registry =
+      iree_hal_streaming_device_registry();
+  if (!registry || !registry->device_count) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "device registry not initialized");
+  }
+
+  iree_hal_streaming_device_t* entries[IREE_HAL_STREAMING_MAX_DEVICES];
+  size_t device_count = 1;
+  entries[0] = target;
+  out_source_set->devices[0] = target->hrx_device;
+  for (size_t i = 0; i < registry->device_count; ++i) {
+    iree_hal_streaming_device_t* participant = &registry->devices[i];
+    if (participant != target) {
+      entries[device_count] = participant;
+      out_source_set->devices[device_count++] = participant->hrx_device;
+    }
+  }
+  out_source_set->device_count = device_count;
+
+  size_t source_capacity = 0;
+  if (!iree_host_size_checked_mul(
+          device_count, IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_COUNT,
+          &source_capacity)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "virtual-memory source count overflows");
+  }
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+      iree_allocator_system(), source_capacity,
+      sizeof(*out_source_set->sources), (void**)&out_source_set->sources));
+
+  iree_status_t status = iree_ok_status();
+  for (size_t i = 0; i < device_count && iree_status_is_ok(status); ++i) {
+    for (iree_hal_streaming_virtual_memory_source_kind_t kind = 0;
+         kind < IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_COUNT; ++kind) {
+      hrx_mem_pool_t source = NULL;
+      status = iree_hal_streaming_device_retain_virtual_memory_source(
+          entries[i], kind, &source);
+      const bool required = entries[i] == target && kind == required_kind;
+      if (!iree_status_is_ok(status) && !required &&
+          iree_status_is_unavailable(status)) {
+        iree_status_ignore(status);
+        status = iree_ok_status();
+        continue;
+      }
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      out_source_set->sources[out_source_set->source_count++] = source;
+      if (required) {
+        out_source_set->required_source = source;
+      }
+    }
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_hip_vmm_source_set_deinitialize(out_source_set);
+  }
+  return status;
+}
+
+static hipError_t iree_hip_vmm_query_granularity(
+    iree_hal_streaming_device_t* device,
+    iree_hal_streaming_virtual_memory_source_kind_t source_kind,
+    size_t* out_minimum, size_t* out_recommended) {
+  iree_hip_vmm_source_set_t source_set;
+  iree_status_t status =
+      iree_hip_vmm_source_set_initialize(device, source_kind, &source_set);
+  if (!iree_status_is_ok(status)) {
+    if (iree_status_is_unavailable(status)) {
+      iree_status_ignore(status);
+      return hipErrorNotSupported;
+    }
+    return iree_hip_vmm_from_iree_status(status);
+  }
+  const iree_hal_streaming_virtual_buffer_scope_t scope = {
+      .device_count = source_set.device_count,
+      .devices = source_set.devices,
+      .host_access = HRX_MEMORY_ACCESS_ALL,
+  };
+  const hrx_virtual_buffer_sources_t accepted_sources = {
+      .source_count = source_set.source_count,
+      .sources = source_set.sources,
+  };
   hrx_virtual_buffer_capabilities_t capabilities = {0};
   hipError_t result = iree_hip_vmm_from_iree_status(
       iree_hal_streaming_virtual_buffer_query_capabilities(
           scope, accepted_sources, &capabilities));
-  if (result != hipSuccess) {
-    return result;
-  }
-  if (capabilities.max_byte_length) {
+  if (result == hipSuccess && capabilities.max_byte_length) {
     if (!iree_all_bits_set(capabilities.supported_flags,
                            HRX_VIRTUAL_BUFFER_FLAG_REQUIRE_COMMON_ADDRESS)) {
-      return hipErrorNotSupported;
+      result = hipErrorNotSupported;
     }
     const uint32_t required = (1u << HRX_MEMORY_MAPPING_OPERATION_BIND) |
                               (1u << HRX_MEMORY_MAPPING_OPERATION_UNBIND) |
                               (1u << HRX_MEMORY_MAPPING_OPERATION_PROTECT);
-    if (!iree_all_bits_set(capabilities.operations, required)) {
-      return hipErrorNotSupported;
+    if (result == hipSuccess &&
+        !iree_all_bits_set(capabilities.operations, required)) {
+      result = hipErrorNotSupported;
     }
-    hrx_memory_mapping_requirements_t requirements;
-    result = iree_hip_vmm_from_iree_status(
-        iree_hal_streaming_virtual_buffer_query_source_requirements(
-            device, memory_type, &requirements));
+    const hrx_memory_mapping_requirements_t requirements =
+        hrx_mem_pool_query_mapping_requirements(source_set.required_source);
+    if (result == hipSuccess && !requirements.minimum_granularity) {
+      result = hipErrorNotSupported;
+    }
     if (result == hipSuccess) {
       *out_minimum = iree_max(requirements.minimum_granularity,
                               iree_max(capabilities.mapping_granularity,
@@ -587,9 +651,11 @@ static hipError_t iree_hip_vmm_query_granularity(hrx_device_t device,
       *out_recommended =
           iree_max(*out_minimum, requirements.recommended_granularity);
     }
-    return result;
+  } else if (result == hipSuccess) {
+    result = hipErrorNotSupported;
   }
-  return hipErrorNotSupported;
+  iree_hip_vmm_source_set_deinitialize(&source_set);
+  return result;
 }
 
 // HIP chooses one provisioned family for each compatibility operation. HRX
@@ -756,6 +822,8 @@ static void iree_hip_vmm_retire_allocation(
     iree_hip_vmm_allocation_t* allocation) {
   hrx_buffer_release(allocation->backing);
   allocation->backing = NULL;
+  hrx_mem_pool_release(allocation->source);
+  allocation->source = NULL;
   iree_hip_vmm_registry_t* registry = iree_hip_vmm_registry_lock();
   const bool removed =
       iree_hip_vmm_registry_remove_allocation_locked(registry, allocation);
@@ -964,11 +1032,11 @@ hipError_t iree_hip_vmm_is_supported(int device_ordinal, bool* out_supported) {
   if (!entry) {
     return hipErrorInvalidDevice;
   }
-  hrx_device_t device = entry->hrx_device;
   size_t minimum = 0;
   size_t recommended = 0;
   hipError_t result = iree_hip_vmm_query_granularity(
-      device, HRX_MEMORY_TYPE_DEVICE_LOCAL, &minimum, &recommended);
+      entry, IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE, &minimum,
+      &recommended);
   if (result == hipErrorNotSupported) {
     return hipSuccess;
   }
@@ -992,25 +1060,36 @@ hipError_t iree_hip_vmm_address_reserve(void** ptr, size_t size,
   if (result != hipSuccess) {
     return result;
   }
-  hrx_device_t device =
-      iree_hal_streaming_device_entry(device_ordinal)->hrx_device;
+  iree_hal_streaming_device_t* device_entry =
+      iree_hal_streaming_device_entry(device_ordinal);
+  hrx_device_t device = device_entry->hrx_device;
   size_t granularity = 0;
   size_t recommended = 0;
-  result = iree_hip_vmm_query_granularity(device, HRX_MEMORY_TYPE_DEVICE_LOCAL,
-                                          &granularity, &recommended);
+  result = iree_hip_vmm_query_granularity(
+      device_entry, IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE,
+      &granularity, &recommended);
   if (result != hipSuccess ||
       !iree_hip_vmm_range_is_valid(size, 0, size, granularity)) {
     return result == hipSuccess ? hipErrorInvalidValue : result;
   }
 
   hrx_buffer_t virtual_buffer = NULL;
-  hrx_device_t devices[IREE_HAL_STREAMING_MAX_DEVICES];
-  iree_hal_streaming_virtual_buffer_source_t
-      sources[2 * IREE_HAL_STREAMING_MAX_DEVICES];
-  iree_hal_streaming_virtual_buffer_scope_t scope;
-  iree_hal_streaming_virtual_buffer_sources_t accepted_sources;
-  iree_hip_vmm_prepare_scope(device, devices, sources, &scope,
-                             &accepted_sources);
+  iree_hip_vmm_source_set_t source_set;
+  iree_status_t status = iree_hip_vmm_source_set_initialize(
+      device_entry, IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE,
+      &source_set);
+  if (!iree_status_is_ok(status)) {
+    return iree_hip_vmm_from_iree_status(status);
+  }
+  const iree_hal_streaming_virtual_buffer_scope_t scope = {
+      .device_count = source_set.device_count,
+      .devices = source_set.devices,
+      .host_access = HRX_MEMORY_ACCESS_ALL,
+  };
+  const hrx_virtual_buffer_sources_t accepted_sources = {
+      .source_count = source_set.source_count,
+      .sources = source_set.sources,
+  };
   const hrx_virtual_buffer_options_t options = {
       .byte_length = size,
       .min_alignment = alignment,
@@ -1021,6 +1100,7 @@ hipError_t iree_hip_vmm_address_reserve(void** ptr, size_t size,
       iree_hip_vmm_from_iree_status(iree_hal_streaming_virtual_buffer_create(
           scope, accepted_sources, &options, &virtual_buffer));
   if (result != hipSuccess) {
+    iree_hip_vmm_source_set_deinitialize(&source_set);
     return result;
   }
   void* device_ptr = NULL;
@@ -1048,8 +1128,8 @@ hipError_t iree_hip_vmm_address_reserve(void** ptr, size_t size,
 
   iree_hip_vmm_reservation_t* reservation = NULL;
   if (result == hipSuccess) {
-    iree_status_t status = iree_allocator_malloc(
-        iree_allocator_system(), sizeof(*reservation), (void**)&reservation);
+    status = iree_allocator_malloc(iree_allocator_system(),
+                                   sizeof(*reservation), (void**)&reservation);
     if (!iree_status_is_ok(status)) {
       iree_status_ignore(status);
       result = hipErrorOutOfMemory;
@@ -1062,6 +1142,10 @@ hipError_t iree_hip_vmm_address_reserve(void** ptr, size_t size,
     reservation->device = device;
     hrx_device_retain(device);
     reservation->virtual_buffer = virtual_buffer;
+    reservation->sources = source_set.sources;
+    reservation->source_count = source_set.source_count;
+    source_set.sources = NULL;
+    source_set.source_count = 0;
     reservation->streaming_buffer = streaming_buffer;
     reservation->base_address = (uintptr_t)device_ptr;
     reservation->size = size;
@@ -1091,8 +1175,10 @@ hipError_t iree_hip_vmm_address_reserve(void** ptr, size_t size,
       reservation->streaming_buffer = NULL;
       iree_hip_vmm_reservation_release(reservation);
     }
+    iree_hip_vmm_source_set_deinitialize(&source_set);
     return result;
   }
+  iree_hip_vmm_source_set_deinitialize(&source_set);
   *ptr = device_ptr;
   return hipSuccess;
 }
@@ -1160,31 +1246,40 @@ hipError_t iree_hip_vmm_create(hipMemGenericAllocationHandle_t* handle,
   }
 
   int device_ordinal = 0;
-  hrx_device_t device = NULL;
+  iree_hal_streaming_device_t* device_entry = NULL;
   result = iree_hip_vmm_get_device_for_properties(properties, &device_ordinal,
-                                                  &device);
+                                                  &device_entry);
   if (result != hipSuccess) {
     return result;
   }
-  const hrx_memory_type_t memory_type = iree_hip_vmm_memory_type(properties);
+  hrx_device_t device = device_entry->hrx_device;
+  const iree_hal_streaming_virtual_memory_source_kind_t source_kind =
+      iree_hip_vmm_source_kind(properties);
   size_t granularity = 0;
   size_t recommended = 0;
-  result = iree_hip_vmm_query_granularity(device, memory_type, &granularity,
-                                          &recommended);
+  result = iree_hip_vmm_query_granularity(device_entry, source_kind,
+                                          &granularity, &recommended);
   if (result != hipSuccess ||
       !iree_hip_vmm_range_is_valid(size, 0, size, granularity)) {
     return result == hipSuccess ? hipErrorInvalidValue : result;
   }
 
-  hrx_buffer_t backing = NULL;
-  const hrx_buffer_params_t params = {
-      .type = memory_type,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SOURCE,
-  };
-  result = iree_hip_vmm_from_hrx_status(hrx_allocator_allocate_buffer(
-      hrx_device_allocator(device), params, size, &backing));
+  hrx_mem_pool_t source = NULL;
+  result = iree_hip_vmm_from_iree_status(
+      iree_hal_streaming_device_retain_virtual_memory_source(
+          device_entry, source_kind, &source));
   if (result != hipSuccess) {
+    return result;
+  }
+  hrx_buffer_t backing = NULL;
+  const hrx_pool_reservation_request_t request = {
+      .allocation_size = size,
+      .min_alignment = granularity,
+  };
+  result = iree_hip_vmm_from_hrx_status(
+      hrx_mem_pool_allocate_buffer(source, request, &backing));
+  if (result != hipSuccess) {
+    hrx_mem_pool_release(source);
     return result;
   }
 
@@ -1203,6 +1298,9 @@ hipError_t iree_hip_vmm_create(hipMemGenericAllocationHandle_t* handle,
     hrx_device_retain(device);
     allocation->device_ordinal = device_ordinal;
     allocation->backing = backing;
+    backing = NULL;
+    allocation->source = source;
+    source = NULL;
     allocation->properties = *properties;
     allocation->size = size;
     allocation->public_reference_count = 1;
@@ -1220,8 +1318,12 @@ hipError_t iree_hip_vmm_create(hipMemGenericAllocationHandle_t* handle,
   }
   if (result != hipSuccess) {
     hrx_buffer_release(backing);
+    hrx_mem_pool_release(source);
     if (allocation) {
+      hrx_buffer_release(allocation->backing);
       allocation->backing = NULL;
+      hrx_mem_pool_release(allocation->source);
+      allocation->source = NULL;
       iree_hip_vmm_allocation_release(allocation);
     }
     return result;
@@ -1862,7 +1964,7 @@ hipError_t iree_hip_vmm_get_allocation_granularity(
     return hipErrorInvalidValue;
   }
   int device_ordinal = 0;
-  hrx_device_t device = NULL;
+  iree_hal_streaming_device_t* device = NULL;
   result = iree_hip_vmm_get_device_for_properties(properties, &device_ordinal,
                                                   &device);
   if (result != hipSuccess) {
@@ -1871,7 +1973,7 @@ hipError_t iree_hip_vmm_get_allocation_granularity(
   size_t minimum = 0;
   size_t recommended = 0;
   result = iree_hip_vmm_query_granularity(
-      device, iree_hip_vmm_memory_type(properties), &minimum, &recommended);
+      device, iree_hip_vmm_source_kind(properties), &minimum, &recommended);
   if (result == hipSuccess) {
     *granularity =
         option == hipMemAllocationGranularityMinimum ? minimum : recommended;

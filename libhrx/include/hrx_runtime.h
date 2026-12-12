@@ -15,7 +15,6 @@ extern "C" {
 //===----------------------------------------------------------------------===//
 
 typedef struct hrx_queue_s* hrx_queue_t;
-typedef struct hrx_allocator_s* hrx_allocator_t;
 typedef struct hrx_semaphore_s* hrx_semaphore_t;
 typedef struct hrx_stream_s* hrx_stream_t;
 typedef struct hrx_fence_s* hrx_fence_t;
@@ -56,25 +55,20 @@ typedef enum hrx_dispatch_flags_t {
 //===----------------------------------------------------------------------===//
 
 typedef struct hrx_timeline_point_t {
+  // Caller-owned timeline semaphore.
   hrx_semaphore_t semaphore;
+  // Exact value published on the timeline.
   uint64_t value;
 } hrx_timeline_point_t;
 
 typedef struct hrx_semaphore_list_t {
+  // Borrowed array of |count| semaphore handles.
   hrx_semaphore_t* semaphores;
+  // Borrowed array of |count| correlated timeline values.
   uint64_t* values;
+  // Number of correlated semaphore/value entries.
   size_t count;
 } hrx_semaphore_list_t;
-
-// Buffer parameters for allocator operations.
-typedef struct hrx_buffer_params_t {
-  // Required memory properties used to select the allocation source.
-  hrx_memory_type_t type;
-  // Declared read/write access; does not restrict the source pool's access.
-  hrx_memory_access_t access;
-  // Operations for which the allocation source must prepare the buffer.
-  hrx_buffer_usage_t usage;
-} hrx_buffer_params_t;
 
 typedef struct hrx_transfer_strides_t {
   // Byte displacement between consecutive rows.
@@ -387,33 +381,6 @@ HRX_API hrx_status_t hrx_queue_query_params(hrx_queue_t queue,
                                             hrx_queue_params_t* out_params);
 
 //===----------------------------------------------------------------------===//
-// Allocator
-//
-// Each device owns an allocator. hrx_device_allocator() returns a
-// borrowed reference — valid for the lifetime of the device. Do NOT
-// call hrx_allocator_release() unless you first called
-// hrx_allocator_retain().
-//===----------------------------------------------------------------------===//
-
-// Returns borrowed reference. Always succeeds (every device has an allocator).
-HRX_API hrx_allocator_t hrx_device_allocator(hrx_device_t device);
-
-HRX_API void hrx_allocator_retain(hrx_allocator_t allocator);
-HRX_API void hrx_allocator_release(hrx_allocator_t allocator);
-
-// Allocate buffer with explicit params. No stream ordering.
-HRX_API hrx_status_t hrx_allocator_allocate_buffer(hrx_allocator_t allocator,
-                                                   hrx_buffer_params_t params,
-                                                   size_t size,
-                                                   hrx_buffer_t* buffer);
-
-// Import external host pointer as a hrx buffer.
-HRX_API hrx_status_t hrx_allocator_import_buffer(hrx_allocator_t allocator,
-                                                 hrx_buffer_params_t params,
-                                                 void* host_ptr, size_t size,
-                                                 hrx_buffer_t* buffer);
-
-//===----------------------------------------------------------------------===//
 // Semaphores (timeline synchronization primitives)
 //===----------------------------------------------------------------------===//
 
@@ -437,6 +404,21 @@ HRX_API hrx_status_t hrx_semaphore_wait(hrx_semaphore_t semaphore,
 
 HRX_API hrx_status_t hrx_semaphore_signal(hrx_semaphore_t semaphore,
                                           uint64_t value);
+
+// Atomically captures final allocation releases already issued by this native
+// source and publishes |signal| after their death frontiers and provider
+// returns reach terminal completion. Allocations still retained at capture and
+// releases issued later are excluded. Host-accessible sources use the same
+// provider-completion contract as device-local sources.
+//
+// This operation never blocks and may publish inline. Synchronous rejection
+// leaves the timeline untouched. After acceptance, native cleanup failure
+// fails the timeline; semaphore failure is sticky, so a failed semaphore cannot
+// carry an independent later capture. The caller keeps the HRX semaphore handle
+// alive until the point is reached or failed and may wait with
+// hrx_semaphore_wait(). Caches and suballocators reject the operation.
+HRX_API hrx_status_t hrx_slab_pool_signal_releases(hrx_mem_pool_t source_pool,
+                                                   hrx_timeline_point_t signal);
 
 //===----------------------------------------------------------------------===//
 // Streams (ordered batching on an explicit queue)

@@ -14,7 +14,6 @@ TEST_CASE("hrx_runtime_cxx.h handle wrappers compile and default to null",
   static_assert(std::is_move_assignable_v<hrx::runtime::device_ptr>);
 
   hrx::runtime::device_ptr device;
-  hrx::runtime::allocator_ptr allocator;
   hrx::runtime::semaphore_ptr semaphore;
   hrx::runtime::stream_ptr stream;
   hrx::runtime::buffer_ptr buffer;
@@ -22,7 +21,6 @@ TEST_CASE("hrx_runtime_cxx.h handle wrappers compile and default to null",
   hrx::runtime::buffer_view_ptr buffer_view;
 
   CHECK(!device);
-  CHECK(!allocator);
   CHECK(!semaphore);
   CHECK(!stream);
   CHECK(!buffer);

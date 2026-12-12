@@ -103,17 +103,12 @@ TEST_CASE_METHOD(HrxTestFixture,
   REQUIRE(hrx().queue_get_device(resources.queue) == device_);
   REQUIRE(hrx().queue_get_family_ordinal(resources.queue) == family);
   REQUIRE_OK(hrx().semaphore_create(device_, 0, &resources.completion));
-  const hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_DEVICE_LOCAL,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_TRANSFER,
-  };
   constexpr size_t kWordCount = 256;
   constexpr size_t kByteLength = kWordCount * sizeof(uint32_t);
-  REQUIRE_OK(hrx().allocator_allocate_buffer(
-      hrx().device_allocator(device_), params, kByteLength, &resources.source));
-  REQUIRE_OK(hrx().allocator_allocate_buffer(
-      hrx().device_allocator(device_), params, kByteLength, &resources.target));
+  REQUIRE_OK(hrx().mem_pool_allocate_buffer(
+      execution_source(), {kByteLength, 0}, &resources.source));
+  REQUIRE_OK(hrx().mem_pool_allocate_buffer(
+      execution_source(), {kByteLength, 0}, &resources.target));
   const uint32_t pattern = 0x1234ABCD;
   uint64_t wait_value = 0;
   uint64_t signal_value = 1;
@@ -196,17 +191,10 @@ TEST_CASE_METHOD(HrxTestFixture,
   padding.fill(0xCD);
   QueueTransferResources resources;
   REQUIRE_OK(hrx().semaphore_create(device_, 0, &resources.completion));
-  const hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_DEVICE_LOCAL,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_TRANSFER,
-  };
-  REQUIRE_OK(hrx().allocator_allocate_buffer(hrx().device_allocator(device_),
-                                             params, padding.size(),
-                                             &resources.source));
-  REQUIRE_OK(hrx().allocator_allocate_buffer(hrx().device_allocator(device_),
-                                             params, padding.size(),
-                                             &resources.target));
+  REQUIRE_OK(hrx().mem_pool_allocate_buffer(
+      execution_source(), {padding.size(), 0}, &resources.source));
+  REQUIRE_OK(hrx().mem_pool_allocate_buffer(
+      execution_source(), {padding.size(), 0}, &resources.target));
   REQUIRE_OK(hrx().synchronous_h2d_linear(transfer_queue_, padding.data(),
                                           resources.source, 0, padding.size()));
   REQUIRE_OK(hrx().synchronous_h2d_linear(transfer_queue_, padding.data(),
@@ -282,19 +270,11 @@ TEST_CASE_METHOD(HrxTestFixture, "Queue host call", "[queue_ops][host_call]") {
 
 TEST_CASE_METHOD(HrxTestFixture, "Queue fill signals completion semaphore",
                  "[queue_ops][fill][sync]") {
-  hrx_allocator_t alloc = hrx().device_allocator(device_);
-
-  hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_DEVICE_LOCAL,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_TRANSFER,
-  };
-
   constexpr size_t kWordCount = 4096;
   constexpr uint32_t kPattern = 0xA5C33CA5u;
   hrx_buffer_t buf = nullptr;
-  REQUIRE_OK(hrx().allocator_allocate_buffer(
-      alloc, params, kWordCount * sizeof(uint32_t), &buf));
+  REQUIRE_OK(hrx().mem_pool_allocate_buffer(
+      execution_source(), {kWordCount * sizeof(uint32_t), 0}, &buf));
 
   hrx_semaphore_t done = nullptr;
   REQUIRE_OK(hrx().semaphore_create(device_, 0, &done));
@@ -325,19 +305,13 @@ TEST_CASE_METHOD(HrxTestFixture, "Queue fill signals completion semaphore",
 
 TEST_CASE_METHOD(HrxTestFixture, "Queue copy signals completion semaphore",
                  "[queue_ops][copy][sync]") {
-  hrx_allocator_t alloc = hrx().device_allocator(device_);
-
-  hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_DEVICE_LOCAL,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_TRANSFER,
-  };
-
   constexpr size_t kByteCount = 16 * 1024;
   hrx_buffer_t src = nullptr;
   hrx_buffer_t dst = nullptr;
-  REQUIRE_OK(hrx().allocator_allocate_buffer(alloc, params, kByteCount, &src));
-  REQUIRE_OK(hrx().allocator_allocate_buffer(alloc, params, kByteCount, &dst));
+  REQUIRE_OK(hrx().mem_pool_allocate_buffer(execution_source(), {kByteCount, 0},
+                                            &src));
+  REQUIRE_OK(hrx().mem_pool_allocate_buffer(execution_source(), {kByteCount, 0},
+                                            &dst));
 
   std::vector<uint8_t> expected(kByteCount);
   for (size_t i = 0; i < expected.size(); ++i) {

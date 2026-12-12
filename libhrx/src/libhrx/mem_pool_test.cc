@@ -337,6 +337,214 @@ TEST_F(MemPoolTest, RejectedBatchPublishesNoBuffersOrSignals) {
   EXPECT_EQ(buffers[1], nullptr);
 }
 
+TEST_F(MemPoolTest, DirectSourceReleaseCompletionUsesCallerTimeline) {
+  hrx::runtime::mem_pool_ptr source;
+  ASSERT_TRUE(Check(CreateSource(source.for_output())));
+  hrx::runtime::semaphore_ptr release_timeline;
+  ASSERT_TRUE(Check(
+      hrx_semaphore_create(devices_[0], 0, release_timeline.for_output())));
+  const hrx_pool_reservation_request_t request = {256, 16};
+
+  hrx_buffer_t rejected_buffer =
+      reinterpret_cast<hrx_buffer_t>(release_timeline.get());
+  hrx_status_t rejected = hrx_mem_pool_allocate_buffer(
+      source, hrx_pool_reservation_request_t{}, &rejected_buffer);
+  EXPECT_EQ(hrx_status_code(rejected), HRX_STATUS_OUT_OF_RANGE);
+  hrx_status_ignore(rejected);
+  EXPECT_EQ(rejected_buffer,
+            reinterpret_cast<hrx_buffer_t>(release_timeline.get()));
+
+  hrx::runtime::buffer_ptr first;
+  hrx::runtime::buffer_ptr second;
+  hrx::runtime::buffer_ptr retained;
+  ASSERT_TRUE(
+      Check(hrx_mem_pool_allocate_buffer(source, request, first.for_output())));
+  ASSERT_TRUE(Check(
+      hrx_mem_pool_allocate_buffer(source, request, second.for_output())));
+  ASSERT_TRUE(Check(
+      hrx_mem_pool_allocate_buffer(source, request, retained.for_output())));
+
+  // The explicit source requested host access, so direct whole-segment
+  // allocation preserves both the source identity and its mapping contract.
+  void* data = nullptr;
+  ASSERT_TRUE(Check(hrx_buffer_map(first, HRX_MAP_WRITE, 0, 256, &data)));
+  static_cast<uint32_t*>(data)[63] = 0x1234ABCDu;
+  ASSERT_TRUE(Check(hrx_buffer_unmap(first)));
+
+  hrx::runtime::buffer_ptr external_owner = retained;
+  retained.reset();
+  first.reset();
+  second.reset();
+
+  hrx_timeline_point_t released = {release_timeline, 1};
+  ASSERT_TRUE(Check(hrx_slab_pool_signal_releases(source, released)));
+  ASSERT_TRUE(Check(hrx_semaphore_wait(released.semaphore, released.value,
+                                       UINT64_MAX, HRX_WAIT_FLAG_NONE)));
+  hrx_pool_stats_t stats;
+  hrx_mem_pool_query_stats(source, &stats);
+  EXPECT_EQ(stats.reservation_count, 1u);
+  EXPECT_EQ(stats.reserve_count, 3u);
+
+  // A legitimate remaining owner was excluded from the first capture. Its
+  // later final release belongs only to the next caller-selected point.
+  external_owner.reset();
+  released.value = 2;
+  ASSERT_TRUE(Check(hrx_slab_pool_signal_releases(source, released)));
+  ASSERT_TRUE(Check(hrx_semaphore_wait(released.semaphore, released.value,
+                                       UINT64_MAX, HRX_WAIT_FLAG_NONE)));
+  hrx_mem_pool_query_stats(source, &stats);
+  EXPECT_EQ(stats.reservation_count, 0u);
+
+  hrx::runtime::buffer_ptr later;
+  ASSERT_TRUE(
+      Check(hrx_mem_pool_allocate_buffer(source, request, later.for_output())));
+  released.value = 3;
+  ASSERT_TRUE(Check(hrx_slab_pool_signal_releases(source, released)));
+  ASSERT_TRUE(Check(hrx_semaphore_wait(released.semaphore, released.value,
+                                       UINT64_MAX, HRX_WAIT_FLAG_NONE)));
+  later.reset();
+  released.value = 4;
+  ASSERT_TRUE(Check(hrx_slab_pool_signal_releases(source, released)));
+  ASSERT_TRUE(Check(hrx_semaphore_wait(released.semaphore, released.value,
+                                       UINT64_MAX, HRX_WAIT_FLAG_NONE)));
+
+  // Synchronous rejection does not modify the caller's timeline.
+  const hrx_timeline_point_t invalid = {release_timeline, UINT64_MAX};
+  hrx_status_t status = hrx_slab_pool_signal_releases(source, invalid);
+  EXPECT_EQ(hrx_status_code(status), HRX_STATUS_OUT_OF_RANGE);
+  hrx_status_ignore(status);
+  uint64_t observed = 0;
+  ASSERT_TRUE(Check(hrx_semaphore_query(release_timeline, &observed)));
+  EXPECT_EQ(observed, 4u);
+}
+
+TEST_F(MemPoolTest, FailedReleaseTimelineCannotCarryAnotherCapture) {
+  hrx::runtime::mem_pool_ptr source;
+  ASSERT_TRUE(Check(CreateSource(source.for_output())));
+  hrx::runtime::semaphore_ptr timeline;
+  ASSERT_TRUE(
+      Check(hrx_semaphore_create(devices_[0], 0, timeline.for_output())));
+  ASSERT_TRUE(Check(hrx_semaphore_signal(timeline, 2)));
+
+  // Acceptance is asynchronous even when this empty capture publishes inline.
+  // Signaling a stale value fails the timeline, and that failure is sticky.
+  ASSERT_TRUE(Check(hrx_slab_pool_signal_releases(
+      source, hrx_timeline_point_t{timeline, 1})));
+  uint64_t value = 0;
+  hrx_status_t status = hrx_semaphore_query(timeline, &value);
+  EXPECT_EQ(hrx_status_code(status), HRX_STATUS_INVALID_ARGUMENT);
+  hrx_status_ignore(status);
+  ASSERT_TRUE(Check(hrx_slab_pool_signal_releases(
+      source, hrx_timeline_point_t{timeline, 3})));
+  status = hrx_semaphore_query(timeline, &value);
+  EXPECT_EQ(hrx_status_code(status), HRX_STATUS_INVALID_ARGUMENT);
+  hrx_status_ignore(status);
+}
+
+TEST_F(MemPoolTest, ExplicitImportPreservesContractAndExternalOwnership) {
+  const hrx_pool_family_access_t family = {
+      .device = devices_[0],
+      .family_ordinal = 0,
+      .usage = HRX_BUFFER_USAGE_DEFAULT,
+  };
+  const hrx_pool_scope_t scope = {
+      .family_count = 1,
+      .families = &family,
+      .host =
+          {
+              .access = HRX_MEMORY_ACCESS_ALL,
+              .modes = HRX_MAPPING_MODE_SCOPED,
+          },
+  };
+  const hrx_pool_import_class_t import_class = {
+      .storage_class = {.type = HRX_EXTERNAL_STORAGE_TYPE_HOST_POINTER},
+  };
+  const hrx_slab_pool_options_t options = {
+      .owned = {.mode = HRX_SLAB_POOL_IMPORT_ONLY},
+      .imports = {.class_count = 1, .classes = &import_class},
+  };
+  hrx::runtime::mem_pool_ptr source;
+  ASSERT_TRUE(Check(
+      hrx_slab_pool_create(group_, scope, &options, source.for_output())));
+
+  struct ReleaseState {
+    size_t call_count = 0;
+    hrx_external_storage_class_t storage_class = {};
+    void* host_pointer = nullptr;
+  } release_state;
+  auto release = [](void* user_data, hrx_external_storage_class_t storage_class,
+                    hrx_external_storage_payload_t payload) {
+    auto* state = static_cast<ReleaseState*>(user_data);
+    ++state->call_count;
+    state->storage_class = storage_class;
+    if (storage_class.type == HRX_EXTERNAL_STORAGE_TYPE_HOST_POINTER) {
+      state->host_pointer = payload.host_pointer;
+    }
+  };
+  std::array<uint32_t, 64> storage_bytes = {};
+  hrx_external_storage_t storage = {
+      .storage_class = {.type = HRX_EXTERNAL_STORAGE_TYPE_HOST_POINTER},
+      .payload = {.host_pointer = storage_bytes.data()},
+      .byte_length = sizeof(storage_bytes),
+      .host_properties = HRX_HOST_MEMORY_PROPERTY_READ_CACHED |
+                         HRX_HOST_MEMORY_PROPERTY_WRITE_BACK,
+      .maintenance_length = sizeof(storage_bytes),
+      .physical_backing_id = {{0x1234, 0x5678}},
+      .release = release,
+      .release_user_data = &release_state,
+  };
+  hrx::runtime::buffer_ptr imported;
+  ASSERT_TRUE(Check(hrx_mem_pool_import_buffer(
+      source, &storage, 0, sizeof(storage_bytes), imported.for_output())));
+  EXPECT_EQ(storage.storage_class.type, HRX_EXTERNAL_STORAGE_TYPE_NONE);
+  EXPECT_EQ(storage.release, nullptr);
+  EXPECT_EQ(release_state.call_count, 0u);
+
+  const uint32_t pattern = 0x89ABCDEFu;
+  uint64_t next = tails_[0] + 1;
+  const hrx_semaphore_list_t signals = {&timelines_[0], &next, 1};
+  ASSERT_TRUE(Check(hrx_queue_fill_linear(queues_[0], nullptr, &signals,
+                                          imported, 0, sizeof(storage_bytes),
+                                          &pattern, sizeof(pattern), nullptr)));
+  tails_[0] = next;
+  ASSERT_TRUE(Check(hrx_semaphore_wait(timelines_[0], tails_[0], UINT64_MAX,
+                                       HRX_WAIT_FLAG_NONE)));
+  void* mapped = nullptr;
+  ASSERT_TRUE(Check(hrx_buffer_map(imported, HRX_MAP_READ, 0,
+                                   sizeof(storage_bytes), &mapped)));
+  EXPECT_EQ(static_cast<uint32_t*>(mapped)[63], pattern);
+  ASSERT_TRUE(Check(hrx_buffer_unmap(imported)));
+  imported.reset();
+  EXPECT_EQ(release_state.call_count, 1u);
+  EXPECT_EQ(release_state.storage_class.type,
+            HRX_EXTERNAL_STORAGE_TYPE_HOST_POINTER);
+  EXPECT_EQ(release_state.host_pointer, storage_bytes.data());
+
+  // A class not admitted by the exact source preserves both caller ownership
+  // and the output slot. The explicit release helper then returns that owner.
+  hrx_external_storage_t rejected_storage = {
+      .storage_class = {.type = HRX_EXTERNAL_STORAGE_TYPE_DMA_BUF_FD},
+      .payload = {.file_descriptor = 7},
+      .byte_length = sizeof(storage_bytes),
+      .maintenance_length = sizeof(storage_bytes),
+      .release = release,
+      .release_user_data = &release_state,
+  };
+  hrx_buffer_t rejected_buffer = reinterpret_cast<hrx_buffer_t>(&release_state);
+  hrx_status_t status = hrx_mem_pool_import_buffer(
+      source, &rejected_storage, 0, sizeof(storage_bytes), &rejected_buffer);
+  EXPECT_EQ(hrx_status_code(status), HRX_STATUS_UNAVAILABLE);
+  hrx_status_ignore(status);
+  EXPECT_EQ(rejected_buffer, reinterpret_cast<hrx_buffer_t>(&release_state));
+  EXPECT_EQ(rejected_storage.storage_class.type,
+            HRX_EXTERNAL_STORAGE_TYPE_DMA_BUF_FD);
+  EXPECT_EQ(release_state.call_count, 1u);
+  hrx_external_storage_release(&rejected_storage);
+  EXPECT_EQ(rejected_storage.storage_class.type,
+            HRX_EXTERNAL_STORAGE_TYPE_NONE);
+  EXPECT_EQ(release_state.call_count, 2u);
+}
+
 TEST_F(MemPoolTest, PlacementAndAtomicContractsAreQueryableBeforePayload) {
   uint32_t device_node = UINT32_MAX;
   for (size_t i = 0; i < hrx_device_group_topology_node_count(group_); ++i) {

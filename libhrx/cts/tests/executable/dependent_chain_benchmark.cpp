@@ -189,17 +189,14 @@ class HrxRuntime {
   }
 
   void Prepare(const Workload& workload, Submission submission) {
-    const hrx_buffer_params_t params = {
-        .type = HRX_MEMORY_TYPE_DEVICE_LOCAL,
-        .access = HRX_MEMORY_ACCESS_ALL,
-        .usage = HRX_BUFFER_USAGE_DEFAULT,
-    };
     for (auto& buffer : buffers_) {
-      Check(hrx_allocator_allocate_buffer(hrx_device_allocator(device_), params,
-                                          workload.bytes(), &buffer));
+      Check(hrx_buffer_allocate(stream_, workload.bytes(),
+                                HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                                HRX_BUFFER_USAGE_DEFAULT, &buffer));
     }
-    Check(hrx_synchronous_h2d_linear(queue_, workload.input.data(), buffers_[0],
-                                     0, workload.bytes()));
+    Check(hrx_stream_copy_h2d_linear(stream_, workload.input.data(),
+                                     buffers_[0], 0, workload.bytes()));
+    Check(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE));
     if (submission == Submission::kGraph) {
       Check(hrx_graph_create(device_, 0, &graph_));
       hrx_graph_node_t previous = nullptr;

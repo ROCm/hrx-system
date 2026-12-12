@@ -267,6 +267,61 @@ typedef struct hrx_external_storage_class_t {
   uint64_t provenance[2];
 } hrx_external_storage_class_t;
 
+// Payload selected by hrx_external_storage_class_t::type.
+typedef union hrx_external_storage_payload_t {
+  // First host byte of HOST_POINTER storage.
+  void* host_pointer;
+  // First device byte of DEVICE_ADDRESS storage.
+  uint64_t device_address;
+  // Nonnegative DMA_BUF_FD or OPAQUE_FD descriptor.
+  int64_t file_descriptor;
+  // VULKAN_OPAQUE_WIN32 or D3D12_RESOURCE handle.
+  void* win32_handle;
+} hrx_external_storage_payload_t;
+
+// Opaque identity of live physical backing within one source implementation.
+// Zero does not establish identity. This is never a native handle.
+typedef struct hrx_physical_memory_id_t {
+  // Provider-defined identity words.
+  uint64_t words[2];
+} hrx_physical_memory_id_t;
+
+// Infallibly releases one external storage payload. The callback is thread-safe
+// and must not unwind across the C ABI.
+typedef void (*hrx_external_storage_release_fn_t)(
+    void* user_data, hrx_external_storage_class_t storage_class,
+    hrx_external_storage_payload_t payload);
+
+// Move-owned transport for one physical storage extent. A nonempty value with
+// a NULL release callback borrows its payload; the caller keeps the native
+// owner live through import and every use of the imported buffer. Copying a
+// nonempty value does not duplicate ownership.
+typedef struct hrx_external_storage_t {
+  // Exact native interpretation of |payload|.
+  hrx_external_storage_class_t storage_class;
+  // Typed native payload.
+  hrx_external_storage_payload_t payload;
+  // Usable extent in this storage coordinate system.
+  size_t byte_length;
+  // Source-established CPU mapping guarantees for HOST_POINTER.
+  hrx_host_memory_properties_t host_properties;
+  // First byte in the source-owned maintenance envelope.
+  size_t maintenance_offset;
+  // Length of the source-owned maintenance envelope.
+  size_t maintenance_length;
+  // Physical identity established by the exporter, when available.
+  hrx_physical_memory_id_t physical_backing_id;
+  // Optional infallible payload release callback.
+  hrx_external_storage_release_fn_t release;
+  // Opaque value passed to |release|.
+  void* release_user_data;
+} hrx_external_storage_t;
+
+// Releases and zeros a move-owned external storage value. This neither waits
+// for asynchronous users nor extends a separately managed allocation epoch.
+// NULL is ignored.
+HRX_API void hrx_external_storage_release(hrx_external_storage_t* storage);
+
 typedef struct hrx_pool_export_classes_t {
   // Number of required simultaneous export classes.
   size_t class_count;
@@ -313,7 +368,12 @@ typedef struct hrx_slab_pool_options_t {
 } hrx_slab_pool_options_t;
 
 // Captures group access/placement without allocating payload, a cache, or a
-// queue. NULL options select automatic placement and no optional host grants.
+// queue. |scope| names every queue family that may access allocations and the
+// exact operations each family requires; public host mapping is requested
+// independently through |scope.host|. NULL options select automatic placement
+// and no optional host grants. AUTOMATIC is the general-purpose placement;
+// PREFERRED uses the requested topology node when available and otherwise
+// selects another complete route; REQUIRED fails unless that node is selected.
 // The returned reference retains the sealed group. Failure leaves output NULL.
 HRX_API hrx_status_t hrx_slab_pool_create(
     hrx_device_group_t group, hrx_pool_scope_t scope,
@@ -437,6 +497,31 @@ HRX_API void hrx_mem_pool_retain(hrx_mem_pool_t pool);
 HRX_API void hrx_mem_pool_release(hrx_mem_pool_t pool);
 // Borrowed group; all child pools and allocations retain this same owner.
 HRX_API hrx_device_group_t hrx_mem_pool_get_device_group(hrx_mem_pool_t pool);
+
+// Synchronously allocates one whole buffer from the exact pool. The call may
+// block indefinitely for capacity or prior-use completion. It performs no
+// queue submission or implicit pool selection. The returned buffer borrows
+// |pool|, which the caller keeps alive until the buffer and all uses retire.
+// |out_buffer| is assigned only on success and is otherwise unchanged.
+HRX_API hrx_status_t hrx_mem_pool_allocate_buffer(
+    hrx_mem_pool_t pool, hrx_pool_reservation_request_t request,
+    hrx_buffer_t* out_buffer);
+
+// Imports one logical range from move-owned external storage through the exact
+// native source. The source must have admitted the exact storage class at
+// construction, and its captured scope defines every permitted access and
+// operation on the returned buffer. Caches and suballocators reject import.
+//
+// The caller completes earlier users and excludes every cache line in the
+// source maintenance envelope until this cold call returns. On success the
+// function consumes and zeros |inout_storage|; its optional release callback
+// runs after final buffer destruction completes native detach. A NULL release
+// callback leaves ownership of the underlying native payload with the caller,
+// which must keep it live through every imported-buffer use. On failure the
+// storage and |out_buffer| are unchanged. The returned buffer borrows |pool|.
+HRX_API hrx_status_t hrx_mem_pool_import_buffer(
+    hrx_mem_pool_t pool, hrx_external_storage_t* inout_storage,
+    size_t logical_offset, size_t logical_length, hrx_buffer_t* out_buffer);
 
 typedef uint32_t hrx_pool_trim_flags_t;
 #define HRX_POOL_TRIM_FLAG_NONE 0u
