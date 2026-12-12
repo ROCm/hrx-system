@@ -2,6 +2,20 @@
   "version": 1,
   "cases": [
     {
+      "name": "a mismatched live target skips the case before compiling its root",
+      "run": {
+        "tool": "loom-test",
+        "args": [
+          "{srcdir}/testdata/unresolved_kernel.loom",
+          "--case=@foreign",
+          "--device=task"
+        ]
+      },
+      "stdout": {
+        "contains": ["\"skipped_case_count\":1", "\"target_family_mismatch\""]
+      }
+    },
+    {
       "name": "unresolved kernel roots fail at the compile boundary",
       "run": {
         "tool": "loom-test",

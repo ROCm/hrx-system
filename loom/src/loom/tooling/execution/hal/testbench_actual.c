@@ -278,6 +278,63 @@ iree_status_t loom_run_hal_testbench_context_select_target(
       out_result));
 }
 
+static iree_status_t loom_run_hal_testbench_query_target_family(
+    void* user_data, const loom_module_t* module, loom_named_attr_slice_t attrs,
+    loom_testbench_requirement_provider_result_t* out_result) {
+  loom_run_hal_testbench_context_t* context =
+      (loom_run_hal_testbench_context_t*)user_data;
+  iree_string_view_t family;
+  IREE_RETURN_IF_ERROR(loom_testbench_requirement_read_string_attr(
+      module, attrs, IREE_SV("family"), &family));
+  if (iree_string_view_is_empty(family)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "hal.target.family requires a nonempty family");
+  }
+  if (context->selected_target_route == NULL) {
+    *out_result = (loom_testbench_requirement_provider_result_t){
+        .state = LOOM_TESTBENCH_REQUIREMENT_PROVIDER_STATE_UNAVAILABLE,
+        .provider_code = IREE_SV("no_hal_device"),
+        .display_message = IREE_SV("no HAL device was selected"),
+    };
+    return iree_ok_status();
+  }
+  loomc_iree_hal_target_selection_t selection = {0};
+  loomc_result_t* result = NULL;
+  iree_status_t status = loom_run_hal_testbench_context_select_target(
+      context, loomc_make_cstring_view("hal.target.family"), NULL, &selection,
+      &result);
+  if (iree_status_is_ok(status)) {
+    status = loom_run_hal_testbench_require_successful_result(
+        result, IREE_SV("HAL target selection failed"));
+  }
+  if (iree_status_is_ok(status)) {
+    const loom_target_profile_t* profile =
+        loomc_target_profile_get_interop_view(selection.target_profile);
+    *out_result = (loom_testbench_requirement_provider_result_t){
+        .state = LOOM_TESTBENCH_REQUIREMENT_PROVIDER_STATE_SATISFIED,
+    };
+    if (!iree_string_view_equal(profile->type->name, family)) {
+      out_result->state = LOOM_TESTBENCH_REQUIREMENT_PROVIDER_STATE_UNSATISFIED;
+      out_result->provider_code = IREE_SV("target_family_mismatch");
+      out_result->display_message =
+          IREE_SV("selected HAL target belongs to a different family");
+    }
+  }
+  loomc_target_profile_release(selection.target_profile);
+  loomc_result_release(result);
+  return status;
+}
+
+loom_testbench_requirement_provider_t
+loom_run_hal_testbench_target_family_provider(
+    loom_run_hal_testbench_context_t* context) {
+  return (loom_testbench_requirement_provider_t){
+      .name = IREE_SV("hal.target.family"),
+      .user_data = context,
+      .query = loom_run_hal_testbench_query_target_family,
+  };
+}
+
 iree_status_t loom_run_hal_testbench_require_successful_result(
     const loomc_result_t* result, iree_string_view_t fallback_message) {
   if (result == NULL) {

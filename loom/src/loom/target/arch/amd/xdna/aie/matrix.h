@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// AIE native 8x8x8 matrix contraction lowering.
+// Native AIE matrix contraction lowering.
 
 #ifndef LOOM_TARGET_ARCH_AMD_XDNA_AIE_MATRIX_H_
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE_MATRIX_H_
@@ -16,11 +16,12 @@
 extern "C" {
 #endif
 
+// Integer modes use bit 0 for an unsigned LHS and bit 1 for an unsigned RHS.
 typedef enum loom_aie_matrix_numeric_mode_e {
-  LOOM_AIE_MATRIX_NUMERIC_S8S8 = 0,
-  LOOM_AIE_MATRIX_NUMERIC_U8S8 = 1,
-  LOOM_AIE_MATRIX_NUMERIC_S8U8 = 2,
-  LOOM_AIE_MATRIX_NUMERIC_U8U8 = 3,
+  LOOM_AIE_MATRIX_NUMERIC_SS = 0,
+  LOOM_AIE_MATRIX_NUMERIC_US = 1,
+  LOOM_AIE_MATRIX_NUMERIC_SU = 2,
+  LOOM_AIE_MATRIX_NUMERIC_UU = 3,
   LOOM_AIE_MATRIX_NUMERIC_BFP = 4,
   LOOM_AIE_MATRIX_NUMERIC_COUNT_ = 5,
 } loom_aie_matrix_numeric_mode_t;
@@ -49,9 +50,10 @@ typedef struct loom_aie_matrix_rules_t {
   uint16_t accumulator_class;
   // Consecutive units forming the output tile in that class.
   uint16_t accumulator_units;
-  // Two RHS assignments (stage and activate), or NULL for direct operands.
-  const loom_aie_matrix_assignment_t* assignments;
-  // Optional signed i32 clamp after a complete byte product. Without this
+  // Two steps to stage and activate an 8x8 RHS in a weight bank, or NULL
+  // for direct operands. A packed RHS arrives in the active bank already.
+  const loom_aie_matrix_assignment_t* bank_broadcast;
+  // Optional signed i32 clamp after a complete integer product. Without this
   // primitive, the vector legalizer expands initialized saturating sums.
   iree_status_t (*emit_saturating_add)(loom_low_lower_context_t* context,
                                        loom_location_id_t location,

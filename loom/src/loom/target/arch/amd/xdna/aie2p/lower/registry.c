@@ -37,22 +37,22 @@ static const loom_aie_matrix_rules_t kMatrix = {
     .accumulator_units = 4,
     .operations =
         {
-            [LOOM_AIE_MATRIX_NUMERIC_S8S8] =
+            [LOOM_AIE_MATRIX_NUMERIC_SS] =
                 {
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_S8S8_M8N8K8_CONFIGURED,
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_S8S8_M8N8K8_CONFIGURED,
                 },
-            [LOOM_AIE_MATRIX_NUMERIC_U8S8] =
+            [LOOM_AIE_MATRIX_NUMERIC_US] =
                 {
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_U8S8_M8N8K8_CONFIGURED,
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_U8S8_M8N8K8_CONFIGURED,
                 },
-            [LOOM_AIE_MATRIX_NUMERIC_S8U8] =
+            [LOOM_AIE_MATRIX_NUMERIC_SU] =
                 {
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_S8U8_M8N8K8_CONFIGURED,
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_S8U8_M8N8K8_CONFIGURED,
                 },
-            [LOOM_AIE_MATRIX_NUMERIC_U8U8] =
+            [LOOM_AIE_MATRIX_NUMERIC_UU] =
                 {
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_U8U8_M8N8K8_CONFIGURED,
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_U8U8_M8N8K8_CONFIGURED,

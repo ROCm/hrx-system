@@ -218,6 +218,7 @@ loom_cc_library(
         "//loom/src/loom/tooling/testbench:api",
         "//loom/src/loom/tooling/testbench:compiled_provider",
         "//loom/src/loom/tooling/testbench:invocation",
+        "//loom/src/loom/tooling/testbench:requirements",
         "//loom/src/loom/tooling/testbench:value_materializer",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",

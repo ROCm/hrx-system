@@ -22,6 +22,7 @@
 #include "loom/tooling/execution/hal/runtime.h"
 #include "loom/tooling/testbench/compiled_provider.h"
 #include "loom/tooling/testbench/invocation.h"
+#include "loom/tooling/testbench/requirements.h"
 #include "loom/tooling/testbench/testbench.h"
 #include "loom/tooling/testbench/value_materializer.h"
 #include "loomc/compile.h"
@@ -171,6 +172,12 @@ iree_status_t loom_run_hal_testbench_context_select_target(
     loomc_target_profile_t* target_profile,
     loomc_iree_hal_target_selection_t* out_selection,
     loomc_result_t** out_result);
+
+// Matches hal.target.family against the profile selected for the live queue.
+// The provider borrows |context| and only selects a target when queried.
+loom_testbench_requirement_provider_t
+loom_run_hal_testbench_target_family_provider(
+    loom_run_hal_testbench_context_t* context);
 
 // Converts a rejected public compiler result to a failed-precondition status.
 // The first error diagnostic supplies the message when one is available.

@@ -34,6 +34,9 @@ typedef enum loom_contract_vector_mma_fragment_projection_e {
   LOOM_CONTRACT_VECTOR_MMA_FRAGMENT_PROJECTION_EXPLICIT = 0,
   // Derive one packed-vector instruction from physical operand payloads.
   LOOM_CONTRACT_VECTOR_MMA_FRAGMENT_PROJECTION_PACKED_VECTOR = 1,
+  // One worker consumes the complete left and right tiles and produces the
+  // complete result. The K group spans the whole reduction.
+  LOOM_CONTRACT_VECTOR_MMA_FRAGMENT_PROJECTION_WHOLE_TILE = 2,
 } loom_contract_vector_mma_fragment_projection_t;
 
 typedef struct loom_contract_vector_mma_options_t {
@@ -41,11 +44,11 @@ typedef struct loom_contract_vector_mma_options_t {
   loom_contract_vector_mma_fragment_projection_t fragment_projection;
 
   // Number of K payload elements reduced into each accumulator contribution.
-  // Ignored when fragment_projection derives this value from packed vectors.
+  // Only used with EXPLICIT projection.
   uint16_t k_group_size;
 
   // Fragment ownership facts required by the target projection.
-  // Ignored when fragment_projection derives these facts from packed vectors.
+  // Only used with EXPLICIT projection.
   loom_contract_fragment_t fragment;
 
   // Requested target primitive capability class.

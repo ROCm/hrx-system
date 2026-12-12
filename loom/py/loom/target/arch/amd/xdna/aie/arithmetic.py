@@ -40,11 +40,12 @@ def constant(
     result: ValueRef,
     bits: int | ValueProject | AttrProject | ValueTypeProject,
 ) -> EmitDescriptorOp:
+    (immediate,) = descriptor.immediates
     return EmitDescriptorOp(
         descriptor=descriptor,
         results={"dst": result},
         result_types={"dst": DescriptorResultType()},
-        immediates={"i": bits},
+        immediates={immediate.field_name: bits},
         form=DescriptorEmitForm.CONST,
     )
 

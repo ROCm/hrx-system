@@ -1,0 +1,141 @@
+config.def @nibbles = false : i1
+
+config.def @unsigned_weights = false : i1
+
+// Keep two independent rows of channel sums while replacing the weights.
+// Each panel is 64 contiguous columns of 64 bytes.
+kernel.def @rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%rows_arg: buffer, %weights_arg: buffer, %output_arg: buffer) {
+  %rows, %weights, %output = buffer.assume.noalias %rows_arg, %weights_arg, %output_arg : buffer, buffer, buffer
+  %nibbles = config.get @nibbles : i1
+  %unsigned = config.get @unsigned_weights : i1
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %steps = index.constant 3 : index
+  %n = index.constant 64 : index
+  %nibble_terms = index.constant 128 : index
+  %k = scf.select %nibbles, %nibble_terms, %n : index
+  %a4s = encoding.define #encoding.i4<payload_elements=128, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %a4u = encoding.define #encoding.u4<payload_elements=128, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %a8s = encoding.define #encoding.i8<payload_elements=64, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %a8u = encoding.define #encoding.u8<payload_elements=64, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %b4s = encoding.define #encoding.i4<payload_elements=8192, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %b4u = encoding.define #encoding.u4<payload_elements=8192, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %b8s = encoding.define #encoding.i8<payload_elements=4096, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %b8u = encoding.define #encoding.u8<payload_elements=4096, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %a_signed = scf.select %nibbles, %a4s, %a8s : encoding<schema>
+  %a_unsigned = scf.select %nibbles, %a4u, %a8u : encoding<schema>
+  %b_signed = scf.select %nibbles, %b4s, %b8s : encoding<schema>
+  %b_unsigned = scf.select %nibbles, %b4u, %b8u : encoding<schema>
+  %b_schema = scf.select %unsigned, %b_unsigned, %b_signed : encoding<schema>
+  %opposite = scf.select %unsigned, %b_signed, %b_unsigned : encoding<schema>
+  %inputs = buffer.view %rows[%origin] : buffer -> view<3x2x64xi8>
+  %panels = buffer.view %weights[%origin] : buffer -> view<3x4096xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<2x64xi32>
+  %seed = view.load %results[0, 0] : view<2x64xi32> -> i32
+  %seeds = vector.splat %seed : vector<64xi32>
+  %uniform = vector.fragment<init> %seeds shape [%unit, %n] : vector<64xi32>
+  %initial = vector.load %results[0, 0] : view<2x64xi32> -> vector<64xi32>
+  %init = vector.fragment<init> %initial shape [%unit, %n] : vector<64xi32>
+  %first, %second = scf.for %step = [%begin to %steps step %unit](%wrap = %uniform : vector<64xi32>, %clamp = %init : vector<64xi32>) -> (vector<64xi32>, vector<64xi32>) {
+    %packed = vector.load %panels[%step, 0] : view<3x4096xi8> -> vector<4096xi8>
+    %b = vector.fragment<rhs> %packed shape [%k, %n] using {schema = %b_schema : encoding<schema>} : vector<4096xi8>
+    // Byte signedness can change between rows without loading the panel again.
+    %other = vector.fragment<rhs> %b shape [%k, %n] using {schema = %opposite : encoding<schema>} : vector<4096xi8>
+    %right = scf.select %nibbles, %b, %other : vector<4096xi8>
+    %left0 = vector.load %inputs[%step, 0, 0] : view<3x2x64xi8> -> vector<64xi8>
+    %left1 = vector.load %inputs[%step, 1, 0] : view<3x2x64xi8> -> vector<64xi8>
+    %a0 = vector.fragment<lhs> %left0 shape [%unit, %k] using {schema = %a_signed : encoding<schema>} : vector<64xi8>
+    %a1 = vector.fragment<lhs> %left1 shape [%unit, %k] using {schema = %a_unsigned : encoding<schema>} : vector<64xi8>
+    %next0 = vector.mma %a0, %b, %wrap : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+    %next1 = vector.mma<saturate> %a1, %right, %clamp : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+    scf.yield %next0, %next1 : vector<64xi32>, vector<64xi32>
+  }
+  vector.store %first, %results[0, 0] : vector<64xi32>, view<2x64xi32>
+  vector.store %second, %results[1, 0] : vector<64xi32>, view<2x64xi32>
+  kernel.return
+}
+
+// Decode from bytes in memory. Signed four-bit values use two's complement.
+func.def inline @decode(%byte: i8, %unsigned: i1, %nibbles: i1) -> (i64, i64) {
+  %u = scalar.extui %byte : i8 to i64
+  %s = scalar.extsi %byte : i8 to i64
+  %value = scf.select %unsigned, %u, %s : i64
+  %c0 = scalar.constant 0 : i64
+  %shift = scalar.constant 4 : i64
+  %mask = scalar.constant 15 : i64
+  %sign = scalar.constant 8 : i64
+  %bias = scf.select %unsigned, %c0, %sign : i64
+  %lower = scalar.andi %value, %mask : i64
+  %biased = scalar.xori %lower, %bias : i64
+  %low = scalar.subi %biased, %bias : i64
+  %high = scalar.shrsi %value, %shift : i64
+  %first = scf.select %nibbles, %low, %value : i64
+  %second = scf.select %nibbles, %high, %c0 : i64
+  func.return %first, %second : i64, i64
+}
+
+func.def @reference(%rows: buffer, %weights: buffer, %output: buffer) {
+  %nibbles = config.get @nibbles : i1
+  %unsigned = config.get @unsigned_weights : i1
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %row_count = index.constant 2 : index
+  %steps = index.constant 3 : index
+  %n = index.constant 64 : index
+  %inputs = buffer.view %rows[%origin] : buffer -> view<3x2x64xi8>
+  %panels = buffer.view %weights[%origin] : buffer -> view<3x64x64xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<2x64xi32>
+  %minimum = scalar.constant -2147483648 : i64
+  %maximum = scalar.constant 2147483647 : i64
+  %uniform = view.load %results[0, 0] : view<2x64xi32> -> i32
+  %true = scalar.constant true : i1
+  %inverted = scalar.xori %unsigned, %true : i1
+  %other = scf.select %nibbles, %unsigned, %inverted : i1
+  scf.for %col = [%begin to %n step %unit] {
+    %initial = view.load %results[0, %col] : view<2x64xi32> -> i32
+    scf.for %row = [%begin to %row_count step %unit] {
+      %second = index.cmp eq, %row, %unit : index
+      %weight_unsigned = scf.select %second, %other, %unsigned : i1
+      %seed = scf.select %second, %initial, %uniform : i32
+      %result = scf.for %step = [%begin to %steps step %unit](%acc = %seed : i32) -> (i32) {
+        %wide = scalar.extsi %acc : i32 to i64
+        %sum = scf.for %j = [%begin to %n step %unit](%total = %wide : i64) -> (i64) {
+          %input = view.load %inputs[%step, %row, %j] : view<3x2x64xi8> -> i8
+          %weight = view.load %panels[%step, %col, %j] : view<3x64x64xi8> -> i8
+          %a0, %a1 = func.call @decode(%input, %second, %nibbles) : (i8, i1, i1) -> (i64, i64)
+          %b0, %b1 = func.call @decode(%weight, %weight_unsigned, %nibbles) : (i8, i1, i1) -> (i64, i64)
+          %lower = scalar.fmai %a0, %b0, %total : i64
+          %next = scalar.fmai %a1, %b1, %lower : i64
+          scf.yield %next : i64
+        }
+        %above = scalar.maxsi %sum, %minimum : i64
+        %bounded = scalar.minsi %above, %maximum : i64
+        %selected = scf.select %second, %bounded, %sum : i64
+        %word = scalar.trunci %selected : i64 to i32
+        scf.yield %word : i32
+      }
+      view.store %result, %results[%row, %col] : i32, view<2x64xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @reuse_packed_columns {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %rows = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<384xi8>
+    %weights = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<12288xi8>
+    // Start near overflow without saturating every unsigned column.
+    %output = check.generate.iota offset(2147483647) step(-100000) : tensor<128xi32>
+    check.compare<@rows, @reference>(%rows, %weights, %output) : (tensor<384xi8>, tensor<12288xi8>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+    }
+  }
+  check.return
+}

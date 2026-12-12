@@ -540,6 +540,8 @@ static iree_status_t loom_test_evaluate_requirements(
   loom_testbench_requirement_provider_t
       requirement_providers[LOOM_TEST_MAX_REQUIREMENT_PROVIDERS] = {0};
   iree_host_size_t requirement_provider_count = 0;
+  requirement_providers[requirement_provider_count++] =
+      loom_run_hal_testbench_target_family_provider(hal_context);
   if (configuration->populate_requirement_providers.fn != NULL) {
     IREE_RETURN_IF_ERROR(configuration->populate_requirement_providers.fn(
         configuration->populate_requirement_providers.user_data, hal_context,

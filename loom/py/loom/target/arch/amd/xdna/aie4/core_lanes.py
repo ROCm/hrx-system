@@ -24,10 +24,7 @@ from loom.target.arch.amd.xdna.aie.vector_views import (
     static_slice_guards,
 )
 from loom.target.contracts import (
-    DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
-    EmitDescriptorOp,
     EmitRegisterConcat,
     EmitRegisterSlice,
     Guard,
@@ -55,7 +52,7 @@ def packed_halves(field, wide, emits):
     return low, high
 
 
-def _broadcasts(descriptor, width, elements, pair, first, last):
+def _broadcasts(descriptor, width, elements, pair, first, last, *, accumulator=False):
     bank = "y" if pair else "x"
     broadcast = descriptor(f"vbroadcast.{width}.{bank}")
 
@@ -65,11 +62,23 @@ def _broadcasts(descriptor, width, elements, pair, first, last):
             Vector(types, minimum_static_elements=first, maximum_static_elements=last),
         )
 
+    def emit(scalar):
+        if not accumulator:
+            return (register_op(broadcast, _RESULT, scalar),)
+        # DM is two identical CM halves for a scalar seed.
+        words = ValueRef.temporary("words")
+        half = ValueRef.temporary("half")
+        return (
+            register_op(broadcast, words, scalar),
+            register_op(descriptor("vmov.y"), half, words),
+            EmitRegisterConcat(sources=(half, half), result=_RESULT),
+        )
+
     yield DescriptorRule(
         source_op=vector.vector_splat,
         descriptor=broadcast,
         guards=(shape(elements),),
-        emit=(register_op(broadcast, _RESULT, ValueRef.operand("scalar")),),
+        emit=emit(ValueRef.operand("scalar")),
     )
     bits = ValueRef.temporary("bits")
     for integer in (True, False):
@@ -92,19 +101,13 @@ def _broadcasts(descriptor, width, elements, pair, first, last):
             guards=(shape(types), guard),
             emit=(
                 constant(descriptor("mov.r.long"), bits, literal),
-                register_op(broadcast, _RESULT, bits),
+                *emit(bits),
             ),
         )
 
 
 def _control(descriptor, name, value):
-    return EmitDescriptorOp(
-        descriptor=descriptor(f"mov.{name}"),
-        results={"dst": ValueRef.temporary(name)},
-        result_types={"dst": DescriptorResultType()},
-        immediates={"src": value},
-        form=DescriptorEmitForm.CONST,
-    )
+    return constant(descriptor(f"mov.{name}"), ValueRef.temporary(name), value)
 
 
 def _narrowings(descriptor, element, source, result):
@@ -311,6 +314,7 @@ def _integer_to_float(descriptor, element, sign, first, last):
 
 def _accumulator_views(descriptor):
     """A 64-word DM transfers one CM half at a time through a Y pair."""
+    yield from _broadcasts(descriptor, 32, ("i32",), True, 64, 64, accumulator=True)
     yield bitcast_alias(
         Vector("i32", minimum_static_elements=64, maximum_static_elements=64)
     )

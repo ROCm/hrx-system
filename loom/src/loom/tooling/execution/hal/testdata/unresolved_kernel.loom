@@ -4,3 +4,9 @@ check.case @probe {
   kernel.launch @unresolved() : ()
   check.return
 }
+
+check.case @foreign {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  kernel.launch @unresolved() : ()
+  check.return
+}
