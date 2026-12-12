@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "iree/hal/replay/dispatch_params.h"
 #include "iree/hal/replay/execute_object.h"
 #include "iree/hal/replay/execute_operation.h"
 #include "iree/hal/replay/execute_state.h"
@@ -201,15 +202,8 @@ static iree_status_t iree_hal_replay_plan_prepare_command_buffer_dispatch(
   out_dispatch->command_buffer_id = record->header.object_id;
   out_dispatch->executable_id = payload.executable_id;
   out_dispatch->function_ordinal = payload.function_ordinal;
-  memset(&out_dispatch->config, 0, sizeof(out_dispatch->config));
-  memcpy(out_dispatch->config.workgroup_size, payload.workgroup_size,
-         sizeof(out_dispatch->config.workgroup_size));
-  memcpy(out_dispatch->config.workgroup_count, payload.workgroup_count,
-         sizeof(out_dispatch->config.workgroup_count));
-  memcpy(out_dispatch->config.workitem_count, payload.workitem_count,
-         sizeof(out_dispatch->config.workitem_count));
-  out_dispatch->config.dynamic_workgroup_local_memory =
-      payload.dynamic_workgroup_local_memory;
+  iree_hal_replay_dispatch_config_initialize(
+      &payload, (iree_hal_buffer_ref_t){0}, &out_dispatch->config);
   out_dispatch->workgroup_count_ref = payload.workgroup_count_ref;
   out_dispatch->constants =
       iree_make_const_byte_span(record->payload.data + constants_offset,

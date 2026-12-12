@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "iree/hal/replay/dispatch_params.h"
 #include "iree/hal/replay/recorder_barrier.h"
 #include "iree/hal/replay/recorder_buffer.h"
 #include "iree/hal/replay/recorder_executable.h"
@@ -656,23 +657,18 @@ static iree_status_t iree_hal_replay_recorder_command_buffer_dispatch(
   iree_hal_replay_recorder_command_buffer_t* command_buffer =
       iree_hal_replay_recorder_command_buffer_cast(base_command_buffer);
 
-  iree_hal_replay_dispatch_payload_t payload;
-  memset(&payload, 0, sizeof(payload));
-  payload.executable_id =
+  const iree_hal_replay_object_id_t executable_id =
       iree_hal_replay_recorder_executable_id_or_none(executable);
+  uint32_t function_ordinal = 0;
   IREE_RETURN_IF_ERROR(iree_hal_replay_recorder_executable_recorded_ordinal(
-      executable, function, &payload.function_ordinal));
-  payload.flags = flags;
-  memcpy(payload.workgroup_size, config.workgroup_size,
-         sizeof(payload.workgroup_size));
-  memcpy(payload.workgroup_count, config.workgroup_count,
-         sizeof(payload.workgroup_count));
-  memcpy(payload.workitem_count, config.workitem_count,
-         sizeof(payload.workitem_count));
-  iree_hal_replay_recorder_buffer_ref_make_payload(
-      config.workgroup_count_ref, &payload.workgroup_count_ref);
-  payload.dynamic_workgroup_local_memory =
-      config.dynamic_workgroup_local_memory;
+      executable, function, &function_ordinal));
+  iree_hal_replay_buffer_ref_payload_t workgroup_count_ref;
+  iree_hal_replay_recorder_buffer_ref_make_payload(config.workgroup_count_ref,
+                                                   &workgroup_count_ref);
+  iree_hal_replay_dispatch_payload_t payload;
+  iree_hal_replay_dispatch_payload_initialize(executable_id, function_ordinal,
+                                              config, workgroup_count_ref,
+                                              flags, &payload);
   payload.constants_length = constants.data_length;
   payload.binding_count = bindings.count;
 

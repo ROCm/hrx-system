@@ -568,6 +568,56 @@ IREE_API_EXPORT iree_status_t iree_hal_queue_query_dispatch_concurrency(
   return status;
 }
 
+static iree_status_t iree_hal_queue_validate_dispatch_indirect_parameters(
+    iree_hal_queue_t* queue, iree_hal_buffer_ref_t parameters,
+    iree_hal_dispatch_flags_t flags) {
+  if (IREE_UNLIKELY(parameters.reserved != 0 || parameters.buffer_slot != 0 ||
+                    !parameters.buffer)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "queue dispatch indirect parameters must use a direct non-null "
+        "buffer reference");
+  }
+  const iree_device_size_t required_byte_length =
+      iree_hal_dispatch_indirect_parameters_required_byte_length(flags);
+  const iree_device_size_t required_alignment =
+      iree_hal_dispatch_indirect_parameters_required_alignment(flags);
+  iree_device_size_t absolute_offset = 0;
+  if (IREE_UNLIKELY(!iree_device_size_checked_add(
+          iree_hal_buffer_byte_offset(parameters.buffer), parameters.offset,
+          &absolute_offset))) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "queue dispatch indirect parameter address overflows device size");
+  }
+  if (IREE_UNLIKELY((absolute_offset % required_alignment) != 0)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "queue dispatch indirect parameter address is not %" PRIdsz
+        "-byte aligned",
+        required_alignment);
+  }
+  if (IREE_UNLIKELY(parameters.length != IREE_HAL_WHOLE_BUFFER &&
+                    parameters.length < required_byte_length)) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "queue dispatch indirect parameter buffer requires at least %" PRIdsz
+        " bytes",
+        required_byte_length);
+  }
+  IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_memory_type(
+      iree_hal_buffer_memory_type(parameters.buffer),
+      IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE));
+  IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_family_usage(
+      parameters.buffer, iree_hal_queue_family(queue),
+      IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS));
+  IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_access(
+      iree_hal_buffer_allowed_access(parameters.buffer),
+      IREE_HAL_MEMORY_ACCESS_READ));
+  return iree_hal_buffer_validate_range(parameters.buffer, parameters.offset,
+                                        required_byte_length);
+}
+
 IREE_API_EXPORT iree_status_t iree_hal_queue_dispatch(
     iree_hal_queue_t* queue,
     const iree_hal_semaphore_list_t wait_semaphore_list,
@@ -578,16 +628,6 @@ IREE_API_EXPORT iree_status_t iree_hal_queue_dispatch(
     const iree_hal_queue_barriers_t* barriers,
     iree_hal_dispatch_flags_t flags) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  const iree_hal_dispatch_flags_t known_flags =
-      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-      IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |
-      IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |
-      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS |
-      IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS |
-      IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |
-      IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES |
-      IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
-      IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT;
   if (IREE_UNLIKELY(!queue)) {
     IREE_RETURN_AND_END_ZONE_IF_ERROR(
         z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "queue is null"));
@@ -620,11 +660,31 @@ IREE_API_EXPORT iree_status_t iree_hal_queue_dispatch(
       z0, iree_hal_queue_validate_semaphore_list("wait", wait_semaphore_list));
   IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, iree_hal_queue_validate_semaphore_list(
                                             "signal", signal_semaphore_list));
-  if (IREE_UNLIKELY(iree_any_bit_set(flags, ~known_flags))) {
+  if (IREE_UNLIKELY(iree_any_bit_set(flags, ~IREE_HAL_DISPATCH_FLAGS_KNOWN))) {
     IREE_RETURN_AND_END_ZONE_IF_ERROR(
         z0,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "unsupported dispatch flags: 0x%016" PRIx64, flags));
+  }
+  const iree_hal_dispatch_flags_t indirect_parameter_flags =
+      flags & (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+               IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS);
+  if (IREE_UNLIKELY(indirect_parameter_flags ==
+                    (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+                     IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS))) {
+    IREE_RETURN_AND_END_ZONE_IF_ERROR(
+        z0,
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "dispatch cannot use both static and dynamic indirect "
+                         "parameters"));
+  }
+  if (IREE_UNLIKELY(indirect_parameter_flags &&
+                    iree_any_bit_set(
+                        flags, IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT))) {
+    IREE_RETURN_AND_END_ZONE_IF_ERROR(
+        z0, iree_make_status(
+                IREE_STATUS_INVALID_ARGUMENT,
+                "exact work-item counts conflict with indirect parameters"));
   }
   if (IREE_UNLIKELY(
           iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_COOPERATIVE) &&
@@ -635,6 +695,11 @@ IREE_API_EXPORT iree_status_t iree_hal_queue_dispatch(
         z0, iree_make_status(
                 IREE_STATUS_FAILED_PRECONDITION,
                 "cooperative dispatch requires a cooperative-capable queue"));
+  }
+  if (indirect_parameter_flags) {
+    IREE_RETURN_AND_END_ZONE_IF_ERROR(
+        z0, iree_hal_queue_validate_dispatch_indirect_parameters(
+                queue, config.workgroup_count_ref, flags));
   }
   iree_status_t status = _VTABLE_DISPATCH(queue, dispatch)(
       queue, wait_semaphore_list, signal_semaphore_list, executable, function,

@@ -7,6 +7,7 @@
 #ifndef IREE_HAL_QUEUE_H_
 #define IREE_HAL_QUEUE_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "iree/base/api.h"
@@ -364,16 +365,59 @@ iree_hal_queue_dispatch_concurrency_total_workgroup_count(
          concurrency.maximum_concurrent_workgroup_count_per_domain;
 }
 
+// Ordinary device-authored indirect dispatch geometry.
+typedef struct iree_hal_dispatch_indirect_parameters_t {
+  // Number of workgroups in the X, Y, and Z dimensions.
+  uint32_t workgroup_count[3];
+} iree_hal_dispatch_indirect_parameters_t;
+
+static_assert(sizeof(iree_hal_dispatch_indirect_parameters_t) == 12,
+              "indirect dispatch parameters must contain three DWORDs");
+static_assert(iree_alignof(iree_hal_dispatch_indirect_parameters_t) == 4,
+              "indirect dispatch parameters must be DWORD-aligned");
+
+// Cooperative device-authored indirect dispatch geometry.
+//
+// |base| is an exact prefix so the same row can feed an ordinary indirect
+// dispatch that consumes only its first 12 bytes.
+typedef struct iree_alignas(8)
+    iree_hal_dispatch_cooperative_indirect_parameters_t {
+  // Ordinary XYZ workgroup geometry at byte offset zero.
+  iree_hal_dispatch_indirect_parameters_t base;
+  // Reserved alignment and extension word. Must be zero.
+  uint32_t reserved0;
+  // Exact product of base.workgroup_count[], or zero if any axis is zero.
+  uint32_t total_workgroup_count;
+  // Reserved extension and paired-copy word. Must be zero.
+  uint32_t reserved1;
+} iree_hal_dispatch_cooperative_indirect_parameters_t;
+
+static_assert(offsetof(iree_hal_dispatch_cooperative_indirect_parameters_t,
+                       base) == 0,
+              "ordinary parameters must be an exact prefix");
+static_assert(offsetof(iree_hal_dispatch_cooperative_indirect_parameters_t,
+                       total_workgroup_count) == 16,
+              "the flat count pair must be eight-byte aligned");
+static_assert(offsetof(iree_hal_dispatch_cooperative_indirect_parameters_t,
+                       reserved1) == 20,
+              "the reserved extension word must follow the flat count");
+static_assert(sizeof(iree_hal_dispatch_cooperative_indirect_parameters_t) == 24,
+              "cooperative indirect parameters must have a stable wire size");
+static_assert(
+    iree_alignof(iree_hal_dispatch_cooperative_indirect_parameters_t) == 8,
+    "cooperative indirect parameters must be eight-byte aligned");
+
 // Bitfield specifying flags controlling a dispatch operation.
 typedef uint64_t iree_hal_dispatch_flags_t;
 enum iree_hal_dispatch_flag_bits_t {
   IREE_HAL_DISPATCH_FLAG_NONE = 0,
 
-  // Workgroup count is loaded from a buffer binding specified as part of the
-  // dispatch configuration. The buffer must contain at least 12 bytes of data
-  // and have 4-byte alignment and represents a `uint32_t workgroup_count[3];`.
-  // Validation for maximum workgroup count on each dimension is not performed
-  // and may cause device failures or undefined behavior if out of range.
+  // Workgroup geometry is loaded from a buffer binding specified as part of
+  // the dispatch configuration. Without IREE_HAL_DISPATCH_FLAG_COOPERATIVE the
+  // buffer contains an iree_hal_dispatch_indirect_parameters_t. Cooperative
+  // dispatches use iree_hal_dispatch_cooperative_indirect_parameters_t.
+  // Validation of device-authored contents is not performed and out-of-range
+  // or inconsistent values may cause device failures or undefined behavior.
   //
   // The workgroup count buffer will be read immediately prior to the dispatch
   // following the prior barrier in order to allow prior transfer or dispatch
@@ -447,7 +491,10 @@ enum iree_hal_dispatch_flag_bits_t {
   // queue executing the operation must advertise
   // IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH. Each execution receives
   // independent synchronization state and may overlap other executions of the
-  // same command buffer.
+  // same command buffer. When combined with an indirect parameter flag the
+  // workgroup count reference must contain an
+  // iree_hal_dispatch_cooperative_indirect_parameters_t whose flat count fits
+  // the upper bound admitted against the exact queue.
   IREE_HAL_DISPATCH_FLAG_COOPERATIVE = 1ull << 7,
 
   // Uses the exact work-item dimensions in
@@ -458,12 +505,44 @@ enum iree_hal_dispatch_flag_bits_t {
   IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT = 1ull << 8,
 };
 
+#define IREE_HAL_DISPATCH_FLAGS_KNOWN                   \
+  (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS | \
+   IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |  \
+   IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |     \
+   IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS |  \
+   IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS |   \
+   IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |      \
+   IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES |   \
+   IREE_HAL_DISPATCH_FLAG_COOPERATIVE |                 \
+   IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT)
+
 // Returns true if the given dispatch uses indirect workgroup parameters.
 static inline bool iree_hal_dispatch_uses_indirect_parameters(
     iree_hal_dispatch_flags_t flags) {
   return iree_any_bit_set(
       flags, IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |
                  IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS);
+}
+
+// Returns the required byte length of an indirect parameter row selected by
+// |flags|. An indirect parameter flag must be active. COOPERATIVE selects the
+// extended record.
+static inline iree_device_size_t
+iree_hal_dispatch_indirect_parameters_required_byte_length(
+    iree_hal_dispatch_flags_t flags) {
+  return iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_COOPERATIVE)
+             ? sizeof(iree_hal_dispatch_cooperative_indirect_parameters_t)
+             : sizeof(iree_hal_dispatch_indirect_parameters_t);
+}
+
+// Returns the required starting alignment of an indirect parameter row
+// selected by |flags|. An indirect parameter flag must be active.
+static inline iree_device_size_t
+iree_hal_dispatch_indirect_parameters_required_alignment(
+    iree_hal_dispatch_flags_t flags) {
+  return iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_COOPERATIVE)
+             ? iree_alignof(iree_hal_dispatch_cooperative_indirect_parameters_t)
+             : iree_alignof(iree_hal_dispatch_indirect_parameters_t);
 }
 
 // Returns true if the given dispatch uses custom arguments (direct/indirect).
