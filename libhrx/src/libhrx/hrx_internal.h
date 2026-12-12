@@ -236,6 +236,8 @@ enum hrx_graph_node_type_internal_e {
   HRX_GRAPH_NODE_TYPE_INTERNAL_MEMSET = 3 | HRX_GRAPH_NODE_TYPE_RECORDABLE_BIT,
   HRX_GRAPH_NODE_TYPE_INTERNAL_HOST_CALL = 4,
   HRX_GRAPH_NODE_TYPE_INTERNAL_GRAPH = 5,
+  HRX_GRAPH_NODE_TYPE_INTERNAL_ATOMIC_BATCH =
+      6 | HRX_GRAPH_NODE_TYPE_RECORDABLE_BIT,
 };
 typedef uint8_t hrx_graph_node_type_internal_t;
 
@@ -305,6 +307,10 @@ typedef struct hrx_graph_s {
 
   // Union of exact queue features required by accepted kernel nodes.
   iree_hal_queue_feature_flags_t required_queue_features;
+  // True when accepted nodes require atomic resolution during instantiation.
+  bool has_atomic_batches;
+  // True when any accepted atomic batch requires a distinct execution lane.
+  bool requires_independent_lane;
 
   uint32_t flags;
 } hrx_graph_s;

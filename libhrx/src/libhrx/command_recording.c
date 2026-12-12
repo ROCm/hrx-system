@@ -100,31 +100,31 @@ iree_hal_dispatch_config_t hrx_command_dispatch_config(
 
 static iree_status_t hrx_command_record_atomic(
     iree_hal_command_buffer_t* command_buffer,
-    const hrx_atomic_operation_t* operation,
+    const hrx_resolved_atomic_operation_t* operation,
     iree_hal_execution_stage_t source_stage,
     iree_hal_execution_stage_t target_stage) {
   switch (operation->kind) {
-    case HRX_ATOMIC_OPERATION_WAIT:
+    case HRX_RESOLVED_ATOMIC_OPERATION_WAIT:
       return iree_hal_command_buffer_atomic_wait(
           command_buffer, source_stage, target_stage,
           iree_hal_make_buffer_ref(operation->target_buffer,
                                    operation->target_offset,
                                    operation->params.wait.width / 8),
           operation->params.wait);
-    case HRX_ATOMIC_OPERATION_STORE:
+    case HRX_RESOLVED_ATOMIC_OPERATION_STORE:
       return iree_hal_command_buffer_atomic_store(
           command_buffer, source_stage, target_stage,
           iree_hal_make_buffer_ref(operation->target_buffer,
                                    operation->target_offset,
                                    operation->params.store.width / 8),
           operation->params.store);
-    case HRX_ATOMIC_OPERATION_UPDATE:
+    case HRX_RESOLVED_ATOMIC_OPERATION_RMW:
       return iree_hal_command_buffer_atomic_rmw(
           command_buffer, source_stage, target_stage,
           iree_hal_make_buffer_ref(operation->target_buffer,
                                    operation->target_offset,
-                                   operation->params.update.width / 8),
-          operation->params.update);
+                                   operation->params.rmw.width / 8),
+          operation->params.rmw);
     default:
       IREE_CHECK_UNREACHABLE("invalid resolved atomic operation");
   }
@@ -132,7 +132,7 @@ static iree_status_t hrx_command_record_atomic(
 
 iree_status_t hrx_command_record_atomics(
     iree_hal_command_buffer_t* command_buffer, iree_host_size_t operation_count,
-    const hrx_atomic_operation_t* operations,
+    const hrx_resolved_atomic_operation_t* operations,
     iree_hal_execution_stage_t source_stage,
     iree_hal_execution_stage_t target_stage) {
   iree_status_t status = iree_ok_status();

@@ -20,6 +20,7 @@ package(
 )
 
 HRX_SRCS = [
+    "atomic_operation.c",
     "barrier.c",
     "buffer.c",
     "buffer_table.c",
@@ -46,11 +47,13 @@ HRX_SRCS = [
     "semaphore.c",
     "status.c",
     "stream.c",
+    "stream_lane.c",
     "transfer.c",
     "virtual_buffer.c",
 ]
 
 HRX_HDRS = [
+    "atomic_operation.h",
     "barrier.h",
     "buffer.h",
     "buffer_table.h",
@@ -69,6 +72,7 @@ HRX_HDRS = [
     "queue.h",
     "runtime.h",
     "stream.h",
+    "stream_lane.h",
     "timeline_semaphore.h",
     "transfer.h",
     "//libhrx/src:iree_hal_compat.h",
@@ -195,8 +199,45 @@ hrx_cc_test(
 )
 
 hrx_cc_test(
+    name = "atomic_operation_test",
+    srcs = ["atomic_operation_test.cc"],
+    deps = [
+        ":hrx_static",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+hrx_cc_test(
+    name = "stream_lane_test",
+    srcs = ["stream_lane_test.cc"],
+    deps = [
+        ":hrx_static",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+hrx_cc_test(
     name = "command_recording_test",
     srcs = ["command_recording_test.cc"],
+    deps = [
+        ":hrx_static",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+hrx_cc_test(
+    name = "graph_atomic_test",
+    srcs = ["graph_atomic_test.cc"],
     deps = [
         ":hrx_static",
         "//runtime/src/iree/base",

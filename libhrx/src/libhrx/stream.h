@@ -10,6 +10,8 @@
 #include "iree/hal/semaphore.h"
 #include "queue.h"
 
+struct hrx_stream_lane_s;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -27,6 +29,8 @@ typedef struct hrx_stream_s {
   hrx_semaphore_t semaphore;
   // Last published point, including a terminal failed reservation.
   uint64_t timepoint;
+  // Attached stable lane shell, or zero while using the immutable primary.
+  iree_atomic_intptr_t lane;
   // Sticky accepted-prefix failure; OK while the stream accepts new work.
   iree_status_t terminal_status;
   // Owned one-shot recording with at least one accepted command.
@@ -43,18 +47,36 @@ typedef struct hrx_stream_s {
 // performing the native queue call must end every successful preparation with
 // exactly one publish or reject before returning.
 typedef struct hrx_stream_submission_t {
+  // Native exact queue selected for this canonical transition.
+  iree_hal_queue_t* queue;
   // Borrowed native timeline owned by the stream.
   iree_hal_semaphore_t* timeline;
   // Last accepted point, waited on when nonzero.
   uint64_t predecessor_value;
   // Candidate next point, published only after queue acceptance.
   uint64_t signal_value;
+  // Locked active or newly reserved lane, or NULL for the primary queue.
+  struct hrx_stream_lane_s* lane;
+  // True when publication must attach the detached reserved |lane|.
+  bool attaches_lane;
 } hrx_stream_submission_t;
 
+// Canonical cross-queue visibility boundaries surrounding one stream
+// transition. Recorded and direct operations use the same pair.
+extern const iree_hal_barrier_t hrx_stream_acquire_from_system;
+extern const iree_hal_barrier_t hrx_stream_release_to_system;
+
 // Prepares the next exact-queue transition without changing the stream tail.
-// Timeline exhaustion is the only fallible operation.
+// Returns the sticky terminal status or timeline exhaustion without allocating.
 iree_status_t hrx_stream_submission_prepare(
     hrx_stream_t stream, hrx_stream_submission_t* out_submission);
+
+// Prepares a transition on an already locked active or reserved lane. The
+// caller transfers that lock to the returned submission and must publish,
+// reject, or fail it before returning.
+iree_status_t hrx_stream_submission_prepare_with_locked_lane(
+    hrx_stream_t stream, struct hrx_stream_lane_s* lane, bool attaches_lane,
+    hrx_stream_submission_t* out_submission);
 
 // Returns the canonical predecessor wait for a prepared transition.
 static inline iree_hal_semaphore_list_t hrx_stream_submission_waits(
@@ -80,6 +102,11 @@ static inline iree_hal_semaphore_list_t hrx_stream_submission_signals(
 void hrx_stream_submission_publish(hrx_stream_t stream,
                                    const hrx_stream_submission_t* submission);
 
+// Publishes while retaining the selected lane lock for a following operation.
+// A reserved lane is attached but not unlocked.
+void hrx_stream_submission_publish_keep_lane_locked(
+    hrx_stream_t stream, const hrx_stream_submission_t* submission);
+
 // Rejects a prepared transition after no queue operation was accepted.
 void hrx_stream_submission_reject(hrx_stream_t stream,
                                   const hrx_stream_submission_t* submission);
@@ -89,6 +116,24 @@ void hrx_stream_submission_reject(hrx_stream_t stream,
 void hrx_stream_submission_fail(hrx_stream_t stream,
                                 const hrx_stream_submission_t* submission,
                                 const iree_status_t status);
+
+// Fails a transition that has already been published but whose exact queue
+// could not be flushed. A selected lane remains locked on entry and is
+// detached destroy-only.
+void hrx_stream_submission_fail_after_publish(
+    hrx_stream_t stream, const hrx_stream_submission_t* submission,
+    const iree_status_t status);
+
+// Reconciles one blocking canonical wait. Completion retires an attached lane;
+// a failed semaphore query makes the stream terminal and destroys the lane;
+// transient wait failure leaves the accepted tail and lane unchanged.
+void hrx_stream_observe_wait_result(hrx_stream_t stream,
+                                    const iree_status_t status);
+
+// Flushes pending recorded work on an already locked active lane and retains
+// the lane lock across success or failure for the caller's next transaction.
+iree_status_t hrx_stream_flush_pending_with_locked_lane(
+    hrx_stream_t stream, struct hrx_stream_lane_s* lane);
 
 #ifdef __cplusplus
 }  // extern "C"

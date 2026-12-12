@@ -102,7 +102,7 @@ static iree_status_t hrx_event_enqueue_timestamp(
   const iree_hal_semaphore_list_t signals =
       hrx_stream_submission_signals(&submission);
   status = iree_hal_queue_timestamp(
-      stream->hal_queue, waits, signals, hrx_event_timestamp_slot_buffer(slot),
+      submission.queue, waits, signals, hrx_event_timestamp_slot_buffer(slot),
       hrx_event_timestamp_slot_offset(slot), /*barriers=*/NULL,
       IREE_HAL_TIMESTAMP_FLAG_NONE);
   if (iree_status_is_ok(status)) {

@@ -119,7 +119,7 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
         iree_hal_make_pool_reservation_request((iree_device_size_t)size,
                                                /*min_alignment=*/0);
     status =
-        iree_hal_queue_alloca(stream->hal_queue, wait_list, signal_list, pool,
+        iree_hal_queue_alloca(submission.queue, wait_list, signal_list, pool,
                               /*request_count=*/1, &request, &buf->hal_buffer);
   }
   if (iree_status_is_ok(status)) {
@@ -129,6 +129,7 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
     status = iree_hal_semaphore_wait(
         submission.timeline, submission.signal_value, iree_infinite_timeout(),
         /*flags=*/0);
+    hrx_stream_observe_wait_result(stream, status);
   } else {
     hrx_stream_submission_reject(stream, &submission);
   }

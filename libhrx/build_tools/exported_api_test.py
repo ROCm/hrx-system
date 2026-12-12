@@ -12,6 +12,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PUBLIC_HEADERS = (
+    REPO_ROOT / "libhrx/include/hrx_atomic.h",
     REPO_ROOT / "libhrx/include/hrx_base.h",
     REPO_ROOT / "libhrx/include/hrx_device.h",
     REPO_ROOT / "libhrx/include/hrx_memory.h",

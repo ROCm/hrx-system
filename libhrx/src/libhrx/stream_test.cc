@@ -21,6 +21,13 @@ using EventPtr =
 struct WaitSemaphore {
   WaitSemaphore() {
     static const iree_hal_semaphore_vtable_t vtable = {
+        .async =
+            {
+                .query = [](iree_async_semaphore_t* base) -> uint64_t {
+                  auto* self = reinterpret_cast<WaitSemaphore*>(base);
+                  return self->current_value;
+                },
+            },
         .wait = [](iree_hal_semaphore_t* base, uint64_t value,
                    iree_timeout_t timeout,
                    iree_async_wait_flags_t flags) -> iree_status_t {
@@ -50,6 +57,8 @@ struct WaitSemaphore {
   iree_async_wait_flags_t flags = IREE_ASYNC_WAIT_FLAG_NONE;
   // Backend result returned unchanged through HRX's status representation.
   iree_status_code_t result = IREE_STATUS_OK;
+  // Healthy canonical value reported after a transient wait failure.
+  uint64_t current_value = 0;
 };
 
 TEST(HostWaitTest, ForwardsPolicyTimeoutAndFailure) {
