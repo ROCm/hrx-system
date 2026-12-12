@@ -108,7 +108,7 @@ uint32_t loom_low_allocation_storage_explicit_location_candidate_count(
 
 // Resolves one allocation-order candidate within the scan bound above. Returns
 // false when the indexed aggregate view belongs to another class or width, or
-// when a contiguous candidate range would extend beyond the class capacity.
+// when a contiguous range misses the class alignment or extends past capacity.
 bool loom_low_allocation_storage_explicit_location_candidate(
     const loom_low_descriptor_set_t* descriptor_set,
     uint16_t descriptor_reg_class_id, uint32_t unit_count,

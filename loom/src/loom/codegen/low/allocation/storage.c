@@ -89,7 +89,10 @@ static bool loom_low_allocation_storage_resolve_explicit_register_location(
   const uint16_t* unit_candidate_ordinals = NULL;
   uint16_t first_candidate_ordinal = 0;
   if (uses_candidate_ordinals) {
-    if ((uint64_t)location_base + unit_count > reg_class->allocatable_count) {
+    const uint32_t alignment =
+        loom_low_reg_class_unit_alignment(reg_class, unit_count);
+    if ((uint64_t)location_base + unit_count > reg_class->allocatable_count ||
+        (location_base & (alignment - 1)) != 0) {
       return false;
     }
     first_candidate_ordinal = (uint16_t)location_base;

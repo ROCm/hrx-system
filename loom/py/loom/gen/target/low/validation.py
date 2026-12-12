@@ -154,13 +154,13 @@ def _explicit_components_admit_placement(
     physical_register_views: Sequence[PhysicalRegisterView],
     early_clobber_results: frozenset[int],
 ) -> bool:
-    aggregate_domains: dict[tuple[str, int], set[str]] = {}
+    aggregate_domains: dict[tuple[str, int], set[tuple[str, ...]]] = {}
     for view in physical_register_views:
-        aggregate_domains.setdefault((view.reg_class, len(view.units)), set()).add(view.physical_register)
-    component_domains: list[tuple[str, ...]] = []
+        aggregate_domains.setdefault((view.reg_class, len(view.units)), set()).add(view.units)
+    component_domains: list[tuple[frozenset[int], ...]] = []
     component_phases: list[tuple[bool, bool]] = []
     for rows in component_rows:
-        domain: set[str] | None = None
+        domain: set[tuple[str, ...]] | None = None
         reads_pre = False
         writes_post = False
         for operand_index, operand, physical_classes in rows:
@@ -171,10 +171,14 @@ def _explicit_components_admit_placement(
                 raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' mixes linear and explicit physical register classes")
             if operand.address_map_kind is not OperandAddressMapKind.DIRECT:
                 raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' uses explicit physical registers with a non-direct address map")
-            operand_domain: set[str] = set()
+            operand_domain: set[tuple[str, ...]] = set()
             for register_class in explicit_classes:
+                candidates = register_class.physical_registers
                 if operand.unit_count == 1:
-                    operand_domain.update(register_class.physical_registers)
+                    operand_domain.update((name,) for name in candidates)
+                elif RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES in register_class.flags:
+                    alignment = 2 if RegClassFlag.EVEN_ALIGNED_TUPLES in register_class.flags else 1
+                    operand_domain.update(candidates[base : base + operand.unit_count] for base in range(0, len(candidates) - operand.unit_count + 1, alignment))
                 else:
                     operand_domain.update(aggregate_domains.get((register_class.name, operand.unit_count), ()))
             domain = operand_domain if domain is None else domain & operand_domain
@@ -188,7 +192,9 @@ def _explicit_components_admit_placement(
             continue
         if not domain:
             return False
-        component_domains.append(tuple(sorted(domain)))
+        # Ties require the same ordered registers. Interference only depends on
+        # their underlying atomic storage, including aliases in other classes.
+        component_domains.append(tuple(frozenset(unit for name in candidate for unit in physical_registers[name].atomic_units) for candidate in sorted(domain)))
         component_phases.append((reads_pre, writes_post))
 
     assigned_units: list[frozenset[int]] = []
@@ -198,8 +204,7 @@ def _explicit_components_admit_placement(
         if component_index == len(component_domains):
             return True
         reads_pre, writes_post = component_phases[component_index]
-        for physical_register_name in component_domains[component_index]:
-            atomic_units = frozenset(physical_registers[physical_register_name].atomic_units)
+        for atomic_units in component_domains[component_index]:
             if any(
                 atomic_units & existing_units and ((reads_pre and existing_reads_pre) or (writes_post and existing_writes_post))
                 for existing_units, (
