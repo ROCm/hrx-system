@@ -203,13 +203,21 @@ loom_target_contract_table_cc_libraries(
 
 loom_cc_library(
     name = "lower",
-    srcs = ["lower.c"],
-    hdrs = ["lower.h"],
+    srcs = [
+        "lower.c",
+        "vector_transfer.c",
+    ],
+    hdrs = [
+        "lower.h",
+        "vector_transfer.h",
+    ],
     textual_hdrs = [":core_index.inl"],
     deps = [
         ":core_contract",
         ":core_contract_lower_rules",
         ":core_descriptors",
+        "//loom/src/loom/codegen/low:builder",
+        "//loom/src/loom/codegen/low:source_memory_plan",
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/ops/scalar",
@@ -223,6 +231,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
         "//loom/src/loom/transforms/scalar:multiply_add",
         "//loom/src/loom/transforms/vector:target_legalization",
+        "//runtime/src/iree/base/internal",
     ],
 )
 

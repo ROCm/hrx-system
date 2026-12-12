@@ -99,6 +99,14 @@ loom_test(
 )
 
 loom_test(
+    name = "overlapping_row_execution_test",
+    benchmark_smoke = False,
+    case = "overlapping_row_values",
+    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    module = "//loom/src/loom/test/corpus/memory/storage:memory_storage_load_snapshot",
+)
+
+loom_test(
     name = "gated_projection_execution_test",
     srcs = [
         "gated_projection.loom",

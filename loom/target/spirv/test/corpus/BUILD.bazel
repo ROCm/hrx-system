@@ -385,6 +385,8 @@ _NO_EXTENDED_TYPES_XFAILS = {
     "memory/storage/byte_banks.loom:@byte_selected_storage": "TARGET/003",
     "memory/storage/byte_banks.loom:@raw_byte_spaces": "TARGET/003",
     "memory/storage/load_snapshot.loom:@capture_partial_byte_vectors": "TARGET/003",
+    "memory/storage/load_snapshot.loom:@shift_packed_field": "TARGET/003",
+    "memory/storage/load_snapshot.loom:@shift_rows_right": "TARGET/003",
     "memory/storage/private.loom:@private_payloads": "TARGET/003",
     "memory/storage/private.loom:@private_rotating_aliases": "TARGET/003",
     "memory/storage/workgroup.loom:@workgroup_bfloat_payload_exchange": "TARGET/003",
