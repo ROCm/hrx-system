@@ -397,6 +397,40 @@ Workers that need the same tile or exceed the available channels run
 in successive groups. Each group finishes its workers and all their
 transfers before the next uses those resources.
 
+### Reuse an input across output panels
+
+A projection can stream the same activation records for each strip of
+output columns. Use `index.rem` to restart the input sequence and give
+the input copy the `high_temporal` cache hint.
+
+```loom
+%panel = index.rem %i, %panels_per_strip : index
+%position = index.mul %panel, %panel_bytes : index
+%offset = index.cast %position : index to offset
+%src = buffer.view %input[%offset] : buffer -> view<12288xi8>
+%get = kernel.async.copy %src to %slot {cache_scope = workgroup, cache_temporal = high_temporal, direction = global_to_workgroup} : view<12288xi8> to view<12288xi8> -> kernel.async.token
+```
+
+On AIE4, Loom can read 65 such panels once into 798,720 bytes of
+column SRAM and send the sequence to the worker 32 times. The emitted
+array instruction names the scratch offset in the memory tile.
+
+```loom
+fifo.replay 0, 0, 0, 12288 {records = 2080, period = 65, binding_stride = 12288, capacity = 2, tile_stride = 12288, free_lock = 0, via_offset = 0}
+```
+
+Loom must prove the input is stable. Use `buffer.assume.noalias` when
+the caller guarantees separate storage. Each packed period must fit
+in the column's 3 MiB memory tile alongside explicit allocations and
+other retained inputs. The preload gathers strided views without their
+padding. A fixed input address takes one record of SRAM.
+
+The controller joins the preloads before starting the workers. The core
+still acquires and releases each record through its local FIFO. Scratch
+becomes available to the next group at the join. If the sequence is
+read only once, stability is unknown, or the period does not fit, the
+worker receives the stream directly from the shim with `fifo.load`.
+
 ### Write panels directly into a row-major result
 
 Suppose a worker produces 48 rows of 64 BF16 values per FIFO record.

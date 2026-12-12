@@ -31,6 +31,11 @@ concurrently with the core. A record is length bytes. The binding address
 restarts every period records and the local address every capacity records.
 The core and DMA exchange credits on free_lock and free_lock + 1. The group
 joins all cores and both ends of every stream before reusing the placement.
+
+fifo.replay gathers one binding period into the column's memory tile before
+starting the group. via_offset names scratch bytes there, disjoint from all
+other live storage. The memory tile sends the packed period repeatedly to the
+same ring. A zero binding stride needs only one scratch record.
 """
 
 from pathlib import Path
@@ -142,6 +147,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("dma.group", ("count",)),
         _operation("fifo.load", _RECORD, _RING + _WORD_DIMENSIONS),
         _operation("fifo.store", _RECORD, _RING + _WORD_DIMENSIONS),
+        _operation("fifo.replay", _RECORD, (*_RING, "via_offset", *_WORD_DIMENSIONS)),
     ),
     requires_explicit_asm_surface=True,
 )

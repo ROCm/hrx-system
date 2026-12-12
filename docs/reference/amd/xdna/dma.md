@@ -568,6 +568,21 @@ read before the first holds both credits until it finishes the first,
 then returns two. A finite task can end in the middle of the ring.
 Reinitialize both locks and the BD iterators when starting a new run.
 
+### Replaying an input from column SRAM
+
+For a stable input, the shim can gather one period of `P` records into
+the memory tile. Its S2MM descriptor receives `P × record_words` at
+one contiguous address. Join the shim sender and the SRAM receiver
+before changing the circuit.
+
+Point a memory-tile MM2S descriptor at those same words. For `R`
+complete turns, set its task repeat field to `R - 1`. The compute
+S2MM descriptor still moves one record per execution, so its repeat
+field is `P × R - 1`. Only the compute descriptor exchanges FIFO
+credits. A full local ring stalls the stream until the worker returns
+a credit. Keep the packed period intact until the memory sender
+finishes. [DMA task fields][aie4-dma-tables]
+
 ### Finishing the transfer
 
 Arm the receiving channel before the sender. The sending channel can finish
