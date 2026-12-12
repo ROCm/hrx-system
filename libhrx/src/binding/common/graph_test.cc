@@ -15,9 +15,12 @@
 
 #include "common/context.h"
 #include "common/device.h"
+#include "common/hrx_bridge.h"
 #include "common/module.h"
+#include "common/stream.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "libhrx/src/libhrx/device.h"
 
 namespace {
 
@@ -714,6 +717,12 @@ struct ProbedHostAllocator {
   iree_allocator_t AsAllocator() {
     return iree_allocator_t{this, &ProbedHostAllocator::Control};
   }
+
+  void ResetCounts() {
+    allocation_attempt_count = 0;
+    successful_allocation_count = 0;
+    free_count = 0;
+  }
 };
 
 struct FailOnAttemptAllocator {
@@ -914,39 +923,53 @@ iree_status_t RecordLinkedNodeThenFail(
                           "injected failure after graph mutation");
 }
 
-// Initializes production graphs and the minimum stream/context state needed to
-// exercise shared capture transactions without creating a device.
+// Owns real task-device context, stream, and graph objects while exposing
+// capture state transitions that production normally establishes through the
+// public begin-capture entry point.
 class CaptureTransactionTestState {
  public:
   CaptureTransactionTestState() {
-    iree_atomic_ref_count_init(&context_.ref_count);
-    iree_slim_mutex_initialize(&context_.stream_list_mutex);
-    iree_atomic_store(&context_.capture_stream_count, 0,
-                      iree_memory_order_release);
-    context_.next_capture_id = 2;
-    context_.host_allocator = iree_allocator_system();
-    context_.device_entry = &device_entry_;
+    hrx_runtime_t runtime = nullptr;
+    IREE_CHECK_OK(HRX_CALL(
+        hrx_runtime_create(nullptr, hrx_host_allocator_system(), &runtime)));
+    const hrx_device_create_params_t params = {.uri = "task://"};
+    hrx_status_t group_status =
+        hrx_device_group_create(runtime, 1, &params, &group_);
+    hrx_runtime_release(runtime);
+    IREE_CHECK_OK(HRX_CALL(group_status));
+    hrx_device_t device = hrx_device_group_get_device(group_, 0);
+    device_entry_.hrx_device = device;
+    device_entry_.hal_device = hrx_device_hal(device);
+    IREE_CHECK_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &device_entry_, iree_allocator_system()));
+    iree_slim_mutex_initialize(&device_entry_.primary_context_mutex);
+    iree_slim_mutex_initialize(&device_entry_.graph_memory_mutex);
     iree_arena_block_pool_initialize(/*block_size=*/64 * 1024,
                                      iree_allocator_system(),
                                      &device_entry_.block_pool);
 
-    InitializeStream(&origin_, /*stream_id=*/1);
-    InitializeStream(&participant_, /*stream_id=*/2);
-    InitializeStream(&waiter_, /*stream_id=*/3);
-    streams_[0] = &origin_;
-    streams_[1] = &participant_;
-    streams_[2] = &waiter_;
-    context_.streams = streams_;
-    context_.stream_count = std::size(streams_);
-    context_.stream_capacity = std::size(streams_);
+    IREE_CHECK_OK(iree_hal_streaming_context_create(
+        &device_entry_,
+        {.scheduling_mode = IREE_HAL_STREAMING_SCHEDULING_MODE_AUTO},
+        iree_allocator_system(), &context_));
+    context_->next_capture_id = 2;
+    IREE_CHECK_OK(iree_hal_streaming_stream_create(
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        /*priority=*/0, iree_allocator_system(), &origin_));
+    IREE_CHECK_OK(iree_hal_streaming_stream_create(
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        /*priority=*/0, iree_allocator_system(), &participant_));
+    IREE_CHECK_OK(iree_hal_streaming_stream_create(
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        /*priority=*/0, iree_allocator_system(), &waiter_));
 
     IREE_CHECK_OK(iree_hal_streaming_graph_create(
-        &context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+        context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
         &graph_));
     IREE_CHECK_OK(
         iree_hal_streaming_graph_add_empty_node(graph_, nullptr, 0, &node_));
     IREE_CHECK_OK(iree_hal_streaming_graph_create(
-        &context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+        context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
         &second_graph_));
 
     iree_slim_mutex_lock(&graph_->capture_mutex);
@@ -955,82 +978,70 @@ class CaptureTransactionTestState {
     iree_atomic_store(&graph_->capture_state,
                       IREE_HAL_STREAMING_GRAPH_CAPTURE_STATE_ACTIVE,
                       iree_memory_order_release);
-    iree_slim_mutex_lock(&origin_.mutex);
-    origin_.capture_mode = IREE_HAL_STREAMING_CAPTURE_MODE_RELAXED;
-    origin_.capture_graph = graph_;
-    origin_.capture_graph_owned = false;
-    origin_.capture_origin = true;
-    origin_.capture_id = 1;
+    iree_slim_mutex_lock(&origin_->mutex);
+    origin_->capture_mode = IREE_HAL_STREAMING_CAPTURE_MODE_RELAXED;
+    origin_->capture_graph = graph_;
+    origin_->capture_graph_owned = false;
+    origin_->capture_origin = true;
+    origin_->capture_id = 1;
     iree_hal_streaming_stream_set_capture_status(
-        &origin_, IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE);
-    iree_slim_mutex_unlock(&origin_.mutex);
+        origin_, IREE_HAL_STREAMING_CAPTURE_STATUS_ACTIVE);
+    iree_slim_mutex_unlock(&origin_->mutex);
     iree_slim_mutex_unlock(&graph_->capture_mutex);
   }
 
   ~CaptureTransactionTestState() {
-    iree_hal_streaming_context_unregister_stream(&context_, &waiter_);
-    iree_hal_streaming_context_unregister_stream(&context_, &participant_);
-    iree_hal_streaming_context_unregister_stream(&context_, &origin_);
-    iree_allocator_free(origin_.host_allocator, origin_.capture_dependencies);
-    iree_allocator_free(participant_.host_allocator,
-                        participant_.capture_dependencies);
-    iree_allocator_free(waiter_.host_allocator, waiter_.capture_dependencies);
+    iree_hal_streaming_context_unregister_stream(context_, waiter_);
+    iree_hal_streaming_context_unregister_stream(context_, participant_);
+    iree_hal_streaming_context_unregister_stream(context_, origin_);
+    iree_hal_streaming_stream_release(waiter_);
+    iree_hal_streaming_stream_release(participant_);
+    iree_hal_streaming_stream_release(origin_);
     iree_hal_streaming_graph_release(second_graph_);
     iree_hal_streaming_graph_release(graph_);
-    iree_slim_mutex_deinitialize(&waiter_.mutex);
-    iree_slim_mutex_deinitialize(&participant_.mutex);
-    iree_slim_mutex_deinitialize(&origin_.mutex);
-    iree_slim_mutex_deinitialize(&context_.stream_list_mutex);
+    iree_hal_streaming_context_release(context_);
+    iree_hal_streaming_queue_pool_release(device_entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_entry_.block_pool);
+    iree_slim_mutex_deinitialize(&device_entry_.graph_memory_mutex);
+    iree_slim_mutex_deinitialize(&device_entry_.primary_context_mutex);
+    hrx_device_group_release(group_);
   }
 
   iree_status_t SetOriginFrontierToPrimaryNode() {
     iree_hal_streaming_graph_node_t* dependencies[] = {node_};
     return iree_hal_streaming_update_capture_dependencies(
-        &origin_, dependencies, std::size(dependencies),
+        origin_, dependencies, std::size(dependencies),
         IREE_HAL_STREAMING_CAPTURE_DEPENDENCIES_SET);
   }
 
   iree_status_t JoinParticipantAtPrimaryNode() {
     iree_hal_streaming_graph_node_t* dependencies[] = {node_};
-    return iree_hal_streaming_capture_join_graph(&participant_, graph_,
+    return iree_hal_streaming_capture_join_graph(participant_, graph_,
                                                  /*capture_id=*/1, dependencies,
                                                  std::size(dependencies));
   }
 
   iree_status_t BeginSecondGraphCapture() {
     return iree_hal_streaming_begin_capture_to_graph(
-        &waiter_, second_graph_, nullptr, 0,
+        waiter_, second_graph_, nullptr, 0,
         IREE_HAL_STREAMING_CAPTURE_MODE_RELAXED);
   }
 
-  iree_hal_streaming_context_t* context() { return &context_; }
-  iree_hal_streaming_stream_t* origin() { return &origin_; }
-  iree_hal_streaming_stream_t* participant() { return &participant_; }
-  iree_hal_streaming_stream_t* waiter() { return &waiter_; }
+  iree_hal_streaming_context_t* context() { return context_; }
+  iree_hal_streaming_stream_t* origin() { return origin_; }
+  iree_hal_streaming_stream_t* participant() { return participant_; }
+  iree_hal_streaming_stream_t* waiter() { return waiter_; }
   iree_hal_streaming_graph_t* graph() { return graph_; }
   iree_hal_streaming_graph_t* second_graph() { return second_graph_; }
   iree_hal_streaming_graph_node_t* node() { return node_; }
 
  private:
-  void InitializeStream(iree_hal_streaming_stream_t* stream,
-                        unsigned long long stream_id) {
-    iree_atomic_ref_count_init_value(&stream->ref_count, 2);
-    iree_slim_mutex_initialize(&stream->mutex);
-    stream->context = &context_;
-    stream->registration_state =
-        IREE_HAL_STREAMING_STREAM_REGISTRATION_STATE_REGISTERED;
-    stream->stream_id = stream_id;
-    stream->host_allocator = iree_allocator_system();
-    stream->capture_status = IREE_HAL_STREAMING_CAPTURE_STATUS_NONE;
-  }
-
-  iree_hal_streaming_context_t context_ = {};
+  hrx_device_group_t group_ = nullptr;
   iree_hal_streaming_device_t device_entry_ = {};
-  iree_hal_streaming_stream_t origin_ = {};
-  iree_hal_streaming_stream_t participant_ = {};
-  iree_hal_streaming_stream_t waiter_ = {};
-  iree_hal_streaming_stream_t* streams_[3] = {};
+  iree_hal_streaming_context_t* context_ = nullptr;
+  iree_hal_streaming_stream_t* origin_ = nullptr;
+  iree_hal_streaming_stream_t* participant_ = nullptr;
+  iree_hal_streaming_stream_t* waiter_ = nullptr;
   iree_hal_streaming_graph_t* graph_ = nullptr;
   iree_hal_streaming_graph_t* second_graph_ = nullptr;
   iree_hal_streaming_graph_node_t* node_ = nullptr;
@@ -1569,7 +1580,8 @@ TEST(GraphTest, ParticipantUnregisterSerializesAndRejectsReadoption) {
   iree_slim_mutex_unlock(&state.graph()->capture_mutex);
   unregister_thread.join();
   EXPECT_TRUE(unregister_completed.load(std::memory_order_acquire));
-  EXPECT_EQ(2u, state.context()->stream_count);
+  // The real context retains its default stream beside origin and waiter.
+  EXPECT_EQ(3u, state.context()->stream_count);
   EXPECT_EQ(IREE_HAL_STREAMING_STREAM_REGISTRATION_STATE_UNREGISTERED,
             state.participant()->registration_state);
   EXPECT_EQ(IREE_HAL_STREAMING_CAPTURE_STATUS_NONE,
@@ -1868,11 +1880,54 @@ void InitializeSingleParameterSymbol(uint16_t native_argument_size,
   out_symbol->native_argument_byte_length = native_argument_size;
 }
 
-TEST(GraphTest, LaunchUsesInlineArgumentStorageForSmallMetadata) {
-  ProbedHostAllocator allocator;
-  iree_hal_streaming_stream_t stream = {
-      .host_allocator = allocator.AsAllocator(),
-  };
+class LaunchArgumentStorageTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    hrx_runtime_t runtime = nullptr;
+    IREE_ASSERT_OK(HRX_CALL(
+        hrx_runtime_create(nullptr, hrx_host_allocator_system(), &runtime)));
+    const hrx_device_create_params_t params = {.uri = "task://"};
+    hrx_status_t status = hrx_device_group_create(runtime, 1, &params, &group_);
+    hrx_runtime_release(runtime);
+    IREE_ASSERT_OK(HRX_CALL(status));
+
+    device_.hrx_device = hrx_device_group_get_device(group_, 0);
+    device_.hal_device = hrx_device_hal(device_.hrx_device);
+    IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &device_, iree_allocator_system()));
+    iree_slim_mutex_initialize(&device_.primary_context_mutex);
+    iree_slim_mutex_initialize(&device_.graph_memory_mutex);
+    iree_arena_block_pool_initialize(4096, iree_allocator_system(),
+                                     &device_.block_pool);
+    IREE_ASSERT_OK(iree_hal_streaming_context_create(
+        &device_, {.scheduling_mode = IREE_HAL_STREAMING_SCHEDULING_MODE_AUTO},
+        iree_allocator_system(), &context_));
+    IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        /*priority=*/0, allocator_.AsAllocator(), &stream_));
+    allocator_.ResetCounts();
+  }
+
+  void TearDown() override {
+    allocator_.fail_allocations = false;
+    iree_hal_streaming_stream_release(stream_);
+    iree_hal_streaming_context_release(context_);
+    iree_hal_streaming_queue_pool_release(device_.queue_pool);
+    iree_arena_block_pool_deinitialize(&device_.block_pool);
+    iree_slim_mutex_deinitialize(&device_.graph_memory_mutex);
+    iree_slim_mutex_deinitialize(&device_.primary_context_mutex);
+    hrx_device_group_release(group_);
+  }
+
+  ProbedHostAllocator allocator_;
+  hrx_device_group_t group_ = nullptr;
+  iree_hal_streaming_device_t device_ = {};
+  iree_hal_streaming_context_t* context_ = nullptr;
+  iree_hal_streaming_stream_t* stream_ = nullptr;
+};
+
+TEST_F(LaunchArgumentStorageTest,
+       LaunchUsesInlineArgumentStorageForSmallMetadata) {
   hrx_executable_parameter_t parameter = {};
   hrx_executable_export_info_t export_info = {};
   iree_hal_streaming_symbol_t symbol = {};
@@ -1890,16 +1945,13 @@ TEST(GraphTest, LaunchUsesInlineArgumentStorageForSmallMetadata) {
 
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      iree_hal_streaming_launch_kernel(&symbol, &params, &stream));
-  EXPECT_EQ(0, allocator.allocation_attempt_count);
-  EXPECT_EQ(0, allocator.free_count);
+      iree_hal_streaming_launch_kernel(&symbol, &params, stream_));
+  EXPECT_EQ(0, allocator_.allocation_attempt_count);
+  EXPECT_EQ(0, allocator_.free_count);
 }
 
-TEST(GraphTest, LaunchFreesHeapArgumentStorageAfterPackingFailure) {
-  ProbedHostAllocator allocator;
-  iree_hal_streaming_stream_t stream = {
-      .host_allocator = allocator.AsAllocator(),
-  };
+TEST_F(LaunchArgumentStorageTest,
+       LaunchFreesHeapArgumentStorageAfterPackingFailure) {
   hrx_executable_parameter_t parameter = {};
   hrx_executable_export_info_t export_info = {};
   iree_hal_streaming_symbol_t symbol = {};
@@ -1917,18 +1969,15 @@ TEST(GraphTest, LaunchFreesHeapArgumentStorageAfterPackingFailure) {
 
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      iree_hal_streaming_launch_kernel(&symbol, &params, &stream));
-  EXPECT_EQ(1, allocator.allocation_attempt_count);
-  EXPECT_EQ(1, allocator.successful_allocation_count);
-  EXPECT_EQ(1, allocator.free_count);
+      iree_hal_streaming_launch_kernel(&symbol, &params, stream_));
+  EXPECT_EQ(1, allocator_.allocation_attempt_count);
+  EXPECT_EQ(1, allocator_.successful_allocation_count);
+  EXPECT_EQ(1, allocator_.free_count);
 }
 
-TEST(GraphTest, LaunchReportsHeapArgumentStorageAllocationFailure) {
-  ProbedHostAllocator allocator;
-  allocator.fail_allocations = true;
-  iree_hal_streaming_stream_t stream = {
-      .host_allocator = allocator.AsAllocator(),
-  };
+TEST_F(LaunchArgumentStorageTest,
+       LaunchReportsHeapArgumentStorageAllocationFailure) {
+  allocator_.fail_allocations = true;
   hrx_executable_parameter_t parameter = {};
   hrx_executable_export_info_t export_info = {};
   iree_hal_streaming_symbol_t symbol = {};
@@ -1947,10 +1996,10 @@ TEST(GraphTest, LaunchReportsHeapArgumentStorageAllocationFailure) {
 
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
-      iree_hal_streaming_launch_kernel(&symbol, &params, &stream));
-  EXPECT_EQ(1, allocator.allocation_attempt_count);
-  EXPECT_EQ(0, allocator.successful_allocation_count);
-  EXPECT_EQ(0, allocator.free_count);
+      iree_hal_streaming_launch_kernel(&symbol, &params, stream_));
+  EXPECT_EQ(1, allocator_.allocation_attempt_count);
+  EXPECT_EQ(0, allocator_.successful_allocation_count);
+  EXPECT_EQ(0, allocator_.free_count);
 }
 
 }  // namespace

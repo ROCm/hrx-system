@@ -129,9 +129,11 @@ static iree_status_t iree_hal_streaming_query_device_info(
   // streams, not of a marketing architecture number. A provisioned
   // cooperative queue can be used directly; otherwise the family must support
   // both the feature and dynamic acquisition of the specialized realization.
-  iree_hal_queue_t* primary_queue = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_streaming_device_select_primary_queue(device, &primary_queue));
+  iree_hal_queue_t* primary_queue = device->primary_queue;
+  if (IREE_UNLIKELY(!primary_queue)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "device queue placement is not initialized");
+  }
   const iree_hal_queue_family_spec_t* primary_queue_family_spec =
       iree_hal_queue_family_spec(iree_hal_queue_family(primary_queue));
   device->supports_cooperative_launch =
@@ -273,8 +275,15 @@ static iree_status_t iree_hal_streaming_initialize_device(
     out_device->info.path = iree_string_view_empty();
   }
 
+  // Select the execution queue once for the exact device generation. Every
+  // compatibility context shares the resulting bounded placement pool.
+  status = iree_hal_streaming_device_initialize_queue_pool(
+      out_device, registry->host_allocator);
+
   // Query and initialize all device properties.
-  status = iree_hal_streaming_query_device_info(out_device);
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_streaming_query_device_info(out_device);
+  }
 
   // Initialize primary context flags with defaults.
   out_device->primary_context_flags.scheduling_mode =
@@ -361,6 +370,11 @@ static void iree_hal_streaming_deinitialize_device(
   // Release primary context (may not exist if never accessed).
   iree_hal_streaming_context_release(device->primary_context);
   device->primary_context = NULL;
+
+  iree_hal_streaming_queue_pool_release(device->queue_pool);
+  device->queue_pool = NULL;
+  device->primary_hrx_queue = NULL;
+  device->primary_queue = NULL;
 
   iree_hal_streaming_execution_resource_table_deinitialize(
       &device->execution_resource_table);

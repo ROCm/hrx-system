@@ -30,6 +30,7 @@ _hrx_device_query_queue_execution_resource
 _hrx_device_query_queue_execution_resource_group
 _hrx_device_get_queue
 _hrx_queue_acquire
+_hrx_queue_acquire_with_flags
 _hrx_queue_retain
 _hrx_queue_release
 _hrx_queue_get_device
@@ -97,6 +98,7 @@ _hrx_executable_export_count
 _hrx_executable_export_info
 _hrx_executable_lookup_export_by_name
 _hrx_executable_try_lookup_global
+_hrx_queue_query_dispatch_concurrency
 _hrx_fence_create
 _hrx_fence_create_at
 _hrx_fence_retain

@@ -61,6 +61,18 @@ typedef struct hrx_stream_submission_t {
   bool attaches_lane;
 } hrx_stream_submission_t;
 
+// One host-owned canonical transition published before blocking on its
+// predecessor. Later stream work may be accepted behind |signal_value| while
+// the host operation executes.
+typedef struct hrx_stream_host_operation_t {
+  // Borrowed native timeline owned by the stream.
+  iree_hal_semaphore_t* timeline;
+  // Last accepted point, which must complete before host work begins.
+  uint64_t predecessor_value;
+  // Published point the host operation must signal or fail.
+  uint64_t signal_value;
+} hrx_stream_host_operation_t;
+
 // Canonical cross-queue visibility boundaries surrounding one stream
 // transition. Recorded and direct operations use the same pair.
 extern const iree_hal_barrier_t hrx_stream_acquire_from_system;
@@ -114,6 +126,19 @@ void hrx_stream_submission_publish(hrx_stream_t stream,
 void hrx_stream_submission_publish_keep_lane_locked(
     hrx_stream_t stream, const hrx_stream_submission_t* submission);
 
+// Publishes an accepted transition, flushes its exact selected queue, and
+// releases any selected lane lock. A post-accept flush failure makes the
+// canonical point and stream terminal because accepted work cannot roll back.
+iree_status_t hrx_stream_submission_publish_and_flush(
+    hrx_stream_t stream, const hrx_stream_submission_t* submission);
+
+// Publishes one compound transition spanning its selected queue and at most
+// one distinct auxiliary queue. Both accepted queues are flushed before any
+// lane lock is released; either flush failure makes the stream terminal.
+iree_status_t hrx_stream_submission_publish_and_flush_queues(
+    hrx_stream_t stream, const hrx_stream_submission_t* submission,
+    iree_hal_queue_t* auxiliary_queue);
+
 // Rejects a prepared transition after no queue operation was accepted.
 void hrx_stream_submission_reject(hrx_stream_t stream,
                                   const hrx_stream_submission_t* submission);
@@ -131,9 +156,31 @@ void hrx_stream_submission_fail_after_publish(
     hrx_stream_t stream, const hrx_stream_submission_t* submission,
     const iree_status_t status);
 
-// Reconciles one blocking canonical wait. Completion retires an attached lane;
-// a failed semaphore query makes the stream terminal and destroys the lane;
-// transient wait failure leaves the accepted tail and lane unchanged.
+// Flushes pending device work and publishes one host-owned transition. The
+// caller externally serializes |stream| through this call, then may release
+// that serialization while it waits for |out_operation->predecessor_value|.
+iree_status_t hrx_stream_host_operation_prepare(
+    hrx_stream_t stream, hrx_stream_host_operation_t* out_operation);
+
+// Signals a successful host-owned transition or terminally fails it. Later
+// points may already be accepted behind this operation. The caller externally
+// serializes |stream| while finishing. Returns |status| on host failure or the
+// native timeline signal status on success.
+iree_status_t hrx_stream_host_operation_finish(
+    hrx_stream_t stream, const hrx_stream_host_operation_t* operation,
+    iree_status_t status);
+
+// Reconciles one blocking observation while the caller externally serializes
+// stream mutation. Successful observation retires an attached lane only when
+// |observed_value| still covers the current accepted tail. A failed semaphore
+// query makes the stream terminal and destroys the lane; transient wait
+// failure leaves the accepted tail and lane unchanged.
+void hrx_stream_observe_wait_result_at(hrx_stream_t stream,
+                                       uint64_t observed_value,
+                                       const iree_status_t status);
+
+// Reconciles a wait that observed the current accepted tail while stream
+// mutation remained externally serialized for the entire wait.
 void hrx_stream_observe_wait_result(hrx_stream_t stream,
                                     const iree_status_t status);
 
@@ -150,6 +197,37 @@ iree_status_t hrx_stream_wait_on_native(hrx_stream_t stream,
                                         iree_hal_semaphore_t* semaphore,
                                         uint64_t value,
                                         bool requires_independent_lane);
+
+// Advances |stream| after a retained set of native points. Duplicate
+// semaphores are reduced to their greatest value before one canonical queue
+// transition is submitted. When |requires_independent_lane| is true, already
+// completed points are discarded before reserving a correctness lane.
+iree_status_t hrx_stream_wait_on_native_many(hrx_stream_t stream,
+                                             iree_hal_semaphore_list_t points,
+                                             bool requires_independent_lane);
+
+// Variant for callers that own mutable |points| storage with room for at least
+// |point_capacity| entries. The call canonicalizes waits in place and may use
+// one extra entry for the stream predecessor; |point_capacity| must therefore
+// be at least |points.count + 1| whenever a dependency remains to submit.
+iree_status_t hrx_stream_wait_on_native_many_in_place(
+    hrx_stream_t stream, iree_hal_semaphore_list_t points,
+    iree_host_size_t point_capacity, bool requires_independent_lane);
+
+// Makes |stream| terminal without inventing another accepted timeline point.
+// Used only after a host operation ordered after the current point fails.
+void hrx_stream_fail(hrx_stream_t stream, const iree_status_t status);
+
+// Enqueues one already prepared native host call after pending stream work.
+// The queue operation copies |args| before returning and retains |call| through
+// its embedded resource contract. When non-NULL, |out_timepoint| receives the
+// exact canonical point published by an accepted call and remains zero when
+// the queue rejects it.
+iree_status_t hrx_stream_queue_host_call(hrx_stream_t stream,
+                                         iree_hal_host_call_t call,
+                                         const uint64_t args[4],
+                                         iree_hal_host_call_flags_t flags,
+                                         uint64_t* out_timepoint);
 
 #ifdef __cplusplus
 }  // extern "C"

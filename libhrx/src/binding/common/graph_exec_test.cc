@@ -28,6 +28,9 @@
 #include "libhrx/src/libhrx/device.h"
 #include "libhrx/src/libhrx/executable.h"
 #include "libhrx/src/libhrx/mem_pool_backing.h"
+#include "libhrx/src/libhrx/queue.h"
+#include "libhrx/src/libhrx/stream.h"
+#include "libhrx/src/libhrx/timeline_semaphore.h"
 
 namespace {
 
@@ -228,10 +231,90 @@ void InitializeAtomicPreflightQueue(iree_hal_queue_t* target,
 iree_hal_queue_t* ReplaceGraphExecTestQueue(iree_hal_streaming_stream_t* stream,
                                             iree_hal_queue_t* replacement) {
   iree_slim_mutex_lock(&stream->mutex);
-  iree_hal_queue_t* previous = stream->queue;
-  stream->queue = replacement;
+  hrx_queue_t queue = hrx_stream_get_queue(stream->hrx_stream);
+  iree_hal_queue_t* previous = stream->hrx_stream->hal_queue;
+  IREE_ASSERT(queue->hal_queue == previous);
+  stream->hrx_stream->hal_queue = replacement;
+  queue->hal_queue = replacement;
   iree_slim_mutex_unlock(&stream->mutex);
   return previous;
+}
+
+uint64_t StreamPosition(iree_hal_streaming_stream_t* stream) {
+  iree_slim_mutex_lock(&stream->mutex);
+  hrx_timeline_point_t position = {};
+  IREE_EXPECT_OK(HRX_CALL(
+      hrx_stream_get_timeline_position(stream->hrx_stream, &position)));
+  iree_slim_mutex_unlock(&stream->mutex);
+  return position.value;
+}
+
+iree_hal_semaphore_t* StreamTimeline(iree_hal_streaming_stream_t* stream) {
+  return stream->hrx_stream->semaphore->hal_semaphore;
+}
+
+// Forwards an accepted empty-graph join and then fails its publication flush.
+struct PostAcceptFlushQueue {
+  // Queue interface temporarily installed on the launch stream.
+  iree_hal_queue_t base;
+  // Retained exact queue receiving the accepted barrier and flush.
+  iree_hal_queue_t* target = nullptr;
+  // Number of accepted barriers forwarded to |target|.
+  int accepted_barrier_count = 0;
+  // Number of injected post-accept flush failures.
+  int failed_flush_count = 0;
+};
+
+PostAcceptFlushQueue* CastPostAcceptFlushQueue(iree_hal_queue_t* queue) {
+  return reinterpret_cast<PostAcceptFlushQueue*>(queue);
+}
+
+void DestroyPostAcceptFlushQueue(iree_hal_queue_t* queue) {
+  auto* fault_queue = CastPostAcceptFlushQueue(queue);
+  iree_hal_queue_release(fault_queue->target);
+  fault_queue->target = nullptr;
+}
+
+iree_status_t PostAcceptFlushQueueBarrier(
+    iree_hal_queue_t* queue, iree_hal_semaphore_list_t waits,
+    iree_hal_semaphore_list_t signals,
+    const iree_hal_queue_barriers_t* barriers,
+    iree_hal_queue_barrier_flags_t flags) {
+  auto* fault_queue = CastPostAcceptFlushQueue(queue);
+  iree_status_t status = iree_hal_queue_barrier(fault_queue->target, waits,
+                                                signals, barriers, flags);
+  if (iree_status_is_ok(status)) {
+    ++fault_queue->accepted_barrier_count;
+  }
+  return status;
+}
+
+iree_status_t PostAcceptFlushQueueFlush(iree_hal_queue_t* queue) {
+  auto* fault_queue = CastPostAcceptFlushQueue(queue);
+  IREE_RETURN_IF_ERROR(iree_hal_queue_flush(fault_queue->target));
+  ++fault_queue->failed_flush_count;
+  return iree_make_status(IREE_STATUS_INTERNAL,
+                          "injected post-accept graph flush failure");
+}
+
+const iree_hal_queue_vtable_t kPostAcceptFlushQueueVtable = {
+    .destroy = DestroyPostAcceptFlushQueue,
+    .barrier = PostAcceptFlushQueueBarrier,
+    .flush = PostAcceptFlushQueueFlush,
+};
+
+void InitializePostAcceptFlushQueue(iree_hal_queue_t* target,
+                                    PostAcceptFlushQueue* out_queue) {
+  out_queue->target = target;
+  iree_hal_queue_retain(target);
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  params.priority = iree_hal_queue_priority(target);
+  params.placement = iree_hal_queue_placement(target);
+  params.features = iree_hal_queue_features(target);
+  params.execution_resources = iree_hal_queue_execution_resources(target);
+  iree_hal_queue_initialize(iree_hal_queue_family(target), &params,
+                            &kPostAcceptFlushQueueVtable, &out_queue->base);
 }
 
 // Observes submitted graph boundaries while the real task queue executes them.
@@ -338,9 +421,7 @@ void InitializeGraphBoundaryQueue(iree_hal_queue_t* target,
 }
 
 // Runs streaming graph launches against the host CPU device. Launches take the
-// same block submit path they take on an accelerator; the event records they
-// enqueue resolve to queue barriers because the device advertises no timestamp
-// domain for the records to write into.
+// same block submit path they take on an accelerator.
 class GraphExecTest : public ::testing::Test {
  protected:
   // Owns the task device and its runtime through fixture cleanup.
@@ -364,6 +445,8 @@ class GraphExecTest : public ::testing::Test {
     memset(&device_entry_, 0, sizeof(device_entry_));
     device_entry_.hrx_device = hrx_device;
     device_entry_.hal_device = hrx_device_hal(hrx_device);
+    IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &device_entry_, iree_allocator_system()));
     device_entry_.host_callbacks = &host_callbacks_;
     iree_slim_mutex_initialize(&device_entry_.primary_context_mutex);
     iree_slim_mutex_initialize(&device_entry_.graph_memory_mutex);
@@ -377,7 +460,7 @@ class GraphExecTest : public ::testing::Test {
     IREE_ASSERT_OK(iree_hal_streaming_context_create(
         &device_entry_, context_flags, iree_allocator_system(), &context_));
     IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-        context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
         /*priority=*/0, iree_allocator_system(), &stream_));
   }
 
@@ -389,6 +472,7 @@ class GraphExecTest : public ::testing::Test {
     iree_hal_streaming_host_callback_queue_stop(&host_callbacks_);
     iree_hal_streaming_stream_release(stream_);
     iree_hal_streaming_context_release(context_);
+    iree_hal_streaming_queue_pool_release(device_entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_entry_.block_pool);
     iree_slim_mutex_deinitialize(&device_entry_.graph_memory_mutex);
     iree_slim_mutex_deinitialize(&device_entry_.primary_context_mutex);
@@ -437,6 +521,89 @@ class GraphExecTest : public ::testing::Test {
   // pending as the test body returns.
   std::atomic<bool> stream_marker_ran_{false};
 };
+
+TEST_F(GraphExecTest, EmptyLaunchPublishesPendingStreamWork) {
+  iree_hal_streaming_graph_t* graph = nullptr;
+  iree_hal_streaming_graph_exec_t* executable = nullptr;
+  ScopeExit release_handles([&] {
+    iree_hal_streaming_graph_exec_release(executable);
+    iree_hal_streaming_graph_release(graph);
+  });
+
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &graph));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
+      graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &executable));
+
+  const uint64_t initial_position = StreamPosition(stream_);
+  IREE_ASSERT_OK(
+      HRX_CALL(hrx_stream_barrier(stream_->hrx_stream, /*barrier=*/nullptr)));
+  ASSERT_TRUE(stream_->hrx_stream->pending_full_barrier);
+
+  iree_hal_streaming_graph_exec_launch_result_t launch_result;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
+                                                      &launch_result));
+  EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS, launch_result);
+  EXPECT_FALSE(stream_->hrx_stream->pending_full_barrier);
+  EXPECT_EQ(initial_position + 1, StreamPosition(stream_));
+}
+
+TEST_F(GraphExecTest, EmptyCrossStreamJoinFailureIsAnAcceptedTerminalLaunch) {
+  iree_hal_streaming_graph_t* graph = nullptr;
+  iree_hal_streaming_graph_exec_t* executable = nullptr;
+  iree_hal_streaming_stream_t* second_stream = nullptr;
+  iree_hal_streaming_graph_node_t* node = nullptr;
+  PostAcceptFlushQueue fault_queue = {};
+  iree_hal_queue_t* original_queue = nullptr;
+  ScopeExit release_handles([&] {
+    if (original_queue) {
+      iree_hal_queue_release(
+          ReplaceGraphExecTestQueue(second_stream, original_queue));
+    }
+    if (second_stream) {
+      iree_hal_streaming_context_unregister_stream(context_, second_stream);
+      iree_hal_streaming_stream_release(second_stream);
+    }
+    iree_hal_streaming_graph_exec_release(executable);
+    iree_hal_streaming_graph_release(graph);
+  });
+
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &graph));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
+      graph, nullptr, 0, SetFlag, &graph_host_node_ran_, &node));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
+      graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &executable));
+  iree_hal_streaming_graph_exec_launch_result_t launch_result;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
+                                                      &launch_result));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
+  EXPECT_TRUE(graph_host_node_ran_.load(std::memory_order_acquire));
+
+  IREE_ASSERT_OK(
+      iree_hal_streaming_graph_exec_set_node_enabled(executable, node, false));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      /*priority=*/0, iree_allocator_system(), &second_stream));
+  original_queue = second_stream->hrx_stream->hal_queue;
+  InitializePostAcceptFlushQueue(original_queue, &fault_queue);
+  EXPECT_EQ(original_queue,
+            ReplaceGraphExecTestQueue(second_stream, &fault_queue.base));
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        iree_hal_streaming_graph_exec_launch(
+                            executable, second_stream, &launch_result));
+  EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR, launch_result);
+  EXPECT_EQ(1, fault_queue.accepted_barrier_count);
+  EXPECT_EQ(1, fault_queue.failed_flush_count);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_hal_streaming_graph_exec_set_node_enabled(executable, node, true));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        iree_hal_streaming_stream_synchronize(second_stream));
+}
 
 TEST_F(GraphExecTest, RejectedCopyConstructionPreservesTopologyAndBacking) {
   for (const size_t initial_nodes : {size_t{0}, size_t{15}, size_t{64}}) {
@@ -553,7 +720,7 @@ TEST_F(GraphExecTest, ParallelWorkstreamsCarryBothLaunchBoundaries) {
       iree_hal_streaming_graph_t* graph = nullptr;
       iree_hal_streaming_graph_exec_t* executable = nullptr;
       GraphBoundaryQueue queue;
-      InitializeGraphBoundaryQueue(stream_->queue, &queue);
+      InitializeGraphBoundaryQueue(stream_->hrx_stream->hal_queue, &queue);
       auto* original_queue = ReplaceGraphExecTestQueue(stream_, &queue.base);
       ScopeExit release_handles([&] {
         IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
@@ -582,8 +749,7 @@ TEST_F(GraphExecTest, ParallelWorkstreamsCarryBothLaunchBoundaries) {
           graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &executable));
       for (int replay = 0; replay < 2; ++replay) {
         memset(storage->host_ptr, 0, fill_count);
-        queue.predecessor = {stream_->timeline_semaphore,
-                             stream_->pending_value};
+        queue.predecessor = {StreamTimeline(stream_), StreamPosition(stream_)};
         queue.completions.clear();
         queue.joined = false;
         // The first graph also has a real predecessor; no queue-ordering
@@ -593,7 +759,7 @@ TEST_F(GraphExecTest, ParallelWorkstreamsCarryBothLaunchBoundaries) {
           IREE_ASSERT_OK(iree_hal_streaming_launch_host_function(
               stream_, SetFlag, &stream_marker_ran_));
           ReplaceGraphExecTestQueue(stream_, &queue.base);
-          queue.predecessor.second = stream_->pending_value;
+          queue.predecessor.second = StreamPosition(stream_);
         }
         iree_hal_streaming_graph_exec_launch_result_t result;
         IREE_ASSERT_OK(
@@ -734,7 +900,8 @@ TEST_F(GraphExecTest,
     iree_hal_streaming_stream_release(failed_stream);
   });
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-      context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING,
+      context_, /*queue_params=*/nullptr,
+      IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING,
       /*priority=*/0, iree_allocator_system(), &failed_stream));
   IREE_ASSERT_OK(iree_hal_streaming_graph_create(
       context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
@@ -772,18 +939,15 @@ TEST_F(GraphExecTest,
   expected_synchronization_status_ = IREE_STATUS_RESOURCE_EXHAUSTED;
   operation.release.release();
   operation_released = true;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      iree_hal_semaphore_wait(failed_stream->timeline_semaphore,
-                              failed_stream->pending_value,
-                              iree_infinite_timeout(), 0));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        HRX_CALL(hrx_stream_synchronize(
+                            failed_stream->hrx_stream, HRX_WAIT_FLAG_NONE)));
   EXPECT_TRUE(operation.invoked.load(std::memory_order_acquire));
   EXPECT_FALSE(graph_host_node_ran_.load(std::memory_order_acquire));
   IREE_ASSERT_OK(iree_hal_streaming_launch_host_function(stream_, SetFlag,
                                                          &stream_marker_ran_));
-  IREE_ASSERT_OK(iree_hal_semaphore_wait(stream_->timeline_semaphore,
-                                         stream_->pending_value,
-                                         iree_infinite_timeout(), 0));
+  IREE_ASSERT_OK(HRX_CALL(
+      hrx_stream_synchronize(stream_->hrx_stream, HRX_WAIT_FLAG_NONE)));
   EXPECT_TRUE(stream_marker_ran_.load(std::memory_order_acquire));
 }
 
@@ -1235,7 +1399,7 @@ TEST_F(GraphExecTest, FailedUpdatePreservesThePreviousExecutable) {
   EXPECT_EQ(calls[2], 1);
 }
 
-TEST_F(GraphExecTest, BatchMemoryNodePreservesResolvedWriteSemantics) {
+TEST_F(GraphExecTest, BatchMemoryNodePreservesWriteSemantics) {
   iree_hal_pool_t* memory_pool = nullptr;
   iree_hal_buffer_t* buffer = nullptr;
   iree_hal_buffer_mapping_t mapping = {};
@@ -1274,49 +1438,46 @@ TEST_F(GraphExecTest, BatchMemoryNodePreservesResolvedWriteSemantics) {
   IREE_ASSERT_OK(hrx_buffer_create_from_hal(
       buffer, device_entry_.hrx_device->group, memory_type, sizeof(uint64_t),
       mapping.contents.data, &target.owner));
-  target.buffer = buffer;
-  iree_hal_buffer_retain(target.buffer);
+  target.execution_buffer = target.owner;
+  hrx_buffer_retain(target.execution_buffer);
   target.memory_type = memory_type;
   target.allocation_size = sizeof(uint64_t);
   IREE_ASSERT_OK(iree_hal_streaming_graph_create(
       context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
       &graph));
 
-  const iree_hal_atomic_store_params_t store_params = {
-      .value = 47,
-      .flags = IREE_HAL_ATOMIC_FLAG_RELEASE | IREE_HAL_ATOMIC_FLAG_SYSTEM_SCOPE,
-      .width = IREE_HAL_ATOMIC_WIDTH_64,
-      .reserved = {},
-  };
-  hrx_resolved_atomic_operation_t operation = {
-      .kind = HRX_RESOLVED_ATOMIC_OPERATION_STORE,
-      .target_buffer = target.buffer,
+  const hrx_atomic_operation_t operation = {
+      .kind = HRX_ATOMIC_OPERATION_STORE,
+      .width = HRX_ATOMIC_WIDTH_64,
+      .flags = HRX_ATOMIC_FLAG_RELEASE | HRX_ATOMIC_FLAG_SYSTEM_SCOPE,
+      .target = target.execution_buffer,
       .target_offset = target.offset,
+      .params = {.store = {.value = 47}},
   };
-  operation.params.store = store_params;
-  const hrx_buffer_t owner = target.owner;
   const uint32_t public_params = 0x12345678u;
   const uint64_t public_operation = 0x87654321u;
   iree_hal_streaming_graph_node_t* node = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_batch_mem_op_node(
       graph, /*dependencies=*/nullptr, /*dependency_count=*/0, &public_params,
       sizeof(public_params), &public_operation, sizeof(public_operation),
-      &operation, &owner, /*operation_count=*/1, &node));
+      &operation, /*operation_count=*/1, &node));
   ASSERT_NE(node, nullptr);
   ASSERT_EQ(1u, iree_hal_streaming_graph_node_batch_mem_op(node)
                     ->command.operation_count);
-  EXPECT_EQ(store_params.flags, iree_hal_streaming_graph_node_batch_mem_op(node)
-                                    ->command.operations[0]
-                                    .params.store.flags);
-  EXPECT_EQ(store_params.width, iree_hal_streaming_graph_node_batch_mem_op(node)
-                                    ->command.operations[0]
-                                    .params.store.width);
-  EXPECT_EQ(store_params.value, iree_hal_streaming_graph_node_batch_mem_op(node)
-                                    ->command.operations[0]
-                                    .params.store.value);
-  EXPECT_EQ(target.buffer, iree_hal_streaming_graph_node_batch_mem_op(node)
-                               ->command.operations[0]
-                               .target_buffer);
+  EXPECT_EQ(operation.flags, iree_hal_streaming_graph_node_batch_mem_op(node)
+                                 ->command.operations[0]
+                                 .flags);
+  EXPECT_EQ(operation.width, iree_hal_streaming_graph_node_batch_mem_op(node)
+                                 ->command.operations[0]
+                                 .width);
+  EXPECT_EQ(operation.params.store.value,
+            iree_hal_streaming_graph_node_batch_mem_op(node)
+                ->command.operations[0]
+                .params.store.value);
+  EXPECT_EQ(target.execution_buffer,
+            iree_hal_streaming_graph_node_batch_mem_op(node)
+                ->command.operations[0]
+                .target);
   EXPECT_EQ(target.offset, iree_hal_streaming_graph_node_batch_mem_op(node)
                                ->command.operations[0]
                                .target_offset);
@@ -1661,7 +1822,8 @@ TEST_F(GraphExecTest, ChildGraphRecordRefusesALaunchOnAnotherContextsStream) {
   IREE_ASSERT_OK(iree_hal_streaming_context_create(
       &device_entry_, context_flags, iree_allocator_system(), &other_context));
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-      other_context, other_context->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      other_context, /*queue_params=*/nullptr,
+      IREE_HAL_STREAMING_STREAM_FLAG_NONE,
       /*priority=*/0, iree_allocator_system(), &other_stream));
 
   IREE_ASSERT_OK(iree_hal_streaming_event_create(
@@ -1745,7 +1907,6 @@ TEST_F(GraphExecTest,
   iree_hal_streaming_loaded_executable_t loaded_executable = {};
   ScopeExit release_handles([&] {
     if (wrapper_installed) {
-      iree_hal_queue_retain(original_queue);
       iree_hal_queue_t* installed_queue =
           ReplaceGraphExecTestQueue(stream_, original_queue);
       iree_hal_queue_release(installed_queue);
@@ -1759,9 +1920,9 @@ TEST_F(GraphExecTest,
     hrx_executable_release(loaded_executable.executable);
   });
 
-  iree_hal_executable_initialize(iree_hal_queue_family(stream_->queue),
-                                 &kAtomicPreflightExecutableVtable,
-                                 &test_executable.base);
+  iree_hal_executable_initialize(
+      iree_hal_queue_family(stream_->hrx_stream->hal_queue),
+      &kAtomicPreflightExecutableVtable, &test_executable.base);
   IREE_ASSERT_OK(hrx_executable_create_from_hal(
       context_->device_entry->hrx_device, &test_executable.base,
       &loaded_executable.executable));
@@ -1835,19 +1996,17 @@ TEST_F(GraphExecTest,
   EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_SUCCESS, update_result);
   EXPECT_EQ(nullptr, update_error_node);
 
-  original_queue = stream_->queue;
+  original_queue = stream_->hrx_stream->hal_queue;
   InitializeAtomicPreflightQueue(original_queue, &test_queue);
   EXPECT_EQ(original_queue,
             ReplaceGraphExecTestQueue(stream_, &test_queue.base));
-  // Transfer the stream's old queue reference to the wrapper target.
-  iree_hal_queue_release(original_queue);
   wrapper_installed = true;
 
   iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t initial_pending_value = stream_->pending_value;
+  const uint64_t initial_pending_value = stream_->hrx_stream->timepoint;
   iree_slim_mutex_unlock(&stream_->mutex);
   uint64_t initial_timeline_value = 0;
-  IREE_ASSERT_OK(iree_hal_semaphore_query(stream_->timeline_semaphore,
+  IREE_ASSERT_OK(iree_hal_semaphore_query(StreamTimeline(stream_),
                                           &initial_timeline_value));
 
   iree_hal_streaming_graph_exec_launch_result_t launch_result =
@@ -1864,11 +2023,11 @@ TEST_F(GraphExecTest,
   EXPECT_FALSE(graph_host_node_ran_.load(std::memory_order_acquire));
 
   iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t pending_after_prefix_check = stream_->pending_value;
+  const uint64_t pending_after_prefix_check = stream_->hrx_stream->timepoint;
   // A timeline at its maximum makes any reservation fail with overflow.
   // Cooperative preflight must therefore win error precedence and keep the
   // otherwise side-effect-free reservation path unobserved.
-  stream_->pending_value = IREE_HAL_SEMAPHORE_MAX_VALUE;
+  stream_->hrx_stream->timepoint = IREE_HAL_SEMAPHORE_MAX_VALUE;
   iree_slim_mutex_unlock(&stream_->mutex);
   EXPECT_EQ(initial_pending_value, pending_after_prefix_check);
 
@@ -1880,8 +2039,9 @@ TEST_F(GraphExecTest,
   iree_status_free(status);
 
   iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t pending_after_reservation_check = stream_->pending_value;
-  stream_->pending_value = initial_pending_value;
+  const uint64_t pending_after_reservation_check =
+      stream_->hrx_stream->timepoint;
+  stream_->hrx_stream->timepoint = initial_pending_value;
   iree_slim_mutex_unlock(&stream_->mutex);
   EXPECT_EQ(IREE_HAL_SEMAPHORE_MAX_VALUE, pending_after_reservation_check);
   EXPECT_EQ(2,
@@ -1892,8 +2052,8 @@ TEST_F(GraphExecTest,
   EXPECT_EQ(0, test_queue.submission_count.load(std::memory_order_acquire));
 
   uint64_t final_timeline_value = 0;
-  IREE_ASSERT_OK(iree_hal_semaphore_query(stream_->timeline_semaphore,
-                                          &final_timeline_value));
+  IREE_ASSERT_OK(
+      iree_hal_semaphore_query(StreamTimeline(stream_), &final_timeline_value));
   EXPECT_EQ(initial_timeline_value, final_timeline_value);
 }
 

@@ -214,6 +214,14 @@ iree_status_t iree_hal_amd_gpu_queue_membership_acquire(
     iree_hal_amd_gpu_queue_family_t* family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
 
+// Acquires after any already-released queue generations that currently hold
+// the family limit finish native retirement. Live queues still produce exact
+// resource exhaustion instead of making this call wait for another owner.
+iree_status_t iree_hal_amd_gpu_queue_membership_acquire_after_retiring_capacity(
+    iree_hal_amd_gpu_queue_membership_t* membership,
+    iree_hal_amd_gpu_queue_family_t* family,
+    const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
+
 // Assigns or clears the group namespace before public work. Registration is
 // transactional; the device retires axes only at namespace teardown, so a
 // released queue's completed epochs remain queryable after slot reuse.

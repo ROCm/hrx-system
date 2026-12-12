@@ -646,7 +646,7 @@ hrx_status_t hrx_graph_add_atomic_batch_node(
     *batch = (hrx_command_atomic_batch_semantic_t){
         .command.kind = HRX_COMMAND_ATOMIC_BATCH,
         .operation_count = attrs->operation_count,
-        .operations = (const hrx_atomic_operation_t*)extra_data,
+        .operations = (hrx_atomic_operation_t*)extra_data,
     };
     memcpy(extra_data, attrs->operations, operations_size);
   }

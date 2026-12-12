@@ -200,9 +200,22 @@ static bool iree_hal_queue_params_equal(const iree_hal_queue_params_t* expected,
 IREE_API_EXPORT iree_status_t iree_hal_queue_acquire(
     const iree_hal_queue_family_t* queue_family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue) {
+  return iree_hal_queue_acquire_with_flags(
+      queue_family, params, IREE_HAL_QUEUE_ACQUIRE_FLAG_NONE, out_queue);
+}
+
+IREE_API_EXPORT iree_status_t iree_hal_queue_acquire_with_flags(
+    const iree_hal_queue_family_t* queue_family,
+    const iree_hal_queue_params_t* params, iree_hal_queue_acquire_flags_t flags,
+    iree_hal_queue_t** out_queue) {
   IREE_ASSERT_ARGUMENT(queue_family);
   IREE_ASSERT_ARGUMENT(params);
   IREE_ASSERT_ARGUMENT(out_queue);
+  if (IREE_UNLIKELY(flags &
+                    ~IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unsupported queue acquisition flags");
+  }
 
   const iree_hal_queue_family_spec_t* family_spec =
       iree_hal_queue_family_spec(queue_family);
@@ -222,7 +235,7 @@ IREE_API_EXPORT iree_status_t iree_hal_queue_acquire(
   iree_hal_queue_t* queue = NULL;
   iree_status_t status =
       IREE_HAL_VTABLE_DISPATCH(device, iree_hal_device, acquire_queue)(
-          device, queue_family, &canonical_params, &queue);
+          device, queue_family, &canonical_params, flags, &queue);
   if (iree_status_is_ok(status) &&
       IREE_UNLIKELY(!queue || iree_hal_queue_family(queue) != queue_family ||
                     !iree_hal_queue_params_equal(&canonical_params, queue))) {

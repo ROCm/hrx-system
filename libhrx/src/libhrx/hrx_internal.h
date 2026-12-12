@@ -11,6 +11,7 @@
 #include "command_recording.h"
 #include "device.h"
 #include "event.h"
+#include "executable.h"
 #include "graph_analysis.h"
 #include "graph_exec.h"
 #include "hrx_runtime.h"
@@ -324,20 +325,6 @@ typedef struct hrx_buffer_view_s {
   // Retained allocation owner, including its pool and device group.
   hrx_buffer_t buffer;
 } hrx_buffer_view_s;
-
-// HRX owner for one loaded executable and its immutable metadata snapshot.
-typedef struct hrx_executable_s {
-  // Retainable resource prefix used by graph ownership sets.
-  iree_hal_resource_t resource;
-  // Retained HAL executable containing the native functions.
-  iree_hal_executable_t* hal_executable;
-  // Retained device that owns the HAL executable.
-  hrx_device_t device;
-  // Number of snapshotted exports.
-  iree_host_size_t export_count;
-  // Export metadata stored in the same allocation as this owner.
-  hrx_executable_export_info_t* exports;
-} hrx_executable_s;
 
 typedef struct iree_async_proactor_pool_t iree_async_proactor_pool_t;
 

@@ -401,7 +401,9 @@ iree_hal_amd_xdna_device_query_semaphore_compatibility(
 
 static iree_status_t iree_hal_amd_xdna_device_acquire_queue(
     iree_hal_device_t* device, const iree_hal_queue_family_t* queue_family,
-    const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue) {
+    const iree_hal_queue_params_t* params, iree_hal_queue_acquire_flags_t flags,
+    iree_hal_queue_t** out_queue) {
+  (void)flags;
   return iree_make_status(IREE_STATUS_UNAVAILABLE,
                           "XDNA device does not support acquire_queue");
 }

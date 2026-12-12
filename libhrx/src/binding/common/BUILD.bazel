@@ -155,7 +155,6 @@ hrx_cc_library(
         "registry.c",
         "stream.c",
         "stream_host_call.c",
-        "stream_queue.c",
         "stream_value.c",
         "tls.c",
         "virtual_buffer.c",
@@ -181,7 +180,6 @@ hrx_cc_library(
         "peer.h",
         "registry.h",
         "stream.h",
-        "stream_queue.h",
         "stream_value.h",
         "tls.h",
         "virtual_buffer.h",
@@ -200,10 +198,9 @@ hrx_cc_library(
         ":function_attributes",
         ":host_callback",
         ":hrx_bridge",
+        ":queue_pool",
         "//build_tools/bazel:pthreads",
         "//libhrx/src/libhrx:hrx_static",
-        "//runtime/src/iree/async",
-        "//runtime/src/iree/async/util:proactor_pool",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base:core_headers",
         "//runtime/src/iree/base/internal",
@@ -415,31 +412,6 @@ hrx_cc_test(
 )
 
 hrx_cc_test(
-    name = "stream_queue_test",
-    srcs = ["stream_queue_test.cc"],
-    deps = [
-        ":common",
-        ":hrx_bridge",
-        "//libhrx/src/libhrx:hrx_static",
-        "//runtime/src/iree/async/util:proactor_pool",
-        "//runtime/src/iree/hal",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-hrx_cc_test(
-    name = "stream_value_test",
-    srcs = ["stream_value_test.cc"],
-    deps = [
-        ":common",
-        "//runtime/src/iree/hal",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-hrx_cc_test(
     name = "mem_pool_test",
     srcs = ["mem_pool_test.cc"],
     deps = [
@@ -580,6 +552,8 @@ hrx_cc_test(
     srcs = ["graph_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
+        "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

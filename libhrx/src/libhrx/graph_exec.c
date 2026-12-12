@@ -313,15 +313,6 @@ static void hrx_graph_exec_fail_launch(
   hrx_stream_submission_fail(stream, submission, status);
 }
 
-// Makes an accepted launch terminal when publishing its exact queue fails.
-// The canonical point and executable generation remain owned by that launch.
-static void hrx_graph_exec_fail_after_publish(
-    hrx_graph_exec_t exec, hrx_stream_t stream,
-    const hrx_stream_submission_t* submission, const iree_status_t status) {
-  hrx_graph_exec_fail_recording(exec, status);
-  hrx_stream_submission_fail_after_publish(stream, submission, status);
-}
-
 // An empty replacement has no payload, but a different stream must still join
 // the executable's last accepted launch. On the same stream its tail suffices.
 static iree_status_t hrx_graph_exec_launch_empty(
@@ -352,9 +343,12 @@ static iree_status_t hrx_graph_exec_launch_empty(
       iree_hal_queue_barrier(submission.queue, waits, signals, &barriers,
                              IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
   if (iree_status_is_ok(status)) {
-    hrx_stream_submission_publish(stream, &submission);
+    status = hrx_stream_submission_publish_and_flush(stream, &submission);
     *out_previous_semaphore = hrx_graph_exec_record_launch(
         exec, submission.timeline, submission.signal_value);
+    if (!iree_status_is_ok(status)) {
+      hrx_graph_exec_fail_recording(exec, status);
+    }
   } else {
     hrx_stream_submission_reject(stream, &submission);
   }
@@ -527,23 +521,11 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
   iree_hal_semaphore_t* previous_semaphore = NULL;
   if (iree_status_is_ok(status)) {
     exec->launch_generation = generation;
-    if (recording->requires_independent_lane) {
-      hrx_stream_submission_publish_keep_lane_locked(stream, &submission);
-    } else {
-      hrx_stream_submission_publish(stream, &submission);
-    }
+    status = hrx_stream_submission_publish_and_flush(stream, &submission);
     previous_semaphore = hrx_graph_exec_record_launch(exec, submission.timeline,
                                                       submission.signal_value);
-    if (recording->requires_independent_lane) {
-      // A wait-bearing graph must make its accepted exact lane promptly
-      // visible; otherwise the lane can remain locally batched behind the
-      // producer it was acquired to avoid blocking.
-      status = iree_hal_queue_flush(submission.queue);
-      if (iree_status_is_ok(status)) {
-        hrx_stream_lane_unlock(submission.lane);
-      } else {
-        hrx_graph_exec_fail_after_publish(exec, stream, &submission, status);
-      }
+    if (!iree_status_is_ok(status)) {
+      hrx_graph_exec_fail_recording(exec, status);
     }
   } else if (block_index > 0) {
     exec->launch_generation = generation;

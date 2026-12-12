@@ -15,6 +15,9 @@
 #include "common/module.h"
 #include "common/stream_value.h"
 #include "iree/base/internal/math.h"
+#include "libhrx/src/libhrx/atomic_operation.h"
+#include "libhrx/src/libhrx/buffer.h"
+#include "libhrx/src/libhrx/event.h"
 
 //===----------------------------------------------------------------------===//
 // iree_hal_streaming_graph_t (template)
@@ -63,8 +66,7 @@ static void iree_hal_streaming_graph_node_deinitialize(
       iree_hal_streaming_graph_batch_mem_op_node_attrs_t* attrs =
           iree_hal_streaming_graph_node_batch_mem_op(node);
       for (iree_host_size_t i = 0; i < attrs->command.operation_count; ++i) {
-        iree_hal_buffer_release(attrs->command.operations[i].target_buffer);
-        hrx_buffer_release(attrs->owners[i]);
+        hrx_buffer_release(attrs->command.operations[i].target);
       }
       attrs->command.operation_count = 0;
       break;
@@ -81,10 +83,8 @@ typedef struct iree_hal_streaming_graph_batch_mem_op_layout_t {
   iree_host_size_t param_array_offset;
   // Aligned byte capacity reserved for the opaque operation array.
   iree_host_size_t param_array_capacity;
-  // Byte offset of the resolved operation array.
+  // Byte offset of the semantic operation array.
   iree_host_size_t operations_offset;
-  // Byte offset of the allocation-owner array.
-  iree_host_size_t owners_offset;
   // Total storage required by all arrays.
   iree_host_size_t total_size;
 } iree_hal_streaming_graph_batch_mem_op_layout_t;
@@ -95,21 +95,16 @@ static iree_status_t iree_hal_streaming_graph_batch_mem_op_layout_calculate(
     iree_hal_streaming_graph_batch_mem_op_layout_t* out_layout) {
   *out_layout = (iree_hal_streaming_graph_batch_mem_op_layout_t){0};
   iree_host_size_t operations_size = 0;
-  iree_host_size_t owners_size = 0;
   if (IREE_UNLIKELY(
           !iree_host_size_checked_align(params_size, iree_max_align_t,
                                         &out_layout->params_capacity) ||
           !iree_host_size_checked_align(param_array_size, iree_max_align_t,
                                         &out_layout->param_array_capacity) ||
           !iree_host_size_checked_mul(operation_count,
-                                      sizeof(hrx_resolved_atomic_operation_t),
+                                      sizeof(hrx_atomic_operation_t),
                                       &operations_size) ||
           !iree_host_size_checked_align(operations_size, iree_max_align_t,
-                                        &operations_size) ||
-          !iree_host_size_checked_mul(operation_count, sizeof(hrx_buffer_t),
-                                      &owners_size) ||
-          !iree_host_size_checked_align(owners_size, iree_max_align_t,
-                                        &owners_size))) {
+                                        &operations_size))) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "batch mem op node payload size overflow");
   }
@@ -120,8 +115,6 @@ static iree_status_t iree_hal_streaming_graph_batch_mem_op_layout_calculate(
                                       &out_layout->operations_offset) ||
           !iree_host_size_checked_add(out_layout->operations_offset,
                                       operations_size,
-                                      &out_layout->owners_offset) ||
-          !iree_host_size_checked_add(out_layout->owners_offset, owners_size,
                                       &out_layout->total_size))) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "batch mem op node payload offset overflow");
@@ -130,21 +123,16 @@ static iree_status_t iree_hal_streaming_graph_batch_mem_op_layout_calculate(
 }
 
 static iree_status_t iree_hal_streaming_graph_validate_batch_mem_operations(
-    const hrx_resolved_atomic_operation_t* operations,
-    const hrx_buffer_t* owners, iree_host_size_t operation_count) {
-  if (IREE_UNLIKELY(operation_count == 0 || !operations || !owners)) {
+    const hrx_atomic_operation_t* operations,
+    iree_host_size_t operation_count) {
+  if (IREE_UNLIKELY(operation_count == 0 || !operations)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "batch mem op node requires operations");
   }
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < operation_count && iree_status_is_ok(status);
        ++i) {
-    if (IREE_UNLIKELY(!owners[i])) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "batch mem op target has no allocation owner");
-    } else {
-      status = iree_hal_streaming_value_operation_validate(&operations[i]);
-    }
+    status = hrx_atomic_operation_validate(&operations[i]);
   }
   return status;
 }
@@ -860,26 +848,18 @@ iree_status_t iree_hal_streaming_graph_clone(
                  source_attrs->param_array_size);
         }
         clone_attrs->command.operations =
-            (hrx_resolved_atomic_operation_t*)(extra_data +
-                                               batch_mem_op_layout
-                                                   .operations_offset);
+            (hrx_atomic_operation_t*)(extra_data +
+                                      batch_mem_op_layout.operations_offset);
         clone_attrs->command.operation_count =
             source_attrs->command.operation_count;
         clone_attrs->operation_capacity = source_attrs->command.operation_count;
-        clone_attrs->owners =
-            (hrx_buffer_t*)(extra_data + batch_mem_op_layout.owners_offset);
         memcpy(clone_attrs->command.operations,
                source_attrs->command.operations,
                source_attrs->command.operation_count *
                    sizeof(*clone_attrs->command.operations));
-        memcpy(clone_attrs->owners, source_attrs->owners,
-               source_attrs->command.operation_count *
-                   sizeof(*clone_attrs->owners));
         for (iree_host_size_t j = 0; j < clone_attrs->command.operation_count;
              ++j) {
-          iree_hal_buffer_retain(
-              clone_attrs->command.operations[j].target_buffer);
-          hrx_buffer_retain(clone_attrs->owners[j]);
+          hrx_buffer_retain(clone_attrs->command.operations[j].target);
         }
       }
 
@@ -1223,8 +1203,37 @@ static iree_status_t iree_hal_streaming_graph_prepare_kernel_arguments(
     out_bindings->count = 0;
     *out_use_raw_arguments = true;
   } else {
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_unpack_parameters(
-        context, symbol, params->buffer, constants, out_bindings));
+    enum { IREE_HAL_STREAMING_INLINE_GRAPH_BINDING_COUNT = 16 };
+    hrx_buffer_ref_t
+        inline_bindings[IREE_HAL_STREAMING_INLINE_GRAPH_BINDING_COUNT];
+    hrx_buffer_ref_t* hrx_bindings = inline_bindings;
+    if (bindings.count > IREE_ARRAYSIZE(inline_bindings)) {
+      iree_host_size_t storage_size = 0;
+      if (!iree_host_size_checked_mul(bindings.count, sizeof(*hrx_bindings),
+                                      &storage_size)) {
+        return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                "graph kernel binding storage overflow");
+      }
+      IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
+          context->host_allocator, storage_size, (void**)&hrx_bindings));
+    }
+    iree_status_t status = iree_hal_streaming_unpack_parameters(
+        context, symbol, params->buffer, bindings.count, constants,
+        hrx_bindings);
+    if (iree_status_is_ok(status)) {
+      iree_hal_buffer_ref_t* output_bindings =
+          (iree_hal_buffer_ref_t*)out_bindings->values;
+      for (iree_host_size_t i = 0; i < bindings.count; ++i) {
+        const hrx_buffer_ref_t binding = hrx_bindings[i];
+        output_bindings[i] = iree_hal_make_buffer_ref(
+            binding.buffer ? binding.buffer->hal_buffer : NULL, binding.offset,
+            binding.length);
+      }
+    }
+    if (hrx_bindings != inline_bindings) {
+      iree_allocator_free(context->host_allocator, hrx_bindings);
+    }
+    IREE_RETURN_IF_ERROR(status);
   }
   return iree_ok_status();
 }
@@ -1829,9 +1838,8 @@ iree_status_t iree_hal_streaming_graph_add_batch_mem_op_node(
     iree_hal_streaming_graph_node_t** dependencies,
     iree_host_size_t dependency_count, const void* params,
     iree_host_size_t params_size, const void* param_array,
-    iree_host_size_t param_array_size,
-    const hrx_resolved_atomic_operation_t* operations,
-    const hrx_buffer_t* owners, iree_host_size_t operation_count,
+    iree_host_size_t param_array_size, const hrx_atomic_operation_t* operations,
+    iree_host_size_t operation_count,
     iree_hal_streaming_graph_node_t** out_node) {
   IREE_ASSERT_ARGUMENT(graph);
   IREE_ASSERT_ARGUMENT(out_node);
@@ -1847,7 +1855,7 @@ iree_status_t iree_hal_streaming_graph_add_batch_mem_op_node(
                                                          dependency_count));
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_streaming_graph_validate_batch_mem_operations(
-              operations, owners, operation_count));
+              operations, operation_count));
 
   iree_hal_streaming_graph_batch_mem_op_layout_t layout;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
@@ -1882,21 +1890,14 @@ iree_status_t iree_hal_streaming_graph_add_batch_mem_op_node(
     memcpy(attrs->param_array, param_array, param_array_size);
   }
   attrs->command.command.kind = HRX_COMMAND_ATOMIC_BATCH;
-  attrs->command.source_stage = IREE_HAL_EXECUTION_STAGE_DISPATCH |
-                                IREE_HAL_EXECUTION_STAGE_TRANSFER |
-                                IREE_HAL_EXECUTION_STAGE_ATOMIC;
-  attrs->command.target_stage = IREE_HAL_EXECUTION_STAGE_ATOMIC;
   attrs->command.operations =
-      (hrx_resolved_atomic_operation_t*)(extra_data + layout.operations_offset);
+      (hrx_atomic_operation_t*)(extra_data + layout.operations_offset);
   attrs->command.operation_count = operation_count;
   attrs->operation_capacity = operation_count;
-  attrs->owners = (hrx_buffer_t*)(extra_data + layout.owners_offset);
   memcpy(attrs->command.operations, operations,
          operation_count * sizeof(*attrs->command.operations));
-  memcpy(attrs->owners, owners, operation_count * sizeof(*attrs->owners));
   for (iree_host_size_t i = 0; i < operation_count; ++i) {
-    iree_hal_buffer_retain(attrs->command.operations[i].target_buffer);
-    hrx_buffer_retain(attrs->owners[i]);
+    hrx_buffer_retain(attrs->command.operations[i].target);
   }
 
   iree_status_t status = iree_hal_streaming_graph_add_node(graph, node);
@@ -1953,9 +1954,8 @@ iree_status_t iree_hal_streaming_graph_add_child_graph_node(
 iree_status_t iree_hal_streaming_graph_set_batch_mem_op_node_params(
     iree_hal_streaming_graph_node_t* node, const void* params,
     iree_host_size_t params_size, const void* param_array,
-    iree_host_size_t param_array_size,
-    const hrx_resolved_atomic_operation_t* operations,
-    const hrx_buffer_t* owners, iree_host_size_t operation_count) {
+    iree_host_size_t param_array_size, const hrx_atomic_operation_t* operations,
+    iree_host_size_t operation_count) {
   if (!node || !node->graph ||
       node->type != IREE_HAL_STREAMING_GRAPH_NODE_TYPE_BATCH_MEM_OP) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -1966,15 +1966,13 @@ iree_status_t iree_hal_streaming_graph_set_batch_mem_op_node_params(
                             "batch mem op payload must be provided");
   }
   IREE_RETURN_IF_ERROR(iree_hal_streaming_graph_validate_batch_mem_operations(
-      operations, owners, operation_count));
+      operations, operation_count));
 
   iree_hal_streaming_graph_batch_mem_op_node_attrs_t* attrs =
       iree_hal_streaming_graph_node_batch_mem_op(node);
   void* params_storage = attrs->params;
   void* param_array_storage = attrs->param_array;
-  hrx_resolved_atomic_operation_t* operation_storage =
-      attrs->command.operations;
-  hrx_buffer_t* owner_storage = attrs->owners;
+  hrx_atomic_operation_t* operation_storage = attrs->command.operations;
   iree_host_size_t params_capacity = attrs->params_capacity;
   iree_host_size_t param_array_capacity = attrs->param_array_capacity;
   iree_host_size_t operation_capacity = attrs->operation_capacity;
@@ -1991,8 +1989,7 @@ iree_status_t iree_hal_streaming_graph_set_batch_mem_op_node_params(
     param_array_storage =
         param_array_size > 0 ? storage + layout.param_array_offset : NULL;
     operation_storage =
-        (hrx_resolved_atomic_operation_t*)(storage + layout.operations_offset);
-    owner_storage = (hrx_buffer_t*)(storage + layout.owners_offset);
+        (hrx_atomic_operation_t*)(storage + layout.operations_offset);
     params_capacity = layout.params_capacity;
     param_array_capacity = layout.param_array_capacity;
     operation_capacity = operation_count;
@@ -2001,12 +1998,10 @@ iree_status_t iree_hal_streaming_graph_set_batch_mem_op_node_params(
   // operation array. This also permits callers to set a node from its own
   // graph-owned query payload.
   for (iree_host_size_t i = 0; i < operation_count; ++i) {
-    iree_hal_buffer_retain(operations[i].target_buffer);
-    hrx_buffer_retain(owners[i]);
+    hrx_buffer_retain(operations[i].target);
   }
   for (iree_host_size_t i = 0; i < attrs->command.operation_count; ++i) {
-    iree_hal_buffer_release(attrs->command.operations[i].target_buffer);
-    hrx_buffer_release(attrs->owners[i]);
+    hrx_buffer_release(attrs->command.operations[i].target);
   }
 
   if (params_size > 0) {
@@ -2017,7 +2012,6 @@ iree_status_t iree_hal_streaming_graph_set_batch_mem_op_node_params(
   }
   memmove(operation_storage, operations,
           operation_count * sizeof(*operation_storage));
-  memmove(owner_storage, owners, operation_count * sizeof(*owner_storage));
 
   attrs->params = params_storage;
   attrs->params_size = params_size;
@@ -2028,7 +2022,6 @@ iree_status_t iree_hal_streaming_graph_set_batch_mem_op_node_params(
   attrs->command.operations = operation_storage;
   attrs->command.operation_count = operation_count;
   attrs->operation_capacity = operation_capacity;
-  attrs->owners = owner_storage;
   return iree_ok_status();
 }
 
@@ -2465,6 +2458,7 @@ iree_status_t iree_hal_streaming_capture_try_record_event(
     }
     event->capture_dependency_count = stream->capture_dependency_count;
     event->capture_id = stream->capture_id;
+    event->capture_event_generation = hrx_event_generation(event->hrx_event);
     if (event->capture_graph != transaction.graph) {
       iree_hal_streaming_graph_retain(transaction.graph);
       dropped_graph = event->capture_graph;

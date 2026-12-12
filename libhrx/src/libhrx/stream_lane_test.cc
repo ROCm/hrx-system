@@ -543,9 +543,9 @@ TEST_F(StreamLaneTest, EventFlushFailurePreservesAcceptedPoint) {
   hrx_stream_lane_unlock(lane);
 
   Event event;
-  IREE_ASSERT_OK(hrx_status_to_iree(hrx_event_create(
-      device_, HRX_EVENT_FLAG_DISABLE_TIMING, event.for_output())));
-  const uint64_t accepted_value = stream_.get()->timepoint;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_event_create(device_, HRX_EVENT_FLAG_NONE, event.for_output())));
+  const uint64_t event_value = stream_.get()->timepoint + 1;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
       hrx_status_to_iree(hrx_event_record(event.get(), stream_.get())));
@@ -554,7 +554,8 @@ TEST_F(StreamLaneTest, EventFlushFailurePreservesAcceptedPoint) {
   EXPECT_EQ(hrx_event_generation(event.get()), 1u);
   EXPECT_EQ(event.get()->point.semaphore,
             stream_.get()->semaphore->hal_semaphore);
-  EXPECT_EQ(event.get()->point.value, accepted_value);
+  EXPECT_EQ(event.get()->point.value, event_value);
+  EXPECT_EQ(stream_.get()->timepoint, event_value);
   EXPECT_TRUE(event.get()->point.requires_independent_lane);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
                         iree_status_clone(stream_.get()->terminal_status));
@@ -843,6 +844,38 @@ TEST_F(StreamLaneTest, TransientWaitFailureKeepsAnIncompleteLaneAttached) {
       hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
   EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
   EXPECT_EQ(lane->family->standby, lane);
+}
+
+TEST_F(StreamLaneTest,
+       EarlierSuccessfulObservationKeepsLaneForLaterAcceptedTail) {
+  hrx_atomic_operation_t wait = MakeWait();
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_atomic_batch(stream_.get(), 1, &wait)));
+  hrx_stream_lane_t* lane = ActiveLane(stream_.get());
+  ASSERT_NE(lane, nullptr);
+  const uint64_t observed_value = stream_.get()->timepoint;
+  IREE_ASSERT_OK(iree_hal_semaphore_wait(
+      stream_.get()->semaphore->hal_semaphore, observed_value,
+      iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+
+  const uint32_t pattern = 29;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_fill_buffer_linear(
+      stream_.get(), target_.get(), sizeof(uint32_t), sizeof(pattern), &pattern,
+      sizeof(pattern))));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_flush(stream_.get())));
+  ASSERT_GT(stream_.get()->timepoint, observed_value);
+  EXPECT_EQ(lane->tail, stream_.get()->timepoint);
+
+  // A frontend wait drops its mutex around the host wait. A producer may
+  // publish this later tail before the waiter reacquires that mutex to report
+  // success for its exact snapshot.
+  hrx_stream_observe_wait_result_at(stream_.get(), observed_value,
+                                    iree_ok_status());
+  EXPECT_EQ(ActiveLane(stream_.get()), lane);
+
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
 }
 
 TEST_F(StreamLaneTest, PostAcceptancePublicationFailureDestroysLaneQueue) {

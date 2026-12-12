@@ -8,6 +8,7 @@
 #define LIBHRX_SRC_BINDING_COMMON_EVENT_H_
 
 #include "common/completion.h"
+#include "hrx_runtime.h"
 #include "iree/base/api.h"
 #include "iree/base/threading/mutex.h"
 #include "iree/hal/api.h"
@@ -22,17 +23,6 @@ typedef struct iree_hal_streaming_graph_t iree_hal_streaming_graph_t;
 typedef struct iree_hal_streaming_graph_node_t iree_hal_streaming_graph_node_t;
 typedef struct iree_hal_streaming_stream_t iree_hal_streaming_stream_t;
 
-// Timeline advanced by accepted operations in one binding scheduling domain.
-// The semaphore is owned by the containing object and |pending_value| is the
-// largest value an accepted queue operation will signal. Callers provide the
-// synchronization protecting |pending_value|.
-typedef struct iree_hal_streaming_operation_timeline_t {
-  // Timeline semaphore signaled by operations in the scheduling domain.
-  iree_hal_semaphore_t* semaphore;
-  // Largest value an accepted operation will signal.
-  uint64_t pending_value;
-} iree_hal_streaming_operation_timeline_t;
-
 typedef enum iree_hal_streaming_event_flag_bits_e {
   IREE_HAL_STREAMING_EVENT_FLAG_NONE = 0ull,
   IREE_HAL_STREAMING_EVENT_FLAG_BLOCKING_SYNC = 1ull << 0,
@@ -45,14 +35,10 @@ typedef enum iree_hal_streaming_event_flag_bits_e {
 // captures into. Published and read as one value so no reader can pair one
 // record's semaphore, value or tick with another record's.
 //
-// A point is either owning or under construction. An owning point holds one
-// reference to everything it names and is what every holder outside a record
-// path has: iree_hal_streaming_event_acquire_recorded_point produces one,
-// iree_hal_streaming_event_commit_recorded_point consumes one, and
-// iree_hal_streaming_event_release_recorded_point drops what one names. A
-// point under construction owns nothing. A record path either retains an
-// already-accepted stream point or submits a new signal through
-// iree_hal_streaming_event_enqueue_record to make the point owning.
+// A nonempty point owns one reference to everything it names.
+// iree_hal_streaming_event_acquire_recorded_point and
+// iree_hal_streaming_event_clone_recorded_point produce owning snapshots;
+// iree_hal_streaming_event_release_recorded_point drops those references.
 typedef struct iree_hal_streaming_recorded_point_t {
   // Timeline semaphore whose accepted work the record observes, or NULL when
   // no queue point has been recorded. Retained by whoever holds the point.
@@ -78,6 +64,10 @@ typedef struct iree_hal_streaming_recorded_point_t {
   // event or the device advertises no domain. Retained by whoever holds the
   // point; the tick is defined once |semaphore| reaches |value|.
   hrx_event_timestamp_slot_t* timestamp_slot;
+  // Retained HRX device owning |timestamp_slot| and its clock domain.
+  hrx_device_t device;
+  // Clock family borrowed from |device| while |device| is retained.
+  const iree_hal_queue_family_t* timestamp_family;
 } iree_hal_streaming_recorded_point_t;
 
 // Event for synchronization.
@@ -88,24 +78,24 @@ typedef struct iree_hal_streaming_event_t {
   // Event properties.
   iree_hal_streaming_event_flags_t flags;
 
-  // Guards |recorded_point| and |capture_graph|, which move together: a
-  // submitted record installs a point and ends any capture association in one
-  // transition, so no reader can see the new point while the event still reads
-  // as captured. The point carries the record's timeline point and the slot its
-  // tick lands in as one value, so no reader can pair one record's point with
-  // another record's slot. It does not reach the capture dependency frontier
-  // below, whose fields each say what orders them.
+  // Canonical submitted point, timing storage, and lane provenance.
+  hrx_event_t hrx_event;
+
+  // Guards capture provenance and compatibility stream-order metadata. The
+  // submitted point itself belongs to |hrx_event|.
   // Acquired after the recording stream's mutex and after the graph
   // executable's mutex; no path takes either while holding this one.
   // Waits and reference releases happen outside it: readers copy and retain
   // what they need under it and drop it once unlocked.
   iree_slim_mutex_t mutex;
-  // Point the last submitted record names, or a zeroed point when no record
-  // has been submitted. The event owns no timeline: a record names a point on
-  // the timeline of whichever submission carries it, and the retained
-  // reference in |recorded_point.semaphore| is what keeps a submitted record
-  // queryable after the stream or graph executable that carried it is gone.
-  iree_hal_streaming_recorded_point_t recorded_point;
+
+  // HRX generation whose submitted point the compatibility ordering metadata
+  // below describes, or zero before any submitted record.
+  uint64_t recorded_generation;
+  // Compatibility stream whose tail the submitted point follows, or zero.
+  unsigned long long recorded_stream_id;
+  // Accepted value on |recorded_stream_id| followed by the submitted point.
+  uint64_t recorded_stream_value;
 
   // Context that created the event, retained.
   iree_hal_streaming_context_t* context;
@@ -118,6 +108,9 @@ typedef struct iree_hal_streaming_event_t {
   // session ID, dependency pointer/count/capacity, and dependency contents are
   // one value guarded by |mutex|.
   iree_hal_streaming_graph_t* capture_graph;
+  // HRX generation current when |capture_graph| was installed. A later
+  // accepted submitted record makes that association stale.
+  uint64_t capture_event_generation;
   // Capture session identifier associated with |capture_graph|.
   unsigned long long capture_id;
   // Frontier of graph nodes the captured event record follows.
@@ -193,21 +186,12 @@ void iree_hal_streaming_event_acquire_recorded_point(
 void iree_hal_streaming_event_release_recorded_point(
     iree_hal_streaming_recorded_point_t* point);
 
-// Adopts |point| as the point |event| is recorded at, consuming the references
-// it holds and dropping the references the previous point held. Called only
-// once the submission that signals |point| has been accepted, with a point
-// iree_hal_streaming_event_enqueue_record completed.
-//
-// A submitted record ends the event's association with any graph a capture-time
-// record left on it, in the same transition, so no reader can see the new point
-// while the event still reads as captured. Returns that graph reference for
-// release outside the caller's stream or graph executable mutex, keeping
-// destruction of graph-owned resources outside submission locks.
-// Synchronization: event (event mutex held while replacing the point).
-IREE_MUST_USE_RESULT iree_hal_streaming_graph_t*
-iree_hal_streaming_event_commit_recorded_point(
-    iree_hal_streaming_event_t* event,
-    iree_hal_streaming_recorded_point_t point);
+// Copies |source| into |out_point| and retains everything the resulting point
+// names. |out_point| must be zeroed and is released with
+// iree_hal_streaming_event_release_recorded_point.
+void iree_hal_streaming_event_clone_recorded_point(
+    const iree_hal_streaming_recorded_point_t* source,
+    iree_hal_streaming_recorded_point_t* out_point);
 
 // Returns whether a capture-time record last associated |event| with a graph.
 // An event names none once its last record has been submitted, and none before
@@ -232,59 +216,34 @@ iree_hal_streaming_event_acquire_capture_graph(
 // Records |event| after the current tails of every stream in |streams|. Each
 // stream must belong to the context that created |event| and none may be
 // capturing. The caller keeps the borrowed stream references live for the
-// duration of the call. The fan-in record is submitted directly on the
-// context's lazily acquired event queue and retains no single recording stream.
+// duration of the call. One context-owned HRX coordination stream joins every
+// source point on at most one independent lane and carries the event record.
 //
-// All records advance the context's event-record timeline. When
-// |additional_timeline| is non-NULL the same submission also waits on and
-// advances it, and the caller must serialize access to it for the duration of
-// the call. Accepted submissions update both timelines before returning OK.
-// The selected queue is flushed after acceptance; a flush error preserves the
-// accepted timeline values and recorded point.
+// When non-NULL, |out_recorded_point| receives a retained snapshot of the exact
+// accepted event record. It is zeroed when no record was accepted. A record may
+// be accepted before a later publication failure, so callers must consume or
+// release a nonempty output regardless of the returned status.
 iree_status_t iree_hal_streaming_event_record_after_streams(
     iree_hal_streaming_event_t* event,
     iree_hal_streaming_stream_t* const* streams, iree_host_size_t stream_count,
-    iree_hal_streaming_operation_timeline_t* additional_timeline);
+    iree_hal_streaming_recorded_point_t* out_recorded_point);
 
-// Enqueues |event|'s record on |queue| at the point reached once
-// |wait_semaphores| is satisfied, signaling |signal_semaphores| there.
-//
-// |context| must be the context that created |event|. The record's tick slot
-// comes from that context's pool and outlives the record on the point the event
-// holds, and nothing the point names keeps that pool alive: only the reference
-// the event holds on its own context does. This is the streaming layer's own
-// enforcement of the rule, covering callers that have not already decided it.
-//
-// |point| arrives describing the timeline point that record signals and owning
-// nothing. On success it additionally names the slot the device writes this
-// record's tick into and holds one reference to everything it names, which the
-// caller hands to iree_hal_streaming_event_commit_recorded_point; that call
-// consumes them. On failure |point| is left exactly as it arrived, owing
-// nothing.
-//
-// A timing-enabled event on a device advertising a timestamp domain always
-// captures a tick: a slot that cannot be obtained fails the record rather than
-// leaving it silently untimed. Every other record enqueues a plain barrier.
-//
-// All submitted record paths enqueue through here, so none can forget the
-// timestamp substitution, seat a cross-context record, leak a slot on a
-// rejected enqueue, or produce a point owning only part of what it names.
-//
-// Synchronization: pool (the context's timestamp pool mutex is held while a
-// tick slot is acquired, and covers the device allocation a pool growth
-// performs). Stream and graph callers hold their submission mutexes across the
-// call; a context-wide record has no single stream mutex to hold.
-IREE_MUST_USE_RESULT iree_status_t iree_hal_streaming_event_enqueue_record(
-    iree_hal_streaming_event_t* event, iree_hal_streaming_context_t* context,
-    iree_hal_queue_t* queue, iree_hal_semaphore_list_t wait_semaphores,
-    iree_hal_semaphore_list_t signal_semaphores,
-    iree_hal_streaming_recorded_point_t* point);
+// Orders the context-owned coordination stream after |event|'s immutable
+// submitted point and returns the resulting retained coordination point. An
+// empty or already-complete event produces a zeroed point because no ordering
+// remains to inherit. Native semaphore compatibility decides whether events
+// from another context or device can be joined. The caller releases a nonempty
+// output with iree_hal_streaming_event_release_recorded_point.
+iree_status_t iree_hal_streaming_event_join_context(
+    iree_hal_streaming_context_t* context, iree_hal_streaming_event_t* event,
+    iree_hal_streaming_recorded_point_t* out_point);
 
 // Records |event| at the point |stream| has reached. On a stream that is not
 // capturing, pending command recording is submitted first. An untimed record
 // retains the resulting stream point without submitting new work and flushes
 // every retained queue realization. A timed record enqueues a device timestamp
-// after the stream tail, or a completion barrier when the device has no clock.
+// after the stream tail and returns IREE_STATUS_UNAVAILABLE when the recording
+// queue family has no timestamp clock.
 // |stream| must belong to |event|'s context, or the record is refused with
 // IREE_STATUS_INCOMPATIBLE.
 //

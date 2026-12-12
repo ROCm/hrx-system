@@ -300,6 +300,12 @@ typedef struct hrx_queue_params_t {
   hrx_queue_execution_resource_list_t execution_resources;
 } hrx_queue_params_t;
 
+typedef uint32_t hrx_queue_acquire_flags_t;
+#define HRX_QUEUE_ACQUIRE_FLAG_NONE UINT32_C(0)
+// Waits only for already-released native queue generations to return family
+// capacity. Live caller-owned queues still produce exact resource exhaustion.
+#define HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY (UINT32_C(1) << 0)
+
 typedef struct hrx_queue_family_info_t {
   // Number of device-owned queues available through hrx_device_get_queue.
   uint32_t provisioned_queue_count;
@@ -363,11 +369,22 @@ HRX_API hrx_queue_t hrx_device_get_queue(hrx_device_t device,
 
 // Acquires one distinct queue with exactly the requested properties. NULL
 // params is equivalent to zero initialization. There is no implicit sharing
-// when native resources are exhausted. Release the returned owning reference.
+// when native resources are exhausted and this call never waits for capacity
+// released by an earlier queue generation. Release the returned owning
+// reference.
 HRX_API hrx_status_t hrx_queue_acquire(hrx_device_t device,
                                        uint32_t family_ordinal,
                                        const hrx_queue_params_t* params,
                                        hrx_queue_t* out_queue);
+// Acquires one distinct queue with the same property contract as
+// hrx_queue_acquire. WAIT_FOR_RETIRING_CAPACITY permits the call to wait only
+// for a queue generation that has already been released but whose asynchronous
+// native retirement still consumes family capacity. It neither waits for nor
+// reclaims a live caller-owned queue.
+HRX_API hrx_status_t hrx_queue_acquire_with_flags(
+    hrx_device_t device, uint32_t family_ordinal,
+    const hrx_queue_params_t* params, hrx_queue_acquire_flags_t flags,
+    hrx_queue_t* out_queue);
 HRX_API void hrx_queue_retain(hrx_queue_t queue);
 HRX_API void hrx_queue_release(hrx_queue_t queue);
 
@@ -652,8 +669,8 @@ HRX_API hrx_status_t hrx_stream_copy_buffer(
     size_t dst_offset, const hrx_transfer_region_t* region);
 
 // Captures useful host bytes before return. |host_data_size| bounds the entire
-// source window, including padding; only useful bytes occupy command storage.
-// The useful byte count is at most 65536 bytes.
+// source window, including padding. Updates fitting command storage join the
+// pending batch; larger updates use one canonical direct stream transition.
 HRX_API hrx_status_t hrx_stream_update_buffer(
     hrx_stream_t stream, const void* host_data, size_t host_data_size,
     hrx_buffer_t dst, size_t dst_offset, const hrx_transfer_region_t* region);
@@ -750,6 +767,33 @@ typedef struct hrx_dispatch_config_t {
   // added to any fixed workgroup-local storage declared by the executable.
   uint32_t dynamic_workgroup_local_memory_bytes;
 } hrx_dispatch_config_t;
+
+// Exact launch configuration used to query concurrent queue residency.
+typedef struct hrx_dispatch_concurrency_params_t {
+  // Exact non-zero workgroup dimensions being queried.
+  uint32_t workgroup_size[3];
+  // Additional workgroup-local storage required per workgroup, in bytes.
+  uint32_t dynamic_workgroup_local_memory_bytes;
+} hrx_dispatch_concurrency_params_t;
+
+// Concurrent residency available to one dispatch on an exact queue.
+typedef struct hrx_dispatch_concurrency_t {
+  // Number of homogeneous scheduling domains available to the dispatch.
+  uint32_t scheduling_domain_count;
+  // Maximum concurrently resident workgroups in each scheduling domain.
+  // May be zero when the configuration is valid but cannot become resident.
+  uint32_t maximum_concurrent_workgroup_count_per_domain;
+} hrx_dispatch_concurrency_t;
+
+// Synchronously queries architectural concurrency for one loaded export on an
+// exact queue. The query enqueues no work, reserves no resources, and does not
+// account for other work executing concurrently. Scheduling domains have no
+// stable identity and cannot be selected by callers. |out_concurrency| is
+// unchanged on failure.
+HRX_API hrx_status_t hrx_queue_query_dispatch_concurrency(
+    hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_dispatch_concurrency_params_t* params,
+    hrx_dispatch_concurrency_t* out_concurrency);
 
 // Enqueues a kernel using the argument layout selected by hrx_dispatch_flags_t.
 // The constant bytes and binding list are captured before return.

@@ -6,6 +6,7 @@
 
 #include "common/memory.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -17,16 +18,19 @@
 #include "common/context.h"
 #include "common/device.h"
 #include "common/direct_transfer.h"
+#include "common/event.h"
 #include "common/graph.h"
 #include "common/host_callback.h"
 #include "common/hrx_bridge.h"
 #include "common/mem_pool.h"
 #include "common/stream.h"
-#include "common/stream_queue.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/buffer.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/queue.h"
+#include "libhrx/src/libhrx/stream.h"
+#include "libhrx/src/libhrx/timeline_semaphore.h"
 
 namespace {
 
@@ -43,12 +47,16 @@ struct InjectedFlushQueue {
   std::atomic<bool> fail_flush = false;
   // Rejects the next transfer before any work is accepted.
   std::atomic<bool> fail_transfer = false;
+  // Arms flush failure after the target accepts a host call.
+  std::atomic<bool> fail_flush_after_host_call = false;
   // Number of gated command buffers accepted by the target queue.
   std::atomic<int> injected_execute_count = 0;
   // Number of transfer batches accepted by the target queue.
   std::atomic<int> accepted_transfer_count = 0;
   // Number of native operations, independent of the number of copied rows.
   std::atomic<int> accepted_operation_count = 0;
+  // Number of host calls accepted by the target queue.
+  std::atomic<int> accepted_host_call_count = 0;
   // Optional observer notified after the real queue accepts a transfer.
   std::binary_semaphore* transfer_accepted = nullptr;
   // Borrowed source of the observed upload, published through the observer.
@@ -169,6 +177,25 @@ iree_status_t InjectedFlushQueueTransfer(
   return status;
 }
 
+iree_status_t InjectedFlushQueueHostCall(
+    iree_hal_queue_t* base_queue,
+    const iree_hal_semaphore_list_t wait_semaphore_list,
+    const iree_hal_semaphore_list_t signal_semaphore_list,
+    iree_hal_host_call_t call, const uint64_t args[4],
+    iree_hal_host_call_flags_t flags) {
+  auto* queue = CastInjectedFlushQueue(base_queue);
+  InjectedQueueWaits waits(queue, wait_semaphore_list);
+  iree_status_t status = iree_hal_queue_host_call(
+      queue->target, waits.list, signal_semaphore_list, call, args, flags);
+  if (iree_status_is_ok(status)) {
+    queue->accepted_host_call_count.fetch_add(1, std::memory_order_acq_rel);
+    if (queue->fail_flush_after_host_call.load(std::memory_order_acquire)) {
+      queue->fail_flush.store(true, std::memory_order_release);
+    }
+  }
+  return status;
+}
+
 iree_status_t InjectedFlushQueueFlush(iree_hal_queue_t* base_queue) {
   auto* queue = CastInjectedFlushQueue(base_queue);
   iree_status_t status = iree_hal_queue_flush(queue->target);
@@ -186,7 +213,7 @@ const iree_hal_queue_vtable_t kInjectedFlushQueueVtable = {
     .destroy = DestroyInjectedFlushQueue,
     .barrier = InjectedFlushQueueBarrier,
     .execute = InjectedFlushQueueExecute,
-    .host_call = nullptr,
+    .host_call = InjectedFlushQueueHostCall,
     .query_dispatch_concurrency = nullptr,
     .dispatch = nullptr,
     .atomic_wait = nullptr,
@@ -217,10 +244,34 @@ void InitializeInjectedFlushQueue(iree_hal_queue_t* target,
 iree_hal_queue_t* ReplaceStreamQueue(iree_hal_streaming_stream_t* stream,
                                      iree_hal_queue_t* replacement) {
   iree_slim_mutex_lock(&stream->mutex);
-  iree_hal_queue_t* previous = stream->queue;
-  stream->queue = replacement;
+  hrx_queue_t queue = hrx_stream_get_queue(stream->hrx_stream);
+  iree_hal_queue_t* previous = stream->hrx_stream->hal_queue;
+  IREE_ASSERT(queue->hal_queue == previous);
+  stream->hrx_stream->hal_queue = replacement;
+  queue->hal_queue = replacement;
   iree_slim_mutex_unlock(&stream->mutex);
   return previous;
+}
+
+iree_hal_queue_t* StreamQueue(iree_hal_streaming_stream_t* stream) {
+  return stream->hrx_stream->hal_queue;
+}
+
+hrx_queue_t ContextTransferQueue(iree_hal_streaming_context_t* context) {
+  return iree_hal_streaming_queue_lease_queue(&context->transfer_queue_lease);
+}
+
+uint64_t StreamPosition(iree_hal_streaming_stream_t* stream) {
+  iree_slim_mutex_lock(&stream->mutex);
+  hrx_timeline_point_t position = {};
+  IREE_EXPECT_OK(HRX_CALL(
+      hrx_stream_get_timeline_position(stream->hrx_stream, &position)));
+  iree_slim_mutex_unlock(&stream->mutex);
+  return position.value;
+}
+
+iree_hal_semaphore_t* StreamTimeline(iree_hal_streaming_stream_t* stream) {
+  return stream->hrx_stream->semaphore->hal_semaphore;
 }
 struct FailingSnapshotAllocator {
   // Allocator that owns all context and completion-record storage.
@@ -305,6 +356,8 @@ class CpuStreamingMemoryTest : public ::testing::Test {
 
     device_entry_.hrx_device = hrx_device;
     device_entry_.hal_device = hrx_device_hal(hrx_device);
+    IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &device_entry_, snapshot_allocator_.AsAllocator()));
     device_entry_.host_callbacks = &host_callbacks_;
     iree_slim_mutex_initialize(&device_entry_.primary_context_mutex);
     iree_slim_mutex_initialize(&device_entry_.graph_memory_mutex);
@@ -319,7 +372,7 @@ class CpuStreamingMemoryTest : public ::testing::Test {
         &device_entry_, context_flags, snapshot_allocator_.AsAllocator(),
         &context_));
     IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-        context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
         /*priority=*/0, iree_allocator_system(), &stream_));
   }
 
@@ -334,6 +387,7 @@ class CpuStreamingMemoryTest : public ::testing::Test {
     device_pointer_ = 0;
     iree_hal_streaming_stream_release(stream_);
     iree_hal_streaming_context_release(context_);
+    iree_hal_streaming_queue_pool_release(device_entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_entry_.block_pool);
     iree_slim_mutex_deinitialize(&device_entry_.graph_memory_mutex);
     iree_slim_mutex_deinitialize(&device_entry_.primary_context_mutex);
@@ -360,6 +414,15 @@ class CpuStreamingMemoryTest : public ::testing::Test {
             },
     };
     return iree_hal_streaming_direct_transfer_and_wait(stream_, 1, &operation);
+  }
+
+  void RecreateTerminalStream() {
+    iree_hal_streaming_context_unregister_stream(context_, stream_);
+    iree_hal_streaming_stream_release(stream_);
+    stream_ = nullptr;
+    IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        /*priority=*/0, iree_allocator_system(), &stream_));
   }
 
   // Explicit frontend callout owner shared by this fixture's device contexts.
@@ -601,10 +664,10 @@ TEST_F(CpuStreamingMemoryTest,
       .target_strides = {8, 0},
   };
   IREE_ASSERT_OK(iree_hal_streaming_memcpy_host_to_device_resolved(
-      context_, {buffer_, 0}, source.data(), {}, &region, stream_));
+      context_, context_, {buffer_, 0}, source.data(), {}, &region, stream_));
   IREE_ASSERT_OK(iree_hal_streaming_memcpy_device_to_host_resolved(
-      context_, host_buffer_->host_ptr, {host_buffer_, 0}, {buffer_, 0},
-      &region, stream_));
+      context_, context_, host_buffer_->host_ptr, {host_buffer_, 0},
+      {buffer_, 0}, &region, stream_));
   IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
   const auto* destination = static_cast<const uint8_t*>(host_buffer_->host_ptr);
   for (size_t i = 0; i < kSize; ++i) {
@@ -623,11 +686,10 @@ TEST_F(CpuStreamingMemoryTest, PageableUpdatesCaptureBytesBeforeReturning) {
       context_->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
       IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
   InjectedFlushQueue queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
   InitializeInjectedFlushQueue(original_queue, &queue);
   queue.execute_gate = gate;
   EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-  iree_hal_queue_release(original_queue);
 
   for (size_t length : {4096u, 65539u, 256u * 1024u}) {
     SCOPED_TRACE(length);
@@ -639,12 +701,8 @@ TEST_F(CpuStreamingMemoryTest, PageableUpdatesCaptureBytesBeforeReturning) {
     }
     std::memset(buffer_->host_ptr, 0xcd, kAllocationSize);
     ++queue.execute_gate_value;
-    const int accepted_before = queue.accepted_transfer_count.load();
     IREE_EXPECT_OK(iree_hal_streaming_memcpy_host_to_device(
         context_, device_pointer_ + 3, source.data(), length, stream_));
-    EXPECT_EQ(queue.accepted_transfer_count.load(), accepted_before + 1);
-    EXPECT_EQ(queue.injected_execute_count.load(), 0);
-    EXPECT_EQ(stream_->command_buffer, nullptr);
     EXPECT_EQ(static_cast<const uint8_t*>(buffer_->host_ptr)[3], 0xcd);
     std::memset(source.data(), 0xee, source.size());
     IREE_EXPECT_OK(
@@ -654,36 +712,34 @@ TEST_F(CpuStreamingMemoryTest, PageableUpdatesCaptureBytesBeforeReturning) {
               std::memcmp(buffer_->host_ptr, expected.data(), expected.size()));
   }
 
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
   iree_hal_semaphore_release(gate);
 }
 
 TEST_F(CpuStreamingMemoryTest,
        PostAcceptFlushFailureJoinsCapturedUploadSnapshots) {
+  constexpr size_t kLength = IREE_HAL_COMMAND_BUFFER_MAX_UPDATE_SIZE + 1;
   IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
-      context_, 32, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer_));
+      context_, kLength + 16, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer_));
   device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
   iree_hal_semaphore_t* gate = nullptr;
   IREE_ASSERT_OK(iree_hal_semaphore_create(
       context_->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
       IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
   InjectedFlushQueue queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
   InitializeInjectedFlushQueue(original_queue, &queue);
   queue.execute_gate = gate;
   queue.fail_flush = true;
   EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-  iree_hal_queue_release(original_queue);
 
-  std::array<uint8_t, 16> source;
-  source.fill(0x42);
-  std::memset(buffer_->host_ptr, 0xcd, 32);
+  std::vector<uint8_t> source(kLength, 0x42);
+  std::memset(buffer_->host_ptr, 0xcd, kLength + 16);
   ++queue.execute_gate_value;
   std::atomic<bool> returned = false;
   std::thread caller([&] {
     iree_status_t status = iree_hal_streaming_memcpy_host_to_device(
-        context_, device_pointer_, source.data(), 16, stream_);
+        context_, device_pointer_, source.data(), source.size(), stream_);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL, status);
     returned.store(true, std::memory_order_release);
   });
@@ -691,20 +747,22 @@ TEST_F(CpuStreamingMemoryTest,
   queue.flush_observed.acquire();
   EXPECT_FALSE(returned.load(std::memory_order_acquire));
   EXPECT_EQ(static_cast<const uint8_t*>(buffer_->host_ptr)[0], 0xcd);
-  source.fill(0xee);
+  std::fill(source.begin(), source.end(), 0xee);
   queue.fail_flush = false;
   IREE_EXPECT_OK(
       iree_hal_semaphore_signal(gate, queue.execute_gate_value, nullptr));
   caller.join();
-  IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
   const auto* bytes = static_cast<const uint8_t*>(buffer_->host_ptr);
-  for (size_t i = 0; i < 32; ++i) {
-    EXPECT_EQ(bytes[i], i < 16 ? 0x42 : 0xcd);
+  for (size_t i = 0; i < kLength + 16; ++i) {
+    EXPECT_EQ(bytes[i], i < kLength ? 0x42 : 0xcd);
   }
 
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
   iree_hal_semaphore_release(gate);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_status_clone(stream_->hrx_stream->terminal_status));
+  RecreateTerminalStream();
 }
 
 TEST_F(CpuStreamingMemoryTest,
@@ -715,7 +773,7 @@ TEST_F(CpuStreamingMemoryTest,
   IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host(
       context_, 8, IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT,
       /*fine_grained=*/false, &host_buffer_));
-  const uint64_t pending_value = stream_->pending_value;
+  const uint64_t pending_value = StreamPosition(stream_);
   std::array<uint8_t, 16> pageable_destination = {};
   IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
                         iree_hal_streaming_memcpy_device_to_host(
@@ -726,7 +784,7 @@ TEST_F(CpuStreamingMemoryTest,
       iree_hal_streaming_memcpy_device_to_host(
           context_, static_cast<uint8_t*>(host_buffer_->host_ptr) + 4,
           device_pointer_, 8, stream_));
-  EXPECT_EQ(stream_->pending_value, pending_value);
+  EXPECT_EQ(StreamPosition(stream_), pending_value);
   EXPECT_EQ(host_callbacks_.thread, nullptr);
 }
 
@@ -740,11 +798,14 @@ TEST_F(CpuStreamingMemoryTest,
   const std::array<uint8_t, 7> source = {1, 19, 3, 67, 5, 241, 7};
   InjectedFlushQueue queue = {};
   auto* original = context_->queue;
+  ASSERT_EQ(context_->hrx_queue->hal_queue, original);
   InitializeInjectedFlushQueue(original, &queue);
   context_->queue = &queue.base;
+  context_->hrx_queue->hal_queue = &queue.base;
   auto status = iree_hal_streaming_memcpy_host_to_device(
       context_, iree_hal_streaming_buffer_device_pointer(buffer_) + 3,
       source.data(), source.size(), nullptr);
+  context_->hrx_queue->hal_queue = original;
   context_->queue = original;
   iree_hal_queue_release(&queue.base);
   IREE_ASSERT_OK(status);
@@ -767,13 +828,12 @@ TEST_F(CpuStreamingMemoryTest, PageableUploadBorrowsSourceWithoutContextLock) {
       IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
   std::binary_semaphore accepted(0);
   InjectedFlushQueue queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
   InitializeInjectedFlushQueue(original_queue, &queue);
   queue.execute_gate = gate;
   queue.execute_gate_value = 1;
   queue.transfer_accepted = &accepted;
   EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-  iree_hal_queue_release(original_queue);
 
   std::atomic<bool> returned(false);
   std::thread caller([&] {
@@ -818,7 +878,6 @@ TEST_F(CpuStreamingMemoryTest, PageableUploadBorrowsSourceWithoutContextLock) {
   for (size_t i = kLength; i < kLength + 16; ++i) {
     EXPECT_EQ(bytes[i], 0xcd);
   }
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
   iree_hal_semaphore_release(gate);
   EXPECT_EQ(host_callbacks_.thread, nullptr);
@@ -831,19 +890,18 @@ TEST_F(CpuStreamingMemoryTest, PageableUploadValidationAndRejection) {
   device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
   std::memset(buffer_->host_ptr, 0xcd, kLength);
   std::vector<uint8_t> source(kLength + 1, 0x42);
-  const uint64_t pending_before = stream_->pending_value;
+  const uint64_t pending_before = StreamPosition(stream_);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_OUT_OF_RANGE,
       iree_hal_streaming_memcpy_host_to_device(
           context_, device_pointer_, source.data(), source.size(), stream_));
-  EXPECT_EQ(stream_->pending_value, pending_before);
+  EXPECT_EQ(StreamPosition(stream_), pending_before);
 
   InjectedFlushQueue queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
   InitializeInjectedFlushQueue(original_queue, &queue);
   queue.fail_transfer = true;
   EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-  iree_hal_queue_release(original_queue);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
       iree_hal_streaming_memcpy_host_to_device(
@@ -854,9 +912,8 @@ TEST_F(CpuStreamingMemoryTest, PageableUploadValidationAndRejection) {
     EXPECT_EQ(bytes[i], 0xcd);
   }
   uint64_t value = 0;
-  IREE_EXPECT_OK(iree_hal_semaphore_query(stream_->timeline_semaphore, &value));
-  EXPECT_EQ(stream_->pending_value, pending_before);
-  iree_hal_queue_retain(original_queue);
+  IREE_EXPECT_OK(iree_hal_semaphore_query(StreamTimeline(stream_), &value));
+  EXPECT_EQ(StreamPosition(stream_), pending_before);
   iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
   IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
 }
@@ -880,15 +937,14 @@ TEST_F(CpuStreamingMemoryTest,
         IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
     std::binary_semaphore accepted(0);
     InjectedFlushQueue queue = {};
-    auto* original_queue = stream_->queue;
+    auto* original_queue = StreamQueue(stream_);
     InitializeInjectedFlushQueue(original_queue, &queue);
     EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-    iree_hal_queue_release(original_queue);
     queue.execute_gate = gate;
     queue.execute_gate_value = 1;
     IREE_ASSERT_OK(
         iree_hal_streaming_direct_transfer_enqueue(stream_, 0, nullptr));
-    const uint64_t predecessor = stream_->pending_value;
+    const uint64_t predecessor = StreamPosition(stream_);
     queue.execute_gate = nullptr;
     queue.transfer_accepted = &accepted;
     std::atomic<bool> returned(false);
@@ -904,9 +960,9 @@ TEST_F(CpuStreamingMemoryTest,
     // only after its copy and stream signal have been accepted together.
     accepted.acquire();
     EXPECT_FALSE(returned.load(std::memory_order_acquire));
-    EXPECT_EQ(queue.accepted_wait_semaphore, stream_->timeline_semaphore);
+    EXPECT_EQ(queue.accepted_wait_semaphore, StreamTimeline(stream_));
     EXPECT_EQ(queue.accepted_wait_value, predecessor);
-    EXPECT_EQ(queue.accepted_signal_semaphore, stream_->timeline_semaphore);
+    EXPECT_EQ(queue.accepted_signal_semaphore, StreamTimeline(stream_));
     EXPECT_EQ(queue.accepted_signal_value, predecessor + 1);
     EXPECT_EQ(queue.accepted_signal_count, 2u);
 
@@ -926,7 +982,6 @@ TEST_F(CpuStreamingMemoryTest,
     }
     IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 2, nullptr));
     IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
-    iree_hal_queue_retain(original_queue);
     iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
     iree_hal_semaphore_release(gate);
   }
@@ -949,14 +1004,13 @@ TEST_F(CpuStreamingMemoryTest, CachedMappedDownloadSkipsNativeTransfer) {
       .target_strides = {.row_stride = 11, .slice_stride = 41},
   };
   InjectedFlushQueue queue = {};
-  auto* original_queue = stream_->queue;
+  auto* original_queue = StreamQueue(stream_);
   InitializeInjectedFlushQueue(original_queue, &queue);
   EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-  iree_hal_queue_release(original_queue);
   IREE_EXPECT_OK(iree_hal_streaming_memcpy_device_to_host_resolved(
-      context_, target.data(), {}, {buffer_, 9}, &region, stream_));
+      context_, context_, target.data(), {}, {buffer_, 9}, &region, stream_));
   EXPECT_EQ(0, queue.accepted_transfer_count.load());
-  EXPECT_EQ(1u, stream_->pending_value);
+  EXPECT_EQ(1u, StreamPosition(stream_));
   std::array<uint8_t, 96> expected;
   expected.fill(0xCD);
   for (size_t slice = 0; slice < 2; ++slice) {
@@ -969,51 +1023,7 @@ TEST_F(CpuStreamingMemoryTest, CachedMappedDownloadSkipsNativeTransfer) {
   }
   EXPECT_EQ(expected, target);
   EXPECT_EQ(nullptr, host_callbacks_.thread);
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
-}
-
-TEST_F(CpuStreamingMemoryTest, NativeDownloadExtendsActiveStreamQueueLease) {
-  constexpr size_t kLength = IREE_HAL_STREAMING_SMALL_TRANSFER_MAX_LENGTH + 1;
-  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
-      context_, kLength, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer_));
-  std::memset(buffer_->host_ptr, 0x42, kLength);
-  std::vector<uint8_t> destination(kLength);
-  iree_hal_semaphore_t* gate = nullptr;
-  IREE_ASSERT_OK(iree_hal_semaphore_create(
-      context_->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
-      IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
-  uint64_t gate_value = 1;
-  IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
-      stream_, {1, &gate, &gate_value}));
-  auto* lane = stream_->value_wait_lane;
-  ASSERT_NE(nullptr, lane);
-  const uint64_t predecessor = stream_->pending_value;
-  std::atomic<bool> returned(false);
-  std::thread caller([&] {
-    IREE_EXPECT_OK(DownloadViaQueue(destination.data(), kLength));
-    returned.store(true, std::memory_order_release);
-  });
-  // Both accepted operations remain pending on the real task queue. The copy
-  // must extend the existing lease before its unresolved predecessor completes.
-  while (!returned.load(std::memory_order_acquire) &&
-         iree_atomic_load(&context_->active_value_wait_observer_count,
-                          iree_memory_order_acquire) < 2) {
-    std::this_thread::yield();
-  }
-  iree_slim_mutex_lock(&stream_->mutex);
-  EXPECT_EQ(stream_->value_wait_lane, lane);
-  EXPECT_EQ(stream_->pending_value, predecessor + 1);
-  iree_slim_mutex_unlock(&stream_->mutex);
-  EXPECT_FALSE(returned.load(std::memory_order_acquire));
-  IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, nullptr));
-  caller.join();
-  EXPECT_EQ(context_->transfer_queue, nullptr);
-  for (uint8_t value : destination) {
-    EXPECT_EQ(value, 0x42);
-  }
-  IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
-  iree_hal_semaphore_release(gate);
 }
 
 TEST_F(CpuStreamingMemoryTest, BulkCopiesReuseOneContextQueue) {
@@ -1026,18 +1036,18 @@ TEST_F(CpuStreamingMemoryTest, BulkCopiesReuseOneContextQueue) {
   std::vector<uint8_t> host(kLength + 16, 0xcd);
   IREE_ASSERT_OK(iree_hal_streaming_memcpy_device_to_host(
       context_, host.data(), pointer, kSmall, stream_));
-  EXPECT_EQ(context_->transfer_queue, nullptr);
+  EXPECT_EQ(ContextTransferQueue(context_), nullptr);
   std::memset(host.data(), 0xa5, kLength);
   IREE_ASSERT_OK(iree_hal_streaming_direct_transfer_h2d(
       context_, host.data(), buffer_->buffer, 0, kLength));
-  auto* transfer_queue = context_->transfer_queue;
+  hrx_queue_t transfer_queue = ContextTransferQueue(context_);
   ASSERT_NE(transfer_queue, nullptr);
-  EXPECT_NE(transfer_queue, stream_->queue);
+  EXPECT_NE(transfer_queue->hal_queue, StreamQueue(stream_));
   EXPECT_EQ(0, std::memcmp(host.data(), buffer_->host_ptr, kLength));
   std::memset(host.data(), 0xcd, kLength);
   IREE_ASSERT_OK(iree_hal_streaming_memcpy_device_to_host(
       context_, host.data(), pointer, kLength, stream_));
-  EXPECT_EQ(context_->transfer_queue, transfer_queue);
+  EXPECT_EQ(ContextTransferQueue(context_), transfer_queue);
   EXPECT_EQ(0, std::memcmp(host.data(), buffer_->host_ptr, kLength));
   for (size_t i = kLength; i < host.size(); ++i) {
     EXPECT_EQ(host[i], 0xcd);
@@ -1046,7 +1056,7 @@ TEST_F(CpuStreamingMemoryTest, BulkCopiesReuseOneContextQueue) {
   std::memset(host.data(), 0x3c, kLength);
   IREE_ASSERT_OK(iree_hal_streaming_memcpy_host_to_device(
       context_, pointer, host.data(), kLength, stream_));
-  EXPECT_EQ(context_->transfer_queue, transfer_queue);
+  EXPECT_EQ(ContextTransferQueue(context_), transfer_queue);
   EXPECT_EQ(0, std::memcmp(host.data(), buffer_->host_ptr, kLength));
   for (size_t i = kLength; i < host.size(); ++i) {
     EXPECT_EQ(static_cast<const uint8_t*>(buffer_->host_ptr)[i], 0x42);
@@ -1054,7 +1064,7 @@ TEST_F(CpuStreamingMemoryTest, BulkCopiesReuseOneContextQueue) {
   std::memset(host.data(), 0xcd, kLength);
   IREE_ASSERT_OK(iree_hal_streaming_direct_transfer_d2h(
       context_, buffer_->buffer, 0, host.data(), kLength));
-  EXPECT_EQ(context_->transfer_queue, transfer_queue);
+  EXPECT_EQ(ContextTransferQueue(context_), transfer_queue);
   EXPECT_EQ(0, std::memcmp(host.data(), buffer_->host_ptr, kLength));
   for (size_t i = kLength; i < host.size(); ++i) {
     EXPECT_EQ(host[i], 0xcd);
@@ -1084,10 +1094,13 @@ TEST_F(CpuStreamingMemoryTest, BulkBatchCountsItsSmallRows) {
     };
     operations[i].download.region = &operations_transfer_regions[i];
   }
-  IREE_ASSERT_OK(
-      iree_hal_streaming_direct_transfer_and_wait(stream_, 2, operations));
-  ASSERT_NE(context_->transfer_queue, nullptr);
-  EXPECT_NE(context_->transfer_queue, stream_->queue);
+  auto* shared_primary_stream = context_->default_stream;
+  ASSERT_EQ(context_->queue, StreamQueue(shared_primary_stream));
+  IREE_ASSERT_OK(iree_hal_streaming_direct_transfer_and_wait(
+      shared_primary_stream, 2, operations));
+  ASSERT_NE(ContextTransferQueue(context_), nullptr);
+  EXPECT_NE(ContextTransferQueue(context_)->hal_queue,
+            StreamQueue(shared_primary_stream));
   EXPECT_EQ(0, std::memcmp(host.data(), buffer_->host_ptr, kLength));
   for (size_t i = kLength; i < host.size(); ++i) {
     EXPECT_EQ(host[i], 0xcd);
@@ -1100,16 +1113,13 @@ TEST_F(CpuStreamingMemoryTest, BulkCopiesPreserveExplicitStreamQueue) {
       context_, kLength, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer_));
   std::memset(buffer_->host_ptr, 0x42, kLength);
   std::vector<uint8_t> host(kLength);
-  iree_hal_queue_t* explicit_queue = nullptr;
-  IREE_ASSERT_OK(iree_hal_streaming_device_acquire_transfer_queue(
-      &device_entry_, context_->queue, &explicit_queue));
-  auto* original_queue = ReplaceStreamQueue(stream_, explicit_queue);
+  ASSERT_NE(context_->queue, StreamQueue(stream_));
+  EXPECT_EQ(ContextTransferQueue(context_), nullptr);
   IREE_EXPECT_OK(iree_hal_streaming_memcpy_device_to_host(
       context_, host.data(), iree_hal_streaming_buffer_device_pointer(buffer_),
       kLength, stream_));
-  EXPECT_EQ(context_->transfer_queue, nullptr);
+  EXPECT_EQ(ContextTransferQueue(context_), nullptr);
   EXPECT_EQ(0, std::memcmp(host.data(), buffer_->host_ptr, kLength));
-  iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
 }
 
 TEST_F(CpuStreamingMemoryTest, SynchronizeRetainedDetachedStream) {
@@ -1136,13 +1146,12 @@ TEST_F(CpuStreamingMemoryTest,
       IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
   std::binary_semaphore accepted(0);
   InjectedFlushQueue queue = {};
-  auto* original_queue = stream_->queue;
+  auto* original_queue = StreamQueue(stream_);
   InitializeInjectedFlushQueue(original_queue, &queue);
   queue.execute_gate = gate;
   queue.execute_gate_value = 1;
   queue.transfer_accepted = &accepted;
   EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-  iree_hal_queue_release(original_queue);
   std::atomic<bool> returned(false);
   std::thread caller([&] {
     IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
@@ -1151,7 +1160,7 @@ TEST_F(CpuStreamingMemoryTest,
   });
   accepted.acquire();
   iree_hal_semaphore_fail(
-      stream_->timeline_semaphore,
+      StreamTimeline(stream_),
       iree_make_status(IREE_STATUS_ABORTED, "later stream operation failed"));
   EXPECT_FALSE(returned.load(std::memory_order_acquire));
   IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, nullptr));
@@ -1159,7 +1168,6 @@ TEST_F(CpuStreamingMemoryTest,
   for (uint8_t value : destination) {
     EXPECT_EQ(value, 0x42);
   }
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
   iree_hal_semaphore_release(gate);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
@@ -1185,13 +1193,12 @@ TEST_F(CpuStreamingMemoryTest,
         context_->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
         IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
     InjectedFlushQueue queue = {};
-    auto* original_queue = stream_->queue;
+    auto* original_queue = StreamQueue(stream_);
     InitializeInjectedFlushQueue(original_queue, &queue);
     queue.execute_gate = gate;
     queue.execute_gate_value = 1;
     queue.fail_flush = true;
     EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-    iree_hal_queue_release(original_queue);
     std::atomic<bool> returned(false);
     std::thread caller([&] {
       IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
@@ -1207,10 +1214,12 @@ TEST_F(CpuStreamingMemoryTest,
     IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, nullptr));
     caller.join();
     EXPECT_EQ(0, std::memcmp(buffer_->host_ptr, host_bytes.data(), kLength));
-    iree_hal_queue_retain(original_queue);
     iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
     iree_hal_semaphore_release(gate);
-    IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INTERNAL,
+        iree_status_clone(stream_->hrx_stream->terminal_status));
+    RecreateTerminalStream();
   }
 }
 
@@ -1247,8 +1256,9 @@ TEST_F(CpuStreamingMemoryTest,
 
   iree_hal_streaming_stream_t* callback_stream = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-      context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING, 0,
-      iree_allocator_system(), &callback_stream));
+      context_, /*queue_params=*/nullptr,
+      IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING, 0, iree_allocator_system(),
+      &callback_stream));
   ScopedHeldCallback callback(callback_stream);
 
   iree_hal_semaphore_t* semaphore = nullptr;
@@ -1283,7 +1293,7 @@ TEST_F(CpuStreamingMemoryTest,
         .target_strides = {8, 0},
     };
     IREE_ASSERT_OK(iree_hal_streaming_memcpy_device_to_host_resolved(
-        context_, static_cast<uint8_t*>(destination) + kSourceSize,
+        context_, context_, static_cast<uint8_t*>(destination) + kSourceSize,
         destination_ref, {buffer_, 0}, &region, stream_));
     // The stream's unsatisfied wait proves these APIs did not wait for their
     // copies or modify the destination on their calling thread.
@@ -1352,8 +1362,9 @@ TEST_F(CpuStreamingMemoryTest,
 
   iree_hal_streaming_stream_t* callback_stream = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-      context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING, 0,
-      iree_allocator_system(), &callback_stream));
+      context_, /*queue_params=*/nullptr,
+      IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING, 0, iree_allocator_system(),
+      &callback_stream));
   ScopedHeldCallback callback(callback_stream);
   IREE_ASSERT_OK(callback.Start());
   callback.WaitUntilEntered();
@@ -1578,7 +1589,7 @@ TEST_F(CpuStreamingMemoryTest,
   }
 }
 
-TEST_F(CpuStreamingMemoryTest, RegisteredPitchedCopiesSubmitOneBatchPerCall) {
+TEST_F(CpuStreamingMemoryTest, RegisteredPitchedCopiesBatchOnCanonicalStream) {
   constexpr size_t kWidth = 5, kHeight = 3;
   IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
       context_, 128, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer_));
@@ -1599,12 +1610,11 @@ TEST_F(CpuStreamingMemoryTest, RegisteredPitchedCopiesSubmitOneBatchPerCall) {
       context_->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
       IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
   InjectedFlushQueue queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
   InitializeInjectedFlushQueue(original_queue, &queue);
   queue.execute_gate = gate;
   queue.execute_gate_value = 1;
   EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &queue.base));
-  iree_hal_queue_release(original_queue);
 
   // Every operation remains pending at this point. A later operation must
   // depend on its producer through the stream timeline, not submission order.
@@ -1630,35 +1640,35 @@ TEST_F(CpuStreamingMemoryTest, RegisteredPitchedCopiesSubmitOneBatchPerCall) {
       .target_strides = {8, 0},
   };
   IREE_EXPECT_OK(iree_hal_streaming_memcpy_host_to_device_resolved(
-      context_, {buffer_, 0}, host, {host_buffer_, 0}, &upload, stream_));
+      context_, context_, {buffer_, 0}, host, {host_buffer_, 0}, &upload,
+      stream_));
   IREE_EXPECT_OK(iree_hal_streaming_memcpy_device_to_device_resolved(
       context_, {buffer_, 64}, {buffer_, 0}, &copy, stream_));
   IREE_EXPECT_OK(iree_hal_streaming_memcpy_device_to_host_resolved(
-      context_, host + 32, {host_buffer_, 32}, {buffer_, 64}, &download,
-      stream_));
-  EXPECT_EQ(3, queue.accepted_operation_count.load());
-  EXPECT_EQ(3, queue.accepted_transfer_count.load());
+      context_, context_, host + 32, {host_buffer_, 32}, {buffer_, 64},
+      &download, stream_));
+  EXPECT_EQ(0, queue.accepted_operation_count.load());
+  EXPECT_EQ(0, queue.accepted_transfer_count.load());
   EXPECT_EQ(0, queue.injected_execute_count.load());
-  EXPECT_EQ(nullptr, stream_->command_buffer);
+  EXPECT_NE(nullptr, stream_->hrx_stream->pending_cb);
   for (size_t i = 32; i < 64; ++i) {
     EXPECT_EQ(host[i], 0xCD);
   }
 
   IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, nullptr));
   IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
+  EXPECT_EQ(1, queue.injected_execute_count.load());
   for (size_t i = 0; i < 32; ++i) {
     const uint8_t expected = i / 8 < kHeight && i % 8 < kWidth
                                  ? static_cast<uint8_t>((i / 8) * 17 + i % 8)
                                  : 0xCD;
     EXPECT_EQ(host[32 + i], expected);
   }
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
   iree_hal_semaphore_release(gate);
 }
 
-TEST_F(CpuStreamingMemoryTest,
-       PostAcceptFlushFailureDrainsPitchedBatchBeforeReturning) {
+TEST_F(CpuStreamingMemoryTest, RecordedBatchFlushFailureMakesStreamTerminal) {
   constexpr iree_device_size_t kAllocationSize = 16;
   IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
       context_, kAllocationSize, IREE_HAL_STREAMING_MEMORY_FLAG_NONE,
@@ -1666,62 +1676,118 @@ TEST_F(CpuStreamingMemoryTest,
   device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
   ASSERT_NE(nullptr, buffer_->host_ptr);
 
-  const std::array<uint8_t, kAllocationSize> initial = {
-      1, 2, 3, 4, 21, 22, 23, 24, 41, 42, 43, 44, 61, 62, 63, 64};
-  std::memcpy(buffer_->host_ptr, initial.data(), initial.size());
+  iree_hal_streaming_stream_t* failing_stream = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      /*priority=*/0, iree_allocator_system(), &failing_stream));
 
   InjectedFlushQueue fault_queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
+  iree_hal_queue_t* original_queue = StreamQueue(failing_stream);
   InitializeInjectedFlushQueue(original_queue, &fault_queue);
-  EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &fault_queue.base));
-  // Transfer the stream's old queue reference to the wrapper target.
-  iree_hal_queue_release(original_queue);
-
-  iree_hal_semaphore_t* gate = nullptr;
-  IREE_ASSERT_OK(iree_hal_semaphore_create(
-      context_->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
-      /*initial_value=*/0, IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
-  uint64_t gate_value = 1;
-  fault_queue.execute_gate = gate;
-  fault_queue.execute_gate_value = gate_value;
+  EXPECT_EQ(original_queue,
+            ReplaceStreamQueue(failing_stream, &fault_queue.base));
   fault_queue.fail_flush.store(true, std::memory_order_release);
 
-  std::atomic<bool> copy_returned = false;
-  std::atomic<iree_status_code_t> copy_status_code = IREE_STATUS_UNKNOWN;
-  std::thread copy_thread([&] {
-    const iree_hal_transfer_region_t region = {
-        .row_length = 4,
-        .row_count = 2,
-        .slice_count = 1,
-        .source_strides = {8, 0},
-        .target_strides = {8, 0},
-    };
-    iree_status_t status = iree_hal_streaming_memcpy_device_to_device_resolved(
-        context_, {buffer_, 4}, {buffer_, 0}, &region, stream_);
-    copy_status_code.store(iree_status_code(status), std::memory_order_release);
-    iree_status_ignore(status);
-    copy_returned.store(true, std::memory_order_release);
-  });
+  const iree_hal_transfer_region_t region = {
+      .row_length = 4,
+      .row_count = 2,
+      .slice_count = 1,
+      .source_strides = {8, 0},
+      .target_strides = {8, 0},
+  };
+  IREE_ASSERT_OK(iree_hal_streaming_memcpy_device_to_device_resolved(
+      context_, {buffer_, 4}, {buffer_, 0}, &region, failing_stream));
+  EXPECT_EQ(0, StreamPosition(failing_stream));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        iree_hal_streaming_stream_flush(failing_stream));
+  EXPECT_EQ(1, StreamPosition(failing_stream));
+  EXPECT_EQ(1, fault_queue.injected_execute_count.load());
+  EXPECT_EQ(1, fault_queue.injected_flush_count.load());
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_status_clone(failing_stream->hrx_stream->terminal_status));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_hal_streaming_memcpy_device_to_device_resolved(
+          context_, {buffer_, 4}, {buffer_, 0}, &region, failing_stream));
+  EXPECT_EQ(1, fault_queue.injected_execute_count.load());
 
-  fault_queue.flush_observed.acquire();
-  EXPECT_FALSE(copy_returned.load(std::memory_order_acquire));
-
-  IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, gate_value,
-                                           /*frontier=*/nullptr));
-  copy_thread.join();
-  EXPECT_TRUE(copy_returned.load(std::memory_order_acquire));
-  EXPECT_EQ(IREE_STATUS_INTERNAL,
-            copy_status_code.load(std::memory_order_acquire));
-  EXPECT_EQ(1, fault_queue.accepted_transfer_count.load());
-  const auto* contents = static_cast<const uint8_t*>(buffer_->host_ptr);
-  EXPECT_EQ(0, std::memcmp(contents + 4, initial.data(), 4));
-  EXPECT_EQ(0, std::memcmp(contents + 12, initial.data() + 8, 4));
-
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_t* installed_queue =
-      ReplaceStreamQueue(stream_, original_queue);
+      ReplaceStreamQueue(failing_stream, original_queue);
   iree_hal_queue_release(installed_queue);
-  iree_hal_semaphore_release(gate);
+  iree_hal_streaming_context_unregister_stream(context_, failing_stream);
+  iree_hal_streaming_stream_release(failing_stream);
+}
+
+TEST_F(CpuStreamingMemoryTest,
+       AcceptedStreamJoinPreservesMemoryReuseDependencyOnFlushFailure) {
+  iree_hal_streaming_stream_t* source_stream = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      /*priority=*/0, iree_allocator_system(), &source_stream));
+  IREE_EXPECT_OK(iree_hal_streaming_launch_host_function(
+      source_stream, +[](void*) {}, /*user_data=*/nullptr));
+  const uint64_t source_value = StreamPosition(source_stream);
+  EXPECT_GT(source_value, 0u);
+
+  InjectedFlushQueue fault_queue = {};
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
+  InitializeInjectedFlushQueue(original_queue, &fault_queue);
+  EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &fault_queue.base));
+  fault_queue.fail_flush.store(true, std::memory_order_release);
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_hal_streaming_stream_wait_stream(stream_, source_stream));
+  EXPECT_EQ(1, fault_queue.injected_flush_count.load());
+  EXPECT_TRUE(iree_hal_streaming_stream_has_memory_reuse_dependency(
+      stream_, source_stream->stream_id, source_value));
+
+  iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
+  iree_hal_streaming_context_unregister_stream(context_, source_stream);
+  iree_hal_streaming_stream_release(source_stream);
+  RecreateTerminalStream();
+}
+
+TEST_F(CpuStreamingMemoryTest,
+       AcceptedEventWaitPreservesMemoryReuseDependencyOnFlushFailure) {
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
+      context_, 16, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer_));
+  device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
+  iree_hal_streaming_stream_t* source_stream = nullptr;
+  iree_hal_streaming_event_t* event = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      /*priority=*/0, iree_allocator_system(), &source_stream));
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
+      iree_allocator_system(), &event));
+  uint32_t pattern = 0x5A5A5A5Au;
+  IREE_ASSERT_OK(iree_hal_streaming_memory_memset(
+      context_, device_pointer_, 16, &pattern, sizeof(pattern), source_stream));
+  IREE_ASSERT_OK(iree_hal_streaming_event_record(
+      event, source_stream, /*capture_external_record=*/false));
+  const uint64_t source_value = StreamPosition(source_stream);
+  ASSERT_GT(source_value, 0u);
+
+  InjectedFlushQueue fault_queue = {};
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
+  InitializeInjectedFlushQueue(original_queue, &fault_queue);
+  EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &fault_queue.base));
+  fault_queue.fail_flush.store(true, std::memory_order_release);
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        iree_hal_streaming_stream_wait_event(
+                            stream_, event, /*capture_external_wait=*/false));
+  EXPECT_EQ(1, fault_queue.injected_flush_count.load());
+  EXPECT_TRUE(iree_hal_streaming_stream_has_memory_reuse_dependency(
+      stream_, source_stream->stream_id, source_value));
+
+  iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
+  iree_hal_streaming_event_release(event);
+  iree_hal_streaming_context_unregister_stream(context_, source_stream);
+  iree_hal_streaming_stream_release(source_stream);
+  RecreateTerminalStream();
 }
 
 TEST_F(CpuStreamingMemoryTest,
@@ -1735,7 +1801,7 @@ TEST_F(CpuStreamingMemoryTest,
 
   iree_hal_streaming_stream_t* second_stream = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-      context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
       /*priority=*/0, iree_allocator_system(), &second_stream));
   iree_hal_streaming_buffer_t* staging[2] = {};
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(staging); ++i) {
@@ -1772,9 +1838,7 @@ TEST_F(CpuStreamingMemoryTest,
         context_, iree_hal_streaming_buffer_device_pointer(staging[i]),
         kAllocationSize, expected.data(), 1, streams[i]));
   }
-  iree_slim_mutex_lock(&second_stream->mutex);
-  second_initial_pending = second_stream->pending_value;
-  iree_slim_mutex_unlock(&second_stream->mutex);
+  second_initial_pending = StreamPosition(second_stream);
 
   // Fail snapshot construction, while allowing later queue submission to
   // allocate its completion records. The fallback promises to drain accepted
@@ -1799,10 +1863,8 @@ TEST_F(CpuStreamingMemoryTest,
                                            /*frontier=*/nullptr));
   bool observed_second_submission = false;
   while (!synchronize_returned.load(std::memory_order_acquire)) {
-    iree_slim_mutex_lock(&second_stream->mutex);
     observed_second_submission =
-        second_stream->pending_value > second_initial_pending;
-    iree_slim_mutex_unlock(&second_stream->mutex);
+        StreamPosition(second_stream) > second_initial_pending;
     if (observed_second_submission) {
       break;
     }
@@ -1831,101 +1893,36 @@ TEST_F(CpuStreamingMemoryTest,
   iree_hal_streaming_stream_release(second_stream);
 }
 
-TEST_F(CpuStreamingMemoryTest, PostAcceptFlushFailureDrainsD2HBeforeReturning) {
-  constexpr iree_device_size_t kAllocationSize = 16;
-  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
-      context_, kAllocationSize, IREE_HAL_STREAMING_MEMORY_FLAG_NONE,
-      &buffer_));
-  device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
-  ASSERT_NE(nullptr, buffer_->host_ptr);
-  const std::array<uint8_t, kAllocationSize> expected = {
-      7, 14, 21, 28, 35, 42, 49, 56, 63, 70, 77, 84, 91, 98, 105, 112};
-  std::memcpy(buffer_->host_ptr, expected.data(), expected.size());
-  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host(
-      context_, kAllocationSize, IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT,
-      /*fine_grained=*/false, &host_buffer_));
-  void* destination = host_buffer_->host_ptr;
-
-  InjectedFlushQueue fault_queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
-  InitializeInjectedFlushQueue(original_queue, &fault_queue);
-  EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &fault_queue.base));
-  // Transfer the stream's old queue reference to the wrapper target.
-  iree_hal_queue_release(original_queue);
-
-  iree_hal_semaphore_t* gate = nullptr;
-  IREE_ASSERT_OK(iree_hal_semaphore_create(
-      context_->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
-      /*initial_value=*/0, IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
-  uint64_t gate_value = 1;
-  fault_queue.execute_gate = gate;
-  fault_queue.execute_gate_value = gate_value;
-  fault_queue.fail_flush.store(true, std::memory_order_release);
-
-  std::atomic<bool> copy_returned = false;
-  std::atomic<iree_status_code_t> copy_status_code = IREE_STATUS_UNKNOWN;
-  std::thread copy_thread([&] {
-    iree_status_t status = iree_hal_streaming_memcpy_device_to_host(
-        context_, destination, device_pointer_, kAllocationSize, stream_);
-    copy_status_code.store(iree_status_code(status), std::memory_order_release);
-    iree_status_ignore(status);
-    copy_returned.store(true, std::memory_order_release);
-  });
-
-  fault_queue.flush_observed.acquire();
-  EXPECT_FALSE(copy_returned.load(std::memory_order_acquire));
-
-  IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, gate_value,
-                                           /*frontier=*/nullptr));
-  copy_thread.join();
-  EXPECT_TRUE(copy_returned.load(std::memory_order_acquire));
-  EXPECT_EQ(IREE_STATUS_INTERNAL,
-            copy_status_code.load(std::memory_order_acquire));
-  EXPECT_EQ(0, std::memcmp(destination, expected.data(), expected.size()));
-
-  iree_hal_queue_retain(original_queue);
-  iree_hal_queue_t* installed_queue =
-      ReplaceStreamQueue(stream_, original_queue);
-  iree_hal_queue_release(installed_queue);
-  iree_hal_semaphore_release(gate);
-}
-
-TEST_F(CpuStreamingMemoryTest, RejectedDownloadPreservesStreamAndDestination) {
+TEST_F(CpuStreamingMemoryTest,
+       RejectedNativeDownloadPreservesStreamAndDestination) {
   constexpr iree_device_size_t kSize = 16;
   IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
       context_, kSize, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer_));
   device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
-  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host(
-      context_, kSize, IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT,
-      /*fine_grained=*/false, &host_buffer_));
   std::memset(buffer_->host_ptr, 0x42, kSize);
-  std::memset(host_buffer_->host_ptr, 0xCD, kSize);
+  std::array<uint8_t, kSize> destination;
+  destination.fill(0xCD);
 
   InjectedFlushQueue fault_queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
+  iree_hal_queue_t* original_queue = StreamQueue(stream_);
   InitializeInjectedFlushQueue(original_queue, &fault_queue);
   EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &fault_queue.base));
-  iree_hal_queue_release(original_queue);
   fault_queue.fail_transfer.store(true, std::memory_order_release);
 
-  const uint64_t pending_before = stream_->pending_value;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_ABORTED,
-      iree_hal_streaming_memcpy_device_to_host(
-          context_, host_buffer_->host_ptr, device_pointer_, kSize, stream_));
-  EXPECT_EQ(pending_before, stream_->pending_value);
+  const uint64_t pending_before = StreamPosition(stream_);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        DownloadViaQueue(destination.data(), kSize));
+  EXPECT_EQ(pending_before, StreamPosition(stream_));
   EXPECT_EQ(0, fault_queue.accepted_transfer_count.load());
-  const auto* bytes = static_cast<const uint8_t*>(host_buffer_->host_ptr);
-  for (size_t i = 0; i < kSize; ++i) {
-    EXPECT_EQ(bytes[i], 0xCD);
+  for (uint8_t byte : destination) {
+    EXPECT_EQ(byte, 0xCD);
   }
 
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_release(ReplaceStreamQueue(stream_, original_queue));
 }
 
 TEST_F(CpuStreamingMemoryTest,
-       AsyncFreeFlushFailureRestoresAllocationWhileWorkIsPending) {
+       AsyncFreeFlushFailureRestoresAllocationAfterTerminalStream) {
   constexpr iree_device_size_t kAllocationSize = 16;
   IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
       context_, kAllocationSize, IREE_HAL_STREAMING_MEMORY_FLAG_NONE,
@@ -1933,10 +1930,14 @@ TEST_F(CpuStreamingMemoryTest,
   device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
   ASSERT_NE(nullptr, buffer_->host_ptr);
   std::memset(buffer_->host_ptr, 0, kAllocationSize);
+  iree_hal_streaming_stream_t* failing_stream = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      /*priority=*/0, iree_allocator_system(), &failing_stream));
   uint32_t pattern = 0xA5A5A5A5u;
-  IREE_ASSERT_OK(iree_hal_streaming_memory_memset(context_, device_pointer_,
-                                                  kAllocationSize, &pattern,
-                                                  sizeof(pattern), stream_));
+  IREE_ASSERT_OK(iree_hal_streaming_memory_memset(
+      context_, device_pointer_, kAllocationSize, &pattern, sizeof(pattern),
+      failing_stream));
 
   iree_hal_semaphore_t* gate = nullptr;
   IREE_ASSERT_OK(iree_hal_semaphore_create(
@@ -1944,10 +1945,10 @@ TEST_F(CpuStreamingMemoryTest,
       /*initial_value=*/0, IREE_HAL_SEMAPHORE_FLAG_NONE, &gate));
   uint64_t gate_value = 1;
   InjectedFlushQueue fault_queue = {};
-  iree_hal_queue_t* original_queue = stream_->queue;
+  iree_hal_queue_t* original_queue = StreamQueue(failing_stream);
   InitializeInjectedFlushQueue(original_queue, &fault_queue);
-  EXPECT_EQ(original_queue, ReplaceStreamQueue(stream_, &fault_queue.base));
-  iree_hal_queue_release(original_queue);
+  EXPECT_EQ(original_queue,
+            ReplaceStreamQueue(failing_stream, &fault_queue.base));
   fault_queue.execute_gate = gate;
   fault_queue.execute_gate_value = gate_value;
   fault_queue.fail_flush.store(true, std::memory_order_release);
@@ -1957,19 +1958,17 @@ TEST_F(CpuStreamingMemoryTest,
   // it neither allocates nor waits for accepted work to complete.
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
                         iree_hal_streaming_memory_free_device_async(
-                            context_, device_pointer_, stream_));
+                            context_, device_pointer_, failing_stream));
   EXPECT_EQ(1, fault_queue.injected_execute_count.load());
   EXPECT_EQ(1, fault_queue.injected_flush_count.load());
 
-  iree_hal_queue_retain(original_queue);
   iree_hal_queue_t* installed_queue =
-      ReplaceStreamQueue(stream_, original_queue);
+      ReplaceStreamQueue(failing_stream, original_queue);
   iree_hal_queue_release(installed_queue);
 
-  uint64_t completed_value = 0;
-  IREE_EXPECT_OK(
-      iree_hal_semaphore_query(stream_->timeline_semaphore, &completed_value));
-  EXPECT_LT(completed_value, stream_->pending_value);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_status_clone(failing_stream->hrx_stream->terminal_status));
 
   // A normal preparation lease proves both lookup and admission were restored.
   iree_hal_streaming_retained_buffer_ref_t restored_ref = {};
@@ -1980,19 +1979,67 @@ TEST_F(CpuStreamingMemoryTest,
 
   IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, gate_value,
                                            /*frontier=*/nullptr));
-  IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
   iree_hal_semaphore_release(gate);
+  iree_hal_streaming_context_unregister_stream(context_, failing_stream);
+  iree_hal_streaming_stream_release(failing_stream);
 
-  std::array<uint8_t, kAllocationSize> expected;
-  expected.fill(0xA5);
-  EXPECT_EQ(0,
-            std::memcmp(buffer_->host_ptr, expected.data(), expected.size()));
-
-  // The failed call did not consume ownership: the caller can free it normally.
+  // The failed call did not consume ownership. A healthy stream can retire the
+  // restored allocation; accepted native work retains its own buffer resource.
   IREE_ASSERT_OK(iree_hal_streaming_memory_free_device_async(
       context_, device_pointer_, stream_));
   buffer_ = nullptr;
   device_pointer_ = 0;
   IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
+}
+
+TEST_F(CpuStreamingMemoryTest,
+       AsyncFreeFlushFailureAfterAcceptedHostCallRestoresPoolAllocation) {
+  constexpr iree_device_size_t kAllocationSize = 16;
+  const iree_hal_streaming_mem_pool_props_t properties = {};
+  iree_hal_streaming_mem_pool_t* pool = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_mem_pool_create(device_entry_.hrx_device,
+                                                    &properties, &pool));
+  IREE_ASSERT_OK(iree_hal_streaming_mem_pool_set_attribute(
+      pool, IREE_HAL_STREAMING_MEM_POOL_ATTR_REUSE_ALLOW_OPPORTUNISTIC, 0));
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device_from_pool(
+      context_, pool, kAllocationSize, IREE_HAL_STREAMING_MEMORY_FLAG_NONE,
+      &buffer_));
+  device_pointer_ = iree_hal_streaming_buffer_device_pointer(buffer_);
+
+  iree_hal_streaming_stream_t* failing_stream = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      /*priority=*/0, iree_allocator_system(), &failing_stream));
+  InjectedFlushQueue fault_queue = {};
+  iree_hal_queue_t* original_queue = StreamQueue(failing_stream);
+  InitializeInjectedFlushQueue(original_queue, &fault_queue);
+  EXPECT_EQ(original_queue,
+            ReplaceStreamQueue(failing_stream, &fault_queue.base));
+  fault_queue.fail_flush_after_host_call.store(true, std::memory_order_release);
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        iree_hal_streaming_memory_free_device_async(
+                            context_, device_pointer_, failing_stream));
+  EXPECT_EQ(1, fault_queue.accepted_host_call_count.load());
+  EXPECT_EQ(1, fault_queue.injected_flush_count.load());
+  EXPECT_GT(StreamPosition(failing_stream), 0u);
+
+  iree_hal_queue_release(ReplaceStreamQueue(failing_stream, original_queue));
+  iree_hal_streaming_context_unregister_stream(context_, failing_stream);
+  iree_hal_streaming_stream_release(failing_stream);
+
+  // The post-accept failure restored the allocation to its reserved table slot.
+  iree_hal_streaming_retained_buffer_ref_t restored_ref = {};
+  IREE_EXPECT_OK(iree_hal_streaming_memory_lookup_range_retain(
+      context_, device_pointer_, kAllocationSize, &restored_ref));
+  EXPECT_EQ(buffer_, restored_ref.owner_wrapper);
+  iree_hal_streaming_retained_buffer_ref_deinitialize(&restored_ref);
+
+  IREE_ASSERT_OK(iree_hal_streaming_memory_free_device_async(
+      context_, device_pointer_, stream_));
+  buffer_ = nullptr;
+  device_pointer_ = 0;
+  IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
+  iree_hal_streaming_mem_pool_release(pool);
 }
 }  // namespace

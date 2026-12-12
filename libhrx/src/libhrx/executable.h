@@ -11,6 +11,20 @@
 extern "C" {
 #endif
 
+// HRX owner for one loaded executable and its immutable metadata snapshot.
+typedef struct hrx_executable_s {
+  // Retainable resource prefix used by graph ownership sets.
+  iree_hal_resource_t resource;
+  // Retained HAL executable containing the native functions.
+  iree_hal_executable_t* hal_executable;
+  // Retained device that owns the HAL executable.
+  hrx_device_t device;
+  // Number of snapshotted exports.
+  iree_host_size_t export_count;
+  // Export metadata stored in the same allocation as this owner.
+  hrx_executable_export_info_t* exports;
+} hrx_executable_s;
+
 // Consumes |hal_executable| on both success and failure and returns one HRX
 // owner containing the immutable executable metadata snapshot.
 iree_status_t hrx_executable_create_from_hal(
@@ -33,14 +47,6 @@ iree_status_t hrx_executable_command_buffer_dispatch(
     uint32_t export_ordinal, iree_hal_dispatch_config_t config,
     iree_const_byte_span_t constants, iree_hal_buffer_ref_list_t bindings,
     iree_hal_dispatch_flags_t flags);
-
-// Queries exact native residency without exposing HAL executable identity.
-iree_status_t hrx_executable_query_dispatch_concurrency(
-    iree_hal_queue_t* queue, hrx_executable_t executable,
-    uint32_t export_ordinal,
-    iree_hal_queue_dispatch_concurrency_params_t params,
-    iree_hal_queue_dispatch_concurrency_flags_t flags,
-    iree_hal_queue_dispatch_concurrency_t* out_concurrency);
 
 #ifdef __cplusplus
 }  // extern "C"

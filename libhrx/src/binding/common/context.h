@@ -11,13 +11,12 @@
 #include "common/capture_admission.h"
 #include "common/completion.h"
 #include "common/event.h"
+#include "common/queue_pool.h"
 #include "common/registry.h"
 #include "hrx_runtime.h"
 #include "iree/base/api.h"
 #include "iree/base/threading/mutex.h"
-#include "iree/base/threading/notification.h"
 #include "iree/hal/api.h"
-#include "libhrx/src/libhrx/event_timestamp.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,10 +28,6 @@ typedef struct iree_hal_streaming_deferred_device_free_t
     iree_hal_streaming_deferred_device_free_t;
 typedef struct iree_hal_streaming_device_t iree_hal_streaming_device_t;
 typedef struct iree_hal_streaming_stream_t iree_hal_streaming_stream_t;
-typedef struct iree_hal_streaming_value_wait_lane_t
-    iree_hal_streaming_value_wait_lane_t;
-typedef struct iree_hal_streaming_value_wait_submission_t
-    iree_hal_streaming_value_wait_submission_t;
 
 typedef iree_host_size_t iree_hal_streaming_device_ordinal_t;
 
@@ -75,11 +70,6 @@ typedef struct iree_hal_streaming_limits_t {
   size_t persisting_l2_cache_size;          // Persistent L2 cache size.
 } iree_hal_streaming_limits_t;
 
-// Optional test instrumentation run while the final observer completion is
-// serialized with context teardown by |value_wait_lane_mutex|.
-typedef void (*iree_hal_streaming_value_wait_observer_finish_hook_t)(
-    void* user_data);
-
 // Stream context mapped to HAL device.
 struct iree_hal_streaming_context_t {
   // Reference counting.
@@ -96,24 +86,15 @@ struct iree_hal_streaming_context_t {
   // Borrowed HRX view of the same provisioned family and queue ordinal as
   // |queue|. The registry-owned device group outlives every context.
   hrx_queue_t hrx_queue;
-
   // HAL resources.
   iree_hal_allocator_t* device_allocator;
   iree_status_t loop_status;
 
-  // Facts converting the ticks this context's event records capture, or a
-  // zeroed domain when the device advertises none. Constant for the context's
-  // life: the device spec is immutable.
-  hrx_event_timestamp_domain_t timestamp_domain;
-  // Suballocator for the tick slots this context's event records write into.
-  // Unused, and never grown, when |timestamp_domain| is zeroed.
-  hrx_event_timestamp_pool_t timestamp_pool;
-
   // Encoded context flags, accessed atomically through the flag accessors.
   iree_atomic_uint32_t flags;
 
-  // Default stream for this context (always created during context
-  // initialization).
+  // Default stream for this context. It is also a normal registered member of
+  // |streams| and participates in every context snapshot exactly once.
   iree_hal_streaming_stream_t* default_stream;
 
   // Next non-zero stream capture identifier assigned under |stream_list_mutex|.
@@ -140,44 +121,6 @@ struct iree_hal_streaming_context_t {
   // ordering and capture disposition must be decided as one transaction.
   iree_hal_streaming_capture_admission_t capture_admission;
 
-  // Idle exact queues available for an atomic wait submission.
-  iree_hal_streaming_value_wait_lane_t* idle_value_wait_lanes;
-  // Number of lanes in |idle_value_wait_lanes|.
-  iree_host_size_t idle_value_wait_lane_count;
-  // Exact queues still occupied by accepted atomic wait submissions.
-  iree_hal_streaming_value_wait_lane_t* pending_value_wait_lanes;
-  // Completion observers that have not yet delivered their final callback.
-  iree_hal_streaming_value_wait_submission_t* active_value_wait_observers;
-  // Rejected records whose observers completed during context shutdown.
-  iree_hal_streaming_value_wait_submission_t* shutdown_value_wait_submissions;
-  // Number of completion observers that have not entered their final
-  // mutex-serialized completion. A zero predicate is valid only while holding
-  // |value_wait_lane_mutex|, after the final notification post has returned.
-  iree_atomic_int32_t active_value_wait_observer_count;
-  // Wakes context teardown when observer callbacks finish.
-  iree_notification_t value_wait_observer_notification;
-  // Optional test instrumentation invoked after decrementing the active
-  // observer count and before posting the notification. Guarded by
-  // |value_wait_lane_mutex|.
-  iree_hal_streaming_value_wait_observer_finish_hook_t
-      value_wait_observer_finish_hook;
-  void* value_wait_observer_finish_hook_user_data;
-  // True once teardown has forbidden publication and begun cancelling
-  // observers. Guarded by |value_wait_lane_mutex|.
-  bool value_wait_lanes_shutting_down;
-  // Diagnostic counters used to enforce bounded reclamation. Live includes
-  // every published heap record until it is reclaimed, including terminal
-  // failed records retained for queue-first teardown. Guarded by
-  // |value_wait_lane_mutex|.
-  iree_host_size_t live_value_wait_submission_count;
-  iree_host_size_t peak_value_wait_submission_count;
-  uint64_t value_wait_completion_query_count;
-  uint64_t value_wait_record_visit_count;
-  uint64_t value_wait_observer_removal_count;
-  // Guards both value-wait lane lists, their completion records, observer
-  // ownership, shutdown state, and the diagnostic counters above.
-  iree_slim_mutex_t value_wait_lane_mutex;
-
   // Context resource limits.
   iree_hal_streaming_limits_t limits;
 
@@ -195,27 +138,24 @@ struct iree_hal_streaming_context_t {
   // Number of allocated entries in |streams|.
   iree_host_size_t stream_capacity;
 
-  // Outstanding context wait timepoints inherited by newly registered
-  // streams. Immutable once published and guarded by |stream_list_mutex|.
-  iree_hal_fence_t* stream_wait_frontier;
+  // Latest context coordination point inherited by newly registered streams.
+  // Guarded by |stream_list_mutex| and retained independently of the stream.
+  iree_hal_streaming_recorded_point_t stream_wait_point;
 
   // Dedicated mutex for stream list access.
   iree_slim_mutex_t stream_list_mutex;
 
-  // Timeline covering context-wide event records submitted on behalf of this
-  // context and every binding scheduling domain layered over it.
-  iree_hal_streaming_operation_timeline_t event_record_timeline;
-  // Lazily acquired queue for context-wide event joins, owned until context
-  // destruction. Independent of stream producers; guarded by
-  // event_record_mutex.
-  iree_hal_queue_t* event_record_queue;
-  // Serializes event record submission and |event_record_timeline| updates.
+  // Canonical stream joining context-wide waits and records. Its primary is
+  // the provisioned queue; unresolved fan-in borrows at most one independent
+  // lane from HRX and publishes the result on this one retained timeline.
+  hrx_stream_t event_coordination_stream;
+  // Serializes use of |event_coordination_stream|.
   iree_slim_mutex_t event_record_mutex;
 
-  // Lazily selected bulk queue, owned until joined context teardown. Context
-  // copies and shared-primary streams use it with their existing ordering.
-  iree_hal_queue_t* transfer_queue;
-  // Guards construction and borrowing of |transfer_queue|. Native acquisition
+  // Lazily selected bulk-transfer placement, retained until joined context
+  // teardown. It participates in the same bounded pool as logical streams.
+  iree_hal_streaming_queue_lease_t transfer_queue_lease;
+  // Guards construction and borrowing of |transfer_queue_lease|. Pool growth
   // happens outside stream locks; execution callbacks never take this mutex.
   iree_slim_mutex_t transfer_queue_mutex;
 
@@ -365,35 +305,26 @@ void iree_hal_streaming_context_release_stream_snapshot(
     iree_hal_streaming_context_t* context,
     iree_hal_streaming_stream_t** streams, iree_host_size_t stream_count);
 
-// Removes a registered stream and releases the stream-list reference. The
-// stream's context pointer remains valid until its final release because every
-// operation that can outlive removal retains the context independently. A
-// missing stream is a no-op; public handle validity is owned by the binding's
-// handle registry rather than this ownership list.
+// Removes a registered stream, clears its borrowed context pointer, and
+// releases the stream-list reference. Operations that can outlive removal
+// retain the context independently. A missing stream is a no-op; public handle
+// validity is owned by the binding's handle registry rather than this list.
 // Synchronization: thread-safe internal locking.
 void iree_hal_streaming_context_unregister_stream(
     iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream);
 
-// Extends immutable |previous_frontier| with the semaphore point
-// (|semaphore|, |value|), pruning points that have already completed.
-// |out_frontier| is unchanged on failure.
-iree_status_t iree_hal_streaming_wait_frontier_extend(
-    iree_hal_fence_t* previous_frontier, iree_hal_semaphore_t* semaphore,
-    uint64_t value, iree_allocator_t host_allocator,
-    iree_hal_fence_t** out_frontier);
-
 // Records |event| after the captured tails of all streams currently registered
 // with |context|. Each stream is flushed before its tail is captured and the
-// fan-in record is submitted directly to the context's primary queue. The
+// context coordination stream joins them on at most one independent lane. The
 // event must have been created by |context|.
 iree_status_t iree_hal_streaming_context_record_event(
     iree_hal_streaming_context_t* context, iree_hal_streaming_event_t* event);
 
 // Orders all current and future streams registered with |context| after the
 // point currently recorded on |event|. Current streams receive device-side
-// barriers and later registrations inherit an immutable pending frontier; the
-// call does not wait for host-visible completion. Events from other contexts
-// and devices are accepted when the destination queues support their
+// barriers and later registrations inherit the latest context coordination
+// point; the call does not wait for host-visible completion. Events from other
+// contexts and devices are accepted when the destination queues support their
 // semaphores.
 iree_status_t iree_hal_streaming_context_wait_event(
     iree_hal_streaming_context_t* context, iree_hal_streaming_event_t* event);
@@ -425,9 +356,8 @@ iree_status_t iree_hal_streaming_context_flush_all(void);
 iree_status_t iree_hal_streaming_context_synchronize(
     iree_hal_streaming_context_t* context);
 
-// Waits for every context-wide event record accepted before this call's
-// internal timeline snapshot. Used by binding scheduling domains whose stream
-// membership differs from the common context while sharing its primary scope.
+// Waits for every context-wide coordination operation accepted before this
+// call acquires the coordination mutex.
 iree_status_t iree_hal_streaming_context_synchronize_event_records(
     iree_hal_streaming_context_t* context);
 

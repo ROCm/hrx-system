@@ -58,6 +58,17 @@ void hrx_event_point_release(hrx_event_point_t* point);
 // Returns the current accepted-record generation.
 uint64_t hrx_event_generation(hrx_event_t event);
 
+// Records one event point carried by an enclosing accepted graph or context
+// submission. The event and recording device must match. On success the event
+// owns |semaphore|/|value| and any timestamp slot written by the queue call;
+// rejection preserves the preceding point and generation.
+iree_status_t hrx_event_record_native(
+    hrx_event_t event, hrx_device_t recording_device,
+    const iree_hal_queue_family_t* recording_family, iree_hal_queue_t* queue,
+    iree_hal_semaphore_list_t waits, iree_hal_semaphore_list_t signals,
+    iree_hal_semaphore_t* semaphore, uint64_t value,
+    bool requires_independent_lane, bool allow_missing_timestamp);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

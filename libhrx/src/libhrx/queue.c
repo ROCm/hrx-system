@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "hrx_internal.h"
+#include "stream.h"
 #include "stream_lane.h"
 
 static_assert(HRX_QUEUE_ROLE_DISPATCH ==
@@ -239,10 +240,23 @@ hrx_queue_t hrx_device_get_queue(hrx_device_t device, uint32_t family_ordinal,
 hrx_status_t hrx_queue_acquire(hrx_device_t device, uint32_t family_ordinal,
                                const hrx_queue_params_t* params,
                                hrx_queue_t* out_queue) {
+  return hrx_queue_acquire_with_flags(device, family_ordinal, params,
+                                      HRX_QUEUE_ACQUIRE_FLAG_NONE, out_queue);
+}
+
+hrx_status_t hrx_queue_acquire_with_flags(hrx_device_t device,
+                                          uint32_t family_ordinal,
+                                          const hrx_queue_params_t* params,
+                                          hrx_queue_acquire_flags_t flags,
+                                          hrx_queue_t* out_queue) {
   if (!out_queue) {
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "queue output is NULL");
   }
   *out_queue = NULL;
+  if (flags & ~HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY) {
+    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                           "unsupported queue acquisition flags");
+  }
   const iree_hal_queue_family_t* family =
       device ? iree_hal_device_queue_family(device->hal_device, family_ordinal)
              : NULL;
@@ -262,8 +276,12 @@ hrx_status_t hrx_queue_acquire(hrx_device_t device, uint32_t family_ordinal,
   hrx_queue_t queue = NULL;
   HRX_RETURN_IF_IREE_ERROR(iree_allocator_malloc(
       iree_allocator_system(), sizeof(*queue), (void**)&queue));
-  iree_status_t status =
-      iree_hal_queue_acquire(family, &hal_params, &queue->hal_queue);
+  iree_hal_queue_acquire_flags_t hal_flags = IREE_HAL_QUEUE_ACQUIRE_FLAG_NONE;
+  if (flags == HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY) {
+    hal_flags |= IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY;
+  }
+  iree_status_t status = iree_hal_queue_acquire_with_flags(
+      family, &hal_params, hal_flags, &queue->hal_queue);
   if (iree_status_is_ok(status)) {
     iree_atomic_ref_count_init(&queue->ref_count);
     queue->device = device;
@@ -317,6 +335,41 @@ iree_status_t hrx_queue_validate_roles(hrx_queue_t queue,
   if (!iree_all_bits_set(spec->role_flags, required_roles)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "selected queue does not support this operation");
+  }
+  return iree_ok_status();
+}
+
+static bool hrx_queue_execution_resources_equal(
+    iree_hal_queue_execution_resource_list_t lhs,
+    iree_hal_queue_execution_resource_list_t rhs) {
+  return lhs.count == rhs.count &&
+         (lhs.count == 0 || memcmp(lhs.ordinals, rhs.ordinals,
+                                   lhs.count * sizeof(lhs.ordinals[0])) == 0);
+}
+
+iree_status_t hrx_queue_validate_stream_alternate(hrx_stream_t stream,
+                                                  hrx_queue_t alternate) {
+  iree_hal_queue_t* primary_queue = stream->queue->hal_queue;
+  iree_hal_queue_t* alternate_queue = alternate->hal_queue;
+  if (alternate->device != stream->queue->device ||
+      iree_hal_queue_family(alternate_queue) !=
+          iree_hal_queue_family(primary_queue)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "alternate stream queue belongs to another device or family");
+  }
+  if (iree_hal_queue_priority(alternate_queue) !=
+          iree_hal_queue_priority(primary_queue) ||
+      iree_hal_queue_placement(alternate_queue) !=
+          iree_hal_queue_placement(primary_queue) ||
+      !iree_all_bits_set(iree_hal_queue_features(alternate_queue),
+                         iree_hal_queue_features(primary_queue)) ||
+      !hrx_queue_execution_resources_equal(
+          iree_hal_queue_execution_resources(alternate_queue),
+          iree_hal_queue_execution_resources(primary_queue))) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "alternate stream queue changes immutable execution parameters");
   }
   return iree_ok_status();
 }

@@ -41,8 +41,9 @@ typedef struct hrx_command_atomic_batch_semantic_t {
   hrx_command_t command;
   // Number of semantic entries in |operations|.
   iree_host_size_t operation_count;
-  // Graph-owned descriptors whose target wrappers are retained by the graph.
-  const hrx_atomic_operation_t* operations;
+  // Mutable graph-owned descriptors whose target wrappers are retained by the
+  // graph. Graph edit APIs may replace entries before instantiation.
+  hrx_atomic_operation_t* operations;
 } hrx_command_atomic_batch_semantic_t;
 
 typedef struct hrx_command_dispatch_t {

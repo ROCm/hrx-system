@@ -19,6 +19,9 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/queue.h"
+#include "libhrx/src/libhrx/stream.h"
+#include "libhrx/src/libhrx/timeline_semaphore.h"
 
 namespace {
 
@@ -233,10 +236,26 @@ void InitializeRejectGraphQueue(iree_hal_queue_t* target,
 iree_hal_queue_t* ReplaceGraphExecTestQueue(iree_hal_streaming_stream_t* stream,
                                             iree_hal_queue_t* replacement) {
   iree_slim_mutex_lock(&stream->mutex);
-  iree_hal_queue_t* previous = stream->queue;
-  stream->queue = replacement;
+  hrx_queue_t queue = hrx_stream_get_queue(stream->hrx_stream);
+  iree_hal_queue_t* previous = stream->hrx_stream->hal_queue;
+  IREE_ASSERT(queue->hal_queue == previous);
+  stream->hrx_stream->hal_queue = replacement;
+  queue->hal_queue = replacement;
   iree_slim_mutex_unlock(&stream->mutex);
   return previous;
+}
+
+uint64_t StreamPosition(iree_hal_streaming_stream_t* stream) {
+  iree_slim_mutex_lock(&stream->mutex);
+  hrx_timeline_point_t position = {};
+  IREE_EXPECT_OK(HRX_CALL(
+      hrx_stream_get_timeline_position(stream->hrx_stream, &position)));
+  iree_slim_mutex_unlock(&stream->mutex);
+  return position.value;
+}
+
+iree_hal_semaphore_t* StreamTimeline(iree_hal_streaming_stream_t* stream) {
+  return stream->hrx_stream->semaphore->hal_semaphore;
 }
 
 class GraphSubmissionTestBase : public ::testing::Test {
@@ -262,6 +281,8 @@ class GraphSubmissionTestBase : public ::testing::Test {
     memset(&device_entry_, 0, sizeof(device_entry_));
     device_entry_.hrx_device = hrx_device;
     device_entry_.hal_device = hrx_device_hal(hrx_device);
+    IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &device_entry_, iree_allocator_system()));
     device_entry_.host_callbacks = &host_callbacks_;
     iree_slim_mutex_initialize(&device_entry_.primary_context_mutex);
     iree_slim_mutex_initialize(&device_entry_.graph_memory_mutex);
@@ -275,7 +296,7 @@ class GraphSubmissionTestBase : public ::testing::Test {
     IREE_ASSERT_OK(iree_hal_streaming_context_create(
         &device_entry_, context_flags, iree_allocator_system(), &context_));
     IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-        context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
         /*priority=*/0, iree_allocator_system(), &stream_));
   }
 
@@ -293,6 +314,7 @@ class GraphSubmissionTestBase : public ::testing::Test {
     // A failed timeline is not a retirement proof. Keep the callback service
     // live until context release drains and destroys every accepted queue.
     iree_hal_streaming_host_callback_queue_stop(&host_callbacks_);
+    iree_hal_streaming_queue_pool_release(device_entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_entry_.block_pool);
     iree_slim_mutex_deinitialize(&device_entry_.graph_memory_mutex);
     iree_slim_mutex_deinitialize(&device_entry_.primary_context_mutex);
@@ -332,7 +354,6 @@ TEST_F(GraphSubmissionTestBase,
   bool wrapper_installed = false;
   ScopeExit release_handles([&] {
     if (wrapper_installed) {
-      iree_hal_queue_retain(original_queue);
       iree_hal_queue_t* installed_queue =
           ReplaceGraphExecTestQueue(stream_, original_queue);
       iree_hal_queue_release(installed_queue);
@@ -349,26 +370,21 @@ TEST_F(GraphSubmissionTestBase,
   IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
       graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &exec));
 
-  original_queue = stream_->queue;
+  original_queue = stream_->hrx_stream->hal_queue;
   InitializeRejectGraphQueue(original_queue, &launch_observation_,
                              &fault_queue);
   EXPECT_EQ(original_queue,
             ReplaceGraphExecTestQueue(stream_, &fault_queue.base));
-  iree_hal_queue_release(original_queue);
   wrapper_installed = true;
   fault_queue.rejected_call_index = 0;
 
-  iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t initial_pending_value = stream_->pending_value;
-  iree_slim_mutex_unlock(&stream_->mutex);
+  const uint64_t initial_pending_value = StreamPosition(stream_);
   iree_hal_streaming_graph_exec_launch_result_t launch_result;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
       iree_hal_streaming_graph_exec_launch(exec, stream_, &launch_result));
   EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR, launch_result);
-  iree_slim_mutex_lock(&stream_->mutex);
-  EXPECT_EQ(stream_->pending_value, initial_pending_value);
-  iree_slim_mutex_unlock(&stream_->mutex);
+  EXPECT_EQ(StreamPosition(stream_), initial_pending_value);
   EXPECT_EQ(
       fault_queue.accepted_host_call_count.load(std::memory_order_acquire), 0);
 
@@ -390,7 +406,6 @@ TEST_F(GraphSubmissionTestBase,
   bool wrapper_installed = false;
   ScopeExit release_handles([&] {
     if (wrapper_installed) {
-      iree_hal_queue_retain(original_queue);
       iree_hal_queue_t* installed_queue =
           ReplaceGraphExecTestQueue(stream_, original_queue);
       iree_hal_queue_release(installed_queue);
@@ -419,18 +434,15 @@ TEST_F(GraphSubmissionTestBase,
   IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
       graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &exec));
 
-  original_queue = stream_->queue;
+  original_queue = stream_->hrx_stream->hal_queue;
   InitializeRejectGraphQueue(original_queue, &launch_observation_,
                              &fault_queue);
   EXPECT_EQ(original_queue,
             ReplaceGraphExecTestQueue(stream_, &fault_queue.base));
-  iree_hal_queue_release(original_queue);
   wrapper_installed = true;
   fault_queue.rejected_call_index = 0;
 
-  iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t initial_pending_value = stream_->pending_value;
-  iree_slim_mutex_unlock(&stream_->mutex);
+  const uint64_t initial_pending_value = StreamPosition(stream_);
   iree_hal_streaming_graph_exec_launch_result_t launch_result;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
@@ -439,9 +451,7 @@ TEST_F(GraphSubmissionTestBase,
   EXPECT_EQ(fault_queue.barrier_count.load(std::memory_order_acquire), 1);
   EXPECT_EQ(
       fault_queue.accepted_host_call_count.load(std::memory_order_acquire), 0);
-  iree_slim_mutex_lock(&stream_->mutex);
-  EXPECT_EQ(stream_->pending_value, initial_pending_value + 1);
-  iree_slim_mutex_unlock(&stream_->mutex);
+  EXPECT_EQ(StreamPosition(stream_), initial_pending_value + 1);
   expect_context_failure_ = true;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
@@ -480,7 +490,6 @@ TEST_P(GraphSubmissionTest,
       }
     }
     if (wrapper_installed) {
-      iree_hal_queue_retain(original_queue);
       iree_hal_queue_t* installed_queue =
           ReplaceGraphExecTestQueue(stream_, original_queue);
       iree_hal_queue_release(installed_queue);
@@ -549,22 +558,18 @@ TEST_P(GraphSubmissionTest,
   IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
       parent_graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &exec));
 
-  original_queue = stream_->queue;
+  original_queue = stream_->hrx_stream->hal_queue;
   InitializeRejectGraphQueue(original_queue, &launch_observation_,
                              &fault_queue);
   EXPECT_EQ(original_queue,
             ReplaceGraphExecTestQueue(stream_, &fault_queue.base));
-  // Transfer the stream's old queue reference to the wrapper target.
-  iree_hal_queue_release(original_queue);
   wrapper_installed = true;
   fault_queue.rejected_call_index = reject_recorded_block ? -1 : accepted_count;
   fault_queue.rejected_execute_index = reject_recorded_block ? 1 : -1;
   fault_queue.first_call_gate = gate;
   fault_queue.first_call_gate_value = 1;
 
-  iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t initial_pending_value = stream_->pending_value;
-  iree_slim_mutex_unlock(&stream_->mutex);
+  const uint64_t initial_pending_value = StreamPosition(stream_);
 
   std::atomic<iree_status_code_t> launch_status_code = IREE_STATUS_UNKNOWN;
   std::thread launch_thread([&] {
@@ -599,15 +604,13 @@ TEST_P(GraphSubmissionTest,
   EXPECT_EQ(reject_recorded_block ? 2 : 1,
             fault_queue.execute_count.load(std::memory_order_acquire));
 
-  iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t final_pending_value = stream_->pending_value;
-  iree_slim_mutex_unlock(&stream_->mutex);
+  const uint64_t final_pending_value = StreamPosition(stream_);
   EXPECT_EQ(final_pending_value, initial_pending_value + 1);
   expect_context_failure_ = true;
   uint64_t timeline_value = 0;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
-      iree_hal_semaphore_query(stream_->timeline_semaphore, &timeline_value));
+      iree_hal_semaphore_query(StreamTimeline(stream_), &timeline_value));
 
   const int host_call_count =
       fault_queue.host_call_count.load(std::memory_order_acquire);
@@ -624,7 +627,8 @@ TEST_P(GraphSubmissionTest,
   EXPECT_EQ(fault_queue.execute_count.load(std::memory_order_acquire),
             execute_count);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
-                        iree_hal_streaming_stream_begin(stream_));
+                        HRX_CALL(hrx_stream_barrier(stream_->hrx_stream,
+                                                    /*dependency=*/nullptr)));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
       iree_hal_streaming_graph_exec_set_node_enabled(exec, parent_prefix,

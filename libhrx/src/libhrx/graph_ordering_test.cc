@@ -95,6 +95,11 @@ struct RecordingQueue {
               EXPECT_EQ(flags, IREE_HAL_QUEUE_EXECUTE_FLAG_NONE);
               return Capture(queue, waits, signals, command_buffer);
             },
+        // This test queue deliberately withholds accepted submissions until
+        // Submit() chooses their forwarding order. A flush therefore records
+        // the production publication boundary without forwarding captured
+        // work to the Task queue.
+        .flush = [](iree_hal_queue_t*) { return iree_ok_status(); },
     };
     target = queue;
     iree_hal_queue_params_t params;
@@ -682,14 +687,15 @@ TEST_P(GraphStreamWaitTest, CompletedExternalWaitPreservesPendingStreamWork) {
 INSTANTIATE_TEST_SUITE_P(TimelineAndEvent, GraphStreamWaitTest,
                          ::testing::Bool());
 
-TEST_F(GraphOrderingTest, SelfTimelineWaitCoalescesWithPendingStreamWork) {
+TEST_F(GraphOrderingTest, SatisfiedSelfWaitFlushesWithoutExtraBarrier) {
   const uint32_t pattern = 1;
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_fill_buffer_linear(
       streams_[0], buffer_, 0, sizeof(pattern), &pattern, sizeof(pattern))));
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_stream_wait_on(streams_[0], {streams_[0]->semaphore, 0})));
-  ASSERT_EQ(queue_.submissions.size(), 2u);
-  const auto& waits = queue_.submissions[1]->waits;
+  ASSERT_EQ(queue_.submissions.size(), 1u);
+  EXPECT_NE(queue_.submissions[0]->command_buffer, nullptr);
+  const auto& waits = queue_.submissions[0]->waits;
   ASSERT_EQ(waits.count, 1u);
   EXPECT_EQ(waits.semaphores[0], streams_[0]->semaphore->hal_semaphore);
   EXPECT_EQ(waits.payload_values[0], streams_[0]->timepoint - 1);
