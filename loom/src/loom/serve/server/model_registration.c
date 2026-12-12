@@ -6,6 +6,9 @@
 
 #include "loom/serve/server/model_registration.h"
 
+#include <errno.h>
+#include <stdlib.h>
+
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
 #include "loom/serve/service/finite/http.h"
@@ -906,6 +909,56 @@ static iree_status_t loom_serve_text_registration_activate(
       registration->host_allocator, out_phase);
 }
 
+static bool loom_serve_parse_env_capacity(const char* name,
+                                          unsigned long long max_value,
+                                          iree_host_size_t* out_value) {
+  const char* env = getenv(name);
+  if (!env || env[0] < '0' || env[0] > '9') {
+    return false;
+  }
+  errno = 0;
+  char* end = NULL;
+  const unsigned long long value = strtoull(env, &end, 10);
+  if (errno || *end || value > max_value) {
+    return false;
+  }
+  *out_value = (iree_host_size_t)value;
+  return true;
+}
+
+static void loom_serve_resolve_cache_capacities(
+    loom_service_kind_t kind, const loom_serve_text_configuration_t* text,
+    iree_host_size_t* out_session_capacity,
+    iree_host_size_t* out_prefix_capacity) {
+  *out_session_capacity = text->session_cache_capacity;
+  *out_prefix_capacity = text->prefix_cache_capacity;
+  if (kind == LOOM_SERVICE_KIND_SEQUENCE ||
+      text->checkpoint_capacity > INT32_MAX) {
+    return;
+  }
+  iree_host_size_t session = text->session_cache_capacity;
+  iree_host_size_t prefix = text->prefix_cache_capacity;
+  loom_serve_parse_env_capacity("LOOM_SERVE_SESSION_CACHE_CAPACITY",
+                                (unsigned long long)(INT32_MAX - 1), &session);
+  loom_serve_parse_env_capacity("LOOM_SERVE_PREFIX_CACHE_CAPACITY",
+                                (unsigned long long)INT32_MAX, &prefix);
+  if (session != LOOM_SERVE_TEXT_CACHE_AUTOMATIC && session >= INT32_MAX) {
+    return;
+  }
+  const uint64_t session_overhead =
+      session == LOOM_SERVE_TEXT_CACHE_AUTOMATIC || !session
+          ? 0
+          : (uint64_t)session + 1;
+  const uint64_t prefix_count =
+      prefix == LOOM_SERVE_TEXT_CACHE_AUTOMATIC ? 0 : (uint64_t)prefix;
+  if ((uint64_t)text->checkpoint_capacity + prefix_count + session_overhead >
+      INT32_MAX) {
+    return;
+  }
+  *out_session_capacity = session;
+  *out_prefix_capacity = prefix;
+}
+
 static iree_status_t loom_serve_text_registration_create(
     void* self, const loom_serve_model_configuration_t* configuration,
     loom_runtime_wake_callback_t observer,
@@ -939,6 +992,11 @@ static iree_status_t loom_serve_text_registration_create(
   registration->configuration = configuration;
   registration->observer = observer;
   registration->stream = stream;
+  iree_host_size_t resolved_session_capacity = 0;
+  iree_host_size_t resolved_prefix_capacity = 0;
+  loom_serve_resolve_cache_capacities(configuration->kind, text,
+                                      &resolved_session_capacity,
+                                      &resolved_prefix_capacity);
   const loom_serve_text_options_t model_options = {
       .mode = configuration->kind == LOOM_SERVICE_KIND_SEQUENCE
                   ? LOOM_SERVE_TEXT_MODE_ENCODE
@@ -963,8 +1021,8 @@ static iree_status_t loom_serve_text_registration_create(
                                     ? loom_serve_text_cache_default_target(
                                           cache_default_limit_bytes)
                                     : text->cache_target_bytes,
-                .session_capacity = text->session_cache_capacity,
-                .prefix_capacity = text->prefix_cache_capacity},
+                .session_capacity = resolved_session_capacity,
+                .prefix_capacity = resolved_prefix_capacity},
       .options = configuration->options};
   iree_status_t status = iree_ok_status();
   if (text->image.contract || text->image.prepare.size) {
