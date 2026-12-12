@@ -228,6 +228,8 @@ class StartBarrier {
 
 class HipStreamValueApiTest : public testing::Test {
  protected:
+  static constexpr size_t kLogicalStreamScale = 300;
+
   static void SetUpTestSuite() {
     ASSERT_TRUE(library_.Open()) << library_.error();
 
@@ -400,13 +402,56 @@ class HipStreamValueApiTest : public testing::Test {
     }
   }
 
-  hipStream_t CreateStream() {
+  hipStream_t CreateStream(std::vector<hipStream_t>* owning_streams = nullptr) {
     hipStream_t stream = nullptr;
     EXPECT_EQ(hipSuccess, api_.stream_create(&stream));
     if (stream) {
-      streams_.push_back(stream);
+      (owning_streams ? *owning_streams : streams_).push_back(stream);
     }
     return stream;
+  }
+
+  struct WaitLanePressure {
+    // Streams created before waits begin so stable placement reaches its
+    // bounded steady state without contending with correctness lanes.
+    std::vector<hipStream_t> candidates;
+    // Prefix of |candidates| whose unresolved waits were accepted.
+    size_t accepted_count = 0;
+  };
+
+  void PrepareWaitLanePressure(std::vector<hipStream_t>* owning_streams,
+                               WaitLanePressure* out_pressure) {
+    // This is already the public logical-stream scale witness used below.
+    // Preparing it before waits lets ordinary placement reach its bounded
+    // steady state without exposing the physical limit through the HIP surface.
+    out_pressure->candidates.reserve(kLogicalStreamScale);
+    for (size_t i = 0; i < kLogicalStreamScale; ++i) {
+      hipStream_t stream = CreateStream(owning_streams);
+      ASSERT_NE(nullptr, stream);
+      out_pressure->candidates.push_back(stream);
+    }
+  }
+
+  void SaturateWaitLanes(void* signal, uint32_t ready_value,
+                         WaitLanePressure* pressure) {
+    ASSERT_EQ(0u, pressure->accepted_count);
+    for (hipStream_t stream : pressure->candidates) {
+      const hipError_t result = api_.wait_value_32(
+          stream, signal, ready_value, hipStreamWaitValueEq, UINT32_MAX);
+      if (result == hipErrorOutOfMemory) {
+        break;
+      }
+      ASSERT_EQ(hipSuccess, result);
+      ++pressure->accepted_count;
+    }
+    ASSERT_LT(pressure->accepted_count, pressure->candidates.size())
+        << "independent wait capacity was not bounded";
+  }
+
+  void SynchronizeWaitLanes(const WaitLanePressure& pressure) {
+    for (size_t i = 0; i < pressure.accepted_count; ++i) {
+      ASSERT_EQ(hipSuccess, api_.stream_synchronize(pressure.candidates[i]));
+    }
   }
 
   void* Allocate(size_t size) {
@@ -685,6 +730,8 @@ TEST_F(HipStreamValueApiTest, FailedWaitLaneDoesNotPoisonOtherStreams) {
   context_streams.push_back(peer_stream);
   ASSERT_EQ(hipSuccess, api_.stream_create(&fresh_stream));
   context_streams.push_back(fresh_stream);
+  WaitLanePressure pressure;
+  ASSERT_NO_FATAL_FAILURE(PrepareWaitLanePressure(&context_streams, &pressure));
 
   ASSERT_EQ(hipSuccess,
             api_.wait_value_32(owner_stream, blocked_signal, ready_value,
@@ -719,9 +766,11 @@ TEST_F(HipStreamValueApiTest, FailedWaitLaneDoesNotPoisonOtherStreams) {
             __atomic_load_n(static_cast<uint32_t*>(blocked_signal),
                             __ATOMIC_ACQUIRE));
 
-  // The family has one soft correctness lane. While the owner's accepted wait
-  // occupies it, a second independent wait fails before acceptance instead of
-  // sharing the blocked queue and deadlocking.
+  // Occupy every remaining correctness lane without assuming the physical
+  // family maximum. Further waits fail before acceptance instead of sharing a
+  // blocked queue and deadlocking.
+  ASSERT_NO_FATAL_FAILURE(
+      SaturateWaitLanes(blocked_signal, ready_value, &pressure));
   EXPECT_EQ(hipErrorOutOfMemory,
             api_.wait_value_32(peer_stream, ready_signal, ready_value,
                                hipStreamWaitValueEq, UINT32_MAX));
@@ -735,6 +784,7 @@ TEST_F(HipStreamValueApiTest, FailedWaitLaneDoesNotPoisonOtherStreams) {
   __atomic_store_n(static_cast<uint32_t*>(blocked_signal), ready_value,
                    __ATOMIC_RELEASE);
   EXPECT_EQ(owner_completion, api_.stream_synchronize(owner_stream));
+  ASSERT_NO_FATAL_FAILURE(SynchronizeWaitLanes(pressure));
   EXPECT_EQ(hipSuccess,
             api_.wait_value_32(peer_stream, ready_signal, ready_value,
                                hipStreamWaitValueEq, UINT32_MAX));
@@ -744,9 +794,11 @@ TEST_F(HipStreamValueApiTest, FailedWaitLaneDoesNotPoisonOtherStreams) {
                                hipStreamWaitValueEq, UINT32_MAX));
   EXPECT_EQ(hipSuccess, api_.stream_synchronize(fresh_stream));
 
-  EXPECT_EQ(owner_completion, api_.stream_destroy(owner_stream));
-  EXPECT_EQ(hipSuccess, api_.stream_destroy(peer_stream));
-  EXPECT_EQ(hipSuccess, api_.stream_destroy(fresh_stream));
+  for (hipStream_t stream : context_streams) {
+    const hipError_t expected =
+        stream == owner_stream ? owner_completion : hipSuccess;
+    EXPECT_EQ(expected, api_.stream_destroy(stream));
+  }
   context_streams.clear();
   ASSERT_EQ(hipSuccess, api_.ctx_set_current(owner_context));
   uint64_t actual = UINT64_MAX;
@@ -1092,6 +1144,8 @@ TEST_F(HipStreamValueApiTest, ConcurrentWaitLaneExhaustionIsTransient) {
   }
   hipStream_t stream_a = CreateStream();
   hipStream_t stream_b = CreateStream();
+  WaitLanePressure pressure;
+  ASSERT_NO_FATAL_FAILURE(PrepareWaitLanePressure(nullptr, &pressure));
   void* value_x = AllocateSignal();
   void* value_y = AllocateSignal();
   void* value_x_64 = AllocateSignal();
@@ -1140,8 +1194,10 @@ TEST_F(HipStreamValueApiTest, ConcurrentWaitLaneExhaustionIsTransient) {
   producer[3].writeValue.address = (hipDeviceptr_t)(uintptr_t)value_x_64;
   producer[3].writeValue.value64 = 1;
   producer[3].writeValue.flags = hipStreamWriteValueDefault;
-  // stream_a owns the one soft correctness lane. A second independent wait
-  // must fail before acceptance instead of sharing that blocked queue.
+  // Fill any correctness capacity left beside stream_a without assuming the
+  // physical family maximum. The producer batch must then fail transactionally
+  // instead of sharing a blocked queue.
+  ASSERT_NO_FATAL_FAILURE(SaturateWaitLanes(value_x, 1, &pressure));
   ASSERT_EQ(hipErrorOutOfMemory,
             api_.batch_mem_op(stream_b, 4, producer, /*flags=*/0));
 
@@ -1154,6 +1210,7 @@ TEST_F(HipStreamValueApiTest, ConcurrentWaitLaneExhaustionIsTransient) {
                                             hipStreamWriteValueDefault));
   EXPECT_EQ(hipSuccess, api_.stream_synchronize(stream_b));
   EXPECT_EQ(hipSuccess, api_.stream_synchronize(stream_a));
+  ASSERT_NO_FATAL_FAILURE(SynchronizeWaitLanes(pressure));
 
   // Retiring stream_a's completed lane makes the exact same batch admissible.
   ASSERT_EQ(hipSuccess, api_.batch_mem_op(stream_b, 4, producer, /*flags=*/0));
@@ -1183,6 +1240,8 @@ TEST_F(HipStreamValueApiTest, EventWaitHeadroomExhaustionIsTransient) {
   hipStream_t source = CreateStream();
   hipStream_t consumer = CreateStream();
   hipStream_t producer = CreateStream();
+  WaitLanePressure pressure;
+  ASSERT_NO_FATAL_FAILURE(PrepareWaitLanePressure(nullptr, &pressure));
   void* signal = AllocateSignal();
   void* result = Allocate(sizeof(uint32_t));
   ASSERT_NE(nullptr, source);
@@ -1199,6 +1258,7 @@ TEST_F(HipStreamValueApiTest, EventWaitHeadroomExhaustionIsTransient) {
   ASSERT_EQ(hipSuccess, api_.wait_value_32(source, signal, 1,
                                            hipStreamWaitValueEq, UINT32_MAX));
   ASSERT_EQ(hipSuccess, event_record(event, source));
+  ASSERT_NO_FATAL_FAILURE(SaturateWaitLanes(signal, 1, &pressure));
   ASSERT_EQ(hipErrorOutOfMemory, wait_event(consumer, event, 0));
 
   // The rejected consumer wait cannot strand the stable producer queue.
@@ -1206,6 +1266,7 @@ TEST_F(HipStreamValueApiTest, EventWaitHeadroomExhaustionIsTransient) {
                                             hipStreamWriteValueDefault));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(producer));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(source));
+  ASSERT_NO_FATAL_FAILURE(SynchronizeWaitLanes(pressure));
 
   // Once the source point has completed and its lane is retired, retrying the
   // event wait succeeds and preserves ordinary consumer ordering.
@@ -1226,6 +1287,8 @@ TEST_F(HipStreamValueApiTest, GraphReplayHeadroomExhaustionIsTransient) {
   hipStream_t source = CreateStream();
   hipStream_t consumer = CreateStream();
   hipStream_t producer = CreateStream();
+  WaitLanePressure pressure;
+  ASSERT_NO_FATAL_FAILURE(PrepareWaitLanePressure(nullptr, &pressure));
   void* signal = AllocateSignal();
   void* result = Allocate(sizeof(uint32_t));
   ASSERT_NE(nullptr, source);
@@ -1252,6 +1315,7 @@ TEST_F(HipStreamValueApiTest, GraphReplayHeadroomExhaustionIsTransient) {
   ASSERT_EQ(hipSuccess, api_.wait_value_32(source, signal, 1,
                                            hipStreamWaitValueEq, UINT32_MAX));
   ASSERT_EQ(hipSuccess, api_.graph_launch(executable, source));
+  ASSERT_NO_FATAL_FAILURE(SaturateWaitLanes(signal, 1, &pressure));
   ASSERT_EQ(hipErrorOutOfMemory, api_.graph_launch(executable, consumer));
 
   // A rejected cross-stream replay leaves the ordinary producer runnable.
@@ -1259,6 +1323,7 @@ TEST_F(HipStreamValueApiTest, GraphReplayHeadroomExhaustionIsTransient) {
                                             hipStreamWriteValueDefault));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(producer));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(source));
+  ASSERT_NO_FATAL_FAILURE(SynchronizeWaitLanes(pressure));
 
   // The failed replay was transactional. After the source lane retires, the
   // same replay and its implicit prior-launch dependency can be admitted.
@@ -1285,10 +1350,9 @@ TEST_F(HipStreamValueApiTest, SameStreamPendingWaitsShareAQueueLane) {
   // Queue more unresolved waits than the backend's dynamic queue identity
   // space. Ordered waits on one logical stream must remain on one sticky lane
   // instead of consuming a hardware queue for every call.
-  constexpr int kWaitCount = 300;
   hipError_t wait_result = hipSuccess;
-  int accepted_wait_count = 0;
-  for (; accepted_wait_count < kWaitCount; ++accepted_wait_count) {
+  size_t accepted_wait_count = 0;
+  for (; accepted_wait_count < kLogicalStreamScale; ++accepted_wait_count) {
     wait_result = api_.wait_value_32(wait_stream, signal, 1,
                                      hipStreamWaitValueEq, UINT32_MAX);
     if (wait_result != hipSuccess) {
@@ -1299,7 +1363,8 @@ TEST_F(HipStreamValueApiTest, SameStreamPendingWaitsShareAQueueLane) {
   __atomic_store_n(static_cast<uint32_t*>(signal), 1u, __ATOMIC_RELEASE);
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(wait_stream));
   EXPECT_EQ(hipSuccess, wait_result)
-      << "accepted " << accepted_wait_count << " of " << kWaitCount << " waits";
+      << "accepted " << accepted_wait_count << " of " << kLogicalStreamScale
+      << " waits";
 }
 
 TEST_F(HipStreamValueApiTest, CompletedWaitLanesRecycleAcrossLiveStreams) {
@@ -1318,8 +1383,7 @@ TEST_F(HipStreamValueApiTest, CompletedWaitLanesRecycleAcrossLiveStreams) {
   // Keep more logical streams alive than the hardware queue identity space.
   // Each satisfied wait completes before the next stream submits, so a
   // completion-aware implementation needs only one reusable wait lane.
-  constexpr int kStreamCount = 300;
-  for (int i = 0; i < kStreamCount; ++i) {
+  for (size_t i = 0; i < kLogicalStreamScale; ++i) {
     hipStream_t stream = i == 0 ? first_stream : CreateStream();
     ASSERT_NE(nullptr, stream);
     ASSERT_EQ(hipSuccess, api_.wait_value_32(stream, signal, ready_value,
