@@ -125,9 +125,12 @@ def _evaluate(rule: DescriptorRule, input_value: int | tuple[int, int]) -> int:
                 value = operands["s0"] & 0xFF
             elif descriptor_key == "extend.unsigned.i16":
                 value = operands["s0"] & 0xFFFF
+            elif descriptor_key == "move.fx2flt-scale":
+                value = operands["src"]
             elif descriptor_key == "convert.signed.i32.to.f32":
-                assert operands["m"] == 0
-                value = _float_bits(float(_s32(operands["s0"])))
+                value = _float_bits(
+                    math.ldexp(_s32(operands["s0"]), -_s32(operands["m"]))
+                )
             elif descriptor_key == "convert.round-nearest.f32.to.signed.i32":
                 scale = _s32(operands["m"])
                 value = round(math.ldexp(_bits_float(operands["s0"]), scale))
@@ -345,12 +348,14 @@ def _evaluate_packet_lane_descriptor(
             value = _s32(value)
         return value << operands["su"]
     if descriptor_key.startswith("narrow.2x.c-to-x."):
-        assert state["rounding"] == 0
+        assert state["rounding"] in (0, 2)
         assert state["saturation"] == 0
         assert state["srs-mode"] == 1
         value = operands["src"]
         if ".unsigned." in descriptor_key:
             value &= (1 << 64) - 1
+        if state["rounding"] == 2 and value < 0:
+            return -(-value >> operands["su"]) & 0xFFFFFFFF
         return (value >> operands["su"]) & 0xFFFFFFFF
     if descriptor_key.startswith(("widen.2x.w-to-b.", "widen.4x.w-to-c.")):
         if state["saturation"] == 1:

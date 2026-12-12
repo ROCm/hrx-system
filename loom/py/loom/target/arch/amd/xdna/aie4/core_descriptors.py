@@ -78,8 +78,8 @@ _HALVES = {
 
 AIE4_ADDRESS_INDEX_BITS = _CLASSES["eDJ"].layout.register_size_bits
 
-# Scalar arithmetic and control fields name overlapping subsets of the R
-# file. Address and loop values can still use the full bank.
+# Arithmetic and control fields name overlapping subsets of the R and S
+# files. Address and loop values can still use the full R bank.
 _SCALAR_BANKS = {
     "r": (32, _candidates("eR")),
     "rv8": (32, _candidates("mRv8")),
@@ -89,10 +89,13 @@ _SCALAR_BANKS = {
     "rdiv": (32, _candidates("mR31_divs")),
     "racq": (32, _candidates("mR_acq")),
     "rrel": (32, _candidates("mR_rel")),
+    "s": (32, _candidates("eS")),
+    "s2": (32, _candidates("mS2")),
 }
 
 _CONTROL_REGISTERS = {
     "rnd": "crRnd",
+    "ups": "crUPSMode",
     "srs": "crSRSMode",
     "sat": "crSat",
     "fpconv": "crFPConvSat",
@@ -107,7 +110,6 @@ _BANKS = {
     "za": (32768, ("za",)),
     "zb": (32768, ("zb",)),
     "dj": (AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
-    "s": (32, _candidates("eS")),
     **{bank: (32, (name,)) for bank, name in _CONTROL_REGISTERS.items()},
 }
 
@@ -268,6 +270,7 @@ _R_SOURCES = (Register("s0", "r"), Register("s1", "r"))
 _R_RESULT = (Register("d0", "r"),)
 _OPERATIONS = (
     Operation("mov.r.long", "MOVXM_lng_cg", (Register("dst", "r"),)),
+    Operation("mov.rs8.long", "MOVXM_lng_cg", (Register("dst", "rs8"),)),
     Operation(
         "mov.dj.r",
         "MOV_alu_mv_mv_mv_scl",
@@ -443,6 +446,41 @@ _OPERATIONS = (
         for bank in _CONTROL_REGISTERS
     ),
     Operation("mov.s", "MOV_alu_mv_mv_mv_cg_or", (Register("dst", "s"),)),
+    Operation("mov.s2", "MOV_alu_mv_mv_mv_cg_or", (Register("dst", "s2"),)),
+    Operation(
+        "mov.s2.r",
+        "MOV_alu_mv_mv_mv_scl",
+        (Register("dst", "s2"),),
+        (Register("src", "r"),),
+    ),
+    Operation(
+        "fx2flt",
+        "MOV_alu_mv_alu_fx2flt",
+        _R_RESULT,
+        (Register("s0", "r"), Register("s2", "s2")),
+    ),
+    *(
+        Operation(
+            f"vups.{factor}x.{sign}",
+            f"VUPS_{factor}x_mv_ups_{source}2c_upsSign{bit}",
+            (Register("dst", "y"),),
+            (Register("src", "x"), Register("base", "s"), Register("crUPSMode", "ups")),
+        )
+        for factor, source in ((2, "x"), (4, "w"))
+        for bit, sign in enumerate(("unsigned", "signed"))
+    ),
+    Operation(
+        "vadd.i32.r",
+        "VADD_vadd_int_Y_R",
+        (Register("dst", "y"),),
+        (Register("src0", "y"), Register("src1", "rs8"), Register("c", "rv8")),
+    ),
+    Operation(
+        "vsub.f32.r",
+        "VSUB_f_vsub_f32_Y_R",
+        (Register("dst", "y"),),
+        (Register("src0", "y"), Register("src1", "rs8"), Register("c", "rv8")),
+    ),
     Operation(
         "vsrs.2x",
         "VSRS_2x_mv_x_srs_y_srsSign1",
@@ -605,9 +643,9 @@ def _project(op: Operation):
         cells = []
         mask = field.value_mask
         for physical in names:
-            # Narrow transfers encode the low W subregister of X. Low owns
-            # the enclosing X, so no independent allocation aliases it.
-            if owner == 0 and op.access_bits in (128, 256):
+            # Narrow transfers and VUPS.4x encode the low W subregister.
+            # Low owns the enclosing X, preventing independent aliases.
+            if reg.bank == "x" and argument.type_name.startswith("OP_mW"):
                 physical = _REGISTERS[physical].subregisters[0]
             if argument.kind is MachineOperandKind.REGISTER_ADAPTER:
                 code = CORE_REGISTER_ENCODINGS.adapter_value(

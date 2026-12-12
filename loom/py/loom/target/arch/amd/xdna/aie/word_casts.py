@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Integer and address conversions within one XDNA scalar register."""
+"""Conversions of integer and address payloads in XDNA scalar registers."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -108,3 +108,93 @@ class WordCasts:
             yield self._predicate(index.index_cast, address)
             for target in (_I8, _I16, _I32):
                 yield _alias(index.index_cast, address, target)
+
+
+@dataclass(frozen=True)
+class WordToFloat:
+    """Converts integer words with the signed, scaled FX2FLT instruction."""
+
+    # Word extension, integer constants and bit masking.
+    words: WordCasts
+    # Selects -1 or 0 from the most significant bit.
+    arithmetic_shift: Descriptor
+    # Halves a word with the high bit set.
+    logical_shift: Descriptor
+    # Merges the low sticky bit after halving.
+    bit_or: Descriptor
+    # Writes a constant to the FX2FLT scale register.
+    constant_scale: Descriptor
+    # Copies a runtime exponent to the scale register.
+    move_scale: Descriptor
+    # Rounds a signed word times 2**(-scale) to binary32.
+    convert: Descriptor
+
+    def unsigned_word(
+        self, source: ValueRef, result: ValueRef
+    ) -> tuple[EmitDescriptorOp, ...]:
+        # When bit 31 is set, halve the word, jam the lost bit into the
+        # low end, and scale by two. The sticky bit distinguishes a
+        # midpoint from a value just above it. Otherwise both steps
+        # leave the word unchanged, including all small odd integers.
+        down, one, exponent, shifted, sticky, payload, scale = (
+            ValueRef.temporary(f"integer_{name}")
+            for name in (
+                "down",
+                "one",
+                "exponent",
+                "shifted",
+                "sticky",
+                "payload",
+                "scale",
+            )
+        )
+        return (
+            constant(self.words.move, down, -31),
+            constant(self.words.move, one, 1),
+            register_op(self.arithmetic_shift, exponent, source, down),
+            register_op(self.logical_shift, shifted, source, exponent),
+            register_op(self.words.bit_and, sticky, source, one),
+            register_op(self.bit_or, payload, shifted, sticky),
+            register_op(self.move_scale, scale, exponent),
+            register_op(self.convert, result, payload, scale),
+        )
+
+    def rules(self) -> Iterator[DescriptorRule]:
+        for op, sign, byte, half in (
+            (
+                conversion.scalar_sitofp,
+                "signed",
+                self.words.signed_byte,
+                self.words.signed_halfword,
+            ),
+            (
+                conversion.scalar_uitofp,
+                "unsigned",
+                self.words.unsigned_byte,
+                self.words.unsigned_halfword,
+            ),
+        ):
+            for bits, extend in ((8, byte), (16, half), (32, None)):
+                if bits == 32 and sign == "unsigned":
+                    emits = self.unsigned_word(_INPUT, _RESULT)
+                else:
+                    scale = ValueRef.temporary("integer_scale")
+                    word = _INPUT
+                    emits = ()
+                    if extend is not None:
+                        word = ValueRef.temporary("integer_extended")
+                        emits = (register_op(extend, word, _INPUT),)
+                    emits += (
+                        constant(self.constant_scale, scale, 0),
+                        register_op(self.convert, _RESULT, word, scale),
+                    )
+                yield DescriptorRule(
+                    source_op=op,
+                    descriptor=self.convert,
+                    guards=(
+                        Guard.value_type("input", Scalar(f"i{bits}")),
+                        Guard.value_type("result", Scalar("f32")),
+                    ),
+                    emit=emits,
+                    report_key=f"exact_{sign}_i{bits}_to_binary32",
+                )
