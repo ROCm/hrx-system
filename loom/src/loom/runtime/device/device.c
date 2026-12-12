@@ -134,11 +134,9 @@ static iree_status_t loom_runtime_device_initialize(
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "device needs dispatch and transfer queues");
   }
-  const iree_host_size_t dispatch_count =
-      options->dispatch_queue_count ? options->dispatch_queue_count : 1;
   IREE_RETURN_IF_ERROR(loom_runtime_execution_queues_create(
-      dispatch_family, transfer_family, dispatch_count, group->host_allocator,
-      &device->execution_queues));
+      dispatch_family, transfer_family, /*dispatch_count=*/1,
+      group->host_allocator, &device->execution_queues));
   device->dispatch =
       loom_runtime_execution_queues_dispatch_queue(device->execution_queues);
   device->transfer =

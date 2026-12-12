@@ -38,10 +38,6 @@ typedef struct loom_runtime_device_options_t {
   // Application-selected key, copied at creation. Empty is accepted only for
   // a singleton group, where the key is "device". Keys are visible ASCII.
   iree_string_view_t name;
-  // Exact number of dispatch queues retained for model execution bindings.
-  // Zero selects one. A value above the selected family's live limit fails
-  // device-group creation; it does not alter the HAL device URI or its limit.
-  uint32_t dispatch_queue_count;
   // Policy for device-owned completion waits, passed to HAL creation. NONE
   // disables optional active observation. The server selects ACTIVE by default.
   iree_async_wait_flags_t completion_wait_flags;

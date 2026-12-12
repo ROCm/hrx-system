@@ -138,7 +138,7 @@ consume the same physical RAM:
 ```json
 {
   "devices": {
-    "gpu": {"uri": "amdgpu://0", "dispatch_queue_count": 2},
+    "gpu": {"uri": "amdgpu://0"},
     "npu": {"uri": "xdna://0"}
   },
   "pools": {
@@ -169,9 +169,7 @@ different names, devices, or pools. `/v1/status` publishes the independent inven
 A URI is resolved by its linked HAL driver. The server neither chooses an
 implicit device nor falls back to a different backend.
 
-Each device entry contains `uri`. An optional positive `dispatch_queue_count`
-requests an exact fixed execution inventory for that device; omission selects
-one. Each pool requires a nonempty `devices` array.
+Each device entry contains `uri`. Each pool requires a nonempty `devices` array.
 The optional root `wait_mode` selects `active` (default) or `blocking` for all
 devices, as described under [completion latency and CPU use](#completion-latency-and-cpu-use).
 Optional pool fields `pool_backing`, `weight_slab_bytes`,
@@ -251,16 +249,11 @@ a specific device. `?feedback&asan&tsan` is also valid; explicit `feedback`
 adds general authored diagnostics to the sanitizer services. A backend that
 cannot provide a requested service rejects the URI during device creation.
 
-Models on one device share its fixed execution queue inventory, independently
-of their pools. Device construction retains the requested provisioned prefix
-and dynamically acquires only the remainder from that same dispatch family. If
-the exact inventory cannot be constructed, startup fails before publishing the
-device group. Each loaded model holds a queue assignment until its last
-execution reference retires. New assignments choose the fewest live model
-executions; removing and reloading a model reuses the existing inventory. No
-queue is created or destroyed on model binding or request submission. A
-single-queue device is the default, and models share it when several executions
-are live.
+Models on one device share one dispatch queue, independently of their pools.
+Device construction retains that queue before publishing the group, and model
+binding or request submission does not create another. Native queue expansion
+is runtime scheduling policy rather than machine configuration; the server does
+not expose a physical queue-count setting.
 
 AMDGPU devices provision one compute queue by default, so ordinary serving
 starts with one native compute queue:
@@ -271,25 +264,12 @@ loom-serve --device=amdgpu://0 \
 ```
 
 With this shortcut, both model documents select the same device and pool, and
-their executions share that queue. A single-device invocation can request a
-larger inventory explicitly:
-
-```sh
-loom-serve --device='amdgpu://0?maximum_queue_count=4' \
-  --dispatch_queue_count=2 --model=models/chat/model.json
-```
-
-The same count belongs inside each named device entry when using `--devices`;
-the single-device flag cannot be combined with that file. The URI's
-`maximum_queue_count` constrains only the selected AMD device's compute family.
-It is the admission ceiling, while `dispatch_queue_count` is Loom's exact demand
-within that ceiling. Neither setting fans out to CPU, XDNA, another AMD device,
-or the selected device's SDMA families. Additional queues can allow independent
-submissions to overlap, but do not reserve compute or memory bandwidth and
-provide no latency guarantee. Assignment counts live executions; request
-batching and residency pinning remain separate controls. Vulkan, task, and XDNA
-devices apply the same per-device request against their own queue-family
-contracts; task queues still use the application's shared CPU workers.
+their executions share that queue. The AMD device URI's
+`maximum_queue_count` remains a HAL admission ceiling for dynamic acquisition;
+it neither requests additional Loom queues nor changes CPU, XDNA, another AMD
+device, or SDMA families. Future service or model policies may request dedicated
+execution capacity through their own lifecycle, but machine configuration does
+not reserve speculative native queues.
 
 The model's native source must compile for that device. `task` uses native x86
 CPU execution. AMDGPU and Vulkan require the corresponding compiler target,

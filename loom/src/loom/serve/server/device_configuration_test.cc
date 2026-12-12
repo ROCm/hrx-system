@@ -50,8 +50,7 @@ TEST_F(DeviceConfigurationTest, OwnsIndependentDeviceAndPoolInventories) {
       "images":{"devices":["gpu"],"memory_bytes":"16gib"},
       "audio":{"devices":["npu"],"pool_backing":"fixed"}},
     "devices":{
-      "g\u0070u":{"uri":"amdgpu://0?maximum_queue_count=4",
-                   "dispatch_queue_count":2},
+      "g\u0070u":{"uri":"amdgpu://0?maximum_queue_count=4"},
       "npu":{"uri":"xdna://0"}}
   })";
   IREE_ASSERT_OK(Parse(json));
@@ -61,13 +60,11 @@ TEST_F(DeviceConfigurationTest, OwnsIndependentDeviceAndPoolInventories) {
   EXPECT_EQ(String(configuration_.options[0].name), "gpu");
   EXPECT_EQ(String(configuration_.options[0].uri),
             "amdgpu://0?maximum_queue_count=4");
-  EXPECT_EQ(configuration_.options[0].dispatch_queue_count, 2u);
   EXPECT_EQ(configuration_.options[0].driver, nullptr);
   EXPECT_EQ(configuration_.options[0].completion_wait_flags,
             IREE_ASYNC_WAIT_FLAG_ACTIVE);
   EXPECT_EQ(String(configuration_.options[1].name), "npu");
   EXPECT_EQ(String(configuration_.options[1].uri), "xdna://0");
-  EXPECT_EQ(configuration_.options[1].dispatch_queue_count, 0u);
   EXPECT_EQ(configuration_.options[1].driver, nullptr);
   EXPECT_EQ(configuration_.options[1].completion_wait_flags,
             IREE_ASYNC_WAIT_FLAG_ACTIVE);
@@ -102,7 +99,6 @@ TEST_F(DeviceConfigurationTest, UriConvenienceCreatesOneExplicitPool) {
   EXPECT_EQ(convenience.pool_count, 1u);
   EXPECT_EQ(String(convenience.options[0].name), "device");
   EXPECT_EQ(String(convenience.options[0].uri), "task");
-  EXPECT_EQ(convenience.options[0].dispatch_queue_count, 0u);
   EXPECT_EQ(convenience.options[0].completion_wait_flags,
             configuration_.options[0].completion_wait_flags);
   EXPECT_EQ(String(convenience.pools[0].binding.name), "pool");
@@ -297,28 +293,13 @@ TEST_F(DeviceConfigurationTest, RejectsMalformedPoolFieldsAndConsumerSets) {
 TEST_F(DeviceConfigurationTest,
        RejectsMalformedInventoriesBeforeOpeningDevices) {
   for (const char* devices :
-       {R"([])",
-        R"({})",
-        R"({"gpu":{}})",
-        R"({"gpu":[]})",
-        R"({"":{"uri":"task"}})",
-        R"({"bad key":{"uri":"task"}})",
+       {R"([])", R"({})", R"({"gpu":{}})", R"({"gpu":[]})",
+        R"({"":{"uri":"task"}})", R"({"bad key":{"uri":"task"}})",
         R"({"gpu":{"uri":"task"},"g\u0070u":{"uri":"task"}})",
-        R"({"gpu":{"uri":""}})",
-        R"({"gpu":{"uri":0}})",
+        R"({"gpu":{"uri":""}})", R"({"gpu":{"uri":0}})",
         R"({"gpu":{"uri":"task\u0000"}})",
         R"({"gpu":{"uri":"task","uri":"xdna"}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":0}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":-1}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":1.5}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":1e3}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":"2"}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":true}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":null}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":[]}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":{}}})",
-        R"({"gpu":{"uri":"task","dispatch_queue_count":1,
-                              "dispatch_queue_count":2}})",
+        R"({"gpu":{"uri":"task","dispatch_queue_count":2}})",
         R"({"gpu":{"uri":"task","memory_bytes":"64gib"}})"}) {
     const std::string json = std::string(R"({"devices":)") + devices +
                              R"(,"pools":{"pool":{"devices":["gpu"]}}})";
@@ -326,11 +307,6 @@ TEST_F(DeviceConfigurationTest,
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Parse(json));
     ExpectEmpty();
   }
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
-                        Parse(R"({"devices":{"gpu":{"uri":"task",
-                    "dispatch_queue_count":4294967296}},
-                 "pools":{"pool":{"devices":["gpu"]}}})"));
-  ExpectEmpty();
   for (const char* pools :
        {R"([])", R"({})", R"({"pool":0})", R"({"bad key":{"devices":["gpu"]}})",
         R"({"pool":{"devices":["gpu"]},"p\u006fol":{"devices":["gpu"]}})"}) {

@@ -32,8 +32,6 @@ typedef struct loom_serve_device_configuration_options_t {
   iree_string_view_list_t device_uris;
   // Optional completion policy override selected by --wait_mode.
   iree_string_view_t wait_mode;
-  // Optional exact dispatch queue count for the single selected device.
-  iree_string_view_t dispatch_queue_count;
   // Optional single-device storage mode selected by --pool_backing.
   iree_string_view_t pool_backing;
   // Optional single-device reusable parameter/workspace slab byte size.
@@ -53,9 +51,8 @@ typedef struct loom_serve_device_configuration_options_t {
 // Decodes command options without resolving or opening any device. Exactly one
 // named configuration path or explicit device URI is required. Named machine
 // configurations exclude all single-device options; wait_mode may override
-// either source. dispatch_queue_count applies only to that one explicit device.
-// Copies retained values and zeros output on error. The caller deinitializes
-// out_configuration on success.
+// either source. Copies retained values and zeros output on error. The caller
+// deinitializes out_configuration on success.
 iree_status_t loom_serve_device_configuration_initialize_from_options(
     const loom_serve_device_configuration_options_t* options,
     iree_allocator_t host_allocator,
