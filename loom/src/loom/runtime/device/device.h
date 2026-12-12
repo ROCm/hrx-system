@@ -52,11 +52,12 @@ typedef struct loom_runtime_device_options_t {
 } loom_runtime_device_options_t;
 
 // Creates every requested HAL device from its application-selected driver,
-// seals one group, then constructs each record's JIT cache and fixed execution
-// inventory from its selected dispatch/transfer families. The first queue in
-// each family serves preparation; model executions share the requested dispatch
-// count. Storage pools are constructed separately before models or observers
-// attach. Missing roles or unavailable requested queues fail creation.
+// seals one group, then constructs each record's JIT cache and execution queues
+// from its selected dispatch/transfer families. Every model execution shares
+// one dispatch queue. A distinct transfer family retains its provisioned queues
+// and balances model bindings across them. Storage pools are constructed
+// separately before models or observers attach. Missing roles or unavailable
+// required queues fail creation.
 // device_count must be nonzero and within the HAL topology limit; options are
 // borrowed only during creation.
 // This establishes runtime ownership, not compiler support or cross-device
