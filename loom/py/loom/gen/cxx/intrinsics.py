@@ -179,34 +179,21 @@ def generate_source(ops: Sequence[Op]) -> str:
                 "",
             ]
         )
-    lines.append("static const loom_cxx_scalar_binding_t bindings[] = {")
+    lines.append("const loom_cxx_scalar_binding_t loom_cxx_scalar_bindings[] = {")
     for op in ops:
         category = "INTEGER" if _variable_category(op) == INTEGER else "FLOAT"
         preserve_flag = next((case.value for attr in op.attrs for case in attr.enum_def.cases if case.keyword == "preserve"), 0)
         fixed_i32_mask = sum(1 << index for index, field in enumerate((*op.operands, *op.results)) if field.type_constraint == I32)
         fixed_i1_mask = sum(1 << index for index, field in enumerate((*op.operands, *op.results)) if field.type_constraint == I1)
         lines.append(
-            f'    {{"{op.name}", LOOM_CXX_SCALAR_CATEGORY_{category}, {len(op.operands)}, {len(op.results)}, {fixed_i32_mask}, {fixed_i1_mask}, {str(bool(op.attrs)).lower()}, {preserve_flag}, {op.name.replace(".", "_")}}},'
+            f"    {{LOOM_CXX_SCALAR_CATEGORY_{category}, {len(op.operands)}, {len(op.results)}, {fixed_i32_mask}, {fixed_i1_mask}, {str(bool(op.attrs)).lower()}, {preserve_flag}, {op.name.replace('.', '_')}}},"
         )
-    lines.extend(
-        [
-            "};",
-            "",
-            "const loom_cxx_scalar_binding_t* loom_cxx_scalar_binding_find(iree_string_view_t name) {",
-            "  iree_host_size_t first = 0, count = IREE_ARRAYSIZE(bindings);",
-            "  while (count) {",
-            "    iree_host_size_t step = count / 2, position = first + step;",
-            "    int order = iree_string_view_compare(name, iree_make_cstring_view(bindings[position].name));",
-            "    if (!order) return &bindings[position];",
-            "    if (order < 0) { count = step; }",
-            "    else { first = position + 1; count -= step + 1; }",
-            "  }",
-            "  return NULL;",
-            "}",
-            "",
-            "bool loom_cxx_fastmath_flag_parse(iree_string_view_t name, uint8_t* out_flag) {",
-        ]
-    )
+    lines.extend(["};", "", "const uint8_t loom_cxx_scalar_binding_indices[LOOM_OP_SCALAR_COUNT_] = {"])
+    if len(ops) > 255:
+        raise ValueError("scalar projection indices exceed uint8_t")
+    indices = {op.name: index for index, op in enumerate(ops, start=1)}
+    lines.extend(f"    {indices.get(op.name, 0)},  // {op.name}" for op in load_dialect_generation("scalar").ops)
+    lines.extend(["};", "", "bool loom_cxx_fastmath_flag_parse(iree_string_view_t name, uint8_t* out_flag) {"])
     lines.extend(f'  if (iree_string_view_equal(name, IREE_SV("{case.keyword}"))) {{ *out_flag = {case.value}; return true; }}' for case in FastMathFlags.cases)
     lines.extend(["  return false;", "}", ""])
     return "\n".join(lines)

@@ -28,7 +28,8 @@ enum class MathResultForm : uint8_t {
 // Source signature and result convention selected at declaration admission.
 struct MathOperation {
   template <size_t N>
-  constexpr MathOperation(const char (&name)[N], const char* scalar,
+  constexpr MathOperation(const char (&name)[N],
+                          loom_op_kind_t scalar = LOOM_OP_KIND_UNKNOWN,
                           MathResultForm result_form = MathResultForm::Scalar)
       : scalar(scalar),
         result_form(result_form),
@@ -39,8 +40,8 @@ struct MathOperation {
 
   constexpr std::string_view name() const { return {name_, name_length_}; }
 
-  // Canonical projection for a scalar return, or null for other contracts.
-  const char* scalar;
+  // Canonical projection for a scalar return, or LOOM_OP_KIND_UNKNOWN.
+  loom_op_kind_t scalar;
   // Placement of the results in the source language.
   MathResultForm result_form;
 
