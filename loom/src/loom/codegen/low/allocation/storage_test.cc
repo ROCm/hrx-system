@@ -598,7 +598,10 @@ TEST(LowAllocationStorageTest, ResolvesContiguousPhysicalCandidateRanges) {
   EXPECT_EQ(atomic_unit, 1u);
 }
 
-TEST(LowAllocationStorageTest, ResolvesCompletePhysicalCandidateRangeFamily) {
+class PhysicalCandidateRangeTest : public ::testing::TestWithParam<bool> {};
+
+TEST_P(PhysicalCandidateRangeTest,
+       ResolvesCompletePhysicalCandidateRangeFamily) {
   constexpr uint32_t kCandidateCount = 16;
   loom_low_physical_register_t physical_registers[kCandidateCount] = {};
   uint16_t candidate_ids[kCandidateCount] = {};
@@ -618,6 +621,14 @@ TEST(LowAllocationStorageTest, ResolvesCompletePhysicalCandidateRangeFamily) {
       .allocatable_count = kCandidateCount,
       .physical_atomic_unit_count = 1,
   };
+  const bool even_tuples = GetParam();
+  if (even_tuples) {
+    reg_class.flags |= LOOM_LOW_REG_CLASS_FLAG_EVEN_ALIGNED_TUPLES;
+  }
+  const auto admits = [even_tuples](uint32_t base, uint32_t width) {
+    return base + width <= kCandidateCount &&
+           (!even_tuples || width == 1 || base % 2 == 0);
+  };
   loom_low_descriptor_set_t descriptor_set = {
       .reg_classes = &reg_class,
       .reg_class_count = 1,
@@ -636,7 +647,7 @@ TEST(LowAllocationStorageTest, ResolvesCompletePhysicalCandidateRangeFamily) {
     for (uint32_t candidate_index = 0; candidate_index < kCandidateCount;
          ++candidate_index) {
       const uint32_t expected_base = allocation_ordinals[candidate_index];
-      const bool expected = expected_base + unit_count <= kCandidateCount;
+      const bool expected = admits(expected_base, unit_count);
       uint32_t location_base = UINT32_MAX;
       EXPECT_EQ(loom_low_allocation_storage_explicit_location_candidate(
                     &descriptor_set, /*descriptor_reg_class_id=*/0, unit_count,
@@ -655,7 +666,22 @@ TEST(LowAllocationStorageTest, ResolvesCompletePhysicalCandidateRangeFamily) {
          ++location_base) {
       SCOPED_TRACE(::testing::Message() << "unit_count=" << unit_count
                                         << " location_base=" << location_base);
-      const bool expected = location_base + unit_count <= kCandidateCount;
+      const bool expected = admits(location_base, unit_count);
+      const auto low_unit = Assignment(
+          /*reg_class=*/0, LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
+          location_base, /*location_count=*/1);
+      uint32_t corresponding_base = UINT32_MAX;
+      EXPECT_EQ(
+          loom_low_allocation_storage_find_corresponding_subrange_location(
+              &descriptor_set, /*candidate_reg_class_id=*/0,
+              LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER, unit_count,
+              /*candidate_unit_start=*/0, &low_unit,
+              /*reference_unit_start=*/0, /*unit_count=*/1,
+              &corresponding_base),
+          expected);
+      if (expected) {
+        EXPECT_EQ(corresponding_base, location_base);
+      }
       EXPECT_EQ(loom_low_allocation_storage_explicit_physical_location(
                     &descriptor_set, /*descriptor_reg_class_id=*/0,
                     location_base, unit_count,
@@ -680,6 +706,9 @@ TEST(LowAllocationStorageTest, ResolvesCompletePhysicalCandidateRangeFamily) {
     }
   }
 }
+
+INSTANTIATE_TEST_SUITE_P(Storage, PhysicalCandidateRangeTest,
+                         ::testing::Bool());
 
 TEST(LowAllocationStorageTest, FindsDirectPhysicalAliasesAcrossClasses) {
   const loom_low_descriptor_set_t* descriptor_set =
