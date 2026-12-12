@@ -60,6 +60,7 @@ HRX_HDRS = [
     "command_recording.h",
     "device.h",
     "device_group.h",
+    "event.h",
     "event_timestamp.h",
     "executable.h",
     "graph_analysis.h",

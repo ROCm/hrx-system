@@ -10,6 +10,7 @@
 #include "buffer_table.h"
 #include "command_recording.h"
 #include "device.h"
+#include "event.h"
 #include "graph_analysis.h"
 #include "graph_exec.h"
 #include "hrx_runtime.h"
@@ -205,24 +206,6 @@ typedef struct hrx_status_s {
   hrx_status_code_t code;
   char* message;
 } hrx_status_s;
-
-// Event: marks a point in a stream's timeline for cross-stream sync.
-typedef struct hrx_event_s {
-  // Public references to this event and its retained completion point.
-  iree_atomic_ref_count_t ref_count;
-  // Creation options, including whether queue timing is enabled.
-  hrx_event_flags_t flags;
-  // Retained recording stream semaphore, or NULL before the first record.
-  hrx_semaphore_t semaphore;
-  // Accepted value captured from |semaphore|; zero denotes no pending work.
-  uint64_t signal_value;
-  // Retained creation device, including when no record names a semaphore.
-  hrx_device_t device;
-  // Retained tick storage for the last accepted timed record, or NULL.
-  hrx_event_timestamp_slot_t* timestamp_slot;
-  // Clock identity borrowed from the recording device retained by |semaphore|.
-  const iree_hal_queue_family_t* timestamp_family;
-} hrx_event_s;
 
 //===----------------------------------------------------------------------===//
 // Graph internals

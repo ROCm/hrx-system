@@ -16,9 +16,8 @@
 #include "timeline_semaphore.h"
 #include "transfer.h"
 
-// One allocation backs the stream and its timeline. The semaphore is the
-// allocation base because retained event points may outlive the stream and
-// final semaphore release owns free().
+// One allocation backs the stream and its timeline wrapper. The semaphore is
+// the allocation base because final wrapper release owns free().
 typedef struct hrx_stream_storage_t {
   // Allocation base and independently retained stream timeline.
   hrx_semaphore_s semaphore;
@@ -311,8 +310,8 @@ void hrx_stream_release(hrx_stream_t stream) {
     hrx_device_report_failure(stream->queue->device, status);
     iree_status_free(stream->terminal_status);
     hrx_queue_release(stream->queue);
-    // The semaphore is the allocation base and may remain retained by event
-    // points after every stream-owned resource above has been destroyed.
+    // The semaphore wrapper is the allocation base; native event points retain
+    // the underlying HAL timeline independently.
     hrx_semaphore_release(stream->semaphore);
   }
 }
@@ -592,6 +591,110 @@ hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
 
   hrx_stream_submission_publish(stream, &submission);
   HRX_RETURN_AND_END_ZONE(z0, hrx_ok_status());
+}
+
+iree_status_t hrx_stream_wait_on_native(hrx_stream_t stream,
+                                        iree_hal_semaphore_t* semaphore,
+                                        uint64_t value,
+                                        bool requires_independent_lane) {
+  if (!stream || !semaphore) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "stream wait point is invalid");
+  }
+  if (value == 0) {
+    return iree_ok_status();
+  }
+  if (semaphore == stream->semaphore->hal_semaphore) {
+    if (value > stream->timepoint) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "stream cannot wait on a future point of its own timeline");
+    }
+    return iree_ok_status();
+  }
+
+  // Independent-lane provenance matters only while the producer point is
+  // incomplete. Timeline values are monotonic, so a completed snapshot cannot
+  // become pending again and needs no queue dependency or correctness lane.
+  if (requires_independent_lane) {
+    uint64_t current_value = 0;
+    IREE_RETURN_IF_ERROR(iree_hal_semaphore_query(semaphore, &current_value));
+    if (current_value >= value) {
+      return iree_ok_status();
+    }
+  }
+
+  hrx_stream_lane_t* lane = NULL;
+  bool attaches_lane = false;
+  iree_status_t status = iree_ok_status();
+  if (requires_independent_lane) {
+    status = hrx_stream_lane_lock_for_wait(stream, &lane, &attaches_lane);
+  }
+  if (iree_status_is_ok(status) &&
+      (stream->pending_cb || stream->pending_full_barrier)) {
+    status = lane && !attaches_lane
+                 ? hrx_stream_flush_pending_with_locked_lane(stream, lane)
+                 : hrx_status_to_iree(hrx_stream_flush(stream));
+  }
+  if (!iree_status_is_ok(status)) {
+    if (lane) {
+      if (attaches_lane) {
+        hrx_stream_lane_cancel_reservation_locked(lane);
+      } else {
+        hrx_stream_lane_unlock(lane);
+      }
+    }
+    return status;
+  }
+
+  hrx_stream_submission_t submission;
+  status = lane ? hrx_stream_submission_prepare_with_locked_lane(
+                      stream, lane, attaches_lane, &submission)
+                : hrx_stream_submission_prepare(stream, &submission);
+  if (!iree_status_is_ok(status)) {
+    if (lane) {
+      if (attaches_lane) {
+        hrx_stream_lane_cancel_reservation_locked(lane);
+      } else {
+        hrx_stream_lane_unlock(lane);
+      }
+    }
+    return status;
+  }
+
+  iree_hal_semaphore_t* wait_semaphores[2] = {semaphore, submission.timeline};
+  uint64_t wait_values[2] = {value, submission.predecessor_value};
+  iree_host_size_t wait_count = 1;
+  if (submission.predecessor_value > 0) {
+    wait_count = 2;
+  }
+  const iree_hal_semaphore_list_t waits = {
+      .count = wait_count,
+      .semaphores = wait_semaphores,
+      .payload_values = wait_values,
+  };
+  const iree_hal_semaphore_list_t signals =
+      hrx_stream_submission_signals(&submission);
+  status = iree_hal_queue_barrier(submission.queue, waits, signals,
+                                  /*barriers=*/NULL,
+                                  IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
+  if (!iree_status_is_ok(status)) {
+    hrx_stream_submission_reject(stream, &submission);
+    return status;
+  }
+
+  if (submission.lane && requires_independent_lane) {
+    hrx_stream_submission_publish_keep_lane_locked(stream, &submission);
+    status = iree_hal_queue_flush(submission.queue);
+    if (iree_status_is_ok(status)) {
+      hrx_stream_lane_unlock(submission.lane);
+    } else {
+      hrx_stream_submission_fail_after_publish(stream, &submission, status);
+    }
+  } else {
+    hrx_stream_submission_publish(stream, &submission);
+  }
+  return status;
 }
 
 //===----------------------------------------------------------------------===//
