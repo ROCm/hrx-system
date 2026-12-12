@@ -118,9 +118,11 @@ static iree_status_t loom_power_first_root(
   }
   if (inverse && !root_flags) {
     // A finite nonzero square root and its reciprocal are both normal.
-    return loom_power_reciprocal(builder, *out_root, type,
-                                 flags | LOOM_SCALAR_FASTMATHFLAGS_ARCP,
-                                 location, out_root);
+    if (flags & LOOM_SCALAR_FASTMATHFLAGS_AFN) {
+      flags |= LOOM_SCALAR_FASTMATHFLAGS_ARCP;
+    }
+    return loom_power_reciprocal(builder, *out_root, type, flags, location,
+                                 out_root);
   }
   return iree_ok_status();
 }
@@ -167,9 +169,10 @@ iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
   const int squares = 31 - iree_math_count_leading_zeros_u32(magnitude | 1u);
   const int products =
       magnitude ? squares + iree_math_count_ones_u32(magnitude) - 1 : 0;
+  const bool approximate = op->instance_flags & LOOM_SCALAR_FASTMATHFLAGS_AFN;
   if (numerator != integer || products > max_products ||
-      (!(op->instance_flags & LOOM_SCALAR_FASTMATHFLAGS_AFN) &&
-       (root_count ? exponent != 0.5 : (integer < -1 || integer > 2)))) {
+      (!approximate &&
+       (root_count ? magnitude != 1 : (integer < -1 || integer > 2)))) {
     return iree_ok_status();
   }
   loom_builder_t* builder = &rewriter->builder;
@@ -180,20 +183,23 @@ iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
   // reuse x rather than squaring the rounded square root back to x.
   loom_value_id_t squares_of_root[2];
   if (root_count) {
+    // For x^(-1/4), invert the first root while both operands are normal.
+    // The last square root attenuates the division's rounding error.
+    const bool inverse_first_root =
+        exponent < 0.0 && (root_count == 1 || !approximate);
     IREE_RETURN_IF_ERROR(loom_power_first_root(
-        builder, base, type, base_facts, op->instance_flags,
-        exponent < 0.0 && root_count == 1, op->location, &squares_of_root[0],
-        &factor));
+        builder, base, type, base_facts, op->instance_flags, inverse_first_root,
+        op->location, &squares_of_root[0], &factor));
     if (root_count == 2) {
       squares_of_root[1] = factor;
       loom_op_t* fourth_root = NULL;
       const loom_op_kind_t root =
-          exponent < 0.0
+          exponent < 0.0 && !inverse_first_root
               ? (vector ? LOOM_OP_VECTOR_RSQRTF : LOOM_OP_SCALAR_RSQRTF)
               : (vector ? LOOM_OP_VECTOR_SQRTF : LOOM_OP_SCALAR_SQRTF);
       IREE_RETURN_IF_ERROR(loom_builder_build_unary_op(
-          builder, root, LOOM_SCALAR_FASTMATHFLAGS_AFN, factor, type,
-          op->location, &fourth_root));
+          builder, root, op->instance_flags & LOOM_SCALAR_FASTMATHFLAGS_AFN,
+          factor, type, op->location, &fourth_root));
       factor = loom_op_results(fourth_root)[0];
     }
   }

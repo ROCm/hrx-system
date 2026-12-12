@@ -336,6 +336,57 @@ func.def @fixed_root_input(%i: index) -> (f32) {
   func.return %base : f32
 }
 
+// Each positive input has an exact fourth root. The independent oracle
+// constructs the other three values using that root and exact arithmetic.
+func.def @unit_root_observations(%ordinal: index, %base: f32, %output: buffer) {
+  %half = scalar.constant 0.5 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %negative_half = scalar.constant -0.5 : f32
+  %negative_quarter = scalar.constant -0.25 : f32
+  %sqrt = scalar.powf %base, %half : f32
+  %fourth = scalar.powf %base, %quarter : f32
+  %inverse_sqrt = scalar.powf %base, %negative_half : f32
+  %inverse_fourth = scalar.powf %base, %negative_quarter : f32
+  %values = vector.from_elements %sqrt, %fourth, %inverse_sqrt, %inverse_fourth : vector<4xf32>
+  %origin = index.constant 0 : offset
+  %destination = buffer.view %output[%origin] : buffer -> view<4xf32>
+  vector.store %values, %destination[0] : vector<4xf32>, view<4xf32>
+  func.return
+}
+
+func.def @unit_root_oracle(%ordinal: index, %base: f32, %output: buffer) {
+  %roots = vector.constantf [inf, nan, nan, 0.0, 0.0, 7.2759576141834259e-12, 0.5, 2.0, inf, nan] : vector<10xf32>
+  %fourth = vector.extract %roots[%ordinal] : vector<10xf32> -> f32
+  %sqrt = scalar.mulf %fourth, %fourth : f32
+  %unit = scalar.constant 1.0 : f32
+  %inverse_sqrt = scalar.divf %unit, %sqrt : f32
+  %inverse_fourth = scalar.divf %unit, %fourth : f32
+  %values = vector.from_elements %sqrt, %fourth, %inverse_sqrt, %inverse_fourth : vector<4xf32>
+  %origin = index.constant 0 : offset
+  %destination = buffer.view %output[%origin] : buffer -> view<4xf32>
+  vector.store %values, %destination[0] : vector<4xf32>, view<4xf32>
+  func.return
+}
+
+check.scenario @unit_root_powers {
+  check.trial[10](%trial: index, %entropy: check.entropy) {
+    %base = check.generate<@fixed_root_input>(%trial) : (index) -> (f32)
+    %output = check.generate.fill value(-1.0) : tensor<4xf32>
+    check.compare<@unit_root_observations, @unit_root_oracle>(%trial, %base, %output) : (index, f32, tensor<4xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(same) : tensor<4xf32>, tensor<4xf32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %zero_ordinal = check.literal value(3) : index
+    %negative_zero = check.literal value(-0.0) : f32
+    %output = check.generate.fill value(-1.0) : tensor<4xf32>
+    check.compare<@unit_root_observations, @unit_root_oracle>(%zero_ordinal, %negative_zero, %output) : (index, f32, tensor<4xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4xf32>
+    }
+  }
+  check.return
+}
+
 // The ordinary binary64 power implementation rounds once before narrowing.
 func.def @fixed_root_oracle(%x: f32) -> (f32, f32, f32, f32) {
   %wide = scalar.extf %x : f32 to f64

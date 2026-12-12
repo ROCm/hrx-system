@@ -17,8 +17,8 @@ extern "C" {
 iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
                                     loom_value_id_t* out_value);
 
-// Rewrites scalar and lanewise powers with exact unit identities or a common
-// small integer or dyadic exponent. Multiple roundings require AFN permission.
+// Rewrites scalar and lanewise powers with unit identities, small roots,
+// or a short product chain permitted by the source math flags.
 iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 
 #ifdef __cplusplus
