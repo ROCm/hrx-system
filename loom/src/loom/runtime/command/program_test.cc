@@ -156,7 +156,8 @@ static std::vector<uint8_t> BuildValidProgram() {
   IREE_CHECK_OK(loom_cmd_program_format_calculate_layout(
       kLaunchBindingCount, kBufferRefCount, kEntrySchemaCount,
       kEntrySchemaKindCount, kArgumentDataLength, kCommandCount,
-      kParameterRootCount, kParameterCount, kParameterKeyLength, &layout));
+      kParameterRootCount, kParameterCount, kParameterKeyLength,
+      /*issue_argument_count=*/0, &layout));
   std::vector<uint8_t> data(layout.total_length, 0);
 
   memcpy(data.data() + LOOM_CMD_PROGRAM_HEADER_MAGIC_OFFSET,

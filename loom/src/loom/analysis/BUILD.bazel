@@ -858,18 +858,31 @@ loom_cc_test(
 )
 
 loom_cc_library(
-    name = "kernel_launch_config",
-    srcs = ["kernel_launch_config.c"],
-    hdrs = ["kernel_launch_config.h"],
+    name = "host_scalar_function",
+    srcs = ["host_scalar_function.c"],
+    hdrs = ["host_scalar_function.h"],
     deps = [
-        ":symbol_value_constraints",
+        "//loom/src/loom/decision:predicate",
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:facts",
         "//loom/src/loom/ops/func",
         "//loom/src/loom/pass:value_facts",
-        "//loom/src/loom/target:types",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
+    name = "kernel_launch_config",
+    srcs = ["kernel_launch_config.c"],
+    hdrs = ["kernel_launch_config.h"],
+    deps = [
+        ":host_scalar_function",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/func",
+        "//loom/src/loom/pass:value_facts",
+        "//loom/src/loom/target:types",
+        "//runtime/src/iree/base",
     ],
 )
 

@@ -30,6 +30,7 @@
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/target/arch/cmd/lower/issue_program.h"
 #include "loom/target/arch/cmd/lower/launch_count_values.h"
 #include "loom/target/function_contract.h"
 #include "loom/util/dominance.h"
@@ -1639,9 +1640,32 @@ static iree_status_t loom_cmd_launch_count_flush_cluster(
   return status;
 }
 
+// Returns true when every non-exact count of |dispatch| is an issue value.
+static iree_status_t loom_cmd_launch_count_is_issue_dispatch(
+    loom_cmd_issue_analysis_t* analysis, const loom_op_t* dispatch,
+    bool* out_is_issue_dispatch) {
+  *out_is_issue_dispatch = false;
+  const loom_value_slice_t counts =
+      loom_kernel_dispatch_workgroup_counts(dispatch);
+  for (uint16_t i = 0; i < counts.count; ++i) {
+    if (loom_value_facts_is_exact(
+            loom_value_fact_table_lookup(analysis->facts, counts.values[i]))) {
+      continue;
+    }
+    bool is_issue_value = false;
+    IREE_RETURN_IF_ERROR(loom_cmd_issue_analysis_is_issue_value(
+        analysis, counts.values[i], &is_issue_value));
+    if (!is_issue_value) {
+      return iree_ok_status();
+    }
+  }
+  *out_is_issue_dispatch = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_cmd_launch_count_plan_root(
     loom_module_t* module, loom_op_t* root_op,
-    const loom_value_fact_table_t* facts,
+    const loom_value_fact_table_t* facts, bool issue_scalars,
     loom_symbol_fact_table_t* symbol_facts,
     iree_diagnostic_emitter_t diagnostic_emitter,
     iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* scratch_arena,
@@ -1662,6 +1686,9 @@ static iree_status_t loom_cmd_launch_count_plan_root(
         loom_func_like_body(root.function), &dispatches);
   }
 
+  loom_cmd_issue_analysis_t issue_analysis;
+  loom_cmd_issue_analysis_initialize(module, root.function, facts,
+                                     &analysis_arena, &issue_analysis);
   bool root_prepared = false;
   loom_dominance_info_t dominance = {0};
   bool cluster_active = false;
@@ -1675,6 +1702,16 @@ static iree_status_t loom_cmd_launch_count_plan_root(
         module, dispatch, facts, diagnostic_emitter, out_valid, &residual);
     if (!iree_status_is_ok(status) || !*out_valid) {
       break;
+    }
+    if (residual && issue_scalars) {
+      bool is_issue_dispatch = false;
+      status = loom_cmd_launch_count_is_issue_dispatch(
+          &issue_analysis, dispatch, &is_issue_dispatch);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      // Host evaluation supplies this tuple before issue; no device producer.
+      residual = !is_issue_dispatch;
     }
 
     if (!residual) {
@@ -1799,7 +1836,7 @@ static iree_status_t loom_cmd_launch_count_plan_root(
 iree_status_t loom_cmd_launch_count_realize(
     loom_module_t* module, loom_op_t* const* root_ops,
     iree_host_size_t root_count, const loom_value_fact_table_t* facts,
-    iree_diagnostic_emitter_t diagnostic_emitter,
+    bool issue_scalars, iree_diagnostic_emitter_t diagnostic_emitter,
     iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* scratch_arena,
     bool* out_valid, loom_cmd_launch_count_realization_t* out_realization) {
   IREE_ASSERT_ARGUMENT(module);
@@ -1842,8 +1879,9 @@ iree_status_t loom_cmd_launch_count_realize(
     const iree_arena_checkpoint_t checkpoint =
         iree_arena_checkpoint_save(scratch_arena);
     status = loom_cmd_launch_count_plan_root(
-        module, root_ops[i], facts, &symbol_facts, diagnostic_emitter,
-        block_pool, scratch_arena, &plan_arena, &plan_tail, &valid);
+        module, root_ops[i], facts, issue_scalars, &symbol_facts,
+        diagnostic_emitter, block_pool, scratch_arena, &plan_arena, &plan_tail,
+        &valid);
     iree_arena_checkpoint_restore(&checkpoint);
   }
 

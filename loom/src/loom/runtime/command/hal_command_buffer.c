@@ -457,6 +457,13 @@ iree_status_t loom_cmd_program_hal_command_buffer_create(
         IREE_STATUS_INVALID_ARGUMENT,
         "command resource counts do not match requirements");
   }
+  if (program->issue_arguments.count != 0) {
+    // Reusable command buffers capture argument payloads when recorded, so
+    // issue-time scalar arguments need an issuer that patches each dispatch.
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "HAL command buffers do not yet supply issue-time scalar arguments");
+  }
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, entry_count);
   loom_cmd_program_hal_layout_t* layouts = NULL;

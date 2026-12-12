@@ -17,6 +17,7 @@ loom_check_test_suite(
     srcs = [
         "bytecode.loom-test",
         "diagnostics.loom-test",
+        "issue_scalars.loom-test",
         "launch_count_observations.loom-test",
         "launch_counts.loom-test",
         "low.loom-test",

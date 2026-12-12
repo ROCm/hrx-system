@@ -1,0 +1,79 @@
+// Issue scalars leave a bounded command argument open until issue. Launch
+// counts derived only from it come from the root's host issue function: each
+// dispatch reads its workgroup counts from the host launch-count binding.
+// RUN: emit command-program @live issue-scalars
+
+test.target<device> @device
+
+kernel.def target(@device) @row(%rows: index) {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @live(%rows: index) launch() where [range(%rows, 1, 2147483647)] {
+  kernel.launch @row[%rows]() : [index]()
+  command.return
+}
+
+// ----
+low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 1, executable_count = 1, fixed_buffer_count = 0, rebindable_binding_count = 1}) @live() asm {
+  %10 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
+  %11 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
+  %12 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %13 = cmd.constant.u64 0
+  %14 = cmd.constant.u64 12
+  %15 = cmd.buffer.ref.binding %10, %13, %14
+  cmd.dispatch.indirect.static<%11, %12>[%15]()
+  return
+}
+
+// ====
+
+// One root selects between two kernels by masking a grid to zero. Both
+// dispatches remain; the host function zeroes the grid of the one not taken.
+// RUN: emit command-program @masked issue-scalars
+
+test.target<device> @device
+
+kernel.def target(@device) @rows(%m: index) {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%m, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch() {
+  kernel.return
+}
+
+kernel.def target(@device) @matrix(%m: index) {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%m, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @masked(%m: index) launch() where [range(%m, 1, 2147483647)] {
+  %masked_grid = index.constant 0 : index
+  %matrix_threshold = index.constant 16 : index
+  %below = index.cmp ult, %m, %matrix_threshold : index
+  %x = scf.select %below, %m, %masked_grid : index
+  %y = scf.select %below, %masked_grid, %m : index
+  kernel.launch @rows[%x]() : [index]()
+  kernel.launch @matrix[%y]() : [index]()
+  command.return
+}
+
+// ----
+low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 2, executable_count = 2, fixed_buffer_count = 0, rebindable_binding_count = 1}) @masked() asm {
+  %24 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
+  %25 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
+  %26 = resource<command_input> {index = 1, source_type = index} : reg<cmd.executable>
+  %27 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %28 = resource<command_input> {index = 1, source_type = index} : reg<cmd.entry>
+  %29 = cmd.constant.u64 0
+  %30 = cmd.constant.u64 12
+  %31 = cmd.buffer.ref.binding %24, %29, %30
+  cmd.dispatch.indirect.static<%25, %27>[%31]()
+  %32 = cmd.buffer.ref.binding %24, %30, %30
+  cmd.dispatch.indirect.static.barrier<%26, %28>[%32]()
+  return
+}

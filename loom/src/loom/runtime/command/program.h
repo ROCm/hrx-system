@@ -286,6 +286,22 @@ typedef struct loom_cmd_program_parameter_t {
   uint64_t minimum_alignment;
 } loom_cmd_program_parameter_t;
 
+// One scalar kernel argument whose value is supplied at issue time.
+//
+// The argument payload holds a zero placeholder at |argument_offset|. Before
+// recording the dispatch that owns it, an issuer evaluates the command's host
+// issue function and stores issue value |value_ordinal| there in the width of
+// |kind|. Records are in ascending |argument_offset| order, and value ordinals
+// are numbered from zero in the order records first use them.
+typedef struct loom_cmd_program_issue_argument_t {
+  // Byte offset of the placeholder within the tagless argument payloads.
+  uint32_t argument_offset;
+  // Scalar argument kind of the placeholder; never BUFFER.
+  loom_cmd_program_argument_kind_t kind;
+  // Dense ordinal of the value in the host issue function's argument results.
+  uint32_t value_ordinal;
+} loom_cmd_program_issue_argument_t;
+
 // Borrowed table within a parsed command-program artifact.
 typedef struct loom_cmd_program_table_t {
   // First byte of the canonical fixed-size records.
@@ -321,6 +337,10 @@ typedef struct loom_cmd_program_t {
   loom_cmd_program_table_t parameters;
   // Concatenated parameter-key bytes referenced by |parameters|.
   iree_const_byte_span_t parameter_keys;
+  // Scalar kernel arguments supplied at issue time.
+  loom_cmd_program_table_t issue_arguments;
+  // Number of distinct issue values referenced by |issue_arguments|.
+  uint32_t issue_value_count;
 } loom_cmd_program_t;
 
 // Half-open range within the canonical command table.
@@ -407,6 +427,10 @@ loom_cmd_program_parameter_root_t loom_cmd_program_parameter_root_at(
 
 // Returns one validated concrete parameter requirement.
 loom_cmd_program_parameter_t loom_cmd_program_parameter_at(
+    const loom_cmd_program_t* program, uint32_t index);
+
+// Returns one validated issue-argument placeholder.
+loom_cmd_program_issue_argument_t loom_cmd_program_issue_argument_at(
     const loom_cmd_program_t* program, uint32_t index);
 
 #ifdef __cplusplus

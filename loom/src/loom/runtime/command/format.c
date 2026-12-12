@@ -13,10 +13,12 @@ iree_status_t loom_cmd_program_format_calculate_layout(
     uint32_t entry_schema_count, uint32_t entry_schema_kind_count,
     uint32_t argument_data_length, uint32_t command_count,
     uint32_t parameter_root_count, uint32_t parameter_count,
-    uint32_t parameter_key_length,
+    uint32_t parameter_key_length, uint32_t issue_argument_count,
     loom_cmd_program_format_layout_t* out_layout) {
   IREE_ASSERT_ARGUMENT(out_layout);
-  uint64_t offset = LOOM_CMD_PROGRAM_HEADER_SIZE;
+  uint64_t offset = issue_argument_count != 0
+                        ? LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_HEADER_SIZE
+                        : LOOM_CMD_PROGRAM_HEADER_SIZE;
   const uint64_t launch_binding_offset = offset;
   uint64_t table_length = 0;
   if (!iree_checked_mul_u64(launch_binding_count,
@@ -74,10 +76,18 @@ iree_status_t loom_cmd_program_format_calculate_layout(
                             "command parameter table is too large");
   }
   const uint64_t parameter_key_offset = offset;
-  if (!iree_checked_add_u64(offset, parameter_key_length, &offset) ||
-      offset > UINT32_MAX) {
+  if (!iree_checked_add_u64(offset, parameter_key_length, &offset)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "command parameter keys are too large");
+  }
+  const uint64_t issue_argument_offset = offset;
+  if (!iree_checked_mul_u64(issue_argument_count,
+                            LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_SIZE,
+                            &table_length) ||
+      !iree_checked_add_u64(offset, table_length, &offset) ||
+      offset > UINT32_MAX) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "command issue-argument table is too large");
   }
   *out_layout = (loom_cmd_program_format_layout_t){
       .launch_binding_offset = (uint32_t)launch_binding_offset,
@@ -89,6 +99,7 @@ iree_status_t loom_cmd_program_format_calculate_layout(
       .parameter_root_offset = (uint32_t)parameter_root_offset,
       .parameter_offset = (uint32_t)parameter_offset,
       .parameter_key_offset = (uint32_t)parameter_key_offset,
+      .issue_argument_offset = (uint32_t)issue_argument_offset,
       .total_length = (uint32_t)offset,
   };
   return iree_ok_status();

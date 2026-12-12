@@ -8,6 +8,10 @@
 //
 // The fixed header is followed by the tables in
 // loom_cmd_program_format_layout_t order with no inter-table padding.
+//
+// Version 2 programs have a 152-byte header. Version 3 appends the
+// issue-argument header extension and table; writers emit it only for programs
+// with issue-time scalar arguments, so every other program stays version 2.
 // Multi-byte fields may therefore be unaligned and must be accessed with the
 // IREE unaligned little-endian helpers. All offsets and the total artifact
 // length are 32-bit byte counts.
@@ -27,6 +31,7 @@ extern "C" {
 enum {
   LOOM_CMD_PROGRAM_FORMAT_MAGIC_LENGTH = 8,
   LOOM_CMD_PROGRAM_FORMAT_VERSION = 2,
+  LOOM_CMD_PROGRAM_FORMAT_VERSION_ISSUE_ARGUMENTS = 3,
 
   LOOM_CMD_PROGRAM_HEADER_MAGIC_OFFSET = 0,
   LOOM_CMD_PROGRAM_HEADER_VERSION_OFFSET = 8,
@@ -63,6 +68,9 @@ enum {
   LOOM_CMD_PROGRAM_HEADER_LAUNCH_BINDING_COUNT_OFFSET = 144,
   LOOM_CMD_PROGRAM_HEADER_LAUNCH_BINDING_TABLE_OFFSET = 148,
   LOOM_CMD_PROGRAM_HEADER_SIZE = 152,
+  LOOM_CMD_PROGRAM_HEADER_ISSUE_ARGUMENT_COUNT_OFFSET = 152,
+  LOOM_CMD_PROGRAM_HEADER_ISSUE_ARGUMENT_TABLE_OFFSET = 156,
+  LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_HEADER_SIZE = 160,
 
   LOOM_CMD_PROGRAM_LAUNCH_BINDING_ROLE_OFFSET = 0,
   LOOM_CMD_PROGRAM_LAUNCH_BINDING_ROOT_INDEX_OFFSET = 4,
@@ -104,6 +112,10 @@ enum {
   LOOM_CMD_PROGRAM_PARAMETER_BYTE_LENGTH_OFFSET = 24,
   LOOM_CMD_PROGRAM_PARAMETER_MINIMUM_ALIGNMENT_OFFSET = 32,
   LOOM_CMD_PROGRAM_PARAMETER_SIZE = 40,
+  LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_ARGUMENT_OFFSET_OFFSET = 0,
+  LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_KIND_OFFSET = 4,
+  LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_VALUE_ORDINAL_OFFSET = 8,
+  LOOM_CMD_PROGRAM_ISSUE_ARGUMENT_SIZE = 12,
 };
 
 // Canonical byte offsets derived from artifact table counts.
@@ -126,17 +138,20 @@ typedef struct loom_cmd_program_format_layout_t {
   uint32_t parameter_offset;
   // First byte of concatenated parameter-key storage.
   uint32_t parameter_key_offset;
+  // First byte of the issue-argument table.
+  uint32_t issue_argument_offset;
   // Total canonical artifact byte length.
   uint32_t total_length;
 } loom_cmd_program_format_layout_t;
 
-// Calculates the canonical table layout for one program artifact.
+// Calculates the canonical table layout for one program artifact. A nonzero
+// |issue_argument_count| selects the version 3 header.
 iree_status_t loom_cmd_program_format_calculate_layout(
     uint32_t launch_binding_count, uint32_t buffer_ref_count,
     uint32_t entry_schema_count, uint32_t entry_schema_kind_count,
     uint32_t argument_data_length, uint32_t command_count,
     uint32_t parameter_root_count, uint32_t parameter_count,
-    uint32_t parameter_key_length,
+    uint32_t parameter_key_length, uint32_t issue_argument_count,
     loom_cmd_program_format_layout_t* out_layout);
 
 #ifdef __cplusplus

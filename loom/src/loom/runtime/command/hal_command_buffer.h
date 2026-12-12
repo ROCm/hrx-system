@@ -48,6 +48,8 @@ typedef struct loom_cmd_program_hal_entry_t {
 // actions.
 // Timestamp commands return UNIMPLEMENTED until clock capture is supported by
 // this materializer; they are never discarded or replaced by host samples.
+// Programs with issue-time scalar arguments return UNIMPLEMENTED: recorded
+// payloads would need patching per issue.
 iree_status_t loom_cmd_program_hal_command_buffer_create(
     const iree_hal_queue_family_t* queue_family,
     iree_hal_command_buffer_mode_t mode, const loom_cmd_program_t* program,
