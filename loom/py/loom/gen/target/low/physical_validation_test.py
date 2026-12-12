@@ -135,6 +135,40 @@ def test_physical_descriptor_set_accepts_same_register_ordinal_tuple(spillable: 
     validation.validate_physical_descriptor_set(_descriptor_set(descriptor, register_classes=register_classes))
 
 
+@pytest.mark.parametrize(
+    ("even_pairs", "fixed_registers", "fits"),
+    [
+        (True, ("r0", "r1"), True),  # The pair can occupy r2 and r3.
+        (False, ("r0", "r3"), True),  # Only the odd-based middle pair fits.
+        (True, ("r0", "r3"), False),
+        (False, ("r1", "r3"), False),  # The free registers are disjoint.
+    ],
+)
+def test_explicit_contiguous_pair_shares_storage_with_scalar_reads(even_pairs, fixed_registers, fits) -> None:
+    names = ("r0", "r1", "r2", "r3")
+    explicit = (RegClassFlag.PHYSICAL, RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS)
+    pair_flags = (*explicit, RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES)
+    if even_pairs:
+        pair_flags += (RegClassFlag.EVEN_ALIGNED_TUPLES,)
+    classes = (
+        RegClass("pair", 32, SpillSlotSpace.PRIVATE, flags=pair_flags, physical_registers=names),
+        *(RegClass(name, 32, SpillSlotSpace.PRIVATE, flags=explicit, physical_registers=(name,)) for name in fixed_registers),
+    )
+    sources = (
+        _physical_operand("pair", OperandRole.OPERAND, "pair", unit_count=2),
+        *(_physical_operand(name, OperandRole.OPERAND, name) for name in fixed_registers),
+    )
+    spec = replace(
+        _descriptor_set(_descriptor("test.pair.and.scalar.reads", sources), register_classes=classes),
+        physical_registers=tuple(PhysicalRegister(name, (i,)) for i, name in enumerate(names)),
+    )
+    if fits:
+        validation.validate_physical_descriptor_set(spec)
+    else:
+        with pytest.raises(ValueError, match="do not admit a legal pre/post placement"):
+            validation.validate_physical_descriptor_set(spec)
+
+
 def test_register_class_rejects_contiguous_candidates_without_explicit_storage() -> None:
     register_class = RegClass(
         "test.invalid_range",
