@@ -1254,9 +1254,10 @@ iree_status_t iree_hal_amd_gpu_executable_validate_cooperative_dispatch(
     const iree_hal_amd_gpu_dispatch_geometry_t* geometry,
     iree_hal_dispatch_flags_t flags) {
   if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
-    return iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "cooperative indirect grids require device-time residency admission");
+    // The compiler or model configuration admits a trusted upper bound before
+    // submission. Device-authored geometry is not read back or revalidated on
+    // the execution path.
+    return iree_ok_status();
   }
   if (!geometry->workgroup_count[0] || !geometry->workgroup_count[1] ||
       !geometry->workgroup_count[2]) {

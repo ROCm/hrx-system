@@ -887,11 +887,35 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   const uint32_t wait_words = iree_hal_amd_gpu_pm4_wait_word_count(
       joined_pool, request->wait_count, request->waits,
       request->native_wait_count);
+  iree_hal_amd_gpu_pm4_barrier_t grid_source = {0};
+  uint32_t grid_prefix_words = 0;
+  if (cooperative) {
+    if (indirect_parameters) {
+      // The dynamic total is an input to the command processor. Consume the
+      // request dependency before copying it, then separately publish the CP
+      // writes to the cooperative shader below.
+      grid_source = before;
+      before = (iree_hal_amd_gpu_pm4_barrier_t){
+          .acquire_cache_control =
+              queue->options.barriers.command_processor_bypasses_l2
+                  ? queue->options.barriers.acquire
+                  : queue->options.barriers.shader,
+      };
+    } else {
+      // The fixed reset carries its own compute join immediately before the
+      // write. Leave the remaining cache work after the write so it also
+      // publishes the new record.
+      grid_prefix_words = 2;
+      before.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
+    }
+  }
   const uint32_t body_words =
       wait_words + launch_words + scratch_words +
-      (cooperative ? 4 + sizeof(iree_hal_amd_gpu_grid_sync_t) / sizeof(uint32_t)
+      (cooperative ? grid_prefix_words + 4 +
+                         sizeof(iree_hal_amd_gpu_grid_sync_t) / sizeof(uint32_t)
                    : 0) +
-      (sample_length ? 16 : 0) +
+      (cooperative && indirect_parameters ? 6 : 0) + (sample_length ? 16 : 0) +
+      iree_hal_amd_gpu_pm4_barrier_word_count(grid_source) +
       iree_hal_amd_gpu_pm4_barrier_word_count(before) +
       iree_hal_amd_gpu_pm4_barrier_tail_word_count(after) +
       (native_signal ? 8 : 14) + (queue->kernel ? 0 : 8);
@@ -924,7 +948,11 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
         dispatch_request->parameters,
         IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
         IREE_HAL_MEMORY_ACCESS_READ, &parameters_address);
-    if (iree_status_is_ok(status) && (parameters_address & 3)) {
+    const iree_device_size_t required_alignment =
+        iree_hal_dispatch_indirect_parameters_required_alignment(
+            dispatch_request->flags);
+    if (iree_status_is_ok(status) &&
+        (parameters_address & (required_alignment - 1))) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "indirect parameter address is misaligned");
     }
@@ -1004,19 +1032,30 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   }
   uint32_t* words = iree_hal_amd_gpu_pm4_wait_emit(
       reservation.words, joined_pool, request->wait_count, request->waits);
+  words = iree_hal_amd_gpu_pm4_barrier_emit(words, grid_source);
   if (cooperative) {
-    // Reuse the record on the device timeline. The existing mandatory acquire
-    // follows the confirmed TC/L2 write, making it visible to the next grid.
-    words = iree_hal_amd_gpu_pm4_emit_compute_flush(words);
-    before.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
+    // Reuse the record on the device timeline. Fixed grids join the previous
+    // user here; indirect grids joined their source before the CP read above.
+    if (!indirect_parameters) {
+      words = iree_hal_amd_gpu_pm4_emit_compute_flush(words);
+    }
     iree_hal_amd_gpu_grid_sync_t grid;
     iree_hal_amd_gpu_dispatch_emplace_grid_sync(
         function->base.kernarg, &dispatch_request->launch.geometry,
-        queue->grid.address, arguments->memory.contents.data + argument_offset,
-        &grid);
+        dispatch_request->flags, queue->grid.address,
+        arguments->memory.contents.data + argument_offset, &grid);
     words = iree_hal_amd_gpu_pm4_emit_write(words, queue->grid.address,
                                             sizeof(grid) / sizeof(uint32_t),
                                             (const uint32_t*)&grid);
+    if (indirect_parameters) {
+      words = iree_hal_amd_gpu_pm4_emit_copy64(
+          words,
+          parameters_address +
+              offsetof(iree_hal_dispatch_cooperative_indirect_parameters_t,
+                       total_workgroup_count),
+          queue->grid.address +
+              offsetof(iree_hal_amd_gpu_grid_sync_t, workgroup_count));
+    }
   }
   words = iree_hal_amd_gpu_pm4_barrier_emit(words, before);
   words = iree_hal_amd_gpu_pm4_scratch_emit(words, &queue->producer.scratch,

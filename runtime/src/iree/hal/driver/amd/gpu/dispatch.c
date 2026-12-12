@@ -9,7 +9,14 @@
 #include <inttypes.h>
 
 iree_hal_amd_gpu_grid_sync_t iree_hal_amd_gpu_dispatch_grid_sync(
-    const iree_hal_amd_gpu_dispatch_geometry_t* dispatch) {
+    const iree_hal_amd_gpu_dispatch_geometry_t* dispatch,
+    iree_hal_dispatch_flags_t flags) {
+  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+    // A valid nonempty indirect launch is one grid. The protocol copies or
+    // writes its device-authored flat workgroup count before publication. A
+    // zero launch never consumes the state, so it needs no device predicate.
+    return (iree_hal_amd_gpu_grid_sync_t){.grid_count = 1};
+  }
   uint64_t workgroup_count = 1;
   uint64_t workitem_count = 1;
   for (uint32_t i = 0; i < 3; ++i) {
@@ -30,9 +37,9 @@ iree_hal_amd_gpu_grid_sync_t iree_hal_amd_gpu_dispatch_grid_sync(
 void iree_hal_amd_gpu_dispatch_emplace_grid_sync(
     const iree_hal_amd_gpu_kernarg_layout_t* layout,
     const iree_hal_amd_gpu_dispatch_geometry_t* dispatch,
-    uint64_t grid_sync_address, void* arguments,
-    iree_hal_amd_gpu_grid_sync_t* grid_sync) {
-  *grid_sync = iree_hal_amd_gpu_dispatch_grid_sync(dispatch);
+    iree_hal_dispatch_flags_t flags, uint64_t grid_sync_address,
+    void* arguments, iree_hal_amd_gpu_grid_sync_t* grid_sync) {
+  *grid_sync = iree_hal_amd_gpu_dispatch_grid_sync(dispatch, flags);
   if (layout->requirements & IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_GRID_SYNC) {
     memcpy((uint8_t*)arguments + layout->grid_sync_offset, &grid_sync_address,
            sizeof(grid_sync_address));
@@ -261,6 +268,12 @@ iree_status_t iree_hal_amd_gpu_dispatch_prepare(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "native direct and indirect arguments conflict");
   }
+  if (indirect_arguments &&
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_COOPERATIVE)) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "cooperative dispatch requires runtime-owned native arguments");
+  }
   if (indirect_arguments) {
     if (binding_count != 1 || constants.data_length) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -374,17 +387,23 @@ iree_status_t iree_hal_amd_gpu_dispatch_validate_direct_bindings(
     iree_hal_buffer_ref_t parameters, iree_hal_buffer_ref_list_t bindings,
     iree_hal_dispatch_flags_t flags) {
   if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
-    if (!parameters.buffer || (parameters.offset & 3)) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "indirect parameters require a DWORD-aligned buffer");
+    const iree_device_size_t required_length =
+        iree_hal_dispatch_indirect_parameters_required_byte_length(flags);
+    const iree_device_size_t required_alignment =
+        iree_hal_dispatch_indirect_parameters_required_alignment(flags);
+    if (!parameters.buffer || (parameters.offset & (required_alignment - 1))) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "indirect parameters require a %" PRIu64
+                              "-byte-aligned buffer",
+                              required_alignment);
     }
-    if (parameters.length != IREE_HAL_WHOLE_BUFFER && parameters.length < 12) {
+    if (parameters.length != IREE_HAL_WHOLE_BUFFER &&
+        parameters.length < required_length) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "indirect parameters require three DWORD counts");
+                              "indirect parameter range is too short");
     }
-    IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_range(parameters.buffer,
-                                                        parameters.offset, 12));
+    IREE_RETURN_IF_ERROR(iree_hal_buffer_validate_range(
+        parameters.buffer, parameters.offset, required_length));
   }
   const bool indirect_arguments =
       iree_hal_dispatch_uses_indirect_arguments(flags);
