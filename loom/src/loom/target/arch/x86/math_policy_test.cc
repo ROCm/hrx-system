@@ -76,28 +76,24 @@ TEST(MathPolicyTest, ElementaryFamilies) {
             const bool exponential = operation == LOOM_TARGET_MATH_OP_EXPM1F ||
                                      operation == LOOM_TARGET_MATH_OP_EXPF ||
                                      operation == LOOM_TARGET_MATH_OP_EXP2F;
-            if (exponential && flags == 0) {
-              EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
-            } else {
-              EXPECT_EQ(decision.action,
-                        LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-              loom_target_math_recipe_t recipe =
-                  LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM;
-              if (exponential) {
-                recipe = LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXPONENTIAL;
-                if (element == LOOM_SCALAR_TYPE_F32) {
-                  if (operation == LOOM_TARGET_MATH_OP_EXPF) {
-                    recipe = LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32;
-                  } else if (operation == LOOM_TARGET_MATH_OP_EXP2F) {
-                    recipe = LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXP2_F32;
-                  }
+            EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+            loom_target_math_recipe_t recipe =
+                LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM;
+            if (exponential) {
+              recipe = LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL;
+              if (element == LOOM_SCALAR_TYPE_F32 &&
+                  (flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
+                if (operation == LOOM_TARGET_MATH_OP_EXPF) {
+                  recipe = LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32;
+                } else if (operation == LOOM_TARGET_MATH_OP_EXP2F) {
+                  recipe = LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXP2_F32;
                 }
               }
-              EXPECT_EQ(decision.recipe,
-                        loom_scalar_type_bitwidth(element) < 32
-                            ? LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND
-                            : recipe);
             }
+            EXPECT_EQ(decision.recipe,
+                      loom_scalar_type_bitwidth(element) < 32
+                          ? LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND
+                          : recipe);
           }
         }
       }

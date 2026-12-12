@@ -169,6 +169,18 @@ iree_status_t loom_math_evaluation_build_ordered_equal(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs, loom_value_id_t* out_value);
 
+// Constructs 2^exponent for an integral exponent in the normal binary32 or
+// binary64 range, directly in the destination encoding.
+iree_status_t loom_math_evaluation_build_normal_power_of_two(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* exponent,
+    loom_math_evaluation_value_t* out_value);
+
+// Subtracts two IEEE encodings as integers and returns the resulting bits.
+iree_status_t loom_math_evaluation_build_subtract_encodings(
+    loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
+    const loom_math_evaluation_value_t* rhs,
+    loom_math_evaluation_value_t* out_value);
+
 // Applies an integer mask to each binary32 or binary64 encoding.
 iree_status_t loom_math_evaluation_build_masked_encoding(
     loom_math_evaluation_t* evaluation,

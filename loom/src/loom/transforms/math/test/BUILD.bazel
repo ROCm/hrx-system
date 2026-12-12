@@ -32,6 +32,14 @@ loom_check_test(
 )
 
 loom_check_test(
+    name = "exponential",
+    src = "exponential.loom-test",
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/arch:amdgpu",
+    ]),
+)
+
+loom_check_test(
     name = "power",
     src = "power.loom-test",
     target_compatible_with = loom_config_compatible_with([
@@ -76,6 +84,7 @@ loom_check_test(
 test_suite(
     name = "test",
     tests = [
+        ":exponential",
         ":generic_test",
         ":logarithm",
         ":matrix_constants",

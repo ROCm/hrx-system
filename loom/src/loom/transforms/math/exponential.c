@@ -6,98 +6,194 @@
 
 #include "loom/transforms/math/exponential.h"
 
-#include "loom/ops/scalar/ops.h"
-#include "loom/ops/vector/ops.h"
+#include "loom/ir/float_facts.h"
 
 typedef loom_math_evaluation_value_t loom_math_exponential_value_t;
 
-// The reduction supplies an integral exponent inside the normal range. Adding
-// 1.5*2^fraction_bits puts that integer in the low significand bits; biasing
-// and shifting those bits constructs 2^exponent without a floating conversion
-// or the normalization and rounding required by general ldexp.
-static iree_status_t loom_math_exponential_scale(
-    loom_math_evaluation_t* evaluation, loom_math_exponential_value_t* exponent,
-    loom_math_exponential_value_t* out_value) {
-  const loom_type_t float_type = evaluation->value_type;
-  const bool wide = loom_type_element_type(float_type) == LOOM_SCALAR_TYPE_F64;
-  const bool is_vector = loom_type_is_vector(float_type);
-  loom_type_t bits_type = float_type;
-  bits_type.header = loom_type_make_header(
-      loom_type_kind(float_type),
-      wide ? LOOM_SCALAR_TYPE_I64 : LOOM_SCALAR_TYPE_I32,
-      loom_type_rank(float_type), loom_type_flags(float_type));
-  loom_math_exponential_value_t shift, shifted;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      evaluation, wide ? 0x1.8p52 : 0x1.8p23, &shift));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-      evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, exponent, &shift,
-      &shifted));
-  loom_builder_t* builder = &evaluation->rewriter->builder;
-  loom_op_t* bits = NULL;
-  IREE_RETURN_IF_ERROR(
-      (is_vector ? loom_vector_bitcast_build : loom_scalar_bitcast_build)(
-          builder, shifted.accumulator, float_type, bits_type,
-          evaluation->location, &bits));
-  loom_op_t* bias = NULL;
-  loom_op_t* fraction_bits = NULL;
-  if (is_vector) {
-    IREE_RETURN_IF_ERROR(loom_vector_splati_build(
-        builder, wide ? 1023 : 127, bits_type, evaluation->location, &bias));
-    IREE_RETURN_IF_ERROR(
-        loom_vector_splati_build(builder, wide ? 52 : 23, bits_type,
-                                 evaluation->location, &fraction_bits));
-  } else {
-    IREE_RETURN_IF_ERROR(
-        loom_scalar_constant_build(builder, loom_attr_i64(wide ? 1023 : 127),
-                                   bits_type, evaluation->location, &bias));
-    IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
-        builder, loom_attr_i64(wide ? 52 : 23), bits_type, evaluation->location,
-        &fraction_bits));
+iree_status_t loom_math_build_gradual_exp2_f32(
+    loom_math_evaluation_t* evaluation, loom_value_facts_t input_facts,
+    loom_math_evaluation_value_t* out_value) {
+  // Only exponents strictly between these endpoints can change when the
+  // instruction flushes. At -150 ordinary exp2 rounds to even zero.
+  const double minimum_normal_exponent = -126.0;
+  double lower_bound, upper_bound;
+  if (loom_value_facts_is_non_negative(input_facts) ||
+      (loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, &input_facts,
+                                       &lower_bound, &upper_bound) &&
+       (lower_bound >= minimum_normal_exponent || upper_bound <= -150.0))) {
+    return loom_math_evaluation_build_unary(evaluation,
+                                            LOOM_MATH_EVALUATION_UNARY_EXP2F,
+                                            &evaluation->input, out_value);
   }
-  loom_op_t* biased = NULL;
+  // Native exp2 is accurate in the normal range but flushes smaller results.
+  // For x in [-150, -126), x + 64 is exact and its exponential is normal.
+  // Multiplication by 2^-64 then rounds in the destination subnormal range.
+  loom_math_exponential_value_t lower, offset, scale, one;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, minimum_normal_exponent, &lower));
   IREE_RETURN_IF_ERROR(
-      (is_vector ? loom_vector_addi_build : loom_scalar_addi_build)(
-          builder, 0, loom_op_results(bits)[0], loom_op_results(bias)[0],
-          bits_type, evaluation->location, &biased));
-  loom_op_t* encoded = NULL;
-  IREE_RETURN_IF_ERROR((is_vector ? loom_vector_shli_build
-                                  : loom_scalar_shli_build)(
-      builder, 0, loom_op_results(biased)[0], loom_op_results(fraction_bits)[0],
-      bits_type, evaluation->location, &encoded));
-  loom_op_t* result = NULL;
+      loom_math_evaluation_build_constant(evaluation, 64.0, &offset));
   IREE_RETURN_IF_ERROR(
-      (is_vector ? loom_vector_bitcast_build : loom_scalar_bitcast_build)(
-          builder, loom_op_results(encoded)[0], bits_type, float_type,
-          evaluation->location, &result));
-  *out_value = loom_math_evaluation_value_from_id(loom_op_results(result)[0]);
-  return iree_ok_status();
+      loom_math_evaluation_build_constant(evaluation, 0x1p-64, &scale));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 1.0, &one));
+  loom_value_id_t normal;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+      evaluation, &evaluation->input, &lower, &normal));
+  loom_math_exponential_value_t shifted, argument, factor, power;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, &evaluation->input, &offset,
+      &shifted));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+      evaluation, normal, &evaluation->input, &shifted, &argument));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+      evaluation, normal, &one, &scale, &factor));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_EXP2F, &argument, &power));
+  return loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &power, &factor, out_value);
 }
 
-// expm1(r) = r + r^2*(1/2! + r/3! + ...), |r| <= ln(2)/2.
-// Degrees seven and thirteen bound absolute truncation error by 6e-9 and
-// 6e-18 respectively. Keeping r separate retains small differences that
-// would disappear in a rounded exp(r)-1.
-static iree_status_t loom_math_exponential_reduced(
+// With g(r) = (expm1(r) - r)/r^2, interpolate g at the Chebyshev roots on
+// [-0.347, 0.347]. For n nodes the absolute error in r^2*g(r) is bounded
+// by 2*exp(R)*R^2*(R/2)^n/(n+2)!, R = 0.347, before coefficient rounding.
+// Keeping the linear term separate retains small differences near zero.
+static iree_status_t loom_math_exponential_correction(
     loom_math_evaluation_t* evaluation, loom_math_exponential_value_t* residual,
     loom_math_exponential_value_t* out_value) {
-  static const double kCoefficients[] = {
-      1.0 / 2,       1.0 / 6,        1.0 / 24,        1.0 / 120,
-      1.0 / 720,     1.0 / 5040,     1.0 / 40320,     1.0 / 362880,
-      1.0 / 3628800, 1.0 / 39916800, 1.0 / 479001600, 1.0 / 6227020800,
+  static const double kBinary32[] = {
+      0x1p-1, 0x1.5554dcp-3, 0x1.555518p-5, 0x1.120c00p-7, 0x1.6d119ap-10,
   };
-  const int term_count =
-      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64
-          ? 12
-          : 6;
+  static const double kBinary64[] = {
+      0x1p-1,
+      0x1.5555555555557p-3,
+      0x1.5555555555556p-5,
+      0x1.11111111100b6p-7,
+      0x1.6c16c16c162bfp-10,
+      0x1.a01a01abfc8ddp-13,
+      0x1.a01a01a6e448ep-16,
+      0x1.71de01f07539bp-19,
+      0x1.27e4db3f36203p-22,
+      0x1.af4e70dd7207dp-26,
+      0x1.1f7350a074034p-29,
+  };
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   loom_math_exponential_value_t polynomial;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
-      evaluation, residual, kCoefficients, term_count, &polynomial));
+      evaluation, residual, wide ? kBinary64 : kBinary32,
+      wide ? IREE_ARRAYSIZE(kBinary64) : IREE_ARRAYSIZE(kBinary32),
+      &polynomial));
   loom_math_exponential_value_t square;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, residual, residual,
       &square));
-  return loom_math_evaluation_build_multiply_add(
-      evaluation, &square, &polynomial, residual, out_value);
+  return loom_math_evaluation_build_binary(evaluation,
+                                           LOOM_MATH_EVALUATION_BINARY_MULF,
+                                           &square, &polynomial, out_value);
+}
+
+// Reduce x to an integral power of two and a natural-log residual near zero.
+static iree_status_t loom_math_exponential_reduce(
+    loom_math_evaluation_t* arithmetic, loom_target_math_op_t math_op,
+    bool wide, loom_math_exponential_value_t* out_exponent,
+    loom_math_exponential_value_t* out_residual) {
+  const bool base_two = math_op == LOOM_TARGET_MATH_OP_EXP2F;
+  const double lower = math_op == LOOM_TARGET_MATH_OP_EXPM1F
+                           ? (wide ? -40.0 : -20.0)
+                       : base_two ? (wide ? -1076.0 : -151.0)
+                                  : (wide ? -746.0 : -105.0);
+  const double upper =
+      base_two ? (wide ? 1024.0 : 128.0) : (wide ? 710.0 : 89.0);
+  loom_math_exponential_value_t input;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_clamp(
+      arithmetic, &arithmetic->input, lower, upper, &input));
+  loom_math_exponential_value_t scaled = input;
+  if (!base_two) {
+    loom_math_exponential_value_t log2_e;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        arithmetic, 0x1.71547652b82fep0, &log2_e));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &input, &log2_e,
+        &scaled));
+  }
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      arithmetic, LOOM_MATH_EVALUATION_UNARY_ROUNDEVENF, &scaled,
+      out_exponent));
+  if (base_two) {
+    // The fractional exponent is exact. One multiply converts it to the
+    // polynomial's natural-log interval.
+    loom_math_exponential_value_t fraction, ln_two;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        arithmetic, LOOM_MATH_EVALUATION_BINARY_SUBF, &input, out_exponent,
+        &fraction));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        arithmetic, 0x1.62e42fefa39efp-1, &ln_two));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &fraction, &ln_two,
+        out_residual));
+  } else {
+    loom_math_exponential_value_t high, low;
+    // The leading product is exact throughout the finite reconstruction range.
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        arithmetic, wide ? -0x1.62e42fep-1 : -0x1.62e4p-1, &high));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        arithmetic, wide ? -0x1.f473de6af278fp-30 : -0x1.7f7d1cp-20, &low));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        arithmetic, out_exponent, &high, &input, out_residual));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        arithmetic, out_exponent, &low, out_residual, out_residual));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_math_exponential_select_constants(
+    loom_math_evaluation_t* arithmetic, loom_value_id_t condition,
+    double true_value, double false_value,
+    loom_math_exponential_value_t* out_value) {
+  loom_math_exponential_value_t on_true, on_false;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(arithmetic, true_value, &on_true));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(arithmetic, false_value, &on_false));
+  return loom_math_evaluation_build_select(arithmetic, condition, &on_true,
+                                           &on_false, out_value);
+}
+
+static iree_status_t loom_math_exponential_reconstruct_approximate(
+    loom_math_evaluation_t* arithmetic, bool wide,
+    loom_math_exponential_value_t* exponent,
+    loom_math_exponential_value_t* residual,
+    loom_math_exponential_value_t* correction,
+    loom_math_exponential_value_t* out_value) {
+  // Splitting the exponent at zero keeps both factors normal across the
+  // whole range. Approximate evaluation permits the last multiply to flush.
+  const double split = wide ? 512.0 : 64.0;
+  loom_math_exponential_value_t zero;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(arithmetic, 0.0, &zero));
+  loom_value_id_t upper_half;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+      arithmetic, exponent, &zero, &upper_half));
+  loom_math_exponential_value_t shift, tail, main_exponent, scale, reduced,
+      result;
+  IREE_RETURN_IF_ERROR(loom_math_exponential_select_constants(
+      arithmetic, upper_half, split, -split, &shift));
+  IREE_RETURN_IF_ERROR(loom_math_exponential_select_constants(
+      arithmetic, upper_half, wide ? 0x1p512 : 0x1p64,
+      wide ? 0x1p-512 : 0x1p-64, &tail));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      arithmetic, LOOM_MATH_EVALUATION_BINARY_SUBF, exponent, &shift,
+      &main_exponent));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_normal_power_of_two(
+      arithmetic, &main_exponent, &scale));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      arithmetic, LOOM_MATH_EVALUATION_BINARY_ADDF, residual, correction,
+      &reduced));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      arithmetic, &scale, &reduced, &scale, &result));
+  return loom_math_evaluation_build_binary(
+      arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &result, &tail, out_value);
 }
 
 iree_status_t loom_math_build_exponential(
@@ -112,94 +208,55 @@ iree_status_t loom_math_build_exponential(
       loom_type_element_type(arithmetic.value_type) == LOOM_SCALAR_TYPE_F64;
   const bool base_two = math_op == LOOM_TARGET_MATH_OP_EXP2F;
   const bool difference = math_op == LOOM_TARGET_MATH_OP_EXPM1F;
-  const double lower = difference ? (wide ? -40.0 : -20.0)
-                       : base_two ? (wide ? -1076.0 : -151.0)
-                                  : (wide ? -746.0 : -105.0);
-  const double upper =
-      base_two ? (wide ? 1024.0 : 128.0) : (wide ? 710.0 : 89.0);
-  loom_math_exponential_value_t input;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_clamp(
-      &arithmetic, &arithmetic.input, lower, upper, &input));
-  loom_math_exponential_value_t scaled = input;
-  if (!base_two) {
-    loom_math_exponential_value_t log2_e;
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-        &arithmetic, 0x1.71547652b82fep0, &log2_e));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-        &arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &input, &log2_e,
-        &scaled));
-  }
-  loom_math_exponential_value_t exponent;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
-      &arithmetic, LOOM_MATH_EVALUATION_UNARY_ROUNDEVENF, &scaled, &exponent));
-  loom_math_exponential_value_t residual, high, low;
-  if (base_two) {
-    loom_math_exponential_value_t fraction, product;
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-        &arithmetic, LOOM_MATH_EVALUATION_BINARY_SUBF, &input, &exponent,
-        &fraction));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-        &arithmetic, 0x1.62e42fefa39efp-1, &high));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-        &arithmetic, 0x1.abc9e3b39803fp-56, &low));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-        &arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &fraction, &high,
-        &product));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
-        &arithmetic, &fraction, &low, &product, &residual));
-  } else {
-    // The leading product is exact throughout the finite reconstruction range.
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-        &arithmetic, wide ? -0x1.62e42fep-1 : -0x1.62e4p-1, &high));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-        &arithmetic, wide ? -0x1.f473de6af278fp-30 : -0x1.7f7d1cp-20, &low));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
-        &arithmetic, &exponent, &high, &input, &residual));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
-        &arithmetic, &exponent, &low, &residual, &residual));
-  }
-  loom_math_exponential_value_t reduced;
+  loom_math_exponential_value_t exponent, residual;
+  IREE_RETURN_IF_ERROR(loom_math_exponential_reduce(&arithmetic, math_op, wide,
+                                                    &exponent, &residual));
+  loom_math_exponential_value_t correction;
   IREE_RETURN_IF_ERROR(
-      loom_math_exponential_reduced(&arithmetic, &residual, &reduced));
+      loom_math_exponential_correction(&arithmetic, &residual, &correction));
 
-  // Both factors are normal, even when the result is subnormal or the full
-  // scale would overflow. Only the final multiplication rounds a subnormal.
-  loom_math_exponential_value_t main_exponent, tail_exponent, scale, tail;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_clamp(
-      &arithmetic, &exponent, wide ? -1022.0 : -126.0, wide ? 1023.0 : 127.0,
-      &main_exponent));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-      &arithmetic, LOOM_MATH_EVALUATION_BINARY_SUBF, &exponent, &main_exponent,
-      &tail_exponent));
-  IREE_RETURN_IF_ERROR(
-      loom_math_exponential_scale(&arithmetic, &main_exponent, &scale));
-  IREE_RETURN_IF_ERROR(
-      loom_math_exponential_scale(&arithmetic, &tail_exponent, &tail));
-  loom_math_exponential_value_t addend = scale;
-  if (difference) {
-    // expm1's lower clamp excludes subnormal scales. The tail is one except
-    // at the largest exponent, where it is two. Subtract its reciprocal before
-    // scaling: (scale*(1+expm1(r))-1/tail)*tail.
-    loom_math_exponential_value_t one, half, offset;
-    IREE_RETURN_IF_ERROR(
-        loom_math_evaluation_build_constant(&arithmetic, 1.0, &one));
-    IREE_RETURN_IF_ERROR(
-        loom_math_evaluation_build_constant(&arithmetic, 0.5, &half));
-    loom_value_id_t whole_scale;
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_equal(
-        &arithmetic, &exponent, &main_exponent, &whole_scale));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
-        &arithmetic, whole_scale, &one, &half, &offset));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-        &arithmetic, LOOM_MATH_EVALUATION_BINARY_SUBF, &scale, &offset,
-        &addend));
+  if (!difference &&
+      (evaluation->fastmath_flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
+    return loom_math_exponential_reconstruct_approximate(
+        &arithmetic, wide, &exponent, &residual, &correction, out_value);
   }
+  loom_math_exponential_value_t one;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(&arithmetic, 1.0, &one));
+  // The last reduction cell can have k = emax + 1. Build a normal scale
+  // and apply its factor of two separately so the last finite results survive.
+  loom_math_exponential_value_t upper_exponent, two, tail, main_exponent;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      &arithmetic, wide ? 1023.0 : 127.0, &upper_exponent));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(&arithmetic, 2.0, &two));
+  loom_value_id_t fits;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+      &arithmetic, &upper_exponent, &exponent, &fits));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+      &arithmetic, fits, &exponent, &upper_exponent, &main_exponent));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_select(&arithmetic, fits, &one, &two, &tail));
   loom_math_exponential_value_t result;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
-      &arithmetic, &scale, &reduced, &addend, &result));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-      &arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &result, &tail, &result));
   if (difference) {
+    // (scale * r + (scale - 1) + scale * correction) * tail.
+    // When tail is two, scale is so large that scale - 1 and scale - 1/2
+    // both round to scale.
+    // In the first positive reduction cell 2*r cancels part of one.
+    // Add the nonlinear correction after that cancellation. Rounding it
+    // into r first would lose precision in the difference.
+    loom_math_exponential_value_t scale, addend;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_normal_power_of_two(
+        &arithmetic, &main_exponent, &scale));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        &arithmetic, LOOM_MATH_EVALUATION_BINARY_SUBF, &scale, &one, &addend));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        &arithmetic, &scale, &residual, &addend, &result));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        &arithmetic, &scale, &correction, &result, &result));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        &arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &result, &tail,
+        &result));
     // In this interval expm1 rounds to the input. Selecting the source value
     // also preserves subnormal bits and negative zero under flush-to-zero.
     loom_math_exponential_value_t magnitude, threshold;
@@ -213,6 +270,50 @@ iree_status_t loom_math_build_exponential(
         &arithmetic, &threshold, &magnitude, &tiny));
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
         &arithmetic, tiny, &arithmetic.input, &result, &result));
+  } else {
+    // Below the normal boundary, express the result in units of the smallest
+    // normal. Adding one rounds it on the subnormal grid while all arithmetic
+    // stays normal. Removing the bias in the encoding produces the final bits
+    // even when floating-point arithmetic flushes subnormals. For natural
+    // exp the threshold is log(min_normal) rounded toward negative infinity.
+    const double minimum_exponent = wide ? -1022.0 : -126.0;
+    loom_math_exponential_value_t threshold, shift, zero, unit, bias, scale;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(&arithmetic,
+                                            base_two ? minimum_exponent
+                                            : wide   ? -0x1.6232bdd7abcd3p+9
+                                                     : -0x1.5d58ap+6,
+                                            &threshold));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        &arithmetic, -minimum_exponent, &shift));
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(&arithmetic, 0.0, &zero));
+    loom_value_id_t small;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+        &arithmetic, &threshold, &arithmetic.input, &small));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+        &arithmetic, small, &shift, &zero, &unit));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        &arithmetic, LOOM_MATH_EVALUATION_BINARY_ADDF, &main_exponent, &unit,
+        &main_exponent));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_normal_power_of_two(
+        &arithmetic, &main_exponent, &scale));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(&arithmetic, small,
+                                                           &one, &zero, &bias));
+    loom_math_exponential_value_t reduced, mantissa;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        &arithmetic, LOOM_MATH_EVALUATION_BINARY_ADDF, &residual, &correction,
+        &reduced));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        &arithmetic, LOOM_MATH_EVALUATION_BINARY_ADDF, &one, &reduced,
+        &mantissa));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        &arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &mantissa, &tail,
+        &mantissa));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        &arithmetic, &scale, &mantissa, &bias, &result));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
+        &arithmetic, &result, &bias, &result));
   }
   *out_value = result;
   return iree_ok_status();

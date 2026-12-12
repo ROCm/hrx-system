@@ -49,15 +49,11 @@ TEST(MathPolicyTest, ExponentialFamily) {
           };
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
-          if (!(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
-            EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
-            continue;
-          }
           EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
           EXPECT_EQ(
               decision.recipe,
               element == LOOM_SCALAR_TYPE_F32 || element == LOOM_SCALAR_TYPE_F64
-                  ? LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXPONENTIAL
+                  ? LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL
                   : LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
           EXPECT_EQ(decision.recipe_fastmath_flags, 0);
         }

@@ -179,7 +179,7 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32 = 24,
   LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS = 25,
   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM = 26,
-  LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXPONENTIAL = 27,
+  LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL = 27,
   LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS = 28,
   // Evaluate FP8 division with a guarded intermediate rounding precision.
   LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 = 29,
@@ -190,11 +190,13 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS = 32,
   // Reduce exact counts of binary16 minimum subnormals in one 64-bit word.
   LOOM_TARGET_MATH_RECIPE_REMAINDER_U64 = 33,
+  // Rescale native binary32 exp2 when its output would be subnormal.
+  LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32 = 34,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_REMAINDER_U64 + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32 + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX

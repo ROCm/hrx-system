@@ -1,0 +1,67 @@
+// RUN: pass target=amdgpu:gfx1100 legalize-math
+
+func.def @gradual_exp2(%exponent: f32) -> (f32) {
+  %power = scalar.exp2f %exponent : f32
+  func.return %power : f32
+}
+
+// ----
+func.def @gradual_exp2(%exponent: f32) -> (f32) {
+  %3 = scalar.constant -126.0 : f32
+  %4 = scalar.constant 64.0 : f32
+  %5 = scalar.constant 5.4210108624275222e-20 : f32
+  %6 = scalar.constant 1.0 : f32
+  %7 = scalar.cmpf oge, %exponent, %3 : f32
+  %8 = scalar.addf %exponent, %4 : f32
+  %9 = scf.select %7, %exponent, %8 : f32
+  %10 = scf.select %7, %6, %5 : f32
+  %11 = scalar.exp2f<afn> %9 : f32
+  %power = scalar.mulf %11, %10 : f32
+  func.return %power : f32
+}
+
+// ====
+
+// An unsigned input cannot produce a subnormal power. Both vector lanes
+// retain a single native exponential.
+func.def @nonnegative_exp2(%input: vector<2xi32>) -> (vector<2xf32>) {
+  %exponents = vector.uitofp %input : vector<2xi32> to vector<2xf32>
+  %powers = vector.exp2f %exponents : vector<2xf32>
+  func.return %powers : vector<2xf32>
+}
+
+// ----
+func.def @nonnegative_exp2(%input: vector<2xi32>) -> (vector<2xf32>) {
+  %exponents = vector.uitofp %input : vector<2xi32> to vector<2xf32>
+  %powers = vector.exp2f<afn> %exponents : vector<2xf32>
+  func.return %powers : vector<2xf32>
+}
+
+// ====
+
+// The normal boundary is representable. The half-minimum boundary rounds to
+// zero, so both intervals can use native exp2.
+func.def @native_boundaries(%choose: i1) -> (f32, f32) {
+  %normal = scalar.constant -126.0 : f32
+  %upper_exponent = scalar.constant 1.0 : f32
+  %half_min = scalar.constant -150.0 : f32
+  %below = scalar.constant -151.0 : f32
+  %normal_exponent = scf.select %choose, %normal, %upper_exponent : f32
+  %zero_exponent = scf.select %choose, %half_min, %below : f32
+  %a = scalar.exp2f %normal_exponent : f32
+  %b = scalar.exp2f %zero_exponent : f32
+  func.return %a, %b : f32, f32
+}
+
+// ----
+func.def @native_boundaries(%choose: i1) -> (f32, f32) {
+  %normal = scalar.constant -126.0 : f32
+  %upper_exponent = scalar.constant 1.0 : f32
+  %half_min = scalar.constant -150.0 : f32
+  %below = scalar.constant -151.0 : f32
+  %normal_exponent = scf.select %choose, %normal, %upper_exponent : f32
+  %zero_exponent = scf.select %choose, %half_min, %below : f32
+  %a = scalar.exp2f<afn> %normal_exponent : f32
+  %b = scalar.exp2f<afn> %zero_exponent : f32
+  func.return %a, %b : f32, f32
+}

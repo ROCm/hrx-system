@@ -414,6 +414,7 @@ bool loom_target_math_policy_prefers_fma(
   _(LOGISTIC_EXP2_F32, recipe_logistic_exp2_f32, "logistic-exp2-f32")          \
   _(SILU_LOGISTIC_F32, recipe_silu_logistic_f32, "silu-logistic-f32")          \
   _(SOFTPLUS_EXP2_F32, recipe_softplus_exp2_f32, "softplus-exp2-f32")          \
+  _(GRADUAL_EXP2_F32, recipe_gradual_exp2_f32, "gradual-exp2-f32")             \
   _(EXP_EXP2_F32, recipe_exp_exp2_f32, "exp-exp2-f32")                         \
   _(GELU_TANH_F32, recipe_gelu_tanh_f32, "gelu-tanh-f32")                      \
   _(GELU_LOGISTIC_F32, recipe_gelu_logistic_f32, "gelu-logistic-f32")          \
@@ -447,8 +448,8 @@ bool loom_target_math_policy_prefers_fma(
     "preserve-trigonometric-zeros")                                            \
   _(RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,                   \
     "range-reduced-logarithm")                                                 \
-  _(APPROXIMATE_EXPONENTIAL, recipe_approximate_exponential,                   \
-    "approximate-exponential")                                                 \
+  _(RANGE_REDUCED_EXPONENTIAL, recipe_range_reduced_exponential,               \
+    "range-reduced-exponential")                                               \
   _(FOLDED_TURNS, recipe_folded_turns, "folded-turns")                         \
   _(REDUCED_RADIANS, recipe_reduced_radians, "reduced-radians")
 

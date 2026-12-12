@@ -52,20 +52,29 @@ TEST(MathPolicyTest, ExponentialFamily) {
             loom_target_math_policy_query(entry.policy, &query, &decision);
             if (element == LOOM_SCALAR_TYPE_F32 &&
                 operation == LOOM_TARGET_MATH_OP_EXP2F) {
-              EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_KEEP);
-            } else if (!(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
-              EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+              if (flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN) {
+                EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_KEEP);
+              } else {
+                EXPECT_EQ(decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+                EXPECT_EQ(decision.recipe,
+                          LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32);
+                EXPECT_EQ(decision.recipe_fastmath_flags,
+                          LOOM_TARGET_MATH_FASTMATH_FLAG_AFN);
+              }
+              continue;
             } else {
               EXPECT_EQ(decision.action,
                         LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-              EXPECT_EQ(decision.recipe,
-                        element == LOOM_SCALAR_TYPE_F64 ||
-                                (element == LOOM_SCALAR_TYPE_F32 &&
-                                 operation == LOOM_TARGET_MATH_OP_EXPM1F)
-                            ? LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXPONENTIAL
-                        : element == LOOM_SCALAR_TYPE_F32
-                            ? LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32
-                            : LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
+              EXPECT_EQ(
+                  decision.recipe,
+                  loom_scalar_type_bitwidth(element) < 32
+                      ? LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND
+                  : element == LOOM_SCALAR_TYPE_F32 &&
+                          operation == LOOM_TARGET_MATH_OP_EXPF &&
+                          (flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)
+                      ? LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32
+                      : LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL);
             }
             EXPECT_EQ(decision.recipe_fastmath_flags, 0);
           }
