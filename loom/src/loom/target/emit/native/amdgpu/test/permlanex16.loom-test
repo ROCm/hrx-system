@@ -1,0 +1,79 @@
+// Verify V_PERMLANEX16_B32 SGPR-selector form assembly and native encoding on RDNA3 and RDNA4.
+// RUN: emit amdgpu-assembly @permlanex16_gfx1100
+
+amdgpu.target<gfx1100> @target
+
+low.func.def target<amdgpu.rdna3.core>(@target) @permlanex16_gfx1100(%src: reg<amdgpu.vgpr>, %sel_lo: reg<amdgpu.sgpr>, %sel_hi: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %out = v_permlanex16_b32 %src, %sel_lo, %sel_hi
+  return %out
+}
+
+// ----
+  v_permlanex16_b32 v0, v0, s0, s1 op_sel:[0,1]
+  s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-native-words @permlanex16_words_gfx1100
+
+amdgpu.target<gfx1100> @target
+
+low.func.def target<amdgpu.rdna3.core>(@target) @permlanex16_words_gfx1100(%src: reg<amdgpu.vgpr>, %sel_lo: reg<amdgpu.sgpr>, %sel_hi: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %out = v_permlanex16_b32 %src, %sel_lo, %sel_hi
+  return %out
+}
+
+// ----
+0xD65C1000
+0x00040100
+0xBFB00000
+
+// ====
+
+// RUN: emit amdgpu-assembly @permlanex16_gfx1201
+
+amdgpu.target<gfx1201> @target
+
+low.func.def target<amdgpu.rdna4.core>(@target) @permlanex16_gfx1201(%src: reg<amdgpu.vgpr>, %sel_lo: reg<amdgpu.sgpr>, %sel_hi: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %out = v_permlanex16_b32 %src, %sel_lo, %sel_hi
+  return %out
+}
+
+// ----
+  v_permlanex16_b32 v0, v0, s0, s1 op_sel:[0,1]
+  s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-native-words @permlanex16_words_gfx1201
+
+amdgpu.target<gfx1201> @target
+
+low.func.def target<amdgpu.rdna4.core>(@target) @permlanex16_words_gfx1201(%src: reg<amdgpu.vgpr>, %sel_lo: reg<amdgpu.sgpr>, %sel_hi: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %out = v_permlanex16_b32 %src, %sel_lo, %sel_hi
+  return %out
+}
+
+// ----
+0xD65C1000
+0x00040100
+0xBFB00000
+
+// ====
+
+// RUN: emit amdgpu-assembly @permlanex16_const_selectors_gfx1201
+
+amdgpu.target<gfx1201> @target
+
+low.func.def target<amdgpu.rdna4.core>(@target) @permlanex16_const_selectors_gfx1201(%src: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %sel_lo = s_mov_b32 1985229328
+  %sel_hi = s_mov_b32 4275878552
+  %out = v_permlanex16_b32 %src, %sel_lo, %sel_hi
+  return %out
+}
+
+// ----
+  s_mov_b32 s0, 1985229328
+  s_mov_b32 s1, 4275878552
+  v_permlanex16_b32 v0, v0, s0, s1 op_sel:[0,1]
+  s_endpgm

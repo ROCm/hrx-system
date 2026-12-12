@@ -1685,6 +1685,7 @@ def test_pure_integer_valu_results_are_rematerializable() -> None:
         "amdgpu.v_lshlrev_b64",
         "amdgpu.v_bfe_i32.offset_0_width_inline_low16",
         "amdgpu.v_bfe_u32.offset_0_width_inline_low16",
+        "amdgpu.v_permlanex16_b32",
         "amdgpu.v_permlanex16_b32.src12_inline",
     )
     rematerializable_result = Constraint(
@@ -7259,3 +7260,54 @@ def test_gfx940_scratch_memory_forms_cover_spill_packets() -> None:
         "sc0",
         "sc1",
     )
+
+
+def test_v_permlanex16_b32_sgpr_selector_overlay_and_coverage() -> None:
+    for target, op_sel_field in (
+        ("rdna3", "OP_SEL"),
+        ("rdna3_5", "OP_SEL"),
+        ("gfx11_generic", "OP_SEL"),
+        ("rdna4m", "OP_SEL"),
+        ("rdna4", "OPSEL"),
+        ("gfx12_generic", "OPSEL"),
+        ("rdna4_gfx125x", "OPSEL"),
+        ("gfx12_5_generic", "OPSEL"),
+    ):
+        overlays = {
+            overlay.descriptor_key: overlay
+            for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        }
+        assert "amdgpu.v_permlanex16_b32" in overlays, target
+        overlay = overlays["amdgpu.v_permlanex16_b32"]
+        assert overlay.instruction_name == "V_PERMLANEX16_B32"
+        assert overlay.encoding_name == "ENC_VOP3"
+        assert dict(overlay.fixed_encoding_fields) == {op_sel_field: 2}
+        assert overlay.immediate_fields == ()
+        assert overlay.immediates == ()
+        assert any(effect.kind == EffectKind.CONVERGENT for effect in overlay.effects)
+        assert tuple(
+            (
+                operand.xml_field_name,
+                operand.descriptor_operand.field_name,
+                operand.descriptor_operand.role,
+                operand.descriptor_operand.reg_alts[0].reg_class,
+            )
+            for operand in overlay.operands
+        ) == (
+            ("VDST", "dst", OperandRole.RESULT, _REG_VGPR),
+            ("SRC0", "src", OperandRole.OPERAND, _REG_VGPR),
+            ("SRC1", "selector_low", OperandRole.OPERAND, _REG_SGPR),
+            ("SRC2", "selector_high", OperandRole.OPERAND, _REG_SGPR),
+        )
+        assert overlay.asm_forms is not None
+        assert overlay.asm_forms[0].native_assembly_values[-1] == NativeAsmValue(
+            NativeAsmValueKind.MODIFIER_LITERAL,
+            literal="op_sel:[0,1]",
+        )
+
+    for target in ("cdna2", "cdna3", "cdna4", "gfx9_4_generic"):
+        overlay_keys = {
+            overlay.descriptor_key
+            for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        }
+        assert "amdgpu.v_permlanex16_b32" not in overlay_keys, target
