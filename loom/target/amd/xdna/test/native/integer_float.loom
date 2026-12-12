@@ -1,0 +1,80 @@
+// Expose the unscaled results. BF16 rounding can hide a lost F32 bit.
+kernel.def @convert_words() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %src = buffer.view %a[%origin] : buffer -> view<2048xi32>
+  %dst = buffer.view %b[%origin] : buffer -> view<2x2048xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 2048 : index
+  %step = index.constant 32 : index
+  scf.for %i = [%begin to %end step %step] {
+    %bits = vector.load %src[%i] : view<2048xi32> -> vector<32xi32>
+    %signed = vector.sitofp %bits : vector<32xi32> to vector<32xf32>
+    %unsigned = vector.uitofp %bits : vector<32xi32> to vector<32xf32>
+    vector.store %signed, %dst[0, %i] : vector<32xf32>, view<2x2048xf32>
+    vector.store %unsigned, %dst[1, %i] : vector<32xf32>, view<2x2048xf32>
+  }
+  kernel.return
+}
+
+func.def @convert_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<2048xi32>
+  %dst = buffer.view %output[%origin] : buffer -> view<2x2048xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 2048 : index
+  %unit = index.constant 1 : index
+  scf.for %i = [%begin to %end step %unit] {
+    %bits = view.load %src[%i] : view<2048xi32> -> i32
+    %signed = scalar.sitofp %bits : i32 to f32
+    %unsigned = scalar.uitofp %bits : i32 to f32
+    view.store %signed, %dst[0, %i] : f32, view<2x2048xf32>
+    view.store %unsigned, %dst[1, %i] : f32, view<2x2048xf32>
+  }
+  func.return
+}
+
+// Straddle both signs of 2^24 through 2^31. The spacing changes at
+// each power, so a cancellation that rounds too early drops a live bit.
+func.def @prepare_words(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<8x128x2xi32>
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %powers = index.constant 8 : index
+  %count = index.constant 128 : index
+  %base = scalar.constant 16777216 : i32
+  %half = scalar.constant 64 : i32
+  scf.for %e = [%begin to %powers step %unit] {
+    %shift = index.cast %e : index to i32
+    %center = scalar.shli %base, %shift : i32
+    scf.for %i = [%begin to %count step %unit] {
+      %lane = index.cast %i : index to i32
+      %offset = scalar.subi %lane, %half : i32
+      %x = scalar.addi %center, %offset : i32
+      %y = scalar.negi %x : i32
+      view.store %x, %words[%e, %i, 0] : i32, view<8x128x2xi32>
+      view.store %y, %words[%e, %i, 1] : i32, view<8x128x2xi32>
+    }
+  }
+  %c0 = scalar.constant 0 : i32
+  %unsigned_max = scalar.constant -1 : i32
+  view.store %c0, %words[0, 0, 0] : i32, view<8x128x2xi32>
+  view.store %unsigned_max, %words[0, 0, 1] : i32, view<8x128x2xi32>
+  func.return
+}
+
+check.scenario @round_across_exponent_boundaries {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %words = check.generate.fill value(0) : tensor<2048xi32>
+    check.generate<@prepare_words>(%words) : (tensor<2048xi32>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<2x2048xf32>
+    check.compare<@convert_words, @convert_reference>(%words, %output) : (tensor<2048xi32>, tensor<2x2048xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x2048xf32>
+    }
+  }
+  check.return
+}

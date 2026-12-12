@@ -345,12 +345,14 @@ def _evaluate_packet_lane_descriptor(
             value = _s32(value)
         return value << operands["su"]
     if descriptor_key.startswith("narrow.2x.c-to-x."):
-        assert state["rounding"] == 0
+        assert state["rounding"] in (0, 2)
         assert state["saturation"] == 0
         assert state["srs-mode"] == 1
         value = operands["src"]
         if ".unsigned." in descriptor_key:
             value &= (1 << 64) - 1
+        if state["rounding"] == 2 and value < 0:
+            return -(-value >> operands["su"]) & 0xFFFFFFFF
         return (value >> operands["su"]) & 0xFFFFFFFF
     if descriptor_key.startswith(("widen.2x.w-to-b.", "widen.4x.w-to-c.")):
         if state["saturation"] == 1:

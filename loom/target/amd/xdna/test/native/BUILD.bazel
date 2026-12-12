@@ -55,6 +55,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "dma_wrap",
         "grouped_dma",
         "helper_results",
+        "integer_float",
         "integer_state",
         "packed_matrix_groups",
         "radian_trigonometry",

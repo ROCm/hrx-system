@@ -1454,19 +1454,33 @@ def _integer_to_f32_packet_rule(
         )
         primary_descriptor = _descriptor("amd.xdna.aie2p.sub.f32x16.configured")
     else:
-        # The high and low components are exact integers in F32. Their single
-        # final addition performs exactly the rounding required by the source
-        # i32-to-F32 conversion, including signed cancellation and midpoint
-        # ties across the full input domain.
+        # VADD.F can lose a bit when cancellation lowers the result exponent.
+        # Divide toward zero so both exact F32 components have the same sign.
+        # Their sum then needs only the final rounding, even just below a
+        # power of two. The two shifts share both controls and shift counts.
+        signed = signedness == "signed"
+        rounding = 2 if signed else 0  # Symmetric floor or floor.
         high = shift_integer_packet_fixed(
             packet,
             "high",
             input_value,
             -16,
             signedness=signedness,
+            rounding_mode=rounding,
         )
-        low_mask = packet.splat("low_mask", 0xFFFF)
-        low = packet.binary("low", "and.bits512", input_value, low_mask)
+        if signed:
+            coarse = shift_integer_packet_fixed(
+                packet,
+                "coarse",
+                high,
+                16,
+                signedness=signedness,
+                rounding_mode=rounding,
+            )
+            low = packet.binary("low", "sub.i32x16", input_value, coarse)
+        else:
+            low_mask = packet.splat("low_mask", 0xFFFF)
+            low = packet.binary("low", "and.bits512", input_value, low_mask)
 
         high_bias = packet.splat("high_bias", 0x53010000)
         high_biased = packet.binary("high_biased", "add.i32x16", high, high_bias)
