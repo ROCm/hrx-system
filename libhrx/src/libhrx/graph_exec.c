@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "atomic_operation.h"
 #include "command_recording.h"
 #include "graph_dependencies.h"
 #include "hrx_internal.h"
@@ -31,87 +32,6 @@ static inline hrx_graph_host_call_node_attrs_t* hrx_graph_block_host_call(
 //===----------------------------------------------------------------------===//
 // Instantiation
 //===----------------------------------------------------------------------===//
-
-static iree_status_t hrx_graph_recording_resolve_atomic_commands(
-    const iree_hal_queue_family_t* queue_family,
-    iree_arena_allocator_t* temporary_arena, hrx_graph_schedule_t* schedule,
-    hrx_graph_recording_t* recording) {
-  const iree_hal_queue_family_spec_t* family_spec =
-      iree_hal_queue_family_spec(queue_family);
-  hrx_stream_lane_family_t* lane_family =
-      hrx_stream_lane_family_lookup(recording->graph->device, queue_family);
-  if (!lane_family) {
-    return iree_make_status(IREE_STATUS_INTERNAL,
-                            "recording queue family has no HRX policy");
-  }
-  if (recording->requires_independent_lane &&
-      !lane_family->supports_independent_wait) {
-    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "recording queue family cannot acquire an "
-                            "independent atomic-wait lane");
-  }
-
-  iree_status_t status = iree_ok_status();
-  for (uint32_t i = 0; i < schedule->node_count && iree_status_is_ok(status);
-       ++i) {
-    if ((schedule->flags[i] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) !=
-        HRX_GRAPH_ANALYSIS_NODE_RECORDABLE) {
-      continue;
-    }
-    const hrx_command_t* source = schedule->sources[i];
-    if (source->kind != HRX_COMMAND_ATOMIC_BATCH) {
-      continue;
-    }
-
-    const hrx_command_atomic_batch_semantic_t* semantic = (const void*)source;
-    iree_host_size_t operations_offset = 0;
-    iree_host_size_t operations_size = 0;
-    iree_host_size_t allocation_size = 0;
-    if (!iree_host_size_checked_align(
-            sizeof(hrx_command_atomic_batch_t),
-            iree_alignof(hrx_resolved_atomic_operation_t),
-            &operations_offset) ||
-        !iree_host_size_checked_mul(semantic->operation_count,
-                                    sizeof(hrx_resolved_atomic_operation_t),
-                                    &operations_size) ||
-        !iree_host_size_checked_add(operations_offset, operations_size,
-                                    &allocation_size)) {
-      status = iree_make_status(
-          IREE_STATUS_RESOURCE_EXHAUSTED,
-          "resolved graph atomic batch exceeds addressable storage");
-      break;
-    }
-
-    hrx_command_atomic_batch_t* resolved = NULL;
-    status = iree_arena_allocate(temporary_arena, allocation_size,
-                                 (void**)&resolved);
-    if (!iree_status_is_ok(status)) {
-      break;
-    }
-    *resolved = (hrx_command_atomic_batch_t){
-        .command.kind = HRX_COMMAND_ATOMIC_BATCH,
-        .operation_count = semantic->operation_count,
-        .operations = (hrx_resolved_atomic_operation_t*)((uint8_t*)resolved +
-                                                         operations_offset),
-        .source_stage = IREE_HAL_EXECUTION_STAGE_DISPATCH |
-                        IREE_HAL_EXECUTION_STAGE_TRANSFER |
-                        IREE_HAL_EXECUTION_STAGE_ATOMIC,
-        .target_stage = IREE_HAL_EXECUTION_STAGE_ATOMIC,
-    };
-    for (iree_host_size_t j = 0;
-         j < semantic->operation_count && iree_status_is_ok(status); ++j) {
-      status = hrx_atomic_operation_resolve_validated(
-          &semantic->operations[j], queue_family,
-          lane_family->queue_memory_scope, &family_spec->atomic_capabilities,
-          &family_spec->zero_compute_atomic_capabilities,
-          &resolved->operations[j]);
-    }
-    if (iree_status_is_ok(status)) {
-      schedule->sources[i] = resolved;
-    }
-  }
-  return status;
-}
 
 static iree_status_t hrx_graph_recording_compile_schedule(
     const iree_hal_queue_family_t* queue_family,
@@ -213,8 +133,8 @@ static iree_status_t hrx_graph_recording_compile(
       hrx_graph_schedule_nodes(graph->node_blocks, graph->node_count,
                                graph->additional_edges, &arena, &schedule);
   if (iree_status_is_ok(status) && graph->has_atomic_batches) {
-    status = hrx_graph_recording_resolve_atomic_commands(queue_family, &arena,
-                                                         &schedule, recording);
+    status = hrx_graph_schedule_resolve_atomic_commands(
+        graph->device, queue_family, &arena, &schedule);
   }
   if (iree_status_is_ok(status)) {
     status = hrx_graph_recording_compile_schedule(queue_family, &schedule,
