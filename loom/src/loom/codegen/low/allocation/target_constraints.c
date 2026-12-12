@@ -1360,8 +1360,10 @@ loom_low_allocation_target_constraints_resolve_tied_fixed_values(
   return iree_ok_status();
 }
 
-static bool
-loom_low_allocation_target_constraints_is_implied_singleton_fixed_value(
+// A tuple covering an entire contiguous candidate range can only start at
+// ordinal zero. Classes with declared aggregate views may offer several
+// layouts of the same width.
+static bool loom_low_allocation_target_constraints_has_unique_physical_location(
     const loom_liveness_interval_t* interval,
     const loom_low_reg_class_t* reg_class) {
   return loom_low_allocation_live_range_interval_is_allocatable(interval) &&
@@ -1369,7 +1371,10 @@ loom_low_allocation_target_constraints_is_implied_singleton_fixed_value(
              reg_class->flags,
              LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE |
                  LOOM_LOW_REG_CLASS_FLAG_EXPLICIT_PHYSICAL_REGISTERS) &&
-         reg_class->allocatable_count == 1 && interval->unit_count == 1;
+         reg_class->allocatable_count == interval->unit_count &&
+         (interval->unit_count == 1 ||
+          loom_low_reg_class_uses_contiguous_physical_register_candidates(
+              reg_class));
 }
 
 iree_status_t loom_low_allocation_target_constraints_resolve_fixed_locations(
@@ -1396,7 +1401,7 @@ iree_status_t loom_low_allocation_target_constraints_resolve_fixed_locations(
     IREE_RETURN_IF_ERROR(
         loom_low_allocation_target_constraints_resolve_reg_class(
             constraints, interval->value_class, NULL, &reg_class));
-    if (loom_low_allocation_target_constraints_is_implied_singleton_fixed_value(
+    if (loom_low_allocation_target_constraints_has_unique_physical_location(
             interval, reg_class)) {
       ++implied_fixed_value_count;
     }
@@ -1547,7 +1552,7 @@ iree_status_t loom_low_allocation_target_constraints_resolve_fixed_locations(
     IREE_RETURN_IF_ERROR(
         loom_low_allocation_target_constraints_resolve_reg_class(
             constraints, interval->value_class, &reg_class_id, &reg_class));
-    if (!loom_low_allocation_target_constraints_is_implied_singleton_fixed_value(
+    if (!loom_low_allocation_target_constraints_has_unique_physical_location(
             interval, reg_class)) {
       continue;
     }

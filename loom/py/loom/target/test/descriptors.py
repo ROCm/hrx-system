@@ -3052,6 +3052,18 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
             ),
         ),
         RegClass(
+            "test.fixed.pair",
+            32,
+            SpillSlotSpace.PRIVATE,
+            flags=(
+                RegClassFlag.PHYSICAL,
+                RegClassFlag.UNSPILLABLE,
+                RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
+                RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
+            ),
+            physical_registers=("test.r1", "test.r0"),
+        ),
+        RegClass(
             _REG_SPILLABLE_FIXED_R0,
             32,
             SpillSlotSpace.STACK,

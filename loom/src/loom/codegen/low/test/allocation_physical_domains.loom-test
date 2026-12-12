@@ -461,3 +461,26 @@ move test.explicit_range32:physical_register[1] <- test.explicit_range32:physica
 edge ordered -> join: moves=0
 value %lhs: test.explicit_range32 -> physical_register[0:1]
 value %rhs: test.explicit_range32 -> physical_register[1:1]
+
+// ====
+
+// RUN: emit low-allocation-query @reserve_complete_candidate_range values=%prior,%mask
+
+test.target<low_core> @target
+
+// The first input word is used on both sides of the two-word clobber.
+// Keeping it in r0 or r1 would destroy it before the second use.
+low.func.def target<test.low.core>(@target) @reserve_complete_candidate_range(%input: reg<test.explicit_range32 x2>) -> (reg<test.i32 x2>, reg<test.explicit_range32 x2>) asm {
+  %prior = slice %input[0] : reg<test.explicit_range32 x2> -> reg<test.explicit32>
+  %before = concat(%prior, %prior) : (reg<test.explicit32>, reg<test.explicit32>) -> reg<test.explicit32 x2>
+  %transport = copy %before : reg<test.explicit32 x2> -> reg<test.i32 x2>
+  %mask = copy %transport : reg<test.i32 x2> -> reg<test.fixed.pair x2>
+  %observed = copy %mask : reg<test.fixed.pair x2> -> reg<test.i32 x2>
+  %after = concat(%prior, %prior) : (reg<test.explicit32>, reg<test.explicit32>) -> reg<test.explicit32 x2>
+  %result = copy %after : reg<test.explicit32 x2> -> reg<test.explicit_range32 x2>
+  return %observed, %result
+}
+
+// ----
+value %prior: test.explicit32 -> physical_register[2:1]
+value %mask: test.fixed.pair -> physical_register[0:2]
