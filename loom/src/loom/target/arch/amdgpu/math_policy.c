@@ -31,6 +31,7 @@ static const loom_target_math_policy_feature_bits_t
 #define LOOM_AMDGPU_MATH_CONSTRAINTS(_)                                      \
   _(BASIC_KEEP, basic_keep, "math.basic.keep")                               \
   _(ELEMENT_F32, element_f32, "math.element.f32")                            \
+  _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
   _(EXPONENTIAL_AFN, exponential_afn, "math.exponential.afn")                \
   _(INVERSE_HYPERBOLIC_AFN, inverse_hyperbolic_afn,                          \
     "math.inverse_hyperbolic.afn")                                           \
@@ -372,8 +373,8 @@ static const loom_target_math_policy_direct_rule_t
   _(LOG2F, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                 \
   _(LOG10F, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                \
   _(LOG1PF, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                \
-  _(SINF, LOOM_AMDGPU_MATH_RULE_REDUCED_RADIANS, 1, ELEMENT_F32)             \
-  _(COSF, LOOM_AMDGPU_MATH_RULE_REDUCED_RADIANS, 1, ELEMENT_F32)             \
+  _(SINF, LOOM_AMDGPU_MATH_RULE_REDUCED_RADIANS, 1, ELEMENT_NATIVE_FLOAT)    \
+  _(COSF, LOOM_AMDGPU_MATH_RULE_REDUCED_RADIANS, 1, ELEMENT_NATIVE_FLOAT)    \
   _(SINTURNSF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)          \
   _(SINPIF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)             \
   _(COSTURNSF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)          \
