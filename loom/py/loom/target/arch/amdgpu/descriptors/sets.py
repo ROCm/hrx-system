@@ -1551,10 +1551,22 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         *_ds_crosslane_overlays(),
         _v_dot2_f32_f16_overlay(),
         _v_dot2_f32_bf16_overlay(),
-        _v_dot4_i32_i8_overlay(signedness_modifiers=True),
-        _v_dot4_i32_iu8_overlay(lhs_signed=True, rhs_signed=False),
-        _v_dot4_i32_iu8_overlay(lhs_signed=False, rhs_signed=True),
-        _v_dot4_u32_u8_overlay(),
+        *_with_zero_accumulator_form(
+            _v_dot4_i32_i8_overlay(signedness_modifiers=True),
+            early_clobber=False,
+        ),
+        *_with_zero_accumulator_form(
+            _v_dot4_i32_iu8_overlay(lhs_signed=True, rhs_signed=False),
+            early_clobber=False,
+        ),
+        *_with_zero_accumulator_form(
+            _v_dot4_i32_iu8_overlay(lhs_signed=False, rhs_signed=True),
+            early_clobber=False,
+        ),
+        *_with_zero_accumulator_form(
+            _v_dot4_u32_u8_overlay(),
+            early_clobber=False,
+        ),
         _v_dot8_i32_i4_overlay(signedness_modifiers=True),
         _v_dot8_i32_iu4_overlay(lhs_signed=True, rhs_signed=False),
         _v_dot8_i32_iu4_overlay(lhs_signed=False, rhs_signed=True),
@@ -2364,14 +2376,26 @@ def _rdna4_core_overlays(
         ),
         _v_dot2_f32_f16_overlay(op_sel_hi_field="OPSEL_HI"),
         _v_dot2_f32_bf16_overlay(op_sel_hi_field="OPSEL_HI"),
-        _v_dot4_i32_i8_overlay(op_sel_hi_field="OPSEL_HI", signedness_modifiers=True),
-        _v_dot4_i32_iu8_overlay(
-            op_sel_hi_field="OPSEL_HI", lhs_signed=True, rhs_signed=False
+        *_with_zero_accumulator_form(
+            _v_dot4_i32_i8_overlay(op_sel_hi_field="OPSEL_HI", signedness_modifiers=True),
+            early_clobber=False,
         ),
-        _v_dot4_i32_iu8_overlay(
-            op_sel_hi_field="OPSEL_HI", lhs_signed=False, rhs_signed=True
+        *_with_zero_accumulator_form(
+            _v_dot4_i32_iu8_overlay(
+                op_sel_hi_field="OPSEL_HI", lhs_signed=True, rhs_signed=False
+            ),
+            early_clobber=False,
         ),
-        _v_dot4_u32_u8_overlay(op_sel_hi_field="OPSEL_HI"),
+        *_with_zero_accumulator_form(
+            _v_dot4_i32_iu8_overlay(
+                op_sel_hi_field="OPSEL_HI", lhs_signed=False, rhs_signed=True
+            ),
+            early_clobber=False,
+        ),
+        *_with_zero_accumulator_form(
+            _v_dot4_u32_u8_overlay(op_sel_hi_field="OPSEL_HI"),
+            early_clobber=False,
+        ),
         _v_dot8_i32_i4_overlay(op_sel_hi_field="OPSEL_HI", signedness_modifiers=True),
         _v_dot8_i32_iu4_overlay(
             op_sel_hi_field="OPSEL_HI", lhs_signed=True, rhs_signed=False
@@ -2432,9 +2456,13 @@ _GFX125X_NATIVE_PACKED_DOT_DESCRIPTOR_KEYS = frozenset(
     {
         # LLVM FeatureDot7Insts.
         "amdgpu.v_dot4_i32_i8",
+        "amdgpu.v_dot4_i32_i8.acc_zero",
         "amdgpu.v_dot4_i32_iu8.s8u8",
+        "amdgpu.v_dot4_i32_iu8.s8u8.acc_zero",
         "amdgpu.v_dot4_i32_iu8.u8s8",
+        "amdgpu.v_dot4_i32_iu8.u8s8.acc_zero",
         "amdgpu.v_dot4_u32_u8",
+        "amdgpu.v_dot4_u32_u8.acc_zero",
         # LLVM FeatureDot8Insts.
         "amdgpu.v_dot8_i32_i4",
         "amdgpu.v_dot8_i32_iu4.s4u4",

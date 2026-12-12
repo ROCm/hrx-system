@@ -1393,6 +1393,20 @@ def _i32_shift_rules(
             descriptor_rhs="value",
             source_lhs="rhs",
             source_rhs="lhs",
+            lhs_materializer=REGISTERS_SGPR_MATERIALIZER,
+            source_value_guards=(
+                Guard.low_value_register_class("rhs", "amdgpu.sgpr"),
+            ),
+        ),
+        _vgpr_binary_rule(
+            source_op,
+            _I32,
+            vgpr_descriptor,
+            I32_VGPR_MATERIALIZER,
+            descriptor_lhs="shift",
+            descriptor_rhs="value",
+            source_lhs="rhs",
+            source_rhs="lhs",
         ),
     )
 
@@ -1642,6 +1656,25 @@ def _signed_index_minmax_rules(
             signed_diagnostic=_ADDRESS_I32_DIAGNOSTIC,
             source_value_guards=source_value_guards,
         ),
+        *(
+            _vgpr_binary_rule(
+                source_op,
+                _INDEX,
+                vgpr_descriptor,
+                ADDRESS_VGPR_MATERIALIZER,
+                source_lhs=source_lhs,
+                source_rhs=source_rhs,
+                lhs_materializer=ADDRESS_SGPR_MATERIALIZER,
+                signed_bit_count=32,
+                signed_diagnostic=_ADDRESS_I32_DIAGNOSTIC,
+                register_unit_count=1,
+                source_value_guards=(
+                    *source_value_guards,
+                    Guard.low_value_register_class(source_lhs, "amdgpu.sgpr"),
+                ),
+            )
+            for source_lhs, source_rhs in (("lhs", "rhs"), ("rhs", "lhs"))
+        ),
         _vgpr_binary_rule(
             source_op,
             _INDEX,
@@ -1773,6 +1806,24 @@ def _index_shift_rules(
             ADDRESS_VGPR_MATERIALIZER,
             register_unit_count=1,
             source_value_guards=source_value_guards,
+        )
+    )
+    rules.append(
+        _vgpr_binary_rule(
+            source_op,
+            _INDEX,
+            vgpr_descriptor,
+            ADDRESS_VGPR_MATERIALIZER,
+            descriptor_lhs="shift",
+            descriptor_rhs="value",
+            source_lhs="rhs",
+            source_rhs="lhs",
+            lhs_materializer=ADDRESS_SGPR_MATERIALIZER,
+            register_unit_count=1,
+            source_value_guards=(
+                *source_value_guards,
+                Guard.low_value_register_class("rhs", "amdgpu.sgpr"),
+            ),
         )
     )
     rules.append(

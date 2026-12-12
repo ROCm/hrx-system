@@ -1428,9 +1428,13 @@ def test_packed_dot_descriptors_use_packed_dot_schedule_class() -> None:
 def test_gfx125x_packed_dot_admission_matches_llvm_feature_family() -> None:
     supported_keys = {
         "amdgpu.v_dot4_i32_i8",
+        "amdgpu.v_dot4_i32_i8.acc_zero",
         "amdgpu.v_dot4_i32_iu8.s8u8",
+        "amdgpu.v_dot4_i32_iu8.s8u8.acc_zero",
         "amdgpu.v_dot4_i32_iu8.u8s8",
+        "amdgpu.v_dot4_i32_iu8.u8s8.acc_zero",
         "amdgpu.v_dot4_u32_u8",
+        "amdgpu.v_dot4_u32_u8.acc_zero",
         "amdgpu.v_dot8_i32_i4",
         "amdgpu.v_dot8_i32_iu4.s4u4",
         "amdgpu.v_dot8_i32_iu4.u4s4",

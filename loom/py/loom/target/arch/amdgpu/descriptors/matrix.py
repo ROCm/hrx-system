@@ -101,10 +101,12 @@ def _v_wmma_16x16x16_overlay(
 
 def _with_zero_accumulator_form(
     overlay: AmdgpuDescriptorOverlay,
+    *,
+    early_clobber: bool = True,
 ) -> tuple[AmdgpuDescriptorOverlay, AmdgpuDescriptorOverlay]:
     if overlay.mnemonic is None:
         raise ValueError(
-            f"WMMA descriptor '{overlay.descriptor_key}' needs a mnemonic for "
+            f"Descriptor '{overlay.descriptor_key}' needs a mnemonic for "
             "its zero-accumulator asm form"
         )
     zero_descriptor_key = f"{overlay.descriptor_key}.acc_zero"
@@ -142,13 +144,15 @@ def _with_zero_accumulator_form(
         in (OperandRole.OPERAND, OperandRole.PREDICATE, OperandRole.RESOURCE)
         and OperandFlag.IMPLICIT not in operand_overlay.descriptor_operand.flags
     )
+    base_low_mnemonic = overlay.mnemonic
     base_native_mnemonic = overlay.mnemonic
     if overlay.asm_forms is not None:
         if len(overlay.asm_forms) != 1:
             raise ValueError(
-                f"WMMA descriptor '{overlay.descriptor_key}' must have exactly "
+                f"Descriptor '{overlay.descriptor_key}' must have exactly "
                 "one base asm form for its zero-accumulator asm form"
             )
+        base_low_mnemonic = overlay.asm_forms[0].mnemonic or overlay.mnemonic
         base_native_mnemonic = (
             overlay.asm_forms[0].native_assembly_mnemonic or overlay.mnemonic
         )
@@ -167,6 +171,15 @@ def _with_zero_accumulator_form(
                 NativeAsmValueKind.IMMEDIATE_TARGET_FORMAT,
             )
         )
+    zero_constraints = (
+        _EARLY_CLOBBER_RESULT_CONSTRAINTS
+        if early_clobber
+        else tuple(
+            constraint
+            for constraint in overlay.constraints
+            if constraint.kind is not ConstraintKind.PREFER_TIED
+        )
+    )
     zero_overlay = replace(
         overlay,
         descriptor_key=zero_descriptor_key,
@@ -175,10 +188,10 @@ def _with_zero_accumulator_form(
             *overlay.fixed_encoding_fields,
             ("SRC2", _predefined("0")),
         ),
-        constraints=_EARLY_CLOBBER_RESULT_CONSTRAINTS,
+        constraints=zero_constraints,
         operand_forms=(),
         asm_forms=_asm(
-            mnemonic=f"{overlay.mnemonic}_acc_zero",
+            mnemonic=f"{base_low_mnemonic}_acc_zero",
             native_assembly_mnemonic=base_native_mnemonic,
             results=zero_result_names,
             operands=zero_operand_names,
