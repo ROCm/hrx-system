@@ -83,6 +83,33 @@ HRX_CTS_TEST_ATTRIBUTE_KERNEL void hrx_gated_store_output(
   output[0] = value;
 }
 
+typedef struct hrx_stream_overlap_probe_t {
+  // Entry publication for each participating stream.
+  unsigned int entered[2];
+  // Whether each stream observed its peer before its finite probe retired.
+  unsigned int observed_peer[2];
+} hrx_stream_overlap_probe_t;
+
+// Proves that two finite stream kernels can be resident concurrently without
+// using host timing as an oracle. A shared FIFO queue runs the first probe to
+// its finite bound before starting the second, leaving one observation clear.
+HRX_CTS_TEST_ATTRIBUTE_KERNEL void hrx_probe_stream_overlap(
+    hrx_stream_overlap_probe_t* probe, unsigned int stream_index,
+    unsigned int probe_iteration_count) {
+  const unsigned int peer_index = stream_index ^ 1u;
+  __atomic_store_n(&probe->entered[stream_index], 1, __ATOMIC_RELEASE);
+  unsigned int observed_peer = 0;
+  for (unsigned int i = 0; i < probe_iteration_count; ++i) {
+    if (__atomic_load_n(&probe->entered[peer_index], __ATOMIC_ACQUIRE)) {
+      observed_peer = 1;
+      break;
+    }
+    __builtin_amdgcn_s_sleep(1);
+  }
+  __atomic_store_n(&probe->observed_peer[stream_index], observed_peer,
+                   __ATOMIC_RELEASE);
+}
+
 typedef struct hrx_nested_pointer_arguments_t {
   unsigned int* input;
   unsigned int* output;
