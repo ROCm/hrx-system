@@ -382,6 +382,8 @@ typedef struct loom_low_schedule_candidate_score_t {
   uint16_t flags;
   // The candidate closes headroom occupied by non-replayable storage.
   bool consumes_non_replayable_headroom;
+  // Multi-unit growth reaches an unspillable bank's alignment reserve.
+  bool reaches_packing_reserve;
 } loom_low_schedule_candidate_score_t;
 
 enum loom_low_schedule_candidate_flag_bits_e {

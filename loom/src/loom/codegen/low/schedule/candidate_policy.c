@@ -541,15 +541,12 @@ bool loom_low_schedule_candidate_score_less(
   // footprint yet, so it only wins when it fills an actual issue gap;
   // otherwise running setup early can overlap later storage lifetimes without
   // making room.
+  const bool both_constrained = iree_any_bit_set(
+      lhs->flags & rhs->flags,
+      LOOM_LOW_SCHEDULE_CANDIDATE_FLAG_HAS_CONSTRAINED_ACTIVATION);
   if (options->strategy == LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL &&
       compare_mode != LOOM_LOW_SCHEDULE_CANDIDATE_COMPARE_DEFAULT &&
-      lhs->pressure_risk == rhs->pressure_risk &&
-      iree_any_bit_set(
-          lhs->flags,
-          LOOM_LOW_SCHEDULE_CANDIDATE_FLAG_HAS_CONSTRAINED_ACTIVATION) &&
-      iree_any_bit_set(
-          rhs->flags,
-          LOOM_LOW_SCHEDULE_CANDIDATE_FLAG_HAS_CONSTRAINED_ACTIVATION)) {
+      lhs->pressure_risk == rhs->pressure_risk && both_constrained) {
     const bool lhs_advances_storage =
         loom_low_schedule_candidate_advances_storage(lhs);
     const bool rhs_advances_storage =
@@ -577,6 +574,17 @@ bool loom_low_schedule_candidate_score_less(
   // other chains consume the temporary storage that completion still needs.
   if (options->strategy == LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL &&
       compare_mode != LOOM_LOW_SCHEDULE_CANDIDATE_COMPARE_DEFAULT) {
+    // Two free units can be the low halves of two still-live pairs. Before
+    // opening another group in that bank, let a competing constrained path
+    // advance if it fits with headroom. Unrelated work cannot help it drain.
+    if (both_constrained &&
+        lhs->reaches_packing_reserve != rhs->reaches_packing_reserve) {
+      const loom_low_schedule_candidate_score_t* alternative =
+          lhs->reaches_packing_reserve ? rhs : lhs;
+      if (alternative->pressure_cliff_penalty == 0) {
+        return !lhs->reaches_packing_reserve;
+      }
+    }
     if (lhs->active_constrained_transaction_final_capacity !=
         rhs->active_constrained_transaction_final_capacity) {
       return lhs->active_constrained_transaction_final_capacity <

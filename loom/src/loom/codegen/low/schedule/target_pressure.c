@@ -418,6 +418,13 @@ static void loom_low_schedule_score_candidate_pressure_limit(
         score->persistent_pressure_cliff_penalty, persistent_penalty);
   }
   if (required_live_units >= limit_units) {
+    // Only growth in an occupied bank risks fragmentation. Speculative
+    // downstream demand can cross a cliff before this placement reaches it.
+    score->reaches_packing_reserve |=
+        requires_hard_register_capacity && current_live_units != 0 &&
+        delta_units > 1 && packing_reserve_units != 0 &&
+        iree_math_saturating_add_u64(projected_live_units,
+                                     packing_reserve_units) >= limit_units;
     const uint64_t required_limit_debt = required_live_units - limit_units + 1;
     const uint32_t penalty = required_limit_debt > UINT32_MAX
                                  ? UINT32_MAX

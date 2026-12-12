@@ -235,13 +235,28 @@ TEST_F(TargetPressureScoringTest, GrowthUsesCanonicalBankAndOwnership) {
     uint32_t peak_penalty;
     // Capacity penalty after all reads and writes have completed.
     uint32_t persistent_penalty;
+    // Extra units needed to align a group in this block.
+    uint32_t packing_reserve = 0;
+    // Whether multi-unit growth reaches that reserve if the bank cannot spill.
+    bool reaches_packing_reserve = false;
   } cases[] = {
-      {3, 1, 0, 0, false, no_cliff, 1, 1}, {4, 1, 0, 0, true, no_cliff, 2, 2},
-      {5, 0, 0, 0, false, no_cliff, 2, 2}, {5, -1, 0, 0, false, no_cliff, 1, 1},
-      {4, 0, 1, 0, true, no_cliff, 2, 1},  {4, 0, 0, 1, true, no_cliff, 2, 1},
-      {2, 0, 0, 0, false, no_cliff, 0, 0}, {2, -1, 0, 0, false, no_cliff, 0, 0},
-      {2, 1, 0, 0, false, 1, 0, 0},        {2, 0, 1, 0, false, 1, 0, 0},
+      {3, 1, 0, 0, false, no_cliff, 1, 1},
+      {4, 1, 0, 0, true, no_cliff, 2, 2},
+      {5, 0, 0, 0, false, no_cliff, 2, 2},
+      {5, -1, 0, 0, false, no_cliff, 1, 1},
+      {4, 0, 1, 0, true, no_cliff, 2, 1},
+      {4, 0, 0, 1, true, no_cliff, 2, 1},
+      {2, 0, 0, 0, false, no_cliff, 0, 0},
+      {2, -1, 0, 0, false, no_cliff, 0, 0},
+      {2, 1, 0, 0, false, 1, 0, 0},
+      {2, 0, 1, 0, false, 1, 0, 0},
       {2, 0, 0, 1, false, 1, 0, 0},
+      // Single units can occupy a hole, and an empty bank has no holes.
+      {2, 1, 0, 0, false, no_cliff, 1, 0, 1},
+      {0, 4, 0, 0, false, no_cliff, 4, 1, 3},
+      // Both fit by count. The last two units need not form an aligned pair.
+      {1, 2, 0, 0, false, no_cliff, 1, 0, 1, true},
+      {2, 2, 0, 0, false, no_cliff, 2, 1, 1, true},
   };
   for (uint16_t reg_class_id = 0; reg_class_id < 3; ++reg_class_id) {
     for (bool required : {false, true}) {
@@ -315,6 +330,7 @@ TEST_F(TargetPressureScoringTest, GrowthUsesCanonicalBankAndOwnership) {
           uint8_t touched[3] = {};
           touched[reg_class_id] = 1;
           uint32_t reserves[3] = {};
+          reserves[reg_class_id] = test_case.packing_reserve;
           uint32_t activation[2] = {};
           loom_low_schedule_completion_pressure_t completion_pressure[2] = {};
           if (required) {
@@ -335,6 +351,7 @@ TEST_F(TargetPressureScoringTest, GrowthUsesCanonicalBankAndOwnership) {
                         .early_added_units = test_case.early_units,
                         .late_released_units = test_case.late_units,
                     },
+                .packing_reserve_units = test_case.packing_reserve,
                 .flags = LOOM_LOW_SCHEDULE_PRESSURE_SET_FLAG_BLOCK_TOUCHED |
                          LOOM_LOW_SCHEDULE_PRESSURE_SET_FLAG_CANDIDATE_TOUCHED,
             };
@@ -390,6 +407,8 @@ TEST_F(TargetPressureScoringTest, GrowthUsesCanonicalBankAndOwnership) {
           EXPECT_EQ(score.pressure_cliff_penalty, test_case.peak_penalty);
           EXPECT_EQ(score.persistent_pressure_cliff_penalty,
                     test_case.persistent_penalty);
+          EXPECT_EQ(score.reaches_packing_reserve,
+                    unspillable && test_case.reaches_packing_reserve);
           EXPECT_EQ(iree_any_bit_set(
                         score.flags,
                         LOOM_LOW_SCHEDULE_CANDIDATE_FLAG_OPENS_REGISTER_DEBT),
