@@ -689,6 +689,8 @@ static void iree_hal_task_queue_profile_finish_host_execution(
 // Operation lifecycle
 //===----------------------------------------------------------------------===//
 
+static void iree_hal_task_queue_finalize(iree_hal_task_queue_t* queue);
+
 struct iree_hal_task_queue_shutdown_t {
   // Protects completion publication and the callback's final access.
   iree_slim_mutex_t mutex;
@@ -705,10 +707,14 @@ static void iree_hal_task_queue_shutdown_retire(iree_hal_task_queue_t* queue) {
   if (iree_atomic_fetch_sub(&queue->pending_shutdown_count, 1,
                             iree_memory_order_acq_rel) == 1) {
     iree_hal_task_queue_shutdown_t* shutdown = queue->shutdown;
-    iree_slim_mutex_lock(&shutdown->mutex);
-    shutdown->completed = true;
-    iree_notification_post(&shutdown->notification, IREE_ALL_WAITERS);
-    iree_slim_mutex_unlock(&shutdown->mutex);
+    if (shutdown) {
+      iree_slim_mutex_lock(&shutdown->mutex);
+      shutdown->completed = true;
+      iree_notification_post(&shutdown->notification, IREE_ALL_WAITERS);
+      iree_slim_mutex_unlock(&shutdown->mutex);
+    } else {
+      iree_hal_task_queue_finalize(queue);
+    }
   }
 }
 
@@ -2829,7 +2835,7 @@ iree_status_t iree_hal_task_queue_initialize(
 
 iree_status_t iree_hal_task_queue_create(
     const iree_hal_task_queue_create_params_t* params,
-    iree_hal_task_queue_release_slot_callback_t release_slot,
+    iree_hal_task_queue_slot_lifecycle_t slot_lifecycle,
     iree_allocator_t host_allocator, iree_hal_task_queue_t** out_queue) {
   iree_host_size_t total_size = 0;
   iree_host_size_t resource_ordinals_offset = 0;
@@ -2859,7 +2865,7 @@ iree_status_t iree_hal_task_queue_create(
   iree_status_t status = iree_hal_task_queue_initialize(&owned_params, queue);
   if (iree_status_is_ok(status)) {
     queue->storage.allocator = host_allocator;
-    queue->storage.release_slot = release_slot;
+    queue->storage.slot_lifecycle = slot_lifecycle;
     *out_queue = queue;
   } else {
     iree_allocator_free_aligned(host_allocator, queue);
@@ -2867,14 +2873,13 @@ iree_status_t iree_hal_task_queue_create(
   return status;
 }
 
-iree_status_t iree_hal_task_queue_assign_frontier(
+void iree_hal_task_queue_assign_frontier(
     iree_hal_task_queue_t* queue,
-    iree_async_frontier_tracker_t* frontier_tracker, iree_async_axis_t axis) {
-  IREE_RETURN_IF_ERROR(iree_async_frontier_tracker_register_axis(
-      frontier_tracker, axis, /*semaphore=*/NULL));
+    iree_async_frontier_tracker_t* frontier_tracker, iree_async_axis_t axis,
+    uint64_t initial_epoch) {
   queue->frontier_tracker = frontier_tracker;
   queue->axis = axis;
-  return iree_ok_status();
+  iree_atomic_store(&queue->epoch, initial_epoch, iree_memory_order_relaxed);
 }
 
 void iree_hal_task_queue_retire_frontier(iree_hal_task_queue_t* queue) {
@@ -2895,13 +2900,61 @@ static bool iree_hal_task_queue_shutdown_completed(void* user_data) {
   return completed;
 }
 
-static void iree_hal_task_queue_deinitialize(iree_hal_task_queue_t* queue) {
+static void iree_hal_task_queue_finalize(iree_hal_task_queue_t* queue) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Closing admission leaves accepted operations live, including external
-  // semaphore waits. The final operation requests control shutdown; its release
-  // callback then requests compute shutdown. The final process release or
-  // shutdown wake tail may wake destruction, after all access to queue state.
+  const iree_hal_task_queue_storage_t storage = queue->storage;
+  const uint64_t completed_epoch =
+      iree_atomic_load(&queue->epoch, iree_memory_order_acquire);
+
+  iree_hal_task_queue_op_slist_deinitialize(&queue->ready_list);
+
+  // Deinitialize the compute lists and free all items via the arena.
+  iree_hal_task_queue_compute_item_slist_deinitialize(&queue->compute_pending);
+  iree_hal_task_queue_compute_item_slist_deinitialize(
+      &queue->compute_free_pool);
+  iree_arena_deinitialize(&queue->compute_item_arena);
+
+  if (storage.slot_lifecycle.end_retire) {
+    // Dynamic queue coordinates own one continuous causal axis across native
+    // generations. The parent device retires that axis with its topology.
+    queue->frontier_tracker = NULL;
+    queue->axis = 0;
+  } else {
+    iree_hal_task_queue_retire_frontier(queue);
+  }
+  iree_hal_allocator_release(queue->device_allocator);
+  iree_task_executor_release(queue->executor);
+
+  if (storage.slot_lifecycle.end_retire) {
+    storage.slot_lifecycle.end_retire(storage.slot_lifecycle.user_data,
+                                      storage.slot_lifecycle.queue_index,
+                                      completed_epoch);
+  }
+  if (!iree_allocator_is_null(storage.allocator)) {
+    iree_allocator_free_aligned(storage.allocator, queue);
+  }
+
+  IREE_TRACE_ZONE_END(z0);
+}
+
+static void iree_hal_task_queue_destroy(iree_hal_queue_t* base_queue) {
+  IREE_HAL_ASSERT_TYPE(base_queue, &iree_hal_task_queue_vtable);
+  iree_hal_task_queue_t* queue = (iree_hal_task_queue_t*)base_queue;
+
+  if (!iree_allocator_is_null(queue->storage.allocator)) {
+    queue->storage.slot_lifecycle.begin_retire(
+        queue->storage.slot_lifecycle.user_data,
+        queue->storage.slot_lifecycle.queue_index);
+    // Accepted work owns queue state through the last control/compute release.
+    // This call may finalize the queue, so it must be the final access here.
+    iree_hal_task_queue_operation_end(queue);
+    return;
+  }
+
+  // Provisioned queues are embedded in their parent device. Device destruction
+  // occurs outside its callbacks and synchronously joins every accepted
+  // operation before reclaiming the containing allocation.
   iree_hal_task_queue_shutdown_t shutdown = {0};
   iree_slim_mutex_initialize(&shutdown.mutex);
   iree_notification_initialize(&shutdown.notification);
@@ -2912,34 +2965,7 @@ static void iree_hal_task_queue_deinitialize(iree_hal_task_queue_t* queue) {
                           iree_infinite_timeout());
   iree_notification_deinitialize(&shutdown.notification);
   iree_slim_mutex_deinitialize(&shutdown.mutex);
-
-  iree_hal_task_queue_op_slist_deinitialize(&queue->ready_list);
-
-  // Deinitialize the compute lists and free all items via the arena.
-  iree_hal_task_queue_compute_item_slist_deinitialize(&queue->compute_pending);
-  iree_hal_task_queue_compute_item_slist_deinitialize(
-      &queue->compute_free_pool);
-  iree_arena_deinitialize(&queue->compute_item_arena);
-
-  iree_hal_task_queue_retire_frontier(queue);
-  iree_hal_allocator_release(queue->device_allocator);
-  iree_task_executor_release(queue->executor);
-
-  IREE_TRACE_ZONE_END(z0);
-}
-
-static void iree_hal_task_queue_destroy(iree_hal_queue_t* base_queue) {
-  IREE_HAL_ASSERT_TYPE(base_queue, &iree_hal_task_queue_vtable);
-  iree_hal_task_queue_t* queue = (iree_hal_task_queue_t*)base_queue;
-  const iree_hal_task_queue_storage_t storage = queue->storage;
-  iree_hal_task_queue_deinitialize(queue);
-  if (storage.release_slot.fn) {
-    storage.release_slot.fn(storage.release_slot.user_data,
-                            storage.release_slot.queue_index);
-  }
-  if (!iree_allocator_is_null(storage.allocator)) {
-    iree_allocator_free_aligned(storage.allocator, queue);
-  }
+  iree_hal_task_queue_finalize(queue);
 }
 
 void iree_hal_task_queue_trim(iree_hal_task_queue_t* queue) {

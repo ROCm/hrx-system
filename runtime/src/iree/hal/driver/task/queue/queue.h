@@ -502,30 +502,36 @@ typedef struct iree_hal_task_queue_create_params_t {
   iree_hal_allocator_t* device_allocator;
 } iree_hal_task_queue_create_params_t;
 
-// Called after a separately allocated queue is quiesced and its frontier axis
-// is retired. The parent device remains live by contract.
-typedef void(IREE_API_PTR* iree_hal_task_queue_release_slot_fn_t)(
+// Marks a dynamic queue's device-local identity as retiring.
+typedef void(IREE_API_PTR* iree_hal_task_queue_slot_retire_fn_t)(
     void* user_data, uint8_t queue_index);
 
-// Callback returning a dynamic queue identity slot to its parent device.
-typedef struct iree_hal_task_queue_release_slot_callback_t {
-  // Callback function invoked exactly once during queue destruction.
-  iree_hal_task_queue_release_slot_fn_t fn;
+// Returns a retired identity and its terminal causal epoch to the device.
+typedef void(IREE_API_PTR* iree_hal_task_queue_slot_retired_fn_t)(
+    void* user_data, uint8_t queue_index, uint64_t completed_epoch);
 
-  // Opaque parent-device state passed to |fn|.
+// Device callbacks bracketing asynchronous dynamic queue retirement.
+typedef struct iree_hal_task_queue_slot_lifecycle_t {
+  // Publishes that final caller release has started queue retirement.
+  iree_hal_task_queue_slot_retire_fn_t begin_retire;
+
+  // Returns the identity after the queue's final native access retires.
+  iree_hal_task_queue_slot_retired_fn_t end_retire;
+
+  // Opaque parent-device state passed to both callbacks.
   void* user_data;
 
-  // Device-local queue identity slot returned to |fn|.
+  // Device-local identity passed to both callbacks.
   uint8_t queue_index;
-} iree_hal_task_queue_release_slot_callback_t;
+} iree_hal_task_queue_slot_lifecycle_t;
 
 // Storage ownership present only on separately allocated queues.
 typedef struct iree_hal_task_queue_storage_t {
   // Allocator used to reclaim the queue after it has quiesced.
   iree_allocator_t allocator;
 
-  // Callback returning the queue identity slot before storage reclamation.
-  iree_hal_task_queue_release_slot_callback_t release_slot;
+  // Dynamic identity lifetime surrounding asynchronous queue retirement.
+  iree_hal_task_queue_slot_lifecycle_t slot_lifecycle;
 } iree_hal_task_queue_storage_t;
 
 struct iree_hal_task_queue_t {
@@ -596,8 +602,9 @@ struct iree_hal_task_queue_t {
   // Control/compute release callbacks and the shutdown wake's final access.
   iree_atomic_int32_t pending_shutdown_count;
 
-  // Borrowed destruction caller's wait, published before closing admission.
-  // The final shutdown participant makes its last access before waking it.
+  // Borrowed provisioned-queue destruction wait, or NULL for a dynamic queue.
+  // The final shutdown participant either wakes that external caller or
+  // reclaims the dynamic queue after its own final access.
   iree_hal_task_queue_shutdown_t* shutdown;
 
 #if !defined(NDEBUG)
@@ -710,17 +717,22 @@ iree_status_t iree_hal_task_queue_initialize(
 // Creates a dynamic task queue.
 //
 // Execution-resource ordinals in |params| are copied into queue-owned storage.
-// |release_slot| is captured only on success; callers retain responsibility for
-// returning the slot when allocation fails. |out_queue| is unchanged on
-// failure.
+// |slot_lifecycle| is captured only on success; callers retain responsibility
+// for returning the slot when allocation fails. Final queue release begins
+// retirement and returns without waiting for accepted work; |end_retire| runs
+// after the final native access. |out_queue| is unchanged on failure.
 iree_status_t iree_hal_task_queue_create(
     const iree_hal_task_queue_create_params_t* params,
-    iree_hal_task_queue_release_slot_callback_t release_slot,
+    iree_hal_task_queue_slot_lifecycle_t slot_lifecycle,
     iree_allocator_t host_allocator, iree_hal_task_queue_t** out_queue);
 
-iree_status_t iree_hal_task_queue_assign_frontier(
+// Assigns an axis already registered by the parent device and resumes its
+// terminal epoch. Dynamic queue generations share one continuous axis per
+// device slot; provisioned queues begin at epoch zero.
+void iree_hal_task_queue_assign_frontier(
     iree_hal_task_queue_t* queue,
-    iree_async_frontier_tracker_t* frontier_tracker, iree_async_axis_t axis);
+    iree_async_frontier_tracker_t* frontier_tracker, iree_async_axis_t axis,
+    uint64_t initial_epoch);
 
 void iree_hal_task_queue_retire_frontier(iree_hal_task_queue_t* queue);
 
