@@ -151,6 +151,20 @@ iree_status_t hrx_stream_submission_prepare(
   return status;
 }
 
+iree_status_t hrx_stream_submission_prepare_on_queue(
+    hrx_stream_t stream, iree_hal_queue_t* queue,
+    hrx_stream_submission_t* out_submission) {
+  hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream);
+  iree_status_t status = hrx_stream_submission_prepare_locked(
+      stream, lane, /*attaches_lane=*/false, out_submission);
+  if (iree_status_is_ok(status)) {
+    out_submission->queue = queue;
+  } else if (lane) {
+    hrx_stream_lane_unlock(lane);
+  }
+  return status;
+}
+
 iree_status_t hrx_stream_submission_prepare_with_locked_lane(
     hrx_stream_t stream, hrx_stream_lane_t* lane, bool attaches_lane,
     hrx_stream_submission_t* out_submission) {

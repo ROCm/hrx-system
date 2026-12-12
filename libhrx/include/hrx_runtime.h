@@ -778,6 +778,18 @@ HRX_API hrx_status_t hrx_stream_dispatch(
     size_t constants_size, const hrx_buffer_ref_t* bindings,
     size_t binding_count, uint32_t flags);
 
+// Immediately dispatches on a compatible alternate queue while publishing the
+// operation on |stream|'s canonical timeline. |queue| must belong to the same
+// exact device and family and preserve the stream queue's priority, placement,
+// and execution-resource selection. Additional queue features may satisfy the
+// dispatch requirements. After validation, pending stream work is submitted
+// first.
+HRX_API hrx_status_t hrx_stream_dispatch_on_queue(
+    hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
+    uint32_t export_ordinal, const hrx_dispatch_config_t* config,
+    const void* constants, size_t constants_size,
+    const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags);
+
 // Host callback in queue execution order.
 typedef hrx_status_t (*hrx_host_call_fn_t)(void* user_data);
 

@@ -71,6 +71,13 @@ extern const iree_hal_barrier_t hrx_stream_release_to_system;
 iree_status_t hrx_stream_submission_prepare(
     hrx_stream_t stream, hrx_stream_submission_t* out_submission);
 
+// Prepares a transition on |queue| while retaining any active lane lock for
+// canonical-tail ownership. The alternate queue has already been validated as
+// compatible with the immutable primary.
+iree_status_t hrx_stream_submission_prepare_on_queue(
+    hrx_stream_t stream, iree_hal_queue_t* queue,
+    hrx_stream_submission_t* out_submission);
+
 // Prepares a transition on an already locked active or reserved lane. The
 // caller transfers that lock to the returned submission and must publish,
 // reject, or fail it before returning.
