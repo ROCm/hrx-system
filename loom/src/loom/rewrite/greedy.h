@@ -142,8 +142,8 @@ typedef struct loom_greedy_rewrite_callbacks_t {
   loom_greedy_rewrite_cleanup_region_fn_t cleanup_region;
 
   // Optional hook called once per fixed-point iteration after any
-  // fact-independent rewrite batch has completed and the worklist has been
-  // reseeded. Pending facts are published first.
+  // fact-independent rewrite batch. Pending facts are published first.
+  // Two-phase runs then seed the ordinary worklist from the surviving IR.
   loom_greedy_rewrite_before_worklist_fn_t before_worklist;
 
   // Optional fact-independent rewrite hook. When present, the driver drains a
@@ -194,11 +194,11 @@ void loom_greedy_rewrite_result_record_change(
     loom_greedy_rewrite_result_t* result, const loom_rewriter_t* rewriter,
     loom_greedy_rewrite_change_flags_t flags);
 
-// Publishes pending facts, prepares one action per matching root, then applies
-// the complete batch in reverse preorder without intervening fact publication.
-// All decisions are made before the first mutation; preparation failure leaves
-// IR unchanged. Action storage is released before returning. The active
-// driver's next fact observer must publish the resulting mutations as usual.
+// Publishes pending facts and prepares one action per matching live root.
+// Applies regionless actions in reverse preorder, then inlines the selected
+// alternatives using live tuples and preserving source effect order.
+// Preparation failure leaves IR unchanged. The next fact observer must
+// publish the resulting mutations as usual.
 iree_status_t loom_greedy_rewrite_apply_prepared(
     loom_greedy_rewrite_driver_t* driver, loom_region_t* region,
     loom_rewrite_prepare_callback_t prepare,

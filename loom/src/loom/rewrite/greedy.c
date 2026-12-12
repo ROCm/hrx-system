@@ -106,8 +106,26 @@ static iree_status_t loom_greedy_rewrite_prepare_op(
     action->root = op;
     action->next = preparation->actions;
     preparation->actions = action;
+    if (op->region_count) {
+      const uint8_t selected = action->selected_region;
+      *out_result = selected < op->region_count
+                        ? loom_walk_only_region(selected)
+                        : LOOM_WALK_SKIP;
+    }
   }
   return iree_ok_status();
+}
+
+static void loom_greedy_rewrite_record_action(
+    loom_greedy_rewrite_driver_t* driver,
+    const loom_greedy_rewrite_callbacks_t* callbacks,
+    loom_greedy_rewrite_result_t* result) {
+  loom_greedy_rewrite_result_record_change(
+      result, &driver->rewriter,
+      LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
+  if (callbacks && callbacks->changed) {
+    callbacks->changed(callbacks->user_data, driver);
+  }
 }
 
 iree_status_t loom_greedy_rewrite_apply_prepared(
@@ -137,18 +155,55 @@ iree_status_t loom_greedy_rewrite_apply_prepared(
   loom_block_t* ordered_block = preparation.actions && preparation.actions->next
                                     ? preparation.actions->root->parent_block
                                     : NULL;
-  for (loom_rewrite_action_t* action = preparation.actions;
-       iree_status_is_ok(status) && action; action = action->next) {
+  // Apply local rewrites while their producers and enclosing owners are
+  // still live. Relink branch choices in forward structural order.
+  loom_rewrite_action_t* branches = NULL;
+  while (iree_status_is_ok(status) && preparation.actions) {
+    loom_rewrite_action_t* action = preparation.actions;
+    preparation.actions = action->next;
     if (action->root->parent_block != ordered_block) {
       ordered_block = NULL;
     }
+    if (action->root->region_count) {
+      action->next = branches;
+      branches = action;
+      continue;
+    }
     driver->rewriter.flags = 0;
     status = action->apply(action, &driver->rewriter);
-    loom_greedy_rewrite_result_record_change(
-        result, &driver->rewriter,
-        LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
-    if (callbacks && callbacks->changed) {
-      callbacks->changed(callbacks->user_data, driver);
+    if (iree_status_is_ok(status)) {
+      loom_greedy_rewrite_record_action(driver, callbacks, result);
+    }
+  }
+
+  // Directly nested choices share the outermost insertion point. Move each
+  // prefix there once, then finish the live yield tuples inside-out. A
+  // retained region owner ends the chain and moves with its subtree intact.
+  // Reuse the action links as the stack of open choices.
+  loom_rewrite_action_t* open = NULL;
+  loom_op_t* before = NULL;
+  while (iree_status_is_ok(status) && (branches || open)) {
+    driver->rewriter.flags = 0;
+    while (iree_status_is_ok(status) && branches &&
+           (!open || branches->root->parent_op == open->root)) {
+      if (open) {
+        status = loom_rewriter_move_block_prefix_before(&driver->rewriter,
+                                                        branches->root, before);
+      } else {
+        before = branches->root;
+      }
+      loom_rewrite_action_t* next = branches->next;
+      branches->next = open;
+      open = branches;
+      branches = next;
+    }
+    if (iree_status_is_ok(status)) {
+      status = loom_rewriter_inline_region_before(
+          &driver->rewriter, open->root, open->selected_region, before);
+      open = open->next;
+    }
+    if (iree_status_is_ok(status)) {
+      loom_greedy_rewrite_record_action(driver, callbacks, result);
     }
   }
   if (iree_status_is_ok(status) && ordered_block) {
@@ -352,22 +407,6 @@ iree_status_t loom_greedy_rewrite_run_region(
       if (!iree_status_is_ok(status)) {
         break;
       }
-      status = loom_rewriter_propagate_value_facts(&driver->rewriter);
-      loom_greedy_rewrite_result_record_rewriter_flags(&result,
-                                                       &driver->rewriter);
-      if (!iree_status_is_ok(status)) {
-        break;
-      }
-      // Fact propagation schedules affected operations, but the complete
-      // region rescan below supersedes that incremental work. Drain it first
-      // so solver publication order cannot perturb the deterministic region
-      // order seen by fact-observing rewrites.
-      while (loom_rewriter_pop(&driver->rewriter) != NULL) {
-      }
-      status = loom_rewriter_seed_region(&driver->rewriter, region);
-      if (!iree_status_is_ok(status)) {
-        break;
-      }
     }
 
     if (callbacks && callbacks->before_worklist) {
@@ -387,6 +426,23 @@ iree_status_t loom_greedy_rewrite_run_region(
         if (callbacks->changed) {
           callbacks->changed(callbacks->user_data, driver);
         }
+      }
+    }
+
+    if (callbacks && callbacks->rewrite_op_without_facts) {
+      status = loom_rewriter_propagate_value_facts(&driver->rewriter);
+      loom_greedy_rewrite_result_record_rewriter_flags(&result,
+                                                       &driver->rewriter);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      // Preparation can retire regions and inline their surviving contents.
+      // The ordinary region seed supersedes incremental enrollment.
+      while (loom_rewriter_pop(&driver->rewriter) != NULL) {
+      }
+      status = loom_rewriter_seed_region(&driver->rewriter, region);
+      if (!iree_status_is_ok(status)) {
+        break;
       }
     }
 

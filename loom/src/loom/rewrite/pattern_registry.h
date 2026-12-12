@@ -26,8 +26,8 @@ extern "C" {
 typedef struct loom_rewrite_pattern_t loom_rewrite_pattern_t;
 typedef struct loom_value_fact_table_t loom_value_fact_table_t;
 // Matches against coherent read-only IR and facts. A match allocates its action
-// and payload in |arena| and initializes the apply callback. A nonmatch returns
-// NULL without allocating. No IR mutation occurs until all roots are prepared.
+// in |arena| and initializes its payload. A nonmatch returns NULL without
+// allocating. No IR mutation occurs until all roots are prepared.
 typedef iree_status_t (*loom_rewrite_pattern_prepare_fn_t)(
     const loom_rewrite_pattern_t* pattern, const loom_module_t* module,
     const loom_value_fact_table_t* facts, const loom_op_t* op,
@@ -52,8 +52,8 @@ struct loom_rewrite_pattern_t {
   // Optional immutable pattern-specific data.
   const void* user_data;
 
-  // Optional preparation of a root-local action from coherent facts. Selected
-  // explicitly by the caller; ordinary registry application does not invoke it.
+  // Optional preparation of a rewrite or branch choice from coherent facts.
+  // Ordinary registry application does not invoke it.
   loom_rewrite_pattern_prepare_fn_t prepare;
 };
 
@@ -207,8 +207,7 @@ iree_status_t loom_rewrite_pattern_registry_apply(
     loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed);
 
 // Prepares the first matching action for |op| in registry order. The caller
-// owns collection and application; a match initializes only its apply callback
-// and payload. No mutation occurs, including on failure.
+// owns collection and application. No mutation occurs, including on failure.
 iree_status_t loom_rewrite_pattern_registry_prepare_op(
     const loom_rewrite_pattern_registry_t* registry,
     const loom_module_t* module, const loom_value_fact_table_t* facts,

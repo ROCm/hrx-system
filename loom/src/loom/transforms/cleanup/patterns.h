@@ -9,8 +9,9 @@
 // Cleanup separates fact-independent rewrites from four observing phases.
 // Fact-independent patterns may prepare root-local actions from coherent facts
 // once, then run structural callbacks in the driver's non-observing batch.
-// Region-initialization patterns run once in region preorder before the first
-// worklist is processed.
+// Region-initialization patterns run once in region preorder. After edge
+// initialization and preservation of pending relations, the first pre-fold
+// pattern for a root may prepare a rewrite or a structured branch choice.
 // Universal pre-fold patterns run before constant folding, universal post-type
 // patterns run after type propagation, and source-combine patterns run after
 // structural canonicalization only while source representations remain legal.

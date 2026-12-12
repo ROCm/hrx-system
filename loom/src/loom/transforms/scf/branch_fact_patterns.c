@@ -1171,15 +1171,7 @@ static iree_status_t loom_branch_facts_materialize_switch_edge_facts(
     loom_rewriter_t* rewriter, loom_op_t* op, bool* out_changed) {
   *out_changed = false;
   loom_attribute_t case_keys = loom_scf_switch_case_keys(op);
-  if (case_keys.kind != LOOM_ATTR_I64_ARRAY ||
-      (case_keys.count > 0 && !case_keys.i64_array)) {
-    return iree_ok_status();
-  }
   loom_region_slice_t case_regions = loom_scf_switch_case_regions(op);
-  if (case_regions.count != case_keys.count) {
-    return iree_ok_status();
-  }
-
   loom_value_id_t selector = loom_scf_switch_selector(op);
   for (uint16_t i = 0; i < case_keys.count; ++i) {
     bool case_changed = false;
@@ -1218,14 +1210,33 @@ static iree_status_t loom_scf_switch_branch_fact_pattern(
                                                          out_changed);
 }
 
+static iree_status_t loom_scf_prepare_branch(
+    const loom_rewrite_pattern_t* pattern, const loom_module_t* module,
+    const loom_value_fact_table_t* facts, const loom_op_t* op,
+    iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
+  (void)pattern;
+  (void)module;
+  *out_action = NULL;
+  const uint8_t selected =
+      loom_value_fact_table_lookup_branch_selection(facts, op);
+  if (selected != LOOM_REGION_INDEX_NONE) {
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate(arena, sizeof(**out_action), (void**)out_action));
+    (*out_action)->selected_region = selected;
+  }
+  return iree_ok_status();
+}
+
 static const loom_rewrite_pattern_t kScfBranchFactPatterns[] = {
     {
         .root_kind = LOOM_OP_SCF_IF,
         .match_and_rewrite = loom_scf_if_branch_fact_pattern,
+        .prepare = loom_scf_prepare_branch,
     },
     {
         .root_kind = LOOM_OP_SCF_SWITCH,
         .match_and_rewrite = loom_scf_switch_branch_fact_pattern,
+        .prepare = loom_scf_prepare_branch,
     },
 };
 

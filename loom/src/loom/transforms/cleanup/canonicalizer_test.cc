@@ -84,6 +84,7 @@ class CanonicalizerTest : public ::testing::Test {
     body_ = loom_func_like_body(func_like_);
     loom_builder_initialize(module_, &module_->arena,
                             loom_region_entry_block(body_), &builder_);
+    builder_.ip.parent_op = func_op;
   }
 
   void TearDown() override {
@@ -161,6 +162,8 @@ class CanonicalizerTest : public ::testing::Test {
 typedef struct CanonicalizerPhasePatternState {
   // Number of roots seen by the counting pattern in its registered phase.
   uint32_t visit_count;
+  // Semantic invalidations published through the latest visit.
+  uint64_t published_count;
   // Root inserted by the fixed-point pattern after initialization.
   loom_op_t* inserted_op;
   // True when the fixed-point registry processes inserted_op.
@@ -173,12 +176,14 @@ typedef struct CanonicalizerPhasePatternData {
 } CanonicalizerPhasePatternData;
 
 static iree_status_t CountPatternVisit(const loom_rewrite_pattern_t* pattern,
-                                       void*, loom_op_t*, loom_rewriter_t*,
+                                       void*, loom_op_t*,
+                                       loom_rewriter_t* rewriter,
                                        bool* out_changed) {
   const CanonicalizerPhasePatternData* data =
       (const CanonicalizerPhasePatternData*)pattern->user_data;
   CanonicalizerPhasePatternState* state = data->state;
   ++state->visit_count;
+  state->published_count = rewriter->published_fact_op_count;
   *out_changed = false;
   return iree_ok_status();
 }
@@ -297,6 +302,84 @@ TEST_F(CanonicalizerTest, PreFoldPatternsKeepPriority) {
   EXPECT_EQ(state.visit_count, 1u);
   EXPECT_EQ(constant_value(loom_op_const_operands(use)[0]), 14);
   loom_rewrite_pattern_registry_storage_deinitialize(&storage);
+}
+
+// Each branch produces both the next selector and a dynamic payload. Folding
+// one owner at a time republishes the transitive suffix after every choice.
+TEST_F(CanonicalizerTest, PreparesDependentBranchChoices) {
+  constexpr int kStages = 32;
+  const loom_type_t types[] = {loom_type_scalar(LOOM_SCALAR_TYPE_I1),
+                               loom_type_scalar(LOOM_SCALAR_TYPE_I32)};
+  auto* block = loom_region_entry_block(body_);
+  loom_value_id_t input = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(
+      loom_builder_define_block_arg(&builder_, block, types[1], &input));
+  loom_op_t* yes = nullptr;
+  loom_op_t* no = nullptr;
+  IREE_ASSERT_OK(loom_scalar_constant_build(
+      &builder_, loom_attr_i64(1), types[0], LOOM_LOCATION_UNKNOWN, &yes));
+  IREE_ASSERT_OK(loom_scalar_constant_build(
+      &builder_, loom_attr_i64(0), types[0], LOOM_LOCATION_UNKNOWN, &no));
+  auto condition = loom_scalar_constant_result(yes);
+  auto previous = input;
+  for (int i = 0; i < kStages; ++i) {
+    loom_op_t* branch = nullptr;
+    IREE_ASSERT_OK(loom_scf_if_build(
+        &builder_, LOOM_SCF_IF_BUILD_FLAG_HAS_ELSE_REGION, condition, types, 2,
+        nullptr, 0, LOOM_LOCATION_UNKNOWN, &branch));
+    auto nested = builder_;
+    loom_builder_enter_region(&nested, branch, loom_scf_if_then_region(branch));
+    loom_op_t* product = nullptr;
+    IREE_ASSERT_OK(loom_scalar_muli_build(&nested, 0, previous, input, types[1],
+                                          LOOM_LOCATION_UNKNOWN, &product));
+    const loom_value_id_t taken[] = {loom_scalar_constant_result(yes),
+                                     loom_scalar_muli_result(product)};
+    loom_op_t* yield = nullptr;
+    IREE_ASSERT_OK(
+        loom_scf_yield_build(&nested, taken, 2, LOOM_LOCATION_UNKNOWN, &yield));
+    loom_builder_enter_region(&nested, branch, loom_scf_if_else_region(branch));
+    const loom_value_id_t other[] = {loom_scalar_constant_result(no), previous};
+    IREE_ASSERT_OK(
+        loom_scf_yield_build(&nested, other, 2, LOOM_LOCATION_UNKNOWN, &yield));
+    condition = loom_op_results(branch)[0];
+    previous = loom_op_results(branch)[1];
+  }
+  loom_op_t* use = nullptr;
+  IREE_ASSERT_OK(loom_test_use_build(&builder_, &previous, 1,
+                                     LOOM_LOCATION_UNKNOWN, &use));
+
+  loom_cleanup_pattern_registry_storage_t configured = {};
+  IREE_ASSERT_OK(loom_cleanup_pattern_registry_storage_initialize(
+      loom_cleanup_configured_pattern_provider_set(), iree_allocator_system(),
+      &configured));
+  CanonicalizerPhasePatternState state = {};
+  const CanonicalizerPhasePatternData data = {&state};
+  const loom_rewrite_pattern_t pattern = {LOOM_OP_TEST_USE, CountPatternVisit,
+                                          &data};
+  loom_rewrite_pattern_registry_storage_t observer = {};
+  InitializeSinglePatternRegistry(&pattern, &observer);
+  loom_canonicalizer_options_t options = {
+      .patterns = loom_canonicalizer_pattern_registries_from_cleanup_registry(
+          &configured.registry),
+  };
+  options.patterns.post_canonicalization = &observer.registry;
+  IREE_EXPECT_OK(run_canonicalize(func_like_, &options));
+  loom_rewrite_pattern_registry_storage_deinitialize(&observer);
+  loom_cleanup_pattern_registry_storage_deinitialize(&configured);
+
+  EXPECT_GT(state.published_count, 0u);
+  EXPECT_LE(state.published_count, 4u * kStages);
+  previous = input;
+  auto* op = block->first_op;
+  for (int i = 0; i < kStages; ++i) {
+    ASSERT_TRUE(loom_scalar_muli_isa(op));
+    EXPECT_EQ(loom_scalar_muli_lhs(op), previous);
+    EXPECT_EQ(loom_scalar_muli_rhs(op), input);
+    previous = loom_scalar_muli_result(op);
+    op = op->next_op;
+  }
+  EXPECT_EQ(op, use);
+  EXPECT_EQ(loom_test_use_values(use).values[0], previous);
 }
 
 class CanonicalizerValueBatchTest : public CanonicalizerTest,

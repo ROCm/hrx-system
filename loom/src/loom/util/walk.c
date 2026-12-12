@@ -93,11 +93,12 @@ static void loom_walk_stack_push(loom_walk_stack_t* stack, loom_block_t* block,
 // Region child frame pushing
 //===----------------------------------------------------------------------===//
 
-// Counts the total number of blocks across all regions of an op.
-static iree_host_size_t loom_walk_total_block_count(const loom_op_t* op) {
+// Counts the block frames needed for the visited regions.
+static iree_host_size_t loom_walk_total_block_count(
+    loom_region_slice_t children) {
   iree_host_size_t total = 0;
-  loom_region_t** regions = loom_op_regions(op);
-  for (uint8_t r = 0; r < op->region_count; ++r) {
+  loom_region_t** regions = children.regions;
+  for (uint8_t r = 0; r < children.count; ++r) {
     if (regions[r]) {
       total += regions[r]->block_count;
     }
@@ -105,35 +106,20 @@ static iree_host_size_t loom_walk_total_block_count(const loom_op_t* op) {
   return total;
 }
 
-// Pushes child frames for all nested regions of an op.
-//
-// For single-block regions, pushes one frame.
-//
-// For multi-block regions, block 0 is pushed on top of the stack so it is
-// processed first. Sibling blocks are pushed below in reverse physical order.
+// Push in reverse physical order so the first visited region's entry block
+// is at the top of the stack.
 static void loom_walk_push_region_frames(loom_walk_stack_t* stack,
-                                         const loom_op_t* op,
+                                         loom_op_t* op,
+                                         loom_region_slice_t children,
                                          uint16_t child_depth) {
-  loom_region_t** regions = loom_op_regions(op);
-  // Push regions in reverse order so the first region's first block
-  // is on top of the stack and processed first.
-  for (int32_t r = (int32_t)op->region_count - 1; r >= 0; --r) {
-    loom_region_t* region = regions[r];
-    if (!region || region->block_count == 0) {
+  for (uint8_t r = children.count; r > 0; --r) {
+    loom_region_t* region = children.regions[r - 1];
+    if (!region) {
       continue;
     }
-    if (region->block_count == 1) {
-      loom_walk_stack_push(stack, loom_region_entry_block(region),
-                           (loom_op_t*)op, child_depth);
-    } else {
-      // Push non-entry blocks in reverse order.
-      for (int32_t b = (int32_t)region->block_count - 1; b >= 1; --b) {
-        loom_walk_stack_push(stack, loom_region_block(region, (uint16_t)b),
-                             (loom_op_t*)op, child_depth);
-      }
-      // Push entry block on top — processed first.
-      loom_walk_stack_push(stack, loom_region_entry_block(region),
-                           (loom_op_t*)op, child_depth);
+    for (uint16_t b = region->block_count; b > 0; --b) {
+      loom_walk_stack_push(stack, loom_region_block(region, b - 1), op,
+                           child_depth);
     }
   }
 }
@@ -213,10 +199,8 @@ iree_status_t loom_walk_region(const loom_module_t* module,
         .depth = frame->depth,
     };
 
-    bool skip_regions = false;
-
+    loom_walk_result_t result = LOOM_WALK_CONTINUE;
     if (order == LOOM_WALK_PRE_ORDER) {
-      loom_walk_result_t result = LOOM_WALK_CONTINUE;
       status = callback.fn(callback.user_data, op, &context, &result);
       if (!iree_status_is_ok(status)) {
         break;
@@ -225,14 +209,18 @@ iree_status_t loom_walk_region(const loom_module_t* module,
         *out_result = LOOM_WALK_ABORT;
         break;
       }
-      if (result == LOOM_WALK_SKIP) {
-        skip_regions = true;
-      }
     }
 
     // Push child frames for nested regions.
-    if (op->region_count > 0 && !skip_regions) {
-      iree_host_size_t child_block_count = loom_walk_total_block_count(op);
+    if (op->region_count > 0 && result != LOOM_WALK_SKIP) {
+      loom_region_slice_t children = {.regions = loom_op_regions(op),
+                                      .count = op->region_count};
+      if (result >= LOOM_WALK_REGION_BASE) {
+        children.regions += result - LOOM_WALK_REGION_BASE;
+        children.count = 1;
+      }
+      iree_host_size_t child_block_count =
+          loom_walk_total_block_count(children);
       if (child_block_count > 0) {
         status = loom_walk_stack_reserve(&stack, child_block_count);
         if (!iree_status_is_ok(status)) {
@@ -247,11 +235,12 @@ iree_status_t loom_walk_region(const loom_module_t* module,
         }
 
         uint16_t child_depth = (uint16_t)(frame->depth + 1);
-        loom_walk_push_region_frames(&stack, op, child_depth);
+        loom_walk_push_region_frames(&stack, op, children, child_depth);
+        continue;
       }
-    } else if (order == LOOM_WALK_POST_ORDER) {
-      // No regions (or skipped): fire callback immediately.
-      loom_walk_result_t result = LOOM_WALK_CONTINUE;
+    }
+    if (order == LOOM_WALK_POST_ORDER) {
+      // An owner with no child blocks is also a leaf.
       status = callback.fn(callback.user_data, op, &context, &result);
       if (!iree_status_is_ok(status)) {
         break;

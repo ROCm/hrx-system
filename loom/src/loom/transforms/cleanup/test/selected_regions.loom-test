@@ -1,0 +1,93 @@
+// RUN: pass combine
+
+// All loads and stores refer to the same cell. Inlining nested choices must
+// preserve their order and keep the inner conditional store inside its arm.
+// The selected sibling uses the first tuple after its owner has been erased.
+func.def @ordered_effects(%buffer: buffer, %input: i32, %flag: i32) -> (i32) {
+  %origin = index.constant 0 : offset
+  %cell = buffer.view %buffer[%origin] : buffer -> view<1xi32>
+  %key = index.constant 2 : index
+  %true = scalar.constant 1 : i1
+  %false = scalar.constant 0 : i1
+  %c1 = scalar.constant 1 : i32
+  %c0 = scalar.constant 0 : i32
+  %dynamic = scalar.cmpi ne, %flag, %c0 : i32
+  %left, %right = scf.if %true -> (i32, i32) {
+    view.store %input, %cell[0] : i32, view<1xi32>
+    %value, %observed = scf.switch %key -> (i32, i32) {
+      case 2 {
+        %old = view.load %cell[0] : view<1xi32> -> i32
+        %first = scalar.addi %old, %c1 : i32
+        view.store %first, %cell[0] : i32, view<1xi32>
+        %middle = scf.if %dynamic -> (i32) {
+          %nested = scf.if %true -> (i32) {
+            %loaded = view.load %cell[0] : view<1xi32> -> i32
+            %second = scalar.addi %loaded, %c1 : i32
+            view.store %second, %cell[0] : i32, view<1xi32>
+            scf.yield %loaded : i32
+          } else {
+            scf.yield %c0 : i32
+          }
+          scf.yield %nested : i32
+        } else {
+          view.store %c0, %cell[0] : i32, view<1xi32>
+          scf.yield %old : i32
+        }
+        %stored = view.load %cell[0] : view<1xi32> -> i32
+        scf.yield %middle, %stored : i32, i32
+      }
+      default {
+        view.store %c1, %cell[0] : i32, view<1xi32>
+        scf.yield %input, %c0 : i32, i32
+      }
+    }
+    scf.if %false {
+      view.store %c1, %cell[0] : i32, view<1xi32>
+    }
+    %tail = scf.switch %key -> (i32) {
+      case 3 {
+        scf.yield %c0 : i32
+      }
+      default {
+        %last = view.load %cell[0] : view<1xi32> -> i32
+        %sum = scalar.addi %last, %value : i32
+        view.store %sum, %cell[0] : i32, view<1xi32>
+        scf.yield %value : i32
+      }
+    }
+    scf.yield %tail, %observed : i32, i32
+  } else {
+    view.store %c0, %cell[0] : i32, view<1xi32>
+    scf.yield %c0, %input : i32, i32
+  }
+  %result = scalar.subi %left, %right : i32
+  func.return %result : i32
+}
+
+// ----
+func.def @ordered_effects(%buffer: buffer, %input: i32, %flag: i32) -> (i32) {
+  %origin = index.constant 0 : offset
+  %cell = buffer.view %buffer[%origin] : buffer -> view<1xi32>
+  %c1 = scalar.constant 1 : i32
+  %c0 = scalar.constant 0 : i32
+  %dynamic = scalar.cmpi ne, %flag, %c0 : i32
+  view.store %input, %cell[0] : i32, view<1xi32>
+  %old = view.load %cell[0] : view<1xi32> -> i32
+  %first = scalar.addi %old, %c1 : i32
+  view.store %first, %cell[0] : i32, view<1xi32>
+  %middle = scf.if %dynamic -> (i32) {
+    %loaded = view.load %cell[0] : view<1xi32> -> i32
+    %second = scalar.addi %loaded, %c1 : i32
+    view.store %second, %cell[0] : i32, view<1xi32>
+    scf.yield %loaded : i32
+  } else {
+    view.store %c0, %cell[0] : i32, view<1xi32>
+    scf.yield %old : i32
+  }
+  %stored = view.load %cell[0] : view<1xi32> -> i32
+  %last = view.load %cell[0] : view<1xi32> -> i32
+  %sum = scalar.addi %last, %middle : i32
+  view.store %sum, %cell[0] : i32, view<1xi32>
+  %result = scalar.subi %middle, %stored : i32
+  func.return %result : i32
+}
