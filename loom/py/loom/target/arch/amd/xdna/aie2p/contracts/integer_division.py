@@ -9,6 +9,7 @@
 from loom.dialect.index import defs as index
 from loom.dialect.scalar import arithmetic as scalar_arithmetic
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie.word_division import divide_step
 from loom.target.arch.amd.xdna.aie2p.contracts.scalar_program import ScalarProgram
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import AIE2P_CORE_DESCRIPTOR_SET
 from loom.target.contracts import (
@@ -42,7 +43,7 @@ def append_runtime_unsigned_division_steps(
     return_quotient: bool = False,
 ) -> tuple[ValueRef, ValueRef, ValueRef | None]:
     """Appends one word, retaining a continued remainder's overflow bit."""
-    divide_step = descriptor_by_key(
+    step_descriptor = descriptor_by_key(
         AIE2P_CORE_DESCRIPTOR_SET, "amd.xdna.aie2p.divide.step.unsigned.i32"
     )
     state = initial_state
@@ -64,14 +65,8 @@ def append_runtime_unsigned_division_steps(
         if full_remainder:
             carry = program.binary(f"carry_{step}", "lshl.i32", remainder, right31)
         program.emits.append(
-            EmitDescriptorOp(
-                descriptor=divide_step,
-                operands={"sd": state, "s0": remainder, "s1": divisor},
-                results={"d0": next_remainder, "sd_out": next_state},
-                result_types={
-                    "d0": DescriptorResultType(),
-                    "sd_out": DescriptorResultType(),
-                },
+            divide_step(
+                step_descriptor, state, remainder, divisor, next_state, next_remainder
             )
         )
         state = next_state

@@ -401,6 +401,7 @@ bool loom_numeric_float_encoding(loom_scalar_type_t type,
   *out_encoding = (loom_numeric_float_encoding_t){
       .integer_type = integer_type,
       .special_layout = special_layout,
+      .mantissa_bit_count = info->mantissa_bit_count,
       .magnitude_mask = magnitude_mask,
       .special_magnitude = special_magnitude,
       .one_magnitude = one_magnitude,

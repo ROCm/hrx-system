@@ -24,34 +24,57 @@ static void loom_aie4_initialize_descriptors(
       kSets, IREE_ARRAYSIZE(kSets), out_registry);
 }
 
-// One native F32 operation updates a scalar or up to 32 lanes in a Y
-// register pair. FMA has its own source operation and needs no math rewrite.
+enum loom_aie4_math_rule_e {
+  LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
+  LOOM_AIE4_MATH_RULE_FP8_REMAINDER,
+  LOOM_AIE4_MATH_RULE_FP8_VECTOR_REMAINDER,
+};
 static const loom_target_math_policy_rule_span_t
     kSpans[LOOM_TARGET_MATH_OP_COUNT] = {
         [LOOM_TARGET_MATH_OP_ADDF] = {.rule_count = 1},
         [LOOM_TARGET_MATH_OP_SUBF] = {.rule_count = 1},
         [LOOM_TARGET_MATH_OP_MULF] = {.rule_count = 1},
+        [LOOM_TARGET_MATH_OP_REMF] = {.rule_start =
+                                          LOOM_AIE4_MATH_RULE_FP8_REMAINDER,
+                                      .rule_count = 2},
 };
 enum loom_aie4_math_constraint_e {
   LOOM_AIE4_MATH_SUPPORTED = 1,
   LOOM_AIE4_MATH_F32_PACKET,
   LOOM_AIE4_MATH_AFN,
+  LOOM_AIE4_MATH_FP8_REMAINDER,
 };
-static const loom_target_math_policy_rule_t kArithmetic = {
-    .match = {.element_types = LOOM_SCALAR_TYPE_SET_F32,
-              .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
-              .shape = LOOM_TARGET_MATH_POLICY_SHAPE_STATIC_ELEMENTS,
-              .minimum_lane_count = 1,
-              .maximum_lane_count = 32,
-              .required_fastmath_flags = LOOM_TARGET_MATH_FASTMATH_FLAG_AFN},
-    .element_constraint = LOOM_AIE4_MATH_F32_PACKET,
-    .shape_constraint = LOOM_AIE4_MATH_F32_PACKET,
-    .permission_constraint = LOOM_AIE4_MATH_AFN};
+static const loom_target_math_policy_rule_t kRules[] = {
+    // One native F32 operation updates a scalar or up to 32 lanes in Y.
+    // FMA has its own source operation and needs no math rewrite.
+    [LOOM_AIE4_MATH_RULE_F32_ARITHMETIC] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_F32,
+                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_STATIC_ELEMENTS,
+                   .minimum_lane_count = 1,
+                   .maximum_lane_count = 32,
+                   .required_fastmath_flags =
+                       LOOM_TARGET_MATH_FASTMATH_FLAG_AFN},
+         .element_constraint = LOOM_AIE4_MATH_F32_PACKET,
+         .shape_constraint = LOOM_AIE4_MATH_F32_PACKET,
+         .permission_constraint = LOOM_AIE4_MATH_AFN},
+    [LOOM_AIE4_MATH_RULE_FP8_REMAINDER] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_SCALAR,
+                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY},
+         .recipe = LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER,
+         .decision_constraint = LOOM_AIE4_MATH_FP8_REMAINDER},
+    [LOOM_AIE4_MATH_RULE_FP8_VECTOR_REMAINDER] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_VECTOR,
+                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY}},
+};
 #define LOOM_AIE4_MATH_OPERATION "math.op.supported"
 #define LOOM_AIE4_MATH_SHAPE "math.shape.aie4_f32_arithmetic"
 #define LOOM_AIE4_MATH_PERMISSION "math.subnormal.afn"
-static const char kNames[] =
-    LOOM_AIE4_MATH_OPERATION LOOM_AIE4_MATH_SHAPE LOOM_AIE4_MATH_PERMISSION;
+#define LOOM_AIE4_MATH_REMAINDER "math.recipe.fp8_remainder"
+static const char kNames[] = LOOM_AIE4_MATH_OPERATION LOOM_AIE4_MATH_SHAPE
+    LOOM_AIE4_MATH_PERMISSION LOOM_AIE4_MATH_REMAINDER;
 static const loom_string_ref_t kConstraints[] = {
     LOOM_STRING_REF(0, 0, sizeof(LOOM_AIE4_MATH_OPERATION) - 1),
     LOOM_STRING_REF(0, sizeof(LOOM_AIE4_MATH_OPERATION) - 1,
@@ -59,13 +82,19 @@ static const loom_string_ref_t kConstraints[] = {
     LOOM_STRING_REF(0,
                     sizeof(LOOM_AIE4_MATH_OPERATION LOOM_AIE4_MATH_SHAPE) - 1,
                     sizeof(LOOM_AIE4_MATH_PERMISSION) - 1),
+    LOOM_STRING_REF(0,
+                    sizeof(LOOM_AIE4_MATH_OPERATION LOOM_AIE4_MATH_SHAPE
+                               LOOM_AIE4_MATH_PERMISSION) -
+                        1,
+                    sizeof(LOOM_AIE4_MATH_REMAINDER) - 1),
 };
+#undef LOOM_AIE4_MATH_REMAINDER
 #undef LOOM_AIE4_MATH_OPERATION
 #undef LOOM_AIE4_MATH_SHAPE
 #undef LOOM_AIE4_MATH_PERMISSION
 static const loom_target_math_policy_table_t kMathTable = {
     .operation_spans = kSpans,
-    .rules = &kArithmetic,
+    .rules = kRules,
     .default_constraint = LOOM_AIE4_MATH_SUPPORTED,
     .constraints = kConstraints,
     .constraint_strings = {.data = {kNames}, .data_length = {sizeof(kNames)}}};

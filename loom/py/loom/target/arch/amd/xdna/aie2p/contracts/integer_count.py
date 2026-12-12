@@ -15,6 +15,7 @@ from loom.dialect.index import defs as index
 from loom.dialect.scalar import bitwise as scalar
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie.arithmetic import trailing_zeros
 from loom.target.arch.amd.xdna.aie2p.contracts import core as core_rules
 from loom.target.arch.amd.xdna.aie2p.contracts.packet_program import (
     PacketProgram,
@@ -484,7 +485,15 @@ def _native_word_rule(
             "amd.xdna.aie2p.clz.i32",
         )
     if kind == "trailing":
-        return core_rules._count_trailing_zeros_rule(source_op, type_pattern)
+        return trailing_zeros(
+            source_op,
+            type_pattern,
+            _descriptor("amd.xdna.aie2p.constant.i32.short"),
+            _descriptor("amd.xdna.aie2p.add.no-carry.i32.immediate"),
+            _descriptor("amd.xdna.aie2p.xor.i32"),
+            _descriptor("amd.xdna.aie2p.and.i32"),
+            _descriptor("amd.xdna.aie2p.popcount.i32"),
+        )
     return core_rules._unary_rule(
         source_op,
         type_pattern,

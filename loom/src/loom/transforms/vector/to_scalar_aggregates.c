@@ -243,7 +243,9 @@ static iree_status_t loom_vector_to_scalar_lower_dynamic_aggregates(
 iree_status_t loom_vector_to_scalar_lower_aggregates(
     loom_vector_to_scalar_state_t* state, uint16_t result_count,
     loom_value_id_t* out_replacements) {
-  if (loom_type_is_all_static(state->vector_type)) {
+  if (loom_type_is_all_static(state->vector_type) &&
+      !iree_any_bit_set(state->flags,
+                        LOOM_VECTOR_TO_SCALAR_FLAG_LOOP_STATIC_LANES)) {
     return loom_vector_to_scalar_lower_static_aggregates(state, result_count,
                                                          out_replacements);
   }

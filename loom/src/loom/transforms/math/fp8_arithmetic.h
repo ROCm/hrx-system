@@ -14,14 +14,18 @@
 extern "C" {
 #endif
 
+// Computes truncating remainder in integer units of the minimum subnormal.
+iree_status_t loom_math_build_fp8_remainder(
+    loom_builder_t* builder, const loom_op_t* op,
+    const loom_target_math_query_t* query, loom_value_id_t* out_result);
+
 // Evaluates one binary operation on widened FP8 operands and rounds to the
 // source format. The finite recipe handles exceptional classes in integer
 // lanes.
 iree_status_t loom_math_build_fp8_arithmetic(
     loom_builder_t* builder, const loom_op_t* op,
     const loom_target_math_query_t* query, loom_target_math_recipe_t recipe,
-    const loom_value_id_t wide_operands[2], loom_type_t wide_type,
-    loom_value_id_t* out_result);
+    const loom_value_id_t wide_operands[2], loom_value_id_t* out_result);
 
 #ifdef __cplusplus
 }

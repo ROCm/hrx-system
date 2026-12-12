@@ -92,6 +92,12 @@ iree_status_t loom_vector_descriptor_to_scalar_rewrite_op(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
     bool* out_rewritten);
 
+// Uses the same lane program, but emits a counted loop when a static result
+// exceeds |max_unrolled_lanes|. Input vectors stay live across loop iterations.
+iree_status_t loom_vector_descriptor_to_scalar_bounded_rewrite_op(
+    loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
+    uint32_t max_unrolled_lanes, bool* out_rewritten);
+
 // Rewrites one vector atomic op into scalar view atomics. This covers reduce,
 // read-modify-write, masked variants, and compare-exchange.
 iree_status_t loom_vector_atomic_to_scalar_rewrite_op(loom_pass_t* pass,

@@ -46,6 +46,7 @@
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
+  _(RECIPE_FP8_REMAINDER, recipe_fp8_remainder, "math.recipe.fp8_remainder") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
   _(ROOT_AFN, root_afn, "math.root.afn")                                     \
@@ -289,7 +290,8 @@ static const loom_target_math_policy_direct_rule_t
   }
 
 enum loom_spirv_math_feature_class_e {
-  LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64 = 1,
+  LOOM_SPIRV_MATH_FEATURE_CLASS_NONE = 0,
+  LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64,
   LOOM_SPIRV_MATH_FEATURE_CLASS_INT8,
   LOOM_SPIRV_MATH_FEATURE_CLASS_FP8_PRESERVE,
 };
@@ -337,15 +339,14 @@ static const loom_target_math_policy_rule_t
       .decision_constraint =                                        \
           LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_WIDEN_F32_ROUND,        \
   }
-#define LOOM_SPIRV_FP8_ROW(row, features, permissions, recipe_key)             \
-  [LOOM_SPIRV_MATH_RULE_##row] = {                                             \
-      .match = {.element_types =                                               \
-                    LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F8E5M2, \
-                .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,          \
-                .feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_##features,     \
-                .required_fastmath_flags = (permissions)},                     \
-      .recipe = LOOM_TARGET_MATH_RECIPE_##recipe_key,                          \
-      .decision_constraint = LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_##recipe_key,   \
+#define LOOM_SPIRV_FP8_ROW(row, features, permissions, recipe_key)           \
+  [LOOM_SPIRV_MATH_RULE_##row] = {                                           \
+      .match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,            \
+                .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,        \
+                .feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_##features,   \
+                .required_fastmath_flags = (permissions)},                   \
+      .recipe = LOOM_TARGET_MATH_RECIPE_##recipe_key,                        \
+      .decision_constraint = LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_##recipe_key, \
   }
 #define LOOM_SPIRV_RELAXED_SPECIALS                                            \
   (LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN | LOOM_TARGET_MATH_FASTMATH_FLAG_NINF | \
@@ -365,8 +366,7 @@ static const loom_target_math_policy_rule_t
         LOOM_SPIRV_FP8_ROW(DIVISION_FP8_PORTABLE, INT8, 0,
                            FP8_FINITE_ARITHMETIC),
         LOOM_SPIRV_BF16_ROW(REMAINDER),
-        // OpFRem has its own accuracy and exceptional-value contract.
-        LOOM_SPIRV_FP8_ROW(REMAINDER_FP8, INT8, 0, WIDEN_F32_ROUND),
+        LOOM_SPIRV_FP8_ROW(REMAINDER_FP8, NONE, 0, FP8_REMAINDER),
 #undef LOOM_SPIRV_RELAXED_SPECIALS
 #undef LOOM_SPIRV_FP8_ROW
 #undef LOOM_SPIRV_BF16_ROW
@@ -489,8 +489,10 @@ static const loom_target_math_policy_rule_span_t
         LOOM_SPIRV_MATH_BINARY_ARITHMETIC(SUBF, ARITHMETIC, 4),
         LOOM_SPIRV_MATH_BINARY_ARITHMETIC(MULF, ARITHMETIC, 4),
         LOOM_SPIRV_MATH_BINARY_ARITHMETIC(DIVF, DIVISION, 4),
-        LOOM_SPIRV_MATH_BINARY_ARITHMETIC(REMF, REMAINDER, 2),
 #undef LOOM_SPIRV_MATH_BINARY_ARITHMETIC
+        [LOOM_TARGET_MATH_OP_REMF] =
+            LOOM_SPIRV_MATH_SPAN(LOOM_SPIRV_MATH_RULE_REMAINDER_BF16, 2,
+                                 LOOM_SPIRV_MATH_CONSTRAINT_NONE),
 #define LOOM_SPIRV_MATH_FALLBACK(op_, constraint_) \
   [LOOM_TARGET_MATH_OP_##op_] =                    \
       LOOM_SPIRV_MATH_SPAN(0, 0, LOOM_SPIRV_MATH_CONSTRAINT_##constraint_)

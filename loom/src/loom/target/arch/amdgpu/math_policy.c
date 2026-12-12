@@ -73,6 +73,7 @@ static const loom_target_math_policy_feature_bits_t
   _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
+  _(RECIPE_FP8_REMAINDER, recipe_fp8_remainder, "math.recipe.fp8_remainder") \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
   _(ROOT_F32_OR_SCALAR_F64, root_f32_or_scalar_f64,                          \
@@ -155,9 +156,7 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
   _(BINARY_NATIVE_BF16, LOOM_SCALAR_TYPE_SET_BF16, VECTOR, RANK_ONE_EVEN, 1,   \
     LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES, NONE, NATIVE_PACKED_BF16,        \
     UNKNOWN, NONE, NONE, NONE, OP_NATIVE_PACKED_BF16, NONE)                    \
-  _(BINARY_WIDEN,                                                              \
-    LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F8E5M2 |                \
-        LOOM_SCALAR_TYPE_SET_BF16,                                             \
+  _(BINARY_WIDEN, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_BF16, \
     ALL, ANY, 0, 0, NONE, NONE, WIDEN_F32_ROUND, NONE, NONE, NONE,             \
     RECIPE_WIDEN_F32_ROUND, NONE)                                              \
   _(LOGARITHM, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, ALL, ANY,  \
@@ -172,10 +171,9 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
     LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES, NONE, NATIVE_PACKED_BF16,        \
     UNKNOWN, NONE, NONE, NONE, OP_NATIVE_PACKED_BF16, NONE)                    \
   _(SUB_WIDEN_NARROW,                                                          \
-    LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F8E5M2 |                \
-        LOOM_SCALAR_TYPE_SET_BF16,                                             \
-    ALL, ANY, 0, 0, NONE, NONE, WIDEN_F32_ROUND, NONE, NONE, NONE,             \
-    RECIPE_WIDEN_F32_ROUND, NONE)                                              \
+    LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_BF16, ALL, ANY, 0,  \
+    0, NONE, NONE, WIDEN_F32_ROUND, NONE, NONE, NONE, RECIPE_WIDEN_F32_ROUND,  \
+    NONE)                                                                      \
   _(SUB_KEEP_PACKED_F16, LOOM_SCALAR_TYPE_SET_F16, VECTOR, RANK_ONE_EVEN, 1,   \
     LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES, NONE, NONE, UNKNOWN, NONE, NONE, \
     NONE, BASIC_KEEP, NONE)                                                    \
@@ -253,6 +251,8 @@ static const loom_target_math_policy_rule_t
 #undef LOOM_AMDGPU_MATH_RULES
 
 #define LOOM_AMDGPU_MATH_DIRECT_RULES(_)                                       \
+  _(REMF, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT, NONE, FP8_REMAINDER, NONE, NONE,    \
+    RECIPE_FP8_REMAINDER, NONE)                                                \
   _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32, NONE, LOGISTIC_EXP2_F32, ARCP, NONE,  \
     RECIPE_LOGISTIC_EXP2_F32, NONE)                                            \
   _(SILUF, LOOM_SCALAR_TYPE_SET_F32, NONE, SILU_LOGISTIC_F32, NONE, NONE,      \

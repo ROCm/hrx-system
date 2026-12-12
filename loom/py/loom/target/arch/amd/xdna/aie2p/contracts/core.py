@@ -12,7 +12,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
 
 from loom.dialect.scalar import bitwise as scalar_bitwise
-from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
@@ -20,11 +19,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     vector_data_path_control,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.i64 import (
-    AIE2P_PAIR_SCALAR_TYPES,
     AIE2P_PAIR_VECTOR_TYPES,
-)
-from loom.target.arch.amd.xdna.aie2p.contracts.integer_division import (
-    append_runtime_unsigned_division_steps,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.selection import (
     PredicateUpdate as _PredicateUpdate,
@@ -274,56 +269,6 @@ def _integer_minmax_rule(
                 results={"d0": ValueRef.result("result")},
             ),
         ),
-    )
-
-
-def _unsigned_division_rule(
-    source_op: Op,
-    type_pattern: TypePattern,
-    *,
-    return_quotient: bool,
-) -> DescriptorRule:
-    move_to_state = _descriptor("amd.xdna.aie2p.move.to.division-state")
-    move_from_state = _descriptor("amd.xdna.aie2p.move.from.division-state")
-    zero = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    divide_step = _descriptor("amd.xdna.aie2p.divide.step.unsigned.i32")
-
-    emits = [
-        _op_emit(
-            move_to_state,
-            operands={"src": ValueRef.operand("lhs")},
-            results={"dst": ValueRef.temporary("division_state_0")},
-            result_types={"dst": DescriptorResultType()},
-        ),
-        _const_emit(
-            zero,
-            ValueRef.temporary("division_remainder_0"),
-            0,
-            result_type=type_pattern,
-        ),
-    ]
-    final_state, _, _ = append_runtime_unsigned_division_steps(
-        emits,
-        initial_state=ValueRef.temporary("division_state_0"),
-        initial_remainder=ValueRef.temporary("division_remainder_0"),
-        divisor=ValueRef.operand("rhs"),
-        temporary_prefix="division_",
-        final_remainder=None if return_quotient else ValueRef.result("result"),
-    )
-    if return_quotient:
-        emits.append(
-            _op_emit(
-                move_from_state,
-                operands={"src": final_state},
-                results={"dst": ValueRef.result("result")},
-            )
-        )
-
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=divide_step,
-        guards=_typed_guards(("lhs", "rhs", "result"), type_pattern),
-        emit=tuple(emits),
     )
 
 
@@ -1140,109 +1085,6 @@ def _vector_predicate_extract_rule(*, dynamic_index: bool) -> DescriptorRule:
     )
 
 
-def _vector_insert_zero_rule(
-    value_type: TypePattern,
-    vector_type: TypePattern,
-    descriptor_key: str,
-) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=vector.vector_insert,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("value", value_type),
-            Guard.value_type("dest", vector_type),
-            Guard.value_type("result", vector_type),
-            Guard.operand_segment_count("indices", 0),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range("static_indices", 0, 0, 0),
-        ),
-        emit=(
-            _op_emit(
-                descriptor,
-                operands={
-                    "s1": ValueRef.operand("dest"),
-                    "src": ValueRef.operand("value"),
-                },
-                results={"dst": ValueRef.result("result")},
-            ),
-        ),
-    )
-
-
-def _vector_insert_static_rule(
-    value_type: TypePattern,
-    vector_type: TypePattern,
-    maximum_index: int,
-    descriptor_key: str,
-) -> DescriptorRule:
-    constant = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=vector.vector_insert,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("value", value_type),
-            Guard.value_type("dest", vector_type),
-            Guard.value_type("result", vector_type),
-            Guard.operand_segment_count("indices", 0),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range("static_indices", 0, 1, maximum_index),
-        ),
-        emit=(
-            _const_emit(
-                constant,
-                ValueRef.temporary("index"),
-                AttrProject.i64_array_element("static_indices", element=0),
-                result_type=DescriptorResultType(),
-            ),
-            _op_emit(
-                descriptor,
-                operands={
-                    "s1": ValueRef.operand("dest"),
-                    "idx": ValueRef.temporary("index"),
-                    "src": ValueRef.operand("value"),
-                },
-                results={"dst": ValueRef.result("result")},
-                copy_operands=("idx",),
-            ),
-        ),
-    )
-
-
-def _vector_insert_dynamic_rule(
-    value_type: TypePattern,
-    vector_type: TypePattern,
-    descriptor_key: str,
-) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=vector.vector_insert,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("value", value_type),
-            Guard.value_type("dest", vector_type),
-            Guard.value_type("result", vector_type),
-            Guard.value_type("indices", _INDEX),
-            Guard.operand_segment_count("indices", 1),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range("static_indices", 0, -(2**63), -(2**63)),
-        ),
-        emit=(
-            _op_emit(
-                descriptor,
-                operands={
-                    "s1": ValueRef.operand("dest"),
-                    "idx": ValueRef.operand("indices"),
-                    "src": ValueRef.operand("value"),
-                },
-                results={"dst": ValueRef.result("result")},
-                copy_operands=("idx",),
-            ),
-        ),
-    )
-
-
 def _vector_predicate_insert_rule(
     *,
     dynamic_index: bool,
@@ -1389,93 +1231,6 @@ def _vector_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
     )
 
 
-def _scalar_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
-    same_width_types = (
-        (_I8, _F8E4M3, _F8E5M2),
-        (_I16, _F16, _BF16),
-        (_I32, _F32),
-        AIE2P_PAIR_SCALAR_TYPES,
-    )
-    return tuple(
-        _conversion_alias_rule(
-            scalar_conversion.scalar_bitcast,
-            source_type,
-            result_type,
-        )
-        for type_group in same_width_types
-        for source_type in type_group
-        for result_type in type_group
-        if source_type != result_type
-    )
-
-
-def _right_shift_rules(
-    source_op: Op,
-    type_pattern: TypePattern,
-    descriptor_key: str,
-) -> tuple[DescriptorRule, ...]:
-    constant = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    subtract = _descriptor("amd.xdna.aie2p.sub.i32")
-    shift = _descriptor(descriptor_key)
-    constant_count = DescriptorRule(
-        source_op=source_op,
-        descriptor=shift,
-        priority=1,
-        guards=(
-            *_typed_guards(("lhs", "rhs", "result"), type_pattern),
-            Guard.value_exact_i64("rhs"),
-            Guard.value_i64_range("rhs", 0, 31),
-        ),
-        emit=(
-            _const_emit(
-                constant,
-                ValueRef.temporary("negative_shift"),
-                ValueProject.exact_i64_negate("rhs"),
-                result_type=type_pattern,
-            ),
-            _op_emit(
-                shift,
-                operands={
-                    "s0": ValueRef.operand("lhs"),
-                    "s1": ValueRef.temporary("negative_shift"),
-                },
-                results={"d0": ValueRef.result("result")},
-            ),
-        ),
-    )
-    dynamic_count = DescriptorRule(
-        source_op=source_op,
-        descriptor=shift,
-        guards=_typed_guards(("lhs", "rhs", "result"), type_pattern),
-        emit=(
-            _const_emit(
-                constant,
-                ValueRef.temporary("zero"),
-                0,
-                result_type=type_pattern,
-            ),
-            _op_emit(
-                subtract,
-                operands={
-                    "s0": ValueRef.temporary("zero"),
-                    "s1": ValueRef.operand("rhs"),
-                },
-                results={"d0": ValueRef.temporary("negative_shift")},
-                result_types={"d0": type_pattern},
-            ),
-            _op_emit(
-                shift,
-                operands={
-                    "s0": ValueRef.operand("lhs"),
-                    "s1": ValueRef.temporary("negative_shift"),
-                },
-                results={"d0": ValueRef.result("result")},
-            ),
-        ),
-    )
-    return constant_count, dynamic_count
-
-
 def _rotate_rule(
     source_op: Op,
     type_pattern: TypePattern,
@@ -1607,79 +1362,6 @@ def _rotate_rule(
         descriptor=bitwise_or,
         guards=_typed_guards(("lhs", "rhs", "result"), type_pattern),
         emit=tuple(emits),
-    )
-
-
-def _count_trailing_zeros_rule(
-    source_op: Op,
-    type_pattern: TypePattern,
-) -> DescriptorRule:
-    constant = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    add_immediate = _descriptor("amd.xdna.aie2p.add.no-carry.i32.immediate")
-    bitwise_xor = _descriptor("amd.xdna.aie2p.xor.i32")
-    bitwise_and = _descriptor("amd.xdna.aie2p.and.i32")
-    popcount = _descriptor("amd.xdna.aie2p.popcount.i32")
-    select_zero = _descriptor("amd.xdna.aie2p.select.zero.i32")
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=select_zero,
-        guards=_typed_guards(("input", "result"), type_pattern),
-        emit=(
-            _const_emit(
-                constant,
-                ValueRef.temporary("all_ones"),
-                -1,
-                result_type=type_pattern,
-            ),
-            _op_emit(
-                bitwise_xor,
-                operands={
-                    "s0": ValueRef.operand("input"),
-                    "s1": ValueRef.temporary("all_ones"),
-                },
-                results={"d0": ValueRef.temporary("inverted")},
-                result_types={"d0": type_pattern},
-            ),
-            EmitDescriptorOp(
-                descriptor=add_immediate,
-                operands={"s0": ValueRef.operand("input")},
-                results={"dst": ValueRef.temporary("minus_one")},
-                result_types={"dst": type_pattern},
-                immediates={"imm": -1},
-                form=DescriptorEmitForm.OP,
-            ),
-            _op_emit(
-                bitwise_and,
-                operands={
-                    "s0": ValueRef.temporary("inverted"),
-                    "s1": ValueRef.temporary("minus_one"),
-                },
-                results={"d0": ValueRef.temporary("trailing_mask")},
-                result_types={"d0": type_pattern},
-            ),
-            _op_emit(
-                popcount,
-                operands={"s0": ValueRef.temporary("trailing_mask")},
-                results={"d0": ValueRef.temporary("nonzero_count")},
-                result_types={"d0": type_pattern},
-            ),
-            _const_emit(
-                constant,
-                ValueRef.temporary("bit_width"),
-                32,
-                result_type=type_pattern,
-            ),
-            _op_emit(
-                select_zero,
-                operands={
-                    "s0": ValueRef.temporary("bit_width"),
-                    "s1": ValueRef.temporary("nonzero_count"),
-                    "s2": ValueRef.operand("input"),
-                },
-                results={"d0": ValueRef.result("result")},
-                copy_operands=("s2",),
-            ),
-        ),
     )
 
 

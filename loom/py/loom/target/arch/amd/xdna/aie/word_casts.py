@@ -78,6 +78,10 @@ class WordCasts:
         )
 
     def scalar_rules(self) -> Iterator[DescriptorRule | ValueAliasRule]:
+        # Scalar bitcast verifies equal payload widths. Each of these types
+        # occupies the low bits of the same scalar register.
+        word = Scalar(("i8", "f8E4M3", "f8E5M2", "i16", "f16", "bf16", "i32", "f32"))
+        yield _alias(conversion.scalar_bitcast, word, word)
         for narrow, wide, signed, unsigned in (
             (_I8, _I16, self.signed_byte, self.unsigned_byte),
             (_I8, _I32, self.signed_byte, self.unsigned_byte),

@@ -147,7 +147,13 @@ static iree_status_t loom_vector_legalize_descriptor(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
-  (void)entry;
+  return loom_vector_legalize_bounded_lanes(UINT32_MAX, context, op,
+                                            out_result);
+}
+
+iree_status_t loom_vector_legalize_bounded_lanes(
+    uint32_t max_unrolled_lanes, loom_target_legalization_context_t* context,
+    loom_op_t* op, loom_target_legalizer_result_t* out_result) {
   *out_result = (loom_target_legalizer_result_t){
       .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
   };
@@ -165,8 +171,8 @@ static iree_status_t loom_vector_legalize_descriptor(
     return iree_ok_status();
   }
   bool rewritten = false;
-  IREE_RETURN_IF_ERROR(loom_vector_descriptor_to_scalar_rewrite_op(
-      context->pass, context->rewriter, op, &rewritten));
+  IREE_RETURN_IF_ERROR(loom_vector_descriptor_to_scalar_bounded_rewrite_op(
+      context->pass, context->rewriter, op, max_unrolled_lanes, &rewritten));
   if (rewritten) {
     *out_result = (loom_target_legalizer_result_t){
         .action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN,

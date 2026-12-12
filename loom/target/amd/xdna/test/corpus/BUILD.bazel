@@ -6,9 +6,14 @@
 
 load("//loom/build_tools/bazel:defs.bzl", "loom_corpus_test")
 load("//loom/src/loom/test/corpus:catalog.bzl", "LOOM_CORPUS")
-load("//loom/target/amd/xdna:execution_profiles.bzl", "XDNA_HARDWARE_PROFILE")
+load("//loom/target/amd/xdna:execution_profiles.bzl", "XDNA_HARDWARE_PROFILE", "xdna_hardware_profile")
 
 package(default_visibility = ["//visibility:public"])
+
+_PORTABLE_PROFILE = xdna_hardware_profile(
+    "xdna_portable",
+    portable = True,
+)
 
 loom_corpus_test(
     name = "execution",
@@ -18,8 +23,12 @@ loom_corpus_test(
         "numeric/vector/integer_widening.loom": "Quarantined after an NPU firmware context timeout during partial-width widening execution.",
         "numeric/vector/interleave.loom": "Quarantined after an NPU firmware context timeout and failed context restart during interleave execution.",
     },
-    execution_profiles = [XDNA_HARDWARE_PROFILE],
+    execution_profiles = [
+        XDNA_HARDWARE_PROFILE,
+        _PORTABLE_PROFILE,
+    ],
     profile_sources = {
+        _PORTABLE_PROFILE.name: ["numeric/float/remainder_fp8.loom"],
         XDNA_HARDWARE_PROFILE.name: [
             "control/branch/convergence.loom",
             "control/loop/invariant_reads.loom",

@@ -189,6 +189,9 @@ typedef struct loom_numeric_float_encoding_t {
   // Special-value layout used by the represented floating-point format.
   loom_numeric_float_special_layout_t special_layout;
 
+  // Number of explicitly stored significand bits.
+  uint8_t mantissa_bit_count;
+
   // Mask retaining every encoded bit except the sign bit.
   uint64_t magnitude_mask;
 

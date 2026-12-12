@@ -181,11 +181,13 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 = 29,
   // Use only finite nonzero F32 operands and reconstruct FP8 special results.
   LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC = 30,
+  // Reduce exact counts of FP8 minimum subnormals using unsigned remainder.
+  LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER = 31,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX

@@ -269,18 +269,20 @@ TEST(MathPolicyTest, BinaryArithmeticFamily) {
         EXPECT_EQ(decision.action,
                   native ? LOOM_TARGET_MATH_POLICY_ACTION_KEEP
                          : LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-        if (type == LOOM_SCALAR_TYPE_BF16 ||
-            (!native && operation == LOOM_TARGET_MATH_OP_REMF)) {
+        if (type == LOOM_SCALAR_TYPE_BF16) {
           EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
         } else if (!native) {
           EXPECT_EQ(decision.recipe,
-                    LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC);
+                    operation == LOOM_TARGET_MATH_OP_REMF
+                        ? LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER
+                        : LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC);
         }
         const auto supported_action = decision.action;
         query.target_bundle = &storage_only;
         loom_target_math_policy_query(policy, &query, &decision);
-        if (type == LOOM_SCALAR_TYPE_F8E4M3 ||
-            type == LOOM_SCALAR_TYPE_F8E5M2) {
+        if (operation != LOOM_TARGET_MATH_OP_REMF &&
+            (type == LOOM_SCALAR_TYPE_F8E4M3 ||
+             type == LOOM_SCALAR_TYPE_F8E5M2)) {
           EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
         } else {
           EXPECT_EQ(decision.action, supported_action);
@@ -304,6 +306,7 @@ TEST(MathPolicyTest, Fp8SpecialValuesAndQuotientRounding) {
   constexpr auto kFinite = LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC;
   constexpr auto kWide = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND;
   constexpr auto kQuotient = LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32;
+  constexpr auto kRemainder = LOOM_TARGET_MATH_RECIPE_FP8_REMAINDER;
   struct {
     // Additional float controls available for the widened operation.
     uint64_t controls;
@@ -312,13 +315,15 @@ TEST(MathPolicyTest, Fp8SpecialValuesAndQuotientRounding) {
     // Selected recipes for add/subtract/multiply, divide, and remainder.
     loom_target_math_recipe_t recipes[3];
   } cases[] = {
-      {0, LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT, {kFinite, kFinite, kWide}},
-      {0, LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN, {kFinite, kFinite, kWide}},
-      {0, kRelaxed, {kWide, kQuotient, kWide}},
-      {kPreserve, 0, {kWide, kQuotient, kWide}},
+      {0,
+       LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT,
+       {kFinite, kFinite, kRemainder}},
+      {0, LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN, {kFinite, kFinite, kRemainder}},
+      {0, kRelaxed, {kWide, kQuotient, kRemainder}},
+      {kPreserve, 0, {kWide, kQuotient, kRemainder}},
       {kPreserve,
        LOOM_TARGET_MATH_FASTMATH_FLAG_FAST,
-       {kWide, kQuotient, kWide}},
+       {kWide, kQuotient, kRemainder}},
   };
   constexpr loom_target_math_op_t kOperations[] = {
       LOOM_TARGET_MATH_OP_ADDF, LOOM_TARGET_MATH_OP_SUBF,

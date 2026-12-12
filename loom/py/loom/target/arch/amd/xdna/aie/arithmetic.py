@@ -209,6 +209,84 @@ def binary(
     )
 
 
+def trailing_zeros(
+    op: Op,
+    element: TypePattern,
+    move: Descriptor,
+    add_immediate: Descriptor,
+    bit_xor: Descriptor,
+    bit_and: Descriptor,
+    popcount: Descriptor,
+) -> DescriptorRule:
+    """(~x & (x - 1)) has one bit per trailing zero, including all 32 at zero."""
+    value = ValueRef.operand("input")
+    ones, inverted, previous, mask = (
+        ValueRef.temporary(name)
+        for name in ("all_ones", "inverted", "previous", "mask")
+    )
+    return DescriptorRule(
+        source_op=op,
+        descriptor=popcount,
+        guards=(
+            Guard.value_type("input", element),
+            Guard.value_type("result", element),
+        ),
+        emit=(
+            constant(move, ones, -1),
+            register_op(bit_xor, inverted, value, ones),
+            EmitDescriptorOp(
+                descriptor=add_immediate,
+                operands={"s0": value},
+                results={"dst": previous},
+                result_types={"dst": DescriptorResultType()},
+                immediates={"imm": -1},
+                form=DescriptorEmitForm.OP,
+            ),
+            register_op(bit_and, mask, inverted, previous),
+            register_op(popcount, ValueRef.result("result"), mask),
+        ),
+    )
+
+
+def right_shift_rules(
+    op: Op,
+    element: TypePattern,
+    shift: Descriptor,
+    *,
+    move: Descriptor,
+    subtract: Descriptor,
+) -> tuple[DescriptorRule, DescriptorRule]:
+    """A negative AIE shift count shifts right. Fold a literal at generation."""
+    lhs, rhs = ValueRef.operand("lhs"), ValueRef.operand("rhs")
+    count = ValueRef.temporary("negative_shift")
+    zero = ValueRef.temporary("zero")
+    guards = tuple(Guard.value_type(f, element) for f in ("lhs", "rhs", "result"))
+    apply = register_op(shift, ValueRef.result("result"), lhs, count)
+    return (
+        DescriptorRule(
+            source_op=op,
+            descriptor=shift,
+            priority=1,
+            guards=(
+                *guards,
+                Guard.value_exact_i64("rhs"),
+                Guard.value_i64_range("rhs", 0, 31),
+            ),
+            emit=(constant(move, count, ValueProject.exact_i64_negate("rhs")), apply),
+        ),
+        DescriptorRule(
+            source_op=op,
+            descriptor=shift,
+            guards=guards,
+            emit=(
+                constant(move, zero, 0),
+                register_op(subtract, count, zero, rhs),
+                apply,
+            ),
+        ),
+    )
+
+
 def word_arithmetic(
     *,
     move: Descriptor,
