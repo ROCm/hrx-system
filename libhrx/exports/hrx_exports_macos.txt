@@ -84,6 +84,7 @@ _hrx_queue_copy_linear
 _hrx_queue_barrier
 _hrx_queue_dispatch
 _hrx_stream_dispatch
+_hrx_stream_dispatch_on_queue
 _hrx_stream_atomic_batch
 _hrx_queue_host_call
 _hrx_stream_barrier

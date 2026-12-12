@@ -204,6 +204,80 @@ struct TestTaskExecutable {
   void* destroy_data = nullptr;
 };
 
+// Observes a direct dispatch while forwarding it to a real exact queue. The
+// wrapper copies immutable queue properties and retains their backing storage
+// through |target|.
+struct ObservedDispatchQueue {
+  // Releases the initialized native wrapper and its retained target.
+  ~ObservedDispatchQueue() {
+    if (target) {
+      iree_hal_queue_release(&base);
+    }
+  }
+
+  // Native queue identity supplied to the HRX alternate-queue boundary.
+  iree_hal_queue_t base;
+  // Retained exact queue receiving accepted dispatches.
+  iree_hal_queue_t* target = nullptr;
+  // Number of direct dispatches observed by the wrapper.
+  size_t dispatch_count = 0;
+  // Whether the observed dispatch carried canonical stream visibility.
+  bool saw_stream_boundaries = false;
+
+  static ObservedDispatchQueue* Cast(iree_hal_queue_t* queue) {
+    return reinterpret_cast<ObservedDispatchQueue*>(queue);
+  }
+
+  static void Destroy(iree_hal_queue_t* queue) {
+    ObservedDispatchQueue* self = Cast(queue);
+    iree_hal_queue_release(self->target);
+    self->target = nullptr;
+  }
+
+  static iree_status_t Dispatch(
+      iree_hal_queue_t* queue, const iree_hal_semaphore_list_t wait_semaphores,
+      const iree_hal_semaphore_list_t signal_semaphores,
+      iree_hal_executable_t* executable,
+      iree_hal_executable_function_t function,
+      const iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
+      const iree_hal_buffer_ref_list_t bindings,
+      const iree_hal_queue_barriers_t* barriers,
+      iree_hal_dispatch_flags_t flags) {
+    ObservedDispatchQueue* self = Cast(queue);
+    ++self->dispatch_count;
+    self->saw_stream_boundaries =
+        barriers && barriers->before && barriers->before->count == 1 &&
+        iree_all_bits_set(barriers->before->values[0].flags,
+                          IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE) &&
+        barriers->after && barriers->after->count == 1 &&
+        iree_all_bits_set(barriers->after->values[0].flags,
+                          IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE);
+    return iree_hal_queue_dispatch(
+        self->target, wait_semaphores, signal_semaphores, executable, function,
+        config, constants, bindings, barriers, flags);
+  }
+
+  void Initialize(iree_hal_queue_t* exact_queue, bool change_priority = false) {
+    static const iree_hal_queue_vtable_t vtable = {
+        .destroy = Destroy,
+        .dispatch = Dispatch,
+    };
+    target = exact_queue;
+    iree_hal_queue_retain(target);
+    iree_hal_queue_params_t params;
+    iree_hal_queue_params_initialize(&params);
+    params.priority = iree_hal_queue_priority(target);
+    if (change_priority) {
+      params.priority = params.priority == 0 ? 1 : 0;
+    }
+    params.placement = iree_hal_queue_placement(target);
+    params.features = iree_hal_queue_features(target);
+    params.execution_resources = iree_hal_queue_execution_resources(target);
+    iree_hal_queue_initialize(iree_hal_queue_family(target), &params, &vtable,
+                              &base);
+  }
+};
+
 class GraphKernelTest : public GraphExecSemaphoreTest,
                         public ::testing::WithParamInterface<uint32_t> {
  protected:
@@ -237,6 +311,7 @@ class GraphKernelTest : public GraphExecSemaphoreTest,
                   }
                   *out_info = {
                       .name = IREE_SV("test_kernel"),
+                      .constant_byte_length = sizeof(KernelArguments),
                       .workgroup_size = {1, 1, 1},
                   };
                   return iree_ok_status();
@@ -355,6 +430,117 @@ TEST_P(GraphKernelTest, ConstantsWithoutBindingsUseNormalArguments) {
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
   EXPECT_EQ(result_, expected);
+}
+
+TEST_P(GraphKernelTest, AlternateQueueDispatchPreservesCanonicalOrder) {
+  hrx::runtime::queue_ptr exact_queue;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_queue_acquire(device_, 0, nullptr, exact_queue.for_output())));
+  ObservedDispatchQueue observed_queue;
+  observed_queue.Initialize(exact_queue.get()->hal_queue);
+  hrx_queue_s alternate = {
+      .device = device_,
+      .hal_queue = &observed_queue.base,
+  };
+
+  pipeline_results_[0] = 0;
+  KernelArguments first_arguments = {&pipeline_results_[0], 5};
+  auto attrs = KernelAttrs(GetParam());
+  attrs.constants = &first_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_dispatch(stream_, attrs.executable, attrs.export_ordinal,
+                          &attrs.config, attrs.constants, attrs.constants_size,
+                          attrs.bindings, attrs.binding_count, attrs.flags)));
+
+  pipeline_results_[1] = 0;
+  KernelArguments second_arguments = {&pipeline_results_[1], 7,
+                                      &pipeline_results_[0]};
+  attrs.constants = &second_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_dispatch_on_queue(
+      stream_, &alternate, attrs.executable, attrs.export_ordinal,
+      &attrs.config, attrs.constants, attrs.constants_size, attrs.bindings,
+      attrs.binding_count, attrs.flags)));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+
+  EXPECT_EQ(observed_queue.dispatch_count, 1u);
+  EXPECT_TRUE(observed_queue.saw_stream_boundaries);
+  EXPECT_EQ(pipeline_results_[0], 5u);
+  EXPECT_EQ(pipeline_results_[1], 12u);
+}
+
+TEST_P(GraphKernelTest, RejectedAlternateDispatchPreservesPendingBatch) {
+  hrx::runtime::queue_ptr exact_queue;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_queue_acquire(device_, 0, nullptr, exact_queue.for_output())));
+  ObservedDispatchQueue observed_queue;
+  observed_queue.Initialize(exact_queue.get()->hal_queue);
+  hrx_queue_s alternate = {
+      .device = device_,
+      .hal_queue = &observed_queue.base,
+  };
+
+  pipeline_results_[0] = 0;
+  KernelArguments pending_arguments = {&pipeline_results_[0], 19};
+  auto attrs = KernelAttrs(GetParam());
+  attrs.constants = &pending_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_dispatch(stream_, attrs.executable, attrs.export_ordinal,
+                          &attrs.config, attrs.constants, attrs.constants_size,
+                          attrs.bindings, attrs.binding_count, attrs.flags)));
+  iree_hal_command_buffer_t* pending_command_buffer = stream_->pending_cb;
+  ASSERT_NE(pending_command_buffer, nullptr);
+  const uint64_t pending_timepoint = stream_->timepoint;
+  const auto expect_pending_unchanged = [&] {
+    EXPECT_EQ(stream_->pending_cb, pending_command_buffer);
+    EXPECT_EQ(stream_->timepoint, pending_timepoint);
+  };
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      hrx_status_to_iree(hrx_stream_dispatch_on_queue(
+          stream_, &alternate, attrs.executable, UINT32_MAX, &attrs.config,
+          attrs.constants, attrs.constants_size, attrs.bindings,
+          attrs.binding_count, attrs.flags)));
+  expect_pending_unchanged();
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      hrx_status_to_iree(hrx_stream_dispatch_on_queue(
+          stream_, &alternate, attrs.executable, attrs.export_ordinal,
+          &attrs.config, attrs.constants, attrs.constants_size - 1,
+          attrs.bindings, attrs.binding_count, attrs.flags)));
+  expect_pending_unchanged();
+
+  const hrx_buffer_ref_t invalid_binding = {};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      hrx_status_to_iree(hrx_stream_dispatch_on_queue(
+          stream_, &alternate, attrs.executable, attrs.export_ordinal,
+          &attrs.config, attrs.constants, attrs.constants_size,
+          &invalid_binding, 1, attrs.flags)));
+  expect_pending_unchanged();
+  EXPECT_EQ(observed_queue.dispatch_count, 0u);
+
+  ObservedDispatchQueue incompatible_queue;
+  incompatible_queue.Initialize(exact_queue.get()->hal_queue,
+                                /*change_priority=*/true);
+  hrx_queue_s incompatible = {
+      .device = device_,
+      .hal_queue = &incompatible_queue.base,
+  };
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      hrx_status_to_iree(hrx_stream_dispatch_on_queue(
+          stream_, &incompatible, attrs.executable, attrs.export_ordinal,
+          &attrs.config, attrs.constants, attrs.constants_size, attrs.bindings,
+          attrs.binding_count, attrs.flags)));
+  expect_pending_unchanged();
+  EXPECT_EQ(incompatible_queue.dispatch_count, 0u);
+
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(pipeline_results_[0], 19u);
 }
 
 TEST_P(GraphKernelTest, ExtendedGeometryDoesNotEnlargeOrdinaryNodes) {

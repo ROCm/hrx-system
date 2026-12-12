@@ -196,6 +196,7 @@ void HrxLoader::load(const std::string& path) {
   LOAD(stream_wait_on_many);
   LOAD(stream_wait_on);
   LOAD(stream_dispatch);
+  LOAD(stream_dispatch_on_queue);
   LOAD(stream_barrier);
   LOAD(stream_flush_with_barrier);
 
