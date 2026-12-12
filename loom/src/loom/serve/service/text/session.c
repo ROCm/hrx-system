@@ -263,6 +263,11 @@ static iree_status_t loom_serve_text_emit_output(
     const loom_serve_text_response_t* response,
     loom_serve_text_chat_output_phase_t phase, iree_string_builder_t* scratch,
     iree_allocator_t scratch_allocator) {
+  if (phase == LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING &&
+      session->request.chat.output.cursor >=
+          iree_string_builder_size(&session->response)) {
+    return iree_ok_status();
+  }
   iree_status_t status = iree_ok_status();
   loom_serve_text_chat_output_t output;
   do {
@@ -276,7 +281,9 @@ static iree_status_t loom_serve_text_emit_output(
         session->request.publication.pending = true;
       }
     }
-  } while (iree_status_is_ok(status) && output.advanced);
+  } while (iree_status_is_ok(status) && output.advanced &&
+           session->request.chat.output.cursor <
+               iree_string_builder_size(&session->response));
   return status;
 }
 
@@ -361,26 +368,33 @@ static iree_status_t loom_serve_text_complete_chat(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_text_decode_token(
-    loom_serve_text_session_t* session, int32_t token,
-    iree_string_builder_t* output) {
-  iree_host_size_t consumed = 0;
+static iree_status_t loom_serve_text_decode_token_batch(
+    loom_serve_text_session_t* session, iree_host_size_t count,
+    const int32_t* tokens, iree_string_builder_t* output) {
+  if (!count) {
+    return iree_ok_status();
+  }
+  iree_tokenizer_token_id_list_t remaining =
+      iree_tokenizer_make_token_id_list(tokens, count);
   iree_host_size_t minimum_capacity =
       IREE_TOKENIZER_DECODE_OUTPUT_RECOMMENDED_SIZE;
   iree_status_t status = iree_ok_status();
-  while (!consumed && iree_status_is_ok(status)) {
+  while (remaining.count && iree_status_is_ok(status)) {
     char* text = NULL;
     iree_host_size_t capacity = 0;
     status = iree_string_builder_reserve_for_append(output, minimum_capacity,
                                                     &text, &capacity);
+    iree_host_size_t consumed = 0;
     iree_host_size_t length = 0;
     if (iree_status_is_ok(status)) {
       status = iree_tokenizer_decode_state_feed(
-          session->decoder, iree_tokenizer_make_token_id_list(&token, 1),
+          session->decoder, remaining,
           iree_make_mutable_string_view(text, capacity), &consumed, &length);
     }
     if (iree_status_is_ok(status)) {
       iree_string_builder_commit_append(output, length);
+      remaining.values += consumed;
+      remaining.count -= consumed;
       // A complete token spelling may require more than the usual chunk. Grow
       // only when fresh output credit could not make any progress.
       if (!consumed && !length) {
@@ -451,16 +465,13 @@ static iree_status_t loom_serve_text_decode_completion_tokens(
   const bool physical_eos = loom_serve_text_row_is_eos(session->row);
   const bool ignore_eos = iree_any_bit_set(
       session->request.chat.flags, LOOM_SERVE_TEXT_REQUEST_FLAG_IGNORE_EOS);
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
-    ++session->request.output_count;
-    // The final selected token of an EOS epoch remains part of usage and model
-    // history but never exposes its tokenizer spelling on the raw wire.
-    if (!(physical_eos && i + 1 == count)) {
-      status =
-          loom_serve_text_decode_token(session, tokens[i], &session->response);
-    }
-  }
+  session->request.output_count += count;
+  // The final selected token of an EOS epoch remains part of usage and model
+  // history but never exposes its tokenizer spelling on the raw wire.
+  const iree_host_size_t decode_count =
+      (physical_eos && count) ? count - 1 : count;
+  iree_status_t status = loom_serve_text_decode_token_batch(
+      session, decode_count, tokens, &session->response);
   if (!iree_status_is_ok(status)) {
     return status;
   }
@@ -482,12 +493,9 @@ static iree_status_t loom_serve_text_decode_chat_tokens(
     iree_string_builder_t* scratch, loom_serve_text_tool_calls_t* tool_calls,
     loom_serve_text_chat_scratch_t* completion_scratch,
     iree_allocator_t scratch_allocator) {
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
-    ++session->request.output_count;
-    status =
-        loom_serve_text_decode_token(session, tokens[i], &session->response);
-  }
+  session->request.output_count += count;
+  iree_status_t status = loom_serve_text_decode_token_batch(
+      session, count, tokens, &session->response);
   if (iree_status_is_ok(status)) {
     const loom_serve_text_response_t response =
         loom_serve_text_response_metadata(session, model_name);
