@@ -347,29 +347,29 @@ static bool hrx_queue_execution_resources_equal(
                                    lhs.count * sizeof(lhs.ordinals[0])) == 0);
 }
 
-iree_status_t hrx_queue_validate_stream_alternate(hrx_stream_t stream,
-                                                  hrx_queue_t alternate) {
+iree_status_t hrx_queue_validate_stream_compatible(hrx_stream_t stream,
+                                                   hrx_queue_t queue) {
   iree_hal_queue_t* primary_queue = stream->queue->hal_queue;
-  iree_hal_queue_t* alternate_queue = alternate->hal_queue;
-  if (alternate->device != stream->queue->device ||
-      iree_hal_queue_family(alternate_queue) !=
+  iree_hal_queue_t* selected_queue = queue->hal_queue;
+  if (queue->device != stream->queue->device ||
+      iree_hal_queue_family(selected_queue) !=
           iree_hal_queue_family(primary_queue)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
-        "alternate stream queue belongs to another device or family");
+        "selected stream queue belongs to another device or family");
   }
-  if (iree_hal_queue_priority(alternate_queue) !=
+  if (iree_hal_queue_priority(selected_queue) !=
           iree_hal_queue_priority(primary_queue) ||
-      iree_hal_queue_placement(alternate_queue) !=
+      iree_hal_queue_placement(selected_queue) !=
           iree_hal_queue_placement(primary_queue) ||
-      !iree_all_bits_set(iree_hal_queue_features(alternate_queue),
+      !iree_all_bits_set(iree_hal_queue_features(selected_queue),
                          iree_hal_queue_features(primary_queue)) ||
       !hrx_queue_execution_resources_equal(
-          iree_hal_queue_execution_resources(alternate_queue),
+          iree_hal_queue_execution_resources(selected_queue),
           iree_hal_queue_execution_resources(primary_queue))) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
-        "alternate stream queue changes immutable execution parameters");
+        "selected stream queue changes immutable execution parameters");
   }
   return iree_ok_status();
 }

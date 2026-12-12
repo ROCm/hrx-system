@@ -564,10 +564,10 @@ hrx_status_t hrx_stream_dispatch_on_queue(
       (binding_count > 0 && !bindings) || (constants_size > 0 && !constants)) {
     HRX_RETURN_AND_END_ZONE(
         z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                            "invalid alternate stream dispatch arguments"));
+                            "invalid selected stream dispatch arguments"));
   }
 
-  iree_status_t status = hrx_queue_validate_stream_alternate(stream, queue);
+  iree_status_t status = hrx_queue_validate_stream_compatible(stream, queue);
   hrx_dispatch_storage_t dispatch_storage;
   dispatch_storage.heap_bindings = NULL;
   if (iree_status_is_ok(status)) {
