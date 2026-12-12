@@ -62,3 +62,31 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @compare(%po
   %odd = and.r %position, %24
   return %empty, %past, %small, %odd
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Index and offset interpret the same byte differently. A short
+// comparison ignores any high bits retained from the original word.
+func.def target(@core) @bounds(%byte: i8, %word: i32, %bound: i16) -> (index, offset, i1, i1) {
+  %position = index.cast %byte : i8 to index
+  %displacement = index.cast %byte : i8 to offset
+  %value = scalar.trunci %word : i32 to i16
+  %below = scalar.cmpi slt, %value, %bound : i16
+  %within = scalar.cmpi ule, %value, %bound : i16
+  func.return %position, %displacement, %below, %within : index, offset, i1, i1
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @bounds(%byte: reg<aie4.r>, %value: reg<aie4.r>, %bound: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>, reg<aie4.r>, reg<aie4.r>) asm {
+  %position = extend.s8 %byte
+  %displacement = extend.u8 %byte
+  %27 = extend.s16 %value
+  %28 = extend.s16 %bound
+  %below = cmp.slt %27, %28
+  %30 = extend.u16 %value
+  %31 = extend.u16 %bound
+  %within = cmp.uge %31, %30
+  return %position, %displacement, %below, %within
+}

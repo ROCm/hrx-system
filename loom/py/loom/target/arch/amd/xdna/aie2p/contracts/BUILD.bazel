@@ -69,6 +69,7 @@ iree_py_library(
         "//loom/py/loom/target/arch/amd/xdna/aie:lanes",
         "//loom/py/loom/target/arch/amd/xdna/aie:memory",
         "//loom/py/loom/target/arch/amd/xdna/aie:vector_views",
+        "//loom/py/loom/target/arch/amd/xdna/aie:word_casts",
         "//loom/py/loom/target/arch/amd/xdna/aie2p:descriptors",
         "//loom/py/loom/target/contracts",
     ],

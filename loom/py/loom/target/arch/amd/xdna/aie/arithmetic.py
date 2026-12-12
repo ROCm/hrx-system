@@ -23,7 +23,6 @@ from loom.target.contracts import (
     Scalar,
     SourceValueKind,
     TypePattern,
-    ValueAliasRule,
     ValueProject,
     ValueRef,
     ValueTypeProject,
@@ -188,36 +187,6 @@ def address_constants(short: Descriptor, word: Descriptor) -> Iterator[Descripto
                 ),
             ),
         )
-
-
-def address_alias(source: TypePattern, target: TypePattern) -> ValueAliasRule:
-    guards = (Guard.value_type("input", source), Guard.value_type("result", target))
-    if source == _INDEX and target == _OFFSET:
-        guards += (Guard.value_i64_range("input", 0, _I32_MAX),)
-    return ValueAliasRule(
-        source_op=index.index_cast,
-        source=ValueRef.operand("input"),
-        result=ValueRef.result("result"),
-        guards=guards,
-    )
-
-
-def address_low_bit(
-    source: TypePattern, move: Descriptor, mask: Descriptor
-) -> DescriptorRule:
-    """Truncating a word to i1 selects bit zero."""
-    one = ValueRef.temporary("low_bit_mask")
-    return DescriptorRule(
-        source_op=index.index_cast,
-        descriptor=mask,
-        guards=(Guard.value_type("input", source), Guard.value_type("result", _I1)),
-        emit=(
-            constant(move, one, 1),
-            register_op(
-                mask, ValueRef.result("result"), ValueRef.operand("input"), one
-            ),
-        ),
-    )
 
 
 def binary(
