@@ -16,6 +16,7 @@ from loom.dsl import (
     ATTR_TYPE_ENUM,
     ATTR_TYPE_FLAGS,
     ATTR_TYPE_I64,
+    ATTR_TYPE_I64_ARRAY,
     ATTR_TYPE_SYMBOL,
     INTEGER,
     PAYLOAD_SCALAR,
@@ -596,6 +597,28 @@ def test_generate_tables_rejects_aliased_boolean_region_branch_contract() -> Non
         ValueError,
         match=r"RegionBranchInterface on 'test\.branch': true_region and false_region must be distinct",
     ):
+        generate_tables_c("test", 0, [op])
+
+
+def test_generate_tables_checks_keyed_region_branch_layout() -> None:
+    op = _region_branch_test_op(RegionBranchInterface(selector="condition", case_keys="keys"))
+    with pytest.raises(ValueError, match="default region followed by variadic cases"):
+        generate_tables_c("test", 0, [op])
+    op = replace(
+        op,
+        regions=(RegionDef("default"), RegionDef("cases", variadic=True)),
+        attrs=(AttrDef("keys", ATTR_TYPE_I64_ARRAY, optional=True),),
+    )
+    with pytest.raises(ValueError, match="case_keys must be a required attribute"):
+        generate_tables_c("test", 0, [op])
+    op = replace(op, attrs=(AttrDef("keys", ATTR_TYPE_I64),))
+    with pytest.raises(ValueError, match="must have type 'i64_array'"):
+        generate_tables_c("test", 0, [op])
+
+
+def test_generate_tables_rejects_mixed_region_branch_decisions() -> None:
+    op = _region_branch_test_op(RegionBranchInterface(selector="condition", true_region="then_region", false_region="else_region", case_keys="keys"))
+    with pytest.raises(ValueError, match="Boolean regions and case_keys are mutually exclusive"):
         generate_tables_c("test", 0, [op])
 
 

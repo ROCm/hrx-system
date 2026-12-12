@@ -717,6 +717,9 @@ static inline loom_attribute_t loom_attr_i64_array(int64_t* values,
   return attr;
 }
 
+// Finds a key in a sorted unique integer table, or returns the key count.
+uint16_t loom_attr_find_sorted_i64(loom_attribute_t keys, int64_t key);
+
 // Constructs a floating-point array attribute. The values array must be
 // arena-allocated and outlive the attribute. A zero-length array is present and
 // canonicalized to a NULL payload, unlike the all-zero absent attribute

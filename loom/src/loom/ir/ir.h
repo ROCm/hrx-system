@@ -1553,6 +1553,10 @@ typedef struct loom_region_branch_vtable_t {
   // Region entered when a Boolean selector is false, or LOOM_REGION_INDEX_NONE
   // for keyed or otherwise non-Boolean branch semantics.
   uint8_t false_region_index;
+
+  // Sorted unique integer keys of a region table, or LOOM_ATTR_INDEX_NONE.
+  // Region 0 handles a miss. Region i + 1 handles key i.
+  uint8_t case_keys_attr_index;
 } loom_region_branch_vtable_t;
 
 // Fat reference to a region-branch op. 16 bytes, passed by value.

@@ -130,24 +130,8 @@ static iree_status_t loom_scf_for_inline_single_trip(
     return iree_ok_status();
   }
 
-  loom_region_t* body = loom_scf_for_body(op);
-  loom_op_t* yield = loom_scf_region_terminator(body);
-  if (!yield) {
-    return iree_ok_status();
-  }
-
-  loom_value_slice_t iter_args = loom_scf_for_iter_args(op);
-  loom_value_slice_t yielded_values = loom_scf_yield_values(yield);
-  if (iter_args.count != op->result_count ||
-      yielded_values.count != op->result_count) {
-    return iree_ok_status();
-  }
-
-  loom_block_t* block = loom_region_entry_block(body);
-  if (block->arg_count < 1 + iter_args.count) {
-    return iree_ok_status();
-  }
-
+  const loom_value_slice_t iter_args = loom_scf_for_iter_args(op);
+  loom_block_t* block = loom_region_entry_block(loom_scf_for_body(op));
   IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
       rewriter, loom_block_arg_id(block, 0), loom_scf_for_lower_bound(op)));
   for (uint16_t i = 0; i < iter_args.count; ++i) {
@@ -156,20 +140,7 @@ static iree_status_t loom_scf_for_inline_single_trip(
         iter_args.values[i]));
   }
 
-  IREE_RETURN_IF_ERROR(
-      loom_scf_move_region_body_before_op(rewriter, body, yield, op));
-
-  loom_value_id_t* replacements = NULL;
-  if (op->result_count > 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        rewriter->arena, op->result_count, sizeof(*replacements),
-        (void**)&replacements));
-    yielded_values = loom_scf_yield_values(yield);
-    memcpy(replacements, yielded_values.values,
-           (iree_host_size_t)op->result_count * sizeof(*replacements));
-  }
-  return loom_scf_replace_results_and_erase(op, rewriter, replacements,
-                                            op->result_count);
+  return loom_rewriter_inline_region_before(rewriter, op, 0, op);
 }
 
 static iree_status_t loom_scf_adjust_tied_results(
@@ -646,8 +617,8 @@ iree_status_t loom_scf_for_canonicalize(loom_op_t* op,
                                         loom_rewriter_t* rewriter) {
   loom_value_slice_t iter_args = loom_scf_for_iter_args(op);
   if (loom_scf_for_has_zero_trip_count(op, rewriter)) {
-    return loom_scf_replace_results_and_erase(op, rewriter, iter_args.values,
-                                              iter_args.count);
+    return loom_rewriter_replace_all_uses_and_erase(
+        rewriter, op, iter_args.values, iter_args.count);
   }
   IREE_RETURN_IF_ERROR(loom_scf_for_inline_single_trip(op, rewriter));
   if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
@@ -655,8 +626,8 @@ iree_status_t loom_scf_for_canonicalize(loom_op_t* op,
   }
   if (loom_scf_for_step_is_positive(op, rewriter) &&
       loom_scf_for_yields_loop_carried_args(op)) {
-    return loom_scf_replace_results_and_erase(op, rewriter, iter_args.values,
-                                              iter_args.count);
+    return loom_rewriter_replace_all_uses_and_erase(
+        rewriter, op, iter_args.values, iter_args.count);
   }
   if (loom_scf_for_step_is_positive(op, rewriter)) {
     bool rewritten = false;
@@ -1138,8 +1109,8 @@ iree_status_t loom_scf_while_canonicalize(loom_op_t* op,
         rewriter, loom_block_arg_id(block, i), initial.values[i]));
   }
   IREE_RETURN_IF_ERROR(
-      loom_scf_move_region_body_before_op(rewriter, before, condition, op));
+      loom_rewriter_move_block_prefix_before(rewriter, condition, op));
   const loom_value_slice_t forwarded = loom_scf_condition_forwarded(condition);
-  return loom_scf_replace_results_and_erase(op, rewriter, forwarded.values,
-                                            forwarded.count);
+  return loom_rewriter_replace_all_uses_and_erase(
+      rewriter, op, forwarded.values, forwarded.count);
 }

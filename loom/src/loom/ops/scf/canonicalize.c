@@ -45,137 +45,6 @@ static bool loom_scf_results_can_selectify(const loom_module_t* module,
   return true;
 }
 
-static bool loom_scf_value_facts_are_exact_i64(loom_rewriter_t* rewriter,
-                                               loom_value_id_t value,
-                                               int64_t* out_value) {
-  return loom_value_facts_as_exact_i64(
-      loom_rewriter_value_facts(rewriter, value), out_value);
-}
-
-static bool loom_scf_lookup_selected_row(loom_rewriter_t* rewriter,
-                                         loom_op_t* op,
-                                         iree_host_size_t* out_row_index) {
-  int64_t selector = 0;
-  if (!loom_scf_value_facts_are_exact_i64(
-          rewriter, loom_scf_lookup_selector(op), &selector)) {
-    return false;
-  }
-  loom_attribute_t case_keys = loom_scf_lookup_case_keys(op);
-  for (uint16_t i = 0; i < case_keys.count; ++i) {
-    if (case_keys.i64_array[i] == selector) {
-      *out_row_index = i;
-      return true;
-    }
-  }
-  *out_row_index = case_keys.count;
-  return true;
-}
-
-static bool loom_scf_lookup_has_well_formed_table_shape(loom_op_t* op) {
-  if (op->result_count == 0) {
-    return false;
-  }
-  loom_attribute_t case_keys = loom_scf_lookup_case_keys(op);
-  if (case_keys.kind != LOOM_ATTR_I64_ARRAY ||
-      (case_keys.count > 0 && !case_keys.i64_array)) {
-    return false;
-  }
-  loom_value_slice_t values = loom_scf_lookup_values(op);
-  iree_host_size_t row_count = (iree_host_size_t)case_keys.count + 1;
-  return values.count == row_count * (iree_host_size_t)op->result_count;
-}
-
-static bool loom_scf_lookup_key_matches_selector_facts(
-    loom_value_facts_t selector_facts, int64_t key) {
-  if (loom_value_facts_is_float(selector_facts)) {
-    return true;
-  }
-  if (key < selector_facts.range_lo || key > selector_facts.range_hi) {
-    return false;
-  }
-  int64_t divisor = selector_facts.known_divisor;
-  return divisor <= 1 || key % divisor == 0;
-}
-
-static bool loom_scf_lookup_key_is_explicit(loom_attribute_t case_keys,
-                                            int64_t key) {
-  for (uint16_t i = 0; i < case_keys.count; ++i) {
-    if (case_keys.i64_array[i] == key) {
-      return true;
-    }
-    if (case_keys.i64_array[i] > key) {
-      return false;
-    }
-  }
-  return false;
-}
-
-static bool loom_scf_lookup_default_row_may_match(
-    loom_value_facts_t selector_facts, loom_attribute_t case_keys) {
-  if (loom_value_facts_is_float(selector_facts)) {
-    return true;
-  }
-  if (loom_value_facts_is_exact(selector_facts)) {
-    return !loom_scf_lookup_key_is_explicit(case_keys, selector_facts.range_lo);
-  }
-
-  int64_t span = 0;
-  if (!iree_checked_sub_i64(selector_facts.range_hi, selector_facts.range_lo,
-                            &span) ||
-      span < 0 || span > 4096) {
-    return true;
-  }
-
-  for (int64_t offset = 0; offset <= span; ++offset) {
-    int64_t candidate = selector_facts.range_lo + offset;
-    if (!loom_scf_lookup_key_matches_selector_facts(selector_facts,
-                                                    candidate)) {
-      continue;
-    }
-    if (!loom_scf_lookup_key_is_explicit(case_keys, candidate)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-static void loom_scf_lookup_mark_reachable_rows(
-    loom_op_t* op, loom_value_facts_t selector_facts, bool* reachable_rows,
-    iree_host_size_t* out_reachable_count,
-    iree_host_size_t* out_reachable_explicit_count,
-    iree_host_size_t* out_first_reachable_row) {
-  loom_attribute_t case_keys = loom_scf_lookup_case_keys(op);
-  iree_host_size_t row_count = (iree_host_size_t)case_keys.count + 1;
-  for (iree_host_size_t i = 0; i < row_count; ++i) {
-    reachable_rows[i] = false;
-  }
-
-  *out_reachable_count = 0;
-  *out_reachable_explicit_count = 0;
-  *out_first_reachable_row = row_count;
-  for (uint16_t i = 0; i < case_keys.count; ++i) {
-    if (!loom_scf_lookup_key_matches_selector_facts(selector_facts,
-                                                    case_keys.i64_array[i])) {
-      continue;
-    }
-    reachable_rows[i] = true;
-    if (*out_reachable_count == 0) {
-      *out_first_reachable_row = i;
-    }
-    ++*out_reachable_count;
-    ++*out_reachable_explicit_count;
-  }
-
-  iree_host_size_t default_row = case_keys.count;
-  if (loom_scf_lookup_default_row_may_match(selector_facts, case_keys)) {
-    reachable_rows[default_row] = true;
-    if (*out_reachable_count == 0) {
-      *out_first_reachable_row = default_row;
-    }
-    ++*out_reachable_count;
-  }
-}
-
 loom_op_t* loom_scf_region_terminator(loom_region_t* region) {
   if (!region || region->block_count != 1) {
     return NULL;
@@ -185,37 +54,6 @@ loom_op_t* loom_scf_region_terminator(loom_region_t* region) {
     return NULL;
   }
   return block->last_op;
-}
-
-iree_status_t loom_scf_move_region_body_before_op(loom_rewriter_t* rewriter,
-                                                  loom_region_t* region,
-                                                  loom_op_t* old_yield,
-                                                  loom_op_t* before_op) {
-  loom_block_t* block = loom_region_entry_block(region);
-  if (!block) {
-    return iree_ok_status();
-  }
-  loom_op_t* child_op = block->first_op;
-  while (child_op && child_op != old_yield) {
-    loom_op_t* next_child_op = child_op->next_op;
-    IREE_RETURN_IF_ERROR(
-        loom_rewriter_move_before(rewriter, child_op, before_op));
-    child_op = next_child_op;
-  }
-  return iree_ok_status();
-}
-
-iree_status_t loom_scf_replace_results_and_erase(
-    loom_op_t* op, loom_rewriter_t* rewriter,
-    const loom_value_id_t* replacements, uint16_t replacement_count) {
-  if (replacement_count != op->result_count) {
-    return iree_ok_status();
-  }
-  if (op->result_count == 0) {
-    return loom_rewriter_erase(rewriter, op);
-  }
-  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, replacements,
-                                                  replacement_count);
 }
 
 static bool loom_scf_lookup_reachable_column_is_uniform(
@@ -318,7 +156,7 @@ iree_status_t loom_scf_select_combine_integer_extremum(
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &replacement, 1, checkpoint));
   IREE_RETURN_IF_ERROR(
-      loom_scf_replace_results_and_erase(op, rewriter, &replacement, 1));
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
   *out_changed = true;
   return iree_ok_status();
 }
@@ -502,28 +340,13 @@ iree_status_t loom_scf_select_canonicalize(loom_op_t* op,
   loom_value_id_t value = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scf_select_build_value(op, rewriter, &value));
   return value != LOOM_VALUE_ID_INVALID
-             ? loom_scf_replace_results_and_erase(op, rewriter, &value, 1)
+             ? loom_rewriter_replace_all_uses_and_erase(rewriter, op, &value, 1)
              : iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//
 // scf.lookup
 //===----------------------------------------------------------------------===//
-
-static iree_status_t loom_scf_lookup_replace_with_row(
-    loom_op_t* op, iree_host_size_t row_index, loom_rewriter_t* rewriter) {
-  loom_value_slice_t values = loom_scf_lookup_values(op);
-  loom_value_id_t* replacements = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate_array(rewriter->arena, op->result_count,
-                                sizeof(*replacements), (void**)&replacements));
-  iree_host_size_t row_offset = row_index * op->result_count;
-  for (uint16_t i = 0; i < op->result_count; ++i) {
-    replacements[i] = values.values[row_offset + i];
-  }
-  return loom_scf_replace_results_and_erase(op, rewriter, replacements,
-                                            op->result_count);
-}
 
 static iree_status_t loom_scf_lookup_compact_uniform_columns(
     loom_op_t* op, loom_rewriter_t* rewriter) {
@@ -536,17 +359,12 @@ static iree_status_t loom_scf_lookup_compact_uniform_columns(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(rewriter->arena, row_count,
                                                  sizeof(*reachable_rows),
                                                  (void**)&reachable_rows));
-  loom_value_facts_t selector_facts =
+  const loom_value_facts_t selector =
       loom_rewriter_value_facts(rewriter, loom_scf_lookup_selector(op));
-  iree_host_size_t reachable_count = 0;
-  iree_host_size_t reachable_explicit_count = 0;
-  iree_host_size_t first_reachable_row = row_count;
-  loom_scf_lookup_mark_reachable_rows(
-      op, selector_facts, reachable_rows, &reachable_count,
-      &reachable_explicit_count, &first_reachable_row);
-  if (reachable_count == 0) {
-    return iree_ok_status();
-  }
+  iree_host_size_t first_reachable_row = 0;
+  const iree_host_size_t reachable_explicit_count =
+      loom_scf_lookup_mark_reachable_rows(case_keys, selector, reachable_rows,
+                                          &first_reachable_row);
 
   bool* forwarded_results = NULL;
   loom_value_id_t* replacements = NULL;
@@ -587,8 +405,8 @@ static iree_status_t loom_scf_lookup_compact_uniform_columns(
     return iree_ok_status();
   }
   if (forwarded_count == op->result_count) {
-    return loom_scf_replace_results_and_erase(op, rewriter, replacements,
-                                              op->result_count);
+    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, replacements,
+                                                    op->result_count);
   }
 
   uint16_t kept_count = (uint16_t)(op->result_count - forwarded_count);
@@ -672,14 +490,19 @@ static iree_status_t loom_scf_lookup_compact_uniform_columns(
 
 iree_status_t loom_scf_lookup_canonicalize(loom_op_t* op,
                                            loom_rewriter_t* rewriter) {
-  if (op->tied_result_count != 0 ||
-      !loom_scf_lookup_has_well_formed_table_shape(op)) {
+  if (op->tied_result_count) {
     return iree_ok_status();
   }
-
-  iree_host_size_t selected_row = 0;
-  if (loom_scf_lookup_selected_row(rewriter, op, &selected_row)) {
-    return loom_scf_lookup_replace_with_row(op, selected_row, rewriter);
+  int64_t selector = 0;
+  if (loom_value_facts_as_exact_i64(
+          loom_rewriter_value_facts(rewriter, loom_scf_lookup_selector(op)),
+          &selector)) {
+    const iree_host_size_t row =
+        loom_attr_find_sorted_i64(loom_scf_lookup_case_keys(op), selector);
+    return loom_rewriter_replace_all_uses_and_erase(
+        rewriter, op,
+        loom_scf_lookup_values(op).values + row * op->result_count,
+        op->result_count);
   }
   return loom_scf_lookup_compact_uniform_columns(op, rewriter);
 }
@@ -1034,10 +857,8 @@ static iree_status_t loom_scf_region_branch_factor_common_tail(
     if (!new_terminator) {
       return iree_ok_status();
     }
-    loom_region_t* old_region =
-        loom_region_branch_region(rewriter->module, branch, i);
-    IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-        rewriter, old_region, tail_ops[i], new_terminator));
+    IREE_RETURN_IF_ERROR(loom_rewriter_move_block_prefix_before(
+        rewriter, tail_ops[i], new_terminator));
   }
 
   loom_type_t old_result_type =
@@ -1058,146 +879,57 @@ static iree_status_t loom_scf_region_branch_factor_common_tail(
 // scf.switch
 //===----------------------------------------------------------------------===//
 
-static bool loom_scf_switch_selected_region(loom_rewriter_t* rewriter,
-                                            loom_op_t* op,
-                                            loom_region_t** out_region,
-                                            uint8_t* out_region_index) {
-  *out_region = NULL;
-  *out_region_index = UINT8_MAX;
-  int64_t selector = 0;
-  if (!loom_scf_value_facts_are_exact_i64(
-          rewriter, loom_scf_switch_selector(op), &selector)) {
-    return false;
-  }
-
-  loom_attribute_t case_keys = loom_scf_switch_case_keys(op);
-  if (case_keys.kind != LOOM_ATTR_I64_ARRAY ||
-      (case_keys.count > 0 && !case_keys.i64_array)) {
-    return false;
-  }
-  loom_region_slice_t case_regions = loom_scf_switch_case_regions(op);
-  if (case_regions.count != case_keys.count) {
-    return false;
-  }
-
-  for (uint16_t i = 0; i < case_keys.count; ++i) {
-    if (case_keys.i64_array[i] == selector) {
-      *out_region = case_regions.regions[i];
-      *out_region_index = (uint8_t)(i + 1);
-      return true;
-    }
-  }
-  *out_region = loom_scf_switch_default_region(op);
-  *out_region_index = 0;
-  return true;
-}
-
-static bool loom_scf_switch_yielded_value_types_match_results(
-    const loom_module_t* module, const loom_op_t* op,
-    loom_value_slice_t yielded_values) {
-  const loom_value_id_t* results = loom_op_const_results(op);
-  for (uint16_t i = 0; i < op->result_count; ++i) {
-    if (results[i] == LOOM_VALUE_ID_INVALID ||
-        results[i] >= module->values.count) {
-      return false;
-    }
-    loom_value_id_t yielded_value = yielded_values.values[i];
-    if (yielded_value == LOOM_VALUE_ID_INVALID ||
-        yielded_value >= module->values.count) {
-      return false;
-    }
-    loom_type_t result_type = loom_module_value_type(module, results[i]);
-    loom_type_t yielded_type = loom_module_value_type(module, yielded_value);
-    if (!loom_type_equal(result_type, yielded_type)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 static iree_status_t loom_scf_switch_selectify_yield_only(
     loom_op_t* op, loom_rewriter_t* rewriter) {
   if (op->result_count == 0 || op->tied_result_count != 0 ||
       !loom_scf_results_can_selectify(rewriter->module, op)) {
     return iree_ok_status();
   }
-  loom_region_branch_t branch = loom_region_branch_cast(rewriter->module, op);
-  if (!loom_region_branch_isa(branch)) {
-    return iree_ok_status();
-  }
 
-  loom_attribute_t case_keys = loom_scf_switch_case_keys(op);
-  if (case_keys.kind != LOOM_ATTR_I64_ARRAY ||
-      (case_keys.count > 0 && !case_keys.i64_array)) {
-    return iree_ok_status();
-  }
-  loom_region_slice_t case_regions = loom_scf_switch_case_regions(op);
-  if (case_regions.count != case_keys.count) {
-    return iree_ok_status();
-  }
-
-  iree_host_size_t row_count = (iree_host_size_t)case_keys.count + 1;
-  iree_host_size_t value_count = 0;
-  if (!iree_host_size_checked_mul(row_count, op->result_count, &value_count)) {
-    return iree_ok_status();
-  }
+  const loom_attribute_t case_keys = loom_scf_switch_case_keys(op);
+  const iree_host_size_t value_count =
+      (iree_host_size_t)op->region_count * op->result_count;
   if (value_count > UINT16_MAX - 1) {
     return iree_ok_status();
   }
 
-  loom_value_slice_t yielded_values = {0};
-  for (uint16_t row = 0; row < case_regions.count; ++row) {
-    if (!loom_region_branch_region_yield_only_operands(
-            rewriter->module, branch, (uint8_t)(row + 1), op->result_count,
-            &yielded_values) ||
-        !loom_scf_switch_yielded_value_types_match_results(rewriter->module, op,
-                                                           yielded_values)) {
+  const loom_value_id_t* results = loom_op_const_results(op);
+  for (uint8_t i = 0; i < op->region_count; ++i) {
+    const loom_block_t* block = loom_region_entry_block(loom_op_regions(op)[i]);
+    if (block->first_op != block->last_op) {
       return iree_ok_status();
     }
-  }
-
-  if (!loom_region_branch_region_yield_only_operands(
-          rewriter->module, branch, /*region_index=*/0, op->result_count,
-          &yielded_values) ||
-      !loom_scf_switch_yielded_value_types_match_results(rewriter->module, op,
-                                                         yielded_values)) {
-    return iree_ok_status();
+    // A region can yield a dependent tuple whose types match only after
+    // substitution. Lookup columns require identical types in every row.
+    const loom_value_id_t* inputs = loom_op_const_operands(block->last_op);
+    for (uint16_t j = 0; j < op->result_count; ++j) {
+      if (!loom_type_equal(
+              loom_module_value_type(rewriter->module, inputs[j]),
+              loom_module_value_type(rewriter->module, results[j]))) {
+        return iree_ok_status();
+      }
+    }
   }
 
   loom_value_id_t* lookup_values = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(rewriter->arena, value_count,
                                                  sizeof(*lookup_values),
                                                  (void**)&lookup_values));
-  for (uint16_t row = 0; row < case_regions.count; ++row) {
-    if (!loom_region_branch_region_yield_only_operands(
-            rewriter->module, branch, (uint8_t)(row + 1), op->result_count,
-            &yielded_values)) {
-      return iree_ok_status();
-    }
-    memcpy(lookup_values + (iree_host_size_t)row * op->result_count,
-           yielded_values.values,
-           (iree_host_size_t)op->result_count * sizeof(*lookup_values));
+  // Switch holds its default first. The equivalent lookup puts it last.
+  for (uint8_t i = 0; i < op->region_count; ++i) {
+    const iree_host_size_t row = i ? i - 1 : case_keys.count;
+    const loom_op_t* yield =
+        loom_region_entry_block(loom_op_regions(op)[i])->last_op;
+    memcpy(lookup_values + row * op->result_count,
+           loom_op_const_operands(yield),
+           op->result_count * sizeof(*lookup_values));
   }
-  if (!loom_region_branch_region_yield_only_operands(
-          rewriter->module, branch, /*region_index=*/0, op->result_count,
-          &yielded_values)) {
-    return iree_ok_status();
-  }
-  memcpy(lookup_values + (iree_host_size_t)case_keys.count * op->result_count,
-         yielded_values.values,
-         (iree_host_size_t)op->result_count * sizeof(*lookup_values));
-
   loom_type_t* result_types = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate_array(rewriter->arena, op->result_count,
                                 sizeof(*result_types), (void**)&result_types));
-  const loom_value_id_t* old_results = loom_op_const_results(op);
   for (uint16_t i = 0; i < op->result_count; ++i) {
-    if (old_results[i] == LOOM_VALUE_ID_INVALID ||
-        old_results[i] >= rewriter->module->values.count) {
-      return iree_ok_status();
-    }
-    result_types[i] = loom_module_value_type(rewriter->module, old_results[i]);
+    result_types[i] = loom_module_value_type(rewriter->module, results[i]);
   }
 
   loom_builder_set_before(&rewriter->builder, op);
@@ -1218,38 +950,16 @@ static iree_status_t loom_scf_switch_selectify_yield_only(
 
 iree_status_t loom_scf_switch_canonicalize(loom_op_t* op,
                                            loom_rewriter_t* rewriter) {
-  loom_region_t* selected_region = NULL;
-  uint8_t selected_region_index = UINT8_MAX;
-  if (!loom_scf_switch_selected_region(rewriter, op, &selected_region,
-                                       &selected_region_index)) {
-    IREE_RETURN_IF_ERROR(
-        loom_scf_region_branch_factor_common_tail(op, rewriter));
-    if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
-      return iree_ok_status();
-    }
-    return loom_scf_switch_selectify_yield_only(op, rewriter);
+  const uint8_t selected =
+      loom_value_fact_table_lookup_branch_selection(rewriter->fact_table, op);
+  if (selected != LOOM_REGION_INDEX_NONE) {
+    return loom_rewriter_inline_region_before(rewriter, op, selected, op);
   }
-
-  loom_region_branch_t branch = loom_region_branch_cast(rewriter->module, op);
-  loom_op_t* yield = loom_region_branch_region_terminator(
-      rewriter->module, branch, selected_region_index);
-  if (!yield) {
+  IREE_RETURN_IF_ERROR(loom_scf_region_branch_factor_common_tail(op, rewriter));
+  if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }
-
-  loom_value_slice_t yielded_values = {
-      .values = loom_op_operands(yield),
-      .count = yield->operand_count,
-  };
-  if (yielded_values.count != op->result_count) {
-    return iree_ok_status();
-  }
-
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      rewriter, selected_region, yield, op));
-
-  return loom_scf_replace_results_and_erase(op, rewriter, yielded_values.values,
-                                            yielded_values.count);
+  return loom_scf_switch_selectify_yield_only(op, rewriter);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1488,10 +1198,10 @@ static iree_status_t loom_scf_if_compact_results(loom_op_t* op,
                                             op->location, &new_else_yield));
   loom_builder_restore(&rewriter->builder, saved_ip);
 
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      rewriter, loom_scf_if_then_region(op), then_yield, new_then_yield));
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      rewriter, else_region, else_yield, new_else_yield));
+  IREE_RETURN_IF_ERROR(loom_rewriter_move_block_prefix_before(
+      rewriter, then_yield, new_then_yield));
+  IREE_RETURN_IF_ERROR(loom_rewriter_move_block_prefix_before(
+      rewriter, else_yield, new_else_yield));
 
   kept_ordinal = 0;
   loom_value_slice_t new_results = loom_scf_if_results(new_if);
@@ -1569,8 +1279,8 @@ static bool loom_scf_if_block_can_selectify(
 }
 
 static iree_status_t loom_scf_if_strip_branch_fact_identities(
-    loom_rewriter_t* rewriter, loom_block_t* block, const loom_op_t* yield) {
-  loom_op_t* child_op = block->first_op;
+    loom_rewriter_t* rewriter, const loom_op_t* yield) {
+  loom_op_t* child_op = yield->parent_block->first_op;
   while (child_op && child_op != yield) {
     loom_op_t* next_child_op = child_op->next_op;
     loom_trait_flags_t traits =
@@ -1688,19 +1398,18 @@ static bool loom_scf_if_has_structured_integer_refinements(
 }
 
 static iree_status_t loom_scf_if_apply_selectification(
-    loom_op_t* op, loom_rewriter_t* rewriter, loom_region_t* then_region,
-    loom_block_t* then_block, loom_op_t* then_yield, loom_region_t* else_region,
-    loom_block_t* else_block, loom_op_t* else_yield,
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_op_t* then_yield,
+    loom_op_t* else_yield,
     const loom_scf_if_selectification_facts_t* result_facts) {
-  IREE_RETURN_IF_ERROR(loom_scf_if_strip_branch_fact_identities(
-      rewriter, then_block, then_yield));
-  IREE_RETURN_IF_ERROR(loom_scf_if_strip_branch_fact_identities(
-      rewriter, else_block, else_yield));
+  IREE_RETURN_IF_ERROR(
+      loom_scf_if_strip_branch_fact_identities(rewriter, then_yield));
+  IREE_RETURN_IF_ERROR(
+      loom_scf_if_strip_branch_fact_identities(rewriter, else_yield));
 
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      rewriter, then_region, then_yield, op));
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      rewriter, else_region, else_yield, op));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_move_block_prefix_before(rewriter, then_yield, op));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_move_block_prefix_before(rewriter, else_yield, op));
 
   const loom_value_slice_t then_values = loom_scf_yield_values(then_yield);
   const loom_value_slice_t else_values = loom_scf_yield_values(else_yield);
@@ -1799,9 +1508,8 @@ static iree_status_t loom_scf_if_selectify_speculatable_values(
       (requires_execution_proof || strips_fact_identities ||
        has_structured_integer_refinements);
   if (!needs_preview) {
-    return loom_scf_if_apply_selectification(
-        op, rewriter, then_region, then_block, then_yield, else_region,
-        else_block, else_yield, /*result_facts=*/NULL);
+    return loom_scf_if_apply_selectification(op, rewriter, then_yield,
+                                             else_yield, /*result_facts=*/NULL);
   }
 
   iree_arena_allocator_t scratch_arena;
@@ -1817,9 +1525,8 @@ static iree_status_t loom_scf_if_selectify_speculatable_values(
         strips_fact_identities, &scratch_arena, result_facts, &can_selectify);
   }
   if (iree_status_is_ok(status) && can_selectify) {
-    status = loom_scf_if_apply_selectification(
-        op, rewriter, then_region, then_block, then_yield, else_region,
-        else_block, else_yield, result_facts);
+    status = loom_scf_if_apply_selectification(op, rewriter, then_yield,
+                                               else_yield, result_facts);
   }
   iree_arena_deinitialize(&scratch_arena);
   return status;
@@ -1864,74 +1571,50 @@ static iree_status_t loom_scf_if_normalize_empty_then(
   IREE_RETURN_IF_ERROR(loom_scf_yield_build(&rewriter->builder, NULL, 0,
                                             else_yield->location, &yield));
   loom_builder_restore(&rewriter->builder, saved);
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      rewriter, else_region, else_yield, yield));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_move_block_prefix_before(rewriter, else_yield, yield));
   return loom_rewriter_erase(rewriter, op);
 }
 
 iree_status_t loom_scf_if_canonicalize(loom_op_t* op,
                                        loom_rewriter_t* rewriter) {
-  bool condition = false;
-  if (!loom_value_facts_as_exact_bool(
-          loom_rewriter_value_facts(rewriter, loom_scf_if_condition(op)),
-          &condition)) {
-    bool erased = false;
+  const uint8_t selected =
+      loom_value_fact_table_lookup_branch_selection(rewriter->fact_table, op);
+  if (selected != LOOM_REGION_INDEX_NONE) {
+    return loom_rewriter_inline_region_before(rewriter, op, selected, op);
+  }
+  bool erased = false;
+  IREE_RETURN_IF_ERROR(
+      loom_scf_if_erase_if_effect_free_resultless(op, rewriter, &erased));
+  if (erased) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_scf_if_compact_results(op, rewriter));
+  if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
+    return iree_ok_status();
+  }
+  if (loom_scf_if_else_region(op)) {
     IREE_RETURN_IF_ERROR(
-        loom_scf_if_erase_if_effect_free_resultless(op, rewriter, &erased));
-    if (erased) {
-      return iree_ok_status();
-    }
-    IREE_RETURN_IF_ERROR(loom_scf_if_compact_results(op, rewriter));
+        loom_scf_region_branch_factor_common_tail(op, rewriter));
     if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
       return iree_ok_status();
     }
-    if (loom_scf_if_else_region(op)) {
-      IREE_RETURN_IF_ERROR(
-          loom_scf_region_branch_factor_common_tail(op, rewriter));
-      if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
-        return iree_ok_status();
-      }
-    }
-    bool exact_boolean_folded = false;
-    IREE_RETURN_IF_ERROR(loom_scf_if_fold_exact_boolean_yields(
-        op, rewriter, &exact_boolean_folded));
-    if (exact_boolean_folded) {
-      return iree_ok_status();
-    }
-    if (!loom_scf_results_can_selectify(rewriter->module, op)) {
-      return iree_ok_status();
-    }
-    IREE_RETURN_IF_ERROR(loom_scf_if_selectify_yield_only(op, rewriter));
-    if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
-      return iree_ok_status();
-    }
-    if (op->result_count == 0) {
-      return loom_scf_if_normalize_empty_then(op, rewriter);
-    }
-    return loom_scf_if_selectify_speculatable_values(op, rewriter);
   }
-
-  loom_region_t* selected_region =
-      condition ? loom_scf_if_then_region(op) : loom_scf_if_else_region(op);
-  if (!selected_region) {
-    if (op->result_count == 0) {
-      return loom_rewriter_erase(rewriter, op);
-    }
+  bool exact_boolean_folded = false;
+  IREE_RETURN_IF_ERROR(loom_scf_if_fold_exact_boolean_yields(
+      op, rewriter, &exact_boolean_folded));
+  if (exact_boolean_folded) {
     return iree_ok_status();
   }
-  loom_op_t* yield = loom_scf_region_terminator(selected_region);
-  if (!yield) {
+  if (!loom_scf_results_can_selectify(rewriter->module, op)) {
     return iree_ok_status();
   }
-
-  loom_value_slice_t yielded_values = loom_scf_yield_values(yield);
-  if (yielded_values.count != op->result_count) {
+  IREE_RETURN_IF_ERROR(loom_scf_if_selectify_yield_only(op, rewriter));
+  if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }
-
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      rewriter, selected_region, yield, op));
-
-  return loom_scf_replace_results_and_erase(op, rewriter, yielded_values.values,
-                                            yielded_values.count);
+  if (op->result_count == 0) {
+    return loom_scf_if_normalize_empty_then(op, rewriter);
+  }
+  return loom_scf_if_selectify_speculatable_values(op, rewriter);
 }

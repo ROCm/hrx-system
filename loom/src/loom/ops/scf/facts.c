@@ -12,6 +12,7 @@
 #include "loom/ir/attribute.h"
 #include "loom/ir/module.h"
 #include "loom/ir/types.h"
+#include "loom/ops/scf/canonicalize.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/util/fact_table.h"
 
@@ -19,29 +20,46 @@
 // Utilities
 //===----------------------------------------------------------------------===//
 
-static bool loom_scf_lookup_key_matches_selector_facts(
-    loom_value_facts_t selector_facts, int64_t key) {
-  if (loom_value_facts_is_float(selector_facts)) {
-    return true;
-  }
-  if (key < selector_facts.range_lo || key > selector_facts.range_hi) {
-    return false;
-  }
-  int64_t divisor = selector_facts.known_divisor;
-  return divisor <= 1 || key % divisor == 0;
+static bool loom_scf_lookup_key_is_reachable(loom_value_facts_t selector,
+                                             int64_t key) {
+  return key >= selector.range_lo && key <= selector.range_hi &&
+         (selector.known_divisor == 1 || key % selector.known_divisor == 0);
 }
 
-static bool loom_scf_lookup_key_is_explicit(loom_attribute_t case_keys,
-                                            int64_t key) {
-  for (uint16_t i = 0; i < case_keys.count; ++i) {
-    if (case_keys.i64_array[i] == key) {
-      return true;
-    }
-    if (case_keys.i64_array[i] > key) {
-      return false;
+// Each reachable key covers one distinct multiple in the selector range.
+// Round the endpoints inward in units of the divisor. The unsigned distance
+// between the quotients is one less than the number of possible selectors,
+// even for the full signed 64-bit range.
+static bool loom_scf_lookup_default_is_reachable(
+    loom_value_facts_t selector, iree_host_size_t covered_count) {
+  const int64_t divisor = selector.known_divisor;
+  int64_t first = selector.range_lo;
+  int64_t last = selector.range_hi;
+  if (divisor > 1) {
+    first = first / divisor + (first % divisor > 0);
+    last = last / divisor - (last % divisor < 0);
+  }
+  return (uint64_t)last - (uint64_t)first >= covered_count;
+}
+
+iree_host_size_t loom_scf_lookup_mark_reachable_rows(
+    loom_attribute_t keys, loom_value_facts_t selector, bool* reachable_rows,
+    iree_host_size_t* out_first_row) {
+  iree_host_size_t covered_count = 0;
+  *out_first_row = keys.count;
+  for (uint16_t i = 0; i < keys.count; ++i) {
+    reachable_rows[i] =
+        loom_scf_lookup_key_is_reachable(selector, keys.i64_array[i]);
+    if (reachable_rows[i]) {
+      if (covered_count == 0) {
+        *out_first_row = i;
+      }
+      ++covered_count;
     }
   }
-  return false;
+  reachable_rows[keys.count] =
+      loom_scf_lookup_default_is_reachable(selector, covered_count);
+  return covered_count;
 }
 
 static void loom_scf_apply_selector_distribution(
@@ -62,35 +80,6 @@ static bool loom_scf_select_arms_are_proven_equal(
   }
   return loom_value_facts_is_exact(operand_facts[1]) &&
          loom_value_facts_equal(operand_facts[1], operand_facts[2]);
-}
-
-static bool loom_scf_lookup_default_row_may_match(
-    loom_value_facts_t selector_facts, loom_attribute_t case_keys) {
-  if (loom_value_facts_is_float(selector_facts)) {
-    return true;
-  }
-  if (loom_value_facts_is_exact(selector_facts)) {
-    return !loom_scf_lookup_key_is_explicit(case_keys, selector_facts.range_lo);
-  }
-
-  int64_t span = 0;
-  if (!iree_checked_sub_i64(selector_facts.range_hi, selector_facts.range_lo,
-                            &span) ||
-      span < 0 || span > 4096) {
-    return true;
-  }
-
-  for (int64_t offset = 0; offset <= span; ++offset) {
-    int64_t candidate = selector_facts.range_lo + offset;
-    if (!loom_scf_lookup_key_matches_selector_facts(selector_facts,
-                                                    candidate)) {
-      continue;
-    }
-    if (!loom_scf_lookup_key_is_explicit(case_keys, candidate)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 static iree_status_t loom_scf_meet_result_facts(
@@ -208,36 +197,11 @@ iree_status_t loom_scf_lookup_facts(loom_fact_context_t* context,
                                     const loom_op_t* op,
                                     const loom_value_facts_t* operand_facts,
                                     loom_value_facts_t* result_facts) {
-  loom_attribute_t case_keys = loom_scf_lookup_case_keys(op);
-  loom_value_slice_t values = loom_scf_lookup_values(op);
-  if (op->result_count == 0 || case_keys.kind != LOOM_ATTR_I64_ARRAY ||
-      (case_keys.count > 0 && !case_keys.i64_array)) {
-    for (uint16_t i = 0; i < op->result_count; ++i) {
-      result_facts[i] = loom_value_facts_unknown();
-    }
-    return iree_ok_status();
-  }
-
-  iree_host_size_t row_count = (iree_host_size_t)case_keys.count + 1;
-  iree_host_size_t expected_value_count =
-      row_count * (iree_host_size_t)op->result_count;
-  if (values.count != expected_value_count) {
-    for (uint16_t i = 0; i < op->result_count; ++i) {
-      result_facts[i] = loom_value_facts_unknown();
-    }
-    return iree_ok_status();
-  }
-
-  loom_value_facts_t selector_facts = operand_facts[0];
-  if (!loom_value_facts_is_float(selector_facts) &&
-      loom_value_facts_is_exact(selector_facts)) {
-    iree_host_size_t row_index = case_keys.count;
-    for (uint16_t i = 0; i < case_keys.count; ++i) {
-      if (case_keys.i64_array[i] == selector_facts.range_lo) {
-        row_index = i;
-        break;
-      }
-    }
+  const loom_attribute_t case_keys = loom_scf_lookup_case_keys(op);
+  const loom_value_facts_t selector = operand_facts[0];
+  if (loom_value_facts_is_exact(selector)) {
+    const iree_host_size_t row_index =
+        loom_attr_find_sorted_i64(case_keys, selector.range_lo);
     for (uint16_t i = 0; i < op->result_count; ++i) {
       result_facts[i] = operand_facts[1 + row_index * op->result_count + i];
     }
@@ -245,30 +209,23 @@ iree_status_t loom_scf_lookup_facts(loom_fact_context_t* context,
   }
 
   iree_host_size_t first_row_index = IREE_HOST_SIZE_MAX;
+  iree_host_size_t covered_count = 0;
   for (uint16_t i = 0; i < case_keys.count; ++i) {
-    if (!loom_scf_lookup_key_matches_selector_facts(selector_facts,
-                                                    case_keys.i64_array[i])) {
+    if (!loom_scf_lookup_key_is_reachable(selector, case_keys.i64_array[i])) {
       continue;
     }
     IREE_RETURN_IF_ERROR(loom_scf_lookup_meet_row_facts(
         context, module, op, op->result_count, i, operand_facts,
         first_row_index, result_facts));
-    if (first_row_index == IREE_HOST_SIZE_MAX) {
+    if (covered_count == 0) {
       first_row_index = i;
     }
+    ++covered_count;
   }
-  if (loom_scf_lookup_default_row_may_match(selector_facts, case_keys)) {
+  if (loom_scf_lookup_default_is_reachable(selector, covered_count)) {
     IREE_RETURN_IF_ERROR(loom_scf_lookup_meet_row_facts(
         context, module, op, op->result_count, case_keys.count, operand_facts,
         first_row_index, result_facts));
-    if (first_row_index == IREE_HOST_SIZE_MAX) {
-      first_row_index = case_keys.count;
-    }
-  }
-  if (first_row_index == IREE_HOST_SIZE_MAX) {
-    for (uint16_t i = 0; i < op->result_count; ++i) {
-      result_facts[i] = loom_value_facts_unknown();
-    }
   }
   return iree_ok_status();
 }

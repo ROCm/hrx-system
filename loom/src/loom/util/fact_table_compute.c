@@ -1244,22 +1244,26 @@ iree_status_t loom_value_fact_table_define_results(
   return iree_ok_status();
 }
 
-// Branch regions define disjoint SSA values. Join their yields after all
-// regions have been evaluated, without retaining a native call frame during
-// descent. Complete each result's join before moving to the next result, so
-// only the published fact tuple needs scratch storage.
+// After all arms have been evaluated, forward the selected yield or join
+// all alternatives. Publish the choice even when the result tuple is empty
+// or all arms agree. A selector can change without changing any result facts.
 static iree_status_t loom_value_fact_table_compute_region_branch_results(
     loom_value_fact_table_t* table, const loom_module_t* module, loom_op_t* op,
     bool* out_changed) {
+  const loom_region_branch_t branch = loom_region_branch_cast(module, op);
+  const loom_value_facts_t selector_facts =
+      loom_value_fact_table_lookup(table, loom_region_branch_selector(branch));
+  const uint8_t selected = loom_value_fact_table_publish_branch_selection(
+      table, branch, selector_facts);
   if (op->result_count == 0) {
     return iree_ok_status();
   }
   loom_value_facts_t* result_facts = NULL;
   IREE_RETURN_IF_ERROR(loom_value_fact_table_facts_scratch(
       table, op->result_count, &result_facts));
-  const loom_region_branch_t branch = loom_region_branch_cast(module, op);
-  const loom_value_facts_t selector_facts =
-      loom_value_fact_table_lookup(table, loom_region_branch_selector(branch));
+  const uint8_t first = selected == LOOM_REGION_INDEX_NONE ? 0 : selected;
+  const uint8_t end =
+      selected == LOOM_REGION_INDEX_NONE ? op->region_count : selected + 1;
   const loom_value_id_t* results = loom_op_const_results(op);
   for (uint16_t result_index = 0; result_index < op->result_count;
        ++result_index) {
@@ -1268,13 +1272,9 @@ static iree_status_t loom_value_fact_table_compute_region_branch_results(
     loom_value_facts_t facts = loom_value_facts_unknown();
     loom_value_id_t first_source_value = LOOM_VALUE_ID_INVALID;
     bool all_source_values_match = true;
-    for (uint8_t region_index = 0; region_index < op->region_count;
-         ++region_index) {
-      if (!loom_region_branch_region(module, branch, region_index)) {
-        continue;
-      }
+    for (uint8_t region_index = first; region_index < end; ++region_index) {
       const loom_op_t* terminator =
-          loom_region_branch_region_terminator(module, branch, region_index);
+          loom_region_entry_block(loom_op_regions(op)[region_index])->last_op;
       const loom_value_id_t yielded_value =
           loom_op_const_operands(terminator)[result_index];
       const loom_value_facts_t yielded_facts =
@@ -1738,9 +1738,9 @@ iree_status_t loom_value_fact_table_compute_region_tree(
         }
         continue;
       }
-      const bool join_results = frame->children.branch != NULL;
+      const bool summarize_branch = frame->children.branch != NULL;
       frame->children.op = NULL;
-      if (join_results) {
+      if (summarize_branch) {
         status =
             loom_value_fact_table_compute_op_summary(table, module, op, NULL);
       }

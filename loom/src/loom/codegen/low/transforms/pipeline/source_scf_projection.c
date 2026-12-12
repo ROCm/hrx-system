@@ -9,7 +9,6 @@
 #include "loom/ir/attribute.h"
 #include "loom/ir/module.h"
 #include "loom/ops/index/ops.h"
-#include "loom/ops/scf/canonicalize.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/scf/lookup.h"
@@ -34,22 +33,12 @@ static loom_op_t* loom_low_source_scf_switch_yield(loom_region_t* region) {
   return yield;
 }
 
-static iree_status_t loom_low_source_scf_switch_inline_default(
-    loom_low_source_scf_projection_state_t* state, loom_op_t* op) {
-  loom_region_t* default_region = loom_scf_switch_default_region(op);
-  loom_op_t* default_yield = loom_low_source_scf_switch_yield(default_region);
-  const loom_value_slice_t replacements = loom_scf_yield_values(default_yield);
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      state->rewriter, default_region, default_yield, op));
-  return loom_scf_replace_results_and_erase(
-      op, state->rewriter, replacements.values, replacements.count);
-}
-
 static iree_status_t loom_low_source_scf_project_switch(
     loom_low_source_scf_projection_state_t* state, loom_op_t* op) {
   const loom_region_slice_t case_regions = loom_scf_switch_case_regions(op);
   if (case_regions.count == 0) {
-    IREE_RETURN_IF_ERROR(loom_low_source_scf_switch_inline_default(state, op));
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_inline_region_before(state->rewriter, op, 0, op));
     ++state->result->switches_projected;
     return iree_ok_status();
   }
@@ -103,8 +92,8 @@ static iree_status_t loom_low_source_scf_project_switch(
         loom_scf_yield_build(builder, yielded.values, yielded.count,
                              source_yield->location, &target_yield));
     loom_builder_restore(builder, parent_ip);
-    IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-        state->rewriter, case_regions.regions[i], source_yield, target_yield));
+    IREE_RETURN_IF_ERROR(loom_rewriter_move_block_prefix_before(
+        state->rewriter, source_yield, target_yield));
 
     loom_builder_enter_region(builder, if_ops[i],
                               loom_scf_if_else_region(if_ops[i]));
@@ -118,8 +107,8 @@ static iree_status_t loom_low_source_scf_project_switch(
   IREE_RETURN_IF_ERROR(
       loom_scf_yield_build(builder, default_values.values, default_values.count,
                            default_yield->location, &projected_default_yield));
-  IREE_RETURN_IF_ERROR(loom_scf_move_region_body_before_op(
-      state->rewriter, default_region, default_yield, projected_default_yield));
+  IREE_RETURN_IF_ERROR(loom_rewriter_move_block_prefix_before(
+      state->rewriter, default_yield, projected_default_yield));
 
   for (uint16_t i = case_regions.count - 1; i > 0; --i) {
     loom_region_t* outer_else = loom_scf_if_else_region(if_ops[i - 1]);

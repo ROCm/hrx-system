@@ -689,7 +689,7 @@ scf_switch = Op(
         ),
     ],
     interfaces=[
-        RegionBranchInterface(selector="selector"),
+        RegionBranchInterface(selector="selector", case_keys="case_keys"),
     ],
     traits=[ImplicitTerminator("scf.yield")],
     format=[

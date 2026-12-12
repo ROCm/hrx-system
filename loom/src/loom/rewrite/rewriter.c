@@ -122,9 +122,8 @@ static iree_status_t loom_rewriter_on_argument_defined(
 // Callback installed on the builder. Fired by finalize_op after a new op's
 // direct fields are fully wired. Adds the op to the rewriter's worklist so the
 // driver can attempt patterns on it. When analysis is enabled, also computes
-// facts for ordinary op results and complete structured ops. Structured op
-// shells remain on the worklist until callers have populated the regions
-// created by their builders.
+// summaries whose inputs are complete. Owners that need a yield tuple wait
+// for their builders to populate the nested regions.
 static iree_status_t loom_rewriter_on_op_finalized(void* user_data,
                                                    loom_op_t* op) {
   loom_rewriter_t* rewriter = (loom_rewriter_t*)user_data;
@@ -145,9 +144,17 @@ static iree_status_t loom_rewriter_on_op_finalized(void* user_data,
         rewriter->operation_creation.callback.user_data,
         rewriter->operation_creation.source, op));
   }
-  const loom_op_vtable_t* vtable = loom_op_vtable(rewriter->module, op);
-  if (!loom_rewriter_nested_region_summary_is_ready(rewriter, op, vtable)) {
-    return iree_ok_status();
+  if (op->region_count && rewriter->fact_table) {
+    const loom_op_vtable_t* vtable = loom_op_vtable(rewriter->module, op);
+    if (vtable && vtable->region_branch && !op->result_count) {
+      // The selector alone determines this summary. Later empty terminators
+      // have no payload equation and cannot trigger its initial publication.
+      return loom_value_fact_table_compute_op_summary(
+          rewriter->fact_table, rewriter->module, op, NULL);
+    }
+    if (!loom_rewriter_nested_region_summary_is_ready(rewriter, op, vtable)) {
+      return iree_ok_status();
+    }
   }
   return loom_rewriter_recompute_op_facts(rewriter, op);
 }
@@ -1366,6 +1373,33 @@ iree_status_t loom_rewriter_move_region_blocks(
   rewriter->flags |= LOOM_REWRITER_FLAG_CHANGED;
   *out_moved_entry_block = moved_entry_block;
   return iree_ok_status();
+}
+
+iree_status_t loom_rewriter_move_block_prefix_before(loom_rewriter_t* rewriter,
+                                                     loom_op_t* end,
+                                                     loom_op_t* before) {
+  loom_block_t* block = end->parent_block;
+  iree_status_t status = iree_ok_status();
+  while (block->first_op != end && iree_status_is_ok(status)) {
+    status = loom_rewriter_move_before(rewriter, block->first_op, before);
+  }
+  return status;
+}
+
+iree_status_t loom_rewriter_inline_region_before(loom_rewriter_t* rewriter,
+                                                 loom_op_t* op,
+                                                 uint8_t selected,
+                                                 loom_op_t* before) {
+  loom_region_t* region =
+      selected < op->region_count ? loom_op_regions(op)[selected] : NULL;
+  if (!region) {
+    return loom_rewriter_erase(rewriter, op);
+  }
+  loom_op_t* yield = loom_region_entry_block(region)->last_op;
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_move_block_prefix_before(rewriter, yield, before));
+  return loom_rewriter_replace_all_uses_and_erase(
+      rewriter, op, loom_op_const_operands(yield), op->result_count);
 }
 
 iree_status_t loom_rewriter_move_before(loom_rewriter_t* rewriter,

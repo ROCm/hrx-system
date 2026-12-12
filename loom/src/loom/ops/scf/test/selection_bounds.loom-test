@@ -1,5 +1,79 @@
 // RUN: pass canonicalize,dce
 
+// Only three multiples lie inside these bounds. The covered lookup can
+// discard its default. The second lookup still needs it for zero.
+func.def @sparse_lookup_coverage(%input: index, %value: i32, %other: i32) -> (i32, i32) {
+  %selector = index.assume %input [range(%input, -16000, 16000), multiple_of(%input, 8192)] : index
+  %covered = scf.lookup %selector {
+    -8192 = (%value),
+    0 = (%value),
+    8192 = (%value)
+  } default(%other) : i32
+  %gap = scf.lookup %selector {
+    -8192 = (%value),
+    1 = (%value),
+    8192 = (%value)
+  } default(%other) : i32
+  func.return %covered, %gap : i32, i32
+}
+
+// ----
+func.def @sparse_lookup_coverage(%input: index, %value: i32, %other: i32) -> (i32, i32) {
+  %selector = index.assume %input [range(%input, -16000, 16000), multiple_of(%input, 8192)] : index
+  %gap = scf.lookup %selector {
+    -8192 = (%value),
+    8192 = (%value)
+  } default(%other) : i32
+  func.return %value, %gap : i32, i32
+}
+
+// ====
+
+// Each iteration sees a definite choice. The loop body must retain both
+// effects when feedback changes the choice between iterations.
+func.def @varying_choice_during_replay() -> (index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c3 = index.constant 3 : index
+  %result = scf.for %iv = [%c0 to %c3 step %c1](%state = %c0 : index) -> (index) {
+    %next = scf.switch %state -> (index) {
+      case 0 {
+        test.use %c1 : index
+        scf.yield %c1 : index
+      }
+      default {
+        test.use %c0 : index
+        scf.yield %c0 : index
+      }
+    }
+    scf.yield %next : index
+  }
+  func.return %result : index
+}
+
+// ----
+func.def @varying_choice_during_replay() -> (index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c3 = index.constant 3 : index
+  %result = scf.for %iv = [%c0 to %c3 step %c1](%state = %c0 : index) -> (index) {
+    %next = scf.switch %state -> (index) {
+      case 0 {
+        test.use %c1 : index
+        scf.yield %c1 : index
+      }
+      default {
+        test.use %c0 : index
+        scf.yield %c0 : index
+      }
+    }
+    scf.yield %next : index
+  }
+  func.return %result : index
+}
+
+// ====
+
 // Both caps contribute numeric bounds before the padding loop is lowered.
 func.def @padding_after_capped_origin(%origin: index) {
   %bounded_origin = index.assume %origin [range(%origin, 0, 24)] : index

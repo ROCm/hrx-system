@@ -6144,6 +6144,10 @@ class RegionBranchInterface(NamedTuple):
     # has keyed or otherwise non-Boolean branch semantics.
     false_region: str | None = None
 
+    # Sorted unique integer keys for a region table. The required first
+    # region handles a miss and the variadic regions follow in key order.
+    case_keys: str | None = None
+
 
 _DEFAULT_INTERFACE_FIELD = object()
 

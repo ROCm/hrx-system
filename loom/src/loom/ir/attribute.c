@@ -10,6 +10,23 @@
 
 #include "loom/ir/structural_hash.h"
 
+uint16_t loom_attr_find_sorted_i64(loom_attribute_t keys, int64_t key) {
+  uint16_t begin = 0;
+  uint16_t end = keys.count;
+  while (begin < end) {
+    const uint16_t middle = begin + (end - begin) / 2;
+    if (keys.i64_array[middle] == key) {
+      return middle;
+    }
+    if (keys.i64_array[middle] < key) {
+      begin = middle + 1;
+    } else {
+      end = middle;
+    }
+  }
+  return keys.count;
+}
+
 bool loom_attr_matches_scalar_type(loom_attribute_t attr,
                                    loom_scalar_type_t scalar_type,
                                    loom_attr_kind_t* out_expected_kind) {

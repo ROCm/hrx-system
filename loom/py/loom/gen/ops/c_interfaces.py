@@ -16,6 +16,7 @@ from loom.dsl import (
     ATTR_TYPE_BYTES,
     ATTR_TYPE_FLAGS,
     ATTR_TYPE_I64,
+    ATTR_TYPE_I64_ARRAY,
     ATTR_TYPE_PARAMETERIZED,
     ATTR_TYPE_PARAMETERIZED_ARRAY,
     ATTR_TYPE_STRING,
@@ -252,6 +253,7 @@ INTERFACES: tuple[InterfaceSpec, ...] = (
             InterfaceFieldSpec("selector", "selector_operand_index", "operand"),
             InterfaceFieldSpec("true_region", "true_region_index", "region"),
             InterfaceFieldSpec("false_region", "false_region_index", "region"),
+            InterfaceFieldSpec("case_keys", "case_keys_attr_index", "attr", expected_attr_type=ATTR_TYPE_I64_ARRAY),
         ),
     ),
     InterfaceSpec(
@@ -699,11 +701,22 @@ def _validate_cache_policy_interface(op: Op, iface: CachePolicyInterface, interf
 
 
 def _validate_region_branch_interface(op: Op, iface: RegionBranchInterface, interface_name: str) -> None:
-    """Validates the optional Boolean branch-region contract."""
+    """Validates Boolean or explicitly keyed branch roles."""
     if (iface.true_region is None) != (iface.false_region is None):
         raise ValueError(f"{interface_name} on {op.name!r}: true_region and false_region must be declared together")
     if iface.true_region is not None and iface.true_region == iface.false_region:
         raise ValueError(f"{interface_name} on {op.name!r}: true_region and false_region must be distinct")
+    if iface.true_region is not None:
+        if iface.case_keys is not None:
+            raise ValueError(f"{interface_name} on {op.name!r}: Boolean regions and case_keys are mutually exclusive")
+        if len(op.regions) != 2 or op.regions[0].optional or any(region.variadic for region in op.regions):
+            raise ValueError(f"{interface_name} on {op.name!r}: a Boolean branch requires two fixed regions with the first always present")
+    if iface.case_keys is not None:
+        if len(op.regions) != 2 or op.regions[0].optional or op.regions[0].variadic or not op.regions[1].variadic:
+            raise ValueError(f"{interface_name} on {op.name!r}: case_keys requires a default region followed by variadic cases")
+        keys = c_queries.non_flags_attrs(op)[c_queries.resolve_attr_index(op, iface.case_keys, interface_name)]
+        if keys.optional:
+            raise ValueError(f"{interface_name} on {op.name!r}: case_keys must be a required attribute")
 
 
 def op_implements_direct_branch(op: Op) -> bool:

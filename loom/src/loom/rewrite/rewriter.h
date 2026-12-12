@@ -468,6 +468,21 @@ iree_status_t loom_rewriter_remove_block_args(loom_rewriter_t* rewriter,
 iree_status_t loom_rewriter_move_before(loom_rewriter_t* rewriter,
                                         loom_op_t* op, loom_op_t* before_op);
 
+// Moves the prefix of |end|'s block to another block immediately ahead of
+// |before|, preserving order. |end| stays in its original block.
+iree_status_t loom_rewriter_move_block_prefix_before(loom_rewriter_t* rewriter,
+                                                     loom_op_t* end,
+                                                     loom_op_t* before);
+
+// Inlines one single-block region, forwards its terminator operands to the
+// results of |op|, and erases |op|. Block arguments must already have been
+// substituted. A selected optional arm can be absent on a resultless op.
+// |before| is |op| or an enclosing owner that will itself be inlined.
+iree_status_t loom_rewriter_inline_region_before(loom_rewriter_t* rewriter,
+                                                 loom_op_t* op,
+                                                 uint8_t selected,
+                                                 loom_op_t* before);
+
 // Moves |op| to the end of |target_block| while preserving its subtree.
 //
 // The target block must belong to the same module. |target_parent_op| is the
