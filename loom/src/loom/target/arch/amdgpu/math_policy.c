@@ -417,7 +417,7 @@ static const loom_target_math_policy_rule_span_t
 
 static const loom_target_math_policy_match_t kAmdgpuMathFmaForms[] = {
     {
-        .element_types = LOOM_SCALAR_TYPE_SET_F32,
+        .element_types = LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
         .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
         .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY,
     },
