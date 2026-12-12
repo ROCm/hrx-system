@@ -130,6 +130,7 @@ class HrxLoader {
       device_query_queue_execution_resource_group;
   decltype(&hrx_device_get_queue) device_get_queue;
   decltype(&hrx_queue_acquire) queue_acquire;
+  decltype(&hrx_queue_acquire_with_flags) queue_acquire_with_flags;
   decltype(&hrx_queue_retain) queue_retain;
   decltype(&hrx_queue_release) queue_release;
   decltype(&hrx_queue_get_device) queue_get_device;

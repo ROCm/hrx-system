@@ -227,7 +227,9 @@ TEST_CASE_METHOD(HrxTestFixture,
   hrx().queue_release(acquired.handles.back());
   acquired.handles.pop_back();
   hrx_queue_t replacement = nullptr;
-  REQUIRE_OK(hrx().queue_acquire(device_, family, nullptr, &replacement));
+  REQUIRE_OK(hrx().queue_acquire_with_flags(
+      device_, family, nullptr,
+      HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, &replacement));
   REQUIRE(replacement != nullptr);
   acquired.handles.push_back(replacement);
 
