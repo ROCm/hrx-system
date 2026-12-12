@@ -123,6 +123,7 @@ static iree_hal_device_spec_t* CreateDeviceSpec() {
       {
           .name = IREE_SV("variable-dispatch"),
           .provisioned_queue_count = 0,
+          .maximum_queue_count = 256,
           .priority_count = IREE_ARRAYSIZE(kQueuePriorities),
           .priorities = kQueuePriorities,
           .execution_unit_count = 14,
@@ -144,6 +145,7 @@ static iree_hal_device_spec_t* CreateDeviceSpec() {
       {
           .name = IREE_SV("uniform-dispatch"),
           .provisioned_queue_count = 0,
+          .maximum_queue_count = 256,
           .priority_count = IREE_ARRAYSIZE(kQueuePriorities),
           .priorities = kQueuePriorities,
           .execution_unit_count = 16,

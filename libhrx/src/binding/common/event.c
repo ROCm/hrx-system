@@ -9,13 +9,18 @@
 #include "common/context.h"
 #include "common/device.h"
 #include "common/graph.h"
+#include "common/hrx_bridge.h"
 #include "common/stream.h"
-#include "common/stream_queue.h"
+#include "libhrx/src/libhrx/event.h"
 #include "libhrx/src/libhrx/runtime.h"
+#include "libhrx/src/libhrx/stream.h"
+#include "libhrx/src/libhrx/timeline_semaphore.h"
 
 //===----------------------------------------------------------------------===//
 // Event management
 //===----------------------------------------------------------------------===//
+
+static void iree_hal_streaming_event_destroy(iree_hal_streaming_event_t* event);
 
 iree_status_t iree_hal_streaming_event_create(
     iree_hal_streaming_context_t* context,
@@ -34,17 +39,36 @@ iree_status_t iree_hal_streaming_event_create(
   // Initialize event.
   iree_atomic_ref_count_init(&event->ref_count);
   event->flags = flags;
+  event->hrx_event = NULL;
   iree_slim_mutex_initialize(&event->mutex);
-  event->recorded_point = (iree_hal_streaming_recorded_point_t){0};
   event->context = context;
   iree_hal_streaming_context_retain(context);
   event->ipc_handle = NULL;
   event->capture_graph = NULL;
+  event->capture_event_generation = 0;
   event->capture_id = 0;
   event->capture_dependencies = NULL;
   event->capture_dependency_count = 0;
   event->capture_dependency_capacity = 0;
+  event->recorded_generation = 0;
+  event->recorded_stream_id = 0;
+  event->recorded_stream_value = 0;
   event->host_allocator = host_allocator;
+
+  hrx_event_flags_t hrx_flags = HRX_EVENT_FLAG_NONE;
+  if (iree_any_bit_set(flags, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING)) {
+    hrx_flags |= HRX_EVENT_FLAG_DISABLE_TIMING;
+  }
+  if (iree_any_bit_set(flags, IREE_HAL_STREAMING_EVENT_FLAG_INTERPROCESS)) {
+    hrx_flags |= HRX_EVENT_FLAG_INTERPROCESS;
+  }
+  iree_status_t status = HRX_CALL(hrx_event_create(
+      context->device_entry->hrx_device, hrx_flags, &event->hrx_event));
+  if (!iree_status_is_ok(status)) {
+    iree_hal_streaming_event_destroy(event);
+    IREE_TRACE_ZONE_END(z0);
+    return status;
+  }
 
   *out_event = event;
   IREE_TRACE_ZONE_END(z0);
@@ -55,8 +79,7 @@ static void iree_hal_streaming_event_destroy(
     iree_hal_streaming_event_t* event) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Release the recorded point.
-  iree_hal_streaming_event_release_recorded_point(&event->recorded_point);
+  hrx_event_release(event->hrx_event);
 
   // Release context.
   iree_hal_streaming_context_release(event->context);
@@ -88,19 +111,40 @@ void iree_hal_streaming_event_clear_capture(iree_hal_streaming_event_t* event) {
   iree_slim_mutex_lock(&event->mutex);
   iree_hal_streaming_graph_t* graph = event->capture_graph;
   event->capture_graph = NULL;
+  event->capture_event_generation = 0;
   event->capture_id = 0;
   event->capture_dependency_count = 0;
   iree_slim_mutex_unlock(&event->mutex);
   iree_hal_streaming_graph_release(graph);
 }
 
+static void iree_hal_streaming_event_snapshot_recorded_point_locked(
+    iree_hal_streaming_event_t* event,
+    iree_hal_streaming_recorded_point_t* out_point) {
+  hrx_event_point_t point;
+  uint64_t generation = 0;
+  hrx_event_snapshot(event->hrx_event, &point, &generation);
+  *out_point = (iree_hal_streaming_recorded_point_t){
+      .semaphore = point.semaphore,
+      .value = point.value,
+      .ordered_after_stream_id = generation == event->recorded_generation
+                                     ? event->recorded_stream_id
+                                     : 0,
+      .ordered_after_stream_value = generation == event->recorded_generation
+                                        ? event->recorded_stream_value
+                                        : 0,
+      .requires_independent_queue = point.requires_independent_lane,
+      .timestamp_slot = point.timestamp_slot,
+      .device = point.device,
+      .timestamp_family = point.timestamp_family,
+  };
+}
+
 void iree_hal_streaming_event_acquire_recorded_point(
     iree_hal_streaming_event_t* event,
     iree_hal_streaming_recorded_point_t* out_point) {
   iree_slim_mutex_lock(&event->mutex);
-  *out_point = event->recorded_point;
-  iree_hal_semaphore_retain(out_point->semaphore);
-  hrx_event_timestamp_slot_retain(out_point->timestamp_slot);
+  iree_hal_streaming_event_snapshot_recorded_point_locked(event, out_point);
   iree_slim_mutex_unlock(&event->mutex);
 }
 
@@ -112,32 +156,34 @@ void iree_hal_streaming_event_release_recorded_point(
   hrx_event_timestamp_slot_release(point->timestamp_slot, point->semaphore,
                                    point->value);
   iree_hal_semaphore_release(point->semaphore);
+  hrx_device_release(point->device);
   *point = (iree_hal_streaming_recorded_point_t){0};
 }
 
-iree_hal_streaming_graph_t* iree_hal_streaming_event_commit_recorded_point(
-    iree_hal_streaming_event_t* event,
-    iree_hal_streaming_recorded_point_t point) {
-  iree_slim_mutex_lock(&event->mutex);
-  iree_hal_streaming_recorded_point_t previous = event->recorded_point;
-  event->recorded_point = point;
-  iree_hal_streaming_graph_t* dropped_capture_graph = event->capture_graph;
-  event->capture_graph = NULL;
-  event->capture_id = 0;
-  event->capture_dependency_count = 0;
-  iree_slim_mutex_unlock(&event->mutex);
-  // Dropped outside the lock: returning a tick slot to its pool takes the pool
-  // mutex, and that mutex and this one are both leaves that no path holds at
-  // the same time.
-  iree_hal_streaming_event_release_recorded_point(&previous);
-  return dropped_capture_graph;
+void iree_hal_streaming_event_clone_recorded_point(
+    const iree_hal_streaming_recorded_point_t* source,
+    iree_hal_streaming_recorded_point_t* out_point) {
+  *out_point = *source;
+  iree_hal_semaphore_retain(out_point->semaphore);
+  hrx_event_timestamp_slot_retain(out_point->timestamp_slot);
+  hrx_device_retain(out_point->device);
 }
 
 bool iree_hal_streaming_event_has_capture_graph(
     iree_hal_streaming_event_t* event) {
   iree_slim_mutex_lock(&event->mutex);
+  iree_hal_streaming_graph_t* dropped_graph = NULL;
+  if (event->capture_graph && event->capture_event_generation !=
+                                  hrx_event_generation(event->hrx_event)) {
+    dropped_graph = event->capture_graph;
+    event->capture_graph = NULL;
+    event->capture_event_generation = 0;
+    event->capture_id = 0;
+    event->capture_dependency_count = 0;
+  }
   const bool has_capture_graph = event->capture_graph != NULL;
   iree_slim_mutex_unlock(&event->mutex);
+  iree_hal_streaming_graph_release(dropped_graph);
   return has_capture_graph;
 }
 
@@ -145,21 +191,34 @@ iree_hal_streaming_graph_t* iree_hal_streaming_event_acquire_capture_graph(
     iree_hal_streaming_event_t* event, unsigned long long* out_capture_id) {
   IREE_ASSERT_ARGUMENT(out_capture_id);
   iree_slim_mutex_lock(&event->mutex);
+  iree_hal_streaming_graph_t* dropped_graph = NULL;
+  if (event->capture_graph && event->capture_event_generation !=
+                                  hrx_event_generation(event->hrx_event)) {
+    dropped_graph = event->capture_graph;
+    event->capture_graph = NULL;
+    event->capture_event_generation = 0;
+    event->capture_id = 0;
+    event->capture_dependency_count = 0;
+  }
   iree_hal_streaming_graph_t* capture_graph = event->capture_graph;
   *out_capture_id = capture_graph ? event->capture_id : 0;
   iree_hal_streaming_graph_retain(capture_graph);
   iree_slim_mutex_unlock(&event->mutex);
+  iree_hal_streaming_graph_release(dropped_graph);
   return capture_graph;
 }
 
 iree_status_t iree_hal_streaming_event_record_after_streams(
     iree_hal_streaming_event_t* event,
     iree_hal_streaming_stream_t* const* streams, iree_host_size_t stream_count,
-    iree_hal_streaming_operation_timeline_t* additional_timeline) {
+    iree_hal_streaming_recorded_point_t* out_recorded_point) {
   IREE_ASSERT_ARGUMENT(event);
   if (IREE_UNLIKELY(stream_count > 0 && !streams)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "stream list storage is null");
+  }
+  if (out_recorded_point) {
+    *out_recorded_point = (iree_hal_streaming_recorded_point_t){0};
   }
 
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -167,72 +226,51 @@ iree_status_t iree_hal_streaming_event_record_after_streams(
   iree_hal_streaming_context_t* context = event->context;
   iree_slim_mutex_lock(&context->event_record_mutex);
 
-  iree_hal_semaphore_t** wait_semaphores = NULL;
-  uint64_t* wait_values = NULL;
+  enum { IREE_HAL_STREAMING_INLINE_CONTEXT_JOIN_COUNT = 8 };
+  iree_hal_semaphore_t*
+      inline_semaphores[IREE_HAL_STREAMING_INLINE_CONTEXT_JOIN_COUNT + 1];
+  uint64_t inline_values[IREE_HAL_STREAMING_INLINE_CONTEXT_JOIN_COUNT + 1];
+  iree_hal_semaphore_t** wait_semaphores = inline_semaphores;
+  uint64_t* wait_values = inline_values;
+  void* allocated_storage = NULL;
   iree_status_t status = iree_ok_status();
-  uint64_t context_signal_value = 0;
-  uint64_t additional_signal_value = 0;
-  if (IREE_UNLIKELY(!context->event_record_timeline.semaphore)) {
+  iree_host_size_t wait_capacity = 0;
+  if (IREE_UNLIKELY(!context->event_coordination_stream)) {
     status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "context event record timeline is unavailable");
-  } else if (IREE_UNLIKELY(context->event_record_timeline.pending_value ==
-                           UINT64_MAX)) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "context event record timeline is exhausted");
-  } else {
-    context_signal_value = context->event_record_timeline.pending_value + 1;
+                              "context event coordination is unavailable");
   }
-  if (iree_status_is_ok(status) && additional_timeline) {
-    if (IREE_UNLIKELY(!additional_timeline->semaphore ||
-                      additional_timeline->semaphore ==
-                          context->event_record_timeline.semaphore)) {
-      status =
-          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                           "additional event record timeline must be distinct");
-    } else if (IREE_UNLIKELY(additional_timeline->pending_value ==
-                             UINT64_MAX)) {
-      status =
-          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                           "additional event record timeline is exhausted");
-    } else {
-      additional_signal_value = additional_timeline->pending_value + 1;
-    }
+  if (iree_status_is_ok(status) && IREE_UNLIKELY(!iree_host_size_checked_add(
+                                       stream_count, 1, &wait_capacity))) {
+    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "event wait list size overflow");
   }
 
-  iree_host_size_t wait_capacity = stream_count;
   if (iree_status_is_ok(status) &&
-      context->event_record_timeline.pending_value > 0 &&
-      IREE_UNLIKELY(
-          !iree_host_size_checked_add(wait_capacity, 1, &wait_capacity))) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "event wait list size overflow");
-  }
-  if (iree_status_is_ok(status) && additional_timeline &&
-      additional_timeline->pending_value > 0 &&
-      IREE_UNLIKELY(
-          !iree_host_size_checked_add(wait_capacity, 1, &wait_capacity))) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "event wait list size overflow");
-  }
-  if (iree_status_is_ok(status) && wait_capacity > 0) {
+      stream_count > IREE_HAL_STREAMING_INLINE_CONTEXT_JOIN_COUNT) {
     iree_host_size_t semaphore_storage_size = 0;
     iree_host_size_t value_storage_size = 0;
+    iree_host_size_t value_storage_offset = 0;
+    iree_host_size_t total_storage_size = 0;
     if (IREE_UNLIKELY(
             !iree_host_size_checked_mul(wait_capacity, sizeof(*wait_semaphores),
                                         &semaphore_storage_size) ||
+            !iree_host_size_checked_align(semaphore_storage_size,
+                                          iree_alignof(uint64_t),
+                                          &value_storage_offset) ||
             !iree_host_size_checked_mul(wait_capacity, sizeof(*wait_values),
-                                        &value_storage_size))) {
+                                        &value_storage_size) ||
+            !iree_host_size_checked_add(value_storage_offset,
+                                        value_storage_size,
+                                        &total_storage_size))) {
       status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                                 "event wait list size overflow");
     }
     if (iree_status_is_ok(status)) {
-      status =
-          iree_allocator_malloc(context->host_allocator, semaphore_storage_size,
-                                (void**)&wait_semaphores);
-    }
-    if (iree_status_is_ok(status)) {
       status = iree_allocator_malloc(context->host_allocator,
-                                     value_storage_size, (void**)&wait_values);
+                                     total_storage_size, &allocated_storage);
+      wait_semaphores = (iree_hal_semaphore_t**)allocated_storage;
+      wait_values =
+          (uint64_t*)((uint8_t*)allocated_storage + value_storage_offset);
     }
   }
 
@@ -261,38 +299,7 @@ iree_status_t iree_hal_streaming_event_record_after_streams(
     }
   }
 
-  for (iree_host_size_t i = 0; i < stream_count && iree_status_is_ok(status);
-       ++i) {
-    status = iree_hal_streaming_stream_flush(streams[i]);
-  }
-
-  if (iree_status_is_ok(status) && !context->event_record_queue) {
-    // A context join can wait on an independently blocked stream. Keeping its
-    // record off the shared producer queue prevents an artificial FIFO cycle.
-    iree_hal_queue_params_t params;
-    iree_hal_queue_params_initialize(&params);
-    params.priority = iree_hal_queue_priority(context->queue);
-    params.placement = iree_hal_queue_placement(context->queue);
-    params.features = iree_hal_queue_features(context->queue);
-    params.execution_resources =
-        iree_hal_queue_execution_resources(context->queue);
-    status = iree_hal_queue_acquire(iree_hal_queue_family(context->queue),
-                                    &params, &context->event_record_queue);
-  }
-
   iree_host_size_t wait_count = 0;
-  if (iree_status_is_ok(status) &&
-      context->event_record_timeline.pending_value > 0) {
-    wait_semaphores[wait_count] = context->event_record_timeline.semaphore;
-    wait_values[wait_count] = context->event_record_timeline.pending_value;
-    ++wait_count;
-  }
-  if (iree_status_is_ok(status) && additional_timeline &&
-      additional_timeline->pending_value > 0) {
-    wait_semaphores[wait_count] = additional_timeline->semaphore;
-    wait_values[wait_count] = additional_timeline->pending_value;
-    ++wait_count;
-  }
   for (iree_host_size_t i = 0; i < stream_count && iree_status_is_ok(status);
        ++i) {
     iree_hal_streaming_stream_t* stream = streams[i];
@@ -306,58 +313,123 @@ iree_status_t iree_hal_streaming_event_record_after_streams(
       status = iree_make_status(
           IREE_STATUS_FAILED_PRECONDITION,
           "context event recording is unavailable during stream capture");
-    } else if (stream->pending_value > 0) {
-      wait_semaphores[wait_count] = stream->timeline_semaphore;
-      wait_values[wait_count] = stream->pending_value;
-      ++wait_count;
+    } else {
+      status = iree_hal_streaming_stream_flush_locked(stream);
+      hrx_timeline_point_t position;
+      if (iree_status_is_ok(status)) {
+        status = HRX_CALL(
+            hrx_stream_get_timeline_position(stream->hrx_stream, &position));
+      }
+      if (iree_status_is_ok(status) && position.value > 0) {
+        wait_semaphores[wait_count] = position.semaphore->hal_semaphore;
+        wait_values[wait_count] = position.value;
+        ++wait_count;
+      }
     }
     iree_slim_mutex_unlock(&stream->mutex);
   }
 
+  if (iree_status_is_ok(status)) {
+    status = hrx_stream_wait_on_native_many_in_place(
+        context->event_coordination_stream,
+        (iree_hal_semaphore_list_t){
+            .count = wait_count,
+            .semaphores = wait_semaphores,
+            .payload_values = wait_values,
+        },
+        wait_capacity, /*requires_independent_lane=*/true);
+  }
+
   iree_hal_streaming_graph_t* dropped_capture_graph = NULL;
   if (iree_status_is_ok(status)) {
-    const iree_hal_semaphore_list_t waits = {
-        .count = wait_count,
-        .semaphores = wait_semaphores,
-        .payload_values = wait_values,
-    };
-    iree_hal_semaphore_t* signal_semaphores[2] = {
-        context->event_record_timeline.semaphore,
-        additional_timeline ? additional_timeline->semaphore : NULL,
-    };
-    uint64_t signal_values[2] = {
-        context_signal_value,
-        additional_signal_value,
-    };
-    const iree_hal_semaphore_list_t signals = {
-        .count = additional_timeline ? 2 : 1,
-        .semaphores = signal_semaphores,
-        .payload_values = signal_values,
-    };
-    iree_hal_streaming_recorded_point_t recorded_point = {
-        .semaphore = context->event_record_timeline.semaphore,
-        .value = context_signal_value,
-    };
-    status = iree_hal_streaming_event_enqueue_record(
-        event, context, context->event_record_queue, waits, signals,
-        &recorded_point);
-    if (iree_status_is_ok(status)) {
-      context->event_record_timeline.pending_value = context_signal_value;
-      if (additional_timeline) {
-        additional_timeline->pending_value = additional_signal_value;
+    iree_slim_mutex_lock(&event->mutex);
+    const uint64_t preceding_generation =
+        hrx_event_generation(event->hrx_event);
+    status = HRX_CALL(
+        hrx_event_record(event->hrx_event, context->event_coordination_stream));
+    const uint64_t accepted_generation = hrx_event_generation(event->hrx_event);
+    if (accepted_generation != preceding_generation) {
+      if (out_recorded_point) {
+        iree_hal_streaming_event_snapshot_recorded_point_locked(
+            event, out_recorded_point);
       }
-      dropped_capture_graph =
-          iree_hal_streaming_event_commit_recorded_point(event, recorded_point);
-      status = iree_hal_queue_flush(context->event_record_queue);
+      event->recorded_generation = accepted_generation;
+      event->recorded_stream_id = 0;
+      event->recorded_stream_value = 0;
+      dropped_capture_graph = event->capture_graph;
+      event->capture_graph = NULL;
+      event->capture_event_generation = 0;
+      event->capture_id = 0;
+      event->capture_dependency_count = 0;
     }
+    iree_slim_mutex_unlock(&event->mutex);
   }
 
   iree_slim_mutex_unlock(&context->event_record_mutex);
   iree_hal_streaming_graph_release(dropped_capture_graph);
-  iree_allocator_free(context->host_allocator, wait_values);
-  iree_allocator_free(context->host_allocator, wait_semaphores);
+  iree_allocator_free(context->host_allocator, allocated_storage);
 
   IREE_TRACE_ZONE_END(z0);
+  return status;
+}
+
+iree_status_t iree_hal_streaming_event_join_context(
+    iree_hal_streaming_context_t* context, iree_hal_streaming_event_t* event,
+    iree_hal_streaming_recorded_point_t* out_point) {
+  IREE_ASSERT_ARGUMENT(context);
+  IREE_ASSERT_ARGUMENT(event);
+  IREE_ASSERT_ARGUMENT(out_point);
+  *out_point = (iree_hal_streaming_recorded_point_t){0};
+
+  iree_hal_streaming_recorded_point_t event_point;
+  iree_hal_streaming_event_acquire_recorded_point(event, &event_point);
+  if (!event_point.semaphore) {
+    iree_hal_streaming_event_release_recorded_point(&event_point);
+    return iree_ok_status();
+  }
+
+  uint64_t current_value = 0;
+  iree_status_t status =
+      iree_hal_semaphore_query(event_point.semaphore, &current_value);
+  if (!iree_status_is_ok(status) || current_value >= event_point.value) {
+    iree_hal_streaming_event_release_recorded_point(&event_point);
+    return status;
+  }
+
+  iree_slim_mutex_lock(&context->event_record_mutex);
+  hrx_timeline_point_t before = {0};
+  status = HRX_CALL(hrx_stream_get_timeline_position(
+      context->event_coordination_stream, &before));
+  const bool already_on_coordination_stream =
+      iree_status_is_ok(status) &&
+      event_point.semaphore == before.semaphore->hal_semaphore &&
+      event_point.value <= before.value;
+  if (iree_status_is_ok(status) && !already_on_coordination_stream) {
+    status = hrx_stream_wait_on_native(context->event_coordination_stream,
+                                       event_point.semaphore, event_point.value,
+                                       /*requires_independent_lane=*/true);
+  }
+
+  hrx_timeline_point_t after = {0};
+  if (iree_status_is_ok(status)) {
+    status = HRX_CALL(hrx_stream_get_timeline_position(
+        context->event_coordination_stream, &after));
+  }
+  if (iree_status_is_ok(status) &&
+      (already_on_coordination_stream || after.value != before.value)) {
+    out_point->semaphore = after.semaphore->hal_semaphore;
+    iree_hal_semaphore_retain(out_point->semaphore);
+    // Preserve the coordinator's monotonic frontier when the event names an
+    // older point on this same timeline. Future streams must inherit every
+    // context wait already accepted, not merely the older event value.
+    out_point->value = after.value;
+    out_point->requires_independent_queue = true;
+    out_point->device = context->device_entry->hrx_device;
+    hrx_device_retain(out_point->device);
+  }
+  iree_slim_mutex_unlock(&context->event_record_mutex);
+
+  iree_hal_streaming_event_release_recorded_point(&event_point);
   return status;
 }
 
@@ -384,80 +456,14 @@ iree_status_t iree_hal_streaming_event_query(
   IREE_ASSERT_ARGUMENT(out_completion_state);
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  iree_hal_streaming_recorded_point_t recorded_point;
-  iree_hal_streaming_event_acquire_recorded_point(event, &recorded_point);
   bool reached = false;
-  iree_status_t query_status =
-      iree_hal_streaming_recorded_point_query(&recorded_point, &reached);
-  iree_hal_streaming_event_release_recorded_point(&recorded_point);
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, query_status);
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, HRX_CALL(hrx_event_query(event->hrx_event, &reached)));
 
   *out_completion_state = reached ? IREE_HAL_STREAMING_COMPLETION_STATE_COMPLETE
                                   : IREE_HAL_STREAMING_COMPLETION_STATE_PENDING;
 
   IREE_TRACE_ZONE_END(z0);
-  return iree_ok_status();
-}
-
-iree_status_t iree_hal_streaming_event_enqueue_record(
-    iree_hal_streaming_event_t* event, iree_hal_streaming_context_t* context,
-    iree_hal_queue_t* queue, iree_hal_semaphore_list_t wait_semaphores,
-    iree_hal_semaphore_list_t signal_semaphores,
-    iree_hal_streaming_recorded_point_t* point) {
-  // The slot a timed record captures into is suballocated from |context|'s
-  // pool and outlives the record on the point the event holds. Nothing the
-  // point names keeps that pool alive - a slot reference is a count on the
-  // slot alone - so only the reference the event holds on its own context
-  // does, and a slot drawn from any other context's pool can be left naming
-  // storage that context freed. Ticks are counted on the recording device's
-  // clock besides, and iree_hal_streaming_event_elapsed_time converts them
-  // with the event's own context domain.
-  if (event->context != context) {
-    return iree_make_status(
-        IREE_STATUS_INCOMPATIBLE,
-        "an event can only be recorded with the context that created it");
-  }
-
-  const bool captures_tick =
-      context->timestamp_domain.frequency_hz != 0 &&
-      !(event->flags & IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING);
-
-  hrx_event_timestamp_slot_t* slot = NULL;
-  if (captures_tick) {
-    IREE_RETURN_IF_ERROR(
-        hrx_event_timestamp_pool_acquire(&context->timestamp_pool, &slot));
-  }
-
-  // An untimed event publishes only its semaphore timepoint. Explicitly empty
-  // boundaries keep this on the queue's empty-barrier path; NULL would request
-  // conservative payload visibility and may serialize otherwise independent
-  // streams sharing one native queue.
-  const iree_hal_barrier_list_t empty_barrier_list = {0};
-  const iree_hal_queue_barriers_t empty_barriers = {
-      &empty_barrier_list,
-      &empty_barrier_list,
-  };
-  const iree_status_t status =
-      slot ? iree_hal_queue_timestamp(queue, wait_semaphores, signal_semaphores,
-                                      hrx_event_timestamp_slot_buffer(slot),
-                                      hrx_event_timestamp_slot_offset(slot),
-                                      /*barriers=*/NULL,
-                                      IREE_HAL_TIMESTAMP_FLAG_NONE)
-           : iree_hal_queue_barrier(queue, wait_semaphores, signal_semaphores,
-                                    &empty_barriers,
-                                    IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
-  if (!iree_status_is_ok(status)) {
-    // A rejected enqueue leaves no write outstanding against the slot, which
-    // only this path can say; every other release names the point's own
-    // retirement condition.
-    hrx_event_timestamp_slot_release(slot, NULL, 0);
-    return status;
-  }
-
-  // The point owns what it names from here.
-  iree_hal_semaphore_retain(point->semaphore);
-  point->requires_independent_queue = queue != context->queue;
-  point->timestamp_slot = slot;
   return iree_ok_status();
 }
 
@@ -488,102 +494,34 @@ iree_status_t iree_hal_streaming_event_record(
         "an event can only be recorded with the context that created it");
   }
 
-  // Submit any pending command recording under the same lock that snapshots
-  // the accepted tail, so no intervening recording can be left behind it.
-  iree_status_t status = iree_hal_streaming_stream_flush_locked(stream);
-  if (!iree_status_is_ok(status)) {
-    iree_slim_mutex_unlock(&stream->mutex);
-    IREE_TRACE_ZONE_END(z0);
-    return status;
-  }
-
-  if (iree_any_bit_set(event->flags,
-                       IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING)) {
-    // An untimed record observes accepted work without extending the stream.
-    // A zero-valued point on an empty stream is already complete. Retaining
-    // the semaphore makes either point independent of the stream's lifetime.
-    iree_hal_streaming_recorded_point_t recorded_point = {
-        .semaphore = stream->timeline_semaphore,
-        .value = stream->pending_value,
-        .ordered_after_stream_id = stream->stream_id,
-        .ordered_after_stream_value = stream->pending_value,
-        .requires_independent_queue = stream->queue != stream->context->queue ||
-                                      stream->value_wait_lane != NULL ||
-                                      stream->cooperative_queue != NULL,
-    };
-    iree_hal_semaphore_retain(recorded_point.semaphore);
-    iree_hal_streaming_graph_t* dropped_capture_graph =
-        iree_hal_streaming_event_commit_recorded_point(event, recorded_point);
-
-    // Accepted work may still await publication on any retained realization.
-    // The stream lock pins the lane against completion-driven recycling. Flush
-    // every owner even if one fails; the recorded point still names accepted
-    // work and must remain installed on a publication failure.
-    status = iree_hal_queue_flush(stream->queue);
-    if (stream->value_wait_lane) {
-      status = iree_status_join(
-          status, iree_hal_queue_flush(stream->value_wait_lane->queue));
-    }
-    if (stream->cooperative_queue) {
-      status = iree_status_join(
-          status, iree_hal_queue_flush(stream->cooperative_queue));
-    }
-    iree_slim_mutex_unlock(&stream->mutex);
-    iree_hal_streaming_graph_release(dropped_capture_graph);
-    IREE_TRACE_ZONE_END(z0);
-    return status;
-  }
-
-  // A timed record adds a device timestamp after the accepted stream tail.
-  // Devices without a timestamp domain still submit a completion barrier.
-  uint64_t stream_wait_value = 0;
-  uint64_t stream_signal_value = 0;
-  status = iree_hal_streaming_stream_reserve_next_value_locked(
-      stream, &stream_wait_value, &stream_signal_value);
-  if (!iree_status_is_ok(status)) {
-    iree_slim_mutex_unlock(&stream->mutex);
-    IREE_TRACE_ZONE_END(z0);
-    return status;
-  }
-
-  // A stream that has never submitted has nothing behind it to wait on.
-  iree_hal_semaphore_list_t wait_semaphores = {
-      .count = stream_wait_value > 0 ? 1 : 0,
-      .semaphores = &stream->timeline_semaphore,
-      .payload_values = &stream_wait_value,
-  };
-  iree_hal_streaming_submission_t submission;
-  status = iree_hal_streaming_submission_prepare_locked(
-      stream, stream->queue, stream_signal_value,
-      IREE_HAL_STREAMING_SUBMISSION_FLAG_NONE, &submission);
-
-  // The record signals the stream's own timeline, so reaching the point is
-  // exactly the stream reaching that value.
-  iree_hal_streaming_recorded_point_t recorded_point = {
-      .semaphore = stream->timeline_semaphore,
-      .value = stream_signal_value,
-      .ordered_after_stream_id = stream->stream_id,
-      .ordered_after_stream_value = stream_signal_value,
-  };
+  // The sidecar lock makes submitted-point replacement and capture-association
+  // invalidation one frontend transition. HRX owns the queue operation, exact
+  // accepted point, timestamp storage, and independent-lane provenance.
+  iree_slim_mutex_lock(&event->mutex);
+  const uint64_t preceding_generation = hrx_event_generation(event->hrx_event);
+  iree_status_t status =
+      HRX_CALL(hrx_event_record(event->hrx_event, stream->hrx_stream));
+  const uint64_t accepted_generation = hrx_event_generation(event->hrx_event);
   iree_hal_streaming_graph_t* dropped_capture_graph = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_event_enqueue_record(
-        event, stream->context, submission.queue, wait_semaphores,
-        submission.signals, &recorded_point);
+  if (accepted_generation != preceding_generation) {
+    hrx_timeline_point_t position;
+    iree_status_t position_status = HRX_CALL(
+        hrx_stream_get_timeline_position(stream->hrx_stream, &position));
+    if (iree_status_is_ok(position_status)) {
+      event->recorded_generation = accepted_generation;
+      event->recorded_stream_id = stream->stream_id;
+      event->recorded_stream_value = position.value;
+    } else {
+      status = iree_status_join(status, position_status);
+    }
+    dropped_capture_graph = event->capture_graph;
+    event->capture_graph = NULL;
+    event->capture_event_generation = 0;
+    event->capture_id = 0;
+    event->capture_dependency_count = 0;
   }
-  iree_hal_streaming_submission_finish_locked(stream, &submission,
-                                              iree_status_is_ok(status));
-  if (iree_status_is_ok(status)) {
-    // The accepted enqueue owns the value it signals, so the timeline advances
-    // here and stays advanced even when the flush below fails.
-    // A rejected submission signals nothing, so the event keeps its old point
-    // and stays associated with whatever capture it belonged to.
-    dropped_capture_graph =
-        iree_hal_streaming_event_commit_recorded_point(event, recorded_point);
-    status = iree_hal_queue_flush(submission.queue);
-  }
+  iree_slim_mutex_unlock(&event->mutex);
   iree_slim_mutex_unlock(&stream->mutex);
-  // Graph destruction releases owned resources outside submission locks.
   iree_hal_streaming_graph_release(dropped_capture_graph);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, status);
 
@@ -596,23 +534,13 @@ iree_status_t iree_hal_streaming_event_synchronize(
   IREE_ASSERT_ARGUMENT(event);
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  iree_hal_streaming_recorded_point_t recorded_point;
-  iree_hal_streaming_event_acquire_recorded_point(event, &recorded_point);
-  // A point naming no timeline has no submitted record behind it and nothing to
-  // wait for.
-  iree_status_t status = iree_ok_status();
-  if (recorded_point.semaphore) {
-    status = iree_hal_semaphore_wait(
-        recorded_point.semaphore, recorded_point.value, iree_infinite_timeout(),
-        iree_any_bit_set(event->flags,
-                         IREE_HAL_STREAMING_EVENT_FLAG_BLOCKING_SYNC)
-            ? IREE_ASYNC_WAIT_FLAG_NONE
-            : IREE_ASYNC_WAIT_FLAG_ACTIVE);
-  }
-  iree_hal_streaming_event_release_recorded_point(&recorded_point);
-  status = iree_status_join(
-      status,
-      hrx_runtime_profile_flush(event->context->device_entry->hrx_device));
+  const hrx_wait_flags_t flags =
+      iree_any_bit_set(event->flags,
+                       IREE_HAL_STREAMING_EVENT_FLAG_BLOCKING_SYNC)
+          ? HRX_WAIT_FLAG_NONE
+          : HRX_WAIT_FLAG_ACTIVE;
+  iree_status_t status =
+      HRX_CALL(hrx_event_synchronize(event->hrx_event, flags));
 
   IREE_TRACE_ZONE_END(z0);
   return status;
@@ -686,9 +614,16 @@ iree_status_t iree_hal_streaming_event_elapsed_time(
         // only on a stream of its own event's context, and both bindings
         // refuse a pair whose events come from different contexts before it
         // reaches here, so both ticks were captured in that domain.
-        status = hrx_event_timestamp_elapsed_ms(
-            start->context->timestamp_domain, start_point.timestamp_slot,
-            stop_point.timestamp_slot, ms);
+        if (start_point.timestamp_family != stop_point.timestamp_family) {
+          status = iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "event timestamps belong to different queue families");
+        } else {
+          status = hrx_event_timestamp_elapsed_ms(
+              hrx_event_timestamp_domain_query(
+                  iree_hal_queue_family_spec(start_point.timestamp_family)),
+              start_point.timestamp_slot, stop_point.timestamp_slot, ms);
+        }
         if (iree_status_is_ok(status)) {
           *out_timing = IREE_HAL_STREAMING_EVENT_TIMING_MEASURED;
         }

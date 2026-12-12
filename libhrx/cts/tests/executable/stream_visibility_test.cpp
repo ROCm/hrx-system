@@ -185,11 +185,12 @@ class StreamVisibilityTest : public HrxTestFixture {
         hrx().queue_get_family_ordinal(hrx().stream_get_queue(streams_[0]));
     hrx_queue_family_info_t family;
     REQUIRE_OK(hrx().device_query_queue_family(device_, ordinal, &family));
-    if (!family.supports_acquisition) {
+    if (family.maximum_queue_count == family.provisioned_queue_count) {
       SKIP("selected family cannot acquire an independent consumer queue");
     }
     hrx_queue_t queue = nullptr;
-    REQUIRE_OK(hrx().queue_acquire(device_, ordinal, nullptr, &queue));
+    REQUIRE_OK(
+        AcquireQueueWaitingForRetirement(device_, ordinal, nullptr, &queue));
     const hrx_status_t status = hrx().stream_create(queue, 0, &streams_[1]);
     hrx().queue_release(queue);
     REQUIRE_OK(status);
@@ -276,18 +277,23 @@ TEST_CASE_METHOD(StreamVisibilityTest,
   };
   const bool immediate = GENERATE(false, true);
   if (immediate) {
-    // The direct producer signals completion without a payload release.
+    // The direct producer has its own completion point. The stream joins it
+    // through ordinary admission instead of publishing an unaccepted tail.
     hrx_timeline_point_t point;
     REQUIRE_OK(hrx().stream_get_timeline_position(stream, &point));
     REQUIRE(point.value == 0);
+    hrx_semaphore_t completion = nullptr;
+    REQUIRE_OK(hrx().semaphore_create(device_, 0, &completion));
     uint64_t written = 1;
-    const hrx_semaphore_list_t signals = {&point.semaphore, &written, 1};
+    const hrx_semaphore_list_t signals = {&completion, &written, 1};
     const hrx_barrier_list_t empty = {};
     const hrx_queue_barriers_t bare = {&empty, &empty};
     REQUIRE_OK(hrx().queue_fill_linear(hrx().stream_get_queue(stream), nullptr,
                                        &signals, buffers_[2], 0, kByteLength,
                                        &pattern, sizeof(pattern), &bare));
-    REQUIRE_OK(hrx().stream_advance_timeline(stream, &point.value));
+    REQUIRE_OK(hrx().stream_wait_on(stream, {completion, written}));
+    hrx().semaphore_release(completion);
+    REQUIRE_OK(hrx().stream_get_timeline_position(stream, &point));
     REQUIRE(point.value == written);
   } else {
     // A leading barrier and a following payload share the recording.

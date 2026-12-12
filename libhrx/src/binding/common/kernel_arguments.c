@@ -48,11 +48,10 @@ iree_hal_streaming_load_device_pointer_bytes(const void* source) {
 
 static iree_status_t iree_hal_streaming_lookup_kernel_buffer_ref(
     iree_hal_streaming_context_t* context,
-    iree_hal_streaming_deviceptr_t device_pointer,
-    iree_hal_buffer_ref_t* out_ref) {
+    iree_hal_streaming_deviceptr_t device_pointer, hrx_buffer_ref_t* out_ref) {
   IREE_ASSERT_ARGUMENT(context);
   IREE_ASSERT_ARGUMENT(out_ref);
-  *out_ref = (iree_hal_buffer_ref_t){0};
+  *out_ref = (hrx_buffer_ref_t){0};
 
   // This resolves explicit pointer arguments described by kernel metadata into
   // HAL buffer bindings. It is not a lifetime analysis: HIP device pointers can
@@ -80,7 +79,7 @@ static iree_status_t iree_hal_streaming_lookup_kernel_buffer_ref(
     }
   }
 
-  iree_hal_buffer_t* device_buffer = NULL;
+  hrx_buffer_t device_buffer = NULL;
   status = iree_hal_streaming_memory_buffer_for_context(
       context, stream_ref.buffer,
       /*allow_peer_device_allocation=*/false, &device_buffer);
@@ -88,11 +87,14 @@ static iree_status_t iree_hal_streaming_lookup_kernel_buffer_ref(
     iree_hal_streaming_context_release(owner_context);
     return status;
   }
-  const iree_device_size_t length =
-      stream_ref.offset < stream_ref.buffer->size
-          ? stream_ref.buffer->size - stream_ref.offset
-          : 0;
-  *out_ref = iree_hal_make_buffer_ref(device_buffer, stream_ref.offset, length);
+  const size_t length = stream_ref.offset < stream_ref.buffer->size
+                            ? stream_ref.buffer->size - stream_ref.offset
+                            : 0;
+  *out_ref = (hrx_buffer_ref_t){
+      .buffer = device_buffer,
+      .offset = stream_ref.offset,
+      .length = length,
+  };
   iree_hal_streaming_context_release(owner_context);
   return iree_ok_status();
 }
@@ -100,7 +102,8 @@ static iree_status_t iree_hal_streaming_lookup_kernel_buffer_ref(
 iree_status_t iree_hal_streaming_unpack_parameters(
     iree_hal_streaming_context_t* context,
     const iree_hal_streaming_symbol_t* symbol, const void* parameter_buffer_ptr,
-    void* out_constants, iree_hal_buffer_ref_list_t* out_bindings) {
+    iree_host_size_t binding_count, void* out_constants,
+    hrx_buffer_ref_t* out_bindings) {
   IREE_ASSERT_ARGUMENT(context);
   IREE_ASSERT_ARGUMENT(symbol);
   const hrx_executable_export_info_t* export_info = symbol->export_info;
@@ -120,16 +123,14 @@ iree_status_t iree_hal_streaming_unpack_parameters(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "kernel constant storage is required");
   }
-  if (export_info->binding_count > 0 &&
-      (!out_bindings || !out_bindings->values)) {
+  if (export_info->binding_count > binding_count ||
+      (export_info->binding_count > 0 && !out_bindings)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "kernel binding storage is required");
   }
 
   const uint8_t* parameter_buffer = (const uint8_t*)parameter_buffer_ptr;
   uint8_t* constants = (uint8_t*)out_constants;
-  iree_hal_buffer_ref_t* bindings =
-      out_bindings ? (iree_hal_buffer_ref_t*)out_bindings->values : NULL;
   iree_host_size_t source_offset = 0;
   for (uint32_t i = 0; i < export_info->parameter_count; ++i) {
     const hrx_executable_parameter_t* parameter = &export_info->parameters[i];
@@ -150,11 +151,11 @@ iree_status_t iree_hal_streaming_unpack_parameters(
                                                      source_offset);
     source_offset += parameter->size;
     if (!device_pointer) {
-      bindings[parameter->dense_offset] = (iree_hal_buffer_ref_t){0};
+      out_bindings[parameter->dense_offset] = (hrx_buffer_ref_t){0};
       continue;
     }
     IREE_RETURN_IF_ERROR(iree_hal_streaming_lookup_kernel_buffer_ref(
-        context, device_pointer, &bindings[parameter->dense_offset]));
+        context, device_pointer, &out_bindings[parameter->dense_offset]));
   }
   return iree_ok_status();
 }

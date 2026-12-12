@@ -249,29 +249,24 @@ a specific device. `?feedback&asan&tsan` is also valid; explicit `feedback`
 adds general authored diagnostics to the sanitizer services. A backend that
 cannot provide a requested service rejects the URI during device creation.
 
-Models on one device share its provisioned queues, independently of their pools. Each
-loaded model holds a queue assignment until its last execution reference
-retires. New assignments choose the fewest live model executions in each
-selected queue family; removing and reloading a model reuses the available
-inventory. A single-queue device is supported, and models share queues when
-there are more live executions than queues.
+Models on one device share one dispatch queue, independently of their pools.
+Device construction retains that queue before publishing the group, and model
+binding or request submission does not create another. Native queue expansion
+is runtime scheduling policy rather than machine configuration; the server does
+not expose a physical queue-count setting.
 
-AMDGPU devices provision four compute queues by default, so independent models
-need no extra queue configuration:
+AMDGPU devices provision one compute queue by default, so ordinary serving
+starts with one native compute queue:
 
 ```sh
 loom-serve --device=amdgpu://0 \
   --model=models/chat/model.json --model=models/speech/model.json
 ```
 
-With this shortcut, both model documents select the same device and pool.
-The provisioned queue count remains fixed for the device lifetime;
-an explicit URI parameter such as `?queue_count=1` overrides the default.
-Separate queues allow independent submissions to overlap, but
-do not reserve compute or memory bandwidth and provide no latency guarantee.
-Assignment counts live executions; request batching and residency pinning remain
-separate controls. Vulkan uses its provisioned inventory, and task devices use
-the application's shared CPU workers.
+With this shortcut, both model documents select the same device and pool, and
+their executions share that queue. Future service or model policies may request
+dedicated execution capacity through their own lifecycle, but machine
+configuration does not reserve speculative native queues.
 
 The model's native source must compile for that device. `task` uses native x86
 CPU execution. AMDGPU and Vulkan require the corresponding compiler target,

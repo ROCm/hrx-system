@@ -168,6 +168,28 @@ static iree_status_t iree_hal_device_spec_validate_concrete_affinity(
 static iree_status_t iree_hal_device_spec_validate_queue_family(
     iree_host_size_t family_ordinal,
     const iree_hal_queue_family_spec_t* family) {
+  const bool supports_dynamic_acquisition = iree_any_bit_set(
+      family->flags, IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION);
+  if (IREE_UNLIKELY(family->maximum_queue_count <
+                    family->provisioned_queue_count)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "device spec queue family %" PRIhsz
+        " maximum queue count %u is less than provisioned count %u",
+        family_ordinal, family->maximum_queue_count,
+        family->provisioned_queue_count);
+  }
+  if (IREE_UNLIKELY(supports_dynamic_acquisition
+                        ? family->maximum_queue_count <=
+                              family->provisioned_queue_count
+                        : family->maximum_queue_count !=
+                              family->provisioned_queue_count)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "device spec queue family %" PRIhsz
+        " queue counts are inconsistent with dynamic acquisition",
+        family_ordinal);
+  }
   IREE_RETURN_IF_ERROR(iree_hal_device_spec_validate_count_pointer(
       family->priority_count, family->priorities, "queue family priorities"));
   if (IREE_UNLIKELY(family->priority_count == 0)) {

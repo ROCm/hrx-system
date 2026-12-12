@@ -1833,7 +1833,7 @@ static hipError_t iree_hip_resolve_per_thread_stream(
 
   iree_hal_streaming_stream_t* stream = NULL;
   iree_status_t status = iree_hal_streaming_stream_create(
-      context, context->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      context, /*queue_params=*/NULL, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
       context->default_stream->priority, context->host_allocator, &stream);
   if (!iree_status_is_ok(status)) {
     iree_status_free(status);
@@ -2915,11 +2915,13 @@ HIPAPI hipError_t hipDeviceGetAttribute(int* value, hipDeviceAttribute_t attr,
       iree_status_t status = iree_hal_streaming_device_select_primary_queue(
           device_obj, &primary_queue);
       HIP_RETURN_STATUS(status);
-      *value =
-          iree_hal_streaming_queue_family_supports_value_waits(
-              iree_hal_queue_family_spec(iree_hal_queue_family(primary_queue)))
-              ? 1
-              : 0;
+      const uint32_t family_ordinal =
+          iree_hal_queue_family_ordinal(iree_hal_queue_family(primary_queue));
+      hrx_queue_t primary_hrx_queue =
+          hrx_device_get_queue(device_obj->hrx_device, family_ordinal, 0);
+      *value = iree_hal_streaming_queue_supports_value_waits(primary_hrx_queue)
+                   ? 1
+                   : 0;
     } break;
     case hipDeviceAttributeCooperativeLaunch:
       *value = device_obj->supports_cooperative_launch ? 1 : 0;
@@ -4947,7 +4949,11 @@ HIPAPI hipError_t hipCtxDestroy(hipCtx_t ctx) {
     iree_hal_streaming_context_clear_current();
   }
 
-  // Release the context.
+  // Remove global cleanup ownership before releasing the public handle. Any
+  // in-flight operation or other thread retaining the context keeps it alive,
+  // but a context with no such users is destroyed by this call rather than
+  // lingering until process-wide deinitialization.
+  iree_hal_streaming_unregister_context((iree_hal_streaming_context_t*)ctx);
   iree_hal_streaming_context_release((iree_hal_streaming_context_t*)ctx);
 
   IREE_TRACE_ZONE_END(z0);
@@ -6074,9 +6080,7 @@ HIPAPI hipError_t hipExtMallocWithFlags(void** ptr, size_t sizeBytes,
       if (context_result != hipSuccess) {
         HIP_RETURN_ERROR(context_result);
       }
-      if (!iree_hal_streaming_queue_family_supports_value_waits(
-              iree_hal_queue_family_spec(
-                  iree_hal_queue_family(context->queue)))) {
+      if (!iree_hal_streaming_queue_supports_value_waits(context->hrx_queue)) {
         HIP_RETURN_ERROR(hipErrorNotSupported);
       }
       if (iree_hip_context_invalidate_non_relaxed_visible_captures(context)) {
@@ -7318,7 +7322,8 @@ static iree_status_t iree_hip_memcpy_managed(
                            "managed D2D destination copy is not supported");
     } else {
       status = iree_hal_streaming_memcpy_device_to_host_resolved(
-          src_context, (uint8_t*)dst_ref.buffer->host_ptr + dst_ref.offset,
+          src_context, src_context,
+          (uint8_t*)dst_ref.buffer->host_ptr + dst_ref.offset,
           (iree_hal_streaming_buffer_ref_t){0}, src_ref, region, NULL);
     }
   } else if (iree_status_is_ok(status) && src_is_managed) {
@@ -7327,7 +7332,7 @@ static iree_status_t iree_hip_memcpy_managed(
                                 "managed D2D source copy is not supported");
     } else {
       status = iree_hal_streaming_memcpy_host_to_device_resolved(
-          dst_context, dst_ref,
+          dst_context, dst_context, dst_ref,
           (const uint8_t*)src_ref.buffer->host_ptr + src_ref.offset,
           (iree_hal_streaming_buffer_ref_t){0}, region, NULL);
     }
@@ -7368,10 +7373,10 @@ static iree_status_t iree_hip_memcpy_execute(
   switch (endpoints->kind) {
     case hipMemcpyHostToDevice:
       return iree_hal_streaming_memcpy_host_to_device_resolved(
-          owner_context, dst_ref, src, src_ref, region, stream);
+          owner_context, context, dst_ref, src, src_ref, region, stream);
     case hipMemcpyDeviceToHost:
       return iree_hal_streaming_memcpy_device_to_host_resolved(
-          owner_context, dst, dst_ref, src_ref, region, stream);
+          owner_context, context, dst, dst_ref, src_ref, region, stream);
     case hipMemcpyDeviceToDevice:
       if (endpoints->source.context != context ||
           endpoints->target.context != context) {
@@ -10069,7 +10074,7 @@ static hipError_t iree_hip_memset_region(void* dst, int value,
   if (iree_status_is_ok(status) && !was_capturing) {
     const uint8_t pattern = (uint8_t)value;
     status = iree_hal_streaming_memory_memset_resolved(
-        dst_ref, &pattern, sizeof(pattern), region, stream_obj);
+        context, dst_ref, &pattern, sizeof(pattern), region, stream_obj);
     if (iree_status_is_ok(status)) {
       status = iree_hal_streaming_stream_flush(stream_obj);
     }
@@ -11992,7 +11997,7 @@ HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
   }
 
   iree_status_t status = iree_hip_stream_create(
-      context, context->queue, hipStreamDefault,
+      context, /*queue_params=*/NULL, hipStreamDefault,
       /*priority=*/0, iree_hal_semaphore_list_empty(), stream);
 
   hipError_t result = iree_status_to_hip_result(status);
@@ -12061,7 +12066,7 @@ HIPAPI hipError_t hipStreamCreateWithFlags(hipStream_t* stream,
   }
 
   iree_status_t status = iree_hip_stream_create(
-      context, context->queue, flags,
+      context, /*queue_params=*/NULL, flags,
       /*priority=*/0, iree_hal_semaphore_list_empty(), stream);
 
   hipError_t result = iree_status_to_hip_result(status);
@@ -12138,25 +12143,12 @@ HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
   const iree_hal_queue_priority_t queue_priority =
       iree_hip_queue_family_select_priority(
           iree_hal_queue_family(context->queue), priority, &hip_priority);
-  iree_hal_queue_t* acquired_queue = NULL;
-  iree_hal_queue_t* queue = context->queue;
-  iree_status_t status = iree_ok_status();
-  if (queue_priority != IREE_HAL_QUEUE_PRIORITY_NORMAL) {
-    iree_hal_queue_params_t queue_params;
-    iree_hal_queue_params_initialize(&queue_params);
-    queue_params.placement = iree_hal_queue_placement(context->queue);
-    queue_params.priority = queue_priority;
-    queue_params.execution_resources =
-        iree_hal_queue_execution_resources(context->queue);
-    status = iree_hal_queue_acquire(iree_hal_queue_family(context->queue),
-                                    &queue_params, &acquired_queue);
-    queue = acquired_queue;
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hip_stream_create(context, queue, flags, hip_priority,
-                                    iree_hal_semaphore_list_empty(), stream);
-  }
-  iree_hal_queue_release(acquired_queue);
+  const hrx_queue_params_t queue_params = {
+      .priority = queue_priority,
+  };
+  iree_status_t status =
+      iree_hip_stream_create(context, &queue_params, flags, hip_priority,
+                             iree_hal_semaphore_list_empty(), stream);
 
   hipError_t result = iree_status_to_hip_result(status);
   IREE_TRACE_ZONE_END(z0);
@@ -12391,11 +12383,21 @@ HIPAPI hipError_t hipStreamGetDevResource(hipStream_t stream,
   }
 
   hipDevResource stream_resource;
-  iree_status_t status = iree_hip_execution_resource_create_sm(
-      resolved_stream.context->device_entry,
-      iree_hal_queue_family(resolved_stream.stream->queue),
-      iree_hal_queue_execution_resources(resolved_stream.stream->queue),
-      hipDevSmResourceGroupDefault, &stream_resource);
+  hrx_queue_t queue = iree_hal_streaming_queue_lease_queue(
+      &resolved_stream.stream->queue_lease);
+  hrx_queue_params_t params;
+  iree_status_t status = HRX_CALL(hrx_queue_query_params(queue, &params));
+  if (iree_status_is_ok(status)) {
+    const iree_hal_queue_family_t* family = iree_hal_device_queue_family(
+        resolved_stream.context->device, hrx_queue_get_family_ordinal(queue));
+    status = iree_hip_execution_resource_create_sm(
+        resolved_stream.context->device_entry, family,
+        (iree_hal_queue_execution_resource_list_t){
+            .count = params.execution_resources.count,
+            .ordinals = params.execution_resources.ordinals,
+        },
+        hipDevSmResourceGroupDefault, &stream_resource);
+  }
   result = iree_status_to_hip_result(status);
   iree_hip_resolved_stream_release(&resolved_stream);
   if (result == hipSuccess) {
@@ -12801,51 +12803,19 @@ static hipError_t iree_hip_stream_value_target_initialize(
   return hipSuccess;
 }
 
-static void iree_hip_stream_value_write_params_set_scope(
+static void iree_hip_stream_value_operation_set_target(
     const iree_hip_stream_value_target_t* target,
-    iree_hip_stream_value_write_params_t* params) {
-  const iree_hal_atomic_flags_t scope =
-      iree_hip_stream_value_target_scope(target);
-  if (params->operation == IREE_HIP_STREAM_VALUE_WRITE_OPERATION_STORE) {
-    params->store.flags |= scope;
-  } else {
-    params->update.flags |= scope;
-  }
+    iree_device_size_t target_offset, hrx_atomic_operation_t* out_operation) {
+  out_operation->target = target->execution_buffer;
+  out_operation->target_offset = target_offset;
+  out_operation->flags |= iree_hip_stream_value_target_scope(target);
 }
 
-static void iree_hip_stream_value_write_operation_initialize(
+static void iree_hip_stream_value_operation_set_default_target(
     const iree_hip_stream_value_target_t* target,
-    const iree_hip_stream_value_write_params_t* params,
     hrx_atomic_operation_t* out_operation) {
-  memset(out_operation, 0, sizeof(*out_operation));
-  out_operation->target_buffer = target->buffer;
-  out_operation->target_offset = target->offset;
-  switch (params->operation) {
-    case IREE_HIP_STREAM_VALUE_WRITE_OPERATION_STORE:
-      out_operation->kind = HRX_ATOMIC_OPERATION_STORE;
-      out_operation->params.store = params->store;
-      break;
-    case IREE_HIP_STREAM_VALUE_WRITE_OPERATION_ADD:
-    case IREE_HIP_STREAM_VALUE_WRITE_OPERATION_SUBTRACT:
-      out_operation->kind = HRX_ATOMIC_OPERATION_UPDATE;
-      out_operation->params.update = params->update;
-      break;
-    default:
-      IREE_ASSERT_UNREACHABLE("stream value write operation must be valid");
-      break;
-  }
-}
-
-static void iree_hip_stream_value_wait_operation_initialize(
-    const iree_hip_stream_value_target_t* target,
-    iree_hal_atomic_wait_params_t params,
-    hrx_atomic_operation_t* out_operation) {
-  *out_operation = (hrx_atomic_operation_t){
-      .kind = HRX_ATOMIC_OPERATION_WAIT,
-      .target_buffer = target->buffer,
-      .target_offset = target->offset,
-      .params.wait = params,
-  };
+  iree_hip_stream_value_operation_set_target(target, target->offset,
+                                             out_operation);
 }
 
 static hipError_t iree_hip_stream_value_status_to_result(iree_status_t status) {
@@ -12883,7 +12853,6 @@ static hipError_t iree_hip_stream_value_reject_capture(
 typedef struct iree_hip_capture_stream_value_batch_t {
   const hipBatchMemOpNodeParams* params;
   const hrx_atomic_operation_t* operations;
-  const hrx_buffer_t* owners;
 } iree_hip_capture_stream_value_batch_t;
 
 static iree_status_t iree_hip_capture_record_stream_value_batch(
@@ -12897,21 +12866,18 @@ static iree_status_t iree_hip_capture_record_stream_value_batch(
       graph, dependencies, dependency_count, capture->params,
       sizeof(*capture->params), capture->params->paramArray,
       capture->params->count * sizeof(*capture->params->paramArray),
-      capture->operations, capture->owners, capture->params->count,
-      out_terminal_node);
+      capture->operations, capture->params->count, out_terminal_node);
 }
 
 // Records write-only stream memory operations as one public batch node. The
-// graph stores both the HIP query payload and the resolved operation targets so
+// graph stores both the HIP query payload and semantic HRX operation targets so
 // replay never depends on the continued presence of raw pointers in a registry.
 static hipError_t iree_hip_stream_value_try_capture_batch(
     iree_hal_streaming_stream_t* stream, const hipBatchMemOpNodeParams* params,
-    const hrx_atomic_operation_t* operations, const hrx_buffer_t* owners,
-    bool* out_captured) {
+    const hrx_atomic_operation_t* operations, bool* out_captured) {
   iree_hip_capture_stream_value_batch_t capture = {
       .params = params,
       .operations = operations,
-      .owners = owners,
   };
   iree_status_t status = iree_hal_streaming_capture_try_record_node(
       stream, iree_hip_capture_record_stream_value_batch, &capture,
@@ -12925,12 +12891,12 @@ static hipError_t iree_hip_enqueue_stream_value_write(
   if (!pointer || (uintptr_t)pointer % byte_length != 0) {
     return hipErrorInvalidValue;
   }
-  const iree_hal_atomic_width_t width = byte_length == sizeof(uint32_t)
-                                            ? IREE_HAL_ATOMIC_WIDTH_32
-                                            : IREE_HAL_ATOMIC_WIDTH_64;
-  iree_hip_stream_value_write_params_t write_params;
-  iree_status_t status = iree_hip_stream_write_value_params_initialize(
-      value, flags, width, &write_params);
+  const hrx_atomic_width_t width = byte_length == sizeof(uint32_t)
+                                       ? HRX_ATOMIC_WIDTH_32
+                                       : HRX_ATOMIC_WIDTH_64;
+  hrx_atomic_operation_t operation;
+  iree_status_t status = iree_hip_stream_write_value_operation_initialize(
+      value, flags, width, &operation);
   if (!iree_status_is_ok(status)) {
     return iree_status_to_hip_result(status);
   }
@@ -12949,11 +12915,7 @@ static hipError_t iree_hip_enqueue_stream_value_write(
     iree_hip_resolved_stream_release(&resolved_stream);
     return result;
   }
-  iree_hip_stream_value_write_params_set_scope(&target, &write_params);
-
-  hrx_atomic_operation_t operation;
-  iree_hip_stream_value_write_operation_initialize(&target, &write_params,
-                                                   &operation);
+  iree_hip_stream_value_operation_set_default_target(&target, &operation);
   hipStreamBatchMemOpParams hip_operation = {0};
   hip_operation.writeValue.operation = byte_length == sizeof(uint32_t)
                                            ? hipStreamMemOpWriteValue32
@@ -12967,8 +12929,6 @@ static hipError_t iree_hip_enqueue_stream_value_write(
       .paramArray = &hip_operation,
       .flags = 0,
   };
-  const hrx_buffer_t owner = target.owner;
-
   status = iree_hal_streaming_capture_admission_enter(
       &resolved_stream.context->capture_admission);
   const bool admitted = iree_status_is_ok(status);
@@ -12982,7 +12942,7 @@ static hipError_t iree_hip_enqueue_stream_value_write(
   if (result == hipSuccess) {
     bool captured = false;
     result = iree_hip_stream_value_try_capture_batch(
-        resolved_stream.stream, &graph_params, &operation, &owner, &captured);
+        resolved_stream.stream, &graph_params, &operation, &captured);
     if (result == hipSuccess && !captured) {
       status = iree_hal_streaming_queue_value_operations(resolved_stream.stream,
                                                          1, &operation);
@@ -13005,12 +12965,12 @@ static hipError_t iree_hip_enqueue_stream_value_wait(
   if (!pointer || (uintptr_t)pointer % byte_length != 0) {
     return hipErrorInvalidValue;
   }
-  const iree_hal_atomic_width_t width = byte_length == sizeof(uint32_t)
-                                            ? IREE_HAL_ATOMIC_WIDTH_32
-                                            : IREE_HAL_ATOMIC_WIDTH_64;
-  iree_hal_atomic_wait_params_t wait_params;
-  iree_status_t status = iree_hip_stream_wait_value_params_initialize(
-      value, mask, flags, width, &wait_params);
+  const hrx_atomic_width_t width = byte_length == sizeof(uint32_t)
+                                       ? HRX_ATOMIC_WIDTH_32
+                                       : HRX_ATOMIC_WIDTH_64;
+  hrx_atomic_operation_t operation;
+  iree_status_t status = iree_hip_stream_wait_value_operation_initialize(
+      value, mask, flags, width, &operation);
   if (!iree_status_is_ok(status)) {
     return iree_status_to_hip_result(status);
   }
@@ -13029,7 +12989,7 @@ static hipError_t iree_hip_enqueue_stream_value_wait(
     iree_hip_resolved_stream_release(&resolved_stream);
     return result;
   }
-  wait_params.flags |= iree_hip_stream_value_target_scope(&target);
+  iree_hip_stream_value_operation_set_default_target(&target, &operation);
 
   status = iree_hal_streaming_capture_admission_enter(
       &resolved_stream.context->capture_admission);
@@ -13045,9 +13005,6 @@ static hipError_t iree_hip_enqueue_stream_value_wait(
                                                        resolved_stream.stream);
   }
   if (result == hipSuccess) {
-    hrx_atomic_operation_t operation;
-    iree_hip_stream_value_wait_operation_initialize(&target, wait_params,
-                                                    &operation);
     status = iree_hal_streaming_queue_value_operations(resolved_stream.stream,
                                                        1, &operation);
     result = iree_hip_stream_value_status_to_result(status);
@@ -13101,21 +13058,15 @@ typedef struct iree_hip_stream_value_decoded_operation_t {
   const void* address;
   // Width of the naturally aligned target cell.
   iree_host_size_t byte_length;
-  // True for a wait operation and false for a write operation.
-  bool is_wait;
-  // Validated wait parameters when |is_wait| is true.
-  iree_hal_atomic_wait_params_t wait;
-  // Validated write parameters when |is_wait| is false.
-  iree_hip_stream_value_write_params_t write;
+  // Queue-independent operation awaiting target resolution.
+  hrx_atomic_operation_t operation;
 } iree_hip_stream_value_decoded_operation_t;
 
 enum { IREE_HIP_STREAM_VALUE_INLINE_BATCH_CAPACITY = 16 };
 
 typedef struct iree_hip_stream_value_prepared_batch_t {
-  // Generic operations ready for submission or graph storage.
+  // Semantic operations ready for submission or graph storage.
   hrx_atomic_operation_t* operations;
-  // Retained allocation owners corresponding to each operation.
-  hrx_buffer_t* owners;
   // Unique retained targets used while resolving operation addresses.
   iree_hip_stream_value_target_t* targets;
   // Decoded operations retained until target ranges have been indexed.
@@ -13132,11 +13083,9 @@ typedef struct iree_hip_stream_value_prepared_batch_t {
   bool contains_wait;
   // Heap storage used when the inline capacity is exceeded.
   void* allocated_storage;
-  // Inline generic operation storage.
+  // Inline semantic operation storage.
   hrx_atomic_operation_t
       inline_operations[IREE_HIP_STREAM_VALUE_INLINE_BATCH_CAPACITY];
-  // Inline allocation-owner storage.
-  hrx_buffer_t inline_owners[IREE_HIP_STREAM_VALUE_INLINE_BATCH_CAPACITY];
   // Inline retained target storage.
   iree_hip_stream_value_target_t
       inline_targets[IREE_HIP_STREAM_VALUE_INLINE_BATCH_CAPACITY];
@@ -13158,39 +13107,34 @@ static hipError_t iree_hip_stream_value_operation_decode(
   const void* address = NULL;
   iree_status_t status = iree_ok_status();
   iree_host_size_t byte_length = 0;
-  iree_hal_atomic_wait_params_t wait_params = {0};
-  iree_hip_stream_value_write_params_t write_params = {0};
-  bool is_wait = false;
   switch (params->operation) {
     case hipStreamMemOpWaitValue32:
-      is_wait = true;
       byte_length = sizeof(uint32_t);
       address = params->waitValue.address;
-      status = iree_hip_stream_wait_value_params_initialize(
+      status = iree_hip_stream_wait_value_operation_initialize(
           params->waitValue.value, UINT32_MAX, params->waitValue.flags,
-          IREE_HAL_ATOMIC_WIDTH_32, &wait_params);
+          HRX_ATOMIC_WIDTH_32, &out_operation->operation);
       break;
     case hipStreamMemOpWriteValue32:
       byte_length = sizeof(uint32_t);
       address = params->writeValue.address;
-      status = iree_hip_stream_write_value_params_initialize(
+      status = iree_hip_stream_write_value_operation_initialize(
           params->writeValue.value, params->writeValue.flags,
-          IREE_HAL_ATOMIC_WIDTH_32, &write_params);
+          HRX_ATOMIC_WIDTH_32, &out_operation->operation);
       break;
     case hipStreamMemOpWaitValue64:
-      is_wait = true;
       byte_length = sizeof(uint64_t);
       address = params->waitValue.address;
-      status = iree_hip_stream_wait_value_params_initialize(
+      status = iree_hip_stream_wait_value_operation_initialize(
           params->waitValue.value64, UINT64_MAX, params->waitValue.flags,
-          IREE_HAL_ATOMIC_WIDTH_64, &wait_params);
+          HRX_ATOMIC_WIDTH_64, &out_operation->operation);
       break;
     case hipStreamMemOpWriteValue64:
       byte_length = sizeof(uint64_t);
       address = params->writeValue.address;
-      status = iree_hip_stream_write_value_params_initialize(
+      status = iree_hip_stream_write_value_operation_initialize(
           params->writeValue.value64, params->writeValue.flags,
-          IREE_HAL_ATOMIC_WIDTH_64, &write_params);
+          HRX_ATOMIC_WIDTH_64, &out_operation->operation);
       break;
     case hipStreamMemOpFlushRemoteWrites:
     case hipStreamMemOpBarrier:
@@ -13206,9 +13150,6 @@ static hipError_t iree_hip_stream_value_operation_decode(
 
   out_operation->address = address;
   out_operation->byte_length = byte_length;
-  out_operation->is_wait = is_wait;
-  out_operation->wait = wait_params;
-  out_operation->write = write_params;
   return hipSuccess;
 }
 
@@ -13216,19 +13157,9 @@ static void iree_hip_stream_value_operation_initialize_decoded(
     const iree_hip_stream_value_decoded_operation_t* decoded,
     const iree_hip_stream_value_target_t* allocation,
     iree_device_size_t target_offset, hrx_atomic_operation_t* out_operation) {
-  iree_hip_stream_value_target_t target = *allocation;
-  target.offset = target_offset;
-  if (decoded->is_wait) {
-    iree_hal_atomic_wait_params_t wait_params = decoded->wait;
-    wait_params.flags |= iree_hip_stream_value_target_scope(&target);
-    iree_hip_stream_value_wait_operation_initialize(&target, wait_params,
-                                                    out_operation);
-  } else {
-    iree_hip_stream_value_write_params_t write_params = decoded->write;
-    iree_hip_stream_value_write_params_set_scope(&target, &write_params);
-    iree_hip_stream_value_write_operation_initialize(&target, &write_params,
-                                                     out_operation);
-  }
+  *out_operation = decoded->operation;
+  iree_hip_stream_value_operation_set_target(allocation, target_offset,
+                                             out_operation);
 }
 
 static void iree_hip_stream_value_prepared_batch_deinitialize(
@@ -13246,7 +13177,6 @@ static hipError_t iree_hip_stream_value_prepared_batch_initialize(
     iree_hip_stream_value_prepared_batch_t* out_batch) {
   memset(out_batch, 0, sizeof(*out_batch));
   out_batch->operations = out_batch->inline_operations;
-  out_batch->owners = out_batch->inline_owners;
   out_batch->targets = out_batch->inline_targets;
   out_batch->decoded_operations = out_batch->inline_decoded_operations;
   out_batch->range_requests = out_batch->inline_range_requests;
@@ -13255,12 +13185,10 @@ static hipError_t iree_hip_stream_value_prepared_batch_initialize(
 
   if (operation_count > IREE_HIP_STREAM_VALUE_INLINE_BATCH_CAPACITY) {
     iree_host_size_t operations_size = 0;
-    iree_host_size_t owners_size = 0;
     iree_host_size_t targets_size = 0;
     iree_host_size_t decoded_operations_size = 0;
     iree_host_size_t range_requests_size = 0;
     iree_host_size_t range_matches_size = 0;
-    iree_host_size_t owners_offset = 0;
     iree_host_size_t targets_offset = 0;
     iree_host_size_t decoded_operations_offset = 0;
     iree_host_size_t range_requests_offset = 0;
@@ -13271,12 +13199,6 @@ static hipError_t iree_hip_stream_value_prepared_batch_initialize(
                                         sizeof(hrx_atomic_operation_t),
                                         &operations_size) ||
             !iree_host_size_checked_align(operations_size, iree_max_align_t,
-                                          &owners_offset) ||
-            !iree_host_size_checked_mul(operation_count, sizeof(hrx_buffer_t),
-                                        &owners_size) ||
-            !iree_host_size_checked_add(owners_offset, owners_size,
-                                        &targets_offset) ||
-            !iree_host_size_checked_align(targets_offset, iree_max_align_t,
                                           &targets_offset) ||
             !iree_host_size_checked_mul(operation_count,
                                         sizeof(iree_hip_stream_value_target_t),
@@ -13321,8 +13243,6 @@ static hipError_t iree_hip_stream_value_prepared_batch_initialize(
     }
     out_batch->operations =
         (hrx_atomic_operation_t*)out_batch->allocated_storage;
-    out_batch->owners =
-        (hrx_buffer_t*)((uint8_t*)out_batch->allocated_storage + owners_offset);
     out_batch->targets =
         (iree_hip_stream_value_target_t*)((uint8_t*)
                                               out_batch->allocated_storage +
@@ -13353,7 +13273,8 @@ static hipError_t iree_hip_stream_value_prepared_batch_initialize(
         .address = (uint64_t)(uintptr_t)decoded->address,
         .length = decoded->byte_length,
     };
-    out_batch->contains_wait |= decoded->is_wait;
+    out_batch->contains_wait |=
+        decoded->operation.kind == HRX_ATOMIC_OPERATION_WAIT;
   }
 
   if (result == hipSuccess) {
@@ -13382,7 +13303,6 @@ static hipError_t iree_hip_stream_value_prepared_batch_initialize(
         &out_batch->targets[match.ref_index];
     iree_hip_stream_value_operation_initialize_decoded(
         decoded, target, match.offset, &out_batch->operations[i]);
-    out_batch->owners[i] = target->owner;
   }
   if (result != hipSuccess) {
     iree_hip_stream_value_prepared_batch_deinitialize(out_batch);
@@ -13435,8 +13355,7 @@ HIPAPI hipError_t hipStreamBatchMemOp(hipStream_t stream, unsigned int count,
           .flags = 0,
       };
       result = iree_hip_stream_value_try_capture_batch(
-          resolved_stream.stream, &graph_params, batch.operations, batch.owners,
-          &captured);
+          resolved_stream.stream, &graph_params, batch.operations, &captured);
     }
     if (result == hipSuccess && !captured) {
       status = iree_hal_streaming_queue_value_operations(
@@ -13477,28 +13396,22 @@ HIPAPI hipError_t hipExtStreamCreateWithCUMask(hipStream_t* stream,
   const iree_hal_streaming_execution_resource_set_t* resource_set = NULL;
   iree_status_t status = iree_hip_execution_resource_intern_sm_cu_mask(
       context->device_entry, queue_family, mask_count, mask, &resource_set);
-  iree_hal_queue_t* acquired_queue = NULL;
-  iree_hal_queue_t* queue = context->queue;
   const iree_hal_queue_family_spec_t* family_spec =
       iree_hal_queue_family_spec(queue_family);
   // Interned full-family sets are explicit. Reuse the primary hardware queue
   // for them instead of paying to create an equivalent HSA queue.
+  hrx_queue_params_t queue_params = {0};
   if (iree_status_is_ok(status) &&
       resource_set->resources.count != family_spec->execution_resource_count) {
-    iree_hal_queue_params_t queue_params;
-    iree_hal_queue_params_initialize(&queue_params);
-    queue_params.placement = iree_hal_queue_placement(context->queue);
-    queue_params.execution_resources = resource_set->resources;
-    status =
-        iree_hal_queue_acquire(queue_family, &queue_params, &acquired_queue);
-    queue = acquired_queue;
+    queue_params.execution_resources.count = resource_set->resources.count;
+    queue_params.execution_resources.ordinals =
+        resource_set->resources.ordinals;
   }
   if (iree_status_is_ok(status)) {
-    status = iree_hip_stream_create(context, queue, hipStreamDefault,
+    status = iree_hip_stream_create(context, &queue_params, hipStreamDefault,
                                     /*priority=*/0,
                                     iree_hal_semaphore_list_empty(), stream);
   }
-  iree_hal_queue_release(acquired_queue);
   HIP_RETURN_ERROR(iree_status_to_hip_result(status));
 }
 
@@ -13516,10 +13429,21 @@ HIPAPI hipError_t hipExtStreamGetCUMask(hipStream_t stream, uint32_t mask_count,
     HIP_RETURN_ERROR(result);
   }
 
-  iree_status_t status = iree_hip_execution_resource_write_sm_cu_mask(
-      iree_hal_queue_family(resolved_stream.stream->queue),
-      iree_hal_queue_execution_resources(resolved_stream.stream->queue),
-      mask_count, mask);
+  hrx_queue_t queue = iree_hal_streaming_queue_lease_queue(
+      &resolved_stream.stream->queue_lease);
+  hrx_queue_params_t params;
+  iree_status_t status = HRX_CALL(hrx_queue_query_params(queue, &params));
+  if (iree_status_is_ok(status)) {
+    const iree_hal_queue_family_t* family = iree_hal_device_queue_family(
+        resolved_stream.context->device, hrx_queue_get_family_ordinal(queue));
+    status = iree_hip_execution_resource_write_sm_cu_mask(
+        family,
+        (iree_hal_queue_execution_resource_list_t){
+            .count = params.execution_resources.count,
+            .ordinals = params.execution_resources.ordinals,
+        },
+        mask_count, mask);
+  }
   iree_hip_resolved_stream_release(&resolved_stream);
   HIP_RETURN_ERROR(iree_status_to_hip_result(status));
 }
@@ -15828,13 +15752,13 @@ static hipError_t iree_hip_validate_cooperative_launch_residency(
 
   // Cooperative dispatch requires every workgroup to be concurrently resident
   // on a queue selected for this stream's priority and scheduling constraints.
-  iree_hal_queue_t* cooperative_queue = NULL;
+  hrx_queue_t cooperative_queue = NULL;
   iree_slim_mutex_lock(&stream->mutex);
   iree_status_t status =
       iree_hal_streaming_stream_select_cooperative_queue_locked(
           stream, &cooperative_queue);
   if (iree_status_is_ok(status)) {
-    iree_hal_queue_retain(cooperative_queue);
+    hrx_queue_retain(cooperative_queue);
   }
   iree_slim_mutex_unlock(&stream->mutex);
 
@@ -15849,7 +15773,7 @@ static hipError_t iree_hip_validate_cooperative_launch_residency(
         cooperative_queue, symbol->executable, symbol->export_ordinal, config,
         &grid_exceeds_residency);
   }
-  iree_hal_queue_release(cooperative_queue);
+  hrx_queue_release(cooperative_queue);
 
   hipError_t result = iree_status_to_hip_result(status);
   if (result != hipSuccess) {
@@ -16594,9 +16518,9 @@ static hipError_t iree_hip_query_max_active_blocks(
     return hipSuccess;
   }
 
-  iree_hal_queue_dispatch_concurrency_t concurrency;
+  hrx_dispatch_concurrency_t concurrency;
   iree_status_t status = iree_hal_streaming_query_dispatch_occupancy(
-      context->queue, symbol->executable, symbol->export_ordinal,
+      context->hrx_queue, symbol->executable, symbol->export_ordinal,
       (uint32_t)block_size, (uint32_t)dynamic_shared_memory_size, &concurrency);
   hipError_t result = iree_status_to_hip_result(status);
   if (result != hipSuccess) {
@@ -16623,7 +16547,7 @@ static hipError_t iree_hip_select_optimal_occupancy(
   uint32_t block_size = 0;
   uint64_t minimum_grid_size = 0;
   iree_status_t status = iree_hal_streaming_select_optimal_dispatch_occupancy(
-      context->queue, symbol->executable, symbol->export_ordinal,
+      context->hrx_queue, symbol->executable, symbol->export_ordinal,
       iree_hip_occupancy_maximum_block_size(context, symbol),
       iree_hip_occupancy_maximum_dynamic_memory(symbol),
       dynamic_shared_memory_size, /*dynamic_memory_fn=*/NULL,
@@ -16786,7 +16710,7 @@ HIPAPI hipError_t hipOccupancyAvailableDynamicSMemPerBlock(
   uint32_t dynamic_workgroup_local_memory = 0;
   iree_status_t status =
       iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
-          context->queue, symbol->executable, symbol->export_ordinal,
+          context->hrx_queue, symbol->executable, symbol->export_ordinal,
           (uint32_t)blockSize, (uint32_t)numBlocks,
           iree_hip_occupancy_maximum_dynamic_memory(symbol),
           &dynamic_workgroup_local_memory);
@@ -19094,12 +19018,12 @@ HIPAPI hipError_t hipGraphLaunch(hipGraphExec_t graphExec, hipStream_t stream) {
   iree_hal_streaming_graph_exec_release(exec);
   iree_hip_resolved_stream_release(&resolved_stream);
   if (!iree_status_is_ok(launch_status)) {
-    hipError_t result = iree_status_to_fixed_hip_result(
-        launch_status,
+    hipError_t result =
         launch_result ==
                 IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_COOPERATIVE_TOO_LARGE
-            ? hipErrorCooperativeLaunchTooLarge
-            : hipErrorInvalidValue);
+            ? iree_status_to_fixed_hip_result(launch_status,
+                                              hipErrorCooperativeLaunchTooLarge)
+            : iree_status_to_hip_result(launch_status);
     IREE_TRACE_ZONE_END(z0);
     HIP_RETURN_ERROR(result);
   }
@@ -21495,11 +21419,9 @@ typedef struct iree_hip_graph_batch_mem_op_snapshot_t {
   hipBatchMemOpNodeParams params;
   // Copied opaque operation parameters.
   hipStreamBatchMemOpParams* param_array;
-  // Copied resolved operations.
+  // Copied semantic operations with retained targets.
   hrx_atomic_operation_t* operations;
-  // Retained allocation owners corresponding to |operations|.
-  hrx_buffer_t* owners;
-  // Number of entries in |param_array|, |operations|, and |owners|.
+  // Number of entries in |param_array| and |operations|.
   iree_host_size_t operation_count;
   // Number of bytes in |param_array|.
   iree_host_size_t param_array_size;
@@ -21510,8 +21432,7 @@ typedef struct iree_hip_graph_batch_mem_op_snapshot_t {
 static void iree_hip_graph_batch_mem_op_snapshot_deinitialize(
     iree_hip_graph_batch_mem_op_snapshot_t* snapshot) {
   for (iree_host_size_t i = 0; i < snapshot->operation_count; ++i) {
-    iree_hal_buffer_release(snapshot->operations[i].target_buffer);
-    hrx_buffer_release(snapshot->owners[i]);
+    hrx_buffer_release(snapshot->operations[i].target);
   }
   iree_allocator_free(iree_allocator_system(), snapshot->storage);
   memset(snapshot, 0, sizeof(*snapshot));
@@ -21524,8 +21445,7 @@ static iree_status_t iree_hip_graph_batch_mem_op_snapshot_initialize(
   if (IREE_UNLIKELY(!attrs ||
                     attrs->params_size != sizeof(out_snapshot->params) ||
                     !attrs->params || attrs->command.operation_count == 0 ||
-                    !attrs->param_array || !attrs->command.operations ||
-                    !attrs->owners)) {
+                    !attrs->param_array || !attrs->command.operations)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "batch mem op node has invalid storage");
   }
@@ -21533,9 +21453,7 @@ static iree_status_t iree_hip_graph_batch_mem_op_snapshot_initialize(
   memcpy(&out_snapshot->params, attrs->params, sizeof(out_snapshot->params));
   iree_host_size_t param_array_size = 0;
   iree_host_size_t operations_size = 0;
-  iree_host_size_t owners_size = 0;
   iree_host_size_t operations_offset = 0;
-  iree_host_size_t owners_offset = 0;
   iree_host_size_t total_size = 0;
   if (IREE_UNLIKELY(
           out_snapshot->params.count != attrs->command.operation_count ||
@@ -21549,43 +21467,23 @@ static iree_status_t iree_hip_graph_batch_mem_op_snapshot_initialize(
                                       sizeof(*out_snapshot->operations),
                                       &operations_size) ||
           !iree_host_size_checked_add(operations_offset, operations_size,
-                                      &owners_offset) ||
-          !iree_host_size_checked_align(owners_offset, iree_max_align_t,
-                                        &owners_offset) ||
-          !iree_host_size_checked_mul(attrs->command.operation_count,
-                                      sizeof(*out_snapshot->owners),
-                                      &owners_size) ||
-          !iree_host_size_checked_add(owners_offset, owners_size,
                                       &total_size))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "batch mem op node storage is inconsistent");
   }
-  for (iree_host_size_t i = 0; i < attrs->command.operation_count; ++i) {
-    if (IREE_UNLIKELY(!attrs->owners[i])) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "batch mem op node target owner is null");
-    }
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_value_operation_validate(
-        &attrs->command.operations[i]));
-  }
-
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
       iree_allocator_system(), total_size, &out_snapshot->storage));
   out_snapshot->param_array = (hipStreamBatchMemOpParams*)out_snapshot->storage;
   out_snapshot->operations =
       (hrx_atomic_operation_t*)((uint8_t*)out_snapshot->storage +
                                 operations_offset);
-  out_snapshot->owners =
-      (hrx_buffer_t*)((uint8_t*)out_snapshot->storage + owners_offset);
   out_snapshot->operation_count = attrs->command.operation_count;
   out_snapshot->param_array_size = param_array_size;
   memcpy(out_snapshot->param_array, attrs->param_array, param_array_size);
   memcpy(out_snapshot->operations, attrs->command.operations, operations_size);
-  memcpy(out_snapshot->owners, attrs->owners, owners_size);
   out_snapshot->params.paramArray = out_snapshot->param_array;
   for (iree_host_size_t i = 0; i < out_snapshot->operation_count; ++i) {
-    iree_hal_buffer_retain(out_snapshot->operations[i].target_buffer);
-    hrx_buffer_retain(out_snapshot->owners[i]);
+    hrx_buffer_retain(out_snapshot->operations[i].target);
   }
   return iree_ok_status();
 }
@@ -21625,7 +21523,7 @@ HIPAPI hipError_t hipGraphAddBatchMemOpNode(hipGraphNode_t* pGraphNode,
     status = iree_hal_streaming_graph_add_batch_mem_op_node(
         stream_graph, (iree_hal_streaming_graph_node_t**)pDependencies,
         numDependencies, params, sizeof(*params), params->paramArray,
-        param_array_size, batch.operations, batch.owners, batch.operation_count,
+        param_array_size, batch.operations, batch.operation_count,
         (iree_hal_streaming_graph_node_t**)pGraphNode);
     result = iree_status_to_hip_result(status);
   }
@@ -21681,8 +21579,7 @@ HIPAPI hipError_t hipGraphBatchMemOpNodeSetParams(hipGraphNode_t node,
     iree_status_t status =
         iree_hal_streaming_graph_set_batch_mem_op_node_params(
             stream_node, params, sizeof(*params), params->paramArray,
-            param_array_size, batch.operations, batch.owners,
-            batch.operation_count);
+            param_array_size, batch.operations, batch.operation_count);
     result = iree_status_to_hip_result(status);
   }
   iree_hip_stream_value_prepared_batch_deinitialize(&batch);
@@ -22294,7 +22191,7 @@ HIPAPI hipError_t hipGraphExecBatchMemOpNodeSetParams(hipGraphExec_t graphExec,
   bool parameters_changed = false;
   status = iree_hal_streaming_graph_set_batch_mem_op_node_params(
       stream_node, params, sizeof(*params), params->paramArray,
-      param_array_size, batch.operations, batch.owners, batch.operation_count);
+      param_array_size, batch.operations, batch.operation_count);
   parameters_changed = iree_status_is_ok(status);
   result = iree_status_to_hip_result(status);
   iree_hip_stream_value_prepared_batch_deinitialize(&batch);
@@ -22302,13 +22199,13 @@ HIPAPI hipError_t hipGraphExecBatchMemOpNodeSetParams(hipGraphExec_t graphExec,
     result = iree_hip_graph_exec_rebuild(exec, &edit);
   }
 
-  status = parameters_changed && result != hipSuccess
-               ? iree_hal_streaming_graph_set_batch_mem_op_node_params(
-                     stream_node, &old_snapshot.params,
-                     sizeof(old_snapshot.params), old_snapshot.param_array,
-                     old_snapshot.param_array_size, old_snapshot.operations,
-                     old_snapshot.owners, old_snapshot.operation_count)
-               : iree_ok_status();
+  status =
+      parameters_changed && result != hipSuccess
+          ? iree_hal_streaming_graph_set_batch_mem_op_node_params(
+                stream_node, &old_snapshot.params, sizeof(old_snapshot.params),
+                old_snapshot.param_array, old_snapshot.param_array_size,
+                old_snapshot.operations, old_snapshot.operation_count)
+          : iree_ok_status();
   iree_hip_graph_batch_mem_op_snapshot_deinitialize(&old_snapshot);
   if (!iree_status_is_ok(status)) {
     result = iree_status_to_hip_result(status);

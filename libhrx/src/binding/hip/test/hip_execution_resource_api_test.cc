@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "binding/hip/api.h"
@@ -180,6 +181,21 @@ struct EventDeleter {
 };
 
 using ScopedEvent = std::unique_ptr<hipEvent_st, EventDeleter>;
+
+template <typename Cleanup>
+class ScopeExit {
+ public:
+  explicit ScopeExit(Cleanup cleanup) : cleanup_(std::move(cleanup)) {}
+  ~ScopeExit() { cleanup_(); }
+  ScopeExit(const ScopeExit&) = delete;
+  ScopeExit& operator=(const ScopeExit&) = delete;
+
+ private:
+  // Called once when this object leaves scope.
+  Cleanup cleanup_;
+};
+template <typename Cleanup>
+ScopeExit(Cleanup) -> ScopeExit<Cleanup>;
 
 // Host callback that blocks stream progress on an explicit test-controlled
 // condition. Destruction releases the gate so a fatal assertion cannot strand
@@ -946,6 +962,11 @@ TEST_F(HipExecutionResourceApiTest,
   ScopedExecutionContext context_guard(
       context, ExecutionContextDeleter{api_.destroy_context});
 
+  // Gates outlive every stream that can execute their callbacks. The scope
+  // guard opens them before stream cleanup joins accepted callbacks.
+  HostGate record_gate;
+  HostGate source_gate;
+
   ScopedStream first_stream_guard(nullptr, StreamDeleter{api_.stream_destroy});
   ScopedStream second_stream_guard(nullptr, StreamDeleter{api_.stream_destroy});
   ScopedStream source_stream_guard(nullptr, StreamDeleter{api_.stream_destroy});
@@ -954,6 +975,10 @@ TEST_F(HipExecutionResourceApiTest,
   ScopedEvent source_event_guard(nullptr, EventDeleter{api_.event_destroy});
   ScopedEvent current_event_guard(nullptr, EventDeleter{api_.event_destroy});
   ScopedEvent later_event_guard(nullptr, EventDeleter{api_.event_destroy});
+  ScopeExit release_gates([&] {
+    record_gate.Open();
+    source_gate.Open();
+  });
 
   hipStream_t first_stream = nullptr;
   ASSERT_EQ(hipSuccess,
@@ -965,9 +990,6 @@ TEST_F(HipExecutionResourceApiTest,
             api_.context_stream_create(&second_stream, context,
                                        hipStreamDefault, /*priority=*/0));
   second_stream_guard.reset(second_stream);
-
-  HostGate record_gate;
-  HostGate source_gate;
 
   hipEvent_t record_event = nullptr;
   ASSERT_EQ(hipSuccess,
@@ -1040,6 +1062,9 @@ TEST_F(HipExecutionResourceApiTest,
   ScopedExecutionContext context_guard(
       partitioned_context, ExecutionContextDeleter{api_.destroy_context});
 
+  // The gate outlives the stream callback that borrows it.
+  HostGate gate;
+
   hipStream_t stream = nullptr;
   ASSERT_EQ(hipSuccess,
             api_.context_stream_create(&stream, partitioned_context,
@@ -1049,7 +1074,7 @@ TEST_F(HipExecutionResourceApiTest,
   ASSERT_EQ(hipSuccess,
             api_.event_create_with_flags(&event, hipEventDisableTiming));
   ScopedEvent event_guard(event, EventDeleter{api_.event_destroy});
-  HostGate gate;
+  ScopeExit release_gate([&] { gate.Open(); });
 
   ASSERT_EQ(hipSuccess,
             api_.launch_host_function(stream, HostGate::Callback, &gate));

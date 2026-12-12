@@ -771,7 +771,8 @@ typedef struct iree_hal_device_vtable_t {
   // entry point validates and canonicalizes |params| against the family spec.
   iree_status_t(IREE_API_PTR* acquire_queue)(
       iree_hal_device_t* device, const iree_hal_queue_family_t* queue_family,
-      const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
+      const iree_hal_queue_params_t* params,
+      iree_hal_queue_acquire_flags_t flags, iree_hal_queue_t** out_queue);
 
   iree_status_t(IREE_API_PTR* sample_observation)(
       iree_hal_device_t* device,

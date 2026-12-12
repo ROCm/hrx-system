@@ -30,9 +30,10 @@ typedef struct iree_hal_amd_gpu_device_options_t {
   // Exact native family ordinal, or UINT32_MAX to prefer AQL on CDNA and PM4
   // on RDNA among supported families. File copies use the selected queue.
   uint32_t queue_family_ordinal;
-  // Number of provisioned queues in this family, between 1 and 256. Defaults
-  // to four so independent execution timelines can use distinct queues.
-  uint32_t queue_count;
+  // Maximum simultaneously live public queues in the selected compute family,
+  // including its one provisioned queue. Between 1 and 256; defaults to four.
+  // SDMA families own independent limits and native resources.
+  uint32_t maximum_queue_count;
   // Host NUMA override for device workers and the shared proactor. UINT32_MAX
   // prefers the endpoint's native host node when present in the supplied
   // proactor pool, otherwise its first entry. Explicit nodes must be present

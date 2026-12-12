@@ -645,25 +645,30 @@ def package_tree(
 def package_core(args: argparse.Namespace) -> None:
     rocm_root = args.rocm_root.resolve()
     output_dir = args.package_output_dir.resolve()
+    public_install_dir = args.public_install_dir.resolve()
     suffix = args.package_suffix or dt.datetime.now(dt.UTC).strftime("%Y-%m-%d")
 
-    require_path(
-        args.public_install_dir.resolve() / "lib" / "libhrx.so", "public libhrx.so"
-    )
+    require_path(public_install_dir / "lib" / "libhrx.so", "public libhrx.so")
     if args.build_loom:
         require_path(
-            args.public_install_dir.resolve() / "lib" / "libloomc.so",
+            public_install_dir / "lib" / "libloomc.so",
             "public libloomc.so",
         )
+    require_path(public_install_dir / "bin" / "hrx-info", "public hrx-info")
     require_path(
-        args.public_install_dir.resolve() / "bin" / "hrx-info", "public hrx-info"
+        public_install_dir / "include" / "hrx" / "hrx_atomic.h",
+        "public HRX atomic header",
     )
     require_path(
-        args.public_install_dir.resolve()
-        / "lib"
-        / "cmake"
-        / "hrx"
-        / "hrx-config.cmake",
+        public_install_dir / "include" / "hrx" / "hrx_runtime.h",
+        "public HRX C runtime header",
+    )
+    require_path(
+        public_install_dir / "include" / "hrx" / "hrx_runtime_cxx.h",
+        "public HRX C++ runtime header",
+    )
+    require_path(
+        public_install_dir / "lib" / "cmake" / "hrx" / "hrx-config.cmake",
         "public hrx CMake package",
     )
     if args.build_loom:
@@ -679,7 +684,7 @@ def package_core(args: argparse.Namespace) -> None:
 
     package_tree(
         package_name="hrx-public-linux-x86_64",
-        source_root=args.public_install_dir.resolve(),
+        source_root=public_install_dir,
         output_dir=output_dir,
         suffix=suffix,
         rocm_root=rocm_root,

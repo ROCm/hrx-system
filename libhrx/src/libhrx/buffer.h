@@ -50,6 +50,15 @@ typedef struct hrx_buffer_s {
   void* device_ptr;
 } hrx_buffer_s;
 
+// Initializes caller-owned storage as an HRX buffer wrapping |hal_buffer|.
+// The storage must be the allocation base released by the system allocator.
+// This is the in-tree construction boundary for objects that coallocate
+// additional ownership state after the public buffer representation.
+void hrx_buffer_initialize_from_hal(iree_hal_buffer_t* hal_buffer,
+                                    hrx_device_group_t group,
+                                    hrx_memory_type_t mem_type, size_t size,
+                                    void* device_ptr, hrx_buffer_s* out_buffer);
+
 // Creates an HRX buffer wrapping |hal_buffer| for in-tree interop. The buffer
 // retains both |hal_buffer| and |group|; the caller owns the returned handle.
 // Allocation pools remain caller-owned and must outlive the buffer.

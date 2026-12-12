@@ -191,9 +191,15 @@ TEST(PublicationTest, RemovedOrdinalSurvivesIndependentTableReplacement) {
   IREE_ASSERT_OK(iree_hal_amd_gpu_publication_initialize(
       original->size(), original->data(), {}, iree_allocator_system(),
       &publication));
+  std::binary_semaphore joined_wake{0};
+  iree_hal_amd_gpu_publication_set_join_wake(
+      &publication,
+      [](void* data) { static_cast<std::binary_semaphore*>(data)->release(); },
+      &joined_wake);
   iree_hal_amd_gpu_publication_notify(&publication, 2);
   source.entered.acquire();
   EXPECT_TRUE(iree_hal_amd_gpu_publication_remove_source(&publication, 2));
+  EXPECT_FALSE(iree_hal_amd_gpu_publication_source_is_joined(&publication, 2));
   std::jthread joiner([&] {
     iree_hal_amd_gpu_publication_join_source(&publication, 2);
     EXPECT_EQ(source.calls, 1u);
@@ -214,7 +220,9 @@ TEST(PublicationTest, RemovedOrdinalSurvivesIndependentTableReplacement) {
   iree_hal_amd_gpu_publication_set_sources(&publication, 1, &replacement);
   iree_hal_amd_gpu_publication_notify(&publication, 0);
   source.resume.release();
+  joined_wake.acquire();
   joiner.join();
+  EXPECT_TRUE(iree_hal_amd_gpu_publication_source_is_joined(&publication, 2));
   independent.acquire();
   iree_hal_amd_gpu_publication_deinitialize(&publication);
 }

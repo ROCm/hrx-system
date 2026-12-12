@@ -56,16 +56,16 @@ struct ihipExecutionCtx_t {
   unsigned long long context_id;
 
   // Intrusive list of retained streams created on this execution context.
-  hipStream_t stream_head;
+  iree_hal_streaming_stream_t* stream_head;
 
-  // Outstanding execution-context event waits inherited by newly created
-  // streams. Immutable once published and guarded by |mutex|.
-  iree_hal_fence_t* stream_wait_frontier;
+  // Latest common-context coordination point inherited by newly created
+  // streams. Guarded by |mutex| and retained independently of the stream.
+  iree_hal_streaming_recorded_point_t stream_wait_point;
 
-  // Timeline covering context-wide event records for this exact partitioned
-  // scheduling domain. Primary contexts use the common context timeline.
-  // Guarded by |mutex|.
-  iree_hal_streaming_operation_timeline_t event_record_timeline;
+  // Exact accepted point of the latest context-wide event record for this
+  // partitioned scheduling domain. Primary contexts synchronize the common
+  // coordination stream directly. Guarded by |mutex|.
+  iree_hal_streaming_recorded_point_t event_record_point;
 
   // Next context in the live-handle registry.
   struct ihipExecutionCtx_t* next_live_context;
@@ -157,9 +157,8 @@ static void iree_hip_execution_context_release(hipExecutionCtx_t context) {
   IREE_ASSERT(context->device == NULL);
   IREE_ASSERT(context->primary_context == NULL);
   IREE_ASSERT(context->stream_head == NULL);
-  IREE_ASSERT(context->stream_wait_frontier == NULL);
-  IREE_ASSERT(context->event_record_timeline.semaphore == NULL);
-  IREE_ASSERT(context->event_record_timeline.pending_value == 0);
+  IREE_ASSERT(context->stream_wait_point.semaphore == NULL);
+  IREE_ASSERT(context->event_record_point.semaphore == NULL);
   iree_hip_execution_resource_descriptor_release(context->descriptor);
   iree_slim_mutex_deinitialize(&context->mutex);
   iree_allocator_free(context->host_allocator, context);
@@ -183,20 +182,21 @@ static hipError_t iree_hip_execution_context_deinitialize(
   iree_slim_mutex_lock(&context->mutex);
   iree_hal_streaming_device_t* device = context->device;
   iree_hal_streaming_context_t* primary_context = context->primary_context;
-  iree_hal_fence_t* stream_wait_frontier = context->stream_wait_frontier;
-  iree_hal_streaming_operation_timeline_t event_record_timeline =
-      context->event_record_timeline;
+  iree_hal_streaming_recorded_point_t stream_wait_point =
+      context->stream_wait_point;
+  iree_hal_streaming_recorded_point_t event_record_point =
+      context->event_record_point;
   context->device = NULL;
   context->primary_context = NULL;
-  context->stream_wait_frontier = NULL;
-  context->event_record_timeline = (iree_hal_streaming_operation_timeline_t){0};
+  context->stream_wait_point = (iree_hal_streaming_recorded_point_t){0};
+  context->event_record_point = (iree_hal_streaming_recorded_point_t){0};
 
   // Remove all members as one state transition. Each list entry owns a stream
   // reference and each association owns a context reference, keeping both
   // objects live while blocking work is drained outside the lock.
-  hipStream_t stream_head = context->stream_head;
+  iree_hal_streaming_stream_t* stream_head = context->stream_head;
   context->stream_head = NULL;
-  for (hipStream_t stream = stream_head; stream;
+  for (iree_hal_streaming_stream_t* stream = stream_head; stream;
        stream = stream->next_execution_context_stream) {
     iree_slim_mutex_lock(&stream->mutex);
     IREE_ASSERT(stream->execution_context == context);
@@ -204,16 +204,17 @@ static hipError_t iree_hip_execution_context_deinitialize(
     iree_slim_mutex_unlock(&stream->mutex);
   }
   iree_slim_mutex_unlock(&context->mutex);
-  iree_hal_fence_release(stream_wait_frontier);
+  iree_hal_streaming_event_release_recorded_point(&stream_wait_point);
 
   hipError_t result = hipSuccess;
   while (stream_head) {
-    hipStream_t stream = stream_head;
+    iree_hal_streaming_stream_t* stream = stream_head;
     stream_head = stream->next_execution_context_stream;
     stream->next_execution_context_stream = NULL;
     iree_hal_streaming_stream_t* common_stream = NULL;
     iree_hal_streaming_context_t* common_context = NULL;
-    if (iree_hip_stream_detach(stream, &common_stream, &common_context)) {
+    if (iree_hip_stream_detach(iree_hip_stream_from_stream(stream),
+                               &common_stream, &common_context)) {
       if (common_context) {
         iree_status_t status =
             iree_hal_streaming_stream_synchronize(common_stream);
@@ -231,12 +232,12 @@ static hipError_t iree_hip_execution_context_deinitialize(
       iree_hal_streaming_context_release(common_context);
     }
     iree_hip_execution_context_release(context);
-    iree_hip_stream_release(stream);
+    iree_hip_stream_release(iree_hip_stream_from_stream(stream));
   }
 
-  if (event_record_timeline.pending_value > 0) {
+  if (event_record_point.semaphore) {
     iree_status_t status = iree_hal_semaphore_wait(
-        event_record_timeline.semaphore, event_record_timeline.pending_value,
+        event_record_point.semaphore, event_record_point.value,
         iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE);
     if (!iree_status_is_ok(status)) {
       const hipError_t synchronize_result =
@@ -246,7 +247,7 @@ static hipError_t iree_hip_execution_context_deinitialize(
       }
     }
   }
-  iree_hal_semaphore_release(event_record_timeline.semaphore);
+  iree_hal_streaming_event_release_recorded_point(&event_record_point);
 
   if (context->kind == IREE_HIP_EXECUTION_CONTEXT_KIND_RESOURCE_PARTITIONED) {
     const hipError_t primary_result =
@@ -392,9 +393,8 @@ hipError_t iree_hip_execution_context_primary(
     new_context->sm_resource = sm_resource;
     new_context->context_id = context_id;
     new_context->stream_head = NULL;
-    new_context->stream_wait_frontier = NULL;
-    new_context->event_record_timeline =
-        (iree_hal_streaming_operation_timeline_t){0};
+    new_context->stream_wait_point = (iree_hal_streaming_recorded_point_t){0};
+    new_context->event_record_point = (iree_hal_streaming_recorded_point_t){0};
     new_context->next_live_context = iree_hip_execution_context_registry.head;
     iree_hip_execution_context_registry.head = new_context;
     context = new_context;
@@ -453,17 +453,6 @@ hipError_t iree_hip_execution_context_create(
     }
   }
 
-  iree_hal_semaphore_t* event_record_semaphore = NULL;
-  if (result == hipSuccess) {
-    iree_status_t status = iree_hal_semaphore_create(
-        primary_context->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
-        /*initial_value=*/0, IREE_HAL_SEMAPHORE_FLAG_NONE,
-        &event_record_semaphore);
-    if (!iree_status_is_ok(status)) {
-      result = iree_hip_execution_context_consume_status(status);
-    }
-  }
-
   hipDevResource sm_resource = {0};
   if (result == hipSuccess) {
     iree_status_t status = iree_hip_execution_resource_create_sm(
@@ -509,11 +498,8 @@ hipError_t iree_hip_execution_context_create(
     context->sm_resource = sm_resource;
     context->context_id = context_id;
     context->stream_head = NULL;
-    context->stream_wait_frontier = NULL;
-    context->event_record_timeline = (iree_hal_streaming_operation_timeline_t){
-        .semaphore = event_record_semaphore,
-        .pending_value = 0,
-    };
+    context->stream_wait_point = (iree_hal_streaming_recorded_point_t){0};
+    context->event_record_point = (iree_hal_streaming_recorded_point_t){0};
     context->next_live_context = NULL;
     iree_hip_execution_context_publish(context);
     *out_context = context;
@@ -522,7 +508,6 @@ hipError_t iree_hip_execution_context_create(
   }
 
   iree_allocator_free(host_allocator, context);
-  iree_hal_semaphore_release(event_record_semaphore);
   const hipError_t primary_release_result =
       iree_hip_execution_context_release_primary(device, primary_context);
   if (primary_release_result != hipSuccess) {
@@ -561,7 +546,6 @@ hipError_t iree_hip_execution_context_stream_create(
 
   hipError_t result = hipSuccess;
   iree_hal_streaming_context_t* common_context = NULL;
-  iree_hal_queue_t* queue = NULL;
   hipStream_t stream = NULL;
 
   iree_slim_mutex_lock(&context->mutex);
@@ -605,39 +589,36 @@ hipError_t iree_hip_execution_context_stream_create(
   }
 
   if (result == hipSuccess) {
-    iree_hal_queue_params_t queue_params;
-    iree_hal_queue_params_initialize(&queue_params);
+    hrx_queue_params_t queue_params = {0};
     queue_params.priority = queue_priority;
-    queue_params.execution_resources = resource_set->resources;
-    iree_status_t status =
-        iree_hal_queue_acquire(queue_family, &queue_params, &queue);
+    queue_params.execution_resources.count = resource_set->resources.count;
+    queue_params.execution_resources.ordinals =
+        resource_set->resources.ordinals;
+    const iree_hal_semaphore_list_t initial_wait_semaphores = {
+        .count = context->stream_wait_point.semaphore ? 1 : 0,
+        .semaphores = &context->stream_wait_point.semaphore,
+        .payload_values = &context->stream_wait_point.value,
+    };
+    iree_status_t status = iree_hip_stream_create(
+        common_context, &queue_params, hipStreamNonBlocking, hip_priority,
+        initial_wait_semaphores, &stream);
     if (!iree_status_is_ok(status)) {
       result = iree_hip_execution_context_consume_status(status);
     }
   }
 
   if (result == hipSuccess) {
-    const iree_hal_semaphore_list_t initial_wait_semaphores =
-        iree_hal_fence_semaphore_list(context->stream_wait_frontier);
-    iree_status_t status =
-        iree_hip_stream_create(common_context, queue, hipStreamNonBlocking,
-                               hip_priority, initial_wait_semaphores, &stream);
-    if (!iree_status_is_ok(status)) {
-      result = iree_hip_execution_context_consume_status(status);
-    }
-  }
-  iree_hal_queue_release(queue);
-
-  if (result == hipSuccess) {
+    iree_hal_streaming_stream_t* common_stream =
+        iree_hip_stream_handle_stream(stream);
     iree_hip_execution_context_retain(context);
     iree_hip_stream_retain(stream);
-    iree_slim_mutex_lock(&stream->mutex);
-    IREE_ASSERT(stream->execution_context == NULL);
-    IREE_ASSERT(stream->next_execution_context_stream == NULL);
-    stream->execution_context = context;
-    stream->next_execution_context_stream = context->stream_head;
-    context->stream_head = stream;
-    iree_slim_mutex_unlock(&stream->mutex);
+    iree_slim_mutex_lock(&common_stream->mutex);
+    IREE_ASSERT(common_stream->execution_context == NULL);
+    IREE_ASSERT(common_stream->next_execution_context_stream == NULL);
+    common_stream->execution_context = context;
+    common_stream->next_execution_context_stream = context->stream_head;
+    context->stream_head = common_stream;
+    iree_slim_mutex_unlock(&common_stream->mutex);
   }
   iree_slim_mutex_unlock(&context->mutex);
 
@@ -656,31 +637,33 @@ void iree_hip_execution_context_unregister_stream(hipStream_t stream) {
   // The association itself owns a context reference. Retain it while holding
   // the stream mutex so context teardown cannot clear and release the
   // association between the load and retain.
-  iree_slim_mutex_lock(&stream->mutex);
-  hipExecutionCtx_t context = stream->execution_context;
+  iree_hal_streaming_stream_t* common_stream =
+      iree_hip_stream_handle_stream(stream);
+  iree_slim_mutex_lock(&common_stream->mutex);
+  hipExecutionCtx_t context = common_stream->execution_context;
   iree_hip_execution_context_retain(context);
-  iree_slim_mutex_unlock(&stream->mutex);
+  iree_slim_mutex_unlock(&common_stream->mutex);
   if (!context) {
     return;
   }
 
   bool was_removed = false;
   iree_slim_mutex_lock(&context->mutex);
-  iree_slim_mutex_lock(&stream->mutex);
-  if (stream->execution_context == context) {
-    hipStream_t* link = &context->stream_head;
-    while (*link && *link != stream) {
+  iree_slim_mutex_lock(&common_stream->mutex);
+  if (common_stream->execution_context == context) {
+    iree_hal_streaming_stream_t** link = &context->stream_head;
+    while (*link && *link != common_stream) {
       link = &(*link)->next_execution_context_stream;
     }
-    IREE_ASSERT(*link == stream);
-    if (*link == stream) {
-      *link = stream->next_execution_context_stream;
-      stream->execution_context = NULL;
-      stream->next_execution_context_stream = NULL;
+    IREE_ASSERT(*link == common_stream);
+    if (*link == common_stream) {
+      *link = common_stream->next_execution_context_stream;
+      common_stream->execution_context = NULL;
+      common_stream->next_execution_context_stream = NULL;
       was_removed = true;
     }
   }
-  iree_slim_mutex_unlock(&stream->mutex);
+  iree_slim_mutex_unlock(&common_stream->mutex);
   iree_slim_mutex_unlock(&context->mutex);
 
   if (was_removed) {
@@ -747,7 +730,7 @@ static iree_status_t iree_hip_execution_context_snapshot_locked(
         common_context, &streams, &stream_count);
   } else {
     iree_host_size_t stream_capacity = 0;
-    for (hipStream_t stream = context->stream_head; stream;
+    for (iree_hal_streaming_stream_t* stream = context->stream_head; stream;
          stream = stream->next_execution_context_stream) {
       if (IREE_UNLIKELY(!iree_host_size_checked_add(stream_capacity, 1,
                                                     &stream_capacity))) {
@@ -770,14 +753,13 @@ static iree_status_t iree_hip_execution_context_snapshot_locked(
       }
     }
 
-    for (hipStream_t stream = context->stream_head;
+    for (iree_hal_streaming_stream_t* stream = context->stream_head;
          stream && iree_status_is_ok(status);
          stream = stream->next_execution_context_stream) {
       iree_slim_mutex_lock(&stream->mutex);
-      iree_hal_streaming_stream_t* common_stream = stream->stream;
-      if (IREE_LIKELY(common_stream)) {
-        iree_hal_streaming_stream_retain(common_stream);
-        streams[stream_count++] = common_stream;
+      if (IREE_LIKELY(stream->is_public_handle_attached)) {
+        iree_hal_streaming_stream_retain(stream);
+        streams[stream_count++] = stream;
       } else {
         status =
             iree_make_status(IREE_STATUS_INTERNAL,
@@ -835,6 +817,8 @@ hipError_t iree_hip_execution_context_record_event(
   }
 
   iree_hip_execution_context_stream_snapshot_t snapshot = {0};
+  iree_hal_streaming_recorded_point_t accepted_point = {0};
+  iree_hal_streaming_recorded_point_t previous_point = {0};
   iree_slim_mutex_lock(&context->mutex);
   iree_status_t status =
       iree_hip_execution_context_snapshot_locked(context, &snapshot);
@@ -847,12 +831,16 @@ hipError_t iree_hip_execution_context_record_event(
   } else if (iree_hip_execution_context_invalidate_captures(&snapshot)) {
     result = hipErrorStreamCaptureUnsupported;
   } else {
-    iree_hal_streaming_operation_timeline_t* additional_timeline =
-        context->kind == IREE_HIP_EXECUTION_CONTEXT_KIND_RESOURCE_PARTITIONED
-            ? &context->event_record_timeline
-            : NULL;
     status = iree_hal_streaming_event_record_after_streams(
-        event, snapshot.streams, snapshot.stream_count, additional_timeline);
+        event, snapshot.streams, snapshot.stream_count,
+        context->kind == IREE_HIP_EXECUTION_CONTEXT_KIND_RESOURCE_PARTITIONED
+            ? &accepted_point
+            : NULL);
+    if (accepted_point.semaphore) {
+      previous_point = context->event_record_point;
+      context->event_record_point = accepted_point;
+      accepted_point = (iree_hal_streaming_recorded_point_t){0};
+    }
     if (iree_status_code(status) == IREE_STATUS_FAILED_PRECONDITION &&
         iree_hip_execution_context_invalidate_captures(&snapshot)) {
       iree_status_free(status);
@@ -865,6 +853,8 @@ hipError_t iree_hip_execution_context_record_event(
   }
   iree_slim_mutex_unlock(&context->mutex);
 
+  iree_hal_streaming_event_release_recorded_point(&accepted_point);
+  iree_hal_streaming_event_release_recorded_point(&previous_point);
   iree_hip_execution_context_release_snapshot(&snapshot);
   iree_hip_execution_context_release(context);
   return result;
@@ -891,9 +881,9 @@ hipError_t iree_hip_execution_context_wait_event(
   iree_hal_streaming_graph_release(capture_graph);
 
   iree_hip_execution_context_stream_snapshot_t snapshot = {0};
-  iree_hal_streaming_recorded_point_t recorded_point = {0};
-  iree_hal_fence_t* new_frontier = NULL;
-  iree_hal_fence_t* old_frontier = NULL;
+  iree_hal_streaming_recorded_point_t coordination_point = {0};
+  iree_hal_streaming_recorded_point_t old_wait_point = {0};
+  iree_hal_streaming_recorded_point_t new_wait_point = {0};
   bool target_is_captured = false;
   bool fan_out_wait = false;
   iree_slim_mutex_lock(&context->mutex);
@@ -913,24 +903,16 @@ hipError_t iree_hip_execution_context_wait_event(
     iree_slim_mutex_lock(&context->mutex);
   } else if (iree_status_is_ok(status) && !event_is_captured &&
              !target_is_captured) {
-    iree_hal_streaming_event_acquire_recorded_point(event, &recorded_point);
-    uint64_t current_value = 0;
-    if (recorded_point.semaphore) {
-      status =
-          iree_hal_semaphore_query(recorded_point.semaphore, &current_value);
-    }
-    if (iree_status_is_ok(status) && recorded_point.semaphore &&
-        current_value < recorded_point.value) {
-      status = iree_hal_streaming_wait_frontier_extend(
-          context->stream_wait_frontier, recorded_point.semaphore,
-          recorded_point.value, context->host_allocator, &new_frontier);
-    }
-    if (iree_status_is_ok(status) && new_frontier) {
+    status = iree_hal_streaming_event_join_context(snapshot.common_context,
+                                                   event, &coordination_point);
+    if (iree_status_is_ok(status) && coordination_point.semaphore) {
+      iree_hal_streaming_event_clone_recorded_point(&coordination_point,
+                                                    &new_wait_point);
       // Publish before dropping the domain lock so a stream is either in the
       // retained snapshot or inherits this wait during creation.
-      old_frontier = context->stream_wait_frontier;
-      context->stream_wait_frontier = new_frontier;
-      new_frontier = NULL;
+      old_wait_point = context->stream_wait_point;
+      context->stream_wait_point = new_wait_point;
+      new_wait_point = (iree_hal_streaming_recorded_point_t){0};
       fan_out_wait = true;
     }
   }
@@ -939,13 +921,13 @@ hipError_t iree_hip_execution_context_wait_event(
   if (iree_status_is_ok(status) && fan_out_wait) {
     const iree_hal_semaphore_list_t wait = {
         .count = 1,
-        .semaphores = &recorded_point.semaphore,
-        .payload_values = &recorded_point.value,
+        .semaphores = &coordination_point.semaphore,
+        .payload_values = &coordination_point.value,
     };
     for (iree_host_size_t i = 0; i < snapshot.stream_count; ++i) {
       status = iree_status_join(
-          status,
-          iree_hal_streaming_stream_wait_semaphores(snapshot.streams[i], wait));
+          status, iree_hal_streaming_stream_wait_coordination_points(
+                      snapshot.streams[i], wait));
     }
   }
   if (iree_status_code(status) == IREE_STATUS_FAILED_PRECONDITION) {
@@ -965,9 +947,9 @@ hipError_t iree_hip_execution_context_wait_event(
     result = hipErrorStreamCaptureUnsupported;
   }
 
-  iree_hal_fence_release(new_frontier);
-  iree_hal_fence_release(old_frontier);
-  iree_hal_streaming_event_release_recorded_point(&recorded_point);
+  iree_hal_streaming_event_release_recorded_point(&old_wait_point);
+  iree_hal_streaming_event_release_recorded_point(&new_wait_point);
+  iree_hal_streaming_event_release_recorded_point(&coordination_point);
   iree_hip_execution_context_release_snapshot(&snapshot);
   iree_hip_execution_context_release(context);
   return result;
@@ -982,17 +964,15 @@ hipError_t iree_hip_execution_context_synchronize(
   }
 
   iree_hip_execution_context_stream_snapshot_t snapshot = {0};
-  iree_hal_semaphore_t* event_record_semaphore = NULL;
-  uint64_t event_record_value = 0;
+  iree_hal_streaming_recorded_point_t event_record_point = {0};
   iree_slim_mutex_lock(&context->mutex);
   iree_status_t status =
       iree_hip_execution_context_snapshot_locked(context, &snapshot);
   if (iree_status_is_ok(status) &&
       context->kind == IREE_HIP_EXECUTION_CONTEXT_KIND_RESOURCE_PARTITIONED &&
-      context->event_record_timeline.pending_value > 0) {
-    event_record_semaphore = context->event_record_timeline.semaphore;
-    event_record_value = context->event_record_timeline.pending_value;
-    iree_hal_semaphore_retain(event_record_semaphore);
+      context->event_record_point.semaphore) {
+    iree_hal_streaming_event_clone_recorded_point(&context->event_record_point,
+                                                  &event_record_point);
   }
   iree_slim_mutex_unlock(&context->mutex);
 
@@ -1010,10 +990,10 @@ hipError_t iree_hip_execution_context_synchronize(
       status = iree_status_join(
           status, iree_hal_streaming_context_synchronize_event_records(
                       snapshot.common_context));
-    } else if (event_record_semaphore) {
+    } else if (event_record_point.semaphore) {
       status = iree_status_join(
           status, iree_hal_semaphore_wait(
-                      event_record_semaphore, event_record_value,
+                      event_record_point.semaphore, event_record_point.value,
                       iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
     }
   }
@@ -1022,7 +1002,7 @@ hipError_t iree_hip_execution_context_synchronize(
       iree_status_is_ok(status)
           ? hipSuccess
           : iree_hip_execution_context_consume_status(status);
-  iree_hal_semaphore_release(event_record_semaphore);
+  iree_hal_streaming_event_release_recorded_point(&event_record_point);
   iree_hip_execution_context_release_snapshot(&snapshot);
   iree_hip_execution_context_release(context);
   return result;

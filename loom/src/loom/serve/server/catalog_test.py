@@ -1345,9 +1345,8 @@ def check_dynamic_catalog(
             else:
                 raise AssertionError(kind)
 
-        # Observe the first request separately from activating the whole fixed
-        # queue inventory. Models may bind different provisioned queues, and
-        # Vulkan starts each queue's completion thread on first submission.
+        # Observe the first request separately from activating every model.
+        # Vulkan starts a queue's completion thread on first submission.
         first = next(
             item for item in declarations if item["definition"]["kind"] == "embedding"
         )
@@ -1503,8 +1502,8 @@ def check_dynamic_catalog(
                 assert retained["pending_bytes"] == retained["releasing_bytes"] == 0, (
                     retained
                 )
-        # Reloads reuse the provisioned inventory. Its completion threads and
-        # the shared application workers survive model churn with no new IDs.
+        # Reloads reuse the device queue. Its completion thread and the shared
+        # application workers survive model churn with no new IDs.
         final_threads = thread_snapshot(process)
         assert (
             final_threads["userspace"].keys() == activated_threads["userspace"].keys()

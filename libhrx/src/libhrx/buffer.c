@@ -42,6 +42,24 @@ IREE_STATIC_ASSERT_ENUM_EQ(HRX_BUFFER_INTERFACE_MAPPING_SOURCE,
                            IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE,
                            "buffer interfaces must match HAL");
 
+void hrx_buffer_initialize_from_hal(iree_hal_buffer_t* hal_buffer,
+                                    hrx_device_group_t group,
+                                    hrx_memory_type_t mem_type, size_t size,
+                                    void* device_ptr,
+                                    hrx_buffer_s* out_buffer) {
+  memset(out_buffer, 0, sizeof(*out_buffer));
+  iree_atomic_ref_count_init(&out_buffer->ref_count);
+  out_buffer->hal_buffer = hal_buffer;
+  if (hal_buffer) {
+    iree_hal_buffer_retain(hal_buffer);
+  }
+  out_buffer->group = group;
+  hrx_device_group_retain(group);
+  out_buffer->mem_type = mem_type;
+  out_buffer->size = size;
+  out_buffer->device_ptr = device_ptr;
+}
+
 iree_status_t hrx_buffer_create_from_hal(iree_hal_buffer_t* hal_buffer,
                                          hrx_device_group_t group,
                                          hrx_memory_type_t mem_type,
@@ -50,17 +68,8 @@ iree_status_t hrx_buffer_create_from_hal(iree_hal_buffer_t* hal_buffer,
   hrx_buffer_s* buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(iree_allocator_system(),
                                              sizeof(*buffer), (void**)&buffer));
-  memset(buffer, 0, sizeof(*buffer));
-  iree_atomic_ref_count_init(&buffer->ref_count);
-  buffer->hal_buffer = hal_buffer;
-  if (hal_buffer) {
-    iree_hal_buffer_retain(hal_buffer);
-  }
-  buffer->group = group;
-  hrx_device_group_retain(group);
-  buffer->mem_type = mem_type;
-  buffer->size = size;
-  buffer->device_ptr = device_ptr;
+  hrx_buffer_initialize_from_hal(hal_buffer, group, mem_type, size, device_ptr,
+                                 buffer);
   *out_buffer = buffer;
   return iree_ok_status();
 }
@@ -100,36 +109,42 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
     HRX_RETURN_AND_END_ZONE(z0, flush_status);
   }
 
-  uint64_t wait_value = stream->timepoint;
-  uint64_t signal_value = stream->timepoint + 1;
-  iree_hal_semaphore_t* sem = stream->semaphore->hal_semaphore;
-  iree_hal_semaphore_list_t wait_list = {
-      .count = (stream->timepoint > 0) ? 1 : 0,
-      .semaphores = &sem,
-      .payload_values = &wait_value,
-  };
-  iree_hal_semaphore_list_t signal_list = {
-      .count = 1,
-      .semaphores = &sem,
-      .payload_values = &signal_value,
-  };
+  hrx_stream_submission_t submission;
+  iree_status_t status = hrx_stream_submission_prepare(stream, &submission);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(iree_allocator_system(), buf);
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+  }
+  iree_hal_semaphore_list_t wait_list =
+      hrx_stream_submission_waits(&submission);
+  iree_hal_semaphore_list_t signal_list =
+      hrx_stream_submission_signals(&submission);
 
   iree_hal_pool_t* pool = NULL;
-  iree_status_t status = hrx_mem_pool_backing_retain_allocation_source(
+  bool accepted = false;
+  status = hrx_mem_pool_backing_retain_allocation_source(
       stream->queue->device, mem_type, usage, &pool);
   if (iree_status_is_ok(status)) {
     const iree_hal_pool_reservation_request_t request =
         iree_hal_make_pool_reservation_request((iree_device_size_t)size,
                                                /*min_alignment=*/0);
     status =
-        iree_hal_queue_alloca(stream->hal_queue, wait_list, signal_list, pool,
+        iree_hal_queue_alloca(submission.queue, wait_list, signal_list, pool,
                               /*request_count=*/1, &request, &buf->hal_buffer);
+  }
+  if (iree_status_is_ok(status)) {
+    accepted = true;
+    status = hrx_stream_submission_publish_and_flush(stream, &submission);
   }
   if (iree_status_is_ok(status)) {
     // The returned buffer is immediately available for mapping and native
     // address queries, which require the queued backing to be committed.
-    status = iree_hal_semaphore_wait(sem, signal_value, iree_infinite_timeout(),
-                                     /*flags=*/0);
+    status = iree_hal_semaphore_wait(
+        submission.timeline, submission.signal_value, iree_infinite_timeout(),
+        /*flags=*/0);
+    hrx_stream_observe_wait_result(stream, status);
+  } else if (!accepted) {
+    hrx_stream_submission_reject(stream, &submission);
   }
   // The device owns convenience sources until group teardown. Buffers retain
   // the group, so no additional per-buffer pool reference is needed.
@@ -145,7 +160,6 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
   hrx_device_group_retain(buf->group);
   buf->mem_type = mem_type;
   buf->size = size;
-  stream->timepoint = signal_value;
 
   *buffer = buf;
   HRX_RETURN_AND_END_ZONE(z0, hrx_ok_status());

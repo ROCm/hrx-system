@@ -90,6 +90,46 @@ hrx_cc_library(
 )
 
 hrx_cc_library(
+    name = "hrx_bridge",
+    hdrs = ["hrx_bridge.h"],
+    includes = [
+        "..",
+        "../../../include",
+    ],
+    deps = [
+        "//runtime/src/iree/base",
+    ],
+)
+
+hrx_cc_library(
+    name = "queue_pool",
+    srcs = ["queue_pool.c"],
+    hdrs = ["queue_pool.h"],
+    includes = [
+        "..",
+        "../../../include",
+    ],
+    deps = [
+        ":hrx_bridge",
+        "//libhrx/src/libhrx:hrx_static",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+    ],
+)
+
+hrx_cc_test(
+    name = "queue_pool_test",
+    srcs = ["queue_pool_test.cc"],
+    deps = [
+        ":hrx_bridge",
+        ":queue_pool",
+        "//libhrx/src/libhrx:hrx_static",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+hrx_cc_library(
     name = "common",
     srcs = [
         "context.c",
@@ -115,7 +155,6 @@ hrx_cc_library(
         "registry.c",
         "stream.c",
         "stream_host_call.c",
-        "stream_queue.c",
         "stream_value.c",
         "tls.c",
         "virtual_buffer.c",
@@ -131,7 +170,6 @@ hrx_cc_library(
         "graph_memory.h",
         "graph_recording.h",
         "graph_update.h",
-        "hrx_bridge.h",
         "init.h",
         "kernel_arguments.h",
         "kpack.h",
@@ -142,7 +180,6 @@ hrx_cc_library(
         "peer.h",
         "registry.h",
         "stream.h",
-        "stream_queue.h",
         "stream_value.h",
         "tls.h",
         "virtual_buffer.h",
@@ -160,10 +197,10 @@ hrx_cc_library(
         ":execution_resource",
         ":function_attributes",
         ":host_callback",
+        ":hrx_bridge",
+        ":queue_pool",
         "//build_tools/bazel:pthreads",
         "//libhrx/src/libhrx:hrx_static",
-        "//runtime/src/iree/async",
-        "//runtime/src/iree/async/util:proactor_pool",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base:core_headers",
         "//runtime/src/iree/base/internal",
@@ -336,6 +373,7 @@ hrx_cc_test(
     srcs = ["device_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
@@ -349,6 +387,7 @@ hrx_cc_test(
     srcs = ["event_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
         "//build_tools/bazel:pthreads",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
@@ -363,32 +402,9 @@ hrx_cc_test(
     srcs = ["stream_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/hal",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-hrx_cc_test(
-    name = "stream_queue_test",
-    srcs = ["stream_queue_test.cc"],
-    deps = [
-        ":common",
-        "//libhrx/src/libhrx:hrx_static",
-        "//runtime/src/iree/async/util:proactor_pool",
-        "//runtime/src/iree/hal",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-hrx_cc_test(
-    name = "stream_value_test",
-    srcs = ["stream_value_test.cc"],
-    deps = [
-        ":common",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
@@ -400,6 +416,7 @@ hrx_cc_test(
     srcs = ["mem_pool_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
@@ -413,6 +430,7 @@ hrx_cc_test(
     srcs = ["mem_pool_backing_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
@@ -433,6 +451,7 @@ hrx_cc_test(
     ],
     deps = [
         ":common",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
@@ -447,6 +466,7 @@ hrx_cc_test(
     srcs = ["direct_transfer_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
@@ -461,6 +481,7 @@ hrx_cc_test(
     deps = [
         ":common",
         ":host_callback",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
@@ -475,6 +496,7 @@ hrx_cc_test(
     deps = [
         ":common",
         ":host_callback",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
@@ -489,6 +511,7 @@ hrx_cc_test(
     deps = [
         ":common",
         ":host_callback",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
@@ -503,6 +526,7 @@ hrx_cc_test(
     deps = [
         ":common",
         ":host_callback",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
@@ -528,6 +552,8 @@ hrx_cc_test(
     srcs = ["graph_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
+        "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
@@ -561,6 +587,7 @@ hrx_cc_test(
     srcs = ["module_test.cc"],
     deps = [
         ":common",
+        ":hrx_bridge",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",

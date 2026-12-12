@@ -50,10 +50,15 @@ static bool iree_hal_amd_gpu_publication_run_source(
   iree_slim_mutex_lock(&publication->sources.mutex);
   publication->sources.active_ordinal = UINT32_MAX;
   const bool joining = publication->sources.joining;
+  void (*join_wake)(void*) = joining ? publication->sources.join_wake : NULL;
+  void* join_wake_data = publication->sources.join_wake_data;
   publication->sources.joining = false;
   iree_slim_mutex_unlock(&publication->sources.mutex);
   if (joining) {
     iree_notification_post(&publication->sources.joined, IREE_ALL_WAITERS);
+    if (join_wake) {
+      join_wake(join_wake_data);
+    }
   }
   return ready;
 }
@@ -188,6 +193,23 @@ bool iree_hal_amd_gpu_publication_remove_source(
   publication->sources.joining |= active;
   iree_slim_mutex_unlock(&publication->sources.mutex);
   return active;
+}
+
+bool iree_hal_amd_gpu_publication_source_is_joined(
+    iree_hal_amd_gpu_publication_t* publication, uint32_t source_ordinal) {
+  iree_slim_mutex_lock(&publication->sources.mutex);
+  const bool joined = publication->sources.active_ordinal != source_ordinal;
+  iree_slim_mutex_unlock(&publication->sources.mutex);
+  return joined;
+}
+
+void iree_hal_amd_gpu_publication_set_join_wake(
+    iree_hal_amd_gpu_publication_t* publication,
+    void (*join_wake)(void* user_data), void* user_data) {
+  iree_slim_mutex_lock(&publication->sources.mutex);
+  publication->sources.join_wake = join_wake;
+  publication->sources.join_wake_data = user_data;
+  iree_slim_mutex_unlock(&publication->sources.mutex);
 }
 
 typedef struct iree_hal_amd_gpu_publication_join_t {

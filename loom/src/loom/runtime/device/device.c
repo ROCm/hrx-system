@@ -18,11 +18,11 @@ struct loom_runtime_device_t {
   iree_string_view_t name;
   // Owned device providing memory and queue resources.
   iree_hal_device_t* handle;
-  // Exact dispatch queue borrowed from the retained execution inventory.
+  // Exact dispatch queue borrowed from the retained execution queue owner.
   iree_hal_queue_t* dispatch;
-  // Exact transfer queue borrowed from the retained execution inventory.
+  // Exact transfer queue borrowed from the retained execution queue owner.
   iree_hal_queue_t* transfer;
-  // Fixed inventory shared by independently retained model executions.
+  // Queue owner shared by independently retained model executions.
   loom_runtime_execution_queues_t* execution_queues;
   // Exact immutable source products shared by independent model instances.
   loom_runtime_jit_cache_t* jit_cache;
@@ -116,7 +116,8 @@ static iree_status_t loom_runtime_device_group_initialize(
 }
 
 static iree_status_t loom_runtime_device_initialize(
-    loom_runtime_device_t* device) {
+    loom_runtime_device_t* device,
+    const loom_runtime_device_options_t* options) {
   loom_runtime_device_group_t* group = device->owner;
   const iree_hal_queue_family_t* dispatch_family =
       loom_runtime_device_select_family(
@@ -215,7 +216,7 @@ iree_status_t loom_runtime_device_group_allocate(
   }
   for (iree_host_size_t i = 0; i < device_count && iree_status_is_ok(status);
        ++i) {
-    status = loom_runtime_device_initialize(&group->devices[i]);
+    status = loom_runtime_device_initialize(&group->devices[i], &options[i]);
     if (!iree_status_is_ok(status)) {
       status = iree_status_annotate_f(
           status, "initializing serving device %" PRIhsz " (%.*s)", i,

@@ -69,6 +69,10 @@ typedef struct iree_hal_amd_gpu_publication_t {
     bool joining;
     // Joins only the removed callback's final access, outside the mutex.
     iree_notification_t joined;
+    // Optional bounded wake after a removed callback returns.
+    void (*join_wake)(void* user_data);
+    // Borrowed owner for join_wake, live through publication deinitialization.
+    void* join_wake_data;
   } sources;
   // First-fault monitor, installed once before its control-bit publication.
   // The device joins this worker before releasing the borrowed failure state.
@@ -107,6 +111,19 @@ void iree_hal_amd_gpu_publication_set_sources(
 // Other sources can be replaced or removed while that join waits.
 bool iree_hal_amd_gpu_publication_remove_source(
     iree_hal_amd_gpu_publication_t* publication, uint32_t source_ordinal);
+
+// Returns true once a disabled source's final callback access has returned.
+// Disabled sources cannot become active again. This takes only the source
+// metadata lock; it does not join callback completion.
+bool iree_hal_amd_gpu_publication_source_is_joined(
+    iree_hal_amd_gpu_publication_t* publication, uint32_t source_ordinal);
+
+// Installs one device-owned wake for removed callback returns. The ordinary
+// callback path performs no publication work and must not wait or allocate;
+// native wake failure follows the device's existing terminal-reporting path.
+void iree_hal_amd_gpu_publication_set_join_wake(
+    iree_hal_amd_gpu_publication_t* publication,
+    void (*join_wake)(void* user_data), void* user_data);
 
 // Joins a disabled ordinal's final callback access. Called outside callbacks
 // and outside the owner's table-replacement exclusion. The ordinal cannot be

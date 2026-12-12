@@ -128,6 +128,7 @@ iree_hal_queue_family_spec_t QueueFamily(
   iree_hal_queue_family_spec_t family = {
       .name = iree_make_cstring_view("test"),
       .provisioned_queue_count = 1,
+      .maximum_queue_count = 1,
       .priority_count = 1,
       .priorities = &kNormalQueuePriority,
       .timestamp_valid_bits = timestamp_valid_bits,

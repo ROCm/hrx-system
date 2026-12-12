@@ -11,6 +11,7 @@
 
 #include "common/context.h"
 #include "common/device.h"
+#include "common/event.h"
 #include "common/graph.h"
 #include "common/host_callback.h"
 #include "common/hrx_bridge.h"
@@ -18,6 +19,9 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/queue.h"
+#include "libhrx/src/libhrx/stream.h"
+#include "libhrx/src/libhrx/timeline_semaphore.h"
 
 namespace {
 
@@ -57,21 +61,15 @@ struct GraphLaunchObservation {
   bool later_call_rejected = false;
   // True after the accepted prefix host call runs.
   bool prefix_call_ran = false;
-  // Number of accepted callbacks that finished.
-  int completed_prefix_count = 0;
   // True after the graph launch returns to its calling thread.
   bool launch_returned = false;
-  // Records whether the graph launch returned before its accepted prefix ran.
-  bool launch_returned_before_prefix = false;
 };
 
 void ObserveGraphLaunchPrefix(void* user_data) {
   auto* observation = static_cast<GraphLaunchObservation*>(user_data);
   {
     std::lock_guard<std::mutex> lock(observation->mutex);
-    observation->launch_returned_before_prefix = observation->launch_returned;
     observation->prefix_call_ran = true;
-    ++observation->completed_prefix_count;
   }
   observation->notification.notify_all();
 }
@@ -93,6 +91,8 @@ struct RejectGraphQueue {
   int rejected_execute_index = -1;
   // Number of command buffers presented to this wrapper.
   std::atomic<int> execute_count = 0;
+  // Number of barriers presented to this wrapper.
+  std::atomic<int> barrier_count = 0;
   // Number of host calls presented to this wrapper.
   std::atomic<int> host_call_count = 0;
   // Number of host calls accepted by the target queue.
@@ -115,9 +115,10 @@ iree_status_t RejectGraphQueueBarrier(
     const iree_hal_semaphore_list_t signal_semaphore_list,
     const iree_hal_queue_barriers_t* barriers,
     iree_hal_queue_barrier_flags_t flags) {
-  return iree_hal_queue_barrier(CastRejectGraphQueue(base_queue)->target,
-                                wait_semaphore_list, signal_semaphore_list,
-                                barriers, flags);
+  auto* queue = CastRejectGraphQueue(base_queue);
+  queue->barrier_count.fetch_add(1, std::memory_order_acq_rel);
+  return iree_hal_queue_barrier(queue->target, wait_semaphore_list,
+                                signal_semaphore_list, barriers, flags);
 }
 
 iree_status_t RejectGraphSubmission(RejectGraphQueue* queue) {
@@ -235,14 +236,29 @@ void InitializeRejectGraphQueue(iree_hal_queue_t* target,
 iree_hal_queue_t* ReplaceGraphExecTestQueue(iree_hal_streaming_stream_t* stream,
                                             iree_hal_queue_t* replacement) {
   iree_slim_mutex_lock(&stream->mutex);
-  iree_hal_queue_t* previous = stream->queue;
-  stream->queue = replacement;
+  hrx_queue_t queue = hrx_stream_get_queue(stream->hrx_stream);
+  iree_hal_queue_t* previous = stream->hrx_stream->hal_queue;
+  IREE_ASSERT(queue->hal_queue == previous);
+  stream->hrx_stream->hal_queue = replacement;
+  queue->hal_queue = replacement;
   iree_slim_mutex_unlock(&stream->mutex);
   return previous;
 }
 
-class GraphSubmissionTest
-    : public ::testing::TestWithParam<std::tuple<int, bool, bool, bool>> {
+uint64_t StreamPosition(iree_hal_streaming_stream_t* stream) {
+  iree_slim_mutex_lock(&stream->mutex);
+  hrx_timeline_point_t position = {};
+  IREE_EXPECT_OK(HRX_CALL(
+      hrx_stream_get_timeline_position(stream->hrx_stream, &position)));
+  iree_slim_mutex_unlock(&stream->mutex);
+  return position.value;
+}
+
+iree_hal_semaphore_t* StreamTimeline(iree_hal_streaming_stream_t* stream) {
+  return stream->hrx_stream->semaphore->hal_semaphore;
+}
+
+class GraphSubmissionTestBase : public ::testing::Test {
  protected:
   // Owns the task device and its runtime through fixture cleanup.
   hrx_device_group_t group_ = nullptr;
@@ -265,6 +281,8 @@ class GraphSubmissionTest
     memset(&device_entry_, 0, sizeof(device_entry_));
     device_entry_.hrx_device = hrx_device;
     device_entry_.hal_device = hrx_device_hal(hrx_device);
+    IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &device_entry_, iree_allocator_system()));
     device_entry_.host_callbacks = &host_callbacks_;
     iree_slim_mutex_initialize(&device_entry_.primary_context_mutex);
     iree_slim_mutex_initialize(&device_entry_.graph_memory_mutex);
@@ -278,17 +296,25 @@ class GraphSubmissionTest
     IREE_ASSERT_OK(iree_hal_streaming_context_create(
         &device_entry_, context_flags, iree_allocator_system(), &context_));
     IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-        context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
         /*priority=*/0, iree_allocator_system(), &stream_));
   }
 
   void TearDown() override {
     if (context_) {
-      IREE_EXPECT_OK(iree_hal_streaming_context_synchronize(context_));
+      iree_status_t status = iree_hal_streaming_context_synchronize(context_);
+      if (expect_context_failure_) {
+        IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, status);
+      } else {
+        IREE_EXPECT_OK(status);
+      }
     }
-    iree_hal_streaming_host_callback_queue_stop(&host_callbacks_);
     iree_hal_streaming_stream_release(stream_);
     iree_hal_streaming_context_release(context_);
+    // A failed timeline is not a retirement proof. Keep the callback service
+    // live until context release drains and destroys every accepted queue.
+    iree_hal_streaming_host_callback_queue_stop(&host_callbacks_);
+    iree_hal_streaming_queue_pool_release(device_entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_entry_.block_pool);
     iree_slim_mutex_deinitialize(&device_entry_.graph_memory_mutex);
     iree_slim_mutex_deinitialize(&device_entry_.primary_context_mutex);
@@ -305,16 +331,142 @@ class GraphSubmissionTest
   iree_hal_streaming_context_t* context_ = nullptr;
   // Stream every launch submits on.
   iree_hal_streaming_stream_t* stream_ = nullptr;
-  // Rejected suffix marker. Lives through fixture teardown so accepted
-  // callbacks cannot outlive it if an earlier assertion fails.
+  // True after the test terminally fails the fixture stream.
+  bool expect_context_failure_ = false;
+  // Rejected suffix marker, fixture-owned through teardown.
   std::atomic<bool> stream_marker_ran_{false};
+  // Accepted host calls can remain queue-owned until context teardown after a
+  // terminal failure, so their observation storage must live just as long.
+  GraphLaunchObservation launch_observation_;
 };
 
+class GraphSubmissionTest
+    : public GraphSubmissionTestBase,
+      public ::testing::WithParamInterface<std::tuple<int, bool, bool, bool>> {
+};
+
+TEST_F(GraphSubmissionTestBase,
+       RejectedFirstBlockPreservesStreamAndExecutable) {
+  iree_hal_streaming_graph_t* graph = nullptr;
+  iree_hal_streaming_graph_exec_t* exec = nullptr;
+  RejectGraphQueue fault_queue = {};
+  iree_hal_queue_t* original_queue = nullptr;
+  bool wrapper_installed = false;
+  ScopeExit release_handles([&] {
+    if (wrapper_installed) {
+      iree_hal_queue_t* installed_queue =
+          ReplaceGraphExecTestQueue(stream_, original_queue);
+      iree_hal_queue_release(installed_queue);
+    }
+    iree_hal_streaming_graph_exec_release(exec);
+    iree_hal_streaming_graph_release(graph);
+  });
+
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &graph));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
+      graph, nullptr, 0, &SetFlag, &stream_marker_ran_, nullptr));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
+      graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &exec));
+
+  original_queue = stream_->hrx_stream->hal_queue;
+  InitializeRejectGraphQueue(original_queue, &launch_observation_,
+                             &fault_queue);
+  EXPECT_EQ(original_queue,
+            ReplaceGraphExecTestQueue(stream_, &fault_queue.base));
+  wrapper_installed = true;
+  fault_queue.rejected_call_index = 0;
+
+  const uint64_t initial_pending_value = StreamPosition(stream_);
+  iree_hal_streaming_graph_exec_launch_result_t launch_result;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      iree_hal_streaming_graph_exec_launch(exec, stream_, &launch_result));
+  EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR, launch_result);
+  EXPECT_EQ(StreamPosition(stream_), initial_pending_value);
+  EXPECT_EQ(
+      fault_queue.accepted_host_call_count.load(std::memory_order_acquire), 0);
+
+  IREE_ASSERT_OK(
+      iree_hal_streaming_graph_exec_launch(exec, stream_, &launch_result));
+  EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS, launch_result);
+  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
+  EXPECT_TRUE(stream_marker_ran_.load(std::memory_order_acquire));
+}
+
+TEST_F(GraphSubmissionTestBase,
+       AcceptedEventRecordMakesRejectedSuffixTerminal) {
+  iree_hal_streaming_graph_t* graph = nullptr;
+  iree_hal_streaming_graph_exec_t* exec = nullptr;
+  iree_hal_streaming_event_t* event = nullptr;
+  iree_hal_streaming_event_t* replacement = nullptr;
+  RejectGraphQueue fault_queue = {};
+  iree_hal_queue_t* original_queue = nullptr;
+  bool wrapper_installed = false;
+  ScopeExit release_handles([&] {
+    if (wrapper_installed) {
+      iree_hal_queue_t* installed_queue =
+          ReplaceGraphExecTestQueue(stream_, original_queue);
+      iree_hal_queue_release(installed_queue);
+    }
+    iree_hal_streaming_graph_exec_release(exec);
+    iree_hal_streaming_graph_release(graph);
+    iree_hal_streaming_event_release(replacement);
+    iree_hal_streaming_event_release(event);
+  });
+
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
+      iree_allocator_system(), &event));
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
+      iree_allocator_system(), &replacement));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &graph));
+  iree_hal_streaming_graph_node_t* record_node = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_event_node(
+      graph, nullptr, 0, IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EVENT_RECORD, event,
+      &record_node));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
+      graph, &record_node, 1, &SetFlag, &stream_marker_ran_, nullptr));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
+      graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &exec));
+
+  original_queue = stream_->hrx_stream->hal_queue;
+  InitializeRejectGraphQueue(original_queue, &launch_observation_,
+                             &fault_queue);
+  EXPECT_EQ(original_queue,
+            ReplaceGraphExecTestQueue(stream_, &fault_queue.base));
+  wrapper_installed = true;
+  fault_queue.rejected_call_index = 0;
+
+  const uint64_t initial_pending_value = StreamPosition(stream_);
+  iree_hal_streaming_graph_exec_launch_result_t launch_result;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      iree_hal_streaming_graph_exec_launch(exec, stream_, &launch_result));
+  EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR, launch_result);
+  EXPECT_EQ(fault_queue.barrier_count.load(std::memory_order_acquire), 1);
+  EXPECT_EQ(
+      fault_queue.accepted_host_call_count.load(std::memory_order_acquire), 0);
+  EXPECT_EQ(StreamPosition(stream_), initial_pending_value + 1);
+  expect_context_failure_ = true;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      iree_hal_streaming_graph_exec_set_event_node_event(
+          exec, record_node, IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EVENT_RECORD,
+          replacement));
+  EXPECT_FALSE(stream_marker_ran_.load(std::memory_order_acquire));
+}
+
 // A rejection inside or after a child must not let accepted blocks outlive
-// graph-exec state. The rejected final block cannot signal the reserved stream
-// value, so the launch drains the accepted prefix with pending_value unchanged.
+// graph-exec state. The rejected final block cannot signal the reserved point,
+// so the accepted prefix makes both the stream and executable terminal without
+// claiming that the prefix has retired.
 TEST_P(GraphSubmissionTest,
-       RejectedSuffixDrainsAcceptedChildrenAndPreservesStreamTail) {
+       RejectedSuffixFailsWithoutDrainingAcceptedChildren) {
   const int child_prefix_count = std::get<0>(GetParam());
   const bool reject_parent_suffix = std::get<1>(GetParam());
   const bool parallel_prefix = std::get<2>(GetParam());
@@ -325,13 +477,19 @@ TEST_P(GraphSubmissionTest,
   iree_hal_streaming_graph_exec_t* exec = nullptr;
   iree_hal_semaphore_t* gate = nullptr;
   iree_hal_streaming_buffer_t* storage = nullptr;
-  GraphLaunchObservation launch_observation;
   RejectGraphQueue fault_queue = {};
   iree_hal_queue_t* original_queue = nullptr;
   bool wrapper_installed = false;
   ScopeExit release_handles([&] {
+    if (gate) {
+      uint64_t gate_value = 0;
+      IREE_EXPECT_OK(iree_hal_semaphore_query(gate, &gate_value));
+      if (!gate_value) {
+        IREE_EXPECT_OK(
+            iree_hal_semaphore_signal(gate, 1, /*frontier=*/nullptr));
+      }
+    }
     if (wrapper_installed) {
-      iree_hal_queue_retain(original_queue);
       iree_hal_queue_t* installed_queue =
           ReplaceGraphExecTestQueue(stream_, original_queue);
       iree_hal_queue_release(installed_queue);
@@ -366,12 +524,12 @@ TEST_P(GraphSubmissionTest,
   iree_hal_streaming_graph_node_t* first_node = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
       child_graph, /*dependencies=*/nullptr, /*dependency_count=*/0,
-      &ObserveGraphLaunchPrefix, &launch_observation, &first_node));
+      &ObserveGraphLaunchPrefix, &launch_observation_, &first_node));
   for (int i = 1; i < child_prefix_count; ++i) {
     IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
         child_graph, parallel_prefix ? nullptr : &first_node,
-        parallel_prefix ? 0 : 1, &ObserveGraphLaunchPrefix, &launch_observation,
-        &first_node));
+        parallel_prefix ? 0 : 1, &ObserveGraphLaunchPrefix,
+        &launch_observation_, &first_node));
   }
   if (!reject_parent_suffix) {
     IREE_ASSERT_OK(append_rejected_suffix(child_graph, first_node));
@@ -382,10 +540,10 @@ TEST_P(GraphSubmissionTest,
       &parent_graph));
   iree_hal_streaming_graph_node_t* parent_prefix = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
-      parent_graph, nullptr, 0, &ObserveGraphLaunchPrefix, &launch_observation,
+      parent_graph, nullptr, 0, &ObserveGraphLaunchPrefix, &launch_observation_,
       &parent_prefix));
   // A real recorded transfer separates the parent's frontend operation from
-  // the child. Its output and completion must survive a later rejected block.
+  // the child, so the accepted prefix spans both queue execution forms.
   iree_hal_streaming_graph_node_t* recorded_prefix = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
       parent_graph, &parent_prefix, 1, storage->device_ptr, 17,
@@ -400,21 +558,18 @@ TEST_P(GraphSubmissionTest,
   IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
       parent_graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &exec));
 
-  original_queue = stream_->queue;
-  InitializeRejectGraphQueue(original_queue, &launch_observation, &fault_queue);
+  original_queue = stream_->hrx_stream->hal_queue;
+  InitializeRejectGraphQueue(original_queue, &launch_observation_,
+                             &fault_queue);
   EXPECT_EQ(original_queue,
             ReplaceGraphExecTestQueue(stream_, &fault_queue.base));
-  // Transfer the stream's old queue reference to the wrapper target.
-  iree_hal_queue_release(original_queue);
   wrapper_installed = true;
   fault_queue.rejected_call_index = reject_recorded_block ? -1 : accepted_count;
   fault_queue.rejected_execute_index = reject_recorded_block ? 1 : -1;
   fault_queue.first_call_gate = gate;
   fault_queue.first_call_gate_value = 1;
 
-  iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t initial_pending_value = stream_->pending_value;
-  iree_slim_mutex_unlock(&stream_->mutex);
+  const uint64_t initial_pending_value = StreamPosition(stream_);
 
   std::atomic<iree_status_code_t> launch_status_code = IREE_STATUS_UNKNOWN;
   std::thread launch_thread([&] {
@@ -427,80 +582,60 @@ TEST_P(GraphSubmissionTest,
                              std::memory_order_release);
     iree_status_ignore(status);
     {
-      std::lock_guard<std::mutex> lock(launch_observation.mutex);
-      launch_observation.launch_returned = true;
+      std::lock_guard<std::mutex> lock(launch_observation_.mutex);
+      launch_observation_.launch_returned = true;
     }
-    launch_observation.notification.notify_all();
+    launch_observation_.notification.notify_all();
   });
 
-  bool observed_later_rejection = false;
   {
-    std::unique_lock<std::mutex> lock(launch_observation.mutex);
-    launch_observation.notification.wait(lock, [&] {
-      return launch_observation.later_call_rejected ||
-             launch_observation.launch_returned;
+    std::unique_lock<std::mutex> lock(launch_observation_.mutex);
+    launch_observation_.notification.wait(lock, [&] {
+      return launch_observation_.later_call_rejected &&
+             launch_observation_.launch_returned;
     });
-    observed_later_rejection = launch_observation.later_call_rejected;
+    EXPECT_FALSE(launch_observation_.prefix_call_ran);
   }
-  if (!observed_later_rejection) {
-    IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, /*frontier=*/nullptr));
-    launch_thread.join();
-    if (fault_queue.accepted_host_call_count.load(std::memory_order_acquire) >
-        0) {
-      std::unique_lock<std::mutex> lock(launch_observation.mutex);
-      launch_observation.notification.wait(
-          lock, [&] { return launch_observation.prefix_call_ran; });
-    }
-    FAIL() << "recursive launch did not reach the injected later rejection";
-    return;
-  }
-  EXPECT_EQ(accepted_count, fault_queue.accepted_host_call_count.load(
-                                std::memory_order_acquire));
-
-  IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, /*frontier=*/nullptr));
   launch_thread.join();
   EXPECT_EQ(IREE_STATUS_ABORTED,
             launch_status_code.load(std::memory_order_acquire));
-  {
-    std::unique_lock<std::mutex> lock(launch_observation.mutex);
-    launch_observation.notification.wait(lock, [&] {
-      return launch_observation.completed_prefix_count == accepted_count;
-    });
-    EXPECT_FALSE(launch_observation.launch_returned_before_prefix)
-        << "launch returned before its accepted prefix completed";
-  }
-  EXPECT_FALSE(stream_marker_ran_.load(std::memory_order_acquire));
-  EXPECT_EQ(17u, *static_cast<uint32_t*>(storage->host_ptr));
+  EXPECT_EQ(accepted_count, fault_queue.accepted_host_call_count.load(
+                                std::memory_order_acquire));
+  EXPECT_EQ(reject_recorded_block ? 2 : 1,
+            fault_queue.execute_count.load(std::memory_order_acquire));
 
-  iree_slim_mutex_lock(&stream_->mutex);
-  const uint64_t final_pending_value = stream_->pending_value;
-  iree_slim_mutex_unlock(&stream_->mutex);
-  EXPECT_EQ(initial_pending_value, final_pending_value)
-      << "a rejected final block installed an unreachable reserved tail";
-  if (final_pending_value > initial_pending_value) {
-    // Keep perturbation failures bounded: a phantom point has no queue signal.
-    uint64_t timeline_value = 0;
-    IREE_EXPECT_OK(
-        iree_hal_semaphore_query(stream_->timeline_semaphore, &timeline_value));
-    if (timeline_value < final_pending_value) {
-      IREE_EXPECT_OK(iree_hal_semaphore_signal(stream_->timeline_semaphore,
-                                               final_pending_value,
-                                               /*frontier=*/nullptr));
-    }
-  }
+  const uint64_t final_pending_value = StreamPosition(stream_);
+  EXPECT_EQ(final_pending_value, initial_pending_value + 1);
+  expect_context_failure_ = true;
+  uint64_t timeline_value = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      iree_hal_semaphore_query(StreamTimeline(stream_), &timeline_value));
 
-  // The rejected suffix did not run. A retry must advance past the accepted
-  // child's internal point without leaving any wait on the rejected tail.
-  iree_hal_streaming_graph_exec_launch_result_t retry_result;
-  IREE_ASSERT_OK(
+  const int host_call_count =
+      fault_queue.host_call_count.load(std::memory_order_acquire);
+  const int execute_count =
+      fault_queue.execute_count.load(std::memory_order_acquire);
+  iree_hal_streaming_graph_exec_launch_result_t retry_result =
+      IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
       iree_hal_streaming_graph_exec_launch(exec, stream_, &retry_result));
-  EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS, retry_result);
-  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
-  if (reject_recorded_block) {
-    EXPECT_EQ(34u, *static_cast<uint32_t*>(storage->host_ptr));
-  } else {
-    EXPECT_TRUE(stream_marker_ran_.load(std::memory_order_acquire));
-  }
+  EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR, retry_result);
+  EXPECT_EQ(fault_queue.host_call_count.load(std::memory_order_acquire),
+            host_call_count);
+  EXPECT_EQ(fault_queue.execute_count.load(std::memory_order_acquire),
+            execute_count);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        HRX_CALL(hrx_stream_barrier(stream_->hrx_stream,
+                                                    /*dependency=*/nullptr)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED,
+      iree_hal_streaming_graph_exec_set_node_enabled(exec, parent_prefix,
+                                                     /*enabled=*/false));
+
+  IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 1, /*frontier=*/nullptr));
+  EXPECT_FALSE(stream_marker_ran_.load(std::memory_order_acquire));
 
   iree_hal_streaming_graph_exec_release(exec);
   exec = nullptr;

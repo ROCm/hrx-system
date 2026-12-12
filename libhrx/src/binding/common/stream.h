@@ -8,6 +8,8 @@
 #define IREE_EXPERIMENTAL_STREAMING_STREAM_H_
 
 #include "common/completion.h"
+#include "common/queue_pool.h"
+#include "hrx_runtime.h"
 #include "iree/base/threading/mutex.h"
 #include "iree/hal/api.h"
 
@@ -21,10 +23,7 @@ typedef struct iree_hal_streaming_event_t iree_hal_streaming_event_t;
 typedef struct iree_hal_streaming_graph_t iree_hal_streaming_graph_t;
 typedef struct iree_hal_streaming_graph_node_t iree_hal_streaming_graph_node_t;
 typedef struct iree_hal_streaming_symbol_t iree_hal_streaming_symbol_t;
-typedef struct iree_hal_streaming_value_flush_timer_t
-    iree_hal_streaming_value_flush_timer_t;
-typedef struct iree_hal_streaming_value_wait_lane_t
-    iree_hal_streaming_value_wait_lane_t;
+struct ihipExecutionCtx_t;
 
 typedef enum iree_hal_streaming_stream_flag_bits_e {
   IREE_HAL_STREAMING_STREAM_FLAG_NONE = 0ull,
@@ -66,6 +65,8 @@ typedef struct iree_hal_streaming_memory_reuse_dependency_t {
   unsigned long long source_stream_id;
   // Source timeline value the event is known to follow.
   uint64_t source_timeline_value;
+  // Admission transactions that reserved this entry but have not finalized.
+  iree_host_size_t pending_reservation_count;
 } iree_hal_streaming_memory_reuse_dependency_t;
 
 // Stream for asynchronous execution.
@@ -89,34 +90,19 @@ typedef struct iree_hal_streaming_stream_t {
   // Stable process-wide stream identifier used by timeline dependencies.
   unsigned long long stream_id;
 
-  // Command buffer for batching operations.
-  iree_hal_command_buffer_t* command_buffer;
-  // Outstanding bounded flush for a write-only value-operation batch, or NULL.
-  // Protected by |mutex|. The timer owns a stream reference until its callback
-  // clears this field, so stream destruction cannot race the callback.
-  iree_hal_streaming_value_flush_timer_t* value_flush_timer;
-  // Number of kernel launches recorded in |command_buffer|.
-  uint32_t pending_launch_count;
-  // Accepted native work requiring a queue flush before observation. Each
-  // dispatch carries its own system release. Protected by |mutex|.
-  bool pending_native_flush;
+  // True while this object is published as a live explicit HIP stream handle.
+  bool is_public_handle_attached;
+  // Execution-context membership owning one reference, or NULL.
+  struct ihipExecutionCtx_t* execution_context;
+  // Next stream in the execution context's intrusive membership list.
+  iree_hal_streaming_stream_t* next_execution_context_stream;
 
-  // Semaphore chain for synchronization.
-  iree_hal_semaphore_t* timeline_semaphore;
-  uint64_t pending_value;    // Last value a submission has been accepted for.
-  uint64_t completed_value;  // Last value we've verified as completed
-
-  // Exact hardware queue retained while the stream remains attached to its
-  // context.
-  iree_hal_queue_t* queue;
-
-  // Lazily acquired cooperative realization of |queue| retaining its exact
-  // family, priority, and execution-resource set. NULL until first use.
-  iree_hal_queue_t* cooperative_queue;
-
-  // Context-owned exclusive queue while native waits or their dependent work
-  // remain in flight. Access and completion detachment hold |mutex|.
-  iree_hal_streaming_value_wait_lane_t* value_wait_lane;
+  // Canonical HRX owner of queue ordering, recording, and completion.
+  hrx_stream_t hrx_stream;
+  // Stable exact-queue assignment retained through final HRX stream release.
+  iree_hal_streaming_queue_lease_t queue_lease;
+  // Lazily selected cooperative queue class from the same bounded pool.
+  iree_hal_streaming_queue_lease_t cooperative_queue_lease;
 
   // Event dependencies that establish safe cross-stream allocation reuse.
   iree_hal_streaming_memory_reuse_dependency_t* memory_reuse_dependencies;
@@ -125,55 +111,33 @@ typedef struct iree_hal_streaming_stream_t {
   // Allocated entry capacity of |memory_reuse_dependencies|.
   iree_host_size_t memory_reuse_dependency_capacity;
 
-  // Stream capture state.
+  // Current capture lifecycle state.
   iree_hal_streaming_capture_status_t capture_status;
+  // Capture visibility policy selected when the session began.
   iree_hal_streaming_capture_mode_t capture_mode;
+  // Graph receiving captured operations, or NULL outside capture.
   iree_hal_streaming_graph_t* capture_graph;
   // True when |capture_graph| is retained by this stream and must be released.
   bool capture_graph_owned;
   // True when this stream began the capture and is allowed to end it.
   bool capture_origin;
+  // Context-unique identifier of the current capture session.
   unsigned long long capture_id;
   // Host thread that began this capture sequence.
   uintptr_t capture_owner_thread_id;
+  // Owned array containing the current captured dependency frontier.
   iree_hal_streaming_graph_node_t** capture_dependencies;
+  // Number of valid entries in |capture_dependencies|.
   iree_host_size_t capture_dependency_count;
+  // Allocated entry capacity of |capture_dependencies|.
   iree_host_size_t capture_dependency_capacity;
 
-  // Synchronization.
+  // Serializes mutable stream, capture, and context-association state.
   iree_slim_mutex_t mutex;
 
-  // Host allocator.
+  // Host allocator owning this stream and its variable-sized arrays.
   iree_allocator_t host_allocator;
 } iree_hal_streaming_stream_t;
-
-// Reserves the next value on |stream|'s timeline for one submission. Callers
-// must hold |stream->mutex| and publish |*out_signal_value| to
-// |stream->pending_value| only once the submission is accepted, so a rejected
-// submission leaves the timeline where it was and hands the value out again.
-//
-// A value must name exactly one submission, and nothing catches a violation:
-// queues publish their completions with a duplicate-tolerant advance, so the
-// second submission's signal is a silent no-op and the timeline reaches the
-// value when the first submission completes. Every reader treats the timeline
-// reaching a value as "the submission that signals it has completed", so all of
-// them report completion while the second submission is still running.
-//
-// |*out_wait_value| is the value the submission must wait on to stay behind the
-// work in front of it, or 0 when the stream has never submitted, in which case
-// callers drop the wait rather than waiting on value zero.
-static inline iree_status_t iree_hal_streaming_stream_reserve_next_value_locked(
-    iree_hal_streaming_stream_t* stream, uint64_t* out_wait_value,
-    uint64_t* out_signal_value) {
-  const uint64_t wait_value = stream->pending_value;
-  if (IREE_UNLIKELY(wait_value >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "stream timeline value overflow");
-  }
-  *out_wait_value = wait_value;
-  *out_signal_value = wait_value + 1;
-  return iree_ok_status();
-}
 
 // Updates capture status while keeping the owning context's capture-stream
 // count in sync. Callers serialize access to the stream capture fields.
@@ -181,28 +145,18 @@ void iree_hal_streaming_stream_set_capture_status(
     iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_capture_status_t new_status);
 
-// Creates a stream that submits through the exact hardware |queue|. The stream
-// retains the queue until it is detached from |context|.
+// Creates a stream on one stable exact queue selected by the context placement
+// pool. NULL params request the primary queue's ordinary class.
 // Synchronization: none (creates new stream).
 iree_status_t iree_hal_streaming_stream_create(
-    iree_hal_streaming_context_t* context, iree_hal_queue_t* queue,
+    iree_hal_streaming_context_t* context,
+    const hrx_queue_params_t* queue_params,
     iree_hal_streaming_stream_flags_t flags, int priority,
     iree_allocator_t host_allocator, iree_hal_streaming_stream_t** out_stream);
 
 // Synchronization: none (reference counting).
 void iree_hal_streaming_stream_retain(iree_hal_streaming_stream_t* stream);
 void iree_hal_streaming_stream_release(iree_hal_streaming_stream_t* stream);
-
-// Begins command buffer recording and orders the next operation after any
-// preceding recorded dispatch. Synchronization: holds the stream mutex.
-iree_status_t iree_hal_streaming_stream_begin(
-    iree_hal_streaming_stream_t* stream);
-
-// Ensures a stream command buffer is recording and orders the next operation
-// after any preceding recorded dispatch. Call once before appending each
-// operation while holding stream->mutex.
-iree_status_t iree_hal_streaming_stream_begin_locked(
-    iree_hal_streaming_stream_t* stream);
 
 // Submits pending commands and publishes native writes to the system before
 // the resulting stream timeline point completes.
@@ -290,7 +244,7 @@ typedef struct iree_hal_streaming_kernel_launch_t {
 // Synchronization: caller must hold |stream->mutex|.
 IREE_MUST_USE_RESULT iree_status_t
 iree_hal_streaming_stream_select_cooperative_queue_locked(
-    iree_hal_streaming_stream_t* stream, iree_hal_queue_t** out_queue);
+    iree_hal_streaming_stream_t* stream, hrx_queue_t* out_queue);
 
 // Submits pending commands and publishes native writes to the system before
 // the resulting stream timeline point completes.
@@ -328,11 +282,20 @@ iree_status_t iree_hal_streaming_stream_wait_semaphores(
     iree_hal_streaming_stream_t* stream,
     iree_hal_semaphore_list_t wait_semaphores);
 
+// Orders |stream| after context coordination points without acquiring another
+// independent lane. Every point must have been accepted on the context's
+// isolated coordination stream; arbitrary external points require
+// iree_hal_streaming_stream_wait_semaphores instead.
+iree_status_t iree_hal_streaming_stream_wait_coordination_points(
+    iree_hal_streaming_stream_t* stream,
+    iree_hal_semaphore_list_t wait_semaphores);
+
 // Enqueues a HAL host call at the current stream timeline point.
 // Synchronization: flushes pending stream commands before enqueueing.
 iree_status_t iree_hal_streaming_queue_host_call(
     iree_hal_streaming_stream_t* stream, iree_hal_host_call_t call,
-    const uint64_t args[4], iree_hal_host_call_flags_t flags);
+    const uint64_t args[4], iree_hal_host_call_flags_t flags,
+    uint64_t* out_stream_value);
 
 // Launches a host function on the stream.
 // The function will be called with user_data when the stream reaches this

@@ -106,7 +106,8 @@ TEST_F(DeviceConfigurationOptionsTest,
        NamedConfigurationLoadsAndAcceptsWaitOverride) {
   const std::string json = R"({
     "wait_mode":"blocking",
-    "devices":{"primary":{"uri":"task"},"secondary":{"uri":"task"}},
+    "devices":{"primary":{"uri":"task"},
+               "secondary":{"uri":"task"}},
     "pools":{"shared":{"devices":["primary","secondary"],
                          "pool_backing":"fixed"}}
   })";

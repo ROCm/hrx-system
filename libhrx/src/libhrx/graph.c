@@ -156,6 +156,8 @@ hrx_status_t hrx_graph_create(hrx_device_t device, uint32_t flags,
   graph->additional_edges = NULL;
   graph->additional_edge_count = 0;
   graph->required_queue_features = IREE_HAL_QUEUE_FEATURE_FLAG_NONE;
+  graph->has_atomic_batches = false;
+  graph->requires_independent_lane = false;
   graph->flags = flags;
 
   iree_status_t status = iree_hal_resource_set_allocate(
@@ -172,6 +174,22 @@ hrx_status_t hrx_graph_create(hrx_device_t device, uint32_t flags,
 static void hrx_graph_destroy(hrx_graph_s* graph) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
+  if (graph->has_atomic_batches) {
+    for (hrx_graph_node_block_t* block = graph->node_blocks; block;
+         block = block->next) {
+      for (iree_host_size_t i = 0; i < block->count; ++i) {
+        const hrx_graph_node_s* node = block->nodes[i];
+        if (node->type != HRX_GRAPH_NODE_TYPE_INTERNAL_ATOMIC_BATCH) {
+          continue;
+        }
+        const hrx_command_atomic_batch_semantic_t* batch =
+            (const void*)node->payload;
+        for (iree_host_size_t j = 0; j < batch->operation_count; ++j) {
+          hrx_buffer_release(batch->operations[j].target);
+        }
+      }
+    }
+  }
   iree_hal_resource_set_free(graph->node_resource_set);
   iree_arena_deinitialize(&graph->arena);
   hrx_device_release(graph->device);
@@ -574,6 +592,78 @@ hrx_status_t hrx_graph_add_host_call_node(
   iree_status_t status = hrx_graph_add_node_internal(graph, node);
   if (iree_status_is_ok(status) && out_node) {
     *out_node = node;
+  }
+  IREE_TRACE_ZONE_END(z0);
+  return hrx_status_from_iree(status);
+}
+
+hrx_status_t hrx_graph_add_atomic_batch_node(
+    hrx_graph_t graph, const hrx_graph_node_t* deps, size_t dep_count,
+    const hrx_graph_atomic_batch_node_attrs_t* attrs,
+    hrx_graph_node_t* out_node) {
+  if (!graph || !attrs || !attrs->operation_count || !attrs->operations) {
+    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                           "graph atomic batch is empty or invalid");
+  }
+  IREE_TRACE_ZONE_BEGIN(z0);
+
+  bool requires_independent_lane = false;
+  iree_status_t status = iree_ok_status();
+  for (size_t i = 0; i < attrs->operation_count && iree_status_is_ok(status);
+       ++i) {
+    const hrx_atomic_operation_t* operation = &attrs->operations[i];
+    status = hrx_atomic_operation_validate(operation);
+    if (iree_status_is_ok(status) &&
+        operation->target->group != graph->device->group) {
+      status = iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "graph atomic target belongs to another device group");
+    }
+    if (iree_status_is_ok(status)) {
+      requires_independent_lane |= operation->kind == HRX_ATOMIC_OPERATION_WAIT;
+    }
+  }
+
+  iree_host_size_t operations_size = 0;
+  if (iree_status_is_ok(status) &&
+      !iree_host_size_checked_mul(attrs->operation_count,
+                                  sizeof(*attrs->operations),
+                                  &operations_size)) {
+    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "graph atomic batch exceeds addressable storage");
+  }
+
+  hrx_graph_node_s* node = NULL;
+  uint8_t* extra_data = NULL;
+  if (iree_status_is_ok(status)) {
+    status = hrx_graph_allocate_node(
+        graph->arena_allocator, sizeof(hrx_command_atomic_batch_semantic_t),
+        deps, dep_count, operations_size, &node, &extra_data);
+  }
+  if (iree_status_is_ok(status)) {
+    node->type = HRX_GRAPH_NODE_TYPE_INTERNAL_ATOMIC_BATCH;
+    hrx_command_atomic_batch_semantic_t* batch = (void*)node->payload;
+    *batch = (hrx_command_atomic_batch_semantic_t){
+        .command.kind = HRX_COMMAND_ATOMIC_BATCH,
+        .operation_count = attrs->operation_count,
+        .operations = (hrx_atomic_operation_t*)extra_data,
+    };
+    memcpy(extra_data, attrs->operations, operations_size);
+  }
+  if (iree_status_is_ok(status)) {
+    status = hrx_graph_add_node_internal(graph, node);
+  }
+  if (iree_status_is_ok(status)) {
+    const hrx_command_atomic_batch_semantic_t* batch =
+        (const void*)node->payload;
+    for (iree_host_size_t i = 0; i < batch->operation_count; ++i) {
+      hrx_buffer_retain(batch->operations[i].target);
+    }
+    graph->has_atomic_batches = true;
+    graph->requires_independent_lane |= requires_independent_lane;
+    if (out_node) {
+      *out_node = node;
+    }
   }
   IREE_TRACE_ZONE_END(z0);
   return hrx_status_from_iree(status);

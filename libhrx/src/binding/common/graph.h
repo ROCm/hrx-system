@@ -281,8 +281,8 @@ typedef struct iree_hal_streaming_graph_mem_free_node_attrs_t {
 } iree_hal_streaming_graph_mem_free_node_attrs_t;
 
 typedef struct iree_hal_streaming_graph_batch_mem_op_node_attrs_t {
-  // Resolved operations and their atomic ordering policy.
-  hrx_command_atomic_batch_t command;
+  // Queue-independent operations resolved when this graph is instantiated.
+  hrx_command_atomic_batch_semantic_t command;
   // Opaque HIP batch memory operation node parameter bytes.
   void* params;
   // Number of parameter bytes currently valid at |params|.
@@ -295,10 +295,8 @@ typedef struct iree_hal_streaming_graph_batch_mem_op_node_attrs_t {
   iree_host_size_t param_array_size;
   // Number of operation array bytes reserved at |param_array|.
   iree_host_size_t param_array_capacity;
-  // Number of entries reserved in command.operations and |owners|.
+  // Number of entries reserved in |command.operations|.
   iree_host_size_t operation_capacity;
-  // HRX allocation retained for each corresponding operation target.
-  hrx_buffer_t* owners;
 } iree_hal_streaming_graph_batch_mem_op_node_attrs_t;
 
 // Incoming dependency added after the destination node was constructed.
@@ -683,14 +681,14 @@ iree_status_t iree_hal_streaming_graph_add_batch_mem_op_node(
     iree_host_size_t dependency_count, const void* params,
     iree_host_size_t params_size, const void* param_array,
     iree_host_size_t param_array_size, const hrx_atomic_operation_t* operations,
-    const hrx_buffer_t* owners, iree_host_size_t operation_count,
+    iree_host_size_t operation_count,
     iree_hal_streaming_graph_node_t** out_node);
 
 iree_status_t iree_hal_streaming_graph_set_batch_mem_op_node_params(
     iree_hal_streaming_graph_node_t* node, const void* params,
     iree_host_size_t params_size, const void* param_array,
     iree_host_size_t param_array_size, const hrx_atomic_operation_t* operations,
-    const hrx_buffer_t* owners, iree_host_size_t operation_count);
+    iree_host_size_t operation_count);
 
 // Removes an ordinary operation and its helpers. Allocation and free nodes
 // remain with the template until its final owner releases it.

@@ -17,7 +17,7 @@ IREE_FLAG(int32_t, workers, 8,
 IREE_FLAG(string, devices, "",
           "Machine JSON with named devices and explicit storage pools. "
           "Mutually exclusive "
-          "with --device and single-device memory/idle options.");
+          "with --device and single-device queue/memory/idle options.");
 IREE_FLAG(string, wait_mode, "",
           "Device completion policy for all devices: active favors latency; "
           "blocking disables optional polling. Requests remain asynchronous. "

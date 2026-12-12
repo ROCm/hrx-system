@@ -38,6 +38,13 @@ void hrx_device_deinitialize_queues(hrx_device_t device);
 iree_status_t hrx_queue_validate_roles(hrx_queue_t queue,
                                        hrx_queue_role_flags_t required_roles);
 
+// Validates that |queue| can execute a transition on |stream| without changing
+// its immutable device, family, placement, priority, feature, or
+// execution-resource contract. The queue may be the primary or an alternate;
+// both handles must be non-NULL.
+iree_status_t hrx_queue_validate_stream_compatible(hrx_stream_t stream,
+                                                   hrx_queue_t queue);
+
 // Validates exact queue features before accepting an operation that requires
 // them. The caller has already established that the queue is non-NULL.
 static inline iree_status_t hrx_queue_validate_features(

@@ -48,7 +48,7 @@ TEST_F(GpuNativeTest, TrimReleasesUnusedCaptureCache) {
   const size_t after = allocator_.live_count.load();
   // Each queue releases its preallocated capture backing; multiple captures
   // may share one slab. Repeating trim must not retain another idle batch.
-  EXPECT_LE(after, before - options_.queue_count);
+  EXPECT_LE(after, before - queues_.size());
   IREE_ASSERT_OK(iree_hal_device_trim(device_));
   EXPECT_EQ(allocator_.live_count.load(), after);
   iree_hal_semaphore_t* done = nullptr;
@@ -907,6 +907,7 @@ TEST_F(GpuNativeTest, FinalReleaseJoinsCompletedWorkAndCleanup) {
   IREE_ASSERT_OK(
       iree_hal_semaphore_wait(done, value, iree_infinite_timeout(), 0));
   iree_hal_semaphore_release(done);
+  ReleaseAcquiredQueues();
   iree_hal_device_release(device_);
   device_ = nullptr;
   iree_hal_device_group_release(group_);
@@ -933,6 +934,7 @@ TEST_F(GpuNativeTest, FinalReleaseAfterFailedAcceptedWait) {
       iree_hal_semaphore_wait(done, value, iree_infinite_timeout(), 0));
   iree_hal_semaphore_release(gate);
   iree_hal_semaphore_release(done);
+  ReleaseAcquiredQueues();
   iree_hal_device_release(device_);
   device_ = nullptr;
   iree_hal_device_group_release(group_);
@@ -1169,6 +1171,7 @@ TEST_F(GpuNativeTest, NonfinalReleaseFromCompletionCallback) {
   iree_status_free(iree_hal_semaphore_wait(done, value, iree_infinite_timeout(),
                                            IREE_ASYNC_WAIT_FLAG_NONE));
   iree_hal_semaphore_release(done);
+  ReleaseAcquiredQueues();
   iree_hal_device_release(device_);
   device_ = nullptr;
   iree_hal_device_group_release(group_);
@@ -1217,6 +1220,7 @@ TEST_F(GpuNativeTest, NonfinalReleaseFromFailedDependencyCallback) {
   iree_status_free(iree_hal_semaphore_wait(done, value, iree_infinite_timeout(),
                                            IREE_ASYNC_WAIT_FLAG_NONE));
   iree_hal_semaphore_release(done);
+  ReleaseAcquiredQueues();
   iree_hal_device_release(device_);
   device_ = nullptr;
   iree_hal_device_group_release(group_);

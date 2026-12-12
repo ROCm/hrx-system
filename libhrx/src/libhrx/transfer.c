@@ -4,15 +4,19 @@
 #include "transfer.h"
 
 #include "hrx_internal.h"
+#include "queue.h"
+#include "stream_lane.h"
+#include "timeline_semaphore.h"
 
-iree_status_t hrx_hal_queue_transfer_and_wait(
-    iree_hal_queue_t* queue, iree_host_size_t operation_count,
+iree_status_t hrx_queue_transfer_native_and_wait(
+    hrx_queue_t queue, iree_host_size_t operation_count,
     const iree_hal_transfer_operation_t* operations,
     iree_async_wait_flags_t wait_flags) {
   IREE_ASSERT_ARGUMENT(queue);
   IREE_ASSERT_ARGUMENT(operation_count == 0 || operations);
 
-  const iree_hal_queue_family_t* family = iree_hal_queue_family(queue);
+  iree_hal_queue_t* hal_queue = queue->hal_queue;
+  const iree_hal_queue_family_t* family = iree_hal_queue_family(hal_queue);
   const iree_hal_queue_family_ordinal_t family_ordinal =
       iree_hal_queue_family_ordinal(family);
   iree_hal_semaphore_t* semaphore = NULL;
@@ -27,54 +31,109 @@ iree_status_t hrx_hal_queue_transfer_and_wait(
       .payload_values = &signal_value,
   };
   if (iree_status_is_ok(status)) {
-    status = iree_hal_queue_transfer(queue, iree_hal_semaphore_list_empty(),
+    status = iree_hal_queue_transfer(hal_queue, iree_hal_semaphore_list_empty(),
                                      signal_semaphores, operation_count,
                                      operations, /*barriers=*/NULL);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_hal_semaphore_wait(semaphore, signal_value,
-                                     iree_infinite_timeout(), wait_flags);
+    // Accepted transfer descriptors may borrow host ranges. Publish the exact
+    // queue, then retain those ranges through terminal completion even when
+    // publication reports an error after acceptance.
+    status = iree_hal_queue_flush(hal_queue);
+    iree_status_t wait_status = iree_hal_semaphore_wait(
+        semaphore, signal_value, iree_infinite_timeout(), wait_flags);
+    status = iree_status_join(status, wait_status);
   }
   iree_hal_semaphore_release(semaphore);
   return status;
 }
 
-static hrx_status_t hrx_stream_transfer(
+iree_status_t hrx_stream_transfer_native(
+    hrx_stream_t stream, hrx_queue_t alternate_queue,
+    iree_host_size_t operation_count,
+    const iree_hal_transfer_operation_t* operations,
+    hrx_semaphore_t completion_semaphore, hrx_wait_flags_t failure_wait_flags,
+    bool* out_accepted) {
+  IREE_ASSERT_ARGUMENT(stream);
+  IREE_ASSERT_ARGUMENT(operation_count == 0 || operations);
+  IREE_ASSERT_ARGUMENT(out_accepted);
+  *out_accepted = false;
+
+  if (!iree_any_bit_set(stream->command_categories,
+                        IREE_HAL_COMMAND_CATEGORY_TRANSFER)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "stream queue does not support transfers");
+  }
+  if (alternate_queue) {
+    IREE_RETURN_IF_ERROR(
+        hrx_queue_validate_stream_compatible(stream, alternate_queue));
+  }
+  IREE_RETURN_IF_ERROR(hrx_status_to_iree(hrx_stream_flush(stream)));
+  hrx_stream_submission_t submission;
+  IREE_RETURN_IF_ERROR(
+      alternate_queue ? hrx_stream_submission_prepare_on_queue(
+                            stream, alternate_queue->hal_queue, &submission)
+                      : hrx_stream_submission_prepare(stream, &submission));
+
+  iree_hal_semaphore_t* signal_semaphores[2] = {
+      submission.timeline,
+      completion_semaphore ? completion_semaphore->hal_semaphore : NULL};
+  uint64_t signal_values[2] = {submission.signal_value, 1};
+  const iree_hal_semaphore_list_t signals = {
+      .count = completion_semaphore ? 2 : 1,
+      .semaphores = signal_semaphores,
+      .payload_values = signal_values,
+  };
+  const iree_hal_barrier_list_t before = {
+      .count = 1, .values = &hrx_stream_acquire_from_system};
+  const iree_hal_barrier_list_t after = {
+      .count = 1, .values = &hrx_stream_release_to_system};
+  const iree_hal_queue_barriers_t barriers = {.before = &before,
+                                              .after = &after};
+  iree_status_t status = iree_hal_queue_transfer(
+      submission.queue, hrx_stream_submission_waits(&submission), signals,
+      operation_count, operations, &barriers);
+  if (!iree_status_is_ok(status)) {
+    hrx_stream_submission_reject(stream, &submission);
+    return status;
+  }
+
+  if (submission.lane) {
+    hrx_stream_submission_publish_keep_lane_locked(stream, &submission);
+  } else {
+    hrx_stream_submission_publish(stream, &submission);
+  }
+  *out_accepted = true;
+  status = iree_hal_queue_flush(submission.queue);
+  if (submission.lane) {
+    hrx_stream_lane_unlock(submission.lane);
+  }
+  if (!iree_status_is_ok(status)) {
+    // The queue owns the accepted descriptors, including borrowed host ranges,
+    // even though publication failed. Keep those ranges live until the exact
+    // canonical point retires, then make the ambiguous submission terminal so
+    // no later operation can enter behind it.
+    iree_status_t wait_status = iree_hal_semaphore_wait(
+        submission.timeline, submission.signal_value, iree_infinite_timeout(),
+        (iree_async_wait_flags_t)failure_wait_flags);
+    hrx_stream_observe_wait_result(stream, wait_status);
+    hrx_stream_fail(stream, status);
+    status = iree_status_join(status, wait_status);
+  }
+  return status;
+}
+
+hrx_status_t hrx_stream_transfer_operation(
     hrx_stream_t stream, const iree_hal_transfer_operation_t* operation) {
   if (!iree_any_bit_set(stream->command_categories,
                         IREE_HAL_COMMAND_CATEGORY_TRANSFER)) {
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
                            "stream queue does not support transfers");
   }
-  hrx_status_t status = hrx_stream_flush(stream);
-  if (!hrx_status_is_ok(status)) {
-    return status;
-  }
-  if (IREE_UNLIKELY(stream->timepoint >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
-    return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
-                           "stream timeline value exhausted");
-  }
-
-  uint64_t wait_value = stream->timepoint;
-  uint64_t signal_value = wait_value + 1;
-  iree_hal_semaphore_t* semaphore = stream->semaphore->hal_semaphore;
-  const iree_hal_semaphore_list_t wait_semaphores = {
-      .count = wait_value > 0 ? 1 : 0,
-      .semaphores = &semaphore,
-      .payload_values = &wait_value,
-  };
-  const iree_hal_semaphore_list_t signal_semaphores = {
-      .count = 1,
-      .semaphores = &semaphore,
-      .payload_values = &signal_value,
-  };
-  iree_status_t iree_status = iree_hal_queue_transfer(
-      stream->hal_queue, wait_semaphores, signal_semaphores,
-      /*operation_count=*/1, operation, /*barriers=*/NULL);
-  if (iree_status_is_ok(iree_status)) {
-    stream->timepoint = signal_value;
-  }
-  return hrx_status_from_iree(iree_status);
+  bool accepted = false;
+  return hrx_status_from_iree(hrx_stream_transfer_native(
+      stream, /*alternate_queue=*/NULL, /*operation_count=*/1, operation,
+      /*completion_semaphore=*/NULL, HRX_WAIT_FLAG_NONE, &accepted));
 }
 
 //===----------------------------------------------------------------------===//
@@ -124,8 +183,8 @@ hrx_status_t hrx_synchronous_h2d(hrx_queue_t queue, const void* host_src,
           },
   };
   HRX_RETURN_AND_END_ZONE(
-      z0, hrx_status_from_iree(hrx_hal_queue_transfer_and_wait(
-              queue->hal_queue, 1, &operation, IREE_ASYNC_WAIT_FLAG_NONE)));
+      z0, hrx_status_from_iree(hrx_queue_transfer_native_and_wait(
+              queue, 1, &operation, IREE_ASYNC_WAIT_FLAG_NONE)));
 }
 
 hrx_status_t hrx_synchronous_h2d_linear(hrx_queue_t queue, const void* host_src,
@@ -178,8 +237,8 @@ hrx_status_t hrx_synchronous_d2h(hrx_queue_t queue, hrx_buffer_t src,
           },
   };
   HRX_RETURN_AND_END_ZONE(
-      z0, hrx_status_from_iree(hrx_hal_queue_transfer_and_wait(
-              queue->hal_queue, 1, &operation, IREE_ASYNC_WAIT_FLAG_NONE)));
+      z0, hrx_status_from_iree(hrx_queue_transfer_native_and_wait(
+              queue, 1, &operation, IREE_ASYNC_WAIT_FLAG_NONE)));
 }
 
 hrx_status_t hrx_synchronous_d2h_linear(hrx_queue_t queue, hrx_buffer_t src,
@@ -224,7 +283,7 @@ hrx_status_t hrx_stream_copy_h2d(hrx_stream_t stream, const void* host_src,
               .region = &operation_region,
           },
   };
-  return hrx_stream_transfer(stream, &operation);
+  return hrx_stream_transfer_operation(stream, &operation);
 }
 
 hrx_status_t hrx_stream_copy_h2d_linear(hrx_stream_t stream,
@@ -264,7 +323,7 @@ hrx_status_t hrx_stream_copy_d2h(hrx_stream_t stream, hrx_buffer_t src,
               .region = &operation_region,
           },
   };
-  return hrx_stream_transfer(stream, &operation);
+  return hrx_stream_transfer_operation(stream, &operation);
 }
 
 hrx_status_t hrx_stream_copy_d2h_linear(hrx_stream_t stream, hrx_buffer_t src,

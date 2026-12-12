@@ -106,6 +106,8 @@ class CpuStreamingContextTest : public ::testing::Test {
     memset(&device_entry_, 0, sizeof(device_entry_));
     device_entry_.hrx_device = hrx_device;
     device_entry_.hal_device = hrx_device_hal(hrx_device);
+    IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &device_entry_, snapshot_allocator_.AsAllocator()));
     iree_slim_mutex_initialize(&device_entry_.primary_context_mutex);
     iree_slim_mutex_initialize(&device_entry_.graph_memory_mutex);
     iree_arena_block_pool_initialize(/*block_size=*/64 * 1024,
@@ -128,6 +130,7 @@ class CpuStreamingContextTest : public ::testing::Test {
     for (iree_host_size_t i = 0; i < gate_count_; ++i) {
       iree_hal_semaphore_release(gates_[i].semaphore);
     }
+    iree_hal_streaming_queue_pool_release(device_entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_entry_.block_pool);
     iree_slim_mutex_deinitialize(&device_entry_.graph_memory_mutex);
     iree_slim_mutex_deinitialize(&device_entry_.primary_context_mutex);
@@ -195,29 +198,10 @@ class CpuStreamingContextTest : public ::testing::Test {
       iree_hal_streaming_stream_t** out_stream) {
     IREE_ASSERT_ARGUMENT(context);
     IREE_ASSERT_ARGUMENT(out_stream);
-    *out_stream = nullptr;
-    const iree_hal_queue_family_t* queue_family =
-        iree_hal_device_queue_family(context->device, /*family_ordinal=*/0);
-    if (IREE_UNLIKELY(!queue_family)) {
-      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "task device has no queue family");
-    }
-    iree_hal_queue_params_t queue_params;
-    iree_hal_queue_params_initialize(&queue_params);
-    iree_hal_queue_t* queue = nullptr;
-    iree_status_t status =
-        iree_hal_queue_acquire(queue_family, &queue_params, &queue);
-    iree_hal_streaming_stream_t* stream = nullptr;
-    if (iree_status_is_ok(status)) {
-      status = iree_hal_streaming_stream_create(
-          context, queue, IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING,
-          /*priority=*/0, iree_allocator_system(), &stream);
-    }
-    iree_hal_queue_release(queue);
-    if (iree_status_is_ok(status)) {
-      *out_stream = stream;
-    }
-    return status;
+    return iree_hal_streaming_stream_create(
+        context, /*queue_params=*/nullptr,
+        IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING,
+        /*priority=*/0, iree_allocator_system(), out_stream);
   }
 
   // Registry entry backing |context_|; outlives every context created from it.
@@ -232,9 +216,20 @@ class CpuStreamingContextTest : public ::testing::Test {
   iree_host_size_t gate_count_ = 0;
 };
 
+uint64_t StreamPendingValue(iree_hal_streaming_stream_t* stream) {
+  iree_slim_mutex_lock(&stream->mutex);
+  hrx_timeline_point_t position = {};
+  IREE_EXPECT_OK(HRX_CALL(
+      hrx_stream_get_timeline_position(stream->hrx_stream, &position)));
+  iree_slim_mutex_unlock(&stream->mutex);
+  return position.value;
+}
+
 TEST_F(CpuStreamingContextTest, UsesTheTaskQueueNanosecondClock) {
-  EXPECT_EQ(1000000000ull, context_->timestamp_domain.frequency_hz);
-  EXPECT_EQ(64u, context_->timestamp_domain.valid_bits);
+  const hrx_event_timestamp_domain_t domain = hrx_event_timestamp_domain_query(
+      iree_hal_queue_family_spec(iree_hal_queue_family(context_->queue)));
+  EXPECT_EQ(1000000000ull, domain.frequency_hz);
+  EXPECT_EQ(64u, domain.valid_bits);
 }
 
 TEST_F(CpuStreamingContextTest, UntimedRecordOnAnEmptyStreamCompletes) {
@@ -252,7 +247,7 @@ TEST_F(CpuStreamingContextTest, UntimedRecordOnAnEmptyStreamCompletes) {
   iree_hal_streaming_event_acquire_recorded_point(event, &point);
   EXPECT_NE(nullptr, point.semaphore);
   EXPECT_EQ(0u, point.value);
-  EXPECT_EQ(0u, context_->default_stream->pending_value);
+  EXPECT_EQ(0u, StreamPendingValue(context_->default_stream));
   EXPECT_EQ(nullptr, point.timestamp_slot);
   IREE_ASSERT_OK(iree_hal_streaming_event_synchronize(event));
   iree_hal_streaming_completion_state_t completion =
@@ -283,22 +278,22 @@ TEST_F(CpuStreamingContextTest,
   uint64_t gate_value = 1;
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
       stream, {1, &gate, &gate_value}));
-  const uint64_t first_tail = stream->pending_value;
+  const uint64_t first_tail = StreamPendingValue(stream);
   IREE_ASSERT_OK(iree_hal_streaming_event_record(
       event, stream, /*capture_external_record=*/false));
   iree_hal_streaming_event_acquire_recorded_point(event, &first);
   EXPECT_EQ(first_tail, first.value);
-  EXPECT_EQ(first_tail, stream->pending_value);
+  EXPECT_EQ(first_tail, StreamPendingValue(stream));
 
   gate_value = 2;
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
       stream, {1, &gate, &gate_value}));
-  const uint64_t second_tail = stream->pending_value;
+  const uint64_t second_tail = StreamPendingValue(stream);
   IREE_ASSERT_OK(iree_hal_streaming_event_record(
       event, stream, /*capture_external_record=*/false));
   iree_hal_streaming_event_acquire_recorded_point(event, &second);
   EXPECT_EQ(second_tail, second.value);
-  EXPECT_EQ(second_tail, stream->pending_value);
+  EXPECT_EQ(second_tail, StreamPendingValue(stream));
   EXPECT_EQ(first.semaphore, second.semaphore);
   EXPECT_GT(second.value, first.value);
   EXPECT_EQ(stream->stream_id, first.ordered_after_stream_id);
@@ -353,16 +348,17 @@ TEST_F(CpuStreamingContextTest,
   IREE_ASSERT_OK(iree_hal_streaming_event_record(
       event, context_->default_stream, /*capture_external_record=*/false));
   iree_hal_streaming_event_acquire_recorded_point(event, &before);
-  IREE_ASSERT_OK(
-      iree_hal_streaming_stream_begin(other_context->default_stream));
-  auto* pending_recording = other_context->default_stream->command_buffer;
-  ASSERT_NE(nullptr, pending_recording);
+  IREE_ASSERT_OK(HRX_CALL(
+      hrx_stream_barrier(other_context->default_stream->hrx_stream, nullptr)));
+  EXPECT_EQ(0u, StreamPendingValue(other_context->default_stream));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INCOMPATIBLE,
       iree_hal_streaming_event_record(event, other_context->default_stream,
                                       /*capture_external_record=*/false));
-  EXPECT_EQ(pending_recording, other_context->default_stream->command_buffer);
-  EXPECT_EQ(0u, other_context->default_stream->pending_value);
+  EXPECT_EQ(0u, StreamPendingValue(other_context->default_stream));
+  IREE_ASSERT_OK(
+      iree_hal_streaming_stream_flush(other_context->default_stream));
+  EXPECT_EQ(1u, StreamPendingValue(other_context->default_stream));
   iree_hal_streaming_event_acquire_recorded_point(event, &after);
   EXPECT_EQ(before.semaphore, after.semaphore);
   EXPECT_EQ(before.value, after.value);
@@ -433,7 +429,7 @@ TEST_F(CpuStreamingContextTest, UntimedPointPropagatesHostOperationFailure) {
 TEST_F(CpuStreamingContextTest, RepeatedStreamJoinReusesAcceptedSourcePoint) {
   iree_hal_streaming_stream_t* consumer = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-      context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
       /*priority=*/0, iree_allocator_system(), &consumer));
   ScopeExit release_consumer([&] {
     IREE_EXPECT_OK(ReleaseAllGates());
@@ -446,24 +442,24 @@ TEST_F(CpuStreamingContextTest, RepeatedStreamJoinReusesAcceptedSourcePoint) {
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
       producer, {1, &gate, &gate_value}));
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_stream(consumer, producer));
-  const uint64_t first_join = consumer->pending_value;
+  const uint64_t first_join = StreamPendingValue(consumer);
   EXPECT_GT(first_join, 0u);
 
   // The producer is still pending. Completion is not required to reuse an
   // accepted dependency, and a later consumer operation keeps that ordering.
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
       consumer, {1, &gate, &gate_value}));
-  const uint64_t consumer_tail = consumer->pending_value;
+  const uint64_t consumer_tail = StreamPendingValue(consumer);
   EXPECT_GT(consumer_tail, first_join);
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_stream(consumer, producer));
-  EXPECT_EQ(consumer_tail, consumer->pending_value);
+  EXPECT_EQ(consumer_tail, StreamPendingValue(consumer));
 
   // A newer source point must still create a new join.
   gate_value = 2;
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
       producer, {1, &gate, &gate_value}));
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_stream(consumer, producer));
-  EXPECT_GT(consumer->pending_value, consumer_tail);
+  EXPECT_GT(StreamPendingValue(consumer), consumer_tail);
   IREE_ASSERT_OK(SignalGate(gate, 2));
   IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(consumer));
 }
@@ -471,7 +467,7 @@ TEST_F(CpuStreamingContextTest, RepeatedStreamJoinReusesAcceptedSourcePoint) {
 TEST_F(CpuStreamingContextTest, DirectRecordsMeasureTheTaskQueueInterval) {
   iree_hal_streaming_stream_t* stream = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-      context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
       /*priority=*/0, iree_allocator_system(), &stream));
   iree_hal_streaming_event_t* start = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_event_create(
@@ -514,9 +510,12 @@ TEST_F(CpuStreamingContextTest, ContextRecordWaitsForEveryCurrentStream) {
 
   IREE_ASSERT_OK(CreateNonBlockingStream(context_, &first_stream));
   IREE_ASSERT_OK(CreateNonBlockingStream(context_, &second_stream));
-  ASSERT_NE(first_stream->queue, second_stream->queue);
-  ASSERT_NE(first_stream->queue, context_->queue);
-  ASSERT_NE(second_stream->queue, context_->queue);
+  ASSERT_NE(hrx_stream_get_queue(first_stream->hrx_stream),
+            hrx_stream_get_queue(second_stream->hrx_stream));
+  ASSERT_NE(hrx_stream_get_queue(first_stream->hrx_stream),
+            context_->hrx_queue);
+  ASSERT_NE(hrx_stream_get_queue(second_stream->hrx_stream),
+            context_->hrx_queue);
 
   iree_hal_semaphore_t* first_gate = nullptr;
   IREE_ASSERT_OK(CreateGate(/*release_value=*/2, &first_gate));
@@ -578,6 +577,45 @@ TEST_F(CpuStreamingContextTest, ContextRecordWaitsForEveryCurrentStream) {
   IREE_ASSERT_OK(iree_hal_streaming_event_synchronize(event));
 }
 
+TEST_F(CpuStreamingContextTest, LargeContextJoinUsesCallerOwnedWaitStorage) {
+  constexpr size_t kStreamCount = 9;
+  std::array<iree_hal_streaming_stream_t*, kStreamCount> streams = {};
+  iree_hal_streaming_event_t* event = nullptr;
+  iree_hal_streaming_recorded_point_t recorded_point = {};
+  ScopeExit cleanup([&] {
+    IREE_EXPECT_OK(ReleaseAllGates());
+    iree_hal_streaming_event_release_recorded_point(&recorded_point);
+    iree_hal_streaming_event_release(event);
+    for (auto* stream : streams) {
+      iree_hal_streaming_stream_release(stream);
+    }
+  });
+
+  iree_hal_semaphore_t* gate = nullptr;
+  IREE_ASSERT_OK(CreateGate(/*release_value=*/1, &gate));
+  uint64_t gate_value = 1;
+  const iree_hal_semaphore_list_t gate_wait = {
+      .count = 1,
+      .semaphores = &gate,
+      .payload_values = &gate_value,
+  };
+  for (auto& stream : streams) {
+    IREE_ASSERT_OK(CreateNonBlockingStream(context_, &stream));
+    IREE_ASSERT_OK(
+        iree_hal_streaming_stream_wait_semaphores(stream, gate_wait));
+  }
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
+      iree_allocator_system(), &event));
+
+  IREE_ASSERT_OK(iree_hal_streaming_event_record_after_streams(
+      event, streams.data(), streams.size(), &recorded_point));
+  EXPECT_NE(nullptr, recorded_point.semaphore);
+  EXPECT_GT(recorded_point.value, 0u);
+  IREE_ASSERT_OK(SignalGate(gate, gate_value));
+  IREE_ASSERT_OK(iree_hal_streaming_event_synchronize(event));
+}
+
 TEST_F(CpuStreamingContextTest, ContextWaitOrdersCurrentAndLaterStreams) {
   iree_hal_streaming_stream_t* source_stream = nullptr;
   iree_hal_streaming_stream_t* current_stream = nullptr;
@@ -593,7 +631,8 @@ TEST_F(CpuStreamingContextTest, ContextWaitOrdersCurrentAndLaterStreams) {
 
   IREE_ASSERT_OK(CreateNonBlockingStream(context_, &source_stream));
   IREE_ASSERT_OK(CreateNonBlockingStream(context_, &current_stream));
-  ASSERT_NE(source_stream->queue, current_stream->queue);
+  ASSERT_NE(hrx_stream_get_queue(source_stream->hrx_stream),
+            hrx_stream_get_queue(current_stream->hrx_stream));
 
   iree_hal_semaphore_t* gate = nullptr;
   IREE_ASSERT_OK(CreateGate(/*release_value=*/1, &gate));
@@ -614,8 +653,10 @@ TEST_F(CpuStreamingContextTest, ContextWaitOrdersCurrentAndLaterStreams) {
   IREE_ASSERT_OK(iree_hal_streaming_context_wait_event(context_, event));
 
   IREE_ASSERT_OK(CreateNonBlockingStream(context_, &later_stream));
-  ASSERT_NE(later_stream->queue, source_stream->queue);
-  ASSERT_NE(later_stream->queue, current_stream->queue);
+  ASSERT_NE(hrx_stream_get_queue(later_stream->hrx_stream),
+            hrx_stream_get_queue(source_stream->hrx_stream));
+  ASSERT_NE(hrx_stream_get_queue(later_stream->hrx_stream),
+            hrx_stream_get_queue(current_stream->hrx_stream));
 
   iree_hal_streaming_completion_state_t current_completion_state =
       IREE_HAL_STREAMING_COMPLETION_STATE_COMPLETE;
@@ -632,6 +673,69 @@ TEST_F(CpuStreamingContextTest, ContextWaitOrdersCurrentAndLaterStreams) {
 
   IREE_ASSERT_OK(SignalGate(gate, gate_value));
   IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(current_stream));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(later_stream));
+}
+
+TEST_F(CpuStreamingContextTest,
+       OlderCoordinatorEventDoesNotRegressLaterStreamFrontier) {
+  iree_hal_streaming_stream_t* old_source_stream = nullptr;
+  iree_hal_streaming_stream_t* new_source_stream = nullptr;
+  iree_hal_streaming_stream_t* later_stream = nullptr;
+  iree_hal_streaming_event_t* old_event = nullptr;
+  iree_hal_streaming_event_t* new_event = nullptr;
+  iree_hal_streaming_recorded_point_t old_point = {};
+  ScopeExit cleanup([&] {
+    IREE_EXPECT_OK(ReleaseAllGates());
+    iree_hal_streaming_event_release_recorded_point(&old_point);
+    iree_hal_streaming_event_release(new_event);
+    iree_hal_streaming_event_release(old_event);
+    iree_hal_streaming_stream_release(later_stream);
+    iree_hal_streaming_stream_release(new_source_stream);
+    iree_hal_streaming_stream_release(old_source_stream);
+  });
+
+  IREE_ASSERT_OK(CreateNonBlockingStream(context_, &old_source_stream));
+  iree_hal_semaphore_t* old_gate = nullptr;
+  IREE_ASSERT_OK(CreateGate(/*release_value=*/1, &old_gate));
+  uint64_t old_gate_value = 1;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
+      old_source_stream, {1, &old_gate, &old_gate_value}));
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
+      iree_allocator_system(), &old_event));
+  IREE_ASSERT_OK(iree_hal_streaming_context_record_event(context_, old_event));
+  iree_hal_streaming_event_acquire_recorded_point(old_event, &old_point);
+
+  IREE_ASSERT_OK(CreateNonBlockingStream(context_, &new_source_stream));
+  iree_hal_semaphore_t* new_gate = nullptr;
+  IREE_ASSERT_OK(CreateGate(/*release_value=*/1, &new_gate));
+  uint64_t new_gate_value = 1;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
+      new_source_stream, {1, &new_gate, &new_gate_value}));
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
+      iree_allocator_system(), &new_event));
+  IREE_ASSERT_OK(iree_hal_streaming_event_record(
+      new_event, new_source_stream, /*capture_external_record=*/false));
+  IREE_ASSERT_OK(iree_hal_streaming_context_wait_event(context_, new_event));
+
+  ASSERT_EQ(old_point.semaphore, context_->stream_wait_point.semaphore);
+  const uint64_t latest_wait_value = context_->stream_wait_point.value;
+  ASSERT_GT(latest_wait_value, old_point.value);
+  IREE_ASSERT_OK(iree_hal_streaming_context_wait_event(context_, old_event));
+  EXPECT_EQ(latest_wait_value, context_->stream_wait_point.value);
+
+  IREE_ASSERT_OK(CreateNonBlockingStream(context_, &later_stream));
+  IREE_ASSERT_OK(SignalGate(old_gate, old_gate_value));
+  IREE_ASSERT_OK(iree_hal_streaming_event_synchronize(old_event));
+  iree_hal_streaming_completion_state_t later_completion_state =
+      IREE_HAL_STREAMING_COMPLETION_STATE_COMPLETE;
+  IREE_ASSERT_OK(
+      iree_hal_streaming_stream_query(later_stream, &later_completion_state));
+  EXPECT_EQ(IREE_HAL_STREAMING_COMPLETION_STATE_PENDING,
+            later_completion_state);
+
+  IREE_ASSERT_OK(SignalGate(new_gate, new_gate_value));
   IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(later_stream));
 }
 
@@ -774,13 +878,6 @@ iree_status_t WaitInHostOperation(void* user_data) {
   return iree_ok_status();
 }
 
-uint64_t StreamPendingValue(iree_hal_streaming_stream_t* stream) {
-  iree_slim_mutex_lock(&stream->mutex);
-  const uint64_t value = stream->pending_value;
-  iree_slim_mutex_unlock(&stream->mutex);
-  return value;
-}
-
 TEST_F(CpuStreamingContextTest,
        HostOperationsReserveTheirTimelineBeforeWaiting) {
   iree_hal_streaming_stream_t* stream = nullptr;
@@ -870,7 +967,7 @@ TEST_F(CpuStreamingContextTest, GraphDisabledTimingRecordsOnlySignal) {
 
   iree_hal_streaming_stream_t* stream = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-      context_, context_->queue, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
+      context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
       /*priority=*/0, iree_allocator_system(), &stream));
   iree_hal_streaming_graph_t* graph = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_create(
@@ -898,7 +995,7 @@ TEST_F(CpuStreamingContextTest, GraphDisabledTimingRecordsOnlySignal) {
   EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS, launch_result);
   IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream));
 
-  EXPECT_EQ(nullptr, context_->timestamp_pool.slabs)
+  EXPECT_EQ(nullptr, context_->device_entry->hrx_device->event_timestamps.slabs)
       << "timing-disabled events acquired timestamp storage";
   for (iree_host_size_t i = 0; i < kEventCount; ++i) {
     iree_hal_streaming_completion_state_t completion_state =

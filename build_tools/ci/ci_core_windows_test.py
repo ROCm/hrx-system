@@ -626,6 +626,9 @@ class CiCoreWindowsTest(unittest.TestCase):
             (public_install_dir / "lib").mkdir()
             (public_install_dir / "lib" / "hrx.lib").touch()
             (public_install_dir / "include" / "hrx").mkdir(parents=True)
+            (public_install_dir / "include" / "hrx" / "hrx_atomic.h").write_text(
+                "// atomic api\n"
+            )
             (public_install_dir / "include" / "hrx" / "hrx_runtime.h").write_text(
                 "// c api\n"
             )

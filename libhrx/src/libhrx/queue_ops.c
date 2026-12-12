@@ -5,13 +5,14 @@
 // semaphores, execute one operation, signal semaphores. No command buffer.
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "barrier.h"
-#include "command_recording.h"
 #include "device_group.h"
-#include "executable.h"
+#include "dispatch.h"
 #include "hrx_internal.h"
 #include "mem_pool.h"
+#include "stream.h"
 #include "transfer.h"
 
 // Number of semaphore wrappers converted without a transient allocation.
@@ -517,100 +518,90 @@ hrx_status_t hrx_queue_dispatch(
             HRX_STATUS_INVALID_ARGUMENT,
             "queue, executable, config, constants, or bindings are invalid"));
   }
-  if (executable->device != queue->device) {
-    HRX_RETURN_AND_END_ZONE(
-        z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                            "executable was loaded by another device"));
-  }
 
-  hrx_command_dispatch_extended_t dispatch;
-  iree_status_t status = hrx_command_dispatch_initialize(
-      executable, export_ordinal, config, flags, &dispatch);
-  if (!iree_status_is_ok(status)) {
-    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
-  }
-
-  if (iree_hal_queue_family(queue->hal_queue) !=
-      iree_hal_executable_queue_family(executable->hal_executable)) {
-    HRX_RETURN_AND_END_ZONE(
-        z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                            "executable belongs to a different queue family"));
-  }
-  status =
-      hrx_queue_validate_roles(queue, IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH);
-  if (!iree_status_is_ok(status)) {
-    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
-  }
-  status = hrx_queue_validate_features(
-      queue,
-      hrx_command_dispatch_required_queue_features(dispatch.dispatch.flags));
-  if (!iree_status_is_ok(status)) {
-    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
-  }
-
-  // Binding translation lives only through native acceptance. Ordinary
-  // dispatches need no temporary allocation; larger public lists remain valid.
-  iree_hal_buffer_ref_t inline_bindings[16];
-  iree_hal_buffer_ref_t* hal_bindings = inline_bindings;
-  void* binding_storage = NULL;
-  if (binding_count > IREE_ARRAYSIZE(inline_bindings)) {
-    iree_host_size_t storage_size = 0;
-    if (!iree_host_size_checked_mul(binding_count, sizeof(*hal_bindings),
-                                    &storage_size)) {
-      HRX_RETURN_AND_END_ZONE(
-          z0, hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
-                              "dispatch binding storage overflows"));
-    }
-    status = iree_allocator_malloc_uninitialized(
-        iree_allocator_system(), storage_size, &binding_storage);
-    hal_bindings = binding_storage;
-  }
-  for (size_t i = 0; i < binding_count && iree_status_is_ok(status); ++i) {
-    if (!bindings[i].buffer) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "binding buffer is NULL");
-    } else {
-      hal_bindings[i] =
-          iree_hal_make_buffer_ref(bindings[i].buffer->hal_buffer,
-                                   (iree_device_size_t)bindings[i].offset,
-                                   (iree_device_size_t)bindings[i].length);
-    }
-  }
-
+  hrx_dispatch_storage_t dispatch_storage;
+  iree_status_t status = hrx_dispatch_storage_initialize(
+      queue, executable, export_ordinal, config, constants, constants_size,
+      bindings, binding_count, flags, &dispatch_storage);
   hrx_hal_semaphore_lists_t semaphore_lists;
+  bool semaphore_lists_initialized = false;
   if (iree_status_is_ok(status)) {
     status = hrx_hal_semaphore_lists_initialize(
         wait_semaphores, signal_semaphores, &semaphore_lists);
+    semaphore_lists_initialized = iree_status_is_ok(status);
+  }
+  hrx_barrier_storage_t barrier_storage;
+  bool barrier_storage_attempted = false;
+  if (iree_status_is_ok(status) && barriers) {
+    barrier_storage_attempted = true;
+    status = hrx_barrier_storage_initialize(barriers, &barrier_storage);
   }
   if (iree_status_is_ok(status)) {
-    dispatch.dispatch.constants =
-        iree_make_const_byte_span((const uint8_t*)constants, constants_size);
-    dispatch.dispatch.bindings = (iree_hal_buffer_ref_list_t){
-        .count = (iree_host_size_t)binding_count,
-        .values = hal_bindings,
-    };
-
-    hrx_barrier_storage_t storage;
-    if (barriers) {
-      status = hrx_barrier_storage_initialize(barriers, &storage);
-    }
-    if (iree_status_is_ok(status)) {
-      status = hrx_executable_queue_dispatch(
-          queue->hal_queue, semaphore_lists.wait.list,
-          semaphore_lists.signal.list, dispatch.dispatch.executable,
-          dispatch.dispatch.export_ordinal,
-          hrx_command_dispatch_config(&dispatch.dispatch),
-          dispatch.dispatch.constants, dispatch.dispatch.bindings,
-          barriers ? &storage.barriers : NULL, dispatch.dispatch.flags);
-    }
-    if (barriers) {
-      hrx_barrier_storage_deinitialize(&storage);
-    }
+    status = hrx_dispatch_storage_submit(
+        queue->hal_queue, semaphore_lists.wait.list,
+        semaphore_lists.signal.list, &dispatch_storage,
+        barriers ? &barrier_storage.barriers : NULL);
+  }
+  if (barrier_storage_attempted) {
+    hrx_barrier_storage_deinitialize(&barrier_storage);
+  }
+  if (semaphore_lists_initialized) {
     hrx_hal_semaphore_lists_deinitialize(&semaphore_lists);
   }
-  if (binding_storage) {
-    iree_allocator_free(iree_allocator_system(), binding_storage);
+  hrx_dispatch_storage_deinitialize(&dispatch_storage);
+  HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+}
+
+hrx_status_t hrx_stream_dispatch_on_queue(
+    hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
+    uint32_t export_ordinal, const hrx_dispatch_config_t* config,
+    const void* constants, size_t constants_size,
+    const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags) {
+  HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_dispatch_on_queue");
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, export_ordinal);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, binding_count);
+  if (!stream || !queue || !executable || !config ||
+      (binding_count > 0 && !bindings) || (constants_size > 0 && !constants)) {
+    HRX_RETURN_AND_END_ZONE(
+        z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                            "invalid selected stream dispatch arguments"));
   }
+
+  iree_status_t status = hrx_queue_validate_stream_compatible(stream, queue);
+  hrx_dispatch_storage_t dispatch_storage;
+  dispatch_storage.heap_bindings = NULL;
+  if (iree_status_is_ok(status)) {
+    status = hrx_dispatch_storage_initialize(
+        queue, executable, export_ordinal, config, constants, constants_size,
+        bindings, binding_count, flags, &dispatch_storage);
+  }
+  if (iree_status_is_ok(status)) {
+    status = hrx_status_to_iree(hrx_stream_flush(stream));
+  }
+
+  hrx_stream_submission_t submission;
+  if (iree_status_is_ok(status)) {
+    status = hrx_stream_submission_prepare_on_queue(stream, queue->hal_queue,
+                                                    &submission);
+  }
+  if (iree_status_is_ok(status)) {
+    const iree_hal_barrier_list_t before = {
+        .count = 1, .values = &hrx_stream_acquire_from_system};
+    const iree_hal_barrier_list_t after = {
+        .count = 1, .values = &hrx_stream_release_to_system};
+    const iree_hal_queue_barriers_t barriers = {.before = &before,
+                                                .after = &after};
+    status = hrx_dispatch_storage_submit(
+        queue->hal_queue, hrx_stream_submission_waits(&submission),
+        hrx_stream_submission_signals(&submission), &dispatch_storage,
+        &barriers);
+    if (iree_status_is_ok(status)) {
+      status = hrx_stream_submission_publish_and_flush(stream, &submission);
+    } else {
+      hrx_stream_submission_reject(stream, &submission);
+    }
+  }
+  hrx_dispatch_storage_deinitialize(&dispatch_storage);
   HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
 }
 

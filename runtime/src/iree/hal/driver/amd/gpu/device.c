@@ -243,7 +243,7 @@ void iree_hal_amd_gpu_device_options_initialize(
     iree_hal_amd_gpu_device_options_t* out_options) {
   *out_options = (iree_hal_amd_gpu_device_options_t){
       .queue_family_ordinal = UINT32_MAX,
-      .queue_count = 4,
+      .maximum_queue_count = 4,
       .host_numa_node = UINT32_MAX,
       .completion_spin_ns = 1000000000,
       .code_publication_timeout_ms = 60000,
@@ -346,7 +346,8 @@ iree_hal_amd_gpu_device_memory_spec_params(
 
 static iree_status_t iree_hal_amd_gpu_device_build_spec(
     iree_hal_amd_gpu_device_t* device, iree_string_view_t display_name,
-    uint32_t family_ordinal, uint32_t queue_count,
+    uint32_t family_ordinal, uint32_t provisioned_queue_count,
+    uint32_t maximum_queue_count,
     const iree_hal_amd_fabric_asan_options_t* asan_options) {
   iree_hal_physical_device_spec_t physical = {
       .partition_count = 1,
@@ -395,7 +396,10 @@ static iree_status_t iree_hal_amd_gpu_device_build_spec(
         device->context,
         i == 0 ? family_ordinal
                : device->transfer_families[i - 1].native_ordinal,
-        device->queue_options.publication_mode, i == 0 ? queue_count : 0,
+        device->queue_options.publication_mode,
+        i == 0 ? provisioned_queue_count : 0,
+        i == 0 ? maximum_queue_count
+               : IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY,
         device->host_allocator, &family_storage[i], &families[i]);
   }
   const iree_hal_device_queue_spec_t queues = {
@@ -802,12 +806,6 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
     device->cooperative.queue = NULL;
     iree_hal_queue_release(queue);
   }
-  if (!iree_hal_amd_gpu_queue_membership_is_empty(&device->membership)) {
-    iree_hal_amd_gpu_context_report(
-        device->context, amdf_make_api_status(AMDF_STATUS_CODE_BUSY),
-        "GPU device released with acquired queue users; preserving ownership");
-    return;
-  }
   for (uint32_t i = 0; i < device->queue_count; ++i) {
     if (iree_atomic_ref_count_load(&device->queues[i]->resource.ref_count) !=
         1) {
@@ -816,6 +814,13 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
           "GPU device released with live queue users; preserving ownership");
       return;
     }
+  }
+  if (!iree_hal_amd_gpu_queue_membership_prepare_device_release(
+          &device->membership)) {
+    iree_hal_amd_gpu_context_report(
+        device->context, amdf_make_api_status(AMDF_STATUS_CODE_BUSY),
+        "GPU device released with acquired queue users; preserving ownership");
+    return;
   }
   for (uint32_t i = 0; i < device->queue_count; ++i) {
     device->family.lifecycle->close(device->queues[i]);
@@ -839,8 +844,11 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
   // return: application-owned callbacks and allocators outlive the device, not
   // an abandoned worker.
   iree_hal_amd_gpu_context_join_memory(device->context);
+  const bool membership_released =
+      iree_hal_amd_gpu_queue_membership_finish_device_release(
+          &device->membership);
   iree_hal_amd_gpu_publication_deinitialize(&device->publication);
-  if (!iree_hal_amd_gpu_device_is_idle(device) ||
+  if (!membership_released || !iree_hal_amd_gpu_device_is_idle(device) ||
       (iree_atomic_load(&device->membership.terminal.completed,
                         iree_memory_order_acquire) &&
        !amdf_status_is_ok(device->membership.terminal.status))) {
@@ -849,6 +857,7 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
         "GPU observer exited with unproven native uses; preserving ownership");
     return;
   }
+  iree_notification_deinitialize(&device->completion.callout_joined);
   iree_slim_mutex_deinitialize(&device->completion.drain_mutex);
   if (!iree_hal_amd_gpu_device_release_children(device)) {
     return;
@@ -943,13 +952,15 @@ static void iree_hal_amd_gpu_device_prepare_feedback(void* user_data) {
                                             (void**)&device->memory.tsan);
     if (iree_status_is_ok(prepare->status)) {
       iree_hal_amd_gpu_tsan_registry_initialize(
-          device->context, prepare->queue_family_ordinal, options->queue_count,
-          &options->tsan.memory, device->host_allocator, device->memory.tsan);
+          device->context, prepare->queue_family_ordinal,
+          device->membership.provisioned_count, &options->tsan.memory,
+          device->host_allocator, device->memory.tsan);
       device->membership.tsan = device->memory.tsan;
       device->feedback.tsan_report_policy = options->tsan.report_policy;
     }
-    for (uint32_t i = 0;
-         i < options->queue_count && iree_status_is_ok(prepare->status); ++i) {
+    for (uint32_t i = 0; i < device->membership.provisioned_count &&
+                         iree_status_is_ok(prepare->status);
+         ++i) {
       prepare->status =
           iree_hal_amd_gpu_tsan_registry_add_queue(device->memory.tsan, i);
     }
@@ -1086,6 +1097,7 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
       asan_enabled || tsan_enabled ||
       iree_any_bit_set(create_params->runtime_features,
                        IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_FEEDBACK);
+  const uint32_t provisioned_queue_count = 1;
   uint32_t family_ordinal = options->queue_family_ordinal;
   if (family_ordinal == UINT32_MAX) {
     const amdf_queue_command_type_t preferred =
@@ -1112,10 +1124,13 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
     }
   }
   if (family_ordinal >= context->endpoint_info.queue_family_count ||
-      !options->queue_count || options->queue_count > 256) {
+      !options->maximum_queue_count ||
+      options->maximum_queue_count >
+          IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "GPU provisioning requires an advertised family "
-                            "and 1 to 256 queues");
+                            "and a live queue limit between 1 and %u",
+                            IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY);
   }
   const bool aql = context->families[family_ordinal].command_type ==
                    AMDF_QUEUE_COMMAND_TYPE_GPU_AQL;
@@ -1139,9 +1154,9 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_file_staging_query_profile(
       context, &file_profile, &has_file_staging));
   iree_host_size_t total_size = sizeof(iree_hal_amd_gpu_device_t);
-  const uint32_t source_count = options->queue_count + 1 + feedback_enabled;
-  const uint32_t publication_count = options->queue_count + 2;
-  if (!iree_host_size_checked_mul_add(total_size, options->queue_count,
+  const uint32_t source_count = provisioned_queue_count + 1 + feedback_enabled;
+  const uint32_t publication_count = provisioned_queue_count + 2;
+  if (!iree_host_size_checked_mul_add(total_size, provisioned_queue_count,
                                       sizeof(iree_hal_queue_t*), &total_size) ||
       !iree_host_size_checked_mul_add(
           total_size, source_count,
@@ -1194,12 +1209,12 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
       .host_allocator = host_allocator,
       .publication = &device->publication,
       .completion = &device->completion,
-      .provisioned_count = options->queue_count,
+      .provisioned_count = provisioned_queue_count,
       .provisioned = device->queues};
   iree_hal_amd_gpu_queue_membership_initialize(&device->membership);
   device->sources =
       (iree_hal_amd_gpu_completion_source_t*)(device->queues +
-                                              options->queue_count);
+                                              provisioned_queue_count);
   device->publication_sources =
       (iree_hal_amd_gpu_publication_source_t*)(device->sources + source_count);
   device->memory.storage =
@@ -1235,11 +1250,11 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
     device->program_pools[transfer_index] = &transfer->programs;
   }
   iree_hal_amd_gpu_allocation_context_initialize(
-      (iree_hal_device_t*)device, &device->publication, options->queue_count,
+      (iree_hal_device_t*)device, &device->publication, provisioned_queue_count,
       host_allocator, &device->memory.allocations);
   iree_hal_amd_gpu_memory_mapping_context_initialize(
       (iree_hal_device_t*)device, context, &device->publication,
-      options->queue_count + 1, host_allocator, &device->memory.mappings);
+      provisioned_queue_count + 1, host_allocator, &device->memory.mappings);
   snprintf(device->processor_name, sizeof(device->processor_name), "gfx%u%u%x",
            context->target_info.gfx_ip.major, context->target_info.gfx_ip.minor,
            context->target_info.gfx_ip.stepping);
@@ -1247,15 +1262,16 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
       iree_make_cstring_view(device->processor_name), &device->target);
   if (iree_status_is_ok(status)) {
     status = iree_allocator_malloc_aligned(
-        host_allocator, options->queue_count * sizeof(*device->signals.values),
+        host_allocator,
+        provisioned_queue_count * sizeof(*device->signals.values),
         iree_alignof(iree_hal_amd_gpu_signal_cache_t), 0,
         (void**)&device->signals.values);
     if (iree_status_is_ok(status)) {
-      for (uint32_t i = 0; i < options->queue_count; ++i) {
+      for (uint32_t i = 0; i < provisioned_queue_count; ++i) {
         iree_hal_amd_gpu_signal_cache_initialize(&device->publication, i,
                                                  &device->signals.values[i]);
       }
-      device->signals.count = options->queue_count;
+      device->signals.count = provisioned_queue_count;
     }
   }
   if (iree_status_is_ok(status)) {
@@ -1264,7 +1280,8 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_amd_gpu_device_build_spec(
-        device, display_name, family_ordinal, options->queue_count,
+        device, display_name, family_ordinal, provisioned_queue_count,
+        options->maximum_queue_count,
         asan_enabled ? &options->asan.memory : NULL);
   }
   if (iree_status_is_ok(status)) {
@@ -1323,11 +1340,11 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
   if (iree_status_is_ok(status)) {
     if (aql) {
       status = iree_hal_amd_gpu_aql_program_pool_initialize(
-          context, family_ordinal, options->queue_count, host_allocator,
+          context, family_ordinal, provisioned_queue_count, host_allocator,
           &device->programs.aql);
     } else {
       status = iree_hal_amd_gpu_pm4_program_pool_initialize(
-          device->context, family_ordinal, options->queue_count,
+          device->context, family_ordinal, provisioned_queue_count,
           publication_mode == AMDF_QUEUE_PUBLICATION_MODE_KERNEL,
           host_allocator, &device->programs.pm4);
     }
@@ -1340,7 +1357,7 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
         context, transfer->native_ordinal, &transfer->memory);
     if (iree_status_is_ok(status)) {
       status = iree_hal_amd_gpu_program_pool_initialize(
-          context, transfer->native_ordinal, options->queue_count,
+          context, transfer->native_ordinal, provisioned_queue_count,
           AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE, host_allocator,
           &transfer->programs);
     }
@@ -1389,7 +1406,7 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
     device->scratch.memory.host_access = 0;
   }
   iree_hal_amd_gpu_pm4_queue_options_t queue_options = {
-      .queue_count = options->queue_count,
+      .queue_count = provisioned_queue_count,
       .family_ordinal = family_ordinal,
       .publication_mode = publication_mode,
       .command_byte_capacity = options->queue.ring_byte_length
@@ -1421,6 +1438,8 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
         (void*)device, 0,
         &iree_hal_device_spec_queues(device->spec)->families[0],
         &device->family.base);
+    device->family.live_queue_count =
+        device->family.base.spec->provisioned_queue_count;
   }
   for (uint32_t i = 0;
        i < device->transfer_family_count && iree_status_is_ok(status); ++i) {
@@ -1428,14 +1447,17 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
         (void*)device, i + 1,
         &iree_hal_device_spec_queues(device->spec)->families[i + 1],
         &device->transfer_families[i].identity.base);
+    device->transfer_families[i].identity.live_queue_count =
+        device->transfer_families[i]
+            .identity.base.spec->provisioned_queue_count;
   }
   device->queue_options = queue_options;
   iree_hal_queue_params_t queue_params;
   iree_hal_queue_params_initialize(&queue_params);
-  for (uint32_t i = 0; i < options->queue_count && iree_status_is_ok(status);
+  for (uint32_t i = 0; i < provisioned_queue_count && iree_status_is_ok(status);
        ++i) {
     status = iree_hal_amd_gpu_device_create_compute_queue(
-        &device->family, i, i, options->queue_count, 0,
+        &device->family, i, i, provisioned_queue_count, 0,
         &device->signals.values[i], &queue_params, &device->queues[i]);
     if (iree_status_is_ok(status)) {
       device->queue_count = i + 1;
@@ -1449,15 +1471,15 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
     }
   }
   if (iree_status_is_ok(status)) {
-    device->publication_sources[options->queue_count] =
+    device->publication_sources[provisioned_queue_count] =
         iree_hal_amd_gpu_allocation_context_publication_source(
             &device->memory.allocations);
-    device->publication_sources[options->queue_count + 1] =
+    device->publication_sources[provisioned_queue_count + 1] =
         iree_hal_amd_gpu_memory_mapping_context_publication_source(
             &device->memory.mappings);
     memcpy(device->membership.publication_tail,
-           device->publication_sources + options->queue_count,
-           (publication_count - options->queue_count) *
+           device->publication_sources + provisioned_queue_count,
+           (publication_count - provisioned_queue_count) *
                sizeof(*device->publication_sources));
     iree_hal_amd_gpu_device_failure_initialize(
         context, (iree_hal_device_t*)device, options->failure_timeout_ms,
@@ -1684,8 +1706,12 @@ iree_hal_amd_gpu_device_query_semaphore_compatibility(
 
 static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
     iree_hal_device_t* base, const iree_hal_queue_family_t* family,
-    const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue) {
+    const iree_hal_queue_params_t* params, iree_hal_queue_acquire_flags_t flags,
+    iree_hal_queue_t** out_queue) {
   iree_hal_amd_gpu_device_t* device = (void*)base;
+  iree_hal_amd_gpu_queue_family_t* owned_family = (void*)family;
+  const bool wait_for_retiring_capacity = iree_all_bits_set(
+      flags, IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY);
   if (params->features & IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH) {
     if (params->priority != IREE_HAL_QUEUE_PRIORITY_NORMAL ||
         params->execution_resources.count) {
@@ -1702,9 +1728,14 @@ static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
           IREE_STATUS_UNAVAILABLE,
           "the shared cooperative queue has a different placement");
     } else if (!queue) {
-      status = iree_hal_amd_gpu_queue_membership_acquire(
-          &device->membership, (const void*)family, params,
-          &device->cooperative.queue);
+      status =
+          wait_for_retiring_capacity
+              ? iree_hal_amd_gpu_queue_membership_acquire_after_retiring_capacity(
+                    &device->membership, owned_family, params,
+                    &device->cooperative.queue)
+              : iree_hal_amd_gpu_queue_membership_acquire(
+                    &device->membership, owned_family, params,
+                    &device->cooperative.queue);
       queue = device->cooperative.queue;
     }
     if (iree_status_is_ok(status)) {
@@ -1714,8 +1745,11 @@ static iree_status_t iree_hal_amd_gpu_device_acquire_queue(
     iree_slim_mutex_unlock(&device->cooperative.mutex);
     return status;
   }
-  return iree_hal_amd_gpu_queue_membership_acquire(
-      &device->membership, (const void*)family, params, out_queue);
+  return wait_for_retiring_capacity
+             ? iree_hal_amd_gpu_queue_membership_acquire_after_retiring_capacity(
+                   &device->membership, owned_family, params, out_queue)
+             : iree_hal_amd_gpu_queue_membership_acquire(
+                   &device->membership, owned_family, params, out_queue);
 }
 
 static iree_status_t iree_hal_amd_gpu_device_sample_observation(

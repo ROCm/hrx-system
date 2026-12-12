@@ -8,10 +8,10 @@
 #include "common/hrx_bridge.h"
 #include "common/memory.h"
 #include "common/stream.h"
-#include "common/stream_queue.h"
 #include "common/virtual_buffer.h"
 #include "libhrx/src/libhrx/hrx_internal.h"
 #include "libhrx/src/libhrx/mem_pool.h"
+#include "libhrx/src/libhrx/stream.h"
 
 // Cached storage remains an ordinary queue allocation. Its last unmap point
 // qualifies reuse without completion callbacks. No cache lock is held during
@@ -395,30 +395,29 @@ iree_status_t iree_hal_streaming_graph_allocation_free(
     iree_hal_streaming_graph_allocation_t* allocation,
     iree_hal_streaming_stream_t* stream) {
   if (stream) {
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_stream_flush(stream));
     iree_slim_mutex_lock(&stream->mutex);
-    uint64_t wait_value = 0;
-    uint64_t signal_value = 0;
-    iree_status_t status = iree_hal_streaming_stream_reserve_next_value_locked(
-        stream, &wait_value, &signal_value);
-    iree_hal_streaming_submission_t submission = {0};
+    iree_status_t status = HRX_CALL(hrx_stream_flush(stream->hrx_stream));
+    hrx_stream_submission_t submission;
     if (iree_status_is_ok(status)) {
-      status = iree_hal_streaming_submission_prepare_locked(
-          stream, stream->queue, signal_value,
-          IREE_HAL_STREAMING_SUBMISSION_FLAG_NONE, &submission);
+      status = hrx_stream_submission_prepare(stream->hrx_stream, &submission);
     }
+    iree_hal_semaphore_t* accepted = NULL;
+    uint64_t accepted_value = 0;
     if (iree_status_is_ok(status)) {
-      iree_hal_semaphore_t* accepted = NULL;
-      uint64_t accepted_value = 0;
       status = iree_hal_streaming_graph_allocation_enqueue(
           allocation, submission.queue,
-          (iree_hal_semaphore_list_t){wait_value ? 1 : 0,
-                                      &stream->timeline_semaphore, &wait_value},
-          submission.signals, IREE_HAL_STREAMING_GRAPH_ALLOCATION_FLAG_NONE,
-          &accepted, &accepted_value);
+          hrx_stream_submission_waits(&submission),
+          hrx_stream_submission_signals(&submission),
+          IREE_HAL_STREAMING_GRAPH_ALLOCATION_FLAG_NONE, &accepted,
+          &accepted_value);
+      if (iree_status_is_ok(status)) {
+        status = hrx_stream_submission_publish_and_flush(stream->hrx_stream,
+                                                         &submission);
+      } else {
+        IREE_ASSERT(!accepted);
+        hrx_stream_submission_reject(stream->hrx_stream, &submission);
+      }
     }
-    iree_hal_streaming_submission_finish_locked(stream, &submission,
-                                                iree_status_is_ok(status));
     iree_slim_mutex_unlock(&stream->mutex);
     return status;
   }

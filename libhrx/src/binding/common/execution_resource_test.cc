@@ -76,6 +76,7 @@ static iree_hal_device_spec_t* CreateDeviceSpec() {
   const iree_hal_queue_family_spec_t queue_family = {
       .name = IREE_SV("dispatch"),
       .provisioned_queue_count = 0,
+      .maximum_queue_count = 256,
       .priority_count = IREE_ARRAYSIZE(kQueuePriorities),
       .priorities = kQueuePriorities,
       .execution_unit_count = 8,

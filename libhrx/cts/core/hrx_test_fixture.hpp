@@ -53,6 +53,18 @@ inline hrx_queue_t FindProvisionedQueue(hrx_device_t device,
   return nullptr;
 }
 
+// CTS binaries reuse one device across independently ordered test cases. An
+// earlier case may release its final dynamic queue immediately before the next
+// case requires one. Wait only for that already-released generation; capacity
+// still owned by a live caller remains exact resource exhaustion.
+inline hrx_status_t AcquireQueueWaitingForRetirement(
+    hrx_device_t device, uint32_t family_ordinal,
+    const hrx_queue_params_t* params, hrx_queue_t* out_queue) {
+  return hrx().queue_acquire_with_flags(
+      device, family_ordinal, params,
+      HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, out_queue);
+}
+
 class HrxTestFixture {
  protected:
   // Borrowed device owned by the CTS process until group release.

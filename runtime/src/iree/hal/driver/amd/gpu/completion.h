@@ -282,6 +282,12 @@ bool iree_hal_amd_gpu_completion_remove_source(
     iree_hal_amd_gpu_completion_t* completion,
     iree_hal_amd_gpu_completion_fn_t fn, void* user_data);
 
+// Returns true once a disabled source's final callback/copy access has
+// returned. Disabled sources cannot become active again. This takes only the
+// source metadata lock; it does not join callback completion.
+bool iree_hal_amd_gpu_completion_source_is_joined(
+    iree_hal_amd_gpu_completion_t* completion, void* user_data);
+
 // Joins this disabled source's final callback/copy access, outside the owner's
 // table-replacement exclusion. The owner keeps source state and its disabled
 // table entry live through return, then may omit the entry and reclaim state.
@@ -297,7 +303,7 @@ amdf_status_t iree_hal_amd_gpu_completion_query_status(
 
 // Latches the first native error and excludes new healthy helper drains. Pure
 // host publication: no drain lock, native call, or publisher wait. The parent
-// arms its independent monitor first, then wakes host release waiters after
+// arms its independent monitor first, then wakes cold membership waiters after
 // this publication, and uses request_stop to interrupt a parked native worker.
 void iree_hal_amd_gpu_completion_request_failure(
     iree_hal_amd_gpu_completion_t* completion, amdf_status_t status);

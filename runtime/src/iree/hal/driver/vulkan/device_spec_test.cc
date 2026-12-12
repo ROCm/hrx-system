@@ -640,6 +640,7 @@ TEST_P(DeviceSpecFloatControlsTest, CreatesSpecFromParams) {
   EXPECT_TRUE(iree_string_view_equal(queues->families[0].name,
                                      IREE_SV("queue-family-2")));
   EXPECT_EQ(queues->families[0].provisioned_queue_count, 2);
+  EXPECT_EQ(queues->families[0].maximum_queue_count, 2);
   EXPECT_EQ(queues->families[0].execution_unit_count, 7u);
   ASSERT_EQ(queues->families[0].execution_resource_group_count, 1u);
   EXPECT_EQ(queues->families[0]
@@ -675,6 +676,7 @@ TEST_P(DeviceSpecFloatControlsTest, CreatesSpecFromParams) {
   EXPECT_TRUE(iree_string_view_equal(queues->families[1].name,
                                      IREE_SV("queue-family-5")));
   EXPECT_EQ(queues->families[1].provisioned_queue_count, 1);
+  EXPECT_EQ(queues->families[1].maximum_queue_count, 1);
   EXPECT_EQ(queues->families[1].execution_unit_count, 0u);
   EXPECT_EQ(queues->families[1].execution_resource_count, 0u);
   EXPECT_EQ(queues->families[1].execution_resource_group_count, 0u);

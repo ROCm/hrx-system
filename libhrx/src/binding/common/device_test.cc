@@ -84,6 +84,8 @@ class StreamingDeviceQueueTest : public ::testing::Test {
     hrx_device_t device = hrx_device_group_get_device(group_, 0);
     entry_.hrx_device = device;
     entry_.hal_device = hrx_device_hal(device);
+    IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &entry_, iree_allocator_system()));
     iree_slim_mutex_initialize(&entry_.primary_context_mutex);
     iree_slim_mutex_initialize(&entry_.graph_memory_mutex);
     iree_arena_block_pool_initialize(4096, iree_allocator_system(),
@@ -94,6 +96,7 @@ class StreamingDeviceQueueTest : public ::testing::Test {
     iree_hal_streaming_context_release(context_);
     iree_hal_queue_release(acquired_);
     iree_hal_queue_release(device_local_);
+    iree_hal_streaming_queue_pool_release(entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&entry_.block_pool);
     iree_slim_mutex_deinitialize(&entry_.graph_memory_mutex);
     iree_slim_mutex_deinitialize(&entry_.primary_context_mutex);
@@ -111,7 +114,8 @@ class StreamingDeviceQueueTest : public ::testing::Test {
   iree_hal_streaming_context_t* context_ = nullptr;
 };
 
-TEST_F(StreamingDeviceQueueTest, ContextBorrowsExactProvisionedHrxQueue) {
+TEST_F(StreamingDeviceQueueTest,
+       ContextRetainsExactProvisionedHrxQueueForPoolAndDefaultStream) {
   iree_hal_queue_t* primary_queue = nullptr;
   IREE_ASSERT_OK(
       iree_hal_streaming_device_select_primary_queue(&entry_, &primary_queue));
@@ -131,8 +135,10 @@ TEST_F(StreamingDeviceQueueTest, ContextBorrowsExactProvisionedHrxQueue) {
   EXPECT_EQ(context_->queue, primary_queue);
   EXPECT_EQ(context_->hrx_queue, provisioned_queue);
   EXPECT_EQ(hrx_queue_get_family_ordinal(context_->hrx_queue), family_ordinal);
+  // The device-owned placement pool was already reflected in the baseline;
+  // the default and context-coordination streams each retain the exact queue.
   EXPECT_EQ(iree_atomic_ref_count_load(&provisioned_queue->ref_count),
-            initial_reference_count);
+            initial_reference_count + 2);
 
   iree_hal_streaming_context_release(context_);
   context_ = nullptr;
@@ -183,47 +189,6 @@ TEST_F(StreamingDeviceQueueTest, ReusesProvisionedDeviceLocalQueue) {
             IREE_HAL_QUEUE_PLACEMENT_DEVICE_LOCAL);
   EXPECT_EQ(iree_hal_queue_placement(device_local_),
             IREE_HAL_QUEUE_PLACEMENT_DEVICE_LOCAL);
-  iree_hal_device_release(viewed_entry.hal_device);
-}
-
-TEST_F(StreamingDeviceQueueTest, TransferQueuePreservesPrimaryProperties) {
-  iree_hal_queue_t* primary = nullptr;
-  IREE_ASSERT_OK(
-      iree_hal_streaming_device_select_primary_queue(&entry_, &primary));
-  IREE_ASSERT_OK(iree_hal_streaming_device_acquire_transfer_queue(
-      &entry_, primary, &acquired_));
-  EXPECT_NE(primary, acquired_);
-  EXPECT_EQ(iree_hal_queue_family(primary), iree_hal_queue_family(acquired_));
-  EXPECT_EQ(iree_hal_queue_priority(primary),
-            iree_hal_queue_priority(acquired_));
-  EXPECT_EQ(iree_hal_queue_placement(primary),
-            iree_hal_queue_placement(acquired_));
-  EXPECT_EQ(iree_hal_queue_features(primary),
-            iree_hal_queue_features(acquired_));
-  auto expected = iree_hal_queue_execution_resources(primary);
-  auto actual = iree_hal_queue_execution_resources(acquired_);
-  ASSERT_EQ(expected.count, actual.count);
-  for (iree_host_size_t i = 0; i < expected.count; ++i) {
-    EXPECT_EQ(expected.ordinals[i], actual.ordinals[i]);
-  }
-}
-
-TEST_F(StreamingDeviceQueueTest, TransferQueueReusesCompatibleProvisioning) {
-  iree_hal_queue_t* primary = nullptr;
-  IREE_ASSERT_OK(
-      iree_hal_streaming_device_select_primary_queue(&entry_, &primary));
-  IREE_ASSERT_OK(iree_hal_streaming_device_acquire_transfer_queue(
-      &entry_, primary, &acquired_));
-  ProvisionedQueueView view = {
-      .device = entry_.hal_device,
-      .queue = acquired_,
-  };
-  iree_hal_streaming_device_t viewed_entry = {.hal_device = view.Initialize()};
-  iree_hal_queue_t* reused = nullptr;
-  IREE_EXPECT_OK(iree_hal_streaming_device_acquire_transfer_queue(
-      &viewed_entry, primary, &reused));
-  EXPECT_EQ(acquired_, reused);
-  iree_hal_queue_release(reused);
   iree_hal_device_release(viewed_entry.hal_device);
 }
 

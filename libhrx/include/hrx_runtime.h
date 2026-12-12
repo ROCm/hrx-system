@@ -14,17 +14,13 @@ extern "C" {
 // Opaque handle types
 //===----------------------------------------------------------------------===//
 
-typedef struct hrx_queue_s* hrx_queue_t;
 typedef struct hrx_semaphore_s* hrx_semaphore_t;
-typedef struct hrx_stream_s* hrx_stream_t;
 typedef struct hrx_fence_s* hrx_fence_t;
 typedef struct hrx_buffer_view_s* hrx_buffer_view_t;
 typedef const struct hrx_executable_target_s* hrx_executable_target_t;
 typedef struct hrx_executable_s* hrx_executable_t;
 typedef struct hrx_event_s* hrx_event_t;
-typedef struct hrx_graph_s* hrx_graph_t;
 typedef struct hrx_graph_exec_s* hrx_graph_exec_t;
-typedef struct hrx_graph_node_s* hrx_graph_node_t;
 
 //===----------------------------------------------------------------------===//
 // Dispatch flags
@@ -304,11 +300,21 @@ typedef struct hrx_queue_params_t {
   hrx_queue_execution_resource_list_t execution_resources;
 } hrx_queue_params_t;
 
+typedef uint32_t hrx_queue_acquire_flags_t;
+#define HRX_QUEUE_ACQUIRE_FLAG_NONE UINT32_C(0)
+// Waits only for already-released native queue generations to return family
+// capacity. Live caller-owned queues still produce exact resource exhaustion.
+#define HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY (UINT32_C(1) << 0)
+
 typedef struct hrx_queue_family_info_t {
   // Number of device-owned queues available through hrx_device_get_queue.
   uint32_t provisioned_queue_count;
-  // Whether this family permits acquiring additional distinct queues.
-  bool supports_acquisition;
+  // Admission ceiling for simultaneously live queues in this family,
+  // including provisioned and dynamically acquired queues. A greater value
+  // than the provisioned count permits dynamic acquisition. This is not
+  // remaining capacity or hardware residency; another required resource can
+  // make an acquisition fail before the ceiling is reached.
+  uint32_t maximum_queue_count;
   // Operations supported by queues in this family.
   hrx_queue_role_flags_t roles;
   // Supported explicit command-storage localities. DEFAULT is always valid.
@@ -363,11 +369,22 @@ HRX_API hrx_queue_t hrx_device_get_queue(hrx_device_t device,
 
 // Acquires one distinct queue with exactly the requested properties. NULL
 // params is equivalent to zero initialization. There is no implicit sharing
-// when native resources are exhausted. Release the returned owning reference.
+// when native resources are exhausted and this call never waits for capacity
+// released by an earlier queue generation. Release the returned owning
+// reference.
 HRX_API hrx_status_t hrx_queue_acquire(hrx_device_t device,
                                        uint32_t family_ordinal,
                                        const hrx_queue_params_t* params,
                                        hrx_queue_t* out_queue);
+// Acquires one distinct queue with the same property contract as
+// hrx_queue_acquire. WAIT_FOR_RETIRING_CAPACITY permits the call to wait only
+// for a queue generation that has already been released but whose asynchronous
+// native retirement still consumes family capacity. It neither waits for nor
+// reclaims a live caller-owned queue.
+HRX_API hrx_status_t hrx_queue_acquire_with_flags(
+    hrx_device_t device, uint32_t family_ordinal,
+    const hrx_queue_params_t* params, hrx_queue_acquire_flags_t flags,
+    hrx_queue_t* out_queue);
 HRX_API void hrx_queue_retain(hrx_queue_t queue);
 HRX_API void hrx_queue_release(hrx_queue_t queue);
 
@@ -426,13 +443,17 @@ HRX_API hrx_status_t hrx_slab_pool_signal_releases(hrx_mem_pool_t source_pool,
 // Each stream owns a timeline and a pending batch. Streams may share a
 // queue deliberately; dependencies between streams remain explicit, and queue
 // sharing does not promise concurrent execution. Stream mutation requires
-// external synchronization. Direct queue calls participate in a stream's
-// ordering only when they explicitly use its timeline points.
+// external synchronization. Direct queue calls use their own completion point
+// and join stream ordering through hrx_stream_wait_on(); only stream operations
+// publish the stream-owned timeline.
 //===----------------------------------------------------------------------===//
 
-// Retains |queue| and its parent device for the stream's lifetime. No native
-// queue is acquired. Operations use this exact queue and must be supported by
-// its family; no other execution or transfer queue is selected implicitly.
+// Retains |queue| and its parent device for the stream's lifetime. Creation
+// acquires no native queue. Operations use this exact primary unless an atomic
+// wait lazily attaches an exact-matching independent lane. Ordinary operations
+// then use that lane until its canonical tail is observed complete. Explicitly
+// compatible alternate-queue operations remain ordered on the same timeline
+// and extend the tail that reserves the lane.
 HRX_API hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
                                        hrx_stream_t* out_stream);
 
@@ -464,6 +485,8 @@ HRX_API hrx_status_t hrx_stream_query(hrx_stream_t stream, bool* complete);
 // leaves the accepted timeline unchanged; callers may record a new batch.
 HRX_API hrx_status_t hrx_stream_flush(hrx_stream_t stream);
 
+// Borrows the stream-owned timeline for observation. Callers must not signal
+// or fail it; out-of-band work uses its own semaphore and hrx_stream_wait_on().
 HRX_API hrx_status_t hrx_stream_get_semaphore(hrx_stream_t stream,
                                               hrx_semaphore_t* semaphore);
 
@@ -473,14 +496,18 @@ HRX_API hrx_status_t hrx_stream_get_semaphore(hrx_stream_t stream,
 HRX_API hrx_status_t hrx_stream_get_device(hrx_stream_t stream,
                                            hrx_device_t* device);
 
+// Returns the last accepted stream point. The semaphore is borrowed and is
+// valid while |stream| is retained; retain it to keep the point independently.
 HRX_API hrx_status_t hrx_stream_get_timeline_position(
     hrx_stream_t stream, hrx_timeline_point_t* position);
 
-// Advances the stream's owned timeline to the next value and returns it.
-// Use when out-of-band work (e.g. an external queue submission) will
-// eventually signal the stream semaphore at the returned timepoint.
-HRX_API hrx_status_t hrx_stream_advance_timeline(hrx_stream_t stream,
-                                                 uint64_t* value);
+// Flushes pending work and advances the stream after every supplied point with
+// one accepted queue dependency. Duplicate semaphores are joined at their
+// greatest value. The point storage and semaphore handles are borrowed through
+// the call; the accepted queue operation retains its native dependencies.
+HRX_API hrx_status_t hrx_stream_wait_on_many(
+    hrx_stream_t stream, const hrx_timeline_point_t* positions,
+    size_t position_count);
 
 HRX_API hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
                                         hrx_timeline_point_t position);
@@ -644,8 +671,8 @@ HRX_API hrx_status_t hrx_stream_copy_buffer(
     size_t dst_offset, const hrx_transfer_region_t* region);
 
 // Captures useful host bytes before return. |host_data_size| bounds the entire
-// source window, including padding; only useful bytes occupy command storage.
-// The useful byte count is at most 65536 bytes.
+// source window, including padding. Updates fitting command storage join the
+// pending batch; larger updates use one canonical direct stream transition.
 HRX_API hrx_status_t hrx_stream_update_buffer(
     hrx_stream_t stream, const void* host_data, size_t host_data_size,
     hrx_buffer_t dst, size_t dst_offset, const hrx_transfer_region_t* region);
@@ -743,6 +770,33 @@ typedef struct hrx_dispatch_config_t {
   uint32_t dynamic_workgroup_local_memory_bytes;
 } hrx_dispatch_config_t;
 
+// Exact launch configuration used to query concurrent queue residency.
+typedef struct hrx_dispatch_concurrency_params_t {
+  // Exact non-zero workgroup dimensions being queried.
+  uint32_t workgroup_size[3];
+  // Additional workgroup-local storage required per workgroup, in bytes.
+  uint32_t dynamic_workgroup_local_memory_bytes;
+} hrx_dispatch_concurrency_params_t;
+
+// Concurrent residency available to one dispatch on an exact queue.
+typedef struct hrx_dispatch_concurrency_t {
+  // Number of homogeneous scheduling domains available to the dispatch.
+  uint32_t scheduling_domain_count;
+  // Maximum concurrently resident workgroups in each scheduling domain.
+  // May be zero when the configuration is valid but cannot become resident.
+  uint32_t maximum_concurrent_workgroup_count_per_domain;
+} hrx_dispatch_concurrency_t;
+
+// Synchronously queries architectural concurrency for one loaded export on an
+// exact queue. The query enqueues no work, reserves no resources, and does not
+// account for other work executing concurrently. Scheduling domains have no
+// stable identity and cannot be selected by callers. |out_concurrency| is
+// unchanged on failure.
+HRX_API hrx_status_t hrx_queue_query_dispatch_concurrency(
+    hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_dispatch_concurrency_params_t* params,
+    hrx_dispatch_concurrency_t* out_concurrency);
+
 // Enqueues a kernel using the argument layout selected by hrx_dispatch_flags_t.
 // The constant bytes and binding list are captured before return.
 //
@@ -769,6 +823,20 @@ HRX_API hrx_status_t hrx_stream_dispatch(
     const hrx_dispatch_config_t* config, const void* constants,
     size_t constants_size, const hrx_buffer_ref_t* bindings,
     size_t binding_count, uint32_t flags);
+
+// Immediately dispatches on a selected compatible queue while publishing the
+// operation on |stream|'s canonical timeline. |queue| may be the stream's
+// primary or an alternate from the same exact device and family, and must
+// preserve the stream queue's priority, placement, and execution-resource
+// selection. Additional queue features may satisfy the dispatch requirements.
+// After validation, pending stream work is submitted first. An attached
+// independent lane remains reserved; the canonical timeline orders this
+// dispatch between the preceding and following lane operations.
+HRX_API hrx_status_t hrx_stream_dispatch_on_queue(
+    hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
+    uint32_t export_ordinal, const hrx_dispatch_config_t* config,
+    const void* constants, size_t constants_size,
+    const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags);
 
 // Host callback in queue execution order.
 typedef hrx_status_t (*hrx_host_call_fn_t)(void* user_data);
@@ -1054,6 +1122,7 @@ typedef enum hrx_graph_node_type_t {
   HRX_GRAPH_NODE_MEMSET = 3,
   HRX_GRAPH_NODE_HOST_CALL = 4,
   HRX_GRAPH_NODE_GRAPH = 5,
+  HRX_GRAPH_NODE_ATOMIC_BATCH = 6,
 } hrx_graph_node_type_t;
 
 typedef struct hrx_graph_kernel_node_attrs_t {
@@ -1153,8 +1222,10 @@ HRX_API void hrx_graph_exec_release(hrx_graph_exec_t exec);
 // Enqueues the graph after prior work on |stream|. Stream completion includes
 // every graph workstream. Replays of the same executable are ordered, including
 // launches on different streams; distinct executables may run concurrently.
-// Every block uses the stream's exact queue. A stream from a different family
-// is rejected before flushing pending work or submitting any graph block.
+// Every block uses the stream's exact queue selected for its current canonical
+// epoch, including an attached independent atomic-wait lane. A stream from a
+// different family is rejected before flushing pending work or submitting any
+// graph block.
 // Calls targeting one stream require external serialization. Failure submitting
 // graph blocks permanently fails the internal and stream timelines; neither may
 // be reused. Failure does not establish device retirement.

@@ -8,7 +8,7 @@
 #define HRX_BINDING_HIP_STREAM_VALUE_H_
 
 #include "common/memory.h"
-#include "iree/hal/api.h"
+#include "hrx_atomic.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,42 +24,27 @@ enum {
   IREE_HIP_EXT_STREAM_WRITE_VALUE_DECREMENT = 0x1001,
 };
 
-typedef enum iree_hip_stream_value_write_operation_e {
-  IREE_HIP_STREAM_VALUE_WRITE_OPERATION_STORE = 0,
-  IREE_HIP_STREAM_VALUE_WRITE_OPERATION_ADD = 1,
-  IREE_HIP_STREAM_VALUE_WRITE_OPERATION_SUBTRACT = 2,
-} iree_hip_stream_value_write_operation_t;
-
-typedef struct iree_hip_stream_value_write_params_t {
-  // Selects which translated parameter record is active.
-  iree_hip_stream_value_write_operation_t operation;
-  // Parameters used when |operation| is STORE.
-  iree_hal_atomic_store_params_t store;
-  // Parameters used when |operation| is ADD or SUBTRACT.
-  iree_hal_atomic_rmw_params_t update;
-} iree_hip_stream_value_write_params_t;
-
-// Selects the coherence domain promised by the API allocation identity.
-// A private CPU mapping of device memory does not make the allocation a
+// Selects the coherence domain promised by the API allocation identity. A
+// private CPU mapping of device memory does not make the allocation a
 // host-shared atomic target. The caller holds the target's preparation lease.
-static inline iree_hal_atomic_flags_t iree_hip_stream_value_target_scope(
+static inline hrx_atomic_flags_t iree_hip_stream_value_target_scope(
     const iree_hal_streaming_retained_buffer_ref_t* target) {
   return target->is_cross_context || target->owner_wrapper->memory_kind !=
                                          IREE_HAL_STREAMING_MEMORY_KIND_DEVICE
-             ? IREE_HAL_ATOMIC_FLAG_SYSTEM_SCOPE
-             : IREE_HAL_ATOMIC_FLAG_NONE;
+             ? HRX_ATOMIC_FLAG_SYSTEM_SCOPE
+             : HRX_ATOMIC_FLAG_NONE;
 }
 
-// Translates one HIP write operation to generic HAL atomic parameters.
-iree_status_t iree_hip_stream_write_value_params_initialize(
-    uint64_t value, unsigned int flags, iree_hal_atomic_width_t width,
-    iree_hip_stream_value_write_params_t* out_params);
+// Translates one HIP write into a queue-independent HRX atomic descriptor.
+iree_status_t iree_hip_stream_write_value_operation_initialize(
+    uint64_t value, unsigned int flags, hrx_atomic_width_t width,
+    hrx_atomic_operation_t* out_operation);
 
-// Translates one HIP wait predicate to the generic HAL atomic-wait form.
+// Translates one HIP wait predicate into a queue-independent HRX descriptor.
 // Values and masks are narrowed to |width| before the predicate is built.
-iree_status_t iree_hip_stream_wait_value_params_initialize(
-    uint64_t value, uint64_t mask, unsigned int flags,
-    iree_hal_atomic_width_t width, iree_hal_atomic_wait_params_t* out_params);
+iree_status_t iree_hip_stream_wait_value_operation_initialize(
+    uint64_t value, uint64_t mask, unsigned int flags, hrx_atomic_width_t width,
+    hrx_atomic_operation_t* out_operation);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "common/hrx_bridge.h"
+#include "common/init.h"
 #include "common/mem_pool.h"
 
 //===----------------------------------------------------------------------===//
@@ -67,54 +68,42 @@ iree_status_t iree_hal_streaming_device_select_primary_queue(
 
 iree_status_t iree_hal_streaming_device_acquire_primary_queue(
     iree_hal_streaming_device_t* device, iree_hal_queue_t** out_queue) {
-  iree_hal_queue_t* provisioned_queue = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_device_select_primary_queue(
-      device, &provisioned_queue));
+  iree_hal_queue_t* provisioned_queue = device->primary_queue;
+  if (!provisioned_queue) {
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_device_select_primary_queue(
+        device, &provisioned_queue));
+  }
   iree_hal_queue_retain(provisioned_queue);
   *out_queue = provisioned_queue;
   return iree_ok_status();
 }
 
-iree_status_t iree_hal_streaming_device_acquire_transfer_queue(
-    iree_hal_streaming_device_t* device, iree_hal_queue_t* primary_queue,
-    iree_hal_queue_t** out_queue) {
-  *out_queue = NULL;
-  const iree_hal_queue_family_t* family = iree_hal_queue_family(primary_queue);
-  const iree_hal_queue_family_spec_t* spec = iree_hal_queue_family_spec(family);
-  const iree_hal_queue_params_t params = {
-      .priority = iree_hal_queue_priority(primary_queue),
-      .placement = iree_hal_queue_placement(primary_queue),
-      .features = iree_hal_queue_features(primary_queue),
-      .execution_resources = iree_hal_queue_execution_resources(primary_queue),
-  };
-  for (iree_hal_queue_ordinal_t ordinal = 0;
-       ordinal < spec->provisioned_queue_count; ++ordinal) {
-    iree_hal_queue_t* queue = iree_hal_device_queue(
-        device->hal_device, iree_hal_queue_family_ordinal(family), ordinal);
-    if (queue == primary_queue ||
-        iree_hal_queue_priority(queue) != params.priority ||
-        iree_hal_queue_placement(queue) != params.placement ||
-        iree_hal_queue_features(queue) != params.features) {
-      continue;
-    }
-    const iree_hal_queue_execution_resource_list_t resources =
-        iree_hal_queue_execution_resources(queue);
-    if (resources.count != params.execution_resources.count ||
-        (resources.count &&
-         memcmp(resources.ordinals, params.execution_resources.ordinals,
-                resources.count * sizeof(*resources.ordinals)) != 0)) {
-      continue;
-    }
-    iree_hal_queue_retain(queue);
-    *out_queue = queue;
-    return iree_ok_status();
+iree_status_t iree_hal_streaming_device_initialize_queue_pool(
+    iree_hal_streaming_device_t* device, iree_allocator_t host_allocator) {
+  IREE_ASSERT_ARGUMENT(device);
+  IREE_ASSERT(!device->primary_queue);
+  IREE_ASSERT(!device->primary_hrx_queue);
+  IREE_ASSERT(!device->queue_pool);
+
+  iree_hal_queue_t* primary_queue = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_hal_streaming_device_select_primary_queue(device, &primary_queue));
+  const uint32_t family_ordinal =
+      iree_hal_queue_family_ordinal(iree_hal_queue_family(primary_queue));
+  hrx_queue_t primary_hrx_queue =
+      hrx_device_get_queue(device->hrx_device, family_ordinal, 0);
+  if (IREE_UNLIKELY(!primary_hrx_queue)) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "primary HAL queue has no matching provisioned HRX queue");
   }
-  if (iree_any_bit_set(spec->flags,
-                       IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION)) {
-    return iree_hal_queue_acquire(family, &params, out_queue);
-  }
-  iree_hal_queue_retain(primary_queue);
-  *out_queue = primary_queue;
+
+  iree_hal_streaming_queue_pool_t* queue_pool = NULL;
+  IREE_RETURN_IF_ERROR(iree_hal_streaming_queue_pool_create(
+      device->hrx_device, family_ordinal, host_allocator, &queue_pool));
+  device->primary_queue = primary_queue;
+  device->primary_hrx_queue = primary_hrx_queue;
+  device->queue_pool = queue_pool;
   return iree_ok_status();
 }
 
@@ -650,6 +639,12 @@ iree_status_t iree_hal_streaming_device_release_primary_context(
       if (iree_hal_streaming_context_current() == retained_context) {
         iree_hal_streaming_context_clear_current();
       }
+
+      // Retiring the device-owned primary context also retires its global-list
+      // ownership. Otherwise the list keeps the context and its default stream
+      // alive after the device pointer is cleared, and a later activation can
+      // create a second primary context over the same queue pool.
+      iree_hal_streaming_unregister_context(retained_context);
 
       // Release the device's primary-context ownership.
       iree_hal_streaming_context_release(retained_context);

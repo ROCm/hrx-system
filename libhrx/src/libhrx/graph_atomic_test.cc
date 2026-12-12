@@ -1,0 +1,450 @@
+// Copyright 2026 The HRX Authors
+// SPDX-License-Identifier: Apache-2.0
+
+#include <atomic>
+
+#include "hrx_internal.h"
+#include "hrx_runtime_cxx.h"
+#include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
+#include "stream_lane.h"
+
+namespace {
+
+using Graph =
+    hrx::runtime::hrx_ptr<hrx_graph_t, hrx_graph_retain, hrx_graph_release>;
+using GraphExec = hrx::runtime::hrx_ptr<hrx_graph_exec_t, hrx_graph_exec_retain,
+                                        hrx_graph_exec_release>;
+using hrx::runtime::buffer_ptr;
+using hrx::runtime::device_group_ptr;
+using hrx::runtime::stream_ptr;
+
+// Forwards an accepted graph command to a real queue, then rejects its explicit
+// publication. The lane owns the wrapper reference while installed.
+struct FlushRejectQueue {
+  iree_hal_queue_t base;
+  iree_hal_queue_t* target = nullptr;
+  uint32_t flush_count = 0;
+
+  static FlushRejectQueue* Cast(iree_hal_queue_t* queue) {
+    return reinterpret_cast<FlushRejectQueue*>(queue);
+  }
+
+  static void Destroy(iree_hal_queue_t* queue) {
+    FlushRejectQueue* self = Cast(queue);
+    iree_hal_queue_release(self->target);
+    self->target = nullptr;
+  }
+
+  static iree_status_t Execute(iree_hal_queue_t* queue,
+                               iree_hal_semaphore_list_t waits,
+                               iree_hal_semaphore_list_t signals,
+                               iree_hal_command_buffer_t* command_buffer,
+                               iree_hal_buffer_binding_table_t bindings,
+                               iree_hal_queue_execute_flags_t flags) {
+    return iree_hal_queue_execute(Cast(queue)->target, waits, signals,
+                                  command_buffer, bindings, flags);
+  }
+
+  static iree_status_t Flush(iree_hal_queue_t* queue) {
+    ++Cast(queue)->flush_count;
+    return iree_make_status(IREE_STATUS_ABORTED,
+                            "injected graph publication failure");
+  }
+
+  void Initialize(iree_hal_queue_t* queue) {
+    static const iree_hal_queue_vtable_t vtable = {
+        .destroy = Destroy,
+        .execute = Execute,
+        .flush = Flush,
+    };
+    target = queue;
+    iree_hal_queue_retain(target);
+    iree_hal_queue_params_t params;
+    iree_hal_queue_params_initialize(&params);
+    params.priority = iree_hal_queue_priority(target);
+    params.placement = iree_hal_queue_placement(target);
+    params.features = iree_hal_queue_features(target);
+    params.execution_resources = iree_hal_queue_execution_resources(target);
+    iree_hal_queue_initialize(iree_hal_queue_family(target), &params, &vtable,
+                              &base);
+  }
+};
+
+class GraphAtomicTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    const hrx_device_event_sink_t sink = {
+        .fn = [](void*, const hrx_device_event_t*) {},
+    };
+    const hrx_runtime_options_t options = {.event_sink = sink};
+    hrx_runtime_t runtime = nullptr;
+    IREE_ASSERT_OK(hrx_status_to_iree(
+        hrx_runtime_create(&options, hrx_host_allocator_system(), &runtime)));
+    const hrx_device_create_params_t params = {.uri = "task://"};
+    hrx_status_t status = hrx_device_group_create(runtime, 1, &params, &group_);
+    hrx_runtime_release(runtime);
+    IREE_ASSERT_OK(hrx_status_to_iree(status));
+    device_ = hrx_device_group_get_device(group_, 0);
+    primary_ = hrx_device_get_queue(device_, 0, 0);
+    ASSERT_NE(primary_, nullptr);
+
+    IREE_ASSERT_OK(hrx_status_to_iree(
+        hrx_stream_create(primary_, 0, stream_.for_output())));
+    IREE_ASSERT_OK(hrx_status_to_iree(hrx_buffer_allocate(
+        stream_.get(), sizeof(initial_values_), HRX_MEMORY_TYPE_DEVICE_LOCAL,
+        HRX_BUFFER_USAGE_DEFAULT, target_.for_output())));
+    IREE_ASSERT_OK(hrx_status_to_iree(
+        hrx_stream_copy_h2d_linear(stream_.get(), initial_values_,
+                                   target_.get(), 0, sizeof(initial_values_))));
+    IREE_ASSERT_OK(hrx_status_to_iree(
+        hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
+  }
+
+  void TearDown() override {
+    target_.reset();
+    stream_.reset();
+    hrx_device_group_release(group_);
+  }
+
+  Graph CreateGraph() {
+    Graph graph;
+    IREE_EXPECT_OK(
+        hrx_status_to_iree(hrx_graph_create(device_, 0, graph.for_output())));
+    return graph;
+  }
+
+  GraphExec Instantiate(hrx_graph_t graph) {
+    GraphExec executable;
+    IREE_EXPECT_OK(hrx_status_to_iree(
+        hrx_graph_instantiate(graph, primary_, 0, executable.for_output())));
+    return executable;
+  }
+
+  hrx_atomic_operation_t MakeStore(uint32_t value) {
+    return {
+        .kind = HRX_ATOMIC_OPERATION_STORE,
+        .width = HRX_ATOMIC_WIDTH_32,
+        .target = target_.get(),
+        .params = {.store = {.value = value}},
+    };
+  }
+
+  hrx_atomic_operation_t MakeWait() {
+    return {
+        .kind = HRX_ATOMIC_OPERATION_WAIT,
+        .width = HRX_ATOMIC_WIDTH_32,
+        .target = target_.get(),
+        .params =
+            {
+                .wait =
+                    {
+                        .value = initial_values_[0],
+                        .mask = UINT32_MAX,
+                        .condition = HRX_ATOMIC_WAIT_CONDITION_EQUAL,
+                    },
+            },
+    };
+  }
+
+  static hrx_stream_lane_t* ActiveLane(hrx_stream_t stream) {
+    return reinterpret_cast<hrx_stream_lane_t*>(
+        iree_atomic_load(&stream->lane, iree_memory_order_acquire));
+  }
+
+  hrx_device_group_t group_ = nullptr;
+  hrx_device_t device_ = nullptr;
+  hrx_queue_t primary_ = nullptr;
+  stream_ptr stream_;
+  buffer_ptr target_;
+  uint32_t initial_values_[4] = {7, 11, 13, 17};
+};
+
+TEST_F(GraphAtomicTest, CopiesDescriptorsAndRetainsTheirHrxTargets) {
+  Graph graph = CreateGraph();
+  hrx_atomic_operation_t operation = MakeStore(31);
+  const int32_t initial_ref_count =
+      iree_atomic_ref_count_load(&target_.get()->ref_count);
+  const hrx_graph_atomic_batch_node_attrs_t attrs = {
+      .operations = &operation,
+      .operation_count = 1,
+  };
+  hrx_graph_node_t node = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_add_atomic_batch_node(graph.get(), nullptr, 0, &attrs, &node)));
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node->type, HRX_GRAPH_NODE_TYPE_INTERNAL_ATOMIC_BATCH);
+  EXPECT_EQ(iree_atomic_ref_count_load(&target_.get()->ref_count),
+            initial_ref_count + 1);
+  EXPECT_TRUE(graph.get()->has_atomic_batches);
+  EXPECT_FALSE(graph.get()->requires_independent_lane);
+
+  operation.params.store.value = 99;
+  operation.target = nullptr;
+  GraphExec executable = Instantiate(graph.get());
+  ASSERT_TRUE(executable);
+  EXPECT_FALSE(executable.get()->recording.requires_independent_lane);
+
+  hrx_buffer_t graph_owned_target = target_.get();
+  graph.reset();
+  target_.reset();
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_exec_launch(executable.get(), stream_.get())));
+  uint32_t result = 0;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_copy_d2h_linear(
+      stream_.get(), graph_owned_target, 0, &result, sizeof(result))));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(result, 31u);
+}
+
+TEST_F(GraphAtomicTest, RejectsSemanticErrorsWithoutAddingOrRetaining) {
+  Graph graph = CreateGraph();
+  hrx_atomic_operation_t operation = MakeStore(1);
+  operation.target_offset = target_.get()->size - 1;
+  const hrx_graph_atomic_batch_node_attrs_t attrs = {
+      .operations = &operation,
+      .operation_count = 1,
+  };
+  const int32_t initial_ref_count =
+      iree_atomic_ref_count_load(&target_.get()->ref_count);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+                            graph.get(), nullptr, 0, &attrs, nullptr)));
+  size_t node_count = 1;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_size(graph.get(), &node_count)));
+  EXPECT_EQ(node_count, 0u);
+  EXPECT_EQ(iree_atomic_ref_count_load(&target_.get()->ref_count),
+            initial_ref_count);
+
+  hrx_runtime_t foreign_runtime = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_runtime_create(
+      nullptr, hrx_host_allocator_system(), &foreign_runtime)));
+  const hrx_device_create_params_t foreign_params = {.uri = "task://"};
+  device_group_ptr foreign_group;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_device_group_create(
+      foreign_runtime, 1, &foreign_params, foreign_group.for_output())));
+  hrx_runtime_release(foreign_runtime);
+  hrx_device_t foreign_device =
+      hrx_device_group_get_device(foreign_group.get(), 0);
+  stream_ptr foreign_stream;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_create(hrx_device_get_queue(foreign_device, 0, 0), 0,
+                        foreign_stream.for_output())));
+  buffer_ptr foreign_target;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_buffer_allocate(
+      foreign_stream.get(), sizeof(uint32_t), HRX_MEMORY_TYPE_DEVICE_LOCAL,
+      HRX_BUFFER_USAGE_DEFAULT, foreign_target.for_output())));
+  operation = MakeStore(1);
+  operation.target = foreign_target.get();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+                            graph.get(), nullptr, 0, &attrs, nullptr)));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_size(graph.get(), &node_count)));
+  EXPECT_EQ(node_count, 0u);
+}
+
+TEST_F(GraphAtomicTest, DefersQueueAndTargetCapabilitiesToInstantiation) {
+  hrx_atomic_operation_t operation = MakeStore(1);
+  operation.flags = HRX_ATOMIC_FLAG_ZERO_COMPUTE;
+  Graph unsupported_graph = CreateGraph();
+  hrx_graph_atomic_batch_node_attrs_t attrs = {
+      .operations = &operation,
+      .operation_count = 1,
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      unsupported_graph.get(), nullptr, 0, &attrs, nullptr)));
+  GraphExec executable;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNIMPLEMENTED,
+      hrx_status_to_iree(hrx_graph_instantiate(
+          unsupported_graph.get(), primary_, 0, executable.for_output())));
+  EXPECT_FALSE(executable);
+
+  buffer_ptr restricted;
+  IREE_ASSERT_OK(hrx_buffer_create_from_hal(
+      /*hal_buffer=*/nullptr, group_, HRX_MEMORY_TYPE_HOST_LOCAL,
+      sizeof(uint32_t), /*device_ptr=*/nullptr, restricted.for_output()));
+  operation = MakeStore(1);
+  operation.target = restricted.get();
+  Graph inaccessible_graph = CreateGraph();
+  attrs.operations = &operation;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      inaccessible_graph.get(), nullptr, 0, &attrs, nullptr)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_PERMISSION_DENIED,
+      hrx_status_to_iree(hrx_graph_instantiate(
+          inaccessible_graph.get(), primary_, 0, executable.for_output())));
+  EXPECT_FALSE(executable);
+}
+
+TEST_F(GraphAtomicTest, WaitGraphPreflightsBeforePendingStreamMutation) {
+  Graph graph = CreateGraph();
+  hrx_atomic_operation_t wait = MakeWait();
+  const hrx_graph_atomic_batch_node_attrs_t attrs = {
+      .operations = &wait,
+      .operation_count = 1,
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      graph.get(), nullptr, 0, &attrs, nullptr)));
+  ASSERT_TRUE(graph.get()->requires_independent_lane);
+  GraphExec executable = Instantiate(graph.get());
+  ASSERT_TRUE(executable);
+  ASSERT_TRUE(executable.get()->recording.requires_independent_lane);
+
+  const uint32_t pattern = initial_values_[0];
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_fill_buffer_linear(
+      stream_.get(), target_.get(), 0, sizeof(pattern), &pattern,
+      sizeof(pattern))));
+  iree_hal_command_buffer_t* pending = stream_.get()->pending_cb;
+  ASSERT_NE(pending, nullptr);
+  const uint64_t original_timepoint = stream_.get()->timepoint;
+  stream_.get()->timepoint = IREE_HAL_SEMAPHORE_MAX_VALUE - 1;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        hrx_status_to_iree(hrx_graph_exec_launch(
+                            executable.get(), stream_.get())));
+  EXPECT_EQ(stream_.get()->pending_cb, pending);
+  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
+  EXPECT_EQ(executable.get()->launch_generation, 0u);
+
+  stream_.get()->timepoint = original_timepoint;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_exec_launch(executable.get(), stream_.get())));
+  EXPECT_EQ(stream_.get()->pending_cb, nullptr);
+  EXPECT_NE(ActiveLane(stream_.get()), nullptr);
+  EXPECT_EQ(executable.get()->launch_generation, 1u);
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
+}
+
+TEST_F(GraphAtomicTest, UpdateReplacesResolvedSemanticsAndLaneRequirement) {
+  Graph initial_graph = CreateGraph();
+  hrx_atomic_operation_t initial_store = MakeStore(19);
+  hrx_graph_atomic_batch_node_attrs_t attrs = {
+      .operations = &initial_store,
+      .operation_count = 1,
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      initial_graph.get(), nullptr, 0, &attrs, nullptr)));
+  GraphExec executable = Instantiate(initial_graph.get());
+  ASSERT_TRUE(executable);
+  EXPECT_FALSE(executable.get()->recording.requires_independent_lane);
+
+  Graph wait_graph = CreateGraph();
+  hrx_atomic_operation_t wait = MakeWait();
+  attrs.operations = &wait;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      wait_graph.get(), nullptr, 0, &attrs, nullptr)));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_exec_update(executable.get(), wait_graph.get())));
+  EXPECT_TRUE(executable.get()->recording.requires_independent_lane);
+  wait_graph.reset();
+
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_exec_launch(executable.get(), stream_.get())));
+  hrx_stream_lane_t* lane = ActiveLane(stream_.get());
+  ASSERT_NE(lane, nullptr);
+  const uint64_t wait_point = stream_.get()->timepoint;
+
+  Graph replacement_graph = CreateGraph();
+  hrx_atomic_operation_t replacement_store = MakeStore(41);
+  attrs.operations = &replacement_store;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      replacement_graph.get(), nullptr, 0, &attrs, nullptr)));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_exec_update(executable.get(), replacement_graph.get())));
+  EXPECT_FALSE(executable.get()->recording.requires_independent_lane);
+  replacement_graph.reset();
+
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_exec_launch(executable.get(), stream_.get())));
+  EXPECT_EQ(ActiveLane(stream_.get()), lane);
+  EXPECT_EQ(stream_.get()->timepoint, wait_point + 1);
+  EXPECT_EQ(lane->tail, stream_.get()->timepoint);
+
+  uint32_t result = 0;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_copy_d2h_linear(
+      stream_.get(), target_.get(), 0, &result, sizeof(result))));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(result, 41u);
+  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
+}
+
+TEST_F(GraphAtomicTest, AcceptedHostFailureDestroysTheWaitLane) {
+  Graph graph = CreateGraph();
+  hrx_atomic_operation_t wait = MakeWait();
+  const hrx_graph_atomic_batch_node_attrs_t attrs = {
+      .operations = &wait,
+      .operation_count = 1,
+  };
+  hrx_graph_node_t wait_node = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      graph.get(), nullptr, 0, &attrs, &wait_node)));
+  const hrx_graph_host_call_node_attrs_t host_call = {
+      .fn =
+          [](void*) {
+            return hrx_make_status(HRX_STATUS_ABORTED, "host callback failed");
+          },
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_host_call_node(
+      graph.get(), &wait_node, 1, &host_call, nullptr)));
+  GraphExec executable = Instantiate(graph.get());
+  ASSERT_TRUE(executable);
+
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_exec_launch(executable.get(), stream_.get())));
+  hrx_stream_lane_t* lane = ActiveLane(stream_.get());
+  ASSERT_NE(lane, nullptr);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        hrx_status_to_iree(hrx_stream_synchronize(
+                            stream_.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
+  EXPECT_EQ(lane->queue, nullptr);
+  EXPECT_EQ(lane->state, HRX_STREAM_LANE_STATE_EMPTY);
+}
+
+TEST_F(GraphAtomicTest, PublicationFailureMakesAcceptedWaitGraphTerminal) {
+  Graph graph = CreateGraph();
+  hrx_atomic_operation_t wait = MakeWait();
+  const hrx_graph_atomic_batch_node_attrs_t attrs = {
+      .operations = &wait,
+      .operation_count = 1,
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      graph.get(), nullptr, 0, &attrs, nullptr)));
+  GraphExec executable = Instantiate(graph.get());
+  ASSERT_TRUE(executable);
+
+  // Establish the stream's real independent lane before replacing only its
+  // queue boundary. The graph must retain that lane through publication.
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_atomic_batch(stream_.get(), 1, &wait)));
+  hrx_stream_lane_t* lane = hrx_stream_lane_lock_active(stream_.get());
+  ASSERT_NE(lane, nullptr);
+  FlushRejectQueue queue;
+  queue.Initialize(lane->queue);
+  iree_hal_queue_t* previous_queue = lane->queue;
+  lane->queue = &queue.base;
+  iree_hal_queue_release(previous_queue);
+  hrx_stream_lane_unlock(lane);
+
+  const uint64_t previous_timepoint = stream_.get()->timepoint;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        hrx_status_to_iree(hrx_graph_exec_launch(
+                            executable.get(), stream_.get())));
+  EXPECT_EQ(queue.flush_count, 1u);
+  EXPECT_EQ(queue.target, nullptr);
+  EXPECT_EQ(stream_.get()->timepoint, previous_timepoint + 1);
+  EXPECT_EQ(executable.get()->launch_generation, 1u);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        iree_status_clone(executable.get()->terminal_status));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        iree_status_clone(stream_.get()->terminal_status));
+  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
+  EXPECT_EQ(lane->queue, nullptr);
+  EXPECT_EQ(lane->state, HRX_STREAM_LANE_STATE_EMPTY);
+}
+
+}  // namespace
