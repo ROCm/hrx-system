@@ -15,6 +15,7 @@ load(
 )
 load("//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//loom/target:execution_profiles.bzl", "GPU_HARDWARE_PROFILES")
+load("//loom/target/amdgpu:execution_profiles.bzl", "AMD_GPU_HARDWARE_PROFILE", "amd_gpu_execution_profile")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -93,7 +94,15 @@ loom_test(
         "//loom/src/loom/tooling/execution/hal/testdata:scenario_batch_hal_actual.loom",
     ],
     args = ["--execution-progress"],
-    execution_profiles = GPU_HARDWARE_PROFILES,
+    # Leave time in the short test for the loader to report a stalled code
+    # publication and stop native access to the accepted upload.
+    execution_profiles = [
+        amd_gpu_execution_profile(
+            name = profile.name,
+            device = "amdgpu://?code_publication_timeout_ms=30000",
+        ) if profile == AMD_GPU_HARDWARE_PROFILE else profile
+        for profile in GPU_HARDWARE_PROFILES
+    ],
 )
 
 loom_test(

@@ -114,6 +114,12 @@ constexpr hrx_runtime_options_t kRuntimeOptions = {
     .event_sink = {.fn = ReportDriverFailure},
 };
 
+// Leave half of the short test budget for reporting a stalled synchronous
+// code publication and stopping native access to the accepted upload.
+constexpr hrx_device_create_params_t kDeviceParams = {
+    .uri = "amdgpu://0?code_publication_timeout_ms=30000",
+};
+
 TEST(HrxRuntimeLifecycleTest, ReopensSharedRuntimeAfterGroupRelease) {
   const char* path = std::getenv("HRX_TEST_RUNTIME_LIBRARY");
   ASSERT_NE(path, nullptr);
@@ -149,9 +155,9 @@ TEST(HrxRuntimeLifecycleTest, ReopensSharedRuntimeAfterGroupRelease) {
     ASSERT_TRUE(Check(
         api, api.runtime_create(&kRuntimeOptions, api.allocator(), &runtime)));
     hrx_device_group_t group = nullptr;
-    const hrx_device_create_params_t params = {.uri = "amdgpu://0"};
     begin("device group create");
-    const hrx_status_t status = api.group_create(runtime, 1, &params, &group);
+    const hrx_status_t status =
+        api.group_create(runtime, 1, &kDeviceParams, &group);
     begin("runtime release");
     api.runtime_release(runtime);
     ASSERT_TRUE(Check(api, status));
@@ -249,8 +255,8 @@ TEST(HrxRuntimeLifecycleTest, RestrictedCpuBudgetCreatesAutomaticGpuPlacement) {
           return 0;
         }
         hrx_device_group_t group = nullptr;
-        const hrx_device_create_params_t params = {.uri = "amdgpu://0"};
-        state->status = state->api.group_create(runtime, 1, &params, &group);
+        state->status =
+            state->api.group_create(runtime, 1, &kDeviceParams, &group);
         state->api.runtime_release(runtime);
         if (hrx_status_is_ok(state->status)) {
           state->api.group_release(group);
