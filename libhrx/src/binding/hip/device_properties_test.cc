@@ -38,25 +38,42 @@ TEST(HipDevicePropertiesTest, RejectsMalformedAndOutOfRangeTargets) {
 }
 
 TEST(HipDevicePropertiesTest, AmdUuidMatchesRocrHexCharacters) {
-  const iree_hal_uuid_t source = {
-      {0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10}};
+  iree_hal_physical_device_identity_t identity = {
+      .uuid = {{0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10}},
+      .flags = IREE_HAL_PHYSICAL_DEVICE_IDENTITY_FLAG_UUID,
+  };
   uint8_t bytes[16] = {};
-  iree_hip_format_device_uuid(IREE_SV("amd"), &source, bytes);
+  iree_hip_format_device_uuid(IREE_SV("amd"), &identity, bytes);
   EXPECT_EQ(std::string(reinterpret_cast<const char*>(bytes), sizeof(bytes)),
             "fedcba9876543210");
-  const iree_hal_uuid_t leading_zero = {{0x01, 0x23}};
-  iree_hip_format_device_uuid(IREE_SV("amd"), &leading_zero, bytes);
+  identity.uuid = {{0x01, 0x23}};
+  iree_hip_format_device_uuid(IREE_SV("amd"), &identity, bytes);
   EXPECT_EQ(std::string(reinterpret_cast<const char*>(bytes), sizeof(bytes)),
             "0123000000000000");
 }
 
 TEST(HipDevicePropertiesTest, OtherProvidersPreserveOpaqueUuidBytes) {
-  const iree_hal_uuid_t source = {{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd,
-                                   0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
-                                   0x32, 0x10}};
+  const iree_hal_physical_device_identity_t identity = {
+      .uuid = {{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc,
+                0xba, 0x98, 0x76, 0x54, 0x32, 0x10}},
+      .flags = IREE_HAL_PHYSICAL_DEVICE_IDENTITY_FLAG_UUID,
+  };
   uint8_t bytes[16] = {};
-  iree_hip_format_device_uuid(IREE_SV("vulkan"), &source, bytes);
-  EXPECT_EQ(std::memcmp(bytes, source.bytes, sizeof(bytes)), 0);
+  iree_hip_format_device_uuid(IREE_SV("vulkan"), &identity, bytes);
+  EXPECT_EQ(std::memcmp(bytes, identity.uuid.bytes, sizeof(bytes)), 0);
+}
+
+TEST(HipDevicePropertiesTest, MissingUuidClearsEveryByte) {
+  iree_hal_physical_device_identity_t identity = {
+      .flags = IREE_HAL_PHYSICAL_DEVICE_IDENTITY_FLAG_PCI_ADDRESS,
+  };
+  std::memset(identity.uuid.bytes, 0xFF, sizeof(identity.uuid.bytes));
+  uint8_t bytes[16];
+  std::memset(bytes, 0xA5, sizeof(bytes));
+  iree_hip_format_device_uuid(IREE_SV("amd"), &identity, bytes);
+  for (uint8_t byte : bytes) {
+    EXPECT_EQ(0, byte);
+  }
 }
 
 }  // namespace
