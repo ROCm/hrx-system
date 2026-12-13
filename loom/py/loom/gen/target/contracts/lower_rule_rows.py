@@ -46,6 +46,7 @@ from loom.target.contracts import (
     TypePattern,
 )
 from loom.target.contracts.diagnostics import DiagnosticParamKind
+from loom.target.contracts.guards import FLOAT_CLASS_GUARD_PROPERTIES
 from loom.target.low_descriptors import Descriptor, descriptor_stable_id
 
 _GUARD_VALUE_REF_KINDS = frozenset(
@@ -125,8 +126,7 @@ _GUARD_NO_PAYLOAD_KINDS = frozenset(
         GuardKind.VALUE_NOT_EXACT_I64,
         GuardKind.VALUE_EXACT_FLOAT,
         GuardKind.VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS,
-        GuardKind.VALUE_NOT_NAN,
-        GuardKind.VALUE_NOT_INF,
+        *FLOAT_CLASS_GUARD_PROPERTIES,
         GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
         GuardKind.VALUE_I64_RANGE_LE,
         GuardKind.VALUE_I64_RANGE_GE,
@@ -738,7 +738,9 @@ def guard_row(
             _descriptor_ref_index(descriptor_refs, row.descriptor),
             always=True,
         )
-    if row.kind == GuardKind.LOW_VALUE_REGISTER_CLASS:
+    if row.kind in FLOAT_CLASS_GUARD_PROPERTIES:
+        _append_field(fields, "selector.value.parameter_index", row.u64)
+    elif row.kind == GuardKind.LOW_VALUE_REGISTER_CLASS:
         _append_field(
             fields,
             "selector.value.parameter_index",
@@ -771,7 +773,6 @@ def guard_payload_row(row: LowerGuard) -> list[str]:
         GuardKind.VALUE_FLOAT_EQUALS,
         GuardKind.INSTANCE_FLAGS_HAS_ALL,
         GuardKind.INSTANCE_FLAGS_HAS_NONE,
-        GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL,
     ):
         u64_payload = lower_rule_spelling.u64_c_literal(row.u64)
     elif row.kind in (

@@ -297,6 +297,52 @@ check.scenario @runtime_power_near_one {
   check.return
 }
 
+// Finite inputs can overflow the logarithmic product in either direction.
+func.def @saturating_power_exponent(%trial: index) -> (f64) {
+  %degrees = vector.constantf [1.7976931348623157e+308, -1.7976931348623157e+308] : vector<2xf64>
+  %degree = vector.extract %degrees[%trial] : vector<2xf64> -> f64
+  func.return %degree : f64
+}
+
+func.def @saturating_power_oracle(%base: f64, %exponent: f64) -> (f64) {
+  %c0 = scalar.constant 0.0 : f64
+  %infinity = scalar.constant inf : f64
+  %positive = scalar.cmpf ogt, %exponent, %c0 : f64
+  %endpoint = scf.select %positive, %infinity, %c0 : f64
+  func.return %endpoint : f64
+}
+
+// These same inputs have a normal, signed result after bounding the operands.
+func.def @bounded_signed_power(%input: f64, %exponent: f64) -> (f64) {
+  %base_min = scalar.constant -8.0 : f64
+  %base_max = scalar.constant -2.0 : f64
+  %exponent_min = scalar.constant -3.0 : f64
+  %exponent_max = scalar.constant 3.0 : f64
+  %negative = scalar.negf %input : f64
+  %base = scalar.clampf<number> %negative, %base_min, %base_max : f64
+  %degree = scalar.clampf<number> %exponent, %exponent_min, %exponent_max : f64
+  %result = scalar.powf %base, %degree : f64
+  func.return %result : f64
+}
+
+check.scenario @runtime_power_product_bounds {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %base = check.literal value(4.0) : f64
+    %exponent = check.generate<@saturating_power_exponent>(%trial) : (index) -> (f64)
+    check.compare<@runtime_power_wide, @saturating_power_oracle>(%base, %exponent) : (f64, f64) -> [actual(%actual: f64), expected(%oracle: f64)] {
+      check.expect.bitwise actual(%actual) expected(%oracle) : f64
+    }
+  }
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %base = check.literal value(4.0) : f64
+    %exponent = check.generate<@saturating_power_exponent>(%trial) : (index) -> (f64)
+    check.compare<@bounded_signed_power>(%base, %exponent) : (f64, f64) -> [actual(%bounded: f64), expected(%reference: f64)] {
+      check.expect.bitwise actual(%bounded) expected(%reference) : f64
+    }
+  }
+  check.return
+}
+
 // The binary32 result rounds to the exact binary16 zero midpoint. The
 // positive residual still places the original power above that midpoint.
 func.def @runtime_power_half(%x: f32, %y: f32) -> (f32) {

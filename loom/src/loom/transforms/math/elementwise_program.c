@@ -6,6 +6,7 @@
 
 #include "loom/transforms/math/elementwise_program.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "iree/math/float_bits.h"
@@ -635,18 +636,23 @@ iree_status_t loom_math_approximate_f32_build(
   return iree_ok_status();
 }
 
-// Only a negative logarithmic product can produce a subnormal magnitude.
-// Bound it using the endpoint binades, with one binade of headroom for the
-// rounded native log2 and multiply. An overflowing positive product needs
-// no correction.
-static bool loom_math_power_needs_scaled_exp2(double base_lo, double base_hi,
-                                              double exponent_lo,
-                                              double exponent_hi) {
+// Enclose log2 of a positive finite magnitude using its endpoint binades.
+static void loom_math_power_log2_bounds(double base_lo, double base_hi,
+                                        int32_t* out_lo, int32_t* out_hi) {
   int32_t lo_exponent = 0, hi_exponent = 0;
   iree_math_frexp_f64(base_lo, &lo_exponent);
   const double hi_fraction = iree_math_frexp_f64(base_hi, &hi_exponent);
-  const int32_t log_lo = lo_exponent - 1;
-  const int32_t log_hi = hi_exponent - (hi_fraction == 0.5);
+  *out_lo = lo_exponent - 1;
+  *out_hi = hi_exponent - (hi_fraction == 0.5);
+}
+
+// Only a negative logarithmic product can produce a subnormal magnitude.
+// Leave one binade of headroom for the rounded native log2 and multiply.
+static bool loom_math_power_needs_scaled_exp2(double base_lo, double base_hi,
+                                              double exponent_lo,
+                                              double exponent_hi) {
+  int32_t log_lo, log_hi;
+  loom_math_power_log2_bounds(base_lo, base_hi, &log_lo, &log_hi);
   return (log_lo < 0 && log_lo * exponent_hi < -125.0) ||
          (log_hi > 0 && log_hi * exponent_lo < -125.0);
 }
@@ -656,8 +662,8 @@ static bool loom_math_power_needs_scaled_exp2(double base_lo, double base_hi,
 #define POW_VALUE(name) LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
 static iree_status_t loom_math_program_emit_power(
     loom_math_evaluation_t* evaluation, const uint8_t* forwarded,
-    loom_math_finite_power_fn_t finite_power, void* user_data,
-    loom_math_evaluation_value_t* out_value) {
+    double max_abs_product, loom_math_finite_power_fn_t finite_power,
+    void* user_data, loom_math_evaluation_value_t* out_value) {
   const loom_math_approximate_f32_instruction_t* instructions =
       &kApproximateF32Instructions
           [LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_OFFSET];
@@ -706,7 +712,7 @@ static iree_status_t loom_math_program_emit_power(
                                                            fused, &logarithm));
         IREE_RETURN_IF_ERROR(loom_math_build_exponential_product(
             evaluation, evaluation->secondary_input, logarithm, fused,
-            &magnitude));
+            max_abs_product, &magnitude));
       }
       values[i] = magnitude.accumulator;
     } else {
@@ -856,7 +862,16 @@ iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
     FORWARD(RESULT, ZERO_RESULT);
   }
 #undef FORWARD
-  return loom_math_program_emit_power(evaluation, forwarded, finite_power,
-                                      user_data, out_value);
+  double max_abs_product = INFINITY;
+  if (!approximate && !finite_power && bounded_base && bounded_exponent &&
+      (base_lo > 0.0 || base_hi < 0.0)) {
+    int32_t log_lo, log_hi;
+    loom_math_power_log2_bounds(iree_max(base_lo, -base_hi),
+                                iree_max(base_hi, -base_lo), &log_lo, &log_hi);
+    max_abs_product =
+        iree_max(-log_lo, log_hi) * iree_max(-exponent_lo, exponent_hi);
+  }
+  return loom_math_program_emit_power(evaluation, forwarded, max_abs_product,
+                                      finite_power, user_data, out_value);
 }
 #undef POW_VALUE

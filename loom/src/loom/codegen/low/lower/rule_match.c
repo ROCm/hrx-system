@@ -1337,7 +1337,14 @@ static iree_status_t loom_low_lower_rule_guard_matches(
       return iree_ok_status();
     }
     case LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN:
-    case LOOM_LOW_LOWER_GUARD_VALUE_NOT_INF: {
+    case LOOM_LOW_LOWER_GUARD_VALUE_NOT_INF:
+    case LOOM_LOW_LOWER_GUARD_VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL: {
+      const uint16_t permission = guard->selector.value.parameter_index;
+      if (permission &&
+          iree_all_bits_set(source_op->instance_flags, permission)) {
+        *out_matches = true;
+        return iree_ok_status();
+      }
       if (!match_context->fact_table) {
         *out_matches = false;
         return iree_ok_status();
@@ -1347,26 +1354,13 @@ static iree_status_t loom_low_lower_rule_guard_matches(
           guard->selector.value.value_ref_index);
       const loom_value_facts_t facts =
           loom_value_fact_table_lookup(match_context->fact_table, value_id);
-      *out_matches = guard->kind == LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN
-                         ? loom_value_facts_is_not_nan(facts)
-                         : loom_value_facts_is_not_inf(facts);
-      return iree_ok_status();
-    }
-    case LOOM_LOW_LOWER_GUARD_VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL: {
-      const uint64_t permission =
-          loom_low_lower_rule_set_guard_payload(rule_set, guard)->u64;
-      if (permission &&
-          iree_all_bits_set(source_op->instance_flags, permission)) {
-        *out_matches = true;
-        return iree_ok_status();
+      if (guard->kind == LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN) {
+        *out_matches = loom_value_facts_is_not_nan(facts);
+      } else if (guard->kind == LOOM_LOW_LOWER_GUARD_VALUE_NOT_INF) {
+        *out_matches = loom_value_facts_is_not_inf(facts);
+      } else {
+        *out_matches = loom_value_facts_is_not_subnormal(facts);
       }
-      const loom_value_id_t value_id = loom_low_lower_rule_source_value(
-          match_context->module, rule_set, source_op,
-          guard->selector.value.value_ref_index);
-      *out_matches =
-          match_context->fact_table &&
-          loom_value_facts_is_not_subnormal(loom_value_fact_table_lookup(
-              match_context->fact_table, value_id));
       return iree_ok_status();
     }
     case LOOM_LOW_LOWER_GUARD_VALUE_I64_RANGE: {

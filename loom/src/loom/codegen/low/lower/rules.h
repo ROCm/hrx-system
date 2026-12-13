@@ -890,7 +890,7 @@ typedef enum loom_low_lower_guard_kind_e {
   // Source value's complete encoded-operand schema must equal the rule-set
   // storage_operand_schemas row selected by selector.value.parameter_index.
   LOOM_LOW_LOWER_GUARD_VALUE_STORAGE_OPERAND_SCHEMA = 36,
-  // Retained source value facts prove that the value cannot be NaN.
+  // Retained facts exclude NaN or source flags grant the inline permission.
   LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN = 37,
   // Source enum attribute value must be present in the u64 bit set.
   LOOM_LOW_LOWER_GUARD_ATTR_ENUM_IN = 38,
@@ -899,8 +899,7 @@ typedef enum loom_low_lower_guard_kind_e {
   LOOM_LOW_LOWER_GUARD_VALUE_EXACT_POWER_OF_TWO_FLOAT = 39,
   // Two source i64 attributes must sum to payload.i64 without signed overflow.
   LOOM_LOW_LOWER_GUARD_ATTR_I64_SUM_EQ = 40,
-  // Source flags permit subnormal flushing or retained facts prove that the
-  // selected value cannot be subnormal.
+  // Retained facts exclude subnormals or source flags grant the permission.
   LOOM_LOW_LOWER_GUARD_VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL = 41,
   // Source value must use the physical representation ID in payload.u64.
   // Contract-only queries accept an unselected representation so legality
@@ -939,7 +938,7 @@ typedef enum loom_low_lower_guard_kind_e {
   LOOM_LOW_LOWER_GUARD_VALUE_LOOP_CARRIED = 53,
   // Requires a positive, normal, finite floating operand in every lane.
   LOOM_LOW_LOWER_GUARD_VALUE_POSITIVE_NORMAL_FINITE = 54,
-  // Source value facts must exclude both infinities in every lane.
+  // Retained facts exclude infinities or source flags grant the permission.
   LOOM_LOW_LOWER_GUARD_VALUE_NOT_INF = 55,
   // Maximum guard kind value plus one.
   LOOM_LOW_LOWER_GUARD_COUNT_,
@@ -997,8 +996,8 @@ typedef struct loom_low_lower_guard_t {
       uint16_t value_ref_index;
       // Second source value-ref table index used by pairwise guards.
       uint16_t other_value_ref_index;
-      // Kind-selected type-pattern, register-class, storage-schema, or source
-      // attribute index.
+      // Kind-selected index, or the permitted instance flags for a floating
+      // class guard. Zero requires the fact.
       uint16_t parameter_index;
     } value;
     // Indices used by guards over source attributes.

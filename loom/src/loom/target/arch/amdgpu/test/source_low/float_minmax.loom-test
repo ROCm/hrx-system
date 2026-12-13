@@ -234,43 +234,25 @@ func.def target(@target) @scalar_f32_clamp_fallbacks(%value: f32, %lower: f32, %
 
 // ----
 low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @scalar_f32_clamp_fallbacks(%value: reg<amdgpu.vgpr>, %lower: reg<amdgpu.vgpr>, %upper: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
-  %56 = v_cmp_lt_f32 %value, %lower
-  %57 = v_cndmask_b32 %value, %lower, %56
-  %58 = v_cmp_gt_f32 %57, %upper
-  %ordered = v_cndmask_b32 %57, %upper, %58
-  %60 = v_max_f32 %value, %lower
-  %relaxed_number = v_min_f32 %60, %upper
-  %62 = v_and_b32 %value, %lower
-  %63 = v_cmp_gt_f32 %value, %lower
-  %64 = v_cmp_gt_f32 %lower, %value
-  %65 = v_cndmask_b32 %62, %lower, %64
-  %66 = v_cndmask_b32 %65, %value, %63
-  %67 = v_cmp_neq_f32 %value, %value
-  %68 = v_cmp_neq_f32 %lower, %lower
-  %69 = v_mov_b32 2143289344
-  %70 = v_cndmask_b32 %lower, %69, %68
-  %71 = v_cndmask_b32 %66, %value, %68
-  %72 = v_cndmask_b32 %71, %70, %67
-  %73 = v_or_b32 %72, %upper
-  %74 = v_cmp_lt_f32 %72, %upper
-  %75 = v_cmp_lt_f32 %upper, %72
-  %76 = v_cndmask_b32 %73, %upper, %75
-  %77 = v_cndmask_b32 %76, %72, %74
-  %78 = v_cmp_neq_f32 %72, %72
-  %79 = v_cmp_neq_f32 %upper, %upper
-  %80 = v_cndmask_b32 %upper, %69, %79
-  %81 = v_cndmask_b32 %77, %72, %79
-  %number = v_cndmask_b32 %81, %80, %78
-  %83 = v_max_f32 %value, %value
-  %84 = v_max_f32 %lower, %lower
-  %85 = v_max_f32 %83, %84
-  %86 = v_cmp_u_f32 %value, %lower
-  %87 = v_cndmask_b32 %85, %69, %86
-  %88 = v_max_f32 %87, %87
-  %89 = v_max_f32 %upper, %upper
-  %90 = v_min_f32 %88, %89
-  %91 = v_cmp_u_f32 %87, %upper
-  %ieee = v_cndmask_b32 %90, %69, %91
+  %30 = v_cmp_lt_f32 %value, %lower
+  %31 = v_cndmask_b32 %value, %lower, %30
+  %32 = v_cmp_gt_f32 %31, %upper
+  %ordered = v_cndmask_b32 %31, %upper, %32
+  %34 = v_max_f32 %value, %lower
+  %relaxed_number = v_min_f32 %34, %upper
+  %36 = v_max_f32 %value, %value
+  %37 = v_max_f32 %lower, %lower
+  %38 = v_max_f32 %36, %37
+  %39 = v_max_f32 %38, %38
+  %40 = v_max_f32 %upper, %upper
+  %number = v_min_f32 %39, %40
+  %42 = v_cmp_u_f32 %value, %lower
+  %43 = v_mov_b32 2143289344
+  %44 = v_cndmask_b32 %38, %43, %42
+  %45 = v_max_f32 %44, %44
+  %47 = v_min_f32 %45, %40
+  %48 = v_cmp_u_f32 %44, %upper
+  %ieee = v_cndmask_b32 %47, %43, %48
   return %ordered, %relaxed_number, %number, %ieee
 }
 
@@ -288,88 +270,71 @@ func.def target(@target) @vector_f32_clamp_fallbacks(%value: vector<2xf32>, %low
 
 // ----
 low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @vector_f32_clamp_fallbacks(%value: reg<amdgpu.vgpr x2>, %lower: reg<amdgpu.vgpr x2>, %upper: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
-  %56 = slice %value[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %57 = slice %lower[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %58 = slice %upper[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %59 = v_cmp_lt_f32 %56, %57
-  %60 = v_cndmask_b32 %56, %57, %59
-  %61 = v_cmp_gt_f32 %60, %58
-  %62 = v_cndmask_b32 %60, %58, %61
-  %63 = slice %value[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %64 = slice %lower[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %65 = slice %upper[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %66 = v_cmp_lt_f32 %63, %64
-  %67 = v_cndmask_b32 %63, %64, %66
-  %68 = v_cmp_gt_f32 %67, %65
-  %69 = v_cndmask_b32 %67, %65, %68
-  %ordered = concat(%62, %69) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %73 = v_max_f32 %56, %57
-  %75 = v_min_f32 %73, %58
-  %78 = v_max_f32 %63, %64
-  %80 = v_min_f32 %78, %65
-  %relaxed_number = concat(%75, %80) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %84 = v_and_b32 %56, %57
-  %87 = v_and_b32 %63, %64
-  %91 = v_cmp_gt_f32 %56, %57
-  %94 = v_cmp_gt_f32 %63, %64
-  %98 = v_cmp_gt_f32 %57, %56
-  %101 = v_cmp_gt_f32 %64, %63
-  %106 = v_cndmask_b32 %84, %57, %98
-  %110 = v_cndmask_b32 %87, %64, %101
-  %115 = v_cndmask_b32 %106, %56, %91
-  %119 = v_cndmask_b32 %110, %63, %94
-  %123 = v_cmp_neq_f32 %56, %56
-  %126 = v_cmp_neq_f32 %63, %63
-  %130 = v_cmp_neq_f32 %57, %57
-  %133 = v_cmp_neq_f32 %64, %64
-  %135 = v_mov_b32 2143289344
-  %141 = v_cndmask_b32 %57, %135, %130
-  %145 = v_cndmask_b32 %64, %135, %133
-  %150 = v_cndmask_b32 %115, %56, %130
-  %154 = v_cndmask_b32 %119, %63, %133
-  %159 = v_cndmask_b32 %150, %141, %123
-  %163 = v_cndmask_b32 %154, %145, %126
-  %167 = v_or_b32 %159, %58
-  %170 = v_or_b32 %163, %65
-  %174 = v_cmp_lt_f32 %159, %58
-  %177 = v_cmp_lt_f32 %163, %65
-  %181 = v_cmp_lt_f32 %58, %159
-  %184 = v_cmp_lt_f32 %65, %163
-  %189 = v_cndmask_b32 %167, %58, %181
-  %193 = v_cndmask_b32 %170, %65, %184
-  %198 = v_cndmask_b32 %189, %159, %174
-  %202 = v_cndmask_b32 %193, %163, %177
-  %206 = v_cmp_neq_f32 %159, %159
-  %209 = v_cmp_neq_f32 %163, %163
-  %213 = v_cmp_neq_f32 %58, %58
-  %216 = v_cmp_neq_f32 %65, %65
-  %221 = v_cndmask_b32 %58, %135, %213
-  %225 = v_cndmask_b32 %65, %135, %216
-  %230 = v_cndmask_b32 %198, %159, %213
-  %234 = v_cndmask_b32 %202, %163, %216
-  %239 = v_cndmask_b32 %230, %221, %206
-  %243 = v_cndmask_b32 %234, %225, %209
-  %number = concat(%239, %243) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %247 = v_max_f32 %56, %56
-  %250 = v_max_f32 %63, %63
-  %254 = v_max_f32 %57, %57
-  %257 = v_max_f32 %64, %64
-  %261 = v_max_f32 %247, %254
-  %264 = v_max_f32 %250, %257
-  %268 = v_cmp_u_f32 %56, %57
-  %271 = v_cmp_u_f32 %63, %64
-  %276 = v_cndmask_b32 %261, %135, %268
-  %280 = v_cndmask_b32 %264, %135, %271
-  %284 = v_max_f32 %276, %276
-  %287 = v_max_f32 %280, %280
-  %291 = v_max_f32 %58, %58
-  %294 = v_max_f32 %65, %65
-  %298 = v_min_f32 %284, %291
-  %301 = v_min_f32 %287, %294
-  %305 = v_cmp_u_f32 %276, %58
-  %308 = v_cmp_u_f32 %280, %65
-  %313 = v_cndmask_b32 %298, %135, %305
-  %317 = v_cndmask_b32 %301, %135, %308
-  %ieee = concat(%313, %317) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %30 = slice %value[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %31 = slice %lower[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %32 = slice %upper[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %33 = v_cmp_lt_f32 %30, %31
+  %34 = v_cndmask_b32 %30, %31, %33
+  %35 = v_cmp_gt_f32 %34, %32
+  %36 = v_cndmask_b32 %34, %32, %35
+  %37 = slice %value[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %38 = slice %lower[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %39 = slice %upper[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %40 = v_cmp_lt_f32 %37, %38
+  %41 = v_cndmask_b32 %37, %38, %40
+  %42 = v_cmp_gt_f32 %41, %39
+  %43 = v_cndmask_b32 %41, %39, %42
+  %ordered = concat(%36, %43) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %47 = v_max_f32 %30, %31
+  %49 = v_min_f32 %47, %32
+  %52 = v_max_f32 %37, %38
+  %54 = v_min_f32 %52, %39
+  %relaxed_number = concat(%49, %54) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %58 = v_max_f32 %30, %30
+  %61 = v_max_f32 %37, %37
+  %65 = v_max_f32 %31, %31
+  %68 = v_max_f32 %38, %38
+  %72 = v_max_f32 %58, %65
+  %75 = v_max_f32 %61, %68
+  %79 = v_max_f32 %72, %72
+  %82 = v_max_f32 %75, %75
+  %86 = v_max_f32 %32, %32
+  %89 = v_max_f32 %39, %39
+  %93 = v_min_f32 %79, %86
+  %96 = v_min_f32 %82, %89
+  %number = concat(%93, %96) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %100 = v_cmp_u_f32 %30, %31
+  %103 = v_cmp_u_f32 %37, %38
+  %105 = v_mov_b32 2143289344
+  %111 = v_cndmask_b32 %72, %105, %100
+  %115 = v_cndmask_b32 %75, %105, %103
+  %119 = v_max_f32 %111, %111
+  %122 = v_max_f32 %115, %115
+  %133 = v_min_f32 %119, %86
+  %136 = v_min_f32 %122, %89
+  %140 = v_cmp_u_f32 %111, %32
+  %143 = v_cmp_u_f32 %115, %39
+  %148 = v_cndmask_b32 %133, %105, %140
+  %152 = v_cndmask_b32 %136, %105, %143
+  %ieee = concat(%148, %152) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %ordered, %relaxed_number, %number, %ieee
+}
+
+// ====
+
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @non_nan_number_clamp(%value: f32) -> (f32) {
+  %lower = scalar.constant -2.0 : f32
+  %upper = scalar.constant 2.0 : f32
+  %known = scalar.assume %value [not_nan(%value)] : f32
+  %known_clamped = scalar.clampf<number> %known, %lower, %upper : f32
+  func.return %known_clamped : f32
+}
+
+// ----
+low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @non_nan_number_clamp(%known: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %10 = v_max_f32_src0_inline %known, "f32_n2_0"
+  %known_clamped = v_min_f32_src0_inline %10, "f32_2_0"
+  return %known_clamped
 }

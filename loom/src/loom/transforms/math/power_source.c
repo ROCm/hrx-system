@@ -143,7 +143,7 @@ static iree_status_t loom_math_publish_power_part(
     logarithm.low =
         loom_math_evaluation_value_from_id(loom_region_entry_arg_id(body, 2));
     IREE_RETURN_IF_ERROR(loom_math_build_exponential_product(
-        &evaluation, evaluation.input, logarithm, true, &value));
+        &evaluation, evaluation.input, logarithm, true, INFINITY, &value));
   } else {
     IREE_RETURN_IF_ERROR(loom_math_build_extended_log2(
         &evaluation, evaluation.input, true, &logarithm));

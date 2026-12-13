@@ -887,10 +887,9 @@ iree_status_t loom_math_evaluation_build_fma(
   return iree_ok_status();
 }
 
-static iree_status_t loom_math_evaluation_clamp(
+iree_status_t loom_math_evaluation_build_clamp(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
-    double lower, double upper, uint8_t mode,
-    loom_math_evaluation_value_t* out_value) {
+    double lower, double upper, loom_math_evaluation_value_t* out_value) {
   loom_math_evaluation_value_t lower_value;
   loom_math_evaluation_value_t upper_value;
   IREE_RETURN_IF_ERROR(
@@ -899,26 +898,13 @@ static iree_status_t loom_math_evaluation_clamp(
       loom_math_evaluation_build_constant(evaluation, upper, &upper_value));
   loom_op_t* op = NULL;
   IREE_RETURN_IF_ERROR(evaluation->lane_ops->clampf(
-      &evaluation->rewriter->builder, mode, evaluation->fastmath_flags,
-      value->accumulator, lower_value.accumulator, upper_value.accumulator,
-      evaluation->value_type, evaluation->location, &op));
+      &evaluation->rewriter->builder,
+      loom_math_evaluation_clampf_mode(evaluation->fastmath_flags),
+      evaluation->fastmath_flags, value->accumulator, lower_value.accumulator,
+      upper_value.accumulator, evaluation->value_type, evaluation->location,
+      &op));
   *out_value = loom_math_evaluation_value_from_id(loom_op_results(op)[0]);
   return iree_ok_status();
-}
-
-iree_status_t loom_math_evaluation_build_clamp(
-    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
-    double lower, double upper, loom_math_evaluation_value_t* out_value) {
-  return loom_math_evaluation_clamp(
-      evaluation, value, lower, upper,
-      loom_math_evaluation_clampf_mode(evaluation->fastmath_flags), out_value);
-}
-
-iree_status_t loom_math_evaluation_build_number_clamp(
-    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
-    double lower, double upper, loom_math_evaluation_value_t* out_value) {
-  return loom_math_evaluation_clamp(evaluation, value, lower, upper,
-                                    LOOM_SCALAR_CLAMPF_MODE_NUMBER, out_value);
 }
 
 iree_status_t loom_math_evaluation_build_integral_scale(

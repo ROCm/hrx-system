@@ -21,9 +21,10 @@ iree_status_t loom_math_build_gradual_exp2_f32(
 
 // Computes 2^(exponent*logarithm), deferring rounding of the product until
 // after subtraction of the integer scale. Logarithm is an extended log2.
+// max_abs_product bounds the magnitude of the product, or is infinity.
 iree_status_t loom_math_build_exponential_product(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t exponent,
-    loom_math_expansion_t logarithm, bool fused,
+    loom_math_expansion_t logarithm, bool fused, double max_abs_product,
     loom_math_evaluation_value_t* out_value);
 
 // Evaluates exp, exp2, or expm1 in binary32 or binary64. Normal scale factors

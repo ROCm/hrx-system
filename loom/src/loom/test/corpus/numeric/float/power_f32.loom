@@ -1,56 +1,66 @@
 // The first four powers straddle the final rounding midpoints. Their
 // exponents amplify rounding in the logarithm of a normal or near-unit base.
-// The remaining rows distinguish signed endpoints, a subnormal exponent,
-// parity at the significand limit, and the zero-exponent identity.
+// The next four distinguish signed endpoints, a subnormal exponent,
+// parity at the significand limit, and the zero-exponent identity. The final
+// eight cover overflow of the logarithmic product in both directions, the
+// reduction limit itself, and the zero/minimum-subnormal midpoint.
 func.def @runtime_power_input(%input: buffer) {
   %origin = index.constant 0 : offset
-  %data = buffer.view %input[%origin] : buffer -> view<2x8xi32>
+  %data = buffer.view %input[%origin] : buffer -> view<2x16xi32>
   %bases = vector.constanti [696311009, 1065321517, 782547690, 1065283289, -2147483648, -1073741824, -1082130432, 2143289344] : vector<8xi32>
   %degrees = vector.constanti [1079655130, 1196867821, -1066169251, -962202414, -1069547520, 1, 1266679807, 0] : vector<8xi32>
-  vector.store %bases, %data[0, 0] : vector<8xi32>, view<2x8xi32>
-  vector.store %degrees, %data[1, 0] : vector<8xi32>, view<2x8xi32>
+  vector.store %bases, %data[0, 0] : vector<8xi32>, view<2x16xi32>
+  vector.store %degrees, %data[1, 0] : vector<8xi32>, view<2x16xi32>
+  %saturation_bases = vector.constantf [4.0, 4.0, 0.25, 0.25, 2.0, 2.0, 2.0, 2.0] : vector<8xf32>
+  %saturation_degrees = vector.constantf [3.4028234663852886e+38, -3.4028234663852886e+38, 3.4028234663852886e+38, -3.4028234663852886e+38, 256.0, -256.0, -150.0, -149.0] : vector<8xf32>
+  %float_data = buffer.view %input[%origin] : buffer -> view<2x16xf32>
+  vector.store %saturation_bases, %float_data[0, 8] : vector<8xf32>, view<2x16xf32>
+  vector.store %saturation_degrees, %float_data[1, 8] : vector<8xf32>, view<2x16xf32>
   func.return
 }
 
 func.def @runtime_power(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
-  %src = buffer.view %input[%origin] : buffer -> view<2x8xf32>
-  %dst = buffer.view %output[%origin] : buffer -> view<2x8xf32>
+  %src = buffer.view %input[%origin] : buffer -> view<2x16xf32>
+  %dst = buffer.view %output[%origin] : buffer -> view<2x16xf32>
   %start = index.constant 0 : index
-  %end = index.constant 8 : index
+  %end = index.constant 16 : index
   %step = index.constant 1 : index
   scf.for %i = [%start to %end step %step] {
-    %base = view.load %src[0, %i] : view<2x8xf32> -> f32
-    %degree = view.load %src[1, %i] : view<2x8xf32> -> f32
+    %base = view.load %src[0, %i] : view<2x16xf32> -> f32
+    %degree = view.load %src[1, %i] : view<2x16xf32> -> f32
     %result = scalar.powf %base, %degree : f32
-    view.store %result, %dst[0, %i] : f32, view<2x8xf32>
+    view.store %result, %dst[0, %i] : f32, view<2x16xf32>
   }
   %lanes = index.constant 4 : index
   scf.for %i = [%start to %end step %lanes] {
-    %bases = vector.load %src[0, %i] : view<2x8xf32> -> vector<4xf32>
-    %degrees = vector.load %src[1, %i] : view<2x8xf32> -> vector<4xf32>
+    %bases = vector.load %src[0, %i] : view<2x16xf32> -> vector<4xf32>
+    %degrees = vector.load %src[1, %i] : view<2x16xf32> -> vector<4xf32>
     %results = vector.powf %bases, %degrees : vector<4xf32>
-    vector.store %results, %dst[1, %i] : vector<4xf32>, view<2x8xf32>
+    vector.store %results, %dst[1, %i] : vector<4xf32>, view<2x16xf32>
   }
   func.return
 }
 
 func.def @runtime_power_oracle(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
-  %data = buffer.view %output[%origin] : buffer -> view<2x8xi32>
+  %data = buffer.view %output[%origin] : buffer -> view<2x16xi32>
   %first = vector.constanti [1, 1, 2139095040, 2139095039, -8388608, 2143289344, -1082130432, 1065353216] : vector<8xi32>
-  vector.store %first, %data[0, 0] : vector<8xi32>, view<2x8xi32>
-  vector.store %first, %data[1, 0] : vector<8xi32>, view<2x8xi32>
+  vector.store %first, %data[0, 0] : vector<8xi32>, view<2x16xi32>
+  vector.store %first, %data[1, 0] : vector<8xi32>, view<2x16xi32>
+  %saturation = vector.constanti [2139095040, 0, 0, 2139095040, 2139095040, 0, 0, 1] : vector<8xi32>
+  vector.store %saturation, %data[0, 8] : vector<8xi32>, view<2x16xi32>
+  vector.store %saturation, %data[1, 8] : vector<8xi32>, view<2x16xi32>
   func.return
 }
 
 check.scenario @runtime_power_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.fill value(0) : tensor<2x8xi32>
-    check.generate<@runtime_power_input>(%input) : (tensor<2x8xi32>) -> ()
-    %output = check.generate.fill value(1431655765) : tensor<2x8xi32>
-    check.compare<@runtime_power, @runtime_power_oracle>(%input, %output) : (tensor<2x8xi32>, tensor<2x8xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<2x8xi32>
+    %input = check.generate.fill value(0) : tensor<2x16xi32>
+    check.generate<@runtime_power_input>(%input) : (tensor<2x16xi32>) -> ()
+    %output = check.generate.fill value(1431655765) : tensor<2x16xi32>
+    check.compare<@runtime_power, @runtime_power_oracle>(%input, %output) : (tensor<2x16xi32>, tensor<2x16xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x16xi32>
     }
   }
   check.return
