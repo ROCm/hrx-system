@@ -265,15 +265,13 @@ def _f32_clamp_rule(mode: Literal["ordered", "number", "ieee"]) -> DescriptorRul
 def _normalize_f32_operands(
     program: _F32Program,
     operands: Sequence[tuple[str, ValueRef]],
-    constants: tuple[ValueRef, ValueRef, ValueRef, ValueRef],
 ) -> tuple[tuple[ValueRef, ValueRef], ...]:
-    """Returns normalized 24-bit significands and biased exponents."""
-    (
-        normalize_zero,
-        normalize_shift_left_23,
-        normalize_shift_right_23,
-        normalize_implicit_bit,
-    ) = constants
+    """Returns the normalized significand and biased exponent of each nonzero input."""
+    zero = program.constant("normalize_zero", 0)
+    one = program.constant("normalize_one", 1)
+    fraction_mask = program.constant("normalize_fraction_mask", 0x007FFFFF)
+    shift_right_23 = program.constant("normalize_shift_right_23", -23)
+    implicit = program.constant("normalize_implicit_bit", 0x00800000)
 
     normalized: list[tuple[ValueRef, ValueRef]] = []
     for prefix, absolute in operands:
@@ -281,48 +279,30 @@ def _normalize_f32_operands(
             f"{prefix}_exponent",
             "lshl.i32",
             absolute,
-            normalize_shift_right_23,
-        )
-        exponent_bits = program.binary(
-            f"{prefix}_exponent_bits",
-            "lshl.i32",
-            exponent,
-            normalize_shift_left_23,
+            shift_right_23,
         )
         significand = program.binary(
-            f"{prefix}_significand", "sub.i32", absolute, exponent_bits
+            f"{prefix}_significand", "and.i32", absolute, fraction_mask
         )
-        leading_zeros = program.unary(f"{prefix}_leading_zeros", "clz.i32", significand)
+        leading_zeros = program.unary(f"{prefix}_leading_zeros", "clz.i32", absolute)
         normalization_shift = program.add_immediate(
             f"{prefix}_normalization_shift", leading_zeros, -8
         )
         selected_shift = program.select(
             f"{prefix}_selected_shift",
             normalization_shift,
-            normalize_zero,
+            zero,
             exponent,
             when_zero=True,
         )
         shifted_significand = program.binary(
-            f"{prefix}_shifted_significand",
-            "lshl.i32",
-            significand,
-            selected_shift,
+            f"{prefix}_shifted_significand", "lshl.i32", significand, selected_shift
         )
         normalized_significand = program.binary(
-            f"{prefix}_normalized_significand",
-            "or.i32",
-            shifted_significand,
-            normalize_implicit_bit,
+            f"{prefix}_normalized_significand", "or.i32", shifted_significand, implicit
         )
-        negative_shift = program.binary(
-            f"{prefix}_negative_shift",
-            "sub.i32",
-            normalize_zero,
-            normalization_shift,
-        )
-        subnormal_exponent = program.add_immediate(
-            f"{prefix}_subnormal_exponent", negative_shift, 1
+        subnormal_exponent = program.binary(
+            f"{prefix}_subnormal_exponent", "sub.i32", one, normalization_shift
         )
         effective_exponent = program.select(
             f"{prefix}_effective_exponent",
@@ -339,10 +319,11 @@ def _multiply_f32_significands(
     program: _F32Program,
     lhs_significand: ValueRef,
     rhs_significand: ValueRef,
-    constants: tuple[ValueRef, ValueRef, ValueRef],
 ) -> tuple[ValueRef, ValueRef]:
     """Returns the high and low limbs of an exact 24x24-bit product."""
-    mask16, product_shift_left_16, product_shift_right_16 = constants
+    mask16 = program.constant("product_mask16", 0xFFFF)
+    product_shift_left_16 = program.constant("product_shift_left_16", 16)
+    product_shift_right_16 = program.constant("product_shift_right_16", -16)
     lhs_low = program.binary("lhs_low", "and.i32", lhs_significand, mask16)
     lhs_high = program.binary(
         "lhs_high", "lshl.i32", lhs_significand, product_shift_right_16
@@ -351,39 +332,24 @@ def _multiply_f32_significands(
     rhs_high = program.binary(
         "rhs_high", "lshl.i32", rhs_significand, product_shift_right_16
     )
-    low_low = program.binary("low_low", "mul.i32", lhs_low, rhs_low)
-    low_high = program.binary("low_high", "mul.i32", lhs_low, rhs_high)
-    high_low = program.binary("high_low", "mul.i32", lhs_high, rhs_low)
-    cross = program.binary("cross", "add.i32", low_high, high_low)
-    shifted_cross = program.binary(
-        "shifted_cross", "lshl.i32", cross, product_shift_left_16
+    # The two cross products are 16x8 bits. Both and the first carry
+    # fit together in one word, so a pair of integer MACs suffices.
+    bottom = program.binary("bottom", "mul.i32", lhs_low, rhs_low)
+    carry = program.binary("bottom_carry", "lshl.i32", bottom, product_shift_right_16)
+    middle = program.multiply_add("partial_middle_first", carry, lhs_low, rhs_high)
+    middle = program.multiply_add("partial_middle", middle, lhs_high, rhs_low)
+    high_carry = program.binary(
+        "middle_carry", "lshl.i32", middle, product_shift_right_16
     )
+    product_high = program.multiply_add(
+        "product_high_unaligned", high_carry, lhs_high, rhs_high
+    )
+    upper_low = program.binary("upper_low", "lshl.i32", middle, product_shift_left_16)
+    lower_low = program.binary("lower_low", "and.i32", bottom, mask16)
     product_low = program.binary(
-        "product_low_unaligned", "add.i32", low_low, shifted_cross
-    )
-    product_carry = program.binary("product_carry", "cmp.ult.i32", product_low, low_low)
-    high_high = program.binary("high_high", "mul.i32", lhs_high, rhs_high)
-    cross_high = program.binary("cross_high", "lshl.i32", cross, product_shift_right_16)
-    product_high_base = program.binary(
-        "product_high_base", "add.i32", high_high, cross_high
-    )
-    product_high = program.binary(
-        "product_high_unaligned", "add.i32", product_high_base, product_carry
+        "product_low_unaligned", "or.i32", upper_low, lower_low
     )
     return product_high, product_low
-
-
-def _select_u64(
-    program: _F32Program,
-    prefix: str,
-    true_value: tuple[ValueRef, ValueRef],
-    false_value: tuple[ValueRef, ValueRef],
-    condition: ValueRef,
-) -> tuple[ValueRef, ValueRef]:
-    return (
-        program.select(f"{prefix}_high", true_value[0], false_value[0], condition),
-        program.select(f"{prefix}_low", true_value[1], false_value[1], condition),
-    )
 
 
 def _add_u64(
@@ -399,264 +365,93 @@ def _add_u64(
     return high, low
 
 
-def _subtract_u64(
+def _align_f32_significand(
     program: _F32Program,
-    prefix: str,
-    lhs: tuple[ValueRef, ValueRef],
-    rhs: tuple[ValueRef, ValueRef],
+    high: ValueRef,
+    low: ValueRef,
+    distance: ValueRef,
 ) -> tuple[ValueRef, ValueRef]:
-    borrow = program.binary(f"{prefix}_borrow", "cmp.ult.i32", lhs[1], rhs[1])
-    low = program.binary(f"{prefix}_low", "sub.i32", lhs[1], rhs[1])
-    high_base = program.binary(f"{prefix}_high_base", "sub.i32", lhs[0], rhs[0])
-    high = program.binary(f"{prefix}_high", "sub.i32", high_base, borrow)
-    return high, low
+    """Right-shifts a two-limb significand and folds lost bits into bit zero."""
+    zero = program.constant("align_zero", 0)
+    # At distance 63 even the original top bit contributes only to bit zero.
+    # Any larger shift therefore produces exactly the same jammed result.
+    limit = program.constant("align_limit", 63)
+    in_range = program.binary("align_in_range", "cmp.ult.i32", distance, limit)
+    distance = program.select("align_distance", distance, limit, in_range)
+    word_mask = program.constant("align_word_mask", 32)
+    whole_word = program.binary("align_whole_word", "and.i32", distance, word_mask)
+    dropped = program.select("align_dropped_word", low, zero, whole_word)
+    lower = program.select("align_lower_word", high, low, whole_word)
+    upper = program.select("align_upper_word", zero, high, whole_word)
+
+    mask31 = program.constant("align_mask31", 31)
+    count = program.binary("align_count", "and.i32", distance, mask31)
+    right = program.binary("align_right", "sub.i32", zero, count)
+    # Splitting the complementary left shift into 1 and 31-count keeps
+    # both instructions defined when count is zero.
+    left = program.binary("align_left", "sub.i32", mask31, count)
+    one = program.constant("align_one", 1)
+    upper_twice = program.binary("align_upper_twice", "lshl.i32", upper, one)
+    lower_twice = program.binary("align_lower_twice", "lshl.i32", lower, one)
+    cross = program.binary("align_cross", "lshl.i32", upper_twice, left)
+    tail = program.binary("align_tail", "lshl.i32", lower_twice, left)
+    discarded = program.binary("align_discarded", "or.i32", dropped, tail)
+    sticky = program.unary("align_sticky", "cmp.nez.i32", discarded)
+    shifted_high = program.binary("aligned_high", "lshl.i32", upper, right)
+    shifted_low = program.binary("aligned_low_base", "lshl.i32", lower, right)
+    crossed = program.binary("aligned_low_crossed", "or.i32", shifted_low, cross)
+    return shifted_high, program.binary("aligned_low", "or.i32", crossed, sticky)
 
 
-def _u64_less_than(
+def _round_f32_magnitude(
     program: _F32Program,
-    prefix: str,
-    lhs: tuple[ValueRef, ValueRef],
-    rhs: tuple[ValueRef, ValueRef],
+    significand: ValueRef,
+    exponent_field: ValueRef,
+    extra_bit: ValueRef | None = None,
 ) -> ValueRef:
-    high_less = program.binary(f"{prefix}_high_less", "cmp.ult.i32", lhs[0], rhs[0])
-    high_equal = program.binary(f"{prefix}_high_equal", "cmp.eq.i32", lhs[0], rhs[0])
-    low_less = program.binary(f"{prefix}_low_less", "cmp.ult.i32", lhs[1], rhs[1])
-    equal_high_low_less = program.binary(
-        f"{prefix}_equal_high_low_less", "and.i32", high_equal, low_less
-    )
-    return program.binary(f"{prefix}_less", "or.i32", high_less, equal_high_low_less)
+    """Packs an unsigned binary32 from up to 27 bits, including guard and sticky.
 
+    The leading bit is at position 25, or 26 when extra_bit is set.
+    With the implicit one in the significand, the exponent field is one less
+    than the biased exponent. Each step below zero adds one rounding bit to
+    the ordinary right shift and leaves the packed exponent field at zero.
+    """
+    zero = program.constant("round_zero", 0)
+    subnormal = program.binary("subnormal", "cmp.slt.i32", exponent_field, zero)
+    subnormal_exponent = program.select(
+        "subnormal_exponent", exponent_field, zero, subnormal
+    )
+    packed_exponent = program.select("packed_exponent", zero, exponent_field, subnormal)
+    normal_shift = (
+        program.constant("normal_shift", 2)
+        if extra_bit is None
+        else program.add_immediate("normal_shift", extra_bit, 2)
+    )
+    shift = program.binary("round_shift", "sub.i32", normal_shift, subnormal_exponent)
+    # All shifts of 28 or more round a 27-bit significand to zero.
+    limit = program.constant("shift_limit", 28)
+    below_limit = program.binary("below_limit", "cmp.ult.i32", shift, limit)
+    shift = program.select("bounded_shift", shift, limit, below_limit)
 
-def _shift_right_one_u64(
-    program: _F32Program,
-    prefix: str,
-    value: tuple[ValueRef, ValueRef],
-) -> tuple[ValueRef, ValueRef]:
-    shift_right_one = program.constant(f"{prefix}_shift_right_one", -1)
-    shift_left_31 = program.constant(f"{prefix}_shift_left_31", 31)
-    one = program.constant(f"{prefix}_one", 1)
-    high = program.binary(f"{prefix}_high", "lshl.i32", value[0], shift_right_one)
-    low_base = program.binary(
-        f"{prefix}_low_base", "lshl.i32", value[1], shift_right_one
-    )
-    high_cross = program.binary(
-        f"{prefix}_high_cross", "lshl.i32", value[0], shift_left_31
-    )
-    low_crossed = program.binary(
-        f"{prefix}_low_crossed", "or.i32", low_base, high_cross
-    )
-    sticky = program.binary(f"{prefix}_sticky", "and.i32", value[1], one)
-    low = program.binary(f"{prefix}_low", "or.i32", low_crossed, sticky)
-    return high, low
-
-
-def _shift_right_jam_u64(
-    program: _F32Program,
-    prefix: str,
-    value: tuple[ValueRef, ValueRef],
-    amount: ValueRef,
-) -> tuple[ValueRef, ValueRef]:
-    """Logically shifts a two-limb value right and jams discarded bits."""
-    zero = program.constant(f"{prefix}_zero", 0)
-    mask31 = program.constant(f"{prefix}_mask31", 31)
-    shift_mod = program.binary(f"{prefix}_shift_mod", "and.i32", amount, mask31)
-    negative_shift_mod = program.binary(
-        f"{prefix}_negative_shift_mod", "sub.i32", zero, shift_mod
-    )
-    inverse_shift_mod = program.binary(
-        f"{prefix}_inverse_shift_mod", "and.i32", negative_shift_mod, mask31
-    )
-    shift_mod_nonzero = program.unary(
-        f"{prefix}_shift_mod_nonzero", "cmp.nez.i32", shift_mod
-    )
-
-    low_case_high = program.binary(
-        f"{prefix}_low_case_high",
-        "lshl.i32",
-        value[0],
-        negative_shift_mod,
-    )
-    low_case_low_base = program.binary(
-        f"{prefix}_low_case_low_base",
-        "lshl.i32",
-        value[1],
-        negative_shift_mod,
-    )
-    low_case_cross_unmasked = program.binary(
-        f"{prefix}_low_case_cross_unmasked",
-        "lshl.i32",
-        value[0],
-        inverse_shift_mod,
-    )
-    low_case_cross = program.select(
-        f"{prefix}_low_case_cross",
-        low_case_cross_unmasked,
-        zero,
-        shift_mod_nonzero,
-    )
-    low_case_crossed = program.binary(
-        f"{prefix}_low_case_crossed",
-        "or.i32",
-        low_case_low_base,
-        low_case_cross,
-    )
-    low_case_discarded_unmasked = program.binary(
-        f"{prefix}_low_case_discarded_unmasked",
-        "lshl.i32",
-        value[1],
-        inverse_shift_mod,
-    )
-    low_case_discarded = program.select(
-        f"{prefix}_low_case_discarded",
-        low_case_discarded_unmasked,
-        zero,
-        shift_mod_nonzero,
-    )
-    low_case_sticky = program.unary(
-        f"{prefix}_low_case_sticky", "cmp.nez.i32", low_case_discarded
-    )
-    low_case_low = program.binary(
-        f"{prefix}_low_case_low",
-        "or.i32",
-        low_case_crossed,
-        low_case_sticky,
-    )
-
-    high_case_base = program.binary(
-        f"{prefix}_high_case_base",
-        "lshl.i32",
-        value[0],
-        negative_shift_mod,
-    )
-    high_case_discarded_unmasked = program.binary(
-        f"{prefix}_high_case_discarded_unmasked",
-        "lshl.i32",
-        value[0],
-        inverse_shift_mod,
-    )
-    high_case_high_discarded = program.select(
-        f"{prefix}_high_case_high_discarded",
-        high_case_discarded_unmasked,
-        zero,
-        shift_mod_nonzero,
-    )
-    high_case_discarded = program.binary(
-        f"{prefix}_high_case_discarded",
-        "or.i32",
-        value[1],
-        high_case_high_discarded,
-    )
-    high_case_sticky = program.unary(
-        f"{prefix}_high_case_sticky", "cmp.nez.i32", high_case_discarded
-    )
-    high_case_low = program.binary(
-        f"{prefix}_high_case_low",
-        "or.i32",
-        high_case_base,
-        high_case_sticky,
-    )
-
-    all_case_bits = program.binary(
-        f"{prefix}_all_case_bits", "or.i32", value[0], value[1]
-    )
-    all_case_low = program.unary(f"{prefix}_all_case_low", "cmp.nez.i32", all_case_bits)
-    shift_minus_32 = program.add_immediate(f"{prefix}_shift_minus_32", amount, -32)
-    shift_lt32 = program.binary(
-        f"{prefix}_shift_lt32", "cmp.slt.i32", shift_minus_32, zero
-    )
-    shift_minus_64 = program.add_immediate(f"{prefix}_shift_minus_64", amount, -64)
-    shift_lt64 = program.binary(
-        f"{prefix}_shift_lt64", "cmp.slt.i32", shift_minus_64, zero
-    )
-    high_or_all_low = program.select(
-        f"{prefix}_high_or_all_low",
-        high_case_low,
-        all_case_low,
-        shift_lt64,
-    )
-    low = program.select(f"{prefix}_low", low_case_low, high_or_all_low, shift_lt32)
-    high = program.select(f"{prefix}_high", low_case_high, zero, shift_lt32)
-    return high, low
-
-
-def _shift_left_u64(
-    program: _F32Program,
-    prefix: str,
-    value: tuple[ValueRef, ValueRef],
-    amount: ValueRef,
-) -> tuple[ValueRef, ValueRef]:
-    """Logically shifts a two-limb value left by an amount in [0, 63]."""
-    zero = program.constant(f"{prefix}_zero", 0)
-    mask31 = program.constant(f"{prefix}_mask31", 31)
-    shift_mod = program.binary(f"{prefix}_shift_mod", "and.i32", amount, mask31)
-    negative_shift_mod = program.binary(
-        f"{prefix}_negative_shift_mod", "sub.i32", zero, shift_mod
-    )
-    inverse_shift_mod = program.binary(
-        f"{prefix}_inverse_shift_mod", "and.i32", negative_shift_mod, mask31
-    )
-    negative_inverse_shift_mod = program.binary(
-        f"{prefix}_negative_inverse_shift_mod",
-        "sub.i32",
-        zero,
-        inverse_shift_mod,
-    )
-    shift_mod_nonzero = program.unary(
-        f"{prefix}_shift_mod_nonzero", "cmp.nez.i32", shift_mod
-    )
-    low_case_high_base = program.binary(
-        f"{prefix}_low_case_high_base", "lshl.i32", value[0], shift_mod
-    )
-    low_case_cross_unmasked = program.binary(
-        f"{prefix}_low_case_cross_unmasked",
-        "lshl.i32",
-        value[1],
-        negative_inverse_shift_mod,
-    )
-    low_case_cross = program.select(
-        f"{prefix}_low_case_cross",
-        low_case_cross_unmasked,
-        zero,
-        shift_mod_nonzero,
-    )
-    low_case_high = program.binary(
-        f"{prefix}_low_case_high",
-        "or.i32",
-        low_case_high_base,
-        low_case_cross,
-    )
-    low_case_low = program.binary(
-        f"{prefix}_low_case_low", "lshl.i32", value[1], shift_mod
-    )
-    high_case_high = program.binary(
-        f"{prefix}_high_case_high", "lshl.i32", value[1], shift_mod
-    )
-    shift_minus_32 = program.add_immediate(f"{prefix}_shift_minus_32", amount, -32)
-    shift_lt32 = program.binary(
-        f"{prefix}_shift_lt32", "cmp.slt.i32", shift_minus_32, zero
-    )
-    high = program.select(f"{prefix}_high", low_case_high, high_case_high, shift_lt32)
-    low = program.select(f"{prefix}_low", low_case_low, zero, shift_lt32)
-    return high, low
-
-
-def _count_leading_zeros_u64(
-    program: _F32Program,
-    prefix: str,
-    value: tuple[ValueRef, ValueRef],
-) -> ValueRef:
-    high_nonzero = program.unary(f"{prefix}_high_nonzero", "cmp.nez.i32", value[0])
-    high_count = program.unary(f"{prefix}_high_count", "clz.i32", value[0])
-    low_count = program.unary(f"{prefix}_low_count", "clz.i32", value[1])
-    low_count_with_high_limb = program.add_immediate(
-        f"{prefix}_low_count_with_high_limb", low_count, 32
-    )
-    return program.select(
-        f"{prefix}_count",
-        high_count,
-        low_count_with_high_limb,
-        high_nonzero,
-    )
+    # Round to nearest even in one word. Adding half minus one leaves an
+    # exact midpoint below the carry unless the retained significand is odd.
+    one = program.constant("round_one", 1)
+    right_shift = program.binary("right_shift", "sub.i32", zero, shift)
+    retained = program.binary("retained", "lshl.i32", significand, right_shift)
+    odd = program.binary("retained_odd", "and.i32", retained, one)
+    half_shift = program.add_immediate("half_shift", shift, -1)
+    half = program.binary("round_half", "lshl.i32", one, half_shift)
+    bias = program.add_immediate("round_bias", half, -1)
+    biased = program.binary("biased", "add.i32", significand, bias)
+    adjusted = program.binary("adjusted", "add.i32", biased, odd)
+    rounded = program.binary("rounded", "lshl.i32", adjusted, right_shift)
+    left23 = program.constant("pack_shift", 23)
+    exponent_bits = program.binary("exponent_bits", "lshl.i32", packed_exponent, left23)
+    magnitude = program.binary("magnitude", "add.i32", exponent_bits, rounded)
+    infinity = program.constant("round_infinity", 0x7F800000)
+    overflow_field = program.constant("overflow_field", 254)
+    overflow = program.binary("overflow", "cmp.sge.i32", exponent_field, overflow_field)
+    return program.select("overflow_selected", infinity, magnitude, overflow)
 
 
 def emit_f32_multiply(
@@ -672,15 +467,8 @@ def emit_f32_multiply(
     lhs = ValueRef.operand("lhs") if lhs is None else lhs
     rhs = ValueRef.operand("rhs") if rhs is None else rhs
 
-    # Keep constants local to the algorithm phase that consumes them. AIE2P
-    # scalar registers are unspillable, and materializing a cheap constant
-    # again is preferable to keeping it live across the whole product.
     absolute_mask = program.constant("absolute_mask", 0x7FFFFFFF)
     classify_sign_bit = program.constant("classify_sign_bit", -(2**31))
-    normalize_zero = program.constant("normalize_zero", 0)
-    normalize_shift_left_23 = program.constant("normalize_shift_left_23", 23)
-    normalize_shift_right_23 = program.constant("normalize_shift_right_23", -23)
-    normalize_implicit_bit = program.constant("normalize_implicit_bit", 0x00800000)
     lhs_absolute = program.binary("lhs_absolute", "and.i32", lhs, absolute_mask)
     rhs_absolute = program.binary("rhs_absolute", "and.i32", rhs, absolute_mask)
     sign_xor = program.binary("sign_xor", "xor.i32", lhs, rhs)
@@ -692,214 +480,40 @@ def emit_f32_multiply(
         _normalize_f32_operands(
             program,
             (("lhs", lhs_absolute), ("rhs", rhs_absolute)),
-            (
-                normalize_zero,
-                normalize_shift_left_23,
-                normalize_shift_right_23,
-                normalize_implicit_bit,
-            ),
         )
     )
 
-    # Four 16x16 products recover the exact 48-bit significand product. The
-    # high/low pair is then aligned like compiler-rt's wide binary32 product.
-    mask16 = program.constant("product_mask16", 0xFFFF)
-    product_shift_left_8 = program.constant("product_shift_left_8", 8)
-    product_shift_left_16 = program.constant("product_shift_left_16", 16)
-    product_shift_right_16 = program.constant("product_shift_right_16", -16)
-    product_shift_right_24 = program.constant("product_shift_right_24", -24)
-    product_high_unaligned, product_low_unaligned = _multiply_f32_significands(
-        program,
-        lhs_significand,
-        rhs_significand,
-        (mask16, product_shift_left_16, product_shift_right_16),
-    )
-    aligned_high_base = program.binary(
-        "aligned_high_base",
-        "lshl.i32",
-        product_high_unaligned,
-        product_shift_left_8,
-    )
-    aligned_low_high = program.binary(
-        "aligned_low_high",
-        "lshl.i32",
-        product_low_unaligned,
-        product_shift_right_24,
-    )
-    product_high = program.binary(
-        "product_high", "or.i32", aligned_high_base, aligned_low_high
-    )
-    product_low = program.binary(
-        "product_low", "lshl.i32", product_low_unaligned, product_shift_left_8
-    )
+    high, low = _multiply_f32_significands(program, lhs_significand, rhs_significand)
 
-    negative_exponent_bias = program.constant("negative_exponent_bias", -127)
-    product_implicit_bit = program.constant("product_implicit_bit", 0x00800000)
-    product_one = program.constant("product_one", 1)
-    product_shift_right_31 = program.constant("product_shift_right_31", -31)
+    # A normalized 24x24 product has its leading bit at 46 or 47. Keep
+    # bits [47:21] and fold all discarded bits into bit zero. Even a normal
+    # result discards at least two more bits, so this preserves every tie.
+    left11 = program.constant("product_shift_left_11", 11)
+    right21 = program.constant("product_shift_right_21", -21)
+    upper = program.binary("upper", "lshl.i32", high, left11)
+    middle = program.binary("middle", "lshl.i32", low, right21)
+    discarded = program.binary("discarded", "lshl.i32", low, left11)
+    sticky = program.unary("sticky", "cmp.nez.i32", discarded)
+    leading = program.binary("leading", "or.i32", upper, middle)
+    significand = program.binary("significand", "or.i32", leading, sticky)
+    right26 = program.constant("shift_right_26", -26)
+    wide = program.binary("wide", "lshl.i32", significand, right26)
+
+    # Packing adds the rounded significand, including its implicit one, to
+    # (biased exponent - 1) << 23. A negative exponent field instead
+    # increases the rounding distance for a subnormal result.
     exponent_sum = program.binary("exponent_sum", "add.i32", lhs_exponent, rhs_exponent)
-    product_exponent = program.binary(
-        "product_exponent", "add.i32", exponent_sum, negative_exponent_bias
+    exponent_base = program.add_immediate("exponent_base", exponent_sum, -128)
+    exponent_field = program.binary("exponent_field", "add.i32", exponent_base, wide)
+    finite_or_infinity = _round_f32_magnitude(
+        program, significand, exponent_field, wide
     )
-    wide_product = program.binary(
-        "wide_product", "and.i32", product_high, product_implicit_bit
-    )
-    exponent_increment = program.unary(
-        "exponent_increment", "cmp.nez.i32", wide_product
-    )
-    normalized_exponent = program.binary(
-        "normalized_exponent", "add.i32", product_exponent, exponent_increment
-    )
-    shifted_high_base = program.binary(
-        "shifted_high_base", "lshl.i32", product_high, product_one
-    )
-    shifted_low_high = program.binary(
-        "shifted_low_high", "lshl.i32", product_low, product_shift_right_31
-    )
-    shifted_high = program.binary(
-        "shifted_high", "or.i32", shifted_high_base, shifted_low_high
-    )
-    shifted_low = program.binary("shifted_low", "lshl.i32", product_low, product_one)
-    normalized_high = program.select(
-        "normalized_high", product_high, shifted_high, wide_product
-    )
-    normalized_low = program.select(
-        "normalized_low", product_low, shifted_low, wide_product
-    )
-
-    # Shift the 64-bit aligned product into the subnormal range with one of
-    # three branchless cases. Masked counts keep every issued scalar shift in
-    # the hardware-defined [-31, 31] range, including unselected cases.
-    underflow_zero = program.constant("underflow_zero", 0)
-    underflow_mask31 = program.constant("underflow_mask31", 31)
-    negative_exponent = program.binary(
-        "negative_exponent", "sub.i32", underflow_zero, normalized_exponent
-    )
-    underflow_shift = program.add_immediate("underflow_shift", negative_exponent, 1)
-    shift_mod = program.binary(
-        "shift_mod", "and.i32", underflow_shift, underflow_mask31
-    )
-    negative_shift_mod = program.binary(
-        "negative_shift_mod", "sub.i32", underflow_zero, shift_mod
-    )
-    inverse_shift_mod = program.binary(
-        "inverse_shift_mod", "and.i32", negative_shift_mod, underflow_mask31
-    )
-    low_shifted_right = program.binary(
-        "low_shifted_right", "lshl.i32", normalized_low, negative_shift_mod
-    )
-    high_shifted_left = program.binary(
-        "high_shifted_left", "lshl.i32", normalized_high, inverse_shift_mod
-    )
-    low_discarded = program.binary(
-        "low_discarded", "lshl.i32", normalized_low, inverse_shift_mod
-    )
-    low_case_sticky = program.unary("low_case_sticky", "cmp.nez.i32", low_discarded)
-    low_case_high = program.binary(
-        "low_case_high", "lshl.i32", normalized_high, negative_shift_mod
-    )
-    low_case_base = program.binary(
-        "low_case_base", "or.i32", low_shifted_right, high_shifted_left
-    )
-    low_case_low = program.binary(
-        "low_case_low", "or.i32", low_case_base, low_case_sticky
-    )
-    high_discarded = program.binary(
-        "high_discarded", "lshl.i32", normalized_high, inverse_shift_mod
-    )
-    selected_high_discarded = program.select(
-        "selected_high_discarded", high_discarded, underflow_zero, shift_mod
-    )
-    high_case_discarded = program.binary(
-        "high_case_discarded", "or.i32", normalized_low, selected_high_discarded
-    )
-    high_case_sticky = program.unary(
-        "high_case_sticky", "cmp.nez.i32", high_case_discarded
-    )
-    high_case_low = program.binary(
-        "high_case_low", "or.i32", low_case_high, high_case_sticky
-    )
-    all_case_discarded = program.binary(
-        "all_case_discarded", "or.i32", normalized_high, normalized_low
-    )
-    all_case_low = program.unary("all_case_low", "cmp.nez.i32", all_case_discarded)
-    shift_minus_32 = program.add_immediate("shift_minus_32", underflow_shift, -32)
-    shift_lt32 = program.binary(
-        "shift_lt32", "cmp.slt.i32", shift_minus_32, underflow_zero
-    )
-    shift_minus_64 = program.add_immediate("shift_minus_64", underflow_shift, -64)
-    shift_lt64 = program.binary(
-        "shift_lt64", "cmp.slt.i32", shift_minus_64, underflow_zero
-    )
-    high_or_all_low = program.select(
-        "high_or_all_low", high_case_low, all_case_low, shift_lt64
-    )
-    underflow_low = program.select(
-        "underflow_low", low_case_low, high_or_all_low, shift_lt32
-    )
-    underflow_high = program.select(
-        "underflow_high", low_case_high, underflow_zero, shift_lt32
-    )
-
-    finite_implicit_bit = program.constant("finite_implicit_bit", 0x00800000)
-    finite_shift_left_23 = program.constant("finite_shift_left_23", 23)
-    finite_zero = program.constant("finite_zero", 0)
-    significand_mask = program.add_immediate(
-        "significand_mask", finite_implicit_bit, -1
-    )
-    normal_significand = program.binary(
-        "normal_significand", "and.i32", normalized_high, significand_mask
-    )
-    normal_exponent = program.binary(
-        "normal_exponent",
-        "lshl.i32",
-        normalized_exponent,
-        finite_shift_left_23,
-    )
-    normal_high = program.binary(
-        "normal_high", "or.i32", normal_significand, normal_exponent
-    )
-    is_underflow = program.binary(
-        "is_underflow", "cmp.sge.i32", finite_zero, normalized_exponent
-    )
-    finite_high = program.select(
-        "finite_high", underflow_high, normal_high, is_underflow
-    )
-    finite_low = program.select(
-        "finite_low", underflow_low, normalized_low, is_underflow
-    )
-
-    round_half = program.constant("round_half", -(2**31))
-    round_one = program.constant("round_one", 1)
-    greater_than_half = program.binary(
-        "greater_than_half", "cmp.ult.i32", round_half, finite_low
-    )
-    exactly_half = program.binary("exactly_half", "cmp.eq.i32", finite_low, round_half)
-    result_lsb = program.binary("result_lsb", "and.i32", finite_high, round_one)
-    round_tie = program.binary("round_tie", "and.i32", exactly_half, result_lsb)
-    round_up = program.binary("round_up", "or.i32", greater_than_half, round_tie)
-    signed_high = program.binary("signed_high", "or.i32", finite_high, product_sign)
-    finite_result = program.binary("finite_result", "add.i32", signed_high, round_up)
-
+    result = program.binary("signed_result", "or.i32", product_sign, finite_or_infinity)
     infinity = program.constant("infinity", 0x7F800000)
-    negative_infinity_exponent = program.constant("negative_infinity_exponent", -255)
-    special_zero = program.constant("special_zero", 0)
-    quiet_bit = program.constant("quiet_bit", 0x00400000)
     signed_infinity = program.binary(
         "signed_infinity", "or.i32", infinity, product_sign
     )
-    exponent_minus_255 = program.binary(
-        "exponent_minus_255",
-        "add.i32",
-        normalized_exponent,
-        negative_infinity_exponent,
-    )
-    is_overflow = program.binary(
-        "is_overflow", "cmp.sge.i32", exponent_minus_255, special_zero
-    )
-    result = program.select(
-        "overflow_selected", signed_infinity, finite_result, is_overflow
-    )
+    quiet_bit = program.constant("quiet_bit", 0x00400000)
 
     lhs_zero = program.unary("lhs_zero", "cmp.eqz.i32", lhs_absolute)
     rhs_zero = program.unary("rhs_zero", "cmp.eqz.i32", rhs_absolute)
@@ -1041,10 +655,6 @@ def _f32_fma_emits() -> tuple[EmitDescriptorOp, ...]:
     disabled_exponent = program.constant("disabled_exponent", -512)
     infinity = program.constant("infinity", 0x7F800000)
     quiet_bit = program.constant("quiet_bit", 0x00400000)
-    normalize_zero = program.constant("normalize_zero", 0)
-    normalize_shift_left_23 = program.constant("normalize_shift_left_23", 23)
-    normalize_shift_right_23 = program.constant("normalize_shift_right_23", -23)
-    normalize_implicit_bit = program.constant("normalize_implicit_bit", 0x00800000)
 
     a = ValueRef.operand("a")
     b = ValueRef.operand("b")
@@ -1058,6 +668,50 @@ def _f32_fma_emits() -> tuple[EmitDescriptorOp, ...]:
     )
     c_sign = program.binary("c_sign", "and.i32", c, sign_mask)
 
+    sign_difference = program.binary("sign_difference", "xor.i32", product_sign, c_sign)
+    opposite_sign = program.unary("opposite_sign", "cmp.nez.i32", sign_difference)
+    a_zero = program.unary("a_zero", "cmp.eqz.i32", absolute_a)
+    b_zero = program.unary("b_zero", "cmp.eqz.i32", absolute_b)
+    c_zero = program.unary("c_zero", "cmp.eqz.i32", absolute_c)
+    product_zero = program.binary("product_zero", "or.i32", a_zero, b_zero)
+
+    # Resolve exceptional inputs while the original words are live. NaNs
+    # override infinity cases with the first operand's quieted payload.
+    a_special = program.binary("a_special", "cmp.uge.i32", absolute_a, infinity)
+    b_special = program.binary("b_special", "cmp.uge.i32", absolute_b, infinity)
+    c_special = program.binary("c_special", "cmp.uge.i32", absolute_c, infinity)
+    product_special = program.binary("product_special", "or.i32", a_special, b_special)
+    any_nonfinite = program.binary(
+        "any_nonfinite", "or.i32", product_special, c_special
+    )
+    bypass = program.binary("bypass", "or.i32", any_nonfinite, product_zero)
+    opposite_infinities = program.binary(
+        "opposite_infinities", "and.i32", c_special, opposite_sign
+    )
+    invalid = program.binary("invalid", "or.i32", product_zero, opposite_infinities)
+    canonical_nan = program.binary("canonical_nan", "or.i32", infinity, quiet_bit)
+    signed_infinity = program.binary(
+        "signed_infinity", "or.i32", product_sign, infinity
+    )
+    infinite_product = program.select(
+        "infinite_product", canonical_nan, signed_infinity, invalid
+    )
+    opposite_zeros = program.binary("opposite_zeros", "and.i32", c_zero, opposite_sign)
+    zero_product_sum = program.select("zero_product_sum", zero, c, opposite_zeros)
+    special_result = program.select(
+        "nonfinite_result", infinite_product, zero_product_sum, product_special
+    )
+    for name, operand, absolute in (
+        ("c", c, absolute_c),
+        ("b", b, absolute_b),
+        ("a", a, absolute_a),
+    ):
+        nan = program.binary(f"{name}_nan", "cmp.ult.i32", infinity, absolute)
+        quiet = program.binary(f"quiet_{name}", "or.i32", operand, quiet_bit)
+        special_result = program.select(
+            f"{name}_nan_selected", quiet, special_result, nan
+        )
+
     (
         (a_significand, a_exponent),
         (b_significand, b_exponent),
@@ -1069,85 +723,34 @@ def _f32_fma_emits() -> tuple[EmitDescriptorOp, ...]:
             ("b", absolute_b),
             ("c", absolute_c),
         ),
-        (
-            normalize_zero,
-            normalize_shift_left_23,
-            normalize_shift_right_23,
-            normalize_implicit_bit,
-        ),
     )
-    product_mask16 = program.constant("product_mask16", 0xFFFF)
-    product_shift_left_16 = program.constant("product_shift_left_16", 16)
-    product_shift_right_16 = program.constant("product_shift_right_16", -16)
     product_high, product_low = _multiply_f32_significands(
-        program,
-        a_significand,
-        b_significand,
-        (product_mask16, product_shift_left_16, product_shift_right_16),
+        program, a_significand, b_significand
     )
 
     # Normalize the exact 48-bit product and the 24-bit addend into a shared
     # two-limb fixed-point domain whose leading bit is bit 62. This leaves 39
     # low bits below the final binary32 significand for exact cancellation and
     # one final round-to-nearest-even operation.
-    product_wide_mask = program.constant("product_wide_mask", 0x00008000)
-    shift_left_7 = program.constant("shift_left_7", 7)
-    shift_left_15 = program.constant("shift_left_15", 15)
-    shift_left_16 = program.constant("shift_left_16", 16)
-    shift_right_16 = program.constant("shift_right_16", -16)
-    shift_right_17 = program.constant("shift_right_17", -17)
-    product_wide_bits = program.binary(
-        "product_wide_bits", "and.i32", product_high, product_wide_mask
-    )
-    product_wide = program.unary("product_wide", "cmp.nez.i32", product_wide_bits)
-    product_high_shift15_base = program.binary(
-        "product_high_shift15_base",
+    product_wide = program.binary(
+        "product_wide",
         "lshl.i32",
         product_high,
-        shift_left_15,
+        program.constant("shift_right_15", -15),
     )
-    product_high_shift15_cross = program.binary(
-        "product_high_shift15_cross",
-        "lshl.i32",
-        product_low,
-        shift_right_17,
+    product_shift = program.binary(
+        "product_shift", "sub.i32", program.constant("shift_left_16", 16), product_wide
     )
-    product_high_shift15 = program.binary(
-        "product_high_shift15",
-        "or.i32",
-        product_high_shift15_base,
-        product_high_shift15_cross,
+    cross_shift = program.add_immediate("cross_shift", product_shift, -32)
+    shifted_high = program.binary(
+        "shifted_high", "lshl.i32", product_high, product_shift
     )
-    product_low_shift15 = program.binary(
-        "product_low_shift15", "lshl.i32", product_low, shift_left_15
-    )
-    product_high_shift16_base = program.binary(
-        "product_high_shift16_base",
-        "lshl.i32",
-        product_high,
-        shift_left_16,
-    )
-    product_high_shift16_cross = program.binary(
-        "product_high_shift16_cross",
-        "lshl.i32",
-        product_low,
-        shift_right_16,
-    )
-    product_high_shift16 = program.binary(
-        "product_high_shift16",
-        "or.i32",
-        product_high_shift16_base,
-        product_high_shift16_cross,
-    )
-    product_low_shift16 = program.binary(
-        "product_low_shift16", "lshl.i32", product_low, shift_left_16
-    )
-    normalized_product = _select_u64(
-        program,
-        "normalized_product",
-        (product_high_shift15, product_low_shift15),
-        (product_high_shift16, product_low_shift16),
-        product_wide,
+    cross = program.binary("cross", "lshl.i32", product_low, cross_shift)
+    normalized_product = (
+        program.binary("normalized_product_high", "or.i32", shifted_high, cross),
+        program.binary(
+            "normalized_product_low", "lshl.i32", product_low, product_shift
+        ),
     )
     product_exponent_sum = program.binary(
         "product_exponent_sum", "add.i32", a_exponent, b_exponent
@@ -1159,313 +762,116 @@ def _f32_fma_emits() -> tuple[EmitDescriptorOp, ...]:
         "product_exponent", "add.i32", product_exponent_base, product_wide
     )
 
-    a_zero = program.unary("a_zero", "cmp.eqz.i32", absolute_a)
-    b_zero = program.unary("b_zero", "cmp.eqz.i32", absolute_b)
-    c_zero = program.unary("c_zero", "cmp.eqz.i32", absolute_c)
-    product_zero = program.binary("product_zero", "or.i32", a_zero, b_zero)
-    product_exponent = program.select(
-        "nonzero_product_exponent",
-        disabled_exponent,
-        product_exponent,
-        product_zero,
+    c_high = program.binary(
+        "c_high", "lshl.i32", c_significand, program.constant("shift_left_7", 7)
     )
-    normalized_product = _select_u64(
-        program,
-        "nonzero_product",
-        (zero, zero),
-        normalized_product,
-        product_zero,
-    )
-    normalized_c_high = program.binary(
-        "normalized_c_high", "lshl.i32", c_significand, shift_left_7
-    )
-    normalized_c = _select_u64(
-        program,
-        "nonzero_c",
-        (zero, zero),
-        (normalized_c_high, zero),
-        c_zero,
-    )
+    addend_high = program.select("nonzero_c_high", zero, c_high, c_zero)
     c_exponent = program.select(
         "nonzero_c_exponent", disabled_exponent, c_exponent, c_zero
     )
 
-    product_exponent_less = program.binary(
-        "product_exponent_less", "cmp.slt.i32", product_exponent, c_exponent
+    # The addend's low limb is zero. It can exceed the product in an
+    # exponent tie only when its high limb does. Comparing the signed
+    # exponent difference with that one-bit tiebreak covers both cases.
+    delta = program.binary("exponent_delta", "sub.i32", product_exponent, c_exponent)
+    high_less = program.binary(
+        "high_less", "cmp.ult.i32", normalized_product[0], addend_high
     )
-    product_exponent_equal = program.binary(
-        "product_exponent_equal", "cmp.eq.i32", product_exponent, c_exponent
+    exchange = program.binary("exchange", "cmp.slt.i32", delta, high_less)
+    exchange_mask = program.binary("exchange_mask", "sub.i32", zero, exchange)
+    high_difference = program.binary(
+        "high_difference", "xor.i32", normalized_product[0], addend_high
     )
-    product_significand_less = _u64_less_than(
-        program, "product_significand", normalized_product, normalized_c
+    high_exchange = program.binary(
+        "high_exchange", "and.i32", high_difference, exchange_mask
     )
-    equal_exponent_product_less = program.binary(
-        "equal_exponent_product_less",
-        "and.i32",
-        product_exponent_equal,
-        product_significand_less,
+    low_exchange = program.binary(
+        "low_exchange", "and.i32", normalized_product[1], exchange_mask
     )
-    product_less = program.binary(
-        "product_less",
-        "or.i32",
-        product_exponent_less,
-        equal_exponent_product_less,
+    large_significand = (
+        program.binary(
+            "large_significand_high", "xor.i32", normalized_product[0], high_exchange
+        ),
+        program.binary(
+            "large_significand_low", "xor.i32", normalized_product[1], low_exchange
+        ),
     )
-    large_significand = _select_u64(
-        program,
-        "large_significand",
-        normalized_c,
-        normalized_product,
-        product_less,
-    )
-    small_significand = _select_u64(
-        program,
-        "small_significand",
-        normalized_product,
-        normalized_c,
-        product_less,
+    small_significand = (
+        program.binary("small_significand_high", "xor.i32", addend_high, high_exchange),
+        low_exchange,
     )
     large_exponent = program.select(
-        "large_exponent", c_exponent, product_exponent, product_less
+        "large_exponent", c_exponent, product_exponent, exchange
     )
-    small_exponent = program.select(
-        "small_exponent", product_exponent, c_exponent, product_less
-    )
-    large_sign = program.select("large_sign", c_sign, product_sign, product_less)
-    exponent_difference = program.binary(
-        "exponent_difference", "sub.i32", large_exponent, small_exponent
-    )
-    aligned_small = _shift_right_jam_u64(
-        program,
-        "aligned_small",
-        small_significand,
-        exponent_difference,
+    large_sign = program.select("large_sign", c_sign, product_sign, exchange)
+    exponent_difference = program.unary("exponent_difference", "abs.i32", delta)
+    aligned_small = _align_f32_significand(
+        program, *small_significand, exponent_difference
     )
 
-    sum_significand = _add_u64(
-        program, "sum_significand", large_significand, aligned_small
+    # For opposite signs the larger magnitude wins. Complementing it before
+    # and after the add computes large - small with the same carry chain:
+    # ~(~large + small) = large - small in two's complement.
+    complement = program.binary("complement", "sub.i32", zero, opposite_sign)
+    large_high = program.binary(
+        "large_high", "xor.i32", large_significand[0], complement
     )
-    sum_overflow_bits = program.binary(
-        "sum_overflow_bits", "and.i32", sum_significand[0], sign_mask
-    )
-    sum_overflow = program.unary("sum_overflow", "cmp.nez.i32", sum_overflow_bits)
-    shifted_sum = _shift_right_one_u64(program, "shifted_sum", sum_significand)
-    normalized_sum = _select_u64(
-        program,
-        "normalized_sum",
-        shifted_sum,
-        sum_significand,
-        sum_overflow,
-    )
-    incremented_sum_exponent = program.add_immediate(
-        "incremented_sum_exponent", large_exponent, 1
-    )
-    sum_exponent = program.select(
-        "sum_exponent",
-        incremented_sum_exponent,
-        large_exponent,
-        sum_overflow,
-    )
+    large_low = program.binary("large_low", "xor.i32", large_significand[1], complement)
+    sum_high, sum_low = _add_u64(program, "sum", (large_high, large_low), aligned_small)
+    high = program.binary("high", "xor.i32", sum_high, complement)
+    low = program.binary("low", "xor.i32", sum_low, complement)
 
-    difference_significand = _subtract_u64(
-        program,
-        "difference_significand",
-        large_significand,
-        aligned_small,
+    # Move the leading one to bit 63. Selecting the leading word first
+    # covers a carry into bit 63 and deep cancellation with the same shift.
+    upper = program.select("upper", high, low, high)
+    lower = program.select("lower", low, zero, high)
+    low_exponent = program.add_immediate("low_exponent", large_exponent, -32)
+    word_exponent = program.select("word_exponent", large_exponent, low_exponent, high)
+    one = program.constant("normalize_sum_one", 1)
+    # A zero sum needs no particular exponent. Setting bit zero for its
+    # leading-zero count keeps every scalar shift in [0, 31].
+    count_input = program.binary("count_input", "or.i32", upper, one)
+    shift = program.unary("normalize_sum_shift", "clz.i32", count_input)
+    exponent_field = program.binary("exponent_field", "sub.i32", word_exponent, shift)
+    upper_bits = program.binary("upper_bits", "lshl.i32", upper, shift)
+    lower_half = program.binary(
+        "lower_half", "lshl.i32", lower, program.constant("normalize_sum_right_one", -1)
     )
-    difference_bits = program.binary(
-        "difference_bits",
-        "or.i32",
-        difference_significand[0],
-        difference_significand[1],
+    cross_shift = program.add_immediate("normalize_sum_cross_shift", shift, -31)
+    cross_bits = program.binary("cross_bits", "lshl.i32", lower_half, cross_shift)
+    normalized_high = program.binary(
+        "normalized_high", "or.i32", upper_bits, cross_bits
     )
-    difference_zero = program.unary("difference_zero", "cmp.eqz.i32", difference_bits)
-    difference_leading_zeros = _count_leading_zeros_u64(
-        program, "difference", difference_significand
-    )
-    difference_shift = program.add_immediate(
-        "difference_shift", difference_leading_zeros, -1
-    )
-    normalized_difference = _shift_left_u64(
-        program,
-        "normalized_difference",
-        difference_significand,
-        difference_shift,
-    )
-    difference_exponent = program.binary(
-        "difference_exponent", "sub.i32", large_exponent, difference_shift
-    )
+    normalized_low = program.binary("normalized_low", "lshl.i32", lower, shift)
 
-    same_sign = program.binary("same_sign", "cmp.eq.i32", product_sign, c_sign)
-    opposite_sign = program.unary("opposite_sign", "cmp.eqz.i32", same_sign)
+    # Cancellation is complete. Keep bits [63:38] and fold everything
+    # below them into the low sticky bit before the sole binary32 rounding.
+    leading = program.binary(
+        "leading",
+        "lshl.i32",
+        normalized_high,
+        program.constant("round_shift_right_6", -6),
+    )
+    discarded_high = program.binary(
+        "discarded_high",
+        "lshl.i32",
+        normalized_high,
+        program.constant("round_shift_left_26", 26),
+    )
+    discarded = program.binary("discarded", "or.i32", discarded_high, normalized_low)
+    sticky = program.unary("sticky", "cmp.nez.i32", discarded)
+    significand = program.binary("significand", "or.i32", leading, sticky)
+    magnitude = _round_f32_magnitude(program, significand, exponent_field)
+    signed_result = program.binary("signed_result", "or.i32", large_sign, magnitude)
+    sum_zero = program.unary("sum_zero", "cmp.eqz.i32", upper)
     exact_cancellation = program.binary(
-        "exact_cancellation", "and.i32", opposite_sign, difference_zero
+        "exact_cancellation", "and.i32", opposite_sign, sum_zero
     )
-    normalized_result = _select_u64(
-        program,
-        "normalized_result",
-        normalized_sum,
-        normalized_difference,
-        same_sign,
-    )
-    result_exponent = program.select(
-        "result_exponent", sum_exponent, difference_exponent, same_sign
-    )
-    arithmetic_sign = program.select(
-        "arithmetic_sign", product_sign, large_sign, same_sign
+    finite_result = program.select(
+        "finite_result", zero, signed_result, exact_cancellation
     )
 
-    # Move results below the normal range into the subnormal fixed-point
-    # domain, then perform the operation's sole rounding step.
-    is_underflow = program.binary("is_underflow", "cmp.sge.i32", zero, result_exponent)
-    negative_result_exponent = program.binary(
-        "negative_result_exponent", "sub.i32", zero, result_exponent
-    )
-    underflow_shift = program.add_immediate(
-        "underflow_shift", negative_result_exponent, 1
-    )
-    selected_underflow_shift = program.select(
-        "selected_underflow_shift", underflow_shift, zero, is_underflow
-    )
-    rounded_domain_result = _shift_right_jam_u64(
-        program,
-        "rounded_domain_result",
-        normalized_result,
-        selected_underflow_shift,
-    )
-    one = program.constant("one", 1)
-    pack_exponent = program.select("pack_exponent", one, result_exponent, is_underflow)
-
-    shift_right_7 = program.constant("shift_right_7", -7)
-    half_mask = program.constant("half_mask", 0x00000040)
-    below_half_mask = program.constant("below_half_mask", 0x0000003F)
-    rounded_carry_mask = program.constant("rounded_carry_mask", 0x01000000)
-    truncated = program.binary(
-        "truncated",
-        "lshl.i32",
-        rounded_domain_result[0],
-        shift_right_7,
-    )
-    half_bits = program.binary(
-        "half_bits", "and.i32", rounded_domain_result[0], half_mask
-    )
-    half = program.unary("half", "cmp.nez.i32", half_bits)
-    below_half_high = program.binary(
-        "below_half_high",
-        "and.i32",
-        rounded_domain_result[0],
-        below_half_mask,
-    )
-    below_half_bits = program.binary(
-        "below_half_bits",
-        "or.i32",
-        below_half_high,
-        rounded_domain_result[1],
-    )
-    below_half = program.unary("below_half", "cmp.nez.i32", below_half_bits)
-    truncated_lsb = program.binary("truncated_lsb", "and.i32", truncated, one)
-    round_tie_or_greater = program.binary(
-        "round_tie_or_greater", "or.i32", below_half, truncated_lsb
-    )
-    round_up = program.binary("round_up", "and.i32", half, round_tie_or_greater)
-    rounded = program.binary("rounded", "add.i32", truncated, round_up)
-    rounded_carry_bits = program.binary(
-        "rounded_carry_bits", "and.i32", rounded, rounded_carry_mask
-    )
-    rounded_carry = program.unary("rounded_carry", "cmp.nez.i32", rounded_carry_bits)
-    rounded_shifted = program.binary(
-        "rounded_shifted", "lshl.i32", rounded, program.constant("minus_one", -1)
-    )
-    packed_significand = program.select(
-        "packed_significand", rounded_shifted, rounded, rounded_carry
-    )
-    pack_exponent = program.binary(
-        "rounded_pack_exponent", "add.i32", pack_exponent, rounded_carry
-    )
-    exponent_minus_255 = program.add_immediate(
-        "exponent_minus_255", pack_exponent, -255
-    )
-    overflow = program.binary("overflow", "cmp.sge.i32", exponent_minus_255, zero)
-    pack_exponent_minus_one = program.add_immediate(
-        "pack_exponent_minus_one", pack_exponent, -1
-    )
-    exponent_bits = program.binary(
-        "exponent_bits",
-        "lshl.i32",
-        pack_exponent_minus_one,
-        program.constant("shift_left_23", 23),
-    )
-    finite_magnitude = program.binary(
-        "finite_magnitude", "add.i32", exponent_bits, packed_significand
-    )
-    magnitude = program.select("magnitude", infinity, finite_magnitude, overflow)
-    magnitude = program.select(
-        "cancellation_magnitude", zero, magnitude, exact_cancellation
-    )
-    finite_sign = program.select(
-        "finite_sign", zero, arithmetic_sign, exact_cancellation
-    )
-    finite_result = program.binary("finite_result", "or.i32", finite_sign, magnitude)
-
-    # IEEE special values bypass the fixed-point datapath. NaN operands are
-    # quieted with deterministic source-order precedence; invalid infinity
-    # combinations use the canonical quiet NaN.
-    a_nan = program.binary("a_nan", "cmp.ult.i32", infinity, absolute_a)
-    b_nan = program.binary("b_nan", "cmp.ult.i32", infinity, absolute_b)
-    c_nan = program.binary("c_nan", "cmp.ult.i32", infinity, absolute_c)
-    a_infinity = program.binary("a_infinity", "cmp.eq.i32", absolute_a, infinity)
-    b_infinity = program.binary("b_infinity", "cmp.eq.i32", absolute_b, infinity)
-    c_infinity = program.binary("c_infinity", "cmp.eq.i32", absolute_c, infinity)
-    a_infinity_b_zero = program.binary(
-        "a_infinity_b_zero", "and.i32", a_infinity, b_zero
-    )
-    b_infinity_a_zero = program.binary(
-        "b_infinity_a_zero", "and.i32", b_infinity, a_zero
-    )
-    invalid_product = program.binary(
-        "invalid_product", "or.i32", a_infinity_b_zero, b_infinity_a_zero
-    )
-    product_infinity = program.binary(
-        "product_infinity", "or.i32", a_infinity, b_infinity
-    )
-    infinity_sign_difference = program.binary(
-        "infinity_sign_difference", "xor.i32", product_sign, c_sign
-    )
-    infinity_signs_differ = program.unary(
-        "infinity_signs_differ", "cmp.nez.i32", infinity_sign_difference
-    )
-    opposite_infinities = program.binary(
-        "opposite_infinities",
-        "and.i32",
-        c_infinity,
-        infinity_signs_differ,
-    )
-    canonical_nan = program.binary("canonical_nan", "or.i32", infinity, quiet_bit)
-    signed_product_infinity = program.binary(
-        "signed_product_infinity", "or.i32", product_sign, infinity
-    )
-    product_infinity_result = program.select(
-        "product_infinity_result",
-        canonical_nan,
-        signed_product_infinity,
-        opposite_infinities,
-    )
-    result = program.select("c_infinity_selected", c, finite_result, c_infinity)
-    result = program.select(
-        "product_infinity_selected",
-        product_infinity_result,
-        result,
-        product_infinity,
-    )
-    result = program.select(
-        "invalid_product_selected", canonical_nan, result, invalid_product
-    )
-    quiet_c = program.binary("quiet_c", "or.i32", c, quiet_bit)
-    result = program.select("c_nan_selected", quiet_c, result, c_nan)
-    quiet_b = program.binary("quiet_b", "or.i32", b, quiet_bit)
-    result = program.select("b_nan_selected", quiet_b, result, b_nan)
-    quiet_a = program.binary("quiet_a", "or.i32", a, quiet_bit)
-    program.select(None, quiet_a, result, a_nan)
+    program.select(None, special_result, finite_result, bypass)
 
     return tuple(program.emits)
 

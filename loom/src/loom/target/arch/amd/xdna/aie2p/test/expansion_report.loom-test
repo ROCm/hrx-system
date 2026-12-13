@@ -14,12 +14,12 @@ func.def @scalar_arithmetic_expansion(%lhs: f32, %rhs: f32, %bias: f32, %value: 
 
 // ----
 COMPILE-REPORT: summary artifact=none status=OK function=- backend=- bundle=- export=- export_symbol=- config=- lowered=-
-COMPILE-REPORT: source_low selected_ops=5 emitted_ops=534 rows=5 unkeyed_maximum_emitted_ops=0
+COMPILE-REPORT: source_low selected_ops=5 emitted_ops=374 rows=5 unkeyed_maximum_emitted_ops=0
 COMPILE-REPORT: source_low_target[0] function=scalar_arithmetic_expansion source=specialization target=- bundle=aie2p-core config=amd.xdna.aie2p.core
 COMPILE-REPORT: source_low[0] function=scalar_arithmetic_expansion source_op=scalar.addf selection=rule descriptor_key=amd.xdna.aie2p.add.f32x16.configured descriptor_semantic_tag=floating.add.f32x16.configured emitted_ops=9
 COMPILE-REPORT: source_low[1] function=scalar_arithmetic_expansion source_op=scalar.subf selection=rule descriptor_key=amd.xdna.aie2p.sub.f32x16.configured descriptor_semantic_tag=floating.sub.f32x16.configured emitted_ops=9
-COMPILE-REPORT: source_low[2] function=scalar_arithmetic_expansion source_op=scalar.mulf selection=rule plan_key=exact_binary32 descriptor_key=amd.xdna.aie2p.select.nonzero.i32 descriptor_semantic_tag=integer.select.nonzero.i32 emitted_ops=163
-COMPILE-REPORT: source_low[3] function=scalar_arithmetic_expansion source_op=scalar.fmaf selection=rule plan_key=exact_binary32_fma descriptor_key=amd.xdna.aie2p.select.nonzero.i32 descriptor_semantic_tag=integer.select.nonzero.i32 emitted_ops=352
+COMPILE-REPORT: source_low[2] function=scalar_arithmetic_expansion source_op=scalar.mulf selection=rule plan_key=exact_binary32 descriptor_key=amd.xdna.aie2p.select.nonzero.i32 descriptor_semantic_tag=integer.select.nonzero.i32 emitted_ops=121
+COMPILE-REPORT: source_low[3] function=scalar_arithmetic_expansion source_op=scalar.fmaf selection=rule plan_key=exact_binary32_fma descriptor_key=amd.xdna.aie2p.select.nonzero.i32 descriptor_semantic_tag=integer.select.nonzero.i32 emitted_ops=234
 COMPILE-REPORT: source_low[4] function=scalar_arithmetic_expansion source_op=scalar.addi selection=rule descriptor_key=amd.xdna.aie2p.add.no-carry.i32 descriptor_semantic_tag=integer.add.i32 emitted_ops=1
 
 // ====
@@ -69,6 +69,6 @@ func.def @scalar_reciprocal_multiply_expansion(%numerator: f32, %denominator: f3
 
 // ----
 COMPILE-REPORT: summary artifact=none status=OK function=- backend=- bundle=- export=- export_symbol=- config=- lowered=-
-COMPILE-REPORT: source_low selected_ops=1 emitted_ops=164 rows=1 unkeyed_maximum_emitted_ops=0
+COMPILE-REPORT: source_low selected_ops=1 emitted_ops=122 rows=1 unkeyed_maximum_emitted_ops=0
 COMPILE-REPORT: source_low_target[0] function=scalar_reciprocal_multiply_expansion source=specialization target=- bundle=aie2p-core config=amd.xdna.aie2p.core
-COMPILE-REPORT: source_low[0] function=scalar_reciprocal_multiply_expansion source_op=scalar.divf selection=rule plan_key=approximate_binary32_reciprocal_multiply descriptor_key=amd.xdna.aie2p.reciprocal.f32 descriptor_semantic_tag=floating.reciprocal.f32 emitted_ops=164
+COMPILE-REPORT: source_low[0] function=scalar_reciprocal_multiply_expansion source_op=scalar.divf selection=rule plan_key=approximate_binary32_reciprocal_multiply descriptor_key=amd.xdna.aie2p.reciprocal.f32 descriptor_semantic_tag=floating.reciprocal.f32 emitted_ops=122
