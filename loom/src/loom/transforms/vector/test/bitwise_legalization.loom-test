@@ -323,3 +323,32 @@ func.def target(@target) @rejected_integer_payload(%condition: vector<2xi1>, %tr
   %selected = vector.select %condition, %true_value, %false_value : vector<2xi64>
   func.return %selected : vector<2xi64>
 }
+
+// ====
+
+// RUN: pass target-legalize{mode=eager},canonicalize,cse
+
+// A signed set bit sorts before a clear bit. An unsigned set bit sorts
+// after it. Neither relation requires extracting or extending any lane.
+test.target<low_core> @target
+
+func.def target(@target) @predicate_order(%a: vector<2x2xi1>, %b: vector<2x2xi1>) -> (vector<2x2xi1>, vector<2x2xi1>, vector<2x2xi1>, vector<2x2xi1>) {
+  %same = vector.cmpi eq, %a, %b : vector<2x2xi1> -> vector<2x2xi1>
+  %different = vector.cmpi ne, %a, %b : vector<2x2xi1> -> vector<2x2xi1>
+  %signed_less = vector.cmpi slt, %a, %b : vector<2x2xi1> -> vector<2x2xi1>
+  %unsigned_at_most = vector.cmpi ule, %a, %b : vector<2x2xi1> -> vector<2x2xi1>
+  func.return %same, %different, %signed_less, %unsigned_at_most : vector<2x2xi1>, vector<2x2xi1>, vector<2x2xi1>, vector<2x2xi1>
+}
+
+// ----
+test.target<low_core> @target
+
+func.def target(@target) @predicate_order(%a: vector<2x2xi1>, %b: vector<2x2xi1>) -> (vector<2x2xi1>, vector<2x2xi1>, vector<2x2xi1>, vector<2x2xi1>) {
+  %16 = vector.splati 1 : vector<2x2xi1>
+  %17 = vector.xori %a, %b : vector<2x2xi1>
+  %same = vector.xori %17, %16 : vector<2x2xi1>
+  %signed_less = vector.andi %17, %a : vector<2x2xi1>
+  %11 = vector.xori %a, %16 : vector<2x2xi1>
+  %unsigned_at_most = vector.ori %11, %b : vector<2x2xi1>
+  func.return %same, %17, %signed_less, %unsigned_at_most : vector<2x2xi1>, vector<2x2xi1>, vector<2x2xi1>, vector<2x2xi1>
+}

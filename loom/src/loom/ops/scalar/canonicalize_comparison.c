@@ -130,6 +130,7 @@ static iree_status_t loom_scalar_cmpi_boolean_canonicalize(
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
   loom_op_t* replacement_op = NULL;
+  predicate = loom_scalar_cmpi_normalize_boolean(predicate, &lhs, &rhs);
   if (predicate == LOOM_SCALAR_CMPI_PREDICATE_EQ ||
       predicate == LOOM_SCALAR_CMPI_PREDICATE_NE) {
     IREE_RETURN_IF_ERROR(loom_scalar_xori_build(builder, lhs, rhs, type,
@@ -143,28 +144,14 @@ static iree_status_t loom_scalar_cmpi_boolean_canonicalize(
           op->location, &replacement_op));
     }
   } else {
-    predicate =
-        loom_scalar_cmpi_range_predicate(LOOM_SCALAR_TYPE_I1, predicate);
-    // Ascending order inverts lhs; descending order inverts rhs. Strict order
-    // uses AND, inclusive order uses OR.
-    if (predicate == LOOM_SCALAR_CMPI_PREDICATE_SGT ||
-        predicate == LOOM_SCALAR_CMPI_PREDICATE_SGE ||
-        predicate == LOOM_SCALAR_CMPI_PREDICATE_UGT ||
-        predicate == LOOM_SCALAR_CMPI_PREDICATE_UGE) {
-      loom_value_id_t swap = lhs;
-      lhs = rhs;
-      rhs = swap;
-    }
+    // Ascending strict order is !lhs & rhs. Inclusive order is !lhs | rhs.
     loom_value_id_t one = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_rewriter_build_constant(
         rewriter, loom_value_facts_exact_i64(1), type, op->location, &one));
     loom_op_t* inverted = NULL;
     IREE_RETURN_IF_ERROR(loom_scalar_xori_build(builder, lhs, one, type,
                                                 op->location, &inverted));
-    if (predicate == LOOM_SCALAR_CMPI_PREDICATE_SLT ||
-        predicate == LOOM_SCALAR_CMPI_PREDICATE_SGT ||
-        predicate == LOOM_SCALAR_CMPI_PREDICATE_ULT ||
-        predicate == LOOM_SCALAR_CMPI_PREDICATE_UGT) {
+    if (predicate == LOOM_SCALAR_CMPI_PREDICATE_ULT) {
       IREE_RETURN_IF_ERROR(
           loom_scalar_andi_build(builder, loom_scalar_xori_result(inverted),
                                  rhs, type, op->location, &replacement_op));

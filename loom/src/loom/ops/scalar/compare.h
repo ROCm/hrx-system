@@ -35,6 +35,12 @@ uint8_t loom_scalar_cmpi_swapped_predicate(uint8_t predicate);
 uint8_t loom_scalar_cmpi_range_predicate(loom_scalar_type_t type,
                                          uint8_t predicate);
 
+// Expresses an i1 comparison as EQ, NE, ULT, or ULE on zero/one bits.
+// Exchanges the operands for descending relations in that domain.
+uint8_t loom_scalar_cmpi_normalize_boolean(uint8_t predicate,
+                                           loom_value_id_t* lhs,
+                                           loom_value_id_t* rhs);
+
 // Proves an integer comparison result from the operand fact summaries.
 bool loom_scalar_cmpi_result_from_facts(loom_scalar_type_t type,
                                         uint8_t predicate,

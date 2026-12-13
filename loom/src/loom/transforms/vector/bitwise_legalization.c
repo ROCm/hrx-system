@@ -9,8 +9,22 @@
 #include <stdint.h>
 
 #include "loom/ir/module.h"
+#include "loom/ops/scalar/compare.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/transforms/vector/to_scalar.h"
+
+static iree_status_t loom_vector_replace_bitwise_result(
+    loom_rewriter_t* rewriter, loom_op_t* op, loom_value_id_t checkpoint,
+    loom_value_id_t replacement, loom_target_legalizer_result_t* out_result) {
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
+  *out_result = (loom_target_legalizer_result_t){
+      .action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN,
+  };
+  return iree_ok_status();
+}
 
 static iree_status_t loom_vector_build_fixed_shift(
     loom_builder_t* builder, loom_op_kind_t kind, loom_value_id_t value,
@@ -150,12 +164,8 @@ iree_status_t loom_vector_legalize_bitfield_extract(
     replacement = loom_vector_trunci_result(truncation_op);
   }
 
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, checkpoint));
-  IREE_RETURN_IF_ERROR(
-      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
-  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-  return iree_ok_status();
+  return loom_vector_replace_bitwise_result(rewriter, op, checkpoint,
+                                            replacement, out_result);
 }
 
 // Decomposes a rotation while preserving its vector and logical element
@@ -225,14 +235,60 @@ iree_status_t loom_vector_legalize_rotation(
     replacement = loom_vector_ori_result(combine_op);
   }
 
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, checkpoint));
-  IREE_RETURN_IF_ERROR(
-      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN,
-  };
-  return iree_ok_status();
+  return loom_vector_replace_bitwise_result(rewriter, op, checkpoint,
+                                            replacement, out_result);
+}
+
+iree_status_t loom_vector_legalize_predicate_comparison(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  loom_rewriter_t* rewriter = context->rewriter;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  const loom_value_id_t lhs = loom_vector_cmpi_lhs(op);
+  const loom_value_id_t rhs = loom_vector_cmpi_rhs(op);
+  loom_value_id_t ordered_lhs = lhs;
+  loom_value_id_t ordered_rhs = rhs;
+  const uint8_t predicate = loom_scalar_cmpi_normalize_boolean(
+      loom_vector_cmpi_predicate(op), &ordered_lhs, &ordered_rhs);
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_vector_cmpi_result(op));
+  loom_value_id_t ones = LOOM_VALUE_ID_INVALID;
+  if (predicate == LOOM_VECTOR_CMPI_PREDICATE_EQ ||
+      predicate == LOOM_VECTOR_CMPI_PREDICATE_ULE) {
+    loom_op_t* splat = NULL;
+    IREE_RETURN_IF_ERROR(
+        loom_vector_splati_build(builder, 1, type, op->location, &splat));
+    ones = loom_vector_splati_result(splat);
+  }
+  loom_op_t* result = NULL;
+  if (predicate == LOOM_VECTOR_CMPI_PREDICATE_ULE) {
+    // For ordered operands A and B, A <= B is !A | B.
+    loom_op_t* inverted = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_xori_build(builder, ordered_lhs, ones,
+                                                type, op->location, &inverted));
+    IREE_RETURN_IF_ERROR(
+        loom_vector_ori_build(builder, loom_vector_xori_result(inverted),
+                              ordered_rhs, type, op->location, &result));
+  } else {
+    // A < B is (A ^ B) & B. Keep XOR in source order so EQ, NE, and
+    // both directions of strict comparison can share the difference.
+    IREE_RETURN_IF_ERROR(
+        loom_vector_xori_build(builder, lhs, rhs, type, op->location, &result));
+    const loom_value_id_t different = loom_vector_xori_result(result);
+    if (predicate == LOOM_VECTOR_CMPI_PREDICATE_EQ) {
+      IREE_RETURN_IF_ERROR(loom_vector_xori_build(builder, different, ones,
+                                                  type, op->location, &result));
+    } else if (predicate == LOOM_VECTOR_CMPI_PREDICATE_ULT) {
+      IREE_RETURN_IF_ERROR(loom_vector_andi_build(
+          builder, different, ordered_rhs, type, op->location, &result));
+    }
+  }
+  return loom_vector_replace_bitwise_result(
+      rewriter, op, checkpoint, loom_op_results(result)[0], out_result);
 }
 
 bool loom_vector_match_predicate_select(
@@ -275,11 +331,6 @@ iree_status_t loom_vector_legalize_predicate_select(
   IREE_RETURN_IF_ERROR(loom_vector_xori_build(
       builder, false_value, loom_vector_andi_result(masked_difference), type,
       op->location, &selected));
-  const loom_value_id_t replacement = loom_vector_xori_result(selected);
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, checkpoint));
-  IREE_RETURN_IF_ERROR(
-      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
-  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-  return iree_ok_status();
+  return loom_vector_replace_bitwise_result(
+      rewriter, op, checkpoint, loom_vector_xori_result(selected), out_result);
 }
