@@ -1384,6 +1384,9 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
     device->memory.mappings.failure = &device->feedback.failure_code;
   }
   if (iree_status_is_ok(status)) {
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    fprintf(stderr, "GPU device prepare code queue\n");
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     status = iree_hal_amd_gpu_code_queue_allocate(
         context, family_ordinal, publication_mode, &device->memory.control,
         host_allocator, &device->code_queue);
@@ -1456,6 +1459,9 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
   iree_hal_queue_params_initialize(&queue_params);
   for (uint32_t i = 0; i < provisioned_queue_count && iree_status_is_ok(status);
        ++i) {
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    fprintf(stderr, "GPU device prepare compute queue %u\n", i);
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     status = iree_hal_amd_gpu_device_create_compute_queue(
         &device->family, i, i, provisioned_queue_count, 0,
         &device->signals.values[i], &queue_params, &device->queues[i]);
@@ -1532,6 +1538,9 @@ iree_status_t iree_hal_amd_gpu_device_create(
     iree_allocator_t host_allocator, iree_hal_device_t** out_device) {
   *out_device = NULL;
   iree_hal_device_t* base = NULL;
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  fprintf(stderr, "GPU device prepare\n");
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   iree_status_t status = iree_hal_amd_gpu_device_create_prepared(
       context, display_name, options, create_params, host_allocator, &base);
   if (!iree_status_is_ok(status)) {
@@ -1545,9 +1554,15 @@ iree_status_t iree_hal_amd_gpu_device_create(
   iree_hal_amd_gpu_code_upload_t** upload =
       aql ? &device->programs.aql.code_upload
           : &device->programs.pm4.code_upload;
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  fprintf(stderr, "GPU device publish builtins\n");
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   status = iree_hal_amd_gpu_code_publish(context, device->code_queue,
                                          device->code_publication_timeout, code,
                                          upload);
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  fprintf(stderr, "GPU device published status=%d\n", iree_status_code(status));
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   if (iree_status_is_ok(status)) {
     *out_device = base;
   } else {

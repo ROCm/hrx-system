@@ -11,6 +11,7 @@
 #include <drm/drm.h>
 #include <emmintrin.h>
 #include <linux/kfd_ioctl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -21,8 +22,18 @@ static amdf_status_t amdf_gpu_kfd_vm_ioctl(void* user_data, int descriptor,
                                            unsigned long request,
                                            void* arguments) {
   (void)user_data;
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  fprintf(stderr, "VM bootstrap ioctl 0x%lx enter\n", request);
+  const amdf_status_t status = ioctl(descriptor, request, arguments) == 0
+                                   ? AMDF_STATUS_OK
+                                   : amdf_linux_error(errno);
+  fprintf(stderr, "VM bootstrap ioctl 0x%lx status=%u\n", request,
+          amdf_status_code(status));
+  return status;
+#else
   return ioctl(descriptor, request, arguments) == 0 ? AMDF_STATUS_OK
                                                     : amdf_linux_error(errno);
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
 }
 
 static amdf_status_t amdf_gpu_kfd_vm_map(void* user_data, int descriptor,

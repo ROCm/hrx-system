@@ -7,6 +7,7 @@
 #include "libamdf/src/platform/windows/device_status.h"
 
 #include <ntstatus.h>
+#include <stdio.h>
 
 void amdf_kmt_device_status_initialize(
     amdf_kmt_device_status_t* device_status) {
@@ -108,8 +109,16 @@ amdf_status_t amdf_kmt_device_status_observe_error(
           (NTSTATUS)amdf_status_code(operation_status))) {
     return amdf_kmt_device_status_publish(device_status, operation_status);
   }
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  fprintf(stderr, "GetDeviceState after rejection status=%08x enter\n",
+          amdf_status_code(operation_status));
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   const amdf_status_t status =
       amdf_kmt_device_status_refresh(device_status, api, device);
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  fprintf(stderr, "GetDeviceState after rejection domain=%u code=%08x\n",
+          amdf_status_domain(status), amdf_status_code(status));
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   return amdf_status_is_ok(status) ? operation_status : status;
 }
 

@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -61,8 +62,16 @@ NTSTATUS DestroyNativeQueue(amdf_dxg_provider_gpu_kernel_queue_t* queue) {
   if (queue->handle != 0) {
     D3DKMT_DESTROYHWQUEUE destroy_queue = {};
     destroy_queue.hHwQueue = queue->handle;
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    const auto start = GetTickCount64();
+    std::fprintf(stderr, "DestroyHwQueue enter\n");
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     const NTSTATUS status =
         queue->adapter->kmt->destroy_hardware_queue(&destroy_queue);
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    std::fprintf(stderr, "DestroyHwQueue elapsed_ms=%llu status=%08lx\n",
+                 GetTickCount64() - start, static_cast<unsigned long>(status));
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     if (first_status == STATUS_SUCCESS && status != STATUS_SUCCESS) {
       first_status = status;
     }
@@ -71,8 +80,16 @@ NTSTATUS DestroyNativeQueue(amdf_dxg_provider_gpu_kernel_queue_t* queue) {
   if (queue->context != 0) {
     D3DKMT_DESTROYCONTEXT destroy_context = {};
     destroy_context.hContext = queue->context;
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    const auto start = GetTickCount64();
+    std::fprintf(stderr, "DestroyContext enter\n");
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     const NTSTATUS status =
         queue->adapter->kmt->destroy_context(&destroy_context);
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    std::fprintf(stderr, "DestroyContext elapsed_ms=%llu status=%08lx\n",
+                 GetTickCount64() - start, static_cast<unsigned long>(status));
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     if (first_status == STATUS_SUCCESS && status != STATUS_SUCCESS) {
       first_status = status;
     }
@@ -124,8 +141,18 @@ amdf_dxg_provider_result_t CreateNativeQueue(
   create_context.PrivateDriverDataSize =
       static_cast<uint32_t>(context_private.size());
   create_context.ClientHint = D3DKMT_CLIENTHINT_OPENCL;
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  const auto context_start = GetTickCount64();
+  std::fprintf(stderr, "CreateContextVirtual node=%u enter\n",
+               create_context.NodeOrdinal);
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   NTSTATUS native_status =
       adapter->kmt->create_context_virtual(&create_context);
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  std::fprintf(stderr, "CreateContextVirtual elapsed_ms=%llu status=%08lx\n",
+               GetTickCount64() - context_start,
+               static_cast<unsigned long>(native_status));
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   if (native_status != STATUS_SUCCESS) {
     return MakeNativeFailure(native_status, out_native_status);
   }
@@ -149,7 +176,16 @@ amdf_dxg_provider_result_t CreateNativeQueue(
     create_queue.pPrivateDriverData = queue_private.data();
     create_queue.PrivateDriverDataSize =
         static_cast<uint32_t>(queue_private.size());
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    const auto start = GetTickCount64();
+    std::fprintf(stderr, "CreateHwQueue enter\n");
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     native_status = adapter->kmt->create_hardware_queue(&create_queue);
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    std::fprintf(stderr, "CreateHwQueue elapsed_ms=%llu status=%08lx\n",
+                 GetTickCount64() - start,
+                 static_cast<unsigned long>(native_status));
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   }
   if (native_status == STATUS_SUCCESS && profile->uses_hardware_scheduling) {
     queue->handle = create_queue.hHwQueue;

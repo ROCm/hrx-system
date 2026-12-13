@@ -10,6 +10,7 @@
 #include <linux/kfd_ioctl.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "libamdf/src/allocator.h"
@@ -570,9 +571,19 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
             queue->plan.compute.context_save_restore_byte_length,
         .ctl_stack_size = queue->plan.compute.control_stack_byte_length,
     };
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    fprintf(stderr, "KFD create type=%u ring=%u priority=%u CWSR=%u CTL=%u\n",
+            arguments.queue_type, arguments.ring_size, arguments.queue_priority,
+            arguments.ctx_save_restore_size, arguments.ctl_stack_size);
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     status = queue->native_api->queue_create(queue->native_api->user_data,
                                              device, &arguments);
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    fprintf(stderr, "KFD create status=%u id=%u doorbell_offset=%llu\n",
+            amdf_status_code(status), arguments.queue_id,
+            (unsigned long long)arguments.doorbell_offset);
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     if (amdf_status_is_ok(status)) {
       queue->queue_identifier = arguments.queue_id;
       queue->queue_created = true;

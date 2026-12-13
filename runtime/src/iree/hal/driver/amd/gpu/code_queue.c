@@ -7,6 +7,7 @@
 #include "iree/hal/driver/amd/gpu/code_queue.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 
 #include "iree/hal/driver/amd/fabric/event.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/ring.h"
@@ -291,6 +292,9 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
   // Only report progress sampled for this upload chunk.
   progress->state = 0;
   bool user_wait_expired = false;
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  unsigned sample = 0;
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   const char* operation = "wait for compute code publication";
   const amdf_native_event_t notification =
       iree_hal_amd_fabric_event_native_handle(&queue->kernel_event);
@@ -332,6 +336,11 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
       // stalled publication needs a native fault query. Even a fully consumed
       // ring does not prove that the GPU finished writing the code.
       if (user_wait_expired) {
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+        if (!sample) {
+          fprintf(stderr, "USER private queue query status\n");
+        }
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
         queue->failure = queue->context->api->user_queue_query_status(
             queue->user.queue, progress);
         if (!amdf_status_is_ok(queue->failure)) {
@@ -340,6 +349,17 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
           break;
         }
         queue->failure = progress->terminal_status;
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+        ++sample;
+        if ((sample & (sample - 1)) == 0 ||
+            !amdf_status_is_ok(queue->failure)) {
+          fprintf(stderr,
+                  "USER sample=%u state=%u producer=%" PRIu64
+                  " consumed=%" PRIu64 " terminal=%u\n",
+                  sample, progress->state, progress->producer_index,
+                  progress->consumed_index, amdf_status_code(queue->failure));
+        }
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
         if (!amdf_status_is_ok(queue->failure)) {
           break;
         }
@@ -458,6 +478,13 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
           queue, (uint32_t)(words - begin));
     }
     accepted = amdf_status_is_ok(queue->failure);
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+    fprintf(stderr, "Code publication %s payload=%u accepted=%d\n",
+            queue->kernel ? "KERNEL"
+            : queue->aql  ? "AQL"
+                          : "PM4",
+            count, accepted);
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
     status = iree_hal_amd_gpu_code_queue_wait(queue, timeout, &progress);
     if (iree_status_is_ok(status)) {
       accepted = false;
