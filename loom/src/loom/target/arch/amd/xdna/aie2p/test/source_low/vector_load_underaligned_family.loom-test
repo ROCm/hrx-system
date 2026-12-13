@@ -81,6 +81,41 @@ CHECK-COUNT-1: COMPILE-REPORT: source_low[*] function=load_scalar_pressure_bound
 
 // RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final},source-to-low,low-dce
 
+// Both compared rows must be assembled from nine scalar reads.
+func.def @compare_short_rows(%keys: buffer, %thresholds: buffer) -> (vector<9xi1>) {
+  %base = index.constant 0 : offset
+  %keys_view = buffer.view %keys[%base] : buffer -> view<9xi16>
+  %thresholds_view = buffer.view %thresholds[%base] : buffer -> view<9xi16>
+  %key = vector.load %keys_view[0] : view<9xi16> -> vector<9xi16>
+  %threshold = vector.load %thresholds_view[0] : view<9xi16> -> vector<9xi16>
+  %mask = vector.cmpi slt, %key, %threshold : vector<9xi16> -> vector<9xi1>
+  func.return %mask : vector<9xi1>
+}
+
+// ----
+CHECK-COUNT-2: COMPILE-REPORT: source_low[*] function=compare_short_rows source_op=vector.load selection=plan plan_key=memory.load.underaligned.scalar-packets *
+
+// ====
+
+// RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final},source-to-low,low-dce
+
+// A plain copy can forward its scalar lanes directly to the stores.
+func.def @copy_short_row(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<9xi16>
+  %destination = buffer.view %output[%base] : buffer -> view<9xi16>
+  %row = vector.load %source[0] : view<9xi16> -> vector<9xi16>
+  vector.store %row, %destination[0] : vector<9xi16>, view<9xi16>
+  func.return
+}
+
+// ----
+CHECK-COUNT-1: COMPILE-REPORT: target_legalization[*] function=copy_short_row source_op=vector.load * scalarized=true *
+
+// ====
+
+// RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final},source-to-low,low-dce
+
 func.def @load_alignment_boundary(%under_source: buffer, %native_source: buffer) -> (vector<32xi8>, vector<32xi8>) {
   %under_aligned = buffer.assume.alignment %under_source {minimum_alignment = 8} : buffer
   %native_aligned = buffer.assume.alignment %native_source {minimum_alignment = 16} : buffer
