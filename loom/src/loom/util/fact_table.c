@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "loom/ir/attribute.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/op_defs.h"
@@ -147,6 +148,8 @@ struct loom_value_fact_region_entry_t {
   uint8_t branch_truth;
   // Whether enclosing control may execute this region repeatedly.
   bool may_repeat;
+  // Selected alternative of the parent branch, retained on its first region.
+  uint8_t selected_region;
   // Immutable target selected for operations executing in this region.
   const loom_target_facts_t* target_facts;
   // CFG and forwarding components retained for the populated fact scope.
@@ -602,6 +605,7 @@ static iree_status_t loom_value_fact_table_ensure_region_entry(
     memset(entry, 0, sizeof(*entry));
     entry->region = region;
     entry->may_repeat = true;
+    entry->selected_region = LOOM_REGION_INDEX_NONE;
     const iree_host_size_t bucket_index =
         loom_value_fact_table_region_hash(region) &
         (table->regions.bucket_count - 1);
@@ -814,6 +818,43 @@ loom_region_branch_truth_t loom_value_fact_table_lookup_region_branch_truth(
       loom_value_fact_table_lookup_region_entry(table, region);
   return entry ? (loom_region_branch_truth_t)entry->branch_truth
                : LOOM_REGION_BRANCH_TRUTH_UNKNOWN;
+}
+
+uint8_t loom_value_fact_table_publish_branch_selection(
+    loom_value_fact_table_t* table, loom_region_branch_t branch,
+    loom_value_facts_t selector) {
+  const loom_region_branch_vtable_t* vtable = branch.vtable;
+  if (vtable->true_region_index == LOOM_REGION_INDEX_NONE &&
+      vtable->case_keys_attr_index == LOOM_ATTR_INDEX_NONE) {
+    return LOOM_REGION_INDEX_NONE;
+  }
+  uint8_t selected = LOOM_REGION_INDEX_NONE;
+  int64_t value = 0;
+  if (loom_value_facts_as_exact_i64(selector, &value)) {
+    if (vtable->true_region_index != LOOM_REGION_INDEX_NONE) {
+      selected = value ? vtable->true_region_index : vtable->false_region_index;
+    } else {
+      const loom_attribute_t keys =
+          loom_op_const_attrs(branch.op)[vtable->case_keys_attr_index];
+      const uint16_t row = loom_attr_find_sorted_i64(keys, value);
+      selected = row == keys.count ? 0 : (uint8_t)(row + 1);
+    }
+  }
+  loom_value_fact_region_entry_t* entry =
+      loom_value_fact_table_lookup_region_entry(table,
+                                                loom_op_regions(branch.op)[0]);
+  entry->selected_region = selected;
+  return selected;
+}
+
+uint8_t loom_value_fact_table_lookup_branch_selection(
+    const loom_value_fact_table_t* table, const loom_op_t* op) {
+  if (!table) {
+    return LOOM_REGION_INDEX_NONE;
+  }
+  const loom_value_fact_region_entry_t* entry =
+      loom_value_fact_table_lookup_region_entry(table, loom_op_regions(op)[0]);
+  return entry ? entry->selected_region : LOOM_REGION_INDEX_NONE;
 }
 
 const loom_condition_edge_projection_t*

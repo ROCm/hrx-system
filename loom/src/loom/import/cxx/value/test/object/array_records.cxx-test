@@ -881,7 +881,7 @@ func.def public @nested(%data: buffer, %data_byte_offset: index, %row: i32, %col
     2 = (%grid_values_1_0$43)
   } default(%grid_values_1_1$42) : i32
   %36 = scalar.addi %33, %grid_values_1_0$43 : i32
-  %40 = scalar.addi %row, %36 : i32
-  %41 = scalar.addi %40, %grid_values_0_0$6 : i32
-  func.return %41 : i32
+  %38 = scalar.addi %row, %36 : i32
+  %39 = scalar.addi %38, %grid_values_0_0$6 : i32
+  func.return %39 : i32
 }

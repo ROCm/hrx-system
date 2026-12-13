@@ -112,16 +112,9 @@ static iree_status_t loom_scf_emit_lookup_type_mismatch(
                        IREE_ARRAYSIZE(params));
 }
 
-iree_status_t loom_scf_lookup_verify(const loom_module_t* module,
-                                     const loom_op_t* op,
-                                     iree_diagnostic_emitter_t emitter) {
-  if (op->result_count == 0) {
-    return loom_scf_emit_count_mismatch(emitter, op, IREE_SV("results"), 0,
-                                        IREE_SV("at least one lookup result"),
-                                        1);
-  }
-
-  loom_attribute_t case_keys = loom_scf_lookup_case_keys(op);
+static iree_status_t loom_scf_verify_case_keys(
+    const loom_op_t* op, loom_attribute_t case_keys,
+    iree_diagnostic_emitter_t emitter) {
   if (case_keys.kind != LOOM_ATTR_I64_ARRAY) {
     return loom_scf_emit_attribute_kind_mismatch(
         emitter, op, IREE_SV("case_keys"), case_keys.kind, LOOM_ATTR_I64_ARRAY);
@@ -140,6 +133,20 @@ iree_status_t loom_scf_lookup_verify(const loom_module_t* module,
     }
   }
 
+  return iree_ok_status();
+}
+
+iree_status_t loom_scf_lookup_verify(const loom_module_t* module,
+                                     const loom_op_t* op,
+                                     iree_diagnostic_emitter_t emitter) {
+  if (op->result_count == 0) {
+    return loom_scf_emit_count_mismatch(emitter, op, IREE_SV("results"), 0,
+                                        IREE_SV("at least one lookup result"),
+                                        1);
+  }
+
+  loom_attribute_t case_keys = loom_scf_lookup_case_keys(op);
+  IREE_RETURN_IF_ERROR(loom_scf_verify_case_keys(op, case_keys, emitter));
   loom_value_slice_t values = loom_scf_lookup_values(op);
   iree_host_size_t row_count = (iree_host_size_t)case_keys.count + 1;
   iree_host_size_t expected_value_count =
@@ -282,24 +289,7 @@ iree_status_t loom_scf_switch_verify(const loom_module_t* module,
                                      const loom_op_t* op,
                                      iree_diagnostic_emitter_t emitter) {
   loom_attribute_t case_keys = loom_scf_switch_case_keys(op);
-  if (case_keys.kind != LOOM_ATTR_I64_ARRAY) {
-    return loom_scf_emit_attribute_kind_mismatch(
-        emitter, op, IREE_SV("case_keys"), case_keys.kind, LOOM_ATTR_I64_ARRAY);
-  }
-  if (case_keys.count > 0 && !case_keys.i64_array) {
-    return loom_scf_emit_attribute_value_constraint(
-        emitter, op, IREE_SV("case_keys"), case_keys.count,
-        IREE_SV("non-null i64_array storage when count is non-zero"));
-  }
-
-  for (uint16_t i = 1; i < case_keys.count; ++i) {
-    if (case_keys.i64_array[i] <= case_keys.i64_array[i - 1]) {
-      return loom_scf_emit_attribute_value_constraint(
-          emitter, op, IREE_SV("case_keys"), case_keys.i64_array[i],
-          IREE_SV("strictly increasing sorted unique case key"));
-    }
-  }
-
+  IREE_RETURN_IF_ERROR(loom_scf_verify_case_keys(op, case_keys, emitter));
   loom_region_slice_t case_regions = loom_scf_switch_case_regions(op);
   if (case_regions.count != case_keys.count) {
     return loom_scf_emit_count_mismatch(emitter, op, IREE_SV("case_regions"),

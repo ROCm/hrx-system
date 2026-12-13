@@ -30,6 +30,7 @@ loom_check_test_suite(
         "managed_lifetimes.loom-test",
         "parameter_domains.loom-test",
         "redundant_assumptions.loom-test",
+        "selected_regions.loom-test",
         "value_equality.loom-test",
         "value_facts.loom-test",
         "value_identity.loom-test",

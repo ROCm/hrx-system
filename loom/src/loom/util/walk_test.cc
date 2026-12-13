@@ -142,10 +142,10 @@ struct WalkRecord {
 struct WalkState {
   // Visited operations and their traversal context.
   std::vector<WalkRecord> records;
-  // Operation whose nested regions are skipped, if present.
-  loom_op_t* skip_op = nullptr;
-  // Operation that aborts traversal, if present.
-  loom_op_t* abort_op = nullptr;
+  // Operation with explicit traversal control.
+  loom_op_t* control_op = nullptr;
+  // Result returned when visiting control_op.
+  loom_walk_result_t control = LOOM_WALK_CONTINUE;
   // Operation that fails traversal, if present.
   loom_op_t* fail_op = nullptr;
 };
@@ -155,14 +155,9 @@ static iree_status_t record_visitor(void* user_data, loom_op_t* op,
                                     loom_walk_result_t* out_result) {
   auto* state = static_cast<WalkState*>(user_data);
   state->records.push_back({op, context->parent_op, context->depth});
-  *out_result = LOOM_WALK_CONTINUE;
+  *out_result = state->control_op == op ? state->control : LOOM_WALK_CONTINUE;
   if (state->fail_op == op) {
     return iree_make_status(IREE_STATUS_ABORTED, "expected callback failure");
-  }
-  if (state->skip_op == op) {
-    *out_result = LOOM_WALK_SKIP;
-  } else if (state->abort_op == op) {
-    *out_result = LOOM_WALK_ABORT;
   }
   return iree_ok_status();
 }
@@ -314,36 +309,46 @@ TEST_F(WalkTest, PostOrderNestedRegion) {
   EXPECT_EQ(state.records[2].op, map_op);
 }
 
-TEST_F(WalkTest, SkipNestedRegions) {
-  loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
-  loom_type_t f32 = loom_type_scalar(LOOM_SCALAR_TYPE_F32);
-
-  loom_op_t* outer_const = NULL;
-  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(1), i32,
-                                          LOOM_LOCATION_UNKNOWN, &outer_const));
-  loom_value_id_t arg = loom_test_constant_result(outer_const);
-  loom_op_t* map_op = NULL;
-  IREE_ASSERT_OK(loom_test_map_build(&builder_, &arg, 1, f32, NULL, 0,
-                                     LOOM_LOCATION_UNKNOWN, &map_op));
-
-  enter_region(map_op, loom_test_map_body(map_op));
-  loom_op_t* inner_const = NULL;
-  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(2), i32,
-                                          LOOM_LOCATION_UNKNOWN, &inner_const));
-  leave_region();
+TEST_F(WalkTest, PruneNestedRegions) {
+  loom_type_t i1 = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
+  loom_op_t* condition = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(1), i1,
+                                          LOOM_LOCATION_UNKNOWN, &condition));
+  loom_op_t* branch = nullptr;
+  IREE_ASSERT_OK(loom_test_branch_build(
+      &builder_, loom_test_constant_result(condition), nullptr, 0, nullptr, 0,
+      LOOM_LOCATION_UNKNOWN, &branch));
+  loom_op_t* yields[2] = {};
+  for (uint8_t i = 0; i < 2; ++i) {
+    enter_region(branch, loom_op_regions(branch)[i]);
+    IREE_ASSERT_OK(loom_test_yield_build(&builder_, nullptr, 0,
+                                         LOOM_LOCATION_UNKNOWN, &yields[i]));
+    leave_region();
+  }
+  loom_op_t* after = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(0), i1,
+                                          LOOM_LOCATION_UNKNOWN, &after));
   finalize();
 
-  WalkState state;
-  state.skip_op = map_op;  // Skip map's nested regions.
-  loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
-  IREE_ASSERT_OK(loom_walk_function(module_, func_like_, LOOM_WALK_PRE_ORDER,
-                                    {record_visitor, &state}, &walk_result));
-
-  EXPECT_EQ(walk_result, LOOM_WALK_CONTINUE);
-  // Only outer_const and map_op — inner_const is skipped.
-  ASSERT_EQ(state.records.size(), 2u);
-  EXPECT_EQ(state.records[0].op, outer_const);
-  EXPECT_EQ(state.records[1].op, map_op);
+  for (int selected : {-1, 0, 1}) {
+    WalkState state;
+    state.control_op = branch;
+    state.control =
+        selected < 0 ? LOOM_WALK_SKIP : loom_walk_only_region(selected);
+    loom_walk_result_t result = LOOM_WALK_CONTINUE;
+    IREE_ASSERT_OK(loom_walk_function(module_, func_like_, LOOM_WALK_PRE_ORDER,
+                                      {record_visitor, &state}, &result));
+    EXPECT_EQ(result, LOOM_WALK_CONTINUE);
+    ASSERT_EQ(state.records.size(), selected < 0 ? 3u : 4u);
+    EXPECT_EQ(state.records[0].op, condition);
+    EXPECT_EQ(state.records[1].op, branch);
+    if (selected >= 0) {
+      EXPECT_EQ(state.records[2].op, yields[selected]);
+      EXPECT_EQ(state.records[2].parent_op, branch);
+      EXPECT_EQ(state.records[2].depth, 1);
+    }
+    EXPECT_EQ(state.records.back().op, after);
+  }
 }
 
 TEST_F(WalkTest, AbortEarly) {
@@ -361,7 +366,8 @@ TEST_F(WalkTest, AbortEarly) {
   finalize();
 
   WalkState state;
-  state.abort_op = c2;  // Abort when we see c2.
+  state.control_op = c2;
+  state.control = LOOM_WALK_ABORT;
   loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
   IREE_ASSERT_OK(loom_walk_function(module_, func_like_, LOOM_WALK_PRE_ORDER,
                                     {record_visitor, &state}, &walk_result));
@@ -487,7 +493,8 @@ TEST_F(WalkTest, DeepNesting) {
   EXPECT_EQ(allocations_.live_count, live_before);
 
   WalkState abort_state;
-  abort_state.abort_op = deep_const;
+  abort_state.control_op = deep_const;
+  abort_state.control = LOOM_WALK_ABORT;
   walk_result = LOOM_WALK_CONTINUE;
   IREE_ASSERT_OK(loom_walk_function(module_, func_like_, LOOM_WALK_PRE_ORDER,
                                     {record_visitor, &abort_state},

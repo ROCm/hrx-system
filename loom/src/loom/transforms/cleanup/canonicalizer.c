@@ -417,13 +417,19 @@ static bool loom_canonicalize_has_pattern(
 static iree_status_t loom_canonicalize_prepare_op(
     void* user_data, const loom_rewriter_t* rewriter, const loom_op_t* op,
     iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
-  // A composition's pre-fold rules retain priority over universal folding.
-  // Their roots stay on the ordinary worklist, where each rule observes fresh
-  // facts before the fallback fold or identity elimination.
+  // Only the first pre-fold rule can prepare its root without bypassing
+  // another rule. Otherwise the ordinary worklist retains the full chain.
   const loom_rewrite_pattern_registry_t* pre_fold = user_data;
   *out_action = NULL;
-  if (loom_canonicalize_has_pattern(pre_fold, op->kind)) {
-    return iree_ok_status();
+  if (pre_fold) {
+    const loom_rewrite_pattern_span_t span =
+        loom_rewrite_pattern_registry_lookup_kind(pre_fold, op->kind);
+    if (span.count) {
+      const loom_rewrite_pattern_t* first = span.patterns[0];
+      return first->prepare
+                 ? first->prepare(first, rewriter, op, arena, out_action)
+                 : iree_ok_status();
+    }
   }
   IREE_RETURN_IF_ERROR(
       loom_rewriter_prepare_fold(rewriter, op, arena, out_action));

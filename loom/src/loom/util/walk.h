@@ -75,7 +75,15 @@ typedef enum loom_walk_result_e {
   // Abort the walk entirely. The walk function returns with
   // *out_result set to LOOM_WALK_ABORT.
   LOOM_WALK_ABORT = 2,
+  // Base for results returned by loom_walk_only_region.
+  LOOM_WALK_REGION_BASE = 1u << 8,
 } loom_walk_result_t;
+
+// Restricts pre-order descent to one physical region of the current op.
+// |index| must be less than the op's region count.
+static inline loom_walk_result_t loom_walk_only_region(uint8_t index) {
+  return (loom_walk_result_t)(LOOM_WALK_REGION_BASE + index);
+}
 
 // Nesting context provided to the walk callback. Contains the
 // information needed for dominance reasoning without requiring
@@ -120,7 +128,7 @@ typedef struct loom_walk_callback_t {
 //
 // On success, |*out_result| is LOOM_WALK_CONTINUE if the walk
 // completed normally, or LOOM_WALK_ABORT if the callback aborted.
-// LOOM_WALK_SKIP is consumed internally and never returned here.
+// Pruning decisions apply only to the current op's descendants.
 //
 // Traversal storage has invocation lifetime and never aliases or remains in
 // callback-owned storage. Callback allocations therefore remain valid after

@@ -132,11 +132,12 @@ const loom_rewrite_pattern_provider_t
 };
 
 static iree_status_t loom_vector_prepare_coordinate_pattern(
-    const loom_rewrite_pattern_t* pattern, const loom_module_t* module,
-    const loom_value_fact_table_t* facts, const loom_op_t* op,
-    iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
+    const loom_rewrite_pattern_t* pattern, const loom_rewriter_t* rewriter,
+    const loom_op_t* op, iree_arena_allocator_t* arena,
+    loom_rewrite_action_t** out_action) {
   (void)pattern;
-  return loom_vector_prepare_coordinates(module, facts, op, arena, out_action);
+  return loom_vector_prepare_coordinates(rewriter->module, rewriter->fact_table,
+                                         op, arena, out_action);
 }
 
 static iree_status_t loom_vector_structure_pattern(

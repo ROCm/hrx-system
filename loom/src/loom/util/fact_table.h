@@ -855,6 +855,19 @@ iree_status_t loom_value_fact_table_set_region_branch_truth(
 loom_region_branch_truth_t loom_value_fact_table_lookup_region_branch_truth(
     const loom_value_fact_table_t* table, const loom_region_t* region);
 
+// Publishes the choice on the first region's existing execution context.
+// LOOM_REGION_INDEX_NONE means the decision is dynamic or has no declared
+// arm mapping. Publishing it withdraws any previously proved choice.
+uint8_t loom_value_fact_table_publish_branch_selection(
+    loom_value_fact_table_t* table, loom_region_branch_t branch,
+    loom_value_facts_t selector);
+
+// Returns the published choice for a branch with a required first region,
+// or LOOM_REGION_INDEX_NONE without a proof. Selecting an absent optional
+// arm proves that the branch executes no operations.
+uint8_t loom_value_fact_table_lookup_branch_selection(
+    const loom_value_fact_table_t* table, const loom_op_t* op);
+
 // Returns retained condition-projection storage for |region|, or NULL when no
 // condition facts have been established. Recomputing a condition may leave the
 // projection empty so later rewrites can reuse its capacity.
@@ -1052,9 +1065,9 @@ iree_status_t loom_value_fact_table_compute_op_and_report(
     const loom_op_t* op, bool* out_changed);
 
 // Publishes an op's results using maintained nested-region facts. RegionBranch
-// ops join current yields without reevaluating their bodies; LoopLike ops still
-// solve feedback. Callers establish direct inputs and nested execution context
-// before using this boundary. Ordinary ops compute their complete result facts.
+// ops publish the decision and summarize reachable yields without reevaluating
+// their bodies. LoopLike ops solve feedback. Callers establish direct inputs
+// and nested execution context first. Ordinary ops compute all result facts.
 iree_status_t loom_value_fact_table_compute_op_summary(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_op_t* op, bool* out_changed);

@@ -32,17 +32,12 @@ iree_status_t loom_scf_select_combine_integer_extremum(
 // has not reached a shape that canonicalization can rewrite.
 loom_op_t* loom_scf_region_terminator(loom_region_t* region);
 
-// Moves the operations before |terminator| into the enclosing block, preserving
-// their order, values, effects, and nested region ownership.
-iree_status_t loom_scf_move_region_body_before_op(loom_rewriter_t* rewriter,
-                                                  loom_region_t* region,
-                                                  loom_op_t* terminator,
-                                                  loom_op_t* before_op);
-
-// Replaces the results and erases |op| when its result tuple is complete.
-iree_status_t loom_scf_replace_results_and_erase(
-    loom_op_t* op, loom_rewriter_t* rewriter,
-    const loom_value_id_t* replacements, uint16_t replacement_count);
+// Marks the reachable lookup rows in table order, including the default.
+// Returns the number of reachable explicit keys and sets |out_first_row| to
+// the first possible payload row.
+iree_host_size_t loom_scf_lookup_mark_reachable_rows(
+    loom_attribute_t keys, loom_value_facts_t selector, bool* reachable_rows,
+    iree_host_size_t* out_first_row);
 
 #ifdef __cplusplus
 }  // extern "C"

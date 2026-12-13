@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Root-local rewrites proved against one coherent fact snapshot.
+// Rewrites proved against one coherent fact snapshot.
 
 #ifndef LOOM_REWRITE_ACTION_H_
 #define LOOM_REWRITE_ACTION_H_
@@ -19,25 +19,29 @@ extern "C" {
 
 typedef struct loom_rewrite_action_t loom_rewrite_action_t;
 
-// One prepared, meaning-preserving rewrite. Providers embed this header before
-// their payload. Apply may replace only its own regionless root and must
-// preserve result counts and types. It reads surviving operands from the live
-// root, never from captured value IDs, and does not query facts. Other planned
-// roots remain live until their own actions execute. Failure is limited to
-// allocation or another infrastructure failure; matching has already made every
-// decision.
+// A regionless action may replace only its own root, preserving result counts
+// and types. Its callback reads live operands and cannot query facts. Providers
+// may embed this header before their payload.
+//
+// A region owner accepts only a proved choice of an argument-free, single-block
+// arm whose terminator forwards the complete result tuple. The collector visits
+// only that arm. No provider callback may erase another planned root.
 struct loom_rewrite_action_t {
-  // Next action in the temporary batch; assigned by the shared collector.
+  // Temporary link managed by the collector.
   loom_rewrite_action_t* next;
-  // Live root to rewrite; assigned by the shared collector.
+  // Live root to rewrite. Its region count determines the payload.
   loom_op_t* root;
-  // Provider callback consuming this action and its trailing payload.
-  iree_status_t (*apply)(const loom_rewrite_action_t* action,
-                         loom_rewriter_t* rewriter);
+  union {
+    // Provider callback for a regionless root.
+    iree_status_t (*apply)(const loom_rewrite_action_t* action,
+                           loom_rewriter_t* rewriter);
+    // Proved selection for a branch. An absent arm executes nothing.
+    uint8_t selected_region;
+  };
 };
 
 // Matches against coherent read-only IR and facts. A match allocates its action
-// and payload in |arena| and initializes the apply callback. A nonmatch returns
+// and payload in |arena| and initializes its choice or callback. A miss returns
 // NULL without allocating. No IR mutation occurs until all roots are prepared.
 typedef struct loom_rewrite_prepare_callback_t {
   // Caller-owned policy borrowed during preparation only.

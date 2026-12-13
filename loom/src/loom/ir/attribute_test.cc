@@ -279,6 +279,19 @@ TEST(AttributeEqual, DifferentKinds) {
   EXPECT_FALSE(loom_attribute_equal(&i, &f));
 }
 
+TEST(AttributeFindSortedI64, KeysAndGaps) {
+  EXPECT_EQ(loom_attr_find_sorted_i64(loom_attr_i64_array(nullptr, 0), 0), 0);
+  int64_t values[] = {INT64_MIN, -5, 7, INT64_MAX};
+  const auto keys = loom_attr_i64_array(values, IREE_ARRAYSIZE(values));
+  for (uint16_t i = 0; i < keys.count; ++i) {
+    EXPECT_EQ(loom_attr_find_sorted_i64(keys, values[i]), i);
+  }
+  EXPECT_EQ(loom_attr_find_sorted_i64(keys, 0), keys.count);
+  const auto middle = loom_attr_i64_array(values + 1, 2);
+  EXPECT_EQ(loom_attr_find_sorted_i64(middle, INT64_MIN), middle.count);
+  EXPECT_EQ(loom_attr_find_sorted_i64(middle, INT64_MAX), middle.count);
+}
+
 TEST(AttributeEqual, I64ArraySameContent) {
   int64_t values_a[] = {1, 2, 3, 4};
   int64_t values_b[] = {1, 2, 3, 4};

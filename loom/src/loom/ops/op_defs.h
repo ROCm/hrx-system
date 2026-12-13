@@ -1438,7 +1438,7 @@ loom_region_branch_t loom_region_branch_cast(const loom_module_t* module,
 loom_value_id_t loom_region_branch_selector(loom_region_branch_t branch);
 
 // Returns the Boolean selector truth established by entering |region_index|.
-// Selector-only branches such as keyed switch tables return UNKNOWN.
+// Keyed and selector-only branches return UNKNOWN.
 loom_region_branch_truth_t loom_region_branch_region_truth(
     loom_region_branch_t branch, uint8_t region_index);
 

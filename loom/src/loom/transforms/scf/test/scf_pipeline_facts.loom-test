@@ -156,20 +156,20 @@ func.def @nested_carried_policy(%input: view<8xf32>, %initial: f32) -> (f32) {
     scf.yield %added, %loaded : f32, f32
   }
   %added = scalar.addf %50, %51 : f32
-  %124, %125, %126 = scf.for %120 = [%step to %end step %step](%121 = %initial : f32, %122 = %value$42 : f32, %123 = %added : f32) -> (f32, f32, f32) {
-    %value = view.load %input[%120] : view<8xf32> -> f32
+  %123, %124, %125 = scf.for %119 = [%step to %end step %step](%120 = %initial : f32, %121 = %value$42 : f32, %122 = %added : f32) -> (f32, f32, f32) {
+    %value = view.load %input[%119] : view<8xf32> -> f32
     %77, %78 = scf.for %74 = [%step to %end step %step](%75 = %identity : f32, %76 = %value$42 : f32) -> (f32, f32) {
       %loaded = view.load %input[%74] : view<8xf32> -> f32
       %added = scalar.addf %75, %76 : f32
       scf.yield %added, %loaded : f32, f32
     }
     %added = scalar.addf %77, %78 : f32
-    %combined = scalar.addf %121, %123 : f32
-    %next = scalar.addf %combined, %122 : f32
+    %combined = scalar.addf %120, %122 : f32
+    %next = scalar.addf %combined, %121 : f32
     scf.yield %next, %value, %added : f32, f32, f32
   }
-  %combined = scalar.addf %124, %126 : f32
-  %next = scalar.addf %combined, %125 : f32
+  %combined = scalar.addf %123, %125 : f32
+  %next = scalar.addf %combined, %124 : f32
   func.return %next : f32
 }
 

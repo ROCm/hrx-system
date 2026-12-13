@@ -73,8 +73,9 @@ func.def @bounded_feedback() -> (i32) {
   %result = scf.for %iv = [%start to %end step %step](%carried = %initial : i32) -> (i32) {
     %below = scalar.cmpi slt, %carried, %limit : i32
     %advance = scalar.addi %carried, %increment : i32
-    %18 = scf.select %below, %advance, %carried : i32
-    %next = scalar.assume %18 [range(%18, -2147483647, 2147483647)] : i32
+    %18 = scalar.constant 2 : i32
+    %19 = scf.select %below, %advance, %18 : i32
+    %next = scalar.assume %19 [range(%19, 1, 2)] : i32
     scf.yield %next : i32
   }
   func.return %result : i32

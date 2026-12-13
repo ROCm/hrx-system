@@ -10,6 +10,7 @@
 #include "loom/analysis/symbolic_expr.h"
 #include "loom/analysis/symbolic_expr_proof.h"
 #include "loom/ir/module.h"
+#include "loom/ops/scalar/canonicalize.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/rewriter.h"
@@ -81,6 +82,58 @@ static iree_status_t loom_scalar_symbolic_cmpi_pattern(
   *out_changed = true;
   return iree_ok_status();
 }
+
+typedef struct loom_scalar_inverse_action_t {
+  // Header for this root's substitution.
+  loom_rewrite_action_t action;
+  // Reverse SSA order keeps the same-block producer and its operand live.
+  const loom_value_id_t* source;
+} loom_scalar_inverse_action_t;
+
+static iree_status_t loom_scalar_apply_inverse(
+    const loom_rewrite_action_t* action, loom_rewriter_t* rewriter) {
+  const loom_scalar_inverse_action_t* inverse =
+      (const loom_scalar_inverse_action_t*)action;
+  return loom_rewriter_replace_all_uses_and_erase(rewriter, action->root,
+                                                  inverse->source, 1);
+}
+
+static iree_status_t loom_scalar_prepare_inverse(
+    const loom_rewrite_pattern_t* pattern, const loom_rewriter_t* rewriter,
+    const loom_op_t* op, iree_arena_allocator_t* arena,
+    loom_rewrite_action_t** out_action) {
+  (void)pattern;
+  *out_action = NULL;
+  // Poison propagation precedes cancellation on the ordinary worklist.
+  if (loom_module_has_poison(rewriter->module)) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t* source = loom_scalar_match_local_inverse(rewriter, op);
+  // A foldable result is already exact for downstream selectors. Let constant
+  // materialization preserve its name instead of forwarding an existing value.
+  if (source && !loom_rewriter_can_fold(rewriter, op)) {
+    loom_scalar_inverse_action_t* inverse = NULL;
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate(arena, sizeof(*inverse), (void**)&inverse));
+    inverse->action.apply = loom_scalar_apply_inverse;
+    inverse->source = source;
+    *out_action = &inverse->action;
+  }
+  return iree_ok_status();
+}
+
+static const loom_rewrite_pattern_t kScalarInversePatterns[] = {
+    {.root_kind = LOOM_OP_SCALAR_ADDI, .prepare = loom_scalar_prepare_inverse},
+    {.root_kind = LOOM_OP_SCALAR_SUBI, .prepare = loom_scalar_prepare_inverse},
+    {.root_kind = LOOM_OP_SCALAR_XORI, .prepare = loom_scalar_prepare_inverse},
+};
+
+const loom_rewrite_pattern_provider_t
+    loom_scalar_fact_independent_pattern_provider = {
+        .name = IREE_SVL("scalar"),
+        .patterns = kScalarInversePatterns,
+        .pattern_count = IREE_ARRAYSIZE(kScalarInversePatterns),
+};
 
 static const loom_rewrite_pattern_t kScalarUniversalPostTypePatterns[] = {
     {

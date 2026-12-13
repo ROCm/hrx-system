@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <tuple>
+#include <utility>
 
 #include "iree/base/internal/arena.h"
 #include "iree/testing/gtest.h"
@@ -88,9 +89,9 @@ class NestedSummaryTest : public FactSummaryTest,
                           public ::testing::WithParamInterface<bool> {};
 
 // Lexical containment alone creates no fact dependency. When the inner result
-// is yielded by the outer branch, semantic closure queues both result joins.
-// A parent joined before its child must receive the child's final publication,
-// while neither join reevaluates an unaffected sibling body.
+// is yielded by the outer branch, semantic closure queues both summaries.
+// The parent must receive the child's final publication even if its summary
+// ran first. Unaffected sibling bodies keep their own facts.
 TEST_P(NestedSummaryTest, ResultDependencies) {
   const bool uses_inner_result = GetParam();
   const auto i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
@@ -104,6 +105,9 @@ TEST_P(NestedSummaryTest, ResultDependencies) {
   const auto one = loom_test_constant_result(constants[0]);
   const auto two = loom_test_constant_result(constants[1]);
   const auto nine = loom_test_constant_result(constants[2]);
+  loom_op_t* dynamic = nullptr;
+  IREE_ASSERT_OK(loom_test_convergent_build(&builder_, one, i32,
+                                            LOOM_LOCATION_UNKNOWN, &dynamic));
   loom_op_t* outer = nullptr;
   IREE_ASSERT_OK(loom_test_branch_build(
       &builder_, loom_test_constant_result(constants[3]), &i32, 1, nullptr, 0,
@@ -213,12 +217,15 @@ TEST_P(NestedSummaryTest, ResultDependencies) {
     EXPECT_LE(observer.outer_count, 2u);
     EXPECT_EQ(observer.inner_count, 1u);
     EXPECT_EQ(observer.sibling_count, 0u);
-    EXPECT_EQ(
-        loom_value_fact_table_lookup(facts, loom_op_results(outer)[0]).range_lo,
-        2);
-    EXPECT_EQ(
-        loom_value_fact_table_lookup(facts, loom_op_results(inner)[0]).range_lo,
-        4);
+    const int64_t selected = replacement == nine ? 11 : 4;
+    const auto inner_facts =
+        loom_value_fact_table_lookup(facts, loom_op_results(inner)[0]);
+    const auto outer_facts =
+        loom_value_fact_table_lookup(facts, loom_op_results(outer)[0]);
+    EXPECT_TRUE(loom_value_facts_is_exact(inner_facts));
+    EXPECT_TRUE(loom_value_facts_is_exact(outer_facts));
+    EXPECT_EQ(inner_facts.range_lo, selected);
+    EXPECT_EQ(outer_facts.range_lo, uses_inner_result ? selected : 2);
     bool saw_outer_rewrite = false;
     while (auto* op = loom_rewriter_pop(&rewriter)) {
       saw_outer_rewrite |= op == outer;
@@ -237,9 +244,9 @@ TEST_P(NestedSummaryTest, ResultDependencies) {
     }
     loom_pass_value_fact_owner_deinitialize(&fresh_owner);
   }
-  // A direct selector edit changes the result join, not the facts of an
-  // independent branch body. Coalesce it with the yielded-value edit in
-  // either order, then compare every live fact.
+  // A direct selector edit changes which yield supplies the result.
+  // Coalesce it with the yielded-value edit in either order, then compare
+  // every live fact.
   for (bool selector_first : {false, true}) {
     auto change_selector = [&]() {
       return loom_test_constant_rewrite_value(
@@ -256,6 +263,8 @@ TEST_P(NestedSummaryTest, ResultDependencies) {
     observer.sibling_count = 0;
     IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
     EXPECT_EQ(observer.sibling_count, 0u);
+    EXPECT_EQ(loom_value_fact_table_lookup_branch_selection(facts, outer),
+              selector_first ? 0 : 1);
     loom_pass_value_fact_owner_t fresh_owner;
     loom_pass_value_fact_owner_initialize(&block_pool_, &fresh_owner);
     loom_value_fact_table_t* fresh = nullptr;
@@ -272,6 +281,20 @@ TEST_P(NestedSummaryTest, ResultDependencies) {
           loom_value_fact_table_lookup(fresh, value)));
     }
     loom_pass_value_fact_owner_deinitialize(&fresh_owner);
+  }
+  // An unknown selector withdraws the decision even when the yielded
+  // facts agree. A later exact input restores it.
+  for (bool exact : {false, true}) {
+    IREE_ASSERT_OK(loom_rewriter_set_operand(
+        &rewriter, outer, 0,
+        exact ? one : loom_test_convergent_result(dynamic)));
+    IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+    EXPECT_EQ(loom_value_fact_table_lookup_branch_selection(facts, outer),
+              exact ? 0 : LOOM_REGION_INDEX_NONE);
+    const auto value =
+        loom_value_fact_table_lookup(facts, loom_op_results(outer)[0]);
+    EXPECT_EQ(value.range_lo, uses_inner_result && exact ? 4 : 2);
+    EXPECT_EQ(value.range_hi, uses_inner_result ? 4 : 2);
   }
   loom_rewriter_deinitialize(&rewriter);
   loom_pass_value_fact_owner_deinitialize(&owner);
@@ -392,12 +415,21 @@ INSTANTIATE_TEST_SUITE_P(LengthsAndRewriteNotifications, SummaryChainTest,
                          ::testing::Combine(::testing::Values(1, 16, 64),
                                             ::testing::Bool()));
 
-class NewBranchContextTest : public FactSummaryTest,
-                             public ::testing::WithParamInterface<bool> {};
+class NewBranchContextTest
+    : public FactSummaryTest,
+      public ::testing::WithParamInterface<std::tuple<bool, bool>> {};
 
 TEST_P(NewBranchContextTest, PublishesContextBeforeBodyConstruction) {
-  const bool keyed = GetParam();
+  const auto [keyed, has_result] = GetParam();
+  const uint16_t result_count = has_result ? 1 : 0;
   const auto type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  loom_op_t* zero = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(0), type,
+                                          LOOM_LOCATION_UNKNOWN, &zero));
+  loom_op_t* dynamic = nullptr;
+  IREE_ASSERT_OK(
+      loom_test_convergent_build(&builder_, loom_test_constant_result(zero),
+                                 type, LOOM_LOCATION_UNKNOWN, &dynamic));
   loom_op_t* constant = nullptr;
   IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(1), type,
                                           LOOM_LOCATION_UNKNOWN, &constant));
@@ -418,14 +450,19 @@ TEST_P(NewBranchContextTest, PublishesContextBeforeBodyConstruction) {
   loom_builder_set_before(&rewriter.builder, function_yield);
   loom_op_t* branch = nullptr;
   if (keyed) {
-    const int64_t key = 0;
-    IREE_ASSERT_OK(loom_scf_switch_build(&rewriter.builder, one, &type, 1,
-                                         nullptr, 0, &key, 1,
-                                         LOOM_LOCATION_UNKNOWN, &branch));
+    // The last representable region must remain distinct from an unknown
+    // choice. One misses every key and zero selects the last key.
+    int64_t keys[UINT8_MAX - 1];
+    for (int i = 0; i < UINT8_MAX - 1; ++i) {
+      keys[i] = i - (UINT8_MAX - 2);
+    }
+    IREE_ASSERT_OK(loom_scf_switch_build(
+        &rewriter.builder, one, &type, result_count, nullptr, 0, keys,
+        IREE_ARRAYSIZE(keys), LOOM_LOCATION_UNKNOWN, &branch));
   } else {
-    IREE_ASSERT_OK(loom_test_branch_build(&rewriter.builder, one, &type, 1,
-                                          nullptr, 0, LOOM_LOCATION_UNKNOWN,
-                                          &branch));
+    IREE_ASSERT_OK(loom_test_branch_build(&rewriter.builder, one, &type,
+                                          result_count, nullptr, 0,
+                                          LOOM_LOCATION_UNKNOWN, &branch));
   }
   // Entry context belongs to the region producer, before any child inference.
   EXPECT_EQ(
@@ -436,17 +473,21 @@ TEST_P(NewBranchContextTest, PublishesContextBeforeBodyConstruction) {
                 facts, loom_op_regions(branch)[1]),
             keyed ? LOOM_REGION_BRANCH_TRUTH_UNKNOWN
                   : LOOM_REGION_BRANCH_TRUTH_FALSE);
-  for (int region_index = 0; region_index < 2; ++region_index) {
+  if (!has_result) {
+    EXPECT_EQ(loom_value_fact_table_lookup_branch_selection(facts, branch), 0);
+  }
+  for (int region_index = 0; region_index < branch->region_count;
+       ++region_index) {
     auto* region = loom_op_regions(branch)[region_index];
     auto nested = rewriter.builder;
     loom_builder_enter_region(&nested, branch, region);
     loom_builder_set_block(&nested, loom_region_entry_block(region));
     loom_op_t* yield = nullptr;
     if (keyed) {
-      IREE_ASSERT_OK(loom_scf_yield_build(&nested, &one, 1,
+      IREE_ASSERT_OK(loom_scf_yield_build(&nested, &one, result_count,
                                           LOOM_LOCATION_UNKNOWN, &yield));
     } else {
-      IREE_ASSERT_OK(loom_test_yield_build(&nested, &one, 1,
+      IREE_ASSERT_OK(loom_test_yield_build(&nested, &one, result_count,
                                            LOOM_LOCATION_UNKNOWN, &yield));
     }
   }
@@ -459,16 +500,41 @@ TEST_P(NewBranchContextTest, PublishesContextBeforeBodyConstruction) {
                 facts, loom_op_regions(branch)[1]),
             keyed ? LOOM_REGION_BRANCH_TRUTH_UNKNOWN
                   : LOOM_REGION_BRANCH_TRUTH_FALSE);
-  EXPECT_TRUE(loom_value_facts_equal(
-      loom_value_fact_table_lookup(facts, loom_op_results(branch)[0]),
-      loom_value_fact_table_lookup(facts, one)));
+  // The input changes the choice without changing any result facts.
+  EXPECT_EQ(loom_value_fact_table_lookup_branch_selection(facts, branch), 0);
+  const std::pair<loom_value_id_t, uint8_t> edits[] = {
+      {loom_test_constant_result(zero), branch->region_count - 1},
+      {loom_test_convergent_result(dynamic), LOOM_REGION_INDEX_NONE},
+      {one, 0},
+  };
+  for (const auto& [selector, selected] : edits) {
+    IREE_ASSERT_OK(loom_rewriter_set_operand(&rewriter, branch, 0, selector));
+    IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+    EXPECT_EQ(loom_value_fact_table_lookup_branch_selection(facts, branch),
+              selected);
+    loom_pass_value_fact_owner_t fresh_owner;
+    loom_pass_value_fact_owner_initialize(&block_pool_, &fresh_owner);
+    loom_value_fact_table_t* fresh = nullptr;
+    IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
+        &fresh_owner, module_, loom_pass_value_fact_scope_function(function_),
+        &fresh));
+    EXPECT_EQ(loom_value_fact_table_lookup_branch_selection(fresh, branch),
+              selected);
+    loom_pass_value_fact_owner_deinitialize(&fresh_owner);
+    if (has_result) {
+      EXPECT_TRUE(loom_value_facts_equal(
+          loom_value_fact_table_lookup(facts, loom_op_results(branch)[0]),
+          loom_value_fact_table_lookup(facts, one)));
+    }
+  }
   loom_rewriter_deinitialize(&rewriter);
   loom_pass_value_fact_owner_deinitialize(&owner);
   iree_arena_deinitialize(&arena);
 }
 
 INSTANTIATE_TEST_SUITE_P(BooleanAndKeyed, NewBranchContextTest,
-                         ::testing::Bool());
+                         ::testing::Combine(::testing::Bool(),
+                                            ::testing::Bool()));
 
 enum class PendingBranchEdit { kKeep, kMove, kErase };
 
