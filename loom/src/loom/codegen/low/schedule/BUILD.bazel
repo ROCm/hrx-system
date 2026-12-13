@@ -189,6 +189,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low:placement",
         "//loom/src/loom/codegen/low:register_requirements",
         "//loom/src/loom/codegen/low:representation_binding",
+        "//loom/src/loom/codegen/low:storage_identity",
         "//loom/src/loom/codegen/low:storage_layout",
         "//loom/src/loom/codegen/low:storage_relation",
         "//loom/src/loom/codegen/low:storage_transport",

@@ -24,6 +24,136 @@ low.func.def target<amdgpu.rdna3.core>(@target) @scc_compare_rematerializes_acro
   s_endpgm
 
 // ====
+// RUN: emit amdgpu-assembly @scc_reads_constrained_inputs
+
+amdgpu.target<gfx1151> @target
+
+// Each result names the register of its corresponding input. Replay the
+// compare across the add using the original ordinal and a nested limit alias.
+low.func.def target<amdgpu.rdna3_5.core>(@target) @scc_reads_constrained_inputs(%ordinal: reg<amdgpu.sgpr>, %size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  %index, %extent = low.assume %ordinal, %size [range(%ordinal, 0, 4095), range(%size, 1, 1024)] : reg<amdgpu.sgpr>, reg<amdgpu.sgpr>
+  %limit = low.assume %extent [multiple_of(%extent, 4)] : reg<amdgpu.sgpr>
+  %valid = s_cmp_lt_u32 %ordinal, %limit
+  %bounded = s_cselect_b32 %index, %limit, %valid
+  %advanced = s_add_u32 %bounded, %size
+  %result = s_cselect_b32 %advanced, %index, %valid
+  return %result
+}
+
+// ----
+  s_cmp_lt_u32 s1, s0
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cselect_b32 s2, s1, s0
+  s_add_u32 s2, s2, s0
+  s_cmp_lt_u32 s1, s0
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cselect_b32 s0, s2, s1
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @scc_input_written_through_sibling
+
+amdgpu.target<gfx1151> @target
+
+// Only the sibling has a consuming use. Replaying the compare at the select
+// would read the incremented size through the otherwise read-only limit.
+low.func.def target<amdgpu.rdna3_5.core>(@target) @scc_input_written_through_sibling(%ordinal: reg<amdgpu.sgpr>, %size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  %extent = low.assume %size [range(%size, 0, 1024)] : reg<amdgpu.sgpr>
+  %limit = low.assume %extent [range(%extent, 1, 1024)] : reg<amdgpu.sgpr>
+  %sibling = low.assume %size [multiple_of(%size, 4)] : reg<amdgpu.sgpr>
+  %valid = s_cmp_lt_u32 %ordinal, %limit
+  // ERROR@+1: BACKEND/044 {dependency_kind="state", producer_packet="amdgpu.s_cselect_b32", consumer_packet="amdgpu.s_addk_i32", operand_index="2"}
+  %advanced = s_addk_i32 %sibling, 1
+  %result = s_cselect_b32 %ordinal, %advanced, %valid
+  return %result
+}
+
+// ====
+// RUN: emit amdgpu-assembly @scc_reads_a_destructive_result
+
+amdgpu.target<gfx1151> @target
+
+// The same register is safe to reread when the compare uses the *new*
+// contents. Only the old size was consumed by the in-place update.
+low.func.def target<amdgpu.rdna3_5.core>(@target) @scc_reads_a_destructive_result(%ordinal: reg<amdgpu.sgpr>, %size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  %extent = low.assume %size [range(%size, 0, 1024)] : reg<amdgpu.sgpr>
+  %updated = s_addk_i32 %extent, 1
+  %limit = low.assume %updated [range(%updated, 1, 1025)] : reg<amdgpu.sgpr>
+  %valid = s_cmp_lt_u32 %ordinal, %limit
+  %advanced = s_add_u32 %ordinal, %updated
+  %result = s_cselect_b32 %ordinal, %advanced, %valid
+  return %result
+}
+
+// ----
+  s_addk_i32 s0, 1
+  s_add_u32 s2, s1, s0
+  s_cmp_lt_u32 s1, s0
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cselect_b32 s0, s1, s2
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @scc_input_unchanged_on_backedge
+
+amdgpu.target<gfx1151> @target
+
+// Only the first payload requires register identity. Its backedge forwards
+// the same limit, so the exit can replay the comparison with the entry value.
+low.func.def target<amdgpu.rdna3_5.core>(@target) @scc_input_unchanged_on_backedge(%ordinal: reg<amdgpu.sgpr>, %size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  %extent = low.assume %size [range(%size, 1, 1024)] : reg<amdgpu.sgpr>
+  %valid = s_cmp_lt_u32 %ordinal, %extent
+  low.br.identity(0, 1) ^loop(%extent: reg<amdgpu.sgpr>, %ordinal: reg<amdgpu.sgpr>)
+^loop(%limit: reg<amdgpu.sgpr>, %current: reg<amdgpu.sgpr>):
+  %more = s_cmp_lt_u32 %current, %limit
+  low.cond_br %more, ^advance, ^done : reg<amdgpu.scc>
+^advance:
+  %next = s_add_u32_rhs_inline %current, 2
+  low.br.identity(0, 1) ^loop(%limit: reg<amdgpu.sgpr>, %next: reg<amdgpu.sgpr>)
+^done:
+  %result = s_cselect_b32 %current, %ordinal, %valid
+  return %result
+}
+
+// ----
+  s_mov_b32 s2, s1
+.Lbb1:
+  s_cmp_lt_u32 s2, s0
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb3
+.Lbb2:
+  s_add_u32 s2, s2, 2
+  s_branch .Lbb1
+.Lbb3:
+  s_cmp_lt_u32 s1, s0
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cselect_b32 s0, s2, s1
+  s_endpgm
+
+// ====
+// RUN: emit amdgpu-assembly @scc_input_rebound_on_backedge
+
+amdgpu.target<gfx1151> @target
+
+// The backedge overwrites the register holding %size without a destructive
+// tie. For ordinal 5 and size 4 the exit must select 6. Replaying the entry
+// compare against the updated size would select 5.
+low.func.def target<amdgpu.rdna3_5.core>(@target) @scc_input_rebound_on_backedge(%ordinal: reg<amdgpu.sgpr>, %size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  %valid = s_cmp_lt_u32 %ordinal, %size
+  low.br.identity(0, 1) ^loop(%size: reg<amdgpu.sgpr>)
+^loop(%current: reg<amdgpu.sgpr>):
+  // ERROR@+1: BACKEND/048 {block_name="loop", value_name="valid", clobber_packet="amdgpu.s_cmp_lt_u32"}
+  %more = s_cmp_lt_u32 %current, %ordinal
+  low.cond_br %more, ^advance, ^done : reg<amdgpu.scc>
+^advance:
+  %next = s_add_u32_rhs_inline %current, 2
+  low.br.identity(0, 1) ^loop(%next: reg<amdgpu.sgpr>)
+^done:
+  %result = s_cselect_b32 %ordinal, %current, %valid
+  return %result
+}
+
+// ====
 // RUN: emit amdgpu-assembly @scc_compare_rematerializes_at_source_boundary
 
 amdgpu.target<gfx1100> @target
@@ -439,31 +569,34 @@ low.func.def target<amdgpu.rdna3.core>(@target) @inline_borrow_crosses_branch(%l
 
 amdgpu.target<gfx942> @target
 
+// A single incoming identity edge preserves the constrained low word for
+// both steps of the carry recipe even after an intervening SCC clobber.
 low.func.def target<amdgpu.cdna3.core>(@target) @inline_carry_crosses_blocks(%low: reg<amdgpu.sgpr>, %high: reg<amdgpu.sgpr>, %fallback: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
-  %low_sum, %low_carry = s_add_co_u32_rhs_inline %low, 1
+  %low_word = low.assume %low [range(%low, 1, 4294967295)] : reg<amdgpu.sgpr>
+  %low_sum, %low_carry = s_add_co_u32_rhs_inline %low_word, 1
   %high_sum, %carry = s_addc_u32_rhs_inline %high, %low_carry, 0
   %bounded = s_cselect_b32 %low_sum, %fallback, %carry
-  low.br ^advance
-^advance:
+  low.br.identity(0, 1) ^advance(%low_word: reg<amdgpu.sgpr>)
+^advance(%forwarded: reg<amdgpu.sgpr>):
   %advanced = s_add_u32 %bounded, %high_sum
   low.br ^consume
 ^consume:
-  %result = s_cselect_b32 %advanced, %fallback, %carry
+  %result = s_cselect_b32 %advanced, %forwarded, %carry
   return %result
 }
 
 // ----
   s_add_u32 s3, s0, 1
-  s_addc_u32 s4, s1, 0
+  s_addc_u32 s4, s2, 0
   s_add_u32 s5, s0, 1
-  s_addc_u32 s5, s1, 0
-  s_cselect_b32 s3, s3, s2
+  s_addc_u32 s5, s2, 0
+  s_cselect_b32 s1, s3, s1
 .Lbb1:
-  s_add_u32 s3, s3, s4
+  s_add_u32 s1, s1, s4
 .Lbb2:
-  s_add_u32 s0, s0, 1
-  s_addc_u32 s0, s1, 0
-  s_cselect_b32 s0, s3, s2
+  s_add_u32 s3, s0, 1
+  s_addc_u32 s2, s2, 0
+  s_cselect_b32 s0, s1, s0
   s_endpgm
 
 // ====

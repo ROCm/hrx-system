@@ -270,8 +270,11 @@ low.func.def target<amdgpu.rdna3.core>(@target) @scc_compare_rematerializes_acti
 
 amdgpu.target<gfx1100> @target
 
+// Allocation pressure can require replay in both successors. The tuple and
+// its constrained alias have the same contents at each use.
 low.func.def target<amdgpu.rdna3.core>(@target) @scc_u64_compare_rematerializes_active_conflict(%mask: reg<amdgpu.sgpr x2>, %reference: reg<amdgpu.sgpr x2>, %other_lhs: reg<amdgpu.sgpr>, %other_rhs: reg<amdgpu.sgpr>) asm {
-  %mask_matches = s_cmp_eq_u64 %mask, %reference
+  %aligned = low.assume %mask [multiple_of(%mask, 16)] : reg<amdgpu.sgpr x2>
+  %mask_matches = s_cmp_eq_u64 %aligned, %reference
   %other_in_range = s_cmp_gt_i32 %other_lhs, %other_rhs
   low.cond_br %other_in_range, ^then, ^else : reg<amdgpu.scc>
 ^then:
@@ -286,14 +289,15 @@ low.func.def target<amdgpu.rdna3.core>(@target) @scc_u64_compare_rematerializes_
 amdgpu.target<gfx1100> @target
 
 low.func.def target<amdgpu.rdna3.core>(@target) @scc_u64_compare_rematerializes_active_conflict(%mask: reg<amdgpu.sgpr x2>, %reference: reg<amdgpu.sgpr x2>, %other_lhs: reg<amdgpu.sgpr>, %other_rhs: reg<amdgpu.sgpr>) asm {
+  %aligned = low.assume %mask [multiple_of(%mask, 16)] : reg<amdgpu.sgpr x2>
   %other_in_range = s_cmp_gt_i32 %other_lhs, %other_rhs
   low.cond_br %other_in_range, ^then, ^else : reg<amdgpu.scc>
 ^then:
-  %mask_matches_remat$6 = s_cmp_eq_u64 %mask, %reference
-  low.cond_br %mask_matches_remat$6, ^exit, ^exit : reg<amdgpu.scc>
-^else:
-  %mask_matches_remat$7 = s_cmp_eq_u64 %mask, %reference
+  %mask_matches_remat$7 = s_cmp_eq_u64 %aligned, %reference
   low.cond_br %mask_matches_remat$7, ^exit, ^exit : reg<amdgpu.scc>
+^else:
+  %mask_matches_remat$8 = s_cmp_eq_u64 %aligned, %reference
+  low.cond_br %mask_matches_remat$8, ^exit, ^exit : reg<amdgpu.scc>
 ^exit:
   return
 }

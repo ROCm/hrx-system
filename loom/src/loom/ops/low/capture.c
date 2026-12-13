@@ -8,26 +8,25 @@
 
 #include "loom/ir/module.h"
 
-static bool loom_low_capture_source_has_required_identity(
-    const loom_value_t* source_value) {
-  if (!loom_value_is_block_arg(source_value)) {
-    const loom_op_t* definition = loom_value_def_op(source_value);
-    if (definition && loom_traits_have_storage_relation(definition->traits) &&
-        (loom_traits_are_fact_identity(definition->traits) ||
-         loom_traits_are_value_alias(definition->traits))) {
-      // A nonwriting required alias shares ownership with its source, whose
-      // consumers are absent from this value's use list. A destructive result
-      // instead starts new ownership: the prior value has been consumed.
-      return true;
-    }
+loom_value_id_t loom_low_capture_identity_source(const loom_value_t* value) {
+  if (loom_value_is_block_arg(value)) {
+    return LOOM_VALUE_ID_INVALID;
   }
-  return false;
+  const loom_op_t* definition = loom_value_def_op(value);
+  if (!definition || !loom_traits_have_storage_relation(definition->traits) ||
+      !(loom_traits_are_fact_identity(definition->traits) ||
+        loom_traits_are_value_alias(definition->traits))) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  return loom_op_const_operands(definition)[loom_value_def_index(value)];
 }
 
 bool loom_low_capture_source_is_stable(const loom_module_t* module,
                                        loom_value_id_t source) {
   const loom_value_t* source_value = loom_module_value(module, source);
-  return !loom_low_capture_source_has_required_identity(source_value) &&
+  // A required alias cannot see its source's consumers in its own use list.
+  return loom_low_capture_identity_source(source_value) ==
+             LOOM_VALUE_ID_INVALID &&
          loom_value_ownership_use_count(source_value) == 0;
 }
 
@@ -36,7 +35,7 @@ bool loom_low_capture_can_forward(const loom_module_t* module,
                                   loom_value_id_t result,
                                   uint16_t source_occurrences) {
   const loom_value_t* source_value = loom_module_value(module, source);
-  if (loom_low_capture_source_has_required_identity(source_value)) {
+  if (loom_low_capture_identity_source(source_value) != LOOM_VALUE_ID_INVALID) {
     return false;
   }
   const loom_value_t* result_value = loom_module_value(module, result);

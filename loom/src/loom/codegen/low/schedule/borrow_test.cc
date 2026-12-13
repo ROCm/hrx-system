@@ -152,7 +152,7 @@ class BorrowPlanTest : public ::testing::Test {
     schedule_.value_ids = values_.data();
     schedule_.value_count = loom_value_ordinal_t(values_.size());
     IREE_ASSERT_OK(loom_low_schedule_borrow_plan_build(
-        &schedule_, nullptr, &scratch_, &arena_, &schedule_.borrows));
+        &schedule_, &scratch_, &arena_, &schedule_.borrows));
   }
 
   // Shared backing for IR and independent planning arenas.

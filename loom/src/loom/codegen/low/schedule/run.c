@@ -1897,6 +1897,7 @@ static iree_status_t loom_low_schedule_build(
         .requirements = model->context.requirements,
         .value_ids = model->context.value_domain.value_ids,
         .value_count = model->context.value_domain.value_count,
+        .storage_origins = model->context.storage_origins,
         .register_requirements = model->register_requirements,
         .value_producer_nodes =
             iree_any_bit_set(options->flags,
@@ -1963,9 +1964,8 @@ static iree_status_t loom_low_schedule_build(
     };
     out_table->loop_nest.graph = &out_table->cfg_graph;
     if (state.error_count == 0) {
-      status = loom_low_schedule_borrow_plan_build(
-          out_table, model->context.storage_origins, scratch_arena, arena,
-          &out_table->borrows);
+      status = loom_low_schedule_borrow_plan_build(out_table, scratch_arena,
+                                                   arena, &out_table->borrows);
     }
     if (iree_status_is_ok(status) && state.error_count == 0 &&
         iree_any_bit_set(options->flags,

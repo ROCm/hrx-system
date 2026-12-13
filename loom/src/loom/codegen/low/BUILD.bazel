@@ -857,6 +857,7 @@ loom_cc_library(
         ":register_requirements",
         ":rematerialization_facts",
         ":representation_binding",
+        ":storage_identity",
         ":storage_relation",
         ":target_binding",
         "//loom/src/loom/codegen/low/allocation:live_range",

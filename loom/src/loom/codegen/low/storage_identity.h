@@ -15,6 +15,21 @@
 extern "C" {
 #endif
 
+// Resolves and compresses a chain of required identity parents in place.
+static inline loom_value_ordinal_t loom_low_storage_identity_origin(
+    loom_value_ordinal_t* origins, loom_value_ordinal_t ordinal) {
+  loom_value_ordinal_t origin = ordinal;
+  while (origins[origin] != origin) {
+    origin = origins[origin];
+  }
+  while (origins[ordinal] != origin) {
+    const loom_value_ordinal_t parent = origins[ordinal];
+    origins[ordinal] = origin;
+    ordinal = parent;
+  }
+  return origin;
+}
+
 // Builds one canonical owner ordinal per value in the acquired domain's
 // definition scope. Mandatory aliases and destructive ties share an owner;
 // copies, slices, concats and ordinary control-flow payloads remain

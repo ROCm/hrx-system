@@ -19,20 +19,6 @@ typedef struct loom_low_storage_identity_builder_t {
   loom_value_ordinal_t* origins;
 } loom_low_storage_identity_builder_t;
 
-static loom_value_ordinal_t loom_low_storage_identity_origin(
-    loom_value_ordinal_t* origins, loom_value_ordinal_t ordinal) {
-  loom_value_ordinal_t origin = ordinal;
-  while (origins[origin] != origin) {
-    origin = origins[origin];
-  }
-  while (origins[ordinal] != origin) {
-    const loom_value_ordinal_t parent = origins[ordinal];
-    origins[ordinal] = origin;
-    ordinal = parent;
-  }
-  return origin;
-}
-
 static iree_status_t loom_low_storage_identity_require_origins(
     loom_low_storage_identity_builder_t* builder) {
   if (builder->origins != NULL) {
