@@ -237,8 +237,7 @@ static bool iree_task_worker_drain_process(iree_task_worker_t* worker) {
       iree_task_process_t* activated_tail = NULL;
       iree_task_process_complete(process, &activated_head, &activated_tail);
 
-      // For wake_budget == 1 processes there is exactly one drainer (us), so
-      // release is safe immediately after completion.
+      // This worker exclusively owns the immediate process through release.
       if (release_fn) {
         release_fn(process);
       }
@@ -309,153 +308,66 @@ static void iree_task_worker_eager_complete_compute_process(
   }
 }
 
-// Releases a compute slot's current process ownership. Clears the slot, resets
-// the slot generation for reuse, optionally reclaims a non-terminal process if
-// new work arrived during the sleep transition, and requests final process
-// release for terminal processes. Called by a worker holding exclusive
-// release-sentinel ownership after transferring either the final active drainer
-// claim or the final warm-retainer claim.
-//
-// |tagged_sentinel| is the full 64-bit value (gen|SENTINEL) currently in
-// active_drainers. The generation bits are preserved and incremented when
-// the slot is reset, preventing ABA races on subsequent slot lifetimes.
-//
-// Ordering: clear slot metadata and process pointer, reset active_drainers,
-// promote from overflow, re-wake, then either put the process to sleep or drop
-// its placement claim. Each phase has ordering constraints documented inline.
+// A worker with a stale quick check can increment the count, observe the
+// sentinel, and undo its claim. Reset only the exact sentinel so that such
+// workers cannot decrement the next generation or a restored live count.
+static void iree_task_worker_reset_slot_drainers(iree_task_compute_slot_t* slot,
+                                                 int64_t tagged_sentinel,
+                                                 int64_t generation) {
+  int64_t expected_sentinel = tagged_sentinel;
+  while (!iree_atomic_compare_exchange_weak(
+      &slot->active_drainers, &expected_sentinel, generation,
+      iree_memory_order_acq_rel, iree_memory_order_acquire)) {
+    iree_processor_yield();
+    expected_sentinel = tagged_sentinel;
+  }
+}
+
+// The final active drainer or warm retainer holds the release sentinel.
+// Return capacity after resetting the generation. The placement claim keeps
+// this process alive through the final sleep decision.
 static void iree_task_worker_release_compute_process(
     iree_task_worker_t* worker, iree_task_compute_slot_t* slot,
     iree_task_process_t* process, bool process_is_terminal,
     int64_t tagged_sentinel) {
   iree_task_executor_t* executor = worker->executor;
-  const int32_t release_placement_epoch =
-      iree_atomic_load(&slot->placement_epoch, iree_memory_order_acquire);
   process_is_terminal =
       process_is_terminal || iree_task_process_is_terminal(process);
 
   IREE_ASSERT(iree_task_process_warm_retainer_count(process) == 0,
               "cannot release a compute slot with warm retainers");
 
-  // Invalidate the slot placement before publishing an empty process pointer
-  // and resetting active_drainers. A worker may have observed the old process
-  // pointer in the quick check; the placement epoch lets it reject that stale
-  // observation after registering in the next empty slot generation.
-  iree_atomic_store(&slot->placement_epoch, 0, iree_memory_order_release);
-
-  // Clear the slot-owned wake demand before making the slot available. A new
-  // placement publishes its wake demand while the process pointer is reserved,
-  // so it cannot be overwritten by this release after the pointer becomes 0.
-  iree_atomic_store(&slot->wake_budget, 0, iree_memory_order_release);
-
-  // Clear the process pointer. After this store (release), no new worker will
-  // pass the quick check for this slot — except via stale reads that are
-  // rejected by the active_drainers and placement-epoch protocols below.
+  // Withdraw the old pointer before releasing the sentinel. Only then can
+  // another scheduler reserve the slot and wake workers for its replacement.
   iree_atomic_store(&slot->process, 0, iree_memory_order_release);
-
-  // Reset completion_claimed and atomically CAS active_drainers from
-  // gen|SENTINEL to (gen+1)|0.
-  //
-  // Workers that passed the quick check with a stale non-zero read before the
-  // process pointer was cleared may still be trying to enter the slot. They
-  // cannot observe a non-sentinel count until this CAS completes.
-  //
-  // The CAS only succeeds when active_drainers is exactly our sentinel
-  // value (no in-flight bailers have perturbed the count bits). The
-  // generation increment on reset means any stale CAS from a worker that
-  // observed a prior generation's count=0 will fail — the generation bits
-  // won't match.
-  //
-  // completion_claimed is reset before the CAS so that a new process placed
-  // during the release window does not inherit a stale claimed flag.
   iree_atomic_store(&slot->completion_claimed, 0, iree_memory_order_relaxed);
-  int64_t next_generation =
-      (tagged_sentinel & ~(int64_t)UINT32_MAX) + IREE_TASK_SLOT_GEN_INCREMENT;
-  int64_t expected_sentinel = tagged_sentinel;
-  while (!iree_atomic_compare_exchange_weak(
-      &slot->active_drainers, &expected_sentinel, next_generation,
-      iree_memory_order_acq_rel, iree_memory_order_acquire)) {
-    iree_processor_yield();
-    expected_sentinel = tagged_sentinel;
-  }
+  const int64_t next_generation =
+      (int64_t)(((uint64_t)tagged_sentinel & ~(uint64_t)UINT32_MAX) +
+                IREE_TASK_SLOT_GEN_INCREMENT);
+  iree_task_worker_reset_slot_drainers(slot, tagged_sentinel, next_generation);
+  iree_task_executor_return_compute_slot(executor, slot);
 
-  // Promote from the compute overflow list into this slot. If wake_budget > 1
-  // processes were scheduled while all slots were occupied, they are waiting
-  // in compute_overflow. Now that this slot is clean (process=0,
-  // active_drainers=(gen+1)|0), try to promote one. The CAS handles the race
-  // with a concurrent schedule_process that may have already filled the slot
-  // during the release window.
-  iree_task_process_t* overflow_process =
-      iree_task_process_slist_pop(&executor->compute_overflow);
-  if (overflow_process) {
-    if (!iree_task_executor_try_place_in_compute_slot(executor,
-                                                      overflow_process)) {
-      // All slots were filled by concurrent schedule_process calls. Push back
-      // to the overflow list for the next release to pick up.
-      iree_task_process_slist_push(&executor->compute_overflow,
-                                   overflow_process);
-    }
-  }
-
-  // Re-wake if a process was placed during the release window. Between the
-  // process pointer clear and the active_drainers reset, a concurrent
-  // schedule_process can place a new process in this slot, or the overflow
-  // promotion above may have placed one. Workers woken by the original
-  // schedule_process found active_drainers sentinel (count < 0), bailed,
-  // and went back to sleep. Now that the slot is clean and drainable, we
-  // must re-wake workers for whatever process is in the slot.
-  intptr_t new_process =
-      iree_atomic_load(&slot->process, iree_memory_order_acquire);
-  if (new_process && new_process != IREE_TASK_COMPUTE_SLOT_RESERVED) {
-    int32_t budget =
-        iree_atomic_load(&slot->wake_budget, iree_memory_order_acquire);
-    iree_task_executor_wake_workers(executor, budget);
-  }
-
-  // Process scheduling state is process-global, while compute slot releases
-  // can overlap with newer slot lifetimes of persistent processes. If this
-  // release no longer owns the current placement, the newer lifetime is
-  // responsible for sleeping or releasing the process.
-  if (IREE_UNLIKELY(release_placement_epoch !=
-                    iree_task_process_placement_epoch(process))) {
-    iree_task_process_release_compute_placement(process, process_is_terminal);
-    return;
-  }
-
-  // Transition to IDLE only if the process is not terminal (may be
-  // rescheduled for more work). Terminal processes (completed/cancelled)
-  // must NOT transition to IDLE — that would allow schedule_process to
-  // CAS(IDLE→DRAINING) and re-place the process, causing double
-  // completion and double release.
+  // DRAINING still belongs to this placement until it publishes IDLE.
+  // Terminal processes stay non-idle to exclude concurrent reactivation.
   if (!process_is_terminal) {
-    // Matches schedule_process's seq-cst store/CAS pair. The placement claim
-    // keeps process storage live through the post-IDLE checks below.
+    // Keep the process claim across the post-IDLE checks. A new placement
+    // may have already finished by the time this worker resumes.
+    const int32_t release_placement_epoch =
+        iree_task_process_placement_epoch(process);
     iree_atomic_store(&process->schedule_state,
                       (int32_t)IREE_TASK_PROCESS_SCHEDULE_IDLE,
                       iree_memory_order_seq_cst);
 
-    // A concurrent scheduler may have immediately consumed the IDLE state and
-    // published a newer placement. Do not run the stale release's final
-    // re-drain decision against that newer lifetime.
-    if (IREE_UNLIKELY(release_placement_epoch !=
-                      iree_task_process_placement_epoch(process))) {
-      iree_task_process_release_compute_placement(process, process_is_terminal);
-      return;
-    }
-
-    // Final race check. If new work arrived after we cleared the slot but
-    // before the IDLE store became visible, reclaim the process by CAS-ing it
-    // back to DRAINING and placing it in a compute slot again.
-    if (iree_atomic_load(&process->needs_drain, iree_memory_order_seq_cst)) {
+    // Reclaim a wake that preceded IDLE unless another scheduler already
+    // started a newer placement. Only one claimant owns the next enqueue.
+    if (iree_atomic_load(&process->needs_drain, iree_memory_order_seq_cst) &&
+        release_placement_epoch == iree_task_process_placement_epoch(process)) {
       int32_t expected = IREE_TASK_PROCESS_SCHEDULE_IDLE;
       if (iree_atomic_compare_exchange_strong(
               &process->schedule_state, &expected,
               (int32_t)IREE_TASK_PROCESS_SCHEDULE_DRAINING,
               iree_memory_order_acq_rel, iree_memory_order_acquire)) {
-        if (!iree_task_executor_try_place_in_compute_slot(executor, process)) {
-          iree_task_process_slist_push(&executor->compute_overflow, process);
-        }
-        iree_task_executor_wake_workers(executor,
-                                        iree_task_process_wake_budget(process));
+        iree_task_executor_place_in_compute_slot(executor, process);
       }
     }
   }
@@ -464,34 +376,6 @@ static void iree_task_worker_release_compute_process(
   // requests release, but release_fn waits for any overlapping stale slot
   // releases to exit before it may reclaim process storage.
   iree_task_process_release_compute_placement(process, process_is_terminal);
-}
-
-// Attempts to transfer an empty active-drainer generation into exclusive
-// release ownership. This touches only slot storage, which outlives every
-// process placed in the slot. The caller may inspect process-owned state only
-// after this succeeds.
-static bool iree_task_worker_try_claim_compute_process_release(
-    iree_task_compute_slot_t* slot, int64_t expected_empty_drainers,
-    int32_t expected_placement_epoch, int64_t* out_tagged_sentinel) {
-  int64_t current_drainers =
-      iree_atomic_load(&slot->active_drainers, iree_memory_order_acquire);
-  if (current_drainers != expected_empty_drainers) {
-    return false;
-  }
-  if (iree_atomic_load(&slot->placement_epoch, iree_memory_order_acquire) !=
-      expected_placement_epoch) {
-    return false;
-  }
-
-  const int64_t tagged_sentinel =
-      expected_empty_drainers | IREE_TASK_SLOT_SENTINEL;
-  if (!iree_atomic_compare_exchange_strong(
-          &slot->active_drainers, &current_drainers, tagged_sentinel,
-          iree_memory_order_acq_rel, iree_memory_order_acquire)) {
-    return false;
-  }
-  *out_tagged_sentinel = tagged_sentinel;
-  return true;
 }
 
 // Drops the caller's active drainer claim while acquiring exclusive release
@@ -523,21 +407,6 @@ static bool iree_task_worker_leave_and_try_claim_compute_process_release(
   }
 }
 
-// Restores an exclusively claimed slot when the process must remain live.
-// Workers that raced the sentinel may temporarily perturb its low count bits
-// while bailing; wait until each has undone its claim before publishing zero.
-static void iree_task_worker_restore_compute_process_release(
-    iree_task_compute_slot_t* slot, int64_t expected_empty_drainers,
-    int64_t tagged_sentinel) {
-  int64_t expected_sentinel = tagged_sentinel;
-  while (!iree_atomic_compare_exchange_weak(
-      &slot->active_drainers, &expected_sentinel, expected_empty_drainers,
-      iree_memory_order_acq_rel, iree_memory_order_acquire)) {
-    iree_processor_yield();
-    expected_sentinel = tagged_sentinel;
-  }
-}
-
 // Transfers the final warm-retainer lifetime claim into release arbitration.
 // A concurrent active drainer may already own the sentinel and still observe
 // the warm claim before it was dropped. Wait until that arbitration either
@@ -545,18 +414,18 @@ static void iree_task_worker_restore_compute_process_release(
 // registered active drainer responsible for release.
 static void iree_task_worker_release_final_warm_compute_process(
     iree_task_worker_t* worker, iree_task_compute_slot_t* slot,
-    iree_task_process_t* process, int64_t expected_empty_drainers,
-    int32_t expected_placement_epoch) {
-  const int64_t expected_generation =
-      expected_empty_drainers & ~(int64_t)UINT32_MAX;
+    iree_task_process_t* process, int64_t expected_generation) {
+  const int64_t tagged_sentinel = expected_generation | IREE_TASK_SLOT_SENTINEL;
   while (true) {
-    int64_t tagged_sentinel = 0;
-    if (iree_task_worker_try_claim_compute_process_release(
-            slot, expected_empty_drainers, expected_placement_epoch,
-            &tagged_sentinel)) {
+    // Process storage is accessible only if this exact slot generation
+    // still belongs to us and has no active drainers.
+    int64_t current_drainers = expected_generation;
+    if (iree_atomic_compare_exchange_strong(
+            &slot->active_drainers, &current_drainers, tagged_sentinel,
+            iree_memory_order_acq_rel, iree_memory_order_acquire)) {
       if (iree_task_process_warm_retainer_count(process) != 0) {
-        iree_task_worker_restore_compute_process_release(
-            slot, expected_empty_drainers, tagged_sentinel);
+        iree_task_worker_reset_slot_drainers(slot, tagged_sentinel,
+                                             expected_generation);
       } else {
         iree_task_worker_release_compute_process(worker, slot, process,
                                                  /*process_is_terminal=*/false,
@@ -565,8 +434,6 @@ static void iree_task_worker_release_final_warm_compute_process(
       return;
     }
 
-    const int64_t current_drainers =
-        iree_atomic_load(&slot->active_drainers, iree_memory_order_acquire);
     if ((current_drainers & ~(int64_t)UINT32_MAX) != expected_generation ||
         (int32_t)current_drainers > 0) {
       return;
@@ -752,9 +619,8 @@ static bool iree_task_worker_try_rejoin_warm_compute_process(
   }
 }
 
-// Scans executor compute slots for wake_budget > 1 processes and drains bounded
-// work from one of them. Workers scan round-robin starting from
-// compute_slot_scan_start to distribute load evenly across slots.
+// Scans executor compute slots and drains bounded work from one process.
+// Each worker advances its starting slot to distribute work round-robin.
 //
 // Two-phase active-drainer protocol:
 //   Before accessing a slot's process, the worker increments active_drainers.
@@ -765,8 +631,7 @@ static bool iree_task_worker_try_rejoin_warm_compute_process(
 //
 // Returns true if any useful work was performed or a cooperative process asked
 // this worker to remain active. The caller should loop back to check the
-// immediate list before scanning again, ensuring responsive handling of
-// wake_budget == 1 processes between compute work.
+// immediate list before scanning again so serial processes can make progress.
 static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
   iree_task_executor_t* executor = worker->executor;
   bool did_work = false;
@@ -781,7 +646,7 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
     // slots; the process pointer is revalidated after registering below.
     intptr_t quick =
         iree_atomic_load(&slot->process, iree_memory_order_acquire);
-    if (!quick || quick == IREE_TASK_COMPUTE_SLOT_RESERVED) {
+    if (!quick) {
       continue;
     }
 
@@ -801,27 +666,17 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
       continue;
     }
 
-    // Re-verify with acquire ordering. Between our relaxed load and active
-    // drainer registration, the slot may have been cleared by the last drainer
-    // of a prior completion. If so, unregister and skip.
+    // A previous placement may have retired between the quick check and
+    // drainer registration. Only this load grants access to process storage.
     iree_task_process_t* process = (iree_task_process_t*)iree_atomic_load(
         &slot->process, iree_memory_order_acquire);
-    if (!process || (intptr_t)process == IREE_TASK_COMPUTE_SLOT_RESERVED) {
+    if (!process) {
       iree_atomic_fetch_sub(&slot->active_drainers, 1,
                             iree_memory_order_release);
       continue;
     }
-    int32_t slot_placement_epoch =
-        iree_atomic_load(&slot->placement_epoch, iree_memory_order_acquire);
-    if (IREE_UNLIKELY(slot_placement_epoch == 0 ||
-                      slot_placement_epoch !=
-                          iree_task_process_placement_epoch(process))) {
-      iree_atomic_fetch_sub(&slot->active_drainers, 1,
-                            iree_memory_order_release);
-      continue;
-    }
-
-    // From here, we are a registered drainer and the process pointer is valid.
+    // Registration excludes reset and acquires the previous generation's
+    // withdrawal. A published pointer now belongs to this generation.
     // Any path that continues accessing the process after leaving active
     // draining must first transfer this lifetime claim into warm-retainer or
     // release-sentinel ownership.
@@ -859,15 +714,12 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
       drained_process_keep_warm_spin = result.keep_warm_spin;
       drained_process_keep_warm_epoch = result.keep_warm_epoch;
       if (drained_process_work) {
-        // Sticky self-rerun signal for cross-drainer coordination. Any
-        // drainer that observes forward progress publishes needs_drain=1 so
-        // whichever peer ends up being the last drainer knows another scan
-        // pass is warranted. Without this publication, a co-drainer who
-        // raced our useful work can see did_work=false on its own drain,
-        // reach the last-drainer branch, and release the slot even though
-        // there may still be process-local work visible only to us. Terminal
-        // processes do not need re-drain — they are about to be released.
-        if (!is_terminal) {
+        // A peer may find no work and become the last drainer. Request
+        // another pass until a sentinel owner consumes the request. No one
+        // can clear it during our claim, so avoid dirtying the shared cache
+        // line on every tile. Drainer exit publishes our work to that owner.
+        if (!is_terminal && !iree_atomic_load(&process->needs_drain,
+                                              iree_memory_order_relaxed)) {
           iree_atomic_store(&process->needs_drain, 1,
                             iree_memory_order_release);
         }
@@ -974,8 +826,8 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
         iree_task_worker_release_compute_process(worker, slot, process,
                                                  is_terminal, tagged_sentinel);
       } else {
-        iree_task_worker_restore_compute_process_release(
-            slot, release_generation, tagged_sentinel);
+        iree_task_worker_reset_slot_drainers(slot, tagged_sentinel,
+                                             release_generation);
       }
     }
 
@@ -1018,7 +870,7 @@ static bool iree_task_worker_drain_compute_slots(iree_task_worker_t* worker) {
         IREE_ASSERT(prior_warm_retainers > 0, "warm retainer count underflow");
         if (!rejoin_process && prior_warm_retainers == 1) {
           iree_task_worker_release_final_warm_compute_process(
-              worker, slot, process, release_generation, slot_placement_epoch);
+              worker, slot, process, release_generation);
         }
       }
       did_work = true;

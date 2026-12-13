@@ -93,7 +93,12 @@ iree_status_t iree_task_executor_create(iree_task_executor_options_t options,
   executor->worker_spin_ns = options.worker_spin_ns;
   iree_atomic_store(&executor->wake_epoch, 0, iree_memory_order_relaxed);
   iree_task_process_slist_initialize(&executor->immediate_list);
-  iree_task_process_slist_initialize(&executor->compute_overflow);
+  static_assert(IREE_TASK_EXECUTOR_MAX_COMPUTE_SLOTS <= 32,
+                "compute slots must fit in the availability mask");
+  iree_atomic_store(&executor->available_compute_slots,
+                    UINT32_MAX >> (32 - IREE_TASK_EXECUTOR_MAX_COMPUTE_SLOTS),
+                    iree_memory_order_relaxed);
+  iree_slim_mutex_initialize(&executor->compute_overflow_mutex);
 
   IREE_TRACE({
     static iree_atomic_int32_t executor_id = IREE_ATOMIC_VAR_INIT(0);
@@ -195,7 +200,7 @@ static void iree_task_executor_finalize(iree_task_executor_t* executor) {
   }
 
   iree_task_process_slist_deinitialize(&executor->immediate_list);
-  iree_task_process_slist_deinitialize(&executor->compute_overflow);
+  iree_slim_mutex_deinitialize(&executor->compute_overflow_mutex);
   iree_allocator_free_aligned(executor->allocator, executor);
 
   IREE_TRACE_ZONE_END(z0);
@@ -332,48 +337,94 @@ void iree_task_executor_wake_workers(iree_task_executor_t* executor,
   IREE_TRACE_ZONE_END(z_wake);
 }
 
-// Tries to place a process into the first available compute slot. Returns true
-// if placed, false if all slots are occupied.
-bool iree_task_executor_try_place_in_compute_slot(
-    iree_task_executor_t* executor, iree_task_process_t* process) {
-  for (iree_host_size_t i = 0; i < IREE_TASK_EXECUTOR_MAX_COMPUTE_SLOTS; ++i) {
-    iree_task_compute_slot_t* slot = &executor->compute_slots[i];
-    intptr_t expected = 0;
-    if (iree_atomic_compare_exchange_strong(
-            &slot->process, &expected, IREE_TASK_COMPUTE_SLOT_RESERVED,
-            iree_memory_order_acq_rel, iree_memory_order_relaxed)) {
-      iree_task_process_acquire_compute_placement(process);
-      int32_t placement_epoch =
-          iree_task_process_advance_placement_epoch(process);
-      iree_atomic_store(&slot->wake_budget,
-                        iree_task_process_wake_budget(process),
-                        iree_memory_order_release);
-      iree_atomic_store(&slot->placement_epoch, placement_epoch,
-                        iree_memory_order_release);
-      iree_atomic_store(&slot->process, (intptr_t)process,
-                        iree_memory_order_release);
-      return true;
+// Reserves the lowest available slot. The acquire pairs with the previous
+// owner's publication of the reset slot.
+static iree_task_compute_slot_t* iree_task_executor_try_acquire_compute_slot(
+    iree_task_executor_t* executor) {
+  uint32_t available = iree_atomic_load(&executor->available_compute_slots,
+                                        iree_memory_order_relaxed);
+  while (available &&
+         !iree_atomic_compare_exchange_weak(
+             &executor->available_compute_slots, &available,
+             available & (available - 1), iree_memory_order_acquire,
+             iree_memory_order_relaxed)) {
+  }
+  if (!available) {
+    return NULL;
+  }
+  const int index = iree_math_count_trailing_zeros_u32(available);
+  return &executor->compute_slots[index];
+}
+
+// The slot is exclusively owned and its drainer generation is ready. Workers
+// can retire and reclaim the process immediately after pointer publication.
+static void iree_task_executor_publish_compute_slot(
+    iree_task_executor_t* executor, iree_task_compute_slot_t* slot,
+    iree_task_process_t* process) {
+  iree_task_process_acquire_compute_placement(process);
+  iree_task_process_advance_placement_epoch(process);
+  const int32_t budget = iree_task_process_wake_budget(process);
+  iree_atomic_store(&slot->process, (intptr_t)process,
+                    iree_memory_order_release);
+  iree_task_executor_wake_workers(executor, budget);
+}
+
+void iree_task_executor_place_in_compute_slot(iree_task_executor_t* executor,
+                                              iree_task_process_t* process) {
+  iree_task_compute_slot_t* slot =
+      iree_task_executor_try_acquire_compute_slot(executor);
+  if (IREE_UNLIKELY(!slot)) {
+    // Only a mutex holder can change the mask from zero to nonzero. Either
+    // that return has already made room or it must observe our waiter.
+    iree_slim_mutex_lock(&executor->compute_overflow_mutex);
+    slot = iree_task_executor_try_acquire_compute_slot(executor);
+    if (!slot) {
+      iree_task_process_slist_set_next(process,
+                                       executor->compute_overflow_head);
+      executor->compute_overflow_head = process;
+    }
+    iree_slim_mutex_unlock(&executor->compute_overflow_mutex);
+    if (!slot) {
+      return;
     }
   }
-  return false;
+  iree_task_executor_publish_compute_slot(executor, slot, process);
 }
 
-// Places a process into a compute slot, or pushes it to the overflow list if
-// all slots are occupied. Overflow processes are promoted into slots as slots
-// are released by workers (see release_compute_process in worker.c).
-static void iree_task_executor_place_in_compute_slot(
-    iree_task_executor_t* executor, iree_task_process_t* process) {
-  if (IREE_LIKELY(
-          iree_task_executor_try_place_in_compute_slot(executor, process))) {
+void iree_task_executor_return_compute_slot(iree_task_executor_t* executor,
+                                            iree_task_compute_slot_t* slot) {
+  const uint32_t bit = 1u << (slot - executor->compute_slots);
+  uint32_t available = iree_atomic_load(&executor->available_compute_slots,
+                                        iree_memory_order_relaxed);
+  // A nonzero mask proves there are no waiters. Preserve that condition
+  // atomically with the return or join the overflow handoff below.
+  while (available &&
+         !iree_atomic_compare_exchange_weak(
+             &executor->available_compute_slots, &available, available | bit,
+             iree_memory_order_release, iree_memory_order_relaxed)) {
+  }
+  if (IREE_LIKELY(available)) {
     return;
   }
-  // All slots occupied. Push to overflow list — a releasing worker will
-  // promote this process into a slot when one becomes available.
-  iree_task_process_slist_push(&executor->compute_overflow, process);
+
+  iree_slim_mutex_lock(&executor->compute_overflow_mutex);
+  iree_task_process_t* process = executor->compute_overflow_head;
+  if (process) {
+    executor->compute_overflow_head = iree_task_process_slist_get_next(process);
+    iree_task_process_slist_set_next(process, NULL);
+  } else {
+    iree_atomic_fetch_or(&executor->available_compute_slots, bit,
+                         iree_memory_order_release);
+  }
+  iree_slim_mutex_unlock(&executor->compute_overflow_mutex);
+  if (process) {
+    iree_task_executor_publish_compute_slot(executor, slot, process);
+  }
 }
 
-void iree_task_executor_schedule_process(iree_task_executor_t* executor,
-                                         iree_task_process_t* process) {
+// Keep the scheduling protocol out of each readiness and completion callback.
+IREE_ATTRIBUTE_NOINLINE void iree_task_executor_schedule_process(
+    iree_task_executor_t* executor, iree_task_process_t* process) {
   if (IREE_UNLIKELY(iree_task_process_is_terminal(process))) {
     // A scheduler can race process completion through external readiness
     // callbacks. Terminal processes keep schedule_state non-idle, so a stale
@@ -436,9 +487,9 @@ void iree_task_executor_schedule_process(iree_task_executor_t* executor,
     // final-drainer release/rejoin checks.
     iree_atomic_store(&process->needs_drain, 0, iree_memory_order_seq_cst);
     iree_task_executor_place_in_compute_slot(executor, process);
+  } else {
+    iree_task_executor_wake_workers(executor, budget);
   }
-  // Wake workers up to the budget (whether first activation or re-wake).
-  iree_task_executor_wake_workers(executor, budget);
 
   IREE_TRACE_ZONE_END(z0);
 }
@@ -475,7 +526,7 @@ void iree_task_executor_dump_wake_state(iree_task_executor_t* executor,
   for (iree_host_size_t i = 0; i < IREE_TASK_EXECUTOR_MAX_COMPUTE_SLOTS; ++i) {
     intptr_t process = iree_atomic_load(&executor->compute_slots[i].process,
                                         iree_memory_order_relaxed);
-    if (!process || process == IREE_TASK_COMPUTE_SLOT_RESERVED) {
+    if (!process) {
       continue;
     }
     int64_t active_drainers = iree_atomic_load(

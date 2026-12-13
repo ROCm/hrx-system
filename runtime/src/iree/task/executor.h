@@ -26,16 +26,13 @@ extern "C" {
 // The executor manages a pool of worker threads and provides two scheduling
 // mechanisms for processes:
 //
-// Processes with wake_budget == 1 (immediate list):
-//   Sequential processes that need exclusive draining (one worker at a time).
-//   Pushed to a shared ready list; workers pop and drain to completion or
-//   sleep. Used for queue management, host callbacks, and retire/signal paths.
+// Immediate processes go on a shared ready list. One worker drains each
+// exclusively to completion or sleep. Queue control uses this path.
 //
-// Processes with wake_budget > 1 (compute slots):
-//   Parallel processes that benefit from multiple workers draining
-//   concurrently. Placed into fixed slots (CAS on activation); workers scan
-//   round-robin and cooperatively drain bounded work from each occupied slot.
-//   The wake budget controls wake fan-out, not active-drainer admission.
+// A wake budget greater than one or IREE_TASK_PROCESS_FLAG_COMPUTE_SLOT
+// selects cooperative draining. Workers scan occupied slots round-robin.
+// When all slots are busy, a runnable process waits for a slot to return.
+// The budget controls worker wakes. Any active worker can join a drain.
 //
 // Workers alternate between draining immediate processes and scanning compute
 // slots. Before sleeping, workers join a shared publication epoch and expose
@@ -142,10 +139,9 @@ iree_host_size_t iree_task_executor_minimum_worker_local_memory_size(
 void iree_task_executor_wake_workers(iree_task_executor_t* executor,
                                      int32_t count);
 
-// Schedules a process for draining by a worker. If the process is idle, it is
-// pushed to the appropriate run list and a worker is woken. If the process is
-// already queued or being drained, this publishes a pending wake so the owning
-// worker re-checks for new work before going idle.
+// Schedules an idle process and wakes workers once it is available to drain.
+// For an already scheduled process, publishes a pending wake so its workers
+// recheck for new work before going idle.
 //
 // Callers must make work available to the process (e.g., push to its ready
 // list) BEFORE calling this. Wake publication and the worker's sleep handoff

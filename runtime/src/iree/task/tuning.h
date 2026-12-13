@@ -28,10 +28,9 @@ extern "C" {
 #define IREE_TASK_AFFINITY_SET_WORD_COUNT \
   ((IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT + 63) / 64)
 
-// Number of compute slots for wake_budget > 1 processes. Workers scan these
-// slots round-robin looking for cooperative drain work. Processes beyond this
-// count overflow to a slist and are promoted into slots as they are released.
-// wake_budget == 1 processes use the immediate list and are not counted here.
+// Workers scan this many cooperative processes round-robin. A process uses
+// a slot if its wake budget exceeds one or it explicitly requests compute
+// placement. Additional processes wait for a slot to be returned.
 #define IREE_TASK_EXECUTOR_MAX_COMPUTE_SLOTS (16)
 
 // Number of additional workers each waking worker wakes before starting to

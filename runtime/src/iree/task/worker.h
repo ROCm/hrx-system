@@ -46,11 +46,8 @@ typedef enum iree_task_worker_state_e {
 
 // A worker within the executor pool.
 //
-// Workers drain processes from two sources:
-//   - wake_budget == 1 immediate list: popped exclusively and drained to
-//     completion or sleep.
-//   - wake_budget > 1 compute slots: scanned round-robin and cooperatively
-//     drained.
+// Workers take exclusive ownership of immediate jobs and share cooperative
+// jobs by scanning compute slots round-robin.
 //
 // Cache line layout:
 //   Line 0 (cross-thread written): state, wake_notification,
