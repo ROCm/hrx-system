@@ -183,9 +183,8 @@ static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
     (void)cache_policy_described;
     loom_vector_packet_load_plan_t* plan = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_allocate(
-        packetization->context, load_op,
-        exact_components ? packetization->policy : NULL, &footprint, shape,
-        cache_policy, &plan));
+        packetization->context, load_op, packetization->policy, &footprint,
+        shape, exact_components, cache_policy, &plan));
     if (plan != NULL) {
       *next_plan = plan;
       next_plan = &plan->next;
@@ -235,7 +234,8 @@ iree_status_t loom_vector_packet_staging_load(
   }
   const loom_type_t packet_type =
       loom_vector_packet_type(source_type, slice->lane_count);
-  if (slice->lane_count == 1u) {
+  if (loom_vector_packet_is_scalar_lane(packetization->policy, source_type,
+                                        slice->lane_count)) {
     const loom_type_t scalar_type =
         loom_type_scalar(loom_type_element_type(source_type));
     loom_op_t* scalar_load_op = NULL;
@@ -374,7 +374,9 @@ static iree_status_t loom_vector_packet_materialize_snapshot(
       loom_vector_packet_type(packetized_value->source_type, slice->lane_count),
       snapshot_op->location, &packet));
   packetized_value->packet.vector = packet;
-  if (slice->lane_count == 1u) {
+  if (loom_vector_packet_is_scalar_lane(packetization->policy,
+                                        packetized_value->source_type,
+                                        slice->lane_count)) {
     const int64_t static_index = 0;
     loom_op_t* extract_op = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_extract_build(
@@ -414,7 +416,8 @@ static iree_status_t loom_vector_packet_materialize_memory_load(
       &static_indices, &static_index_count));
   const loom_type_t packet_type =
       loom_vector_packet_type(packetized_value->source_type, slice->lane_count);
-  if (slice->lane_count == 1u) {
+  if (loom_vector_packet_is_scalar_lane(packetization->policy, packet_type,
+                                        slice->lane_count)) {
     const loom_type_t scalar_type =
         loom_type_scalar(loom_type_element_type(packetized_value->source_type));
     loom_op_t* scalar_load_op = NULL;
@@ -552,11 +555,10 @@ static iree_status_t loom_vector_packet_materialize_from_elements(
     loom_builder_t* builder = &context->rewriter->builder;
     const loom_type_t offset_type =
         loom_module_value_type(context->module, slice->dynamic_lane_offset);
-    // A one-lane packet selects the source scalar directly and constructs its
-    // vector projection once. Wider packets select complete vector values.
-    // Both paths therefore retain the scalar projection without building a
-    // candidate vector merely to extract it again at a scalar consumer.
-    const bool selects_scalar = slice->lane_count == 1u;
+    // Scalar consumers select the source scalar directly and construct its
+    // vector projection once. Vector consumers select complete packets.
+    const bool selects_scalar = loom_vector_packet_is_scalar_lane(
+        packetization->policy, packet_type, slice->lane_count);
     const loom_type_t selection_type =
         selects_scalar
             ? loom_module_value_type(context->module, elements.values[0])
@@ -699,7 +701,8 @@ static iree_status_t loom_vector_packet_materialize_captured(
       offsets, offset_count, &static_offset, /*static_offsets_count=*/1,
       packet_type, packetization->captured_value_location, &slice_op));
   packetized_value->packet.vector = loom_vector_slice_result(slice_op);
-  if (slice->lane_count == 1u) {
+  if (loom_vector_packet_is_scalar_lane(packetization->policy, packet_type,
+                                        slice->lane_count)) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_extract_single_lane(
         packetization, packetized_value->packet,
         packetization->captured_value_location,
@@ -798,7 +801,9 @@ iree_status_t loom_vector_packet_store(
   IREE_RETURN_IF_ERROR(loom_vector_packet_build_memory_origin(
       context, store_footprint, store_op, slice, &dynamic_indices,
       &dynamic_index_count, &static_indices, &static_index_count));
-  if (slice->lane_count == 1u) {
+  if (loom_vector_packet_is_scalar_lane(packetization->policy,
+                                        store_footprint->vector_type,
+                                        slice->lane_count)) {
     loom_value_id_t scalar = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_vector_packet_extract_single_lane(
         packetization, packet, store_op->location, &scalar));
@@ -1025,7 +1030,11 @@ iree_status_t loom_vector_packet_staging_store(
     dynamic_index_count = 1;
     static_index = INT64_MIN;
   }
-  if (slice->lane_count == 1u) {
+  if (slice->lane_count == 1u &&
+      !loom_vector_packet_keeps_singleton(
+          packetization->policy,
+          loom_module_value_type(packetization->context->module,
+                                 staging_view))) {
     loom_value_id_t scalar = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_vector_packet_extract_single_lane(
         packetization, packet, source_op->location, &scalar));

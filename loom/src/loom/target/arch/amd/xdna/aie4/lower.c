@@ -481,6 +481,8 @@ static const loom_target_vector_packet_policy_t kPacketPolicy = {
     .native_lane_count_count = IREE_ARRAYSIZE(kPacketLaneCounts),
     .index_bit_count = 32,
     .offset_bit_count = 32,
+    .singleton_vector_elements =
+        LOOM_SCALAR_TYPE_SET_I64 | LOOM_SCALAR_TYPE_SET_F64,
     .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_REPLAY_REQUIRES_CONTRACT,

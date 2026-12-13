@@ -212,3 +212,68 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @copy_packed
   %35 = store.r.16.post %34, %33, 2
   return
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The first store overwrites the last source lane. Capture the aligned
+// pair and both words of the tail before writing either packet.
+func.def target(@core) @move_triple(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 16} : buffer
+  %origin = index.constant 0 : offset
+  %data = buffer.view %aligned[%origin] : buffer -> view<5xf64>
+  %triple = vector.load %data[0] : view<5xf64> -> vector<3xf64>
+  vector.store %triple, %data[2] : vector<3xf64>, view<5xf64>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @move_triple(%aligned: reg<aie4.p>) asm {
+  %8 = load.x.128 %aligned, 0
+  %9 = mov.r.long 16
+  %10 = mov.r.p %aligned
+  %11 = add.p %10, %9
+  %12, %13 = load.r.32.post %11, 4
+  %14 = vbroadcast.32.x %12
+  %15, %16 = load.r.32.post %13, 4
+  %17 = vpush.hi.32 %15, %14
+  %18 = mov.r 56
+  %19 = vshift.x %17, %17, %18
+  store.x.128 %8, %aligned, 16
+  %20 = mov.r.long 32
+  %22 = add.p %10, %20
+  %23 = vextract.32 %19, 0
+  %24 = store.r.32.post %23, %22, 4
+  %25 = vextract.32 %19, 1
+  %26 = store.r.32.post %25, %24, 4
+  return
+}
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize
+
+// The right input is word-pair aligned and the output admits a 128-bit store.
+// Neither transfer width should narrow the full accumulator or its remainder.
+func.def @add_uneven_packets(%left: buffer, %right: buffer, %output: buffer) {
+  %left_base = buffer.assume.alignment %left {minimum_alignment = 128} : buffer
+  %right_base = buffer.assume.alignment %right {minimum_alignment = 8} : buffer
+  %out_base = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %a, %b, %out = buffer.assume.noalias %left_base, %right_base, %out_base : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %lhs = buffer.view %a[%origin] : buffer -> view<31xi64>
+  %rhs = buffer.view %b[%origin] : buffer -> view<31xi64>
+  %result = buffer.view %out[%origin] : buffer -> view<31xi64>
+  %x = vector.load %lhs[0] : view<31xi64> -> vector<31xi64>
+  %y = vector.load %rhs[0] : view<31xi64> -> vector<31xi64>
+  %sum = vector.addi %x, %y : vector<31xi64>
+  vector.store %sum, %result[0] : vector<31xi64>, view<31xi64>
+  func.return
+}
+
+// ----
+CHECK: * = vector.addi *, * : vector<16xi64>
+CHECK: * = vector.addi *, * : vector<15xi64>

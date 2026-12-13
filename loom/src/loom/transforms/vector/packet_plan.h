@@ -195,6 +195,21 @@ typedef enum loom_vector_packet_memory_support_e {
   LOOM_VECTOR_PACKET_MEMORY_NATIVE,
 } loom_vector_packet_memory_support_t;
 
+// Some elements are wider than a target scalar register. Keep their final
+// lane in the same vector representation as an authored one-lane access.
+static inline bool loom_vector_packet_keeps_singleton(
+    const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type) {
+  return loom_scalar_type_set_contains(policy->singleton_vector_elements,
+                                       loom_type_element_type(vector_type));
+}
+
+static inline bool loom_vector_packet_is_scalar_lane(
+    const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
+    uint32_t lane_count) {
+  return lane_count == 1 &&
+         !loom_vector_packet_keeps_singleton(policy, vector_type);
+}
+
 iree_status_t loom_vector_packet_memory_shape_constrain(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
@@ -211,9 +226,9 @@ iree_status_t loom_vector_packet_memory_chunk_lane_count_select(
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
     uint32_t maximum_lane_count, uint32_t* out_lane_count);
 
-// Returns exact load packet widths as a bitset over
-// |policy->native_lane_counts|. A width is admitted only when both its regular
-// packets and optional tail can be loaded without regrouping.
+// Returns load packet widths over |policy->native_lane_counts|. The regular
+// packets and tail must be exact transfers unless the target can assemble
+// every lane in a vector carrier from narrower transfers.
 iree_status_t loom_vector_packet_load_candidate_bits(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,

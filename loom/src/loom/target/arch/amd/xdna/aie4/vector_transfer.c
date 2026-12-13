@@ -49,8 +49,12 @@ static bool loom_aie4_has_cursor_shape(const loom_module_t* module,
     return false;
   }
   if (projected_lanes) {
-    // Retain a residual as one vector access when it is too small for a
-    // native transfer but would need more scalar displacements than exist.
+    // Wide lanes use the cursor for misaligned packets as well as the
+    // final word pair. Aligned packets retain their native transfers.
+    if (bits == 64) {
+      return projected_lanes <= 2 * LOOM_AIE4_X_BYTES / 8;
+    }
+    // Short residuals can otherwise exhaust the displacement registers.
     return projected_lanes > LOOM_AIE4_DISPLACEMENT_REGISTER_COUNT &&
            (uint64_t)projected_lanes * bits < LOOM_AIE4_MIN_TRANSFER_BYTES * 8;
   }

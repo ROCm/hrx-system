@@ -166,6 +166,9 @@ typedef struct loom_target_vector_packet_policy_t {
   uint8_t offset_bit_count;
   // Target-selected packet planning capabilities.
   loom_target_vector_packet_policy_flags_t flags;
+  // Elements whose single lanes need vector carriers. A legal one-lane
+  // memory projection covers every lane in the dense source transfer.
+  loom_scalar_type_set_t singleton_vector_elements;
   // Sparse per-element lane ceilings for structural packet widths.
   const loom_target_vector_packet_lane_limit_t* structural_lane_limits;
   // Largest payload in bits that remains owned by ordinary structural
