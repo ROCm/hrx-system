@@ -457,8 +457,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
   const uint64_t granule = queue->options.barriers.shader_input_granule;
   const bool program =
       transfer->program_accessible && arguments->capacity >= granule &&
-      (operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_COPY || download ||
-       operation->rectangular);
+      iree_hal_amd_gpu_transfer_operation_can_use_program(operation);
   if (transfer->staging_capacity &&
       (!staging || staging->capacity < transfer->staging_capacity)) {
     return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_TRANSFERS;

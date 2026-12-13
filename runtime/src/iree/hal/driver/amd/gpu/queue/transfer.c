@@ -259,10 +259,9 @@ iree_status_t iree_hal_amd_gpu_transfer_initialize(
           family, site, target_buffer, target_offset, &operation.target.device);
     }
     if (iree_status_is_ok(status)) {
-      if ((source->type == IREE_HAL_TRANSFER_OPERATION_TYPE_COPY ||
-           operation.rectangular) &&
-          site != IREE_HAL_MEMORY_SITE_PROGRAM &&
-          out_transfer->program_accessible) {
+      if (site != IREE_HAL_MEMORY_SITE_PROGRAM &&
+          out_transfer->program_accessible &&
+          iree_hal_amd_gpu_transfer_operation_can_use_program(&operation)) {
         out_transfer->program_accessible =
             (!source_buffer || iree_hal_amd_gpu_transfer_program_accessible(
                                    family, &operation.source.device,
