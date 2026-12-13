@@ -498,3 +498,91 @@ func.def @pack_halfwords(%src: view<36xf16>, %dst: view<36xf8E5M2>) {
   vector.store %packed, %dst[0] : vector<36xf8E5M2>, view<36xf8E5M2>
   func.return
 }
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Interleave each payload with a zero low byte. Comparing the magnitudes
+// keeps both signs of infinity and quiets all six E5M2 NaNs.
+func.def target(@core) @extend_e5m2(%values: vector<32xf8E5M2>) -> (vector<32xf16>) {
+  %result = vector.extf %values : vector<32xf8E5M2> to vector<32xf16>
+  func.return %result : vector<32xf16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @extend_e5m2(%values: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %5 = vbxor.x %values, %values
+  %6 = mov.rv8 98
+  %7 = vshuffle.x %5, %values, %6
+  %8 = mov.r.long -2048
+  %9 = vbroadcast.16.x %8
+  %10 = vadd.16.x %7, %7
+  %11 = vlt.u16.x %9, %10
+  %12 = mov.r.long 32256
+  %13 = vbroadcast.16.x %12
+  %result = vsel.16.x %7, %13, %11
+  return %result
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Multiplication restores the exponent bias. Quiet the two exceptional
+// lanes afterwards because the multiplier can produce signaling NaNs.
+func.def target(@core) @extend_e4m3(%values: vector<32xf8E4M3>) -> (vector<32xf32>) {
+  %result = vector.extf %values : vector<32xf8E4M3> to vector<32xf32>
+  func.return %result : vector<32xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @extend_e4m3(%values: reg<aie4.x>) -> (reg<aie4.x x2>) asm {
+  %5 = mov.s 7
+  %6 = mov.ups 0
+  %7 = vups.4x.signed %values, %5, %6
+  %8 = mov.s 0
+  %9 = mov.rnd 12
+  %10 = mov.srs 0
+  %11 = mov.sat 0
+  %12 = vsrs.2x %7, %8, %9, %10, %11
+  %13 = mov.r.long 49151
+  %14 = vbroadcast.16.x %13
+  %15 = vband.x %12, %14
+  %16 = mov.r.long 32256
+  %17 = vbroadcast.16.x %16
+  %18 = vadd.16.x %15, %15
+  %19 = vlt.u16.x %17, %18
+  %20 = mov.rs8.long 1543527424
+  %21 = mov.rv8 778
+  %22 = vmul.f16.r %15, %20, %21
+  %23 = mov.r.long 2143289344
+  %24 = vbroadcast.32.y %23
+  %result = vsel.32.y %22, %24, %19
+  return %result
+}
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,dce
+
+// The 36 source bytes fit one X register. Their F32 destinations need
+// two packets. Keep the original bytes even if the destination aliases them.
+func.def @expand_bytes(%src: view<36xf8E4M3>, %dst: view<36xf32>) {
+  %values = vector.load %src[0] : view<36xf8E4M3> -> vector<36xf8E4M3>
+  %floats = vector.extf<daz> %values : vector<36xf8E4M3> to vector<36xf32>
+  vector.store %floats, %dst[0] : vector<36xf32>, view<36xf32>
+  func.return
+}
+
+// ----
+func.def @expand_bytes(%src: view<36xf8E4M3>, %dst: view<36xf32>) {
+  %4 = vector.load %src[0] : view<36xf8E4M3> -> vector<32xf8E4M3>
+  %5 = vector.load %src[32] : view<36xf8E4M3> -> vector<4xf8E4M3>
+  %6 = vector.extf<daz> %4 : vector<32xf8E4M3> to vector<32xf32>
+  %7 = vector.extf<daz> %5 : vector<4xf8E4M3> to vector<4xf32>
+  vector.store %6, %dst[0] : vector<32xf32>, view<36xf32>
+  vector.store %7, %dst[32] : vector<4xf32>, view<36xf32>
+  func.return
+}

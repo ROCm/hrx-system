@@ -679,6 +679,12 @@ _OPERATIONS = (
         for name, seed in (("vmul", ()), ("vmac", (Register("srca", "y"),)))
     ),
     Operation(
+        "vmul.f16.r",
+        "VMUL_f_vmul_f16_X_R_Y",
+        (Register("dst", "y"),),
+        (Register("srcx", "x"), Register("srcy", "rs8"), Register("c", "rv8")),
+    ),
+    Operation(
         "broadcast.za",
         "VMOV_8x8_mv_exp_x2iz",
         (Register("za", "za"),),

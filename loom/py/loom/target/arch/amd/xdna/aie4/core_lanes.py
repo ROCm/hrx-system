@@ -249,8 +249,9 @@ class _LaneProgram:
         self.emits.append(constant(self.descriptor(move), result, value))
         return result
 
-    def op(self, name, instruction, *operands, copy=()):
-        result = ValueRef.temporary(name)
+    def op(self, result, instruction, *operands, copy=()):
+        if isinstance(result, str):
+            result = ValueRef.temporary(result)
         self.emits.append(
             register_op(
                 self.descriptor(instruction), result, *operands, copy_operands=copy
@@ -385,6 +386,79 @@ def _float8_narrowings(descriptor, element, dest):
                 guards=(*types, fact) if proven else types,
                 emit=tuple(program.emits),
             )
+
+
+def _float8_widening(descriptor, element, dest, *, may_be_nan):
+    """Expands up to 32 bytes as exact, possibly scaled F16 values."""
+    program = _LaneProgram(descriptor)
+    op, literal = program.op, program.literal
+    source = ValueRef.operand("input")
+    e4m3 = element == "f8E4M3"
+    exact_half = dest == "f16" and not e4m3
+    decoded = "decoded" if may_be_nan else _RESULT
+    if e4m3:
+        # Align the three fraction bits and four exponent bits with F16.
+        # Sign extension supplies both high bits. Clear bit 14, retaining
+        # the sign in bit 15. The F16 value is now exactly x * 2^-8.
+        shift = literal("shift", "mov.s", 7)
+        ups = literal("ups", "mov.ups", 0)
+        words = op("words", "vups.4x.signed", source, shift, ups)
+        zero = literal("zero", "mov.s", 0)
+        rnd = literal("rnd", "mov.rnd", 12)
+        srs = literal("srs", "mov.srs", 0)
+        sat = literal("sat", "mov.sat", 0)
+        aligned = op("aligned", "vsrs.2x", words, zero, rnd, srs, sat)
+        mask = program.splat("mask", 0xBFFF, 16, "x")
+        half = op("half", "vband.x", aligned, mask)
+    else:
+        # E5M2 occupies the high byte of F16, including subnormals.
+        zero = op("zero", "vbxor.x", source, source)
+        zip_low = literal("zip_low", "mov.rv8", 98)  # T8_2x64_lo.
+        half = op(
+            decoded if exact_half else "half", "vshuffle.x", zero, source, zip_low
+        )
+    if may_be_nan:
+        # Doubling drops the sign. Compare against the last finite E4M3
+        # encoding or the two infinities in E5M2.
+        limit = program.splat("limit", 0x7E00 if e4m3 else -0x0800, 16, "x")
+        doubled = op("doubled", "vadd.16.x", half, half)
+        nan = op("nan", "vlt.u16.x", limit, doubled)
+    value = half
+    if not exact_half:
+        out = decoded if dest == "f32" else "single"
+        if e4m3:
+            scale = literal("scale", "mov.rs8.long", 0x5C005C00)  # F16 256.
+            mode = literal("mode", "mov.rv8", (3 << 8) | (1 << 3) | (1 << 1))
+            value = op(out, "vmul.f16.r", half, scale, mode)
+        else:
+            value = op(out, "vextf.f16", half)
+        if dest != "f32":
+            if not e4m3:
+                rnd = literal("rnd", "mov.rnd", 12)
+            sat = literal("fpconv", "mov.fpconv", 0)
+            value = op(decoded, f"vfptrunc.{dest}", value, rnd, sat)
+    if may_be_nan:
+        # VMUL can produce a signaling NaN from a quiet input. Select the
+        # quiet encoding in the result format after the last conversion.
+        quiet = {"f16": 0x7E00, "bf16": 0x7FC0, "f32": 0x7FC00000}[dest]
+        width, bank = (32, "y") if dest == "f32" else (16, "x")
+        canonical = (
+            limit
+            if e4m3 and dest == "f16"
+            else program.splat("quiet", quiet, width, bank)
+        )
+        op(_RESULT, f"vsel.{width}.{bank}", value, canonical, nan)
+    bounds = dict(minimum_static_elements=1, maximum_static_elements=32)
+    return DescriptorRule(
+        source_op=vector.vector_extf,
+        descriptor=program.emits[-1].descriptor,
+        guards=(
+            Guard.value_type("input", Vector(element, **bounds)),
+            Guard.value_type("result", Vector(dest, **bounds)),
+        )
+        + (() if may_be_nan else (Guard.value_not_nan("input"),)),
+        emit=tuple(program.emits),
+    )
 
 
 def _integer_to_float(descriptor, element, sign, first, last):
@@ -743,9 +817,11 @@ def lane_rules(descriptor, payloads):
         )
     for element in ("bf16", "f16"):
         yield from _casts(descriptor, element)
-    for element in ("bf16", "f16", "f32"):
-        for dest in ("f8E4M3", "f8E5M2"):
-            yield from _float8_narrowings(descriptor, element, dest)
+    for wide in ("bf16", "f16", "f32"):
+        for narrow in ("f8E4M3", "f8E5M2"):
+            yield from _float8_narrowings(descriptor, wide, narrow)
+            for may_be_nan in (False, True):
+                yield _float8_widening(descriptor, narrow, wide, may_be_nan=may_be_nan)
     yield _frexp(descriptor, 1, 16)
     yield _frexp(descriptor, 17, 32)
     for sign in ("signed", "unsigned"):
