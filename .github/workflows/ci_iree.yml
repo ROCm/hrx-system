@@ -10,9 +10,17 @@ on:
   workflow_dispatch:
     inputs:
       observe:
-        description: Collect the two native startup traces
+        description: Collect native startup traces
         type: boolean
         default: false
+      observation_platform:
+        description: Platform to trace
+        type: choice
+        default: both
+        options:
+          - both
+          - linux
+          - windows
   pull_request:
     paths:
       - ".bazelrc"
@@ -1053,7 +1061,7 @@ jobs:
 
   observe_linux:
     name: Observe linux / ${{ matrix.name }}
-    if: github.event_name == 'workflow_dispatch' && inputs.observe
+    if: github.event_name == 'workflow_dispatch' && inputs.observe && inputs.observation_platform != 'windows'
     strategy:
       matrix:
         include:
@@ -1068,7 +1076,7 @@ jobs:
 
   observe_windows:
     name: Observe windows / ${{ matrix.name }}
-    if: github.event_name == 'workflow_dispatch' && inputs.observe
+    if: github.event_name == 'workflow_dispatch' && inputs.observe && inputs.observation_platform != 'linux'
     strategy:
       matrix:
         include:

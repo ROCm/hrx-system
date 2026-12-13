@@ -142,6 +142,19 @@ amdf_dxg_provider_result_t CreateNativeQueue(
       static_cast<uint32_t>(context_private.size());
   create_context.ClientHint = D3DKMT_CLIENTHINT_OPENCL;
 #if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  D3DKMT_GETDEVICESTATE query = {};
+  query.hDevice = create_context.hDevice;
+  query.StateType = D3DKMT_DEVICESTATE_EXECUTION;
+  const auto query_start = GetTickCount64();
+  std::fprintf(stderr, "GetDeviceState before context enter\n");
+  const NTSTATUS query_status = adapter->kmt->get_device_state(&query);
+  std::fprintf(
+      stderr,
+      "GetDeviceState before context elapsed_ms=%llu status=%08lx "
+      "execution=%d\n",
+      GetTickCount64() - query_start, static_cast<unsigned long>(query_status),
+      query_status == STATUS_SUCCESS ? static_cast<int>(query.ExecutionState)
+                                     : -1);
   const auto context_start = GetTickCount64();
   std::fprintf(stderr, "CreateContextVirtual node=%u enter\n",
                create_context.NodeOrdinal);
