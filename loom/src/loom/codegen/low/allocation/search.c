@@ -137,6 +137,8 @@ typedef struct loom_low_allocation_search_location_query_t {
   loom_low_allocation_preference_query_t preferences;
   // Best attainable tier before extending the current physical frontier.
   uint32_t tier_limit;
+  // First base outside a competing operand prefix, or zero in ordinary search.
+  uint32_t preferred_minimum;
 } loom_low_allocation_search_location_query_t;
 
 static bool loom_low_allocation_search_has_active_conflict(
@@ -547,6 +549,81 @@ uint32_t loom_low_allocation_search_assignment_residency_tier(
       context->residency, extents, reg_class, units);
 }
 
+loom_low_allocation_prefix_budget_t loom_low_allocation_search_prefix_budget(
+    loom_target_residency_view_t residency, uint16_t reg_class_id,
+    uint32_t max_units, const uint32_t* retained_extents,
+    uint32_t memory_spill_units, uint32_t peak_live_units,
+    uint32_t shifted_extent) {
+  loom_low_allocation_prefix_budget_t budget = {
+      .max_units = max_units, .minimum_tier = residency.required_tier};
+  if (!retained_extents ||
+      loom_target_residency_model_is_empty(residency.model)) {
+    return budget;
+  }
+
+  // Even the retained extent may include fragmentation that later repair
+  // would remove. Protect the tier at live demand wherever another launch
+  // unit might fit. Within a single-unit range, a shift by the competing
+  // demand bounds the increase over first fit.
+  const uint32_t peak_tier =
+      loom_target_residency_evaluate_tier_with_direct_resource_override(
+          residency, retained_extents, reg_class_id, peak_live_units);
+  const uint32_t pressure_units =
+      loom_target_residency_view_proves_single_unit(residency, peak_tier)
+          ? shifted_extent
+          : peak_live_units;
+  // Missing intervals can have disjoint lifetimes. Allow room for at most
+  // the widest span backed by memory in this class.
+  const uint32_t retained_units = iree_math_saturating_add_u32(
+      retained_extents[reg_class_id], memory_spill_units);
+  const uint32_t tier =
+      loom_target_residency_evaluate_tier_with_direct_resource_override(
+          residency, retained_extents, reg_class_id,
+          iree_min(pressure_units, retained_units));
+  budget.minimum_tier = iree_max(budget.minimum_tier, tier);
+
+  // Direct and rounded shared resource curves are monotonic. Close the
+  // trial's range at the last unit before either would lower its tier.
+  uint32_t first = 0;
+  uint32_t last = max_units;
+  while (first < last) {
+    const uint32_t middle = last - (last - first) / 2;
+    if (loom_target_residency_evaluate_tier_with_direct_resource_override(
+            residency, retained_extents, reg_class_id, middle) >=
+        budget.minimum_tier) {
+      first = middle;
+    } else {
+      last = middle - 1;
+    }
+  }
+  budget.max_units = first;
+  return budget;
+}
+
+bool loom_low_allocation_search_prefix_preserves_residency(
+    loom_target_residency_view_t residency, uint16_t reg_class_id,
+    loom_low_allocation_prefix_budget_t budget,
+    const uint32_t* retained_extents, const uint32_t* candidate_extents) {
+  if (loom_target_residency_model_is_empty(residency.model)) {
+    return true;
+  }
+  const uint32_t candidate_tier = loom_target_residency_evaluate_tier(
+      residency, candidate_extents,
+      residency.model->direct_resources.resource_count);
+  if (candidate_tier < budget.minimum_tier) {
+    return false;
+  }
+  if (!retained_extents) {
+    return true;
+  }
+
+  const uint32_t units =
+      iree_max(retained_extents[reg_class_id], candidate_extents[reg_class_id]);
+  return candidate_tier >=
+         loom_target_residency_evaluate_tier_with_direct_resource_override(
+             residency, retained_extents, reg_class_id, units);
+}
+
 // The committed register extents stay fixed while this search ranks locations.
 // A placement inside the committed extent has exactly the query's tier,
 // including any shared-resource limits derived from multiple register classes.
@@ -905,14 +982,26 @@ loom_low_allocation_search_find_linear_location_for_release_policy(
     loom_low_allocation_storage_release_policy_t release_policy,
     loom_low_allocation_search_location_choice_t* out_choice) {
   if (IREE_UNLIKELY(candidate_template->unit_count > 1 &&
-                    context->scalar_packing.frontiers_by_reg_class != NULL &&
-                    context->scalar_packing.frontiers_by_reg_class
-                            [candidate_template->descriptor_reg_class_id] !=
-                        0)) {
+                    loom_low_allocation_scalar_packing_frontier(
+                        &context->scalar_packing,
+                        candidate_template->descriptor_reg_class_id))) {
     loom_low_allocation_search_find_dense_aggregate_location(
         context, candidate_template, query, minimum_base, last_base, alignment,
         release_policy, out_choice);
     return;
+  }
+  // Visit the two disjoint ranges in preference order. Both use the same
+  // availability indexes, residency ranking, alignment, and conflict checks.
+  const uint32_t preferred_minimum = query->preferred_minimum;
+  if (IREE_UNLIKELY(minimum_base < preferred_minimum &&
+                    preferred_minimum <= last_base)) {
+    loom_low_allocation_search_find_location_for_release_policy(
+        context, candidate_template, query, preferred_minimum, last_base,
+        alignment, 0, release_policy, out_choice);
+    if (out_choice->found) {
+      return;
+    }
+    last_base = preferred_minimum - 1;
   }
   loom_low_allocation_search_find_location_for_release_policy(
       context, candidate_template, query, minimum_base, last_base, alignment,
@@ -1028,9 +1117,8 @@ static uint32_t loom_low_allocation_search_scalar_packing_frontier(
                         interval_index)) {
     return 0;
   }
-  const uint32_t frontier =
-      context->scalar_packing
-          .frontiers_by_reg_class[capacity->descriptor_reg_class_id];
+  const uint32_t frontier = loom_low_allocation_scalar_packing_frontier(
+      &context->scalar_packing, capacity->descriptor_reg_class_id);
   return iree_min(frontier, capacity->max_units);
 }
 
@@ -1223,6 +1311,8 @@ bool loom_low_allocation_search_find_physical_location(
     }
   }
 
+  location_query.preferred_minimum =
+      loom_low_allocation_search_preferred_minimum(context, &capacity);
   // A word of known conflicts avoids repeated hash probes while preserving
   // every constraint check for the remaining candidates. Bound projection
   // work independently of function size; large active sets keep indexed probes.

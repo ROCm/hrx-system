@@ -142,3 +142,39 @@ value %alias: test.pressure.alias32 -> physical_register[0:7]
 value %left: test.pressure.alias32 -> physical_register[7:1]
 value %right: test.pressure.alias32 -> spill_slot[0:1]
 value %sum: test.i32 -> target_id[0:1]
+
+// ====
+
+// Five values need the four low locations twice. Spilling %short at the
+// first peak costs less but leaves the second peak intact. Spilling %tail
+// instead covers both, despite its uses in two blocks.
+// RUN: emit low-allocation-query @two_peaks strategy=source spill-count values=%short,%left,%right,%tail,%first,%second,%third spill-plans=%tail
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @two_peaks(%short: reg<test.i32>, %left: reg<test.i32>, %right: reg<test.i32>, %tail: reg<test.i32>) -> (reg<test.i32>) asm {
+  %first = test.add.i32 %left, %right
+  %sum0 = test.add.low4.i32 %first, %tail
+  %sum1 = test.add.low4.i32 %short, %sum0
+  %second = test.add.i32 %left, %sum1
+  %third = test.add.i32 %tail, %right
+  %sum2 = test.add.low4.i32 %second, %left
+  %sum3 = test.add.low4.i32 %third, %sum2
+  low.br ^exit
+^exit:
+  %sum4 = test.add.low4.i32 %left, %sum3
+  %sum5 = test.add.low4.i32 %right, %sum4
+  %result = test.add.low4.i32 %tail, %sum5
+  return %result
+}
+
+// ----
+spills: 1
+value %short: test.i32 -> target_id[0:1]
+value %left: test.i32 -> target_id[1:1]
+value %right: test.i32 -> target_id[2:1]
+value %tail: test.i32 -> spill_slot[0:1]
+value %first: test.i32 -> target_id[3:1]
+value %second: test.i32 -> target_id[0:1]
+value %third: test.i32 -> target_id[3:1]
+spill %tail: private[0] bytes=4 align=4 stores=1 reloads=3

@@ -6,6 +6,7 @@
 
 #include "loom/codegen/low/allocation/search.h"
 
+#include <utility>
 #include <vector>
 
 #include "iree/base/internal/arena.h"
@@ -20,6 +21,102 @@
 
 namespace loom {
 namespace {
+
+TEST(LowAllocationSearchOrderTest, AccountsForOneMissingSpanInItsOwnClass) {
+  const iree_string_view_t names[] = {IREE_SVL("a"), IREE_SVL("b")};
+  const loom_target_residency_cliff_t direct[] = {{0, 5, 4, 3}};
+  const loom_target_residency_cliff_range_t ranges[] = {{0, 1}, {1, 0}};
+  const loom_target_residency_derived_resource_t shared = {
+      .name = IREE_SVL("shared"),
+      .pool_units = 32,
+      .allocation_granularity = 1,
+      .member_count = 2,
+      .cliff_count = 1,
+  };
+  const loom_target_residency_derived_member_t members[] = {{0, 0, 1},
+                                                            {0, 1, 1}};
+  const loom_target_residency_cliff_t combined[] = {{0, 8, 4, 2}};
+  const loom_target_residency_model_t model = {
+      .best_tier = 4,
+      .direct_resources = {names, direct, 1, ranges, 2},
+      .derived_resources = {&shared, 1, members, 2, combined, 1},
+  };
+  const uint32_t retained[] = {4, 2};
+  const uint32_t one_more[] = {5, 2};
+  const uint32_t two_more[] = {6, 2};
+  const uint32_t both_grow[] = {5, 3};
+  const auto view = loom_target_residency_view(&model, 4);
+  auto accepts = [&](uint16_t id, uint32_t width, const uint32_t* candidate) {
+    const auto budget = loom_low_allocation_search_prefix_budget(
+        view, id, 8, retained, width, 8, 8);
+    return loom_low_allocation_search_prefix_preserves_residency(
+        view, id, budget, retained, candidate);
+  };
+  EXPECT_TRUE(accepts(0, 0, retained));
+  EXPECT_FALSE(accepts(0, 0, one_more));
+  EXPECT_TRUE(accepts(0, 1, one_more));
+  EXPECT_FALSE(accepts(1, 1, one_more));
+  EXPECT_FALSE(accepts(0, 1, two_more));
+  EXPECT_TRUE(accepts(0, 2, two_more));
+  // The second extra unit belongs to b. Even a wide spill in a cannot pay
+  // for the combined-resource cliff crossed by growing b.
+  EXPECT_FALSE(accepts(0, 2, both_grow));
+
+  // A fixed ceiling can hide a cliff. The launch minimum still applies when
+  // there is no legal incumbent or a missing span covers the whole increase.
+  const auto bounded = loom_target_residency_view_with_bounds(&model, 3, 3);
+  const auto limit = loom_low_allocation_search_prefix_budget(
+      bounded, 0, 8, retained, 2, 8, 8);
+  EXPECT_EQ(limit.max_units, 5u);
+  const auto required =
+      loom_low_allocation_search_prefix_budget(bounded, 0, 8, nullptr, 0, 8, 8);
+  EXPECT_TRUE(loom_low_allocation_search_prefix_preserves_residency(
+      bounded, 0, limit, retained, one_more));
+  EXPECT_TRUE(loom_low_allocation_search_prefix_preserves_residency(
+      bounded, 0, required, nullptr, one_more));
+  EXPECT_FALSE(loom_low_allocation_search_prefix_preserves_residency(
+      bounded, 0, required, nullptr, two_more));
+  EXPECT_FALSE(loom_low_allocation_search_prefix_preserves_residency(
+      bounded, 0, limit, retained, two_more));
+  EXPECT_TRUE(loom_low_allocation_search_prefix_preserves_residency(
+      {}, 0, {}, retained, two_more));
+}
+
+TEST(LowAllocationSearchOrderTest, ProtectsTierRecoverableAfterFragmentation) {
+  const iree_string_view_t names[] = {IREE_SVL("vector")};
+  const loom_target_residency_cliff_t cliffs[] = {{0, 13, 6, 5}};
+  const loom_target_residency_cliff_range_t ranges[] = {{0, 1}};
+  const loom_target_residency_model_t model = {
+      .best_tier = 6,
+      .direct_resources = {names, cliffs, 1, ranges, 1},
+  };
+  const uint32_t retained[] = {15};
+  const uint32_t larger[] = {16};
+  auto budget_for = [&](uint32_t required, uint32_t shifted) {
+    return loom_low_allocation_search_prefix_budget(
+        loom_target_residency_view_with_bounds(&model, 6, required), 0,
+        /*max_units=*/16, retained, /*memory_spill_units=*/1,
+        /*peak_live_units=*/11, shifted);
+  };
+  // Both colorings appear to reach only tier 5. Tighter packing could
+  // reach 6, which may fit another workgroup, so use its last legal unit.
+  for (uint32_t required : {0u, 2u, 3u}) {
+    const auto view =
+        loom_target_residency_view_with_bounds(&model, 6, required);
+    const auto budget = budget_for(required, 16);
+    EXPECT_EQ(budget.minimum_tier, 6u);
+    EXPECT_EQ(budget.max_units, 12u);
+    EXPECT_FALSE(loom_low_allocation_search_prefix_preserves_residency(
+        view, 0, budget, retained, larger));
+  }
+  // Both tiers fit one workgroup. The room needed to move first-fit
+  // values past the restricted demand still bounds the trial.
+  EXPECT_EQ(budget_for(5, 12).max_units, 12u);
+  EXPECT_EQ(budget_for(5, 13).max_units, 16u);
+  const auto single = loom_target_residency_view_with_bounds(&model, 6, 5);
+  EXPECT_TRUE(loom_low_allocation_search_prefix_preserves_residency(
+      single, 0, budget_for(5, 13), retained, larger));
+}
 
 TEST(LowAllocationSearchOrderTest, VisitsEveryLegalBaseWithAlignedBasesFirst) {
   for (uint32_t required : {1u, 2u, 4u}) {
@@ -389,6 +486,8 @@ struct StorageLeaseSearchOptions {
   uint32_t lease_base = 0;
   // Registers below this base are unavailable to either release policy.
   uint32_t reserved_prefix = 0;
+  // Low registers preferred by other intervals but legal for this one.
+  uint16_t prefix_units = 0;
   // Release policy declared by the storage-lease producer.
   loom_low_storage_lease_flags_t lease_flags = 0;
 };
@@ -553,6 +652,8 @@ uint32_t FindFreeLocationWithStorageLease(
   context.unit_liveness = &unit_liveness;
   context.target_constraints = &target_constraints;
   context.residency = options.residency;
+  context.packed_prefix = {.descriptor_reg_class_id = 0, .unit_count = 6};
+  context.prefix_units = options.prefix_units;
   context.assignment_map = &assignment_map;
   context.active_set = &active_set;
   context.storage_leases = &storage_leases;
@@ -1269,22 +1370,31 @@ TEST_F(LowAllocationSearchTest, PressureReleaseComparesLegalMinimaNotPacking) {
             forbidden.empty() || releasable.front() < forbidden.front()
                 ? releasable
                 : forbidden;
-        uint32_t expected = selected.front();
-        for (uint32_t base : selected) {
-          if (base % width == 0) {
-            expected = base;
-            break;
+        for (uint16_t prefix_units : {0, 1, 3, 6}) {
+          SCOPED_TRACE(prefix_units);
+          // Prefer bases above the low registers, then aligned tuples.
+          // When only low bases fit they must still compete for placement.
+          auto rank = [&](uint32_t base) {
+            return std::make_pair(base < prefix_units, base % width != 0);
+          };
+          uint32_t expected = selected.front();
+          for (uint32_t base : selected) {
+            if (rank(base) < rank(expected)) {
+              expected = base;
+            }
           }
+          StorageLeaseSearchOptions options;
+          options.unit_count = width;
+          options.lease_base = lease_base;
+          options.reserved_prefix = reserved_prefix;
+          options.prefix_units = prefix_units;
+          options.lease_flags =
+              LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_FOR_PRESSURE;
+          loom_module_t* module = AllocateModule();
+          EXPECT_EQ(FindFreeLocationWithStorageLease(module, &arena_, options),
+                    expected);
+          loom_module_free(module);
         }
-        StorageLeaseSearchOptions options;
-        options.unit_count = width;
-        options.lease_base = lease_base;
-        options.reserved_prefix = reserved_prefix;
-        options.lease_flags = LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_FOR_PRESSURE;
-        loom_module_t* module = AllocateModule();
-        EXPECT_EQ(FindFreeLocationWithStorageLease(module, &arena_, options),
-                  expected);
-        loom_module_free(module);
       }
     }
   }
@@ -1825,6 +1935,7 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
   EXPECT_EQ(victim_set.location_base, 2u);
   ASSERT_EQ(victim_set.assignment_count, 1u);
   EXPECT_EQ(victim_set.assignment_indices[0], 1u);
+  EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes, 16u);
 
   // A closed producer avoids memory traffic only when its ownership permits
   // private reconstruction. Partial users also preserve the wide producer
@@ -1846,6 +1957,8 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
       ASSERT_EQ(victim_set.assignment_count, 1u);
       EXPECT_EQ(victim_set.assignment_indices[0],
                 has_stable_capture && !has_narrow_uses ? 0u : 1u);
+      EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes,
+                has_stable_capture && !has_narrow_uses ? UINT64_MAX : 16u);
       EXPECT_EQ(spill_traffic[1].store_bytes, 8u);
       EXPECT_EQ(spill_traffic[1].reload_bytes, 64u);
     }
@@ -1885,6 +1998,11 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
     // pressure. Hard register requirements retain absolute-traffic ranking.
     spill_traffic[2].reload_count = 5;
     spill_traffic[2].reload_bytes = 40;
+    IREE_ASSERT_OK(loom_low_allocation_spill_search_find_victims(
+        &context, &intervals[0], &capacity,
+        /*interval_requires_register=*/false, &workspace, &arena_,
+        &victim_set));
+    EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes, 48u);
     context.use_pressure_efficiency = true;
     for (bool requires_register : {false, true}) {
       IREE_ASSERT_OK(loom_low_allocation_spill_search_find_victims(
@@ -1914,6 +2032,10 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
         &context, &intervals[0], &capacity, requires_register, &workspace,
         &arena_, &victim_set));
     EXPECT_EQ(victim_set.found, requires_register);
+    // Spilling the incoming value costs 16 bytes. The extra charge for
+    // assigning its definition ranks victims but is not actual traffic.
+    EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes,
+              requires_register ? UINT64_MAX : 16u);
     if (requires_register) {
       ASSERT_EQ(victim_set.assignment_count, 1u);
       EXPECT_EQ(victim_set.assignment_indices[0], 1u);
@@ -1928,6 +2050,17 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
       &workspace, &arena_, &victim_set));
   ASSERT_TRUE(victim_set.found);
   EXPECT_EQ(victim_set.assignment_indices[0], 1u);
+
+  // A reconstructible incoming value provides a zero lower bound even
+  // when every active victim would require memory.
+  rematerialization_flags[0] = LOOM_LOW_REMATERIALIZATION_VALUE_CLASSIFIED |
+                               LOOM_LOW_REMATERIALIZATION_VALUE_ELIGIBLE |
+                               LOOM_LOW_REMATERIALIZATION_VALUE_CLOSED |
+                               LOOM_LOW_REMATERIALIZATION_VALUE_STABLE_CAPTURE;
+  IREE_ASSERT_OK(loom_low_allocation_spill_search_find_victims(
+      &context, &intervals[0], &capacity, /*interval_requires_register=*/false,
+      &workspace, &arena_, &victim_set));
+  EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes, 0u);
 
   loom_module_value_ordinal_scratch_clear(module, candidate_value);
   loom_module_value_ordinal_scratch_clear(module, expensive_value);

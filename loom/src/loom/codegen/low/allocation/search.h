@@ -74,6 +74,10 @@ typedef struct loom_low_allocation_search_context_t {
   // candidates use absolute traffic because they cannot select themselves as
   // the alternative victim.
   bool use_pressure_efficiency;
+  // Addressable prefix whose restricted intervals competed in first-fit.
+  loom_low_allocation_register_prefix_t packed_prefix;
+  // Units preferentially left for those intervals, or zero outside repair.
+  uint16_t prefix_units;
   // Function-local residency view used for physical extent decisions.
   loom_target_residency_view_t residency;
   // Borrowed bitmap indexed by module value ID. Set values have definitions
@@ -87,6 +91,20 @@ typedef struct loom_low_allocation_search_context_t {
   // encoded as its fixed-value index plus one. Zero means none encountered.
   uint32_t retained_fixed_value_index_plus_one;
 } loom_low_allocation_search_context_t;
+
+// Ordinary locations and optional concat reservations share the same order.
+// Values with a tighter address limit still start at register zero.
+static inline uint32_t loom_low_allocation_search_preferred_minimum(
+    const loom_low_allocation_search_context_t* context,
+    const loom_low_allocation_class_capacity_t* capacity) {
+  if (IREE_UNLIKELY(context->prefix_units &&
+                    capacity->descriptor_reg_class_id ==
+                        context->packed_prefix.descriptor_reg_class_id &&
+                    capacity->max_units > context->packed_prefix.unit_count)) {
+    return context->prefix_units;
+  }
+  return 0;
+}
 
 // Complete physical-location query independent of an SSA liveness interval.
 // The caller owns lifetime and identity construction; the common search owns
@@ -183,6 +201,31 @@ uint32_t loom_low_allocation_search_linear_candidate_base(
 uint32_t loom_low_allocation_search_assignment_residency_tier(
     const loom_low_allocation_search_context_t* context,
     const loom_low_allocation_assignment_t* candidate);
+
+// Bounds for one attempt to place every value of the pressured class.
+typedef struct loom_low_allocation_prefix_budget_t {
+  // Largest class footprint at the protected tier, within physical capacity.
+  uint32_t max_units;
+  // Minimum tier of the complete placement, including all other classes.
+  uint32_t minimum_tier;
+} loom_low_allocation_prefix_budget_t;
+
+// Protects the tier reachable at peak live demand. If that tier fits only
+// one launch unit, use the extent reached by shifting first fit past the
+// restricted demand. Also bound growth from the retained extent by one
+// missing span. NULL retained extents leave only the hard launch requirement.
+loom_low_allocation_prefix_budget_t loom_low_allocation_search_prefix_budget(
+    loom_target_residency_view_t residency, uint16_t reg_class_id,
+    uint32_t max_units, const uint32_t* retained_extents,
+    uint32_t memory_spill_units, uint32_t peak_live_units,
+    uint32_t shifted_extent);
+
+// Checks the realized coloring. Any unused allowance in the pressured class
+// cannot pay for a residency loss in another class or a shared resource.
+bool loom_low_allocation_search_prefix_preserves_residency(
+    loom_target_residency_view_t residency, uint16_t reg_class_id,
+    loom_low_allocation_prefix_budget_t budget,
+    const uint32_t* retained_extents, const uint32_t* candidate_extents);
 
 #ifdef __cplusplus
 }  // extern "C"

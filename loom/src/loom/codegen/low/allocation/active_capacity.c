@@ -97,6 +97,61 @@ static uint32_t loom_low_allocation_active_capacity_storage_end(
       unit_liveness->end_points, unit_liveness->point_count, &assignment);
 }
 
+static uint64_t loom_low_allocation_active_capacity_peak(
+    const int64_t* deltas, iree_host_size_t point_count) {
+  int64_t live = 0;
+  int64_t peak = 0;
+  for (iree_host_size_t i = 0; i < point_count; ++i) {
+    live += deltas[i];
+    peak = iree_max(peak, live);
+  }
+  return (uint64_t)peak;
+}
+
+iree_status_t loom_low_allocation_active_capacity_prefix_units(
+    const loom_low_allocation_active_capacity_t* capacity,
+    const loom_liveness_analysis_t* liveness,
+    const loom_low_allocation_unit_liveness_t* unit_liveness,
+    const loom_low_placement_table_t* placement,
+    uint16_t descriptor_reg_class_id, uint16_t addressable_unit_count,
+    iree_arena_allocator_t* scratch_arena, uint16_t* out_units) {
+  const iree_host_size_t point_count = capacity->program_point_count;
+  const iree_arena_checkpoint_t checkpoint =
+      iree_arena_checkpoint_save(scratch_arena);
+  int64_t* deltas = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch_arena, point_count, sizeof(*deltas), (void**)&deltas));
+  memset(deltas, 0, point_count * sizeof(*deltas));
+  for (loom_value_ordinal_t ordinal = 0; ordinal < liveness->value_count;
+       ++ordinal) {
+    const loom_liveness_interval_t* interval =
+        loom_liveness_interval_for_value_ordinal(liveness, ordinal);
+    if (!interval ||
+        !loom_low_allocation_live_range_interval_is_allocatable(interval) ||
+        interval->value_class.register_class_id != descriptor_reg_class_id) {
+      continue;
+    }
+    const uint16_t limit =
+        placement
+            ->operand_constraints_by_interval[interval - liveness->intervals]
+            .addressable_unit_count;
+    if (limit == 0 || limit > addressable_unit_count) {
+      continue;
+    }
+    const uint32_t start =
+        unit_liveness->values[ordinal].acquisition_start_point;
+    const uint32_t end = loom_low_allocation_active_capacity_storage_end(
+        liveness, unit_liveness, ordinal, interval);
+    deltas[start] += interval->unit_count;
+    deltas[end] -= interval->unit_count;
+  }
+  const uint64_t peak =
+      loom_low_allocation_active_capacity_peak(deltas, point_count);
+  iree_arena_checkpoint_restore(&checkpoint);
+  *out_units = (uint16_t)iree_min(peak, addressable_unit_count);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_low_allocation_active_capacity_build(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_liveness_analysis_t* liveness,
@@ -155,13 +210,9 @@ static iree_status_t loom_low_allocation_active_capacity_build(
     deltas[start] += (int64_t)units;
     deltas[end] -= (int64_t)units;
   }
-  int64_t active_units = 0;
-  int64_t peak_units = 0;
-  for (iree_host_size_t i = 0; i < point_count; ++i) {
-    active_units += deltas[i];
-    peak_units = iree_max(peak_units, active_units);
-  }
-  if ((uint64_t)peak_units > IREE_HOST_SIZE_MAX) {
+  const uint64_t peak_units =
+      loom_low_allocation_active_capacity_peak(deltas, point_count);
+  if (peak_units > IREE_HOST_SIZE_MAX) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "active assignment unit bound exceeds host size");
   }

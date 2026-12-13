@@ -556,9 +556,35 @@ iree_status_t loom_low_allocation_target_constraints_interval_capacity(
          out_capacity->max_units > addressable_unit_count)) {
       out_capacity->max_units = addressable_unit_count;
       out_capacity->is_bounded = true;
+      out_capacity->is_operand_limited = true;
     }
   }
   return iree_ok_status();
+}
+
+void loom_low_allocation_register_prefix_record_miss(
+    const loom_low_descriptor_set_t* descriptor_set,
+    const loom_low_allocation_class_capacity_t* capacity,
+    loom_low_allocation_register_prefix_t* prefix) {
+  if (prefix->descriptor_reg_class_id == LOOM_LOW_REG_CLASS_NONE) {
+    return;
+  }
+  const uint16_t class_id = capacity->descriptor_reg_class_id;
+  const loom_low_reg_class_t* reg_class =
+      &descriptor_set->reg_classes[class_id];
+  if (!capacity->is_operand_limited ||
+      capacity->location_kind !=
+          LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER ||
+      reg_class->alias_set_id ||
+      loom_low_reg_class_uses_explicit_physical_registers(reg_class) ||
+      (prefix->unit_count && (prefix->descriptor_reg_class_id != class_id ||
+                              prefix->unit_count != capacity->max_units))) {
+    *prefix = (loom_low_allocation_register_prefix_t){
+        .descriptor_reg_class_id = LOOM_LOW_REG_CLASS_NONE};
+    return;
+  }
+  prefix->descriptor_reg_class_id = class_id;
+  prefix->unit_count = (uint16_t)capacity->max_units;
 }
 
 static iree_status_t loom_low_allocation_target_constraints_resolve_budgets(

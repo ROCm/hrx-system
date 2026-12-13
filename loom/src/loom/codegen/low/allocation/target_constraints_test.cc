@@ -241,6 +241,84 @@ TEST_F(LowAllocationTargetConstraintsTest, AppliesBudgetToUnboundedClass) {
   EXPECT_EQ(capacity.max_units, 7u);
 }
 
+TEST_F(LowAllocationTargetConstraintsTest, OperandLimitMustNarrowTheBudget) {
+  const iree_string_view_t class_name = IREE_SV("test.phys");
+  const loom_low_allocation_budget_t budget = {class_name, 8};
+  loom_low_allocation_target_constraints_t constraints = {};
+  IREE_ASSERT_OK(loom_low_allocation_target_constraints_initialize(
+      module_, function_op_, &target_, &budget, 1, nullptr, 0, {}, &arena_,
+      &constraints));
+  loom_liveness_interval_t interval = {};
+  interval.value_class.type_kind = LOOM_TYPE_REGISTER;
+  interval.value_class.register_descriptor_set_stable_id =
+      target_.descriptor_set->stable_id;
+  interval.value_class.register_class_id = RegisterClassId(class_name);
+  interval.unit_count = 1;
+  loom_liveness_analysis_t liveness = {
+      .intervals = &interval,
+      .interval_count = 1,
+  };
+  loom_low_placement_operand_constraints_t operand = {};
+  loom_low_placement_table_t placement = {
+      .operand_constraints_by_interval = &operand,
+  };
+  for (uint16_t limit : {4, 8, 16, 0}) {
+    SCOPED_TRACE(limit);
+    operand.addressable_unit_count = limit;
+    loom_low_allocation_class_capacity_t capacity = {};
+    IREE_ASSERT_OK(loom_low_allocation_target_constraints_interval_capacity(
+        &constraints, &liveness, &placement, &interval, &capacity));
+    EXPECT_TRUE(capacity.is_bounded);
+    EXPECT_EQ(capacity.is_operand_limited, limit == 4);
+    EXPECT_EQ(capacity.max_units, limit == 4 ? 4u : 8u);
+  }
+}
+
+TEST_F(LowAllocationTargetConstraintsTest,
+       PrefixPackingRequiresUniformPressureOnAnIndependentBank) {
+  const auto& descriptors = *target_.descriptor_set;
+  const auto& linear =
+      descriptors.reg_classes[RegisterClassId(IREE_SV("test.phys"))];
+  const loom_low_reg_class_t classes[] = {
+      linear, linear,
+      descriptors
+          .reg_classes[RegisterClassId(IREE_SV("test.pressure.alias32"))],
+      descriptors.reg_classes[RegisterClassId(IREE_SV("test.explicit32"))],
+      descriptors.reg_classes[RegisterClassId(IREE_SV("test.i32"))]};
+  const loom_low_descriptor_set_t banks = {
+      .reg_classes = classes,
+      .reg_class_count = IREE_ARRAYSIZE(classes),
+  };
+  auto capacity = [](uint16_t id, uint16_t units, bool limited = true) {
+    return loom_low_allocation_class_capacity_t{
+        .descriptor_reg_class_id = id,
+        .location_kind = LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
+        .max_units = units,
+        .is_bounded = true,
+        .is_operand_limited = limited,
+    };
+  };
+  auto common = [&](auto first, auto second) {
+    loom_low_allocation_register_prefix_t prefix = {};
+    // Once two misses disagree, later misses cannot restore the preference.
+    for (auto miss : {first, second, first}) {
+      loom_low_allocation_register_prefix_record_miss(&banks, &miss, &prefix);
+    }
+    return prefix.unit_count;
+  };
+  const auto narrow = capacity(0, 2);
+  EXPECT_EQ(common(narrow, narrow), 2);
+  for (auto other : {capacity(0, 1), capacity(1, 2), capacity(0, 32, false)}) {
+    EXPECT_EQ(common(narrow, other), 0);
+    EXPECT_EQ(common(other, narrow), 0);
+  }
+  auto virtual_class = capacity(4, 2);
+  virtual_class.location_kind = LOOM_LOW_ALLOCATION_LOCATION_TARGET_ID;
+  for (auto other : {capacity(2, 2), capacity(3, 2), virtual_class}) {
+    EXPECT_EQ(common(other, other), 0);
+  }
+}
+
 TEST_F(LowAllocationTargetConstraintsTest,
        ExplicitBudgetsRemainWithinTargetBanks) {
   const uint16_t first_id = RegisterClassId(IREE_SV("test.explicit32"));

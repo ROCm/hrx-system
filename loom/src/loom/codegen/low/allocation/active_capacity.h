@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Fixed storage bounds for the active assignment calendar and unit index.
+// Simultaneous storage demand of the assignment calendar and operand ranges.
 
 #ifndef LOOM_CODEGEN_LOW_ALLOCATION_ACTIVE_CAPACITY_H_
 #define LOOM_CODEGEN_LOW_ALLOCATION_ACTIVE_CAPACITY_H_
@@ -41,6 +41,23 @@ iree_status_t loom_low_allocation_active_capacity_calculate(
     const loom_low_placement_table_t* placement,
     iree_arena_block_pool_t* block_pool,
     loom_low_allocation_active_capacity_t* out_capacity);
+
+// Measures concurrent demand for the first |addressable_unit_count| registers
+// of a linear class. Each interval confined to that prefix contributes its
+// full width from acquisition through its storage end. Overlapping SSA views
+// can share storage, so this is a placement preference capped at the prefix
+// size. It never reduces an interval's legal locations.
+//
+// |placement| supplies the operand constraints that established the prefix.
+// |capacity| was calculated for these same tables. The temporary calendar
+// borrows the tail of |scratch_arena| and is released before returning.
+iree_status_t loom_low_allocation_active_capacity_prefix_units(
+    const loom_low_allocation_active_capacity_t* capacity,
+    const loom_liveness_analysis_t* liveness,
+    const loom_low_allocation_unit_liveness_t* unit_liveness,
+    const loom_low_placement_table_t* placement,
+    uint16_t descriptor_reg_class_id, uint16_t addressable_unit_count,
+    iree_arena_allocator_t* scratch_arena, uint16_t* out_units);
 
 #ifdef __cplusplus
 }  // extern "C"

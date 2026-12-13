@@ -312,22 +312,43 @@ TEST(LowAllocationConcatReservationTest, ChoosesOnlyLegalAssemblies) {
   loom_low_allocation_active_set_insert(&repair_active_set, &descriptors,
                                         &future, 1, 0);
   const uint32_t repair_frontiers[] = {6};
+  const uint32_t unaffected[] = {0};
   auto repair_context = context;
   repair_context.active_set = &repair_active_set;
-  for (bool repair : {false, true}) {
-    SCOPED_TRACE(repair);
-    repair_context.scalar_packing.frontiers_by_reg_class =
-        repair ? repair_frontiers : nullptr;
+  const uint32_t* frontiers[] = {nullptr, unaffected, repair_frontiers};
+  for (const uint32_t* frontier : frontiers) {
+    SCOPED_TRACE(frontier);
+    repair_context.scalar_packing.frontiers_by_reg_class = frontier;
     loom_low_allocation_assignment_t reservation;
     IREE_ASSERT_OK(loom_low_allocation_concat_reservation_find(
         &repair_context, &intervals[0], &relations[0], &intervals[2],
         &result_ranges[2], &reservation_sources,
         /*source_has_unique_affinity_path=*/false, &reservation));
     EXPECT_EQ(reservation.value_id, value_ids[2]);
-    EXPECT_EQ(reservation.location_base, repair ? 7u : 8u);
+    EXPECT_EQ(reservation.location_base,
+              frontier == repair_frontiers ? 7u : 8u);
     EXPECT_EQ(reservation.location_count, 4u);
     EXPECT_EQ(assignments.assignment_count, 1u);
   }
+  // The source is restricted, but the assembled four-unit result can use
+  // the whole bank. Prefer 12 if the result can still leave the requested
+  // low registers free. Otherwise base 8 remains legal.
+  operands[0].addressable_unit_count = 14;
+  repair_context.scalar_packing = {};
+  repair_context.packed_prefix = {0, 14};
+  for (uint16_t demand : {0, 10, 12, 13}) {
+    SCOPED_TRACE(demand);
+    repair_context.prefix_units = demand;
+    loom_low_allocation_assignment_t reservation;
+    IREE_ASSERT_OK(loom_low_allocation_concat_reservation_find(
+        &repair_context, &intervals[0], &relations[0], &intervals[2],
+        &result_ranges[2], &reservation_sources,
+        /*source_has_unique_affinity_path=*/false, &reservation));
+    EXPECT_EQ(reservation.value_id, value_ids[2]);
+    EXPECT_EQ(reservation.location_base,
+              demand == 10 || demand == 12 ? 12u : 8u);
+  }
+  operands[0].addressable_unit_count = 16;
   high_water[0] = 6;
 
   // Both two-unit sources fit at 2 and 4 before the future reservation starts.
@@ -410,14 +431,19 @@ TEST(LowAllocationConcatReservationTest, ChoosesOnlyLegalAssemblies) {
                   &fixed_constraints, &liveness, &unit_liveness, &arena));
           auto fixed_context = context;
           fixed_context.target_constraints = &fixed_constraints;
-          IREE_ASSERT_OK(loom_low_allocation_concat_reservation_find(
-              &fixed_context, &intervals[0], &relations[0], &intervals[2],
-              &result_ranges[2], &reservation_sources,
-              /*source_has_unique_affinity_path=*/false, &reservation));
-          EXPECT_EQ(reservation.value_id, value_ids[2]);
-          EXPECT_EQ(reservation.location_base, fixed_base);
-          EXPECT_EQ(reservation.location_count, 4u);
-          EXPECT_EQ(assignments.assignment_count, 1u);
+          for (uint16_t prefix_units : {0, 10}) {
+            SCOPED_TRACE(prefix_units);
+            fixed_context.packed_prefix = {0, 12};
+            fixed_context.prefix_units = prefix_units;
+            IREE_ASSERT_OK(loom_low_allocation_concat_reservation_find(
+                &fixed_context, &intervals[0], &relations[0], &intervals[2],
+                &result_ranges[2], &reservation_sources,
+                /*source_has_unique_affinity_path=*/false, &reservation));
+            EXPECT_EQ(reservation.value_id, value_ids[2]);
+            EXPECT_EQ(reservation.location_base, fixed_base);
+            EXPECT_EQ(reservation.location_count, 4u);
+            EXPECT_EQ(assignments.assignment_count, 1u);
+          }
         }
       }
     }

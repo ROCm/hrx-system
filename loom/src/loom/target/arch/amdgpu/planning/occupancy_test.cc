@@ -153,6 +153,27 @@ TEST_F(AmdgpuOccupancyTargetResourcesTest,
   }
 }
 
+TEST_F(AmdgpuOccupancyTargetResourcesTest, RegisterCliffCanCostAWholeGroup) {
+  for (const auto* name : {"gfx1100", "gfx1151"}) {
+    SCOPED_TRACE(name);
+    const auto processor = iree_make_cstring_view(name);
+    // Four SIMDs have 24 wave slots at tier 6 and 20 at tier 5.
+    // Only the smaller launch loses a whole group across this cliff.
+    for (uint32_t waves : {8u, 18u}) {
+      const uint32_t threads = waves * 32;
+      const auto view = PlanningView(processor, 32, threads, 0);
+      EXPECT_EQ(view.required_tier, waves == 8 ? 2u : 5u);
+      for (uint32_t registers : {240u, 241u}) {
+        const auto resources = Build(processor, 32, 0, registers, threads, 0);
+        const uint32_t tier = resources.resident_waves_per_simd;
+        EXPECT_EQ(tier, registers == 240 ? 6u : 5u);
+        EXPECT_EQ(loom_target_residency_view_proves_single_unit(view, tier),
+                  waves == 18);
+      }
+    }
+  }
+}
+
 TEST_F(AmdgpuOccupancyTargetResourcesTest, UnknownLaunchDoesNotInventCeiling) {
   const auto view = PlanningView(IREE_SV("gfx1100"), 32, 0, 65024);
   ASSERT_NE(view.model, nullptr);

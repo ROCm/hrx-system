@@ -226,6 +226,34 @@ TEST_F(ResidencyTest, ViewRetainsIndivisibleLaunchRequirement) {
   EXPECT_TRUE(loom_target_residency_view_meets_required_tier(unconstrained, 0));
 }
 
+TEST_F(ResidencyTest, RoundedRequirementProvesOnlyCertainSingleUnitTiers) {
+  loom_target_residency_model_t model = {.best_tier = UINT32_MAX};
+  auto single = [&](uint32_t required, uint32_t tier) {
+    return loom_target_residency_view_proves_single_unit(
+        loom_target_residency_view_with_bounds(&model, UINT32_MAX, required),
+        tier);
+  };
+  EXPECT_FALSE(single(0, 4));
+  EXPECT_FALSE(single(1, 1));
+  EXPECT_FALSE(single(5, 4));
+  EXPECT_TRUE(single(5, 5));
+  EXPECT_TRUE(single(5, 8));
+  // With four partitions, 18 and 20 slots both round to 5. At tier 9
+  // two 18-slot units fit, but two 20-slot units do not.
+  EXPECT_FALSE(single(5, 9));
+  EXPECT_TRUE(single(UINT32_MAX, UINT32_MAX));
+  for (uint32_t partitions : {1u, 2u, 4u, 8u}) {
+    for (uint32_t slots = 1; slots <= 64; ++slots) {
+      const uint32_t required = (slots + partitions - 1) / partitions;
+      for (uint32_t tier = 1; tier <= 16; ++tier) {
+        if (single(required, tier)) {
+          EXPECT_EQ(tier * partitions / slots, 1u);
+        }
+      }
+    }
+  }
+}
+
 TEST_F(ResidencyTest, WholeModelTierUsesDirectAndDerivedResources) {
   const auto view = loom_target_residency_view(&kModel, 3);
   const uint32_t direct_units[] = {4, 5};

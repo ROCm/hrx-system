@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "iree/base/internal/math.h"
+#include "loom/codegen/low/allocation/active_capacity.h"
 #include "loom/codegen/low/allocation/concat_affinity.h"
 #include "loom/codegen/low/allocation/content_identity.h"
 #include "loom/codegen/low/allocation/copy_decision.h"
@@ -20,6 +22,7 @@
 #include "loom/codegen/low/allocation/packet_move.h"
 #include "loom/codegen/low/allocation/physical_domains.h"
 #include "loom/codegen/low/allocation/placement.h"
+#include "loom/codegen/low/allocation/search.h"
 #include "loom/codegen/low/allocation/spill_plan.h"
 #include "loom/codegen/low/allocation/storage_lease.h"
 #include "loom/codegen/low/allocation/target_constraints.h"
@@ -192,6 +195,80 @@ loom_low_allocation_make_interval_assignment_context(
   };
 }
 
+// Both a provisional spill and an exhausted mandatory operand may be
+// repaired by changing locations on the same schedule.
+static bool loom_low_allocation_needs_repair(
+    const loom_low_allocation_build_state_t* state) {
+  return (state->target_constraints.error_count == 0 &&
+          state->interval_assignment.spill_count != 0) ||
+         loom_low_allocation_failure_is_present(
+             &state->target_constraints.failure);
+}
+
+// A failed placement has no traffic score. Otherwise a comparison must
+// improve on the incumbent even at the trial's lowest possible cost.
+static bool loom_low_allocation_can_improve_traffic(
+    const loom_low_allocation_build_state_t* state, uint64_t minimum_bytes) {
+  return (state->target_constraints.error_count == 0 &&
+          state->interval_assignment.spill_traffic_bytes > minimum_bytes) ||
+         loom_low_allocation_failure_is_present(
+             &state->target_constraints.failure);
+}
+
+// Reuse the ordinary capacity query throughout the retry without changing
+// the caller's budgets or the constraints on any other class.
+static iree_status_t loom_low_allocation_prepare_prefix_packing(
+    const loom_low_allocation_build_state_t* state,
+    const uint32_t* retained_extents,
+    loom_low_allocation_target_constraints_t* constraints,
+    iree_arena_allocator_t* arena, uint16_t* out_prefix_units,
+    loom_low_allocation_prefix_budget_t* out_budget) {
+  const loom_low_allocation_spill_analysis_t* analysis = &state->spill_analysis;
+  const uint16_t reg_class_id =
+      analysis->exhausted_prefix.descriptor_reg_class_id;
+  IREE_RETURN_IF_ERROR(loom_low_allocation_active_capacity_prefix_units(
+      &state->interval_plan.active_capacity, &state->liveness,
+      &state->unit_liveness, &state->placement, reg_class_id,
+      analysis->exhausted_prefix.unit_count, arena, out_prefix_units));
+
+  // The pressured bank is independent, so at most one budget matches.
+  const uint32_t physical_units =
+      state->target.descriptor_set->reg_classes[reg_class_id].allocatable_count;
+  uint32_t max_units = physical_units ? physical_units : UINT32_MAX;
+  const iree_host_size_t budget_count = constraints->budget_count;
+  iree_host_size_t index = budget_count;
+  for (iree_host_size_t i = 0; i < budget_count; ++i) {
+    if (constraints->budgets[i].descriptor_reg_class_id == reg_class_id) {
+      index = i;
+      max_units = iree_min(max_units, constraints->budgets[i].max_units);
+      break;
+    }
+  }
+  *out_budget = loom_low_allocation_search_prefix_budget(
+      state->options->residency, reg_class_id, max_units, retained_extents,
+      state->interval_assignment.prefix_memory_spill_units,
+      analysis->prefix_class_peak_live_units,
+      iree_math_saturating_add_u32(analysis->first_fit_extent,
+                                   *out_prefix_units));
+  if (out_budget->max_units >= max_units) {
+    return iree_ok_status();
+  }
+
+  const iree_host_size_t new_count = budget_count + (index == budget_count);
+  loom_low_allocation_resolved_budget_t* budgets = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, new_count, sizeof(*budgets), (void**)&budgets));
+  if (budget_count) {
+    memcpy(budgets, constraints->budgets, budget_count * sizeof(*budgets));
+  }
+  budgets[index] = (loom_low_allocation_resolved_budget_t){
+      .descriptor_reg_class_id = reg_class_id,
+      .max_units = out_budget->max_units};
+  constraints->budgets = budgets;
+  constraints->budget_count = new_count;
+  return iree_ok_status();
+}
+
 // Compares the retained coloring with one isolated alternative assignment. A
 // winning alternative retains its owned arrays and recycles the prior state.
 static iree_status_t loom_low_allocation_try_alternative_assignment(
@@ -204,11 +281,28 @@ static iree_status_t loom_low_allocation_try_alternative_assignment(
     const loom_low_allocation_numbering_analysis_t* baseline_numbering,
     const iree_arena_checkpoint_t* assignment_checkpoint,
     iree_arena_allocator_t* decision_arena) {
-  iree_arena_allocator_t scratch_arena;
-  iree_arena_initialize(state->arena->block_pool, &scratch_arena);
-
+  const bool pack_prefix =
+      search_strategy == LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PREFIX_PACKING;
   loom_low_allocation_target_constraints_t scratch_target_constraints =
       state->target_constraints;
+  const uint32_t* retained_extents =
+      state->target_constraints.error_count == 0
+          ? state->target_constraints.max_assigned_location_end_by_reg_class
+          : NULL;
+  uint16_t prefix_units = 0;
+  loom_low_allocation_prefix_budget_t prefix_budget = {0};
+  if (pack_prefix) {
+    IREE_RETURN_IF_ERROR(loom_low_allocation_prepare_prefix_packing(
+        state, retained_extents, &scratch_target_constraints, decision_arena,
+        &prefix_units, &prefix_budget));
+    if (prefix_budget.max_units <=
+        state->spill_analysis.exhausted_prefix.unit_count) {
+      return iree_ok_status();
+    }
+  }
+
+  iree_arena_allocator_t scratch_arena;
+  iree_arena_initialize(state->arena->block_pool, &scratch_arena);
   scratch_target_constraints.emitter = (iree_diagnostic_emitter_t){0};
   scratch_target_constraints.error_count = 0;
   scratch_target_constraints.failure = (loom_low_allocation_failure_t){0};
@@ -262,6 +356,14 @@ static iree_status_t loom_low_allocation_try_alternative_assignment(
                 ? &state->interval_assignment.spill_traffic_bytes
                 : NULL);
     scratch_context.residency = residency;
+    // Moving flexible values out of a narrow address range is useful only
+    // if the entire coloring succeeds. Stop at the first provisional spill,
+    // including a reconstructible producer whose predicted traffic is zero.
+    const uint64_t no_spills = 0;
+    if (pack_prefix) {
+      scratch_context.spill_traffic_exclusive_limit = &no_spills;
+      scratch_context.prefix_units = prefix_units;
+    }
     status = loom_low_allocation_interval_assignment_build(
         &scratch_context, decision_arena, &scratch_result);
   }
@@ -313,6 +415,13 @@ static iree_status_t loom_low_allocation_try_alternative_assignment(
                     (state->target_constraints.error_count == 0 &&
                      scratch_result.spill_traffic_bytes <
                          state->interval_assignment.spill_traffic_bytes));
+    }
+    if (use_repair && pack_prefix) {
+      use_repair = loom_low_allocation_search_prefix_preserves_residency(
+          residency,
+          state->spill_analysis.exhausted_prefix.descriptor_reg_class_id,
+          prefix_budget, retained_extents,
+          scratch_target_constraints.max_assigned_location_end_by_reg_class);
     }
     if (use_repair) {
       iree_arena_checkpoint_restore(assignment_checkpoint);
@@ -977,23 +1086,12 @@ static iree_status_t loom_low_allocate_function_impl(
     status = loom_low_allocation_interval_assignment_build(
         &interval_assignment_context, &decision_arena,
         &state.interval_assignment);
-  }
-  // A complete pressure-efficient coloring must improve predicted spill
-  // traffic before replacing first-fit. The comparison attempt stops as soon
-  // as it reaches the retained coloring's traffic.
-  if (retained_location_table == NULL && iree_status_is_ok(status) &&
-      !state.options->has_allocation_repair &&
-      ((state.target_constraints.error_count == 0 &&
-        state.interval_assignment.spill_count != 0) ||
-       loom_low_allocation_failure_is_present(
-           &state.target_constraints.failure))) {
-    status = loom_low_allocation_try_alternative_assignment(
-        &state, model, value_domain,
-        LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PRESSURE_EFFICIENCY,
-        state.options->residency,
-        /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
-        /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
-        &decision_arena);
+    if (iree_status_is_ok(status) &&
+        state.spill_analysis.exhausted_prefix.unit_count) {
+      state.spill_analysis.first_fit_extent =
+          state.target_constraints.max_assigned_location_end_by_reg_class
+              [state.spill_analysis.exhausted_prefix.descriptor_reg_class_id];
+    }
   }
   // Physical numbering can permute independent ranges but cannot separate
   // overlap-connected aggregates. Recolor a successful first-fit assignment
@@ -1051,10 +1149,7 @@ static iree_status_t loom_low_allocate_function_impl(
   // alternative packing has also been considered.
   if (retained_location_table == NULL && iree_status_is_ok(status) &&
       state.interval_plan.order.has_packable_aggregates &&
-      ((state.target_constraints.error_count == 0 &&
-        state.interval_assignment.spill_count != 0) ||
-       loom_low_allocation_failure_is_present(
-           &state.target_constraints.failure))) {
+      loom_low_allocation_needs_repair(&state)) {
     status = loom_low_allocation_try_alternative_assignment(
         &state, model, value_domain,
         LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR,
@@ -1070,18 +1165,47 @@ static iree_status_t loom_low_allocate_function_impl(
   // Both attempts reuse the same analyses and enforce the same hard capacity;
   // the second may replace the first only by reducing reconstruction-aware
   // spill traffic. A zero-traffic incumbent has nothing left to improve.
-  if (retained_location_table == NULL && iree_status_is_ok(status) &&
-      !state.options->has_allocation_repair &&
-      state.interval_plan.order.has_packable_aggregates &&
-      !loom_target_residency_model_is_empty(state.options->residency.model) &&
-      ((state.target_constraints.error_count == 0 &&
-        state.interval_assignment.spill_traffic_bytes != 0) ||
-       loom_low_allocation_failure_is_present(
-           &state.target_constraints.failure))) {
+  const bool initial_assignment =
+      retained_location_table == NULL && !state.options->has_allocation_repair;
+  const bool compare_placements =
+      initial_assignment && iree_status_is_ok(status) &&
+      loom_low_allocation_can_improve_traffic(&state, 0);
+  if (compare_placements && state.interval_plan.order.has_packable_aggregates &&
+      !loom_target_residency_model_is_empty(state.options->residency.model)) {
     status = loom_low_allocation_try_alternative_assignment(
         &state, model, value_domain,
         LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR,
         /*residency=*/(loom_target_residency_view_t){0},
+        /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
+        /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
+        &decision_arena);
+  }
+  // When every first-fit miss exhausted the same address range, try moving
+  // flexible intervals. Reconstructing victims in that class can shrink its
+  // footprint. Victims in other classes cannot free those low registers.
+  if (compare_placements && iree_status_is_ok(status) &&
+      state.spill_analysis.exhausted_prefix.unit_count != 0 &&
+      loom_low_allocation_needs_repair(&state) &&
+      (state.target_constraints.error_count != 0 ||
+       !state.interval_assignment.prefix_spills_reconstructible)) {
+    status = loom_low_allocation_try_alternative_assignment(
+        &state, model, value_domain,
+        LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PREFIX_PACKING,
+        state.options->residency,
+        /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
+        /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
+        &decision_arena);
+  }
+  // Placement trials can avoid spilling altogether. Victim ranking first
+  // differs at an irreversible spill. Compare it last and only while that
+  // decision's minimum cost could beat the retained assignment.
+  if (initial_assignment && iree_status_is_ok(status) &&
+      loom_low_allocation_can_improve_traffic(
+          &state, state.spill_analysis.minimum_pressure_traffic_bytes)) {
+    status = loom_low_allocation_try_alternative_assignment(
+        &state, model, value_domain,
+        LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PRESSURE_EFFICIENCY,
+        state.options->residency,
         /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
         /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
         &decision_arena);

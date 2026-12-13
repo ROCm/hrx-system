@@ -28,6 +28,16 @@ typedef struct loom_low_allocation_scalar_packing_t {
   const uint32_t* frontiers_by_reg_class;
 } loom_low_allocation_scalar_packing_t;
 
+// A trial can repack one register class while leaving other classes alone.
+// A zero frontier keeps the ordinary scalar and aggregate placement order.
+static inline uint32_t loom_low_allocation_scalar_packing_frontier(
+    const loom_low_allocation_scalar_packing_t* packing,
+    uint16_t reg_class_id) {
+  return packing->frontiers_by_reg_class
+             ? packing->frontiers_by_reg_class[reg_class_id]
+             : 0;
+}
+
 // Plans scalar placement preferences before coloring. Scalars overlapping
 // aggregates pack down from the class's pressure frontier, leaving aligned
 // low spans available to aggregates. Physical-ID classes use their generated

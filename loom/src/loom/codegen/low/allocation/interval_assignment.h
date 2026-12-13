@@ -51,6 +51,8 @@ typedef enum loom_low_allocation_search_strategy_e {
   // stops without a planning error when any location is unavailable under the
   // current liveness and target constraints.
   LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_RETAINED_LOCATIONS = 3,
+  // Leaves room for intervals confined to one physical register prefix.
+  LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PREFIX_PACKING = 4,
 } loom_low_allocation_search_strategy_t;
 
 // Pressure-only facts shared by every assignment attempt. Its arena is separate
@@ -62,6 +64,15 @@ typedef struct loom_low_allocation_spill_analysis_t {
   uint8_t* rematerialization_flags;
   // Predictions for values considered as spill victims in this snapshot.
   loom_low_allocation_spill_traffic_table_t traffic;
+  // Nonempty only if all first-fit misses exhausted the same operand prefix.
+  loom_low_allocation_register_prefix_t exhausted_prefix;
+  // Maximum assigned end for that class in the first-fit coloring.
+  uint32_t first_fit_extent;
+  // Liveness pressure in the class that exhausted its addressable prefix.
+  uint32_t prefix_class_peak_live_units;
+  // Traffic a pressure-efficient ranking must pay before it can diverge
+  // from first fit. UINT64_MAX if the two rankings always agree.
+  uint64_t minimum_pressure_traffic_bytes;
 } loom_low_allocation_spill_analysis_t;
 
 // Inputs shared by all register assignment strategies for one schedule.
@@ -152,6 +163,8 @@ typedef struct loom_low_allocation_interval_assignment_context_t {
   iree_bitmap_t fragmentation_repair_reg_classes;
   // Concrete-location ordering for this whole-function assignment attempt.
   loom_low_allocation_search_strategy_t search_strategy;
+  // Units preferentially left available during prefix packing.
+  uint16_t prefix_units;
 } loom_low_allocation_interval_assignment_context_t;
 
 typedef struct loom_low_allocation_interval_assignment_result_t {
@@ -183,6 +196,11 @@ typedef struct loom_low_allocation_interval_assignment_result_t {
   iree_host_size_t remark_count;
   // Number of assignments whose location kind is SPILL_SLOT.
   iree_host_size_t spill_count;
+  // Width of the largest victim with predicted memory traffic in the class
+  // that exhausted its operand prefix. Zero if there is no such victim.
+  uint32_t prefix_memory_spill_units;
+  // The prefix class has victims and all can be reconstructed without memory.
+  bool prefix_spills_reconstructible;
   // True when assignment stopped after reaching the comparison-only spill
   // traffic limit. All assignment state is partial and must be discarded.
   bool reached_spill_traffic_limit;

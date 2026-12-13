@@ -147,8 +147,8 @@ typedef struct loom_target_residency_view_t {
   const loom_target_residency_model_t* model;
   // Highest attainable tier, at most model->best_tier. Zero is a real limit.
   uint32_t tier_limit;
-  // Minimum tier required by one indivisible launch unit, or zero when the
-  // launch shape is unknown or imposes no requirement.
+  // Slots per partition consumed by one indivisible launch unit, rounded up.
+  // Zero means the shape is unknown or imposes no launch requirement.
   uint32_t required_tier;
 } loom_target_residency_view_t;
 
@@ -176,6 +176,16 @@ static inline loom_target_residency_view_t loom_target_residency_view(
 static inline bool loom_target_residency_view_meets_required_tier(
     loom_target_residency_view_t view, uint32_t tier) {
   return view.required_tier == 0 || tier >= view.required_tier;
+}
+
+// Returns true if the rounded requirement proves that |tier| admits just
+// one complete launch unit. For a requirement of R, each unit consumes more
+// than R-1 slots per partition on average. Beyond 2*(R-1) another unit may
+// fit. An unknown requirement never proves this bound.
+static inline bool loom_target_residency_view_proves_single_unit(
+    loom_target_residency_view_t view, uint32_t tier) {
+  return view.required_tier != 0 && tier >= view.required_tier &&
+         tier <= UINT64_C(2) * (view.required_tier - 1);
 }
 
 // Flags describing one cliff-chain evaluation.
