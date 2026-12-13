@@ -179,6 +179,7 @@ loom_test(
     benchmark_smoke = False,
     execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
     workloads = {
+        "four_writers": {"config": {"inner_column": "0"}},
         "single": {"config": {"records": "1"}},
         "streamed": {},
     },
