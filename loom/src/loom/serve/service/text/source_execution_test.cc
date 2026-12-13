@@ -1114,6 +1114,17 @@ TEST_F(SourceTextServiceTest, PoolReservationLimitBoundsLogicalAddressability) {
   EXPECT_EQ(usage.block_size, 4u);
   EXPECT_EQ(usage.capacity, 5632u);
   EXPECT_EQ(usage.available, usage.capacity);
+
+  // An explicit pool one page larger must exceed the same reservation limit.
+  IREE_ASSERT_OK(loom_serve_text_model_free(model_));
+  model_ = nullptr;
+  options.cache_limit_bytes = 0;
+  options.pool_capacity = usage.capacity + usage.block_size;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_serve_text_model_allocate(device_, storage_owner_, &options,
+                                     host_allocator_, &model_));
+  EXPECT_EQ(model_, nullptr);
 }
 
 TEST_F(SourceTextServiceTest, PoolReservationLimitMustFitOneContext) {
