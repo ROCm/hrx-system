@@ -44,6 +44,30 @@ class TextWarmupTest : public SourceTextServiceTest {
   }
 };
 
+TEST_F(TextWarmupTest, ColdReadFailureReachesRequest) {
+  StartManaged();
+  ASSERT_EQ(Read(Send(Declaration("fixture-text", directory_), "",
+                      "/v1/models/register"))
+                .find("HTTP/1.1 202"),
+            0u);
+  WaitModelState("fixture-text", R"("registration":"ready")");
+  // Registration indexed the checkpoint. The first request must read it.
+  std::filesystem::resize_file(weights_, 0);
+  const auto response = Read(Send(Request(Message("user", "ab"))));
+  EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u) << response;
+  EXPECT_NE(response.find("OUT_OF_RANGE"), std::string::npos) << response;
+  const auto failed =
+      WaitModelState("fixture-text", R"("registration":"failed")");
+  EXPECT_NE(
+      failed.find(R"("code":)" + std::to_string(IREE_STATUS_OUT_OF_RANGE)),
+      std::string::npos)
+      << failed;
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  EXPECT_NE(failed.find("file_length=0"), std::string::npos) << failed;
+#endif
+  EXPECT_FALSE(http_.failed());
+}
+
 TEST_F(TextWarmupTest, FailedWarmupStillReleasesTheRetiredModel) {
   ASSERT_NO_FATAL_FAILURE(StartFailedWarmup());
   loom_serve_text_warmup_await(model_->warmup);

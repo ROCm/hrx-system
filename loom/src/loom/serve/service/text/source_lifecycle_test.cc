@@ -230,8 +230,17 @@ TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {
   EXPECT_EQ(failures, 1u);
   EXPECT_EQ(interface_.telemetry.counters->failed, 3u);
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
-  EXPECT_EQ(Read(active, true).find("data: [DONE]"), std::string::npos);
-  EXPECT_TRUE(Read(queued, true).empty());
+  const auto stream = Read(active);
+  EXPECT_EQ(stream.find("HTTP/1.1 200 "), 0u) << stream;
+  EXPECT_NE(stream.find("data: {\"error\":"), std::string::npos) << stream;
+  EXPECT_EQ(stream.find("data: [DONE]"), std::string::npos);
+  const auto response = Read(queued);
+  EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u) << response;
+  for (const auto* body : {&stream, &response}) {
+    EXPECT_NE(body->find("loom_model_error"), std::string::npos);
+    EXPECT_NE(body->find("INVALID_ARGUMENT"), std::string::npos);
+    EXPECT_EQ(body->find("source boundary failed"), std::string::npos);
+  }
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control));
   loom_serve_text_service_free(service_, IREE_STATUS_OK);
   service_ = nullptr;

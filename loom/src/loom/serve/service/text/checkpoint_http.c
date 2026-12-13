@@ -51,7 +51,12 @@ static void loom_serve_text_checkpoint_http_abort(
     const iree_status_t status, loom_serve_text_telemetry_t* telemetry,
     const loom_serve_text_receipt_t* receipt) {
   loom_serve_text_telemetry_end(telemetry, *receipt, outcome, 0, status);
-  loom_serve_http_claim_abort(self);
+  if (outcome == LOOM_SERVICE_TELEMETRY_FAILED) {
+    loom_serve_text_http_unavailable(telemetry, *receipt, self,
+                                     iree_status_code(status));
+  } else {
+    loom_serve_http_claim_abort(self);
+  }
 }
 
 static void loom_serve_text_checkpoint_http_end(
@@ -90,8 +95,10 @@ static void loom_serve_text_checkpoint_http_end(
       (int)request->name.size, request->name.data, result->position,
       release ? "false" : "true", result->host_bytes);
   if (!iree_status_is_ok(status)) {
-    loom_serve_text_checkpoint_http_abort(self, LOOM_SERVICE_TELEMETRY_FAILED,
-                                          status, telemetry, receipt);
+    // Failure to encode this reply leaves the model available.
+    loom_serve_text_telemetry_end(telemetry, *receipt,
+                                  LOOM_SERVICE_TELEMETRY_FAILED, 0, status);
+    loom_serve_http_claim_abort(self);
     iree_status_free(status);
     return;
   }

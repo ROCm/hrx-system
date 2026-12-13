@@ -88,7 +88,6 @@ static void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
                                             ? LOOM_SERVICE_TELEMETRY_FAILED
                                             : LOOM_SERVICE_TELEMETRY_CANCELLED);
   const loom_serve_text_consumer_t consumer = session->request.consumer;
-  const iree_status_code_t code = failure_code ? failure_code : request_code;
   loom_serve_text_chat_completion_deinitialize(&session->completion);
   if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
     // A partially committed append cannot be retried under its old identity.
@@ -96,8 +95,11 @@ static void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
                                           &session->lifetime);
   }
   loom_serve_text_request_release(service, session);
-  consumer.vtable->end(consumer.self, false,
-                       code ? code : IREE_STATUS_CANCELLED);
+  consumer.vtable->end(
+      consumer.self, false,
+      failure_code ? service->telemetry.failure
+                   : iree_status_from_code(
+                         request_code ? request_code : IREE_STATUS_CANCELLED));
 }
 
 static void loom_serve_text_request_finish(loom_serve_text_service_t* service,
@@ -109,7 +111,7 @@ static void loom_serve_text_request_finish(loom_serve_text_service_t* service,
   const loom_serve_text_consumer_t consumer = session->request.consumer;
   const iree_status_code_t code = session->request.diagnostic.code;
   loom_serve_text_request_release(service, session);
-  consumer.vtable->end(consumer.self, true, code);
+  consumer.vtable->end(consumer.self, true, iree_status_from_code(code));
 }
 
 // The admission owner resolves information the checkpoint handler cannot know:

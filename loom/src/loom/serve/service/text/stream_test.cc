@@ -47,7 +47,7 @@ class TextStreamTest : public ::testing::Test {
 
   void TearDown() override {
     if (consumer_.self) {
-      consumer_.vtable->end(consumer_.self, false, IREE_STATUS_CANCELLED);
+      End(false, IREE_STATUS_CANCELLED);
     }
     if (stream_) {
       loom_serve_text_stream_close(stream_);
@@ -78,7 +78,8 @@ class TextStreamTest : public ::testing::Test {
   }
 
   void End(bool complete, iree_status_code_t code) {
-    consumer_.vtable->end(consumer_.self, complete, code);
+    consumer_.vtable->end(consumer_.self, complete,
+                          iree_status_from_code(code));
     consumer_ = {};
   }
 
@@ -188,6 +189,19 @@ TEST_F(TextStreamTest, FailureDiscardsStageAndPublishesOwnedDiagnostic) {
   auto status = loom_serve_text_stream_status(stream_);
   EXPECT_EQ(String(iree_status_message(status)), "invalid later call");
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
+}
+
+TEST_F(TextStreamTest, ModelFailureOutlivesItsOwner) {
+  auto failure = iree_make_status(IREE_STATUS_UNAVAILABLE, "checkpoint read");
+  consumer_.vtable->end(consumer_.self, false, failure);
+  consumer_ = {};
+  iree_status_free(failure);
+  ASSERT_TRUE(loom_serve_text_stream_is_complete(stream_));
+  auto status = loom_serve_text_stream_status(stream_);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  EXPECT_EQ(String(iree_status_message(status)), "checkpoint read");
+#endif
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE, status);
 }
 
 TEST_F(TextStreamTest, CancellationRetainsBorrowedBytesUntilCallerClose) {
