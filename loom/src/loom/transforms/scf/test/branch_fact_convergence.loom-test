@@ -636,6 +636,42 @@ func.def @distinct_edge_domain(%left: i32, %right: i32, %other: i1) -> (i32) {
 
 // ====
 
+// Specializing a placement interval to empty can leave a fact from an
+// earlier pass on the narrow binding. Refining it with the opposite bound
+// would alternate between incompatible assumptions on the unreachable edge.
+func.decl @use_binding(%binding: i32)
+
+func.def @empty_binding_interval(%ordinal: index) {
+  %binding = index.cast %ordinal : index to i32
+  %boundary = index.constant 12 : index
+  %after = index.cmp sge, %ordinal, %boundary : index
+  %before = index.cmp slt, %ordinal, %boundary : index
+  %selected = scalar.andi %after, %before : i1
+  scf.if %selected {
+    %known = scalar.assume %binding [lt(%binding, 12)] : i32
+    func.call @use_binding(%known) : (i32)
+  }
+  func.return
+}
+
+// ----
+func.decl @use_binding(%binding: i32)
+
+func.def @empty_binding_interval(%ordinal: index) {
+  %binding = index.cast %ordinal : index to i32
+  %boundary = index.constant 12 : index
+  %after = index.cmp sge, %ordinal, %boundary : index
+  %before = index.cmp slt, %ordinal, %boundary : index
+  %selected = scalar.andi %after, %before : i1
+  scf.if %selected {
+    %known = scalar.assume %binding [lt(%binding, 12)] : i32
+    func.call @use_binding(%known) : (i32)
+  }
+  func.return
+}
+
+// ====
+
 // Default edges retain only exclusions not already carried by the selector.
 func.decl @observe(%value: index) -> (index)
 
