@@ -380,3 +380,121 @@ func.def @decompose_tail(%src: view<33xf32>, %fractions: view<33xf32>, %exponent
   view.store %14, %exponents[32] : i32, view<33xi32>
   func.return
 }
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The two infinities saturate to the largest finite E4M3 magnitude.
+// Other lanes, including signed NaNs, reach the native conversion unchanged.
+func.def target(@core) @saturate_e4m3(%value: vector<32xf32>) -> (vector<32xf8E4M3>) {
+  %result = vector.fptrunc %value : vector<32xf32> to vector<32xf8E4M3>
+  func.return %result : vector<32xf8E4M3>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @saturate_e4m3(%value: reg<aie4.x x2>) -> (reg<aie4.x>) asm {
+  %5 = mov.r.long -16777216
+  %6 = vbroadcast.32.y %5
+  %7 = vadd.32.y %value, %value
+  %8 = vbxor.y %7, %6
+  %9 = veqz.32.y %8
+  %10 = vband.y %value, %6
+  %11 = vsel.32.y %value, %10, %9
+  %12 = mov.s 0
+  %13 = mov.rnd 12
+  %14 = mov.fpconv 1
+  %result = vfptrunc.fp8.f32 %11, %12, %13, %14
+  return %result
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Excluding infinities alone permits the native conversion even for NaNs.
+func.def target(@core) @noninfinite_e4m3(%raw: bf16) -> (f8E4M3) {
+  %value = scalar.assume %raw [not_inf(%raw)] : bf16
+  %result = scalar.fptrunc %value : bf16 to f8E4M3
+  func.return %result : f8E4M3
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @noninfinite_e4m3(%value: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %6 = vbroadcast.16.y %value
+  %7 = mov.s 0
+  %8 = mov.rnd 12
+  %9 = mov.fpconv 1
+  %10 = vfptrunc.fp8.bf16 %6, %7, %8, %9
+  %result = vextract.8 %10, 0
+  return %result
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Keep one sticky bit below the E5M2 rounding bit before converting to F16.
+func.def target(@core) @round_e5m2(%value: vector<32xf32>) -> (vector<32xf8E5M2>) {
+  %result = vector.fptrunc %value : vector<32xf32> to vector<32xf8E5M2>
+  func.return %result : vector<32xf8E5M2>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @round_e5m2(%value: reg<aie4.x x2>) -> (reg<aie4.x>) asm {
+  %5 = mov.rnd 12
+  %6 = mov.r.long 1048575
+  %7 = vbroadcast.32.y %6
+  %8 = mov.r.long 524288
+  %9 = vbroadcast.32.y %8
+  %10 = vband.y %value, %7
+  %11 = veqz.32.y %10
+  %12 = vbxor.y %value, %10
+  %13 = vbor.y %12, %9
+  %14 = vsel.32.y %13, %12, %11
+  %15 = mov.fpconv 0
+  %16 = vfptrunc.f16 %14, %5, %15
+  %17 = mov.r.long -2048
+  %18 = vbroadcast.16.x %17
+  %19 = vadd.16.x %16, %16
+  %20 = vlt.u16.x %18, %19
+  %21 = vband.x %16, %18
+  %22 = mov.r.long 1792
+  %23 = vbroadcast.16.x %22
+  %24 = vbor.x %21, %23
+  %25 = vsel.16.x %16, %24, %20
+  %26 = mov.ups 0
+  %27 = mov.s 0
+  %28 = vups.2x.signed %25, %27, %26
+  %29 = mov.srs 0
+  %30 = mov.sat 0
+  %31 = mov.s 8
+  %result = vsrs.4x %28, %31, %5, %29, %30
+  return %result
+}
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,dce
+
+// Read a complete packet and a short tail before writing either result.
+func.def @pack_halfwords(%src: view<36xf16>, %dst: view<36xf8E5M2>) {
+  %values = vector.load %src[0] : view<36xf16> -> vector<36xf16>
+  %packed = vector.fptrunc<daz|ftz> %values : vector<36xf16> to vector<36xf8E5M2>
+  vector.store %packed, %dst[0] : vector<36xf8E5M2>, view<36xf8E5M2>
+  func.return
+}
+
+// ----
+func.def @pack_halfwords(%src: view<36xf16>, %dst: view<36xf8E5M2>) {
+  %values = vector.load %src[0] : view<36xf16> -> vector<36xf16>
+  %4 = vector.slice %values[0] : vector<36xf16> -> vector<32xf16>
+  %5 = vector.fptrunc<daz|ftz> %4 : vector<32xf16> to vector<32xf8E5M2>
+  %6 = vector.slice %values[32] : vector<36xf16> -> vector<4xf16>
+  %7 = vector.fptrunc<daz|ftz> %6 : vector<4xf16> to vector<4xf8E5M2>
+  %packed = vector.concat<0> %5, %7 : vector<32xf8E5M2>, vector<4xf8E5M2> -> vector<36xf8E5M2>
+  vector.store %packed, %dst[0] : vector<36xf8E5M2>, view<36xf8E5M2>
+  func.return
+}

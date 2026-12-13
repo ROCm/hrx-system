@@ -1209,12 +1209,11 @@ TEST_F(LowLowerRuleMatchTest, MatchesFloatingPowersInExponentRange) {
   }
 }
 
-TEST_F(LowLowerRuleMatchTest, SeparatesExactFiniteValuesFromNanExclusion) {
+TEST_F(LowLowerRuleMatchTest, SeparatesExactFiniteValuesFromClassExclusions) {
   loom_low_lower_guard_t guards[2] = {};
   guards[0].kind = LOOM_LOW_LOWER_GUARD_VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS;
   guards[0].diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
   guards[0].selector.value.other_value_ref_index = 1;
-  guards[1].kind = LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN;
   guards[1].diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
   const loom_low_lower_guard_ref_t guard_refs[] = {0, 1};
   loom_low_lower_guard_payload_t payload = {};
@@ -1260,19 +1259,21 @@ TEST_F(LowLowerRuleMatchTest, SeparatesExactFiniteValuesFromNanExclusion) {
     bool exact_finite_values;
     // The independent class predicate excludes NaNs.
     bool not_nan;
+    // The independent class predicate excludes both infinities.
+    bool not_inf;
   };
   const Case cases[] = {
-      {0.0, loom_value_facts_unknown(), false, false},
-      {0.0, widened(loom_value_facts_unknown()), true, false},
+      {0.0, loom_value_facts_unknown(), false, false, false},
+      {0.0, widened(loom_value_facts_unknown()), true, false, false},
       {1.0, widened(loom_value_facts_exact_float(LOOM_SCALAR_TYPE_BF16, 1.0)),
-       true, true},
+       true, true, true},
       {infinity,
        widened(loom_value_facts_exact_float(LOOM_SCALAR_TYPE_BF16, infinity)),
-       true, true},
-      {nan, widened(loom_value_facts_known_nan()), true, false},
+       true, true, false},
+      {nan, widened(loom_value_facts_known_nan()), true, false, true},
       {1.0009765625,
        loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 1.0009765625), false,
-       true},
+       true, true},
   };
   for (const Case& test_case : cases) {
     const loom_value_id_t input =
@@ -1293,15 +1294,20 @@ TEST_F(LowLowerRuleMatchTest, SeparatesExactFiniteValuesFromNanExclusion) {
               ? LOOM_LOW_LOWER_GUARD_VALUE_EXACT_FLOAT_TYPE
               : LOOM_LOW_LOWER_GUARD_VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS;
       guards[0].payload_ordinal = literal_type ? 1 : 0;
-      for (bool require_not_nan : {false, true}) {
-        rule.guard_count = require_not_nan ? 2 : 1;
+      const auto expect_match = [&](bool class_matches) {
         loom_low_lower_rule_selection_t selection = {};
         IREE_ASSERT_OK(loom_low_lower_rule_set_select_with_match_context(
             &match_context, &rule_set, source_op, &selection));
         EXPECT_EQ(selection.rule != nullptr,
-                  test_case.exact_finite_values &&
-                      (!require_not_nan || test_case.not_nan));
-      }
+                  test_case.exact_finite_values && class_matches);
+      };
+      rule.guard_count = 1;
+      expect_match(true);
+      rule.guard_count = 2;
+      guards[1].kind = LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN;
+      expect_match(test_case.not_nan);
+      guards[1].kind = LOOM_LOW_LOWER_GUARD_VALUE_NOT_INF;
+      expect_match(test_case.not_inf);
     }
     match_context.fact_table = nullptr;
     loom_low_lower_rule_selection_t selection = {};

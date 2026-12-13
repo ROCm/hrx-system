@@ -35,6 +35,7 @@ loom_corpus_test(
     ],
     profile_sources = {
         _PORTABLE_PROFILE.name: [
+            "numeric/conversion/float8_rounding.loom",
             "numeric/conversion/payload_bitcasts.loom",
             "numeric/float/classification.loom",
             "numeric/float/decomposition.loom",

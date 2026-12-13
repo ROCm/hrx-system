@@ -614,17 +614,20 @@ _OPERATIONS = (
         (Register("dst", "y"),),
         (Register("src0", "y"), Register("src1", "rs8"), Register("c", "rv8")),
     ),
-    Operation(
-        "vsrs.2x",
-        "VSRS_2x_mv_x_srs_y_srsSign1",
-        (Register("dst", "x"),),
-        (
-            Register("src", "y"),
-            Register("base", "s"),
-            Register("crRnd", "rnd"),
-            Register("crSRSMode", "srs"),
-            Register("crSat", "sat"),
-        ),
+    *(
+        Operation(
+            f"vsrs.{factor}x",
+            f"VSRS_{factor}x_mv_{dst}_srs_y_srsSign1",
+            (Register("dst", "x"),),
+            (
+                Register("src", "y"),
+                Register("base", "s"),
+                Register("crRnd", "rnd"),
+                Register("crSRSMode", "srs"),
+                Register("crSat", "sat"),
+            ),
+        )
+        for factor, dst in ((2, "x"), (4, "w"))
     ),
     *(
         operation
@@ -646,6 +649,24 @@ _OPERATIONS = (
                     Register("crFPConvSat", "fpconv"),
                 ),
             ),
+        )
+    ),
+    *(
+        Operation(
+            f"vfptrunc.fp8.{element}",
+            form,
+            (Register("dst", "x"),),
+            (
+                Register("src", "y"),
+                *((Register("i", "s"),) if element != "f16" else ()),
+                Register("crRnd", "rnd"),
+                Register("crFPConvSat", "fpconv"),
+            ),
+        )
+        for element, form in (
+            ("bf16", "VCONV_fp8_bf16"),
+            ("f16", "VCONV_fp8_fp16"),
+            ("f32", "VCONV_fp8_fp32_mv_w_srs_fp8_y"),
         )
     ),
     *(

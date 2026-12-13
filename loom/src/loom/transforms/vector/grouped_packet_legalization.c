@@ -433,6 +433,12 @@ static const loom_target_legalizer_rule_t kGroupedPacketLegalizerRules[] = {
      .legalize = loom_vector_legalize_lane_groups},
     {.root_kind = LOOM_OP_VECTOR_DOT4F8,
      .legalize = loom_vector_legalize_lane_groups},
+    {.root_kind = LOOM_OP_VECTOR_FPTRUNC,
+     .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+     .legalize = loom_vector_legalize_lane_groups},
+    {.root_kind = LOOM_OP_VECTOR_EXTF,
+     .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+     .legalize = loom_vector_legalize_lane_groups},
     // Each input lane contributes a fraction and a signed exponent. Both
     // follow the same packet boundaries even though their element types
     // differ. The reference legalizer widens narrow formats first.

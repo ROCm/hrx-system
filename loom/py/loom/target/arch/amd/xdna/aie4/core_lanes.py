@@ -237,15 +237,161 @@ def _casts(descriptor, element):
             )
 
 
-def _integer_to_float(descriptor, element, sign, first, last):
-    """Converts up to 32 integer lanes with one final F32 rounding."""
-    emits = [_control(descriptor, "ups", 0)]  # Widen to 32 bits.
+class _LaneProgram:
+    """Builds straight-line register instructions in dependency order."""
 
-    def literal(name, move, value):
+    def __init__(self, descriptor):
+        self.descriptor = descriptor
+        self.emits = []
+
+    def literal(self, name, move, value):
         result = ValueRef.temporary(name)
-        emits.append(constant(descriptor(move), result, value))
+        self.emits.append(constant(self.descriptor(move), result, value))
         return result
 
+    def op(self, name, instruction, *operands, copy=()):
+        result = ValueRef.temporary(name)
+        self.emits.append(
+            register_op(
+                self.descriptor(instruction), result, *operands, copy_operands=copy
+            )
+        )
+        return result
+
+    def splat(self, name, bits, width, bank):
+        (short,) = self.descriptor("mov.r").immediates
+        fits = short.signed_min <= bits <= short.unsigned_max
+        move = "mov.r" if fits else "mov.r.long"
+        word = self.literal(f"{name}_word", move, bits)
+        return self.op(name, f"vbroadcast.{width}.{bank}", word)
+
+
+def _encode_e4m3(program, source, result, element, bank, *, may_be_infinite):
+    # Saturating VCONV handles finite overflow, signed zeros, and signed
+    # NaNs, but maps infinity to NaN. Doubling the raw bits drops the sign.
+    # AND with the same shifted exponent mask clears the low exponent bit
+    # of infinity, yielding the largest signed power of two in that format.
+    op = program.op
+    if may_be_infinite:
+        width = 32 if element == "f32" else 16
+        precision = {"f32": 24, "f16": 11, "bf16": 8}[element]
+        mask = program.splat("exponent", -1 << precision, width, bank)
+        doubled = op("doubled", f"vadd.{width}.{bank}", source, source)
+        delta = op("delta", f"vbxor.{bank}", doubled, mask)
+        infinite = op("infinite", f"veqz.{width}.{bank}", delta)
+        power = op("power", f"vband.{bank}", source, mask)
+        source = op("capped", f"vsel.{width}.{bank}", source, power, infinite)
+    if bank == "x":
+        source = op("pair", "vmov.y.low", source)
+    args = [source]
+    if element != "f16":
+        args.append(program.literal("scale", "mov.s", 0))
+    rnd = program.literal("rnd", "mov.rnd", 12)
+    sat = program.literal("fpconv", "mov.fpconv", 1)
+    conv = program.descriptor(f"vfptrunc.fp8.{element}")
+    program.emits.append(register_op(conv, result, *args, rnd, sat))
+
+
+def _encode_e5m2(program, source, result, element, *, may_be_nan):
+    # E5M2 occupies the high byte of F16. Its rounding boundaries,
+    # including those of the subnormal binade, need at most three
+    # fraction bits. Preserve them and jam the 20 discarded F32 bits
+    # into the fourth. F16 then represents the tie and either side
+    # exactly throughout the E5M2 rounding range [2^-17, 61440].
+    op = program.op
+    rnd = program.literal("rnd", "mov.rnd", 12)
+    if element == "f32":
+        mask = program.splat("mask", 0x000FFFFF, 32, "y")
+        sticky = program.splat("sticky", 0x00080000, 32, "y")
+        tail = op("tail", "vband.y", source, mask)
+        exact = op("exact", "veqz.32.y", tail)
+        head = op("head", "vbxor.y", source, tail)
+        interior = op("interior", "vbor.y", head, sticky)
+        source = op("jammed", "vsel.32.y", interior, head, exact)
+    elif element == "bf16":
+        # BF16 already fits F16 exactly in that range.
+        source = op("wide", "vextf.bf16", source)
+    if element != "f16":
+        sat = program.literal("fpconv", "mov.fpconv", 0)
+        source = op("half", "vfptrunc.f16", source, rnd, sat)
+    if may_be_nan:
+        # Round NaNs to 0x7f or 0xff even for a one-bit payload.
+        infinity = program.splat("infinity", -0x0800, 16, "x")
+        doubled = op("doubled", "vadd.16.x", source, source)
+        nan = op("nan", "vlt.u16.x", infinity, doubled)
+        prefix = op("prefix", "vband.x", source, infinity)
+        payload = program.splat("payload", 0x0700, 16, "x")
+        canonical = op("canonical", "vbor.x", prefix, payload)
+        source = op("corrected", "vsel.16.x", source, canonical, nan)
+
+    # Signed extension shifts negative encodings by exactly 256 in the
+    # rounded byte domain, preserving parity at ties and negative zero.
+    ups = program.literal("ups", "mov.ups", 0)
+    zero = program.literal("zero", "mov.s", 0)
+    words = op("words", "vups.2x.signed", source, zero, ups)
+    srs = program.literal("srs", "mov.srs", 0)
+    sat = program.literal("sat", "mov.sat", 0)
+    shift = program.literal("shift", "mov.s", 8)
+    pack = program.descriptor("vsrs.4x")
+    program.emits.append(register_op(pack, result, words, shift, rnd, srs, sat))
+
+
+def _float8_narrowings(descriptor, element, dest):
+    # F32 lives in Y and short halfword inputs in X. VCONV also
+    # processes a full Y of halfwords in one instruction for E4M3.
+    e4m3 = dest == "f8E4M3"
+    shapes = [
+        (None, None, "y" if e4m3 or element == "f32" else "x"),
+        (1, 32, "y" if element == "f32" else "x"),
+    ]
+    if e4m3 and element != "f32":
+        shapes.append((33, 64, "y"))
+    fact = Guard.value_not_inf("input") if e4m3 else Guard.value_not_nan("input")
+    for first, last, bank in shapes:
+        is_scalar = first is None
+        types = tuple(
+            Guard.value_type(
+                name,
+                Scalar(t)
+                if is_scalar
+                else Vector(
+                    t, minimum_static_elements=first, maximum_static_elements=last
+                ),
+            )
+            for name, t in (("input", element), ("result", dest))
+        )
+        for proven in (True, False):
+            program = _LaneProgram(descriptor)
+            source = ValueRef.operand("input")
+            result = _RESULT
+            if is_scalar:
+                width = 32 if element == "f32" else 16
+                source = program.op("packed", f"vbroadcast.{width}.{bank}", source)
+                result = ValueRef.temporary("converted")
+            if e4m3:
+                _encode_e4m3(
+                    program, source, result, element, bank, may_be_infinite=not proven
+                )
+            else:
+                _encode_e5m2(program, source, result, element, may_be_nan=not proven)
+            conversion = program.emits[-1].descriptor
+            if is_scalar:
+                program.emits.append(
+                    extract_immediate(descriptor("vextract.8"), result, 0)
+                )
+            yield DescriptorRule(
+                source_op=scalar.scalar_fptrunc if is_scalar else vector.vector_fptrunc,
+                descriptor=conversion,
+                guards=(*types, fact) if proven else types,
+                emit=tuple(program.emits),
+            )
+
+
+def _integer_to_float(descriptor, element, sign, first, last):
+    """Converts up to 32 integer lanes with one final F32 rounding."""
+    program = _LaneProgram(descriptor)
+    emits, literal = program.emits, program.literal
+    emits.append(_control(descriptor, "ups", 0))  # Widen to 32 bits.
     shift = literal("shift", "mov.s", 0)
     integer = literal("integer_mode", "mov.rv8", _WORD_ADD_MODE)
     floating = literal("floating_mode", "mov.rv8", 0)
@@ -316,22 +462,11 @@ def _integer_to_float(descriptor, element, sign, first, last):
 
 def _frexp(descriptor, first, last):
     """Decomposes F32 without lane-wise leading zero counts or shifts."""
-    emits = []
+    program = _LaneProgram(descriptor)
+    emits, literal, op = program.emits, program.literal, program.op
     # F32 always occupies a Y pair. For up to 16 lanes keep the integer
     # temporaries in single X registers, as required by the exponent result.
     bank = "x" if last <= 16 else "y"
-
-    def literal(name, move, bits):
-        result = ValueRef.temporary(name)
-        emits.append(constant(descriptor(move), result, bits))
-        return result
-
-    def op(name, instruction, *operands, copy=()):
-        result = ValueRef.temporary(name)
-        emits.append(
-            register_op(descriptor(instruction), result, *operands, copy_operands=copy)
-        )
-        return result
 
     def prefix(name, source):
         if bank == "y":
@@ -341,11 +476,7 @@ def _frexp(descriptor, first, last):
         return result
 
     def splat(name, bits):
-        (short,) = descriptor("mov.r").immediates
-        fits = short.signed_min <= bits <= short.unsigned_max
-        move = "mov.r" if fits else "mov.r.long"
-        word = literal(f"{name}_word", move, bits)
-        return op(name, f"vbroadcast.32.{bank}", word)
+        return program.splat(name, bits, 32, bank)
 
     source = prefix("input_words", ValueRef.operand("input"))
     positive = splat("positive", 0x7FFFFFFF)
@@ -612,6 +743,9 @@ def lane_rules(descriptor, payloads):
         )
     for element in ("bf16", "f16"):
         yield from _casts(descriptor, element)
+    for element in ("bf16", "f16", "f32"):
+        for dest in ("f8E4M3", "f8E5M2"):
+            yield from _float8_narrowings(descriptor, element, dest)
     yield _frexp(descriptor, 1, 16)
     yield _frexp(descriptor, 17, 32)
     for sign in ("signed", "unsigned"):
