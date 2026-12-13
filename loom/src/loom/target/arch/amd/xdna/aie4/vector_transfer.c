@@ -48,17 +48,8 @@ static bool loom_aie4_has_cursor_shape(const loom_module_t* module,
       bits < 8) {
     return false;
   }
-  if (projected_lanes) {
-    // Wide lanes use the cursor for misaligned packets as well as the
-    // final word pair. Aligned packets retain their native transfers.
-    if (bits == 64) {
-      return projected_lanes <= 2 * LOOM_AIE4_X_BYTES / 8;
-    }
-    // Short residuals can otherwise exhaust the displacement registers.
-    return projected_lanes > LOOM_AIE4_DISPLACEMENT_REGISTER_COUNT &&
-           (uint64_t)projected_lanes * bits < LOOM_AIE4_MIN_TRANSFER_BYTES * 8;
-  }
-  const int64_t lanes = loom_type_dim_static_size_at(type, 0);
+  const int64_t lanes =
+      projected_lanes ? projected_lanes : loom_type_dim_static_size_at(type, 0);
   if (lanes <= 0 || lanes > 2 * LOOM_AIE4_X_BYTES * 8 / bits) {
     return false;
   }
@@ -231,12 +222,13 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
   const loom_low_source_memory_access_plan_t* access = plan.target_data;
   const uint32_t byte_count =
       access->element_byte_count * access->vector_lane_count;
-  // Packed records may explicitly reduce alignment below the element width.
-  const uint32_t word_bytes = iree_min(iree_min(access->element_byte_count, 4u),
-                                       access->minimum_alignment);
+  // Choose the largest scalar transfer that divides both the alignment and
+  // the extent. It can join several narrow lanes or split a packed field.
+  const uint32_t word_shift = iree_math_count_trailing_zeros_u32(
+      access->minimum_alignment | byte_count | 4u);
+  const uint32_t word_bytes = 1u << word_shift;
   const bool load = loom_vector_load_isa(op);
-  const loom_aie4_transfer_ops_t* words =
-      &kWordOps[iree_math_count_trailing_zeros_u32(word_bytes)];
+  const loom_aie4_transfer_ops_t* words = &kWordOps[word_shift];
   loom_builder_t* builder = loom_low_lower_context_builder(context);
   const loom_low_descriptor_set_t* set =
       loom_low_lower_context_descriptor_set(context);

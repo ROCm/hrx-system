@@ -139,6 +139,33 @@ check.scenario @choose_opposite_sign_values {
   check.return
 }
 
+// The middle 128 bytes begin on a word boundary in every buffer.
+// Add the following byte too, and leave both guards intact.
+func.def @offset_byte_sum(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<136xi8>
+  %b = buffer.view %right[%origin] : buffer -> view<136xi8>
+  %result = buffer.view %dest[%origin] : buffer -> view<136xi8>
+  %x = vector.load %a[4] : view<136xi8> -> vector<129xi8>
+  %y = vector.load %b[4] : view<136xi8> -> vector<129xi8>
+  %sum = vector.addi %x, %y : vector<129xi8>
+  vector.store %sum, %result[4] : vector<129xi8>, view<136xi8>
+  func.return
+}
+
+check.scenario @offset_byte_sum_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-120) step(1) : tensor<136xi8>
+    %rhs = check.generate.iota offset(-97) step(7) period(29) : tensor<136xi8>
+    %out = check.generate.fill value(73) : tensor<136xi8>
+    check.compare<@offset_byte_sum>(%lhs, %rhs, %out) : (tensor<136xi8>, tensor<136xi8>, tensor<136xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<136xi8>
+    }
+  }
+  check.return
+}
+
 // Observe all three operations on the same predicates across the 32-lane boundary.
 func.def @sign_mask_logic(%lhs: buffer, %rhs: buffer, %out: buffer) {
   %origin = index.constant 0 : offset

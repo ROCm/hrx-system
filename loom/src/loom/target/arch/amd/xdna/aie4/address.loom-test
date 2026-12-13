@@ -142,6 +142,40 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @move_halfwo
 
 aie4.target<core> @core
 
+// Each aligned word carries four byte lanes. The overlapping store
+// must observe the complete snapshot before overwriting either word.
+func.def target(@core) @shift_byte_header(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<12xi8>
+  %header = vector.load %bytes[0] : view<12xi8> -> vector<8xi8>
+  vector.store %header, %bytes[4] : vector<8xi8>, view<12xi8>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shift_byte_header(%aligned: reg<aie4.p>) asm {
+  %6 = copy %aligned : reg<aie4.p> -> reg<aie4.p>
+  %7, %8 = load.r.32.post %6, 4
+  %9 = vbroadcast.32.x %7
+  %10, %11 = load.r.32.post %8, 4
+  %12 = vpush.hi.32 %10, %9
+  %13 = mov.r 56
+  %header = vshift.x %12, %12, %13
+  %15 = mov.r.long 4
+  %16 = mov.r.p %aligned
+  %17 = add.p %16, %15
+  %18 = vextract.32 %header, 0
+  %19 = store.r.32.post %18, %17, 4
+  %20 = vextract.32 %header, 1
+  %21 = store.r.32.post %20, %19, 4
+  return
+}
+
+// ====
+
+aie4.target<core> @core
+
 // The first load advances its pointer. The store still needs the original
 // base to compute the address of the second element.
 func.def target(@core) @duplicate_head(%storage: buffer) {
