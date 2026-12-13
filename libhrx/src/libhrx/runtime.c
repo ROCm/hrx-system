@@ -65,6 +65,25 @@ static_assert((uint32_t)HRX_DEVICE_EVENT_SEVERITY_ERROR ==
 static_assert((uint32_t)HRX_DEVICE_EVENT_SEVERITY_FATAL ==
                   (uint32_t)IREE_HAL_DEVICE_EVENT_SEVERITY_FATAL,
               "device event severity mismatch");
+static_assert(HRX_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0 ==
+                  IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
+              "driver failure event ABI version mismatch");
+static_assert(sizeof(hrx_device_driver_failure_event_t) ==
+                  sizeof(iree_hal_device_driver_failure_event_t),
+              "driver failure event layout mismatch");
+static_assert(sizeof(iree_status_code_t) == sizeof(uint32_t) &&
+                  offsetof(hrx_device_driver_failure_event_t, status_code) ==
+                      offsetof(iree_hal_device_driver_failure_event_t,
+                               status_code),
+              "driver failure status layout mismatch");
+static_assert(offsetof(hrx_device_driver_failure_event_t,
+                       backend_result_code) ==
+                  offsetof(iree_hal_device_driver_failure_event_t,
+                           backend_result_code),
+              "driver failure result layout mismatch");
+static_assert(offsetof(hrx_device_driver_failure_event_t, message) ==
+                  offsetof(iree_hal_device_driver_failure_event_t, message),
+              "driver failure message layout mismatch");
 static_assert(HRX_DEVICE_PRINTF_EVENT_ABI_VERSION_0 ==
                   IREE_HAL_DEVICE_PRINTF_EVENT_ABI_VERSION_0,
               "printf event ABI version mismatch");

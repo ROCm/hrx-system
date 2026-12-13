@@ -1082,7 +1082,7 @@ class WindowsDiagnosticsTest(unittest.TestCase):
 
             started_at = dt.datetime(2026, 11, 12, 20, 30, tzinfo=dt.UTC)
             with mock.patch.object(subprocess, "run", side_effect=native_tool):
-                diagnostics.capture_gpu_device_loss(
+                diagnostics.capture_gpu_failure(
                     capture,
                     root,
                     "queue_status.terminal_status\n  Which is: 9\n",
@@ -1118,16 +1118,37 @@ class WindowsDiagnosticsTest(unittest.TestCase):
             self.assertIn("DEVPKEY_Device_DriverVersion", device_snapshot["argv"][-1])
             self.assertIn("LastBootUpTime", device_snapshot["argv"][-1])
 
-            unaffected = diagnostics.Capture(root, {})
-            with mock.patch.object(subprocess, "run") as run:
-                diagnostics.capture_gpu_device_loss(
-                    unaffected,
-                    root,
-                    "queue_status.terminal_status\n  Which is: 8\n",
-                    started_at,
-                )
-            run.assert_not_called()
-            self.assertEqual(unaffected.tools, [])
+    def test_gpu_history_recognizes_native_queue_failures_and_hardware_timeouts(self):
+        queue = "kernel_queue_create failed for family=0 pending_capacity=0 "
+        hardware = "//loom/target/amdgpu/test/corpus:masked_memory_test_execute_amd_gpu_hardware_test"
+        evidence = {
+            "DEVICE_LOST": True,
+            "DEVICE LOST": True,
+            f"queue_status.terminal_status\n  Which is: {(6 << 32) | 3}": True,
+            f"Actual: false ({queue}domain=0 code=9)": True,
+            f"Actual: false ({queue}domain=1 code=3221225473)": True,
+            f"Actual: false ({queue}domain=6 code=3)": True,
+            "[gpu.kernel_queue_create] libamdf NTSTATUS status 0xC0000001": True,
+            "[wait] libamdf D3DKMT_DEVICE_EXECUTION status 0x00000003": True,
+            f"TIMEOUT: {hardware} (Summary)": True,
+            "TIMEOUT: //libamdf/cts/gpu:kernel_queue_dynamic (Summary)": True,
+            f"Actual: false ({queue}domain=0 code=1)": False,
+            "queue_status.terminal_status\n  Which is: 8\nother\n  Which is: 9": False,
+            f"Testing {hardware}\nTIMEOUT: //loom/target/amdgpu:host_test": False,
+            "process failed with NTSTATUS 0xC0000001": False,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            capture = diagnostics.Capture(root, {})
+            for output, expected in evidence.items():
+                with (
+                    self.subTest(output=output),
+                    mock.patch.object(capture, "tool") as tool,
+                ):
+                    diagnostics.capture_gpu_failure(
+                        capture, root, output, dt.datetime.now(dt.UTC)
+                    )
+                    self.assertEqual(tool.call_count, 3 if expected else 0)
 
     @unittest.skipUnless(os.name == "nt", "requires native Windows event queries")
     def test_native_crash_query_preserves_silent_failure(self):

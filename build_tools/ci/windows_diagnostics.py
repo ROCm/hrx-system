@@ -749,15 +749,34 @@ def capture_resource_exhaustion(
     )
 
 
-def capture_gpu_device_loss(
+def capture_gpu_failure(
     capture: Capture, cwd: Path, output: str, started_at: dt.datetime
 ) -> None:
-    """Preserves bounded native-machine evidence for a reported device loss."""
+    """Preserves native GPU history even when no queue can report device loss."""
     if not (
         re.search(r"\bDEVICE[_ ]LOST\b", output, re.IGNORECASE)
-        or (
-            re.search(r"\bterminal_status\b", output)
-            and re.search(r"(?:Which is:|==|=)\s*9\b", output)
+        # GTest prints the packed libamdf status. DEVICE_LOST is 9 and the
+        # D3DKMT execution domain is 6 in the high word.
+        or any(
+            int(value) == 9 or int(value) >> 32 == 6
+            for value in re.findall(
+                r"\bterminal_status\s*(?:Which is:|==|=)\s*([0-9]{1,20})\b", output
+            )
+        )
+        # CTS splits a failed creation into domain and code. NTSTATUS (1)
+        # warrants history even if the device still reports ACTIVE.
+        or re.search(
+            r"\bkernel_queue_create failed for family=\d+ pending_capacity=\d+ "
+            r"domain=(?:[16] code=[1-9]\d*|0 code=9)\b",
+            output,
+        )
+        or "[gpu.kernel_queue_create] libamdf NTSTATUS status " in output
+        or "libamdf D3DKMT_DEVICE_EXECUTION status " in output
+        # A timeout can kill the process before it reports native status.
+        or re.search(
+            r"^TIMEOUT: //(?:\S+_amd_gpu_hardware_test|libamdf/cts/gpu:kernel_queue_dynamic)(?:\s|$)",
+            output,
+            re.MULTILINE,
         )
     ):
         return
@@ -996,7 +1015,7 @@ def capture_failure(
         metadata["local_dumps"] = capture_local_dumps(capture)
         metadata["bazel_tests"] = capture_bazel_tests(capture, cwd, output)
         capture_application_crashes(capture, cwd, build_dir, started_at)
-        capture_gpu_device_loss(capture, cwd, output, started_at)
+        capture_gpu_failure(capture, cwd, output, started_at)
         capture_application_control(capture, cwd, output, started_at)
         capture_resource_exhaustion(capture, cwd, output, started_at)
         capture_process_images(capture, cwd, output)

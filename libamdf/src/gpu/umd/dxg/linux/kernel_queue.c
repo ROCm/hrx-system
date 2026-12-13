@@ -120,6 +120,11 @@ amdf_status_t amdf_gpu_linux_dxg_kernel_queue_create(
       return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
   }
 
+  const amdf_status_t terminal_status =
+      amdf_gpu_linux_dxg_device_status_query(&device->status);
+  if (!amdf_status_is_ok(terminal_status)) {
+    return terminal_status;
+  }
   amdf_gpu_umd_kernel_queue_t* queue = NULL;
   amdf_status_t status =
       amdf_calloc(device->host_allocator, sizeof(*queue),
@@ -150,6 +155,11 @@ amdf_status_t amdf_gpu_linux_dxg_kernel_queue_create(
     status = amdf_gpu_dxg_adapter_create_kernel_queue(
         &device->logical_device.provider_adapter, &create_info, &queue->native,
         &queue_info);
+    if (!amdf_status_is_ok(status)) {
+      status = amdf_gpu_linux_dxg_device_status_observe_error(
+          &device->status, device->logical_device.kmt,
+          device->logical_device.native, status);
+    }
   }
   if (amdf_status_is_ok(status)) {
     queue->command_buffer_alignment = queue_info.command_buffer_alignment;

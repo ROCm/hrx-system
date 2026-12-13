@@ -51,6 +51,7 @@ typedef enum hrx_device_property_t {
 //===----------------------------------------------------------------------===//
 
 #define HRX_DEVICE_EVENT_ABI_VERSION_0 0u
+#define HRX_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0 0u
 #define HRX_DEVICE_ASAN_REPORT_ABI_VERSION_0 0u
 #define HRX_DEVICE_PRINTF_EVENT_ABI_VERSION_0 0u
 
@@ -121,6 +122,29 @@ typedef struct hrx_device_event_t {
   // Optional backend-native payload for advanced tools.
   hrx_const_byte_span_t implementation_payload;
 } hrx_device_event_t;
+
+typedef uint32_t hrx_device_driver_failure_flags_t;
+enum hrx_device_driver_failure_flag_bits_t {
+  HRX_DEVICE_DRIVER_FAILURE_FLAG_NONE = 0u,
+};
+
+// Payload of HRX_DEVICE_EVENT_TYPE_DRIVER_FAILURE. This can be the only
+// report of an error during asynchronous execution or final resource release.
+// It does not establish that native access to the resources has stopped.
+typedef struct hrx_device_driver_failure_event_t {
+  // Size of this record in bytes.
+  uint32_t record_length;
+  // ABI version of this failure payload.
+  uint32_t abi_version;
+  // Numeric hrx_status_code_t value. Unrecognized values denote unknown errors.
+  uint32_t status_code;
+  // Driver failure event flags.
+  hrx_device_driver_failure_flags_t flags;
+  // Backend-native result code, or 0 when unavailable.
+  uint64_t backend_result_code;
+  // Optional message borrowed for the duration of the callback.
+  hrx_string_view_t message;
+} hrx_device_driver_failure_event_t;
 
 // Device printf stream classification.
 typedef uint32_t hrx_device_printf_stream_t;

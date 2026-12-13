@@ -9,8 +9,9 @@
 #include <array>
 #include <cstring>
 #include <semaphore>
+#include <span>
+#include <string>
 #include <thread>
-#include <vector>
 
 #include "iree/hal/driver/amd/fabric/event.h"
 #include "iree/hal/driver/amd/gpu/code_queue.h"
@@ -25,8 +26,10 @@ namespace {
 class CodeTest : public ::testing::Test {
  protected:
   struct Memory {
-    // Native bytes, distinct for queue control and final code.
-    std::vector<uint8_t> bytes;
+    // Shared host and GPU storage, owned until memory_destroy.
+    std::span<uint8_t> bytes;
+    // Guaranteed alignment of both address kinds.
+    uint64_t alignment = 0;
     // Placement requirements received from the production allocation request.
     amdf_memory_flags_t flags = 0;
     // Native allocation remains owned until explicit destruction.
@@ -42,7 +45,7 @@ class CodeTest : public ::testing::Test {
   struct NativeCache {
     // Host-only native dependency storage; no packet is executed.
     alignas(64) std::array<uint8_t, 4096> ring = {};
-    // Native queue read frontier, left unconsumed until inactivation.
+    // Native read frontier, independent of the completion predicate.
     uint64_t read_index = 0;
     // Host producer write frontier.
     uint64_t write_index = 0;
@@ -50,16 +53,38 @@ class CodeTest : public ::testing::Test {
     uint64_t doorbell = 0;
     // USER completion predicate written while simulating a lost notification.
     iree_hal_amd_gpu_aql_signal_t* signal = nullptr;
+    // AQL completes a 64-bit signal and PM4 writes only the low DWORD.
+    bool aql = false;
     // Native event result returned after each simulated wait.
     amdf_status_t event_wait_status = AMDF_STATUS_OK;
-    // Whether the first wait observes completion without a notification.
-    bool complete_during_wait = false;
+    // One-based wait that publishes completion, or zero to leave it pending.
+    uint32_t completion_wait = 0;
+    // Whether the native status observation overlaps command completion.
+    bool complete_during_query = false;
+    // One-based status query to reject without modifying its output.
+    uint32_t failed_query = 0;
+    // Native failure observable independently of the completion word.
+    amdf_status_t terminal_status = AMDF_STATUS_OK;
+    // Number of native status queries while the completion word was pending.
+    uint32_t query_count = 0;
     // Relative native timeout received by the most recent event wait.
     uint64_t wait_timeout_ns = 0;
     // Number of native event waits.
     uint32_t wait_count = 0;
     // Number of native access-cessation operations.
     uint32_t stops = 0;
+
+    void Complete() {
+      if (aql) {
+        iree_atomic_store(
+            reinterpret_cast<iree_atomic_int64_t*>(&signal->value), 0,
+            iree_memory_order_release);
+      } else {
+        iree_atomic_store(
+            reinterpret_cast<iree_atomic_int32_t*>(&signal->value), 0,
+            iree_memory_order_release);
+      }
+    }
   };
 
   static Memory& GetMemory(amdf_memory_t* memory) {
@@ -86,7 +111,13 @@ class CodeTest : public ::testing::Test {
         return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
       }
       auto& memory = self->memories_[self->acquisitions_ - 1];
-      memory.bytes.assign(info->byte_length, 0xa5);
+      void* data = nullptr;
+      IREE_CHECK_OK(iree_allocator_malloc_aligned(
+          iree_allocator_system(), info->byte_length, info->minimum_alignment,
+          0, &data));
+      memory.bytes = {static_cast<uint8_t*>(data), info->byte_length};
+      memory.alignment = info->minimum_alignment;
+      std::memset(data, 0xa5, memory.bytes.size());
       memory.flags = info->required_flags;
       memory.allocated = true;
       memory.allocation_thread = std::this_thread::get_id();
@@ -96,7 +127,7 @@ class CodeTest : public ::testing::Test {
     api_.memory_query_info = [](amdf_memory_t* memory,
                                 amdf_memory_info_t* info) {
       info->byte_length = GetMemory(memory).bytes.size();
-      info->alignment = 64;
+      info->alignment = GetMemory(memory).alignment;
       info->flags = GetMemory(memory).flags;
       return AMDF_STATUS_OK;
     };
@@ -150,7 +181,8 @@ class CodeTest : public ::testing::Test {
       EXPECT_TRUE(memory.allocated);
       EXPECT_FALSE(memory.mapped);
       memory.allocated = false;
-      memory.bytes.clear();
+      iree_allocator_free_aligned(iree_allocator_system(), memory.bytes.data());
+      memory.bytes = {};
       return AMDF_STATUS_OK;
     };
     api_.instance_destroy = [](amdf_instance_t*) { return AMDF_STATUS_OK; };
@@ -317,26 +349,20 @@ class CodeTest : public ::testing::Test {
     return status;
   }
 
-  iree_status_t AllocateUserCache(amdf_status_t event_wait_status,
-                                  bool complete_during_wait,
+  iree_status_t AllocateUserCache(amdf_queue_command_type_t command_type,
+                                  amdf_status_t event_wait_status,
+                                  uint32_t completion_wait,
                                   iree_hal_amd_gpu_code_queue_t** out_cache) {
     *out_cache = nullptr;
     resident_.host_access = control_.host_access;
-    context_.target_info.gfx_ip.major = 9;
-    family_.command_type = AMDF_QUEUE_COMMAND_TYPE_GPU_AQL;
-    // Cache publication consumes opaque aligned device addresses. This fixture
-    // does not execute uploads through these independent native addresses.
-    api_.memory_query_address = [](amdf_memory_t* memory, uint32_t,
-                                   amdf_memory_address_kind_t,
-                                   uint64_t* address) {
-      *address = iree_align_uint64(
-          reinterpret_cast<uintptr_t>(GetMemory(memory).bytes.data()), 64);
-      return AMDF_STATUS_OK;
-    };
+    context_.target_info.gfx_ip.major =
+        command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL ? 9 : 12;
+    family_.command_type = command_type;
     IREE_RETURN_IF_ERROR(Allocate());
 
+    native_cache_.aql = command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL;
     native_cache_.event_wait_status = event_wait_status;
-    native_cache_.complete_during_wait = complete_during_wait;
+    native_cache_.completion_wait = completion_wait;
     context_.device = reinterpret_cast<amdf_device_t*>(&native_cache_);
     gpu_.event_create = [](amdf_device_t* device,
                            const amdf_gpu_event_create_info_t*,
@@ -353,11 +379,11 @@ class CodeTest : public ::testing::Test {
       auto* native = reinterpret_cast<NativeCache*>(event);
       native->wait_timeout_ns = timeout_ns;
       ++native->wait_count;
-      if (native->complete_during_wait) {
-        iree_atomic_store(
-            reinterpret_cast<iree_atomic_int64_t*>(&native->signal->value), 0,
-            iree_memory_order_release);
-        native->complete_during_wait = false;
+      if (amdf_status_is_ok(native->terminal_status)) {
+        native->read_index = native->write_index;
+      }
+      if (native->wait_count == native->completion_wait) {
+        native->Complete();
       }
       return native->event_wait_status;
     };
@@ -371,6 +397,26 @@ class CodeTest : public ::testing::Test {
     };
     api_.user_queue_query_info = [](amdf_user_queue_t*,
                                     amdf_user_queue_info_t*) {
+      return AMDF_STATUS_OK;
+    };
+    api_.user_queue_query_status = [](amdf_user_queue_t* queue,
+                                      amdf_user_queue_status_t* status) {
+      auto* native = reinterpret_cast<NativeCache*>(queue);
+      ++native->query_count;
+      EXPECT_EQ(status->type, AMDF_STRUCTURE_TYPE_USER_QUEUE_STATUS);
+      EXPECT_EQ(status->structure_size, sizeof(*status));
+      if (native->query_count == native->failed_query) {
+        return amdf_make_api_status(AMDF_STATUS_CODE_PERMISSION_DENIED);
+      }
+      status->producer_index = native->write_index;
+      status->consumed_index = native->read_index;
+      status->terminal_status = native->terminal_status;
+      status->state = amdf_status_is_ok(native->terminal_status)
+                          ? AMDF_QUEUE_STATE_ACTIVE
+                          : AMDF_QUEUE_STATE_DEVICE_LOST;
+      if (native->complete_during_query) {
+        native->Complete();
+      }
       return AMDF_STATUS_OK;
     };
     api_.user_queue_map = [](amdf_user_queue_t* queue, amdf_device_t*,
@@ -412,6 +458,16 @@ class CodeTest : public ::testing::Test {
     native_cache_.signal = reinterpret_cast<iree_hal_amd_gpu_aql_signal_t*>(
         memories_[2].bytes.data());
     return iree_ok_status();
+  }
+
+  void StopAndFreeUserCache(iree_hal_amd_gpu_code_queue_t* cache) {
+    amdf_status_t status = AMDF_STATUS_OK;
+    EXPECT_TRUE(iree_hal_amd_gpu_code_queue_try_inactivate(cache, &status));
+    EXPECT_EQ(status, AMDF_STATUS_OK);
+    EXPECT_EQ(native_cache_.stops, 1u);
+    EXPECT_TRUE(memories_[1].allocated);
+    EXPECT_EQ(iree_hal_amd_gpu_code_queue_free(cache), AMDF_STATUS_OK);
+    EXPECT_FALSE(memories_[2].allocated);
   }
 
   iree_status_t Publish(iree_timeout_t timeout = iree_infinite_timeout()) {
@@ -616,43 +672,131 @@ TEST_F(CodeTest, ClosingWakesPendingLoaderBeforeNativeStop) {
 TEST_F(CodeTest, FailedCachePublicationKeepsItsTargetUntilNativeStop) {
   iree_hal_amd_gpu_code_queue_t* cache = nullptr;
   IREE_ASSERT_OK(AllocateUserCache(
-      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST), false, &cache));
+      AMDF_QUEUE_COMMAND_TYPE_GPU_AQL,
+      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST), 0, &cache));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
                         iree_hal_amd_gpu_code_queue_publish(
                             cache, iree_infinite_timeout(), &code_,
                             iree_const_byte_span_empty()));
   EXPECT_EQ(code_.handle, nullptr);
   EXPECT_TRUE(memories_[1].allocated);
-  amdf_status_t native_status = AMDF_STATUS_OK;
-  EXPECT_TRUE(
-      iree_hal_amd_gpu_code_queue_try_inactivate(cache, &native_status));
-  EXPECT_EQ(native_status, AMDF_STATUS_OK);
-  EXPECT_EQ(native_cache_.stops, 1u);
-  EXPECT_TRUE(memories_[1].allocated);
-  EXPECT_EQ(iree_hal_amd_gpu_code_queue_free(cache), AMDF_STATUS_OK);
+  StopAndFreeUserCache(cache);
   EXPECT_FALSE(memories_[1].allocated);
-  EXPECT_FALSE(memories_[2].allocated);
 }
 
 TEST_F(CodeTest, UserPublicationRechecksAfterNativeEventExpiry) {
   iree_hal_amd_gpu_code_queue_t* cache = nullptr;
   IREE_ASSERT_OK(AllocateUserCache(
-      amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED), true, &cache));
+      AMDF_QUEUE_COMMAND_TYPE_GPU_AQL,
+      amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED), 1, &cache));
   IREE_ASSERT_OK(iree_hal_amd_gpu_code_queue_publish(
       cache, iree_infinite_timeout(), &code_, iree_const_byte_span_empty()));
   EXPECT_EQ(native_cache_.wait_count, 1u);
+  EXPECT_EQ(native_cache_.query_count, 0u);
   EXPECT_EQ(native_cache_.write_index, 1u);
   EXPECT_GT(native_cache_.wait_timeout_ns, 0u);
   EXPECT_LE(native_cache_.wait_timeout_ns, 5000000u);
   EXPECT_NE(code_.handle, nullptr);
   EXPECT_TRUE(memories_[1].allocated);
-  amdf_status_t native_status = AMDF_STATUS_OK;
-  EXPECT_TRUE(
-      iree_hal_amd_gpu_code_queue_try_inactivate(cache, &native_status));
-  EXPECT_EQ(native_status, AMDF_STATUS_OK);
-  EXPECT_EQ(native_cache_.stops, 1u);
-  EXPECT_EQ(iree_hal_amd_gpu_code_queue_free(cache), AMDF_STATUS_OK);
-  EXPECT_FALSE(memories_[2].allocated);
+  StopAndFreeUserCache(cache);
+}
+
+TEST_F(CodeTest, CompletionDuringFaultQueryNeedsNoFurtherWake) {
+  iree_hal_amd_gpu_code_queue_t* cache = nullptr;
+  IREE_ASSERT_OK(AllocateUserCache(
+      AMDF_QUEUE_COMMAND_TYPE_GPU_PM4,
+      amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED), 0, &cache));
+  native_cache_.complete_during_query = true;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_code_queue_publish(
+      cache, iree_infinite_timeout(), &code_, iree_const_byte_span_empty()));
+  EXPECT_EQ(native_cache_.query_count, 1u);
+  EXPECT_EQ(native_cache_.wait_count, 1u);
+  EXPECT_NE(code_.handle, nullptr);
+  StopAndFreeUserCache(cache);
+}
+
+TEST_F(CodeTest, ConsumedPm4CommandsStillNeedCompletion) {
+  iree_hal_amd_gpu_code_queue_t* cache = nullptr;
+  IREE_ASSERT_OK(AllocateUserCache(
+      AMDF_QUEUE_COMMAND_TYPE_GPU_PM4,
+      amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED), 2, &cache));
+  IREE_ASSERT_OK(iree_hal_amd_gpu_code_queue_publish(
+      cache, iree_infinite_timeout(), &code_, iree_const_byte_span_empty()));
+  EXPECT_EQ(native_cache_.write_index, 16u);
+  EXPECT_EQ(native_cache_.query_count, 1u);
+  EXPECT_EQ(native_cache_.wait_count, 2u);
+  EXPECT_NE(code_.handle, nullptr);
+  StopAndFreeUserCache(cache);
+}
+
+TEST_F(CodeTest, PendingPm4PublicationReportsNativeFailureBeforeAnotherWait) {
+  iree_hal_amd_gpu_code_queue_t* cache = nullptr;
+  IREE_ASSERT_OK(AllocateUserCache(
+      AMDF_QUEUE_COMMAND_TYPE_GPU_PM4,
+      amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED), 2, &cache));
+  native_cache_.terminal_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  std::string message;
+  context_.event_sink = {
+      [](void* user_data, const iree_hal_device_event_t* event) {
+        const auto* payload =
+            reinterpret_cast<const iree_hal_device_driver_failure_event_t*>(
+                event->payload.data);
+        static_cast<std::string*>(user_data)->assign(payload->message.data,
+                                                     payload->message.size);
+      },
+      &message};
+  iree::Status status(iree_hal_amd_gpu_code_queue_publish(
+      cache, iree_infinite_timeout(), &code_, iree_const_byte_span_empty()));
+  context_.event_sink = {};
+  EXPECT_EQ(status.code(), iree::StatusCode::kDataLoss);
+  EXPECT_EQ(native_cache_.wait_count, 1u);
+  EXPECT_EQ(native_cache_.query_count, 1u);
+  EXPECT_EQ(native_cache_.write_index, 16u);
+  EXPECT_THAT(message, ::testing::HasSubstr("PM4 producer=16 consumed=0"));
+  EXPECT_EQ(code_.handle, nullptr);
+  EXPECT_TRUE(memories_[1].allocated);
+  StopAndFreeUserCache(cache);
+  EXPECT_FALSE(memories_[1].allocated);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  EXPECT_THAT(status.ToString(),
+              ::testing::HasSubstr("PM4 producer=16 consumed=0"));
+#endif
+}
+
+TEST_F(CodeTest, UnobservableAqlPublicationPreservesQueryErrorAndAllocation) {
+  iree_hal_amd_gpu_code_queue_t* cache = nullptr;
+  IREE_ASSERT_OK(AllocateUserCache(
+      AMDF_QUEUE_COMMAND_TYPE_GPU_AQL,
+      amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED), 2, &cache));
+  native_cache_.failed_query = 1;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_PERMISSION_DENIED,
+                        iree_hal_amd_gpu_code_queue_publish(
+                            cache, iree_infinite_timeout(), &code_,
+                            iree_const_byte_span_empty()));
+  EXPECT_EQ(native_cache_.wait_count, 1u);
+  EXPECT_EQ(native_cache_.write_index, 1u);
+  EXPECT_EQ(code_.handle, nullptr);
+  StopAndFreeUserCache(cache);
+  EXPECT_FALSE(memories_[1].allocated);
+}
+
+TEST_F(CodeTest, RejectedQueryKeepsLastPendingPositions) {
+  iree_hal_amd_gpu_code_queue_t* cache = nullptr;
+  IREE_ASSERT_OK(AllocateUserCache(
+      AMDF_QUEUE_COMMAND_TYPE_GPU_AQL,
+      amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED), 0, &cache));
+  native_cache_.failed_query = 2;
+  iree::Status status(iree_hal_amd_gpu_code_queue_publish(
+      cache, iree_infinite_timeout(), &code_, iree_const_byte_span_empty()));
+  EXPECT_EQ(status.code(), iree::StatusCode::kPermissionDenied);
+  EXPECT_EQ(native_cache_.query_count, 2u);
+  EXPECT_EQ(code_.handle, nullptr);
+  StopAndFreeUserCache(cache);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  EXPECT_THAT(status.ToString(),
+              ::testing::HasSubstr("AQL producer=1 consumed=1"));
+#endif
 }
 
 }  // namespace
