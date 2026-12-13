@@ -133,6 +133,8 @@ iree_status_t loom_serve_text_session_initialize(
       .mode = mode,
   };
   iree_string_builder_initialize(host_allocator, &out_session->response);
+  loom_serve_text_tool_stream_initialize(host_allocator,
+                                         &out_session->tool_stream);
   if (mode == LOOM_SERVE_TEXT_MODE_GENERATE) {
     iree_host_size_t decoder_size = 0;
     IREE_RETURN_IF_ERROR(
@@ -149,6 +151,7 @@ iree_status_t loom_serve_text_session_initialize(
 
 void loom_serve_text_session_release_request(
     loom_serve_text_session_t* session) {
+  loom_serve_text_tool_stream_reset(&session->tool_stream);
   loom_serve_text_media_request_free(session->request.media);
   loom_serve_text_chat_deinitialize(&session->request.chat);
   loom_serve_text_sequence_deinitialize(&session->request.sequence);
@@ -162,6 +165,7 @@ void loom_serve_text_session_deinitialize(loom_serve_text_session_t* session) {
   loom_serve_text_session_release_request(session);
   iree_allocator_free(session->host_allocator, session->decoder_storage.data);
   iree_string_builder_deinitialize(&session->response);
+  loom_serve_text_tool_stream_deinitialize(&session->tool_stream);
   loom_serve_text_chat_completion_deinitialize(&session->completion);
   memset(session, 0, sizeof(*session));
 }
@@ -221,6 +225,7 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
                                             iree_string_view_t model_name) {
   session->request.created_unix_seconds = loom_runtime_clock_now_unix_seconds();
   iree_string_builder_reset(&session->response);
+  loom_serve_text_tool_stream_reset(&session->tool_stream);
   loom_serve_text_chat_completion_deinitialize(&session->completion);
   if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
     iree_status_t status = session->request.consumer.vtable->begin_sequence(
@@ -278,6 +283,130 @@ static iree_status_t loom_serve_text_emit_output(
     }
   } while (iree_status_is_ok(status) && output.advanced);
   return status;
+}
+
+typedef struct loom_serve_text_tool_delta_context_t {
+  loom_serve_text_session_t* session;
+  const loom_serve_text_response_t* response;
+  iree_string_builder_t* scratch;
+} loom_serve_text_tool_delta_context_t;
+
+static iree_status_t loom_serve_text_tool_delta_emit(
+    void* user_data, iree_host_size_t index, iree_string_view_t id,
+    iree_string_view_t name, iree_string_view_t arguments) {
+  loom_serve_text_tool_delta_context_t* context = user_data;
+  loom_serve_text_session_t* session = context->session;
+  const loom_serve_text_tool_delta_t delta = {
+      .index = index,
+      .id = id,
+      .name = name,
+      .arguments = arguments,
+  };
+  IREE_RETURN_IF_ERROR(session->request.consumer.vtable->append_tool_delta(
+      session->request.consumer.self, context->response, &delta,
+      context->scratch));
+  session->request.publication.pending = true;
+  return iree_ok_status();
+}
+
+// Publishes XML tool-call text withheld from content as incremental deltas
+// when the model program imports tools.parse_xml and the consumer supports it.
+static iree_status_t loom_serve_text_emit_tool_deltas(
+    loom_serve_text_session_t* session,
+    const loom_serve_text_response_t* response,
+    iree_string_builder_t* scratch) {
+  if (!session->request.chat.policy->streams_xml_tools ||
+      !session->request.consumer.vtable->append_tool_delta) {
+    return iree_ok_status();
+  }
+  loom_serve_text_tool_delta_context_t context = {
+      .session = session,
+      .response = response,
+      .scratch = scratch,
+  };
+  return loom_serve_text_tool_stream_update(
+      &session->tool_stream, session->request.chat.tool_schemas,
+      iree_string_builder_view(&session->response),
+      session->request.chat.output.cursor, session->lifetime.serial,
+      loom_serve_text_tool_delta_emit, &context);
+}
+
+// Every streamed call must be an exact prefix of the authoritative parse;
+// clients cannot retract published deltas, so a divergence fails the request.
+// At max_tokens truncation, parse_xml omits one unfinished trailing call while
+// reporting finish_reason="length".
+static iree_status_t loom_serve_text_verify_tool_stream(
+    const loom_serve_text_tool_stream_t* stream, iree_host_size_t cursor,
+    const loom_serve_text_tool_calls_t* tool_calls, bool truncated) {
+  const iree_host_size_t streamed = loom_serve_text_tool_stream_count(stream);
+  if (!streamed) {
+    return iree_ok_status();
+  }
+  if (cursor != loom_serve_text_tool_stream_origin(stream)) {
+    return iree_make_status(
+        IREE_STATUS_INTERNAL,
+        "streamed tool-call origin diverged from completion cursor");
+  }
+  if (!truncated && streamed > tool_calls->count) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "streamed %" PRIhsz
+                            " tool calls but final parse returned %" PRIhsz,
+                            streamed, tool_calls->count);
+  }
+  if (truncated && (streamed > tool_calls->count + 1 ||
+                    (streamed == tool_calls->count + 1 &&
+                     !loom_serve_text_tool_stream_has_open_call(stream)))) {
+    return iree_make_status(
+        IREE_STATUS_INTERNAL,
+        "streamed %" PRIhsz
+        " tool calls incompatible with truncated parse count %" PRIhsz,
+        streamed, tool_calls->count);
+  }
+  const iree_host_size_t verified = iree_min(streamed, tool_calls->count);
+  for (iree_host_size_t i = 0; i < verified; ++i) {
+    const loom_serve_text_tool_call_t call =
+        loom_serve_text_tool_calls_at(tool_calls, i);
+    if (!iree_string_view_equal(call.name,
+                                loom_serve_text_tool_stream_name(stream, i)) ||
+        !iree_string_view_starts_with(
+            call.arguments, loom_serve_text_tool_stream_arguments(stream, i))) {
+      return iree_make_status(
+          IREE_STATUS_INTERNAL,
+          "streamed tool call %" PRIhsz " diverged from the final parse", i);
+    }
+  }
+  return iree_ok_status();
+}
+
+// Flushes any remaining unstreamed argument bytes for calls already opened
+// through append_tool_delta before complete() closes the response.
+static iree_status_t loom_serve_text_flush_tool_stream_remainders(
+    loom_serve_text_session_t* session,
+    const loom_serve_text_response_t* response,
+    const loom_serve_text_tool_calls_t* tool_calls,
+    iree_string_builder_t* scratch) {
+  const iree_host_size_t verified =
+      iree_min(loom_serve_text_tool_stream_count(&session->tool_stream),
+               tool_calls->count);
+  for (iree_host_size_t i = 0; i < verified; ++i) {
+    const loom_serve_text_tool_call_t call =
+        loom_serve_text_tool_calls_at(tool_calls, i);
+    const iree_string_view_t published =
+        loom_serve_text_tool_stream_arguments(&session->tool_stream, i);
+    const iree_string_view_t remainder = iree_string_view_substr(
+        call.arguments, published.size, IREE_HOST_SIZE_MAX);
+    if (!remainder.size) {
+      continue;
+    }
+    const loom_serve_text_tool_delta_t delta = {
+        .index = i,
+        .arguments = remainder,
+    };
+    IREE_RETURN_IF_ERROR(session->request.consumer.vtable->append_tool_delta(
+        session->request.consumer.self, response, &delta, scratch));
+    session->request.publication.pending = true;
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_finalize_decoder(
@@ -339,6 +468,13 @@ static iree_status_t loom_serve_text_complete_chat(
     return status;
   }
   const iree_host_size_t tool_count = tool_calls->count;
+  if (loom_serve_text_tool_stream_count(&session->tool_stream)) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_verify_tool_stream(
+        &session->tool_stream, session->request.chat.output.cursor, tool_calls,
+        truncated));
+    IREE_RETURN_IF_ERROR(loom_serve_text_flush_tool_stream_remainders(
+        session, response, tool_calls, scratch));
+  }
   session->request.finish_reason = truncated    ? "length"
                                    : tool_count ? "tool_calls"
                                                 : "stop";
@@ -503,6 +639,9 @@ static iree_status_t loom_serve_text_decode_chat_tokens(
       status = loom_serve_text_emit_output(
           session, &response, LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING, scratch,
           scratch_allocator);
+      if (iree_status_is_ok(status)) {
+        status = loom_serve_text_emit_tool_deltas(session, &response, scratch);
+      }
     }
   }
   return status;

@@ -54,6 +54,8 @@ typedef struct loom_serve_text_chat_policy_t {
   // True when chat_begin returns a third buffer for this request. The same
   // read-only buffer is the final argument to each chat_message and chat_end.
   bool has_render_context;
+  // True when the model program imports the built-in tools.parse_xml codec.
+  bool streams_xml_tools;
   // Initial fragment, opaque scalar state, and optional request context.
   iree_vm_function_t chat_begin;
   // chat_message(raw, role, text, parts, frames, reasoning, calls, state,
@@ -241,6 +243,22 @@ typedef struct loom_serve_text_chat_output_t {
   // Borrowed response bytes, valid until the caller changes response storage.
   iree_string_view_t text;
 } loom_serve_text_chat_output_t;
+
+// One incremental tool-call delta emitted while generation is still in flight.
+// Each streamed call begins with one opening delta (nonempty id and name, empty
+// arguments) followed by zero or more argument fragment deltas (empty id and
+// name, nonempty arguments). Views borrow session storage for the callback.
+typedef struct loom_serve_text_tool_delta_t {
+  // Zero-based call ordinal in generation order.
+  iree_host_size_t index;
+  // Transport call identifier on the opening delta; empty on argument deltas.
+  iree_string_view_t id;
+  // Decoded function name on the opening delta; empty on argument deltas.
+  iree_string_view_t name;
+  // Incremental UTF-8 fragment of the JSON argument document; empty on the
+  // opening delta.
+  iree_string_view_t arguments;
+} loom_serve_text_tool_delta_t;
 
 // Consumes one source-defined span and appends it to the request's channel.
 // output_next(response, cursor, state, phase) returns (kind, begin, end,

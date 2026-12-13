@@ -786,7 +786,10 @@ iree_status_t loom_serve_text_chat_policy_initialize(
     }
   }
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(image_limits));
-  if (!iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status)) {
+    out_policy->streams_xml_tools = loom_runtime_program_imports(
+        program, IREE_SV("tools"), IREE_SV("parse_xml"));
+  } else {
     loom_serve_text_chat_policy_deinitialize(out_policy);
   }
   return status;

@@ -15,6 +15,7 @@
 #include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/serve/service/text/tool_xml.h"
 #include "loom/service/inspection.h"
 #include "loom/service/telemetry/record.h"
 
@@ -76,6 +77,8 @@ typedef struct loom_serve_text_session_t {
   iree_tokenizer_decode_state_t* decoder;
   // Accumulated decoded response, preserving the original model text.
   iree_string_builder_t response;
+  // Tool-call deltas already published for the active streaming response.
+  loom_serve_text_tool_stream_t tool_stream;
   // Active request and its input/output receipt. A null consumer means idle.
   struct {
     // Input lifetime and output delivery, consumed after request borrowers.

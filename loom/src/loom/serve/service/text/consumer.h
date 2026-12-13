@@ -31,6 +31,14 @@ typedef struct loom_serve_text_consumer_vtable_t {
                           const loom_serve_text_response_t* response,
                           const loom_serve_text_chat_output_t* output,
                           iree_string_builder_t* scratch);
+  // Optional. Encodes one incremental tool-call delta on the finite CPU output
+  // loan of a streaming chat request. Scratch is shared by that loan; no view
+  // escapes this call. Consumers that leave it null receive complete tool calls
+  // only through complete().
+  iree_status_t (*append_tool_delta)(void* self,
+                                     const loom_serve_text_response_t* response,
+                                     const loom_serve_text_tool_delta_t* delta,
+                                     iree_string_builder_t* scratch);
   // Encodes the complete successful source transaction on the same CPU loan.
   // May move content, reasoning, and calls, leaving their owners initialized
   // and empty. Canonical retained history is independent of these outputs.

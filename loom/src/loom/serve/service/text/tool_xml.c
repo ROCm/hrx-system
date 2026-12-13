@@ -6,6 +6,11 @@
 
 #include "loom/serve/service/text/tool_xml.h"
 
+#include <ctype.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
 #include "iree/vm/buffer.h"
@@ -528,4 +533,550 @@ iree_status_t loom_serve_text_tool_xml_module_create(
     iree_allocator_free(host_allocator, module);
   }
   return status;
+}
+
+//===----------------------------------------------------------------------===//
+// Incremental XML tool-call streaming
+//===----------------------------------------------------------------------===//
+
+enum loom_serve_text_tool_stream_state_e {
+  // Before <tool_call>, or between complete calls.
+  LOOM_SERVE_TEXT_TOOL_STREAM_OUTSIDE = 0,
+  // After <tool_call>, before <function=NAME>.
+  LOOM_SERVE_TEXT_TOOL_STREAM_FUNCTION = 1,
+  // Inside a function, before <parameter=...> or </function>.
+  LOOM_SERVE_TEXT_TOOL_STREAM_PARAMETERS = 2,
+  // Inside a parameter value, before </parameter>.
+  LOOM_SERVE_TEXT_TOOL_STREAM_VALUE = 3,
+  // After </function>, before </tool_call>.
+  LOOM_SERVE_TEXT_TOOL_STREAM_CLOSE = 4,
+};
+
+void loom_serve_text_tool_stream_initialize(
+    iree_allocator_t host_allocator,
+    loom_serve_text_tool_stream_t* out_stream) {
+  memset(out_stream, 0, sizeof(*out_stream));
+  out_stream->host_allocator = host_allocator;
+  iree_string_builder_initialize(host_allocator, &out_stream->names);
+  iree_string_builder_initialize(host_allocator, &out_stream->arguments);
+  iree_string_builder_initialize(host_allocator, &out_stream->piece);
+  iree_string_builder_initialize(host_allocator, &out_stream->key_scratch);
+}
+
+void loom_serve_text_tool_stream_deinitialize(
+    loom_serve_text_tool_stream_t* stream) {
+  if (stream->schemas_ready) {
+    loom_serve_text_tool_schemas_deinitialize(&stream->schemas);
+  }
+  iree_allocator_free(stream->host_allocator, stream->calls);
+  iree_string_builder_deinitialize(&stream->key_scratch);
+  iree_string_builder_deinitialize(&stream->piece);
+  iree_string_builder_deinitialize(&stream->arguments);
+  iree_string_builder_deinitialize(&stream->names);
+  memset(stream, 0, sizeof(*stream));
+}
+
+void loom_serve_text_tool_stream_reset(loom_serve_text_tool_stream_t* stream) {
+  if (stream->schemas_ready) {
+    loom_serve_text_tool_schemas_deinitialize(&stream->schemas);
+    memset(&stream->schemas, 0, sizeof(stream->schemas));
+    stream->schemas_ready = false;
+  }
+  stream->started = false;
+  stream->stopped = false;
+  stream->state = LOOM_SERVE_TEXT_TOOL_STREAM_OUTSIDE;
+  stream->origin = 0;
+  stream->position = 0;
+  stream->properties = iree_string_view_empty();
+  stream->parameter_count = 0;
+  stream->call_count = 0;
+  iree_string_builder_reset(&stream->names);
+  iree_string_builder_reset(&stream->arguments);
+}
+
+iree_host_size_t loom_serve_text_tool_stream_count(
+    const loom_serve_text_tool_stream_t* stream) {
+  return stream->call_count;
+}
+
+iree_host_size_t loom_serve_text_tool_stream_origin(
+    const loom_serve_text_tool_stream_t* stream) {
+  return stream->origin;
+}
+
+bool loom_serve_text_tool_stream_has_open_call(
+    const loom_serve_text_tool_stream_t* stream) {
+  return stream->state != LOOM_SERVE_TEXT_TOOL_STREAM_OUTSIDE;
+}
+
+iree_string_view_t loom_serve_text_tool_stream_name(
+    const loom_serve_text_tool_stream_t* stream, iree_host_size_t index) {
+  const loom_serve_text_tool_stream_call_t call = stream->calls[index];
+  return iree_make_string_view(
+      iree_string_builder_buffer(&stream->names) + call.name_offset,
+      call.name_length);
+}
+
+iree_string_view_t loom_serve_text_tool_stream_arguments(
+    const loom_serve_text_tool_stream_t* stream, iree_host_size_t index) {
+  const iree_host_size_t begin = stream->calls[index].arguments_offset;
+  const iree_host_size_t end =
+      index + 1 < stream->call_count
+          ? stream->calls[index + 1].arguments_offset
+          : iree_string_builder_size(&stream->arguments);
+  return iree_make_string_view(
+      iree_string_builder_buffer(&stream->arguments) + begin, end - begin);
+}
+
+// Mirrors iree_string_view_trim's leading whitespace.
+static iree_host_size_t loom_serve_text_tool_stream_skip_space(
+    iree_string_view_t text, iree_host_size_t position) {
+  while (position < text.size && isspace((unsigned char)text.data[position])) {
+    ++position;
+  }
+  return position;
+}
+
+typedef enum loom_serve_text_tool_stream_match_e {
+  // The text at the position starts with the literal.
+  LOOM_SERVE_TEXT_TOOL_STREAM_MATCH = 0,
+  // The text ends inside a prefix of the literal: wait for more output.
+  LOOM_SERVE_TEXT_TOOL_STREAM_PARTIAL = 1,
+  // The text cannot start with the literal.
+  LOOM_SERVE_TEXT_TOOL_STREAM_MISMATCH = 2,
+} loom_serve_text_tool_stream_match_t;
+
+static loom_serve_text_tool_stream_match_t loom_serve_text_tool_stream_match(
+    iree_string_view_t text, iree_host_size_t position,
+    iree_string_view_t literal) {
+  const iree_host_size_t available = text.size - position;
+  const iree_host_size_t count = iree_min(available, literal.size);
+  if (memcmp(text.data + position, literal.data, count) != 0) {
+    return LOOM_SERVE_TEXT_TOOL_STREAM_MISMATCH;
+  }
+  return count == literal.size ? LOOM_SERVE_TEXT_TOOL_STREAM_MATCH
+                               : LOOM_SERVE_TEXT_TOOL_STREAM_PARTIAL;
+}
+
+// Appends |value| JSON-escaped without its surrounding quotes. |value| must end
+// on a UTF-8 sequence boundary so escaping matches escaping the whole value.
+static iree_status_t loom_serve_text_tool_stream_append_escaped(
+    loom_serve_text_tool_stream_t* stream, iree_string_view_t value) {
+  iree_string_builder_reset(&stream->piece);
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_quote(&stream->piece, value));
+  const iree_string_view_t quoted = iree_string_builder_view(&stream->piece);
+  return iree_string_builder_append_string(
+      &stream->arguments, iree_string_view_substr(quoted, 1, quoted.size - 2));
+}
+
+typedef struct loom_serve_text_tool_stream_emitter_t {
+  loom_serve_text_tool_stream_t* stream;
+  uint64_t request_id;
+  loom_serve_text_tool_stream_emit_t emit;
+  void* user_data;
+  // Arguments bytes already sent to the client.
+  iree_host_size_t sent;
+} loom_serve_text_tool_stream_emitter_t;
+
+// Sends the open call's arguments published since the last flush.
+static iree_status_t loom_serve_text_tool_stream_flush(
+    loom_serve_text_tool_stream_emitter_t* emitter) {
+  loom_serve_text_tool_stream_t* stream = emitter->stream;
+  const iree_host_size_t size = iree_string_builder_size(&stream->arguments);
+  if (!stream->call_count || size == emitter->sent) {
+    return iree_ok_status();
+  }
+  const iree_string_view_t fragment =
+      iree_string_view_substr(iree_string_builder_view(&stream->arguments),
+                              emitter->sent, size - emitter->sent);
+  emitter->sent = size;
+  return emitter->emit(emitter->user_data, stream->call_count - 1,
+                       iree_string_view_empty(), iree_string_view_empty(),
+                       fragment);
+}
+
+// Publishes a call header: index, ID, and function name with empty arguments.
+static iree_status_t loom_serve_text_tool_stream_open_call(
+    loom_serve_text_tool_stream_emitter_t* emitter, iree_string_view_t name) {
+  loom_serve_text_tool_stream_t* stream = emitter->stream;
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_stream_flush(emitter));
+  if (stream->call_count >= LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT) {
+    stream->stopped = true;
+    return iree_ok_status();
+  }
+  if (stream->call_count == stream->call_capacity) {
+    const iree_host_size_t capacity =
+        stream->call_capacity ? stream->call_capacity * 2 : 4;
+    IREE_RETURN_IF_ERROR(iree_allocator_realloc(
+        stream->host_allocator, capacity * sizeof(*stream->calls),
+        (void**)&stream->calls));
+    stream->call_capacity = capacity;
+  }
+  const iree_host_size_t index = stream->call_count;
+  stream->calls[index] = (loom_serve_text_tool_stream_call_t){
+      .name_offset = iree_string_builder_size(&stream->names),
+      .name_length = name.size,
+      .arguments_offset = iree_string_builder_size(&stream->arguments)};
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_string(&stream->names, name));
+  ++stream->call_count;
+  emitter->sent = iree_string_builder_size(&stream->arguments);
+  char id_buffer[64];
+  const int id_length =
+      snprintf(id_buffer, sizeof(id_buffer), "call_%" PRIu64 "_%zu",
+               emitter->request_id, index);
+  const iree_string_view_t id = iree_make_string_view(
+      id_buffer, id_length > 0 ? (iree_host_size_t)id_length : 0);
+  IREE_RETURN_IF_ERROR(emitter->emit(emitter->user_data, index, id, name,
+                                     iree_string_view_empty()));
+  // parse_xml opens every argument document with '{'.
+  return iree_string_builder_append_cstring(&stream->arguments, "{");
+}
+
+// Opens the parameter named by text[name_begin, name_begin + name_length).
+static iree_status_t loom_serve_text_tool_stream_open_parameter(
+    loom_serve_text_tool_stream_t* stream, iree_string_view_t text,
+    iree_host_size_t name_begin, iree_host_size_t name_length,
+    iree_host_size_t value_begin) {
+  stream->name_begin = name_begin;
+  stream->name_length = name_length;
+  stream->value_begin = value_begin;
+  stream->value_start = value_begin;
+  stream->value_published = value_begin;
+  stream->search_from = value_begin;
+  stream->piece_published = 0;
+  stream->framed = false;
+  // Same decision as loom_serve_text_tool_xml_parameter_value: stream only
+  // values it always quotes.
+  const iree_string_view_t name =
+      iree_string_view_substr(text, name_begin, name_length);
+  loom_serve_text_tool_xml_field_t property;
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_field(
+      stream->properties, name, &stream->key_scratch, &property));
+  uint32_t hints = 0;
+  if (property.type == IREE_JSON_VALUE_TYPE_OBJECT) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_hints(
+        property.type, property.value, &stream->key_scratch, &hints));
+  }
+  stream->streams =
+      !iree_any_bit_set(hints, LOOM_SERVE_TEXT_TOOL_XML_HINT_NULL) &&
+      (!iree_any_bit_set(hints, LOOM_SERVE_TEXT_TOOL_XML_HINT_JSON) ||
+       iree_any_bit_set(hints, LOOM_SERVE_TEXT_TOOL_XML_HINT_STRING));
+  return iree_ok_status();
+}
+
+// Completes the open parameter, whose value ends at |end|, exactly as
+// loom_serve_text_tool_xml_parameters_parse renders it.
+static iree_status_t loom_serve_text_tool_stream_close_parameter(
+    loom_serve_text_tool_stream_t* stream, iree_string_view_t text,
+    iree_host_size_t end) {
+  const iree_string_view_t name =
+      iree_string_view_substr(text, stream->name_begin, stream->name_length);
+  iree_string_view_t value = iree_string_view_substr(text, stream->value_begin,
+                                                     end - stream->value_begin);
+  if (!iree_string_view_consume_prefix(&value, IREE_SV("\r\n"))) {
+    iree_string_view_consume_prefix(&value, IREE_SV("\n"));
+  }
+  if (!iree_string_view_consume_suffix(&value, IREE_SV("\r\n"))) {
+    iree_string_view_consume_suffix(&value, IREE_SV("\n"));
+  }
+  iree_string_builder_reset(&stream->piece);
+  iree_status_t status = iree_ok_status();
+  if (stream->parameter_count) {
+    status = iree_string_builder_append_cstring(&stream->piece, ",");
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_tool_xml_quote(&stream->piece, name);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_string_builder_append_cstring(&stream->piece, ":");
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_tool_xml_parameter_value(
+        stream->properties, name, value, &stream->key_scratch, &stream->piece);
+  }
+  if (iree_status_is_ok(status)) {
+    const iree_string_view_t rendered =
+        iree_string_builder_view(&stream->piece);
+    const iree_string_view_t arguments =
+        iree_string_builder_view(&stream->arguments);
+    const iree_string_view_t published = iree_string_view_substr(
+        arguments, arguments.size - stream->piece_published,
+        stream->piece_published);
+    if (!iree_string_view_starts_with(rendered, published)) {
+      // Never expected. The caller's completion check fails the request rather
+      // than letting a client assemble arguments that differ from the parse.
+      stream->stopped = true;
+    } else {
+      status = iree_string_builder_append_string(
+          &stream->arguments,
+          iree_string_view_substr(rendered, stream->piece_published,
+                                  IREE_HOST_SIZE_MAX));
+      ++stream->parameter_count;
+    }
+  }
+  return status;
+}
+
+// Publishes the decided prefix of an open quoted value.
+static iree_status_t loom_serve_text_tool_stream_value_prefix(
+    loom_serve_text_tool_stream_t* stream, iree_string_view_t text) {
+  if (!stream->framed) {
+    // parse_xml removes one leading "\r\n" or "\n" from the value.
+    const iree_host_size_t available = text.size - stream->value_begin;
+    if (!available) {
+      return iree_ok_status();
+    }
+    const char first = text.data[stream->value_begin];
+    if (first == '\n') {
+      stream->value_start = stream->value_begin + 1;
+    } else if (first == '\r') {
+      if (available < 2) {
+        return iree_ok_status();
+      }
+      stream->value_start =
+          stream->value_begin +
+          (text.data[stream->value_begin + 1] == '\n' ? 2 : 0);
+    } else {
+      stream->value_start = stream->value_begin;
+    }
+    stream->value_published = stream->value_start;
+    stream->framed = true;
+    // Separator, key, and the opening quote of the value.
+    const iree_host_size_t before =
+        iree_string_builder_size(&stream->arguments);
+    if (stream->parameter_count) {
+      IREE_RETURN_IF_ERROR(
+          iree_string_builder_append_cstring(&stream->arguments, ","));
+    }
+    IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_quote(
+        &stream->arguments, iree_string_view_substr(text, stream->name_begin,
+                                                    stream->name_length)));
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_cstring(&stream->arguments, ":\""));
+    stream->piece_published +=
+        iree_string_builder_size(&stream->arguments) - before;
+  }
+  iree_host_size_t end = text.size;
+  // A trailing prefix of the closing tag may end the value.
+  static const char end_tag[] = "</parameter>";
+  const iree_host_size_t tag_length = sizeof(end_tag) - 1;
+  for (iree_host_size_t k = iree_min(tag_length - 1, end - stream->value_start);
+       k > 0; --k) {
+    if (memcmp(text.data + end - k, end_tag, k) == 0) {
+      end -= k;
+      break;
+    }
+  }
+  // parse_xml removes one trailing "\r\n" or "\n"; a lone '\r' may become one.
+  if (end >= stream->value_start + 2 && text.data[end - 2] == '\r' &&
+      text.data[end - 1] == '\n') {
+    end -= 2;
+  } else if (end >= stream->value_start + 1 &&
+             (text.data[end - 1] == '\n' || text.data[end - 1] == '\r')) {
+    end -= 1;
+  }
+  end -= iree_unicode_utf8_incomplete_tail_length(
+      text.data + stream->value_start, end - stream->value_start);
+  if (end <= stream->value_published) {
+    return iree_ok_status();
+  }
+  const iree_host_size_t before = iree_string_builder_size(&stream->arguments);
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_stream_append_escaped(
+      stream, iree_string_view_substr(text, stream->value_published,
+                                      end - stream->value_published)));
+  stream->piece_published +=
+      iree_string_builder_size(&stream->arguments) - before;
+  stream->value_published = end;
+  return iree_ok_status();
+}
+
+// Advances the grammar over |text| and publishes what it decides. Returns with
+// stream->stopped set on framing parse_xml would reject or cannot be streamed.
+static iree_status_t loom_serve_text_tool_stream_advance(
+    loom_serve_text_tool_stream_emitter_t* emitter, iree_string_view_t text) {
+  loom_serve_text_tool_stream_t* stream = emitter->stream;
+  static const iree_string_view_t kToolOpen = IREE_SVL("<tool_call>");
+  static const iree_string_view_t kToolClose = IREE_SVL("</tool_call>");
+  static const iree_string_view_t kFunctionOpen = IREE_SVL("<function=");
+  static const iree_string_view_t kFunctionClose = IREE_SVL("</function>");
+  static const iree_string_view_t kParameterOpen = IREE_SVL("<parameter=");
+  static const iree_string_view_t kParameterClose = IREE_SVL("</parameter>");
+  while (!stream->stopped) {
+    switch (stream->state) {
+      case LOOM_SERVE_TEXT_TOOL_STREAM_OUTSIDE:
+      case LOOM_SERVE_TEXT_TOOL_STREAM_CLOSE: {
+        const bool closing = stream->state == LOOM_SERVE_TEXT_TOOL_STREAM_CLOSE;
+        const iree_string_view_t literal = closing ? kToolClose : kToolOpen;
+        const iree_host_size_t position =
+            loom_serve_text_tool_stream_skip_space(text, stream->position);
+        if (position == text.size) {
+          return iree_ok_status();
+        }
+        switch (loom_serve_text_tool_stream_match(text, position, literal)) {
+          case LOOM_SERVE_TEXT_TOOL_STREAM_PARTIAL:
+            return iree_ok_status();
+          case LOOM_SERVE_TEXT_TOOL_STREAM_MISMATCH:
+            stream->stopped = true;
+            return iree_ok_status();
+          default:
+            break;
+        }
+        stream->position = position + literal.size;
+        stream->state = closing ? LOOM_SERVE_TEXT_TOOL_STREAM_OUTSIDE
+                                : LOOM_SERVE_TEXT_TOOL_STREAM_FUNCTION;
+        break;
+      }
+      case LOOM_SERVE_TEXT_TOOL_STREAM_FUNCTION: {
+        const iree_host_size_t position =
+            loom_serve_text_tool_stream_skip_space(text, stream->position);
+        if (position == text.size) {
+          return iree_ok_status();
+        }
+        switch (
+            loom_serve_text_tool_stream_match(text, position, kFunctionOpen)) {
+          case LOOM_SERVE_TEXT_TOOL_STREAM_PARTIAL:
+            return iree_ok_status();
+          case LOOM_SERVE_TEXT_TOOL_STREAM_MISMATCH:
+            stream->stopped = true;
+            return iree_ok_status();
+          default:
+            break;
+        }
+        const iree_host_size_t name_begin = position + kFunctionOpen.size;
+        const iree_host_size_t close =
+            iree_string_view_find_char(text, '>', name_begin);
+        if (close == IREE_STRING_VIEW_NPOS) {
+          return iree_ok_status();
+        }
+        const iree_string_view_t name =
+            iree_string_view_substr(text, name_begin, close - name_begin);
+        const loom_serve_text_chat_tool_t* tool =
+            loom_serve_text_tool_schemas_find(&stream->schemas, name);
+        stream->properties = iree_string_view_empty();
+        if (tool) {
+          loom_serve_text_tool_xml_field_t field;
+          IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_field(
+              tool->parameters, IREE_SV("properties"), &stream->key_scratch,
+              &field));
+          if (field.type == IREE_JSON_VALUE_TYPE_OBJECT) {
+            stream->properties = field.value;
+          }
+        }
+        IREE_RETURN_IF_ERROR(
+            loom_serve_text_tool_stream_open_call(emitter, name));
+        stream->parameter_count = 0;
+        stream->position = close + 1;
+        stream->state = LOOM_SERVE_TEXT_TOOL_STREAM_PARAMETERS;
+        break;
+      }
+      case LOOM_SERVE_TEXT_TOOL_STREAM_PARAMETERS: {
+        const iree_host_size_t position =
+            loom_serve_text_tool_stream_skip_space(text, stream->position);
+        if (position == text.size) {
+          return iree_ok_status();
+        }
+        const loom_serve_text_tool_stream_match_t parameter =
+            loom_serve_text_tool_stream_match(text, position, kParameterOpen);
+        const loom_serve_text_tool_stream_match_t function_close =
+            loom_serve_text_tool_stream_match(text, position, kFunctionClose);
+        if (parameter == LOOM_SERVE_TEXT_TOOL_STREAM_MATCH) {
+          const iree_host_size_t name_begin = position + kParameterOpen.size;
+          const iree_host_size_t close =
+              iree_string_view_find_char(text, '>', name_begin);
+          if (close == IREE_STRING_VIEW_NPOS) {
+            return iree_ok_status();
+          }
+          IREE_RETURN_IF_ERROR(loom_serve_text_tool_stream_open_parameter(
+              stream, text, name_begin, close - name_begin, close + 1));
+          stream->position = close + 1;
+          stream->state = LOOM_SERVE_TEXT_TOOL_STREAM_VALUE;
+        } else if (function_close == LOOM_SERVE_TEXT_TOOL_STREAM_MATCH) {
+          IREE_RETURN_IF_ERROR(
+              iree_string_builder_append_cstring(&stream->arguments, "}"));
+          stream->position = position + kFunctionClose.size;
+          stream->state = LOOM_SERVE_TEXT_TOOL_STREAM_CLOSE;
+        } else if (parameter == LOOM_SERVE_TEXT_TOOL_STREAM_PARTIAL ||
+                   function_close == LOOM_SERVE_TEXT_TOOL_STREAM_PARTIAL) {
+          return iree_ok_status();
+        } else {
+          stream->stopped = true;
+          return iree_ok_status();
+        }
+        break;
+      }
+      case LOOM_SERVE_TEXT_TOOL_STREAM_VALUE: {
+        // parse_xml ends a value at the first closing tag after its name.
+        const iree_host_size_t found = iree_string_view_find(
+            iree_string_view_substr(text, stream->search_from,
+                                    IREE_HOST_SIZE_MAX),
+            kParameterClose, 0);
+        if (found != IREE_STRING_VIEW_NPOS) {
+          const iree_host_size_t end = stream->search_from + found;
+          IREE_RETURN_IF_ERROR(
+              loom_serve_text_tool_stream_close_parameter(stream, text, end));
+          stream->position = end + kParameterClose.size;
+          stream->state = LOOM_SERVE_TEXT_TOOL_STREAM_PARAMETERS;
+          break;
+        }
+        if (text.size > stream->value_begin + kParameterClose.size - 1) {
+          stream->search_from = iree_max(
+              stream->search_from, text.size - (kParameterClose.size - 1));
+        }
+        if (stream->streams) {
+          IREE_RETURN_IF_ERROR(
+              loom_serve_text_tool_stream_value_prefix(stream, text));
+        }
+        return iree_ok_status();
+      }
+      default:
+        stream->stopped = true;
+        return iree_ok_status();
+    }
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_text_tool_stream_update(
+    loom_serve_text_tool_stream_t* stream, iree_string_view_t schemas,
+    iree_string_view_t response, iree_host_size_t origin, uint64_t request_id,
+    loom_serve_text_tool_stream_emit_t emit, void* user_data) {
+  if (stream->stopped || origin > response.size) {
+    return iree_ok_status();
+  }
+  if (!stream->started) {
+    const iree_host_size_t marker =
+        loom_serve_text_tool_stream_skip_space(response, origin);
+    if (loom_serve_text_tool_stream_match(response, marker,
+                                          IREE_SV("<tool_call>")) !=
+        LOOM_SERVE_TEXT_TOOL_STREAM_MATCH) {
+      return iree_ok_status();
+    }
+    iree_status_t status = loom_serve_text_tool_schemas_initialize(
+        schemas, stream->host_allocator, &stream->schemas);
+    if (!iree_status_is_ok(status) || !stream->schemas.count) {
+      // Declaration errors and empty tool lists are handled at completion.
+      iree_status_ignore(status);
+      loom_serve_text_tool_schemas_deinitialize(&stream->schemas);
+      memset(&stream->schemas, 0, sizeof(stream->schemas));
+      stream->stopped = true;
+      return iree_ok_status();
+    }
+    stream->schemas_ready = true;
+    stream->started = true;
+    stream->origin = origin;
+    stream->position = marker - origin;
+  } else if (origin != stream->origin) {
+    // Source publication moved past the tool marker: not a tool suffix.
+    stream->stopped = true;
+    return iree_ok_status();
+  }
+  loom_serve_text_tool_stream_emitter_t emitter = {
+      .stream = stream,
+      .request_id = request_id,
+      .emit = emit,
+      .user_data = user_data,
+      .sent = iree_string_builder_size(&stream->arguments)};
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_stream_advance(
+      &emitter, iree_string_view_substr(response, origin, IREE_HOST_SIZE_MAX)));
+  return loom_serve_text_tool_stream_flush(&emitter);
 }
