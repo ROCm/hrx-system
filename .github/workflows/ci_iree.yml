@@ -10,13 +10,18 @@ on:
   workflow_dispatch:
     inputs:
       observe_events:
-        description: Probe native queue progress on gfx950
+        description: Probe native queue progress
         type: boolean
         default: false
       replay:
         description: Trace recorded replay with the uncached event page
         type: boolean
         default: false
+      ring:
+        description: Compare primary-ring GPU cache policy on one endpoint
+        type: choice
+        options: [disabled, gfx950, gfx120x]
+        default: disabled
   pull_request:
     paths:
       - ".bazelrc"
@@ -553,6 +558,7 @@ jobs:
             results="$RUNNER_TEMP/native-test-results-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             echo "import $config" >> .bazelrc.local
             barrier=AqlBarrierEventTest.BarrierWithoutDependenciesWakesHost
+            reuse=Placements/AqlQueuePlacementTest.CompletesBarriersAndReusesRetiredSlots/1
             aql=//libamdf/cts/gpu/aql:aql_dynamic
             events=(--target "$aql" --target //libamdf/cts/gpu/sdma:sdma_dynamic)
             if [[ "$IREE_CI_TARGET_SELECTOR" != gfx950 ]]; then
@@ -563,18 +569,36 @@ jobs:
               shift 2
               echo "Phase $phase"
               echo "test --nocache_test_results --test_env=GTEST_FAIL_FAST=1 --test_arg=--gtest_filter=$filter" > "$config"
-              if [[ "$filter" == "$barrier" ]]; then
-                echo "test --test_arg=--amdf_require_test=$barrier" >> "$config"
+              if [[ "$filter" == "$barrier" || "$filter" == "$reuse" ]]; then
+                echo "test --test_arg=--amdf_require_test=$filter" >> "$config"
               fi
               python3 build_tools/devtools/ci.py "$IREE_CI_COMMAND" \
                 "${target_args[@]}" "${importer_args[@]}" "$@" \
                 --bazel-test-results-dir "$results/$phase" \
                 --bazel-profile-dir "$RUNNER_TEMP/bazel-profiles/$phase"
             }
+            dispatch=//runtime/src/iree/hal/driver/amd/gpu/cts:dispatch_test
+            mixed='*RecordedProgramsRetainBindingsAcrossChunksAndQueues/AqlCrossQueueMixedRingPlacement'
+            if [[ "${{ inputs.ring != 'disabled' }}" == true ]]; then
+              # Pair libamdf primary rings on the same GPU. Pointers, completion
+              # cells, mailbox, and the rest of the runtime remain identical.
+              policy=libamdf/src/gpu/umd/kfd/user_queue.c
+              sed -i '/out_plan->family.user_queue_capabilities = capabilities;/a\      out_plan->ring.storage.native_flags |= KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;' "$policy"
+              git diff -- "$policy"
+              test "$(git diff --numstat -- "$policy" | cut -f1)" = 1
+              for mapping in uncached coherent; do
+                run_cases "$mapping-barrier" "$barrier" --target "$aql"
+                run_cases "$mapping-reuse" "$reuse" --target "$aql"
+                if [[ "$IREE_CI_TARGET_SELECTOR" != gfx950 ]]; then
+                  run_cases "$mapping-events" '*EventTest.*' "${events[@]}"
+                fi
+                run_cases "$mapping-mixed" "$mixed" --target "$dispatch"
+                git show "HEAD:$policy" > "$policy"
+              done
+              exit 0
+            fi
             run_cases uncached-barrier "$barrier" --target "$aql"
             if [[ "${{ inputs.replay }}" == true ]]; then
-              dispatch=//runtime/src/iree/hal/driver/amd/gpu/cts:dispatch_test
-              mixed='*RecordedProgramsRetainBindingsAcrossChunksAndQueues/AqlCrossQueueMixedRingPlacement'
               run_cases mixed "$mixed" --target "$dispatch"
               run_cases replay '*/Aql*' --target "$dispatch" \
                 --target //runtime/src/iree/hal/driver/amd/gpu/cts:profile_test
@@ -680,13 +704,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Clang / Fastbuild / AMD gfx950
-            kind: amdgpu
+          - kind: amdgpu
             command: iree-bazel-amdgpu
             uncached: true
-            runner: linux-gfx950-1gpu-ccs-ossci-rocm
+            runner: ${{ inputs.ring == 'gfx120x' && 'linux-gfx120X-gpu-rocm' || 'linux-gfx950-1gpu-ccs-ossci-rocm' }}
             artifact_set: core
-            target_selector: gfx950
+            target_selector: ${{ inputs.ring == 'gfx120x' && 'gfx120X-all' || 'gfx950' }}
             container_options: *amdgpu_container_options
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
