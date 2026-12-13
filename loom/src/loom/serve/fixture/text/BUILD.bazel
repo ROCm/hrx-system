@@ -15,6 +15,7 @@ package(default_visibility = ["//visibility:private"])
 exports_files(
     SOURCE_FILES + [
         "portable_chat.loom",
+        "staged_weights.loom",
         "tokenizer_merging.json",
         "service.loom",
         "native.card.json",

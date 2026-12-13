@@ -789,6 +789,10 @@ struct loom_runtime_weight_stream_t {
   iree_hal_buffer_t* staging;
   // Owned staging allocation readiness captured by input reads.
   iree_hal_semaphore_t* staging_ready;
+  // Preparation producers that may still submit work against staging.
+  iree_atomic_int32_t staging_producers;
+  // Last kernel signal on each staging lane, before the retirement signal.
+  uint64_t staging_uses[WEIGHT_LANES];
   // Owned read/preparation timelines, independent of owner-side deactivation.
   iree_hal_semaphore_t* lanes[WEIGHT_COMPLETIONS];
   // Initialized timelines, including partially constructed activations.
@@ -1156,6 +1160,28 @@ static void loom_runtime_weight_stream_ready(
   }
 }
 
+// Submission closes the buffer to new queue captures, even if deallocation
+// itself waits on future device signals. The last preparation producer owns
+// that submission. Direct reads never borrow staging and can continue.
+static void loom_runtime_weight_stream_close_staging(
+    loom_runtime_weight_stream_t* job) {
+  if (iree_atomic_fetch_sub(&job->staging_producers, 1,
+                            iree_memory_order_acq_rel) != 1) {
+    return;
+  }
+  iree_hal_buffer_t* root = iree_hal_buffer_allocated_buffer(job->staging);
+  iree_hal_semaphore_t** lanes = job->lanes + WEIGHT_LANES;
+  uint64_t value = job->staging_uses[0] + 1;
+  iree_status_t status = iree_hal_queue_dealloca(
+      job->weights->dispatch,
+      (iree_hal_semaphore_list_t){WEIGHT_LANES, lanes, job->staging_uses},
+      (iree_hal_semaphore_list_t){1, lanes, &value}, 1, &root);
+  if (!iree_status_is_ok(status)) {
+    loom_runtime_weight_stream_fail(job, status);
+    iree_status_free(status);
+  }
+}
+
 static void loom_runtime_weight_stream_destroy(loomc_task_t* task) {
   loom_runtime_weight_stream_lane_t* lane = (void*)task;
   if (!iree_status_is_ok(lane->status)) {
@@ -1165,6 +1191,9 @@ static void loom_runtime_weight_stream_destroy(loomc_task_t* task) {
     return;
   }
   if (loom_runtime_weight_stream_lane_finished(lane)) {
+    if (lane->ordinal >= WEIGHT_LANES && lane->stream->staging) {
+      loom_runtime_weight_stream_close_staging(lane->stream);
+    }
     loom_runtime_weight_stream_release(lane->stream);
     return;
   }
@@ -1327,16 +1356,13 @@ static iree_status_t loom_runtime_weight_stream(
     }
   }
   if (job->staging && iree_status_is_ok(status)) {
-    iree_hal_buffer_t* root = iree_hal_buffer_allocated_buffer(job->staging);
-    uint64_t value = frontiers[WEIGHT_LANES] + 1;
-    status = iree_hal_queue_dealloca(
-        weights->dispatch,
-        (iree_hal_semaphore_list_t){WEIGHT_LANES, lanes + WEIGHT_LANES,
-                                    frontiers + WEIGHT_LANES},
-        (iree_hal_semaphore_list_t){1, &lanes[WEIGHT_LANES], &value}, 1, &root);
-    if (iree_status_is_ok(status)) {
-      frontiers[WEIGHT_LANES] = value;
-    }
+    // Deallocation waits for each lane's last kernel. Consumers wait one
+    // signal further on the first preparation lane, for the release itself.
+    memcpy(job->staging_uses, frontiers + WEIGHT_LANES,
+           sizeof(job->staging_uses));
+    iree_atomic_store(&job->staging_producers, WEIGHT_LANES,
+                      iree_memory_order_relaxed);
+    ++frontiers[WEIGHT_LANES];
   }
   loom_runtime_workspace_scope_retire(scope);
   for (iree_host_size_t i = 0; i < lane_count && iree_status_is_ok(status);

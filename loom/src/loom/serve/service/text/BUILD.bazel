@@ -391,6 +391,7 @@ loom_cc_library(
         "warmup_test.cc",
         "workspace_test.cc",
     ],
+    data = ["//loom/src/loom/serve/fixture/text:staged_weights.loom"],
     target_compatible_with = _SOURCE_TEST_COMPATIBILITY,
     visibility = ["//loom/src/loom/serve:implementation"],
     deps = [
