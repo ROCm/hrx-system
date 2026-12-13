@@ -11,7 +11,7 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
-#include "loom/transforms/math/approximate_f32.h"
+#include "loom/transforms/math/elementwise_program.h"
 #include "loom/transforms/math/evaluation.h"
 #include "loom/transforms/math/exponential.h"
 #include "loom/transforms/math/fixed_power.h"
@@ -463,14 +463,13 @@ static loom_value_facts_t loom_math_legalize_float_operand_facts(
 }
 
 static iree_status_t loom_math_legalize_build_power(
-    loom_math_legalize_source_t* source,
+    loom_math_legalize_source_t* source, bool approximate,
     loom_math_legalize_value_t* out_value) {
   const loom_value_facts_t base =
       loom_math_legalize_float_operand_facts(source, source->input.accumulator);
   const loom_value_facts_t exponent = loom_math_legalize_float_operand_facts(
       source, source->secondary_input.accumulator);
-  return loom_math_approximate_f32_build_power(source, base, exponent,
-                                               out_value);
+  return loom_math_build_power(source, base, exponent, approximate, out_value);
 }
 
 static iree_status_t loom_math_legalize_build_silu_logistic(
@@ -676,15 +675,6 @@ typedef struct loom_math_legalize_widen_source_t {
   loom_math_legalize_cast_build_fn_t fptrunc_build;
 } loom_math_legalize_widen_source_t;
 
-static loom_type_t loom_math_legalize_type_with_element(
-    loom_type_t source_type, loom_scalar_type_t element_type) {
-  loom_type_t result_type = source_type;
-  result_type.header = loom_type_make_header(
-      loom_type_kind(source_type), element_type, loom_type_rank(source_type),
-      loom_type_flags(source_type));
-  return result_type;
-}
-
 static iree_status_t loom_math_legalize_build_cmpf(
     loom_builder_t* builder, loom_math_legalize_source_t* source,
     const loom_math_legalize_value_t* lhs,
@@ -752,7 +742,7 @@ static void loom_math_legalize_widen_source_initialize(
           loom_module_value_type(context->module, loom_op_results(op)[0]),
       .location = op->location,
   };
-  out_source->widened_type = loom_math_legalize_type_with_element(
+  out_source->widened_type = loom_math_evaluation_type_with_element(
       out_source->result_type,
       context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND
           ? LOOM_SCALAR_TYPE_F64
@@ -953,7 +943,11 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
       return loom_math_legalize_build_logistic_tanh(&rewriter->builder, source,
                                                     out_value);
     case LOOM_TARGET_MATH_RECIPE_POW_LOG2_EXP2_F32:
-      return loom_math_legalize_build_power(source, out_value);
+    case LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER:
+      return loom_math_legalize_build_power(
+          source,
+          context->decision.recipe == LOOM_TARGET_MATH_RECIPE_POW_LOG2_EXP2_F32,
+          out_value);
     case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
       return loom_math_legalize_build_round_away(&rewriter->builder, source,
                                                  out_value);
@@ -1051,6 +1045,7 @@ static iree_status_t loom_math_legalize_build_recipe(
 static bool loom_math_legalize_elementwise_recipe_is_supported(
     loom_target_math_recipe_t recipe) {
   switch (recipe) {
+    case LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER:
     case LOOM_TARGET_MATH_RECIPE_FIXED_POWER:
     case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:

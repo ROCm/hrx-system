@@ -96,6 +96,8 @@ struct loom_math_evaluation_lane_ops_t {
   uint8_t cmpf_ordered_equal_predicate;
   // Selects values in the scalar or vector lane domain.
   loom_math_evaluation_select_build_fn_t select;
+  // Builds lane-wise floating-point negation.
+  loom_math_evaluation_unary_build_fn_t negf;
   // Builds lane-wise floating-point absolute value.
   loom_math_evaluation_unary_build_fn_t absf;
   // Builds lane-wise floating-point copysign.
@@ -198,6 +200,7 @@ static const loom_math_evaluation_lane_ops_t kScalarLaneOps = {
     .cmpf_ordered_greater_equal_predicate = LOOM_SCALAR_CMPF_PREDICATE_OGE,
     .cmpf_ordered_equal_predicate = LOOM_SCALAR_CMPF_PREDICATE_OEQ,
     .select = loom_scf_select_build,
+    .negf = loom_scalar_negf_build,
     .absf = loom_scalar_absf_build,
     .copysignf = loom_math_evaluation_scalar_copysignf_build,
     .exp2f = loom_scalar_exp2f_build,
@@ -227,6 +230,7 @@ static const loom_math_evaluation_lane_ops_t kVectorLaneOps = {
     .cmpf_ordered_greater_equal_predicate = LOOM_VECTOR_CMPF_PREDICATE_OGE,
     .cmpf_ordered_equal_predicate = LOOM_VECTOR_CMPF_PREDICATE_OEQ,
     .select = loom_vector_select_build,
+    .negf = loom_vector_negf_build,
     .absf = loom_vector_absf_build,
     .copysignf = loom_vector_copysignf_build,
     .exp2f = loom_vector_exp2f_build,
@@ -242,15 +246,6 @@ static const loom_math_evaluation_lane_ops_t kVectorLaneOps = {
     .cosf = loom_vector_cosf_build,
     .roundevenf = loom_vector_roundevenf_build,
 };
-
-static loom_type_t loom_math_evaluation_type_with_element(
-    loom_type_t source_type, loom_scalar_type_t element_type) {
-  loom_type_t result_type = source_type;
-  result_type.header = loom_type_make_header(
-      loom_type_kind(source_type), element_type, loom_type_rank(source_type),
-      loom_type_flags(source_type));
-  return result_type;
-}
 
 static loom_type_t loom_math_evaluation_packet_type(
     loom_scalar_type_t element_type, uint64_t element_count) {
@@ -652,6 +647,9 @@ iree_status_t loom_math_evaluation_build_unary(
     loom_math_evaluation_value_t* out_value) {
   loom_math_evaluation_unary_build_fn_t build = NULL;
   switch (unary_op) {
+    case LOOM_MATH_EVALUATION_UNARY_NEGF:
+      build = evaluation->lane_ops->negf;
+      break;
     case LOOM_MATH_EVALUATION_UNARY_ABSF:
       build = evaluation->lane_ops->absf;
       break;
@@ -821,9 +819,10 @@ iree_status_t loom_math_evaluation_build_fma(
   return iree_ok_status();
 }
 
-iree_status_t loom_math_evaluation_build_clamp(
+static iree_status_t loom_math_evaluation_clamp(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
-    double lower, double upper, loom_math_evaluation_value_t* out_value) {
+    double lower, double upper, uint8_t mode,
+    loom_math_evaluation_value_t* out_value) {
   loom_math_evaluation_value_t lower_value;
   loom_math_evaluation_value_t upper_value;
   IREE_RETURN_IF_ERROR(
@@ -832,12 +831,48 @@ iree_status_t loom_math_evaluation_build_clamp(
       loom_math_evaluation_build_constant(evaluation, upper, &upper_value));
   loom_op_t* op = NULL;
   IREE_RETURN_IF_ERROR(evaluation->lane_ops->clampf(
-      &evaluation->rewriter->builder,
-      loom_math_evaluation_clampf_mode(evaluation->fastmath_flags),
-      evaluation->fastmath_flags, value->accumulator, lower_value.accumulator,
-      upper_value.accumulator, evaluation->value_type, evaluation->location,
-      &op));
+      &evaluation->rewriter->builder, mode, evaluation->fastmath_flags,
+      value->accumulator, lower_value.accumulator, upper_value.accumulator,
+      evaluation->value_type, evaluation->location, &op));
   *out_value = loom_math_evaluation_value_from_id(loom_op_results(op)[0]);
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_evaluation_build_clamp(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
+    double lower, double upper, loom_math_evaluation_value_t* out_value) {
+  return loom_math_evaluation_clamp(
+      evaluation, value, lower, upper,
+      loom_math_evaluation_clampf_mode(evaluation->fastmath_flags), out_value);
+}
+
+iree_status_t loom_math_evaluation_build_number_clamp(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
+    double lower, double upper, loom_math_evaluation_value_t* out_value) {
+  return loom_math_evaluation_clamp(evaluation, value, lower, upper,
+                                    LOOM_SCALAR_CLAMPF_MODE_NUMBER, out_value);
+}
+
+iree_status_t loom_math_evaluation_build_integral_scale(
+    loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_value_t significand,
+    loom_math_evaluation_value_t exponent,
+    loom_math_evaluation_value_t* out_value) {
+  const loom_type_t type = evaluation->value_type;
+  const loom_type_t integer_type =
+      loom_math_evaluation_type_with_element(type, LOOM_SCALAR_TYPE_I32);
+  const bool vector = loom_type_is_vector(type);
+  loom_op_t* integer = NULL;
+  IREE_RETURN_IF_ERROR(
+      (vector ? loom_vector_fptosi_build : loom_scalar_fptosi_build)(
+          &evaluation->rewriter->builder, exponent.accumulator, type,
+          integer_type, evaluation->location, &integer));
+  loom_op_t* scaled = NULL;
+  IREE_RETURN_IF_ERROR(
+      (vector ? loom_vector_ldexpf_build : loom_scalar_ldexpf_build)(
+          &evaluation->rewriter->builder, significand.accumulator,
+          loom_op_results(integer)[0], type, evaluation->location, &scaled));
+  *out_value = loom_math_evaluation_value_from_id(loom_op_results(scaled)[0]);
   return iree_ok_status();
 }
 

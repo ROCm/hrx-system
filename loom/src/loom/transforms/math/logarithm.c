@@ -333,26 +333,150 @@ static iree_status_t loom_math_logarithm_center(
   return iree_ok_status();
 }
 
+static iree_status_t loom_math_logarithm_reduce(
+    loom_math_evaluation_t* evaluation, loom_math_logarithm_value_t input,
+    loom_math_logarithm_value_t* fraction,
+    loom_math_logarithm_value_t* exponent,
+    loom_math_logarithm_value_t* numerator,
+    loom_math_logarithm_value_t* denominator) {
+  IREE_RETURN_IF_ERROR(
+      loom_math_logarithm_decompose(evaluation, &input, fraction, exponent));
+  loom_math_logarithm_value_t one, mantissa;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 1.0, &one));
+  IREE_RETURN_IF_ERROR(
+      loom_math_logarithm_center(evaluation, *fraction, exponent, &mantissa));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_SUBF, &mantissa, &one,
+      numerator));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, &mantissa, &one,
+      denominator));
+  return iree_ok_status();
+}
+
+// For s=(m-1)/(m+1), z=s*s, log2(m)=2/ln(2)*s*(1+z/3+z*z*Q(z)/3).
+// Q interpolates 3/5 + 3*z/7 + ... at Chebyshev nodes on the same
+// centered interval as log. The first two coefficients below carry their
+// residuals separately: exponent multiplication amplifies their rounding.
+iree_status_t loom_math_build_extended_log2(
+    loom_math_evaluation_t* evaluation, loom_math_logarithm_value_t magnitude,
+    bool fused, loom_math_expansion_t* out) {
+  static const double kTail32[] = {
+      0x1.333334p-1,
+      0x1.b6dbd6p-2,
+      0x1.5510b0p-2,
+      0x1.25b04ep-2,
+  };
+  static const double kTail64[] = {
+      0x1.3333333333333p-1, 0x1.b6db6db6db7b2p-2, 0x1.555555552ffeap-2,
+      0x1.1745d19beb580p-2, 0x1.d89d60bf76d8fp-3, 0x1.99a52aec35745p-3,
+      0x1.679daf3d0d998p-3, 0x1.6821d31d0095ap-3,
+  };
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
+  loom_math_logarithm_value_t fraction, exponent, numerator, denominator;
+  IREE_RETURN_IF_ERROR(loom_math_logarithm_reduce(
+      evaluation, magnitude, &fraction, &exponent, &numerator, &denominator));
+
+#define LOOM_LOG_STEP(op, lhs, rhs, result)                         \
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(           \
+      evaluation, LOOM_MATH_EVALUATION_BINARY_##op, &(lhs), &(rhs), \
+      &(result)))
+  loom_math_logarithm_value_t one, two, inverse, denominator_error, tmp;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 1, &one));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 2, &two));
+  LOOM_LOG_STEP(SUBF, denominator, two, tmp);
+  LOOM_LOG_STEP(SUBF, numerator, tmp, denominator_error);
+  // The centered mantissa puts d in [1 + sqrt(1/2), 1 + sqrt(2)].
+  // This quadratic has relative error below 0.0013 there: its residual
+  // 1 - d*p(d) is the shifted third Chebyshev polynomial, scaled to 1 at
+  // d=0. Newton steps square that error before quotient error recovery.
+  static const double kReciprocal[] = {
+      0x1.7a4e362d364a6p+0, -0x1.71e431e019c40p-1, 0x1.deab9f5bac12fp-4};
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
+      evaluation, &denominator, kReciprocal, IREE_ARRAYSIZE(kReciprocal),
+      &inverse));
+  loom_math_logarithm_value_t negative_denominator;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_NEGF, &denominator,
+      &negative_denominator));
+  for (int i = 0; i < (wide ? 3 : 2); ++i) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        evaluation, &negative_denominator, &inverse, &one, &tmp));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        evaluation, &tmp, &inverse, &inverse, &inverse));
+  }
+  loom_math_expansion_t quotient, square;
+  LOOM_LOG_STEP(MULF, numerator, inverse, quotient.high);
+  // Recover n - q*(d + d_error). The first subtraction must retain the
+  // multiplication residual even on targets without a fused multiply-add.
+  loom_math_logarithm_value_t negative_quotient;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_NEGF, &quotient.high,
+      &negative_quotient));
+  if (fused) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_fma(
+        evaluation, &negative_quotient, &denominator, &numerator, &tmp));
+  } else {
+    loom_math_expansion_t product;
+    IREE_RETURN_IF_ERROR(loom_math_compensated_product(
+        evaluation, quotient.high, denominator, false, &product));
+    LOOM_LOG_STEP(SUBF, numerator, product.high, tmp);
+    LOOM_LOG_STEP(SUBF, tmp, product.low, tmp);
+  }
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &negative_quotient, &denominator_error, &tmp, &tmp));
+  LOOM_LOG_STEP(MULF, tmp, inverse, quotient.low);
+  IREE_RETURN_IF_ERROR(loom_math_compensated_product(
+      evaluation, quotient.high, quotient.high, fused, &square));
+  LOOM_LOG_STEP(ADDF, quotient.high, quotient.high, tmp);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &tmp, &quotient.low, &square.low, &square.low));
+
+  loom_math_expansion_t linear, cubic, series;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, 0x1.71547652b82fep+1, &linear.high));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, wide ? 0x1.777d0ffda0d24p-55 : 0x1.4ae0c0p-25, &linear.low));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, 0x1.ec709dc3a03fdp-1, &cubic.high));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, wide ? 0x1.d27f05548af0cp-55 : -0x1.e2fe02p-28, &cubic.low));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
+      evaluation, &square.high, wide ? kTail64 : kTail32,
+      wide ? IREE_ARRAYSIZE(kTail64) : IREE_ARRAYSIZE(kTail32), &tmp));
+  LOOM_LOG_STEP(MULF, tmp, cubic.high, series.high);
+  series.low = loom_math_evaluation_value_invalid();
+  IREE_RETURN_IF_ERROR(loom_math_compensated_multiply(evaluation, square,
+                                                      series, fused, &series));
+  IREE_RETURN_IF_ERROR(
+      loom_math_compensated_add(evaluation, cubic, series, &series));
+  IREE_RETURN_IF_ERROR(loom_math_compensated_multiply(evaluation, square,
+                                                      series, fused, &series));
+  IREE_RETURN_IF_ERROR(
+      loom_math_compensated_add(evaluation, linear, series, &series));
+  IREE_RETURN_IF_ERROR(loom_math_compensated_multiply(evaluation, quotient,
+                                                      series, fused, &series));
+#undef LOOM_LOG_STEP
+  return loom_math_compensated_add(
+      evaluation,
+      (loom_math_expansion_t){.high = exponent,
+                              .low = loom_math_evaluation_value_invalid()},
+      series, out);
+}
+
 static iree_status_t loom_math_logarithm_base(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
     loom_math_logarithm_value_t input, loom_math_logarithm_value_t correction,
     bool approximate, bool positive_finite,
     loom_math_logarithm_value_t* out_value) {
-  loom_math_logarithm_value_t fraction, exponent;
-  IREE_RETURN_IF_ERROR(
-      loom_math_logarithm_decompose(evaluation, &input, &fraction, &exponent));
-  loom_math_logarithm_value_t one, mantissa;
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, 1.0, &one));
-  IREE_RETURN_IF_ERROR(
-      loom_math_logarithm_center(evaluation, fraction, &exponent, &mantissa));
-  loom_math_logarithm_value_t numerator, denominator, result;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-      evaluation, LOOM_MATH_EVALUATION_BINARY_SUBF, &mantissa, &one,
-      &numerator));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-      evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, &mantissa, &one,
-      &denominator));
+  loom_math_logarithm_value_t fraction, exponent, numerator, denominator,
+      result;
+  IREE_RETURN_IF_ERROR(loom_math_logarithm_reduce(
+      evaluation, input, &fraction, &exponent, &numerator, &denominator));
   if (approximate) {
     IREE_RETURN_IF_ERROR(loom_math_logarithm_approximate(
         math_op, evaluation, numerator, denominator, exponent, &result));

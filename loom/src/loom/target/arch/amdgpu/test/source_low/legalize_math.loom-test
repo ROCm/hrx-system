@@ -424,26 +424,26 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_
   %78 = v_cndmask_b32_src1_lit_src0_inline %70 {imm32 = 4294967232, false_value = 0}
   %79 = v_ldexp_f32 %74, %78
   %80 = v_and_b32_lit %exponent, 2147483647
-  %81 = v_min_u32_lit %80, 1266679808
-  %82 = v_cvt_i32_f32 %81
-  %83 = v_lshlrev_b32_src0_inline %82, 31
-  %84 = v_and_b32 %base, %83
-  %85 = v_or_b32 %79, %84
-  %86 = v_add_u32 %58, %base
-  %87 = s_mov_b32 2139095039
-  %88 = v_cmp_lt_u32 %86, %87
-  %90 = v_cndmask_b32_src1_lit %79, %88, 2143289344
-  %91 = v_cvt_f32_i32 %82
-  %92 = v_cmp_eq_i32 %91, %81
-  %93 = v_cndmask_b32 %90, %85, %92
-  %94 = s_mov_b32 2139095040
-  %95 = v_cmp_eq_i32 %80, %94
+  %81 = s_mov_b32 2139095040
+  %83 = v_min_u32_lit %80, 1266679808
+  %84 = v_cvt_i32_f32 %83
+  %85 = v_lshlrev_b32_src0_inline %84, 31
+  %86 = v_and_b32 %base, %85
+  %87 = v_cvt_f32_i32 %84
+  %88 = v_cmp_eq_i32 %87, %83
+  %89 = v_or_b32 %79, %86
+  %90 = v_add_u32 %58, %base
+  %91 = s_mov_b32 2139095039
+  %92 = v_cmp_lt_u32 %90, %91
+  %93 = v_cndmask_b32_src1_lit %79, %92, 2143289344
+  %94 = v_cndmask_b32 %93, %89, %88
+  %95 = v_cmp_eq_i32 %80, %81
   %96 = v_cndmask_b32 %base, %59, %95
   %97 = v_cmp_eq_f32_src1_inline %96 {rhs = "f32_1_0"}
   %98 = v_cmp_eq_f32_src1_inline %exponent {rhs = "f32_1_0"}
   %99 = s_or_b64 %97, %98
   %100 = v_cmp_eq_i32_src1_inline %80 {rhs = 0}
-  %101 = v_cndmask_b32_src1_lit %93, %100, 1065353216
+  %101 = v_cndmask_b32_src1_lit %94, %100, 1065353216
   %result = v_cndmask_b32 %101, %96, %99
   return %result
 }
@@ -492,16 +492,6 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_
   %78 = v_add_f32_src0_inline %69, "f32_n1_0"
   %result = concat(%72, %74, %76, %78) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
   return %result
-}
-
-// ====
-
-amdgpu.target<gfx11-generic> @target
-
-func.def target(@target) @rejects_strict_pow(%base: f32, %exponent: f32) -> (f32) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.powf", phase_name="legalize-math", policy_name="amdgpu-math", math_op="powf", lane_domain="scalar", element_type="f32", constraint_key="math.pow.exact_f32"}
-  %result = scalar.powf %base, %exponent : f32
-  func.return %result : f32
 }
 
 // ====

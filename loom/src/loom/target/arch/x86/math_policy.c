@@ -48,6 +48,8 @@ static const uint64_t kX86MathTargetFeatureMasks[] = {
 };
 
 #define LOOM_X86_MATH_CONSTRAINTS(_)                                         \
+  _(RECIPE_EXTENDED_POWER, recipe_extended_power,                            \
+    "math.recipe.extended_power")                                            \
   _(ACTIVATION_EXACT_F32, activation_exact_f32, "math.activation.exact_f32") \
   _(ELEMENT_F32, element_f32, "math.element.f32")                            \
   _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
@@ -235,7 +237,12 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_X86_MATH_LOGARITHM_RULE(LOG10F),
         LOOM_X86_MATH_LOGARITHM_RULE(LOG1PF),
 #undef LOOM_X86_MATH_LOGARITHM_RULE
-        LOOM_X86_MATH_REJECT_F32_RULE(POWF, OP_SUPPORTED),
+        [LOOM_TARGET_MATH_OP_POWF] = LOOM_X86_MATH_DIRECT_RULE(
+            LOOM_SCALAR_TYPE_SET_FLOAT, LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+            LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER,
+            LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+            LOOM_X86_MATH_CONSTRAINT_RECIPE_EXTENDED_POWER,
+            LOOM_X86_MATH_CONSTRAINT_NONE),
         [LOOM_TARGET_MATH_OP_ROUNDF] = LOOM_X86_MATH_DIRECT_RULE(
             LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
             LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
@@ -548,7 +555,6 @@ static const loom_target_math_policy_rule_span_t
         LOOM_X86_MATH_F32_SPAN(GELUF_TANH),
         LOOM_X86_MATH_F32_SPAN(GELUF_LOGISTIC),
         LOOM_X86_MATH_F32_SPAN(TANHF),
-        LOOM_X86_MATH_F32_SPAN(POWF),
         LOOM_X86_MATH_F32_SPAN(ASINHF),
         LOOM_X86_MATH_F32_SPAN(ACOSHF),
         LOOM_X86_MATH_F32_SPAN(ATANHF),

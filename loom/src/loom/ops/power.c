@@ -14,6 +14,7 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/target/math_policy.h"
 #include "loom/util/fact_extensions.h"
 
 static loom_value_facts_t loom_power_element_facts(loom_rewriter_t* rewriter,
@@ -59,7 +60,7 @@ static iree_status_t loom_power_reciprocal(loom_builder_t* builder,
 // the positive magnitude at both endpoints. Keep the sign of negative finite
 // inputs so an ordinary square root still returns NaN for them.
 static iree_status_t loom_power_first_root(
-    loom_builder_t* builder, loom_value_id_t base, loom_type_t type,
+    loom_rewriter_t* rewriter, loom_value_id_t base, loom_type_t type,
     loom_value_facts_t facts, uint8_t flags, bool inverse,
     loom_location_id_t location, loom_value_id_t* out_magnitude,
     loom_value_id_t* out_root) {
@@ -75,6 +76,24 @@ static iree_status_t loom_power_first_root(
   const bool magnitude_only = sign_clear || (bounded && lower >= 0.0) ||
                               loom_value_facts_is_non_negative(facts) ||
                               (flags & LOOM_SCALAR_FASTMATHFLAGS_NNAN);
+  // A native approximate root may flush its input or have an undefined
+  // negative domain. Its output on any positive finite normal input is normal.
+  const uint8_t root_flags =
+      magnitude_only && loom_value_facts_is_not_subnormal(facts)
+          ? flags & LOOM_SCALAR_FASTMATHFLAGS_AFN
+          : 0;
+  // Preserve the power through target-independent canonicalization. A
+  // legal power can require a strict root even when it carries afn; targets
+  // without that root can still realize it through the compensated power.
+  if (!loom_target_math_policy_supports(
+          rewriter->math_policy, rewriter->math_target_bundle,
+          inverse && root_flags ? LOOM_TARGET_MATH_OP_RSQRTF
+                                : LOOM_TARGET_MATH_OP_SQRTF,
+          type, root_flags)) {
+    *out_root = LOOM_VALUE_ID_INVALID;
+    return iree_ok_status();
+  }
+  loom_builder_t* builder = &rewriter->builder;
   loom_op_t* result = NULL;
   *out_magnitude = base;
   if (!sign_clear) {
@@ -82,12 +101,6 @@ static iree_status_t loom_power_first_root(
                                                      type, location, &result));
     *out_magnitude = loom_op_results(result)[0];
   }
-  // A native approximate root may flush its input or have an undefined
-  // negative domain. Its output on any positive finite normal input is normal.
-  const uint8_t root_flags =
-      magnitude_only && loom_value_facts_is_not_subnormal(facts)
-          ? flags & LOOM_SCALAR_FASTMATHFLAGS_AFN
-          : 0;
   loom_op_kind_t root = vector ? LOOM_OP_VECTOR_SQRTF : LOOM_OP_SCALAR_SQRTF;
   if (inverse && root_flags) {
     root = vector ? LOOM_OP_VECTOR_RSQRTF : LOOM_OP_SCALAR_RSQRTF;
@@ -221,8 +234,11 @@ iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
     const bool inverse_first_root =
         integer < 0 && (root_count == 1 || !approximate);
     IREE_RETURN_IF_ERROR(loom_power_first_root(
-        builder, base, type, base_facts, op->instance_flags, inverse_first_root,
-        op->location, &squares_of_root[0], &factor));
+        rewriter, base, type, base_facts, op->instance_flags,
+        inverse_first_root, op->location, &squares_of_root[0], &factor));
+    if (factor == LOOM_VALUE_ID_INVALID) {
+      return iree_ok_status();
+    }
     if (root_count == 2) {
       squares_of_root[1] = factor;
       loom_op_t* fourth_root = NULL;

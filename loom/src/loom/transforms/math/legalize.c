@@ -24,6 +24,7 @@
 #include "loom/target/math_policy.h"
 #include "loom/target/pass_environment.h"
 #include "loom/target/reporting/report.h"
+#include "loom/transforms/math/evaluation.h"
 #include "loom/transforms/math/exponent.h"
 #include "loom/transforms/math/patterns.h"
 #include "loom/util/numeric_format.h"
@@ -579,18 +580,34 @@ static iree_status_t loom_math_legalize_build_value(
   }
 
   loom_power_degree_t degree = {0};
-  if (decision.action == LOOM_TARGET_MATH_POLICY_ACTION_REJECT &&
-      query.math_op == LOOM_TARGET_MATH_OP_POWF &&
-      loom_powf_query_degree(op, rewriter, &degree)) {
-    // A short constant exponent needs only arithmetic. Each primitive keeps
-    // its ordinary target policy, including the accuracy requirement on sqrt.
-    decision = (loom_target_math_policy_decision_t){
-        .action = LOOM_TARGET_MATH_POLICY_ACTION_REWRITE,
-        .recipe = LOOM_TARGET_MATH_RECIPE_FIXED_POWER,
-    };
-    if (loom_scalar_type_bitwidth(query.element_type) < 32) {
+  if (query.math_op == LOOM_TARGET_MATH_OP_POWF &&
+      (decision.action == LOOM_TARGET_MATH_POLICY_ACTION_REJECT ||
+       decision.recipe == LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER)) {
+    const loom_scalar_type_t accumulator =
+        loom_scalar_type_bitwidth(query.element_type) < 32
+            ? LOOM_SCALAR_TYPE_F32
+            : query.element_type;
+    bool fixed = loom_powf_query_degree(op, rewriter, &degree);
+    if (fixed && degree.root_count &&
+        decision.recipe == LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER) {
+      // A short root/product chain is useful only if its ordinary square
+      // root is available at this shape and precision. Otherwise the same
+      // compensated power that accepts a loaded exponent handles this degree.
+      fixed = loom_target_math_policy_supports(
+          state->policy, query.target_bundle, LOOM_TARGET_MATH_OP_SQRTF,
+          loom_math_evaluation_type_with_element(query.value_type, accumulator),
+          0);
+    }
+    if (fixed) {
+      decision = (loom_target_math_policy_decision_t){
+          .action = LOOM_TARGET_MATH_POLICY_ACTION_REWRITE,
+          .recipe = LOOM_TARGET_MATH_RECIPE_FIXED_POWER,
+      };
+    }
+    if (decision.action == LOOM_TARGET_MATH_POLICY_ACTION_REWRITE &&
+        accumulator != query.element_type) {
       decision.evaluation.kind = LOOM_TARGET_MATH_EVALUATION_WIDENED;
-      decision.evaluation.accumulator_element_type = LOOM_SCALAR_TYPE_F32;
+      decision.evaluation.accumulator_element_type = accumulator;
     }
   }
   if (decision.action == LOOM_TARGET_MATH_POLICY_ACTION_REJECT) {

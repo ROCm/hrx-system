@@ -6,7 +6,10 @@
 
 #include "loom/transforms/math/exponential.h"
 
+#include "iree/math/logarithm.h"
+#include "iree/math/scaling.h"
 #include "loom/ir/float_facts.h"
+#include "loom/util/numeric_format.h"
 
 typedef loom_math_evaluation_value_t loom_math_exponential_value_t;
 
@@ -91,6 +94,103 @@ static iree_status_t loom_math_exponential_correction(
   return loom_math_evaluation_build_binary(evaluation,
                                            LOOM_MATH_EVALUATION_BINARY_MULF,
                                            &square, &polynomial, out_value);
+}
+
+iree_status_t loom_math_build_exponential_product(
+    loom_math_evaluation_t* evaluation, loom_math_exponential_value_t exponent,
+    loom_math_expansion_t logarithm, bool fused,
+    loom_math_exponential_value_t* out_value) {
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
+  // Even the nearest nonunit base has |log2(x)| > 2^-p. Exponents beyond
+  // the cap saturate every nonunit result without overflowing our product.
+  const double cap = wide ? 0x1p70 : 0x1p40;
+  const loom_scalar_type_t destination =
+      loom_type_element_type(evaluation->source_result_type);
+  loom_numeric_float_encoding_t encoding;
+  loom_numeric_float_encoding(destination, &encoding);
+  const int bias = (int)(encoding.one_magnitude >> encoding.mantissa_bit_count);
+  const int half_minimum = -bias - encoding.mantissa_bit_count;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_number_clamp(
+      evaluation, &exponent, -cap, cap, &exponent));
+  loom_math_expansion_t product;
+  IREE_RETURN_IF_ERROR(loom_math_compensated_product(
+      evaluation, exponent, logarithm.high, fused, &product));
+#define LOOM_EXP_STEP(op, lhs, rhs, result)                         \
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(           \
+      evaluation, LOOM_MATH_EVALUATION_BINARY_##op, &(lhs), &(rhs), \
+      &(result)))
+  loom_math_exponential_value_t term, total, error, scale, fraction;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &exponent, &logarithm.low, &product.low, &product.low));
+  LOOM_EXP_STEP(ADDF, product.high, product.low, total);
+  LOOM_EXP_STEP(SUBF, total, product.high, error);
+  LOOM_EXP_STEP(SUBF, product.low, error, error);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_number_clamp(
+      evaluation, &total, half_minimum - 1, wide ? 1025.0 : 129.0, &scale));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_ROUNDEVENF, &scale, &scale));
+  LOOM_EXP_STEP(SUBF, total, scale, fraction);
+  LOOM_EXP_STEP(ADDF, fraction, error, fraction);
+  // Outside the reconstruction interval the output already saturates.
+  loom_math_exponential_value_t residual, ln_two, correction, one, result;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_number_clamp(
+      evaluation, &fraction, -1.0, 1.0, &residual));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, 0x1.62e42fefa39efp-1, &ln_two));
+  LOOM_EXP_STEP(MULF, residual, ln_two, residual);
+  IREE_RETURN_IF_ERROR(
+      loom_math_exponential_correction(evaluation, &residual, &correction));
+  LOOM_EXP_STEP(ADDF, residual, correction, term);
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 1, &one));
+  LOOM_EXP_STEP(ADDF, one, term, result);
+#undef LOOM_EXP_STEP
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_integral_scale(
+      evaluation, result, scale, &result));
+  // The rounded significand can be exactly one on both sides of the
+  // zero/minimum-subnormal midpoint. The reduced argument still has its sign.
+  loom_math_exponential_value_t boundary, zero, smallest, edge;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, half_minimum, &boundary));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 0.0, &zero));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, iree_math_ldexp_f64(1, half_minimum + 1), &smallest));
+  loom_value_id_t at_boundary, nonpositive;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_equal(
+      evaluation, &scale, &boundary, &at_boundary));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+      evaluation, &zero, &fraction, &nonpositive));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+      evaluation, nonpositive, &zero, &smallest, &edge));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+      evaluation, at_boundary, &edge, &result, out_value));
+  if (loom_scalar_type_bitwidth(destination) < 32 &&
+      encoding.special_layout == LOOM_NUMERIC_FLOAT_SPECIAL_LAYOUT_IEEE) {
+    // A wide result can also round exactly to the narrow overflow midpoint.
+    // Only that single carrier value needs a decision before the final cast.
+    const double unit = iree_math_ldexp_f64(1, bias + 1);
+    const double half_ulp =
+        iree_math_ldexp_f64(1, -encoding.mantissa_bit_count - 2);
+    loom_math_exponential_value_t midpoint, cutoff, largest;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        evaluation, unit * (1.0 - half_ulp), &midpoint));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        evaluation, iree_math_log2_f64(1.0 - half_ulp), &cutoff));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        evaluation, unit * (1.0 - 2.0 * half_ulp), &largest));
+    loom_value_id_t ambiguous, overflows;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_equal(
+        evaluation, out_value, &midpoint, &ambiguous));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+        evaluation, &fraction, &cutoff, &overflows));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+        evaluation, overflows, &midpoint, &largest, &edge));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+        evaluation, ambiguous, &edge, out_value, out_value));
+  }
+  return iree_ok_status();
 }
 
 // Reduce x to an integral power of two and a natural-log residual near zero.

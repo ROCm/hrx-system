@@ -1,0 +1,123 @@
+// RUN: pass canonicalize
+
+// A head dimension converted from an unsigned integer is nonnegative. A
+// fractional power needs no sign or infinity tests in this domain.
+vm.target<core> @vm
+
+func.def target(@vm) @head_scale(%width: i16) -> (f32) {
+  %dimension = scalar.uitofp %width : i16 to f32
+  %inverse_quarter = scalar.constant -0.25 : f32
+  %scale = scalar.powf<afn> %dimension, %inverse_quarter : f32
+  func.return %scale : f32
+}
+
+// ----
+vm.target<core> @vm
+
+func.def target(@vm) @head_scale(%width: i16) -> (f32) {
+  %dimension = scalar.uitofp %width : i16 to f32
+  %5 = scalar.sqrtf<afn> %dimension : f32
+  %scale = scalar.rsqrtf<afn> %5 : f32
+  func.return %scale : f32
+}
+
+// ====
+
+// Reuse the radicand in a positive half-integral power. The ordinary operation
+// has a single final rounding which the multiply sequence cannot promise.
+vm.target<core> @vm
+
+func.def target(@vm) @conductivity(%x: f64) -> (f64, f64) {
+  %magnitude = scalar.absf %x : f64
+  %p = scalar.constant 2.5 : f64
+  %relaxed = scalar.powf<afn> %magnitude, %p : f64
+  %ordinary = scalar.powf %magnitude, %p : f64
+  func.return %relaxed, %ordinary : f64, f64
+}
+
+// ----
+vm.target<core> @vm
+
+func.def target(@vm) @conductivity(%x: f64) -> (f64, f64) {
+  %magnitude = scalar.absf %x : f64
+  %p = scalar.constant 2.5 : f64
+  %7 = scalar.sqrtf %magnitude : f64
+  %8 = scalar.mulf<afn> %magnitude, %magnitude : f64
+  %relaxed = scalar.mulf<afn> %8, %7 : f64
+  %ordinary = scalar.powf %magnitude, %p : f64
+  func.return %relaxed, %ordinary : f64, f64
+}
+
+// ====
+
+// Each lane handles its own signed zero, negative finite value, or infinity.
+vm.target<core> @vm
+
+func.def target(@vm) @signed_roots(%x: vector<4xf32>) -> (vector<4xf32>) {
+  %half = vector.splatf 0.5 : vector<4xf32>
+  %root = vector.powf %x, %half : vector<4xf32>
+  func.return %root : vector<4xf32>
+}
+
+// ----
+vm.target<core> @vm
+
+func.def target(@vm) @signed_roots(%x: vector<4xf32>) -> (vector<4xf32>) {
+  %5 = vector.sqrtf %x : vector<4xf32>
+  %6 = vector.isinff %x : vector<4xf32> -> vector<4xi1>
+  %7 = vector.select %6, %x, %5 : vector<4xf32>
+  %root = vector.absf %7 : vector<4xf32>
+  func.return %root : vector<4xf32>
+}
+
+// ====
+
+// Absolute value clears every sign bit, including on negative zero. The
+// first root still preserves subnormal inputs arriving in arbitrary lanes.
+vm.target<core> @vm
+
+func.def target(@vm) @absolute_half_power(%input: vector<64xf32>) -> (vector<64xf32>) {
+  %base = vector.absf %input : vector<64xf32>
+  %half = vector.splatf 0.5 : vector<64xf32>
+  %root = vector.powf<afn> %base, %half : vector<64xf32>
+  func.return %root : vector<64xf32>
+}
+
+// ----
+vm.target<core> @vm
+
+func.def target(@vm) @absolute_half_power(%input: vector<64xf32>) -> (vector<64xf32>) {
+  %base = vector.absf %input : vector<64xf32>
+  %root = vector.sqrtf %base : vector<64xf32>
+  func.return %root : vector<64xf32>
+}
+
+// ====
+
+// Inverting the first root keeps the division normal for every finite
+// nonzero input, including when the input itself is subnormal.
+vm.target<core> @vm
+
+func.def target(@vm) @ordinary_inverse_roots(%input: vector<2xf64>) -> (vector<2xf64>, vector<2xf64>) {
+  %base = vector.absf %input : vector<2xf64>
+  %half = vector.splatf -0.5 : vector<2xf64>
+  %quarter = vector.splatf -0.25 : vector<2xf64>
+  %inverse_half = vector.powf %base, %half : vector<2xf64>
+  %inverse_quarter = vector.powf %base, %quarter : vector<2xf64>
+  func.return %inverse_half, %inverse_quarter : vector<2xf64>, vector<2xf64>
+}
+
+// ----
+vm.target<core> @vm
+
+func.def target(@vm) @ordinary_inverse_roots(%input: vector<2xf64>) -> (vector<2xf64>, vector<2xf64>) {
+  %base = vector.absf %input : vector<2xf64>
+  %12 = vector.sqrtf %base : vector<2xf64>
+  %13 = vector.splatf 1.0 : vector<2xf64>
+  %inverse_half = vector.divf %13, %12 : vector<2xf64>
+  %8 = vector.sqrtf %base : vector<2xf64>
+  %9 = vector.splatf 1.0 : vector<2xf64>
+  %10 = vector.divf %9, %8 : vector<2xf64>
+  %inverse_quarter = vector.sqrtf %10 : vector<2xf64>
+  func.return %inverse_half, %inverse_quarter : vector<2xf64>, vector<2xf64>
+}

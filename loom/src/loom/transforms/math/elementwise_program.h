@@ -4,10 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Shared compact construction of approximate F32 math operations.
+// Shared instruction programs for unary binary32 math and signed powers.
 
-#ifndef LOOM_TRANSFORMS_MATH_APPROXIMATE_F32_H_
-#define LOOM_TRANSFORMS_MATH_APPROXIMATE_F32_H_
+#ifndef LOOM_TRANSFORMS_MATH_ELEMENTWISE_PROGRAM_H_
+#define LOOM_TRANSFORMS_MATH_ELEMENTWISE_PROGRAM_H_
 
 #include "iree/base/api.h"
 #include "loom/ir/facts.h"
@@ -33,12 +33,14 @@ iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_value_t* out_value);
 
 // Specializes the signed power recipe to facts shared by every operand lane.
-iree_status_t loom_math_approximate_f32_build_power(
-    loom_math_evaluation_t* evaluation, loom_value_facts_t base,
-    loom_value_facts_t exponent, loom_math_evaluation_value_t* out_value);
+iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
+                                    loom_value_facts_t base,
+                                    loom_value_facts_t exponent,
+                                    bool approximate,
+                                    loom_math_evaluation_value_t* out_value);
 
 #ifdef __cplusplus
 }  // extern "C"
 #endif
 
-#endif  // LOOM_TRANSFORMS_MATH_APPROXIMATE_F32_H_
+#endif  // LOOM_TRANSFORMS_MATH_ELEMENTWISE_PROGRAM_H_

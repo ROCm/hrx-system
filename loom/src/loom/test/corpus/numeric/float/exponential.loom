@@ -276,6 +276,89 @@ check.scenario @power_values {
   check.return
 }
 
+// The first four powers straddle the final rounding midpoints. Their
+// exponents amplify rounding in the logarithm of a normal or near-unit base.
+// The remaining rows distinguish signed endpoints, a subnormal exponent,
+// parity at the significand limit, and the zero-exponent identity.
+func.def @runtime_power_boundary_input(%trial: index) -> (f32, f32) {
+  %bases = vector.constanti [696311009, 1065321517, 782547690, 1065283289, -2147483648, -1073741824, -1082130432, 2143289344] : vector<8xi32>
+  %exponents = vector.constanti [1079655130, 1196867821, -1066169251, -962202414, -1069547520, 1, 1266679807, 0] : vector<8xi32>
+  %xb = vector.extract %bases[%trial] : vector<8xi32> -> i32
+  %yb = vector.extract %exponents[%trial] : vector<8xi32> -> i32
+  %x = scalar.bitcast %xb : i32 to f32
+  %y = scalar.bitcast %yb : i32 to f32
+  func.return %x, %y : f32, f32
+}
+
+func.def @runtime_power_boundary_oracle(%trial: index, %base: f32, %exponent: f32) -> (i32) {
+  %results = vector.constanti [1, 1, 2139095040, 2139095039, -8388608, 2143289344, -1082130432, 1065353216] : vector<8xi32>
+  %expected = vector.extract %results[%trial] : vector<8xi32> -> i32
+  func.return %expected : i32
+}
+
+func.def @runtime_power_bits(%trial: index, %base: f32, %exponent: f32) -> (i32) {
+  %result = scalar.powf %base, %exponent : f32
+  %bits = scalar.bitcast %result : f32 to i32
+  func.return %bits : i32
+}
+
+check.scenario @runtime_power_boundaries {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %x, %y = check.generate<@runtime_power_boundary_input>(%trial) : (index) -> (f32, f32)
+    check.compare<@runtime_power_bits, @runtime_power_boundary_oracle>(%trial, %x, %y) : (index, f32, f32) -> [actual(%bits: i32), expected(%oracle: i32)] {
+      check.expect.bitwise actual(%bits) expected(%oracle) : i32
+    }
+  }
+  check.return
+}
+
+func.def @runtime_power_wide(%base: f64, %exponent: f64) -> (f64) {
+  %result = scalar.powf %base, %exponent : f64
+  func.return %result : f64
+}
+
+func.def @runtime_power_near_one_oracle(%base: f64, %exponent: f64) -> (f64) {
+  %reference = scalar.constant 2.7182818284590451 : f64
+  func.return %reference : f64
+}
+
+check.scenario @runtime_power_near_one {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %base = check.literal value(1.0000000000000002) : f64
+    %exponent = check.literal value(4503599627370496.0) : f64
+    check.compare<@runtime_power_wide, @runtime_power_near_one_oracle>(%base, %exponent) : (f64, f64) -> [actual(%actual: f64), expected(%oracle: f64)] {
+      check.expect.approximate actual(%actual) expected(%oracle) atol(4.4408920985006262e-16) rtol(0.0) nan(same) : f64, f64
+    }
+  }
+  check.return
+}
+
+// The binary32 result rounds to the exact binary16 zero midpoint. The
+// positive residual still places the original power above that midpoint.
+func.def @runtime_power_half(%x: f32, %y: f32) -> (f32) {
+  %base = scalar.fptrunc %x : f32 to f16
+  %exponent = scalar.fptrunc %y : f32 to f16
+  %value = scalar.powf %base, %exponent : f16
+  %result = scalar.extf %value : f16 to f32
+  func.return %result : f32
+}
+
+func.def @runtime_power_narrow_midpoint_oracle(%base: f32, %exponent: f32) -> (f32) {
+  %reference = scalar.constant 5.9604644775390625e-08 : f32
+  func.return %reference : f32
+}
+
+check.scenario @runtime_power_narrow_midpoint {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %base = check.literal value(0.006805419921875) : f32
+    %exponent = check.literal value(3.47265625) : f32
+    check.compare<@runtime_power_half, @runtime_power_narrow_midpoint_oracle>(%base, %exponent) : (f32, f32) -> [actual(%actual: f32), expected(%oracle: f32)] {
+      check.expect.bitwise actual(%actual) expected(%oracle) : f32
+    }
+  }
+  check.return
+}
+
 // Positive and negative cubes retain the sign of a runtime base. At 2^47
 // the positive cube overflows while the inverse cube is exactly 2^-141.
 func.def @fixed_cube_bits(%base: f32) -> (i32, i32) {
