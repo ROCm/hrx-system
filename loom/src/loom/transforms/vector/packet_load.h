@@ -27,6 +27,8 @@ typedef struct loom_vector_packet_load_plan_t {
   const loom_target_contract_query_result_t* authored_query_result;
   // View read by the source load.
   loom_value_id_t view;
+  // First transfer in a split terminal packet, or zero for a flat partition.
+  uint32_t split_tail_start;
   // Original vector type reconstructed from the selected packets.
   loom_type_t vector_type;
   // Borrowed scalar SSA address operands, unchanged through emission.

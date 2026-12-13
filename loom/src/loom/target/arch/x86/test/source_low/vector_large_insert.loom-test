@@ -63,71 +63,71 @@ func.def public target(@target) @i16x23_insert_dynamic(%input: buffer, %output: 
 
 // ----
 low.func.def public target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (buffer, buffer, i16, index) -> ()}) @i16x23_insert_dynamic(%input: reg<x86.gpr64>, %output: reg<x86.gpr64>, %value: reg<x86.gpr32>, %position: reg<x86.gpr64>) asm {
-  %74 = movzx.load.u16.gpr32 %input {disp32 = 40}
-  %75 = movzx.load.u16.gpr32 %input {disp32 = 42}
-  %76 = movzx.load.u16.gpr32 %input {disp32 = 44}
-  %77 = mov.trunc.gpr32.gpr64 %position
-  %78 = movsx.i16.gpr32 %77
-  %79 = copy %78 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %80 = neg.gpr32 %79
-  %81 = mov.imm64 506097522914230528
-  %82 = vmovq.xmm.gpr64 %81
-  %83 = mov.imm64 1084818905618843912
-  %84 = vmovq.xmm.gpr64 %83
-  %85 = vpunpcklqdq.xmm %82, %84
-  %86 = vpmovzxbw.ymm %85
-  %87 = vmovd.xmm.gpr32 %80
-  %88 = vpbroadcastw.ymm %87
-  %89 = vpaddw.ymm %88, %86
-  %90 = vxorps.zero.ymm
-  %91 = vpcmpeqw.ymm %89, %90
-  %92 = cmp.imm.gpr64 %position, 16, "ult"
-  %93 = mov.imm32 0
-  %94 = sub.gpr32 %93, %92
-  %95 = vmovd.xmm.gpr32 %94
-  %96 = vpbroadcastw.ymm %95
-  %97 = vpand.ymm %91, %96
-  %98 = vmovd.xmm.gpr32 %value
-  %99 = vpbroadcastw.ymm %98
-  %100 = vmovdqu32.load.ymm %input {disp32 = 0}
-  %101 = vpblendvb.ymm %100, %99, %97
-  %102 = movzx.u16.gpr32 %77
-  %103 = copy %102 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %104 = add.imm.gpr32 %103 {imm32 = -16}
-  %105 = movsx.i16.gpr32 %104
-  %106 = copy %105 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %107 = neg.gpr32 %106
-  %108 = mov.imm32 50462976
-  %109 = vmovd.xmm.gpr32 %108
-  %110 = vpmovzxbw.xmm %109
-  %111 = vmovd.xmm.gpr32 %107
-  %112 = vpbroadcastw.xmm %111
-  %113 = vpaddw.xmm %112, %110
-  %114 = vxorps.zero.xmm
-  %115 = vpcmpeqw.xmm %113, %114
-  %116 = cmp.imm.gpr64 %position, 20, "ult"
-  %117 = cmp.imm.gpr64 %position, 16, "uge"
-  %118 = copy %117 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %119 = and.gpr32 %118, %116
-  %120 = mov.imm32 0
-  %121 = sub.gpr32 %120, %119
-  %122 = vmovd.xmm.gpr32 %121
-  %123 = vpbroadcastw.xmm %122
-  %124 = vpand.xmm %115, %123
-  %126 = vpbroadcastw.xmm %98
-  %127 = vmovsd.load.xmm %input {disp32 = 32}
-  %128 = vpblendvb.xmm %127, %126, %124
-  %129 = copy %74 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %130 = cmp.select.imm.gpr64.gpr32 %position, %value, %129, 20, "eq"
-  %131 = copy %75 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %132 = cmp.select.imm.gpr64.gpr32 %position, %value, %131, 21, "eq"
-  %133 = copy %76 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %134 = cmp.select.imm.gpr64.gpr32 %position, %value, %133, 22, "eq"
-  vmovdqu32.store.ymm %101, %output {disp32 = 0}
-  vmovsd.store.xmm %128, %output {disp32 = 32}
-  mov.store.u16.gpr32 %130, %output {disp32 = 40}
-  mov.store.u16.gpr32 %132, %output {disp32 = 42}
-  mov.store.u16.gpr32 %134, %output {disp32 = 44}
+  %75 = movzx.load.u16.gpr32 %input {disp32 = 40}
+  %76 = movzx.load.u16.gpr32 %input {disp32 = 42}
+  %77 = movzx.load.u16.gpr32 %input {disp32 = 44}
+  %78 = mov.trunc.gpr32.gpr64 %position
+  %79 = movsx.i16.gpr32 %78
+  %80 = copy %79 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %81 = neg.gpr32 %80
+  %82 = mov.imm64 506097522914230528
+  %83 = vmovq.xmm.gpr64 %82
+  %84 = mov.imm64 1084818905618843912
+  %85 = vmovq.xmm.gpr64 %84
+  %86 = vpunpcklqdq.xmm %83, %85
+  %87 = vpmovzxbw.ymm %86
+  %88 = vmovd.xmm.gpr32 %81
+  %89 = vpbroadcastw.ymm %88
+  %90 = vpaddw.ymm %89, %87
+  %91 = vxorps.zero.ymm
+  %92 = vpcmpeqw.ymm %90, %91
+  %93 = cmp.imm.gpr64 %position, 16, "ult"
+  %94 = mov.imm32 0
+  %95 = sub.gpr32 %94, %93
+  %96 = vmovd.xmm.gpr32 %95
+  %97 = vpbroadcastw.ymm %96
+  %98 = vpand.ymm %92, %97
+  %99 = vmovd.xmm.gpr32 %value
+  %100 = vpbroadcastw.ymm %99
+  %101 = vmovdqu32.load.ymm %input {disp32 = 0}
+  %102 = vpblendvb.ymm %101, %100, %98
+  %103 = movzx.u16.gpr32 %78
+  %104 = copy %103 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %105 = add.imm.gpr32 %104 {imm32 = -16}
+  %106 = movsx.i16.gpr32 %105
+  %107 = copy %106 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %108 = neg.gpr32 %107
+  %109 = mov.imm32 50462976
+  %110 = vmovd.xmm.gpr32 %109
+  %111 = vpmovzxbw.xmm %110
+  %112 = vmovd.xmm.gpr32 %108
+  %113 = vpbroadcastw.xmm %112
+  %114 = vpaddw.xmm %113, %111
+  %115 = vxorps.zero.xmm
+  %116 = vpcmpeqw.xmm %114, %115
+  %117 = cmp.imm.gpr64 %position, 20, "ult"
+  %118 = cmp.imm.gpr64 %position, 16, "uge"
+  %119 = copy %118 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %120 = and.gpr32 %119, %117
+  %121 = mov.imm32 0
+  %122 = sub.gpr32 %121, %120
+  %123 = vmovd.xmm.gpr32 %122
+  %124 = vpbroadcastw.xmm %123
+  %125 = vpand.xmm %116, %124
+  %127 = vpbroadcastw.xmm %99
+  %128 = vmovsd.load.xmm %input {disp32 = 32}
+  %129 = vpblendvb.xmm %128, %127, %125
+  %130 = copy %75 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %131 = cmp.select.imm.gpr64.gpr32 %position, %value, %130, 20, "eq"
+  %132 = copy %76 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %133 = cmp.select.imm.gpr64.gpr32 %position, %value, %132, 21, "eq"
+  %134 = copy %77 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %135 = cmp.select.imm.gpr64.gpr32 %position, %value, %134, 22, "eq"
+  vmovdqu32.store.ymm %102, %output {disp32 = 0}
+  vmovsd.store.xmm %129, %output {disp32 = 32}
+  mov.store.u16.gpr32 %131, %output {disp32 = 40}
+  mov.store.u16.gpr32 %133, %output {disp32 = 42}
+  mov.store.u16.gpr32 %135, %output {disp32 = 44}
   return
 }
 

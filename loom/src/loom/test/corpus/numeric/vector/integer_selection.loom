@@ -139,6 +139,39 @@ check.scenario @choose_opposite_sign_values {
   check.return
 }
 
+// The lower sample decides which sign mask to use. At a 64-byte packet
+// width, the last 58 samples span several transfers. Keep both masks and
+// their data aligned through that packet and preserve the final two bytes.
+func.def @select_row_by_lower_sign(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<252xi8>
+  %b = buffer.view %right[%origin] : buffer -> view<252xi8>
+  %result = buffer.view %dest[%origin] : buffer -> view<252xi8>
+  %x = vector.load %a[0] : view<252xi8> -> vector<250xi8>
+  %y = vector.load %b[0] : view<252xi8> -> vector<250xi8>
+  %sign_boundary = vector.splati 0 : vector<250xi8>
+  %x_negative = vector.cmpi slt, %x, %sign_boundary : vector<250xi8> -> vector<250xi1>
+  %y_negative = vector.cmpi slt, %y, %sign_boundary : vector<250xi8> -> vector<250xi1>
+  %x_lower = vector.cmpi slt, %x, %y : vector<250xi8> -> vector<250xi1>
+  %lower_negative = vector.select %x_lower, %x_negative, %y_negative : vector<250xi1>
+  %chosen = vector.select %lower_negative, %x, %y : vector<250xi8>
+  vector.store %chosen, %result[0] : vector<250xi8>, view<252xi8>
+  func.return
+}
+
+check.scenario @select_row_by_lower_sign_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-102) step(12) period(19) : tensor<252xi8>
+    %rhs = check.generate.iota offset(113) step(-18) period(13) : tensor<252xi8>
+    %out = check.generate.fill value(127) : tensor<252xi8>
+    check.compare<@select_row_by_lower_sign>(%lhs, %rhs, %out) : (tensor<252xi8>, tensor<252xi8>, tensor<252xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<252xi8>
+    }
+  }
+  check.return
+}
+
 // The middle 128 bytes begin on a word boundary in every buffer.
 // Add the following byte too, and leave both guards intact.
 func.def @offset_byte_sum(%lhs: buffer, %rhs: buffer, %out: buffer) {
