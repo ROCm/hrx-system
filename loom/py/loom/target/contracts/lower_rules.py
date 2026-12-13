@@ -33,7 +33,12 @@ from loom.target.contracts.emits import (
     ResultTypeBinding,
 )
 from loom.target.contracts.fragments import ContractFragment
-from loom.target.contracts.guards import Guard, GuardKind, is_source_attr_guard_kind
+from loom.target.contracts.guards import (
+    FLOAT_CLASS_GUARD_PROPERTIES,
+    Guard,
+    GuardKind,
+    is_source_attr_guard_kind,
+)
 from loom.target.contracts.immediates import (
     AttrProject,
     AttrProjectKind,
@@ -91,7 +96,6 @@ from loom.target.contracts.lower_rule_diagnostics import (
     _integer_range_relation_diagnostic,
     _materializer_diagnostic,
     _named_constraint_diagnostic,
-    _not_subnormal_or_flag_diagnostic,
     _operand_segment_count_diagnostic,
     _register_class_diagnostic,
     _register_unit_count_diagnostic,
@@ -1671,8 +1675,6 @@ class _LowerRuleSetCompiler:
             return
         if guard.kind in (
             GuardKind.VALUE_EXACT_FLOAT,
-            GuardKind.VALUE_NOT_NAN,
-            GuardKind.VALUE_NOT_INF,
             GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
         ):
             self._guards.append(
@@ -1693,7 +1695,7 @@ class _LowerRuleSetCompiler:
                 )
             )
             return
-        if guard.kind == GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL:
+        if guard.kind in FLOAT_CLASS_GUARD_PROPERTIES:
             permission = 0
             if guard.attr_field is not None:
                 flags = source_op.attr(guard.attr_field)
@@ -1703,16 +1705,19 @@ class _LowerRuleSetCompiler:
                     or guard.enum_keyword is None
                 ):
                     raise ValueError(
-                        f"{source_op.name}: subnormal permission needs a flags "
-                        "enum field and keyword"
+                        f"{source_op.name}: {guard.kind.value} permission "
+                        "needs a flags enum field and keyword"
                     )
                 permission = next(
                     case.value
                     for case in flags.enum_def.cases
                     if case.keyword == guard.enum_keyword
                 )
-            diagnostic = _not_subnormal_or_flag_diagnostic(
-                guard.field, guard.attr_field, guard.enum_keyword
+            diagnostic = _float_property_diagnostic(
+                guard.field,
+                FLOAT_CLASS_GUARD_PROPERTIES[guard.kind],
+                guard.attr_field,
+                guard.enum_keyword,
             )
             self._guards.append(
                 LowerGuard(

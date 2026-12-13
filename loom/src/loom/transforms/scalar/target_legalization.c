@@ -1435,7 +1435,8 @@ iree_status_t loom_scalar_legalize_clamp(
   const uint8_t fastmath = op->instance_flags;
   loom_value_id_t lower_bounded = LOOM_VALUE_ID_INVALID;
   loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
-  switch (loom_scalar_clampf_mode(op)) {
+  const loom_scalar_clampf_mode_t mode = loom_scalar_clampf_mode(op);
+  switch (mode) {
     case LOOM_SCALAR_CLAMPF_MODE_ORDERED: {
       loom_op_t* below_op = NULL;
       IREE_RETURN_IF_ERROR(loom_scalar_cmpf_build(
@@ -1453,24 +1454,18 @@ iree_status_t loom_scalar_legalize_clamp(
           lower_bounded, &replacement));
       break;
     }
-    case LOOM_SCALAR_CLAMPF_MODE_NUMBER: {
-      IREE_RETURN_IF_ERROR(loom_scalar_legalize_build_number_extremum(
-          builder, op->location, LOOM_COMBINING_KIND_MAXNUMF, fastmath, value,
-          lower, type, &lower_bounded));
-      IREE_RETURN_IF_ERROR(loom_scalar_legalize_build_number_extremum(
-          builder, op->location, LOOM_COMBINING_KIND_MINNUMF, fastmath,
-          lower_bounded, upper, type, &replacement));
-      break;
-    }
+    case LOOM_SCALAR_CLAMPF_MODE_NUMBER:
     case LOOM_SCALAR_CLAMPF_MODE_IEEE: {
-      loom_op_t* maximum_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_scalar_maximumf_build(
-          builder, fastmath, value, lower, type, op->location, &maximum_op));
-      loom_op_t* minimum_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_scalar_minimumf_build(
-          builder, fastmath, loom_scalar_maximumf_result(maximum_op), upper,
-          type, op->location, &minimum_op));
-      replacement = loom_scalar_minimumf_result(minimum_op);
+      // Keep both extrema visible to the target's native instruction selection.
+      const bool number = mode == LOOM_SCALAR_CLAMPF_MODE_NUMBER;
+      IREE_RETURN_IF_ERROR(loom_scalar_combining_build(
+          builder,
+          number ? LOOM_COMBINING_KIND_MAXNUMF : LOOM_COMBINING_KIND_MAXIMUMF,
+          fastmath, value, lower, type, op->location, &lower_bounded));
+      IREE_RETURN_IF_ERROR(loom_scalar_combining_build(
+          builder,
+          number ? LOOM_COMBINING_KIND_MINNUMF : LOOM_COMBINING_KIND_MINIMUMF,
+          fastmath, lower_bounded, upper, type, op->location, &replacement));
       break;
     }
     case LOOM_SCALAR_CLAMPF_MODE_COUNT_:

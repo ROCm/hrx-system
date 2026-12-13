@@ -4235,12 +4235,16 @@ def _direct_number_extrema_rules(
 ) -> tuple[DescriptorRule, ...]:
     # Legacy min/max propagates signaling NaNs in IEEE mode. The newer IEEE
     # extrema family also supplies number-preferring instructions that ignore
-    # signaling NaNs without first quieting the operands.
+    # signaling NaNs without first quieting the operands. On either family,
+    # the raw instruction suffices when every operand excludes NaN.
     return tuple(
-        replace(rule, guards=(*rule.guards, semantic_guard))
-        for semantic_guard in (
-            Guard.instance_flags_has_all("fastmath", "nnan"),
-            Guard.descriptor_available(_descriptor(ieee_descriptor_key)),
+        replace(rule, guards=(*rule.guards, *guards))
+        for guards in (
+            (Guard.descriptor_available(_descriptor(ieee_descriptor_key)),),
+            tuple(
+                Guard.value_not_nan(operand.name).or_instance_flag("fastmath", "nnan")
+                for operand in rule.source_op.operands
+            ),
         )
     )
 

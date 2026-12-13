@@ -950,22 +950,14 @@ func.def target(@target) @bounded_power(%choose_base: i1, %input: f32) -> (f32) 
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @bounded_power(%choose_base: reg<amdgpu.sgpr x2>, %input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
   %small = v_mov_b32 1132462080
   %base = v_cndmask_b32_src0_lit %small, %choose_base, 1176256512
-  %52 = v_and_b32_lit %input, 3212836864
-  %53 = v_cmp_gt_f32_src1_inline %input {rhs = "f32_n1_0"}
-  %54 = v_cmp_gt_f32_src0_inline %input {lhs = "f32_n1_0"}
-  %55 = v_cndmask_b32_src1_lit %52, %54, 3212836864
-  %56 = v_cndmask_b32 %55, %input, %53
-  %57 = v_cmp_neq_f32 %input, %input
-  %58 = v_cndmask_b32_src1_lit %56, %57, 3212836864
-  %59 = v_cmp_lt_f32_src1_inline %58 {rhs = "f32_0_0"}
-  %60 = v_cmp_lt_f32_src0_inline %58 {lhs = "f32_0_0"}
-  %61 = v_cndmask_b32_src1_inline %58, %60 {true_value = 0}
-  %62 = v_cndmask_b32 %61, %58, %59
-  %63 = v_cmp_neq_f32 %58, %58
-  %exponent = v_cndmask_b32_src1_inline %62, %63 {true_value = 0}
-  %65 = v_log_f32 %base
-  %66 = v_mul_f32 %exponent, %65
-  %power = v_exp_f32 %66
+  %low = v_mov_b32 3212836864
+  %22 = v_max_f32 %input, %input
+  %23 = v_max_f32 %low, %low
+  %24 = v_max_f32 %22, %23
+  %exponent = v_min_f32_src0_inline %24, "f32_0_0"
+  %26 = v_log_f32 %base
+  %27 = v_mul_f32 %exponent, %26
+  %power = v_exp_f32 %27
   return %power
 }
 

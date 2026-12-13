@@ -1322,9 +1322,7 @@ TEST_F(LowLowerRuleMatchTest, MatchesSubnormalPolicyPermissionOrRetainedFact) {
       .kind =
           LOOM_LOW_LOWER_GUARD_VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL,
       .diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE,
-      .payload_ordinal = 1,
   };
-  loom_low_lower_guard_payload_t guard_payload = {};
   const loom_low_lower_guard_ref_t guard_ref = 0;
   loom_low_lower_value_ref_t value_ref = {
       .kind = LOOM_LOW_LOWER_VALUE_REF_OPERAND,
@@ -1344,8 +1342,6 @@ TEST_F(LowLowerRuleMatchTest, MatchesSubnormalPolicyPermissionOrRetainedFact) {
       .rule_count = 1,
       .value_refs = &value_ref,
       .value_ref_count = 1,
-      .guard_payloads = &guard_payload,
-      .guard_payload_count = 1,
       .guards = &guard,
       .guard_count = 1,
       .guard_refs = &guard_ref,
@@ -1369,7 +1365,7 @@ TEST_F(LowLowerRuleMatchTest, MatchesSubnormalPolicyPermissionOrRetainedFact) {
       {0, 0, 1.0, false, false},
   };
   for (const Case& test_case : cases) {
-    guard_payload.u64 = test_case.permission;
+    guard.selector.value.parameter_index = test_case.permission;
     const loom_op_t* input_op = BuildFloatConstant(test_case.input);
     const loom_op_t* source_op = BuildFloatTruncate(
         test_case.instance_flags, loom_scalar_constant_result(input_op));

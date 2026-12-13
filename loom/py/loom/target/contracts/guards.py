@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, IntEnum, unique
 from typing import Self
 
@@ -150,6 +150,12 @@ class GuardKind(Enum):
     TARGET_WHOLE_SUBGROUP = "target_whole_subgroup"
     TARGET_CONTIGUOUS_SUBGROUP_CLUSTER = "target_contiguous_subgroup_cluster"
 
+
+FLOAT_CLASS_GUARD_PROPERTIES = {
+    GuardKind.VALUE_NOT_NAN: "not_nan",
+    GuardKind.VALUE_NOT_INF: "not_inf",
+    GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL: "not_subnormal",
+}
 
 _LOW_VALUE_GUARD_KINDS = (
     GuardKind.LOW_VALUE_REGISTER_CLASS,
@@ -795,6 +801,15 @@ class Guard:
             kind=GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL, field=field
         )
 
+    def or_instance_flag(self, flags_field: str, enum_case: str | EnumCase) -> Self:
+        """Accepts a source permission as an alternative to a floating class fact."""
+        if self.kind not in FLOAT_CLASS_GUARD_PROPERTIES:
+            raise ValueError(f"{self.kind.value} does not test a floating class")
+        if self.attr_field is not None:
+            raise ValueError(f"{self.kind.value} already has an alternative permission")
+        keyword = enum_case.keyword if isinstance(enum_case, EnumCase) else enum_case
+        return replace(self, attr_field=flags_field, enum_keyword=keyword)
+
     @classmethod
     def value_not_subnormal_or_instance_flags_has_all(
         cls,
@@ -805,14 +820,11 @@ class Guard:
         diagnostic: GuardDiagnostic | None = None,
     ) -> Self:
         """Requires a retained fact unless the source op permits the behavior."""
-        keyword = enum_case.keyword if isinstance(enum_case, EnumCase) else enum_case
         return cls(
             kind=GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL,
             field=value_field,
-            attr_field=flags_field,
-            enum_keyword=keyword,
             diagnostic=diagnostic,
-        )
+        ).or_instance_flag(flags_field, enum_case)
 
     @classmethod
     def value_i64_range(
@@ -1251,8 +1263,6 @@ class Guard:
             GuardKind.VALUE_FLOAT_EXACTLY_REPRESENTABLE_AS,
             GuardKind.VALUE_EXACT_FLOAT_TYPE,
             GuardKind.VALUE_EXACT_POWER_OF_TWO_FLOAT,
-            GuardKind.VALUE_NOT_NAN,
-            GuardKind.VALUE_NOT_INF,
             GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
             GuardKind.VALUE_I64_RANGE,
             GuardKind.VALUE_I64_RANGE_LE,
@@ -1268,7 +1278,7 @@ class Guard:
         ):
             _validate_value_fact_guard(self, source_op, subject)
             return
-        if self.kind == GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL:
+        if self.kind in FLOAT_CLASS_GUARD_PROPERTIES:
             _validate_value_fact_guard(self, source_op, subject)
             if self.attr_field is not None:
                 _validate_instance_flags_guard(

@@ -4120,19 +4120,28 @@ def test_compile_lower_rule_set_compiles_instance_flags_guard() -> None:
         assert compiled.guards[0].u64 == 16
 
 
-def test_compile_lower_rule_set_compiles_fact_or_instance_flag_guard() -> None:
-    guard = Guard.value_not_subnormal_or_instance_flags_has_all(
-        "input", "subnormal", "ftz"
-    )
+@pytest.mark.parametrize(
+    ("source_op", "guard"),
+    [
+        (
+            scalar_conversion.scalar_fptrunc,
+            Guard.value_not_subnormal_or_instance_flags_has_all(
+                "input", "subnormal", "ftz"
+            ),
+        ),
+        (
+            scalar_arithmetic.scalar_minnumf,
+            Guard.value_not_nan("lhs").or_instance_flag("fastmath", "nnan"),
+        ),
+    ],
+)
+def test_compile_lower_rule_set_compiles_fact_or_instance_flag_guard(
+    source_op: Op, guard: Guard
+) -> None:
     table = ContractFragment(
-        name="test.subnormal-policy",
+        name="test.floating-class-policy",
         descriptor_set=TEST_LOW_CORE_DESCRIPTOR_SET,
-        cases=[
-            RecipeRule(
-                source_op=scalar_conversion.scalar_fptrunc,
-                guards=(guard,),
-            )
-        ],
+        cases=[RecipeRule(source_op=source_op, guards=(guard,))],
     )
 
     compiled = compile_lower_rule_set(table, dialect_ops={"scalar": ALL_SCALAR_OPS})
