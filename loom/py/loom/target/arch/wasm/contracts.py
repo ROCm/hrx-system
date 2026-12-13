@@ -1854,14 +1854,12 @@ WASM_CORE_SIMD128_CONTRACT_FRAGMENT = ContractFragment(
         ),
         _bf16_to_f32_rule(),
         *float_narrowing_rules(_descriptor, _value_type),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _F8E4M3, _I8),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I8, _F8E4M3),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _F8E5M2, _I8),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I8, _F8E5M2),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _F16, _I16),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I16, _F16),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _BF16, _I16),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I16, _BF16),
+        _conversion_alias_rule(
+            scalar_conversion.scalar_bitcast, _BYTE_STORAGE, _BYTE_STORAGE
+        ),
+        _conversion_alias_rule(
+            scalar_conversion.scalar_bitcast, _WORD_STORAGE, _WORD_STORAGE
+        ),
         # The structural planner owns every vector.bitcast whose source and
         # result use equal carrier payloads. Every other vector cast enters the
         # shared lane-wise reference legalization family.

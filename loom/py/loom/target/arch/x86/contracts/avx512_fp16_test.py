@@ -265,13 +265,17 @@ def test_comparisons_cover_scalar_and_every_vector_representation() -> None:
     }
 
 
-def test_scalar_carrier_rules_preserve_the_existing_fp16_surface() -> None:
+def test_native_fp16_uses_xmm_for_scalar_data_and_splats() -> None:
     assert {
-        (_value_type(rule, "input"), _value_type(rule, "result"))
+        (source, result, _descriptor_keys(rule))
         for rule in _rules_for(scalar_conversion.scalar_bitcast)
+        for source in _value_type(rule, "input").elements
+        for result in _value_type(rule, "result").elements
     } == {
-        (Scalar("f16"), Scalar("i16")),
-        (Scalar("i16"), Scalar("f16")),
+        ("f16", "i16", ("x86.avx2.vmovd.gpr32.xmm",)),
+        ("f16", "bf16", ("x86.avx2.vmovd.gpr32.xmm",)),
+        ("i16", "f16", ("x86.avx2.vmovd.xmm.gpr32",)),
+        ("bf16", "f16", ("x86.avx2.vmovd.xmm.gpr32",)),
     }
     assert {_value_type(rule, "result") for rule in _rules_for(scf.scf_select)} == {
         Scalar("f16")
@@ -307,14 +311,6 @@ def test_scalar_carrier_rules_preserve_the_existing_fp16_surface() -> None:
         )
         for rule in constant_rules
     )
-    assert {
-        (_value_type(rule, "input"), _value_type(rule, "result"))
-        for rule in X86_AVX512_FP16_CONTRACT_FRAGMENT.cases
-        if isinstance(rule, ValueAliasRule) and rule.source_op is vector.vector_bitcast
-    } == {
-        (Vector("f16", lanes=4), Vector("i16", lanes=4)),
-        (Vector("i16", lanes=4), Vector("f16", lanes=4)),
-    }
 
 
 def test_low_xmm_shuffle_covers_both_logical_payload_types() -> None:

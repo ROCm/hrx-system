@@ -57,6 +57,7 @@ loom_corpus_test(
             "numeric/conversion/float_narrowing_matrix.loom",
             "numeric/conversion/integer_floating.loom",
             "numeric/conversion/narrow_widening.loom",
+            "numeric/conversion/payload_bitcasts.loom",
             "numeric/float/activations.loom",
             "numeric/float/clamp.loom",
             "numeric/float/decomposition.loom",

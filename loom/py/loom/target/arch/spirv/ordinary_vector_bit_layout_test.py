@@ -4,8 +4,6 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-from collections import Counter
-
 import pytest
 
 from loom.target.arch.spirv.ordinary_vector import (
@@ -35,7 +33,9 @@ from loom.target.arch.spirv.scalar_conversion import SCALAR_BITCAST_CONVERSIONS
 
 
 def test_bit_layout_type_matrix_has_one_exact_representation_per_source() -> None:
-    assert len(ORDINARY_VECTOR_BIT_LAYOUT_TYPES) == 32
+    assert len(set(ORDINARY_VECTOR_BIT_LAYOUT_TYPES)) == len(
+        ORDINARY_VECTOR_BIT_LAYOUT_TYPES
+    )
     assert {
         (value_type.element_type, value_type.lane_count)
         for value_type in ORDINARY_VECTOR_BIT_LAYOUT_TYPES
@@ -63,9 +63,8 @@ def test_bit_layout_type_matrix_has_one_exact_representation_per_source() -> Non
 
 
 def test_bit_layout_cases_are_the_exact_equal_total_bit_product() -> None:
-    assert len(ORDINARY_VECTOR_BIT_LAYOUT_CASES) == 140
-    assert len(ORDINARY_VECTOR_BIT_LAYOUT_ALIAS_CASES) == 32
-    assert len(ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES) == 108
+    cases = set(ORDINARY_VECTOR_BIT_LAYOUT_CASES)
+    assert len(cases) == len(ORDINARY_VECTOR_BIT_LAYOUT_CASES)
     assert {
         (case.source, case.result) for case in ORDINARY_VECTOR_BIT_LAYOUT_CASES
     } == {
@@ -74,18 +73,9 @@ def test_bit_layout_cases_are_the_exact_equal_total_bit_product() -> None:
         for result in ORDINARY_VECTOR_BIT_LAYOUT_TYPES
         if source.total_bit_width == result.total_bit_width
     }
-    assert Counter(
-        case.source.total_bit_width for case in ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES
-    ) == {
-        16: 12,
-        32: 30,
-        48: 6,
-        64: 42,
-        96: 2,
-        128: 12,
-        192: 2,
-        256: 2,
-    }
+    assert set(ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES) == cases.difference(
+        ORDINARY_VECTOR_BIT_LAYOUT_ALIAS_CASES
+    )
     assert {case.source for case in ORDINARY_VECTOR_BIT_LAYOUT_ALIAS_CASES} == (
         set(ORDINARY_VECTOR_BIT_LAYOUT_TYPES)
     )
@@ -95,15 +85,14 @@ def test_bit_layout_cases_are_the_exact_equal_total_bit_product() -> None:
 
 
 def test_bit_layout_reuses_every_existing_scalar_descriptor() -> None:
-    assert len(SCALAR_BITCAST_CONVERSIONS) == 8
-    assert len(ORDINARY_VECTOR_BIT_LAYOUT_REUSED_SCALAR_CASES) == 8
     assert {case.key for case in ORDINARY_VECTOR_BIT_LAYOUT_REUSED_SCALAR_CASES} == {
         row.key for row in SCALAR_BITCAST_CONVERSIONS
     }
-    assert all(
-        case.source.lane_count == 1 and case.result.lane_count == 1
-        for case in ORDINARY_VECTOR_BIT_LAYOUT_REUSED_SCALAR_CASES
-    )
+    assert set(ORDINARY_VECTOR_BIT_LAYOUT_REUSED_SCALAR_CASES) == {
+        case
+        for case in ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES
+        if case.source.lane_count == case.result.lane_count == 1
+    }
     scalar_rows_by_key = {row.key: row for row in SCALAR_BITCAST_CONVERSIONS}
     for case in ORDINARY_VECTOR_BIT_LAYOUT_REUSED_SCALAR_CASES:
         scalar_row = scalar_rows_by_key[case.key]
@@ -114,8 +103,9 @@ def test_bit_layout_reuses_every_existing_scalar_descriptor() -> None:
 
 
 def test_bit_layout_instruction_rows_are_exact_and_unique() -> None:
-    assert len(ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTION_CASES) == 100
-    assert len(ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTIONS) == 100
+    assert set(ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTION_CASES) == set(
+        ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES
+    ).difference(ORDINARY_VECTOR_BIT_LAYOUT_REUSED_SCALAR_CASES)
 
     keys = tuple(row.key for row in ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTIONS)
     assert len(set(keys)) == len(keys)
