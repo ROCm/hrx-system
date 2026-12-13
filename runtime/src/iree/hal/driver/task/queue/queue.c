@@ -1211,10 +1211,11 @@ static int64_t iree_hal_task_queue_begin_compute_current_update(
 // iree_hal_task_queue_begin_compute_current_update.
 static void iree_hal_task_queue_end_compute_current_update(
     iree_hal_task_queue_t* queue, int64_t prior_revision) {
-  iree_atomic_store(
-      &queue->compute_current_revision,
-      prior_revision + IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_REVISION_INCREMENT,
-      iree_memory_order_release);
+  const int64_t next_revision =
+      (int64_t)((uint64_t)prior_revision +
+                IREE_HAL_TASK_QUEUE_COMPUTE_CURRENT_REVISION_INCREMENT);
+  iree_atomic_store(&queue->compute_current_revision, next_revision,
+                    iree_memory_order_release);
 }
 
 // Publishes |item| as queue->compute_current or NULL if no recording is active.
@@ -2157,14 +2158,15 @@ static void iree_hal_task_queue_compute_item_release(
   int64_t old_drainers =
       iree_atomic_load(&item->drainers, iree_memory_order_relaxed);
   const int64_t generation_bits = old_drainers & ~(int64_t)UINT32_MAX;
-  const int64_t next_gen =
-      generation_bits + IREE_HAL_TASK_QUEUE_ITEM_GEN_INCREMENT;
+  const int64_t next_generation =
+      (int64_t)((uint64_t)generation_bits +
+                IREE_HAL_TASK_QUEUE_ITEM_GEN_INCREMENT);
   const int64_t release_claimed_tag =
       generation_bits | IREE_HAL_TASK_QUEUE_ITEM_CLOSED_BIT |
       IREE_HAL_TASK_QUEUE_ITEM_RELEASE_CLAIMED_BIT;
   int64_t expected_release_claimed = release_claimed_tag;
   while (!iree_atomic_compare_exchange_weak(
-      &item->drainers, &expected_release_claimed, next_gen,
+      &item->drainers, &expected_release_claimed, next_generation,
       iree_memory_order_acq_rel, iree_memory_order_acquire)) {
     iree_processor_yield();
     expected_release_claimed = release_claimed_tag;

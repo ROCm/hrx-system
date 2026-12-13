@@ -148,6 +148,58 @@ class TaskQueueTest : public ::testing::TestWithParam<iree_host_size_t> {
   iree_async_proactor_pool_t* proactor_pool_ = nullptr;
 };
 
+TEST_P(TaskQueueTest, RecordingPublishesAndRetiresAcrossCounterWrap) {
+  for (int64_t boundary : {int64_t{INT64_MAX}, int64_t{-1}}) {
+    iree_hal_device_group_t* group = nullptr;
+    IREE_ASSERT_OK(CreateDeviceGroup(&group));
+    auto* device = iree_hal_device_group_device_at(group, 0);
+    auto* queue = iree_hal_device_queue(device, 0, 0);
+    auto* task_queue = reinterpret_cast<iree_hal_task_queue_t*>(queue);
+
+    // Seed a fresh queue just before the sign bit changes or all bits wrap.
+    // Leave the publication lock and the item drainer counts clear.
+    iree_atomic_store(&task_queue->compute_current_revision, boundary - 1,
+                      iree_memory_order_relaxed);
+    const int64_t generation = boundary & ~int64_t{UINT32_MAX};
+    for (auto* item = task_queue->compute_item_head; item;
+         item = item->next_allocated) {
+      iree_atomic_store(&item->drainers, generation, iree_memory_order_relaxed);
+    }
+
+    iree_hal_command_buffer_t* commands = nullptr;
+    IREE_ASSERT_OK(iree_hal_command_buffer_create(
+        iree_hal_queue_family(queue), IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER, 0, &commands));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(commands));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(commands));
+    iree_hal_semaphore_t* done = nullptr;
+    IREE_ASSERT_OK(
+        iree_hal_semaphore_create(device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
+                                  IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &done));
+    uint64_t value = 1;
+    const iree_hal_semaphore_list_t signals = {1, &done, &value};
+    IREE_ASSERT_OK(iree_hal_queue_execute(queue, {}, signals, commands, {},
+                                          IREE_HAL_QUEUE_EXECUTE_FLAG_NONE));
+    IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+        signals, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+
+    // Exactly one item has been recycled by the time the operation signals.
+    int recycled_count = 0;
+    for (auto* item = task_queue->compute_item_head; item;
+         item = item->next_allocated) {
+      int64_t tag =
+          iree_atomic_load(&item->drainers, iree_memory_order_acquire);
+      if ((tag & ~int64_t{UINT32_MAX}) == (boundary == -1 ? 0 : INT64_MIN)) {
+        ++recycled_count;
+      }
+    }
+    EXPECT_EQ(recycled_count, 1);
+    iree_hal_semaphore_release(done);
+    iree_hal_command_buffer_release(commands);
+    iree_hal_device_group_release(group);
+  }
+}
+
 TEST_P(TaskQueueTest, FailurePreservesFrontierDiagnostic) {
   iree_hal_device_group_t* device_group = nullptr;
   IREE_ASSERT_OK(CreateDeviceGroup(&device_group));
