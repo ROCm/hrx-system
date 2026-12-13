@@ -60,6 +60,22 @@ std::string JsonRequest(const char* target, iree_string_view_t body) {
 
 std::string MultipartRequest(char family, iree_string_view_t input) {
   std::string body;
+  if (family == 'E') {
+    AppendMultipartField(&body, "model", IREE_SV("image"), nullptr, nullptr);
+    AppendMultipartField(&body, "prompt", IREE_SV("fuzz"), nullptr, nullptr);
+    AppendMultipartField(&body, "size", IREE_SV("auto"), nullptr, nullptr);
+    AppendMultipartField(&body, "image", input, "edit.png", "image/png");
+    body += "--loom-fuzz-boundary--\r\n";
+
+    std::string request =
+        "POST /v1/images/edits HTTP/1.1\r\nHost: local\r\n"
+        "Content-Type: multipart/form-data; boundary=loom-fuzz-boundary\r\n"
+        "Content-Length: ";
+    request += std::to_string(body.size());
+    request += "\r\n\r\n";
+    request += body;
+    return request;
+  }
   const bool voice = family == 'v';
   AppendMultipartField(&body, "model",
                        voice ? IREE_SV("speech") : IREE_SV("recognition"),
@@ -99,6 +115,30 @@ void ExerciseFinite(const loom_service_finite_protocol_t* protocol,
   iree_status_free(status);
 }
 
+loom_serve_image_request_options_t EditFuzzOptions() {
+  return {
+      .model = IREE_SV("image"),
+      .width = 1024,
+      .height = 1024,
+      .media =
+          {
+              .max_images = 4,
+              .flags = LOOM_SERVE_IMAGE_MEDIA_FLAG_ACCEPTS_MASK |
+                       LOOM_SERVE_IMAGE_MEDIA_FLAG_SUPPORTS_AUTO_SIZE,
+              .limits =
+                  {
+                      .compressed_bytes = 65536,
+                      .width = 1024,
+                      .height = 1024,
+                      .pixels = 1048576,
+                  },
+              .max_media_bytes = 4 * 1024 * 1024,
+          },
+      .supports_v2_options = true,
+      .host_allocator = iree_allocator_system(),
+  };
+}
+
 void ExerciseRequest(char family, const loom_serve_http_request_t* request) {
   iree_status_t status = iree_ok_status();
   switch (family) {
@@ -120,6 +160,23 @@ void ExerciseRequest(char family, const loom_serve_http_request_t* request) {
       };
       status = loom_serve_image_http_parse(
           loom_serve_http_request_body_text(request), &options, &image_request);
+      loom_serve_image_request_deinitialize(&image_request);
+      break;
+    }
+    case 'I': {
+      loom_serve_image_request_t image_request = {};
+      const loom_serve_image_request_options_t options = EditFuzzOptions();
+      status = loom_serve_image_http_parse_edit_json(
+          loom_serve_http_request_body_text(request), &options, &image_request);
+      loom_serve_image_request_deinitialize(&image_request);
+      break;
+    }
+    case 'E': {
+      loom_serve_image_request_t image_request = {};
+      const loom_serve_image_request_options_t options = EditFuzzOptions();
+      status = loom_serve_image_http_parse_edit_multipart(
+          loom_serve_http_multipart_parts(request->multipart), &options,
+          &image_request);
       loom_serve_image_request_deinitialize(&image_request);
       break;
     }
@@ -213,12 +270,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     case 'i':
       Exercise(family, JsonRequest("/v1/images/generations", input));
       break;
+    case 'I':
+      Exercise(family, JsonRequest("/v1/images/edits", input));
+      break;
     case 's':
       Exercise(family, JsonRequest("/v1/audio/speech", input));
       break;
     case 'r':
       Exercise(family, JsonRequest("/v1/audio/voices/remove", input));
       break;
+    case 'E':
     case 'v':
     case 't':
       Exercise(family, MultipartRequest(family, input));

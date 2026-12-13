@@ -647,4 +647,164 @@ TEST(ImageTest, OwnsInspectedBytesAfterTransportReuse) {
                                           255, 255}));
 }
 
+TEST(ImageTest, InitializesRawBytesWithoutBase64AndValidatesContentType) {
+  const char* encoded[] = {kPam, kPng, kGif, kWebP, kOrientedJpeg};
+  const char* mimes[] = {"image/x-portable-arbitrarymap", "image/png",
+                         "image/gif", "image/webp", "image/jpeg"};
+  const loom_serve_media_image_format_t formats[] = {
+      LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM, LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG,
+      LOOM_SERVE_MEDIA_IMAGE_FORMAT_GIF, LOOM_SERVE_MEDIA_IMAGE_FORMAT_WEBP,
+      LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(formats); ++i) {
+    SCOPED_TRACE(mimes[i]);
+    if (!loom_serve_media_image_codec(formats[i])) {
+      continue;
+    }
+    std::vector<uint8_t> raw(
+        iree_base64_decoded_size(iree_make_cstring_view(encoded[i])));
+    size_t written = 0;
+    IREE_ASSERT_OK(iree_base64_decode(
+        iree_make_cstring_view(encoded[i]),
+        iree_make_byte_span(raw.data(), raw.size()), &written));
+    raw.resize(written);
+    const iree_const_byte_span_t span =
+        iree_make_const_byte_span(raw.data(), raw.size());
+    const std::string upper_with_params =
+        std::string(" ") + mimes[i] + " ; charset=binary";
+    const iree_string_view_t accepted_types[] = {
+        iree_string_view_empty(), IREE_SV("application/octet-stream"),
+        iree_make_cstring_view(mimes[i]),
+        iree_make_string_view(upper_with_params.data(),
+                              upper_with_params.size())};
+    for (const auto type : accepted_types) {
+      loom_serve_media_image_input_t input = {};
+      IREE_ASSERT_OK(loom_serve_media_image_input_initialize_bytes(
+          span, type, &kLimits, iree_allocator_system(), &input));
+      EXPECT_EQ(input.info.format, formats[i]);
+      EXPECT_EQ(input.info.compressed_length, raw.size());
+      std::vector<uint8_t> pixels(input.info.pixel_length);
+      const loom_serve_media_image_input_t* ptr = &input;
+      const iree_byte_span_t dst =
+          iree_make_byte_span(pixels.data(), pixels.size());
+      iree_status_t decode_status = iree_ok_status();
+      IREE_ASSERT_OK(loom_serve_media_image_decode_batch(
+          1, &ptr, &dst, iree_allocator_system(), &decode_status));
+      IREE_ASSERT_OK(decode_status);
+      loom_serve_media_image_input_release_data(&input);
+    }
+    if (formats[i] == LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG &&
+        loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG)) {
+      loom_serve_media_image_input_t jpg_alias = {};
+      IREE_ASSERT_OK(loom_serve_media_image_input_initialize_bytes(
+          span, IREE_SV("image/jpg"), &kLimits, iree_allocator_system(),
+          &jpg_alias));
+      EXPECT_EQ(jpg_alias.info.format, LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG);
+      loom_serve_media_image_input_release_data(&jpg_alias);
+    }
+  }
+}
+
+TEST(ImageTest, RawBytesRejectInvalidInputsWithoutAllocation) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM)) {
+    return;
+  }
+  std::vector<uint8_t> pam(iree_base64_decoded_size(IREE_SV(kPam)));
+  size_t written = 0;
+  IREE_ASSERT_OK(iree_base64_decode(
+      IREE_SV(kPam), iree_make_byte_span(pam.data(), pam.size()), &written));
+  pam.resize(written);
+  const iree_const_byte_span_t pam_span =
+      iree_make_const_byte_span(pam.data(), pam.size());
+
+  loom_serve_media_image_input_t input = {};
+  // Allocation is deferred until inspection succeeds, so oversized/mismatched
+  // inputs do not even touch the allocator.
+  loom_serve_media_image_limits_t tiny = kLimits;
+  tiny.compressed_bytes = pam.size() - 1;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_media_image_input_initialize_bytes(
+                            pam_span, IREE_SV("image/x-portable-arbitrarymap"),
+                            &tiny, iree_allocator_null(), &input));
+  EXPECT_EQ(input.compressed_data, nullptr);
+
+  tiny = kLimits;
+  tiny.width = 1;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_media_image_input_initialize_bytes(
+                            pam_span, iree_string_view_empty(), &tiny,
+                            iree_allocator_null(), &input));
+  EXPECT_EQ(input.compressed_data, nullptr);
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_media_image_input_initialize_bytes(
+                            pam_span, IREE_SV("image/png"), &kLimits,
+                            iree_allocator_null(), &input));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_media_image_input_initialize_bytes(
+                            pam_span, IREE_SV("text/plain"), &kLimits,
+                            iree_allocator_null(), &input));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_media_image_input_initialize_bytes(
+                            pam_span, IREE_SV("; charset=binary"), &kLimits,
+                            iree_allocator_null(), &input));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_media_image_input_initialize_bytes(
+          iree_make_const_byte_span("NOTANIMAGE", 10), iree_string_view_empty(),
+          &kLimits, iree_allocator_null(), &input));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_media_image_input_initialize_bytes(
+          iree_const_byte_span_empty(), iree_string_view_empty(), &kLimits,
+          iree_allocator_null(), &input));
+
+  // Verify allocation failure propagates cleanly and leaves zeroed output.
+  const iree_allocator_t failing_allocator = {
+      nullptr,
+      +[](void*, iree_allocator_command_t, const void*,
+          void**) -> iree_status_t {
+        return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                "synthetic OOM");
+      },
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_serve_media_image_input_initialize_bytes(
+                            pam_span, iree_string_view_empty(), &kLimits,
+                            failing_allocator, &input));
+  EXPECT_EQ(input.compressed_data, nullptr);
+  EXPECT_EQ(input.info.width, 0u);
+
+  // Verify animations are rejected before allocation when raw bytes are passed.
+  const char* animated[] = {kAnimatedPng, kAnimatedGif, kAnimatedWebP};
+  const loom_serve_media_image_format_t anim_formats[] = {
+      LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG, LOOM_SERVE_MEDIA_IMAGE_FORMAT_GIF,
+      LOOM_SERVE_MEDIA_IMAGE_FORMAT_WEBP};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(anim_formats); ++i) {
+    if (!loom_serve_media_image_codec(anim_formats[i])) {
+      continue;
+    }
+    std::vector<uint8_t> raw(
+        iree_base64_decoded_size(iree_make_cstring_view(animated[i])));
+    size_t len = 0;
+    IREE_ASSERT_OK(
+        iree_base64_decode(iree_make_cstring_view(animated[i]),
+                           iree_make_byte_span(raw.data(), raw.size()), &len));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_media_image_input_initialize_bytes(
+            iree_make_const_byte_span(raw.data(), len),
+            iree_string_view_empty(), &kLimits, iree_allocator_null(), &input));
+  }
+
+  // Null limits must still zero pre-populated output fields on failure.
+  memset(&input, 0xaa, sizeof(input));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_media_image_input_initialize_bytes(
+                            pam_span, IREE_SV("image/x-portable-arbitrarymap"),
+                            nullptr, iree_allocator_null(), &input));
+  EXPECT_EQ(input.compressed_data, nullptr);
+  EXPECT_EQ(input.info.width, 0u);
+  EXPECT_EQ(input.info.compressed_length, 0u);
+}
+
 }  // namespace

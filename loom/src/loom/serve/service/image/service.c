@@ -14,6 +14,8 @@
 #include "loom/runtime/host/timer.h"
 #include "loom/runtime/parameter/telemetry.h"
 #include "loom/runtime/wake.h"
+#include "loom/serve/media/image_codec.h"
+#include "loom/serve/media/image_request.h"
 #include "loom/serve/service/image/output.h"
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/image/telemetry.h"
@@ -40,8 +42,12 @@ typedef struct loom_serve_image_job_t {
   iree_host_size_t output_offset;
   // Protocol-validated RGBA8 byte length for this request.
   iree_host_size_t output_length;
+  // Forecasted decoded device media packet length for cohort budgeting.
+  iree_host_size_t media_bytes;
   // Successfully completed model command parts, excluding cancellation cleanup.
   uint64_t completed_parts;
+  // True once LOOM_SERVICE_IMAGE_STARTED and queue wait have been recorded.
+  bool started;
 } loom_serve_image_job_t;
 
 typedef enum loom_serve_image_phase_e {
@@ -108,6 +114,8 @@ struct loom_serve_image_service_t {
     loom_serve_image_phase_t phase;
     // Actual CPU preparation/capture work, counted once per released task.
     iree_duration_t elapsed_ns;
+    // Decoded media batch wall time accumulated inside IMAGE_PHASE_BATCHING.
+    uint64_t media_decode_ns;
     // Owned source-declared cohort rejection, separate from CPU task failure.
     iree_status_t rejection;
     // Borrowed successful model output, retained through encoding.
@@ -155,6 +163,10 @@ struct loom_serve_image_service_t {
     iree_host_size_t next;
     // Borrowed prepared values, contiguous for source batch capture.
     loom_service_prepared_request_t* requests;
+    // Borrowed job requests, contiguous for ABI v2 cohort media decoding.
+    const loom_serve_image_request_t** inputs;
+    // Per-item media decode rejections emitted by prepare_batch.
+    iree_status_t* item_rejections;
     // Protocol-validated byte lengths in the same source packing order.
     iree_host_size_t* output_lengths;
     // Copied source selection, published by CPU batch capture.
@@ -311,12 +323,32 @@ static iree_status_t loom_serve_image_cpu_run(
         continue;
       }
       const iree_time_t request_begin = iree_time_now();
+      uint32_t resolved_width = 0;
+      uint32_t resolved_height = 0;
       iree_status_t rejection = iree_ok_status();
       status = service->generator.prepare(
-          service->generator.self, &job->request, &job->prepared, &rejection);
+          service->generator.self, &job->request, &job->prepared,
+          &resolved_width, &resolved_height, &rejection);
       job->work.prepare_ns = iree_time_now() - request_begin;
       if (iree_status_is_ok(status)) {
         job->status = rejection;
+        if (iree_status_is_ok(rejection)) {
+          iree_host_size_t pixel_count = 0;
+          iree_host_size_t output_length = 0;
+          if (!iree_host_size_checked_mul(resolved_width, resolved_height,
+                                          &pixel_count) ||
+              !iree_host_size_checked_mul(pixel_count, 4, &output_length)) {
+            iree_vm_buffer_release(job->prepared.bytes);
+            job->prepared = (loom_service_prepared_request_t){0};
+            job->status =
+                iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                 "resolved image output exceeds host storage");
+          } else {
+            job->request.width = resolved_width;
+            job->request.height = resolved_height;
+            job->output_length = output_length;
+          }
+        }
       } else {
         iree_status_free(rejection);
       }
@@ -326,10 +358,17 @@ static iree_status_t loom_serve_image_cpu_run(
   }
   if (service->cpu.phase == IMAGE_PHASE_BATCHING) {
     const iree_time_t begin = iree_time_now();
+    service->cpu.media_decode_ns = 0;
+    for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
+      iree_status_free(service->cohort.item_rejections[i]);
+      service->cohort.item_rejections[i] = iree_ok_status();
+    }
     const iree_status_t status = service->generator.prepare_batch(
         service->generator.self, service->cohort.count,
-        service->cohort.requests, service->cohort.output_lengths,
-        &service->cohort.prepared, &service->cpu.rejection);
+        service->cohort.requests, service->cohort.inputs,
+        service->cohort.output_lengths, &service->cohort.prepared,
+        &service->cpu.media_decode_ns, service->cohort.item_rejections,
+        &service->cpu.rejection);
     service->cpu.elapsed_ns = iree_time_now() - begin;
     IREE_RETURN_AND_END_ZONE(z0, status);
   }
@@ -555,9 +594,21 @@ static void loom_serve_image_job_finish(loom_serve_image_service_t* service,
   }
 }
 
+static void loom_serve_image_clear_item_rejections(
+    loom_serve_image_service_t* service) {
+  if (!service->cohort.item_rejections) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
+    iree_status_free(service->cohort.item_rejections[i]);
+    service->cohort.item_rejections[i] = iree_ok_status();
+  }
+}
+
 static void loom_serve_image_finish(loom_serve_image_service_t* service,
                                     loom_serve_image_result_t result,
                                     const iree_status_t borrowed_status) {
+  loom_serve_image_clear_item_rejections(service);
   for (iree_host_size_t i = service->cohort.next; i < service->cohort.count;
        ++i) {
     loom_serve_image_job_finish(service, service->cohort.jobs[i], result,
@@ -571,6 +622,7 @@ static void loom_serve_image_finish(loom_serve_image_service_t* service,
 static void loom_serve_image_reject_cohort(
     loom_serve_image_service_t* service, loom_serve_image_result_t result,
     const iree_status_t borrowed_status) {
+  loom_serve_image_clear_item_rejections(service);
   for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
     loom_serve_image_job_finish(service, service->cohort.jobs[i], result,
                                 borrowed_status);
@@ -609,26 +661,34 @@ static void loom_serve_image_preparation_complete(
          retained * sizeof(*service->pending));
   service->pending_count += retained;
   service->cohort.count = 0;
+  service->cohort.next = 0;
   service->phase = IMAGE_PHASE_IDLE;
 }
 
 static void loom_serve_image_select(loom_serve_image_service_t* service) {
   uint64_t remaining = service->generator.batch_limit;
+  uint64_t remaining_media = service->generator.media.max_media_bytes;
   const uint64_t tag = service->pending[0]->prepared.tag;
   const iree_time_t now = iree_time_now();
   iree_host_size_t retained = 0;
   for (iree_host_size_t i = 0; i < service->pending_count; ++i) {
     loom_serve_image_job_t* job = service->pending[i];
     if (job->prepared.bytes && job->prepared.tag == tag &&
-        job->prepared.units <= remaining) {
+        job->prepared.units <= remaining &&
+        (!job->media_bytes || job->media_bytes <= remaining_media)) {
       remaining -= job->prepared.units;
+      remaining_media -= job->media_bytes;
       const iree_host_size_t index = service->cohort.count++;
       service->cohort.jobs[index] = job;
       service->cohort.requests[index] = job->prepared;
+      service->cohort.inputs[index] = &job->request;
       service->cohort.output_lengths[index] = job->output_length;
-      job->work.queue_ns = now - job->arrival_time - job->work.prepare_ns;
-      service->telemetry.totals.work.queue_ns += job->work.queue_ns;
-      loom_serve_image_event(service, &LOOM_SERVICE_IMAGE_STARTED, job->id);
+      if (!job->started) {
+        job->work.queue_ns = now - job->arrival_time - job->work.prepare_ns;
+        service->telemetry.totals.work.queue_ns += job->work.queue_ns;
+        loom_serve_image_event(service, &LOOM_SERVICE_IMAGE_STARTED, job->id);
+        job->started = true;
+      }
     } else {
       service->pending[retained++] = job;
     }
@@ -727,13 +787,32 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
       service->device.section = 0;
     }
   });
+  bool any_item_rejection = false;
+  if (iree_any_bit_set(ready, IMAGE_EVENT_CPU) &&
+      service->phase == IMAGE_PHASE_BATCHING && iree_status_is_ok(cpu_status) &&
+      iree_status_is_ok(service->status)) {
+    for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
+      if (!iree_status_is_ok(service->cohort.item_rejections[i])) {
+        any_item_rejection = true;
+        break;
+      }
+    }
+  }
   if (iree_any_bit_set(ready, IMAGE_EVENT_CPU)) {
     if (service->phase == IMAGE_PHASE_PREPARING ||
         service->phase == IMAGE_PHASE_BATCHING) {
       service->telemetry.totals.work.prepare_ns += service->cpu.elapsed_ns;
       if (service->phase == IMAGE_PHASE_BATCHING) {
-        for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
-          service->cohort.jobs[i]->work.prepare_ns += service->cpu.elapsed_ns;
+        service->telemetry.totals.work.media_decode_ns +=
+            service->cpu.media_decode_ns;
+        if (!any_item_rejection) {
+          for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
+            service->cohort.jobs[i]->work.prepare_ns += service->cpu.elapsed_ns;
+            if (service->cohort.jobs[i]->request.image_count > 0) {
+              service->cohort.jobs[i]->work.media_decode_ns +=
+                  service->cpu.media_decode_ns;
+            }
+          }
         }
       }
     } else {
@@ -747,6 +826,44 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
       service->telemetry.totals.work.png_bytes += work->png_bytes;
     }
   }
+  if (any_item_rejection) {
+    iree_status_free(cpu_rejection);
+    iree_host_size_t retained = 0;
+    for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
+      loom_serve_image_job_t* job = service->cohort.jobs[i];
+      iree_status_t item_status = service->cohort.item_rejections[i];
+      service->cohort.item_rejections[i] = iree_ok_status();
+      if (!iree_status_is_ok(item_status)) {
+        job->work.prepare_ns += service->cpu.elapsed_ns;
+        if (job->request.image_count > 0) {
+          job->work.media_decode_ns += service->cpu.media_decode_ns;
+        }
+        loom_serve_image_diagnose(service, job->id, item_status);
+        loom_serve_image_job_finish(service, job,
+                                    LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED,
+                                    item_status);
+        iree_status_free(item_status);
+      } else if (!job->consumer.vtable || service->stopping) {
+        loom_serve_image_job_finish(
+            service, job,
+            service->telemetry.failure_code
+                ? LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
+                : LOOM_SERVE_IMAGE_RESULT_CANCELLED,
+            service->failure);
+      } else {
+        service->cohort.jobs[retained++] = job;
+      }
+    }
+    memmove(service->pending + retained, service->pending,
+            service->pending_count * sizeof(*service->pending));
+    memcpy(service->pending, service->cohort.jobs,
+           retained * sizeof(*service->pending));
+    service->pending_count += retained;
+    service->cohort.count = 0;
+    service->cohort.next = 0;
+    service->phase = IMAGE_PHASE_IDLE;
+    return;
+  }
   if (service->phase == IMAGE_PHASE_BATCHING && iree_status_is_ok(cpu_status) &&
       !iree_status_is_ok(cpu_rejection) && iree_status_is_ok(service->status)) {
     loom_serve_image_diagnose(service, loom_serve_image_active(service),
@@ -756,6 +873,7 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
     iree_status_free(cpu_rejection);
     return;
   }
+  loom_serve_image_clear_item_rejections(service);
   iree_status_free(cpu_rejection);
   if (service->phase == IMAGE_PHASE_ENCODING &&
       !iree_status_is_ok(cpu_status) && iree_status_is_ok(service->status)) {
@@ -822,10 +940,11 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
       loom_serve_image_job_t* job = service->cohort.jobs[i];
       job->output_offset = offset;
       offset += job->output_length;
-      // Capture owns the packed payload now; request-local source storage is
-      // no longer borrowed by CPU or device work.
+      // Capture owns the packed payload and realized media packets; release
+      // request-local source and compressed media storage.
       iree_vm_buffer_release(job->prepared.bytes);
       job->prepared.bytes = NULL;
+      loom_serve_image_request_release_media(&job->request);
       loom_service_image_record_prepared(service->telemetry.stream, job->id,
                                          &service->cohort.prepared);
     }
@@ -871,6 +990,8 @@ loom_serve_image_request_options_t loom_serve_image_service_request_options(
       .model = service->options.name,
       .width = service->options.width,
       .height = service->options.height,
+      .media = service->generator.media,
+      .supports_v2_options = service->generator.abi_version >= 2,
       .host_allocator = service->host_allocator,
   };
 }
@@ -884,9 +1005,37 @@ iree_status_t loom_serve_image_service_try_accept(
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "image generation is stopping");
   }
-  iree_host_size_t png_length = 0;
-  IREE_RETURN_IF_ERROR(loom_serve_image_rgba8_png_size(
-      request->width, request->height, &png_length));
+  const bool auto_size =
+      !request->width && !request->height && request->image_count > 0 &&
+      iree_any_bit_set(service->generator.media.flags,
+                       LOOM_SERVE_IMAGE_MEDIA_FLAG_SUPPORTS_AUTO_SIZE);
+  if (!auto_size) {
+    iree_host_size_t png_length = 0;
+    IREE_RETURN_IF_ERROR(loom_serve_image_rgba8_png_size(
+        request->width, request->height, &png_length));
+  }
+  iree_host_size_t media_bytes = 0;
+  if (request->image_count > 0) {
+    if (!request->media_inputs) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "image edit request missing media inputs");
+    }
+    const iree_host_size_t plane_count =
+        (iree_host_size_t)request->image_count + (request->has_mask ? 1u : 0u);
+    const loom_serve_media_image_request_t media_request = {
+        .image_count = plane_count,
+        .images = request->media_inputs,
+        .image_stride = sizeof(*request->media_inputs),
+        .metadata = {.data_length = LOOM_SERVE_IMAGE_MEDIA_METADATA_BYTES},
+    };
+    IREE_RETURN_IF_ERROR(
+        loom_serve_media_image_request_size(&media_request, &media_bytes));
+    if ((uint64_t)media_bytes > service->generator.media.max_media_bytes) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "image edit request media exceeds cohort max_media_bytes");
+    }
+  }
   if (service->count == service->capacity) {
     return iree_ok_status();
   }
@@ -898,7 +1047,10 @@ iree_status_t loom_serve_image_service_try_accept(
       .consumer = *consumer,
       .arrival_time = arrival_time,
       .request = *request,
-      .output_length = (iree_host_size_t)request->width * request->height * 4};
+      .output_length =
+          auto_size ? 0
+                    : (iree_host_size_t)request->width * request->height * 4,
+      .media_bytes = media_bytes};
   *request = (loom_serve_image_request_t){0};
   *consumer = (loom_serve_image_consumer_t){0};
   service->pending[service->pending_count++] = job;
@@ -1197,17 +1349,43 @@ loom_serve_service_t loom_serve_image_service_interface(
       .is_active = loom_serve_image_is_active,
       .advance = loom_serve_image_advance,
   };
-  static const iree_string_view_t input_modalities[] = {IREE_SVL("text")};
+  static const iree_string_view_t text_only_modalities[] = {IREE_SVL("text")};
+  static const iree_string_view_t image_edit_modalities[] = {IREE_SVL("text"),
+                                                             IREE_SVL("image")};
   static const iree_string_view_t output_modalities[] = {IREE_SVL("image")};
+  const loom_serve_media_image_codec_t* const* codecs = NULL;
+  const loom_serve_image_media_capabilities_t media = service->generator.media;
+  const bool image_edit =
+      media.max_images > 0 && loom_serve_media_image_codecs(&codecs) > 0;
+  const loom_serve_image_edit_capabilities_t edit_capabilities =
+      image_edit
+          ? (loom_serve_image_edit_capabilities_t){
+                .max_images = media.max_images,
+                .mask = iree_any_bit_set(
+                    media.flags, LOOM_SERVE_IMAGE_MEDIA_FLAG_ACCEPTS_MASK),
+                .auto_size = iree_any_bit_set(
+                    media.flags,
+                    LOOM_SERVE_IMAGE_MEDIA_FLAG_SUPPORTS_AUTO_SIZE),
+                .max_width = media.limits.width,
+                .max_height = media.limits.height,
+                .max_pixels = media.limits.pixels,
+                .max_compressed_bytes = media.limits.compressed_bytes,
+                .max_media_bytes = media.max_media_bytes,
+            }
+          : (loom_serve_image_edit_capabilities_t){0};
   return (loom_serve_service_t){
       .name = service->options.name,
       .runtime = {.self = service, .vtable = &vtable},
       .tokenizer = service->generator.tokenizer,
       .kind = LOOM_SERVICE_KIND_IMAGE,
-      .capabilities = {.input_modalities = {IREE_ARRAYSIZE(input_modalities),
-                                            input_modalities},
+      .capabilities = {.input_modalities =
+                           {image_edit ? IREE_ARRAYSIZE(image_edit_modalities)
+                                       : IREE_ARRAYSIZE(text_only_modalities),
+                            image_edit ? image_edit_modalities
+                                       : text_only_modalities},
                        .output_modalities = {IREE_ARRAYSIZE(output_modalities),
-                                             output_modalities}},
+                                             output_modalities},
+                       .image_edit = edit_capabilities},
       .snapshot = loom_serve_image_snapshot,
       .inspection = {.request_at = loom_serve_image_request_at},
       .reconfiguration = loom_service_execution_reconfiguration_interface(
@@ -1245,6 +1423,13 @@ void loom_serve_image_service_free(loom_serve_image_service_t* service) {
   iree_allocator_free(host_allocator, service->pending);
   iree_allocator_free(host_allocator, service->cohort.jobs);
   iree_allocator_free(host_allocator, service->cohort.requests);
+  iree_allocator_free(host_allocator, service->cohort.inputs);
+  if (service->cohort.item_rejections) {
+    for (iree_host_size_t i = 0; i < service->capacity; ++i) {
+      iree_status_free(service->cohort.item_rejections[i]);
+    }
+    iree_allocator_free(host_allocator, service->cohort.item_rejections);
+  }
   iree_allocator_free(host_allocator, service->cohort.output_lengths);
   iree_slim_mutex_deinitialize(&service->events.mutex);
   if (service->telemetry.stream) {
@@ -1301,6 +1486,22 @@ iree_status_t loom_serve_image_service_allocate(
     status = iree_allocator_malloc_array(host_allocator, service->capacity,
                                          sizeof(*service->cohort.requests),
                                          (void**)&service->cohort.requests);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(host_allocator, service->capacity,
+                                         sizeof(*service->cohort.inputs),
+                                         (void**)&service->cohort.inputs);
+  }
+  if (iree_status_is_ok(status)) {
+    status =
+        iree_allocator_malloc_array(host_allocator, service->capacity,
+                                    sizeof(*service->cohort.item_rejections),
+                                    (void**)&service->cohort.item_rejections);
+    if (iree_status_is_ok(status)) {
+      for (iree_host_size_t i = 0; i < service->capacity; ++i) {
+        service->cohort.item_rejections[i] = iree_ok_status();
+      }
+    }
   }
   if (iree_status_is_ok(status)) {
     status =

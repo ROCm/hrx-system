@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -36,6 +37,8 @@
 #include "loom/runtime/testing/application.h"
 #include "loom/runtime/testing/stalled_stderr.h"
 #include "loom/runtime/testing/worker_gate.h"
+#include "loom/serve/media/image.h"
+#include "loom/serve/media/image_codec.h"
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/router.h"
 #include "loom/serve/service/image/http.h"
@@ -246,15 +249,21 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     ImageRequest input;
     IREE_RETURN_IF_ERROR(input.Initialize(body, width, height));
     loom_service_prepared_request_t request = {};
+    uint32_t resolved_width = 0;
+    uint32_t resolved_height = 0;
     iree_status_t rejection = iree_ok_status();
     IREE_RETURN_IF_ERROR(loom_serve_image_model_prepare_request(
-        model_, &input.value, &request, &rejection));
+        model_, &input.value, &request, &resolved_width, &resolved_height,
+        &rejection));
     if (!iree_status_is_ok(rejection)) {
       return rejection;
     }
-    const iree_host_size_t output_length = (iree_host_size_t)width * height * 4;
+    const iree_host_size_t output_length =
+        (iree_host_size_t)resolved_width * resolved_height * 4;
     const iree_status_t status = loom_serve_image_model_prepare_batch(
-        model_, 1, &request, &output_length, out_prepared, &rejection);
+        model_, 1, &request, /*inputs=*/nullptr, &output_length, out_prepared,
+        /*out_media_decode_ns=*/nullptr, /*out_item_rejections=*/nullptr,
+        &rejection);
     iree_vm_buffer_release(request.bytes);
     if (!iree_status_is_ok(status)) {
       iree_status_free(rejection);
@@ -716,12 +725,14 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
                          const loom_runtime_telemetry_field_t* fields) {
              const auto& expected =
                  *static_cast<loom_service_image_prepared_t*>(self);
-             EXPECT_EQ(count, 3u);
-             if (count == 3) {
+             EXPECT_EQ(count, 5u);
+             if (count == 5) {
                EXPECT_EQ(fields[0].value.uint64_value, expected.stage);
                EXPECT_EQ(fields[1].kind, LOOM_RUNTIME_TELEMETRY_FIELD_INT64);
                EXPECT_EQ(fields[1].value.int64_value, expected.tag);
                EXPECT_EQ(fields[2].value.uint64_value, expected.input_bytes);
+               EXPECT_EQ(fields[3].value.uint64_value, expected.media_bytes);
+               EXPECT_EQ(fields[4].value.uint64_value, expected.input_images);
              }
              return iree_ok_status();
            }}));
@@ -1864,9 +1875,12 @@ class ImageSpecializationTest : public SourceImageServiceTest {
       // Independent CPU payloads retained until the batch captures its copy.
       std::array<loom_service_prepared_request_t, 2> requests = {};
     } prepared;
+    uint32_t out_width = 0;
+    uint32_t out_height = 0;
     iree_status_t rejection = iree_ok_status();
     IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
-        model_, &inputs[0].value, &prepared.requests[0], &rejection));
+        model_, &inputs[0].value, &prepared.requests[0], &out_width,
+        &out_height, &rejection));
     IREE_ASSERT_OK(rejection);
     // Rejection of another request cannot release or replace a prepared peer.
     for (
@@ -1881,21 +1895,24 @@ class ImageSpecializationTest : public SourceImageServiceTest {
           input.Initialize(iree_make_cstring_view(body), kWidth, kHeight));
       loom_service_prepared_request_t rejected = {};
       IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
-          model_, &input.value, &rejected, &rejection));
+          model_, &input.value, &rejected, &out_width, &out_height,
+          &rejection));
       IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, rejection);
       EXPECT_EQ(rejected.bytes, nullptr);
       iree_vm_buffer_release(rejected.bytes);
     }
     IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
-        model_, &inputs[1].value, &prepared.requests[1], &rejection));
+        model_, &inputs[1].value, &prepared.requests[1], &out_width,
+        &out_height, &rejection));
     IREE_ASSERT_OK(rejection);
     EXPECT_EQ(prepared.requests[0].units, 1u);
     EXPECT_EQ(prepared.requests[0].tag, prepared.requests[1].tag);
     const iree_host_size_t lengths[] = {kPixels * 4, kPixels * 4};
     loom_service_image_prepared_t batch;
     IREE_ASSERT_OK(loom_serve_image_model_prepare_batch(
-        model_, prepared.requests.size(), prepared.requests.data(), lengths,
-        &batch, &rejection));
+        model_, prepared.requests.size(), prepared.requests.data(),
+        /*inputs=*/nullptr, lengths, &batch, /*out_media_decode_ns=*/nullptr,
+        /*out_item_rejections=*/nullptr, &rejection));
     IREE_ASSERT_OK(rejection);
     prepared_ = true;
     EXPECT_EQ(batch.input_bytes, 2u * (16u + 32u));
@@ -2091,6 +2108,1204 @@ TEST_P(ImageSpecializationTest, CancellationJoinsAcceptedCompilerBeforeReuse) {
 }
 
 INSTANTIATE_TEST_SUITE_P(CommandQuanta, ImageSpecializationTest,
+                         ::testing::Values(0u, 1u));
+
+class SourceImageEditServiceTest : public SourceImageServiceTest {
+ protected:
+  static constexpr char kOrientedJpegBase64[] =
+      "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYA"
+      "AAAAAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJ"
+      "BwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoK"
+      "CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAADAA"
+      "IDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAg"
+      "EDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2Jy"
+      "ggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd"
+      "4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1"
+      "NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAEC"
+      "AwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEI"
+      "FEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVld"
+      "YWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tb"
+      "a3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIR"
+      "AxEAPwD9Cf8AgnB4S8CeJf8Agnj8BfEXiL4aeFNQ1DUPgv4Wub+/vfCljLNczPpNqzy"
+      "SO0JZ3ZiWLEkkkk1/kf4o+MXHGE8TM8oUHhoQhjMTGMVgMAlFKtNJJLDWSS0SWiR34j"
+      "ww8Os/rzzPM8qw9fE126lWrUpRnUqVJvmnUqTknKc5yblOcm5Sk2222f/Z";
+
+  struct MultipartField {
+    // Form part field name.
+    std::string name;
+    // Raw binary or text field contents.
+    std::string value;
+    // Optional Content-Disposition filename attribute.
+    std::string filename;
+    // Optional Content-Type part header value.
+    std::string content_type;
+  };
+
+  iree_status_t TryCreateV2Model(const char* options_json,
+                                 loom_serve_image_model_t** out_model) {
+    *out_model = nullptr;
+    loom_serve::testing::ModelDocument document;
+    IREE_RETURN_IF_ERROR(document.Load(directory_ + "/card_v2.json"));
+    const loom_serve_image_model_options_t options = {
+        .sources = document.value().sources,
+        .checkpoint_directory = IREE_SV("."),
+        .options = iree_make_cstring_view(options_json),
+        .height = kHeight,
+        .width = kWidth,
+        .text_tokens = 32,
+        .command_quantum = GetParam(),
+        .specialization_cache = {2, 16 * 1024 * 1024},
+    };
+    return loom_serve_image_model_allocate(device_, storage_owner_, &options,
+                                           host_allocator_, out_model);
+  }
+
+  void CreateV2Model(const char* options_json = "{}") {
+    IREE_ASSERT_OK(TryCreateV2Model(options_json, &model_));
+  }
+
+  std::string V2Declaration(const std::string& name) {
+    return "{\"name\":\"" + name +
+           "\",\"admission\":\"open\",\"model\":{\"path\":\"" +
+           std::filesystem::absolute(directory_ + "/card_v2.json").string() +
+           "\",\"preset\":\"check\"},\"definition\":{\"kind\":\"image\","
+           "\"command_quantum\":" +
+           std::to_string(GetParam()) + "}}";
+  }
+
+  void RegisterAndWait(const std::string& name,
+                       const std::string& declaration) {
+    const std::string reg =
+        Read(Send("POST", "/v1/models/register", declaration));
+    ASSERT_EQ(reg.find("HTTP/1.1 202"), 0u) << reg;
+    const auto ready = WaitModelState(name, R"("registration":"ready")");
+    ASSERT_NE(ready.find(R"("registration":"ready")"), std::string::npos)
+        << ready;
+  }
+
+  static std::string BytesToString(const std::vector<uint8_t>& bytes) {
+    return std::string(reinterpret_cast<const char*>(bytes.data()),
+                       bytes.size());
+  }
+
+  std::vector<uint8_t> EncodePng(uint32_t width, uint32_t height,
+                                 const std::vector<uint8_t>& rgba) {
+    iree_byte_span_t png = iree_byte_span_empty();
+    IREE_CHECK_OK(loom_serve_image_encode_rgba8_png(
+        width, height, iree_make_const_byte_span(rgba.data(), rgba.size()),
+        host_allocator_, &png));
+    std::vector<uint8_t> out(png.data, png.data + png.data_length);
+    iree_allocator_free(host_allocator_, png.data);
+    return out;
+  }
+
+  static std::string Base64Encode(const std::vector<uint8_t>& bytes) {
+    std::string encoded(iree_base64_encoded_size(bytes.size()), '\0');
+    size_t written = 0;
+    IREE_CHECK_OK(iree_base64_encode(
+        iree_make_const_byte_span(bytes.data(), bytes.size()),
+        iree_make_mutable_string_view(encoded.data(), encoded.size()),
+        &written));
+    encoded.resize(written);
+    return encoded;
+  }
+
+  static std::vector<uint8_t> Base64Decode(iree_string_view_t text) {
+    std::vector<uint8_t> out(iree_base64_decoded_size(text));
+    size_t written = 0;
+    IREE_CHECK_OK(iree_base64_decode(
+        text, iree_make_byte_span(out.data(), out.size()), &written));
+    out.resize(written);
+    return out;
+  }
+
+  int SendMultipart(const std::string& target,
+                    const std::vector<MultipartField>& fields) {
+    if (http_.failed() || HasFatalFailure()) {
+      return -1;
+    }
+    const std::string boundary = "----LoomImageEditTestBoundary";
+    std::string body;
+    for (const auto& field : fields) {
+      body += "--" + boundary + "\r\n";
+      body += "Content-Disposition: form-data; name=\"" + field.name + "\"";
+      if (!field.filename.empty()) {
+        body += "; filename=\"" + field.filename + "\"";
+      }
+      body += "\r\n";
+      if (!field.content_type.empty()) {
+        body += "Content-Type: " + field.content_type + "\r\n";
+      }
+      body += "\r\n";
+      body += field.value;
+      body += "\r\n";
+    }
+    body += "--" + boundary + "--\r\n";
+    const std::string request =
+        "POST " + target +
+        " HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; "
+        "boundary=" +
+        boundary + "\r\nContent-Length: " + std::to_string(body.size()) +
+        "\r\n\r\n" + body;
+    int client = -1;
+    [&] { IREE_ASSERT_OK(http_.Send(request, &client)); }();
+    return client;
+  }
+
+  static std::string ExtractB64Json(const std::string& response) {
+    const size_t split = response.find("\r\n\r\n");
+    if (split == std::string::npos) {
+      return {};
+    }
+    const auto root = iree_make_string_view(response.data() + split + 4,
+                                            response.size() - split - 4);
+    iree_string_view_t data_array = iree_string_view_empty();
+    if (!iree_status_is_ok(iree_json_lookup_object_value(root, IREE_SV("data"),
+                                                         &data_array))) {
+      return {};
+    }
+    struct FirstElement {
+      iree_string_view_t item = iree_string_view_empty();
+    } state;
+    IREE_CHECK_OK(iree_json_enumerate_array(
+        data_array,
+        [](void* user_data, iree_host_size_t index, iree_string_view_t value) {
+          auto* s = static_cast<FirstElement*>(user_data);
+          if (index == 0) {
+            s->item = value;
+          }
+          return iree_ok_status();
+        },
+        &state));
+    iree_string_view_t b64 = iree_string_view_empty();
+    if (!iree_status_is_ok(iree_json_lookup_object_value(
+            state.item, IREE_SV("b64_json"), &b64))) {
+      return {};
+    }
+    return std::string(b64.data, b64.size);
+  }
+
+  void DecodeResponsePng(const std::string& response, uint32_t* out_width,
+                         uint32_t* out_height, std::vector<uint8_t>* out_rgba) {
+    ASSERT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u) << response;
+    const std::string b64 = ExtractB64Json(response);
+    ASSERT_FALSE(b64.empty()) << response;
+    const auto png_bytes =
+        Base64Decode(iree_make_string_view(b64.data(), b64.size()));
+    const loom_serve_media_image_limits_t limits = {
+        .compressed_bytes = 1024 * 1024,
+        .width = 256,
+        .height = 256,
+        .pixels = 65536,
+    };
+    loom_serve_media_image_input_t input = {};
+    IREE_ASSERT_OK(loom_serve_media_image_input_initialize_bytes(
+        iree_make_const_byte_span(png_bytes.data(), png_bytes.size()),
+        IREE_SV("image/png"), &limits, host_allocator_, &input));
+    *out_width = input.info.width;
+    *out_height = input.info.height;
+    out_rgba->assign(input.info.pixel_length, 0);
+    const loom_serve_media_image_input_t* inputs[] = {&input};
+    iree_byte_span_t dst =
+        iree_make_byte_span(out_rgba->data(), out_rgba->size());
+    iree_status_t decode_status = iree_ok_status();
+    IREE_ASSERT_OK(loom_serve_media_image_decode_batch(
+        1, inputs, &dst, host_allocator_, &decode_status));
+    IREE_ASSERT_OK(decode_status);
+    loom_serve_media_image_input_release_data(&input);
+  }
+
+  static std::vector<uint8_t> CorruptPngIdat(std::vector<uint8_t> png) {
+    // Flip a byte near the end of the IDAT chunk while preserving PNG header
+    // and IHDR so ingress inspection succeeds and decode fails at batching.
+    if (png.size() > 16) {
+      png[png.size() - 16] ^= 0xff;
+    }
+    return png;
+  }
+
+  static std::vector<uint8_t> MakeEditSourceRgba(uint32_t width,
+                                                 uint32_t height) {
+    const size_t pixels = (size_t)width * height;
+    std::vector<uint8_t> rgba(pixels * 4);
+    for (size_t i = 0; i < pixels; ++i) {
+      // Odd red channels make 0.5-blends with 255 exact integers.
+      rgba[4 * i + 0] = static_cast<uint8_t>((21u + i * 11u) | 1u);
+      rgba[4 * i + 1] = static_cast<uint8_t>(40u + i * 7u);
+      rgba[4 * i + 2] = static_cast<uint8_t>(60u + i * 5u);
+      rgba[4 * i + 3] = 255u;
+    }
+    return rgba;
+  }
+
+  static std::vector<uint8_t> MakeLeftEditableMaskRgba(uint32_t width,
+                                                       uint32_t height) {
+    std::vector<uint8_t> rgba((size_t)width * height * 4, 255u);
+    for (uint32_t y = 0; y < height; ++y) {
+      for (uint32_t x = 0; x < width / 2; ++x) {
+        const size_t off = ((size_t)y * width + x) * 4;
+        rgba[off + 0] = 0;
+        rgba[off + 1] = 0;
+        rgba[off + 2] = 0;
+        rgba[off + 3] = 0;
+      }
+    }
+    return rgba;
+  }
+
+  static uint8_t PaletteRedByte(uint64_t seed, float red_scale = 0.0f) {
+    const float base = (seed & 1) ? 1.0f : -1.0f;
+    const float scaled = std::clamp(base + base * red_scale, -1.0f, 1.0f);
+    return static_cast<uint8_t>(
+        std::nearbyint((scaled * 0.5f + 0.5f) * 255.0f));
+  }
+
+  static std::vector<uint8_t> ExpectedEditedRgba(
+      uint32_t width, uint32_t height, const std::vector<uint8_t>& src_rgba,
+      const std::vector<uint8_t>* mask_rgba, float strength, uint64_t seed,
+      float red_scale = 0.0f) {
+    const uint8_t pal_r = PaletteRedByte(seed, red_scale);
+    const size_t pixels = (size_t)width * height;
+    std::vector<uint8_t> expected(pixels * 4);
+    for (size_t i = 0; i < pixels; ++i) {
+      const bool editable = !mask_rgba || (*mask_rgba)[4 * i + 3] == 0;
+      expected[4 * i + 0] =
+          editable
+              ? static_cast<uint8_t>(std::nearbyint(
+                    src_rgba[4 * i + 0] * (1.0f - strength) + pal_r * strength))
+              : src_rgba[4 * i + 0];
+      expected[4 * i + 1] = src_rgba[4 * i + 1];
+      expected[4 * i + 2] = src_rgba[4 * i + 2];
+      expected[4 * i + 3] = 255u;
+    }
+    return expected;
+  }
+};
+
+TEST_P(SourceImageEditServiceTest, DiscoveryAndGenerationsOnV2) {
+  StartManaged();
+  ASSERT_NO_FATAL_FAILURE(
+      RegisterAndWait("v1-model", Declaration("v1-model", directory_)));
+  ASSERT_NO_FATAL_FAILURE(
+      RegisterAndWait("v2-model", V2Declaration("v2-model")));
+
+  const std::string models_response = Read(Send("GET", "/v1/models"));
+  ASSERT_EQ(models_response.find("HTTP/1.1 200 OK\r\n"), 0u) << models_response;
+  const size_t split = models_response.find("\r\n\r\n");
+  ASSERT_NE(split, std::string::npos);
+  const auto body = iree_make_string_view(models_response.data() + split + 4,
+                                          models_response.size() - split - 4);
+  iree_string_view_t data_array = iree_string_view_empty();
+  IREE_ASSERT_OK(
+      iree_json_lookup_object_value(body, IREE_SV("data"), &data_array));
+  struct DiscoveryState {
+    std::string v1_entry;
+    std::string v2_entry;
+  } state;
+  IREE_ASSERT_OK(iree_json_enumerate_array(
+      data_array,
+      [](void* user_data, iree_host_size_t, iree_string_view_t value) {
+        auto* s = static_cast<DiscoveryState*>(user_data);
+        iree_string_view_t id = iree_string_view_empty();
+        IREE_RETURN_IF_ERROR(
+            iree_json_lookup_object_value(value, IREE_SV("id"), &id));
+        if (iree_string_view_equal(id, IREE_SV("v1-model"))) {
+          s->v1_entry.assign(value.data, value.size);
+        } else if (iree_string_view_equal(id, IREE_SV("v2-model"))) {
+          s->v2_entry.assign(value.data, value.size);
+        }
+        return iree_ok_status();
+      },
+      &state));
+  ASSERT_FALSE(state.v1_entry.empty());
+  ASSERT_FALSE(state.v2_entry.empty());
+  EXPECT_NE(state.v1_entry.find(R"("input_modalities":["text"])"),
+            std::string::npos)
+      << state.v1_entry;
+  EXPECT_EQ(state.v1_entry.find("image_edit"), std::string::npos)
+      << state.v1_entry;
+  const loom_serve_media_image_codec_t* const* codecs = nullptr;
+  const bool has_codecs = loom_serve_media_image_codecs(&codecs) > 0;
+  if (has_codecs) {
+    EXPECT_NE(state.v2_entry.find(R"("input_modalities":["text","image"])"),
+              std::string::npos)
+        << state.v2_entry;
+    EXPECT_NE(
+        state.v2_entry.find(
+            R"("image_edit":{"endpoint":"/v1/images/edits","max_images":4,"mask":true,"auto_size":true,"max_width":64,"max_height":64,"max_pixels":4096,"max_compressed_bytes":1048576,"max_media_bytes":65536})"),
+        std::string::npos)
+        << state.v2_entry;
+  } else {
+    EXPECT_NE(state.v2_entry.find(R"("input_modalities":["text"])"),
+              std::string::npos)
+        << state.v2_entry;
+    EXPECT_EQ(state.v2_entry.find("image_edit"), std::string::npos)
+        << state.v2_entry;
+  }
+
+  const std::string gen_v2 =
+      Read(Send("POST", "/v1/images/generations",
+                R"({"model":"v2-model","prompt":"aba","seed":1})"));
+  ASSERT_EQ(gen_v2.find("HTTP/1.1 200 OK\r\n"), 0u) << gen_v2;
+  EXPECT_NE(gen_v2.find("\"b64_json\":\"" + EncodedPixels(3, 1) + "\""),
+            std::string::npos);
+  EXPECT_EQ(Decimal(gen_v2, "media_decode_ms", "timings"), 0.0);
+
+  // Mutation: v1 models must reject /v1/images/edits (JSON and multipart).
+  const std::string v1_json_edit = Read(Send(
+      "POST", "/v1/images/edits",
+      R"({"model":"v1-model","prompt":"aba","images":["data:image/png;base64,iVBORw0KGgo="]})"));
+  EXPECT_EQ(v1_json_edit.find("HTTP/1.1 400"), 0u) << v1_json_edit;
+  const std::string v1_mp_edit = Read(SendMultipart(
+      "/v1/images/edits", {
+                              {"model", "v1-model", "", ""},
+                              {"prompt", "aba", "", ""},
+                              {"image", "fake", "a.png", "image/png"},
+                          }));
+  EXPECT_EQ(v1_mp_edit.find("HTTP/1.1 400"), 0u) << v1_mp_edit;
+}
+
+TEST_P(SourceImageEditServiceTest,
+       MultipartAndJsonEditsProduceIdenticalPixelsWithMaskAndLoras) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG)) {
+    GTEST_SKIP() << "PNG codec disabled";
+  }
+  StartManaged();
+  ASSERT_NO_FATAL_FAILURE(
+      RegisterAndWait("v2-model", V2Declaration("v2-model")));
+
+  const auto src_rgba = MakeEditSourceRgba(4, 4);
+  const auto mask_rgba = MakeLeftEditableMaskRgba(4, 4);
+  const auto src_png = EncodePng(4, 4, src_rgba);
+  const auto mask_png = EncodePng(4, 4, mask_rgba);
+  const auto expected = ExpectedEditedRgba(4, 4, src_rgba, &mask_rgba,
+                                           /*strength=*/0.5f, /*seed=*/1u,
+                                           /*red_scale=*/0.0f);
+
+  const std::string mp_resp = Read(SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "v2-model", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"strength", "0.5", "", ""},
+          {"loras", R"([{"id":"red","scale":0.0}])", "", ""},
+          {"image", BytesToString(src_png), "src.png", "image/png"},
+          {"mask", BytesToString(mask_png), "mask.png", "image/png"},
+      }));
+  uint32_t out_w = 0;
+  uint32_t out_h = 0;
+  std::vector<uint8_t> mp_pixels;
+  ASSERT_NO_FATAL_FAILURE(
+      DecodeResponsePng(mp_resp, &out_w, &out_h, &mp_pixels));
+  EXPECT_EQ(out_w, 4u);
+  EXPECT_EQ(out_h, 4u);
+  EXPECT_EQ(mp_pixels, expected);
+  EXPECT_GT(Decimal(mp_resp, "media_decode_ms", "timings"), 0.0);
+
+  const std::string json_body =
+      std::string(R"({"model":"v2-model","prompt":"aba","size":"4x4",)") +
+      R"("seed":1,"strength":0.5,"loras":[{"id":"red","scale":0.0}],)" +
+      R"("images":["data:image/png;base64,)" + Base64Encode(src_png) +
+      R"("],"mask":"data:image/png;base64,)" + Base64Encode(mask_png) + R"("})";
+  const std::string json_resp =
+      Read(Send("POST", "/v1/images/edits", json_body));
+  std::vector<uint8_t> json_pixels;
+  ASSERT_NO_FATAL_FAILURE(
+      DecodeResponsePng(json_resp, &out_w, &out_h, &json_pixels));
+  EXPECT_EQ(json_pixels, expected);
+  EXPECT_EQ(ExtractB64Json(json_resp), ExtractB64Json(mp_resp));
+
+  const std::string openai_body =
+      std::string(R"({"model":"v2-model","prompt":"aba","size":"4x4",)") +
+      R"("seed":1,"strength":0.5,"loras":[{"id":"red","scale":0.0}],)" +
+      R"("images":[{"image_url":"data:image/png;base64,)" +
+      Base64Encode(src_png) +
+      R"("}],"mask":{"image_url":"data:image/png;base64,)" +
+      Base64Encode(mask_png) + R"("}})";
+  const std::string openai_resp =
+      Read(Send("POST", "/v1/images/edits", openai_body));
+  EXPECT_EQ(ExtractB64Json(openai_resp), ExtractB64Json(mp_resp));
+}
+
+TEST_P(SourceImageEditServiceTest, AutoSizeRespectsExifOrientation) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG) ||
+      !loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG)) {
+    GTEST_SKIP() << "JPEG or PNG codec disabled";
+  }
+  StartManaged();
+  ASSERT_NO_FATAL_FAILURE(
+      RegisterAndWait("v2-model", V2Declaration("v2-model")));
+
+  const auto oriented_jpeg = Base64Decode(iree_make_string_view(
+      kOrientedJpegBase64, sizeof(kOrientedJpegBase64) - 1));
+  const std::string resp = Read(SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "v2-model", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "auto", "", ""},
+          {"seed", "1", "", ""},
+          {"image", BytesToString(oriented_jpeg), "exif6.jpg", "image/jpeg"},
+      }));
+  uint32_t out_w = 0;
+  uint32_t out_h = 0;
+  std::vector<uint8_t> out_pixels;
+  ASSERT_NO_FATAL_FAILURE(DecodeResponsePng(resp, &out_w, &out_h, &out_pixels));
+  // kOrientedJpeg is encoded 2x3 with EXIF orientation 6 -> display 3x2.
+  EXPECT_EQ(out_w, 3u);
+  EXPECT_EQ(out_h, 2u);
+
+  const loom_serve_media_image_limits_t jpeg_limits = {
+      .compressed_bytes = 4096,
+      .width = 64,
+      .height = 64,
+      .pixels = 4096,
+  };
+  loom_serve_media_image_input_t jpeg_in = {};
+  IREE_ASSERT_OK(loom_serve_media_image_input_initialize_bytes(
+      iree_make_const_byte_span(oriented_jpeg.data(), oriented_jpeg.size()),
+      IREE_SV("image/jpeg"), &jpeg_limits, host_allocator_, &jpeg_in));
+  std::vector<uint8_t> decoded_rgb(jpeg_in.info.pixel_length);
+  const loom_serve_media_image_input_t* inputs[] = {&jpeg_in};
+  iree_byte_span_t dst =
+      iree_make_byte_span(decoded_rgb.data(), decoded_rgb.size());
+  iree_status_t decode_status = iree_ok_status();
+  IREE_ASSERT_OK(loom_serve_media_image_decode_batch(
+      1, inputs, &dst, host_allocator_, &decode_status));
+  IREE_ASSERT_OK(decode_status);
+  loom_serve_media_image_input_release_data(&jpeg_in);
+  ASSERT_EQ(out_pixels.size(), 24u);
+  for (size_t i = 0; i < 6; ++i) {
+    EXPECT_EQ(out_pixels[4 * i + 0], 255u);
+    EXPECT_EQ(out_pixels[4 * i + 1], decoded_rgb[3 * i + 1]);
+    EXPECT_EQ(out_pixels[4 * i + 2], decoded_rgb[3 * i + 2]);
+    EXPECT_EQ(out_pixels[4 * i + 3], 255u);
+  }
+}
+
+TEST_P(SourceImageEditServiceTest, BatchEditAndCorruptPeerIsolation) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG)) {
+    GTEST_SKIP() << "PNG codec disabled";
+  }
+  ASSERT_NO_FATAL_FAILURE(CreateV2Model());
+  const loom_serve_image_service_options_t options = {
+      .name = loom_serve_image_model_name(model_),
+      .width = kWidth,
+      .height = kHeight,
+      .pending_capacity = 8,
+      .heartbeat_interval = 0,
+  };
+  loom_serve_image_service_t* raw_service = nullptr;
+  IREE_ASSERT_OK(loom_serve_image_service_allocate(
+      host_, loom_serve_image_model_generator(model_), &options, nullptr,
+      host_allocator_, &raw_service));
+  std::unique_ptr<loom_serve_image_service_t,
+                  decltype(&loom_serve_image_service_free)>
+      service(raw_service, loom_serve_image_service_free);
+  loom_serve_service_t interface = loom_serve_image_http_interface(raw_service);
+  Observe(interface);
+  auto accept = [&](int client, loom_serve_http_claim_t** connection) {
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
+    interface.http.accept(interface.http.self, *connection, 0);
+  };
+
+  const auto src_a = MakeEditSourceRgba(4, 4);
+  auto src_b = src_a;
+  src_b[0] = 55;
+  const auto png_a = EncodePng(4, 4, src_a);
+  const auto png_b = EncodePng(4, 4, src_b);
+
+  // Part A: enqueue 2 compatible edit requests -> batched execution in 1
+  // cohort.
+  const int c0 =
+      SendMultipart("/v1/images/edits",
+                    {
+                        {"model", "fixture-image-v2", "", ""},
+                        {"prompt", "aba", "", ""},
+                        {"size", "4x4", "", ""},
+                        {"seed", "1", "", ""},
+                        {"strength", "0.5", "", ""},
+                        {"image", BytesToString(png_a), "a.png", "image/png"},
+                    });
+  const int c1 =
+      SendMultipart("/v1/images/edits",
+                    {
+                        {"model", "fixture-image-v2", "", ""},
+                        {"prompt", "ab", "", ""},
+                        {"size", "4x4", "", ""},
+                        {"seed", "0", "", ""},
+                        {"strength", "0.25", "", ""},
+                        {"image", BytesToString(png_b), "b.png", "image/png"},
+                    });
+  loom_serve_http_claim_t* conn0 = nullptr;
+  loom_serve_http_claim_t* conn1 = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(c0, &conn0));
+  ASSERT_NO_FATAL_FAILURE(accept(c1, &conn1));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return interface.telemetry.counters->completed == 2u;
+  }));
+  const std::string resp0 = Read(c0);
+  const std::string resp1 = Read(c1);
+  EXPECT_EQ(Number(resp0, "batch_size", "timings"), 2u);
+  EXPECT_EQ(Number(resp1, "batch_size", "timings"), 2u);
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> pix0, pix1;
+  ASSERT_NO_FATAL_FAILURE(DecodeResponsePng(resp0, &w, &h, &pix0));
+  ASSERT_NO_FATAL_FAILURE(DecodeResponsePng(resp1, &w, &h, &pix1));
+  EXPECT_EQ(pix0, ExpectedEditedRgba(4, 4, src_a, nullptr, 0.5f, 1u));
+  EXPECT_EQ(pix1, ExpectedEditedRgba(4, 4, src_b, nullptr, 0.25f, 0u));
+
+  // Part B: 1 valid PNG + 1 header-valid/corrupt-IDAT PNG in the same cohort
+  // isolates decode failure to the corrupt peer while surviving peer succeeds.
+  const uint64_t part_b_cursor =
+      loom_runtime_telemetry_stream_head(interface.telemetry.stream);
+  const auto corrupt_png = CorruptPngIdat(png_a);
+  const int valid_client = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"strength", "0.5", "", ""},
+          {"image", BytesToString(png_a), "valid.png", "image/png"},
+      });
+  const int bad_client = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"strength", "0.5", "", ""},
+          {"image", BytesToString(corrupt_png), "corrupt.png", "image/png"},
+      });
+  loom_serve_http_claim_t* valid_conn = nullptr;
+  loom_serve_http_claim_t* bad_conn = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(valid_client, &valid_conn));
+  ASSERT_NO_FATAL_FAILURE(accept(bad_client, &bad_conn));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return interface.telemetry.counters->completed == 3u &&
+           interface.telemetry.counters->rejected == 1u;
+  }));
+  const std::string bad_resp = Read(bad_client);
+  EXPECT_EQ(bad_resp.find("HTTP/1.1 400"), 0u) << bad_resp;
+  const std::string valid_resp = Read(valid_client);
+  std::vector<uint8_t> surviving_pixels;
+  ASSERT_NO_FATAL_FAILURE(
+      DecodeResponsePng(valid_resp, &w, &h, &surviving_pixels));
+  EXPECT_EQ(Number(valid_resp, "batch_size", "timings"), 1u);
+  EXPECT_GT(Decimal(valid_resp, "media_decode_ms", "timings"), 0.0);
+  EXPECT_EQ(surviving_pixels,
+            ExpectedEditedRgba(4, 4, src_a, nullptr, 0.5f, 1u));
+
+  // Verify surviving cohort peer did not double-emit image_started and
+  // telemetry records nonzero media bytes/images on preparation.
+  {
+    std::map<uint64_t, size_t> started_counts;
+    size_t prepared_count = 0;
+    uint64_t cursor = part_b_cursor;
+    const uint64_t head =
+        loom_runtime_telemetry_stream_head(interface.telemetry.stream);
+    while (cursor < head) {
+      loom_runtime_telemetry_record_t record;
+      ASSERT_EQ(loom_runtime_telemetry_stream_read(interface.telemetry.stream,
+                                                   &cursor, &record),
+                LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+      if (std::strcmp(record.event->name, "image_started") == 0) {
+        ++started_counts[record.request];
+      } else if (std::strcmp(record.event->name, "image_prepared") == 0) {
+        loom_service_image_prepared_t prepared_payload;
+        std::memcpy(&prepared_payload, record.data.words,
+                    sizeof(prepared_payload));
+        EXPECT_GT(prepared_payload.media_bytes, 0u);
+        EXPECT_EQ(prepared_payload.input_images, 1u);
+        ++prepared_count;
+      }
+    }
+    EXPECT_EQ(started_counts.size(), 2u);
+    for (const auto& [request_id, count] : started_counts) {
+      EXPECT_EQ(count, 1u) << "duplicate image_started for request "
+                           << request_id;
+    }
+    EXPECT_EQ(prepared_count, 1u);
+  }
+
+  // Part C: mixed text-only generation and image edit sharing the same cohort.
+  const int mix_gen = Send(
+      "POST", "/v1/images/generations",
+      R"({"model":"fixture-image-v2","prompt":"aba","size":"4x4","seed":1})");
+  const int mix_edit =
+      SendMultipart("/v1/images/edits",
+                    {
+                        {"model", "fixture-image-v2", "", ""},
+                        {"prompt", "aba", "", ""},
+                        {"size", "4x4", "", ""},
+                        {"seed", "0", "", ""},
+                        {"strength", "0.5", "", ""},
+                        {"image", BytesToString(png_a), "mix.png", "image/png"},
+                    });
+  loom_serve_http_claim_t* mix_gen_conn = nullptr;
+  loom_serve_http_claim_t* mix_edit_conn = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(mix_gen, &mix_gen_conn));
+  ASSERT_NO_FATAL_FAILURE(accept(mix_edit, &mix_edit_conn));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return interface.telemetry.counters->completed == 5u;
+  }));
+  const std::string mix_gen_resp = Read(mix_gen);
+  const std::string mix_edit_resp = Read(mix_edit);
+  EXPECT_EQ(Number(mix_gen_resp, "batch_size", "timings"), 2u);
+  EXPECT_EQ(Number(mix_edit_resp, "batch_size", "timings"), 2u);
+  EXPECT_EQ(Decimal(mix_gen_resp, "media_decode_ms", "timings"), 0.0);
+  EXPECT_GT(Decimal(mix_edit_resp, "media_decode_ms", "timings"), 0.0);
+  EXPECT_NE(
+      mix_gen_resp.find("\"b64_json\":\"" + EncodedPixels(3, 1, 4, 4) + "\""),
+      std::string::npos);
+  std::vector<uint8_t> mix_edit_pixels;
+  ASSERT_NO_FATAL_FAILURE(
+      DecodeResponsePng(mix_edit_resp, &w, &h, &mix_edit_pixels));
+  EXPECT_EQ(mix_edit_pixels,
+            ExpectedEditedRgba(4, 4, src_a, nullptr, 0.5f, 0u));
+
+  interface.runtime.vtable->set_observer(interface.runtime.self, {});
+}
+
+TEST_P(SourceImageEditServiceTest,
+       MutationBadTransferPlanRejectedBeforeTransfer) {
+  ASSERT_NO_FATAL_FAILURE(CreateV2Model(R"({"bad_transfer_plan":true})"));
+  ImageRequest input;
+  IREE_ASSERT_OK(input.Initialize(
+      iree_make_cstring_view(R"({"prompt":"aba","seed":1})"), kWidth, kHeight));
+  loom_service_image_prepared_t prepared = {};
+  iree_const_byte_span_t rgba = iree_const_byte_span_empty();
+  iree_status_t status =
+      loom_serve_image_model_generate(model_, &input.value, &prepared, &rgba);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
+  EXPECT_EQ(rgba.data_length, 0u);
+
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG)) {
+    return;
+  }
+  IREE_ASSERT_OK(loom_serve_image_model_free(std::exchange(model_, nullptr)));
+  ASSERT_NO_FATAL_FAILURE(
+      CreateV2Model(R"({"bad_transfer_plan_overlap":true})"));
+  const auto png = EncodePng(4, 4, MakeEditSourceRgba(4, 4));
+  const std::string edit_json =
+      R"({"prompt":"aba","size":"4x4","seed":1,"images":["data:image/png;base64,)" +
+      Base64Encode(png) + R"("]})";
+  const loom_serve_image_request_options_t edit_opts = {
+      .width = 4,
+      .height = 4,
+      .media =
+          {
+              .max_images = 4,
+              .flags = LOOM_SERVE_IMAGE_MEDIA_FLAG_ACCEPTS_MASK |
+                       LOOM_SERVE_IMAGE_MEDIA_FLAG_SUPPORTS_AUTO_SIZE,
+              .limits =
+                  {
+                      .compressed_bytes = 1024 * 1024,
+                      .width = 64,
+                      .height = 64,
+                      .pixels = 4096,
+                  },
+              .max_media_bytes = 65536,
+          },
+      .supports_v2_options = true,
+      .host_allocator = host_allocator_,
+  };
+  ImageRequest overlap_input;
+  IREE_ASSERT_OK(loom_serve_image_http_parse_edit_json(
+      iree_make_string_view(edit_json.data(), edit_json.size()), &edit_opts,
+      &overlap_input.value));
+  loom_service_image_prepared_t overlap_prepared = {};
+  iree_const_byte_span_t overlap_rgba = iree_const_byte_span_empty();
+  iree_status_t overlap_status = loom_serve_image_model_generate(
+      model_, &overlap_input.value, &overlap_prepared, &overlap_rgba);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, overlap_status);
+  EXPECT_EQ(overlap_rgba.data_length, 0u);
+}
+
+TEST_P(SourceImageEditServiceTest, CancelEditMidPartReleasesMediaCleanly) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG)) {
+    GTEST_SKIP() << "PNG codec disabled";
+  }
+  ASSERT_NO_FATAL_FAILURE(CreateV2Model());
+  const loom_serve_image_service_options_t options = {
+      .name = loom_serve_image_model_name(model_),
+      .width = kWidth,
+      .height = kHeight,
+      .pending_capacity = 4,
+      .heartbeat_interval = 0,
+  };
+  loom_serve_image_service_t* raw_service = nullptr;
+  IREE_ASSERT_OK(loom_serve_image_service_allocate(
+      host_, loom_serve_image_model_generator(model_), &options, nullptr,
+      host_allocator_, &raw_service));
+  std::unique_ptr<loom_serve_image_service_t,
+                  decltype(&loom_serve_image_service_free)>
+      service(raw_service, loom_serve_image_service_free);
+  loom_serve_service_t interface = loom_serve_image_http_interface(raw_service);
+  Observe(interface);
+  auto* notification = loom_serve_http_server_notification(server_);
+  auto accept = [&](int client, loom_serve_http_claim_t** connection) {
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
+    interface.http.accept(interface.http.self, *connection, 0);
+  };
+
+  const auto src_rgba = MakeEditSourceRgba(4, 4);
+  const auto mask_rgba = MakeLeftEditableMaskRgba(4, 4);
+  const auto src_png = EncodePng(4, 4, src_rgba);
+  const auto mask_png = EncodePng(4, 4, mask_rgba);
+  const int cancelled_client = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"strength", "0.5", "", ""},
+          {"image", BytesToString(src_png), "src.png", "image/png"},
+          {"mask", BytesToString(mask_png), "mask.png", "image/png"},
+      });
+  loom_serve_http_claim_t* cancelled_conn = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(cancelled_client, &cancelled_conn));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return std::string(interface.snapshot(interface.runtime.self).phase) ==
+           "generating";
+  }));
+  const linger reset = {1, 0};
+  ASSERT_EQ(setsockopt(cancelled_client, SOL_SOCKET, SO_LINGER, &reset,
+                       sizeof(reset)),
+            0);
+  ASSERT_EQ(close(cancelled_client), 0);
+  iree_notification_await(
+      notification,
+      [](void* self) {
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
+      },
+      cancelled_conn, iree_infinite_timeout());
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return interface.telemetry.counters->cancelled == 1u;
+  }));
+  EXPECT_STREQ(interface.snapshot(interface.runtime.self).phase, "idle");
+  EXPECT_FALSE(interface.runtime.vtable->is_pending(interface.runtime.self));
+
+  // Subsequent edit reuses the model cleanly after mid-part cancellation.
+  const int next_client = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"strength", "0.5", "", ""},
+          {"image", BytesToString(src_png), "src.png", "image/png"},
+          {"mask", BytesToString(mask_png), "mask.png", "image/png"},
+      });
+  loom_serve_http_claim_t* next_conn = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(next_client, &next_conn));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return interface.telemetry.counters->completed == 1u;
+  }));
+  const std::string next_resp = Read(next_client);
+  uint32_t out_w = 0, out_h = 0;
+  std::vector<uint8_t> next_pixels;
+  ASSERT_NO_FATAL_FAILURE(
+      DecodeResponsePng(next_resp, &out_w, &out_h, &next_pixels));
+  EXPECT_EQ(next_pixels,
+            ExpectedEditedRgba(4, 4, src_rgba, &mask_rgba, 0.5f, 1u));
+  interface.runtime.vtable->set_observer(interface.runtime.self, {});
+}
+
+TEST_P(SourceImageEditServiceTest, RejectsExcessImagesAndOversizedGeometry) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG)) {
+    GTEST_SKIP() << "PNG codec disabled";
+  }
+  StartManaged();
+  ASSERT_NO_FATAL_FAILURE(
+      RegisterAndWait("v2-model", V2Declaration("v2-model")));
+
+  const auto png = EncodePng(4, 4, MakeEditSourceRgba(4, 4));
+  const std::string five_images = Read(
+      SendMultipart("/v1/images/edits",
+                    {
+                        {"model", "v2-model", "", ""},
+                        {"prompt", "aba", "", ""},
+                        {"image[]", BytesToString(png), "1.png", "image/png"},
+                        {"image[]", BytesToString(png), "2.png", "image/png"},
+                        {"image[]", BytesToString(png), "3.png", "image/png"},
+                        {"image[]", BytesToString(png), "4.png", "image/png"},
+                        {"image[]", BytesToString(png), "5.png", "image/png"},
+                    }));
+  EXPECT_EQ(five_images.find("HTTP/1.1 400"), 0u) << five_images;
+
+  const std::string oversized = Read(
+      SendMultipart("/v1/images/edits",
+                    {
+                        {"model", "v2-model", "", ""},
+                        {"prompt", "aba", "", ""},
+                        {"size", "65x5", "", ""},
+                        {"image", BytesToString(png), "1.png", "image/png"},
+                    }));
+  EXPECT_EQ(oversized.find("HTTP/1.1 400"), 0u) << oversized;
+
+  // Missing multipart model field must be rejected with HTTP 400 even when a
+  // single model is registered.
+  const std::string no_model = Read(
+      SendMultipart("/v1/images/edits",
+                    {
+                        {"prompt", "aba", "", ""},
+                        {"image", BytesToString(png), "1.png", "image/png"},
+                    }));
+  EXPECT_EQ(no_model.find("HTTP/1.1 400"), 0u) << no_model;
+}
+
+TEST_P(SourceImageEditServiceTest,
+       CohortMediaBudgetSplitsPeersAndRejectsOversizedSingleRequest) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG)) {
+    GTEST_SKIP() << "PNG codec disabled";
+  }
+  ASSERT_NO_FATAL_FAILURE(CreateV2Model(R"({"tight_media_cap":true})"));
+  const loom_serve_image_service_options_t options = {
+      .name = loom_serve_image_model_name(model_),
+      .width = kWidth,
+      .height = kHeight,
+      .pending_capacity = 8,
+      .heartbeat_interval = 0,
+  };
+  loom_serve_image_service_t* raw_service = nullptr;
+  IREE_ASSERT_OK(loom_serve_image_service_allocate(
+      host_, loom_serve_image_model_generator(model_), &options, nullptr,
+      host_allocator_, &raw_service));
+  std::unique_ptr<loom_serve_image_service_t,
+                  decltype(&loom_serve_image_service_free)>
+      service(raw_service, loom_serve_image_service_free);
+  loom_serve_service_t interface = loom_serve_image_http_interface(raw_service);
+  Observe(interface);
+  auto accept = [&](int client, loom_serve_http_claim_t** connection) {
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
+    interface.http.accept(interface.http.self, *connection, 0);
+  };
+
+  // 8x8 RGB packet = 32 + 48 + 16 + 256 = 352 B > 256 B cap -> rejected at
+  // admission before decoding.
+  const auto png_8x8 = EncodePng(8, 8, MakeEditSourceRgba(8, 8));
+  const int big_client = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "8x8", "", ""},
+          {"seed", "1", "", ""},
+          {"image", BytesToString(png_8x8), "big.png", "image/png"},
+      });
+  loom_serve_http_claim_t* big_conn = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(big_client, &big_conn));
+  const std::string big_resp = Read(big_client);
+  EXPECT_EQ(big_resp.find("HTTP/1.1 400"), 0u) << big_resp;
+  EXPECT_EQ(interface.telemetry.counters->rejected, 1u);
+  EXPECT_EQ(interface.telemetry.counters->completed, 0u);
+
+  // Two 4x4 edits (160 B each, sum 320 B > 256 B cap) fit individually and
+  // are split across two cohorts so both succeed cleanly.
+  const auto src_a = MakeEditSourceRgba(4, 4);
+  auto src_b = src_a;
+  src_b[1] = 99;
+  const auto png_a = EncodePng(4, 4, src_a);
+  const auto png_b = EncodePng(4, 4, src_b);
+  const int c0 =
+      SendMultipart("/v1/images/edits",
+                    {
+                        {"model", "fixture-image-v2", "", ""},
+                        {"prompt", "aba", "", ""},
+                        {"size", "4x4", "", ""},
+                        {"seed", "1", "", ""},
+                        {"strength", "0.5", "", ""},
+                        {"image", BytesToString(png_a), "a.png", "image/png"},
+                    });
+  const int c1 =
+      SendMultipart("/v1/images/edits",
+                    {
+                        {"model", "fixture-image-v2", "", ""},
+                        {"prompt", "aba", "", ""},
+                        {"size", "4x4", "", ""},
+                        {"seed", "0", "", ""},
+                        {"strength", "0.5", "", ""},
+                        {"image", BytesToString(png_b), "b.png", "image/png"},
+                    });
+  loom_serve_http_claim_t* conn0 = nullptr;
+  loom_serve_http_claim_t* conn1 = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(c0, &conn0));
+  ASSERT_NO_FATAL_FAILURE(accept(c1, &conn1));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return interface.telemetry.counters->completed == 2u;
+  }));
+  const std::string r0 = Read(c0);
+  const std::string r1 = Read(c1);
+  EXPECT_EQ(Number(r0, "batch_size", "timings"), 1u);
+  EXPECT_EQ(Number(r1, "batch_size", "timings"), 1u);
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> p0, p1;
+  ASSERT_NO_FATAL_FAILURE(DecodeResponsePng(r0, &w, &h, &p0));
+  ASSERT_NO_FATAL_FAILURE(DecodeResponsePng(r1, &w, &h, &p1));
+  EXPECT_EQ(p0, ExpectedEditedRgba(4, 4, src_a, nullptr, 0.5f, 1u));
+  EXPECT_EQ(p1, ExpectedEditedRgba(4, 4, src_b, nullptr, 0.5f, 0u));
+  interface.runtime.vtable->set_observer(interface.runtime.self, {});
+}
+
+TEST_P(SourceImageEditServiceTest,
+       RequeueWithNonEmptyPendingAndAllRejectedCohort) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG)) {
+    GTEST_SKIP() << "PNG codec disabled";
+  }
+  ASSERT_NO_FATAL_FAILURE(CreateV2Model());
+  const loom_serve_image_service_options_t options = {
+      .name = loom_serve_image_model_name(model_),
+      .width = kWidth,
+      .height = kHeight,
+      .pending_capacity = 8,
+      .heartbeat_interval = 0,
+  };
+  loom_serve_image_service_t* raw_service = nullptr;
+  IREE_ASSERT_OK(loom_serve_image_service_allocate(
+      host_, loom_serve_image_model_generator(model_), &options, nullptr,
+      host_allocator_, &raw_service));
+  std::unique_ptr<loom_serve_image_service_t,
+                  decltype(&loom_serve_image_service_free)>
+      service(raw_service, loom_serve_image_service_free);
+  loom_serve_service_t interface = loom_serve_image_http_interface(raw_service);
+  Observe(interface);
+  auto accept = [&](int client, loom_serve_http_claim_t** connection) {
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
+    interface.http.accept(interface.http.self, *connection, 0);
+  };
+
+  const auto src_rgba = MakeEditSourceRgba(4, 4);
+  const auto valid_png = EncodePng(4, 4, src_rgba);
+  const auto corrupt_png = CorruptPngIdat(valid_png);
+
+  // Cohort 0 selects both 4x4 edits (tag=16) while the 5x7 T2I request (tag=35)
+  // stays queued in pending during BATCHING requeue.
+  const int bad_c = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"strength", "0.5", "", ""},
+          {"image", BytesToString(corrupt_png), "bad.png", "image/png"},
+      });
+  const int good_c = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"strength", "0.5", "", ""},
+          {"image", BytesToString(valid_png), "good.png", "image/png"},
+      });
+  const int pending_t2i = Send(
+      "POST", "/v1/images/generations",
+      R"({"model":"fixture-image-v2","prompt":"aba","size":"7x5","seed":1})");
+  loom_serve_http_claim_t* conn_bad = nullptr;
+  loom_serve_http_claim_t* conn_good = nullptr;
+  loom_serve_http_claim_t* conn_t2i = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(bad_c, &conn_bad));
+  ASSERT_NO_FATAL_FAILURE(accept(good_c, &conn_good));
+  ASSERT_NO_FATAL_FAILURE(accept(pending_t2i, &conn_t2i));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return interface.telemetry.counters->rejected == 1u &&
+           interface.telemetry.counters->completed == 2u;
+  }));
+  EXPECT_EQ(Read(bad_c).find("HTTP/1.1 400"), 0u);
+  const std::string good_resp = Read(good_c);
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> pix;
+  ASSERT_NO_FATAL_FAILURE(DecodeResponsePng(good_resp, &w, &h, &pix));
+  EXPECT_EQ(pix, ExpectedEditedRgba(4, 4, src_rgba, nullptr, 0.5f, 1u));
+  const std::string t2i_resp = Read(pending_t2i);
+  EXPECT_NE(t2i_resp.find("\"b64_json\":\"" + EncodedPixels(3, 1, 7, 5) + "\""),
+            std::string::npos);
+
+  // Verify every request emitted image_started at most once across requeue.
+  std::map<uint64_t, size_t> started_counts;
+  uint64_t cursor = 0;
+  const uint64_t head =
+      loom_runtime_telemetry_stream_head(interface.telemetry.stream);
+  while (cursor < head) {
+    loom_runtime_telemetry_record_t record;
+    ASSERT_EQ(loom_runtime_telemetry_stream_read(interface.telemetry.stream,
+                                                 &cursor, &record),
+              LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+    if (std::strcmp(record.event->name, "image_started") == 0) {
+      ++started_counts[record.request];
+    }
+  }
+  EXPECT_EQ(started_counts.size(), 3u);
+  for (const auto& [request_id, count] : started_counts) {
+    EXPECT_EQ(count, 1u) << "duplicate image_started for " << request_id;
+  }
+
+  // All-items-rejected cohort: both peers fail cleanly and service returns
+  // to idle for subsequent work.
+  const int bad0 = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"image", BytesToString(corrupt_png), "bad0.png", "image/png"},
+      });
+  const int bad1 = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "0", "", ""},
+          {"image", BytesToString(corrupt_png), "bad1.png", "image/png"},
+      });
+  loom_serve_http_claim_t* cb0 = nullptr;
+  loom_serve_http_claim_t* cb1 = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(bad0, &cb0));
+  ASSERT_NO_FATAL_FAILURE(accept(bad1, &cb1));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
+      interface, [&] { return interface.telemetry.counters->rejected == 3u; }));
+  EXPECT_EQ(Read(bad0).find("HTTP/1.1 400"), 0u);
+  EXPECT_EQ(Read(bad1).find("HTTP/1.1 400"), 0u);
+  EXPECT_STREQ(interface.snapshot(interface.runtime.self).phase, "idle");
+
+  const int after_c = SendMultipart(
+      "/v1/images/edits",
+      {
+          {"model", "fixture-image-v2", "", ""},
+          {"prompt", "aba", "", ""},
+          {"size", "4x4", "", ""},
+          {"seed", "1", "", ""},
+          {"strength", "0.5", "", ""},
+          {"image", BytesToString(valid_png), "after.png", "image/png"},
+      });
+  loom_serve_http_claim_t* ca = nullptr;
+  ASSERT_NO_FATAL_FAILURE(accept(after_c, &ca));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+    return interface.telemetry.counters->completed == 3u;
+  }));
+  EXPECT_EQ(Read(after_c).find("HTTP/1.1 200 OK\r\n"), 0u);
+  interface.runtime.vtable->set_observer(interface.runtime.self, {});
+}
+
+TEST_P(SourceImageEditServiceTest, RejectsInvalidV2MediaCapabilitiesAtLoad) {
+  for (const char* bad_option : {
+           R"({"bad_caps_short":true})",
+           R"({"bad_caps_version":true})",
+           R"({"bad_caps_flags":true})",
+           R"({"bad_caps_reserved":true})",
+           R"({"bad_caps_zero_limit":true})",
+       }) {
+    SCOPED_TRACE(bad_option);
+    loom_serve_image_model_t* bad_model = nullptr;
+    iree_status_t status = TryCreateV2Model(bad_option, &bad_model);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
+    EXPECT_EQ(bad_model, nullptr);
+  }
+}
+
+TEST_P(SourceImageEditServiceTest, PrepareBatchV2RejectsNullInputsOnEditModel) {
+  ASSERT_NO_FATAL_FAILURE(CreateV2Model());
+  ImageRequest input;
+  IREE_ASSERT_OK(input.Initialize(
+      iree_make_cstring_view(R"({"prompt":"aba","seed":1})"), kWidth, kHeight));
+  loom_service_prepared_request_t prepared = {};
+  uint32_t resolved_width = 0;
+  uint32_t resolved_height = 0;
+  iree_status_t rejection = iree_ok_status();
+  IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
+      model_, &input.value, &prepared, &resolved_width, &resolved_height,
+      &rejection));
+  IREE_ASSERT_OK(rejection);
+  const iree_host_size_t output_length =
+      static_cast<iree_host_size_t>(resolved_width) * resolved_height * 4;
+  loom_service_image_prepared_t batch = {};
+
+  iree_status_t null_array_rejection = iree_ok_status();
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_image_model_prepare_batch(
+          model_, 1, &prepared, /*inputs=*/nullptr, &output_length, &batch,
+          /*out_media_decode_ns=*/nullptr, /*out_item_rejections=*/nullptr,
+          &null_array_rejection));
+  IREE_ASSERT_OK(null_array_rejection);
+
+  const loom_serve_image_request_t* null_entry[] = {nullptr};
+  iree_status_t null_entry_rejection = iree_ok_status();
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_image_model_prepare_batch(
+          model_, 1, &prepared, null_entry, &output_length, &batch,
+          /*out_media_decode_ns=*/nullptr, /*out_item_rejections=*/nullptr,
+          &null_entry_rejection));
+  IREE_ASSERT_OK(null_entry_rejection);
+
+  iree_vm_buffer_release(prepared.bytes);
+}
+
+TEST_P(SourceImageEditServiceTest,
+       PrepareBatchRejectsOverwriteWhileInvocationActive) {
+  ASSERT_NO_FATAL_FAILURE(CreateV2Model());
+  ImageRequest input;
+  IREE_ASSERT_OK(input.Initialize(
+      iree_make_cstring_view(R"({"prompt":"aba","seed":1})"), kWidth, kHeight));
+  loom_service_prepared_request_t prepared = {};
+  uint32_t resolved_width = 0;
+  uint32_t resolved_height = 0;
+  iree_status_t rejection = iree_ok_status();
+  IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
+      model_, &input.value, &prepared, &resolved_width, &resolved_height,
+      &rejection));
+  IREE_ASSERT_OK(rejection);
+  const loom_serve_image_request_t* inputs[] = {&input.value};
+  const iree_host_size_t output_length =
+      static_cast<iree_host_size_t>(resolved_width) * resolved_height * 4;
+  loom_service_image_prepared_t first = {};
+  IREE_ASSERT_OK(loom_serve_image_model_prepare_batch(
+      model_, 1, &prepared, inputs, &output_length, &first,
+      /*out_media_decode_ns=*/nullptr, /*out_item_rejections=*/nullptr,
+      &rejection));
+  IREE_ASSERT_OK(rejection);
+
+  loom_service_image_prepared_t second = {};
+  iree_status_t dup_rejection = iree_ok_status();
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      loom_serve_image_model_prepare_batch(
+          model_, 1, &prepared, inputs, &output_length, &second,
+          /*out_media_decode_ns=*/nullptr, /*out_item_rejections=*/nullptr,
+          &dup_rejection));
+  IREE_ASSERT_OK(dup_rejection);
+
+  loom_serve_image_model_discard_batch(model_);
+  loom_service_image_prepared_t reused = {};
+  iree_status_t reused_rejection = iree_ok_status();
+  IREE_ASSERT_OK(loom_serve_image_model_prepare_batch(
+      model_, 1, &prepared, inputs, &output_length, &reused,
+      /*out_media_decode_ns=*/nullptr, /*out_item_rejections=*/nullptr,
+      &reused_rejection));
+  IREE_ASSERT_OK(reused_rejection);
+  loom_serve_image_model_discard_batch(model_);
+  iree_vm_buffer_release(prepared.bytes);
+}
+
+INSTANTIATE_TEST_SUITE_P(CommandQuanta, SourceImageEditServiceTest,
                          ::testing::Values(0u, 1u));
 
 }  // namespace

@@ -1,0 +1,214 @@
+config.decl @fixture.pixels : %value: index where [range(%value, 1, 4096)]
+
+config.decl @fixture.batch : %value: index where [range(%value, 1, 4)]
+
+target.decl @fixture_target
+
+kernel.def target(@fixture_target) @colors_v2() {
+  %batch = config.get @fixture.batch : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%batch, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%request: buffer, %colors: buffer) {
+  %batch = config.get @fixture.batch : index
+  %item = kernel.workgroup.id<x> : index
+  %origin = index.constant 0 : offset
+  %range_stride = index.constant 16 : offset
+  %records_offset = index.scale %batch, %range_stride : index, offset -> offset
+  %header = buffer.view %request[%records_offset] : buffer -> view<[%batch]x16xi32>
+  %values = buffer.view %request[%records_offset] : buffer -> view<[%batch]x16xf32>
+  %output = buffer.view %colors[%origin] : buffer -> view<[%batch]x2xf32>
+  %seed = view.load %header[%item, 0] : view<[%batch]x16xi32> -> i32
+  %count = view.load %header[%item, 2] : view<[%batch]x16xi32> -> i32
+  %red_scale = view.load %values[%item, 6] : view<[%batch]x16xf32> -> f32
+  %green_scale = view.load %values[%item, 7] : view<[%batch]x16xf32> -> f32
+  %c1 = scalar.constant 1 : i32
+  %c0 = scalar.constant 0 : i32
+  %seed_bit = scalar.andi %seed, %c1 : i32
+  %count_bit = scalar.andi %count, %c1 : i32
+  %odd_seed = scalar.cmpi ne, %seed_bit, %c0 : i32
+  %odd_count = scalar.cmpi ne, %count_bit, %c0 : i32
+  %low = scalar.constant -1.0 : f32
+  %high = scalar.constant 1.0 : f32
+  %red = scf.select %odd_seed, %high, %low : f32
+  %green = scf.select %odd_count, %high, %low : f32
+  %red_delta = scalar.mulf %red, %red_scale : f32
+  %green_delta = scalar.mulf %green, %green_scale : f32
+  %scaled_red = scalar.addf %red, %red_delta : f32
+  %scaled_green = scalar.addf %green, %green_delta : f32
+  view.store %scaled_red, %output[%item, 0] : f32, view<[%batch]x2xf32>
+  view.store %scaled_green, %output[%item, 1] : f32, view<[%batch]x2xf32>
+  kernel.return
+}
+
+template.decl @rgba_channel_v2(%value: f32) -> (i8)
+
+template.def<@rgba_channel_v2> @rgba_channel_v2_impl(%value: f32) -> (i8) {
+  %minimum = scalar.constant -1.0 : f32
+  %maximum = scalar.constant 1.0 : f32
+  %half = scalar.constant 0.5 : f32
+  %scale = scalar.constant 255.0 : f32
+  %above = scalar.maxnumf %value, %minimum : f32
+  %clamped = scalar.minnumf %above, %maximum : f32
+  %scaled = scalar.mulf %clamped, %half : f32
+  %shifted = scalar.addf %scaled, %half : f32
+  %intensity = scalar.mulf %shifted, %scale : f32
+  %rounded = scalar.roundevenf %intensity : f32
+  %wide = scalar.fptoui %rounded : f32 to i32
+  %byte = scalar.trunci %wide : i32 to i8
+  template.return %byte : i8
+}
+
+kernel.def target(@fixture_target) @pixels_v2() {
+  %count = config.get @fixture.pixels : index
+  %batch = config.get @fixture.batch : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%count, %batch, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%request: buffer, %media: buffer, %colors: buffer, %rgba: buffer) {
+  %count = config.get @fixture.pixels : index
+  %batch = config.get @fixture.batch : index
+  %pixel = kernel.workgroup.id<x> : index
+  %item = kernel.workgroup.id<y> : index
+  %valid = index.cmp ult, %pixel, %count : index
+  scf.if %valid {
+    %origin = index.constant 0 : offset
+    %range_stride = index.constant 16 : offset
+    %records_offset = index.scale %batch, %range_stride : index, offset -> offset
+    %items32 = buffer.view %request[%records_offset] : buffer -> view<[%batch]x16xi32>
+    %itemsf32 = buffer.view %request[%records_offset] : buffer -> view<[%batch]x16xf32>
+    %palette = buffer.view %colors[%origin] : buffer -> view<[%batch]x2xf32>
+    %output = buffer.view %rgba[%origin] : buffer -> view<[%batch]x[%count]x4xi8>
+
+    %red = view.load %palette[%item, 0] : view<[%batch]x2xf32> -> f32
+    %green = view.load %palette[%item, 1] : view<[%batch]x2xf32> -> f32
+    %pal_r_byte = template.apply<@rgba_channel_v2>(%red) : (f32) -> (i8)
+    %pal_g_byte = template.apply<@rgba_channel_v2>(%green) : (f32) -> (i8)
+
+    %has_media32 = view.load %items32[%item, 9] : view<[%batch]x16xi32> -> i32
+    %c0 = scalar.constant 0 : i32
+    %has_media = scalar.cmpi ne, %has_media32, %c0 : i32
+    %high = scalar.constant -1 : i8
+
+    scf.if %has_media {
+      %strength = view.load %itemsf32[%item, 8] : view<[%batch]x16xf32> -> f32
+      %media_off32 = view.load %items32[%item, 12] : view<[%batch]x16xi32> -> i32
+      %has_mask32 = view.load %items32[%item, 14] : view<[%batch]x16xi32> -> i32
+      %media_off64 = scalar.extui %media_off32 : i32 to i64
+      %media_off_b = scalar.assume %media_off64 [range(%media_off64, 0, 65535)] : i64
+      %media_off = index.cast %media_off_b : i64 to offset
+
+      %hdr = buffer.view %media[%media_off] : buffer -> view<8xi32>
+      %plane_count = view.load %hdr[1] : view<8xi32> -> i32
+
+      %c32 = index.constant 32 : offset
+      %p0_off = index.add %media_off, %c32 : offset
+      %p0 = buffer.view %media[%p0_off] : buffer -> view<12xi32>
+      %p0_pix_off32 = view.load %p0[6] : view<12xi32> -> i32
+      %p0_pix_len32 = view.load %p0[7] : view<12xi32> -> i32
+      %p0_bpp32 = view.load %p0[8] : view<12xi32> -> i32
+      %p0_safe_bpp = scalar.assume %p0_bpp32 [range(%p0_bpp32, 3, 4)] : i32
+      %p0_pixels = scalar.divui %p0_pix_len32, %p0_safe_bpp : i32
+      %p0_safe_pixels = scalar.assume %p0_pixels [range(%p0_pixels, 1, 4096)] : i32
+      %pixel32 = index.cast %pixel : index to i32
+      %src_idx = scalar.remui %pixel32, %p0_safe_pixels : i32
+      %src_rel = scalar.muli %src_idx, %p0_safe_bpp : i32
+      %src_pkt_off = scalar.addi %p0_pix_off32, %src_rel : i32
+      %src_total = scalar.addi %media_off32, %src_pkt_off : i32
+      %src_total64 = scalar.extui %src_total : i32 to i64
+      %src_b = scalar.assume %src_total64 [range(%src_total64, 0, 65535)] : i64
+      %src_off = index.cast %src_b : i64 to offset
+      %src_view = buffer.view %media[%src_off] : buffer -> view<3xi8>
+      %sr8 = view.load %src_view[0] : view<3xi8> -> i8
+      %sg8 = view.load %src_view[1] : view<3xi8> -> i8
+      %sb8 = view.load %src_view[2] : view<3xi8> -> i8
+
+      %has_mask = scalar.cmpi ne, %has_mask32, %c0 : i32
+      %editable = scf.if %has_mask -> (i1) {
+        %c1_i32 = scalar.constant 1 : i32
+        %last_idx32 = scalar.subi %plane_count, %c1_i32 : i32
+        %plane_stride = scalar.constant 48 : i32
+        %last_rel = scalar.muli %last_idx32, %plane_stride : i32
+        %c32_i32 = scalar.constant 32 : i32
+        %pm_total = scalar.addi %c32_i32, %last_rel : i32
+        %pm_pkt = scalar.addi %media_off32, %pm_total : i32
+        %pm_64 = scalar.extui %pm_pkt : i32 to i64
+        %pm_b = scalar.assume %pm_64 [range(%pm_64, 0, 65535)] : i64
+        %pm_off = index.cast %pm_b : i64 to offset
+        %pm = buffer.view %media[%pm_off] : buffer -> view<12xi32>
+        %pm_pix_off32 = view.load %pm[6] : view<12xi32> -> i32
+        %pm_pix_len32 = view.load %pm[7] : view<12xi32> -> i32
+        %pm_bpp32 = view.load %pm[8] : view<12xi32> -> i32
+        %pm_safe_bpp = scalar.assume %pm_bpp32 [range(%pm_bpp32, 3, 4)] : i32
+        %pm_pixels = scalar.divui %pm_pix_len32, %pm_safe_bpp : i32
+        %pm_safe_pixels = scalar.assume %pm_pixels [range(%pm_pixels, 1, 4096)] : i32
+        %mask_idx = scalar.remui %pixel32, %pm_safe_pixels : i32
+        %mask_rel = scalar.muli %mask_idx, %pm_safe_bpp : i32
+        %mask_pkt_off = scalar.addi %pm_pix_off32, %mask_rel : i32
+        %c4_i32 = scalar.constant 4 : i32
+        %is_rgba = scalar.cmpi eq, %pm_safe_bpp, %c4_i32 : i32
+        %c3_i32 = scalar.constant 3 : i32
+        %ch_off = scf.select %is_rgba, %c3_i32, %c0 : i32
+        %mask_byte_pkt = scalar.addi %mask_pkt_off, %ch_off : i32
+        %mask_abs = scalar.addi %media_off32, %mask_byte_pkt : i32
+        %mask_abs64 = scalar.extui %mask_abs : i32 to i64
+        %mask_b = scalar.assume %mask_abs64 [range(%mask_abs64, 0, 65535)] : i64
+        %mask_off = index.cast %mask_b : i64 to offset
+        %mview = buffer.view %media[%mask_off] : buffer -> view<1xi8>
+        %mbyte = view.load %mview[0] : view<1xi8> -> i8
+        %mval = scalar.extui %mbyte : i8 to i32
+        %is_zero = scalar.cmpi eq, %mval, %c0 : i32
+        scf.yield %is_zero : i1
+      } else {
+        %true = scalar.constant true : i1
+        scf.yield %true : i1
+      }
+
+      %out_r = scf.if %editable -> (i8) {
+        %sr32 = scalar.extui %sr8 : i8 to i32
+        %pr32 = scalar.extui %pal_r_byte : i8 to i32
+        %sr_f = scalar.uitofp %sr32 : i32 to f32
+        %pr_f = scalar.uitofp %pr32 : i32 to f32
+        %full_weight = scalar.constant 1.0 : f32
+        %inv = scalar.subf %full_weight, %strength : f32
+        %t0 = scalar.mulf %sr_f, %inv : f32
+        %t1 = scalar.mulf %pr_f, %strength : f32
+        %mix = scalar.addf %t0, %t1 : f32
+        %fzero = scalar.constant 0.0 : f32
+        %fmax = scalar.constant 255.0 : f32
+        %clamped0 = scalar.maxnumf %mix, %fzero : f32
+        %clamped1 = scalar.minnumf %clamped0, %fmax : f32
+        %rounded = scalar.roundevenf %clamped1 : f32
+        %wide = scalar.fptoui %rounded : f32 to i32
+        %b = scalar.trunci %wide : i32 to i8
+        scf.yield %b : i8
+      } else {
+        scf.yield %sr8 : i8
+      }
+      view.store %out_r, %output[%item, %pixel, 0] : i8, view<[%batch]x[%count]x4xi8>
+      view.store %sg8, %output[%item, %pixel, 1] : i8, view<[%batch]x[%count]x4xi8>
+      view.store %sb8, %output[%item, %pixel, 2] : i8, view<[%batch]x[%count]x4xi8>
+      view.store %high, %output[%item, %pixel, 3] : i8, view<[%batch]x[%count]x4xi8>
+    } else {
+      %pixel32 = index.cast %pixel : index to i32
+      %c1 = scalar.constant 1 : i32
+      %bit = scalar.andi %pixel32, %c1 : i32
+      %odd = scalar.cmpi ne, %bit, %c0 : i32
+      %low = scalar.constant 0 : i8
+      %blue_byte = scf.select %odd, %high, %low : i8
+      view.store %pal_r_byte, %output[%item, %pixel, 0] : i8, view<[%batch]x[%count]x4xi8>
+      view.store %pal_g_byte, %output[%item, %pixel, 1] : i8, view<[%batch]x[%count]x4xi8>
+      view.store %blue_byte, %output[%item, %pixel, 2] : i8, view<[%batch]x[%count]x4xi8>
+      view.store %high, %output[%item, %pixel, 3] : i8, view<[%batch]x[%count]x4xi8>
+    }
+  }
+  kernel.return
+}
+
+command.def public @generate_image_v2() launch(%request: buffer, %media: buffer, %rgba: buffer) {
+  %batch = config.get @fixture.batch : index
+  %stride = index.constant 8 : offset
+  %length = index.scale %batch, %stride : index, offset -> offset
+  %colors = buffer.alloca<global> align(16) %length : buffer
+  kernel.launch @colors_v2(%request, %colors) : (buffer, buffer)
+  kernel.launch @pixels_v2(%request, %media, %colors, %rgba) : (buffer, buffer, buffer, buffer)
+  command.return
+}

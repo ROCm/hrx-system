@@ -43,6 +43,8 @@ typedef struct loom_service_image_work_t {
   uint64_t json_ns;
   // Encoded PNG bytes, excluding JSON/base64 and HTTP overhead.
   uint64_t png_bytes;
+  // CPU pixel decode time across input image planes in IMAGE_PHASE_BATCHING.
+  uint64_t media_decode_ns;
 } loom_service_image_work_t;
 
 typedef struct loom_service_image_totals_t {

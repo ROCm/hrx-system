@@ -35,14 +35,15 @@ TEST(ImageTelemetryTest, SamplesCompletedWorkWithoutAnEventStream) {
               .service_ns = 12,
               .json_ns = 13,
               .png_bytes = 14,
+              .media_decode_ns = 15,
           },
   };
   IREE_ASSERT_OK(loom_service_image_sample_totals(
       &totals, {nullptr, [](void*, const loom_runtime_telemetry_topic_t* topic,
                             const uint64_t* values) {
                   EXPECT_STREQ(topic->name, "image");
-                  EXPECT_EQ(topic->version, 2u);
-                  EXPECT_EQ(topic->count, 14u);
+                  EXPECT_EQ(topic->version, 3u);
+                  EXPECT_EQ(topic->count, 15u);
                   for (size_t i = 0; i < topic->count; ++i) {
                     EXPECT_EQ(values[i], i == 1 ? UINT64_MAX : i + 1);
                     EXPECT_EQ(topic->fields[i].kind,
@@ -53,6 +54,8 @@ TEST(ImageTelemetryTest, SamplesCompletedWorkWithoutAnEventStream) {
                   EXPECT_STREQ(topic->fields[7].unit, "nanoseconds");
                   EXPECT_STREQ(topic->fields[10].name, "image_ready");
                   EXPECT_STREQ(topic->fields[13].unit, "bytes");
+                  EXPECT_STREQ(topic->fields[14].name, "media_decode");
+                  EXPECT_STREQ(topic->fields[14].unit, "nanoseconds");
                   return iree_ok_status();
                 }}));
 }
@@ -63,7 +66,7 @@ TEST(ImageTelemetryTest, PreparedFieldsPreserveSignedTagsAfterRetirement) {
       2, iree_allocator_system(), &stream));
   for (uint64_t request = 1; request <= 2; ++request) {
     const loom_service_image_prepared_t prepared = {
-        1, request == 1 ? INT64_MIN : INT64_MAX, 48};
+        1, request == 1 ? INT64_MIN : INT64_MAX, 48, 256, 2};
     loom_service_image_record_prepared(stream, request, &prepared);
   }
   std::array<loom_runtime_telemetry_record_t, 2> records;
@@ -79,8 +82,8 @@ TEST(ImageTelemetryTest, PreparedFieldsPreserveSignedTagsAfterRetirement) {
         &record,
         {&expected_tag, [](void* self, iree_host_size_t count,
                            const loom_runtime_telemetry_field_t* fields) {
-           EXPECT_EQ(count, 3u);
-           if (count == 3) {
+           EXPECT_EQ(count, 5u);
+           if (count == 5) {
              EXPECT_STREQ(fields[0].name, "stage");
              EXPECT_EQ(fields[0].value.uint64_value, 1u);
              EXPECT_STREQ(fields[1].name, "tag");
@@ -88,6 +91,10 @@ TEST(ImageTelemetryTest, PreparedFieldsPreserveSignedTagsAfterRetirement) {
              EXPECT_EQ(fields[1].value.int64_value,
                        *static_cast<int64_t*>(self));
              EXPECT_EQ(fields[2].value.uint64_value, 48u);
+             EXPECT_STREQ(fields[3].name, "media_bytes");
+             EXPECT_EQ(fields[3].value.uint64_value, 256u);
+             EXPECT_STREQ(fields[4].name, "input_images");
+             EXPECT_EQ(fields[4].value.uint64_value, 2u);
            }
            return iree_ok_status();
          }}));

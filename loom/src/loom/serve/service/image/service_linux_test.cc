@@ -92,7 +92,10 @@ struct loom_serve_test_image_gate_t {
   static iree_status_t Prepare(void* self,
                                const loom_serve_image_request_t* request,
                                loom_service_prepared_request_t* out_prepared,
+                               uint32_t* out_width, uint32_t* out_height,
                                iree_status_t* out_rejection) {
+    *out_width = request->width;
+    *out_height = request->height;
     *out_rejection = iree_ok_status();
     *out_prepared = {.units = 1, .tag = 17};
     IREE_RETURN_IF_ERROR(iree_vm_buffer_create(16, 8, iree_allocator_system(),
@@ -103,9 +106,14 @@ struct loom_serve_test_image_gate_t {
   }
   static iree_status_t PrepareBatch(
       void* self, iree_host_size_t count,
-      const loom_service_prepared_request_t* requests, const iree_host_size_t*,
+      const loom_service_prepared_request_t* requests,
+      const loom_serve_image_request_t* const*, const iree_host_size_t*,
       loom_service_image_prepared_t* out_prepared,
+      uint64_t* out_media_decode_ns, iree_status_t*,
       iree_status_t* out_rejection) {
+    if (out_media_decode_ns) {
+      *out_media_decode_ns = 0;
+    }
     *out_rejection = iree_ok_status();
     EXPECT_EQ(count, 1u);
     static_cast<loom_serve_test_image_gate_t*>(self)->admission_available =

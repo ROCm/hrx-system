@@ -146,7 +146,7 @@ TEST_P(CardConfigurationTest, DirectCardRejectsUnsupportedAbiBeforeProgramIo) {
 INSTANTIATE_TEST_SUITE_P(NativeServices, CardConfigurationTest,
                          ::testing::Values(ServiceVersions{"text", 1, 2},
                                            ServiceVersions{"sequence", 1, 2},
-                                           ServiceVersions{"image", 1, 1},
+                                           ServiceVersions{"image", 1, 2},
                                            ServiceVersions{"embedding", 1, 1},
                                            ServiceVersions{"decision", 1, 1},
                                            ServiceVersions{"speech", 1, 2},

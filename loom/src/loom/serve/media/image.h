@@ -49,6 +49,16 @@ iree_status_t loom_serve_media_image_input_initialize(
     const loom_serve_media_image_limits_t* limits,
     iree_allocator_t host_allocator, loom_serve_media_image_input_t* out_input);
 
+// Infers image format from encoded magic bytes (PNG/JPEG/GIF/WebP/PAM). When
+// |content_type| is nonempty and not "application/octet-stream", its media type
+// must agree with the sniffed signature. Inspects headers before allocating and
+// retains bounded compressed bytes without decoding pixels. Failure zeros
+// |out_input|.
+iree_status_t loom_serve_media_image_input_initialize_bytes(
+    iree_const_byte_span_t bytes, iree_string_view_t content_type,
+    const loom_serve_media_image_limits_t* limits,
+    iree_allocator_t host_allocator, loom_serve_media_image_input_t* out_input);
+
 // Releases the payload and preserves the inspected facts. Safe on empty or
 // already consumed inputs.
 void loom_serve_media_image_input_release_data(

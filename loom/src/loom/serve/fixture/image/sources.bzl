@@ -7,11 +7,16 @@
 """Source closure for the image serving fixture."""
 
 SOURCE_FILES = [
+    "card_v2.json",
     "config.loom",
     "control.loom",
+    "control_v2.loom",
     "generate.loom",
+    "generate_v2.loom",
     "model.json",
     "prepare.loom",
+    "prepare_v2.loom",
+    "service_v2.loom",
     "tokenizer.json",
 ]
 

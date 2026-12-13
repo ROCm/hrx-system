@@ -1,0 +1,197 @@
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+
+func.decl import("prepare") @workspace_limit(%stage: i32, %byte_length: i64)
+
+func.def @option_key_equal(%source: buffer, %offset: offset, %length: offset, %name: buffer) -> (i1) {
+  %name_length = buffer.length %name
+  %same_length = index.cmp eq, %length, %name_length : offset
+  %equal = scf.if %same_length -> (i1) {
+    %origin = index.constant 0 : offset
+    %order = buffer.compare %source[%offset], %name[%origin], %length
+    %c0 = scalar.constant 0 : i32
+    %matches = scalar.cmpi eq, %order, %c0 : i32
+    scf.yield %matches : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %equal : i1
+}
+
+// ABI v2 bootstrap exporting image-edit capabilities and 24-byte state.
+func.def public @prepare_v2(%height: i64, %width: i64, %text: i64, %directory: buffer, %adapter: buffer, %options: buffer) -> (i64, i64, buffer, buffer, buffer, buffer) {
+  %c0 = scalar.constant 0 : i64
+  %maximum = scalar.constant 64 : i64
+  %text_maximum = scalar.constant 4096 : i64
+  %h0 = scalar.cmpi ugt, %height, %c0 : i64
+  %h1 = scalar.cmpi ule, %height, %maximum : i64
+  %w0 = scalar.cmpi ugt, %width, %c0 : i64
+  %w1 = scalar.cmpi ule, %width, %maximum : i64
+  %t0 = scalar.cmpi ugt, %text, %c0 : i64
+  %t1 = scalar.cmpi ule, %text, %text_maximum : i64
+  %h = scalar.andi %h0, %h1 : i1
+  %w = scalar.andi %w0, %w1 : i1
+  %t = scalar.andi %t0, %t1 : i1
+  %hw = scalar.andi %h, %w : i1
+  %shape = scalar.andi %hw, %t : i1
+  %origin = index.constant 0 : offset
+  %adapter_length = buffer.length %adapter
+  %base = index.cmp eq, %adapter_length, %origin : offset
+  %valid = scalar.andi %shape, %base : i1
+  %valid32 = scalar.extui %valid : i1 to i32
+  %error = buffer.constant utf8("fixture v2 requires 1-64 pixel extents, 1-4096 text tokens, no adapter and valid options") : buffer
+  func.call @require(%valid32, %error) : (i32, buffer)
+
+  %fields, %type, %count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %object_type = scalar.constant 2 : i32
+  %is_object = scalar.cmpi eq, %type, %object_type : i32
+  %is_empty = scalar.cmpi eq, %count, %c0 : i64
+  %c1 = scalar.constant 1 : i64
+  %is_one = scalar.cmpi eq, %count, %c1 : i64
+  %valid_count = scalar.ori %is_empty, %is_one : i1
+  %header_ok = scalar.andi %is_object, %valid_count : i1
+  %header_ok32 = scalar.extui %header_ok : i1 to i32
+  func.call @require(%header_ok32, %error) : (i32, buffer)
+
+  %mode = scf.if %is_one -> (i64) {
+    %records = buffer.view %fields[%origin] : buffer -> view<1x5xi64>
+    %k_off64 = view.load %records[0, 0] : view<1x5xi64> -> i64
+    %k_len64 = view.load %records[0, 1] : view<1x5xi64> -> i64
+    %v_type64 = view.load %records[0, 4] : view<1x5xi64> -> i64
+    %k_off_bound = scalar.assume %k_off64 [range(%k_off64, 0, 9223372036854775807)] : i64
+    %k_len_bound = scalar.assume %k_len64 [range(%k_len64, 0, 9223372036854775807)] : i64
+    %k_off = index.cast %k_off_bound : i64 to offset
+    %k_len = index.cast %k_len_bound : i64 to offset
+    %k_bad_plan = buffer.constant utf8("bad_transfer_plan") : buffer
+    %k_overlap = buffer.constant utf8("bad_transfer_plan_overlap") : buffer
+    %k_tight_cap = buffer.constant utf8("tight_media_cap") : buffer
+    %k_caps_short = buffer.constant utf8("bad_caps_short") : buffer
+    %k_caps_ver = buffer.constant utf8("bad_caps_version") : buffer
+    %k_caps_flags = buffer.constant utf8("bad_caps_flags") : buffer
+    %k_caps_res = buffer.constant utf8("bad_caps_reserved") : buffer
+    %k_caps_zero = buffer.constant utf8("bad_caps_zero_limit") : buffer
+    %m_bad = func.call @option_key_equal(%options, %k_off, %k_len, %k_bad_plan) : (buffer, offset, offset, buffer) -> (i1)
+    %m_ov = func.call @option_key_equal(%options, %k_off, %k_len, %k_overlap) : (buffer, offset, offset, buffer) -> (i1)
+    %m_tight = func.call @option_key_equal(%options, %k_off, %k_len, %k_tight_cap) : (buffer, offset, offset, buffer) -> (i1)
+    %m_short = func.call @option_key_equal(%options, %k_off, %k_len, %k_caps_short) : (buffer, offset, offset, buffer) -> (i1)
+    %m_ver = func.call @option_key_equal(%options, %k_off, %k_len, %k_caps_ver) : (buffer, offset, offset, buffer) -> (i1)
+    %m_flags = func.call @option_key_equal(%options, %k_off, %k_len, %k_caps_flags) : (buffer, offset, offset, buffer) -> (i1)
+    %m_res = func.call @option_key_equal(%options, %k_off, %k_len, %k_caps_res) : (buffer, offset, offset, buffer) -> (i1)
+    %m_zero = func.call @option_key_equal(%options, %k_off, %k_len, %k_caps_zero) : (buffer, offset, offset, buffer) -> (i1)
+    %g0 = scalar.ori %m_bad, %m_ov : i1
+    %g1 = scalar.ori %m_tight, %m_short : i1
+    %g2 = scalar.ori %m_ver, %m_flags : i1
+    %g3 = scalar.ori %m_res, %m_zero : i1
+    %g01 = scalar.ori %g0, %g1 : i1
+    %g23 = scalar.ori %g2, %g3 : i1
+    %key_match = scalar.ori %g01, %g23 : i1
+    %true_type = scalar.constant 4 : i64
+    %is_true = scalar.cmpi eq, %v_type64, %true_type : i64
+    %opt_valid = scalar.andi %key_match, %is_true : i1
+    %opt_valid32 = scalar.extui %opt_valid : i1 to i32
+    func.call @require(%opt_valid32, %error) : (i32, buffer)
+    %c2 = scalar.constant 2 : i64
+    %c3 = scalar.constant 3 : i64
+    %c4 = scalar.constant 4 : i64
+    %c5 = scalar.constant 5 : i64
+    %c6 = scalar.constant 6 : i64
+    %c7 = scalar.constant 7 : i64
+    %c8 = scalar.constant 8 : i64
+    %s1 = scf.select %m_ov, %c2, %c1 : i64
+    %s2 = scf.select %m_tight, %c3, %s1 : i64
+    %s3 = scf.select %m_short, %c4, %s2 : i64
+    %s4 = scf.select %m_ver, %c5, %s3 : i64
+    %s5 = scf.select %m_flags, %c6, %s4 : i64
+    %s6 = scf.select %m_res, %c7, %s5 : i64
+    %s7 = scf.select %m_zero, %c8, %s6 : i64
+    scf.yield %s7 : i64
+  } else {
+    scf.yield %c0 : i64
+  }
+
+  %root = buffer.constant utf8("generate_image_v2") : buffer
+  %stage = func.call @stage(%root, %text) : (buffer, i64) -> (i32)
+  %workspace_limit = scalar.constant 8192 : i64
+  func.call @workspace_limit(%stage, %workspace_limit) : (i32, i64)
+  %key = buffer.constant utf8("fixture.pixels") : buffer
+  %pixels = scalar.muli %height, %width : i64
+  func.call @config_i64(%stage, %key, %pixels) : (i32, buffer, i64)
+  %batch_key = buffer.constant utf8("fixture.batch") : buffer
+  func.call @config_i64(%stage, %batch_key, %c1) : (i32, buffer, i64)
+
+  %c2_mode = scalar.constant 2 : i64
+  %is_plan_mode = scalar.cmpi ule, %mode, %c2_mode : i64
+  %bad_plan = scf.select %is_plan_mode, %mode, %c0 : i64
+
+  %state_len = index.constant 24 : offset
+  %state = buffer.alloca<private> align(8) %state_len : buffer
+  %state_view = buffer.view %state[%origin] : buffer -> view<3xi64>
+  view.store %text, %state_view[0] : i64, view<3xi64>
+  view.store %pixels, %state_view[1] : i64, view<3xi64>
+  view.store %bad_plan, %state_view[2] : i64, view<3xi64>
+
+  // 48-byte LE media_capabilities record:
+  // {version=1, flags=3 (ACCEPTS_MASK | SUPPORTS_AUTO_SIZE), max_images=4,
+  //  max_width=64, max_height=64, reserved=0, max_pixels=4096,
+  //  max_compressed_bytes=1048576, max_media_bytes=65536 (or 256 in tight mode)}.
+  %m3 = scalar.constant 3 : i64
+  %m4 = scalar.constant 4 : i64
+  %m5 = scalar.constant 5 : i64
+  %m6 = scalar.constant 6 : i64
+  %m7 = scalar.constant 7 : i64
+  %m8 = scalar.constant 8 : i64
+  %is_short = scalar.cmpi eq, %mode, %m4 : i64
+  %caps = scf.if %is_short -> (buffer) {
+    %short_len = index.constant 40 : offset
+    %short_buf = buffer.alloca<private> align(8) %short_len : buffer
+    scf.yield %short_buf : buffer
+  } else {
+    %caps_len = index.constant 48 : offset
+    %full_buf = buffer.alloca<private> align(8) %caps_len : buffer
+    %caps32 = buffer.view %full_buf[%origin] : buffer -> view<12xi32>
+    %caps64 = buffer.view %full_buf[%origin] : buffer -> view<6xi64>
+    %c0_i32 = scalar.constant 0 : i32
+    %c1_i32 = scalar.constant 1 : i32
+    %c2_i32 = scalar.constant 2 : i32
+    %c3_i32 = scalar.constant 3 : i32
+    %c4_i32 = scalar.constant 4 : i32
+    %c64_i32 = scalar.constant 64 : i32
+    %is_ver = scalar.cmpi eq, %mode, %m5 : i64
+    %is_flags = scalar.cmpi eq, %mode, %m6 : i64
+    %is_res = scalar.cmpi eq, %mode, %m7 : i64
+    %is_zero = scalar.cmpi eq, %mode, %m8 : i64
+    %is_tight = scalar.cmpi eq, %mode, %m3 : i64
+    %ver_val = scf.select %is_ver, %c2_i32, %c1_i32 : i32
+    %flags_val = scf.select %is_flags, %c2_i32, %c3_i32 : i32
+    %max_img_val = scf.select %is_flags, %c0_i32, %c4_i32 : i32
+    %res_val = scf.select %is_res, %c1_i32, %c0_i32 : i32
+    %max_pixels = scalar.constant 4096 : i64
+    %max_compressed = scalar.constant 1048576 : i64
+    %default_media = scalar.constant 65536 : i64
+    %tight_media = scalar.constant 256 : i64
+    %media_t = scf.select %is_tight, %tight_media, %default_media : i64
+    %media_val = scf.select %is_zero, %c0, %media_t : i64
+    view.store %ver_val, %caps32[0] : i32, view<12xi32>
+    view.store %flags_val, %caps32[1] : i32, view<12xi32>
+    view.store %max_img_val, %caps32[2] : i32, view<12xi32>
+    view.store %c64_i32, %caps32[3] : i32, view<12xi32>
+    view.store %c64_i32, %caps32[4] : i32, view<12xi32>
+    view.store %res_val, %caps32[5] : i32, view<12xi32>
+    view.store %max_pixels, %caps64[3] : i64, view<6xi64>
+    view.store %max_compressed, %caps64[4] : i64, view<6xi64>
+    view.store %media_val, %caps64[5] : i64, view<6xi64>
+    scf.yield %full_buf : buffer
+  }
+
+  %batch_units = scalar.constant 4 : i64
+  %capacity = scalar.constant 512 : i64
+  %tokenizer = buffer.constant utf8("tokenizer.json") : buffer
+  %name = buffer.constant utf8("fixture-image-v2") : buffer
+  func.return %batch_units, %capacity, %tokenizer, %name, %state, %caps : i64, i64, buffer, buffer, buffer, buffer
+}
