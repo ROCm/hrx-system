@@ -160,17 +160,21 @@ class CheckBody {
       }
       auto* expression_statement =
           cxx::ast_cast<cxx::ExpressionStatementAST>(statement);
-      if (!expression_statement || !expression_statement->expression) {
-        fail(statement,
-             "check scenarios require direct trial calls and an optional "
-             "final return");
-      }
-      auto* call = direct_call(expression_statement->expression);
+      auto* call = expression_statement && expression_statement->expression
+                       ? direct_call(expression_statement->expression)
+                       : nullptr;
       auto* function = call ? callee(call) : nullptr;
       auto* binding =
           function ? intrinsics_.check_binding(function, call) : nullptr;
+      if (binding &&
+          binding->operation == CheckIntrinsic::Operation::Requires) {
+        metadata(call, *binding);
+        continue;
+      }
       if (!binding || binding->operation != CheckIntrinsic::Operation::Trial) {
-        fail(statement, "check scenario statements must be trial calls");
+        fail(statement,
+             "check scenario statements must be direct calls to "
+             "loom::check::require or loom::check::trial");
       }
       translate_trial(call, *binding);
       has_trial = true;
@@ -375,8 +379,11 @@ class CheckBody {
         has_action = true;
         continue;
       }
+      if (binding->operation == Operation::Requires) {
+        fail(statement,
+             "place the provider requirement in the enclosing check scenario");
+      }
       if (has_action || binding->is_observation() ||
-          binding->operation == Operation::Requires ||
           binding->operation == Operation::Trial) {
         fail(statement, "operation is not a check trial value source");
       }

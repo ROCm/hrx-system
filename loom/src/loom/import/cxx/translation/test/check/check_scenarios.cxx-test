@@ -15,6 +15,7 @@ unsigned long long identity_oracle(unsigned long long value) { return value; }
 [[loom::check_scenario(3)]]
 void configured(loom::check::ordinal configuration,
                 loom::check::entropy scenario_entropy) {
+  loom::check::require("sample.device", "feature", "vector_math");
   loom::check::trial<2>(
       [&](loom::check::ordinal trial, loom::check::entropy trial_entropy) {
         const auto stream = loom::check::fork(trial_entropy, "input");
@@ -49,6 +50,7 @@ func.def public @identity_oracle(%value: i64) -> (i64) {
 }
 
 check.scenario public @configured configure[3](%configuration: index, %scenario_entropy: check.entropy) {
+  check.requires<sample.device> {feature = "vector_math"}
   check.trial[2](%trial: index, %trial_entropy: check.entropy) {
     %stream = check.entropy.fork %trial_entropy name("input") : check.entropy
     %word = check.entropy.read %stream[%trial] : check.entropy -> i64

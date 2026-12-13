@@ -26,8 +26,20 @@
 // ====
 #include <loomcxx/check.h>
 
-LOOM_CHECK_SCENARIO(empty_scenario) {
+LOOM_CHECK_SCENARIO(no_trial) {
   // ERROR@-1: LOWERING/059 "check scenarios require at least one trial"
+  loom::check::require("sample.device", "feature", "vector_math");
+}
+
+// ====
+#include <loomcxx/check.h>
+
+LOOM_CHECK_SCENARIO(misplaced_requirement) {
+  loom::check::trial<1>(
+      [](loom::check::ordinal trial, loom::check::entropy entropy) {
+        // ERROR@+1: LOWERING/059 "place the provider requirement in the enclosing check scenario"
+        loom::check::require("sample.device", "feature", "vector_math");
+      });
 }
 
 // ====
