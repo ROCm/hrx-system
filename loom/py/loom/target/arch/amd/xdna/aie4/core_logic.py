@@ -133,7 +133,7 @@ def _result_rule(source, width, first, last, op, emit):
     )
 
 
-def _bitwise(descriptor, name, source, mask_aliases):
+def _bitwise(descriptor, name, source):
     # Data logic treats each bit independently, including both halves of
     # each i64 lane. A Y instruction covers two adjacent X registers.
     x, y = (descriptor(f"vb{name}.{bank}") for bank in ("x", "y"))
@@ -152,11 +152,9 @@ def _bitwise(descriptor, name, source, mask_aliases):
         register_op(word, value, _LHS, _RHS, copy_operands=("s0", "s1")),
         EmitRegisterCopy(value, _RESULT),
     )
-    pair = _word_pair(word)
-    for mask_op in (source, *mask_aliases):
-        yield _result_rule(mask_op, 1, 1, 32, word, scalar)
-        yield _result_rule(mask_op, 1, 33, 64, word, pair)
-        yield _result_rule(mask_op, 1, 65, 128, x, single)
+    yield _result_rule(source, 1, 1, 32, word, scalar)
+    yield _result_rule(source, 1, 33, 64, word, _word_pair(word))
+    yield _result_rule(source, 1, 65, 128, x, single)
 
 
 def _extremum(op):
@@ -262,14 +260,12 @@ def _arithmetic(descriptor, width):
 
 
 def logic_rules(descriptor):
-    # Signed i1 orders true (-1) below false. Addition and subtraction
-    # wrap modulo two, independently in each packed predicate bit.
-    for name, op, aliases in (
-        ("and", vector.vector_andi, (vector.vector_minui, vector.vector_maxsi)),
-        ("or", vector.vector_ori, (vector.vector_maxui, vector.vector_minsi)),
-        ("xor", vector.vector_xori, (vector.vector_addi, vector.vector_subi)),
+    for name, op in (
+        ("and", vector.vector_andi),
+        ("or", vector.vector_ori),
+        ("xor", vector.vector_xori),
     ):
-        yield from _bitwise(descriptor, name, op, aliases)
+        yield from _bitwise(descriptor, name, op)
     for width, elements in (
         (8, ("i8", "f8E4M3", "f8E5M2")),
         (16, ("i16", "f16", "bf16")),

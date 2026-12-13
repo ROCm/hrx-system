@@ -19,6 +19,7 @@
 #include "loom/ops/scalar/compare.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/vector/combining.h"
 #include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
@@ -1460,6 +1461,29 @@ static bool loom_vector_unsigned_remainder_is_identity(
   return true;
 }
 
+// Use the same Boolean algebra as reductions. Subtraction modulo two
+// is addition, since each element is its own additive inverse.
+static loom_combining_kind_t loom_vector_i1_arithmetic_kind(
+    loom_op_kind_t kind) {
+  switch (kind) {
+    case LOOM_OP_VECTOR_ADDI:
+    case LOOM_OP_VECTOR_SUBI:
+      return LOOM_COMBINING_KIND_ADDI;
+    case LOOM_OP_VECTOR_MULI:
+      return LOOM_COMBINING_KIND_MULI;
+    case LOOM_OP_VECTOR_MINSI:
+      return LOOM_COMBINING_KIND_MINSI;
+    case LOOM_OP_VECTOR_MAXSI:
+      return LOOM_COMBINING_KIND_MAXSI;
+    case LOOM_OP_VECTOR_MINUI:
+      return LOOM_COMBINING_KIND_MINUI;
+    case LOOM_OP_VECTOR_MAXUI:
+      return LOOM_COMBINING_KIND_MAXUI;
+    default:
+      return LOOM_COMBINING_KIND_COUNT_;
+  }
+}
+
 static iree_status_t loom_vector_canonicalize_binary_identity(
     loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
   *out_changed = false;
@@ -1568,6 +1592,20 @@ static iree_status_t loom_vector_canonicalize_binary_identity(
     return iree_ok_status();
   }
 
+  if (element_type == LOOM_SCALAR_TYPE_I1 && !op->instance_flags) {
+    const loom_combining_kind_t kind = loom_vector_i1_arithmetic_kind(op->kind);
+    if (kind != LOOM_COMBINING_KIND_COUNT_) {
+      loom_builder_set_before(&rewriter->builder, op);
+      IREE_RETURN_IF_ERROR(loom_vector_combining_build(
+          &rewriter->builder, kind, /*fastmath_flags=*/0, lhs, rhs, result_type,
+          op->location, &replacement));
+      IREE_RETURN_IF_ERROR(loom_rewriter_copy_value_name(
+          rewriter, loom_op_const_results(op)[0], replacement));
+      IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
+          op, rewriter, replacement));
+      *out_changed = true;
+    }
+  }
   return iree_ok_status();
 }
 

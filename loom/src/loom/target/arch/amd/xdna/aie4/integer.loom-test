@@ -28,16 +28,16 @@ func.def target(@core) @mask(%a: index, %b: index, %mask: index) -> (index) {
 // ----
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @predicate(%a: reg<aie4.r>, %b: reg<aie4.r>, %c: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
   %sum = xor.r %a, %b
-  %29 = and.r %a, %b
-  %bit = xor.r %c, %29
+  %32 = and.r %a, %b
+  %bit = xor.r %c, %32
   return %sum, %bit
 }
 
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @residue(%a: reg<aie4.r>, %b: reg<aie4.r>, %acc: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
-  %36 = copy %acc : reg<aie4.r> -> reg<aie4.r>
-  %sum = mac.r %36, %a, %b
-  %38 = mov.r 0
-  %neg = sub.r %38, %sum
+  %39 = copy %acc : reg<aie4.r> -> reg<aie4.r>
+  %sum = mac.r %39, %a, %b
+  %41 = mov.r 0
+  %neg = sub.r %41, %sum
   return %neg, %acc
 }
 
@@ -143,13 +143,13 @@ func.def target(@core) @boolean_bounds(%lhs: vector<96xi1>, %rhs: vector<96xi1>)
 // ----
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @floor(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>) -> (reg<aie4.x>) asm {
   %delta = vsub.8.x %lhs, %rhs
-  %floor, %23 = vmax.s8.x %delta, %rhs
+  %floor, %26 = vmax.s8.x %delta, %rhs
   return %floor
 }
 
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @ceiling(%lhs: reg<aie4.x x2>, %rhs: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
   %sum = vadd.8.y %lhs, %rhs
-  %ceiling, %29 = vmin.u8.y %sum, %rhs
+  %ceiling, %32 = vmin.u8.y %sum, %rhs
   return %ceiling
 }
 

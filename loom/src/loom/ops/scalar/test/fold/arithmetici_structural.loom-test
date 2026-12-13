@@ -180,8 +180,8 @@ func.def @subi_logical_wraps(%x: i1) -> (i1) {
 
 // ----
 func.def @subi_logical_wraps(%x: i1) -> (i1) {
-  %4 = scalar.constant true : i1
-  %r = scalar.addi %x, %4 : i1
+  %c1 = scalar.constant true : i1
+  %r = scalar.xori %x, %c1 : i1
   func.return %r : i1
 }
 
@@ -569,4 +569,46 @@ func.def @unsigned_clamp_bounds(%input: i32) -> (i1, i1) {
   %within_ceiling = scalar.constant true : i1
   %above_floor = scalar.constant true : i1
   func.return %within_ceiling, %above_floor : i1, i1
+}
+
+// ====
+
+// True orders below false for signed extrema. Addition and subtraction
+// wrap modulo two, and multiplication selects the intersection.
+func.def @one_bit_arithmetic(%left: i1, %right: i1) -> (i1, i1, i1, i1, i1, i1, i1) {
+  %sum = scalar.addi %left, %right : i1
+  %difference = scalar.subi %left, %right : i1
+  %product = scalar.muli %left, %right : i1
+  %signed_min = scalar.minsi %left, %right : i1
+  %signed_max = scalar.maxsi %left, %right : i1
+  %unsigned_min = scalar.minui %left, %right : i1
+  %unsigned_max = scalar.maxui %left, %right : i1
+  func.return %sum, %difference, %product, %signed_min, %signed_max, %unsigned_min, %unsigned_max : i1, i1, i1, i1, i1, i1, i1
+}
+
+// An overflow requirement constrains execution of the original operation.
+func.def @required_no_wrap(%left: i1, %right: i1) -> (i1, i1, i1) {
+  %sum = scalar.addi<nuw> %left, %right : i1
+  %difference = scalar.subi<nuw> %left, %right : i1
+  %product = scalar.muli<nsw> %left, %right : i1
+  func.return %sum, %difference, %product : i1, i1, i1
+}
+
+// ----
+func.def @one_bit_arithmetic(%left: i1, %right: i1) -> (i1, i1, i1, i1, i1, i1, i1) {
+  %sum = scalar.xori %left, %right : i1
+  %difference = scalar.xori %left, %right : i1
+  %product = scalar.andi %left, %right : i1
+  %signed_min = scalar.ori %left, %right : i1
+  %signed_max = scalar.andi %left, %right : i1
+  %unsigned_min = scalar.andi %left, %right : i1
+  %unsigned_max = scalar.ori %left, %right : i1
+  func.return %sum, %difference, %product, %signed_min, %signed_max, %unsigned_min, %unsigned_max : i1, i1, i1, i1, i1, i1, i1
+}
+
+func.def @required_no_wrap(%left: i1, %right: i1) -> (i1, i1, i1) {
+  %sum = scalar.addi<nuw> %left, %right : i1
+  %difference = scalar.subi<nuw> %left, %right : i1
+  %product = scalar.muli<nsw> %left, %right : i1
+  func.return %sum, %difference, %product : i1, i1, i1
 }
