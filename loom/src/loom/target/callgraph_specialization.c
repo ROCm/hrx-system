@@ -187,6 +187,9 @@ typedef struct loom_target_callgraph_row_t {
   // module-internal callable.
   bool artifact_root;
 
+  // An edge into this concrete version crosses an independent worker scope.
+  bool worker_callee;
+
   // Contiguous retained call edges owned by this version, in reverse source
   // visitation order. Cloning translates their operation pointers in place.
   struct {
@@ -1141,6 +1144,9 @@ static iree_status_t loom_target_callgraph_plan_reachable_rows(
           continue;
         }
       }
+      if (edge->execution_scope && kind == LOOM_CALL_LIKE_KIND_SEMANTIC) {
+        state->rows[callee_row_id].worker_callee = true;
+      }
       if (state->calls.count == state->calls.capacity) {
         IREE_RETURN_IF_ERROR(iree_arena_grow_array(
             state->pass->arena, state->calls.count, state->calls.count + 1,
@@ -1499,9 +1505,22 @@ static iree_status_t loom_target_callgraph_publish_versions(
     loom_target_callgraph_state_t* state) {
   for (loom_target_callgraph_row_id_t row_id = 0; row_id < state->row_count;
        ++row_id) {
+    const loom_target_callgraph_row_t* row = &state->rows[row_id];
     loom_target_function_version_t* version =
-        state->rows[row_id].pending_version;
+        row->existing_version ? row->existing_version : row->pending_version;
     if (version == NULL) {
+      continue;
+    }
+    // Outlining and inlining can change the entry role of an existing
+    // version without changing its inherited target or symbol.
+    if (row->worker_callee) {
+      version->representation_flags |=
+          LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE;
+    } else {
+      version->representation_flags &=
+          ~LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE;
+    }
+    if (row->existing_version) {
       continue;
     }
     IREE_RETURN_IF_ERROR(loom_function_version_owner_append(

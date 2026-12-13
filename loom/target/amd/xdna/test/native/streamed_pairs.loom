@@ -1,13 +1,32 @@
 // Each worker reads five padded records twice. One pair spans the end of
 // the period. Retiring the younger read must preserve the older record.
-pipeline.def<kernel> @difference_row(%row: index, %base: index) run(%input: buffer, %output: buffer) {
+func.def @subtract_pairs(%input_records: channel<tile<1xi32>>, %output_records: channel<tile<2xi32>>) {
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %pairs = index.constant 5 : index
+  scf.for %i = [%begin to %pairs step %unit] {
+    %older, %unused = channel.acquire %input_records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %younger, %right = channel.acquire %input_records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %rhs = view.load %right[0] : view<1xi32> -> i32
+    channel.release %younger : read<tile<1xi32>>
+    %left = channel.wait %older : read<tile<1xi32>> -> view<1xi32>
+    %lhs = view.load %left[0] : view<1xi32> -> i32
+    channel.release %older : read<tile<1xi32>>
+    %difference = scalar.subi %lhs, %rhs : i32
+    %write, %payload = channel.reserve %output_records : channel<tile<2xi32>> -> (write<tile<2xi32>>, view<2xi32>)
+    view.store %difference, %payload[1] : i32, view<2xi32>
+    channel.publish %write : write<tile<2xi32>>
+  }
+  func.return
+}
+
+pipeline.def<kernel> @difference_row(%row: index, %base: index, %depth: index) run(%input: buffer, %output: buffer) {
   %memory = pipeline.memory<workgroup>[0, %row] : pool
   %origin = index.constant 0 : offset
   %input_bytes = index.constant 12 : offset
-  %input_depth = index.constant 3 : index
   %input_storage = buffer.alloca<workgroup> pool(%memory) align(4) %input_bytes : buffer
-  %input_slots = buffer.view %input_storage[%origin] : buffer -> view<3x1xi32>
-  %input_records = channel.bind<fifo> %input_slots, %input_depth : view<3x1xi32>, index -> channel<tile<1xi32>>
+  %input_slots = buffer.view %input_storage[%origin] : buffer -> view<[%depth]x1xi32>
+  %input_records = channel.bind<fifo> %input_slots, %depth : view<[%depth]x1xi32>, index -> channel<tile<1xi32>>
   %output_bytes = index.constant 8 : offset
   %unit = index.constant 1 : index
   %output_storage = buffer.alloca<workgroup> pool(%memory) align(4) %output_bytes : buffer
@@ -17,19 +36,7 @@ pipeline.def<kernel> @difference_row(%row: index, %base: index) run(%input: buff
   %inputs = index.constant 10 : index
   %pairs = index.constant 5 : index
   pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
-    scf.for %i = [%begin to %pairs step %unit] {
-      %older, %unused = channel.acquire %input_records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
-      %younger, %right = channel.acquire %input_records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
-      %rhs = view.load %right[0] : view<1xi32> -> i32
-      channel.release %younger : read<tile<1xi32>>
-      %left = channel.wait %older : read<tile<1xi32>> -> view<1xi32>
-      %lhs = view.load %left[0] : view<1xi32> -> i32
-      channel.release %older : read<tile<1xi32>>
-      %difference = scalar.subi %lhs, %rhs : i32
-      %write, %payload = channel.reserve %output_records : channel<tile<2xi32>> -> (write<tile<2xi32>>, view<2xi32>)
-      view.store %difference, %payload[1] : i32, view<2xi32>
-      channel.publish %write : write<tile<2xi32>>
-    }
+    func.call @subtract_pairs(%input_records, %output_records) : (channel<tile<1xi32>>, channel<tile<2xi32>>)
   }
   pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
     %record_bytes = index.constant 8 : index
@@ -67,6 +74,7 @@ pipeline.def<kernel> @difference_row(%row: index, %base: index) run(%input: buff
 
 // Three rows send to disjoint ranges through one column. Gaps between the
 // output words must survive the projection from the single local slot.
+// The middle row has the same SRAM addresses but wraps after two reads.
 pipeline.def<kernel> public retain @differences() run(%source: buffer, %destination: buffer) {
   %x, %y = buffer.assume.noalias %source, %destination : buffer, buffer
   %input, %output = buffer.assume.alignment %x, %y {minimum_alignment = 4} : buffer, buffer
@@ -76,9 +84,9 @@ pipeline.def<kernel> public retain @differences() run(%source: buffer, %destinat
   %c0 = index.constant 0 : index
   %c40 = index.constant 40 : index
   %c80 = index.constant 80 : index
-  pipeline.compose @difference_row[%c2, %c0](%input, %output) : [index, index](buffer, buffer)
-  pipeline.compose @difference_row[%c3, %c40](%input, %output) : [index, index](buffer, buffer)
-  pipeline.compose @difference_row[%c4, %c80](%input, %output) : [index, index](buffer, buffer)
+  pipeline.compose @difference_row[%c2, %c0, %c3](%input, %output) : [index, index, index](buffer, buffer)
+  pipeline.compose @difference_row[%c3, %c40, %c2](%input, %output) : [index, index, index](buffer, buffer)
+  pipeline.compose @difference_row[%c4, %c80, %c3](%input, %output) : [index, index, index](buffer, buffer)
 }
 
 func.def @differences_reference(%source: buffer, %destination: buffer) {

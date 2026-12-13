@@ -430,12 +430,11 @@ struct loom_target_provider_t {
   const loom_pass_registry_t* pass_registry;
   // Optional pass-pipeline contribution callback.
   loom_target_provider_pipeline_contribution_fn_t contribute_pipeline;
-  // True when execution-resource planning needs loop policies expanded and
-  // control flow lowered while strands still borrow construction storage.
-  // Common preparation owns those transforms before outlining. Ordinary
-  // workgroup realization instead preserves structured worker bodies for the
-  // kernel pipeline, which expands their loop policies once after inlining.
-  bool requires_lexical_worker_preparation;
+  // True when execution planning needs prepared loops and control flow.
+  // Lexical strands still borrow construction storage during preparation.
+  // Named workers are prepared in their projected context before placement.
+  // Ordinary workgroup realization can keep structured loops until inlining.
+  bool requires_worker_preparation;
   // Optional per-caller call policy selector. Missing permits direct calls.
   // This is an emission requirement, not an authored hint.
   loom_target_select_call_policy_fn_t select_call_policy;

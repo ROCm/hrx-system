@@ -385,6 +385,23 @@ read first leaves its slot occupied until the older read is released.
 The [paired reads example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/streamed_pairs.loom)
 does this across three rows, each with one output slot.
 
+To place the same computation on several tiles, put its loop in an
+ordinary function and call it as the whole body of each strand.
+In the paired reads example, each row supplies its own channels.
+
+```loom
+pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+  func.call @subtract_pairs(%input_records, %output_records) : (channel<tile<1xi32>>, channel<tile<2xi32>>)
+}
+```
+
+On AIE4, workers in one group can use a single compiled core program
+when the arguments are distinct streamed FIFOs with matching local
+addresses, slot strides, capacities, and locks. Rows 2 and 4 use
+three input slots. Row 3 needs different instructions to wrap after
+two slots. Each row has its own storage, credits, and DMA transfers.
+The same source runs on AIE2P, which inlines this channel call.
+
 All streams attached to one AIE4 worker run together. They need
 disjoint local storage and independent external writes, including
 across repeated records. A tile can receive two streams and send one.

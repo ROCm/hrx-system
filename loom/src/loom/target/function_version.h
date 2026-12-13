@@ -36,6 +36,11 @@ typedef enum loom_target_function_representation_flag_bits_e {
   // At least one callable, CFG, or LoopLike boundary carries vector packets
   // materialized by the shared boundary projection driver.
   LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_VECTOR_PACKET_BOUNDARIES = 1u << 0,
+  // The projected call graph enters this version from an independent worker
+  // scope. After outlining, that call names the entire strand body.
+  LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE = 1u << 1,
+  // The outliner extracted this body from a lexical worker region.
+  LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_OUTLINED_WORKER = 1u << 2,
 } loom_target_function_representation_flag_bits_t;
 typedef uint8_t loom_target_function_representation_flags_t;
 

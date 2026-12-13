@@ -73,10 +73,6 @@ typedef struct PipelineRunCounts {
   int vector_memory_to_scalar = 0;
   // Lexical pass-run ordinal of vector-memory scalarization.
   int vector_memory_to_scalar_ordinal = 0;
-  // Number of pipeline-only source-preparation regions.
-  int pipeline_preparation = 0;
-  // Lexical positions of authored and realized pipeline preparation.
-  int pipeline_preparation_ordinals[2] = {};
   // Number of worker-outlining pass runs.
   int worker_outlining = 0;
   // Lexical pass positions of authored and realized worker outlining.
@@ -178,25 +174,6 @@ iree_status_t InspectPipelineRun(void* user_data, loom_op_t* op,
   *out_result = LOOM_WALK_CONTINUE;
   PipelineRunCountContext* count_context =
       static_cast<PipelineRunCountContext*>(user_data);
-  if (loom_pass_where_isa(op) &&
-      iree_string_view_equal(
-          loom_string_table_get(&count_context->module->strings,
-                                loom_pass_where_predicate(op)),
-          IREE_SV("op")) &&
-      iree_string_view_equal(
-          FindStringOption(count_context->module, loom_pass_where_attrs(op),
-                           IREE_SV("name")),
-          IREE_SV("pipeline.def"))) {
-    ++count_context->current_run_ordinal;
-    if (count_context->counts.pipeline_preparation < 2) {
-      count_context->counts.pipeline_preparation_ordinals
-          [count_context->counts.pipeline_preparation] =
-          count_context->current_run_ordinal;
-    }
-    ++count_context->counts.pipeline_preparation;
-    *out_result = LOOM_WALK_SKIP;
-    return iree_ok_status();
-  }
   if (!loom_pass_run_isa(op)) {
     return iree_ok_status();
   }
@@ -443,7 +420,6 @@ TEST_F(TargetPipelineTest, ZeroChecksStillMaterializesAuthoredAssertions) {
       iree_string_view_equal(counts.final_template_rewrite, IREE_SV("inline")));
   EXPECT_EQ(counts.target_callgraph_specialization, 7);
   EXPECT_EQ(counts.boundary_refinement, 1);
-  EXPECT_EQ(counts.pipeline_preparation, 2);
   EXPECT_EQ(counts.worker_outlining, 2);
   EXPECT_EQ(counts.boundary_projection, 1);
   EXPECT_EQ(counts.source_to_low, 1);
@@ -462,14 +438,10 @@ TEST_F(TargetPipelineTest, ZeroChecksStillMaterializesAuthoredAssertions) {
   EXPECT_LT(counts.last_source_combination_ordinal,
             counts.first_target_legalization_ordinal);
   EXPECT_LT(counts.first_target_inlining_ordinal,
-            counts.pipeline_preparation_ordinals[0]);
-  EXPECT_LT(counts.pipeline_preparation_ordinals[0],
             counts.worker_outlining_ordinals[0]);
   EXPECT_LT(counts.worker_outlining_ordinals[0],
             counts.target_callgraph_specialization_ordinals[3]);
   EXPECT_LT(counts.target_callgraph_specialization_ordinals[3],
-            counts.pipeline_preparation_ordinals[1]);
-  EXPECT_LT(counts.pipeline_preparation_ordinals[1],
             counts.worker_outlining_ordinals[1]);
   EXPECT_LT(counts.worker_outlining_ordinals[1],
             counts.target_callgraph_specialization_ordinals[4]);
@@ -506,7 +478,7 @@ TEST_F(TargetPipelineTest, ZeroChecksStillMaterializesAuthoredAssertions) {
   EXPECT_LT(counts.preparatory_target_inlining_ordinal,
             counts.private_fragment_promotion_ordinals[3]);
   EXPECT_LT(counts.private_fragment_promotion_ordinals[3],
-            counts.pipeline_preparation_ordinals[0]);
+            counts.worker_outlining_ordinals[0]);
   EXPECT_LT(counts.execution_target_inlining_ordinal,
             counts.private_fragment_promotion_ordinals[4]);
   EXPECT_LT(counts.private_fragment_promotion_ordinals[4],
