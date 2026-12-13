@@ -273,7 +273,7 @@ static iree_status_t loom_serve_text_source_validate_reservations(
     if (allocation->cache && allocation->length > limit) {
       return iree_make_status(
           IREE_STATUS_RESOURCE_EXHAUSTED,
-          "source cache allocation %zu requires %" PRIu64
+          "source cache allocation %" PRIhsz " requires %" PRIdsz
           " bytes but one virtual reservation supports at most %" PRIu64,
           i, allocation->length, limit);
     }
