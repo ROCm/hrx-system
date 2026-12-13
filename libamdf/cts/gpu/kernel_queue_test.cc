@@ -142,15 +142,25 @@ class GpuKernelQueueTest : public GpuDeviceFixture {
     return AMDF_STATUS_OK;
   }
 
-  amdf_status_t CreateQueue(uint32_t family_ordinal,
-                            uint32_t pending_capacity = 0) {
-    amdf_gpu_kernel_queue_create_info_t create_info = {
+  ::testing::AssertionResult CreateQueue(uint32_t pending_capacity,
+                                         amdf_kernel_queue_t** out_queue) {
+    const amdf_gpu_kernel_queue_create_info_t create_info = {
         .type = AMDF_STRUCTURE_TYPE_GPU_KERNEL_QUEUE_CREATE_INFO,
         .structure_size = sizeof(create_info),
-        .queue_family_ordinal = family_ordinal,
+        .queue_family_ordinal = family_.ordinal,
         .maximum_pending_submission_count = pending_capacity,
     };
-    return gpu_api_->kernel_queue_create(device_, &create_info, &queue_);
+    const amdf_status_t status =
+        gpu_api_->kernel_queue_create(device_, &create_info, out_queue);
+    if (!amdf_status_is_ok(status)) {
+      return ::testing::AssertionFailure()
+             << "kernel_queue_create failed for family="
+             << create_info.queue_family_ordinal
+             << " pending_capacity=" << pending_capacity
+             << " domain=" << amdf_status_domain(status)
+             << " code=" << amdf_status_code(status);
+    }
+    return ::testing::AssertionSuccess();
   }
 
   uint64_t CreateCommandMemory(uint64_t byte_length = kMemoryByteLength) {
@@ -311,7 +321,7 @@ class GpuKernelQueueTest : public GpuDeviceFixture {
   }
 
   void RunPipelinedCopies(uint32_t pending_capacity) {
-    ASSERT_EQ(CreateQueue(family_.ordinal, pending_capacity), AMDF_STATUS_OK);
+    ASSERT_TRUE(CreateQueue(pending_capacity, &queue_));
     amdf_kernel_queue_info_t info = {
         .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
         .structure_size = sizeof(info),
@@ -446,7 +456,7 @@ class GpuKernelQueueNotificationTest
     if (HasFatalFailure() || IsSkipped()) {
       return;
     }
-    ASSERT_EQ(CreateQueue(family_.ordinal, 2), AMDF_STATUS_OK);
+    ASSERT_TRUE(CreateQueue(2, &queue_));
     amdf_kernel_queue_info_t info = {
         .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
         .structure_size = sizeof(info),
@@ -648,14 +658,7 @@ TEST_P(GpuKernelQueueNotificationTest, RepeatedRequestsKeepBothDestinations) {
 }
 
 TEST_P(GpuKernelQueueNotificationTest, IndependentQueuesShareOneWakeEvent) {
-  const amdf_gpu_kernel_queue_create_info_t create = {
-      .type = AMDF_STRUCTURE_TYPE_GPU_KERNEL_QUEUE_CREATE_INFO,
-      .structure_size = sizeof(create),
-      .queue_family_ordinal = family_.ordinal,
-      .maximum_pending_submission_count = 2,
-  };
-  ASSERT_EQ(gpu_api_->kernel_queue_create(device_, &create, &sibling_),
-            AMDF_STATUS_OK);
+  ASSERT_TRUE(CreateQueue(2, &sibling_));
   ASSERT_NO_FATAL_FAILURE(PrepareCopies(0x2468ace0u));
   for (uint32_t i = 0; i < 2; ++i) {
     ASSERT_NO_FATAL_FAILURE(SubmitCopy(i, i));
@@ -743,8 +746,7 @@ TEST_F(GpuDeviceFixture, RejectsOutOfRangeFamilyWithoutPublishingQueue) {
 }
 
 TEST_F(Pm4KernelQueueTest, ExecutesMaterializedCopyData) {
-  const uint32_t family_ordinal = family_.ordinal;
-  ASSERT_TRUE(amdf_status_is_ok(CreateQueue(family_ordinal)));
+  ASSERT_TRUE(CreateQueue(0, &queue_));
   EXPECT_EQ(amdf_status_code(api_->device_destroy(device_)),
             AMDF_STATUS_CODE_BUSY);
 
@@ -754,7 +756,7 @@ TEST_F(Pm4KernelQueueTest, ExecutesMaterializedCopyData) {
   };
   ASSERT_TRUE(
       amdf_status_is_ok(api_->kernel_queue_query_info(queue_, &queue_info)));
-  EXPECT_EQ(queue_info.queue_family_ordinal, family_ordinal);
+  EXPECT_EQ(queue_info.queue_family_ordinal, family_.ordinal);
   EXPECT_EQ(queue_info.command_type, AMDF_QUEUE_COMMAND_TYPE_GPU_PM4);
   ASSERT_GE(queue_info.maximum_pending_submission_count, 1u);
   ASSERT_GE(queue_info.maximum_command_count, 1u);
@@ -877,11 +879,7 @@ TEST_F(SdmaKernelQueueTest, PipelinesCommandsAtDefaultCapacity) {
 }
 
 TEST_F(SdmaKernelQueueTest, ExecutesMaterializedSdmaCopy) {
-  const uint32_t family_ordinal = family_.ordinal;
-  const amdf_status_t create_status = CreateQueue(family_ordinal);
-  ASSERT_TRUE(amdf_status_is_ok(create_status))
-      << "domain=" << amdf_status_domain(create_status)
-      << " code=" << amdf_status_code(create_status);
+  ASSERT_TRUE(CreateQueue(0, &queue_));
 
   amdf_kernel_queue_info_t queue_info = {
       .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
@@ -889,7 +887,7 @@ TEST_F(SdmaKernelQueueTest, ExecutesMaterializedSdmaCopy) {
   };
   ASSERT_TRUE(
       amdf_status_is_ok(api_->kernel_queue_query_info(queue_, &queue_info)));
-  EXPECT_EQ(queue_info.queue_family_ordinal, family_ordinal);
+  EXPECT_EQ(queue_info.queue_family_ordinal, family_.ordinal);
   EXPECT_EQ(queue_info.command_type, AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
 
   const uint64_t address = CreateCommandMemory();
@@ -946,8 +944,7 @@ TEST_F(SdmaKernelQueueTest, ExecutesMaterializedSdmaCopy) {
 }
 
 TEST_F(Pm4KernelQueueTest, CopiesThroughDeviceLocalExecutableMemory) {
-  const uint32_t family_ordinal = family_.ordinal;
-  ASSERT_TRUE(amdf_status_is_ok(CreateQueue(family_ordinal)));
+  ASSERT_TRUE(CreateQueue(0, &queue_));
 
   const uint64_t address = CreateCommandMemory();
   ASSERT_NE(memory_, nullptr);
@@ -1017,8 +1014,7 @@ TEST_F(Pm4KernelQueueTest, CopiesThroughDeviceLocalExecutableMemory) {
 }
 
 TEST_F(Pm4KernelQueueTest, ExecutesDeviceLocalCommandStream) {
-  const uint32_t family_ordinal = family_.ordinal;
-  ASSERT_TRUE(amdf_status_is_ok(CreateQueue(family_ordinal)));
+  ASSERT_TRUE(CreateQueue(0, &queue_));
 
   const uint64_t address = CreateCommandMemory();
   ASSERT_NE(memory_, nullptr);
