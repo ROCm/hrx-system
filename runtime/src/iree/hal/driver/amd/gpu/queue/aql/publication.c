@@ -782,46 +782,21 @@ uint64_t iree_hal_amd_gpu_aql_execute_argument_alignment(
   return host_template ? iree_max(host_template->alignment, 8u) : 8;
 }
 
-// Publish one dispatch-only block. A dominating final dispatch can carry the
-// block's completion; its private CPU copy preserves the sealed template.
+// Replace every profiling tag with its native sample address, or zero when
+// the invocation does not collect samples.
 static IREE_ATTRIBUTE_NOINLINE amdf_status_t
-iree_hal_amd_gpu_aql_publish_host_template(
-    iree_hal_amd_gpu_aql_queue_t* queue,
-    const iree_hal_amd_gpu_aql_command_program_t* program,
-    iree_hal_amd_gpu_aql_program_block_t block, uint64_t packet_position,
-    const void* upload, uint64_t completion_address, uint64_t sample_address,
-    iree_hal_amd_gpu_aql_signal_t* samples) {
-  const iree_hal_amd_gpu_aql_packet_t* packets = upload;
-  if (completion_address) {
-    amdf_status_t status = AMDF_STATUS_OK;
-    if (block.packet_count > 1) {
-      status = iree_hal_amd_gpu_aql_ring_write_packets(
-          &queue->producer.ring, &queue->storage, packet_position,
-          block.packet_count - 1, packets);
+iree_hal_amd_gpu_aql_publish_profiled_dispatches(
+    iree_hal_amd_gpu_aql_queue_t* queue, uint64_t packet_position,
+    uint32_t packet_count, const iree_hal_amd_gpu_aql_packet_t* packets,
+    uint64_t sample_address, iree_hal_amd_gpu_aql_signal_t* samples) {
+  if (samples) {
+    for (uint32_t i = 0; i < packet_count; ++i) {
+      samples[i] = (iree_hal_amd_gpu_aql_signal_t){.kind = 1, .value = 1};
     }
-    if (amdf_status_is_ok(status)) {
-      iree_hal_amd_gpu_aql_packet_t last = packets[block.packet_count - 1];
-      last.words[14] = (uint32_t)completion_address;
-      last.words[15] = (uint32_t)(completion_address >> 32);
-      status = iree_hal_amd_gpu_aql_write_packet(
-          &queue->producer.ring, &queue->storage,
-          packet_position + block.packet_count - 1, last);
-    }
-    return status;
   }
-  if (program->profile) {
-    if (samples) {
-      for (uint32_t i = 0; i < block.packet_count; ++i) {
-        samples[i] = (iree_hal_amd_gpu_aql_signal_t){.kind = 1, .value = 1};
-      }
-    }
-    return iree_hal_amd_gpu_aql_ring_write_packets_with_completion(
-        &queue->producer.ring, &queue->storage, packet_position,
-        block.packet_count, packets, sample_address, sizeof(*samples));
-  }
-  return iree_hal_amd_gpu_aql_ring_write_packets(
-      &queue->producer.ring, &queue->storage, packet_position,
-      block.packet_count, packets);
+  return iree_hal_amd_gpu_aql_ring_write_packets_with_completion(
+      &queue->producer.ring, &queue->storage, packet_position, packet_count,
+      packets, sample_address, sizeof(*samples));
 }
 
 static IREE_ATTRIBUTE_NOINLINE iree_hal_amd_gpu_aql_publish_result_t
@@ -935,13 +910,14 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
           : NULL;
   // An ordered final dispatch joins the complete pure block. Profiling owns
   // dispatch completion operands independently and therefore keeps its join.
+  const bool dispatch_only = block.packet_count == block.dispatches.count;
   const bool dispatch_completion =
-      host_packets && !invocation->program->profile &&
-      block.packet_count == block.dispatches.count &&
+      host_packets && dispatch_only &&
+      !(program_flags & IREE_HAL_AMD_GPU_AQL_PROGRAM_PROFILE) &&
       (host_packets[block.packet_count - 1].words[0] &
        IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED);
-  const uint32_t packet_count =
-      waits + prefix + block.packet_count + !dispatch_completion;
+  const uint32_t body_count = block.packet_count - dispatch_completion;
+  const uint32_t packet_count = waits + prefix + body_count + 1;
   iree_hal_amd_gpu_aql_ring_t* ring = &queue->producer.ring;
   if (ring->reserved - ring->consumed + packet_count > ring->capacity) {
     ring->consumed =
@@ -952,11 +928,8 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
   }
   iree_hal_amd_gpu_byte_storage_t* arguments = queue->producer.arguments;
   void* upload = arguments->memory.contents.data + argument_offset;
-  const void* packets =
-      host_contents
-          ? host_contents
-          : (host_template ? (const uint8_t*)(host_template + 1) + block.offset
-                           : NULL);
+  const iree_hal_amd_gpu_aql_packet_t* packets =
+      host_contents ? host_contents : host_packets;
   const uint64_t command_offset =
       (position & (queue->options.retirement_capacity - 1)) *
       IREE_HAL_AMD_GPU_AQL_INDIRECT_COMMAND_BYTE_STRIDE;
@@ -1037,40 +1010,44 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
   // publish() changes initialization state, so native prelude emission must
   // consume the pre-publication facts captured above.
   if (amdf_status_is_ok(publication_status)) {
-    if (host_template) {
-      if (block.packet_count == block.dispatches.count) {
-        publication_status = iree_hal_amd_gpu_aql_publish_host_template(
-            queue, invocation->program, block, packet_position, packets,
-            dispatch_completion ? signal->device_address : 0, sample_address,
-            samples);
-      } else {
-        publication_status = iree_hal_amd_gpu_aql_program_emit_host(
-            block.packet_count, packets, command_data, ring, &queue->storage,
-            packet_position, sample_address, samples);
-      }
-    } else {
+    if (!host_template) {
       publication_status = iree_hal_amd_gpu_aql_program_emit(
           queue->options.programs, program, invocation->instance, block.offset,
-          block.packet_count, ring, &queue->storage, packet_position,
+          body_count, ring, &queue->storage, packet_position,
           arguments->address + argument_offset, values_address, sample_address,
           upload, program_flags);
+    } else if (!dispatch_only) {
+      publication_status = iree_hal_amd_gpu_aql_program_emit_host(
+          body_count, packets, command_data, ring, &queue->storage,
+          packet_position, sample_address, samples);
+    } else if (program_flags & IREE_HAL_AMD_GPU_AQL_PROGRAM_PROFILE) {
+      publication_status = iree_hal_amd_gpu_aql_publish_profiled_dispatches(
+          queue, packet_position, body_count, packets, sample_address, samples);
+    } else if (body_count) {
+      publication_status = iree_hal_amd_gpu_aql_ring_write_packets(
+          ring, &queue->storage, packet_position, body_count, packets);
     }
   }
-  packet_position += prefix + block.packet_count;
-  const uint64_t signal_address = signal->device_address;
-  // A terminal dispatch may already have completed. Publishing the retirement
-  // count hands off capture ownership; no invocation or signal access follows.
-  iree_hal_amd_gpu_aql_publish_retirement(queue, position);
-  if (amdf_status_is_ok(publication_status) && !dispatch_completion) {
-    publication_status = iree_hal_amd_gpu_aql_write_packet(
-        ring, &queue->storage, packet_position,
-        iree_hal_amd_gpu_aql_packet_barrier(
-            IREE_HAL_AMD_GPU_AQL_HEADER_BARRIER_AND |
-                IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED,
-            0, NULL, signal_address));
+  // Snapshot the last packet before handing off the recording and signal.
+  // Firmware can execute it as soon as its header is valid, before the
+  // doorbell. Its only wake must already have a visible retirement record.
+  const uint64_t last = ring->reserved - 1;
+  iree_hal_amd_gpu_aql_packet_t completion;
+  if (dispatch_completion) {
+    completion = packets[body_count];
+    iree_unaligned_store_le_u64(completion.words + 14, signal->device_address);
+  } else {
+    completion = iree_hal_amd_gpu_aql_packet_barrier(
+        IREE_HAL_AMD_GPU_AQL_HEADER_BARRIER_AND |
+            IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED,
+        0, NULL, signal->device_address);
   }
-  iree_hal_amd_gpu_aql_publish_notify(queue, publication_status,
-                                      ring->reserved - 1);
+  iree_hal_amd_gpu_aql_publish_retirement(queue, position);
+  if (amdf_status_is_ok(publication_status)) {
+    publication_status = iree_hal_amd_gpu_aql_write_packet(
+        ring, &queue->storage, last, completion);
+  }
+  iree_hal_amd_gpu_aql_publish_notify(queue, publication_status, last);
   return terminal ? IREE_HAL_AMD_GPU_AQL_PUBLISH_DONE
                   : IREE_HAL_AMD_GPU_AQL_PUBLISH_MORE;
 }

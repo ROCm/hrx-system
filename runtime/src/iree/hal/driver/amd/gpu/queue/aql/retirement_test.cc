@@ -330,6 +330,89 @@ class AqlRetirementTest : public ::testing::Test {
   std::vector<iree_hal_semaphore_t*> semaphores_;
 };
 
+TEST_F(AqlRetirementTest, RecordedDispatchIsPendingBeforeItsHeaderIsValid) {
+  const iree_hal_amd_gpu_dispatch_geometry_t geometry = {
+      .workgroup_size = {64, 1, 1},
+      .workgroup_count = {1, 1, 1},
+  };
+  struct {
+    // Sealed, zero-fixup recording with no private data.
+    iree_hal_amd_gpu_aql_host_template_t header;
+    // Ordered dispatch borrowing a fixed executable and argument placement.
+    iree_hal_amd_gpu_aql_packet_t packet;
+  } recording = {
+      .header =
+          {
+              .byte_length = 64,
+              .data_offset = 64,
+              .command_data_offset = 64,
+              .alignment = 8,
+          },
+      .packet = iree_hal_amd_gpu_aql_dispatch_packet(
+          &function_, &geometry, IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED,
+          arguments_.address, 0, 0),
+  };
+  iree_hal_amd_gpu_aql_program_block_t block = {
+      .packet_count = 1,
+      .dispatches = {.count = 1},
+  };
+  iree_hal_amd_gpu_aql_command_program_t program = {
+      .blocks = &block,
+      .block_count = 1,
+      .dispatch_count = 1,
+      .host_template = &recording.header,
+  };
+  iree_hal_amd_gpu_aql_submission_t submission = {};
+  submission.entry.kind = IREE_HAL_AMD_GPU_AQL_ENTRY_EXECUTE;
+  submission.execute.program = &program;
+  iree_atomic_ref_count_init(&submission.execute.ref_count);
+
+  // Observe the real retirement source at native release, the last step
+  // before firmware can execute this packet and deliver its only wake.
+  packets_[0].words[0] = IREE_HAL_AMD_GPU_AQL_HEADER_INVALID;
+  bool observed = false;
+  auto before_header = [&] {
+    observed = true;
+    EXPECT_EQ(packets_[0].words[0], IREE_HAL_AMD_GPU_AQL_HEADER_INVALID);
+    EXPECT_EQ(iree_unaligned_load_le_u64(packets_[0].words + 14),
+              issued_[0].signal->device_address);
+    iree_hal_amd_gpu_completion_wait_t wait = {};
+    EXPECT_FALSE(Poll(&wait));
+    EXPECT_TRUE(wait.pending);
+    EXPECT_EQ(wait.address, issued_[0].signal->host_value);
+  };
+  static const amdf_api_t api = {
+      .user_queue_mapping_flush =
+          [](amdf_user_queue_mapping_t* mapping) {
+            (*reinterpret_cast<decltype(before_header)*>(mapping))();
+            return AMDF_STATUS_OK;
+          },
+  };
+  context_.api = &api;
+  queue_.storage.mapping =
+      reinterpret_cast<amdf_user_queue_mapping_t*>(&before_header);
+  queue_.storage.host_publish_executor =
+      AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API;
+  queue_.producer.ring.host_publish_executor =
+      AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API;
+
+  iree_status_t status = iree_ok_status();
+  ASSERT_EQ(iree_hal_amd_gpu_aql_publish_execute(&queue_, &submission, &status),
+            IREE_HAL_AMD_GPU_AQL_PUBLISH_DONE);
+  IREE_ASSERT_OK(status);
+  EXPECT_TRUE(observed);
+  EXPECT_EQ(queue_.producer.ring.reserved, 1u);
+  EXPECT_EQ(std::memcmp(packets_[0].words, recording.packet.words,
+                        14 * sizeof(uint32_t)),
+            0);
+  EXPECT_EQ(iree_unaligned_load_le_u64(recording.packet.words + 14), 0u);
+  iree_hal_amd_gpu_signal_retain(issued_[0].signal);
+  readers_.push_back(issued_[0].signal);
+  CompleteAll();
+  EXPECT_TRUE(Poll());
+  ExpectRetired(0, IREE_STATUS_OK);
+}
+
 TEST_F(AqlRetirementTest, SharedRunReleasesPayloadsBeforePublicCallbacks) {
   auto* semaphore = Semaphore();
   for (uint64_t value = 1; value <= 8; ++value) {
