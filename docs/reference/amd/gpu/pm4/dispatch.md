@@ -524,6 +524,37 @@ prefetch field is a register-state operation, not evidence of immediate physical
 resource reclamation. [PAL program transition][pal-program-bind]
 [Mesa binding][mesa-program-bind] [LDS realization](lds.md)
 
+### Independently published shader inputs
+
+PAL describes a shader fetching bytes of a neighboring spill slot before the
+command processor has filled it. Its [execute-indirect implementation](execute-indirect.md#spill-backing-and-queue-ownership)
+aligns the stride to cover the largest relevant cache line. The GFX11 path
+covers 64-byte scalar and 128-byte GL1 lines. The GFX12 path covers 64-byte
+scalar and 256-byte GL2 lines because CP writes can bypass GL2. Mesa reports
+a 128-byte L2 line for GFX11 and 256 bytes starting at GFX12.
+[PAL GFX11][pal11-spill] [PAL GFX12][pal12-spill] [Mesa TCC size][mesa-tcc]
+
+ROCm uses a related policy for host-written kernargs. Linux KFD publishes
+the device's TCC line size in the L2 topology entry. ROCr uses the reported
+L2 width when available and otherwise returns 64. ROCclr enforces a 256-byte
+floor on GFX12.5, rounds the greater of 128 and the kernel's ABI alignment
+up to the device width, and waits for a pool chunk's completion before
+recycling it. [Linux KFD][kfd-cache] [ROCr cache line][rocr-cache]
+[ROCclr device width][rocclr-cache] [Kernel alignment][rocclr-kernarg]
+[Pool retirement][rocclr-pool]
+
+PAL's producer is the command processor. ROCclr submits AQL packets. These
+paths motivate reserving whole cache lines for independently populated PM4
+compute inputs without establishing the timing of a particular shader fetch
+relative to a host store.
+
+Host-written inputs still require the acquire appropriate to their mapping.
+Write back device stores to system scope before the completion that lets
+the host reuse those bytes. An intervening shader read can leave earlier
+writes dirty in L2. Select the [cache packet encoding](cache.md) independently of
+the line width. In particular, `gfx1250` (GC12.1) and GFX12.0 use different
+GCR fields. [GFX12 access transitions][pal12-dirty]
+
 ## End-of-pipe release and ownership
 
 PAL's compute queue postamble uses RELEASE_MEM after the pipeline empties to
@@ -607,6 +638,15 @@ join/writeback sequence.
 [dxg-dispatch]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/libhsakmt/src/dxg/wddm/cmd_util.cpp#L188-L224
 [dxg-queue-mode]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/libhsakmt/src/dxg/wddm/queue.cpp#L276-L295
 [mesa-acquire]: https://gitlab.freedesktop.org/mesa/mesa/-/blob/0ba4b08edc65075e9346d20d5310261939aaaf48/src/amd/common/ac_cmdbuf_cp.c#L398-L427
+[pal11-spill]: https://github.com/GPUOpen-Drivers/pal/blob/c5e800072a32f68b6ccc4422936d96167c6e0728/src/core/hw/gfxip/gfx9/gfx9Chip.h#L157-L167
+[pal12-spill]: https://github.com/GPUOpen-Drivers/pal/blob/c5e800072a32f68b6ccc4422936d96167c6e0728/src/core/hw/gfxip/gfx12/gfx12Chip.h#L244-L254
+[pal12-dirty]: https://github.com/GPUOpen-Drivers/pal/blob/c5e800072a32f68b6ccc4422936d96167c6e0728/src/core/hw/gfxip/gfx12/gfx12Barrier.cpp#L390-L433
+[mesa-tcc]: https://gitlab.freedesktop.org/mesa/mesa/-/blob/0ba4b08edc65075e9346d20d5310261939aaaf48/src/amd/common/ac_gpu_info.c#L573-L582
+[kfd-cache]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_crat.c#L1503-L1514
+[rocr-cache]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_gpu_agent.cpp#L2495-L2504
+[rocclr-cache]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/clr/rocclr/device/rocm/rocdevice.cpp#L1142-L1160
+[rocclr-kernarg]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/clr/rocclr/device/rocm/rockernel.cpp#L16-L23
+[rocclr-pool]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/clr/rocclr/device/rocm/rocvirtual.cpp#L2636-L2679
 [mesa-flush]: https://gitlab.freedesktop.org/mesa/mesa/-/blob/0ba4b08edc65075e9346d20d5310261939aaaf48/src/amd/vulkan/radv_cs.c#L221-L240
 [pal-barrier]: https://github.com/GPUOpen-Drivers/pal/blob/c5e800072a32f68b6ccc4422936d96167c6e0728/src/core/hw/gfxip/gfx9/gfx9Barrier.cpp#L936-L1011
 [pal-idle]: https://github.com/GPUOpen-Drivers/pal/blob/c5e800072a32f68b6ccc4422936d96167c6e0728/src/core/hw/gfxip/gfx9/gfx9CmdUtil.cpp#L4283-L4302

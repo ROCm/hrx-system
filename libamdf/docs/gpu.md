@@ -112,6 +112,66 @@ dispatch and retains its backing through the final completion of every queue
 that can reach it. Kernarg or payload publication does not repair omitted
 executable bytes, and packet-slot retirement does not end their lifetime.
 
+## Reusing PM4 shader inputs
+
+In both USER and KERNEL publication, the command processor can reach the next
+`ACQUIRE_MEM` while an earlier shader is still reading. A fetch for one
+argument can bring in a whole cache line, including neighboring bytes the
+host has yet to fill. Even with a single producer, the GPU can be reading
+one record while the host updates another record on the same line.
+
+For a pool of reusable, GPU-cacheable inputs, reserve whole lines for spans
+that can be populated and consumed independently. The table gives the AMD
+HAL's PM4 granules and the offsets of two separately published 80-byte
+blit records with 8-byte ABI alignment.
+
+| Compiler target | Granule | Byte offsets |
+| --- | ---: | --- |
+| `gfx110x`, `gfx115x`, `gfx117x` | 128 bytes | 0 and 128 |
+| `gfx120x`, `gfx1250` | 256 bytes | 0 and 256 |
+
+Align the GPU address to the greater of the granule and the ABI alignment.
+Round the reserved length up to the granule and return that entire extent at
+retirement. The ABI size and fields stay unchanged. The two records can
+still occupy offsets 0 and 80 if both are ready before publication and
+retire together. The same ownership rule covers a separate shader-readable
+dispatch record and staging used by a blit shader. Such a shader needs
+program access to each native address it dereferences, even if the transfer
+would also be legal on a DMA engine.
+
+Use `memory_query_pair_info` for the host-to-queue pair and, if the GPU
+writes the span, for the reverse pair as well.
+
+1. Fill the span and apply the host release for its memory pair. Publish the
+   commands using the selected queue transport.
+2. Acquire the host inputs on the GPU before their first read, even if the
+   payload has no dependencies. On the global PM4 path this includes L2
+   writeback and invalidation. Dispatches with independent payloads can
+   still overlap.
+3. If the GPU writes the span, release those writes to the system before
+   signaling completion. An indirect dispatch can fill in hidden counts
+   or grid dimensions. A dirty line written back after the host has reused
+   those bytes could corrupt the next invocation. A release-only exit can
+   perform this writeback in the end-of-pipe `RELEASE_MEM`.
+4. Observe the completion covering the span's last use. Apply the reverse
+   pair's host acquire before reading GPU-written bytes. For a download,
+   finish the host copy before returning the staging bytes to the pool.
+
+For example, the host can wait for a shader to finish a relaxed atomic
+add, then reuse its argument slot with a different address and operand.
+The atomic's scope and ordering apply to the target. If the queue
+invalidates only the shader caches above L2, the shader can fetch both
+arguments from an old L2 line and repeat an earlier add. A command
+processor atomic that carries its operands in the packet has no separate
+argument slot to acquire.
+
+`amdf_host_mapping_info_t.cache_line_size` describes the host mapping. The
+[PM4 dispatch reference](../../docs/reference/amd/gpu/pm4/dispatch.md#independently-published-shader-inputs)
+explains the GPU widths and the evidence for this allocation policy. AQL's
+`AMDF_GPU_AQL_FORMAT_FEATURE_FRESH_KERNARG_ACQUIRE` applies only to AQL
+families advertising that feature. PM4 isolation does not relax any reported
+memory transition or caller-requested payload dependency.
+
 ## Mapped USER publication
 
 `gpu->user_queue_create` takes the family ordinal, producer mode, priority,
