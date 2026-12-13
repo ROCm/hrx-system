@@ -48,3 +48,75 @@ command.def public @decode.dynamic(%tokens: i32, %output_dim0: index, %output_la
 command.def public @prepare(%count: i32) launch() {
   command.return
 }
+
+// ====
+// Only entry is exported. The captured value in the worker crosses a
+// command launch, a kernel launch, and a pipeline composition.
+// RUN: roundtrip
+#include <loomcxx/command.h>
+#include <loomcxx/kernel.h>
+#include <loomcxx/pipeline.h>
+
+namespace loomt = loom::type;
+using Output = loomt::buffer<unsigned>;
+
+[[loom::pipeline("kernel")]]
+static void write(unsigned base, [[loom::launch]] Output output) {
+  [[loom::strand(loomt::indices{loomt::index{0}}, loomt::indices{loomt::index{1}}, loomt::indices{loomt::index{1}})]] {
+    auto next = [base] [[loom::inline]] () { return base + 1u; };
+    auto result = loom::buffer::view<1>(output, {});
+    loom::view::store(next(), result, 0u);
+  }
+}
+
+[[loom::pipeline("kernel")]]
+static void compute(unsigned base, [[loom::launch]] Output output) {
+  loom::pipeline::compose<write>(base, output);
+}
+
+[[loom::command_program]]
+static void submit(unsigned base, [[loom::launch]] Output output) {
+  [[loom::serial]] { loom::kernel::launch<compute>(base, output); }
+}
+
+[[loom::command_program]]
+void entry(unsigned base, [[loom::launch]] Output output) {
+  [[loom::serial]] { loom::command::launch<submit>(base, output); }
+}
+
+// ----
+command.def public @entry(%base: i32) launch(%output: buffer) {
+  command.serial {
+    command.launch @submit[%base](%output) : [i32](buffer)
+  }
+  command.return
+}
+
+command.def @submit(%base: i32) launch(%output: buffer) {
+  command.serial {
+    kernel.launch @compute[%base](%output) : [i32](buffer)
+  }
+  command.return
+}
+
+pipeline.def<kernel> @compute(%base: i32) run(%output: buffer) {
+  pipeline.compose @write[%base](%output) : [i32](buffer)
+}
+
+pipeline.def<kernel> @write(%base: i32) run(%output: buffer) {
+  pipeline.strand workers([0], [1], [1]) {
+    %8 = index.constant 0 : index
+    %result = buffer.view %output[%8] : buffer -> view<1xi32>
+    %10 = func.call pure @operator_call_value(%base) : (i32) -> (i32)
+    %11 = scalar.constant 0 : i32
+    %12 = scalar.extui %11 : i32 to i64
+    %13 = index.cast %12 : i64 to index
+    view.store<type_disjoint> %10, %result[%13] : i32, view<1xi32>
+  }
+}
+
+func.def inline @operator_call_value(%this_base: i32) -> (i32) {
+  %16 = scalar.constant 1 : i32
+  %17 = scalar.addi %this_base, %16 : i32
+  func.return %17 : i32
+}
