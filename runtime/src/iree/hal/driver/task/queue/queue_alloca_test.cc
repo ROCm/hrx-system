@@ -633,27 +633,127 @@ TEST_P(TaskQueueAllocaTest, DeferredAllocationDoesNotBlockSameQueueWork) {
   ASSERT_NO_FATAL_FAILURE(Wait(semaphores_[1], released_value));
 }
 
-TEST_P(TaskQueueAllocaTest, DeferredAllocationFailureReachesSignal) {
+TEST_P(TaskQueueAllocaTest, DeferredAllocationFailurePreservesQueueHistory) {
+  const auto request = iree_hal_make_pool_reservation_request(kBlockSize, 0);
+  iree_hal_pool_reservation_t reservation;
+  iree_hal_pool_acquire_info_t info;
+  iree_hal_pool_acquire_result_t result;
+  IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
+      backing_pool_, 1, &request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
+      &reservation, &info, &result));
+  ASSERT_EQ(result, IREE_HAL_POOL_ACQUIRE_OK_FRESH);
+  iree::hal::cts::Ref<iree_hal_buffer_t> buffer;
+  IREE_ASSERT_OK(iree_hal_pool_materialize_reservations(
+      backing_pool_, 1, &request, &reservation,
+      IREE_HAL_POOL_MATERIALIZE_FLAG_NONE, buffer.out()));
+  iree_hal_pool_advise_asan_reservations(
+      backing_pool_, 1, &reservation,
+      IREE_HAL_ASAN_RANGE_ADVICE_FLAG_ALLOCATED);
+
+  // The first fill is the reservation's last use, at queue epoch one.
+  uint64_t one = 1;
+  uint64_t two = 2;
+  const iree_hal_semaphore_list_t filled = {1, &semaphores_[0], &one};
+  const uint32_t pattern = 0xAABBCCDDu;
+  IREE_ASSERT_OK(iree_hal_queue_fill_linear(
+      queues_[0], iree_hal_semaphore_list_empty(), filled, buffer, 0,
+      kBlockSize, &pattern, sizeof(pattern), nullptr, IREE_HAL_FILL_FLAG_NONE));
+  ASSERT_NO_FATAL_FAILURE(Wait(semaphores_[0], one));
+  buffer.reset();
+
   iree::hal::testing::DeferredBackingPool* deferred = nullptr;
-  IREE_ASSERT_OK(iree::hal::testing::DeferredBackingPool::Create(backing_pool_,
-                                                                 &deferred));
+  IREE_ASSERT_OK(
+      iree::hal::testing::DeferredBackingPool::Create(pool_, &deferred));
   deferred->defer = true;
-  iree_hal_pool_reservation_request_t request = {
-      .allocation_size = kBlockSize,
-  };
-  uint64_t allocated_value = 1;
-  iree_hal_semaphore_list_t allocated = {1, &semaphores_[0], &allocated_value};
-  IREE_ASSERT_OK(iree_hal_queue_alloca(
-      queues_[0], iree_hal_semaphore_list_empty(), allocated, deferred, 1,
-      &request, &pending_buffers_[0]));
+  const iree_hal_semaphore_list_t allocated = {1, &semaphores_[0], &two};
+  IREE_ASSERT_OK(iree_hal_queue_alloca(queues_[0], filled, allocated, deferred,
+                                       1, &request, &pending_buffers_[0]));
+  IREE_ASSERT_OK(iree_hal_queue_fill_linear(
+      queues_[1], allocated, {1, &semaphores_[2], &one}, pending_buffers_[0], 0,
+      kBlockSize, &pattern, sizeof(pattern), nullptr, IREE_HAL_FILL_FLAG_NONE));
   std::thread completion([&] { deferred->FailOne(); });
   completion.join();
   uint64_t value = 0;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         iree_hal_semaphore_query(semaphores_[0], &value));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_hal_semaphore_wait(semaphores_[2], one, iree_infinite_timeout(),
+                              IREE_ASYNC_WAIT_FLAG_NONE));
   iree_hal_buffer_release(pending_buffers_[0]);
   pending_buffers_[0] = nullptr;
   iree_hal_pool_release(deferred);
+
+  // The source still needs the completed queue epoch to retire the earlier
+  // reservation after the stream timeline has failed.
+  const auto* queue = reinterpret_cast<iree_hal_task_queue_t*>(queues_[0]);
+  iree_async_single_frontier_t last_use;
+  iree_async_single_frontier_initialize(&last_use, queue->axis, 1);
+  iree_hal_pool_advise_asan_reservations(
+      backing_pool_, 1, &reservation, IREE_HAL_ASAN_RANGE_ADVICE_FLAG_RELEASED);
+  iree_hal_pool_release_reservations(
+      backing_pool_, 1, &reservation,
+      iree_async_single_frontier_as_const_frontier(&last_use));
+  const iree_hal_semaphore_list_t released = {1, &semaphores_[1], &one};
+  IREE_ASSERT_OK(iree_hal_slab_pool_signal_releases(backing_pool_, released));
+  ASSERT_NO_FATAL_FAILURE(Wait(semaphores_[1], one));
+  IREE_ASSERT_OK(
+      iree_hal_queue_alloca(queues_[0], released, {1, &semaphores_[1], &two},
+                            backing_pool_, 1, &request, &initial_buffers_[0]));
+  ASSERT_NO_FATAL_FAILURE(Wait(semaphores_[1], two));
+}
+
+TEST_P(TaskQueueAllocaTest, FailedReuseFrontierPreservesConsumerQueue) {
+  // Keep one block live so the consumer must wait on the other block's
+  // last use by the producer.
+  const auto request = iree_hal_make_pool_reservation_request(kBlockSize, 0);
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool_, request, iree_infinite_timeout(), &initial_buffers_[0]));
+  iree_hal_pool_reservation_t reservation;
+  iree_hal_pool_acquire_info_t info;
+  iree_hal_pool_acquire_result_t result;
+  IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
+      pool_, 1, &request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
+      &reservation, &info, &result));
+  ASSERT_EQ(result, IREE_HAL_POOL_ACQUIRE_OK_FRESH);
+  const auto* producer = reinterpret_cast<iree_hal_task_queue_t*>(queues_[0]);
+  iree_async_single_frontier_t frontier;
+  iree_async_single_frontier_initialize(&frontier, producer->axis, 1);
+  iree_hal_pool_release_reservations(
+      pool_, 1, &reservation,
+      iree_async_single_frontier_as_const_frontier(&frontier));
+  uint64_t one = 1;
+  const auto no_waits = iree_hal_semaphore_list_empty();
+  IREE_ASSERT_OK(iree_hal_queue_alloca(queues_[1], no_waits,
+                                       {1, &semaphores_[2], &one}, pool_, 1,
+                                       &request, &pending_buffers_[0]));
+
+  const auto call = iree_hal_make_host_call(
+      [](void*, const uint64_t[4], iree_hal_host_call_context_t*) {
+        return iree_status_from_code(IREE_STATUS_DATA_LOSS);
+      },
+      nullptr);
+  const uint64_t args[4] = {};
+  IREE_ASSERT_OK(iree_hal_queue_host_call(queues_[0], no_waits, no_waits, call,
+                                          args, IREE_HAL_HOST_CALL_FLAG_NONE));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DATA_LOSS,
+      iree_hal_semaphore_wait(semaphores_[2], one, iree_infinite_timeout(),
+                              IREE_ASYNC_WAIT_FLAG_NONE));
+
+  // Rollback preserves the failed prerequisite on these bytes. No work
+  // completed or failed on the consumer's own queue axis.
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DATA_LOSS,
+      iree_hal_pool_allocate_buffer(pool_, request, iree_immediate_timeout(),
+                                    &initial_buffers_[1]));
+  const auto* consumer = reinterpret_cast<iree_hal_task_queue_t*>(queues_[1]);
+  iree_async_single_frontier_initialize(&frontier, consumer->axis, 1);
+  bool complete = false;
+  IREE_ASSERT_OK(iree_async_frontier_tracker_query(
+      consumer->frontier_tracker,
+      iree_async_single_frontier_as_const_frontier(&frontier), &complete));
+  EXPECT_FALSE(complete);
 }
 
 TEST_P(TaskQueueAllocaTest, CapacityCanReturnDuringDeferredProbe) {
