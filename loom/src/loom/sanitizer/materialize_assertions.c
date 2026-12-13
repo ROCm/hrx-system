@@ -10,6 +10,7 @@
 #include "loom/error/parameter.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/context.h"
+#include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/index/ops.h"
@@ -330,6 +331,23 @@ static iree_status_t loom_sanitizer_materialize_numeric_relation(
     const loom_predicate_t* predicate, loom_type_t type,
     loom_predicate_kind_t relation_kind, uint8_t lhs_argument_index,
     uint8_t rhs_argument_index, loom_value_id_t* out_condition) {
+  const loom_scalar_type_t scalar_type = loom_type_element_type(type);
+  if (loom_scalar_type_is_float(scalar_type) &&
+      (relation_kind == LOOM_PREDICATE_EQ ||
+       relation_kind == LOOM_PREDICATE_NE) &&
+      predicate->arg_tags[rhs_argument_index] == LOOM_PRED_ARG_CONST) {
+    // Predicate integer literals denote mathematical integers. Rounding one
+    // to the subject type could make equality succeed for a different value.
+    const loom_scalar_type_set_t exact_types =
+        loom_value_facts_integer_exact_float_types(
+            LOOM_SCALAR_TYPE_I64, LOOM_FLOAT_INTEGER_CONVERSION_SIGNED,
+            loom_value_facts_exact_i64(predicate->args[rhs_argument_index]));
+    if (!loom_scalar_type_set_contains(exact_types, scalar_type)) {
+      return loom_sanitizer_build_numeric_constant(
+          materializer, loom_type_scalar(LOOM_SCALAR_TYPE_I1),
+          relation_kind == LOOM_PREDICATE_NE, out_condition);
+    }
+  }
   loom_value_id_t lhs = LOOM_VALUE_ID_INVALID;
   loom_value_id_t rhs = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_sanitizer_materialize_predicate_argument(

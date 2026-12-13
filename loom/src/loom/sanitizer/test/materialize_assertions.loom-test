@@ -533,3 +533,32 @@ kernel.def @bounded_address_uses_fixed_comparison() {
   test.use %checked_candidate, %checked_limit : i32, index
   kernel.return
 }
+
+// ====
+// RUN: pass sanitizer-materialize-assertions,canonicalize,cse,dce
+// An exact integer between adjacent floats cannot equal any input. The
+// adjacent representable integer still requires an executable comparison.
+kernel.def @integer_literal_equality() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%x: f32, %y: f64) {
+  %a = sanitizer.assert.value %x [eq(%x, 16777217)] : f32
+  %b = sanitizer.assert.value %y [ne(%y, 9007199254740993)] : f64
+  %c = sanitizer.assert.value %x [eq(%x, 16777218)] : f32
+  kernel.return
+}
+
+// ----
+kernel.def @integer_literal_equality() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%x: f32, %y: f64) {
+  %11 = scalar.constant false : i1
+  kernel.assert %11 : i1
+  %9 = scalar.constant true : i1
+  kernel.assert %9 : i1
+  %6 = scalar.constant 16777218.0 : f32
+  %7 = scalar.cmpf oeq, %x, %6 : f32
+  kernel.assert %7 : i1
+  kernel.return
+}
