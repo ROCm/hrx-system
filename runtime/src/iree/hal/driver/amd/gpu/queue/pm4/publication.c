@@ -1160,7 +1160,10 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_control(
           : 0,
       &before, &after);
   if (program) {
-    before.acquire_cache_control |= queue->options.barriers.shader;
+    // The host writes the shader's target address and operand into a reusable
+    // slot. Acquire those bytes from system memory even for a relaxed atomic
+    // with no caller-supplied payload barriers.
+    before.acquire_cache_control |= queue->options.barriers.acquire;
   }
   // Every earlier publication joins its own DMA before leaving the CP.
   before.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;

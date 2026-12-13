@@ -370,6 +370,67 @@ TEST_P(PublicationTest, RetiringAShortRecordReturnsTheWholeGranule) {
   Retire(2);
 }
 
+TEST_P(PublicationTest, ShaderAtomicAcquiresReusedArgumentsWithEmptyBarriers) {
+  ASSERT_NO_FATAL_FAILURE(PrepareBuffer(16, IREE_HAL_BUFFER_USAGE_STORAGE));
+  const uint32_t operations = IREE_HAL_ATOMIC_OPERATION_FLAG_RMW_ADD |
+                              IREE_HAL_ATOMIC_OPERATION_FLAG_STORE;
+  contract_->scopes[0].atomic_operations = operations;
+  contract_->scopes[1].atomic_operations = operations;
+  contract_->zero_compute_atomic_operations[0] =
+      IREE_HAL_ATOMIC_OPERATION_FLAG_STORE;
+  iree_const_byte_span_t code = iree_const_byte_span_empty();
+  iree_hal_amd_gpu_image_kernel_t kernel = {};
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_control_program_query(GetParam(), 0, &code, &kernel));
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
+      GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &kernel, 0x40000,
+      &programs_.control[0]));
+  const iree_hal_barrier_list_t empty = {};
+  const iree_hal_queue_barriers_t barriers = {&empty, &empty};
+  for (uint32_t i = 0; i < 3; ++i) {
+    // Two shader atomics reuse one slot. The last runs on the CP and
+    // needs neither a shader argument slot nor an acquire for one.
+    const iree_hal_atomic_rmw_params_t params = {
+        .operand = 10 + i,
+        .width = IREE_HAL_ATOMIC_WIDTH_32,
+        .operation = IREE_HAL_ATOMIC_RMW_OPERATION_ADD,
+    };
+    auto command = i == 2
+                       ? iree_hal_amd_gpu_control_store(
+                             {.value = params.operand, .width = params.width})
+                       : iree_hal_amd_gpu_control_rmw(params);
+    iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_control(
+        &queue_.captures, false, &family_, {}, {}, buffer_, i * 4, command,
+        &queue_.options.barriers, &barriers, &submission));
+    if (i == 0) {
+      arguments_.capacity =
+          sizeof(iree_hal_amd_gpu_control_program_arguments_t);
+      ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_control(&queue_, submission, i),
+                IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_ARGUMENTS);
+      EXPECT_EQ(arguments_.end, 0u);
+      EXPECT_EQ(doorbell_, 0u);
+      arguments_.capacity = granule();
+    }
+    ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_control(&queue_, submission, i),
+              IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+    if (i == 2) {
+      ExpectOperations({{kRelease, 0}});
+      EXPECT_EQ(arguments_.end, 2 * granule());
+    } else {
+      ExpectOperations({{kAcquire, acquire()},
+                        {kBind, arguments_.address},
+                        {kDispatch, 0},
+                        {kRelease, 0}});
+      iree_hal_amd_gpu_control_program_arguments_t inputs;
+      std::memcpy(&inputs, bytes_.data(), sizeof(inputs));
+      EXPECT_EQ(inputs.target, binding_.device_address + i * 4);
+      EXPECT_EQ(inputs.value, params.operand);
+    }
+    Retire(i);
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     PhysicalTargets, PublicationTest,
     ::testing::Values(iree_hal_amd_gpu_gfxip_version_t{11, 5, 1},
