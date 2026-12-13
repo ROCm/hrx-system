@@ -144,6 +144,8 @@ def _evaluate_rule(
             result = int(_s32(operands["s0"]) < _s32(operands["s1"]))
         elif semantic_tag == "integer.cmp.ult.i32":
             result = int(operands["s0"] < operands["s1"])
+        elif semantic_tag == "integer.cmp.uge.i32":
+            result = int(operands["s0"] >= operands["s1"])
         elif semantic_tag == "integer.select.nonzero.i32":
             result = operands["s0"] if operands["s2"] else operands["s1"]
         elif semantic_tag in (
@@ -622,7 +624,10 @@ def test_i64_comparison_recipes_are_exact() -> None:
         predicate: _rule(scalar_comparison.scalar_cmpi, predicate=predicate)
         for predicate in references
     }
-    for lhs, rhs in _i64_samples():
+    # On equal negative high words the low words still compare unsigned.
+    tied = (0x800000007FFFFFFF, 0x8000000080000000, 0x80000000FFFFFFFF)
+    samples = _i64_samples() + [(x, y) for x in tied for y in tied]
+    for lhs, rhs in samples:
         for predicate, reference in references.items():
             assert _evaluate_rule(rules[predicate], lhs, rhs) == int(
                 reference(lhs, rhs)

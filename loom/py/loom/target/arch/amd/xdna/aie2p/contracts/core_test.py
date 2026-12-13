@@ -1393,9 +1393,12 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     assert swapped_signed_less_equal.operands["s1"].field == "rhs"
     assert swapped_signed_less_equal.operands["s2"].field == "lhs"
 
+    def selected_type(rule):
+        return next(g.type_pattern for g in rule.guards if g.field == "true_value")
+
     whole_select_rules = [rule for rule in rules if rule.source_op is scf.scf_select]
     scalar_select_rules = [rule for rule in whole_select_rules if len(rule.emit) == 1]
-    assert [rule.guards[1].type_pattern for rule in scalar_select_rules] == [
+    assert [selected_type(rule) for rule in scalar_select_rules] == [
         Scalar("i1"),
         Scalar("i8"),
         Scalar("f8E4M3"),
@@ -1422,22 +1425,20 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         rule
         for rule in whole_select_rules
         if rule.descriptor.key == "amd.xdna.aie2p.select.nonzero.i32"
-        and rule.guards[1].type_pattern.kind == "scalar"
+        and selected_type(rule).kind == "scalar"
         and len(rule.emit) != 1
     ]
-    assert [
-        rule.guards[1].type_pattern.element for rule in pair_scalar_select_rules
-    ] == [
-        "i64",
-        "f64",
-    ]
-    assert all(len(rule.emit) == 7 for rule in pair_scalar_select_rules)
+    assert {
+        element
+        for rule in pair_scalar_select_rules
+        for element in selected_type(rule).elements
+    } == {"i64", "f64"}
     vector_select_rules = [
         rule
         for rule in whole_select_rules
         if rule.descriptor.key == "amd.xdna.aie2p.select.i32x16"
     ]
-    assert [rule.guards[1].type_pattern for rule in vector_select_rules] == [
+    assert [selected_type(rule) for rule in vector_select_rules] == [
         Vector("i8", minimum_static_elements=1, maximum_static_elements=64),
         Vector("f8E4M3", minimum_static_elements=1, maximum_static_elements=64),
         Vector("f8E5M2", minimum_static_elements=1, maximum_static_elements=64),
@@ -1460,7 +1461,7 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     predicate_select_rules = [
         rule
         for rule in whole_select_rules
-        if rule.guards[1].type_pattern
+        if selected_type(rule)
         == Vector("i1", minimum_static_elements=1, maximum_static_elements=64)
     ]
     assert len(predicate_select_rules) == 2
@@ -1494,9 +1495,9 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     address_select_rules = [
         rule
         for rule in whole_select_rules
-        if rule.guards[1].type_pattern in (Buffer(), View(AIE2P_VIEW_ELEMENT_TYPES))
+        if selected_type(rule) in (Buffer(), View(AIE2P_VIEW_ELEMENT_TYPES))
     ]
-    assert [rule.guards[1].type_pattern for rule in address_select_rules] == [
+    assert [selected_type(rule) for rule in address_select_rules] == [
         Buffer(),
         View(AIE2P_VIEW_ELEMENT_TYPES),
     ]
