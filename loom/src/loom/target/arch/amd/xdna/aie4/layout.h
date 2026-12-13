@@ -67,10 +67,9 @@ enum {
       (LOOM_AIE4_SHIM_SENDERS + LOOM_AIE4_SHIM_RECEIVERS),
   LOOM_AIE4_CORE_STREAM_LIMIT =
       LOOM_AIE4_CORE_SENDERS + LOOM_AIE4_CORE_RECEIVERS,
-  // A worker joins at most one multicast. Sharing one sender with every
-  // other core in the column gives the largest number of extra receivers.
-  LOOM_AIE4_FIFO_LIMIT = LOOM_AIE4_TRANSFER_LIMIT +
-                         LOOM_AIE4_COLUMN_LIMIT * (LOOM_AIE4_COMPUTE_ROWS - 1),
+  LOOM_AIE4_CORE_LIMIT = LOOM_AIE4_COLUMN_LIMIT * LOOM_AIE4_COMPUTE_ROWS,
+  // Every core engine can be live when column SRAM serves some streams.
+  LOOM_AIE4_FIFO_LIMIT = LOOM_AIE4_CORE_LIMIT * LOOM_AIE4_CORE_STREAM_LIMIT,
 };
 
 loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
