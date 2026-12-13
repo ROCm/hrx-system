@@ -9,14 +9,15 @@
 
 #include "libamdf/cts/gpu/sdma/encoding/commands.h"
 #include "libamdf/cts/gpu/util/command_fixture.h"
+#include "libamdf/cts/gpu/util/event_fixture.h"
 #include "libamdf/cts/util/wait.h"
 
 namespace {
 
-class SdmaEventTest : public GpuCommandTest {
+class SdmaEventTest : public GpuEventTest<GpuCommandTest> {
  protected:
   SdmaEventTest()
-      : GpuCommandTest({
+      : GpuEventTest({
             .command_type = AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA,
             .roles = AMDF_QUEUE_ROLE_TRANSFER,
             .publication_modes = AMDF_QUEUE_PUBLICATION_MODE_USER,
@@ -24,43 +25,12 @@ class SdmaEventTest : public GpuCommandTest {
         }) {}
 
   void SetUp() override {
-    ASSERT_NO_FATAL_FAILURE(GpuCommandTest::SetUp());
+    ASSERT_NO_FATAL_FAILURE(GpuEventTest::SetUp());
     if (IsSkipped()) {
       return;
     }
-    if (!(features_ & AMDF_GPU_DEVICE_FEATURE_NATIVE_EVENTS)) {
-      GTEST_SKIP() << "device has no directly produced native event";
-    }
-    const amdf_gpu_event_create_info_t create = {
-        .type = AMDF_STRUCTURE_TYPE_GPU_EVENT_CREATE_INFO,
-        .structure_size = sizeof(create),
-    };
-    ASSERT_EQ(gpu_api_->event_create(device_, &create, &event_),
-              AMDF_STATUS_OK);
-    event_info_.type = AMDF_STRUCTURE_TYPE_GPU_EVENT_INFO;
-    event_info_.structure_size = sizeof(event_info_);
-    ASSERT_EQ(gpu_api_->event_query_info(event_, &event_info_), AMDF_STATUS_OK);
-    if (event_info_.format != AMDF_GPU_EVENT_FORMAT_KFD_SIGNAL ||
-        event_info_.format_version != 1 ||
-        (event_info_.publication_modes & AMDF_QUEUE_PUBLICATION_MODE_USER) ==
-            0) {
-      GTEST_SKIP() << "SDMA case has no recipe for this event producer format";
-    }
     ASSERT_LT(event_info_.interrupt_context, 1u << 28);
   }
-
-  void TearDown() override {
-    // Queue removal joins every notification tail before its mailbox is freed.
-    ASSERT_NO_FATAL_FAILURE(GpuCommandTest::TearDown());
-    if (event_) {
-      EXPECT_EQ(gpu_api_->event_destroy(event_), AMDF_STATUS_OK);
-    }
-  }
-
-  // Shared native wake used only as a hint to inspect payload completion.
-  amdf_gpu_event_t* event_ = nullptr;
-  // Immutable mailbox and interrupt operands, dominated by event_.
-  amdf_gpu_event_info_t event_info_ = {};
 };
 
 TEST_F(SdmaEventTest, CopyCompletionAndRingReuseWithEarlyHostHints) {
@@ -155,13 +125,8 @@ TEST_F(SdmaEventTest, CopyCompletionAndRingReuseWithEarlyHostHints) {
     // Only the GPU-authored completion word permits consuming or reusing data.
     ASSERT_EQ(gpu_api_->event_signal(event_), AMDF_STATUS_OK);
     ASSERT_NO_FATAL_FAILURE(queue->PublishStream(published_bytes));
-    const amdf::cts::WaitDeadline deadline;
-    do {
-      const uint64_t remaining_ns = deadline.remaining_ns();
-      ASSERT_NE(remaining_ns, 0u)
-          << "native event did not publish copy completion for round " << round;
-      ASSERT_EQ(gpu_api_->event_wait(event_, remaining_ns), AMDF_STATUS_OK);
-    } while (GpuLoadAcquire<uint32_t>(completion) != round);
+    ASSERT_TRUE(WaitForRecord(completion, round))
+        << "SDMA bytes " << queue->DescribeProgress();
     EXPECT_EQ(std::memcmp(output, input, kPayloadWords * sizeof(uint32_t)), 0)
         << "round " << round;
     // Completion precedes the notification tail. Retire that native use before
@@ -204,15 +169,9 @@ TEST_F(SdmaEventTest, IndependentQueuesShareOneNativeWake) {
       published_bytes[i] += commands.word_count() * sizeof(uint32_t);
       ASSERT_NO_FATAL_FAILURE(queue->PublishStream(published_bytes[i]));
     }
-    const amdf::cts::WaitDeadline deadline;
-    do {
-      const uint64_t remaining_ns = deadline.remaining_ns();
-      ASSERT_NE(remaining_ns, 0u)
-          << "shared event did not publish both queue completions for round "
-          << round;
-      ASSERT_EQ(gpu_api_->event_wait(event_, remaining_ns), AMDF_STATUS_OK);
-    } while (GpuLoadAcquire<uint32_t>(addresses[0]) != round ||
-             GpuLoadAcquire<uint32_t>(addresses[1]) != round);
+    ASSERT_TRUE(WaitForRecords(addresses, round))
+        << "SDMA bytes [0] " << queues[0]->DescribeProgress()
+        << "\nSDMA bytes [1] " << queues[1]->DescribeProgress();
     for (uint32_t i = 0; i < queues.size(); ++i) {
       ASSERT_EQ(
           api_->user_queue_wait_consumed(queues[i]->queue, published_bytes[i],

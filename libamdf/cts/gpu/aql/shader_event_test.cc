@@ -78,7 +78,7 @@ TEST_F(AqlShaderEventTest, PublishesAndWakesWithoutCompletionSignalEvents) {
     ASSERT_TRUE(aql::Publish(*queue, index++, packet));
 
     const auto observed = WaitForRecord(host_generation, generation);
-    EXPECT_TRUE(observed);
+    EXPECT_TRUE(observed) << "AQL packets " << queue->DescribeProgress();
     if (observed) {
       expected[1] = {generation ^ protocol::kPayloadMask, generation};
       EXPECT_EQ(

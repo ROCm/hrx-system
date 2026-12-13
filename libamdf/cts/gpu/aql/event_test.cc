@@ -9,11 +9,38 @@
 #include <string>
 
 #include "libamdf/cts/gpu/aql/dispatch_fixture.h"
+#include "libamdf/cts/gpu/aql/queue/queue_fixture.h"
 #include "libamdf/cts/gpu/kernels/transform.h"
 #include "libamdf/cts/gpu/kernels/transform_kernels.h"
 #include "libamdf/cts/gpu/util/event_fixture.h"
 
 namespace {
+
+using AqlBarrierEventTest = GpuEventTest<AqlQueueTest>;
+
+TEST_F(AqlBarrierEventTest, BarrierWithoutDependenciesWakesHost) {
+  GpuMemory* completion = nullptr;
+  ASSERT_NO_FATAL_FAILURE(CreateMemory(
+      AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE, 4096, &completion));
+  auto& signal = *static_cast<aql::Signal*>(completion->host.pointer);
+  signal = aql::UserSignal(1);
+  signal.event.mailbox_address = event_info_.mailbox_address;
+  signal.event.id = event_info_.interrupt_context;
+  GpuUserQueue* queue = nullptr;
+  ASSERT_NO_FATAL_FAILURE(CreateQueue(&queue));
+
+  // Isolate one firmware notification from code loading, kernel execution,
+  // dependency waits, and any other producer that could wake the host.
+  const auto barrier =
+      aql::Barrier(aql::BarrierType::kAnd, aql::HeaderBarrier::kDisabled,
+                   completion->device_address);
+  GpuStoreRelease(queue->host.write_index_address, UINT64_C(1));
+  ASSERT_TRUE(aql::Publish(*queue, 0, barrier));
+  ASSERT_TRUE(
+      WaitForRecord<int64_t>(reinterpret_cast<uintptr_t>(&signal.value), 0))
+      << "AQL packets " << queue->DescribeProgress();
+  ASSERT_NO_FATAL_FAILURE(queue->WaitConsumed(api_, 1));
+}
 
 enum class CompletionPacket { kDispatch, kBarrierAnd, kBarrierOr };
 
@@ -133,8 +160,13 @@ TEST_P(AqlCompletionEventTest, DependentDispatchesRetireBeforeSignalReuse) {
 
     // Enter the native event wait before checking completion: host polling
     // cannot mask a missing firmware wake. Coalesced producer hints are safe.
-    ASSERT_TRUE(
-        WaitForRecord(reinterpret_cast<uintptr_t>(&signals[1].value), 0));
+    ASSERT_TRUE(WaitForRecord<int64_t>(
+        reinterpret_cast<uintptr_t>(&signals[1].value), 0))
+        << "consumer AQL packets " << queues[1]->DescribeProgress()
+        << "\nproducer AQL packets " << queues[0]->DescribeProgress()
+        << " signal="
+        << GpuLoadAcquire<int64_t>(
+               reinterpret_cast<uintptr_t>(&signals[0].value));
     EXPECT_EQ(
         std::memcmp(words + 2 * kWordCount, expected.data(), sizeof(expected)),
         0);

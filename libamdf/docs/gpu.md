@@ -61,6 +61,15 @@ context storage on admitted CDNA and RDNA endpoints. A compiler still uses
 endpoint architecture information to produce compatible kernel code; queue
 selection does not make that code portable between architectures.
 
+libamdf requests `COHERENT | UNCACHED` for KFD AQL, PM4, and SDMA primary
+rings in system and device memory. The engine must fetch fresh packet bytes
+when the producer reuses a slot. An acquire encoded in the packet takes
+effect only after that fetch. On gfx950 and GFX12, even coherent system
+memory can be GPU-cached. GPU cache policy is independent of CPU cacheability
+and the publication ordering required by the selected placement. See
+[ROCr's AQL allocation](../../docs/reference/amd/gpu/aql/publication.md#ring-placement-and-x86-stores)
+and the [KFD queue tests](https://github.com/ROCm/rocm-systems/blob/d5e3206bfb708cbb882b6243d82d408b2e6608f4/projects/rocr-runtime/libhsakmt/tests/kfdtest/src/BaseQueue.cpp#L54-L66).
+
 ### DXG scheduler admission
 
 The Windows and Linux DXG interfaces publish D3DKMT node ordinals and assign a
@@ -652,6 +661,17 @@ those facts and encodes its own command or shader notification. The
 [native notification reference](../../docs/reference/amd/gpu/notifications.md)
 describes the hardware mechanisms. A mailbox write alone does not wake the
 host, and another device cannot assume access to the returned address.
+
+For mailbox-based interrupts, KFD checks the slot in system memory. If it
+still looks unsignaled, a completed operation can leave the host asleep.
+libamdf requests `COHERENT | UNCACHED` for the writable GTT signal page, as
+[ROCr does for its dGPU event page](https://github.com/ROCm/rocm-systems/blob/d5e3206bfb708cbb882b6243d82d408b2e6608f4/projects/rocr-runtime/libhsakmt/src/events.c#L97-L111).
+`COHERENT` alone allows GPU caching on
+[gfx950 and some integrated CDNA configurations](https://github.com/torvalds/linux/blob/e1a93c1918306748a44cba93fdb3acc0cbfc2c68/drivers/gpu/drm/amd/amdgpu/gmc_v9_0.c#L1102-L1141)
+and [GFX12](../../docs/reference/amd/gpu/pm4/atomics.md#gfx12-cache-policy-and-explicit-scope).
+The first device to create an event allocates the backing for the entire KFD
+context. Later devices map the same backing, so the cache policy must cover
+all of them regardless of which GPU creates the first event.
 
 Application completion values remain separate from the event. A producer
 publishes its completion record with the required release ordering before

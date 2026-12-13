@@ -320,8 +320,7 @@ TEST_P(KfdAqlPlacementTest, ResolvesPlacementBeforeAllocationAndPublication) {
   const auto ring_flags = native_state_.buffers[0].create_info.native_flags;
   EXPECT_EQ((ring_flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM) != 0, local_backing);
   EXPECT_EQ((ring_flags & KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC) != 0, local_backing);
-  EXPECT_EQ((ring_flags & KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED) != 0,
-            local_backing);
+  EXPECT_NE(ring_flags & KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED, 0u);
   EXPECT_EQ((ring_flags & KFD_IOC_ALLOC_MEM_FLAGS_GTT) != 0, !local_backing);
   EXPECT_NE(ring_flags & KFD_IOC_ALLOC_MEM_FLAGS_COHERENT, 0u);
   EXPECT_NE(native_state_.buffers[1].create_info.native_flags &
