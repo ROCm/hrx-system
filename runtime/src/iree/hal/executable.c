@@ -217,3 +217,38 @@ IREE_API_EXPORT iree_status_t iree_hal_executable_global_buffer(
   }
   return status;
 }
+
+IREE_API_EXPORT iree_status_t
+iree_hal_executable_query_indirect_arguments_layout(
+    iree_hal_executable_t* executable, iree_hal_executable_function_t function,
+    iree_hal_executable_indirect_arguments_layout_t* out_layout) {
+  IREE_ASSERT_ARGUMENT(executable);
+  IREE_ASSERT_ARGUMENT(out_layout);
+  if (!_VTABLE_DISPATCH(executable, query_indirect_arguments_layout)) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "executable does not support indirect argument layout queries");
+  }
+  iree_hal_executable_indirect_arguments_layout_t layout = {0};
+  iree_status_t status =
+      _VTABLE_DISPATCH(executable, query_indirect_arguments_layout)(
+          executable, function, &layout);
+  if (iree_status_is_ok(status)) {
+    *out_layout = layout;
+  }
+  return status;
+}
+
+IREE_API_EXPORT iree_status_t iree_hal_executable_pack_indirect_arguments(
+    iree_hal_executable_t* executable, iree_hal_executable_function_t function,
+    iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
+    iree_hal_dispatch_flags_t flags, iree_byte_span_t out_buffer) {
+  IREE_ASSERT_ARGUMENT(executable);
+  if (!_VTABLE_DISPATCH(executable, pack_indirect_arguments)) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "executable does not support indirect argument packing");
+  }
+  return _VTABLE_DISPATCH(executable, pack_indirect_arguments)(
+      executable, function, config, constants, flags, out_buffer);
+}
