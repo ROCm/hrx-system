@@ -111,6 +111,7 @@ func.def @copy_short_row(%input: buffer, %output: buffer) {
 
 // ----
 CHECK-COUNT-1: COMPILE-REPORT: target_legalization[*] function=copy_short_row source_op=vector.load * scalarized=true *
+CHECK-COUNT-1: COMPILE-REPORT: target_legalization[*] function=copy_short_row source_op=vector.store * scalarized=true *
 
 // ====
 
@@ -150,3 +151,44 @@ func.def @load_packed_fields(%record: buffer) -> (vector<17xi32>, vector<9xi64>)
 // ----
 CHECK-COUNT-68: * = lda.u8.post.volatile<volatile> *
 CHECK-COUNT-36: * = lda.u16.post.volatile<volatile> *
+
+// ====
+
+// RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final},source-to-low
+
+// A caller's four complete packets stay in their vector carriers when
+// only natural alignment can be assumed at the destination.
+func.def @store_packets(%bytes: vector<64xi8>, %halves: vector<32xi16>, %words: vector<16xi32>, %pairs: vector<8xi64>, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %byte_rows = buffer.view %output[%origin] : buffer -> view<4x64xi8>
+  %half_rows = buffer.view %output[%origin] : buffer -> view<4x32xi16>
+  %word_rows = buffer.view %output[%origin] : buffer -> view<4x16xi32>
+  %pair_rows = buffer.view %output[%origin] : buffer -> view<4x8xi64>
+  vector.store %bytes, %byte_rows[0, 0] : vector<64xi8>, view<4x64xi8>
+  vector.store %halves, %half_rows[1, 0] : vector<32xi16>, view<4x32xi16>
+  vector.store %words, %word_rows[2, 0] : vector<16xi32>, view<4x16xi32>
+  vector.store %pairs, %pair_rows[3, 0] : vector<8xi64>, view<4x8xi64>
+  func.return
+}
+
+// ----
+CHECK-COUNT-4: COMPILE-REPORT: source_low[*] function=store_packets source_op=vector.store selection=plan plan_key=memory.store.underaligned.scalar-packets *
+
+// ====
+
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+
+// Word alignment does not merge individually observable array fields.
+func.def @volatile_bytes(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.alignment %input, %output {minimum_alignment = 4} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %in = buffer.view %source[%origin] : buffer -> view<20xi8>
+  %out = buffer.view %destination[%origin] : buffer -> view<20xi8>
+  %bytes = vector.load<volatile> %in[0] : view<20xi8> -> vector<20xi8>
+  vector.store<volatile> %bytes, %out[0] : vector<20xi8>, view<20xi8>
+  func.return
+}
+
+// ----
+CHECK-COUNT-20: * = lda.u8.post.volatile<volatile> *
+CHECK-COUNT-20: * = st.i8.post.volatile<volatile> *

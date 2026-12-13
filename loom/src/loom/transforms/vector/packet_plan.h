@@ -226,9 +226,9 @@ iree_status_t loom_vector_packet_memory_chunk_lane_count_select(
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
     uint32_t maximum_lane_count, uint32_t* out_lane_count);
 
-// Returns load packet widths over |policy->native_lane_counts|. The regular
-// packets and tail must be exact transfers unless the target can assemble
-// every lane in a vector carrier from narrower transfers.
+// Returns load packet widths over |policy->native_lane_counts|. Full packets
+// need a transfer at that width or a legal singleton transfer. A partial
+// packet needs a carrier for the exact reads selected by the load plan.
 iree_status_t loom_vector_packet_load_candidate_bits(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,

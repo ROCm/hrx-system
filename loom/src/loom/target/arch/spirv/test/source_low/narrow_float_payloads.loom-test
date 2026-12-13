@@ -249,26 +249,26 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %120 = OpLoad.storage_buffer.u16 %119
   %121 = OpUConvert.storage_buffer.u16.u32 %120
   %122 = OpBitcast.u32.i32 %121
-  %123 = OpConstant.i32 32768
-  %124 = OpCompositeConstruct.v4i32 %123, %123, %123, %123
-  %126 = OpCompositeConstruct.v3i32 %123, %123, %123
-  %130, %131 = low.scf.for signed [%begin to %iterations step %step] iter_args(%124: reg<spirv.id : vector<4xi32>>, %126: reg<spirv.id : vector<3xi32>>) -> (reg<spirv.id : vector<4xi32>>, reg<spirv.id : vector<3xi32>>) do(%iteration: reg<spirv.id : index>, %128: reg<spirv.id : vector<4xi32>>, %129: reg<spirv.id : vector<3xi32>>) {
+  %123 = OpCompositeConstruct.v2i32 %122, %122
+  %124 = OpVectorShuffle.v2i32.v3i32 %117, %123, 0, 1, 2
+  %125 = OpConstant.i32 32768
+  %126 = OpCompositeConstruct.v4i32 %125, %125, %125, %125
+  %128 = OpCompositeConstruct.v3i32 %125, %125, %125
+  %132, %133 = low.scf.for signed [%begin to %iterations step %step] iter_args(%126: reg<spirv.id : vector<4xi32>>, %128: reg<spirv.id : vector<3xi32>>) -> (reg<spirv.id : vector<4xi32>>, reg<spirv.id : vector<3xi32>>) do(%iteration: reg<spirv.id : index>, %130: reg<spirv.id : vector<4xi32>>, %131: reg<spirv.id : vector<3xi32>>) {
     %chosen = OpIEqual %iteration, %selected
-    %133 = OpCompositeConstruct.v4bool %chosen, %chosen, %chosen, %chosen
-    %134 = OpSelect.v4i32 %133, %106, %128
-    %135 = OpCompositeConstruct.v2i32 %122, %122
-    %136 = OpVectorShuffle.v2i32.v3i32 %117, %135, 0, 1, 2
+    %135 = OpCompositeConstruct.v4bool %chosen, %chosen, %chosen, %chosen
+    %136 = OpSelect.v4i32 %135, %106, %130
     %137 = OpCompositeConstruct.v3bool %chosen, %chosen, %chosen
-    %138 = OpSelect.v3i32 %137, %136, %129
-    low.scf.yield %134, %138 : reg<spirv.id : vector<4xi32>>, reg<spirv.id : vector<3xi32>>
+    %138 = OpSelect.v3i32 %137, %124, %131
+    low.scf.yield %136, %138 : reg<spirv.id : vector<4xi32>>, reg<spirv.id : vector<3xi32>>
   }
-  %139 = OpCompositeExtract.v4i32.i32 %130, 0
-  %140 = OpCompositeExtract.v4i32.i32 %130, 1
-  %141 = OpCompositeExtract.v4i32.i32 %130, 2
-  %142 = OpCompositeExtract.v4i32.i32 %130, 3
-  %143 = OpCompositeExtract.v3i32.i32 %131, 0
-  %144 = OpCompositeExtract.v3i32.i32 %131, 1
-  %145 = OpCompositeExtract.v3i32.i32 %131, 2
+  %139 = OpCompositeExtract.v4i32.i32 %132, 0
+  %140 = OpCompositeExtract.v4i32.i32 %132, 1
+  %141 = OpCompositeExtract.v4i32.i32 %132, 2
+  %142 = OpCompositeExtract.v4i32.i32 %132, 3
+  %143 = OpCompositeExtract.v3i32.i32 %133, 0
+  %144 = OpCompositeExtract.v3i32.i32 %133, 1
+  %145 = OpCompositeExtract.v3i32.i32 %133, 2
   %146 = OpUConvert.storage_buffer.i32.u16 %139
   %148 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %86
   OpStore.storage_buffer.u16 %148, %146
@@ -346,26 +346,26 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %106 = OpConstant.offset64 12
   %107 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %106
   %108 = OpLoad.storage_buffer.bf16 %107
-  %109 = OpConstant.bf16 32768
-  %110 = OpCompositeConstruct.v4bf16 %109, %109, %109, %109
-  %112 = OpCompositeConstruct.v3bf16 %109, %109, %109
-  %116, %117 = low.scf.for signed [%begin to %iterations step %step] iter_args(%110: reg<spirv.id : vector<4xbf16>>, %112: reg<spirv.id : vector<3xbf16>>) -> (reg<spirv.id : vector<4xbf16>>, reg<spirv.id : vector<3xbf16>>) do(%iteration: reg<spirv.id : index>, %114: reg<spirv.id : vector<4xbf16>>, %115: reg<spirv.id : vector<3xbf16>>) {
+  %109 = OpCompositeConstruct.v2bf16 %108, %108
+  %110 = OpVectorShuffle.v2bf16.v3bf16 %105, %109, 0, 1, 2
+  %111 = OpConstant.bf16 32768
+  %112 = OpCompositeConstruct.v4bf16 %111, %111, %111, %111
+  %114 = OpCompositeConstruct.v3bf16 %111, %111, %111
+  %118, %119 = low.scf.for signed [%begin to %iterations step %step] iter_args(%112: reg<spirv.id : vector<4xbf16>>, %114: reg<spirv.id : vector<3xbf16>>) -> (reg<spirv.id : vector<4xbf16>>, reg<spirv.id : vector<3xbf16>>) do(%iteration: reg<spirv.id : index>, %116: reg<spirv.id : vector<4xbf16>>, %117: reg<spirv.id : vector<3xbf16>>) {
     %chosen = OpIEqual %iteration, %selected
-    %119 = OpCompositeConstruct.v4bool %chosen, %chosen, %chosen, %chosen
-    %120 = OpSelect.v4bf16 %119, %98, %114
-    %121 = OpCompositeConstruct.v2bf16 %108, %108
-    %122 = OpVectorShuffle.v2bf16.v3bf16 %105, %121, 0, 1, 2
+    %121 = OpCompositeConstruct.v4bool %chosen, %chosen, %chosen, %chosen
+    %122 = OpSelect.v4bf16 %121, %98, %116
     %123 = OpCompositeConstruct.v3bool %chosen, %chosen, %chosen
-    %124 = OpSelect.v3bf16 %123, %122, %115
-    low.scf.yield %120, %124 : reg<spirv.id : vector<4xbf16>>, reg<spirv.id : vector<3xbf16>>
+    %124 = OpSelect.v3bf16 %123, %110, %117
+    low.scf.yield %122, %124 : reg<spirv.id : vector<4xbf16>>, reg<spirv.id : vector<3xbf16>>
   }
-  %125 = OpCompositeExtract.v4bf16.bf16 %116, 0
-  %126 = OpCompositeExtract.v4bf16.bf16 %116, 1
-  %127 = OpCompositeExtract.v4bf16.bf16 %116, 2
-  %128 = OpCompositeExtract.v4bf16.bf16 %116, 3
-  %129 = OpCompositeExtract.v3bf16.bf16 %117, 0
-  %130 = OpCompositeExtract.v3bf16.bf16 %117, 1
-  %131 = OpCompositeExtract.v3bf16.bf16 %117, 2
+  %125 = OpCompositeExtract.v4bf16.bf16 %118, 0
+  %126 = OpCompositeExtract.v4bf16.bf16 %118, 1
+  %127 = OpCompositeExtract.v4bf16.bf16 %118, 2
+  %128 = OpCompositeExtract.v4bf16.bf16 %118, 3
+  %129 = OpCompositeExtract.v3bf16.bf16 %119, 0
+  %130 = OpCompositeExtract.v3bf16.bf16 %119, 1
+  %131 = OpCompositeExtract.v3bf16.bf16 %119, 2
   %133 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %86
   OpStore.storage_buffer.bf16 %133, %125
   %135 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %89

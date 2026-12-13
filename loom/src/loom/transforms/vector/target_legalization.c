@@ -2087,6 +2087,12 @@ static const loom_target_legalizer_rule_t kVectorLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_CMPI,
+        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_I1,
+        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+        .legalize = loom_vector_legalize_predicate_comparison,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_CMPI,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
         .legalize = loom_vector_legalize_descriptor,
     },

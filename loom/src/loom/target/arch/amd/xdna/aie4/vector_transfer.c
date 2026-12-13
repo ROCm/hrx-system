@@ -225,34 +225,26 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
   const loom_low_source_memory_access_plan_t* access = plan.target_data;
   const uint32_t byte_count =
       access->element_byte_count * access->vector_lane_count;
-  // Choose the largest scalar transfer that divides both the alignment and
-  // the extent. It can join several narrow lanes or split a packed field.
-  const uint32_t word_shift = iree_math_count_trailing_zeros_u32(
-      access->minimum_alignment | byte_count | 8u);
-  const uint32_t word_bytes = 1u << word_shift;
+  // Join adjacent lanes up to the alignment of the address. Volatile
+  // accesses may split a lane for alignment but never join distinct lanes.
+  const bool is_volatile =
+      iree_any_bit_set(plan.access_flags, LOOM_MEMORY_ACCESS_FLAG_VOLATILE);
+  uint32_t word_shift = iree_math_count_trailing_zeros_u32(
+      8u | access->minimum_alignment |
+      (is_volatile ? access->element_byte_count : 0u));
   const bool load = loom_vector_load_isa(op);
-  const loom_aie4_transfer_ops_t* words = &kWordOps[word_shift];
   loom_builder_t* builder = loom_low_lower_context_builder(context);
   const loom_low_descriptor_set_t* set =
       loom_low_lower_context_descriptor_set(context);
-  const loom_low_descriptor_t* memory =
-      &set->descriptors[load ? words->load : words->store];
   const loom_tied_result_t tie = {.result_index = load ? 1 : 0,
                                   .operand_index = load ? 0 : 1};
   const loom_low_lower_memory_origin_t* origin =
       loom_low_lower_source_memory_origin(context);
-  const loom_type_t word_type = loom_low_register_type(
-      AIE4_CORE_DESCRIPTOR_SET_ID, AIE4_CORE_REG_CLASS_ID_AIE4_R,
-      word_bytes == 8 ? 2 : 1);
   const loom_type_t pointer_type = loom_low_register_type(
       AIE4_CORE_DESCRIPTOR_SET_ID, AIE4_CORE_REG_CLASS_ID_AIE4_P, 1);
   const loom_type_t x_type = loom_low_register_type(
       AIE4_CORE_DESCRIPTOR_SET_ID, AIE4_CORE_REG_CLASS_ID_AIE4_X, 1);
-  const loom_type_t load_types[] = {word_type, pointer_type};
-  const loom_type_t* result_types = load ? load_types : &pointer_type;
-  const loom_low_lower_resolved_descriptor_t extract = {
-      .descriptor = &set->descriptors[words->extract]};
-  loom_named_attr_t step = {.value = loom_attr_i64(word_bytes)};
+  loom_named_attr_t step = {0};
   loom_named_attr_t lane = {0};
   IREE_RETURN_IF_ERROR(
       loom_builder_intern_string(builder, IREE_SV("imm"), &step.name_id));
@@ -284,9 +276,25 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
         packed = loom_low_slice_result(slice);
       }
     }
-    for (uint32_t offset = 0; offset < packet_bytes; offset += word_bytes) {
+    for (uint32_t offset = 0; offset < packet_bytes;) {
+      // Only the final packet can end between aligned words. Smaller
+      // transfers remain aligned and stop exactly at the last valid byte.
+      while ((1u << word_shift) > packet_bytes - offset) {
+        --word_shift;
+      }
+      const uint32_t word_bytes = 1u << word_shift;
+      const loom_aie4_transfer_ops_t* words = &kWordOps[word_shift];
+      const loom_low_descriptor_t* memory =
+          &set->descriptors[load ? words->load : words->store];
+      const loom_type_t word_type = loom_low_register_type(
+          AIE4_CORE_DESCRIPTOR_SET_ID, AIE4_CORE_REG_CLASS_ID_AIE4_R,
+          word_bytes == 8 ? 2 : 1);
+      const loom_type_t load_types[] = {word_type, pointer_type};
+      step.value = loom_attr_i64(word_bytes);
       loom_value_id_t word = LOOM_VALUE_ID_INVALID;
       if (!load) {
+        const loom_low_lower_resolved_descriptor_t extract = {
+            .descriptor = &set->descriptors[words->extract]};
         lane.value = loom_attr_i64(offset / word_bytes);
         loom_op_t* selected;
         IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
@@ -300,8 +308,9 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
           builder, set, memory,
           plan.access_flags & LOOM_MEMORY_ACCESS_FLAG_VOLATILE,
           load ? &cursor : store_operands, load ? 1 : 2,
-          loom_make_named_attr_slice(&step, 1), result_types, load ? 2 : 1,
-          &tie, 1, op->location, &transfer));
+          loom_make_named_attr_slice(&step, 1),
+          load ? load_types : &pointer_type, load ? 2 : 1, &tie, 1,
+          op->location, &transfer));
       const loom_value_slice_t updated = loom_low_op_results(transfer);
       cursor = updated.values[tie.result_index];
       const loom_low_lower_memory_packet_geometry_t geometry = {
@@ -319,8 +328,10 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
             context, op->location, offset ? words->push : words->splat,
             push_args, offset ? 2 : 1, x_type, &packed));
       }
+      offset += word_bytes;
     }
-    if (load && packet_bytes < LOOM_AIE4_X_BYTES && packet_bytes > word_bytes) {
+    if (load && packet_bytes < LOOM_AIE4_X_BYTES &&
+        packet_bytes > (1u << word_shift)) {
       // Push places the last word at the high end. Rotate the occupied
       // suffix down to lane zero for the vector's normal register layout.
       loom_value_id_t shift;

@@ -20,7 +20,7 @@ extern "C" {
 // dispatches on this semantic family without rediscovering source identity.
 typedef enum loom_aie2p_plan_kind_e {
   LOOM_AIE2P_PLAN_FIFO_STATE_IMPORT = 0,
-  LOOM_AIE2P_PLAN_VECTOR_LOAD_SCALAR_PACKETS = 1,
+  LOOM_AIE2P_PLAN_VECTOR_TRANSFER_SCALAR_PACKETS = 1,
   LOOM_AIE2P_PLAN_VECTOR_CONSTRUCT_PUSH = 2,
   LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8 = 3,
   LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE = 4,
@@ -30,6 +30,12 @@ typedef enum loom_aie2p_plan_kind_e {
   LOOM_AIE2P_PLAN_RODATA_ADDRESS = 8,
   LOOM_AIE2P_PLAN_COUNT_ = 9,
 } loom_aie2p_plan_kind_t;
+
+// Number of native EX registers holding a packed block-float payload.
+// Plain vectors and schemas stored in ordinary registers return zero.
+uint16_t loom_aie2p_bfp_register_count(
+    const loom_value_fact_table_t* fact_table, loom_value_id_t value,
+    loom_type_t type);
 
 // Returns the AIE2P compute-tile core lowering policy.
 //

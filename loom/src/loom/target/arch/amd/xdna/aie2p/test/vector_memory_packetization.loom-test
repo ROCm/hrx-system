@@ -1,7 +1,7 @@
 // RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize
 
-// An unaligned wide store must retain the GELU result as one SSA snapshot when
-// no native packet width satisfies the memory contract.
+// The store consumes the whole GELU packet even when the output requires
+// scalar SRAM transfers.
 func.def @unaligned_gelu(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %input_view = buffer.view %input[%origin] : buffer -> view<16xf32>
@@ -19,38 +19,7 @@ func.def @unaligned_gelu(%input: buffer, %output: buffer) {
   %output_view = buffer.view %output[%origin] : buffer -> view<16xf32>
   %value = vector.load %input_view[0] : view<16xf32> -> vector<16xf32>
   %activated = vector.geluf<tanh, afn> %value : vector<16xf32>
-  %7 = vector.extract %activated[0] : vector<16xf32> -> f32
-  %8 = vector.extract %activated[1] : vector<16xf32> -> f32
-  %9 = vector.extract %activated[2] : vector<16xf32> -> f32
-  %10 = vector.extract %activated[3] : vector<16xf32> -> f32
-  %11 = vector.extract %activated[4] : vector<16xf32> -> f32
-  %12 = vector.extract %activated[5] : vector<16xf32> -> f32
-  %13 = vector.extract %activated[6] : vector<16xf32> -> f32
-  %14 = vector.extract %activated[7] : vector<16xf32> -> f32
-  %15 = vector.extract %activated[8] : vector<16xf32> -> f32
-  %16 = vector.extract %activated[9] : vector<16xf32> -> f32
-  %17 = vector.extract %activated[10] : vector<16xf32> -> f32
-  %18 = vector.extract %activated[11] : vector<16xf32> -> f32
-  %19 = vector.extract %activated[12] : vector<16xf32> -> f32
-  %20 = vector.extract %activated[13] : vector<16xf32> -> f32
-  %21 = vector.extract %activated[14] : vector<16xf32> -> f32
-  %22 = vector.extract %activated[15] : vector<16xf32> -> f32
-  view.store %7, %output_view[0] : f32, view<16xf32>
-  view.store %8, %output_view[1] : f32, view<16xf32>
-  view.store %9, %output_view[2] : f32, view<16xf32>
-  view.store %10, %output_view[3] : f32, view<16xf32>
-  view.store %11, %output_view[4] : f32, view<16xf32>
-  view.store %12, %output_view[5] : f32, view<16xf32>
-  view.store %13, %output_view[6] : f32, view<16xf32>
-  view.store %14, %output_view[7] : f32, view<16xf32>
-  view.store %15, %output_view[8] : f32, view<16xf32>
-  view.store %16, %output_view[9] : f32, view<16xf32>
-  view.store %17, %output_view[10] : f32, view<16xf32>
-  view.store %18, %output_view[11] : f32, view<16xf32>
-  view.store %19, %output_view[12] : f32, view<16xf32>
-  view.store %20, %output_view[13] : f32, view<16xf32>
-  view.store %21, %output_view[14] : f32, view<16xf32>
-  view.store %22, %output_view[15] : f32, view<16xf32>
+  vector.store %activated, %output_view[0] : vector<16xf32>, view<16xf32>
   func.return
 }
 

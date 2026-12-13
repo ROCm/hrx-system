@@ -19,6 +19,7 @@ from loom.target.contracts import (
     EmitRegisterSlice,
     Guard,
     Scalar,
+    ValueProject,
     ValueRef,
     Vector,
 )
@@ -160,6 +161,39 @@ def _result_rule(source, width, first, last, op, emit):
     )
 
 
+def _predicate_splats(descriptor):
+    # Negating a zero/one bit fills a word with that bit. Repeat the word
+    # only when the predicate spans a register pair or an X register.
+    word, zero = map(ValueRef.temporary, ("word", "zero"))
+    move = descriptor("mov.r")
+    subtract = descriptor("sub.r")
+    for first, last, place in (
+        (1, 32, EmitRegisterCopy(word, _RESULT)),
+        (33, 64, EmitRegisterConcat(sources=(word, word), result=_RESULT)),
+        (65, 128, register_op(descriptor("vbroadcast.32.x"), _RESULT, word)),
+    ):
+        shape = Guard.value_type(
+            "result",
+            Vector("i1", minimum_static_elements=first, maximum_static_elements=last),
+        )
+        yield DescriptorRule(
+            source_op=vector.vector_splati,
+            descriptor=move,
+            guards=(shape, Guard.value_exact_i64("result")),
+            emit=(constant(move, word, ValueProject.exact_i64_negate("result")), place),
+        )
+        yield DescriptorRule(
+            source_op=vector.vector_splat,
+            descriptor=subtract,
+            guards=(shape,),
+            emit=(
+                constant(move, zero, 0),
+                register_op(subtract, word, zero, ValueRef.operand("scalar")),
+                place,
+            ),
+        )
+
+
 def _bitwise(descriptor, name, source):
     # Data logic treats each bit independently, including both halves of
     # each i64 lane. A Y instruction covers two adjacent X registers.
@@ -287,6 +321,7 @@ def _arithmetic(descriptor, width):
 
 
 def logic_rules(descriptor):
+    yield from _predicate_splats(descriptor)
     for name, op in (
         ("and", vector.vector_andi),
         ("or", vector.vector_ori),

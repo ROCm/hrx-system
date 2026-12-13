@@ -65,6 +65,30 @@ uint8_t loom_scalar_cmpi_range_predicate(loom_scalar_type_t type,
   return predicate;
 }
 
+uint8_t loom_scalar_cmpi_normalize_boolean(uint8_t predicate,
+                                           loom_value_id_t* lhs,
+                                           loom_value_id_t* rhs) {
+  if (predicate == LOOM_SCALAR_CMPI_PREDICATE_EQ ||
+      predicate == LOOM_SCALAR_CMPI_PREDICATE_NE) {
+    return predicate;
+  }
+  predicate = loom_scalar_cmpi_range_predicate(LOOM_SCALAR_TYPE_I1, predicate);
+  if (predicate == LOOM_SCALAR_CMPI_PREDICATE_SGT ||
+      predicate == LOOM_SCALAR_CMPI_PREDICATE_SGE ||
+      predicate == LOOM_SCALAR_CMPI_PREDICATE_UGT ||
+      predicate == LOOM_SCALAR_CMPI_PREDICATE_UGE) {
+    const loom_value_id_t swap = *lhs;
+    *lhs = *rhs;
+    *rhs = swap;
+  }
+  const bool strict = predicate == LOOM_SCALAR_CMPI_PREDICATE_SLT ||
+                      predicate == LOOM_SCALAR_CMPI_PREDICATE_SGT ||
+                      predicate == LOOM_SCALAR_CMPI_PREDICATE_ULT ||
+                      predicate == LOOM_SCALAR_CMPI_PREDICATE_UGT;
+  return strict ? LOOM_SCALAR_CMPI_PREDICATE_ULT
+                : LOOM_SCALAR_CMPI_PREDICATE_ULE;
+}
+
 static bool loom_scalar_cmpi_facts_are_non_overlapping(
     const loom_value_facts_t* lhs_facts, const loom_value_facts_t* rhs_facts) {
   return lhs_facts->range_hi < rhs_facts->range_lo ||

@@ -1,5 +1,27 @@
 // RUN: emit source-low target=amd.xdna.aie2p:core output=low
 
+// Both words of an aligned field need an unscaled displacement when
+// the caller supplies the rest of the alignment.
+func.def @read_interior_pair(%input: buffer) -> (i64) {
+  %bias = index.constant 2 : offset
+  %field = buffer.view %input[%bias] : buffer -> view<1xi64>
+  %value = view.load %field[0] : view<1xi64> -> i64
+  func.return %value : i64
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @read_interior_pair() -> (reg<aie2p.er x2>) asm {
+  %input = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %7 = mov.static-address-index 2
+  %8 = lda.i32.index %input, %7
+  %9 = mov.static-address-index 6
+  %10 = lda.i32.index %input, %9
+  %value = concat(%8, %10) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
+  return %value
+}
+
+// ====
+
 func.def @exchange_biased_word(%buffer: buffer, %position: index, %replacement: i32) -> (i32) {
   %signed_position = index.assume %position [range(%position, -4, 4)] : index
   %center = index.constant 4 : index

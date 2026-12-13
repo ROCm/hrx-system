@@ -139,6 +139,39 @@ check.scenario @choose_opposite_sign_values {
   check.return
 }
 
+// The lower sample decides which sign mask to use. At a 64-byte packet
+// width, the last 58 samples span several transfers. Keep both masks and
+// their data aligned through that packet and preserve the final two bytes.
+func.def @select_row_by_lower_sign(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<252xi8>
+  %b = buffer.view %right[%origin] : buffer -> view<252xi8>
+  %result = buffer.view %dest[%origin] : buffer -> view<252xi8>
+  %x = vector.load %a[0] : view<252xi8> -> vector<250xi8>
+  %y = vector.load %b[0] : view<252xi8> -> vector<250xi8>
+  %sign_boundary = vector.splati 0 : vector<250xi8>
+  %x_negative = vector.cmpi slt, %x, %sign_boundary : vector<250xi8> -> vector<250xi1>
+  %y_negative = vector.cmpi slt, %y, %sign_boundary : vector<250xi8> -> vector<250xi1>
+  %x_lower = vector.cmpi slt, %x, %y : vector<250xi8> -> vector<250xi1>
+  %lower_negative = vector.select %x_lower, %x_negative, %y_negative : vector<250xi1>
+  %chosen = vector.select %lower_negative, %x, %y : vector<250xi8>
+  vector.store %chosen, %result[0] : vector<250xi8>, view<252xi8>
+  func.return
+}
+
+check.scenario @select_row_by_lower_sign_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-102) step(12) period(19) : tensor<252xi8>
+    %rhs = check.generate.iota offset(113) step(-18) period(13) : tensor<252xi8>
+    %out = check.generate.fill value(127) : tensor<252xi8>
+    check.compare<@select_row_by_lower_sign>(%lhs, %rhs, %out) : (tensor<252xi8>, tensor<252xi8>, tensor<252xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<252xi8>
+    }
+  }
+  check.return
+}
+
 // The middle 128 bytes begin on a word boundary in every buffer.
 // Add the following byte too, and leave both guards intact.
 func.def @offset_byte_sum(%lhs: buffer, %rhs: buffer, %out: buffer) {
@@ -166,6 +199,31 @@ check.scenario @offset_byte_sum_values {
   check.return
 }
 
+// Move a clipped row forward by one word. Both reads are snapshots. A
+// packet written too early would replace the start of the next packet.
+func.def @shift_clipped_row(%data: buffer, %limits: buffer) {
+  %row, %bounds = buffer.assume.noalias %data, %limits : buffer, buffer
+  %origin = index.constant 0 : offset
+  %pixels = buffer.view %row[%origin] : buffer -> view<144xi8>
+  %ceilings = buffer.view %bounds[%origin] : buffer -> view<144xi8>
+  %samples = vector.load %pixels[4] : view<144xi8> -> vector<135xi8>
+  %maximum = vector.load %ceilings[4] : view<144xi8> -> vector<135xi8>
+  %clipped = vector.minui %samples, %maximum : vector<135xi8>
+  vector.store %clipped, %pixels[8] : vector<135xi8>, view<144xi8>
+  func.return
+}
+
+check.scenario @shift_clipped_row_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(-120) step(1) : tensor<144xi8>
+    %limits = check.generate.iota offset(-93) step(17) period(13) : tensor<144xi8>
+    check.compare<@shift_clipped_row>(%data, %limits) : (tensor<144xi8>, tensor<144xi8>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<144xi8>
+    }
+  }
+  check.return
+}
+
 // Compare three aligned halfword packets. The last packet stops one
 // lane short of the end of the row. Preserve that lane in the output.
 func.def @partial_row_minimum(%lhs: buffer, %rhs: buffer, %out: buffer) {
@@ -188,6 +246,33 @@ check.scenario @partial_row_minimum_values {
     %out = check.generate.fill value(-32000) : tensor<192xi16>
     check.compare<@partial_row_minimum>(%lhs, %rhs, %out) : (tensor<192xi16>, tensor<192xi16>, tensor<192xi16>) -> () {
       check.expect.bitwise actual(%out) expected(%out) : tensor<192xi16>
+    }
+  }
+  check.return
+}
+
+// A single missing byte at the end must not force the two full
+// 128-byte packets into narrow operations. Leave the guard byte untouched.
+func.def @partial_byte_minimum(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<384xi8>
+  %b = buffer.view %right[%origin] : buffer -> view<384xi8>
+  %result = buffer.view %dest[%origin] : buffer -> view<384xi8>
+  %x = vector.load %a[0] : view<384xi8> -> vector<383xi8>
+  %y = vector.load %b[0] : view<384xi8> -> vector<383xi8>
+  %minimum = vector.minsi %x, %y : vector<383xi8>
+  vector.store %minimum, %result[0] : vector<383xi8>, view<384xi8>
+  func.return
+}
+
+check.scenario @partial_byte_minimum_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-120) step(7) period(35) : tensor<384xi8>
+    %rhs = check.generate.iota offset(120) step(-11) period(23) : tensor<384xi8>
+    %out = check.generate.fill value(127) : tensor<384xi8>
+    check.compare<@partial_byte_minimum>(%lhs, %rhs, %out) : (tensor<384xi8>, tensor<384xi8>, tensor<384xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<384xi8>
     }
   }
   check.return
@@ -226,6 +311,130 @@ check.scenario @sign_mask_logic_values {
     %out = check.generate.fill value(86) : tensor<144xi8>
     check.compare<@sign_mask_logic>(%lhs, %rhs, %out) : (tensor<48xi8>, tensor<48xi8>, tensor<144xi8>) -> () {
       check.expect.bitwise actual(%out) expected(%out) : tensor<144xi8>
+    }
+  }
+  check.return
+}
+
+// Order two sign masks independently in each lane. Bit 1 of the left
+// byte selects signed or unsigned order. The second trial reverses that choice
+// for every lane. Distinct odd/even payloads make each decision observable.
+func.def @sign_mask_orders(%lhs: buffer, %rhs: buffer, %control: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<96xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<96xi8>
+  %mode = buffer.view %control[%origin] : buffer -> view<1xi32>
+  %result = buffer.view %out[%origin] : buffer -> view<6x96xi8>
+  %toggle = view.load %mode[0] : view<1xi32> -> i32
+  %unset = scalar.constant 0 : i32
+  %flip = scalar.cmpi ne, %toggle, %unset : i32
+  %x = vector.load %left[0] : view<96xi8> -> vector<96xi8>
+  %y = vector.load %right[0] : view<96xi8> -> vector<96xi8>
+  %clear = vector.splati 0 : vector<96xi8>
+  %order_bit = vector.splati 2 : vector<96xi8>
+  %x_negative = vector.cmpi slt, %x, %clear : vector<96xi8> -> vector<96xi1>
+  %y_negative = vector.cmpi slt, %y, %clear : vector<96xi8> -> vector<96xi1>
+  %tag = vector.andi %x, %order_bit : vector<96xi8>
+  %tag_set = vector.cmpi eq, %tag, %order_bit : vector<96xi8> -> vector<96xi1>
+  %flip_mask = vector.splat %flip : vector<96xi1>
+  %signed = vector.xori %tag_set, %flip_mask : vector<96xi1>
+
+  %eq = vector.cmpi eq, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %eq_values = vector.select %eq, %x, %y : vector<96xi8>
+  vector.store %eq_values, %result[0, 0] : vector<96xi8>, view<6x96xi8>
+  %ne = vector.cmpi ne, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %ne_values = vector.select %ne, %x, %y : vector<96xi8>
+  vector.store %ne_values, %result[1, 0] : vector<96xi8>, view<6x96xi8>
+  %slt = vector.cmpi slt, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %ult = vector.cmpi ult, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %lt = vector.select %signed, %slt, %ult : vector<96xi1>
+  %lt_values = vector.select %lt, %x, %y : vector<96xi8>
+  vector.store %lt_values, %result[2, 0] : vector<96xi8>, view<6x96xi8>
+  %sle = vector.cmpi sle, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %ule = vector.cmpi ule, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %le = vector.select %signed, %sle, %ule : vector<96xi1>
+  %le_values = vector.select %le, %x, %y : vector<96xi8>
+  vector.store %le_values, %result[3, 0] : vector<96xi8>, view<6x96xi8>
+  %sgt = vector.cmpi sgt, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %ugt = vector.cmpi ugt, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %gt = vector.select %signed, %sgt, %ugt : vector<96xi1>
+  %gt_values = vector.select %gt, %x, %y : vector<96xi8>
+  vector.store %gt_values, %result[4, 0] : vector<96xi8>, view<6x96xi8>
+  %sge = vector.cmpi sge, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %uge = vector.cmpi uge, %x_negative, %y_negative : vector<96xi1> -> vector<96xi1>
+  %ge = vector.select %signed, %sge, %uge : vector<96xi1>
+  %ge_values = vector.select %ge, %x, %y : vector<96xi8>
+  vector.store %ge_values, %result[5, 0] : vector<96xi8>, view<6x96xi8>
+  func.return
+}
+
+// Map a set sign bit to -1 or +1 and compare ordinary signed words.
+func.def @sign_mask_orders_reference(%lhs: buffer, %rhs: buffer, %control: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<96xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<96xi8>
+  %mode = buffer.view %control[%origin] : buffer -> view<1xi32>
+  %result = buffer.view %out[%origin] : buffer -> view<6x96xi8>
+  %toggle = view.load %mode[0] : view<1xi32> -> i32
+  %unset = scalar.constant 0 : i32
+  %flip = scalar.cmpi ne, %toggle, %unset : i32
+  %signed_set = scalar.constant -1 : i32
+  %unsigned_set = scalar.constant 1 : i32
+  %clear = scalar.constant 0 : i8
+  %order_bit = scalar.constant 2 : i8
+  %signed_tag = scf.select %flip, %clear, %order_bit : i8
+  %begin = index.constant 0 : index
+  %lanes = index.constant 96 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %lanes step %step] {
+    %x = view.load %left[%lane] : view<96xi8> -> i8
+    %y = view.load %right[%lane] : view<96xi8> -> i8
+    %tag = scalar.andi %x, %order_bit : i8
+    %signed = scalar.cmpi eq, %tag, %signed_tag : i8
+    %set = scf.select %signed, %signed_set, %unsigned_set : i32
+    %x_negative = scalar.cmpi slt, %x, %clear : i8
+    %y_negative = scalar.cmpi slt, %y, %clear : i8
+    %a = scf.select %x_negative, %set, %unset : i32
+    %b = scf.select %y_negative, %set, %unset : i32
+    %eq = scalar.cmpi eq, %a, %b : i32
+    %eq_value = scf.select %eq, %x, %y : i8
+    view.store %eq_value, %result[0, %lane] : i8, view<6x96xi8>
+    %ne = scalar.cmpi ne, %a, %b : i32
+    %ne_value = scf.select %ne, %x, %y : i8
+    view.store %ne_value, %result[1, %lane] : i8, view<6x96xi8>
+    %lt = scalar.cmpi slt, %a, %b : i32
+    %lt_value = scf.select %lt, %x, %y : i8
+    view.store %lt_value, %result[2, %lane] : i8, view<6x96xi8>
+    %le = scalar.cmpi sle, %a, %b : i32
+    %le_value = scf.select %le, %x, %y : i8
+    view.store %le_value, %result[3, %lane] : i8, view<6x96xi8>
+    %gt = scalar.cmpi sgt, %a, %b : i32
+    %gt_value = scf.select %gt, %x, %y : i8
+    view.store %gt_value, %result[4, %lane] : i8, view<6x96xi8>
+    %ge = scalar.cmpi sge, %a, %b : i32
+    %ge_value = scf.select %ge, %x, %y : i8
+    view.store %ge_value, %result[5, %lane] : i8, view<6x96xi8>
+  }
+  func.return
+}
+
+func.def @sign_mask_order_mode(%trial: index, %control: buffer) {
+  %origin = index.constant 0 : offset
+  %mode = buffer.view %control[%origin] : buffer -> view<1xi32>
+  %flip = index.cast %trial : index to i32
+  view.store %flip, %mode[0] : i32, view<1xi32>
+  func.return
+}
+
+check.scenario @sign_mask_orders_values {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-9) step(2) period(11) : tensor<96xi8>
+    %rhs = check.generate.iota offset(-14) step(4) period(9) : tensor<96xi8>
+    %control = check.generate.fill value(0) : tensor<1xi32>
+    check.generate<@sign_mask_order_mode>(%trial, %control) : (index, tensor<1xi32>) -> ()
+    %out = check.generate.fill value(42) : tensor<6x96xi8>
+    check.compare<@sign_mask_orders, @sign_mask_orders_reference>(%lhs, %rhs, %control, %out) : (tensor<96xi8>, tensor<96xi8>, tensor<1xi32>, tensor<6x96xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<6x96xi8>
     }
   }
   check.return

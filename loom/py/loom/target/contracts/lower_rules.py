@@ -69,6 +69,7 @@ from loom.target.contracts.lower_rule_bindings import (
     _require_type_pattern,
     _source_attr_index,
     _source_operand_index,
+    _static_byte_offset_mask,
     _value_ref_for_source_field,
 )
 from loom.target.contracts.lower_rule_diagnostics import (
@@ -419,6 +420,7 @@ class _LowerRuleSetCompiler:
                 SourceMemoryConstraint,
                 SourceMemoryByteOffsetMaterializer | None,
                 SourceMemoryAddressMaterializer | None,
+                int,
             ],
             int,
         ] = {}
@@ -2237,6 +2239,7 @@ class _LowerRuleSetCompiler:
                 emit.source_memory,
                 emit.source_memory_byte_offset_materializer,
                 emit.source_memory_address_materializer,
+                _static_byte_offset_mask(emit),
             )
             if any(effect.is_memory_access for effect in emit.descriptor.effects):
                 flags |= LOWER_EMIT_FLAG_RECORD_SOURCE_MEMORY
@@ -2391,8 +2394,14 @@ class _LowerRuleSetCompiler:
         constraint: SourceMemoryConstraint,
         byte_offset_materializer: SourceMemoryByteOffsetMaterializer | None,
         address_materializer: SourceMemoryAddressMaterializer | None,
+        static_byte_offset_mask: int = 0,
     ) -> int:
-        key = (constraint, byte_offset_materializer, address_materializer)
+        key = (
+            constraint,
+            byte_offset_materializer,
+            address_materializer,
+            static_byte_offset_mask,
+        )
         ordinal = self._source_memory_ordinals.get(key)
         if ordinal is not None:
             return ordinal
@@ -2407,6 +2416,7 @@ class _LowerRuleSetCompiler:
             ),
             byte_offset_materializer=byte_offset_materializer,
             address_materializer=address_materializer,
+            static_byte_offset_mask=static_byte_offset_mask,
         )
         self._source_memories.append(row)
         ordinal = len(self._source_memories)

@@ -18,6 +18,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.floating import (
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.packet_program import PairPacketProgram
 from loom.target.arch.amd.xdna.aie2p.contracts.scalar_program import ScalarProgram
+from loom.target.arch.amd.xdna.aie2p.contracts.selection import predicate_constant_emits
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     AIE2P_CORE_DESCRIPTOR_SET,
 )
@@ -416,45 +417,23 @@ def _pad_reduction_input_emits(
     element_width: int,
     minimum_lane_count: int,
 ) -> tuple[ContractEmit, ...]:
-    predicate_constant = _descriptor("amd.xdna.aie2p.constant.i32.predicate.low32")
     if minimum_lane_count > 32:
         low_immediate = -1
         high_immediate = ValueTypeProject.static_dim_low_bits_mask(
             input_value, addend=-32
         )
-        predicate_complete = _descriptor(
-            "amd.xdna.aie2p.predicate.complete.constant.high32"
-        )
     else:
         low_immediate = ValueTypeProject.static_dim_low_bits_mask(input_value)
         high_immediate = 0
-        predicate_complete = _descriptor(
-            "amd.xdna.aie2p.predicate.complete.zero.high32"
-        )
     select_suffix = (
         f"i{element_width}x{512 // element_width}"
         if element_width == 8
         else f"i{element_width}x{512 // element_width}.mask64"
     )
     select = _descriptor(f"amd.xdna.aie2p.select.{select_suffix}")
-    active_low = ValueRef.temporary("extremum_active_low")
     active = ValueRef.temporary("extremum_active")
     return (
-        EmitDescriptorOp(
-            descriptor=predicate_constant,
-            results={"dst": active_low},
-            result_types={"dst": DescriptorResultType()},
-            immediates={"i": low_immediate},
-            form=DescriptorEmitForm.CONST,
-        ),
-        EmitDescriptorOp(
-            descriptor=predicate_complete,
-            operands={"storage": active_low},
-            results={"dst": active},
-            result_types={"dst": DescriptorResultType()},
-            immediates={"i": high_immediate},
-            form=DescriptorEmitForm.OP,
-        ),
+        *predicate_constant_emits(active, low_immediate, high_immediate),
         _op_emit(
             select,
             operands={"s1": init_vector, "s2": input_value, "sel": active},
