@@ -122,10 +122,21 @@ class StreamLaneTest : public ::testing::Test {
     return stream;
   }
 
+  hrx_atomic_operation_t MakeStore(uint32_t value) {
+    return {
+        .kind = HRX_ATOMIC_OPERATION_STORE,
+        .width = HRX_ATOMIC_WIDTH_32,
+        .flags = HRX_ATOMIC_FLAG_RELEASE,
+        .target = target_.get(),
+        .params = {.store = {.value = value}},
+    };
+  }
+
   hrx_atomic_operation_t MakeWait() {
     return {
         .kind = HRX_ATOMIC_OPERATION_WAIT,
         .width = HRX_ATOMIC_WIDTH_32,
+        .flags = HRX_ATOMIC_FLAG_ACQUIRE,
         .target = target_.get(),
         .params =
             {
@@ -144,22 +155,22 @@ class StreamLaneTest : public ::testing::Test {
         iree_atomic_load(&stream->lane, iree_memory_order_acquire));
   }
 
+  // Retains the Task device and provisioned queue throughout the test.
   hrx_device_group_t group_ = nullptr;
+  // Borrowed device with independently acquirable queues.
   hrx_device_t device_ = nullptr;
+  // Borrowed queue shared by the test's streams.
   hrx_queue_t primary_ = nullptr;
+  // Initial stream, also used to prepare the target.
   stream_ptr stream_;
+  // Device storage shared by the waiting and publishing streams.
   buffer_ptr target_;
+  // Initial signal in word zero followed by three payload words.
   uint32_t initial_values_[4] = {7, 11, 13, 17};
 };
 
 TEST_F(StreamLaneTest, ScalarAndRecordedBatchesShareOneTimeline) {
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .flags = HRX_ATOMIC_FLAG_RELEASE,
-      .target = target_.get(),
-      .params = {.store = {.value = 9}},
-  };
+  const hrx_atomic_operation_t store = MakeStore(9);
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(stream_.get(), 1, &store)));
 
@@ -378,25 +389,27 @@ TEST_F(StreamLaneTest, SharedPrimaryProducerSatisfiesBlockedLane) {
       hrx_status_to_iree(hrx_stream_atomic_batch(stream_.get(), 1, &wait)));
   hrx_stream_lane_t* lane = ActiveLane(stream_.get());
   ASSERT_NE(lane, nullptr);
-  uint32_t result = 0;
+  uint32_t result[2] = {};
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_copy_d2h_linear(
-      stream_.get(), target_.get(), 0, &result, sizeof(result))));
+      stream_.get(), target_.get(), 0, result, sizeof(result))));
   EXPECT_EQ(ActiveLane(stream_.get()), lane);
 
+  // The release store publishes the payload to the copy after the acquire
+  // wait. The copy was already submitted before this producer existed.
   stream_ptr producer = CreateStream();
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .target = target_.get(),
-      .params = {.store = {.value = initial_values_[0]}},
-  };
+  const uint32_t payload = 31;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_fill_buffer_linear(
+      producer.get(), target_.get(), sizeof(uint32_t), sizeof(payload),
+      &payload, sizeof(payload))));
+  const hrx_atomic_operation_t store = MakeStore(initial_values_[0]);
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(producer.get(), 1, &store)));
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_stream_synchronize(producer.get(), HRX_WAIT_FLAG_NONE)));
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
-  EXPECT_EQ(result, initial_values_[0]);
+  EXPECT_EQ(result[0], initial_values_[0]);
+  EXPECT_EQ(result[1], payload);
   EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
 }
 
@@ -436,12 +449,7 @@ TEST_F(StreamLaneTest, EventWaitKeepsTheSharedPrimaryAvailableForAProducer) {
   // Both dependent streams are blocked on independent lanes, leaving the
   // shared primary queue available to publish the value that releases them.
   stream_ptr producer = CreateStream();
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .target = target_.get(),
-      .params = {.store = {.value = initial_values_[0]}},
-  };
+  const hrx_atomic_operation_t store = MakeStore(initial_values_[0]);
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(producer.get(), 1, &store)));
   IREE_ASSERT_OK(hrx_status_to_iree(
@@ -474,12 +482,7 @@ TEST_F(StreamLaneTest, CompletedEventPointDoesNotAcquireAnIndependentLane) {
   ASSERT_TRUE(event.get()->point.requires_independent_lane);
 
   stream_ptr producer = CreateStream();
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .target = target_.get(),
-      .params = {.store = {.value = initial_values_[0]}},
-  };
+  const hrx_atomic_operation_t store = MakeStore(initial_values_[0]);
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(producer.get(), 1, &store)));
   IREE_ASSERT_OK(hrx_status_to_iree(
@@ -567,12 +570,8 @@ TEST_F(StreamLaneTest, EventFlushFailurePreservesAcceptedPoint) {
   IREE_EXPECT_OK(hrx_status_to_iree(hrx_event_query(event.get(), &complete)));
   EXPECT_FALSE(complete);
 
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .target = target_.get(),
-      .params = {.store = {.value = wait.params.wait.value}},
-  };
+  const hrx_atomic_operation_t store =
+      MakeStore(static_cast<uint32_t>(wait.params.wait.value));
   IREE_EXPECT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(producer.get(), 1, &store)));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
@@ -605,12 +604,7 @@ TEST_F(StreamLaneTest, BlockedWaitDoesNotCreateAStreamReleaseCycle) {
 
   stream_ptr producer = CreateStream();
   ASSERT_TRUE(producer);
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .target = target_.get(),
-      .params = {.store = {.value = initial_values_[0]}},
-  };
+  const hrx_atomic_operation_t store = MakeStore(initial_values_[0]);
 
   iree_notification_t release_started_notification;
   iree_notification_initialize(&release_started_notification);
@@ -797,12 +791,7 @@ TEST_F(StreamLaneTest, CapacityPressureTransfersACompletedAttachedLane) {
       hrx_stream_synchronize(second.get(), HRX_WAIT_FLAG_NONE)));
   EXPECT_EQ(family->standby, first_lane);
 
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .target = target_.get(),
-      .params = {.store = {.value = 23}},
-  };
+  const hrx_atomic_operation_t store = MakeStore(23);
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(first.get(), 1, &store)));
   EXPECT_EQ(ActiveLane(first.get()), nullptr);
@@ -830,12 +819,7 @@ TEST_F(StreamLaneTest, FailedCanonicalObservationDestroysLaneQueue) {
   EXPECT_EQ(lane->queue, nullptr);
   EXPECT_EQ(lane->state, HRX_STREAM_LANE_STATE_EMPTY);
   EXPECT_EQ(lane->family->standby, nullptr);
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .target = target_.get(),
-      .params = {.store = {.value = 19}},
-  };
+  const hrx_atomic_operation_t store = MakeStore(19);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
       hrx_status_to_iree(hrx_stream_atomic_batch(stream_.get(), 1, &store)));
@@ -859,12 +843,7 @@ TEST_F(StreamLaneTest, TransientWaitFailureKeepsAnIncompleteLaneAttached) {
   IREE_EXPECT_OK(iree_status_clone(stream_.get()->terminal_status));
 
   stream_ptr producer = CreateStream();
-  hrx_atomic_operation_t store = {
-      .kind = HRX_ATOMIC_OPERATION_STORE,
-      .width = HRX_ATOMIC_WIDTH_32,
-      .target = target_.get(),
-      .params = {.store = {.value = initial_values_[0]}},
-  };
+  const hrx_atomic_operation_t store = MakeStore(initial_values_[0]);
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_atomic_batch(producer.get(), 1, &store)));
   IREE_ASSERT_OK(hrx_status_to_iree(

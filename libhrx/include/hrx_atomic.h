@@ -86,19 +86,22 @@ typedef struct hrx_atomic_capabilities_t {
 } hrx_atomic_capabilities_t;
 
 // Minimum ordering, visibility, and execution requirements for an atomic
-// operation. Implementations may provide stronger semantics.
+// operation. To pass data between queues, publish it with a RELEASE store
+// and consume it after an ACQUIRE wait that observes that store.
 typedef uint32_t hrx_atomic_flags_t;
+// Requests relaxed device-scope access. Observing the value alone gives no
+// ordering guarantee for ordinary reads or writes on another queue.
 #define HRX_ATOMIC_FLAG_NONE 0u
-// Makes writes preceding the observed modification visible to later commands;
-// it has no effect on stores.
+// Makes writes published by the observed release visible to later commands.
+// Has no effect on stores.
 #define HRX_ATOMIC_FLAG_ACQUIRE (1u << 0)
-// Publishes preceding writes before making the modification visible; it has no
-// effect on waits.
+// Publishes preceding writes before making the modification visible.
+// Has no effect on waits.
 #define HRX_ATOMIC_FLAG_RELEASE (1u << 1)
 // Extends the access from the device to the system coherence domain.
 #define HRX_ATOMIC_FLAG_SYSTEM_SCOPE (1u << 2)
 // Requires an implementation that does not occupy compute resources. A wait
-// can still occupy its command queue; this is not a residency guarantee.
+// can still occupy its command queue and block work queued behind it.
 #define HRX_ATOMIC_FLAG_ZERO_COMPUTE (1u << 3)
 
 // Semantic operation represented by one batch entry.

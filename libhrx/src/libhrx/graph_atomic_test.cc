@@ -145,6 +145,7 @@ class GraphAtomicTest : public ::testing::Test {
     return {
         .kind = HRX_ATOMIC_OPERATION_STORE,
         .width = HRX_ATOMIC_WIDTH_32,
+        .flags = HRX_ATOMIC_FLAG_RELEASE,
         .target = target_.get(),
         .params = {.store = {.value = value}},
     };
@@ -154,6 +155,7 @@ class GraphAtomicTest : public ::testing::Test {
     return {
         .kind = HRX_ATOMIC_OPERATION_WAIT,
         .width = HRX_ATOMIC_WIDTH_32,
+        .flags = HRX_ATOMIC_FLAG_ACQUIRE,
         .target = target_.get(),
         .params =
             {
@@ -174,11 +176,17 @@ class GraphAtomicTest : public ::testing::Test {
 
   void CheckTerminalGraph(bool reject_host_call);
 
+  // Retains the Task device and provisioned queue throughout the test.
   hrx_device_group_t group_ = nullptr;
+  // Borrowed device with independently acquirable queues.
   hrx_device_t device_ = nullptr;
+  // Borrowed queue shared by the test's streams.
   hrx_queue_t primary_ = nullptr;
+  // Initial stream, also used to prepare the target.
   stream_ptr stream_;
+  // Device storage shared by the waiting and publishing streams.
   buffer_ptr target_;
+  // Initial signal in word zero followed by three payload words.
   uint32_t initial_values_[4] = {7, 11, 13, 17};
 };
 
