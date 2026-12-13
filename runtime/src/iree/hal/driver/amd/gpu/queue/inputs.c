@@ -360,7 +360,8 @@ bool iree_hal_amd_gpu_command_inputs_are_fixed_addresses(
     const iree_hal_amd_gpu_command_inputs_t* inputs) {
   for (uint32_t i = 0; i < inputs->count; ++i) {
     const iree_hal_amd_gpu_command_input_t* input = &inputs->entries[i];
-    if (input->kind != IREE_HAL_AMD_GPU_INPUT_DIRECT) {
+    if (input->kind != IREE_HAL_AMD_GPU_INPUT_DIRECT ||
+        input->control_alignment != 0) {
       return false;
     }
     const iree_hal_buffer_t* root =
