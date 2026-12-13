@@ -236,17 +236,13 @@ func.def @i64_vector_mask_select(%lhs: vector<2xi32>, %rhs: vector<2xi32>, %true
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i64_vector_mask_select(%lhs: reg<aie2p.vec256 x2>, %rhs: reg<aie2p.vec256 x2>, %true_value: reg<aie2p.vec256 x2>, %false_value: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
   %12 = vlt.s32x16.el.low32 %lhs, %rhs
   %mask = predicate.complete.zero.high32 %12, 0
-  %14 = mov.short 3
-  %15 = predicate.mask.low32 %mask, %14
-  %16 = mov.short 1
-  %17 = lshl %15, %16
-  %18 = or %15, %17
-  %19 = mov.short 5
-  %20 = and %18, %19
-  %21 = lshl %20, %16
-  %22 = or %20, %21
-  %23 = copy %22 : reg<aie2p.er> -> reg<aie2p.ers16>
-  %selected = vsel.32 %false_value, %true_value, %23
+  %14 = mov.short 0
+  %15 = vbcst.32 %14
+  %16 = mov.short -1
+  %17 = vbcst.32 %16
+  %18 = vsel.32.mask64 %17, %15, %mask
+  %19 = veqz.16.native %18
+  %selected = vsel.32 %false_value, %true_value, %19
   return %selected
 }
 
@@ -263,17 +259,13 @@ func.def @f64_vector_mask_select(%lhs: vector<2xi32>, %rhs: vector<2xi32>, %true
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @f64_vector_mask_select(%lhs: reg<aie2p.vec256 x2>, %rhs: reg<aie2p.vec256 x2>, %true_value: reg<aie2p.vec256 x2>, %false_value: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
   %12 = vlt.s32x16.el.low32 %lhs, %rhs
   %mask = predicate.complete.zero.high32 %12, 0
-  %14 = mov.short 3
-  %15 = predicate.mask.low32 %mask, %14
-  %16 = mov.short 1
-  %17 = lshl %15, %16
-  %18 = or %15, %17
-  %19 = mov.short 5
-  %20 = and %18, %19
-  %21 = lshl %20, %16
-  %22 = or %20, %21
-  %23 = copy %22 : reg<aie2p.er> -> reg<aie2p.ers16>
-  %selected = vsel.32 %false_value, %true_value, %23
+  %14 = mov.short 0
+  %15 = vbcst.32 %14
+  %16 = mov.short -1
+  %17 = vbcst.32 %16
+  %18 = vsel.32.mask64 %17, %15, %mask
+  %19 = veqz.16.native %18
+  %selected = vsel.32 %false_value, %true_value, %19
   return %selected
 }
 

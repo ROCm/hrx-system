@@ -4,9 +4,10 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Exactness tests for AMD XDNA AIE2P scalar-pair i64 recipes."""
+"""Exactness tests for scalar and vector doubleword recipes on AIE2P."""
 
 import random
+from collections.abc import Iterable
 
 import pytest
 
@@ -179,148 +180,73 @@ def _evaluate_rule(
     return result
 
 
-def _evaluate_vector_select_rule(
-    rule: DescriptorRule,
-    condition: int,
-    true_words: tuple[int, ...],
-    false_words: tuple[int, ...],
-) -> tuple[int, ...]:
-    values: dict[ValueRef, int | tuple[int, ...]] = {
-        ValueRef.operand("condition"): condition,
-        ValueRef.operand("true_value"): true_words,
-        ValueRef.operand("false_value"): false_words,
-    }
+def _pack(lanes: Iterable[int], width: int = 64) -> int:
+    mask = (1 << width) - 1
+    return sum((v & mask) << (width * i) for i, v in enumerate(lanes))
+
+
+def _unpack(packet: int, width: int) -> tuple[int, ...]:
+    mask = (1 << width) - 1
+    return tuple((packet >> bit) & mask for bit in range(0, 512, width))
+
+
+def _evaluate_pair_vector_rule(rule: DescriptorRule, **inputs: int) -> int:
+    """Interpret register bits so every instruction chooses its own lane width."""
+    values = {ValueRef.operand(field): value for field, value in inputs.items()}
     for emit in rule.emit:
-        assert isinstance(emit, EmitDescriptorOp)
+        if isinstance(emit, EmitRegisterConcat):
+            values[emit.result] = _pack((values[v] for v in emit.sources), 32)
+            continue
         operands = {name: values[ref] for name, ref in emit.operands.items()}
-        semantic_tag = emit.descriptor.semantic_tag
-        if semantic_tag == "integer.const.i32":
-            result: int | tuple[int, ...] = emit.immediates["i"]
-        elif semantic_tag in (
-            "integer.and.i32",
-            "integer.predicate.mask.low32",
+        tag = emit.descriptor.semantic_tag
+        if tag == "integer.const.i32":
+            result = _u32(emit.immediates["i"])
+        elif tag == "integer.and.bits512":
+            result = operands["s1"] & operands["s2"]
+        elif tag == "integer.or.bits512":
+            result = operands["s1"] | operands["s2"]
+        elif tag in ("integer.splat.i32x16", "integer.splat.i64x8"):
+            width = 64 if "i64" in tag else 32
+            result = _pack([operands["src"]] * (512 // width), width)
+        elif tag == "integer.sub.i32x16":
+            a, b = (_unpack(operands[k], 32) for k in ("s1", "s2"))
+            result = _pack((x - y for x, y in zip(a, b, strict=True)), 32)
+        elif tag in (
+            "integer.cmp.eqz.i16x32.native",
+            "integer.cmp.eqz.i32x16.native",
+            "integer.cmp.eq.i32x16.low32",
         ):
-            assert isinstance(operands["s0"], int)
-            assert isinstance(operands["s1"], int)
-            result = operands["s0"] & operands["s1"]
-        elif semantic_tag == "integer.or.i32":
-            assert isinstance(operands["s0"], int)
-            assert isinstance(operands["s1"], int)
-            result = operands["s0"] | operands["s1"]
-        elif semantic_tag == "integer.lshl.i32":
-            assert isinstance(operands["s0"], int)
-            assert isinstance(operands["s1"], int)
-            result = _logical_shift(operands["s0"], operands["s1"])
-        elif semantic_tag == "integer.select.i32x16":
-            selector = operands["sel"]
-            true_value = operands["s2"]
-            false_value = operands["s1"]
-            assert isinstance(selector, int)
-            assert isinstance(true_value, tuple)
-            assert isinstance(false_value, tuple)
-            result = tuple(
-                true_value[word] if selector & (1 << word) else false_value[word]
-                for word in range(16)
-            )
-        else:
-            raise AssertionError(f"unsupported vector-select operation {semantic_tag}")
-        assert len(emit.results) == 1
-        values[next(iter(emit.results.values()))] = (
-            _u32(result) if isinstance(result, int) else result
-        )
-
-    result = values[ValueRef.result("result")]
-    assert isinstance(result, tuple)
-    return result
-
-
-def _evaluate_pair_vector_rule(
-    rule: DescriptorRule,
-    lhs: tuple[int, ...],
-    rhs: tuple[int, ...],
-) -> int | tuple[int, ...]:
-    values: dict[ValueRef, int | tuple[int, ...]] = {
-        ValueRef.operand("lhs"): lhs,
-        ValueRef.operand("rhs"): rhs,
-    }
-    for emit in rule.emit:
-        assert isinstance(emit, EmitDescriptorOp)
-        operands = {name: values[ref] for name, ref in emit.operands.items()}
-        semantic_tag = emit.descriptor.semantic_tag
-        result: int | tuple[int, ...]
-        if semantic_tag == "integer.const.i32":
-            result = emit.immediates["i"]
-            assert isinstance(result, int)
-        elif semantic_tag in ("integer.and.bits512", "integer.or.bits512"):
-            lhs_words = operands["s1"]
-            rhs_words = operands["s2"]
-            assert isinstance(lhs_words, tuple)
-            assert isinstance(rhs_words, tuple)
-            operation = (
-                int.__and__ if semantic_tag == "integer.and.bits512" else int.__or__
-            )
-            result = tuple(
-                operation(a, b) for a, b in zip(lhs_words, rhs_words, strict=True)
-            )
-        elif semantic_tag == "integer.sub.i32x16":
-            lhs_words = operands["s1"]
-            rhs_words = operands["s2"]
-            assert isinstance(lhs_words, tuple)
-            assert isinstance(rhs_words, tuple)
-            result = tuple(
-                _u32(a - b) for a, b in zip(lhs_words, rhs_words, strict=True)
-            )
-        elif semantic_tag == "register.shuffle.x.configured":
-            source = operands["s1"]
-            control = operands["mod"]
-            assert isinstance(source, tuple)
-            assert isinstance(control, int)
-            assert control in (4, 5)
-            selected = source[(control - 4) :: 2]
-            result = (*selected, *selected)
-        elif semantic_tag == "integer.cmp.eq.i32x16.low32":
-            words = operands["s2"]
-            assert isinstance(words, tuple)
-            result = sum((word == 0) << index for index, word in enumerate(words))
-        elif semantic_tag in (
-            "integer.cmp.lt.signed.i32x16.low32",
+            width = 16 if "i16" in tag else 32
+            result = _pack((x == 0 for x in _unpack(operands["s2"], width)), 1)
+        elif tag in (
+            "integer.cmp.lt.unsigned.i32x16.native",
             "integer.cmp.lt.unsigned.i32x16.low32",
             "integer.cmp.ge.unsigned.i32x16.low32",
         ):
-            lhs_words = operands["s1"]
-            rhs_words = operands["s2"]
-            assert isinstance(lhs_words, tuple)
-            assert isinstance(rhs_words, tuple)
-            signed = ".signed." in semantic_tag
-            relation = int.__ge__ if ".ge." in semantic_tag else int.__lt__
-            result = sum(
-                (relation(_s32(a), _s32(b)) if signed else relation(a, b)) << index
-                for index, (a, b) in enumerate(zip(lhs_words, rhs_words, strict=True))
-            )
-        elif semantic_tag in (
-            "integer.predicate.and.low32",
-            "integer.predicate.or.low32",
+            a, b = (_unpack(operands[k], 32) for k in ("s1", "s2"))
+            relation = int.__ge__ if ".ge." in tag else int.__lt__
+            result = _pack((relation(x, y) for x, y in zip(a, b, strict=True)), 1)
+        elif tag in (
+            "integer.select.i16x32.native",
+            "integer.select.i32x16.mask64",
+            "integer.select.i32x16",
         ):
-            lhs_value = operands["s0"]
-            rhs_value = operands["s1"]
-            assert isinstance(lhs_value, int)
-            assert isinstance(rhs_value, int)
-            operation = (
-                int.__and__
-                if semantic_tag == "integer.predicate.and.low32"
-                else int.__or__
+            width = 16 if "i16" in tag else 32
+            on_false = _unpack(operands["s1"], width)
+            on_true = _unpack(operands["s2"], width)
+            result = _pack(
+                (
+                    on_true[i] if operands["sel"] & (1 << i) else on_false[i]
+                    for i in range(512 // width)
+                ),
+                width,
             )
-            result = operation(lhs_value, rhs_value)
-        elif semantic_tag == "integer.predicate.complete.zero.high32":
-            result = operands["storage"]
-            assert isinstance(result, int)
+        elif tag == "integer.predicate.complete.zero.high32":
+            result = _u32(operands["storage"])
         else:
-            raise AssertionError(f"unsupported pair-vector operation {semantic_tag}")
-        assert len(emit.results) == 1
-        values[next(iter(emit.results.values()))] = (
-            _u32(result) if isinstance(result, int) else result
-        )
-
+            raise AssertionError(f"unsupported pair-vector operation {tag}")
+        (output,) = emit.results.values()
+        values[output] = result
     return values[ValueRef.result("result")]
 
 
@@ -444,10 +370,6 @@ def _check_i64_unsigned_division_samples(
                     else remainder
                 )
                 assert _evaluate_rule(rule, value, divisor) == expected
-
-
-def _pair_vector_words(values: tuple[int, ...]) -> tuple[int, ...]:
-    return tuple(word for value in values for word in _split_i64(value))
 
 
 def _pair_vector_samples() -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
@@ -641,16 +563,11 @@ def test_i64_vector_bitwise_recipes_are_exact() -> None:
         (_rule(vector.vector_xori), int.__xor__),
     )
     for lhs_lanes, rhs_lanes in _pair_vector_samples():
-        lhs_words = _pair_vector_words(lhs_lanes)
-        rhs_words = _pair_vector_words(rhs_lanes)
+        lhs, rhs = _pack(lhs_lanes), _pack(rhs_lanes)
         for rule, operation in rules:
-            result = _evaluate_pair_vector_rule(rule, lhs_words, rhs_words)
-            assert isinstance(result, tuple)
-            expected = _pair_vector_words(
-                tuple(
-                    operation(lhs, rhs)
-                    for lhs, rhs in zip(lhs_lanes, rhs_lanes, strict=True)
-                )
+            result = _evaluate_pair_vector_rule(rule, lhs=lhs, rhs=rhs)
+            expected = _pack(
+                operation(a, b) for a, b in zip(lhs_lanes, rhs_lanes, strict=True)
             )
             assert result == expected
 
@@ -676,11 +593,9 @@ def test_i64_vector_comparison_recipes_are_exact() -> None:
         for predicate in references
     }
     for lhs_lanes, rhs_lanes in _pair_vector_samples():
-        lhs_words = _pair_vector_words(lhs_lanes)
-        rhs_words = _pair_vector_words(rhs_lanes)
+        lhs, rhs = _pack(lhs_lanes), _pack(rhs_lanes)
         for predicate, reference in references.items():
-            result = _evaluate_pair_vector_rule(rules[predicate], lhs_words, rhs_words)
-            assert isinstance(result, int)
+            result = _evaluate_pair_vector_rule(rules[predicate], lhs=lhs, rhs=rhs)
             expected = sum(
                 reference(lhs, rhs) << lane
                 for lane, (lhs, rhs) in enumerate(
@@ -697,36 +612,29 @@ def test_i64_vector_comparison_recipes_are_exact() -> None:
 
 
 def test_pair_vector_select_recipes_preserve_lane_bits() -> None:
-    rules = [
-        rule
-        for rule in AIE2P_I64_RULES
-        if isinstance(rule, DescriptorRule) and rule.source_op is vector.vector_select
-    ]
-    assert len(rules) == 8
-
-    true_words = tuple(_u32(0x01234567 + word * 0x10203041) for word in range(16))
-    false_words = tuple(_u32(0xFEDCBA98 - word * 0x01030507) for word in range(16))
-    for rule in rules:
-        result_guard = next(guard for guard in rule.guards if guard.field == "result")
-        result_type = result_guard.type_pattern
-        assert result_type is not None
-        minimum_lanes = result_type.minimum_static_elements
-        maximum_lanes = result_type.maximum_static_elements
-        assert isinstance(minimum_lanes, int)
-        assert isinstance(maximum_lanes, int)
-        for lane_count in range(minimum_lanes, maximum_lanes + 1):
+    coverage = set()
+    true_lanes = tuple(0x0123456789ABCDEF + i * 0x100000007 for i in range(8))
+    false_lanes = tuple(0xFEDCBA9876543210 - i * 0x700000001 for i in range(8))
+    for rule in AIE2P_I64_RULES:
+        if rule.source_op is not vector.vector_select:
+            continue
+        shape = next(
+            guard.type_pattern for guard in rule.guards if guard.field == "result"
+        )
+        first, last = shape.count_range
+        for count in range(first, last + 1):
+            coverage.update((element, count) for element in shape.elements)
             for condition in range(256):
-                # Bits outside the eight logical predicate positions may hold
-                # arbitrary carrier state and must not affect selected lanes.
-                result = _evaluate_vector_select_rule(
+                # Bits past the active lanes may contain arbitrary carrier state.
+                result = _evaluate_pair_vector_rule(
                     rule,
-                    condition | 0xA5A5FF00,
-                    true_words,
-                    false_words,
+                    condition=condition | 0xFFFF_FFFF_A5A5_FF00,
+                    true_value=_pack(true_lanes),
+                    false_value=_pack(false_lanes),
                 )
-                for lane in range(lane_count):
-                    expected = true_words if condition & (1 << lane) else false_words
-                    assert (
-                        result[2 * lane : 2 * lane + 2]
-                        == expected[2 * lane : 2 * lane + 2]
-                    )
+                expected = tuple(
+                    true_lanes[i] if condition & (1 << i) else false_lanes[i]
+                    for i in range(count)
+                )
+                assert _unpack(result, 64)[:count] == expected
+    assert coverage == {(ty, count) for ty in ("i64", "f64") for count in range(1, 9)}

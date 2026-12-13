@@ -4,12 +4,14 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""64-bit scalar payloads carried in two consecutive AIE word registers."""
+"""64-bit payloads and predicates on scalar and vector AIE word pairs."""
 
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 
 from loom.dialect.scalar import bitwise, comparison, conversion
 from loom.dialect.scf import defs as scf
+from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.contracts import (
     DescriptorRule,
@@ -21,6 +23,7 @@ from loom.target.contracts import (
     SourceValueKind,
     ValueProject,
     ValueRef,
+    Vector,
 )
 from loom.target.low_descriptors import Descriptor
 
@@ -205,3 +208,130 @@ def rules(
                     *select_words(select, 1, _RESULT, low, high, tied),
                 ),
             )
+
+
+@dataclass(frozen=True, slots=True)
+class WordMask:
+    """Instructions exchanging a packed mask and a vector of 32-bit words."""
+
+    # Test each word against zero.
+    eqz: Descriptor
+    # Compare words as unsigned integers.
+    lt: Descriptor
+    # Choose one source word per set bit.
+    select: Descriptor
+
+
+def vector_rules(
+    first: int,
+    last: int,
+    *,
+    words: WordMask,
+    lanes: WordMask,
+    move: Descriptor,
+    move_sign: Descriptor,
+    splat_word: Descriptor,
+    splat_pair: Descriptor,
+    difference: Descriptor,
+    select_half: Descriptor,
+    eqz_half: Descriptor,
+    ge_lane: Descriptor,
+    complete: Callable[[ValueRef, ValueRef], EmitDescriptorOp] | None = None,
+) -> Iterator[DescriptorRule]:
+    """Compare adjacent words and keep one public predicate bit per lane.
+
+    The payload holds two words per lane. Marking each word with a halfword
+    compresses two decisions into one unsigned score. The score's high half
+    orders the high words, leaving the low half to break ties. Conversely a
+    selection expands one decision into two by testing both halves of a mark.
+    """
+    integer = Vector("i64", minimum_static_elements=first, maximum_static_elements=last)
+    lhs, rhs = ValueRef.operand("lhs"), ValueRef.operand("rhs")
+    zero, zeros, all_set, ones = map(
+        ValueRef.temporary, ("zero", "zeros", "all_set", "ones")
+    )
+    setup = (
+        constant(move, zero, 0),
+        register_op(splat_word, zeros, zero),
+        constant(move, all_set, -1),
+        register_op(splat_word, ones, all_set),
+    )
+    result = ValueRef.temporary("logical_mask") if complete else _RESULT
+    finish = (complete(result, _RESULT),) if complete else ()
+
+    def compare(predicate, steps):
+        emit = (*setup, *steps, *finish)
+        return DescriptorRule(
+            source_op=vector.vector_cmpi,
+            descriptor=emit[-1].descriptor,
+            guards=(
+                Guard.enum_attr_equals("predicate", predicate),
+                Guard.value_type("lhs", integer),
+            ),
+            emit=emit,
+        )
+
+    # Both XOR and wrapping word subtraction have two useful properties:
+    # zero denotes equal words, and a 0x80000000 operand flips just the sign.
+    delta, equal, different = map(ValueRef.temporary, ("delta", "equal", "different"))
+    equality = (
+        register_op(difference, delta, lhs, rhs),
+        register_op(words.eqz, equal, delta),
+        register_op(select_half, different, ones, zeros, equal),
+    )
+    yield compare("eq", (*equality, register_op(lanes.eqz, result, different)))
+    yield compare("ne", (*equality, register_op(lanes.lt, result, zeros, different)))
+
+    sign, bias, signs, biased_lhs, biased_rhs = map(
+        ValueRef.temporary, ("sign", "bias", "signs", "biased_lhs", "biased_rhs")
+    )
+    signed = (
+        constant(move_sign, sign, -(1 << 31)),
+        _join(zero, sign, bias),
+        register_op(splat_pair, signs, bias),
+        register_op(difference, biased_lhs, lhs, signs),
+        register_op(difference, biased_rhs, rhs, signs),
+    )
+    left, right = map(ValueRef.temporary, ("left", "right"))
+    for order, a, b, prefix in (
+        ("s", biased_lhs, biased_rhs, signed),
+        ("u", lhs, rhs, ()),
+    ):
+        steps = list(prefix)
+        for score, x, y in ((left, a, b), (right, b, a)):
+            win = ValueRef.temporary(score.field + "_win")
+            steps.append(register_op(words.lt, win, y, x))
+            steps.append(register_op(select_half, score, zeros, ones, win))
+        for name, op, x, y in (
+            ("lt", lanes.lt, left, right),
+            ("le", ge_lane, right, left),
+            ("gt", lanes.lt, right, left),
+            ("ge", ge_lane, left, right),
+        ):
+            yield compare(order + name, (*steps, register_op(op, result, x, y)))
+
+    # Select a zero word on true. Testing its two halfwords for zero then
+    # sets both predicate bits for the corresponding doubleword.
+    selected, mask = map(ValueRef.temporary, ("selected", "word_mask"))
+    payload = Vector(
+        ("i64", "f64"), minimum_static_elements=first, maximum_static_elements=last
+    )
+    yield DescriptorRule(
+        source_op=vector.vector_select,
+        descriptor=words.select,
+        guards=(Guard.value_type("result", payload),),
+        emit=(
+            *setup,
+            register_op(
+                lanes.select, selected, ones, zeros, ValueRef.operand("condition")
+            ),
+            register_op(eqz_half, mask, selected),
+            register_op(
+                words.select,
+                _RESULT,
+                ValueRef.operand("false_value"),
+                ValueRef.operand("true_value"),
+                mask,
+            ),
+        ),
+    )

@@ -18,6 +18,7 @@ from loom.target.contracts import (
     DescriptorResultType,
     EmitDescriptorOp,
     EmitRegisterSlice,
+    SourceValueKind,
     TypePattern,
     ValueRef,
     ValueTypeProject,
@@ -63,6 +64,20 @@ def _result_types(
     field: str, *, result_is_temporary: bool
 ) -> dict[str, DescriptorResultType] | None:
     return {field: DescriptorResultType()} if result_is_temporary else None
+
+
+def complete_low_word(low: ValueRef, result: ValueRef) -> EmitDescriptorOp:
+    """Preserve the low mask bits and clear the rest of the predicate pair."""
+    return EmitDescriptorOp(
+        descriptor=_descriptor("amd.xdna.aie2p.predicate.complete.zero.high32"),
+        operands={"storage": low},
+        results={"dst": result},
+        result_types=_result_types(
+            "dst", result_is_temporary=result.kind is SourceValueKind.TEMPORARY
+        ),
+        immediates={"i": 0},
+        form=DescriptorEmitForm.OP,
+    )
 
 
 def _constant_emit(
@@ -215,18 +230,7 @@ def _carrier_emits(
     )
     emits = list(low_emits)
     if not high_contributions:
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=_descriptor("amd.xdna.aie2p.predicate.complete.zero.high32"),
-                operands={"storage": low},
-                results={"dst": result},
-                result_types=_result_types(
-                    "dst", result_is_temporary=result_is_temporary
-                ),
-                immediates={"i": 0},
-                form=DescriptorEmitForm.OP,
-            )
-        )
+        emits.append(complete_low_word(low, result))
         return tuple(emits)
 
     assert len(high_contributions) <= 2

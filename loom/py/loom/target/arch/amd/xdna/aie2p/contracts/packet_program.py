@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from loom.target.arch.amd.xdna.aie2p.contracts.predicate_words import complete_low_word
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     AIE2P_CORE_DESCRIPTOR_SET,
 )
@@ -173,16 +174,7 @@ class PacketProgram:
         if element_bits == 8:
             return comparison
         result = self.temporary(name)
-        self.emits.append(
-            EmitDescriptorOp(
-                descriptor=_descriptor("amd.xdna.aie2p.predicate.complete.zero.high32"),
-                operands={"storage": comparison},
-                results={"dst": result},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"i": 0},
-                form=DescriptorEmitForm.OP,
-            )
-        )
+        self.emits.append(complete_low_word(comparison, result))
         return result
 
     def compare_zero(

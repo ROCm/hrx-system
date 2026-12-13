@@ -150,38 +150,22 @@ func.def @f64x3x3_vector_select(%condition: vector<3x3xi1>, %true_value: vector<
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @f64x3x3_vector_select(%condition: reg<aie2p.elpredicate>, %true_value: reg<aie2p.vec256 x4>, %false_value: reg<aie2p.vec256 x4>) -> (reg<aie2p.vec256 x4>) asm {
   %22 = slice %true_value[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
   %23 = slice %false_value[0] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %24 = mov.short 255
-  %25 = predicate.mask.low32 %condition, %24
-  %26 = mov.short 4
-  %27 = lshl %25, %26
-  %28 = or %25, %27
-  %29 = mov.i32 3855
-  %30 = and %28, %29
-  %31 = mov.short 2
-  %32 = lshl %30, %31
-  %33 = or %30, %32
-  %34 = mov.i32 13107
-  %35 = and %33, %34
-  %36 = mov.short 1
-  %37 = lshl %35, %36
-  %38 = or %35, %37
-  %39 = mov.i32 21845
-  %40 = and %38, %39
-  %41 = lshl %40, %36
-  %42 = or %40, %41
-  %43 = copy %42 : reg<aie2p.er> -> reg<aie2p.ers16>
-  %44 = vsel.32 %23, %22, %43
-  %45 = mov.short -8
-  %46 = predicate.shift.low32 %condition, %45
-  %47 = predicate.complete.zero.high32 %46, 0
-  %48 = slice %true_value[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %49 = slice %false_value[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
-  %51 = predicate.mask.low32 %47, %36
-  %52 = lshl %51, %36
-  %53 = or %51, %52
-  %54 = copy %53 : reg<aie2p.er> -> reg<aie2p.ers16>
-  %55 = vsel.32 %49, %48, %54
-  %selected = concat(%44, %55) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
+  %24 = mov.short 0
+  %25 = vbcst.32 %24
+  %26 = mov.short -1
+  %27 = vbcst.32 %26
+  %28 = vsel.32.mask64 %27, %25, %condition
+  %29 = veqz.16.native %28
+  %30 = vsel.32 %23, %22, %29
+  %31 = mov.short -8
+  %32 = predicate.shift.low32 %condition, %31
+  %33 = predicate.complete.zero.high32 %32, 0
+  %34 = slice %true_value[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %35 = slice %false_value[2] : reg<aie2p.vec256 x4> -> reg<aie2p.vec256 x2>
+  %40 = vsel.32.mask64 %27, %25, %33
+  %41 = veqz.16.native %40
+  %42 = vsel.32 %35, %34, %41
+  %selected = concat(%30, %42) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
   return %selected
 }
 
