@@ -16494,36 +16494,29 @@ static hipError_t iree_hip_query_max_active_blocks(
     iree_hal_streaming_context_t* context, iree_hal_streaming_symbol_t* symbol,
     int block_size, size_t dynamic_shared_memory_size,
     int* out_maximum_block_count) {
-  if (block_size <= 0) {
-    return hipErrorInvalidValue;
-  }
-
   const uint32_t maximum_block_size =
       iree_hip_occupancy_maximum_block_size(context, symbol);
-  const uint32_t maximum_dynamic_memory =
-      iree_hip_occupancy_maximum_dynamic_memory(symbol);
   if ((maximum_block_size != 0 && (uint32_t)block_size > maximum_block_size) ||
-      dynamic_shared_memory_size > maximum_dynamic_memory ||
-      dynamic_shared_memory_size > UINT32_MAX) {
+      dynamic_shared_memory_size >
+          iree_hip_occupancy_maximum_dynamic_memory(symbol)) {
     *out_maximum_block_count = 0;
     return hipSuccess;
   }
 
-  hrx_dispatch_concurrency_t concurrency;
+  uint32_t blocks_per_domain = 0;
   iree_status_t status = iree_hal_streaming_query_dispatch_occupancy(
       context->hrx_queue, symbol->executable, symbol->export_ordinal,
-      (uint32_t)block_size, (uint32_t)dynamic_shared_memory_size, &concurrency);
+      symbol->export_info, (uint32_t)block_size,
+      (uint32_t)dynamic_shared_memory_size, &blocks_per_domain);
   hipError_t result = iree_status_to_hip_result(status);
   if (result != hipSuccess) {
     return result;
   }
-  if (IREE_UNLIKELY(concurrency.maximum_concurrent_workgroup_count_per_domain >
-                    INT_MAX)) {
+  if (IREE_UNLIKELY(blocks_per_domain > INT_MAX)) {
     return hipErrorInvalidValue;
   }
 
-  *out_maximum_block_count =
-      (int)concurrency.maximum_concurrent_workgroup_count_per_domain;
+  *out_maximum_block_count = (int)blocks_per_domain;
   return hipSuccess;
 }
 
@@ -16531,23 +16524,36 @@ static hipError_t iree_hip_select_optimal_occupancy(
     iree_hal_streaming_context_t* context, iree_hal_streaming_symbol_t* symbol,
     size_t dynamic_shared_memory_size, int block_size_limit, int* out_grid_size,
     int* out_block_size) {
-  if (block_size_limit < 0) {
+  uint32_t maximum_block_size =
+      iree_hip_occupancy_maximum_block_size(context, symbol);
+  if (!maximum_block_size) {
+    return hipErrorNotSupported;
+  }
+  if (maximum_block_size > INT_MAX) {
     return hipErrorInvalidValue;
+  }
+  if (block_size_limit) {
+    maximum_block_size =
+        iree_min(maximum_block_size, (uint32_t)block_size_limit);
+  }
+  if (dynamic_shared_memory_size >
+      iree_hip_occupancy_maximum_dynamic_memory(symbol)) {
+    *out_grid_size = 0;
+    *out_block_size = 0;
+    return hipSuccess;
   }
 
   uint32_t block_size = 0;
   uint64_t minimum_grid_size = 0;
   iree_status_t status = iree_hal_streaming_select_optimal_dispatch_occupancy(
       context->hrx_queue, symbol->executable, symbol->export_ordinal,
-      iree_hip_occupancy_maximum_block_size(context, symbol),
-      iree_hip_occupancy_maximum_dynamic_memory(symbol),
-      dynamic_shared_memory_size, /*dynamic_memory_fn=*/NULL,
-      (uint32_t)block_size_limit, &block_size, &minimum_grid_size);
+      symbol->export_info, maximum_block_size,
+      (uint32_t)dynamic_shared_memory_size, &block_size, &minimum_grid_size);
   hipError_t result = iree_status_to_hip_result(status);
   if (result != hipSuccess) {
     return result;
   }
-  if (IREE_UNLIKELY(block_size > INT_MAX || minimum_grid_size > INT_MAX)) {
+  if (IREE_UNLIKELY(minimum_grid_size > INT_MAX)) {
     return hipErrorInvalidValue;
   }
 
@@ -16702,7 +16708,7 @@ HIPAPI hipError_t hipOccupancyAvailableDynamicSMemPerBlock(
   iree_status_t status =
       iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
           context->hrx_queue, symbol->executable, symbol->export_ordinal,
-          (uint32_t)blockSize, (uint32_t)numBlocks,
+          symbol->export_info, (uint32_t)blockSize, (uint32_t)numBlocks,
           iree_hip_occupancy_maximum_dynamic_memory(symbol),
           &dynamic_workgroup_local_memory);
   result = iree_status_to_hip_result(status);

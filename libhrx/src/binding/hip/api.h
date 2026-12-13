@@ -2122,7 +2122,8 @@ HIPAPI hipError_t hipLaunchHostFunc(hipStream_t hStream, hipHostFn_t fn,
                                     void* userData);
 
 // Queries the maximum concurrently resident blocks per scheduling domain for
-// a loaded module function and exact launch configuration.
+// a loaded module function. For a kernel with a required block shape,
+// |blockSize| is its total thread count. Any other positive count yields zero.
 HIPAPI hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(
     int* numBlocks, hipFunction_t f, int blockSize, size_t dynSharedMemPerBlk);
 HIPAPI hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
@@ -2130,7 +2131,9 @@ HIPAPI hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
     unsigned int flags);
 
 // Selects a block size maximizing resident invocations and returns the minimum
-// exact-queue grid size needed to occupy every scheduling domain.
+// grid size needed to occupy every scheduling domain. A required shape
+// contributes only its total thread count. Both outputs are zero if no block
+// fits. The caller must still use the required dimensions when launching.
 HIPAPI hipError_t hipModuleOccupancyMaxPotentialBlockSize(
     int* gridSize, int* blockSize, hipFunction_t f, size_t dynSharedMemPerBlk,
     int blockSizeLimit);

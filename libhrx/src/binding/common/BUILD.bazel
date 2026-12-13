@@ -102,6 +102,19 @@ hrx_cc_library(
 )
 
 hrx_cc_library(
+    name = "occupancy",
+    srcs = ["occupancy.c"],
+    hdrs = ["occupancy.h"],
+    includes = [".."],
+    visibility = ["//libhrx/src/binding/hip:__pkg__"],
+    deps = [
+        ":hrx_bridge",
+        "//libhrx/src/libhrx:hrx_static",
+        "//runtime/src/iree/base",
+    ],
+)
+
+hrx_cc_library(
     name = "queue_pool",
     srcs = ["queue_pool.c"],
     hdrs = ["queue_pool.h"],
@@ -150,7 +163,6 @@ hrx_cc_library(
         "mem_pool.c",
         "memory.c",
         "module.c",
-        "occupancy.c",
         "peer.c",
         "registry.c",
         "stream.c",
@@ -176,7 +188,6 @@ hrx_cc_library(
         "mem_pool.h",
         "memory.h",
         "module.h",
-        "occupancy.h",
         "peer.h",
         "registry.h",
         "stream.h",
@@ -198,6 +209,7 @@ hrx_cc_library(
         ":function_attributes",
         ":host_callback",
         ":hrx_bridge",
+        ":occupancy",
         ":queue_pool",
         "//build_tools/bazel:pthreads",
         "//libhrx/src/libhrx:hrx_static",

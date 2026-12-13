@@ -176,6 +176,42 @@ class HipCooperativeEventTest
   uint32_t* actual_ = nullptr;
 };
 
+TEST_P(HipCooperativeEventTest, ScalarOccupancyUsesRequiredBlockShape) {
+  const auto active =
+      Resolve<decltype(&hipModuleOccupancyMaxActiveBlocksPerMultiprocessor)>(
+          "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor");
+  const auto potential =
+      Resolve<decltype(&hipModuleOccupancyMaxPotentialBlockSize)>(
+          "hipModuleOccupancyMaxPotentialBlockSize");
+  using AvailableMemory = hipError_t (*)(size_t*, const void*, int, int);
+  const auto available =
+      Resolve<AvailableMemory>("hipOccupancyAvailableDynamicSMemPerBlock");
+
+  // The scalar APIs receive only the thread count of the 1 x 64 x 1 block.
+  int blocks = 0;
+  EXPECT_EQ(hipSuccess, active(&blocks, function_, 64, 0));
+  EXPECT_GT(blocks, 0);
+  int grid_size = 0;
+  int block_size = 0;
+  EXPECT_EQ(hipSuccess, potential(&grid_size, &block_size, function_, 0, 0));
+  EXPECT_GT(grid_size, 0);
+  EXPECT_EQ(64, block_size);
+  size_t memory = 0;
+  EXPECT_EQ(hipSuccess, available(&memory, function_, 1, 64));
+  EXPECT_GT(memory, 0u);
+  EXPECT_EQ(hipSuccess, active(&blocks, function_, 64, memory));
+  EXPECT_GE(blocks, 1);
+
+  // A smaller block cannot satisfy the kernel's required dimensions.
+  EXPECT_EQ(hipSuccess, active(&blocks, function_, 32, 0));
+  EXPECT_EQ(0, blocks);
+  EXPECT_EQ(hipSuccess, potential(&grid_size, &block_size, function_, 0, 32));
+  EXPECT_EQ(0, grid_size);
+  EXPECT_EQ(0, block_size);
+  EXPECT_EQ(hipSuccess, available(&memory, function_, 1, 32));
+  EXPECT_EQ(0u, memory);
+}
+
 TEST_P(HipCooperativeEventTest, RetainsTheCooperativePointAcrossRerecording) {
   const auto record = Resolve<decltype(&hipEventRecord)>("hipEventRecord");
   const auto synchronize =
