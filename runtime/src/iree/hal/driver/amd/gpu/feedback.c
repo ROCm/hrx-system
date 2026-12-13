@@ -452,7 +452,16 @@ static iree_status_t iree_hal_amd_gpu_feedback_publish(
                IREE_HAL_DEVICE_TSAN_CHECK_KIND_SYNCHRONIZATION_CAPACITY)
             ? IREE_STATUS_RESOURCE_EXHAUSTED
             : IREE_STATUS_DATA_LOSS;
-    iree_hal_amd_gpu_feedback_fail(feedback, code);
+    // Report the policy decision from the serialized drain before a failed
+    // queue can wake a host waiter. Dependent captures propagate the failure
+    // without issuing another event for each affected operation.
+    if (!iree_atomic_load(&feedback->failure_code, iree_memory_order_acquire)) {
+      iree_status_t status = iree_make_status(code, "GPU sanitizer failure");
+      iree_hal_amd_gpu_context_report_status(feedback->context,
+                                             feedback->device, status);
+      iree_status_free(status);
+      iree_hal_amd_gpu_feedback_fail(feedback, code);
+    }
   }
   return iree_ok_status();
 }

@@ -760,10 +760,13 @@ TEST_P(GpuNativeQueueLifetimeTest,
           EXPECT_EQ(value, 0u);
           EXPECT_FALSE(downloaded->retired.load());
           gates.Release();
-          IREE_EXPECT_STATUS_IS(
-              IREE_STATUS_DATA_LOSS,
-              iree_hal_semaphore_wait(output, output_value,
-                                      iree_infinite_timeout(), 0));
+          iree_status_t failure = iree_hal_semaphore_wait(
+              output, output_value, iree_infinite_timeout(), 0);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+          EXPECT_TRUE(iree_string_view_equal(iree_status_message(failure),
+                                             IREE_SV("host operation failed")));
+#endif
+          IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS, failure);
           EXPECT_TRUE(downloaded->retired.load());
           downloaded->completed.acquire();
           for (uint32_t actual : downloaded->data) {

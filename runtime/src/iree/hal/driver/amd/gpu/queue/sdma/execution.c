@@ -13,12 +13,16 @@
 
 static bool iree_hal_amd_gpu_sdma_prepare(void* user_data, uint64_t position);
 
-static void iree_hal_amd_gpu_sdma_reject(
-    iree_hal_amd_gpu_sdma_operation_t* operation, iree_status_code_t code) {
-  int32_t expected = IREE_STATUS_OK;
-  iree_atomic_compare_exchange_strong(&operation->failure_code, &expected, code,
-                                      iree_memory_order_relaxed,
-                                      iree_memory_order_relaxed);
+// Only errors originating in this operation are new driver events.
+static void iree_hal_amd_gpu_sdma_report_failure(
+    iree_hal_amd_gpu_sdma_operation_t* operation, iree_status_t status) {
+  if (iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
+                                                 status)) {
+    iree_hal_amd_gpu_context_report_status(
+        operation->queue->context, operation->queue->base.queue_family->device,
+        (iree_status_t)iree_atomic_load(&operation->failure_status,
+                                        iree_memory_order_acquire));
+  }
 }
 
 static void iree_hal_amd_gpu_sdma_end_publication(
@@ -30,8 +34,7 @@ static void iree_hal_amd_gpu_sdma_end_publication(
 
 void iree_hal_amd_gpu_sdma_execution_abandon(
     iree_hal_amd_gpu_sdma_operation_t* operation, iree_status_t status) {
-  iree_hal_amd_gpu_sdma_reject(operation, iree_status_code(status));
-  iree_status_free(status);
+  iree_hal_amd_gpu_sdma_report_failure(operation, status);
   // An asynchronous preparation error is not proof that captured inputs have
   // retired. Re-enter admission in failure mode to join those inputs using the
   // wait storage reserved at capture. Accepted spans already own that join;
@@ -80,11 +83,11 @@ static void iree_hal_amd_gpu_sdma_pending_ready(void* user_data,
     iree_status_t dependency =
         iree_hal_semaphore_query(pending->source, &value);
     if (!iree_status_is_ok(dependency)) {
-      iree_hal_amd_gpu_sdma_reject(operation, iree_status_code(dependency));
+      iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
+                                                 dependency);
       iree_status_free(status);
       status = iree_ok_status();
     }
-    iree_status_free(dependency);
   }
   iree_hal_semaphore_release(pending->semaphore);
   if (iree_status_is_ok(status)) {
@@ -110,8 +113,8 @@ static void iree_hal_amd_gpu_sdma_wait(
     status = iree_hal_amd_gpu_semaphore_acquire_submission_semaphore(
         pending->source, &pending->semaphore);
     if (!iree_status_is_ok(status)) {
-      iree_hal_amd_gpu_sdma_reject(operation, iree_status_code(status));
-      iree_status_free(status);
+      iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
+                                                 status);
       status = iree_ok_status();
       pending->semaphore = pending->source;
       iree_hal_semaphore_retain(pending->semaphore);
@@ -157,7 +160,7 @@ static bool iree_hal_amd_gpu_sdma_admit(
        ++i) {
     iree_hal_amd_gpu_sdma_wait_t* wait = &operation->waits[i];
     if (native_eligible && iree_hal_amd_gpu_semaphore_isa(wait->semaphore) &&
-        !iree_atomic_load(&operation->failure_code,
+        !iree_atomic_load(&operation->failure_status,
                           iree_memory_order_relaxed)) {
       iree_hal_amd_gpu_semaphore_wait_t acquired;
       status = iree_hal_amd_gpu_semaphore_acquire_wait(
@@ -180,7 +183,8 @@ static bool iree_hal_amd_gpu_sdma_admit(
     }
   }
   if (iree_status_is_ok(status) && deferred == operation->wait_count &&
-      !iree_atomic_load(&operation->failure_code, iree_memory_order_relaxed)) {
+      !iree_atomic_load(&operation->failure_status,
+                        iree_memory_order_relaxed)) {
     operation->admitted = true;
     return true;
   }
@@ -189,10 +193,10 @@ static bool iree_hal_amd_gpu_sdma_admit(
     operation->waits[i].signal = NULL;
   }
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_gpu_sdma_reject(operation, iree_status_code(status));
-    iree_status_free(status);
+    iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
+                                               status);
   }
-  if (iree_atomic_load(&operation->failure_code, iree_memory_order_relaxed)) {
+  if (iree_atomic_load(&operation->failure_status, iree_memory_order_relaxed)) {
     // A failed producer does not permit us to return resources still being used
     // by another input. Consume only completed/failed edges and park on the
     // next.
@@ -212,9 +216,7 @@ static bool iree_hal_amd_gpu_sdma_admit(
       }
     }
     if (!operation->wait_count) {
-      iree_hal_amd_gpu_sdma_execution_abandon(
-          operation, iree_status_from_code((iree_status_code_t)iree_atomic_load(
-                         &operation->failure_code, iree_memory_order_relaxed)));
+      iree_hal_amd_gpu_sdma_end_publication(operation);
       return false;
     }
   }
@@ -253,15 +255,16 @@ static bool iree_hal_amd_gpu_sdma_ready(
       ready = iree_hal_amd_gpu_signal_query_retirement(
           operation->waits[i].signal, &code);
       if (ready && code != IREE_STATUS_OK) {
-        iree_hal_amd_gpu_sdma_reject(operation, code);
+        iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
+                                                   iree_status_from_code(code));
       }
     }
   }
   if (!ready) {
     return false;
   }
-  if (span->download.length &&
-      !iree_atomic_load(&operation->failure_code, iree_memory_order_relaxed)) {
+  if (span->download.length && !iree_atomic_load(&operation->failure_status,
+                                                 iree_memory_order_relaxed)) {
     if (out_copy) {
       *out_copy = (iree_hal_amd_gpu_completion_copy_t){
           .fn = iree_hal_amd_gpu_sdma_download, .user_data = &span->download};
@@ -280,17 +283,18 @@ static void iree_hal_amd_gpu_sdma_retired(
   iree_status_t status =
       IREE_HAL_AMD_STATUS_FROM_AMDF(native_status, "SDMA execution");
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_gpu_sdma_reject(operation, iree_status_code(status));
+    iree_hal_amd_gpu_sdma_report_failure(operation, status);
+    const iree_status_t failure = (iree_status_t)iree_atomic_load(
+        &operation->failure_status, iree_memory_order_acquire);
     int32_t expected = 0;
     if (operation->callback.fn &&
         iree_atomic_compare_exchange_strong(
-            &operation->notified_code, &expected, iree_status_code(status),
+            &operation->notified_code, &expected, iree_status_code(failure),
             iree_memory_order_relaxed, iree_memory_order_relaxed)) {
       operation->callback.fn(operation->callback.user_data,
-                             iree_status_clone(status), NULL, false);
+                             iree_status_clone(failure), NULL, false);
     }
   }
-  iree_status_free(status);
   if (!amdf_status_is_ok(native_status) && span->owns_publication) {
     span->owns_publication = false;
     iree_hal_amd_gpu_sdma_end_publication(operation);
@@ -312,10 +316,9 @@ static void iree_hal_amd_gpu_sdma_retired(
     span->owns_publication = false;
     // This span retained both its native reference and the unpublished suffix.
     // Resumption is enqueued, never executed on the completion observer.
-    if (iree_atomic_load(&operation->failure_code, iree_memory_order_relaxed)) {
-      iree_hal_amd_gpu_sdma_execution_abandon(
-          operation, iree_status_from_code((iree_status_code_t)iree_atomic_load(
-                         &operation->failure_code, iree_memory_order_relaxed)));
+    if (iree_atomic_load(&operation->failure_status,
+                         iree_memory_order_relaxed)) {
+      iree_hal_amd_gpu_sdma_end_publication(operation);
     } else {
       iree_hal_amd_gpu_sdma_execution_resume(operation);
     }
@@ -374,8 +377,8 @@ static void iree_hal_amd_gpu_sdma_accepted(void* user_data) {
       }
     }
     if (!iree_status_is_ok(status)) {
-      iree_hal_amd_gpu_sdma_reject(operation, iree_status_code(status));
-      iree_status_free(status);
+      iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
+                                                 status);
     }
   }
   if (terminal) {

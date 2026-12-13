@@ -105,6 +105,8 @@ typedef struct iree_hal_amd_gpu_aql_entry_t {
   iree_hal_amd_gpu_publication_entry_t publication;
   // Exact enclosing owner, immutable through FIFO membership.
   iree_hal_amd_gpu_aql_entry_kind_t kind;
+  // Submission entries count native readers, or UINT32_MAX before admission.
+  uint32_t native_wait_count;
 } iree_hal_amd_gpu_aql_entry_t;
 
 // One operation's asynchronous ownership. Ready direct calls use a reserved
@@ -122,10 +124,8 @@ typedef struct iree_hal_amd_gpu_aql_submission_t {
   iree_host_size_t wait_count;
   // Inline dependency records, including independently retained native readers.
   iree_hal_amd_gpu_aql_wait_t* waits;
-  // Leading native wait operand count, or UINT32_MAX before admission.
-  uint32_t native_wait_count;
-  // First rejection or execution error, preserved through all native pieces.
-  iree_atomic_int32_t failure_code;
+  // Owned first error, delivered after all accepted pieces release the payload.
+  iree_atomic_intptr_t failure_status;
   // Native ordering and cache effects before the payload.
   uint16_t before;
   // Native ordering and cache effects after the payload.
@@ -234,13 +234,8 @@ iree_status_t iree_hal_amd_gpu_aql_submission_file(
     uint32_t after, iree_hal_amd_gpu_retirement_callback_t callback,
     iree_hal_amd_gpu_aql_submission_t** out_submission);
 
-// Records rejection without reporting completion. Accepted native pieces keep
-// their references; the last release drops payloads before failing signals.
-void iree_hal_amd_gpu_aql_submission_reject(
-    iree_hal_amd_gpu_aql_submission_t* submission, iree_status_code_t code);
-
 // Records the first execution failure and notifies its optional observer.
-// Borrows status. Notification does not end captured native or host uses.
+// Consumes status. Notification does not end captured native or host uses.
 void iree_hal_amd_gpu_aql_submission_fail(
     iree_hal_amd_gpu_aql_submission_t* submission, iree_status_t status);
 

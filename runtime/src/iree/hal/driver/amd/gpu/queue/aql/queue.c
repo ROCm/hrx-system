@@ -117,10 +117,7 @@ void iree_hal_amd_gpu_aql_queue_fail_submission(
   iree_hal_amd_gpu_profile_operation_record(
       queue->profile, iree_hal_amd_gpu_aql_submission_profile(submission),
       false, 0);
-  iree_hal_amd_gpu_context_report_status(
-      queue->context, queue->base.queue_family->device, status);
   iree_hal_amd_gpu_aql_submission_fail(submission, status);
-  iree_status_free(status);
 }
 
 static void iree_hal_amd_gpu_aql_abandon(
@@ -130,12 +127,15 @@ static void iree_hal_amd_gpu_aql_abandon(
   iree_hal_amd_gpu_profile_operation_record(
       queue->profile, iree_hal_amd_gpu_aql_submission_profile(submission),
       false, 0);
-  iree_hal_amd_gpu_context_report_status(
-      queue->context, queue->base.queue_family->device, status);
-  // Accepted prefixes retain the capture independently. The last release
-  // returns their payloads before publishing this rejection to the caller.
-  iree_hal_amd_gpu_aql_submission_reject(submission, iree_status_code(status));
-  iree_status_free(status);
+  // A failed dependency is already recorded. Only a new local error is a
+  // driver event. Accepted pieces retain the capture until the final join.
+  if (iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                                 status)) {
+    iree_hal_amd_gpu_context_report_status(
+        queue->context, queue->base.queue_family->device,
+        (iree_status_t)iree_atomic_load(&submission->failure_status,
+                                        iree_memory_order_acquire));
+  }
   submission->has_host_owner = false;
   iree_hal_amd_gpu_aql_submission_release(submission);
   if (host_owner) {
@@ -162,17 +162,14 @@ static iree_status_t iree_hal_amd_gpu_aql_admit_failed(
       *out_kind = IREE_HAL_AMD_GPU_AQL_WAIT_COMPLETION;
       return iree_ok_status();
     }
-    if (!iree_status_is_ok(status)) {
-      iree_hal_amd_gpu_aql_submission_reject(submission,
-                                             iree_status_code(status));
-      iree_status_free(status);
-    }
+    iree_status_free(status);
     iree_hal_semaphore_release(wait->semaphore);
     ++submission->waits;
     --submission->wait_count;
   }
-  return iree_status_from_code((iree_status_code_t)iree_atomic_load(
-      &submission->failure_code, iree_memory_order_relaxed));
+  // The capture owns the full failure. This code only selects abandonment.
+  return iree_status_from_code(iree_status_code(iree_atomic_load(
+      &submission->failure_status, iree_memory_order_relaxed)));
 }
 
 static void iree_hal_amd_gpu_aql_pending_release(
@@ -228,24 +225,19 @@ static void iree_hal_amd_gpu_aql_pending_resume(void* user_data,
   iree_hal_amd_gpu_aql_pending_t* pending = user_data;
   iree_hal_amd_gpu_aql_queue_t* queue = pending->queue;
   iree_hal_amd_gpu_aql_submission_t* submission = pending->submission;
-  bool dependency_failed = false;
   if (!iree_status_is_ok(status) && pending->semaphore) {
     uint64_t value = 0;
     iree_status_t dependency_status =
         iree_hal_semaphore_query(pending->semaphore, &value);
-    dependency_failed = !iree_status_is_ok(dependency_status);
-    status = iree_status_join(status, dependency_status);
+    if (!iree_status_is_ok(dependency_status)) {
+      iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                                 dependency_status);
+      iree_status_free(status);
+      status = iree_ok_status();
+    }
   }
   iree_hal_semaphore_release(pending->semaphore);
   iree_hal_amd_gpu_aql_pending_release(pending);
-  if (dependency_failed) {
-    iree_hal_amd_gpu_context_report_status(
-        queue->context, queue->base.queue_family->device, status);
-    iree_hal_amd_gpu_aql_submission_reject(submission,
-                                           iree_status_code(status));
-    iree_status_free(status);
-    status = iree_ok_status();
-  }
   if (iree_status_is_ok(status)) {
     iree_hal_amd_gpu_aql_queue_enqueue_entry(queue, &submission->entry);
   } else {
@@ -371,11 +363,11 @@ static void iree_hal_amd_gpu_aql_process_submission(
     iree_hal_amd_gpu_aql_submission_t* submission) {
   iree_status_t status = iree_hal_amd_gpu_aql_check_failure(queue);
   if (iree_status_is_ok(status) &&
-      submission->native_wait_count == UINT32_MAX) {
+      submission->entry.native_wait_count == UINT32_MAX) {
     iree_host_size_t wait_index = 0;
     iree_hal_amd_gpu_aql_wait_kind_t kind;
     const bool dependency_failed =
-        iree_atomic_load(&submission->failure_code,
+        iree_atomic_load(&submission->failure_status,
                          iree_memory_order_relaxed) != IREE_STATUS_OK;
     if (!dependency_failed) {
       iree_hal_amd_gpu_aql_wait_counts_t counts;
@@ -394,16 +386,13 @@ static void iree_hal_amd_gpu_aql_process_submission(
           &counts, &wait_index, &kind);
       if (iree_status_is_ok(status) &&
           kind == IREE_HAL_AMD_GPU_AQL_WAIT_READY) {
-        submission->native_wait_count = counts.native_count;
+        submission->entry.native_wait_count = counts.native_count;
       }
     }
     if (IREE_UNLIKELY(dependency_failed || !iree_status_is_ok(status))) {
       if (!iree_status_is_ok(status)) {
-        iree_hal_amd_gpu_context_report_status(
-            queue->context, queue->base.queue_family->device, status);
-        iree_hal_amd_gpu_aql_submission_reject(submission,
-                                               iree_status_code(status));
-        iree_status_free(status);
+        iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                                   status);
       }
       status = iree_hal_amd_gpu_aql_admit_failed(queue, submission, &wait_index,
                                                  &kind);
@@ -487,8 +476,8 @@ static void iree_hal_amd_gpu_aql_process_submission(
             : NULL;
     result = iree_hal_amd_gpu_aql_publish(
         queue, request, submission->wait_count, submission->waits,
-        (iree_hal_amd_gpu_aql_wait_counts_t){.native_count =
-                                                 submission->native_wait_count},
+        (iree_hal_amd_gpu_aql_wait_counts_t){
+            .native_count = submission->entry.native_wait_count},
         submission->signals, submission->before, submission->after, addresses,
         NULL, &submission, &status);
   }
@@ -968,12 +957,8 @@ static iree_status_t iree_hal_amd_gpu_aql_submit_dispatch(
         &submission);
     if (iree_status_is_ok(status)) {
       if (!iree_status_is_ok(dependency_failure)) {
-        iree_hal_amd_gpu_context_report_status(queue->context,
-                                               queue->base.queue_family->device,
-                                               dependency_failure);
-        iree_hal_amd_gpu_aql_submission_reject(
-            submission, iree_status_code(dependency_failure));
-        iree_status_free(dependency_failure);
+        iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                                   dependency_failure);
         dependency_failure = iree_ok_status();
       }
       submission->has_host_owner = true;

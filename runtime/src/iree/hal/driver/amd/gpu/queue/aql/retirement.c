@@ -43,7 +43,7 @@ static uint64_t iree_hal_amd_gpu_aql_retire_run(
         submission->profiled || submission->signals.count != 1 ||
         submission->signals.semaphores[0] != semaphore ||
         submission->signals.payload_values[0] < value ||
-        iree_atomic_load(&submission->failure_code,
+        iree_atomic_load(&submission->failure_status,
                          iree_memory_order_relaxed)) {
       break;
     }
@@ -144,13 +144,16 @@ bool iree_hal_amd_gpu_aql_retirement_poll(
     iree_hal_amd_gpu_completion_scope_unlock(scope);
     // Shader reports invalidate results without ending native borrows. This
     // consumer retains each capture until its accepted pieces complete.
+    iree_status_t feedback_status =
+        iree_make_status(feedback_failure, "GPU sanitizer failure");
     for (uint64_t i = position; i < published; ++i) {
       iree_hal_amd_gpu_aql_queue_fail_submission(
           &queue->base,
           queue->issued[i & (queue->options.retirement_capacity - 1)]
               .submission,
-          iree_make_status(feedback_failure, "GPU sanitizer failure"));
+          iree_status_clone(feedback_status));
     }
+    iree_status_free(feedback_status);
     queue->feedback_failure_delivered = true;
   }
   const uint64_t initial = position;

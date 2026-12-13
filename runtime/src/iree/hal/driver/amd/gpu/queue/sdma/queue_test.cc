@@ -743,7 +743,8 @@ TEST_P(QueueTest, FailedDependencyStillJoinsAnUnresolvedSibling) {
   iree_hal_semaphore_t* waits[] = {failed, pending};
   iree_hal_semaphore_t* done = output;
   uint64_t values[] = {1, 1};
-  iree_hal_semaphore_fail(failed, iree_status_from_code(IREE_STATUS_DATA_LOSS));
+  iree_hal_semaphore_fail(
+      failed, iree_make_status(IREE_STATUS_DATA_LOSS, "input read failed"));
   IREE_ASSERT_OK(iree_hal_queue_barrier(queue_, {2, waits, values},
                                         Point(&done, values), nullptr, 0));
   Publish();
@@ -754,6 +755,10 @@ TEST_P(QueueTest, FailedDependencyStillJoinsAnUnresolvedSibling) {
   uint64_t value = 0;
   iree_status_t status = iree_hal_semaphore_query(output, &value);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_DATA_LOSS);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  EXPECT_TRUE(iree_string_view_equal(iree_status_message(status),
+                                     IREE_SV("input read failed")));
+#endif
   iree_status_free(status);
 }
 

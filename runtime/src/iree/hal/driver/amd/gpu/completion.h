@@ -37,6 +37,30 @@ typedef struct iree_hal_amd_gpu_retirement_callback_t {
   void* user_data;
 } iree_hal_amd_gpu_retirement_callback_t;
 
+// Consumes a non-OK status, keeping the first failure in the zero-initialized
+// capture. Each reporter holds a reference. Readers can borrow the immutable
+// status until the final owner moves it to the completion signals or callback.
+static inline bool iree_hal_amd_gpu_retirement_record_failure(
+    iree_atomic_intptr_t* failure_status, iree_status_t status) {
+  intptr_t expected = 0;
+  if (iree_atomic_compare_exchange_strong(
+          failure_status, &expected, (intptr_t)status,
+          iree_memory_order_release, iree_memory_order_relaxed)) {
+    return true;
+  }
+  iree_status_free(status);
+  return false;
+}
+
+// Returns an independent result for an observer that can outlive the capture.
+static inline iree_status_t iree_hal_amd_gpu_retirement_clone_failure(
+    const iree_atomic_intptr_t* failure_status) {
+  const iree_status_t failure = (iree_status_t)iree_atomic_load(
+      failure_status, iree_memory_order_acquire);
+  return iree_status_is_ok(failure) ? iree_ok_status()
+                                    : iree_status_clone(failure);
+}
+
 // Maximum native-event wait between authoritative completion queries while
 // accepted work remains pending. Expiry requests another source drain; it is
 // not an execution deadline. An idle device continues to park indefinitely.

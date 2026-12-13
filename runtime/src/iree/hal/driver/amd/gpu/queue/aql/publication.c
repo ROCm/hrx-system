@@ -137,7 +137,7 @@ static void iree_hal_amd_gpu_aql_accept(
   if (IREE_UNLIKELY(submission->profiled)) {
     iree_hal_amd_gpu_profile_operation_record(
         queue->profile, iree_hal_amd_gpu_aql_submission_profile(submission),
-        true, (submission->native_wait_count + 4) / 5);
+        true, (submission->entry.native_wait_count + 4) / 5);
   }
   queue->producer.frontier[queue->options.queue_ordinal] = position + 1;
   if (submission->entry.kind == IREE_HAL_AMD_GPU_AQL_ENTRY_ALLOCATION) {
@@ -652,7 +652,7 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish_control(
   const bool prefix = (submission->before & (3u << 11)) != 0;
   const bool suffix = (submission->after & (3u << 9)) != 0;
   const uint32_t packet_count =
-      (submission->native_wait_count + 4) / 5 + prefix + 1 + suffix;
+      (submission->entry.native_wait_count + 4) / 5 + prefix + 1 + suffix;
   iree_hal_amd_gpu_aql_ring_t* ring = &queue->producer.ring;
   if (ring->reserved - ring->consumed + packet_count > ring->capacity) {
     ring->consumed =
@@ -717,8 +717,8 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish_control(
   iree_hal_amd_gpu_aql_accept(queue, submission, signal, position, end, true,
                               true);
   amdf_status_t publication_status = iree_hal_amd_gpu_aql_emit_waits(
-      ring, &queue->storage, submission->native_wait_count, submission->waits,
-      &packet_position);
+      ring, &queue->storage, submission->entry.native_wait_count,
+      submission->waits, &packet_position);
   if (prefix && amdf_status_is_ok(publication_status)) {
     publication_status = iree_hal_amd_gpu_aql_write_packet(
         ring, &queue->storage, packet_position++,
@@ -883,7 +883,7 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
   // proofs join a private candidate until preparation succeeds, so rejection
   // cannot advance the queue's causal prefix.
   uint64_t* frontier = queue->producer.frontier;
-  if (first && submission->native_wait_count) {
+  if (first && submission->entry.native_wait_count) {
     frontier += queue->producer.queue_count;
     memcpy(frontier, queue->producer.frontier,
            queue->producer.queue_count * sizeof(uint64_t));
@@ -901,7 +901,8 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
       return IREE_HAL_AMD_GPU_AQL_PUBLISH_PROGRAM;
     }
   }
-  const uint32_t waits = first ? (submission->native_wait_count + 4) / 5 : 0;
+  const uint32_t waits =
+      first ? (submission->entry.native_wait_count + 4) / 5 : 0;
   const iree_hal_amd_gpu_aql_program_flags_t program_flags =
       (host_template ? 0
                      : iree_hal_amd_gpu_aql_program_prepare(
@@ -1031,7 +1032,7 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
   iree_hal_amd_gpu_aql_accept(queue, submission, signal, position, argument_end,
                               terminal, true);
   amdf_status_t publication_status = iree_hal_amd_gpu_aql_emit_waits(
-      ring, &queue->storage, first ? submission->native_wait_count : 0,
+      ring, &queue->storage, first ? submission->entry.native_wait_count : 0,
       submission->waits, &packet_position);
   // publish() changes initialization state, so native prelude emission must
   // consume the pre-publication facts captured above.
@@ -1127,8 +1128,8 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish_transfer(
     const iree_hal_amd_gpu_aql_dispatch_request_t request = {0};
     return iree_hal_amd_gpu_aql_publish(
         queue, &request, submission->wait_count, submission->waits,
-        (iree_hal_amd_gpu_aql_wait_counts_t){.native_count =
-                                                 submission->native_wait_count},
+        (iree_hal_amd_gpu_aql_wait_counts_t){
+            .native_count = submission->entry.native_wait_count},
         submission->signals, submission->before, submission->after, NULL, NULL,
         &submission, out_status);
   }
@@ -1144,7 +1145,8 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish_transfer(
   iree_hal_amd_gpu_byte_storage_t* arguments = queue->producer.arguments;
   iree_hal_amd_gpu_byte_storage_t* transfers = queue->producer.transfers;
   iree_hal_amd_gpu_aql_ring_t* ring = &queue->producer.ring;
-  const uint32_t waits = first ? (submission->native_wait_count + 4) / 5 : 0;
+  const uint32_t waits =
+      first ? (submission->entry.native_wait_count + 4) / 5 : 0;
   const uint32_t capacity =
       iree_min(iree_min(IREE_HAL_AMD_GPU_AQL_TRANSFER_MAX_PACKETS,
                         transfer->count - transfer->cursor.index),
@@ -1243,7 +1245,7 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish_transfer(
                               arguments->end, terminal,
                               !transfer->host_completion_required);
   amdf_status_t publication_status = iree_hal_amd_gpu_aql_emit_waits(
-      ring, &queue->storage, first ? submission->native_wait_count : 0,
+      ring, &queue->storage, first ? submission->entry.native_wait_count : 0,
       submission->waits, &packet_position);
   iree_hal_amd_gpu_aql_publish_retirement(queue, position);
   if (prefix && amdf_status_is_ok(publication_status)) {

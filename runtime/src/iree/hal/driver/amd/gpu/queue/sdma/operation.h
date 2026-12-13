@@ -88,6 +88,8 @@ typedef struct iree_hal_amd_gpu_sdma_cursor_t {
 typedef struct iree_hal_amd_gpu_sdma_operation_t {
   // Publication and each native span retain independent references.
   iree_atomic_ref_count_t ref_count;
+  // First failure already reported to an external retirement observer.
+  iree_atomic_int32_t notified_code;
   // Reusable native submission entry, detached at each acceptance.
   iree_hal_amd_gpu_sdma_submission_t submission;
   // Exact execution owner, borrowed through operation and callback accounting.
@@ -124,10 +126,8 @@ typedef struct iree_hal_amd_gpu_sdma_operation_t {
   iree_hal_amd_gpu_sdma_barrier_t before;
   // Terminal visibility and execution requirements.
   iree_hal_amd_gpu_sdma_barrier_t after;
-  // First failure; retained through independent callback and native owners.
-  iree_atomic_int32_t failure_code;
-  // First failure already reported to an external retirement observer.
-  iree_atomic_int32_t notified_code;
+  // Owned first error, retained through independent callback and native users.
+  iree_atomic_intptr_t failure_status;
   // Last safely retired span's canonical coordinate, or empty if unissued.
   iree_async_single_frontier_t frontier;
   // Optional internal file/host-call ownership callback.

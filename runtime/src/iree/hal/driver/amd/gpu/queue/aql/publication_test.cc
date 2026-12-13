@@ -124,8 +124,9 @@ class AqlPublicationTest
       auto& action = issued_[i];
       // Packet verification does not execute these captures. Cancellation
       // covers their public predicates before the final owner withdraws them.
-      iree_hal_amd_gpu_aql_submission_reject(action.submission,
-                                             IREE_STATUS_CANCELLED);
+      iree_hal_amd_gpu_retirement_record_failure(
+          &action.submission->failure_status,
+          iree_status_from_code(IREE_STATUS_CANCELLED));
       iree_hal_amd_gpu_aql_submission_release_payload(action.submission);
       iree_hal_amd_gpu_signal_retire(action.signal, IREE_STATUS_CANCELLED);
       iree_hal_amd_gpu_aql_submission_release(action.submission);
@@ -648,7 +649,7 @@ TEST_P(AqlPublicationTest, TerminalReleaseSharesTheUnpublishedFinalDispatch) {
     EXPECT_EQ(queue_.run.position, 0);
     EXPECT_EQ(doorbell_, first + run_length - 1);
     EXPECT_EQ(issued_[logical].submission->wait_count, 1u);
-    EXPECT_EQ(issued_[logical].submission->native_wait_count, 0u);
+    EXPECT_EQ(issued_[logical].submission->entry.native_wait_count, 0u);
     EXPECT_NE(issued_[logical].signal, issued_[logical - 1].signal);
     EXPECT_EQ(issued_[logical].signal->host_value,
               issued_[logical - 1].signal->host_value);
@@ -702,7 +703,7 @@ TEST_P(AqlPublicationTest, TerminalReleasePreservesForeignWaitsAndAcquires) {
             2u + (other_count + 4) / 5 + separate);
   EXPECT_EQ(queue_.run.completion, nullptr);
   EXPECT_EQ(frontier_[1], other_count);
-  EXPECT_EQ(issued_[2].submission->native_wait_count, other_count);
+  EXPECT_EQ(issued_[2].submission->entry.native_wait_count, other_count);
   EXPECT_EQ(issued_[2].signal->host_value == issued_[1].signal->host_value,
             !separate);
   if (separate) {
@@ -751,7 +752,7 @@ TEST_P(AqlPublicationTest, EmitsOnlyRequiredDependenciesAndCacheBoundaries) {
   Publish(second, waits);
   ASSERT_EQ(queue_.producer.ring.reserved, 2u);
   EXPECT_EQ(issued_[1].submission->wait_count, 1u);
-  EXPECT_EQ(issued_[1].submission->native_wait_count, 0u);
+  EXPECT_EQ(issued_[1].submission->entry.native_wait_count, 0u);
   EXPECT_EQ(issued_[1].submission->waits[0].signal, issued_[0].signal);
   EXPECT_EQ(issued_[1].submission->pool, nullptr);
 
@@ -774,7 +775,7 @@ TEST_P(AqlPublicationTest, EmitsOnlyRequiredDependenciesAndCacheBoundaries) {
   auto* capture = issued_[2].submission;
   ASSERT_NE(capture, nullptr);
   EXPECT_EQ(capture->wait_count, other_count + 2u);
-  EXPECT_EQ(capture->native_wait_count, other_count);
+  EXPECT_EQ(capture->entry.native_wait_count, other_count);
   EXPECT_EQ(frontier_[1], other_count);
   const size_t dependency_packets = (other_count + 4) / 5;
   EXPECT_EQ(queue_.producer.ring.reserved,
