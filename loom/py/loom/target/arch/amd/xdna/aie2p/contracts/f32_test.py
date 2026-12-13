@@ -92,6 +92,8 @@ def _evaluate_rule(rule: DescriptorRule, inputs: dict[str, int]) -> int:
                 value = operands["s0"] - operands["s1"]
             elif descriptor_key == "mul.i32":
                 value = operands["s0"] * operands["s1"]
+            elif descriptor_key == "madd.i32":
+                value = operands["a0"] + operands["s0"] * operands["s1"]
             elif descriptor_key == "and.i32":
                 value = operands["s0"] & operands["s1"]
             elif descriptor_key == "or.i32":
@@ -100,6 +102,8 @@ def _evaluate_rule(rule: DescriptorRule, inputs: dict[str, int]) -> int:
                 value = operands["s0"] ^ operands["s1"]
             elif descriptor_key == "lshl.i32":
                 value = _logical_shift(operands["s0"], operands["s1"])
+            elif descriptor_key == "abs.i32":
+                value = abs(_s32(operands["s0"]))
             elif descriptor_key == "clz.i32":
                 value = _leading_zeros(operands["s0"])
             elif descriptor_key == "cmp.eq.i32":
@@ -442,7 +446,8 @@ def test_f32_programs_are_compact_descriptor_data() -> None:
         ]
     integer_multiply_counts = {
         rule.report_key: sum(
-            emit.descriptor.key == "amd.xdna.aie2p.mul.i32" for emit in rule.emit
+            emit.descriptor.key in ("amd.xdna.aie2p.mul.i32", "amd.xdna.aie2p.madd.i32")
+            for emit in rule.emit
         )
         for rule in AIE2P_F32_RULES
     }
@@ -523,8 +528,26 @@ def test_f32_bitwise_and_integral_programs_match_exact_oracles() -> None:
             ) == ((magnitude & 0x7FFFFFFF) | (sign & 0x80000000))
 
 
+def _subnormal_product_pairs() -> list[tuple[int, int]]:
+    pairs = []
+    # Scale normal inputs onto subnormal midpoints. Check both parities
+    # and the adjacent representable inputs at every shift distance.
+    for shift in range(1, 24):
+        scale = (127 - shift) << 23
+        for parity in (0, 1):
+            units = (1 << 23) + ((2 * parity + 1) << (shift - 1))
+            midpoint = _float_bits(math.ldexp(units, -149))
+            for offset in (-1, 0, 1):
+                bits = midpoint + offset
+                pairs.extend(((bits, scale), (bits | 0x80000000, scale)))
+    # At 2^-150 the two possible outcomes are zero and the least subnormal.
+    pairs.extend((x, 103 << 23) for x in (0x007FFFFF, 0x00800000, 0x00800001))
+    return pairs
+
+
 def test_f32_multiply_program_matches_binary32_oracle() -> None:
     pairs = [(lhs, rhs) for lhs in _EDGE_VALUES for rhs in _EDGE_VALUES]
+    pairs.extend(_subnormal_product_pairs())
     random_source = random.Random(0xA1E2F32)
     pairs.extend(
         (random_source.getrandbits(32), random_source.getrandbits(32))
@@ -718,6 +741,16 @@ def test_f32_fma_program_matches_single_rounding_oracle() -> None:
     triples.update(
         (a, b, c) for a in special_values for b in special_values for c in _EDGE_VALUES
     )
+    # Adding a least subnormal changes the parity at the final rounding.
+    triples.update(
+        (a, b, c) for a, b in _subnormal_product_pairs() for c in (1, 0x80000001)
+    )
+    # Either sign of a tiny addend breaks an exact halfway product. Check
+    # alignment on both sides of a word boundary and past the entire pair.
+    for distance in (31, 32, 33, 62, 63, 64, 149):
+        tiny = _float_bits(math.ldexp(1.0, -distance))
+        for a in (0x3F800001, 0x3F800003):
+            triples.update((a, 0x3FC00000, c) for c in (tiny, tiny | 0x80000000))
     random_source = random.Random(0xA1E2F3A)
     triples.update(
         (

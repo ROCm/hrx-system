@@ -458,6 +458,8 @@ typedef struct loom_low_allocation_table_t {
   const uint32_t* first_storage_release_action_by_node;
   // Number of assignments whose location kind is SPILL_SLOT.
   iree_host_size_t spill_count;
+  // Predicted spill traffic after pricing closed, replayable producers.
+  uint64_t spill_traffic_bytes;
   // Number of low.copy ops coalesced into one location.
   iree_host_size_t coalesced_copy_count;
   // Number of low.copy ops that must remain materialized.

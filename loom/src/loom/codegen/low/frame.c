@@ -499,6 +499,9 @@ static iree_status_t loom_low_emission_frame_build_impl(
     schedule_options.flags |=
         LOOM_LOW_SCHEDULE_FLAG_RETAIN_VALUE_PRODUCER_NODES;
   }
+  if (out_source_order_blocks != NULL) {
+    schedule_options.flags |= LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT;
+  }
   if (iree_status_is_ok(status) && model.context.body->block_count > 1 &&
       options->schedule_strategy == LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL) {
     schedule_options.flags |= LOOM_LOW_SCHEDULE_FLAG_RETAIN_BLOCK_PRESSURE;
@@ -698,6 +701,17 @@ static void loom_low_emission_frame_publish(
     loom_low_emission_frame_t* destination) {
   *destination = *source;
   destination->schedule.loop_nest.graph = &destination->schedule.cfg_graph;
+}
+
+// A closed producer can be replayed without memory traffic but still needs
+// another allocation. A trial must reduce one cost without increasing either.
+static bool loom_low_emission_frame_reduces_spills(
+    const loom_low_allocation_table_t* baseline,
+    const loom_low_allocation_table_t* candidate) {
+  return candidate->spill_traffic_bytes <= baseline->spill_traffic_bytes &&
+         candidate->spill_plan_count <= baseline->spill_plan_count &&
+         (candidate->spill_traffic_bytes < baseline->spill_traffic_bytes ||
+          candidate->spill_plan_count < baseline->spill_plan_count);
 }
 
 // Replaces the accepted frame and its arena storage with the winning trial.
@@ -1090,20 +1104,28 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     iree_arena_reset(scratch_arena);
     loom_low_emission_frame_t frame = {0};
     iree_bitmap_t source_order_blocks = {0};
-    const bool try_source_order =
+    const bool compare_schedules =
         initial_frame &&
-        iree_any_bit_set(spill_free_options->flags,
-                         LOOM_LOW_SPILL_REPAIR_FLAG_TRY_SOURCE_ORDER) &&
         frame_options->schedule_strategy ==
             LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL &&
         loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED;
+    const loom_low_spill_schedule_policy_t schedule_policy =
+        compare_schedules ? spill_free_options->schedule_policy
+                          : LOOM_LOW_SPILL_SCHEDULE_NONE;
     IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_impl(
         module, low_func_op, frame_options, NULL, NULL,
         loom_low_placement_pair_use_list_empty(), required_register_values,
         expanded_execution_values, rematerialization.per_user_values, arena,
-        statistics, NULL, try_source_order ? &source_order_blocks : NULL,
+        statistics, NULL,
+        schedule_policy == LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS
+            ? &source_order_blocks
+            : NULL,
         &frame));
-    if (source_order_blocks.words != NULL) {
+    const bool compare_traffic =
+        schedule_policy == LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC &&
+        frame.allocation.error_count == 0 &&
+        frame.allocation.spill_traffic_bytes != 0;
+    if (source_order_blocks.words != NULL || compare_traffic) {
       const loom_low_schedule_retained_blocks_t retained = {
           .schedule = &frame.schedule,
           .changed_blocks = source_order_blocks,
@@ -1114,7 +1136,8 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
       trial_options.emitter = (iree_diagnostic_emitter_t){0};
       loom_low_emission_frame_t trial = {0};
       IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_impl(
-          module, low_func_op, &trial_options, &retained, NULL,
+          module, low_func_op, &trial_options,
+          compare_traffic ? NULL : &retained, NULL,
           loom_low_placement_pair_use_list_empty(), required_register_values,
           expanded_execution_values, rematerialization.per_user_values,
           scratch_arena, statistics, NULL, NULL, &trial));
@@ -1122,7 +1145,14 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
           frame_checkpoint, repair_arena, scratch_arena, statistics);
       if (trial.schedule.error_count == 0 &&
           trial.allocation.error_count == 0 &&
-          trial.allocation.spill_plan_count == 0) {
+          (trial.allocation.spill_plan_count == 0 ||
+           (compare_traffic && loom_low_emission_frame_reduces_spills(
+                                   &frame.allocation, &trial.allocation)))) {
+        if (compare_traffic && trial.allocation.spill_plan_count != 0) {
+          // Repair the selected order after rematerialization changes the IR.
+          repair_options.schedule_flags |=
+              LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER;
+        }
         loom_low_emission_frame_accept_trial(&trial, scratch_arena,
                                              frame_checkpoint, &frame);
       } else {

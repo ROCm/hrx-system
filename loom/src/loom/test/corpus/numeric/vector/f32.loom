@@ -639,6 +639,38 @@ check.scenario @vector_f32_arithmetic_values {
   check.return
 }
 
+// Lanes 0 and 1 have exact halfway products with even and odd retained
+// significands. Lanes 2 and 3 differ from a midpoint by one bit of the
+// 48-bit integer product, with the leading bit in positions 46 and 47.
+func.def @generate_f32_product_midpoints(%lhs: buffer, %rhs: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %left_view = buffer.view %lhs[%origin] : buffer -> view<4xi32>
+  %right_view = buffer.view %rhs[%origin] : buffer -> view<4xi32>
+  %expected_view = buffer.view %expected[%origin] : buffer -> view<4xi32>
+  %left = vector.constanti [1065353219, 1065353217, -1082130431, 1065361499] : vector<4xi32>
+  %right = vector.constanti [1069547520, 1069547520, 1069547521, 1073737773] : vector<4xi32>
+  %rounded = vector.constanti [1069547524, 1069547522, -1077936125, 1073748079] : vector<4xi32>
+  vector.store %left, %left_view[0] : vector<4xi32>, view<4xi32>
+  vector.store %right, %right_view[0] : vector<4xi32>, view<4xi32>
+  vector.store %rounded, %expected_view[0] : vector<4xi32>, view<4xi32>
+  func.return
+}
+
+check.scenario @vector_f32_product_midpoints {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.fill value(0) : tensor<4xi32>
+    %rhs = check.generate.fill value(0) : tensor<4xi32>
+    %expected = check.generate.fill value(0) : tensor<4xi32>
+    check.generate<@generate_f32_product_midpoints>(%lhs, %rhs, %expected) : (tensor<4xi32>, tensor<4xi32>, tensor<4xi32>) -> ()
+    %output = check.generate.fill value(0) : tensor<12xi32>
+    %product = check.tensor.view %output offset(32) : tensor<12xi32> -> tensor<4xi32>
+    check.compare<@vector_f32_arithmetic>(%lhs, %rhs, %output) : (tensor<4xi32>, tensor<4xi32>, tensor<12xi32>) -> () {
+      check.expect.bitwise actual(%product) expected(%expected) : tensor<4xi32>
+    }
+  }
+  check.return
+}
+
 check.scenario @f32_power_of_two_scale_values {
   check.trial[64](%trial: index, %entropy: check.entropy) {
     %input_seed = check.entropy.read %entropy[%trial] : check.entropy -> i64

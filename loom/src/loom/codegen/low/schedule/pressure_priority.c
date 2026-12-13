@@ -501,6 +501,11 @@ void loom_low_schedule_pressure_compute_node_priorities(
     loom_low_schedule_build_state_t* state, iree_host_size_t node_count,
     const loom_low_schedule_dependency_detail_index_t* dependency_details,
     loom_low_schedule_pressure_state_t* pressure_state) {
+  const bool track_source_pressure =
+      pressure_state->first_actionable_pressure_cliff_indices != NULL ||
+      state->pressure_resources != NULL ||
+      iree_any_bit_set(state->options->flags,
+                       LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT);
   if (state->node_critical_path_cycles == NULL &&
       state->node_dependency_latency_cycles == NULL &&
       state->node_opened_completion_latency_cycles == NULL &&
@@ -508,7 +513,7 @@ void loom_low_schedule_pressure_compute_node_priorities(
       state->node_pressure_activation_units == NULL &&
       state->node_constrained_activation_units == NULL &&
       state->node_register_packing.activation_units == NULL &&
-      pressure_state->first_actionable_pressure_cliff_indices == NULL) {
+      !track_source_pressure) {
     return;
   }
   uint32_t source_range_start = (uint32_t)node_count;
@@ -526,8 +531,7 @@ void loom_low_schedule_pressure_compute_node_priorities(
     if (node_index == block_record->node_start + block_record->node_count - 1) {
       loom_low_schedule_storage_lifetimes_set_forwarded_values(
           state, node->block_index, true);
-      if (pressure_state->first_actionable_pressure_cliff_indices != NULL ||
-          state->pressure_resources != NULL) {
+      if (track_source_pressure) {
         loom_low_schedule_initialize_source_pressure_block(
             state, pressure_state, node->block_index);
       }
@@ -837,8 +841,7 @@ void loom_low_schedule_pressure_compute_node_priorities(
       state->node_pressure_activation_units[node_index] =
           pressure_activation_units != 0 ? pressure_activation_units : 1;
     }
-    if (pressure_state->first_actionable_pressure_cliff_indices != NULL ||
-        state->pressure_resources != NULL) {
+    if (track_source_pressure) {
       loom_low_schedule_reverse_source_pressure_node(state, pressure_state,
                                                      node);
     }
@@ -847,10 +850,8 @@ void loom_low_schedule_pressure_compute_node_priorities(
           state, node->block_index, false);
     }
   }
-  if (pressure_state->first_actionable_pressure_cliff_indices != NULL ||
-      state->pressure_resources != NULL) {
-    // The reverse source sweep shares the existing priority traversal and
-    // leaves only its immutable per-class cliff floors behind.
+  if (track_source_pressure) {
+    // Keep the source-order baseline and reset live state for scheduling.
     loom_low_schedule_reset_source_pressure_sweep(state, pressure_state);
   }
 }

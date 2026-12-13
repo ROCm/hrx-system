@@ -734,10 +734,10 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @retained_scale_select(%record
 }
 
 // ----
-issue cycles: 168
-code bytes: 760
-coissued bundles: 37
-coissued components: 74
+issue cycles: 147
+code bytes: 644
+coissued bundles: 27
+coissued components: 54
 
 // ====
 

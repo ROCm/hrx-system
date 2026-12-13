@@ -1289,6 +1289,7 @@ static iree_status_t loom_low_allocate_function_impl(
         .first_storage_release_action_by_node =
             first_storage_release_action_by_node,
         .spill_count = state.interval_assignment.spill_count,
+        .spill_traffic_bytes = state.interval_assignment.spill_traffic_bytes,
         .coalesced_copy_count = state.copy_decision_plan.coalesced_count,
         .materialized_copy_count = state.copy_decision_plan.materialized_count,
         .reserved_ranges = state.target_constraints.reserved_ranges,

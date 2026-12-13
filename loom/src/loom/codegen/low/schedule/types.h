@@ -203,6 +203,8 @@ enum loom_low_schedule_flag_bits_e {
   // Select the earliest dependency-ready instruction in rescheduled blocks,
   // still scoring it for issue timing and physical resource demand.
   LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER = 1u << 10,
+  // Records whether each block fits its register budgets in source order.
+  LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT = 1u << 11,
 };
 typedef uint32_t loom_low_schedule_flags_t;
 

@@ -216,17 +216,21 @@ typedef iree_status_t (*loom_low_emission_frame_validate_fn_t)(
     void* user_data, const loom_low_emission_frame_t* frame,
     iree_arena_allocator_t* arena, bool* out_accepted);
 
-enum loom_low_spill_repair_flag_bits_e {
-  // Try source order in blocks with a reordered local spill whose source
-  // register pressure fit the target. Keep only a spill-free physical result.
-  LOOM_LOW_SPILL_REPAIR_FLAG_TRY_SOURCE_ORDER = 1u << 0,
-};
-typedef uint32_t loom_low_spill_repair_flags_t;
+typedef enum loom_low_spill_schedule_policy_e {
+  LOOM_LOW_SPILL_SCHEDULE_NONE = 0,
+  // Keep the issue model and change only reordered blocks whose original
+  // register pressure fit their budgets. Accept only a spill-free trial.
+  LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS,
+  // Compare the whole function in dependency-ready source order when the
+  // initial allocation predicts memory traffic. Retain an improvement in
+  // spill plans or priced traffic only if the other cost also holds or falls.
+  LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
+} loom_low_spill_schedule_policy_t;
 
 // Options controlling final spill-free emission frame construction.
 typedef struct loom_low_emission_frame_spill_free_options_t {
-  // Repair choices enabled by the native emitter.
-  loom_low_spill_repair_flags_t flags;
+  // Alternative schedule considered before rewriting any spill.
+  loom_low_spill_schedule_policy_t schedule_policy;
   // Materialization contract used when final allocation exposes new spills.
   loom_low_allocation_materialization_options_t materialization_options;
   // Target-owned lowering callback for authored or generic spill traffic.
