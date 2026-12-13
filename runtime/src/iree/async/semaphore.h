@@ -312,15 +312,15 @@ typedef struct iree_async_semaphore_t {
   // lifetime is managed by the proactor pool retained by the device.
   iree_async_proactor_t* proactor;
 
-  // Current timeline value. Monotonically increasing.
-  // Uses int64_t for safe CAS operations (negative values not used).
+  // Monotonic uint64_t timeline stored in the bits of a signed atomic.
   iree_atomic_int64_t timeline_value;
 
   // Untainted watermark. Values <= this are known to have been signaled by
   // witnessed work. Values > this may be tainted (from imports/IPC).
   iree_atomic_int64_t last_untainted_value;
 
-  // Protects the pending timepoint heap and frontier during mutation.
+  // Protects the pending timepoint heap and orders frontier queries with
+  // publication of timeline values that carry frontier entries.
   iree_slim_mutex_t mutex;
 
   // Maximum number of frontier entries in trailing storage.
@@ -470,7 +470,10 @@ static inline iree_status_t iree_async_semaphore_signal(
 // to |capacity| entries. Returns the actual entry count in the internal
 // frontier, which may exceed |capacity| (indicating truncation -- caller can
 // retry with larger storage). Returns 0 if no frontier has been attached.
-// Thread-safe with acquire semantics.
+//
+// After a host wait or query observes a published value, this query sees the
+// corresponding frontier merge. On overflow the previous lower bound is
+// retained. Later signals may also have contributed to the snapshot.
 //
 // Not virtual — operates directly on the semaphore's frontier storage, which
 // is the same for all backends.
@@ -610,8 +613,9 @@ IREE_API_EXPORT void iree_async_semaphore_mark_tainted_above(
 // consumers fall back to device-side synchronization rather than trusting
 // incomplete causal data.
 //
-// Does NOT go through the signal vtable. Vtable signal implementations should
-// call this after performing their native signaling (e.g., GPU event record).
+// Uses the same strict monotonicity and sticky failure rules as signal().
+// Bypasses the signal vtable. Native implementations must complete their
+// native signal before publishing the host value.
 IREE_API_EXPORT iree_status_t iree_async_semaphore_signal_untainted(
     iree_async_semaphore_t* semaphore, uint64_t value,
     const iree_async_frontier_t* frontier);
