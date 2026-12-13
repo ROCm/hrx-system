@@ -139,7 +139,7 @@ iree_hal_amd_gpu_pm4_publish_accepted(
     }
   }
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_gpu_pm4_fail_submission(queue, submission, status);
+    iree_hal_amd_gpu_pm4_submission_fail(submission, status);
   }
   const bool has_host_owner = terminal && submission->has_host_owner;
   if (has_host_owner) {
@@ -492,7 +492,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
   const uint32_t word_budget =
       iree_min(queue->producer.ring.capacity / 2, 16384u);
   const uint32_t maximum_wait_words =
-      first ? submission->native_wait_count * 7 : 0;
+      first ? submission->entry.native_wait_count * 7 : 0;
   iree_hal_amd_gpu_dma_transfer_chunk_t chunk;
   const uint32_t word_capacity =
       iree_min(IREE_HAL_AMD_GPU_DMA_TRANSFER_MAX_WORDS,
@@ -557,7 +557,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
   const uint32_t wait_words =
       first ? iree_hal_amd_gpu_pm4_wait_word_count(
                   joined_pool, submission->wait_count, submission->waits,
-                  submission->native_wait_count)
+                  submission->entry.native_wait_count)
             : 0;
   const uint32_t body_words =
       wait_words + chunk.word_count +
@@ -694,7 +694,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
       &queue->producer.scratch, command->scratch_wave_byte_length,
       queue->kernel != NULL);
   const uint32_t prefix_words =
-      submission->native_wait_count * 7 + scratch_words + program_words;
+      submission->entry.native_wait_count * 7 + scratch_words + program_words;
   const bool native_signal =
       iree_hal_amd_gpu_pm4_needs_native_signal(submission->signals);
   const bool release_to_host = sample_length || (command->inline_program &&
@@ -800,7 +800,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
   }
   return iree_hal_amd_gpu_pm4_publish_commit(
       queue, submission, position, &reservation, body_words, entry_words,
-      submission->native_wait_count, words, after, arguments->end,
+      submission->entry.native_wait_count, words, after, arguments->end,
       (iree_hal_amd_gpu_download_t){0}, true);
 }
 
@@ -1184,7 +1184,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_control(
       iree_hal_amd_gpu_pm4_joined_signal_pool(queue, before);
   const uint32_t wait_words = iree_hal_amd_gpu_pm4_wait_word_count(
       joined_pool, submission->wait_count, submission->waits,
-      submission->native_wait_count);
+      submission->entry.native_wait_count);
   const uint32_t body_words =
       wait_words +
       (program

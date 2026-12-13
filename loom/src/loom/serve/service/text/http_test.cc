@@ -59,7 +59,8 @@ class TextHttpFixture : public ::testing::Test {
 
   void TearDown() override {
     if (consumer_.self) {
-      consumer_.vtable->end(consumer_.self, false, IREE_STATUS_CANCELLED);
+      consumer_.vtable->end(consumer_.self, false,
+                            iree_status_from_code(IREE_STATUS_CANCELLED));
     }
     if (connection_) {
       loom_serve_http_claim_abort(connection_);
@@ -107,7 +108,7 @@ class TextHttpFixture : public ::testing::Test {
   }
 
   std::string Finish(iree_status_code_t code = IREE_STATUS_OK) {
-    consumer_.vtable->end(consumer_.self, true, code);
+    consumer_.vtable->end(consumer_.self, true, iree_status_from_code(code));
     consumer_ = {};
     std::string response;
     IREE_EXPECT_OK(http_.Read(client_.release(), false, &response));
@@ -356,6 +357,19 @@ INSTANTIATE_TEST_SUITE_P(
 class TextCheckpointHttpRejectionTest
     : public TextHttpFixture,
       public ::testing::WithParamInterface<RejectionCase> {};
+
+TEST_F(TextHttpFixture, ModelFailureReachesPendingCheckpoint) {
+  const auto consumer = loom_serve_text_checkpoint_http_consumer(connection_);
+  connection_ = nullptr;
+  consumer.abort(consumer.self, LOOM_SERVICE_TELEMETRY_FAILED,
+                 iree_status_from_code(IREE_STATUS_DATA_LOSS), &telemetry_,
+                 &receipt_);
+  std::string response;
+  IREE_ASSERT_OK(http_.Read(client_.release(), false, &response));
+  EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u);
+  EXPECT_NE(response.find("DATA_LOSS"), std::string::npos);
+  EXPECT_EQ(telemetry_.counters.failed, 1u);
+}
 
 TEST_P(TextCheckpointHttpRejectionTest, PreservesFailureCodeAndAvailability) {
   auto consumer = loom_serve_text_checkpoint_http_consumer(connection_);

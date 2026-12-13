@@ -365,7 +365,9 @@ TEST_F(InputCountOutcomeTest, StopCannotHideFatalSourceFailure) {
       iree_ok_status(), &telemetry_, &scratch_);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_INTERNAL);
   iree_status_free(status);
-  EXPECT_TRUE(Read(client, true).empty());
+  const auto response = Read(client);
+  EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u);
+  EXPECT_NE(response.find("INTERNAL"), std::string::npos);
   EXPECT_EQ(telemetry_.counters.failed, 1u);
   EXPECT_EQ(telemetry_.counters.cancelled, 0u);
 }
@@ -391,8 +393,11 @@ TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
   IREE_ASSERT_OK(loom_serve_text_input_count_complete(
       &queries_, true, iree_ok_status(), iree_ok_status(), &telemetry_,
       &scratch_));
-  EXPECT_TRUE(Read(first, true).empty());
-  EXPECT_TRUE(Read(second, true).empty());
+  for (int client : {first, second}) {
+    const auto response = Read(client);
+    EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u);
+    EXPECT_NE(response.find("UNAVAILABLE"), std::string::npos);
+  }
   EXPECT_EQ(telemetry_.counters.failed, 2u);
   EXPECT_EQ(telemetry_.counters.cancelled, 0u);
   EXPECT_EQ(telemetry_.counters.input_tokens, 0u);

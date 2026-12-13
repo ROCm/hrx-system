@@ -540,7 +540,6 @@ TEST_F(AqlLifecycleTest, PublicationFailureRetiresWithoutSignalingSuccess) {
       &capture_->signal_producers[1]);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_ABORTED);
   iree_hal_amd_gpu_aql_submission_fail(capture_, status);
-  iree_status_free(status);
 
   struct Observation {
     // Payload retirement must precede the first public completion notification.
@@ -602,7 +601,6 @@ TEST_F(AqlLifecycleTest, ShaderFailureWaitsForIssuedCompletion) {
   ASSERT_NE(pending.address, nullptr);
   EXPECT_TRUE(pending.pending);
   EXPECT_EQ(pending.is_64_bit, true);
-  EXPECT_GT(diagnostics_, 0u);
   ExpectPending();
   ExpectFrontier(1, false);
   EXPECT_EQ(destroyed_, 0u);
@@ -613,6 +611,9 @@ TEST_F(AqlLifecycleTest, ShaderFailureWaitsForIssuedCompletion) {
   ExpectFailed();
   ExpectFrontier(1, true);
   EXPECT_EQ(native_stops_, 0u);
+  // The feedback drain reports the policy decision before latching the code.
+  // Retiring each affected queue must not publish it again.
+  EXPECT_EQ(diagnostics_, 0u);
 }
 
 TEST_F(AqlLifecycleTest,

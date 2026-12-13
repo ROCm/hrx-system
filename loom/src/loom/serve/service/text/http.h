@@ -17,7 +17,7 @@ extern "C" {
 
 // Takes the request claim only on success. The receipt preserves input
 // storage while queued, then allocates a staging packet on row admission.
-// Telemetry outlives the receipt and is touched only by owner-side rejection.
+// Telemetry outlives the receipt and is touched only by its owner.
 iree_status_t loom_serve_text_http_consumer_allocate(
     loom_serve_http_claim_t* claim, loom_serve_text_telemetry_t* telemetry,
     loom_serve_text_receipt_t receipt, loom_serve_text_protocol_t protocol,
@@ -32,6 +32,13 @@ void loom_serve_text_http_reject(loom_serve_text_telemetry_t* telemetry,
                                  loom_serve_http_status_t response_status,
                                  iree_status_t failure,
                                  iree_allocator_t host_allocator);
+
+// Consumes an already-accounted claim on model failure. Reports unavailability
+// and the original code. The registration retains the shared diagnostic.
+void loom_serve_text_http_unavailable(loom_serve_text_telemetry_t* telemetry,
+                                      loom_serve_text_receipt_t receipt,
+                                      loom_serve_http_claim_t* claim,
+                                      iree_status_code_t code);
 
 #ifdef __cplusplus
 }  // extern "C"

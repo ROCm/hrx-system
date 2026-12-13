@@ -102,30 +102,39 @@ iree_status_t loom_serve_text_input_count_run(
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
+static void loom_serve_text_input_count_abort(
+    const loom_serve_text_input_count_request_t* request,
+    loom_serve_text_telemetry_t* telemetry, const iree_status_t failure,
+    const iree_status_t rejection) {
+  const bool failed = !iree_status_is_ok(failure);
+  loom_serve_text_telemetry_end(
+      telemetry, request->receipt,
+      failed ? LOOM_SERVICE_TELEMETRY_FAILED : LOOM_SERVICE_TELEMETRY_CANCELLED,
+      0, failed ? failure : rejection);
+  if (failed) {
+    loom_serve_text_http_unavailable(telemetry, request->receipt,
+                                     request->claim, iree_status_code(failure));
+  } else {
+    loom_serve_http_claim_abort(request->claim);
+  }
+}
+
 iree_status_t loom_serve_text_input_count_complete(
     loom_serve_text_input_count_t* queue, bool stopping,
     iree_status_t task_status, iree_status_t rejection,
     loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch) {
   const loom_serve_text_input_count_request_t request = queue->requests[0];
   loom_serve_text_input_count_remove(queue, 0);
-  if (!iree_status_is_ok(task_status)) {
+  if (!iree_status_is_ok(task_status) || stopping ||
+      !loom_serve_http_claim_is_open(request.claim)) {
     // A disconnected client cannot hide a source failure from the model owner.
-    loom_serve_text_telemetry_end(telemetry, request.receipt,
-                                  LOOM_SERVICE_TELEMETRY_FAILED, 0,
-                                  task_status);
-    loom_serve_http_claim_abort(request.claim);
+    loom_serve_text_input_count_abort(&request, telemetry,
+                                      iree_status_is_ok(telemetry->failure)
+                                          ? task_status
+                                          : telemetry->failure,
+                                      rejection);
     iree_status_free(rejection);
     return task_status;
-  }
-  if (stopping || !loom_serve_http_claim_is_open(request.claim)) {
-    const bool failed = !iree_status_is_ok(telemetry->failure);
-    loom_serve_text_telemetry_end(telemetry, request.receipt,
-                                  failed ? LOOM_SERVICE_TELEMETRY_FAILED
-                                         : LOOM_SERVICE_TELEMETRY_CANCELLED,
-                                  0, failed ? telemetry->failure : rejection);
-    iree_status_free(rejection);
-    loom_serve_http_claim_abort(request.claim);
-    return iree_ok_status();
   }
   if (!iree_status_is_ok(rejection)) {
     const bool unsupported = iree_status_is_unimplemented(rejection);
@@ -174,12 +183,8 @@ bool loom_serve_text_input_count_cancel(
   for (iree_host_size_t i = borrowed ? 1 : 0; i < queue->count;) {
     const loom_serve_text_input_count_request_t request = queue->requests[i];
     if (stopping || !loom_serve_http_claim_is_open(request.claim)) {
-      loom_serve_text_telemetry_end(telemetry, request.receipt,
-                                    !iree_status_is_ok(telemetry->failure)
-                                        ? LOOM_SERVICE_TELEMETRY_FAILED
-                                        : LOOM_SERVICE_TELEMETRY_CANCELLED,
-                                    0, telemetry->failure);
-      loom_serve_http_claim_abort(request.claim);
+      loom_serve_text_input_count_abort(&request, telemetry, telemetry->failure,
+                                        iree_ok_status());
       loom_serve_text_input_count_remove(queue, i);
       progress = true;
     } else {

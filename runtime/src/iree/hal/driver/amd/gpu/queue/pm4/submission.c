@@ -57,7 +57,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_submission_acquire_storage(
   }
   iree_hal_amd_gpu_pm4_submission_t* submission = (void*)storage.data;
   *submission = (iree_hal_amd_gpu_pm4_submission_t){
-      .native_wait_count = wait_count ? UINT32_MAX : 0,
+      .entry.native_wait_count = wait_count ? UINT32_MAX : 0,
       .pool = pool,
       .allocation_size = storage.data_length,
       .capture_size = total_size,
@@ -202,7 +202,7 @@ iree_status_t iree_hal_amd_gpu_pm4_submission_create_retirement(
   submission->entry.kind = request->function
                                ? IREE_HAL_AMD_GPU_PM4_ENTRY_DISPATCH
                                : IREE_HAL_AMD_GPU_PM4_ENTRY_BARRIER;
-  submission->native_wait_count = native_wait_count;
+  submission->entry.native_wait_count = native_wait_count;
   for (iree_host_size_t i = 0, target = 0; i < wait_count; ++i) {
     if (waits[i].signal) {
       submission->waits[target++] =
@@ -400,33 +400,23 @@ iree_status_t iree_hal_amd_gpu_pm4_submission_create_file(
   return iree_ok_status();
 }
 
-void iree_hal_amd_gpu_pm4_submission_reject(
-    iree_hal_amd_gpu_pm4_submission_t* submission, iree_status_code_t code) {
-  int32_t expected = IREE_STATUS_OK;
-  iree_atomic_compare_exchange_strong(&submission->failure_code, &expected,
-                                      code, iree_memory_order_relaxed,
-                                      iree_memory_order_relaxed);
-}
-
 void iree_hal_amd_gpu_pm4_submission_fail(
     iree_hal_amd_gpu_pm4_submission_t* submission, iree_status_t status) {
-  iree_hal_amd_gpu_pm4_submission_reject(submission, iree_status_code(status));
+  iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                             status);
   if (!submission->has_retirement_callback) {
     return;
   }
   iree_hal_amd_gpu_pm4_submission_retirement_t* retirement =
       iree_hal_amd_gpu_pm4_submission_retirement(submission);
-  const iree_status_code_t code = (iree_status_code_t)iree_atomic_load(
-      &submission->failure_code, iree_memory_order_relaxed);
+  const iree_status_t failure = (iree_status_t)iree_atomic_load(
+      &submission->failure_status, iree_memory_order_acquire);
   int32_t expected = IREE_STATUS_OK;
-  if (iree_atomic_compare_exchange_strong(&retirement->status_code, &expected,
-                                          code, iree_memory_order_relaxed,
-                                          iree_memory_order_relaxed)) {
+  if (iree_atomic_compare_exchange_strong(
+          &retirement->status_code, &expected, iree_status_code(failure),
+          iree_memory_order_relaxed, iree_memory_order_relaxed)) {
     retirement->callback.fn(retirement->callback.user_data,
-                            code == iree_status_code(status)
-                                ? iree_status_clone(status)
-                                : iree_status_from_code(code),
-                            NULL, false);
+                            iree_status_clone(failure), NULL, false);
   }
 }
 
@@ -513,9 +503,9 @@ void iree_hal_amd_gpu_pm4_submission_retain(
 bool iree_hal_amd_gpu_pm4_submission_retirement_ready(
     const iree_hal_amd_gpu_pm4_submission_t* submission,
     iree_status_code_t* out_status_code) {
-  *out_status_code = (iree_status_code_t)iree_atomic_load(
-      &submission->failure_code, iree_memory_order_relaxed);
-  if (submission->native_wait_count) {
+  *out_status_code = iree_status_code(
+      iree_atomic_load(&submission->failure_status, iree_memory_order_relaxed));
+  if (submission->entry.native_wait_count) {
     for (iree_host_size_t i = 0; i < submission->wait_count; ++i) {
       const iree_hal_amd_gpu_signal_t* signal = submission->waits[i].signal;
       if (signal) {
@@ -562,11 +552,10 @@ static void iree_hal_amd_gpu_pm4_submission_destroy(
     iree_hal_amd_gpu_pm4_submission_t* submission) {
   iree_hal_amd_gpu_capture_pool_t* pool = submission->pool;
   iree_hal_amd_gpu_pm4_submission_release_payload(submission);
-  const iree_status_code_t failure_code = (iree_status_code_t)iree_atomic_load(
-      &submission->failure_code, iree_memory_order_relaxed);
-  if (failure_code != IREE_STATUS_OK) {
-    iree_hal_semaphore_list_fail(submission->signals,
-                                 iree_status_from_code(failure_code));
+  iree_status_t failure = (iree_status_t)iree_atomic_load(
+      &submission->failure_status, iree_memory_order_acquire);
+  if (!iree_status_is_ok(failure)) {
+    iree_hal_semaphore_list_fail(submission->signals, failure);
   }
   for (iree_host_size_t i = 0; i < submission->wait_count; ++i) {
     iree_hal_amd_gpu_signal_release(submission->waits[i].signal);
@@ -591,13 +580,13 @@ static void iree_hal_amd_gpu_pm4_submission_notify_retirement(
   const iree_hal_amd_gpu_pm4_submission_retirement_t* retirement =
       iree_hal_amd_gpu_pm4_submission_retirement(submission);
   const iree_hal_amd_gpu_retirement_callback_t callback = retirement->callback;
-  const iree_status_code_t status_code = (iree_status_code_t)iree_atomic_load(
-      &submission->failure_code, iree_memory_order_relaxed);
+  iree_status_t status =
+      iree_hal_amd_gpu_retirement_clone_failure(&submission->failure_status);
   const iree_async_single_frontier_t frontier = retirement->frontier;
   iree_hal_amd_gpu_pm4_submission_destroy(submission);
   // The observer can release the device and its capture pool in this call.
   // All submission and pool accesses have ended before transferring ownership.
-  callback.fn(callback.user_data, iree_status_from_code(status_code),
+  callback.fn(callback.user_data, status,
               frontier.entry_count ? &frontier : NULL, true);
 }
 

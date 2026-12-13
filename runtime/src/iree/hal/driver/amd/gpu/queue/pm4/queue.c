@@ -116,27 +116,21 @@ static void iree_hal_amd_gpu_pm4_wake_shutdown(
   }
 }
 
-// Records failure and reports it without ending an issued operation's borrows.
-// Final capture release publishes failed signals after all native pieces join.
-void iree_hal_amd_gpu_pm4_fail_submission(
-    iree_hal_amd_gpu_pm4_queue_t* queue,
-    iree_hal_amd_gpu_pm4_submission_t* submission, iree_status_t status) {
-  iree_hal_amd_gpu_context_report_status(
-      queue->context, queue->base.queue_family->device, status);
-  iree_hal_amd_gpu_pm4_submission_fail(submission, status);
-  iree_status_free(status);
-}
-
 void iree_hal_amd_gpu_pm4_abandon(iree_hal_amd_gpu_pm4_queue_t* queue,
                                   iree_hal_amd_gpu_pm4_submission_t* submission,
                                   iree_status_t status) {
   iree_hal_amd_gpu_profile_operation_record(
       queue->profile, iree_hal_amd_gpu_pm4_submission_profile(submission),
       false, 0);
-  iree_hal_amd_gpu_context_report_status(
-      queue->context, queue->base.queue_family->device, status);
-  iree_hal_amd_gpu_pm4_submission_reject(submission, iree_status_code(status));
-  iree_status_free(status);
+  // A failed dependency is already recorded. Only a new local error is a
+  // driver event. Accepted pieces retain the capture until the final join.
+  if (iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                                 status)) {
+    iree_hal_amd_gpu_context_report_status(
+        queue->context, queue->base.queue_family->device,
+        (iree_status_t)iree_atomic_load(&submission->failure_status,
+                                        iree_memory_order_acquire));
+  }
   const bool has_host_owner = submission->has_host_owner;
   submission->has_host_owner = false;
   iree_hal_amd_gpu_pm4_submission_release(submission);
@@ -412,7 +406,7 @@ static iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish(
        !submission->transfer.cursor.offset);
   iree_hal_amd_gpu_pm4_prepare_wait_frontier(
       queue, submission->wait_count, submission->waits,
-      first ? submission->native_wait_count : 0);
+      first ? submission->entry.native_wait_count : 0);
   if (submission->entry.kind == IREE_HAL_AMD_GPU_PM4_ENTRY_ALLOCATION) {
     // A deferred pool callback may enqueue and retire the capture before its
     // own tail returns. The inline path stays under this publisher's borrow.
@@ -475,7 +469,7 @@ static iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish(
       .dispatch = &dispatch,
       .waits = submission->waits,
       .wait_count = submission->wait_count,
-      .native_wait_count = submission->native_wait_count,
+      .native_wait_count = submission->entry.native_wait_count,
       .signals = submission->signals,
       .before = submission->before,
       .after = submission->after,
@@ -564,17 +558,14 @@ static iree_status_t iree_hal_amd_gpu_pm4_admit_failed(
       *out_kind = IREE_HAL_AMD_GPU_PM4_WAIT_COMPLETION;
       return iree_ok_status();
     }
-    if (!iree_status_is_ok(status)) {
-      iree_hal_amd_gpu_pm4_submission_reject(submission,
-                                             iree_status_code(status));
-      iree_status_free(status);
-    }
+    iree_status_free(status);
     iree_hal_semaphore_release(wait->semaphore);
     ++submission->waits;
     --submission->wait_count;
   }
-  return iree_status_from_code((iree_status_code_t)iree_atomic_load(
-      &submission->failure_code, iree_memory_order_relaxed));
+  // The capture owns the full failure. This code only selects abandonment.
+  return iree_status_from_code(iree_status_code(iree_atomic_load(
+      &submission->failure_status, iree_memory_order_relaxed)));
 }
 
 static iree_status_t iree_hal_amd_gpu_pm4_admit(
@@ -582,7 +573,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_admit(
     iree_hal_amd_gpu_pm4_submission_t* submission,
     iree_host_size_t* out_wait_index,
     iree_hal_amd_gpu_pm4_wait_kind_t* out_kind) {
-  if (IREE_UNLIKELY(iree_atomic_load(&submission->failure_code,
+  if (IREE_UNLIKELY(iree_atomic_load(&submission->failure_status,
                                      iree_memory_order_relaxed))) {
     return iree_hal_amd_gpu_pm4_admit_failed(queue, submission, out_wait_index,
                                              out_kind);
@@ -604,13 +595,10 @@ static iree_status_t iree_hal_amd_gpu_pm4_admit(
              submission->allocation.operation)));
   iree_status_t status = iree_hal_amd_gpu_pm4_admit_waits(
       queue, submission->wait_count, submission->waits, native_eligible,
-      &submission->native_wait_count, out_wait_index, out_kind);
+      &submission->entry.native_wait_count, out_wait_index, out_kind);
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_gpu_context_report_status(
-        queue->context, queue->base.queue_family->device, status);
-    iree_hal_amd_gpu_pm4_submission_reject(submission,
-                                           iree_status_code(status));
-    iree_status_free(status);
+    iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                               status);
     status = iree_hal_amd_gpu_pm4_admit_failed(queue, submission,
                                                out_wait_index, out_kind);
   }
@@ -674,24 +662,19 @@ static void iree_hal_amd_gpu_pm4_pending_resume(void* user_data,
   iree_hal_amd_gpu_pm4_pending_t* pending = user_data;
   iree_hal_amd_gpu_pm4_queue_t* queue = pending->queue;
   iree_hal_amd_gpu_pm4_submission_t* submission = pending->submission;
-  bool dependency_failed = false;
   if (!iree_status_is_ok(status) && pending->semaphore) {
     uint64_t value = 0;
     iree_status_t dependency_status =
         iree_hal_semaphore_query(pending->semaphore, &value);
-    dependency_failed = !iree_status_is_ok(dependency_status);
-    status = iree_status_join(status, dependency_status);
+    if (!iree_status_is_ok(dependency_status)) {
+      iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                                 dependency_status);
+      iree_status_free(status);
+      status = iree_ok_status();
+    }
   }
   iree_hal_semaphore_release(pending->semaphore);
   iree_hal_amd_gpu_pm4_pending_release(pending);
-  if (dependency_failed) {
-    iree_hal_amd_gpu_context_report_status(
-        queue->context, queue->base.queue_family->device, status);
-    iree_hal_amd_gpu_pm4_submission_reject(submission,
-                                           iree_status_code(status));
-    iree_status_free(status);
-    status = iree_ok_status();
-  }
   if (iree_status_is_ok(status)) {
     iree_hal_amd_gpu_pm4_enqueue(queue, submission);
   } else {
@@ -775,7 +758,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_pending_allocate(
 static iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_process(
     iree_hal_amd_gpu_pm4_queue_t* queue,
     iree_hal_amd_gpu_pm4_submission_t* submission) {
-  if (submission->native_wait_count == UINT32_MAX) {
+  if (submission->entry.native_wait_count == UINT32_MAX) {
     iree_host_size_t wait_index = 0;
     iree_hal_amd_gpu_pm4_wait_kind_t kind;
     iree_status_t status =
@@ -1254,14 +1237,16 @@ static bool iree_hal_amd_gpu_pm4_retire(
     iree_hal_amd_gpu_completion_scope_unlock(scope);
     // Only this consumer releases published captures. Service cannot inspect
     // them during a logical failure because native retirement keeps running.
+    iree_status_t feedback_status =
+        iree_make_status(feedback_failure, "GPU sanitizer failure");
     for (uint64_t i = position; i != published; ++i) {
       iree_hal_amd_gpu_pm4_submission_t* submission =
           iree_hal_amd_gpu_pm4_retirement_submission(
               &queue->issued[i & queue->retirement.capacity_mask].action);
-      iree_hal_amd_gpu_pm4_fail_submission(
-          queue, submission,
-          iree_make_status(feedback_failure, "GPU sanitizer failure"));
+      iree_hal_amd_gpu_pm4_submission_fail(submission,
+                                           iree_status_clone(feedback_status));
     }
+    iree_status_free(feedback_status);
     queue->feedback_failure_delivered = true;
   }
   uint64_t native_retired = 0;
@@ -1416,7 +1401,7 @@ static bool iree_hal_amd_gpu_pm4_retire(
     }
     completion_code = iree_status_code(status);
     if (!iree_status_is_ok(status)) {
-      iree_hal_amd_gpu_pm4_fail_submission(queue, submission, status);
+      iree_hal_amd_gpu_pm4_submission_fail(submission, status);
     }
     if (terminal) {
       iree_hal_amd_gpu_signal_retire(submission->signal, completion_code);
@@ -1680,12 +1665,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_submit_dispatch(
         barriers, dispatch->flags, &submission);
     if (iree_status_is_ok(status)) {
       if (!iree_status_is_ok(dependency_failure)) {
-        iree_hal_amd_gpu_context_report_status(queue->context,
-                                               queue->base.queue_family->device,
-                                               dependency_failure);
-        iree_hal_amd_gpu_pm4_submission_reject(
-            submission, iree_status_code(dependency_failure));
-        iree_status_free(dependency_failure);
+        iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
+                                                   dependency_failure);
         dependency_failure = iree_ok_status();
       }
       if (profile) {

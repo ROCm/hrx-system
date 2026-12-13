@@ -180,12 +180,13 @@ static void loom_serve_text_stream_reject(void* self, iree_status_t failure) {
 }
 
 static void loom_serve_text_stream_end(void* self, bool complete,
-                                       iree_status_code_t code) {
+                                       const iree_status_t status) {
   loom_serve_text_stream_t* stream = self;
-  stream->status = stream->staged_status;
-  stream->staged_status = iree_ok_status();
-  if (iree_status_is_ok(stream->status)) {
-    stream->status = iree_status_from_code(code);
+  if (complete && !iree_status_is_ok(stream->staged_status)) {
+    stream->status = stream->staged_status;
+    stream->staged_status = iree_ok_status();
+  } else if (!iree_status_is_ok(status)) {
+    stream->status = iree_status_clone(status);
   }
   if (!complete) {
     stream->published = false;

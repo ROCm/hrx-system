@@ -173,7 +173,7 @@ TEST_P(SubmissionTest, PayloadRetiresBeforePublicCompletion) {
       {}, {}, {}, {}, &profile_, nullptr, 0, &consumer));
   // Native admission retains the producer's independent signal owner. GPU
   // completion alone must not let this consumer publish host completion.
-  consumer->native_wait_count = 1;
+  consumer->entry.native_wait_count = 1;
   consumer->waits[0].signal = capture->signal;
   iree_hal_amd_gpu_signal_retain(consumer->waits[0].signal);
   native_value = 1;
@@ -501,7 +501,7 @@ TEST_P(SubmissionTest, FailedDependencyStillJoinsOtherProducers) {
   IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create(
       &pool_, GetParam(), {2, semaphores.data(), values.data()}, {}, nullptr,
       nullptr, {}, {}, {}, {}, &profile_, nullptr, 0, &consumer));
-  consumer->native_wait_count = producers.size();
+  consumer->entry.native_wait_count = producers.size();
   for (size_t i = 0; i < producers.size(); ++i) {
     consumer->waits[i].signal = producers[i]->signal;
     iree_hal_amd_gpu_signal_retain(consumer->waits[i].signal);
@@ -749,6 +749,8 @@ struct FileRetirement {
   uint32_t retirements = 0;
   // First failure, preserved through the final callback.
   iree_status_code_t status_code = IREE_STATUS_OK;
+  // Optional diagnostic required in both the early and final notifications.
+  iree_string_view_t expected_message = {};
   // Completed epoch copied before the callback's frontier borrow ends.
   iree_async_single_frontier_t frontier = {};
   // Optional capture owner destroyed immediately on final callback.
@@ -758,6 +760,12 @@ struct FileRetirement {
     return {[](void* user_data, iree_status_t status,
                const iree_async_single_frontier_t* frontier, bool retired) {
               auto* self = static_cast<FileRetirement*>(user_data);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+              if (self->expected_message.size) {
+                EXPECT_TRUE(iree_string_view_equal(iree_status_message(status),
+                                                   self->expected_message));
+              }
+#endif
               if (retired) {
                 ++self->retirements;
                 if (self->failures) {
@@ -912,6 +920,7 @@ TEST_P(SubmissionTest, FileRetirementTransfersTheFinalPublicationReference) {
 
 TEST_P(SubmissionTest, FileFailureDoesNotRetireAcceptedNativePieces) {
   FileRetirement owner;
+  owner.expected_message = IREE_SV("first copy failed");
   iree_hal_amd_gpu_pm4_submission_t* capture = nullptr;
   IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_file(
       &pool_, 0, nullptr, &profile_, nullptr, nullptr, owner.callback(),
@@ -920,7 +929,7 @@ TEST_P(SubmissionTest, FileFailureDoesNotRetireAcceptedNativePieces) {
   iree_hal_amd_gpu_pm4_submission_retain(capture);
   iree_hal_amd_gpu_pm4_submission_retain(capture);
   iree_hal_amd_gpu_pm4_submission_fail(
-      capture, iree_status_from_code(IREE_STATUS_ABORTED));
+      capture, iree_make_status(IREE_STATUS_ABORTED, "first copy failed"));
   EXPECT_EQ(owner.failures, 1u);
   EXPECT_EQ(owner.retirements, 0u);
   iree_hal_amd_gpu_pm4_submission_release(capture);
@@ -928,7 +937,7 @@ TEST_P(SubmissionTest, FileFailureDoesNotRetireAcceptedNativePieces) {
   // reference until its failure callback and native payload accesses end.
   std::thread first([capture] {
     iree_hal_amd_gpu_pm4_submission_fail(
-        capture, iree_status_from_code(IREE_STATUS_UNAVAILABLE));
+        capture, iree_make_status(IREE_STATUS_ABORTED, "later copy failed"));
     iree_hal_amd_gpu_pm4_submission_release(capture);
   });
   if (GetParam()) {
@@ -954,15 +963,17 @@ TEST_P(SubmissionTest, RejectedFileSuffixWaitsForAcceptedHostAccesses) {
       &capture));
   iree_hal_amd_gpu_pm4_submission_retain(capture);
   iree_hal_amd_gpu_pm4_submission_retain(capture);
-  iree_hal_amd_gpu_pm4_submission_reject(capture,
-                                         IREE_STATUS_RESOURCE_EXHAUSTED);
+  iree_hal_amd_gpu_retirement_record_failure(
+      &capture->failure_status,
+      iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED));
   iree_hal_amd_gpu_pm4_submission_release(capture);
   EXPECT_EQ(owner.failures, 0u);
   EXPECT_EQ(owner.retirements, 0u);
   iree_hal_amd_gpu_pm4_submission_release(capture);
   EXPECT_EQ(owner.retirements, 0u);
   // A later reporter cannot replace the rejected suffix's first failure.
-  iree_hal_amd_gpu_pm4_submission_reject(capture, IREE_STATUS_ABORTED);
+  iree_hal_amd_gpu_retirement_record_failure(
+      &capture->failure_status, iree_status_from_code(IREE_STATUS_ABORTED));
   iree_hal_amd_gpu_pm4_submission_release(capture);
   EXPECT_EQ(owner.failures, 0u);
   EXPECT_EQ(owner.retirements, 1u);
@@ -1143,8 +1154,9 @@ TEST_P(SubmissionTest, RejectedDownloadSuffixJoinsBeforeFailingPublicSignals) {
   ASSERT_TRUE(capture->transfer.host_completion_required);
   iree_hal_amd_gpu_pm4_submission_retain(capture);
   iree_hal_amd_gpu_pm4_submission_retain(capture);
-  iree_hal_amd_gpu_pm4_submission_reject(capture,
-                                         IREE_STATUS_RESOURCE_EXHAUSTED);
+  iree_hal_amd_gpu_retirement_record_failure(
+      &capture->failure_status,
+      iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED));
   iree_hal_amd_gpu_pm4_submission_release(capture);
   uint64_t observed = UINT64_MAX;
   IREE_ASSERT_OK(iree_hal_semaphore_query(semaphore, &observed));

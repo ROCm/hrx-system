@@ -154,9 +154,8 @@ static void iree_hal_amd_gpu_sdma_operation_destroy(
       completed.entry_count
           ? iree_async_single_frontier_as_const_frontier(&completed)
           : NULL;
-  iree_status_t status =
-      iree_status_from_code((iree_status_code_t)iree_atomic_load(
-          &operation->failure_code, iree_memory_order_relaxed));
+  iree_status_t status = (iree_status_t)iree_atomic_load(
+      &operation->failure_status, iree_memory_order_acquire);
   iree_hal_amd_gpu_sdma_operation_release_payload(operation);
   iree_hal_amd_gpu_profile_operation_t* profile =
       iree_hal_amd_gpu_sdma_operation_profile(operation);
@@ -178,8 +177,6 @@ static void iree_hal_amd_gpu_sdma_operation_destroy(
                  : iree_hal_semaphore_signal(semaphore, value, frontier);
   }
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_gpu_context_report_status(
-        queue->context, queue->base.queue_family->device, status);
     iree_hal_semaphore_list_fail(operation->signals, iree_status_clone(status));
   }
   iree_hal_amd_gpu_signal_retire(operation->signal, iree_status_code(status));

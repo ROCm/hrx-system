@@ -266,12 +266,6 @@ static_assert(
         iree_hardware_destructive_interference_size,
     "completion credit and enrollment occupy one observer cache line");
 
-// Reports an issued failure without granting completion or release credit.
-// Consumes status; the capture remains live through its native pieces.
-void iree_hal_amd_gpu_pm4_fail_submission(
-    iree_hal_amd_gpu_pm4_queue_t* queue,
-    iree_hal_amd_gpu_pm4_submission_t* submission, iree_status_t status);
-
 // Rejects an unpublished capture and releases its final host ownership.
 // Consumes status and submission; previously accepted pieces retain their refs.
 void iree_hal_amd_gpu_pm4_abandon(iree_hal_amd_gpu_pm4_queue_t* queue,

@@ -87,6 +87,8 @@ typedef struct iree_hal_amd_gpu_pm4_entry_t {
   iree_hal_amd_gpu_publication_entry_t publication;
   // Exact enclosing record and payload interpretation.
   iree_hal_amd_gpu_pm4_entry_kind_t kind;
+  // Submission entries count native readers, or UINT32_MAX before admission.
+  uint32_t native_wait_count;
 } iree_hal_amd_gpu_pm4_entry_t;
 
 // Asynchronous ownership shared by publication and native retirement. Deferred
@@ -96,8 +98,15 @@ typedef struct iree_hal_amd_gpu_pm4_entry_t {
 typedef struct iree_hal_amd_gpu_pm4_submission_t {
   // Unpublished work and nonterminal native pieces hold independent references.
   iree_atomic_ref_count_t ref_count;
-  // Number of retained native readers, or UINT32_MAX before admission.
-  uint32_t native_wait_count;
+  // Optional profile operation occupies the bytes immediately after this
+  // header.
+  bool profiled;
+  // Native retirement callback occupies the end of the initialized extent.
+  bool has_retirement_callback;
+  // Deferred acceptance owns one queue host count until terminal publication
+  // or abandonment. Only the publisher or detached admission owner accesses
+  // this bit; native retirement uses its published prefix instead.
+  bool has_host_owner;
   // Captured-work link; the publisher parks unresolved operations separately.
   iree_hal_amd_gpu_pm4_entry_t entry;
   // Borrowed allocation owner, or NULL for storage borrowed from a retirement
@@ -119,17 +128,8 @@ typedef struct iree_hal_amd_gpu_pm4_submission_t {
   iree_hal_amd_gpu_pm4_barrier_t after;
   // Owned native producer point, if any signal can use native acceleration.
   iree_hal_amd_gpu_signal_t* signal;
-  // Optional profile operation occupies the bytes immediately after this
-  // header.
-  bool profiled;
-  // Native retirement callback occupies the end of the initialized extent.
-  bool has_retirement_callback;
-  // Deferred acceptance owns one queue host count until terminal publication
-  // or abandonment. Only the publisher or detached admission owner accesses
-  // this bit; native retirement uses its published prefix instead.
-  bool has_host_owner;
-  // First failure, retained until all accepted pieces end their host accesses.
-  iree_atomic_int32_t failure_code;
+  // Owned first error, delivered after all accepted pieces release the payload.
+  iree_atomic_intptr_t failure_status;
   // Exact initialized extent, computed once by the capture constructor.
   iree_host_size_t capture_size;
   union {
@@ -286,13 +286,7 @@ iree_status_t iree_hal_amd_gpu_pm4_submission_create_file(
     iree_hal_amd_gpu_retirement_callback_t callback,
     iree_hal_amd_gpu_pm4_submission_t** out_submission);
 
-// Records rejection of an unpublished suffix. Public failure waits
-// for the final capture reference, after all accepted host accesses have ended.
-// Each reporter retains its reference through this call.
-void iree_hal_amd_gpu_pm4_submission_reject(
-    iree_hal_amd_gpu_pm4_submission_t* submission, iree_status_code_t code);
-
-// Records a borrowed terminal failure and notifies the optional observer
+// Consumes a terminal failure and notifies the optional observer
 // immediately without releasing captured resources. Future host accesses must
 // already be stopped. Concurrent reporters deliver only the first failure.
 // Each reporter owns a capture reference through the callback's final access.

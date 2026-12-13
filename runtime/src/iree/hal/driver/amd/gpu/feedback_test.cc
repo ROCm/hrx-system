@@ -434,6 +434,8 @@ TEST_F(FeedbackTest, TsanFailDeviceRetainsAllReadyReports) {
   control_.reservation_head = 384;
   iree_hal_amd_gpu_feedback_drain(&feedback_);
   EXPECT_EQ(tsan_reports_.size(), 2u);
+  ASSERT_EQ(failures_.size(), 1u);
+  EXPECT_EQ(failures_[0], IREE_STATUS_DATA_LOSS);
   EXPECT_EQ(control_.read_tail, 384u);
   EXPECT_EQ(
       iree_atomic_load(&feedback_.failure_code, iree_memory_order_acquire),
@@ -493,6 +495,8 @@ TEST_F(FeedbackTest, FailDeviceNotifiesOnceAndStillDrainsEveryReport) {
   iree_hal_amd_gpu_feedback_drain(&feedback_);
   EXPECT_EQ(notifications, 1u);
   EXPECT_EQ(asan_reports_.size(), 2u);
+  ASSERT_EQ(failures_.size(), 1u);
+  EXPECT_EQ(failures_[0], IREE_STATUS_ABORTED);
   EXPECT_EQ(control_.read_tail, 256u);
   EXPECT_EQ(
       iree_atomic_load(&feedback_.failure_code, iree_memory_order_acquire),

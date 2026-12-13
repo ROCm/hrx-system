@@ -387,7 +387,7 @@ TEST_P(AqlSubmissionTest, DependencyReadersJoinProducerHostRetirement) {
       nullptr, &barrier, 1, &dependency,
       {.retained_count = 1, .native_count = 0}, {}, &consumer));
   EXPECT_EQ(consumer->wait_count, 1u);
-  EXPECT_EQ(consumer->native_wait_count, 0u);
+  EXPECT_EQ(consumer->entry.native_wait_count, 0u);
   EXPECT_EQ(consumer->waits[0].signal, producer);
   native.value = 0;  // Firmware has finished; the host still owns the payload.
   iree_status_code_t code = IREE_STATUS_OK;
@@ -462,8 +462,10 @@ TEST_P(AqlSubmissionTest, RejectionReleasesPayloadBeforeFailingPublicSignals) {
   }
   iree_hal_executable_release(&executable.base);
   iree_hal_buffer_release(buffer);
-  iree_hal_amd_gpu_aql_submission_reject(capture, IREE_STATUS_ABORTED);
-  iree_hal_amd_gpu_aql_submission_reject(capture, IREE_STATUS_CANCELLED);
+  iree_hal_amd_gpu_retirement_record_failure(
+      &capture->failure_status, iree_status_from_code(IREE_STATUS_ABORTED));
+  iree_hal_amd_gpu_retirement_record_failure(
+      &capture->failure_status, iree_status_from_code(IREE_STATUS_CANCELLED));
   uint64_t value = UINT64_MAX;
   IREE_ASSERT_OK(iree_hal_semaphore_query(semaphore, &value));
   EXPECT_EQ(value, 0u);
@@ -593,6 +595,10 @@ TEST(AqlTransferSubmissionTest, RejectedSuffixWaitsForAcceptedHostWrites) {
         EXPECT_TRUE(retired);
         EXPECT_TRUE(completion->buffer->destroyed);
         EXPECT_EQ(frontier, nullptr);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+        EXPECT_TRUE(iree_string_view_equal(iree_status_message(status),
+                                           IREE_SV("copy rejected")));
+#endif
         EXPECT_EQ(iree_status_consume_code(status), IREE_STATUS_UNAVAILABLE);
         completion->retired = true;
       },
@@ -602,7 +608,9 @@ TEST(AqlTransferSubmissionTest, RejectedSuffixWaitsForAcceptedHostWrites) {
   // One accepted native piece retains the capture while a later, unpublished
   // suffix still owns its initial reference.
   iree_atomic_ref_count_inc(&submission->transfer.ref_count);
-  iree_hal_amd_gpu_aql_submission_reject(submission, IREE_STATUS_UNAVAILABLE);
+  iree_hal_amd_gpu_retirement_record_failure(
+      &submission->failure_status,
+      iree_make_status(IREE_STATUS_UNAVAILABLE, "copy rejected"));
   iree_hal_amd_gpu_aql_submission_release(submission);
   EXPECT_FALSE(buffer.destroyed);
   EXPECT_FALSE(completion.retired);
@@ -616,8 +624,8 @@ TEST(AqlTransferSubmissionTest, RejectedSuffixWaitsForAcceptedHostWrites) {
   iree_hal_amd_gpu_aql_submission_release(submission);
   EXPECT_TRUE(buffer.destroyed);
   EXPECT_TRUE(completion.retired);
-  EXPECT_THAT(iree_hal_semaphore_query(semaphore, &observed),
-              iree::testing::status::StatusIs(iree::StatusCode::kUnavailable));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE,
+                        iree_hal_semaphore_query(semaphore, &observed));
   iree_hal_semaphore_release(semaphore);
   iree_async_proactor_release(proactor);
   iree_hal_amd_gpu_capture_pool_deinitialize(&pool);

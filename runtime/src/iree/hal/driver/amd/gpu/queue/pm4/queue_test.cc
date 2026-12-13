@@ -1709,7 +1709,7 @@ TEST_F(KernelQueueTest, LocalExecutionAndVisibilityJoinOnlyTheirOwnProducers) {
     const uint64_t position = native_queues_[0].commands.size() - 1;
     auto* submission = iree_hal_amd_gpu_pm4_retirement_submission(
         &queue->issued[position & queue->retirement.capacity_mask].action);
-    EXPECT_EQ(submission->native_wait_count, waits.size());
+    EXPECT_EQ(submission->entry.native_wait_count, waits.size());
     IREE_ASSERT_OK(iree_hal_amd_gpu_profile_flush(profile_));
     ASSERT_FALSE(profile_sink_.queue_events.empty());
     EXPECT_EQ(profile_sink_.queue_events.back().barrier_count,

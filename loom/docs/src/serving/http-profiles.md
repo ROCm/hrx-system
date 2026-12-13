@@ -496,6 +496,16 @@ resuming an unfinished turn preserves those results and any created artifacts
 rather than repeating their side effects. The server does not automatically
 retry generation or execute a repaired call.
 
+If the deployment fails while a text request is pending, the server returns
+HTTP 503 with `"type":"loom_model_error"` and the native failure `code`.
+For example, a failed weight read during cold activation can affect every
+request waiting for the model. The shared error omits request-specific
+details. Operators can inspect the cause in `GET /v1/status`.
+
+Once streaming has begun, the server sends the error as a final SSE event
+if the connection can accept it. The stream ends without `[DONE]`. Treat
+such output as incomplete, even if the stream closes before an error arrives.
+
 ### Image input
 
 An image-capable text deployment reports both `text` and `image` input

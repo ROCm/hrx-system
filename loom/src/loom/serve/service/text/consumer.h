@@ -69,9 +69,10 @@ typedef struct loom_serve_text_consumer_vtable_t {
   // consumed with it.
   void (*reject)(void* self, iree_status_t failure);
   // Consumes the receipt after request storage and every borrower retire.
-  // complete means final output was delivered, including a translated error;
-  // false discards undelivered output. code preserves failure/cancellation.
-  void (*end)(void* self, bool complete, iree_status_code_t code);
+  // complete means final output was delivered, including a translated error.
+  // Otherwise discard staged output. A model failure lends its first status
+  // through this call. A consumer that outlives the service clones it.
+  void (*end)(void* self, bool complete, const iree_status_t status);
 } loom_serve_text_consumer_vtable_t;
 
 // Compact movable ownership. Immutable operations are shared by each delivery

@@ -503,7 +503,6 @@ TEST_F(AqlRetirementTest, CaptureFailureSplitsTheCompletedPrefix) {
   // A capture may report publication failure while native ownership is live.
   const iree_status_t failure = iree_status_from_code(IREE_STATUS_ABORTED);
   iree_hal_amd_gpu_aql_submission_fail(issued_[4].submission, failure);
-  iree_status_free(failure);
   Observation observation{this, 4};
   iree_async_semaphore_timepoint_t timepoint;
   Observe(semaphore, 2, &observation, &timepoint);
@@ -529,7 +528,8 @@ TEST_F(AqlRetirementTest, FailedPublicTimelineReachesEveryLogicalAlias) {
   ASSERT_TRUE(Poll());
   ExpectRetired(0, IREE_STATUS_ABORTED);
   EXPECT_EQ(destroyed_, 8u);
-  EXPECT_GT(diagnostics_, 0u);
+  // Forwarding an existing public failure generates no new driver events.
+  EXPECT_EQ(diagnostics_, 0u);
 }
 
 TEST_F(AqlRetirementTest, ForeignOutcomePrecedesSharedRunRetirement) {
@@ -557,7 +557,8 @@ TEST_F(AqlRetirementTest, ForeignOutcomePrecedesSharedRunRetirement) {
   iree_hal_amd_gpu_semaphore_unpublish_signal(foreign, &publication);
   ASSERT_TRUE(Poll());
   ExpectRetired(1, IREE_STATUS_ABORTED);
-  EXPECT_GT(diagnostics_, 0u);
+  // The foreign producer owns its diagnostic, including across alias runs.
+  EXPECT_EQ(diagnostics_, 0u);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
                         iree_hal_semaphore_query(output, &value));
 }

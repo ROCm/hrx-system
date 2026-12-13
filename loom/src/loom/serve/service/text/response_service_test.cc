@@ -195,7 +195,8 @@ class TextResponseServiceTest : public SourceTextServiceTest,
     const auto consumer = session_.request.consumer;
     loom_serve_text_session_deinitialize(&session_);
     if (consumer.self) {
-      consumer.vtable->end(consumer.self, false, IREE_STATUS_CANCELLED);
+      consumer.vtable->end(consumer.self, false,
+                           iree_status_from_code(IREE_STATUS_CANCELLED));
     }
     if (stream_) {
       loom_serve_text_stream_close(stream_);
@@ -371,7 +372,7 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   loom_serve_text_session_release_request(&session_);
   EXPECT_EQ(session_.request.input.storage, nullptr);
   EXPECT_EQ(input_allocator_.free_count(), input_allocator_.allocation_count());
-  consumer.vtable->end(consumer.self, true, IREE_STATUS_OK);
+  consumer.vtable->end(consumer.self, true, iree_ok_status());
   const auto* block = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(block, nullptr);
   EXPECT_EQ(loom_serve_text_stream_block_count(block), 0u);
