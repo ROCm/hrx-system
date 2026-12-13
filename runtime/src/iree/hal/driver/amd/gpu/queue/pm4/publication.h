@@ -15,12 +15,6 @@ extern "C" {
 
 struct iree_hal_amd_gpu_pm4_queue_t;
 
-// A shader fetch can cache neighboring arguments before the host writes them.
-// ACQUIRE_MEM on the next publication does not join that reader. Separate
-// independently published arguments even when the kernel ABI permits tighter
-// packing. Padding between reservations is never written.
-enum { IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT = 128 };
-
 // A publication either transfers its admitted ownership or retains a precise
 // unmet resource demand. Accepted work transfers to the retirement owner.
 typedef enum iree_hal_amd_gpu_pm4_publication_result_e {

@@ -53,6 +53,9 @@ iree_status_t iree_hal_amd_gpu_pm4_barrier_profile_initialize(
           lower_writeback | IREE_HAL_AMD_GPU_PM4_GCR_GL2_WB | system_scope,
       .acquire = shader | IREE_HAL_AMD_GPU_PM4_GCR_GL2_WB |
                  IREE_HAL_AMD_GPU_PM4_GCR_GL2_INV | system_scope,
+      // Cover the shader cache lines that can fetch a neighboring slot.
+      // PAL uses the same spacing for execute-indirect spill tables.
+      .shader_input_granule = gfx11 ? 128 : 256,
       .command_processor_bypasses_l2 = !gfx11,
   };
   return iree_ok_status();

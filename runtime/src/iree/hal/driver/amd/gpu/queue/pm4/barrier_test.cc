@@ -61,6 +61,8 @@ TEST_P(BarrierTest, TargetLayoutAndCompactCapture) {
   EXPECT_EQ(profile_.shader, GetParam().shader);
   EXPECT_EQ(profile_.release, GetParam().release);
   EXPECT_EQ(profile_.acquire, GetParam().acquire);
+  EXPECT_EQ(profile_.shader_input_granule,
+            GetParam().gfxip.major == 11 ? 128 : 256);
   EXPECT_EQ(profile_.command_processor_bypasses_l2,
             GetParam().gfxip.major == 12);
 }
