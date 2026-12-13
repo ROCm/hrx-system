@@ -829,7 +829,7 @@ static iree_status_t loom_target_pipeline_build_expanded_source_body(
                                         IREE_SV("materialize-locations"));
 }
 
-static iree_status_t loom_target_pipeline_build_lexical_worker_body(
+static iree_status_t loom_target_pipeline_build_worker_body(
     loom_builder_t* builder, void* user_data) {
   const loom_target_pipeline_build_context_t* context =
       (const loom_target_pipeline_build_context_t*)user_data;
@@ -837,8 +837,8 @@ static iree_status_t loom_target_pipeline_build_lexical_worker_body(
       LOOM_TARGET_CONTROL_FLOW_LOWERING_CFG;
   IREE_RETURN_IF_ERROR(loom_target_pipeline_resolve_control_flow_lowering(
       context->options, &control_flow_lowering));
-  // Channel views still borrow the construction's storage facts here. Expand
-  // loop policies before outlining replaces lexical captures with formals.
+  // Physical selection consumes the loop schedules and executable control of
+  // both lexical and named workers.
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_cleanup(builder));
   IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_source_loop_pipelining(builder, user_data));
@@ -851,40 +851,43 @@ static iree_status_t loom_target_pipeline_build_lexical_worker_body(
   return loom_target_pipeline_build_cleanup(builder);
 }
 
-static iree_status_t loom_target_pipeline_build_required_lexical_workers(
-    loom_builder_t* builder, void* user_data) {
-  const loom_target_pipeline_build_context_t* context = user_data;
-  const loom_target_provider_set_t* providers =
-      context->target_environment->provider_set;
-  for (iree_host_size_t i = 0; i < providers->provider_count; ++i) {
-    const loom_target_provider_t* provider = providers->providers[i];
-    if (!provider->requires_lexical_worker_preparation) {
-      continue;
-    }
-    loom_named_attr_t family_attr;
-    IREE_RETURN_IF_ERROR(loom_target_pipeline_build_string_attr(
-        builder, IREE_SV("family"),
-        loom_target_provider_fact_type(provider)->name, &family_attr));
-    loom_op_t* where_op;
-    IREE_RETURN_IF_ERROR(loom_pass_ir_build_where(
-        builder, LOOM_PASS_WHERE_BUILD_FLAG_HAS_ATTRS, IREE_SV("target"),
-        loom_make_named_attr_slice(&family_attr, 1),
-        loom_target_pipeline_build_lexical_worker_body, user_data, &where_op));
-  }
-  return iree_ok_status();
-}
+typedef struct loom_target_worker_preparation_t {
+  // Authored lexical region or independently named strand definition.
+  iree_string_view_t form;
+  // Common pipeline options for both forms.
+  loom_target_pipeline_build_context_t* context;
+} loom_target_worker_preparation_t;
 
-static iree_status_t loom_target_pipeline_build_lexical_workers(
+static iree_status_t loom_target_pipeline_build_worker_preparation(
     loom_builder_t* builder, void* user_data) {
-  loom_named_attr_t name_attr = {0};
+  const loom_target_worker_preparation_t* preparation = user_data;
+  loom_named_attr_t form;
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_string_attr(
-      builder, IREE_SV("name"), IREE_SV("pipeline.def"), &name_attr));
+      builder, IREE_SV("worker_preparation"), preparation->form, &form));
   loom_op_t* where_op = NULL;
   return loom_pass_ir_build_where(
-      builder, LOOM_PASS_WHERE_BUILD_FLAG_HAS_ATTRS, IREE_SV("op"),
-      loom_make_named_attr_slice(&name_attr, 1),
-      loom_target_pipeline_build_required_lexical_workers, user_data,
-      &where_op);
+      builder, LOOM_PASS_WHERE_BUILD_FLAG_HAS_ATTRS, IREE_SV("target"),
+      loom_make_named_attr_slice(&form, 1),
+      loom_target_pipeline_build_worker_body, preparation->context, &where_op);
+}
+
+static iree_status_t loom_target_pipeline_build_prepare_workers(
+    loom_builder_t* builder, loom_target_pipeline_build_context_t* context,
+    iree_string_view_t form) {
+  const loom_target_provider_set_t* providers =
+      context->target_environment->provider_set;
+  bool required = false;
+  for (iree_host_size_t i = 0; i < providers->provider_count; ++i) {
+    required |= providers->providers[i]->requires_worker_preparation;
+  }
+  if (!required) {
+    return iree_ok_status();
+  }
+  loom_target_worker_preparation_t preparation = {form, context};
+  loom_op_t* for_op;
+  return loom_pass_ir_build_for(builder, LOOM_PASS_ANCHOR_FUNC,
+                                loom_target_pipeline_build_worker_preparation,
+                                &preparation, &for_op);
 }
 
 static iree_status_t loom_target_pipeline_build_execution_cleanup(
@@ -949,10 +952,8 @@ static iree_status_t loom_target_pipeline_build_realized_lexical_workers(
   // Execution realization may introduce pipeline strands after the initial
   // lexical-worker boundary. Give them the same scheduling and control-flow
   // preparation as authored strands before target-owned execution lowering.
-  loom_op_t* for_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
-      builder, IREE_SV("source"), loom_target_pipeline_build_lexical_workers,
-      user_data, &for_op));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_prepare_workers(
+      builder, user_data, IREE_SV("lexical")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("outline-pipeline-strands")));
   // Outlining gives every spatial worker its own target context. Reproject
@@ -975,9 +976,10 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
       loom_target_pipeline_build_expanded_source_body(builder, user_data));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_preparatory_source_inlining(
       builder, user_data));
-  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
-      builder, IREE_SV("source"), loom_target_pipeline_build_lexical_workers,
-      user_data, &for_op));
+  // Lexical loops can borrow view facts that their outlined formals would
+  // lose. Named strands keep their original definitions through outlining.
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_prepare_workers(
+      builder, user_data, IREE_SV("lexical")));
   // Worker bodies enter the existing function pipeline after required source
   // expansion, while their target-specific math and representations are still
   // available for legalization. Outlining registers their target versions.
@@ -992,6 +994,10 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
   IREE_RETURN_IF_ERROR(loom_pass_ir_build_if_changed(
       builder, loom_target_pipeline_build_realized_lexical_workers, user_data,
       &realization_changed));
+  // The final projection identifies each worker version once, even if many
+  // placements call it or a construction helper exposed it during expansion.
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_prepare_workers(
+      builder, user_data, IREE_SV("named")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_contribute_phase(
       builder, context, LOOM_TARGET_PIPELINE_PHASE_SOURCE_EXECUTION_LOWERING));
   loom_op_t* execution_changed = NULL;

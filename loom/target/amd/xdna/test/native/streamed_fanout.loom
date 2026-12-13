@@ -18,6 +18,25 @@ func.def inline @ring(%memory: pool, %capacity: index) -> (channel<tile<16xf32>>
   func.return %records : channel<tile<16xf32>>
 }
 
+func.def @amplify(%input: channel<tile<16xf32>>, %results: channel<tile<16xf32>>, %rounds: index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %count = config.get @records : index
+  scf.for %i = [%c0 to %count step %c1] {
+    %read, %source = channel.acquire %input : channel<tile<16xf32>> -> (read<tile<16xf32>>, view<16xf32>)
+    %value = vector.load %source[0] : view<16xf32> -> vector<16xf32>
+    %sum = scf.for %j = [%c0 to %rounds step %c1](%previous = %value : vector<16xf32>) -> (vector<16xf32>) {
+      %next = vector.addf<afn> %previous, %previous : vector<16xf32>
+      scf.yield %next : vector<16xf32>
+    }
+    %write, %destination = channel.reserve %results : channel<tile<16xf32>> -> (write<tile<16xf32>>, view<16xf32>)
+    vector.store %sum, %destination[0] : vector<16xf32>, view<16xf32>
+    channel.release %read : read<tile<16xf32>>
+    channel.publish %write : write<tile<16xf32>>
+  }
+  func.return
+}
+
 pipeline.def<kernel> @receiver(%column: index, %row: index, %rounds: index, %base: index) run(%input: channel<tile<16xf32>>, %output: buffer) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -25,18 +44,7 @@ pipeline.def<kernel> @receiver(%column: index, %row: index, %rounds: index, %bas
   %memory = pipeline.memory<workgroup>[%column, %row] : pool
   %results = func.call @ring(%memory, %c1) : (pool, index) -> (channel<tile<16xf32>>)
   pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
-    scf.for %i = [%c0 to %count step %c1] {
-      %read, %source = channel.acquire %input : channel<tile<16xf32>> -> (read<tile<16xf32>>, view<16xf32>)
-      %value = vector.load %source[0] : view<16xf32> -> vector<16xf32>
-      %sum = scf.for %j = [%c0 to %rounds step %c1](%previous = %value : vector<16xf32>) -> (vector<16xf32>) {
-        %next = vector.addf<afn> %previous, %previous : vector<16xf32>
-        scf.yield %next : vector<16xf32>
-      }
-      %write, %destination = channel.reserve %results : channel<tile<16xf32>> -> (write<tile<16xf32>>, view<16xf32>)
-      vector.store %sum, %destination[0] : vector<16xf32>, view<16xf32>
-      channel.release %read : read<tile<16xf32>>
-      channel.publish %write : write<tile<16xf32>>
-    }
+    func.call @amplify(%input, %results, %rounds) : (channel<tile<16xf32>>, channel<tile<16xf32>>, index)
   }
   pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
     %bands = index.constant 10 : index

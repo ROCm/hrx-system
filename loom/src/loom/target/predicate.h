@@ -30,7 +30,8 @@ void loom_target_pass_predicate_provider_storage_initialize(
 // Returns a pass.where provider implementing the `target` predicate.
 // Concrete function versions supply their complete target facts. Unrefined
 // callables supply their target snapshot/configuration and explicit callable
-// ABI; target-record artifact defaults do not establish an entry role.
+// ABI. Only projected versions match worker_preparation ("lexical" for
+// pipeline constructions, "named" for independently called worker bodies).
 loom_pass_predicate_provider_t loom_target_pass_predicate_provider(
     loom_target_pass_predicate_provider_storage_t* storage);
 

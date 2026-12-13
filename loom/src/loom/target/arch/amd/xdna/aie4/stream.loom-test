@@ -22,22 +22,27 @@ pipeline.def<kernel> public retain @emit_pair() run(%destination: buffer) {
     channel.publish %a : write<tile<2xi32>>
   }
   pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    %end = index.constant 2 : index
-    %stride = index.constant 12 : index
-    scf.for %i = [%begin to %end step %step] {
-      %record, %slot = channel.acquire %records : channel<tile<2xi32>> -> (read<tile<2xi32>>, view<2xi32>)
-      %word = view.subview %slot[1] : view<2xi32> -> view<1xi32>
-      %position = index.mul %i, %stride : index
-      %offset = index.cast %position : index to offset
-      %dst = buffer.view %output[%offset] : buffer -> view<1xi32>
-      %copy = kernel.async.copy %word to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
-      %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
-      kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
-      channel.release %record : read<tile<2xi32>>
-    }
+    func.call @egress(%records, %output) : (channel<tile<2xi32>>, buffer)
   }
+}
+
+func.def @egress(%records: channel<tile<2xi32>>, %output: buffer) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 2 : index
+  %stride = index.constant 12 : index
+  scf.for %i = [%begin to %end step %step] {
+    %record, %slot = channel.acquire %records : channel<tile<2xi32>> -> (read<tile<2xi32>>, view<2xi32>)
+    %word = view.subview %slot[1] : view<2xi32> -> view<1xi32>
+    %position = index.mul %i, %stride : index
+    %offset = index.cast %position : index to offset
+    %dst = buffer.view %output[%offset] : buffer -> view<1xi32>
+    %copy = kernel.async.copy %word to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
+    channel.release %record : read<tile<2xi32>>
+  }
+  func.return
 }
 
 // ----

@@ -9,10 +9,12 @@
 #include "loom/analysis/symbol_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/func_symbol_facts.h"
+#include "loom/ops/op_defs.h"
 #include "loom/ops/pass/ops.h"
 #include "loom/ops/target/facts.h"
 #include "loom/target/function_contract.h"
 #include "loom/target/function_version.h"
+#include "loom/target/provider.h"
 #include "loom/target/types.h"
 
 static bool loom_target_pass_predicate_is_supported_attr(
@@ -24,6 +26,7 @@ static bool loom_target_pass_predicate_is_supported_attr(
          iree_string_view_equal(name, IREE_SV("artifact_format")) ||
          iree_string_view_equal(name, IREE_SV("abi")) ||
          iree_string_view_equal(name, IREE_SV("config")) ||
+         iree_string_view_equal(name, IREE_SV("worker_preparation")) ||
          iree_string_view_equal(name, IREE_SV("contract"));
 }
 
@@ -169,7 +172,33 @@ static iree_status_t loom_target_pass_predicate_resolve_facts(
       (iree_diagnostic_emitter_t){0}, arena, out_valid, out_facts);
 }
 
+// A construction prepares its lexical bodies while they can still use
+// capture facts. After outlining, only independently named workers remain
+// to be prepared. Ordinary helpers keep their source loops for legalization.
+static bool loom_target_pass_match_worker_preparation(
+    const loom_pass_predicate_evaluate_context_t* context,
+    iree_string_view_t expected) {
+  const loom_target_function_version_t* version =
+      loom_target_function_version_const_cast(context->function_version);
+  if (!version ||
+      !version->resolved_target.provider->requires_worker_preparation) {
+    return false;
+  }
+  if (iree_string_view_equal(expected, IREE_SV("lexical"))) {
+    return loom_symbol_implements(context->symbol,
+                                  LOOM_SYMBOL_INTERFACE_PIPELINE);
+  }
+  return iree_string_view_equal(expected, IREE_SV("named")) &&
+         iree_any_bit_set(
+             version->representation_flags,
+             LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE) &&
+         !iree_any_bit_set(
+             version->representation_flags,
+             LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_OUTLINED_WORKER);
+}
+
 static bool loom_target_pass_predicate_match_attr(
+    const loom_pass_predicate_evaluate_context_t* context,
     const loom_target_facts_t* facts, iree_string_view_t name,
     iree_string_view_t expected) {
   const loom_target_bundle_storage_t* storage = &facts->storage;
@@ -202,6 +231,9 @@ static bool loom_target_pass_predicate_match_attr(
   if (iree_string_view_equal(name, IREE_SV("contract"))) {
     return iree_string_view_equal(storage->config.contract_set.spelling,
                                   expected);
+  }
+  if (iree_string_view_equal(name, IREE_SV("worker_preparation"))) {
+    return loom_target_pass_match_worker_preparation(context, expected);
   }
   return false;
 }
@@ -247,7 +279,8 @@ static iree_status_t loom_target_pass_predicate_evaluate(
       if (!iree_status_is_ok(status)) {
         break;
       }
-      if (!loom_target_pass_predicate_match_attr(facts, name, expected)) {
+      if (!loom_target_pass_predicate_match_attr(context, facts, name,
+                                                 expected)) {
         *out_match = false;
         break;
       }

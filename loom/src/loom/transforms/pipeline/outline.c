@@ -369,6 +369,8 @@ static iree_status_t loom_pipeline_outline_register_worker(
                              : (loom_resolved_target_t){.provider = provider,
                                                         .facts = target_facts},
       .target_context_ordinal = target_context,
+      .representation_flags =
+          LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_OUTLINED_WORKER,
       .function_target_facts = function_target_facts,
   };
   return loom_function_version_owner_append(versions, &version->base);
