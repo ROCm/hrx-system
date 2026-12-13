@@ -132,6 +132,12 @@ def _strip_outer_parentheses(expression: str) -> str:
     return expression[1:-1] if depth == 0 else expression
 
 
+def cxx_i64_literal(value: int) -> str:
+    """Spells a signed 64-bit value without an out-of-range positive operand."""
+
+    return "(-9223372036854775807ll - 1ll)" if value == -(1 << 63) else f"{value}ll"
+
+
 def cxx_string_literal(contents: bytes | Utf8Attr) -> str:
     """Quotes exact payload code units without greedy hexadecimal escapes."""
 
@@ -1069,9 +1075,7 @@ class CxxRenderContext:
                     if result_id not in self.signed_values:
                         return f"{bits}ull"
                     signed = bits if bits < (1 << 63) else bits - (1 << 64)
-                    if signed == -(1 << 63):
-                        return "(-9223372036854775807ll - 1ll)"
-                    return f"{signed}ll"
+                    return cxx_i64_literal(signed)
                 if (
                     name in {"i8", "i16", "i32"}
                     and value >= 0
@@ -1236,6 +1240,8 @@ class CxxRenderContext:
         return upper
 
     def _predicate_constant(self, value: int, reference_id: int | None) -> str:
+        if value == -(1 << 63):
+            return cxx_i64_literal(value)
         if reference_id is not None:
             reference_type = self.module.values[reference_id].type
             if isinstance(reference_type, ScalarType):

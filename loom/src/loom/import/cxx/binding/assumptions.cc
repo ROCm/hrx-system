@@ -17,7 +17,7 @@ std::vector<ProjectedPredicate> assumption_predicates(
     diagnostics.reject(unit, call, "assume requires exactly one condition");
   }
   return project_predicates(unit, diagnostics, call->expressionList->value,
-                            PredicateSubject::Explicit,
+                            /*implicit_subject_type=*/nullptr,
                             PredicateExpressionPolicy::MaterializableValues);
 }
 

@@ -17,6 +17,7 @@ from loom.format.cxx.buffer_access import BufferAccessPlan
 from loom.format.cxx.context import (
     _memory_space,
     _strip_outer_parentheses,
+    cxx_i64_literal,
     cxx_string_literal,
     is_pure_operation,
     is_target_operation,
@@ -42,7 +43,6 @@ from loom.ir import (
     Operation,
     ParameterizedType,
     PoolType,
-    PredicateListAttr,
     ReferenceOwnership,
     ReferenceType,
     RegisterType,
@@ -1331,13 +1331,7 @@ class CxxRenderer(CxxFunctionRenderer):
             if key is None:
                 self.writer.open("default:")
             else:
-                # Spell the signed minimum without a positive literal outside i64.
-                literal = (
-                    "(-9223372036854775807ll - 1ll)"
-                    if key == -(1 << 63)
-                    else f"{key}ll"
-                )
-                self.writer.open(f"case {literal}:")
+                self.writer.open(f"case {cxx_i64_literal(key)}:")
             if isinstance(arm, Block):
                 self._render_block(arm, yield_targets=yield_targets)
             else:
@@ -1908,28 +1902,6 @@ class CxxRenderer(CxxFunctionRenderer):
                 scalar_names.add(repr(value_type))
             elif isinstance(value_type, ShapedType):
                 scalar_names.add(repr(value_type.element_type))
-        uses_predicate_functions = self.uses_predicate_functions or any(
-            isinstance(
-                predicates := operation.attributes.get("predicates"), PredicateListAttr
-            )
-            and (
-                operation.name in {"config.decl", "config.def"}
-                or any(
-                    any(
-                        argument.tag == "value"
-                        and isinstance(
-                            self.module.values[argument.value].type, ScalarType
-                        )
-                        and repr(self.module.values[argument.value].type)
-                        in {"index", "offset"}
-                        for argument in predicate.args
-                    )
-                    for predicate in predicates
-                )
-            )
-            for operation in self.module.body.ops
-            if id(operation) not in self.projected_config_declarations
-        )
         preamble = render_preamble(
             operation_names=operation_names,
             scalar_names=scalar_names,
@@ -1969,7 +1941,7 @@ class CxxRenderer(CxxFunctionRenderer):
             ),
             uses_scalar_functions=self.uses_scalar_functions,
             uses_numeric_conversion=self.uses_numeric_conversion,
-            uses_predicate_functions=uses_predicate_functions,
+            uses_predicate_functions=self.uses_predicate_functions,
         )
         return "\n".join((*preamble, *self.writer.lines)) + "\n"
 

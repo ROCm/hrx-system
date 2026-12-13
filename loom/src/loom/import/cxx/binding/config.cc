@@ -154,7 +154,7 @@ bool Configs::declaration(cxx::Symbol* symbol,
                           "where requires one predicate expression");
     }
     auto projected = project_predicates(unit_, diagnostics_, arguments->value,
-                                        PredicateSubject::Implicit);
+                                        types_.unqualified(source_type));
     for (const auto& predicate : projected) {
       if (!predicate_accepts_source_type(unit_, predicate.predicate.kind,
                                          types_.unqualified(source_type))) {
@@ -177,25 +177,6 @@ bool Configs::declaration(cxx::Symbol* symbol,
             unit_, source,
             "config predicates may reference only the implicit config value "
             "and pure constants");
-      }
-      for (const auto* argument_type : predicate.argument_types) {
-        const auto* unqualified_argument =
-            argument_type ? types_.unqualified(argument_type) : nullptr;
-        const bool address_constant =
-            (is_index || is_offset) && unqualified_argument &&
-            ((traits.is_integral(unqualified_argument) &&
-              unqualified_argument->kind() != cxx::TypeKind::kBool) ||
-             traits.is_enum(unqualified_argument));
-        if (unqualified_argument && !address_constant &&
-            unqualified_argument != types_.unqualified(source_type)) {
-          diagnostics_.reject(
-              unit_, where,
-              (is_index || is_offset)
-                  ? "address config predicate arguments must be integral or "
-                    "enum constants"
-                  : "config predicate arguments must match the declared "
-                    "source type");
-        }
       }
       predicates.push_back(predicate.predicate);
     }

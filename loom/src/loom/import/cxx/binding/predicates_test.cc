@@ -7,9 +7,11 @@
 #include "loom/import/cxx/binding/predicates.h"
 
 #include <cxx/ast.h>
+#include <cxx/control.h>
 #include <cxx/decl.h>
 #include <cxx/names.h>
 #include <cxx/symbols.h>
+#include <cxx/types.h>
 
 #include <string_view>
 
@@ -203,8 +205,9 @@ TEST(PredicatesTest, InsertsConfigSubjectForImplicitHelpers) {
                 IREE_SV("config.cxx"), import_options);
   auto* expression = variable_where(source, "tile");
   ASSERT_NE(expression, nullptr);
-  auto predicates = project_predicates(source.unit(), source.diagnostics(),
-                                       expression, PredicateSubject::Implicit);
+  auto predicates =
+      project_predicates(source.unit(), source.diagnostics(), expression,
+                         source.unit().control()->getUnsignedIntType());
   ASSERT_EQ(predicates.size(), 2u);
   EXPECT_EQ(predicates[0].predicate.kind, LOOM_PREDICATE_RANGE);
   EXPECT_EQ(predicates[0].predicate.args[1], 16);

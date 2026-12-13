@@ -255,3 +255,18 @@ unsigned base_count(Shape value) [[loom::where(loom::predicate::ule(value.Left::
 func.def public @base_count(%value_Left_Base_count: i32, %value_Right_Base_count: i32) -> (i32) where [ule(%value_Left_Base_count, %value_Right_Base_count)] {
   func.return %value_Left_Base_count : i32
 }
+
+// ====
+// The ordinary operator converts its literal to double. A named predicate
+// compares the same double to the exact integer supplied by its caller.
+#include <loomcxx/predicate.h>
+double adjacent(double x)
+    [[loom::where(x == 9007199254740993ll &&
+                  loom::predicate::ne(x, 9007199254740993ll))]] {
+  return x;
+}
+
+// ----
+func.def public @adjacent(%x: f64) -> (f64) where [eq(%x, 9007199254740992), ne(%x, 9007199254740993)] {
+  func.return %x : f64
+}

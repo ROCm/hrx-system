@@ -68,18 +68,8 @@ struct ProjectedPredicate {
   std::array<PredicateValue, 3> values;
   // Number of active entries in values.
   uint8_t value_count;
-  // Frontend-selected source type for each explicit predicate argument. An
-  // implicit config subject has no source argument and leaves its entry null.
-  std::array<const cxx::Type*, 3> argument_types;
   // Predicate template whose VALUE payloads index values.
   loom_predicate_t predicate;
-};
-
-// Selects whether predicate helpers spell every argument or omit the first
-// value supplied by an enclosing config declaration.
-enum class PredicateSubject {
-  Explicit,
-  Implicit,
 };
 
 // Selects whether predicate operands must name retained values directly or may
@@ -101,11 +91,12 @@ bool predicate_accepts_source_type(cxx::TranslationUnit& unit,
 // follows semantic symbols and frontend-selected implicit conversions. Direct
 // constant-evaluated calls are accepted; runtime calls, mutation, volatile
 // reads, overloaded operators, and unrepresentable constants diagnose before
-// any result is returned.
+// any result is returned. Config declarations supply their unqualified
+// subject type for helpers that omit the first operand.
 std::vector<ProjectedPredicate> project_predicates(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     cxx::ExpressionAST* expression,
-    PredicateSubject subject = PredicateSubject::Explicit,
+    const cxx::Type* implicit_subject_type = nullptr,
     PredicateExpressionPolicy expression_policy =
         PredicateExpressionPolicy::RetainedValues);
 

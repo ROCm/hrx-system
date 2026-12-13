@@ -114,3 +114,10 @@ LOOM_CHECK_CASE(invalid_check_requirement)
 constexpr double limit = 0x1p63;
 // ERROR@+1: LOWERING/059 "a floating literal in a signature or config predicate must be exactly representable as a signed 64-bit integer"
 double bounded(double x) [[loom::where(x == limit)]] { return x; }
+
+// ====
+#include <loomcxx/predicate.h>
+void too_large(double x) {
+  // ERROR@+1: LOWERING/059 "an integer literal in a floating predicate must fit in a signed 64-bit integer"
+  loom::assume(loom::predicate::eq(x, 9223372036854775808ull));
+}
