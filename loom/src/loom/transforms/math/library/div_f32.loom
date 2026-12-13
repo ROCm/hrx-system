@@ -1,0 +1,105 @@
+// Normalize both significands to 24 bits. Long division keeps a remainder
+// below the divisor and emits one quotient bit per step using only i32.
+func.def readonly noinline @divide(%lhs: f32, %rhs: f32) -> (f32) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %c2 = scalar.constant 2 : i32
+  %c8 = scalar.constant 8 : i32
+  %width = scalar.constant 23 : i32
+  %max_shift = scalar.constant 25 : i32
+  %offset = scalar.constant 126 : i32
+  %largest_exponent = scalar.constant 127 : i32
+  %fraction_mask = scalar.constant 8388607 : i32
+  %leading_bit = scalar.constant 8388608 : i32
+  %magnitude_mask = scalar.constant 2147483647 : i32
+  %sign_mask = scalar.constant -2147483648 : i32
+  %infinity = scalar.constant 2139095040 : i32
+  %nan = scalar.constant 2143289344 : i32
+  %lhs_bits = scalar.bitcast %lhs : f32 to i32
+  %lhs_mag = scalar.andi %lhs_bits, %magnitude_mask : i32
+  %lhs_biased = scalar.shrui %lhs_mag, %width : i32
+  %lhs_fraction = scalar.andi %lhs_mag, %fraction_mask : i32
+  %lhs_normal = scalar.cmpi ne, %lhs_biased, %c0 : i32
+  %lhs_hidden = scf.select %lhs_normal, %leading_bit, %c0 : i32
+  %lhs_mantissa = scalar.ori %lhs_fraction, %lhs_hidden : i32
+  %lhs_zeros = scalar.ctlzi %lhs_mantissa : i32
+  %lhs_shift = scalar.subi %lhs_zeros, %c8 : i32
+  %lhs_normalized = scalar.shli %lhs_mantissa, %lhs_shift : i32
+  %lhs_scale = scalar.maxui %lhs_biased, %c1 : i32
+  %lhs_exponent = scalar.subi %lhs_scale, %lhs_shift : i32
+  %rhs_bits = scalar.bitcast %rhs : f32 to i32
+  %rhs_mag = scalar.andi %rhs_bits, %magnitude_mask : i32
+  %rhs_biased = scalar.shrui %rhs_mag, %width : i32
+  %rhs_fraction = scalar.andi %rhs_mag, %fraction_mask : i32
+  %rhs_normal = scalar.cmpi ne, %rhs_biased, %c0 : i32
+  %rhs_hidden = scf.select %rhs_normal, %leading_bit, %c0 : i32
+  %rhs_mantissa = scalar.ori %rhs_fraction, %rhs_hidden : i32
+  %rhs_zeros = scalar.ctlzi %rhs_mantissa : i32
+  %rhs_shift = scalar.subi %rhs_zeros, %c8 : i32
+  %rhs_normalized = scalar.shli %rhs_mantissa, %rhs_shift : i32
+  %rhs_scale = scalar.maxui %rhs_biased, %c1 : i32
+  %rhs_exponent = scalar.subi %rhs_scale, %rhs_shift : i32
+
+  %small = scalar.cmpi ult, %lhs_normalized, %rhs_normalized : i32
+  %adjustment = scalar.extui %small : i1 to i32
+  %numerator = scalar.shli %lhs_normalized, %adjustment : i32
+  %initial = scalar.subi %numerator, %rhs_normalized : i32
+  %difference = scalar.subi %lhs_exponent, %rhs_exponent : i32
+  %exponent = scalar.subi %difference, %adjustment : i32
+  %begin = index.constant 0 : index
+  %end = index.constant 25 : index
+  %step = index.constant 1 : index
+  %quotient, %remainder = scf.for %i = [%begin to %end step %step](%q = %c1 : i32, %r = %initial : i32) -> (i32, i32) {
+    %twice = scalar.shli %r, %c1 : i32
+    %fits = scalar.cmpi uge, %twice, %rhs_normalized : i32
+    %reduced = scalar.subi %twice, %rhs_normalized : i32
+    %next_r = scf.select %fits, %reduced, %twice : i32
+    %bit = scalar.extui %fits : i1 to i32
+    %shifted = scalar.shli %q, %c1 : i32
+    %next_q = scalar.ori %shifted, %bit : i32
+    scf.yield %next_q, %next_r : i32, i32
+  }
+
+  // The 26-bit quotient has a guard and sticky bit. Move the rounding
+  // point for subnormals before rounding once to nearest, ties to even.
+  %inexact = scalar.cmpi ne, %remainder, %c0 : i32
+  %sticky = scalar.extui %inexact : i1 to i32
+  %significand = scalar.ori %quotient, %sticky : i32
+  %scale = scalar.addi %exponent, %offset : i32
+  %distance = scalar.subi %c0, %scale : i32
+  %underflow = scalar.maxsi %distance, %c0 : i32
+  %extra = scalar.minui %underflow, %max_shift : i32
+  %shift = scalar.addi %c2, %extra : i32
+  %truncated = scalar.shrui %significand, %shift : i32
+  %odd = scalar.andi %truncated, %c1 : i32
+  %guard_shift = scalar.subi %shift, %c1 : i32
+  %half = scalar.shli %c1, %guard_shift : i32
+  %below_half = scalar.subi %half, %c1 : i32
+  %bias = scalar.addi %below_half, %odd : i32
+  %biased = scalar.addi %significand, %bias : i32
+  %rounded = scalar.shrui %biased, %shift : i32
+  %normal_scale = scalar.maxsi %scale, %c0 : i32
+  %exponent_bits = scalar.shli %normal_scale, %width : i32
+  %finite = scalar.addi %exponent_bits, %rounded : i32
+  %overflow = scalar.cmpi sgt, %exponent, %largest_exponent : i32
+  %bounded = scf.select %overflow, %infinity, %finite : i32
+
+  %lhs_zero = scalar.cmpi eq, %lhs_mag, %c0 : i32
+  %rhs_zero = scalar.cmpi eq, %rhs_mag, %c0 : i32
+  %lhs_inf = scalar.cmpi eq, %lhs_mag, %infinity : i32
+  %rhs_inf = scalar.cmpi eq, %rhs_mag, %infinity : i32
+  %to_zero = scalar.ori %lhs_zero, %rhs_inf : i1
+  %to_inf = scalar.ori %rhs_zero, %lhs_inf : i1
+  %with_zero = scf.select %to_zero, %c0, %bounded : i32
+  %magnitude = scf.select %to_inf, %infinity, %with_zero : i32
+  %xor = scalar.xori %lhs_bits, %rhs_bits : i32
+  %sign = scalar.andi %xor, %sign_mask : i32
+  %signed = scalar.ori %magnitude, %sign : i32
+  %largest = scalar.maxui %lhs_mag, %rhs_mag : i32
+  %unordered = scalar.cmpi ugt, %largest, %infinity : i32
+  %indeterminate = scalar.andi %to_zero, %to_inf : i1
+  %invalid = scalar.ori %indeterminate, %unordered : i1
+  %bits = scf.select %invalid, %nan, %signed : i32
+  %result = scalar.bitcast %bits : i32 to f32
+  func.return %result : f32
+}

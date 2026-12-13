@@ -671,7 +671,7 @@ static const loom_target_math_policy_match_t kX86MathFmaForms[] = {
 #undef LOOM_X86_MATH_MATCH
 
 static const loom_target_math_policy_table_t kX86MathPolicyTable = {
-    .reduced_radians = loom_math_sincos_library,
+    .source_functions = loom_math_sincos_library,
     .operation_spans = kX86MathOperationSpans,
     .rules = kX86MathRules,
     .evaluations = kX86MathEvaluations,

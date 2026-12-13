@@ -1,0 +1,108 @@
+// Binary32 addition for scalar math libraries on targets whose native sum
+// discards the low significand bits needed for compensated arithmetic.
+func.def readonly noinline @add(%lhs: f32, %rhs: f32) -> (f32) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %c3 = scalar.constant 3 : i32
+  %c4 = scalar.constant 4 : i32
+  %c5 = scalar.constant 5 : i32
+  %c7 = scalar.constant 7 : i32
+  %shift = scalar.constant 23 : i32
+  %max_shift = scalar.constant 31 : i32
+  %fraction = scalar.constant 8388607 : i32
+  %hidden = scalar.constant 8388608 : i32
+  %carry_limit = scalar.constant 134217728 : i32
+  %magnitude_bits = scalar.constant 2147483647 : i32
+  %sign_bit = scalar.constant -2147483648 : i32
+  %infinity = scalar.constant 2139095040 : i32
+  %quiet_nan = scalar.constant 2143289344 : i32
+
+  // Subtracting a smaller magnitude from a larger one keeps the significand unsigned.
+  %lhs_bits = scalar.bitcast %lhs : f32 to i32
+  %rhs_bits = scalar.bitcast %rhs : f32 to i32
+  %lhs_mag = scalar.andi %lhs_bits, %magnitude_bits : i32
+  %rhs_mag = scalar.andi %rhs_bits, %magnitude_bits : i32
+  %swap = scalar.cmpi ult, %lhs_mag, %rhs_mag : i32
+  %large_bits = scf.select %swap, %rhs_bits, %lhs_bits : i32
+  %large = scalar.maxui %lhs_mag, %rhs_mag : i32
+  %small = scalar.minui %lhs_mag, %rhs_mag : i32
+  %sign = scalar.andi %large_bits, %sign_bit : i32
+  %opposite_bits = scalar.xori %lhs_bits, %rhs_bits : i32
+  %opposite = scalar.cmpi slt, %opposite_bits, %c0 : i32
+
+  // The smallest normals and all subnormals share the same binary scale.
+  %large_exponent = scalar.shrui %large, %shift : i32
+  %small_exponent = scalar.shrui %small, %shift : i32
+  %large_fraction = scalar.andi %large, %fraction : i32
+  %small_fraction = scalar.andi %small, %fraction : i32
+  %large_subnormal = scalar.cmpi eq, %large_exponent, %c0 : i32
+  %small_subnormal = scalar.cmpi eq, %small_exponent, %c0 : i32
+  %large_hidden = scf.select %large_subnormal, %c0, %hidden : i32
+  %small_hidden = scf.select %small_subnormal, %c0, %hidden : i32
+  %large_significand = scalar.ori %large_fraction, %large_hidden : i32
+  %small_significand = scalar.ori %small_fraction, %small_hidden : i32
+  %large_scale = scalar.maxui %large_exponent, %c1 : i32
+  %small_scale = scalar.maxui %small_exponent, %c1 : i32
+  %gap = scalar.subi %large_scale, %small_scale : i32
+
+  // Align with three rounding bits. A capped shift leaves room for every significant bit to become sticky.
+  %distance = scalar.minui %gap, %max_shift : i32
+  %large_extended = scalar.shli %large_significand, %c3 : i32
+  %small_extended = scalar.shli %small_significand, %c3 : i32
+  %shifted = scalar.shrui %small_extended, %distance : i32
+  %restore = scalar.shli %shifted, %distance : i32
+  %lost = scalar.cmpi ne, %small_extended, %restore : i32
+  %sticky = scalar.extui %lost : i1 to i32
+  %aligned = scalar.ori %shifted, %sticky : i32
+  %negative = scalar.subi %c0, %aligned : i32
+  %term = scf.select %opposite, %negative, %aligned : i32
+  %sum = scalar.addi %large_extended, %term : i32
+
+  // Normalize the sum after carry or cancellation, stopping at the subnormal scale.
+  %carry = scalar.cmpi uge, %sum, %carry_limit : i32
+  %tail = scalar.andi %sum, %c1 : i32
+  %right = scalar.shrui %sum, %c1 : i32
+  %right_jam = scalar.ori %right, %tail : i32
+  %carried = scf.select %carry, %right_jam, %sum : i32
+  %carry_bit = scalar.extui %carry : i1 to i32
+  %scale = scalar.addi %large_scale, %carry_bit : i32
+  %count = scalar.ctlzi %carried : i32
+  %to_normal = scalar.subi %count, %c5 : i32
+  %available_shift = scalar.subi %scale, %c1 : i32
+  %left = scalar.minui %to_normal, %available_shift : i32
+  %normalized = scalar.shli %carried, %left : i32
+  %biased_scale = scalar.subi %available_shift, %left : i32
+
+  // Round to nearest, ties to even. Addition into the packed exponent also handles rounding carry.
+  %significand = scalar.shrui %normalized, %c3 : i32
+  %round_bits = scalar.andi %normalized, %c7 : i32
+  %half = scalar.cmpi eq, %round_bits, %c4 : i32
+  %above = scalar.cmpi ugt, %round_bits, %c4 : i32
+  %lsb = scalar.andi %significand, %c1 : i32
+  %odd = scalar.cmpi ne, %lsb, %c0 : i32
+  %tie_up = scalar.andi %half, %odd : i1
+  %round_up = scalar.ori %above, %tie_up : i1
+  %increment = scalar.extui %round_up : i1 to i32
+  %rounded = scalar.addi %significand, %increment : i32
+  %exponent_bits = scalar.shli %biased_scale, %shift : i32
+  %packed = scalar.addi %exponent_bits, %rounded : i32
+  %bounded = scalar.minui %packed, %infinity : i32
+
+  // Cancellation produces +0. Equal-sign zeros keep their sign.
+  %is_zero = scalar.cmpi eq, %sum, %c0 : i32
+  %finite = scf.select %is_zero, %c0, %bounded : i32
+  %cancel = scalar.andi %opposite, %is_zero : i1
+  %result_sign = scf.select %cancel, %c0, %sign : i32
+  %signed_result = scalar.ori %finite, %result_sign : i32
+
+  // Select infinities and NaNs after the finite calculation. Opposite infinities produce a quiet NaN.
+  %nonfinite = scalar.cmpi uge, %large, %infinity : i32
+  %nan = scalar.cmpi ugt, %large, %infinity : i32
+  %both_infinite = scalar.cmpi eq, %small, %infinity : i32
+  %invalid = scalar.andi %opposite, %both_infinite : i1
+  %is_nan = scalar.ori %nan, %invalid : i1
+  %special = scf.select %is_nan, %quiet_nan, %large_bits : i32
+  %word = scf.select %nonfinite, %special, %signed_result : i32
+  %answer = scalar.bitcast %word : i32 to f32
+  func.return %answer : f32
+}

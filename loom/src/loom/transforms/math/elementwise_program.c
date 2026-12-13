@@ -656,6 +656,7 @@ static bool loom_math_power_needs_scaled_exp2(double base_lo, double base_hi,
 #define POW_VALUE(name) LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
 static iree_status_t loom_math_program_emit_power(
     loom_math_evaluation_t* evaluation, const uint8_t* forwarded,
+    loom_math_finite_power_fn_t finite_power, void* user_data,
     loom_math_evaluation_value_t* out_value) {
   const loom_math_approximate_f32_instruction_t* instructions =
       &kApproximateF32Instructions
@@ -690,18 +691,23 @@ static iree_status_t loom_math_program_emit_power(
     if (forwarded[i] != i) {
       values[i] = values[forwarded[i]];
     } else if (i == POW_VALUE(FINITE_POWER)) {
-      const bool fused = loom_rewriter_prefers_fma(
-          evaluation->rewriter, evaluation->value_type,
-          LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT);
-      loom_math_expansion_t logarithm;
-      IREE_RETURN_IF_ERROR(loom_math_build_extended_log2(
-          evaluation,
-          loom_math_evaluation_value_from_id(values[POW_VALUE(ABS_BASE)]),
-          fused, &logarithm));
       loom_math_evaluation_value_t magnitude;
-      IREE_RETURN_IF_ERROR(loom_math_build_exponential_product(
-          evaluation, evaluation->secondary_input, logarithm, fused,
-          &magnitude));
+      const loom_math_evaluation_value_t absolute =
+          loom_math_evaluation_value_from_id(values[POW_VALUE(ABS_BASE)]);
+      if (finite_power) {
+        IREE_RETURN_IF_ERROR(
+            finite_power(user_data, evaluation, absolute, &magnitude));
+      } else {
+        const bool fused = loom_rewriter_prefers_fma(
+            evaluation->rewriter, evaluation->value_type,
+            LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT);
+        loom_math_expansion_t logarithm;
+        IREE_RETURN_IF_ERROR(loom_math_build_extended_log2(evaluation, absolute,
+                                                           fused, &logarithm));
+        IREE_RETURN_IF_ERROR(loom_math_build_exponential_product(
+            evaluation, evaluation->secondary_input, logarithm, fused,
+            &magnitude));
+      }
       values[i] = magnitude.accumulator;
     } else {
       IREE_RETURN_IF_ERROR(loom_math_program_emit_instruction(
@@ -716,6 +722,8 @@ iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
                                     loom_value_facts_t base,
                                     loom_value_facts_t exponent,
                                     bool approximate,
+                                    loom_math_finite_power_fn_t finite_power,
+                                    void* user_data,
                                     loom_math_evaluation_value_t* out_value) {
   const uint8_t permissions = evaluation->fastmath_flags;
   // Even a finite power can contain an infinite logarithm or product.
@@ -848,6 +856,7 @@ iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
     FORWARD(RESULT, ZERO_RESULT);
   }
 #undef FORWARD
-  return loom_math_program_emit_power(evaluation, forwarded, out_value);
+  return loom_math_program_emit_power(evaluation, forwarded, finite_power,
+                                      user_data, out_value);
 }
 #undef POW_VALUE

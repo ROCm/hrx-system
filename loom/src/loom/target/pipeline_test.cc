@@ -32,7 +32,9 @@ typedef struct PipelineRunCounts {
   // Number of retained call-graph specialization pass runs.
   int target_callgraph_specialization = 0;
   // Lexical pass-run ordinals of the expected call-graph specializations.
-  int target_callgraph_specialization_ordinals[7] = {};
+  int target_callgraph_specialization_ordinals[8] = {};
+  // Worker math can introduce private definitions after boundary refinement.
+  int math_functions_ordinal = 0;
   // Number of semantic boundary-refinement pass runs.
   int boundary_refinement = 0;
   // Lexical pass-run ordinal of semantic boundary refinement.
@@ -206,6 +208,9 @@ iree_status_t InspectPipelineRun(void* user_data, loom_op_t* op,
           count_context->current_run_ordinal;
     }
     ++counts->target_callgraph_specialization;
+  } else if (iree_string_view_equal(key,
+                                    IREE_SV("materialize-math-functions"))) {
+    counts->math_functions_ordinal = count_context->current_run_ordinal;
   } else if (iree_string_view_equal(key, IREE_SV("refine-boundaries"))) {
     ++counts->boundary_refinement;
     counts->boundary_refinement_ordinal = count_context->current_run_ordinal;
@@ -220,7 +225,8 @@ iree_status_t InspectPipelineRun(void* user_data, loom_op_t* op,
       counts->first_target_inlining_ordinal =
           count_context->current_run_ordinal;
     }
-    if (iree_string_view_equal(stage, IREE_SV("prepare"))) {
+    if (iree_string_view_equal(stage, IREE_SV("prepare")) &&
+        !counts->math_functions_ordinal) {
       if (counts->boundary_refinement != 0) {
         counts->refined_target_inlining_ordinal =
             count_context->current_run_ordinal;
@@ -418,7 +424,8 @@ TEST_F(TargetPipelineTest, ZeroChecksStillMaterializesAuthoredAssertions) {
   EXPECT_EQ(counts.final_template_selection, 1);
   EXPECT_TRUE(
       iree_string_view_equal(counts.final_template_rewrite, IREE_SV("inline")));
-  EXPECT_EQ(counts.target_callgraph_specialization, 7);
+  EXPECT_EQ(counts.target_callgraph_specialization,
+            IREE_ARRAYSIZE(counts.target_callgraph_specialization_ordinals));
   EXPECT_EQ(counts.boundary_refinement, 1);
   EXPECT_EQ(counts.worker_outlining, 2);
   EXPECT_EQ(counts.boundary_projection, 1);
@@ -454,6 +461,10 @@ TEST_F(TargetPipelineTest, ZeroChecksStillMaterializesAuthoredAssertions) {
   EXPECT_LT(counts.target_callgraph_specialization_ordinals[6],
             counts.refined_target_inlining_ordinal);
   EXPECT_LT(counts.refined_target_inlining_ordinal,
+            counts.math_functions_ordinal);
+  EXPECT_LT(counts.math_functions_ordinal,
+            counts.target_callgraph_specialization_ordinals[7]);
+  EXPECT_LT(counts.target_callgraph_specialization_ordinals[7],
             counts.first_target_legalization_ordinal);
   EXPECT_EQ(counts.view_transport_decomposition, 1);
   EXPECT_LT(counts.worker_outlining_ordinals[1],

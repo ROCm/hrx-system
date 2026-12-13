@@ -1,0 +1,67 @@
+// Restoring square root derived from fdlibm through iree_math_sqrt_integer
+// in runtime/src/iree/math/roots_integer.h. See the adjacent LICENSE.fdlibm.
+
+func.def readonly noinline @square_root(%input: f32) -> (f32) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %c8 = scalar.constant 8 : i32
+  %width = scalar.constant 23 : i32
+  %bias = scalar.constant 127 : i32
+  %offset = scalar.constant 126 : i32
+  %fraction_mask = scalar.constant 8388607 : i32
+  %leading_bit = scalar.constant 8388608 : i32
+  %first_bit = scalar.constant 16777216 : i32
+  %magnitude_mask = scalar.constant 2147483647 : i32
+  %infinity = scalar.constant 2139095040 : i32
+  %nan = scalar.constant 2143289344 : i32
+  %bits = scalar.bitcast %input : f32 to i32
+  %magnitude = scalar.andi %bits, %magnitude_mask : i32
+  %raw_exponent = scalar.shrui %magnitude, %width : i32
+  %fraction = scalar.andi %magnitude, %fraction_mask : i32
+  %normal = scalar.cmpi ne, %raw_exponent, %c0 : i32
+  %leading_zeros = scalar.ctlzi %fraction : i32
+  %distance = scalar.subi %leading_zeros, %c8 : i32
+  %shift = scf.select %normal, %c0, %distance : i32
+  %hidden = scf.select %normal, %leading_bit, %c0 : i32
+  %significand = scalar.ori %hidden, %fraction : i32
+  %normalized = scalar.shli %significand, %shift : i32
+  %effective_exponent = scalar.maxui %raw_exponent, %c1 : i32
+  %normalized_exponent = scalar.subi %effective_exponent, %shift : i32
+  %unbiased = scalar.subi %normalized_exponent, %bias : i32
+  %parity = scalar.andi %unbiased, %c1 : i32
+  %even_fraction = scalar.shli %normalized, %parity : i32
+  %initial = scalar.shli %even_fraction, %c1 : i32
+  %scale = scalar.shrsi %unbiased, %c1 : i32
+  %begin = index.constant 0 : index
+  %end = index.constant 25 : index
+  %step = index.constant 1 : index
+  %last_remainder, %last_root, %last_double, %last_bit = scf.for %i = [%begin to %end step %step](%remainder = %initial : i32, %root = %c0 : i32, %doubled = %c0 : i32, %bit = %first_bit : i32) -> (i32, i32, i32, i32) {
+    %trial = scalar.addi %doubled, %bit : i32
+    %fits = scalar.cmpi ule, %trial, %remainder : i32
+    %restored = scalar.subi %remainder, %trial : i32
+    %rest = scf.select %fits, %restored, %remainder : i32
+    %next_remainder = scalar.shli %rest, %c1 : i32
+    %with_bit = scalar.addi %root, %bit : i32
+    %next_root = scf.select %fits, %with_bit, %root : i32
+    %twice = scalar.addi %trial, %bit : i32
+    %next_double = scf.select %fits, %twice, %doubled : i32
+    %next_bit = scalar.shrui %bit, %c1 : i32
+    scf.yield %next_remainder, %next_root, %next_double, %next_bit : i32, i32, i32, i32
+  }
+  %inexact = scalar.cmpi ne, %last_remainder, %c0 : i32
+  %guard = scalar.andi %last_root, %c1 : i32
+  %round = scf.select %inexact, %guard, %c0 : i32
+  %rounded = scalar.addi %last_root, %round : i32
+  %root_fraction = scalar.shrui %rounded, %c1 : i32
+  %root_exponent = scalar.addi %scale, %offset : i32
+  %root_bits = scalar.shli %root_exponent, %width : i32
+  %finite = scalar.addi %root_fraction, %root_bits : i32
+  %is_zero = scalar.cmpi eq, %magnitude, %c0 : i32
+  %is_infinity = scalar.cmpi eq, %bits, %infinity : i32
+  %identity = scalar.ori %is_zero, %is_infinity : i1
+  %invalid = scalar.cmpi ugt, %bits, %infinity : i32
+  %number = scf.select %invalid, %nan, %finite : i32
+  %result = scf.select %identity, %bits, %number : i32
+  %answer = scalar.bitcast %result : i32 to f32
+  func.return %answer : f32
+}

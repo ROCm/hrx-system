@@ -8,6 +8,7 @@
 
 #include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
+#include "loom/ops/power.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
@@ -20,7 +21,6 @@
 #include "loom/transforms/math/narrow_arithmetic.h"
 #include "loom/transforms/math/patterns.h"
 #include "loom/transforms/math/trigonometry.h"
-#include "loom/util/fact_extensions.h"
 
 typedef iree_status_t (*loom_math_legalize_cast_build_fn_t)(
     loom_builder_t* builder, uint8_t instance_flags, loom_value_id_t input,
@@ -436,40 +436,16 @@ static iree_status_t loom_math_legalize_build_logistic_tanh(
                                          &half, &shifted, out_value);
 }
 
-// Facts shared by every lane of the operand.
-static loom_value_facts_t loom_math_legalize_float_operand_facts(
-    const loom_math_legalize_source_t* source, loom_value_id_t operand) {
-  loom_value_facts_t facts =
-      loom_rewriter_value_facts(source->rewriter, operand);
-  if (loom_type_is_vector(source->value_type) &&
-      facts.extension_id != LOOM_VALUE_FACT_EXTENSION_ID_NONE) {
-    const loom_fact_context_t* context = &source->rewriter->fact_table->context;
-    loom_value_fact_uniform_element_t uniform = {0};
-    if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
-      facts = uniform.element;
-    } else {
-      loom_value_fact_small_static_lanes_t lanes = {0};
-      if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes) ||
-          !lanes.count) {
-        return loom_value_facts_unknown();
-      }
-      facts = lanes.lanes[0];
-      for (iree_host_size_t i = 1; i < lanes.count; ++i) {
-        loom_value_facts_meet_float(&facts, &lanes.lanes[i], &facts);
-      }
-    }
-  }
-  return facts;
-}
-
 static iree_status_t loom_math_legalize_build_power(
     loom_math_legalize_source_t* source, bool approximate,
     loom_math_legalize_value_t* out_value) {
-  const loom_value_facts_t base =
-      loom_math_legalize_float_operand_facts(source, source->input.accumulator);
-  const loom_value_facts_t exponent = loom_math_legalize_float_operand_facts(
-      source, source->secondary_input.accumulator);
-  return loom_math_build_power(source, base, exponent, approximate, out_value);
+  const loom_value_facts_t base = loom_rewriter_float_element_facts(
+      source->rewriter, source->input.accumulator, source->value_type);
+  const loom_value_facts_t exponent = loom_rewriter_float_element_facts(
+      source->rewriter, source->secondary_input.accumulator,
+      source->value_type);
+  return loom_math_build_power(source, base, exponent, approximate, NULL, NULL,
+                               out_value);
 }
 
 static iree_status_t loom_math_legalize_build_silu_logistic(
@@ -900,13 +876,14 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_FIXED_POWER:
       return loom_math_build_fixed_power(
           source, context->power_degree,
-          loom_math_legalize_float_operand_facts(source, source->source_input),
+          loom_rewriter_float_element_facts(rewriter, source->source_input,
+                                            source->value_type),
           out_value);
     case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
       return loom_math_build_gradual_exp2_f32(
           source,
-          loom_math_legalize_float_operand_facts(source,
-                                                 source->input.accumulator),
+          loom_rewriter_float_element_facts(rewriter, source->input.accumulator,
+                                            source->value_type),
           out_value);
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
       return loom_math_build_exponential(context->query.math_op, source,
@@ -1002,6 +979,8 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_REMAINDER_U64:
     case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
     case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
+    case LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32:
+    case LOOM_TARGET_MATH_RECIPE_RESTORING_SQRT_F32:
     case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
@@ -1082,6 +1061,8 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       return true;
+    case LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32:
+    case LOOM_TARGET_MATH_RECIPE_RESTORING_SQRT_F32:
     case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
     case LOOM_TARGET_MATH_RECIPE_UNKNOWN:
       return false;

@@ -11,6 +11,7 @@
 #include "iree/math/float_bits.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/module.h"
+#include "loom/ops/func/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/fragment.h"
@@ -368,6 +369,45 @@ static iree_status_t loom_math_evaluation_import_grouped_product(
   return iree_ok_status();
 }
 
+static void loom_math_evaluation_begin(
+    loom_rewriter_t* rewriter, loom_value_id_t source_input,
+    loom_type_t source_result_type, uint8_t fastmath_flags,
+    uint8_t recipe_fastmath_flags, loom_target_math_evaluation_t descriptor,
+    loom_location_id_t location, loom_math_evaluation_t* out_evaluation) {
+  *out_evaluation = (loom_math_evaluation_t){
+      .source_input = source_input,
+      .input = loom_math_evaluation_value_invalid(),
+      .secondary_input = loom_math_evaluation_value_invalid(),
+      .source_result_type = source_result_type,
+      .value_type = source_result_type,
+      .matrix = {.blocks = LOOM_VALUE_ID_INVALID,
+                 .rows = LOOM_VALUE_ID_INVALID,
+                 .columns = LOOM_VALUE_ID_INVALID},
+      .fastmath_flags = fastmath_flags,
+      .recipe_fastmath_flags =
+          recipe_fastmath_flags & LOOM_TARGET_MATH_FASTMATH_FLAG_FAST,
+      .location = location,
+      .descriptor = descriptor,
+      .rewriter = rewriter,
+      .zero_accumulator = LOOM_VALUE_ID_INVALID,
+      .zero_product = LOOM_VALUE_ID_INVALID,
+  };
+}
+
+void loom_math_evaluation_initialize_scalar_function(
+    loom_rewriter_t* rewriter, loom_type_t type, loom_value_id_t lhs,
+    loom_value_id_t rhs, const loom_math_scalar_arithmetic_t* arithmetic,
+    loom_location_id_t location, loom_math_evaluation_t* out_evaluation) {
+  loom_math_evaluation_begin(rewriter, lhs, type, 0, 0,
+                             (loom_target_math_evaluation_t){
+                                 .kind = LOOM_TARGET_MATH_EVALUATION_SOURCE},
+                             location, out_evaluation);
+  out_evaluation->lane_ops = &kScalarLaneOps;
+  out_evaluation->input = loom_math_evaluation_value_from_id(lhs);
+  out_evaluation->secondary_input = loom_math_evaluation_value_from_id(rhs);
+  out_evaluation->scalar_arithmetic = arithmetic;
+}
+
 iree_status_t loom_math_evaluation_initialize(
     const loom_module_t* module, const loom_target_math_query_t* query,
     const loom_target_math_policy_decision_t* decision, const loom_op_t* op,
@@ -376,24 +416,10 @@ iree_status_t loom_math_evaluation_initialize(
   const loom_value_id_t* operands = loom_op_const_operands(op);
   const loom_type_t source_result_type =
       loom_module_value_type(module, loom_op_results(op)[0]);
-  *out_evaluation = (loom_math_evaluation_t){
-      .source_input = operands[0],
-      .input = loom_math_evaluation_value_invalid(),
-      .secondary_input = loom_math_evaluation_value_invalid(),
-      .source_result_type = source_result_type,
-      .value_type = source_result_type,
-      .matrix = {.blocks = LOOM_VALUE_ID_INVALID,
-                 .rows = LOOM_VALUE_ID_INVALID,
-                 .columns = LOOM_VALUE_ID_INVALID},
-      .fastmath_flags = query->fastmath_flags,
-      .recipe_fastmath_flags =
-          decision->recipe_fastmath_flags & LOOM_TARGET_MATH_FASTMATH_FLAG_FAST,
-      .location = op->location,
-      .descriptor = decision->evaluation,
-      .rewriter = rewriter,
-      .zero_accumulator = LOOM_VALUE_ID_INVALID,
-      .zero_product = LOOM_VALUE_ID_INVALID,
-  };
+  loom_math_evaluation_begin(
+      rewriter, operands[0], source_result_type, query->fastmath_flags,
+      decision->recipe_fastmath_flags, decision->evaluation, op->location,
+      out_evaluation);
 
   // Scalar recipes and grouped-product packets have their own lane domains.
   // Other vector recipes preserve the source matrix coordinates even when
@@ -723,11 +749,42 @@ static iree_status_t loom_math_evaluation_build_grouped_product(
   return iree_ok_status();
 }
 
+static iree_status_t loom_math_evaluation_call(
+    loom_math_evaluation_t* evaluation, loom_symbol_ref_t callee,
+    const loom_value_id_t* operands, uint16_t operand_count,
+    loom_math_evaluation_value_t* out_value) {
+  loom_op_t* call = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_func_call_build(&evaluation->rewriter->builder,
+                           LOOM_FUNC_CALL_BUILD_FLAG_HAS_EFFECT_CONTRACT,
+                           LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, callee,
+                           operands, operand_count, &evaluation->value_type, 1,
+                           NULL, 0, evaluation->location, &call));
+  *out_value = loom_math_evaluation_value_from_id(loom_op_results(call)[0]);
+  return iree_ok_status();
+}
+
 iree_status_t loom_math_evaluation_build_binary(
     loom_math_evaluation_t* evaluation,
     loom_math_evaluation_binary_op_t binary_op,
     loom_math_evaluation_value_t* lhs, loom_math_evaluation_value_t* rhs,
     loom_math_evaluation_value_t* out_value) {
+  if (evaluation->scalar_arithmetic &&
+      binary_op <= LOOM_MATH_EVALUATION_BINARY_MULF) {
+    loom_value_id_t operands[] = {lhs->accumulator, rhs->accumulator};
+    if (binary_op == LOOM_MATH_EVALUATION_BINARY_SUBF) {
+      loom_math_evaluation_value_t negative;
+      IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+          evaluation, LOOM_MATH_EVALUATION_UNARY_NEGF, rhs, &negative));
+      operands[1] = negative.accumulator;
+    }
+    const loom_symbol_ref_t callee =
+        binary_op == LOOM_MATH_EVALUATION_BINARY_MULF
+            ? evaluation->scalar_arithmetic->multiply
+            : evaluation->scalar_arithmetic->add;
+    return loom_math_evaluation_call(evaluation, callee, operands, 2,
+                                     out_value);
+  }
   if (binary_op == LOOM_MATH_EVALUATION_BINARY_MULF &&
       evaluation->descriptor.kind ==
           LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT) {
@@ -771,6 +828,10 @@ iree_status_t loom_math_evaluation_build_multiply_add(
     loom_math_evaluation_value_t* rhs,
     loom_math_evaluation_value_t* accumulator,
     loom_math_evaluation_value_t* out_value) {
+  if (evaluation->scalar_arithmetic) {
+    return loom_math_evaluation_build_fma(evaluation, lhs, rhs, accumulator,
+                                          out_value);
+  }
   loom_math_evaluation_t arithmetic = *evaluation;
   arithmetic.fastmath_flags |= LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT;
   loom_math_evaluation_value_t product;
@@ -805,6 +866,13 @@ iree_status_t loom_math_evaluation_build_fma(
     loom_math_evaluation_value_t* rhs,
     const loom_math_evaluation_value_t* accumulator,
     loom_math_evaluation_value_t* out_value) {
+  if (evaluation->scalar_arithmetic) {
+    const loom_value_id_t operands[] = {lhs->accumulator, rhs->accumulator,
+                                        accumulator->accumulator};
+    return loom_math_evaluation_call(
+        evaluation, evaluation->scalar_arithmetic->fused_multiply_add, operands,
+        IREE_ARRAYSIZE(operands), out_value);
+  }
   if (evaluation->descriptor.kind ==
       LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT) {
     return loom_math_evaluation_build_grouped_product(

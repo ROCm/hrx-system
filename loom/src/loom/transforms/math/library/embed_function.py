@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Assembles a private readonly (T) -> (T, T) source function for a target policy."""
+"""Assembles a private readonly homogeneous scalar function for a target policy."""
 
 import argparse
 from pathlib import Path
@@ -17,6 +17,8 @@ from loom.ir import ScalarType, SymbolKind
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
+    parser.add_argument("--inputs", type=int, choices=(1, 2, 3), required=True)
+    parser.add_argument("--results", type=int, choices=(1, 2), required=True)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     module = load_module(args.source.read_bytes(), filename=str(args.source))
@@ -34,11 +36,14 @@ def main() -> None:
     arguments = [module.values[i].type for i in op.regions[0].blocks[0].arg_ids]
     results = [module.values[i].type for i in op.results]
     if (
-        len(arguments) != 1
+        len(arguments) != args.inputs
+        or len(results) != args.results
         or not isinstance(arguments[0], ScalarType)
-        or results != arguments * 2
+        or arguments + results != [arguments[0]] * (args.inputs + args.results)
     ):
-        parser.error("the numerical function must have scalar signature (T) -> (T, T)")
+        parser.error(
+            "the numerical function must match its homogeneous scalar signature"
+        )
     payload = write_module(module, op_decls=source_ops(), strip_debug=True)
     args.output.write_text(
         "".join(

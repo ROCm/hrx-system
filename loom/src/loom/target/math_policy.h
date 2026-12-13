@@ -198,11 +198,15 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND = 36,
   // Carry extra precision through the logarithm and exponent product.
   LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER = 37,
+  // Recover the correctly rounded square root from the integer significand.
+  LOOM_TARGET_MATH_RECIPE_RESTORING_SQRT_F32 = 38,
+  // Round the integer-significand quotient once, including gradual underflow.
+  LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32 = 39,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32 + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
@@ -426,9 +430,8 @@ typedef struct loom_target_math_policy_table_t {
   loom_string_pool_t constraint_strings;
   // One-based evaluation descriptors referenced by rules.
   const loom_target_math_evaluation_t* evaluations;
-  // Source-width pairs indexed by loom_target_math_source_id_t for the
-  // REDUCED_RADIANS recipe. NULL for targets with other realizations.
-  const loom_target_math_source_function_t* reduced_radians;
+  // Optional private functions indexed by loom_target_math_source_id_t.
+  const loom_target_math_source_function_t* source_functions;
   // One-based target feature masks referenced by rule matches.
   const uint64_t* target_feature_masks;
   // One-based policy feature masks referenced by rule matches.

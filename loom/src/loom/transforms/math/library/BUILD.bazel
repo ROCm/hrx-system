@@ -12,11 +12,14 @@ package(
     licenses = ["notice"],
 )
 
-exports_files(["LICENSE.ocml"])
+exports_files([
+    "LICENSE.fdlibm",
+    "LICENSE.ocml",
+])
 
 iree_py_binary(
-    name = "embed_unary_pair",
-    srcs = ["embed_unary_pair.py"],
+    name = "embed_function",
+    srcs = ["embed_function.py"],
     deps = [
         "//loom/py/loom:core",
         "//loom/py/loom/format:source",
@@ -27,15 +30,24 @@ iree_py_binary(
 [
     loom_generated_source(
         name = source + "_bytecode",
-        args = ["$(rootpath " + source + ".loom)"],
-        generator = ":embed_unary_pair",
+        args = [
+            "$(rootpath " + source + ".loom)",
+            "--inputs",
+            str(inputs),
+            "--results",
+            str(results),
+        ],
+        generator = ":embed_function",
         inputs = [source + ".loom"],
         output = source + ".inl",
         output_flag = "--output",
     )
-    for source in [
-        "sincos_f32",
-        "sincos_f64",
+    for source, inputs, results in [
+        ("sincos_f32", 1, 2),
+        ("sincos_f64", 1, 2),
+        ("add_f32", 2, 1),
+        ("sqrt_f32", 1, 1),
+        ("div_f32", 2, 1),
     ]
 ]
 
@@ -48,20 +60,21 @@ loom_cc_library(
         ":sincos_f64.inl",
     ],
     deps = [
-        ":unary_pair",
+        ":elementwise",
         "//loom/src/loom/target:math_source",
     ],
 )
 
 loom_cc_library(
-    name = "unary_pair",
-    srcs = ["unary_pair.c"],
-    hdrs = ["unary_pair.h"],
+    name = "elementwise",
+    srcs = ["elementwise.c"],
+    hdrs = ["elementwise.h"],
     deps = [
         "//loom/src/loom/error:error_defs",
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/format/bytecode:reader",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops:builders",
         "//loom/src/loom/ops/func:builders",
         "//loom/src/loom/ops/vector:builders",
         "//loom/src/loom/rewrite:materialize",

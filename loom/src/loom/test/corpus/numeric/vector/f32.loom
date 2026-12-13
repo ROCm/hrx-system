@@ -685,6 +685,20 @@ check.scenario @f32_power_of_two_scale_values {
   check.return
 }
 
+check.scenario @vector_f32_division_subnormal_ties {
+  // Halfway between subnormals, 1, 3, 5, and 7 units divided by two round
+  // to 0, 2, 2, and 4 units. The buffer carries the binary32 encodings.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(1) step(2) : tensor<4xi32>
+    %rhs = check.generate.fill value(2.0) : tensor<4xf32>
+    %result = check.generate.fill value(-1) : tensor<4xi32>
+    check.compare<@vector_f32_division>(%lhs, %rhs, %result) : (tensor<4xi32>, tensor<4xf32>, tensor<4xi32>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<4xi32>
+    }
+  }
+  check.return
+}
+
 check.scenario @vector_f32_division_values {
   check.trial[64](%trial: index, %entropy: check.entropy) {
     %lhs_entropy = check.entropy.fork %entropy name("division_lhs") : check.entropy

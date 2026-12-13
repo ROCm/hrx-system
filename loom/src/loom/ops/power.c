@@ -15,20 +15,6 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/math_policy.h"
-#include "loom/util/fact_extensions.h"
-
-static loom_value_facts_t loom_power_element_facts(loom_rewriter_t* rewriter,
-                                                   loom_value_id_t value,
-                                                   loom_type_t type) {
-  loom_value_facts_t facts = loom_rewriter_value_facts(rewriter, value);
-  if (loom_type_is_vector(type) &&
-      (!rewriter->fact_table ||
-       !loom_value_facts_query_all_equal_element(&rewriter->fact_table->context,
-                                                 facts, &facts))) {
-    return loom_value_facts_unknown();
-  }
-  return facts;
-}
 
 static iree_status_t loom_power_constant(loom_builder_t* builder,
                                          loom_type_t type, double value,
@@ -150,7 +136,7 @@ bool loom_powf_query_degree(const loom_op_t* op, loom_rewriter_t* rewriter,
   double exponent;
   if (!loom_value_facts_as_exact_float(
           loom_type_element_type(type),
-          loom_power_element_facts(rewriter, rhs, type), &exponent)) {
+          loom_rewriter_float_element_facts(rewriter, rhs, type), &exponent)) {
     return false;
   }
   const double maximum =
@@ -197,7 +183,7 @@ iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
   const loom_type_t type = loom_module_value_type(rewriter->module, base);
   const loom_scalar_type_t element_type = loom_type_element_type(type);
   const loom_value_facts_t base_facts =
-      loom_power_element_facts(rewriter, base, type);
+      loom_rewriter_float_element_facts(rewriter, base, type);
   double base_value = 0.0;
   if (loom_value_facts_as_exact_float(element_type, base_facts, &base_value) &&
       base_value == 1.0) {

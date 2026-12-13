@@ -6,7 +6,9 @@
 
 #include "loom/transforms/math/source_functions.h"
 
+#include "loom/ops/op_defs.h"
 #include "loom/pass/symbol_references.h"
+#include "loom/pass/value_facts.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/execution_scope.h"
 #include "loom/target/math_source.h"
@@ -72,10 +74,37 @@ iree_status_t loom_materialize_math_functions_run(loom_pass_t* pass,
           loom_math_source_function_query(module, site.op,
                                           &target.facts->storage.bundle,
                                           policies, &definition, &projection);
-      if (library) {
+      if (library && definition == LOOM_TARGET_MATH_SOURCE_POWER_F32) {
+        // Base and degree facts belong to the execution scope that owns the
+        // call. They can eliminate either half of the magnitude calculation.
+        const loom_func_like_t function = loom_func_like_cast(
+            module, module->symbols.entries[site.symbol].defining_op);
+        loom_pass_value_fact_scope_t scope =
+            loom_pass_value_fact_scope_function_for_target(function,
+                                                           target.facts);
+        if (site.execution_scope) {
+          loom_region_t* region = (loom_region_t*)references->execution_scopes
+                                      .values[site.execution_scope - 1]
+                                      .region;
+          scope = loom_pass_value_fact_scope_region_for_target(
+              function, region, region->parent_op, target.facts);
+        }
+        loom_value_fact_table_t* values = NULL;
+        status = loom_pass_value_facts_acquire(pass, module, scope, &values);
+        if (iree_status_is_ok(status)) {
+          loom_rewriter_attach_value_facts(&rewriter, values);
+        }
+      }
+      if (library && iree_status_is_ok(status)) {
         status = library->materialize(pass, &rewriter, &functions,
                                       (loom_op_t*)site.op, definition,
                                       library->bytecode, projection);
+      }
+      if (rewriter.fact_table) {
+        if (iree_status_is_ok(status)) {
+          status = loom_rewriter_propagate_value_facts(&rewriter);
+        }
+        loom_rewriter_attach_value_facts(&rewriter, NULL);
       }
     }
   }

@@ -8,6 +8,8 @@
 
 #include <stddef.h>
 
+#include "loom/transforms/math/power_source.h"
+
 #define LOOM_AIE2P_MATH_CONSTRAINTS(_)                                        \
   _(ELEMENT_APPROXIMATE_ACTIVATION, element_approximate_activation,           \
     "math.element.aie2p_approximate_activation")                              \
@@ -53,12 +55,17 @@
   _(RECIPE_SILU_LOGISTIC_GROUPED_PRODUCT,                                     \
     recipe_silu_logistic_grouped_product,                                     \
     "math.recipe.silu_logistic_grouped_product")                              \
+  _(RECIPE_RESTORING_DIV_F32, recipe_restoring_div_f32,                       \
+    "math.recipe.restoring_div_f32")                                          \
+  _(RECIPE_RESTORING_SQRT_F32, recipe_restoring_sqrt_f32,                     \
+    "math.recipe.restoring_sqrt_f32")                                         \
+  _(RECIPE_EXTENDED_POWER, recipe_extended_power,                             \
+    "math.recipe.extended_power")                                             \
   _(RECIPE_REMAINDER_U32, recipe_remainder_u32, "math.recipe.remainder_u32")  \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                           \
     "math.recipe.widen_f32_round")                                            \
   _(DIV_ARCP, div_arcp, "math.div.arcp")                                      \
   _(ROOT_RSQRT_EXACT_F32, root_rsqrt_exact_f32, "math.rsqrt.exact_f32")       \
-  _(ROOT_SQRT_EXACT_F32, root_sqrt_exact_f32, "math.sqrt.exact_f32")          \
   _(SHAPE_APPROXIMATE_ACTIVATION_PACKET, shape_approximate_activation_packet, \
     "math.shape.aie2p_approximate_activation_packet")                         \
   _(SHAPE_F16_MULTIPLY, shape_f16_multiply, "math.shape.aie2p_f16_multiply")  \
@@ -150,6 +157,8 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
    LOOM_SCALAR_TYPE_SET_F32)
 
 #define LOOM_AIE2P_MATH_RULES(_)                                               \
+  _(POWER, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, EXTENDED_POWER,     \
+    NONE, RECIPE_EXTENDED_POWER, ELEMENT_F32, NONE, NONE)                      \
   _(REMAINDER_U32, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16, \
     ALL, STATIC_ELEMENTS, 1, 4, NONE, REMAINDER_U32, NONE,                     \
     RECIPE_REMAINDER_U32, NONE, NONE, NONE)                                    \
@@ -161,7 +170,10 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
     EXP2_EXACT_F32)                                                            \
   _(SQRT, LOOM_SCALAR_TYPE_SET_F32, SCALAR, RANK_ONE, 1, 1, AFN, UNKNOWN,      \
     NONE, OP_NATIVE_APPROXIMATE_SQRT_F32, ELEMENT_F32, SHAPE_SCALAR_F32_ROOT,  \
-    ROOT_SQRT_EXACT_F32)                                                       \
+    NONE)                                                                      \
+  _(EXACT_SQRT, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE,                \
+    RESTORING_SQRT_F32, NONE, RECIPE_RESTORING_SQRT_F32, ELEMENT_F32, NONE,    \
+    NONE)                                                                      \
   _(RSQRT, LOOM_SCALAR_TYPE_SET_F32, SCALAR, RANK_ONE, 1, 1, AFN, UNKNOWN,     \
     NONE, OP_NATIVE_APPROXIMATE_RSQRT_F32, ELEMENT_F32, SHAPE_SCALAR_F32_ROOT, \
     ROOT_RSQRT_EXACT_F32)                                                      \
@@ -220,7 +232,10 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
   _(TANH, LOOM_SCALAR_TYPE_SET_F32, ALL, STATIC_ELEMENTS, 1, 0, AFN, UNKNOWN,  \
     NONE, OP_NATIVE_BF16_TANH, SHAPE_F32_TANH, SHAPE_F32_TANH, TANH_EXACT_F32) \
   _(DIV_F32, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, ARCP, UNKNOWN, NONE,    \
-    OP_SUPPORTED, ELEMENT_F32, NONE, DIV_ARCP)                                 \
+    OP_SUPPORTED, ELEMENT_F32, NONE, NONE)                                     \
+  _(EXACT_DIV, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE,                 \
+    RESTORING_DIV_F32, NONE, RECIPE_RESTORING_DIV_F32, ELEMENT_F32, NONE,      \
+    NONE)                                                                      \
   _(DIV_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, ARCP,         \
     WIDEN_F32_ROUND, NONE, RECIPE_WIDEN_F32_ROUND, ELEMENT_F32, NONE,          \
     DIV_ARCP)                                                                  \
@@ -300,9 +315,10 @@ static const loom_target_math_policy_rule_t
 
 static const loom_target_math_policy_rule_span_t
     kAie2pMathOperationSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_POWF] = LOOM_AIE2P_MATH_SPAN(POWER, 1),
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_AIE2P_MATH_SPAN(REMAINDER_U32, 2),
         [LOOM_TARGET_MATH_OP_EXP2F] = LOOM_AIE2P_MATH_SPAN(EXP2, 1),
-        [LOOM_TARGET_MATH_OP_SQRTF] = LOOM_AIE2P_MATH_SPAN(SQRT, 1),
+        [LOOM_TARGET_MATH_OP_SQRTF] = LOOM_AIE2P_MATH_SPAN(SQRT, 2),
         [LOOM_TARGET_MATH_OP_RSQRTF] = LOOM_AIE2P_MATH_SPAN(RSQRT, 1),
         [LOOM_TARGET_MATH_OP_GELUF_ERF] =
             LOOM_AIE2P_MATH_SPAN(GELU_ERF_OTHER, 2),
@@ -322,7 +338,7 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_EXPF] = LOOM_AIE2P_MATH_SPAN(EXP, 1),
         [LOOM_TARGET_MATH_OP_TANHF] = LOOM_AIE2P_MATH_SPAN(TANH, 1),
         [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE2P_MATH_SPAN(MUL_F16, 2),
-        [LOOM_TARGET_MATH_OP_DIVF] = LOOM_AIE2P_MATH_SPAN(DIV_F32, 2),
+        [LOOM_TARGET_MATH_OP_DIVF] = LOOM_AIE2P_MATH_SPAN(DIV_F32, 3),
         [LOOM_TARGET_MATH_OP_ROUNDF] = LOOM_AIE2P_MATH_SPAN(ROUND, 1),
         [LOOM_TARGET_MATH_OP_ROUNDEVENF] = LOOM_AIE2P_MATH_SPAN(ROUNDEVEN, 1),
         [LOOM_TARGET_MATH_OP_TRUNCF] = LOOM_AIE2P_MATH_SPAN(TRUNC, 1),
@@ -333,6 +349,7 @@ static const loom_target_math_policy_rule_span_t
 #undef LOOM_AIE2P_MATH_SPAN
 
 static const loom_target_math_policy_table_t kAie2pMathPolicyTable = {
+    .source_functions = loom_math_callable_power_library,
     .operation_spans = kAie2pMathOperationSpans,
     .rules = kAie2pMathRules,
     .default_constraint = LOOM_AIE2P_MATH_CONSTRAINT_OP_SUPPORTED,
