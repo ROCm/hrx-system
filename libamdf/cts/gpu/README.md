@@ -121,6 +121,14 @@ memory operation masks, queue operation support, and SYSTEM atomic reach in
 both directions. Other operations, backings, and mapping policies require
 their own contracts; payload visibility remains independent of atomic reach.
 
+[`AqlBarrierEventTest.BarrierWithoutDependenciesWakesHost`](aql/event_test.cc)
+isolates firmware notification on one queue. It submits a single barrier with
+no dependencies, waits on the native event, then reads the completion signal.
+On timeout, `observed=0` means the barrier completed by the time of the
+sample. `observed=1` means completion was still unobserved. Both fail the
+wake check. The queue positions and native status help distinguish a missed
+notification from a queue that stopped consuming packets.
+
 The shader-event cases in [PM4](pm4/shader_event_test.cc) and
 [AQL](aql/shader_event_test.cc) isolate native notification from queue
 completion. One finite shader publishes an authoritative generation and

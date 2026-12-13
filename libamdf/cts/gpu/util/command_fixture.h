@@ -70,6 +70,11 @@ class GpuCommandTest : public GpuDeviceFixture {
   amdf_status_t MatchGpuEndpoint(amdf_endpoint_t* endpoint,
                                  bool* out_matches) override;
   void TearDown() override;
+  // Selects the same publication mode for event admission and queue creation.
+  amdf_queue_publication_modes_t SelectPublication(
+      const amdf_queue_family_info_t& family) const {
+    return SelectGpuHostPublication(family, requirements_.publication_modes);
+  }
   // Defaults to queue/control backing. Payload cases supply their own flags;
   // host coherence alone does not establish a live control-memory policy.
   void CreateMemory(amdf_memory_access_t access, uint64_t byte_length,

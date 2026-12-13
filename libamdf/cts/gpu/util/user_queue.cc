@@ -6,6 +6,8 @@
 
 #include "libamdf/cts/gpu/util/user_queue.h"
 
+#include <sstream>
+
 #include "gtest/gtest.h"
 
 void GpuUserQueue::Initialize(
@@ -155,5 +157,25 @@ void GpuUserQueue::WaitConsumed(const amdf_api_t* api,
   ASSERT_EQ(api->user_queue_wait_consumed(queue, producer_index,
                                           amdf::cts::kWaitTimeoutNs,
                                           amdf::cts::kWaitPollIntervalNs),
-            AMDF_STATUS_OK);
+            AMDF_STATUS_OK)
+      << "expected_consumed=" << producer_index << " " << DescribeProgress();
+}
+
+std::string GpuUserQueue::DescribeProgress() const {
+  std::ostringstream description;
+  description << "read=" << GpuLoadAcquire<uint64_t>(host.read_index_address)
+              << " write="
+              << GpuLoadAcquire<uint64_t>(host.write_index_address);
+  amdf_user_queue_status_t native = {
+      .type = AMDF_STRUCTURE_TYPE_USER_QUEUE_STATUS,
+      .structure_size = sizeof(native),
+  };
+  const amdf_status_t query =
+      publication_api->user_queue_query_status(queue, &native);
+  description << " status_query=" << query;
+  if (amdf_status_is_ok(query)) {
+    description << " state=" << native.state
+                << " terminal_status=" << native.terminal_status;
+  }
+  return description.str();
 }

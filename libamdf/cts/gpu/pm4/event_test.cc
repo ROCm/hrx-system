@@ -12,53 +12,14 @@
 
 #include "libamdf/cts/gpu/pm4/command_fixture.h"
 #include "libamdf/cts/gpu/pm4/encoding/commands.h"
-#include "libamdf/cts/util/wait.h"
+#include "libamdf/cts/gpu/util/event_fixture.h"
 
 namespace {
 
-class Pm4EventTest : public Pm4CommandTest,
+class Pm4EventTest : public GpuEventTest<Pm4CommandTest>,
                      public ::testing::WithParamInterface<uint32_t> {
  protected:
-  Pm4EventTest() : Pm4CommandTest(0, AMDF_QUEUE_PUBLICATION_MODE_USER) {}
-
-  void SetUp() override {
-    ASSERT_NO_FATAL_FAILURE(Pm4CommandTest::SetUp());
-    if (IsSkipped()) {
-      return;
-    }
-    if ((features_ & AMDF_GPU_DEVICE_FEATURE_NATIVE_EVENTS) == 0) {
-      GTEST_SKIP() << "device has no native GPU event producer";
-    }
-    const amdf_gpu_event_create_info_t create_info = {
-        .type = AMDF_STRUCTURE_TYPE_GPU_EVENT_CREATE_INFO,
-        .structure_size = sizeof(create_info),
-    };
-    ASSERT_EQ(gpu_api_->event_create(device_, &create_info, &event_),
-              AMDF_STATUS_OK);
-    ASSERT_EQ(gpu_api_->event_query_info(event_, &event_info_), AMDF_STATUS_OK);
-    if (event_info_.format != AMDF_GPU_EVENT_FORMAT_KFD_SIGNAL ||
-        event_info_.format_version != 1 ||
-        (event_info_.publication_modes & AMDF_QUEUE_PUBLICATION_MODE_USER) ==
-            0) {
-      GTEST_SKIP() << "PM4 case has no recipe for this event producer format";
-    }
-  }
-
-  void TearDown() override {
-    // Native queue removal joins notification tails before releasing their ID.
-    ASSERT_NO_FATAL_FAILURE(Pm4CommandTest::TearDown());
-    if (event_) {
-      ASSERT_EQ(gpu_api_->event_destroy(event_), AMDF_STATUS_OK);
-    }
-  }
-
-  // Event retained beyond all native queues that may write its mailbox.
-  amdf_gpu_event_t* event_ = nullptr;
-  // Immutable producer operands qualified before recording.
-  amdf_gpu_event_info_t event_info_ = {
-      .type = AMDF_STRUCTURE_TYPE_GPU_EVENT_INFO,
-      .structure_size = sizeof(event_info_),
-  };
+  Pm4EventTest() : GpuEventTest(0, AMDF_QUEUE_PUBLICATION_MODE_USER) {}
 };
 
 // Each record has independent authoritative readiness; event wakes may
@@ -122,13 +83,7 @@ TEST_P(Pm4EventTest, WakesForEveryFiniteBatchIncludingTheIdleTail) {
     const uint64_t tail = host_records +
                           (record_count - 1) * sizeof(CompletionRecord) +
                           offsetof(CompletionRecord, generation);
-    const amdf::cts::WaitDeadline deadline;
-    do {
-      const uint64_t remaining_ns = deadline.remaining_ns();
-      ASSERT_NE(remaining_ns, 0u)
-          << "native event did not publish the batch tail";
-      ASSERT_EQ(gpu_api_->event_wait(event_, remaining_ns), AMDF_STATUS_OK);
-    } while (GpuLoadAcquire<uint32_t>(tail) != generation);
+    ASSERT_TRUE(WaitForRecord(tail, generation));
     // There is no polling wait, native queue wait, or further publication to
     // rescue notification delivery, including for the final epoch.
     for (uint32_t i = 0; i < record_count; ++i) {

@@ -144,8 +144,7 @@ void GpuCommandTest::CreateQueue(const amdf_queue_family_info_t& family,
 void GpuCommandTest::CreateQueue(const amdf_queue_family_info_t& family,
                                  uint64_t command_byte_length,
                                  GpuCommandQueue** out_queue) {
-  const auto publication =
-      SelectGpuHostPublication(family, requirements_.publication_modes);
+  const auto publication = SelectPublication(family);
   ASSERT_NE(publication, 0u);
   auto& queue = command_queues_.emplace_back();
   ASSERT_NO_FATAL_FAILURE(queue.Initialize(api_, gpu_api_, device_,

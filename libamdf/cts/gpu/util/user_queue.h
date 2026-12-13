@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 #include <thread>
 
 #include "amdf/amdf.h"
@@ -89,6 +90,8 @@ struct GpuUserQueue {
   // header.
   void PublishStream(uint64_t producer_index);
   void WaitConsumed(const amdf_api_t* api, uint64_t producer_index);
+  // Samples mapped indices and native status independently after a failed wait.
+  std::string DescribeProgress() const;
 
   // Publication API borrowed for the lifetime of the mapped queue.
   const amdf_api_t* publication_api = nullptr;
