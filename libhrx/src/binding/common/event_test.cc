@@ -428,11 +428,13 @@ TEST_F(CpuStreamingContextTest, UntimedPointPropagatesHostOperationFailure) {
 
 TEST_F(CpuStreamingContextTest, RepeatedStreamJoinReusesAcceptedSourcePoint) {
   iree_hal_streaming_stream_t* consumer = nullptr;
+  iree_hal_streaming_event_t* event = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_stream_create(
       context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
       /*priority=*/0, iree_allocator_system(), &consumer));
   ScopeExit release_consumer([&] {
     IREE_EXPECT_OK(ReleaseAllGates());
+    iree_hal_streaming_event_release(event);
     iree_hal_streaming_stream_release(consumer);
   });
   iree_hal_streaming_stream_t* producer = context_->default_stream;
@@ -444,6 +446,17 @@ TEST_F(CpuStreamingContextTest, RepeatedStreamJoinReusesAcceptedSourcePoint) {
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_stream(consumer, producer));
   const uint64_t first_join = StreamPendingValue(consumer);
   EXPECT_GT(first_join, 0u);
+  // An implicit default-stream join must carry the same progress requirement
+  // as an explicit event wait, including through a timed downstream record.
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_NONE, iree_allocator_system(),
+      &event));
+  IREE_ASSERT_OK(iree_hal_streaming_event_record(
+      event, consumer, /*capture_external_record=*/false));
+  iree_hal_streaming_recorded_point_t point = {};
+  iree_hal_streaming_event_acquire_recorded_point(event, &point);
+  EXPECT_TRUE(point.requires_independent_queue);
+  iree_hal_streaming_event_release_recorded_point(&point);
 
   // The producer is still pending. Completion is not required to reuse an
   // accepted dependency, and a later consumer operation keeps that ordering.
@@ -462,6 +475,58 @@ TEST_F(CpuStreamingContextTest, RepeatedStreamJoinReusesAcceptedSourcePoint) {
   EXPECT_GT(StreamPendingValue(consumer), consumer_tail);
   IREE_ASSERT_OK(SignalGate(gate, 2));
   IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(consumer));
+}
+
+TEST_F(CpuStreamingContextTest, FanInIgnoresCompletedBlockingSources) {
+  std::array<iree_hal_streaming_stream_t*, 2> sources = {};
+  iree_hal_streaming_event_t* event = nullptr;
+  hrx_semaphore_t host_gate = nullptr;
+  ScopeExit cleanup([&] {
+    if (host_gate) {
+      IREE_EXPECT_OK(HRX_CALL(hrx_semaphore_signal(host_gate, 1)));
+      hrx_semaphore_release(host_gate);
+    }
+    IREE_EXPECT_OK(ReleaseAllGates());
+    iree_hal_streaming_event_release(event);
+    for (auto* source : sources) {
+      iree_hal_streaming_stream_release(source);
+    }
+  });
+  for (auto& source : sources) {
+    IREE_ASSERT_OK(CreateNonBlockingStream(context_, &source));
+  }
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
+      iree_allocator_system(), &event));
+
+  // Complete the isolated wait without updating the pool's marker.
+  iree_hal_semaphore_t* gate = nullptr;
+  IREE_ASSERT_OK(CreateGate(1, &gate));
+  uint64_t value = 1;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(sources[0],
+                                                           {1, &gate, &value}));
+  IREE_ASSERT_OK(SignalGate(gate, value));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(sources[0]));
+  ASSERT_TRUE(
+      iree_hal_streaming_queue_lease_is_isolated(&sources[0]->queue_lease));
+
+  // A host signal needs no queue to run. The join must wait for it without
+  // inheriting the completed source's independent queue requirement.
+  IREE_ASSERT_OK(
+      HRX_CALL(hrx_semaphore_create(device_entry_.hrx_device, 0, &host_gate)));
+  IREE_ASSERT_OK(
+      HRX_CALL(hrx_stream_wait_on(sources[1]->hrx_stream, {host_gate, 1})));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_wait_streams(
+      context_->default_stream, sources.data(), sources.size()));
+  IREE_ASSERT_OK(iree_hal_streaming_event_record(
+      event, context_->default_stream, /*capture_external_record=*/false));
+  iree_hal_streaming_recorded_point_t point = {};
+  iree_hal_streaming_event_acquire_recorded_point(event, &point);
+  EXPECT_FALSE(point.requires_independent_queue);
+  iree_hal_streaming_event_release_recorded_point(&point);
+  iree_hal_streaming_completion_state_t state;
+  IREE_ASSERT_OK(iree_hal_streaming_event_query(event, &state));
+  EXPECT_EQ(IREE_HAL_STREAMING_COMPLETION_STATE_PENDING, state);
 }
 
 TEST_F(CpuStreamingContextTest, DirectRecordsMeasureTheTaskQueueInterval) {

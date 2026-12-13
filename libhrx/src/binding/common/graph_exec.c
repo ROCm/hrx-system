@@ -22,6 +22,7 @@
 #include "libhrx/src/libhrx/event.h"
 #include "libhrx/src/libhrx/executable.h"
 #include "libhrx/src/libhrx/graph_dependencies.h"
+#include "libhrx/src/libhrx/graph_replay.h"
 #include "libhrx/src/libhrx/queue.h"
 #include "libhrx/src/libhrx/stream.h"
 #include "libhrx/src/libhrx/timeline_semaphore.h"
@@ -92,14 +93,7 @@ typedef struct iree_hal_streaming_graph_exec_t {
   iree_hal_streaming_graph_exec_t* execution_owner;
 
   // Completion of the last accepted launch, preserved through parameter edits.
-  struct {
-    // Retained stream timeline; NULL before the first accepted launch.
-    iree_hal_semaphore_t* semaphore;
-    // Value proving all workstreams of that launch completed.
-    uint64_t value;
-    // A dependent stream must not block the shared producer queue.
-    bool requires_independent_queue;
-  } last_launch;
+  hrx_graph_launch_point_t last_launch;
 
   // Immutable instantiation policy.
   unsigned long long flags;
@@ -190,9 +184,6 @@ iree_status_t iree_hal_streaming_graph_exec_create(
   exec->launch_generation = 0;
   exec->terminal_status = iree_ok_status();
   exec->execution_owner = execution_owner ? execution_owner : exec;
-  exec->last_launch.semaphore = NULL;
-  exec->last_launch.value = 0;
-  exec->last_launch.requires_independent_queue = false;
   exec->flags = flags;
   iree_slim_mutex_initialize(&exec->edit_mutex);
   iree_slim_mutex_initialize(&exec->launch_mutex);
@@ -863,21 +854,17 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
     iree_hal_semaphore_list_t external_wait_semaphores,
     iree_hal_semaphore_list_t external_signal_semaphores) {
   iree_hal_queue_t* queue = launch->submission->queue;
-  if (exec->recording.blocks.count == 0) {
-    return iree_hal_queue_barrier(
-        queue, external_wait_semaphores, external_signal_semaphores,
-        /*barriers=*/NULL, IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
-  }
-
+  const bool has_blocks = exec->recording.blocks.count != 0;
   // Every replay follows the prior launch's completion. Reserve values instead
   // of querying asynchronous progress: a later signal must never satisfy an
   // earlier invocation's wait. A generation is published only if at least one
   // operation accepts it; zero-acceptance rejection leaves it reusable.
-  if (IREE_UNLIKELY(exec->launch_generation >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
+  if (has_blocks &&
+      IREE_UNLIKELY(exec->launch_generation >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "graph launch generation exhausted");
   }
-  const uint64_t generation = exec->launch_generation + 1;
+  const uint64_t generation = exec->launch_generation + (has_blocks ? 1 : 0);
   uint64_t values[HRX_GRAPH_MAX_WORKSTREAMS];
   if (exec->recording.blocks.semaphore_count) {
     for (uint32_t i = 0; i < IREE_ARRAYSIZE(values); ++i) {
@@ -886,8 +873,7 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
   }
   iree_status_t status = iree_ok_status();
   uint32_t block_index = 0;
-  while (iree_status_is_ok(status) &&
-         block_index < exec->recording.blocks.count) {
+  do {
     status = hrx_graph_blocks_submit(
         &exec->recording.blocks, queue, values, external_wait_semaphores,
         external_signal_semaphores, /*barriers=*/NULL, &block_index);
@@ -909,7 +895,8 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
     if (iree_status_is_ok(status)) {
       ++block_index;
     }
-  }
+  } while (iree_status_is_ok(status) &&
+           block_index < exec->recording.blocks.count);
   if (!iree_status_is_ok(status)) {
     exec->prefix.block_count = block_index;
   }
@@ -918,22 +905,6 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
     exec->launch_generation = generation;
   }
   return status;
-}
-
-// Records an accepted launch and returns any detached semaphore reference for
-// release after the stream and executable locks are dropped.
-static iree_hal_semaphore_t* iree_hal_streaming_graph_exec_record_launch_locked(
-    iree_hal_streaming_graph_exec_t* exec, iree_hal_semaphore_t* semaphore,
-    uint64_t value, bool requires_independent_queue) {
-  iree_hal_semaphore_t* previous_semaphore = NULL;
-  if (exec->last_launch.semaphore != semaphore) {
-    iree_hal_semaphore_retain(semaphore);
-    previous_semaphore = exec->last_launch.semaphore;
-    exec->last_launch.semaphore = semaphore;
-  }
-  exec->last_launch.value = value;
-  exec->last_launch.requires_independent_queue = requires_independent_queue;
-  return previous_semaphore;
 }
 
 iree_status_t iree_hal_streaming_graph_exec_launch(
@@ -1020,51 +991,22 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
   iree_hal_queue_t* cooperative_hal_queue =
       cooperative_queue ? cooperative_queue->hal_queue : NULL;
 
-  // An empty replacement only needs a canonical join when the preceding
-  // accepted launch belongs to another stream.
-  const bool waits_for_previous_launch =
-      exec->last_launch.semaphore &&
-      exec->last_launch.semaphore != stream_timeline;
-  const bool requires_independent_queue =
-      exec->recording.waits_for_events ||
-      (waits_for_previous_launch &&
-       exec->last_launch.requires_independent_queue);
-
-  if (!has_blocks) {
-    // A join reserves progress before flushing pending work. Even when a
-    // completed point needs no join, launching the empty replacement must
-    // still publish the stream's pending recording.
-    uint64_t accepted_value = 0;
-    if (waits_for_previous_launch) {
-      status = iree_hal_streaming_stream_wait_points_locked(
-          stream,
-          (iree_hal_semaphore_list_t){
-              .count = 1,
-              .semaphores = &exec->last_launch.semaphore,
-              .payload_values = &exec->last_launch.value,
-          },
-          requires_independent_queue, &accepted_value);
-    }
-    if (iree_status_is_ok(status) && !accepted_value) {
+  bool waits_for_previous_launch = false;
+  bool requires_independent_queue = false;
+  status = hrx_graph_launch_point_resolve(
+      &exec->last_launch, stream_timeline, exec->recording.waits_for_events,
+      &waits_for_previous_launch, &requires_independent_queue);
+  if (!iree_status_is_ok(status) ||
+      (!has_blocks && !waits_for_previous_launch)) {
+    // An empty launch with no dependency still publishes pending stream work.
+    if (iree_status_is_ok(status)) {
       status = HRX_CALL(hrx_stream_flush(stream->hrx_stream));
-    }
-    iree_hal_semaphore_t* previous_semaphore = NULL;
-    if (waits_for_previous_launch &&
-        (iree_status_is_ok(status) || accepted_value)) {
-      previous_semaphore = iree_hal_streaming_graph_exec_record_launch_locked(
-          exec, stream_timeline, stream->hrx_stream->timepoint,
-          hrx_stream_has_lane(stream->hrx_stream) ||
-              iree_hal_streaming_queue_lease_is_isolated(&stream->queue_lease));
-      if (!iree_status_is_ok(status)) {
-        exec->terminal_status = iree_status_clone(status);
-      }
     }
     if (iree_status_is_ok(status)) {
       *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;
     }
     iree_slim_mutex_unlock(&exec->launch_mutex);
     iree_slim_mutex_unlock(&stream->mutex);
-    iree_hal_semaphore_release(previous_semaphore);
     iree_hal_streaming_dropped_graph_list_deinitialize(&dropped_graphs);
     IREE_TRACE_ZONE_END(z0);
     return status;
@@ -1123,8 +1065,8 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
     accepted_value = submission.signal_value;
     status = hrx_stream_submission_publish_and_flush_queues(
         stream->hrx_stream, &submission, cooperative_hal_queue);
-    previous_semaphore = iree_hal_streaming_graph_exec_record_launch_locked(
-        exec, submission.timeline, submission.signal_value,
+    previous_semaphore = hrx_graph_launch_point_record(
+        &exec->last_launch, submission.timeline, submission.signal_value,
         launch.requires_independent_queue);
     if (iree_status_is_ok(status)) {
       *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;

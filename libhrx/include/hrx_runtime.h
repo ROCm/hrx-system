@@ -1225,11 +1225,13 @@ HRX_API void hrx_graph_exec_retain(hrx_graph_exec_t exec);
 HRX_API void hrx_graph_exec_release(hrx_graph_exec_t exec);
 // Enqueues the graph after prior work on |stream|. Stream completion includes
 // every graph workstream. Replays of the same executable are ordered, including
-// launches on different streams; distinct executables may run concurrently.
-// Every block uses the stream's exact queue selected for its current canonical
-// epoch, including an attached independent atomic-wait lane. A stream from a
-// different family is rejected before flushing pending work or submitting any
-// graph block.
+// launches on different streams. Distinct executables may run concurrently.
+// A pending launch that may block a later producer requires independent queue
+// capacity on a different replay stream, even after an update removes the
+// wait. Once that launch completes, it requires no additional capacity.
+// Each block uses the stream's current exact queue. A family mismatch or
+// insufficient queue capacity rejects the launch before pending work is
+// flushed or any graph block is submitted.
 // Calls targeting one stream require external serialization. Rejection before
 // the first block leaves the executable reusable. An error after acceptance
 // makes both the executable and stream terminal. A rejected final signal leaves

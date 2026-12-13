@@ -362,10 +362,10 @@ TEST_F(GraphOrderingTest, EmptyReplacementPreservesAcceptedCrossStreamWork) {
   EXPECT_EQ(join.command_buffer, nullptr);
   EXPECT_FALSE(join.default_barriers);
   ASSERT_EQ(join.waits.count, 2u);
-  EXPECT_EQ(join.waits.semaphores[0], streams_[0]->semaphore->hal_semaphore);
-  EXPECT_EQ(join.waits.payload_values[0], prior_completion);
-  EXPECT_EQ(join.waits.semaphores[1], streams_[1]->semaphore->hal_semaphore);
-  EXPECT_EQ(join.waits.payload_values[1], stream_entry);
+  EXPECT_EQ(join.waits.semaphores[0], streams_[1]->semaphore->hal_semaphore);
+  EXPECT_EQ(join.waits.payload_values[0], stream_entry);
+  EXPECT_EQ(join.waits.semaphores[1], streams_[0]->semaphore->hal_semaphore);
+  EXPECT_EQ(join.waits.payload_values[1], prior_completion);
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[1])));
   EXPECT_EQ(queue_.submissions.size(), 5u);
 

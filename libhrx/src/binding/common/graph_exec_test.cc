@@ -509,16 +509,9 @@ class GraphExecTest : public ::testing::Test {
   iree_hal_streaming_stream_t* stream_ = nullptr;
   // A failed submission remains observable at the context's completion join.
   iree_status_code_t expected_synchronization_status_ = IREE_STATUS_OK;
-  // Set by the host-call node a graph carries. A fixture member rather than a
-  // local because no semaphore edge a test can name joins a block an aborted
-  // launch left in flight; releasing the group above is what drains the
-  // workers, so the flag has to outlive the test body it is read in.
+  // Set by a graph callback, possibly as late as final executable release.
   std::atomic<bool> graph_host_node_ran_{false};
-  // Set by the host call a test enqueues behind an aborted launch to give the
-  // blocks that launch may have left in flight their chance to run. A fixture
-  // member for the same reason, and the case is not hypothetical here: the
-  // path that reads this flag false is the path where the callback is still
-  // pending as the test body returns.
+  // Set by an independent stream callback to verify continued progress.
   std::atomic<bool> stream_marker_ran_{false};
 };
 
@@ -1263,12 +1256,14 @@ TEST_F(GraphExecTest, ChildEventWaitInheritsParallelPredecessors) {
   iree_hal_streaming_event_t* event = nullptr;
   iree_hal_streaming_graph_t* parent = nullptr;
   iree_hal_streaming_graph_t* child = nullptr;
+  iree_hal_streaming_graph_t* empty_child = nullptr;
   iree_hal_streaming_graph_exec_t* executable = nullptr;
   ScopeExit release_handles([&] {
     IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
     iree_hal_streaming_graph_exec_release(executable);
     iree_hal_streaming_graph_release(parent);
     iree_hal_streaming_graph_release(child);
+    iree_hal_streaming_graph_release(empty_child);
     iree_hal_streaming_event_release(event);
     iree_hal_streaming_memory_release_wrapped_buffer(storage);
   });
@@ -1309,6 +1304,12 @@ TEST_F(GraphExecTest, ChildEventWaitInheritsParallelPredecessors) {
   iree_hal_streaming_graph_node_t* child_node = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_child_graph_node(
       parent, fills.data(), fills.size(), child, &child_node));
+  // The empty child owns the final signal joining the preceding callback.
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &empty_child));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_child_graph_node(
+      parent, &child_node, 1, empty_child, nullptr));
   IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
       parent, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &executable));
   for (int replay = 0; replay < 3; ++replay) {
@@ -1316,6 +1317,10 @@ TEST_F(GraphExecTest, ChildEventWaitInheritsParallelPredecessors) {
     iree_hal_streaming_graph_exec_launch_result_t result;
     IREE_ASSERT_OK(
         iree_hal_streaming_graph_exec_launch(executable, stream_, &result));
+    iree_hal_streaming_recorded_point_t point = {};
+    iree_hal_streaming_event_acquire_recorded_point(event, &point);
+    EXPECT_TRUE(point.requires_independent_queue);
+    iree_hal_streaming_event_release_recorded_point(&point);
     IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
   }
 }
@@ -1867,21 +1872,14 @@ TEST_F(GraphExecTest, ChildGraphRecordRefusesALaunchOnAnotherContextsStream) {
          "whose only record sits in a child graph";
   iree_status_free(status);
 
-  // A refused launch leaves the stream tail where it was, so a block it had
-  // enqueued would have waited on nothing and been runnable the moment the
-  // queue took it. Draining the stream behind a callback enqueued after the
-  // refusal is what gives such a block its chance to run before the read below;
-  // synchronizing alone would not, because the launch advanced no timeline
-  // value for the synchronize to wait on. This is a window and not an ordering
-  // proof: user-visible order comes from semaphore edges, and a block an
-  // aborted launch left behind signals a semaphore internal to the executable
-  // that shares none with the callback below.
+  // Releasing the executable drains any partially accepted work. The stream
+  // must remain usable, and the preceding graph callback must never run.
+  iree_hal_streaming_graph_exec_release(exec);
+  exec = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_launch_host_function(other_stream, &SetFlag,
                                                          &stream_marker_ran_));
   IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(other_stream));
-  ASSERT_TRUE(stream_marker_ran_.load(std::memory_order_acquire))
-      << "the stream was synchronized without running the callback behind it, "
-         "so nothing here says when the launch's own blocks would have run";
+  ASSERT_TRUE(stream_marker_ran_.load(std::memory_order_acquire));
   EXPECT_FALSE(graph_host_node_ran_.load(std::memory_order_acquire))
       << "the node ahead of the refused record ran, so the launch submitted "
          "part of the graph and then failed";

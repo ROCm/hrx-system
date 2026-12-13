@@ -1280,6 +1280,50 @@ TEST_F(HipStreamValueApiTest, EventWaitHeadroomExhaustionIsTransient) {
   EXPECT_EQ(7u, actual);
 }
 
+TEST_F(HipStreamValueApiTest, LegacyJoinsKeepANonblockingWriterRunnable) {
+  if (!supports_value_waits_) {
+    GTEST_SKIP() << "backend does not provide native signal waits";
+  }
+  const auto create_stream =
+      library_.Resolve<decltype(&hipStreamCreateWithFlags)>(
+          "hipStreamCreateWithFlags");
+  ASSERT_NE(nullptr, create_stream);
+  hipStream_t blocking = CreateStream();
+  ASSERT_NE(nullptr, blocking);
+  hipStream_t writer = nullptr;
+  ASSERT_EQ(hipSuccess, create_stream(&writer, hipStreamNonBlocking));
+  streams_.push_back(writer);
+  void* signal = AllocateSignal();
+  void* result = Allocate(sizeof(uint32_t));
+  ASSERT_NE(nullptr, signal);
+  ASSERT_NE(nullptr, result);
+
+  for (const bool default_waits : {false, true}) {
+    SCOPED_TRACE(default_waits);
+    const hipStream_t source = default_waits ? nullptr : blocking;
+    const hipStream_t consumer = default_waits ? blocking : nullptr;
+    ASSERT_EQ(hipSuccess, api_.memset(signal, 0, sizeof(uint64_t)));
+    ScopeExit release_wait([&] {
+      __atomic_store_n(static_cast<uint32_t*>(signal), 1u, __ATOMIC_RELEASE);
+    });
+    ASSERT_EQ(hipSuccess, api_.wait_value_32(source, signal, 1,
+                                             hipStreamWaitValueEq, UINT32_MAX));
+    ASSERT_EQ(hipSuccess, api_.write_value_32(source, result, 7,
+                                              hipStreamWriteValueDefault));
+    // The legacy stream rules order these two writes without an event.
+    ASSERT_EQ(hipSuccess, api_.write_value_32(consumer, result, 9,
+                                              hipStreamWriteValueDefault));
+    ASSERT_EQ(hipSuccess, api_.write_value_32(writer, signal, 1,
+                                              hipStreamWriteValueDefault));
+    ASSERT_EQ(hipSuccess, api_.stream_synchronize(writer));
+    ASSERT_EQ(hipSuccess, api_.stream_synchronize(consumer));
+    uint32_t actual = 0;
+    ASSERT_EQ(hipSuccess, api_.memcpy(&actual, result, sizeof(actual),
+                                      hipMemcpyDeviceToHost));
+    EXPECT_EQ(9u, actual);
+  }
+}
+
 TEST_F(HipStreamValueApiTest, GraphReplayHeadroomExhaustionIsTransient) {
   if (!supports_value_waits_) {
     GTEST_SKIP() << "backend does not provide native signal waits";
@@ -1325,12 +1369,18 @@ TEST_F(HipStreamValueApiTest, GraphReplayHeadroomExhaustionIsTransient) {
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(source));
   ASSERT_NO_FATAL_FAILURE(SynchronizeWaitLanes(pressure));
 
-  // The failed replay was transactional. After the source lane retires, the
-  // same replay and its implicit prior-launch dependency can be admitted.
+  // Occupy the returned capacity again. The prior launch has completed, so
+  // retrying this wait-free recording must succeed even with no lanes free.
+  __atomic_store_n(static_cast<uint32_t*>(signal), 0u, __ATOMIC_RELEASE);
+  pressure.accepted_count = 0;
+  ASSERT_NO_FATAL_FAILURE(SaturateWaitLanes(signal, 1, &pressure));
+  ASSERT_GT(pressure.accepted_count, 0u);
   ASSERT_EQ(hipSuccess, api_.graph_launch(executable, consumer));
   ASSERT_EQ(hipSuccess, api_.write_value_32(consumer, result, 9,
                                             hipStreamWriteValueDefault));
   ASSERT_EQ(hipSuccess, api_.stream_synchronize(consumer));
+  __atomic_store_n(static_cast<uint32_t*>(signal), 1u, __ATOMIC_RELEASE);
+  ASSERT_NO_FATAL_FAILURE(SynchronizeWaitLanes(pressure));
   uint32_t actual = 0;
   ASSERT_EQ(hipSuccess, api_.memcpy(&actual, result, sizeof(actual),
                                     hipMemcpyDeviceToHost));

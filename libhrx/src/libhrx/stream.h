@@ -204,14 +204,14 @@ iree_status_t hrx_stream_wait_on_native_many(
     hrx_stream_t stream, iree_hal_semaphore_list_t points,
     hrx_stream_wait_placement_t placement, uint64_t* out_timepoint);
 
-// Variant for callers that own mutable |points| storage with room for at least
-// |point_capacity| entries. The call canonicalizes waits in place and may use
-// one extra entry for the stream predecessor; |point_capacity| must therefore
-// be at least |points.count + 1| for a nonempty list.
-iree_status_t hrx_stream_wait_on_native_many_in_place(
-    hrx_stream_t stream, iree_hal_semaphore_list_t points,
-    iree_host_size_t point_capacity, hrx_stream_wait_placement_t placement,
-    uint64_t* out_timepoint);
+// Submits a join of distinct external timelines after resolving their progress
+// requirements. Callers supply mutable storage with one spare entry for the
+// destination tail. Context stream snapshots are already distinct by
+// construction. |out_timepoint| has the same acceptance semantics as above.
+iree_status_t hrx_stream_submit_join(hrx_stream_t stream,
+                                     iree_hal_semaphore_list_t waits,
+                                     bool requires_independent_lane,
+                                     uint64_t* out_timepoint);
 
 // Enqueues one already prepared native host call after pending stream work.
 // The queue operation copies |args| before returning and retains |call| through

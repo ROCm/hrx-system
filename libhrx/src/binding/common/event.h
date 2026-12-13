@@ -213,9 +213,9 @@ IREE_MUST_USE_RESULT iree_hal_streaming_graph_t*
 iree_hal_streaming_event_acquire_capture_graph(
     iree_hal_streaming_event_t* event, unsigned long long* out_capture_id);
 
-// Records |event| after the current tails of every stream in |streams|. Each
-// stream must belong to the context that created |event| and none may be
-// capturing. The caller keeps the borrowed stream references live for the
+// Records |event| after the current tails of a snapshot of distinct streams.
+// Each stream must belong to the context that created |event| and none may
+// be capturing. The caller keeps the borrowed stream references live for the
 // duration of the call. One context-owned HRX coordination stream joins every
 // source point on at most one independent lane and carries the event record.
 //

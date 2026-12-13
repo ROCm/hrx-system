@@ -267,9 +267,8 @@ iree_status_t iree_hal_streaming_stream_wait_stream(
     iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_stream_t* source_stream);
 
-// Orders future work on |stream| after all work already enqueued on |sources|
-// with one queue barrier. Source streams are flushed before their timeline
-// points are captured; |stream| is flushed before the barrier is appended. All
+// Joins a snapshot of distinct source streams with one barrier. The join
+// inherits the progress requirement of every unresolved source point. All
 // streams must belong to one context and must not be capturing.
 iree_status_t iree_hal_streaming_stream_wait_streams(
     iree_hal_streaming_stream_t* stream,
@@ -284,12 +283,6 @@ bool iree_hal_streaming_stream_try_isolate_locked(
 void iree_hal_streaming_stream_finish_isolation_locked(
     iree_hal_streaming_stream_t* stream, uint64_t accepted_value,
     iree_hal_streaming_queue_lease_t* out_prefix_lease);
-
-// Joins external points with the requested progress guarantee. The caller
-// holds |stream->mutex|. |out_timepoint| identifies only an accepted join.
-iree_status_t iree_hal_streaming_stream_wait_points_locked(
-    iree_hal_streaming_stream_t* stream, iree_hal_semaphore_list_t points,
-    bool requires_independent_queue, uint64_t* out_timepoint);
 
 // Orders future work on |stream| after all |wait_semaphores| with one queue
 // barrier. The stream is flushed before the barrier is appended and must not

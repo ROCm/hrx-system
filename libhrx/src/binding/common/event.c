@@ -234,24 +234,19 @@ iree_status_t iree_hal_streaming_event_record_after_streams(
   uint64_t* wait_values = inline_values;
   void* allocated_storage = NULL;
   iree_status_t status = iree_ok_status();
-  iree_host_size_t wait_capacity = 0;
   if (IREE_UNLIKELY(!context->event_coordination_stream)) {
     status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                               "context event coordination is unavailable");
   }
-  if (iree_status_is_ok(status) && IREE_UNLIKELY(!iree_host_size_checked_add(
-                                       stream_count, 1, &wait_capacity))) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "event wait list size overflow");
-  }
-
   if (iree_status_is_ok(status) &&
       stream_count > IREE_HAL_STREAMING_INLINE_CONTEXT_JOIN_COUNT) {
+    iree_host_size_t wait_capacity = 0;
     iree_host_size_t semaphore_storage_size = 0;
     iree_host_size_t value_storage_size = 0;
     iree_host_size_t value_storage_offset = 0;
     iree_host_size_t total_storage_size = 0;
     if (IREE_UNLIKELY(
+            !iree_host_size_checked_add(stream_count, 1, &wait_capacity) ||
             !iree_host_size_checked_mul(wait_capacity, sizeof(*wait_semaphores),
                                         &semaphore_storage_size) ||
             !iree_host_size_checked_align(semaphore_storage_size,
@@ -268,6 +263,8 @@ iree_status_t iree_hal_streaming_event_record_after_streams(
     if (iree_status_is_ok(status)) {
       status = iree_allocator_malloc(context->host_allocator,
                                      total_storage_size, &allocated_storage);
+    }
+    if (iree_status_is_ok(status)) {
       wait_semaphores = (iree_hal_semaphore_t**)allocated_storage;
       wait_values =
           (uint64_t*)((uint8_t*)allocated_storage + value_storage_offset);
@@ -321,23 +318,27 @@ iree_status_t iree_hal_streaming_event_record_after_streams(
             hrx_stream_get_timeline_position(stream->hrx_stream, &position));
       }
       if (iree_status_is_ok(status) && position.value > 0) {
-        wait_semaphores[wait_count] = position.semaphore->hal_semaphore;
-        wait_values[wait_count] = position.value;
-        ++wait_count;
+        uint64_t completed_value = 0;
+        status =
+            HRX_CALL(hrx_semaphore_query(position.semaphore, &completed_value));
+        if (iree_status_is_ok(status) && completed_value < position.value) {
+          wait_semaphores[wait_count] = position.semaphore->hal_semaphore;
+          wait_values[wait_count++] = position.value;
+        }
       }
     }
     iree_slim_mutex_unlock(&stream->mutex);
   }
 
   if (iree_status_is_ok(status)) {
-    status = hrx_stream_wait_on_native_many_in_place(
-        context->event_coordination_stream,
-        (iree_hal_semaphore_list_t){
-            .count = wait_count,
-            .semaphores = wait_semaphores,
-            .payload_values = wait_values,
-        },
-        wait_capacity, HRX_STREAM_WAIT_INDEPENDENT, /*out_timepoint=*/NULL);
+    status = hrx_stream_submit_join(context->event_coordination_stream,
+                                    (iree_hal_semaphore_list_t){
+                                        .count = wait_count,
+                                        .semaphores = wait_semaphores,
+                                        .payload_values = wait_values,
+                                    },
+                                    /*requires_independent_lane=*/true,
+                                    /*out_timepoint=*/NULL);
   }
 
   iree_hal_streaming_graph_t* dropped_capture_graph = NULL;

@@ -426,16 +426,9 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
   iree_hal_semaphore_t** wait_semaphores = inline_wait_semaphores;
   uint64_t* wait_values = inline_wait_values;
   void* allocated_storage = NULL;
-  const bool uses_heap_storage =
-      source_stream_count > IREE_HAL_STREAMING_INLINE_WAIT_DEPENDENCY_COUNT;
   iree_status_t status = iree_ok_status();
-  iree_host_size_t wait_capacity = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_add(source_stream_count, 1,
-                                                &wait_capacity))) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "stream dependency count overflow");
-  }
-  if (uses_heap_storage) {
+  if (source_stream_count > IREE_HAL_STREAMING_INLINE_WAIT_DEPENDENCY_COUNT) {
+    iree_host_size_t wait_capacity = 0;
     iree_host_size_t dependencies_size = 0;
     iree_host_size_t semaphores_offset = 0;
     iree_host_size_t semaphores_size = 0;
@@ -443,6 +436,8 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
     iree_host_size_t values_size = 0;
     iree_host_size_t allocation_size = 0;
     if (IREE_UNLIKELY(
+            !iree_host_size_checked_add(source_stream_count, 1,
+                                        &wait_capacity) ||
             !iree_host_size_checked_mul(
                 source_stream_count,
                 sizeof(iree_hal_streaming_wait_dependency_t),
@@ -466,6 +461,8 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
     if (iree_status_is_ok(status)) {
       status = iree_allocator_malloc(stream->host_allocator, allocation_size,
                                      &allocated_storage);
+    }
+    if (iree_status_is_ok(status)) {
       dependencies = allocated_storage;
       wait_semaphores = (iree_hal_semaphore_t**)((uint8_t*)allocated_storage +
                                                  semaphores_offset);
@@ -474,6 +471,8 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
   }
 
   iree_host_size_t dependency_count = 0;
+  iree_host_size_t wait_count = 0;
+  bool requires_independent_queue = false;
   for (iree_host_size_t i = 0;
        i < source_stream_count && iree_status_is_ok(status); ++i) {
     iree_hal_streaming_stream_t* source_stream = source_streams[i];
@@ -482,6 +481,7 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
     }
     iree_slim_mutex_lock(&source_stream->mutex);
     hrx_timeline_point_t source_position = {0};
+    bool source_requires_independent_queue = false;
     if (IREE_UNLIKELY(source_stream->context != destination_context)) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "stream dependency crosses contexts");
@@ -494,6 +494,10 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
       if (iree_status_is_ok(status)) {
         status = HRX_CALL(hrx_stream_get_timeline_position(
             source_stream->hrx_stream, &source_position));
+        source_requires_independent_queue =
+            hrx_stream_has_lane(source_stream->hrx_stream) ||
+            iree_hal_streaming_queue_lease_is_isolated(
+                &source_stream->queue_lease);
       }
     }
     iree_slim_mutex_unlock(&source_stream->mutex);
@@ -501,9 +505,8 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
       break;
     }
 
-    status = iree_status_join(
-        status,
-        iree_hal_streaming_memory_release_completed_async_frees(source_stream));
+    status =
+        iree_hal_streaming_memory_release_completed_async_frees(source_stream);
     if (!iree_status_is_ok(status) || source_position.value == 0) {
       continue;
     }
@@ -522,12 +525,25 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
     dependency->source_timeline_value = source_position.value;
     status = iree_hal_streaming_stream_reserve_memory_reuse_dependency(
         stream, source_stream->stream_id);
-    if (iree_status_is_ok(status)) {
-      wait_semaphores[dependency_count] =
-          source_position.semaphore->hal_semaphore;
-      wait_values[dependency_count] = source_position.value;
-      ++dependency_count;
+    if (!iree_status_is_ok(status)) {
+      break;
     }
+    ++dependency_count;
+
+    // A completed blocking point establishes reuse ordering without forcing
+    // unrelated, still-pending ordinary sources onto an independent queue.
+    if (source_requires_independent_queue) {
+      uint64_t completed_value = 0;
+      status = HRX_CALL(
+          hrx_semaphore_query(source_position.semaphore, &completed_value));
+      if (!iree_status_is_ok(status) ||
+          completed_value >= source_position.value) {
+        continue;
+      }
+      requires_independent_queue = true;
+    }
+    wait_semaphores[wait_count] = source_position.semaphore->hal_semaphore;
+    wait_values[wait_count++] = source_position.value;
   }
 
   bool ordered = false;
@@ -541,17 +557,24 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
       status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                                 "destination stream is capturing");
     } else {
+      const bool isolated =
+          requires_independent_queue &&
+          iree_hal_streaming_stream_try_isolate_locked(stream);
       uint64_t accepted_value = 0;
-      status = hrx_stream_wait_on_native_many_in_place(
-          stream->hrx_stream,
-          (iree_hal_semaphore_list_t){
-              .count = dependency_count,
-              .semaphores = wait_semaphores,
-              .payload_values = wait_values,
-          },
-          wait_capacity, HRX_STREAM_WAIT_ORDERED, &accepted_value);
-      // Only acceptance of the join establishes the dependency. Flushing a
-      // pending predecessor alone can also advance the timeline.
+      status = hrx_stream_submit_join(stream->hrx_stream,
+                                      (iree_hal_semaphore_list_t){
+                                          .count = wait_count,
+                                          .semaphores = wait_semaphores,
+                                          .payload_values = wait_values,
+                                      },
+                                      requires_independent_queue && !isolated,
+                                      &accepted_value);
+      if (isolated) {
+        iree_hal_streaming_stream_finish_isolation_locked(
+            stream, accepted_value, /*out_prefix_lease=*/NULL);
+      }
+      // A dependency is satisfied by observed completion or an accepted
+      // join. Flushing a pending predecessor alone establishes neither.
       ordered = iree_status_is_ok(status) || accepted_value != 0;
     }
     iree_slim_mutex_unlock(&stream->mutex);
@@ -593,7 +616,7 @@ void iree_hal_streaming_stream_finish_isolation_locked(
       out_prefix_lease);
 }
 
-iree_status_t iree_hal_streaming_stream_wait_points_locked(
+static iree_status_t iree_hal_streaming_stream_wait_points_locked(
     iree_hal_streaming_stream_t* stream, iree_hal_semaphore_list_t points,
     bool requires_independent_queue, uint64_t* out_timepoint) {
   hrx_stream_wait_placement_t placement = HRX_STREAM_WAIT_ORDERED;

@@ -49,10 +49,8 @@ typedef struct hrx_graph_exec_s {
   iree_slim_mutex_t launch_mutex;
   // Reserved generation signaled once per internal edge of each launch.
   uint64_t launch_generation;
-  // Retained completion semaphore ordering replays across streams and updates.
-  iree_hal_semaphore_t* last_launch_semaphore;
-  // Accepted value on |last_launch_semaphore|, never an observed payload.
-  uint64_t last_launch_value;
+  // Orders replays across streams and updates, including blocking work.
+  hrx_graph_launch_point_t last_launch;
   // Sticky accepted-prefix failure, protected by |launch_mutex|.
   iree_status_t terminal_status;
   // Installed compiled state, read and exchanged under |launch_mutex|.

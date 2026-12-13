@@ -623,8 +623,6 @@ typedef struct hrx_stream_wait_storage_t {
   iree_hal_semaphore_t** semaphores;
   // Mutable payload array parallel to |semaphores|.
   uint64_t* values;
-  // Number of entries available in both arrays.
-  iree_host_size_t capacity;
   // Owned coallocation, or NULL when the caller's inline arrays are used.
   void* allocation;
 } hrx_stream_wait_storage_t;
@@ -636,25 +634,22 @@ static iree_status_t hrx_stream_wait_storage_initialize(
       .semaphores = inline_semaphores,
       .values = inline_values,
   };
-  if (!iree_host_size_checked_add(point_count, 1, &out_storage->capacity)) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "stream wait point count overflow");
-  }
-  if (out_storage->capacity <= HRX_STREAM_INLINE_WAIT_COUNT + 1) {
+  if (point_count <= HRX_STREAM_INLINE_WAIT_COUNT) {
     return iree_ok_status();
   }
 
+  iree_host_size_t capacity = 0;
   iree_host_size_t semaphore_bytes = 0;
   iree_host_size_t value_bytes = 0;
   iree_host_size_t value_offset = 0;
   iree_host_size_t total_bytes = 0;
-  if (!iree_host_size_checked_mul(out_storage->capacity,
-                                  sizeof(*out_storage->semaphores),
+  if (!iree_host_size_checked_add(point_count, 1, &capacity) ||
+      !iree_host_size_checked_mul(capacity, sizeof(*out_storage->semaphores),
                                   &semaphore_bytes) ||
       !iree_host_size_checked_align(semaphore_bytes, iree_alignof(uint64_t),
                                     &value_offset) ||
-      !iree_host_size_checked_mul(out_storage->capacity,
-                                  sizeof(*out_storage->values), &value_bytes) ||
+      !iree_host_size_checked_mul(capacity, sizeof(*out_storage->values),
+                                  &value_bytes) ||
       !iree_host_size_checked_add(value_offset, value_bytes, &total_bytes)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "stream wait point storage overflow");
@@ -724,22 +719,33 @@ static iree_status_t hrx_stream_submit_native_waits(
           iree_max(storage->values[wait_index], value);
     }
   }
-  if (!wait_count) {
+  return hrx_stream_submit_join(stream,
+                                (iree_hal_semaphore_list_t){
+                                    .count = wait_count,
+                                    .semaphores = storage->semaphores,
+                                    .payload_values = storage->values,
+                                },
+                                placement == HRX_STREAM_WAIT_INDEPENDENT,
+                                out_timepoint);
+}
+
+iree_status_t hrx_stream_submit_join(hrx_stream_t stream,
+                                     iree_hal_semaphore_list_t waits,
+                                     bool requires_independent_lane,
+                                     uint64_t* out_timepoint) {
+  if (out_timepoint) {
+    *out_timepoint = 0;
+  }
+  if (!waits.count) {
     return iree_ok_status();
   }
-
   hrx_stream_submission_t submission;
   IREE_RETURN_IF_ERROR(hrx_stream_submission_prepare_after_flush(
-      stream, placement == HRX_STREAM_WAIT_INDEPENDENT, &submission));
+      stream, requires_independent_lane, &submission));
   if (submission.predecessor_value) {
-    storage->semaphores[wait_count] = submission.timeline;
-    storage->values[wait_count++] = submission.predecessor_value;
+    waits.semaphores[waits.count] = submission.timeline;
+    waits.payload_values[waits.count++] = submission.predecessor_value;
   }
-  const iree_hal_semaphore_list_t waits = {
-      .count = wait_count,
-      .semaphores = storage->semaphores,
-      .payload_values = storage->values,
-  };
   iree_status_t status = iree_hal_queue_barrier(
       submission.queue, waits, hrx_stream_submission_signals(&submission),
       /*barriers=*/NULL, IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
@@ -855,26 +861,6 @@ iree_status_t hrx_stream_wait_on_native_many(
       stream, points, &storage, placement, out_timepoint);
   hrx_stream_wait_storage_deinitialize(&storage);
   return status;
-}
-
-iree_status_t hrx_stream_wait_on_native_many_in_place(
-    hrx_stream_t stream, iree_hal_semaphore_list_t points,
-    iree_host_size_t point_capacity, hrx_stream_wait_placement_t placement,
-    uint64_t* out_timepoint) {
-  if (out_timepoint) {
-    *out_timepoint = 0;
-  }
-  if (points.count && point_capacity <= points.count) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "stream wait point storage is too small");
-  }
-  const hrx_stream_wait_storage_t storage = {
-      .semaphores = points.semaphores,
-      .values = points.payload_values,
-      .capacity = point_capacity,
-  };
-  return hrx_stream_submit_native_waits(stream, points, &storage, placement,
-                                        out_timepoint);
 }
 
 iree_status_t hrx_stream_queue_host_call(hrx_stream_t stream,

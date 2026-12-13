@@ -394,6 +394,65 @@ TEST_F(GraphAtomicTest, UpdateReplacesResolvedSemanticsAndLaneRequirement) {
   EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
 }
 
+class GraphReplayProgressTest : public GraphAtomicTest,
+                                public ::testing::WithParamInterface<bool> {};
+
+TEST_P(GraphReplayProgressTest, ReplacementInheritsOnlyUnresolvedProgress) {
+  const bool empty = GetParam();
+  Graph graph = CreateGraph();
+  hrx_atomic_operation_t wait = MakeWait();
+  wait.params.wait.value = 23;
+  hrx_graph_atomic_batch_node_attrs_t attrs = {
+      .operations = &wait,
+      .operation_count = 1,
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+      graph.get(), nullptr, 0, &attrs, nullptr)));
+  GraphExec executable = Instantiate(graph.get());
+  ASSERT_TRUE(executable);
+  Graph replacement = CreateGraph();
+  if (!empty) {
+    hrx_atomic_operation_t store = MakeStore(41);
+    attrs.operations = &store;
+    IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_atomic_batch_node(
+        replacement.get(), nullptr, 0, &attrs, nullptr)));
+  }
+  stream_ptr consumer;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_create(primary_, 0, consumer.for_output())));
+  stream_ptr writer;
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_create(primary_, 0, writer.for_output())));
+
+  // Both launches must leave the primary queue available to the later writer.
+  IREE_EXPECT_OK(hrx_status_to_iree(
+      hrx_graph_exec_launch(executable.get(), stream_.get())));
+  IREE_EXPECT_OK(hrx_status_to_iree(
+      hrx_graph_exec_update(executable.get(), replacement.get())));
+  IREE_EXPECT_OK(hrx_status_to_iree(
+      hrx_graph_exec_launch(executable.get(), consumer.get())));
+  EXPECT_NE(ActiveLane(consumer.get()), nullptr);
+  const hrx_atomic_operation_t release = MakeStore(23);
+  IREE_EXPECT_OK(
+      hrx_status_to_iree(hrx_stream_atomic_batch(writer.get(), 1, &release)));
+  uint32_t result = 0;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_copy_d2h_linear(
+      consumer.get(), target_.get(), 0, &result, sizeof(result))));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(consumer.get(), HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(result, empty ? 23u : 41u);
+
+  // Once the predecessor completes, replay needs no extra queue.
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream_.get(), HRX_WAIT_FLAG_NONE)));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_exec_launch(executable.get(), stream_.get())));
+  EXPECT_EQ(ActiveLane(stream_.get()), nullptr);
+}
+
+INSTANTIATE_TEST_SUITE_P(EmptyReplacement, GraphReplayProgressTest,
+                         ::testing::Bool());
+
 TEST_F(GraphAtomicTest, AcceptedHostFailureDestroysTheWaitLane) {
   Graph graph = CreateGraph();
   hrx_atomic_operation_t wait = MakeWait();
