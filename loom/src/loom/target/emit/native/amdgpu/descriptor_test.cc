@@ -36,13 +36,15 @@ loom_amdgpu_metadata_kernel_t MinimalMetadataKernel() {
 }
 
 iree_status_t EncodeDescriptor(
-    iree_string_view_t processor_name,
-    const loom_amdgpu_metadata_kernel_t& metadata,
+    iree_string_view_t processor_name, loom_amdgpu_metadata_kernel_t metadata,
     int64_t kernel_code_entry_byte_offset, iree_byte_span_t target_bytes,
     loom_amdgpu_kernel_descriptor_options_t options = {}) {
   const loom_amdgpu_processor_info_t* processor = nullptr;
   IREE_RETURN_IF_ERROR(
       loom_amdgpu_target_info_lookup_processor(processor_name, &processor));
+  metadata.workgroup_processor_mode =
+      loom_amdgpu_kernel_descriptor_uses_wgp_mode(
+          processor->properties.kernel_descriptor.profile);
   loom_amdgpu_kernel_descriptor_encode(processor, &metadata, options,
                                        kernel_code_entry_byte_offset,
                                        target_bytes);
@@ -116,19 +118,6 @@ constexpr uint32_t kKernelCodePropertyFlatScratchInitShift = 5;
 constexpr uint32_t kKernelCodePropertyPrivateSegmentSizeShift = 6;
 constexpr uint32_t kKernelCodePropertyWavefrontSize32Shift = 10;
 constexpr uint32_t kKernelCodePropertyUsesDynamicStackShift = 11;
-
-bool SupportsWgpMode(const loom_amdgpu_processor_info_t* processor) {
-  switch (processor->properties.kernel_descriptor.profile) {
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX12:
-      return true;
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_NONE:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX125:
-      return false;
-  }
-  return false;
-}
 
 TEST(AmdgpuDescriptorTest, WritesNoArgGfx1100Descriptor) {
   loom_amdgpu_metadata_kernel_t metadata = MinimalMetadataKernel();
@@ -243,6 +232,9 @@ TEST(AmdgpuDescriptorTest, EncodesComputePgmFieldsForEveryDescriptorProfile) {
 
     loom_amdgpu_metadata_kernel_t metadata = MinimalMetadataKernel();
     metadata.wavefront_size = processor->properties.wavefront.default_size;
+    metadata.workgroup_processor_mode =
+        loom_amdgpu_kernel_descriptor_uses_wgp_mode(
+            processor->properties.kernel_descriptor.profile);
     metadata.sgpr_count = 20;
     metadata.vgpr_count = 9;
 
@@ -299,7 +291,7 @@ TEST(AmdgpuDescriptorTest, EncodesComputePgmFieldsForEveryDescriptorProfile) {
               has_dx10_clamp_and_ieee_mode)
         << processor->name.data;
     EXPECT_EQ(Bit(compute_pgm_rsrc1, kComputePgmRsrc1WgpModeShift),
-              SupportsWgpMode(processor))
+              metadata.workgroup_processor_mode)
         << processor->name.data;
     const bool uses_gfx10_sgpr_encoding =
         loom_amdgpu_processor_properties_kernel_descriptor_has_flags(

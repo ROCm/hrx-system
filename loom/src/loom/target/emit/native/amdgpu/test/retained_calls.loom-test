@@ -187,6 +187,7 @@ matrix_multiply:
       .sgpr_count: 34
       .vgpr_count: 26
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1
@@ -301,6 +302,7 @@ noop:
       .sgpr_count: 34
       .vgpr_count: 2
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1

@@ -587,6 +587,7 @@ AMDGPU_STANDARD_KERNEL_METADATA_KEYS = frozenset(
         ".symbol",
         ".vgpr_count",
         ".wavefront_size",
+        ".workgroup_processor_mode",
     )
 )
 

@@ -1064,30 +1064,6 @@ iree_status_t EmitB128CopyKernelForAmdgpu(const AmdgpuHsaTarget& target,
                             out_hsaco);
 }
 
-loom_amdgpu_metadata_kernel_t MinimalKernel(iree_string_view_t name,
-                                            iree_string_view_t symbol,
-                                            uint32_t wavefront_size) {
-  return {
-      .name = name,
-      .descriptor_symbol = symbol,
-      .kernarg_segment_size = 0,
-      .kernarg_segment_alignment = 8,
-      .wavefront_size = wavefront_size,
-      .group_segment_fixed_size = 0,
-      .private_segment_fixed_size = 0,
-      .sgpr_count = 4,
-      .vgpr_count = 1,
-      .max_flat_workgroup_size = 64,
-      .required_workgroup_size = {.x = 64, .y = 1, .z = 1},
-      .has_required_workgroup_size = true,
-      .workgroup_cluster_size = {},
-      .has_workgroup_cluster_size = false,
-      .target_extensions = {},
-      .arguments = nullptr,
-      .argument_count = 0,
-  };
-}
-
 iree_status_t EmitRuntimeGlobalKernelForAmdgpu(const AmdgpuHsaTarget& target,
                                                std::string* out_hsaco) {
   IREE_ASSERT_ARGUMENT(out_hsaco);
@@ -1102,8 +1078,22 @@ iree_status_t EmitRuntimeGlobalKernelForAmdgpu(const AmdgpuHsaTarget& target,
   const uint8_t s_endpgm[] = {0x00, 0x00, 0x81, 0xbf};
   const loom_amdgpu_hsaco_kernel_t kernel = {
       .metadata =
-          MinimalKernel(IREE_SV("loom_kernel"), IREE_SV("loom_kernel.kd"),
-                        processor->properties.wavefront.default_size),
+          {
+              .name = IREE_SV("loom_kernel"),
+              .descriptor_symbol = IREE_SV("loom_kernel.kd"),
+              .kernarg_segment_alignment = 8,
+              .wavefront_size = processor->properties.wavefront.default_size,
+              .sgpr_count = 4,
+              .vgpr_count = 1,
+              .max_flat_workgroup_size = 64,
+              .required_workgroup_size = {.x = 64, .y = 1, .z = 1},
+              .has_required_workgroup_size = true,
+              .workgroup_processor_mode =
+                  loom_amdgpu_kernel_descriptor_uses_wgp_mode(
+                      processor->properties.kernel_descriptor.profile),
+              .target_extensions =
+                  target_profile.identity.target->kernel_metadata_extensions,
+          },
       .descriptor_options = {},
       .text = iree_make_const_byte_span(s_endpgm, sizeof(s_endpgm)),
   };
@@ -1123,12 +1113,9 @@ iree_status_t EmitRuntimeGlobalKernelForAmdgpu(const AmdgpuHsaTarget& target,
           .flags = LOOM_AMDGPU_HSACO_DATA_SYMBOL_FLAG_WRITABLE,
       },
   };
-  loom_amdgpu_hsaco_kernel_t revisioned_kernel = kernel;
-  revisioned_kernel.metadata.target_extensions =
-      target_profile.identity.target->kernel_metadata_extensions;
   const loom_amdgpu_hsaco_input_t input = {
       .target_identity = target_profile.identity,
-      .kernels = &revisioned_kernel,
+      .kernels = &kernel,
       .kernel_count = 1,
       .data_symbols = data_symbols,
       .data_symbol_count = IREE_ARRAYSIZE(data_symbols),

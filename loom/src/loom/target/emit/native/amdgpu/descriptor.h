@@ -80,6 +80,13 @@ typedef struct loom_amdgpu_kernel_descriptor_options_t {
   uint32_t accum_offset;
 } loom_amdgpu_kernel_descriptor_options_t;
 
+// Returns whether Loom uses workgroup processor (WGP) mode for this profile.
+static inline bool loom_amdgpu_kernel_descriptor_uses_wgp_mode(
+    loom_amdgpu_kernel_descriptor_profile_t profile) {
+  return profile == LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11 ||
+         profile == LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX12;
+}
+
 // Resolves descriptor workitem-id flags to the COMPUTE_PGM_RSRC2 field value.
 uint32_t loom_amdgpu_kernel_descriptor_workitem_id_mode_from_flags(
     loom_amdgpu_kernel_descriptor_flags_t flags);

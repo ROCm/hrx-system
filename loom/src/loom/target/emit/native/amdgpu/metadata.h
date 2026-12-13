@@ -91,6 +91,9 @@ typedef struct loom_amdgpu_metadata_kernel_t {
   bool has_required_workgroup_size;
   // True on targets with accumulator registers, including zero AGPR usage.
   bool has_agpr_count;
+  // True when a workgroup can span both compute units of a workgroup
+  // processor. Sets COMPUTE_PGM_RSRC1.WGP_MODE and its AMDHSA metadata key.
+  bool workgroup_processor_mode;
   // Required nontrivial workgroup-cluster size, when
   // |has_workgroup_cluster_size| is true.
   loom_target_workgroup_cluster_size_t workgroup_cluster_size;

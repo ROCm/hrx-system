@@ -244,33 +244,6 @@ uint64_t FindDynamicTag(const std::string& bytes, const Section& dynamic,
   return 0;
 }
 
-loom_amdgpu_metadata_kernel_t MinimalKernel(iree_string_view_t name,
-                                            iree_string_view_t symbol) {
-  return {
-      .name = name,
-      .descriptor_symbol = symbol,
-      .kernarg_segment_size = 0,
-      .kernarg_segment_alignment = 8,
-      .wavefront_size = 32,
-      .group_segment_fixed_size = 0,
-      .private_segment_fixed_size = 0,
-      .sgpr_count = 4,
-      .vgpr_count = 1,
-      .max_flat_workgroup_size = 64,
-      .required_workgroup_size = {.x = 64, .y = 1, .z = 1},
-      .has_required_workgroup_size = true,
-      .workgroup_cluster_size = {},
-      .has_workgroup_cluster_size = false,
-      .target_extensions = {},
-      .arguments = nullptr,
-      .argument_count = 0,
-  };
-}
-
-std::string StringViewToString(iree_string_view_t value) {
-  return std::string(value.data, value.size);
-}
-
 loom_amdgpu_target_identity_t TargetIdentity(const char* target_name) {
   const loom_amdgpu_target_info_t* target = nullptr;
   IREE_CHECK_OK(loom_amdgpu_target_info_lookup_target(
@@ -278,6 +251,38 @@ loom_amdgpu_target_identity_t TargetIdentity(const char* target_name) {
   loom_amdgpu_target_identity_t identity = {};
   loom_amdgpu_target_identity_initialize(target, &identity);
   return identity;
+}
+
+loom_amdgpu_metadata_kernel_t MinimalKernel(
+    iree_string_view_t name, iree_string_view_t symbol,
+    const loom_amdgpu_target_info_t* target =
+        TargetIdentity("gfx1100").target) {
+  const auto* processor = loom_amdgpu_target_info_target_processor(target);
+  return {
+      .name = name,
+      .descriptor_symbol = symbol,
+      .kernarg_segment_size = 0,
+      .kernarg_segment_alignment = 8,
+      .wavefront_size = processor->properties.wavefront.default_size,
+      .group_segment_fixed_size = 0,
+      .private_segment_fixed_size = 0,
+      .sgpr_count = 4,
+      .vgpr_count = 1,
+      .max_flat_workgroup_size = 64,
+      .required_workgroup_size = {.x = 64, .y = 1, .z = 1},
+      .has_required_workgroup_size = true,
+      .workgroup_processor_mode = loom_amdgpu_kernel_descriptor_uses_wgp_mode(
+          processor->properties.kernel_descriptor.profile),
+      .workgroup_cluster_size = {},
+      .has_workgroup_cluster_size = false,
+      .target_extensions = target->kernel_metadata_extensions,
+      .arguments = nullptr,
+      .argument_count = 0,
+  };
+}
+
+std::string StringViewToString(iree_string_view_t value) {
+  return std::string(value.data, value.size);
 }
 
 std::string CodeObjectTargetIdForIdentity(
@@ -1046,15 +1051,12 @@ TEST(AmdgpuHsacoTest, WritesEveryTargetCodeObjectFlags) {
 
     loom_amdgpu_target_identity_t identity = {};
     loom_amdgpu_target_identity_initialize(target, &identity);
-    loom_amdgpu_metadata_kernel_t metadata =
-        MinimalKernel(IREE_SV("loom_kernel"), IREE_SV("loom_kernel.kd"));
-    metadata.wavefront_size = processor->properties.wavefront.default_size;
     loom_amdgpu_target_profile_t target_profile = {};
     IREE_ASSERT_OK(
         loom_amdgpu_target_profile_initialize(&identity, &target_profile));
-    metadata.target_extensions = target->kernel_metadata_extensions;
     const loom_amdgpu_hsaco_kernel_t kernel = {
-        .metadata = metadata,
+        .metadata = MinimalKernel(IREE_SV("loom_kernel"),
+                                  IREE_SV("loom_kernel.kd"), target),
         .descriptor_options = {},
         .text = iree_make_const_byte_span(s_endpgm, sizeof(s_endpgm)),
     };
@@ -1222,16 +1224,15 @@ TEST(AmdgpuHsacoTest, WritesNativeKernargLayoutsWithoutHalCompaction) {
 
 TEST(AmdgpuHsacoTest, WritesGfx942CodeObjectTargetFlags) {
   const uint8_t s_endpgm[] = {0x00, 0x00, 0x81, 0xbf};
-  loom_amdgpu_metadata_kernel_t metadata =
-      MinimalKernel(IREE_SV("loom_kernel"), IREE_SV("loom_kernel.kd"));
-  metadata.wavefront_size = 64;
+  const loom_amdgpu_target_identity_t identity = TargetIdentity("gfx942");
   const loom_amdgpu_hsaco_kernel_t kernel = {
-      .metadata = metadata,
+      .metadata = MinimalKernel(IREE_SV("loom_kernel"),
+                                IREE_SV("loom_kernel.kd"), identity.target),
       .descriptor_options = {},
       .text = iree_make_const_byte_span(s_endpgm, sizeof(s_endpgm)),
   };
   const loom_amdgpu_hsaco_input_t file = {
-      .target_identity = TargetIdentity("gfx942"),
+      .target_identity = identity,
       .kernels = &kernel,
       .kernel_count = 1,
   };
@@ -1253,17 +1254,15 @@ TEST(AmdgpuHsacoTest, WritesGfx942CodeObjectTargetFlags) {
 
 TEST(AmdgpuHsacoTest, WritesTargetFeatureSuffixCodeObjectFlags) {
   const uint8_t text[] = {0x00, 0x00, 0x81, 0xbf};
-  loom_amdgpu_metadata_kernel_t metadata =
-      MinimalKernel(IREE_SV("loom_kernel"), IREE_SV("loom_kernel.kd"));
-  metadata.wavefront_size = 64;
-  const loom_amdgpu_hsaco_kernel_t kernel = {
-      .metadata = metadata,
-      .descriptor_options = {},
-      .text = iree_make_const_byte_span(text, sizeof(text)),
-  };
   loom_amdgpu_target_identity_t identity = TargetIdentity("gfx942");
   identity.amdhsa_features.sramecc = LOOM_AMDGPU_TARGET_FEATURE_ON;
   identity.amdhsa_features.xnack = LOOM_AMDGPU_TARGET_FEATURE_OFF;
+  const loom_amdgpu_hsaco_kernel_t kernel = {
+      .metadata = MinimalKernel(IREE_SV("loom_kernel"),
+                                IREE_SV("loom_kernel.kd"), identity.target),
+      .descriptor_options = {},
+      .text = iree_make_const_byte_span(text, sizeof(text)),
+  };
   const loom_amdgpu_hsaco_input_t file = {
       .target_identity = identity,
       .kernels = &kernel,

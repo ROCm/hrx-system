@@ -1412,6 +1412,13 @@ TEST_F(AmdgpuHalKernelLibraryTest, EmitsEveryLinkedCanonicalTarget) {
     ASSERT_EQ(image.metadata.kernel_count, 1u);
     EXPECT_EQ(StringViewToString(image.metadata.kernels[0].name),
               "loom_kernel");
+    // HIP reads the metadata while the GPU uses COMPUTE_PGM_RSRC1.WGP_MODE.
+    constexpr uint32_t kWgpMode = 1u << 29;
+    const bool wgp_mode = (image.kernels[0].compute_pgm_rsrc1 & kWgpMode) != 0;
+    EXPECT_EQ(image.metadata.kernels[0].has_workgroup_processor_mode, wgp_mode)
+        << StringViewToString(target->name);
+    EXPECT_EQ(image.metadata.kernels[0].workgroup_processor_mode, wgp_mode)
+        << StringViewToString(target->name);
     std::vector<uint8_t> loaded(image.byte_length, 0xa5);
     std::vector<iree_byte_span_t> mappings;
     for (iree_host_size_t j = 0; j < image.segment_count; ++j) {

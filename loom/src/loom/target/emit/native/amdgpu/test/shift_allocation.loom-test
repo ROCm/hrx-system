@@ -458,6 +458,7 @@ shift_boundary:
       .sgpr_count: 0
       .vgpr_count: 8
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1

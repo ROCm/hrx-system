@@ -169,6 +169,7 @@ large_snapshot:
       .sgpr_count: 34
       .vgpr_count: 5
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1
@@ -263,6 +264,7 @@ large_frame:
       .sgpr_count: 34
       .vgpr_count: 2
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1

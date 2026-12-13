@@ -411,6 +411,9 @@ iree_status_t loom_amdgpu_kernel_record_build(
               .required_workgroup_size = hal_kernel->required_workgroup_size,
               .has_required_workgroup_size = has_required_workgroup_size,
               .has_agpr_count = has_accumulators,
+              .workgroup_processor_mode =
+                  loom_amdgpu_kernel_descriptor_uses_wgp_mode(
+                      processor->properties.kernel_descriptor.profile),
               .workgroup_cluster_size = workgroup_cluster_size,
               .has_workgroup_cluster_size = has_workgroup_cluster_size,
               .target_extensions =
