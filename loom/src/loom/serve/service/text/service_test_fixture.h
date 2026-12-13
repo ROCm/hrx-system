@@ -33,6 +33,7 @@
 #include "loom/serve/service/text/owner_turn_test_util.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/source_test_oracle.h"
+#include "loom/serve/service/text/telemetry.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/model_wait.h"
@@ -517,7 +518,9 @@ class SourceTextServiceTest : public ::testing::Test {
               std::string::npos);
   }
 
-  void CheckPreparationOverlap(OverlapAction action) {
+  void CheckPreparationOverlap(
+      OverlapAction action, const std::string& second_prompt = "baxab",
+      iree_status_code_t expected_diagnostic = IREE_STATUS_OK) {
     auto options = ServiceOptions();
     loom_serve_text_service_t* value = nullptr;
     IREE_ASSERT_OK(loom_serve_text_service_allocate(model_, &options, nullptr,
@@ -547,7 +550,6 @@ class SourceTextServiceTest : public ::testing::Test {
     // Keep the first accepted epoch owned even if the hardware has already
     // signaled readiness. The second prompt must acquire a separate CPU borrow
     // before the owner consumes that epoch; no timing or queue FIFO is assumed.
-    const std::string second_prompt = "baxab";
     const int second = Send(Request(Message("user", second_prompt), 4),
                             "X-Loom-Session: second\r\n");
     ASSERT_NO_FATAL_FAILURE(Accept(second, interface, &connection));
@@ -612,6 +614,8 @@ class SourceTextServiceTest : public ::testing::Test {
         action == OverlapAction::kStop ? LOOM_RUNTIME_SERVICE_FLAG_STOPPING
                                        : 0));
     EXPECT_EQ(interface.telemetry.counters->requests, 2u);
+    EXPECT_EQ(interface.telemetry.counters->failed, 0u);
+    EXPECT_EQ(interface.telemetry.counters->rejected, 0u);
     if (action == OverlapAction::kStop) {
       EXPECT_EQ(interface.telemetry.counters->cancelled, 2u);
       EXPECT_EQ(Read(first, /*allow_empty=*/true).find("data: [DONE]"),
@@ -625,26 +629,36 @@ class SourceTextServiceTest : public ::testing::Test {
         EXPECT_EQ(interface.telemetry.counters->cancelled, 1u);
       } else {
         EXPECT_EQ(Content(Read(second)), Oracle::Complete(second_prompt, 4));
-        uint64_t cursor = 0;
-        uint64_t prepared = UINT64_MAX, first_epoch = UINT64_MAX;
-        const auto head =
-            loom_runtime_telemetry_stream_head(interface.telemetry.stream);
-        while (cursor < head) {
-          loom_runtime_telemetry_record_t record;
-          ASSERT_EQ(loom_runtime_telemetry_stream_read(
-                        interface.telemetry.stream, &cursor, &record),
-                    LOOM_RUNTIME_TELEMETRY_READ_RECORD);
-          if (std::string(record.event->name) == "prepared" &&
-              record.request == 2) {
-            prepared = cursor;
-          }
-          if (std::string(record.event->name) == "epoch") {
-            first_epoch = std::min(first_epoch, cursor);
-          }
-        }
-        ASSERT_NE(first_epoch, UINT64_MAX);
-        EXPECT_LT(prepared, first_epoch);
       }
+    }
+    uint64_t cursor = 0;
+    uint64_t prepared = UINT64_MAX, first_epoch = UINT64_MAX;
+    size_t diagnostics = 0;
+    const auto head =
+        loom_runtime_telemetry_stream_head(interface.telemetry.stream);
+    while (cursor < head) {
+      loom_runtime_telemetry_record_t record;
+      ASSERT_EQ(loom_runtime_telemetry_stream_read(interface.telemetry.stream,
+                                                   &cursor, &record),
+                LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+      if (record.event == &LOOM_SERVICE_TELEMETRY_ERROR) {
+        ++diagnostics;
+        EXPECT_EQ(record.request, queued_snapshot.id);
+        loom_service_telemetry_diagnostic_t diagnostic;
+        std::memcpy(&diagnostic, record.data.words, sizeof(diagnostic));
+        EXPECT_EQ(diagnostic.code, expected_diagnostic);
+        EXPECT_GT(diagnostic.length, 0u);
+      } else if (record.event == &LOOM_SERVICE_TEXT_PREPARED &&
+                 record.request == queued_snapshot.id) {
+        prepared = cursor;
+      } else if (record.event == &LOOM_SERVICE_TEXT_EPOCH) {
+        first_epoch = std::min(first_epoch, cursor);
+      }
+    }
+    EXPECT_EQ(diagnostics, expected_diagnostic == IREE_STATUS_OK ? 0u : 1u);
+    if (action == OverlapAction::kComplete) {
+      ASSERT_NE(first_epoch, UINT64_MAX);
+      EXPECT_LT(prepared, first_epoch);
     }
     interface.runtime.vtable->set_observer(interface.runtime.self, {});
   }

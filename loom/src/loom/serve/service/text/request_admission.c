@@ -548,16 +548,15 @@ static iree_status_t loom_serve_text_prepare_media(
   return loom_serve_text_media_request_take_status(pending->media);
 }
 
-static iree_status_t loom_serve_text_reject_prepared(
-    loom_serve_text_service_t* service, iree_status_t status) {
+static void loom_serve_text_reject_prepared(loom_serve_text_service_t* service,
+                                            iree_status_t rejection) {
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
-  loom_serve_text_pending_request_reject(pending, &service->telemetry, status,
-                                         service->host_allocator);
+  loom_serve_text_pending_request_reject(pending, &service->telemetry,
+                                         rejection, service->host_allocator);
   loom_serve_text_pending_remove(service, index);
-  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_complete_preparation(
@@ -573,18 +572,14 @@ iree_status_t loom_serve_text_complete_preparation(
     iree_status_free(rejection);
     return task_status;
   }
-  if (!iree_status_is_ok(rejection)) {
-    if (cancelled) {
+  if (cancelled) {
+    if (!iree_status_is_ok(rejection)) {
       loom_serve_text_telemetry_diagnose(&service->telemetry,
                                          pending->receipt.serial, rejection);
-      iree_status_free(rejection);
-      loom_serve_text_pending_cancel(service, index);
-      return iree_ok_status();
     }
-    return loom_serve_text_reject_prepared(service, rejection);
-  }
-  if (cancelled) {
     loom_serve_text_pending_cancel(service, index);
+  } else if (!iree_status_is_ok(rejection)) {
+    loom_serve_text_reject_prepared(service, rejection);
   } else {
     service->pending.prepared.session =
         service->pending.prepared.resolved_session;
@@ -673,10 +668,10 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
     const iree_host_size_t reservation = pending->reservation;
     bool media_ready = true;
     bool state_capacity = false;
-    status =
+    const iree_status_t media_status =
         loom_serve_text_prepare_media(service, &media_ready, &state_capacity);
-    if (!iree_status_is_ok(status)) {
-      status = loom_serve_text_reject_prepared(service, status);
+    if (!iree_status_is_ok(media_status)) {
+      loom_serve_text_reject_prepared(service, media_status);
       continue;
     }
     if (service->completion.work != TEXT_WORK_NONE) {
@@ -793,7 +788,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
         }
         break;
       }
-      status = loom_serve_text_reject_prepared(
+      loom_serve_text_reject_prepared(
           service,
           iree_make_status(
               IREE_STATUS_RESOURCE_EXHAUSTED,

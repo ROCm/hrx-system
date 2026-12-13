@@ -55,7 +55,8 @@ bool loom_serve_text_begin_preparation(loom_serve_text_service_t* service);
 // Publishes an outgoing row's cache endpoint after successful readiness.
 void loom_serve_text_complete_retention(loom_serve_text_service_t* service);
 
-// Joins CPU input preparation; request errors remain local to its receipt.
+// Retires CPU input preparation. Consumes |rejection| on behalf of the
+// request and propagates only |task_status| to the service owner.
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
     iree_status_t task_status, iree_status_t rejection);
