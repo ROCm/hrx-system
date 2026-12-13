@@ -1,0 +1,147 @@
+// Every row contains the same 288 input bytes and eight untouched bytes.
+// The oracle copies integers so even signaling NaN payloads must match.
+func.def @copy_payloads(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<72xi32>
+  %destination = buffer.view %output[%base] : buffer -> view<4x74xi32>
+  %begin = index.constant 0 : index
+  %rows = index.constant 4 : index
+  %row_step = index.constant 1 : index
+  %values = vector.load %source[0] : view<72xi32> -> vector<72xi32>
+  scf.for %row = [%begin to %rows step %row_step] {
+    vector.store %values, %destination[%row, 0] : vector<72xi32>, view<4x74xi32>
+  }
+  func.return
+}
+
+// Observe each direction independently, first as scalars and then in
+// 36-lane chunks across native register boundaries.
+func.def @reinterpret_bytes(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %e4_input = buffer.view %source[%base] : buffer -> view<288xf8E4M3>
+  %e5_input = buffer.view %source[%base] : buffer -> view<288xf8E5M2>
+  %e4_output = buffer.view %destination[%base] : buffer -> view<4x296xf8E4M3>
+  %e5_output = buffer.view %destination[%base] : buffer -> view<4x296xf8E5M2>
+  %begin = index.constant 0 : index
+  %end = index.constant 288 : index
+  %lane = index.constant 1 : index
+  scf.for %i = [%begin to %end step %lane] {
+    %e4 = view.load %e4_input[%i] : view<288xf8E4M3> -> f8E4M3
+    %forward = scalar.bitcast %e4 : f8E4M3 to f8E5M2
+    view.store %forward, %e5_output[0, %i] : f8E5M2, view<4x296xf8E5M2>
+    %e5 = view.load %e5_input[%i] : view<288xf8E5M2> -> f8E5M2
+    %reverse = scalar.bitcast %e5 : f8E5M2 to f8E4M3
+    view.store %reverse, %e4_output[1, %i] : f8E4M3, view<4x296xf8E4M3>
+  }
+  %packet = index.constant 36 : index
+  scf.for %i = [%begin to %end step %packet] {
+    %e4 = vector.load %e4_input[%i] : view<288xf8E4M3> -> vector<36xf8E4M3>
+    %forward = vector.bitcast %e4 : vector<36xf8E4M3> to vector<36xf8E5M2>
+    vector.store %forward, %e5_output[2, %i] : vector<36xf8E5M2>, view<4x296xf8E5M2>
+    %e5 = vector.load %e5_input[%i] : view<288xf8E5M2> -> vector<36xf8E5M2>
+    %reverse = vector.bitcast %e5 : vector<36xf8E5M2> to vector<36xf8E4M3>
+    vector.store %reverse, %e4_output[3, %i] : vector<36xf8E4M3>, view<4x296xf8E4M3>
+  }
+  func.return
+}
+
+check.scenario @all_float8_encodings {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-128) step(1) period(256) : tensor<288xi8>
+    %output = check.generate.fill value(42) : tensor<4x296xi8>
+    check.compare<@reinterpret_bytes, @copy_payloads>(%input, %output) : (tensor<288xi8>, tensor<4x296xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x296xi8>
+    }
+  }
+  check.return
+}
+
+func.def @reinterpret_halfwords(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %half_input = buffer.view %source[%base] : buffer -> view<144xf16>
+  %bfloat_input = buffer.view %source[%base] : buffer -> view<144xbf16>
+  %half_output = buffer.view %destination[%base] : buffer -> view<4x148xf16>
+  %bfloat_output = buffer.view %destination[%base] : buffer -> view<4x148xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 144 : index
+  %lane = index.constant 1 : index
+  scf.for %i = [%begin to %end step %lane] {
+    %half = view.load %half_input[%i] : view<144xf16> -> f16
+    %forward = scalar.bitcast %half : f16 to bf16
+    view.store %forward, %bfloat_output[0, %i] : bf16, view<4x148xbf16>
+    %bfloat = view.load %bfloat_input[%i] : view<144xbf16> -> bf16
+    %reverse = scalar.bitcast %bfloat : bf16 to f16
+    view.store %reverse, %half_output[1, %i] : f16, view<4x148xf16>
+  }
+  %packet = index.constant 36 : index
+  scf.for %i = [%begin to %end step %packet] {
+    %half = vector.load %half_input[%i] : view<144xf16> -> vector<36xf16>
+    %forward = vector.bitcast %half : vector<36xf16> to vector<36xbf16>
+    vector.store %forward, %bfloat_output[2, %i] : vector<36xbf16>, view<4x148xbf16>
+    %bfloat = vector.load %bfloat_input[%i] : view<144xbf16> -> vector<36xbf16>
+    %reverse = vector.bitcast %bfloat : vector<36xbf16> to vector<36xf16>
+    vector.store %reverse, %half_output[3, %i] : vector<36xf16>, view<4x148xf16>
+  }
+  func.return
+}
+
+// Cover both signs of zero and the smallest subnormal, plus infinities
+// and signaling and quiet NaNs in each format on both sides of a split.
+func.def @special_halfwords(%input: buffer) {
+  %base = index.constant 0 : offset
+  %values = buffer.view %input[%base] : buffer -> view<144xi16>
+  %encodings = vector.constanti [0, -32768, 1, -32767, 31744, -1024, 31745, -1023, 32257, -511, 32640, -128, 32641, -127, 32705, -63] : vector<16xi16>
+  vector.store %encodings, %values[28] : vector<16xi16>, view<144xi16>
+  func.return
+}
+
+check.scenario @halfword_encodings {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32768) step(457) : tensor<144xi16>
+    check.generate<@special_halfwords>(%input) : (tensor<144xi16>) -> ()
+    %output = check.generate.fill value(42) : tensor<4x148xi16>
+    check.compare<@reinterpret_halfwords, @copy_payloads>(%input, %output) : (tensor<144xi16>, tensor<4x148xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x148xi16>
+    }
+  }
+  check.return
+}
+
+// Row boundaries cross native packets. The two reshapes preserve lane
+// order through a pointwise operation, including the final three lanes.
+func.def @negate_rows(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<51xf32>
+  %destination = buffer.view %output[%base] : buffer -> view<51xf32>
+  %values = vector.load %source[0] : view<51xf32> -> vector<51xf32>
+  %rows = vector.bitcast %values : vector<51xf32> to vector<3x17xf32>
+  %negated = vector.negf %rows : vector<3x17xf32>
+  %flat = vector.bitcast %negated : vector<3x17xf32> to vector<51xf32>
+  vector.store %flat, %destination[0] : vector<51xf32>, view<51xf32>
+  func.return
+}
+
+func.def @flip_sign_bits(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<51xi32>
+  %destination = buffer.view %output[%base] : buffer -> view<51xi32>
+  %bits = vector.load %source[0] : view<51xi32> -> vector<51xi32>
+  %sign_bit = vector.splati -2147483648 : vector<51xi32>
+  %flipped = vector.xori %bits, %sign_bit : vector<51xi32>
+  vector.store %flipped, %destination[0] : vector<51xi32>, view<51xi32>
+  func.return
+}
+
+check.scenario @reshape_across_packets {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // Advance the exponent field by two and the fraction field by one.
+    %input = check.generate.iota offset(0) step(16777217) : tensor<51xi32>
+    %output = check.generate.fill value(42) : tensor<52xi32>
+    check.compare<@negate_rows, @flip_sign_bits>(%input, %output) : (tensor<51xi32>, tensor<52xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<52xi32>
+    }
+  }
+  check.return
+}

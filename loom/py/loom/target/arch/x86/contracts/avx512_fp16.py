@@ -98,7 +98,7 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I16 = Scalar("i16")
+_GPR_HALFWORD = Scalar(("i16", "bf16"))
 _I32 = Scalar("i32")
 _F16 = Scalar("f16")
 _F32 = Scalar("f32")
@@ -169,14 +169,14 @@ def _scalar_rules() -> tuple[DescriptorRule, ...]:
         scalar_register_conversion_rule(
             scalar_conversion.scalar_bitcast,
             _F16,
-            _I16,
+            _GPR_HALFWORD,
             "x86.avx2.vmovd.gpr32.xmm",
             _descriptor,
             priority=1,
         ),
         scalar_register_conversion_rule(
             scalar_conversion.scalar_bitcast,
-            _I16,
+            _GPR_HALFWORD,
             _F16,
             "x86.avx2.vmovd.xmm.gpr32",
             _descriptor,

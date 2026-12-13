@@ -80,16 +80,10 @@ _I8 = Scalar("i8")
 _I16 = Scalar("i16")
 _I32 = Scalar("i32")
 _I64 = Scalar("i64")
-_F8E4M3 = Scalar("f8E4M3")
-_F8E5M2 = Scalar("f8E5M2")
-_F16 = Scalar("f16")
-_BF16 = Scalar("bf16")
 _STORAGE_FLOATS = Scalar(("f8E4M3", "f8E5M2", "f16", "bf16"))
 _INDEX = Scalar("index")
 _OFFSET = Scalar("offset")
-_GPR32_SELECT_TYPES = Scalar(
-    ("i1", "i8", "i16", "i32", "f8E4M3", "f8E5M2", "f16", "bf16")
-)
+_GPR32_TYPES = Scalar(("i1", "i8", "i16", "i32", *_STORAGE_FLOATS.elements))
 _GPR64_SELECT_TYPES = Scalar(("i64", "index", "offset"))
 _INTEGER_CONDITION_CODE_MAP = dict(X86_INTEGER_CONDITION_CODES)
 
@@ -334,7 +328,7 @@ def _integer_compare_select_rules(
         compare_width
     )
     for result_type, result_width in (
-        (_GPR32_SELECT_TYPES, 32),
+        (_GPR32_TYPES, 32),
         (_GPR64_SELECT_TYPES, 64),
         (Buffer(), 64),
     ):
@@ -1410,7 +1404,7 @@ def _cases() -> Sequence[ContractCase]:
                 immediate_priority=_SCALAR_INTEGER_IMMEDIATE_PRIORITY,
             )
         ),
-        _select_rule(_GPR32_SELECT_TYPES, "x86.scalar.select.gpr32", descriptor_lookup),
+        _select_rule(_GPR32_TYPES, "x86.scalar.select.gpr32", descriptor_lookup),
         _select_rule(_GPR64_SELECT_TYPES, "x86.scalar.select.gpr64", descriptor_lookup),
         _select_rule(Buffer(), "x86.scalar.select.gpr64", descriptor_lookup),
         *(
@@ -1553,14 +1547,11 @@ def _cases() -> Sequence[ContractCase]:
             )
             for input_type in (_INDEX, _OFFSET)
         ),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _F8E4M3, _I8),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I8, _F8E4M3),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _F8E5M2, _I8),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I8, _F8E5M2),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _F16, _I16),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I16, _F16),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _BF16, _I16),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I16, _BF16),
+        # Bitcast verifies equal widths. Native FP16 overrides this alias
+        # when the halfword crosses between an XMM register and a GPR.
+        _conversion_alias_rule(
+            scalar_conversion.scalar_bitcast, _GPR32_TYPES, _GPR32_TYPES
+        ),
         *(
             _conversion_alias_rule(
                 scalar_conversion.scalar_trunci, input_type, result_type

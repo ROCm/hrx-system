@@ -191,6 +191,7 @@ loom_corpus_test(
             "memory/view/offset_recurrence.loom",
             "memory/view/scalar_exchange.loom",
             "numeric/conversion/narrow_arithmetic.loom",
+            "numeric/conversion/payload_bitcasts.loom",
             "numeric/float/activations.loom",
             "numeric/float/exponent.loom",
             "numeric/float/exponential.loom",

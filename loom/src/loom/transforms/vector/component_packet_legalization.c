@@ -657,7 +657,7 @@ static void loom_vector_component_merge_roots(
 static bool loom_vector_component_can_forward_alias(
     const loom_vector_component_plan_t* plan,
     const loom_vector_component_record_t* record) {
-  if (!record->shape_alias || !record->packet_terminal_owned) {
+  if (!record->packet_terminal_owned) {
     return false;
   }
   const uint32_t producer_index =
@@ -688,9 +688,16 @@ static iree_status_t loom_vector_component_classify_candidates(
         authored_legal != scope_is_legal) {
       continue;
     }
-    if (loom_vector_component_can_forward_alias(plan, record)) {
-      record->candidate_bits = loom_vector_component_alias_candidates(
-          plan->context, record->op, record->lane_count);
+    if (record->shape_alias) {
+      // Projection flattens both sides of a reshape into the same type.
+      // That identity says nothing about access to the original shape at
+      // an opaque boundary. Use its authored contract unless every packet
+      // can flow directly from a producer to its stores.
+      if (authored_legal ||
+          loom_vector_component_can_forward_alias(plan, record)) {
+        record->candidate_bits = loom_vector_component_alias_candidates(
+            plan->context, record->op, record->lane_count);
+      }
       continue;
     }
     IREE_RETURN_IF_ERROR(loom_vector_packet_component_candidate_bits(

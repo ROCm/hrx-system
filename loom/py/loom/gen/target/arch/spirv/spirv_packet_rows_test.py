@@ -58,7 +58,7 @@ from loom.target.arch.spirv.ordinary_vector import (
     OrdinaryVectorType,
 )
 from loom.target.arch.spirv.ordinary_vector_bit_layout import (
-    ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTIONS,
+    ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES,
 )
 from loom.target.arch.spirv.ordinary_vector_conversion import (
     ORDINARY_VECTOR_CONVERSION_INSTRUCTIONS,
@@ -1014,8 +1014,7 @@ def test_generation_emits_complete_ordinary_vector_conversions() -> None:
 
 
 def test_generation_emits_complete_ordinary_vector_bit_layout_rows() -> None:
-    assert len(ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTIONS) == 100
-    _assert_generated_ordinary_vector_instructions(ORDINARY_VECTOR_BIT_LAYOUT_INSTRUCTIONS)
+    _assert_generated_ordinary_vector_instructions(tuple(case.instruction for case in ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES))
 
 
 def test_generation_emits_complete_extended_math_matrix() -> None:

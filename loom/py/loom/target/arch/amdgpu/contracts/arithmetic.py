@@ -428,6 +428,8 @@ _BF16 = Scalar("bf16")
 _F32 = Scalar("f32")
 _F64 = Scalar("f64")
 _INDEX = Scalar("index")
+_WORD_ELEMENTS = ("i8", "i16", "i32", "f8E4M3", "f8E5M2", "f16", "bf16", "f32")
+_DOUBLEWORD_ELEMENTS = ("i64", "f64")
 _SIGN_BIT_CLEAR_MASK = 0x7FFFFFFF
 _F32_ONE_BITS = 0x3F800000
 _F32_SIGN_MASK = 0x80000000
@@ -568,17 +570,16 @@ def _f32_vgpr_operand(field: str) -> ValueRef:
     return _materialized_operand(field, F32_VGPR_MATERIALIZER)
 
 
-def _bitcast_alias_rule(
-    input_type: TypePattern,
-    result_type: TypePattern,
-) -> ValueAliasRule:
+def _scalar_bitcast_alias_rule() -> ValueAliasRule:
+    # Equal-width numeric scalars occupy the same register or register pair.
+    numeric = Scalar((*_WORD_ELEMENTS, *_DOUBLEWORD_ELEMENTS))
     return ValueAliasRule(
         source_op=scalar_conversion.scalar_bitcast,
         source=ValueRef.operand("input"),
         result=ValueRef.result("result"),
         guards=(
-            _value_type("input", input_type),
-            _value_type("result", result_type),
+            _value_type("input", numeric),
+            _value_type("result", numeric),
         ),
     )
 
@@ -1286,12 +1287,12 @@ def _vector_bitcast_recipe_rules() -> tuple[RecipeRule, ...]:
     # Only predicate-to-predicate casts preserve that separate physical layout.
     data_types = (
         Vector(
-            ("i8", "i16", "i32", "f8E4M3", "f8E5M2", "f16", "bf16", "f32"),
+            _WORD_ELEMENTS,
             minimum_static_elements=1,
             maximum_static_elements="UINT32_MAX",
         ),
         Vector(
-            ("i64", "f64"),
+            _DOUBLEWORD_ELEMENTS,
             minimum_static_elements=1,
             maximum_static_elements="(UINT32_MAX / 2u)",
         ),
@@ -5235,18 +5236,7 @@ def _rules() -> tuple[ContractCase, ...]:
                 _F32,
                 "amdgpu.v_cvt_f32_u32",
             ),
-            _bitcast_alias_rule(_I32, _F32),
-            _bitcast_alias_rule(_F32, _I32),
-            _bitcast_alias_rule(_I64, _F64),
-            _bitcast_alias_rule(_F64, _I64),
-            _bitcast_alias_rule(_I16, _F16),
-            _bitcast_alias_rule(_F16, _I16),
-            _bitcast_alias_rule(_I16, _BF16),
-            _bitcast_alias_rule(_BF16, _I16),
-            _bitcast_alias_rule(_I8, _F8E4M3),
-            _bitcast_alias_rule(_F8E4M3, _I8),
-            _bitcast_alias_rule(_I8, _F8E5M2),
-            _bitcast_alias_rule(_F8E5M2, _I8),
+            _scalar_bitcast_alias_rule(),
             _index_madd_power_of_two_rule(
                 scale_source="a",
                 value_source="b",

@@ -1479,62 +1479,38 @@ def test_avx512_shuffles_cover_every_payload_type() -> None:
     } <= descriptor_keys
 
 
-def test_avx2_bitcasts_cover_every_storage_family_and_width() -> None:
-    rules = tuple(
-        case
-        for case in X86_AVX2_CONTRACT_FRAGMENT.cases
-        if isinstance(case, ValueAliasRule) and case.source_op is vector.vector_bitcast
-    )
-    expected_float = {
-        (source_type, result_type)
-        for float_elements, integer_element, element_bit_width in (
-            (("f8E4M3", "f8E5M2"), "i8", 8),
-            (("f16", "bf16"), "i16", 16),
-            (("f32",), "i32", 32),
-            (("f64",), "i64", 64),
-        )
-        for vector_bit_width in AVX2_CARRIER_VECTOR_BIT_WIDTHS
-        if vector_bit_width >= element_bit_width
-        for lane_count in (vector_bit_width // element_bit_width,)
-        for source_type, result_type in (
-            (
-                Vector(float_elements, lanes=lane_count),
-                Vector(integer_element, lanes=lane_count),
-            ),
-            (
-                Vector(integer_element, lanes=lane_count),
-                Vector(float_elements, lanes=lane_count),
-            ),
-        )
+def test_bitcasts_alias_every_numeric_view_of_a_native_register() -> None:
+    bits_per_lane = {
+        element.name: element.bit_width
+        for element in (*INTEGER_ELEMENTS, *STORAGE_ELEMENTS, *FLOAT_ELEMENTS)
     }
-    expected_integer = {
-        (
-            Vector(
-                source_element.name,
-                lanes=vector_bit_width // source_element.bit_width,
-            ),
-            Vector(
-                result_element.name,
-                lanes=vector_bit_width // result_element.bit_width,
-            ),
-        )
-        for vector_bit_width in AVX2_CARRIER_VECTOR_BIT_WIDTHS
-        for source_element in INTEGER_ELEMENTS
-        if vector_bit_width >= source_element.bit_width
-        for result_element in INTEGER_ELEMENTS
-        if source_element != result_element
-        if vector_bit_width >= result_element.bit_width
-    }
-    expected = expected_float | expected_integer
-    actual = {
-        (
-            _value_type_guard(rule, "input"),
-            _value_type_guard(rule, "result"),
-        )
-        for rule in rules
-    }
-    assert actual == expected
-    assert len(rules) == len(expected)
+    for fragment, widths in (
+        (X86_AVX2_CONTRACT_FRAGMENT, AVX2_CARRIER_VECTOR_BIT_WIDTHS),
+        (X86_AVX512_CONTRACT_FRAGMENT, AVX512_VECTOR_BIT_WIDTHS),
+    ):
+        expected = {
+            (bits, element)
+            for bits in widths
+            for element, lane_bits in bits_per_lane.items()
+            if bits >= lane_bits
+        }
+        sources = set()
+        for rule in fragment.cases:
+            if rule.source_op is not vector.vector_bitcast:
+                continue
+            assert isinstance(rule, ValueAliasRule)
+            assert rule.source == ValueRef.operand("input")
+            assert rule.result == ValueRef.result("result")
+            source = _value_type_guard(rule, "input")
+            result = _value_type_guard(rule, "result")
+            assert set(result.elements) == bits_per_lane.keys()
+            assert result.minimum_lanes == 1
+            assert result.maximum_lanes == max(widths) // min(bits_per_lane.values())
+            for element in source.elements:
+                key = (source.lanes * bits_per_lane[element], element)
+                assert key not in sources
+                sources.add(key)
+        assert sources == expected
 
 
 def test_avx512_construction_covers_every_zmm_payload_type() -> None:
@@ -1583,50 +1559,6 @@ def test_avx512_construction_covers_every_zmm_payload_type() -> None:
         expected_splat_types
     )
     assert len(splat_rules) == len(expected_splat_types)
-
-    bitcast_rules = tuple(
-        case
-        for case in X86_AVX512_CONTRACT_FRAGMENT.cases
-        if isinstance(case, ValueAliasRule) and case.source_op is vector.vector_bitcast
-    )
-    expected_float_bitcasts = {
-        (source_type, result_type)
-        for float_elements, integer_element, element_bit_width in (
-            (("f8E4M3", "f8E5M2"), "i8", 8),
-            (("f16", "bf16"), "i16", 16),
-            (("f32",), "i32", 32),
-            (("f64",), "i64", 64),
-        )
-        for lane_count in (512 // element_bit_width,)
-        for source_type, result_type in (
-            (
-                Vector(float_elements, lanes=lane_count),
-                Vector(integer_element, lanes=lane_count),
-            ),
-            (
-                Vector(integer_element, lanes=lane_count),
-                Vector(float_elements, lanes=lane_count),
-            ),
-        )
-    }
-    expected_integer_bitcasts = {
-        (
-            Vector(source_element.name, lanes=512 // source_element.bit_width),
-            Vector(result_element.name, lanes=512 // result_element.bit_width),
-        )
-        for source_element in INTEGER_ELEMENTS
-        for result_element in INTEGER_ELEMENTS
-        if source_element != result_element
-    }
-    expected_bitcasts = expected_float_bitcasts | expected_integer_bitcasts
-    assert {
-        (
-            _value_type_guard(rule, "input"),
-            _value_type_guard(rule, "result"),
-        )
-        for rule in bitcast_rules
-    } == expected_bitcasts
-    assert len(bitcast_rules) == len(expected_bitcasts)
 
 
 def test_avx512_arithmetic_covers_every_native_family() -> None:

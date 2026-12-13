@@ -214,12 +214,13 @@ def narrow_payload_conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, 
     """Crosses native and word carriers after direct same-width contracts."""
     source = ValueRef.operand("input")
     result = ValueRef.result("result")
-    byte_float, half_float = Scalar(BYTE_FLOAT_TYPES), Scalar(HALF_FLOAT_TYPES)
+    byte_payload = Scalar(("i8", *BYTE_FLOAT_TYPES))
+    half_payload = Scalar(("i16", *HALF_FLOAT_TYPES))
+    half_float = Scalar(HALF_FLOAT_TYPES)
     byte, half, word = Scalar("i8"), Scalar("i16"), Scalar("i32")
     bitcast, truncate = conversion.scalar_bitcast, conversion.scalar_trunci
     rules: list[DescriptorRule | ValueAliasRule] = [
-        _payload_alias(bitcast, byte_float, byte),
-        _payload_alias(bitcast, byte, byte_float),
+        _payload_alias(bitcast, byte_payload, byte_payload),
         _payload_conversion(
             bitcast, half, half_float, i16_to_word_emits(source, result)
         ),
@@ -257,14 +258,15 @@ def narrow_payload_conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, 
     rules.append(_payload_alias(truncate, half, byte))
 
     for element in HALF_FLOAT_TYPES:
-        # Float16 and Int16 are independent. A pair of native half lanes
-        # exposes its low 16 bits in one word without an Int16 instruction.
+        # When only one end is native, a pair of native half lanes
+        # exposes its low 16 bits in one word. This works independently
+        # of Int16, Float16, and BFloat16TypeKHR.
+        other = Scalar(tuple(t for t in half_payload.elements if t != element))
         recipe = IntegerRecipe(32, 1)
         recipe.import_float_bits(source, element, 16, result=result)
-        rules.append(_payload_conversion(bitcast, Scalar(element), half, recipe.emits))
+        rules.append(_payload_conversion(bitcast, Scalar(element), other, recipe.emits))
         recipe = IntegerRecipe(32, 1)
         recipe.export_float_bits(source, element, 16)
-        rules.append(_payload_conversion(bitcast, half, Scalar(element), recipe.emits))
-    rules.append(_payload_alias(bitcast, half_float, half))
-    rules.append(_payload_alias(bitcast, half, half_float))
+        rules.append(_payload_conversion(bitcast, other, Scalar(element), recipe.emits))
+    rules.append(_payload_alias(bitcast, half_payload, half_payload))
     return tuple(rules)

@@ -257,3 +257,18 @@ low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({sig
   %f32 = vpermps.ymm %24, %f32x8
   return %i16, %bf16, %f32
 }
+
+// ====
+
+// All eight word lanes already occupy the same YMM register as the FP8 bytes.
+x86.target<avx2> @target
+
+func.def target(@target) @packed_float8_words(%bytes: vector<32xf8E4M3>) -> (vector<8xi32>) {
+  %words = vector.bitcast %bytes : vector<32xf8E4M3> to vector<8xi32>
+  func.return %words : vector<8xi32>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<32xf8E4M3>) -> (vector<8xi32>)}) @packed_float8_words(%words: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  return %words
+}

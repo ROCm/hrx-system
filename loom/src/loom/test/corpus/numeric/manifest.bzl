@@ -27,6 +27,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "conversion/narrow_integer_float.loom",
         "conversion/narrow_vectors.loom",
         "conversion/narrow_widening.loom",
+        "conversion/payload_bitcasts.loom",
         "conversion/quantization.loom",
         "conversion/scalar_float.loom",
         "float/activations.loom",

@@ -32,6 +32,7 @@ from loom.target.arch.x86.contracts.rule_builders import (
 from loom.target.arch.x86.contracts.rule_builders import vector_carriers
 from loom.target.arch.x86.vector_families import (
     AVX2_CARRIER_VECTOR_BIT_WIDTHS,
+    AVX2_PAYLOAD_ELEMENT_NAMES,
     AVX2_VECTOR_BIT_WIDTHS,
     AVX512_DIRECT_BROADCAST_VECTOR_BIT_WIDTHS,
     AVX512_FP16_VECTOR_BIT_WIDTHS,
@@ -375,61 +376,34 @@ def _exact_lane_vector_rules(
 def _vector_bitcast_alias_rules(
     vector_bit_widths: tuple[int, ...],
 ) -> tuple[ValueAliasRule, ...]:
-    """Aliases bit-compatible vector payloads carried by one register."""
-    rules: list[ValueAliasRule] = []
-    for float_elements, integer_element, element_bit_width in (
-        (("f8E4M3", "f8E5M2"), "i8", 8),
-        (("f16", "bf16"), "i16", 16),
-        (("f32",), "i32", 32),
-        (("f64",), "i64", 64),
-    ):
-        for vector_bit_width in vector_bit_widths:
-            if vector_bit_width < element_bit_width:
-                continue
-            lane_count = vector_bit_width // element_bit_width
-            integer_type = Vector(integer_element, lanes=lane_count)
-            float_type = Vector(float_elements, lanes=lane_count)
-            for source_type, result_type in (
-                (float_type, integer_type),
-                (integer_type, float_type),
-            ):
-                rules.append(
-                    ValueAliasRule(
-                        source_op=vector.vector_bitcast,
-                        source=ValueRef.operand("input"),
-                        result=ValueRef.result("result"),
-                        guards=(
-                            Guard.value_type("input", source_type),
-                            Guard.value_type("result", result_type),
-                        ),
-                    )
-                )
-    for vector_bit_width in vector_bit_widths:
-        for source_element in INTEGER_ELEMENTS:
-            if vector_bit_width < source_element.bit_width:
-                continue
-            source_type = _full_vector_type(source_element, vector_bit_width)
-            for result_element in INTEGER_ELEMENTS:
-                if (
-                    source_element == result_element
-                    or vector_bit_width < result_element.bit_width
-                ):
-                    continue
-                rules.append(
-                    ValueAliasRule(
-                        source_op=vector.vector_bitcast,
-                        source=ValueRef.operand("input"),
-                        result=ValueRef.result("result"),
-                        guards=(
-                            Guard.value_type("input", source_type),
-                            Guard.value_type(
-                                "result",
-                                _full_vector_type(result_element, vector_bit_width),
-                            ),
-                        ),
-                    )
-                )
-    return tuple(rules)
+    """Reinterprets any numeric payload in one native SIMD register."""
+    # Verification establishes equal bit counts. Prove that the input
+    # occupies a native carrier and the result uses numeric SIMD lanes.
+    # Its register width then follows even if the lane count changes.
+    result = Vector(
+        AVX2_PAYLOAD_ELEMENT_NAMES,
+        minimum_lanes=1,
+        maximum_lanes=max(vector_bit_widths) // 8,
+    )
+    return tuple(
+        ValueAliasRule(
+            source_op=vector.vector_bitcast,
+            source=ValueRef.operand("input"),
+            result=ValueRef.result("result"),
+            guards=(
+                Guard.value_type(
+                    "input",
+                    Vector(
+                        family.element_names, lanes=bits // family.element_bit_width
+                    ),
+                ),
+                Guard.value_type("result", result),
+            ),
+        )
+        for bits in vector_bit_widths
+        for family in X86_VECTOR_STORAGE_FAMILIES
+        if bits >= family.element_bit_width
+    )
 
 
 def _splat_rule(
@@ -1342,24 +1316,6 @@ def avx512_fp16_vector_construction_rules(
             descriptor_lookup("x86.avx2.vpbroadcastw.xmm"),
         ),
         *splat_rules,
-        ValueAliasRule(
-            source_op=vector.vector_bitcast,
-            source=ValueRef.operand("input"),
-            result=ValueRef.result("result"),
-            guards=(
-                Guard.value_type("input", low_xmm_type),
-                Guard.value_type("result", low_xmm_bits_type),
-            ),
-        ),
-        ValueAliasRule(
-            source_op=vector.vector_bitcast,
-            source=ValueRef.operand("input"),
-            result=ValueRef.result("result"),
-            guards=(
-                Guard.value_type("input", low_xmm_bits_type),
-                Guard.value_type("result", low_xmm_type),
-            ),
-        ),
     )
 
 

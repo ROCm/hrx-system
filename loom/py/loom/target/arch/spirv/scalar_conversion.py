@@ -272,37 +272,24 @@ def _integer_value_view_conversions() -> tuple[IntegerValueViewConversion, ...]:
 
 
 def _bitcast_conversions() -> tuple[ScalarConversion, ...]:
-    pairs = (
-        ("i16", "f16"),
-        ("i16", "bf16"),
-        ("i32", "f32"),
-        ("i64", "f64"),
+    native = (
+        *SIGNED_INTEGER_SCALAR_ALU_TYPES,
+        *FLOAT_SCALAR_ALU_TYPES,
+        BFLOAT16_SCALAR_TYPE,
     )
-    scalar_types = {
-        scalar.source_type: scalar
-        for scalar in (
-            *SIGNED_INTEGER_SCALAR_ALU_TYPES,
-            *FLOAT_SCALAR_ALU_TYPES,
-            BFLOAT16_SCALAR_TYPE,
+    return tuple(
+        ScalarConversion(
+            source_op_key="bitcast",
+            descriptor_suffix="bitcast",
+            mnemonic="OpBitcast",
+            opcode="LOOM_SPIRV_OP_BITCAST",
+            source_type=source,
+            result_type=result,
         )
-    }
-    rows: list[ScalarConversion] = []
-    for lhs_type, rhs_type in pairs:
-        for source_type, result_type in (
-            (scalar_types[lhs_type], scalar_types[rhs_type]),
-            (scalar_types[rhs_type], scalar_types[lhs_type]),
-        ):
-            rows.append(
-                ScalarConversion(
-                    source_op_key="bitcast",
-                    descriptor_suffix="bitcast",
-                    mnemonic="OpBitcast",
-                    opcode="LOOM_SPIRV_OP_BITCAST",
-                    source_type=source_type,
-                    result_type=result_type,
-                )
-            )
-    return tuple(rows)
+        for source in native
+        for result in native
+        if source != result and _bit_width(source) == _bit_width(result)
+    )
 
 
 SIGNED_INTEGER_WIDTH_CONVERSIONS = _integer_width_conversions()

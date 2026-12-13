@@ -376,3 +376,21 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_
   %dot = vfmadd231sh.xmm %42, %23, %44
   return %ordered, %reassociated, %extrema, %dot
 }
+
+// ====
+
+// The two halfword formats use different scalar registers with native FP16.
+x86.target<avx512> @target {features = [avx512fp16]}
+
+func.def target(@target) @reinterpret_halfwords(%half: f16, %bfloat: bf16) -> (bf16, f16) {
+  %as_bfloat = scalar.bitcast %half : f16 to bf16
+  %as_half = scalar.bitcast %bfloat : bf16 to f16
+  func.return %as_bfloat, %as_half : bf16, f16
+}
+
+// ----
+low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (f16, bf16) -> (bf16, f16)}) @reinterpret_halfwords(%half: reg<x86.xmm>, %bfloat: reg<x86.gpr32>) -> (reg<x86.gpr32>, reg<x86.xmm>) asm {
+  %as_bfloat = vmovd.gpr32.xmm %half
+  %as_half = vmovd.xmm.gpr32 %bfloat
+  return %as_bfloat, %as_half
+}
