@@ -41,7 +41,7 @@ class FabricHostNumaMemoryTest : public FabricVirtualBufferTest {
       iree_thread_affinity_set_group_any(node, &affinity);
       iree_task_topology_t topology;
       IREE_ASSERT_OK(iree_task_topology_initialize_from_thread_affinities(
-          1, &affinity, &topology));
+          1, &affinity, allocator_, &topology));
       iree_task_executor_options_t executor_options;
       iree_task_executor_options_initialize(&executor_options);
       iree_task_executor_t* executor = nullptr;

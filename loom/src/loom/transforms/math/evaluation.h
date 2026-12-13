@@ -35,6 +35,7 @@ typedef enum loom_math_evaluation_unary_op_e {
   LOOM_MATH_EVALUATION_UNARY_SINF = 10,
   LOOM_MATH_EVALUATION_UNARY_COSF = 11,
   LOOM_MATH_EVALUATION_UNARY_ROUNDEVENF = 12,
+  LOOM_MATH_EVALUATION_UNARY_NEGF = 13,
 } loom_math_evaluation_unary_op_t;
 
 typedef enum loom_math_evaluation_binary_op_e {
@@ -44,6 +45,16 @@ typedef enum loom_math_evaluation_binary_op_e {
   LOOM_MATH_EVALUATION_BINARY_DIVF = 3,
   LOOM_MATH_EVALUATION_BINARY_COPYSIGNF = 4,
 } loom_math_evaluation_binary_op_t;
+
+// Changes the lane scalar type and preserves the complete evaluation shape.
+static inline loom_type_t loom_math_evaluation_type_with_element(
+    loom_type_t source_type, loom_scalar_type_t element_type) {
+  loom_type_t result_type = source_type;
+  result_type.header = loom_type_make_header(
+      loom_type_kind(source_type), element_type, loom_type_rank(source_type),
+      loom_type_flags(source_type));
+  return result_type;
+}
 
 typedef struct loom_math_evaluation_value_t {
   // Value represented in the evaluation accumulator domain.
@@ -158,6 +169,19 @@ iree_status_t loom_math_evaluation_build_fma(
 iree_status_t loom_math_evaluation_build_clamp(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
     double lower, double upper, loom_math_evaluation_value_t* out_value);
+
+// Clamps even unordered values into the finite interval before conversion.
+iree_status_t loom_math_evaluation_build_number_clamp(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
+    double lower, double upper, loom_math_evaluation_value_t* out_value);
+
+// Returns significand * 2^exponent, where the floating exponent is a
+// representable i32 integer. Scaling includes gradual underflow.
+iree_status_t loom_math_evaluation_build_integral_scale(
+    loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_value_t significand,
+    loom_math_evaluation_value_t exponent,
+    loom_math_evaluation_value_t* out_value);
 
 // Compares two values with ordered-greater-or-equal semantics.
 iree_status_t loom_math_evaluation_build_ordered_greater_equal(

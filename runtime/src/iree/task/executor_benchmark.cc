@@ -43,7 +43,8 @@ static bool ShouldSkipWorkerCount(benchmark::State& state, int worker_count) {
 
 static iree_task_executor_t* CreateExecutor(iree_host_size_t worker_count) {
   iree_task_topology_t topology;
-  iree_task_topology_initialize_from_group_count(worker_count, &topology);
+  iree_task_topology_initialize_from_group_count(
+      worker_count, iree_allocator_system(), &topology);
   iree_task_executor_options_t options;
   iree_task_executor_options_initialize(&options);
   iree_task_executor_t* executor = NULL;

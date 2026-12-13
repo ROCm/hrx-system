@@ -194,11 +194,15 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32 = 34,
   // Evaluate a small dyadic power whose exponent was proved constant.
   LOOM_TARGET_MATH_RECIPE_FIXED_POWER = 35,
+  // Use a native binary64 operation and round directly to a narrow result.
+  LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND = 36,
+  // Carry extra precision through the logarithm and exponent product.
+  LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER = 37,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_FIXED_POWER + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
@@ -495,6 +499,13 @@ void loom_target_math_policy_query(
     const loom_target_math_policy_t* policy,
     const loom_target_math_query_t* query,
     loom_target_math_policy_decision_t* out_decision);
+
+// Whether this scalar or vector operation can be realized at the given width
+// with these permissions. An unbound target cannot promise a realization.
+bool loom_target_math_policy_supports(
+    const loom_target_math_policy_t* policy,
+    const loom_target_bundle_t* target_bundle, loom_target_math_op_t math_op,
+    loom_type_t value_type, loom_target_math_fastmath_flags_t fastmath_flags);
 
 // Resolves a decision's one-based policy constraint ordinal to its stable key.
 // Returns an empty view for ordinal zero.

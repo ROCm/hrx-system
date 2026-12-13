@@ -7,11 +7,17 @@
 #ifndef LOOM_TRANSFORMS_MATH_LOGARITHM_H_
 #define LOOM_TRANSFORMS_MATH_LOGARITHM_H_
 
-#include "loom/transforms/math/evaluation.h"
+#include "loom/transforms/math/compensated.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Computes log2 of a positive magnitude as two terms. Multiplication by
+// a large exponent can expose rounding invisible in a single-width log.
+iree_status_t loom_math_build_extended_log2(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t magnitude,
+    bool fused, loom_math_expansion_t* out);
 
 // Evaluates the real logarithm family in F32 or F64, preserving exceptional
 // values and cancellation near one (near zero for log1p).

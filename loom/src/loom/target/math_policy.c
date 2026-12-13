@@ -324,6 +324,28 @@ void loom_target_math_policy_query(
   loom_target_math_policy_query_rules(policy, query, out_decision);
 }
 
+bool loom_target_math_policy_supports(
+    const loom_target_math_policy_t* policy,
+    const loom_target_bundle_t* target_bundle, loom_target_math_op_t math_op,
+    loom_type_t value_type, loom_target_math_fastmath_flags_t fastmath_flags) {
+  if (!policy) {
+    return false;
+  }
+  const loom_target_math_query_t query = {
+      .target_bundle = target_bundle,
+      .math_op = math_op,
+      .lane_domain = loom_type_is_vector(value_type)
+                         ? LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR
+                         : LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR,
+      .value_type = value_type,
+      .element_type = loom_type_element_type(value_type),
+      .fastmath_flags = fastmath_flags,
+  };
+  loom_target_math_policy_decision_t decision;
+  loom_target_math_policy_query(policy, &query, &decision);
+  return decision.action != LOOM_TARGET_MATH_POLICY_ACTION_REJECT;
+}
+
 bool loom_target_math_policy_prefers_fma(
     const loom_target_math_policy_t* policy,
     const loom_target_bundle_t* target_bundle, loom_type_t value_type,
@@ -414,6 +436,7 @@ bool loom_target_math_policy_prefers_fma(
   _(LOGISTIC_EXP2_F32, recipe_logistic_exp2_f32, "logistic-exp2-f32")          \
   _(SILU_LOGISTIC_F32, recipe_silu_logistic_f32, "silu-logistic-f32")          \
   _(SOFTPLUS_EXP2_F32, recipe_softplus_exp2_f32, "softplus-exp2-f32")          \
+  _(EXTENDED_POWER, recipe_extended_power, "extended-power")                   \
   _(FIXED_POWER, recipe_fixed_power, "fixed-power")                            \
   _(GRADUAL_EXP2_F32, recipe_gradual_exp2_f32, "gradual-exp2-f32")             \
   _(EXP_EXP2_F32, recipe_exp_exp2_f32, "exp-exp2-f32")                         \
@@ -422,6 +445,7 @@ bool loom_target_math_policy_prefers_fma(
   _(ERF_RATIONAL_F32, recipe_erf_rational_f32, "erf-rational-f32")             \
   _(GELU_ERF_F32, recipe_gelu_erf_f32, "gelu-erf-f32")                         \
   _(WIDEN_F32_ROUND, recipe_widen_f32_round, "widen-f32-round")                \
+  _(WIDEN_F64_ROUND, recipe_widen_f64_round, "widen-f64-round")                \
   _(REMAINDER_U32, recipe_remainder_u32, "remainder-u32")                      \
   _(REMAINDER_U64, recipe_remainder_u64, "remainder-u64")                      \
   _(FP8_QUOTIENT_F32, recipe_fp8_quotient_f32, "fp8-quotient-f32")             \

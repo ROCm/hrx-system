@@ -622,7 +622,8 @@ TEST_P(WebSocketBorrowTest, LaterControlsPassAnAcceptedCpuBorrower) {
   ASSERT_NE(held, nullptr);
 
   iree_task_topology_t topology;
-  iree_task_topology_initialize_from_group_count(GetParam(), &topology);
+  iree_task_topology_initialize_from_group_count(
+      GetParam(), iree_allocator_system(), &topology);
   iree_task_executor_options_t options;
   iree_task_executor_options_initialize(&options);
   iree_task_executor_t* raw_executor = nullptr;

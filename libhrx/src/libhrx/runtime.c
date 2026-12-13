@@ -314,10 +314,10 @@ static iree_status_t hrx_create_task_driver(hrx_runtime_t runtime,
   if (runtime->options.task.cpu_ids) {
     status = iree_task_topology_initialize_from_logical_cpu_set(
         runtime->options.task.worker_count, runtime->options.task.cpu_ids,
-        &topology);
+        allocator, &topology);
   } else {
     iree_task_topology_initialize_from_group_count(
-        runtime->options.task.worker_count, &topology);
+        runtime->options.task.worker_count, allocator, &topology);
   }
   iree_task_executor_options_t options;
   iree_task_executor_options_initialize(&options);

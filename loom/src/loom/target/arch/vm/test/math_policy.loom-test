@@ -367,14 +367,18 @@ low.func.def target<vm.core>(@vm) abi(vm_function) @real_powers(%0: reg<vm.value
   %native = float.math.binary.f32 %single, %single, "pow"
   %double_width = float.math.binary.f64 %wide, %wide, "pow"
   %12 = conversion.float.extend %0, "f16.to.f32" : reg<vm.value : f32>
-  %13 = conversion.float.extend %2, "f16.to.f32" : reg<vm.value : f32>
-  %14 = float.math.binary.f32 %12, %13, "pow"
-  %15 = conversion.float.truncate %14, "f32.to.f16" : reg<vm.value : f16>
-  %16 = conversion.float.extend %1, "f16.to.f32" : reg<vm.value : f32>
-  %17 = conversion.float.extend %3, "f16.to.f32" : reg<vm.value : f32>
-  %18 = float.math.binary.f32 %16, %17, "pow"
-  %19 = conversion.float.truncate %18, "f32.to.f16" : reg<vm.value : f16>
-  return %15, %19, %native, %double_width
+  %13 = conversion.float.width %12, "f32.to.f64" : reg<vm.value : f64>
+  %14 = conversion.float.extend %2, "f16.to.f32" : reg<vm.value : f32>
+  %15 = conversion.float.width %14, "f32.to.f64" : reg<vm.value : f64>
+  %16 = float.math.binary.f64 %13, %15, "pow"
+  %17 = conversion.float.truncate %16, "f64.to.f16" : reg<vm.value : f16>
+  %18 = conversion.float.extend %1, "f16.to.f32" : reg<vm.value : f32>
+  %19 = conversion.float.width %18, "f32.to.f64" : reg<vm.value : f64>
+  %20 = conversion.float.extend %3, "f16.to.f32" : reg<vm.value : f32>
+  %21 = conversion.float.width %20, "f32.to.f64" : reg<vm.value : f64>
+  %22 = float.math.binary.f64 %19, %21, "pow"
+  %23 = conversion.float.truncate %22, "f64.to.f16" : reg<vm.value : f16>
+  return %17, %23, %native, %double_width
 }
 
 // ====

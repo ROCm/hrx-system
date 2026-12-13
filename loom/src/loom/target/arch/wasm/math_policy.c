@@ -9,6 +9,8 @@
 #include <stddef.h>
 
 #define LOOM_WASM_MATH_CONSTRAINTS(_)                                        \
+  _(RECIPE_EXTENDED_POWER, recipe_extended_power,                            \
+    "math.recipe.extended_power")                                            \
   _(RECIPE_RANGE_REDUCED_EXPONENTIAL, recipe_range_reduced_exponential,      \
     "math.recipe.range_reduced_exponential")                                 \
   _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
@@ -91,6 +93,10 @@ static const loom_target_math_evaluation_t kWasmMathEvaluations[] = {
 
 static const loom_target_math_policy_direct_rule_t
     kWasmMathDirectRules[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_POWF] = LOOM_WASM_MATH_DIRECT_RULE(
+            LOOM_SCALAR_TYPE_SET_FLOAT, LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER,
+            LOOM_WASM_MATH_EVALUATION_NONE,
+            LOOM_WASM_MATH_CONSTRAINT_RECIPE_EXTENDED_POWER),
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_WASM_MATH_DIRECT_RULE(
             LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
             LOOM_TARGET_MATH_RECIPE_REMAINDER_U32,

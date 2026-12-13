@@ -116,6 +116,8 @@ void iree_task_topology_group_initialize(uint8_t group_index,
 // and attempt to derive some (hopefully) useful task system topology from it.
 // We can add the more common heuristics over time to the core and leave the
 // edge cases for applications to construct.
+// The host allocator supplies temporary platform query storage. Construction
+// releases that storage before returning. The topology itself is caller-owned.
 typedef struct iree_task_topology_t {
   // Number of populated worker groups.
   iree_host_size_t group_count;
@@ -174,7 +176,8 @@ iree_status_t iree_task_topology_push_group(
 // works out as threads created within a process are usually rotated across
 // preferred processors by default.
 void iree_task_topology_initialize_from_group_count(
-    iree_host_size_t group_count, iree_task_topology_t* out_topology);
+    iree_host_size_t group_count, iree_allocator_t host_allocator,
+    iree_task_topology_t* out_topology);
 
 // Initializes a topology with the given groups each assigned a platform thread
 // affinity. See `iree_thread_affinity_t` for more information about how to
@@ -182,23 +185,24 @@ void iree_task_topology_initialize_from_group_count(
 iree_status_t iree_task_topology_initialize_from_thread_affinities(
     iree_host_size_t group_count,
     const iree_thread_affinity_t* group_affinities,
-    iree_task_topology_t* out_topology);
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology);
 
 // Initializes a topology with one group for each logical CPU specified.
 //
-// The logical CPU IDs are in the platform-defined flattened domain of 0 to
-// the total number of logical processors in the system such as those returned
-// by `lscpu --extended`/lstopo/the bit index in cpu_set_t. The same ID is used
-// on the file-based access in e.g. `/sys/devices/system/cpu/cpu<cpu_id>/`.
+// On Linux a logical CPU ID is its cpu_set_t bit index, as reported by
+// `lscpu --extended` or `/sys/devices/system/cpu/cpu<cpu_id>/`. On Windows
+// the ID is the native processor group number times 64 plus the bit index
+// within that group's active processor mask.
 iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
     iree_host_size_t cpu_count, const uint32_t* cpu_ids,
-    iree_task_topology_t* out_topology);
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology);
 
 // Initializes a topology with one group for each logical CPU specified in a
 // comma-delimited list.
 // See iree_task_topology_initialize_from_logical_cpu_set for more information.
 iree_status_t iree_task_topology_initialize_from_logical_cpu_set_string(
-    iree_string_view_t cpu_id_set, iree_task_topology_t* out_topology);
+    iree_string_view_t cpu_id_set, iree_allocator_t host_allocator,
+    iree_task_topology_t* out_topology);
 
 // Selects what core types in a heterogeneous core cluster are used.
 // This maps to x86 efficiency/performance cores and ARM big.LITTLE cores.
@@ -251,7 +255,7 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
     iree_task_topology_distribution_t distribution,
     iree_host_size_t max_core_count,
     const iree_thread_affinity_set_t* processor_set,
-    iree_task_topology_t* out_topology);
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology);
 
 #ifdef __cplusplus
 }  // extern "C"

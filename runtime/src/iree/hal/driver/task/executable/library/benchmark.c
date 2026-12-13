@@ -135,7 +135,7 @@ iree_hal_executable_library_create_device(
     iree_hal_executable_loader_t* executable_loader,
     iree_allocator_t host_allocator, iree_hal_device_t** out_device) {
   iree_task_topology_t topology;
-  iree_task_topology_initialize_from_group_count(1, &topology);
+  iree_task_topology_initialize_from_group_count(1, host_allocator, &topology);
   iree_task_executor_options_t executor_options;
   iree_task_executor_options_initialize(&executor_options);
   iree_task_executor_t* executor = NULL;

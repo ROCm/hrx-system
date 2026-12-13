@@ -1098,7 +1098,7 @@ class MemoryBackendTest : public ::testing::Test {
     std::vector<iree_thread_affinity_t> affinities(cpu_worker_count_, affinity);
     iree_task_topology_t topology;
     IREE_ASSERT_OK(iree_task_topology_initialize_from_thread_affinities(
-        affinities.size(), affinities.data(), &topology));
+        affinities.size(), affinities.data(), allocator_, &topology));
     iree_task_executor_options_t executor_options;
     iree_task_executor_options_initialize(&executor_options);
     iree_status_t status = iree_task_executor_create(

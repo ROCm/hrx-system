@@ -11,6 +11,8 @@
 #include "loom/target/arch/spirv/features.h"
 
 #define LOOM_SPIRV_MATH_CONSTRAINTS(_)                                       \
+  _(RECIPE_EXTENDED_POWER, recipe_extended_power,                            \
+    "math.recipe.extended_power")                                            \
   _(ACTIVATION_AFN, activation_afn, "math.activation.afn")                   \
   _(ACTIVATION_EXACT_FMA, activation_exact_fma, "math.activation.exact_fma") \
   _(ACTIVATION_F32_EVALUATION, activation_f32_evaluation,                    \
@@ -146,6 +148,12 @@ static const loom_target_math_evaluation_t kSpirvMathEvaluations[] = {
 
 static const loom_target_math_policy_direct_rule_t
     kSpirvMathDirectRules[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_POWF] = LOOM_SPIRV_MATH_DIRECT_RULE(
+            LOOM_SCALAR_TYPE_SET_FLOAT, LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+            LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER,
+            LOOM_SPIRV_MATH_EVALUATION_NONE,
+            LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_EXTENDED_POWER,
+            LOOM_SPIRV_MATH_CONSTRAINT_NONE),
         [LOOM_TARGET_MATH_OP_ADDF] = LOOM_SPIRV_MATH_DIRECT_RULE(
             LOOM_SCALAR_TYPE_SET_F16 | LOOM_SCALAR_TYPE_SET_F32 |
                 LOOM_SCALAR_TYPE_SET_F64,

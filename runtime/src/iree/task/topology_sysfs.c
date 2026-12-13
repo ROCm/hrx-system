@@ -251,7 +251,7 @@ static void iree_sysfs_populate_cache_info(
 //===----------------------------------------------------------------------===//
 
 void iree_task_topology_query_default_caches(
-    iree_task_topology_caches_t* out_caches) {
+    iree_allocator_t host_allocator, iree_task_topology_caches_t* out_caches) {
   memset(out_caches, 0, sizeof(*out_caches));
   // Query cache sizes for the CPU we happen to be running on. Since this is
   // used for unpinned groups we can't know which CPU they'll end up on, but
@@ -502,7 +502,7 @@ static bool iree_sysfs_find_sharing_cache_mask(
 // cpu_set_t, so there is no limit on processor IDs (unlike glibc's
 // CPU_SETSIZE=1024 which overflows on machines with >1024 logical CPUs).
 iree_status_t iree_task_topology_fixup_constructive_sharing_masks(
-    iree_task_topology_t* topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* topology) {
   for (iree_host_size_t i = 0; i < topology->group_count; ++i) {
     iree_task_topology_group_t* group = &topology->groups[i];
 
@@ -519,7 +519,7 @@ iree_status_t iree_task_topology_fixup_constructive_sharing_masks(
 
 iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
     iree_host_size_t cpu_count, const uint32_t* cpu_ids,
-    iree_task_topology_t* out_topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   // Validate input.
   if (cpu_count > IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -530,7 +530,8 @@ iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
   uint32_t processor_count = iree_sysfs_query_processor_count();
   if (processor_count == 0) {
     // Cannot query system topology - fall back to single-group topology.
-    iree_task_topology_initialize_from_group_count(1, out_topology);
+    iree_task_topology_initialize_from_group_count(1, host_allocator,
+                                                   out_topology);
     return iree_ok_status();
   }
   for (iree_host_size_t i = 0; i < cpu_count; ++i) {
@@ -569,8 +570,8 @@ iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
     }
   }
 
-  iree_status_t status =
-      iree_task_topology_fixup_constructive_sharing_masks(out_topology);
+  iree_status_t status = iree_task_topology_fixup_constructive_sharing_masks(
+      host_allocator, out_topology);
   IREE_TRACE_ZONE_END(z0);
   return status;
 }
@@ -778,7 +779,7 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
     iree_task_topology_distribution_t distribution,
     iree_host_size_t max_core_count,
     const iree_thread_affinity_set_t* processor_set,
-    iree_task_topology_t* out_topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   iree_task_topology_initialize(out_topology);
   iree_thread_affinity_set_t captured_set;
   if (!processor_set) {
@@ -796,8 +797,8 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
   if (processor_count == 0) {
     // Without physical topology, keep the single-worker policy while honoring
     // the CPU identity that the application budget still supplies.
-    iree_task_topology_initialize_from_group_count(iree_min(max_core_count, 1),
-                                                   out_topology);
+    iree_task_topology_initialize_from_group_count(
+        iree_min(max_core_count, 1), host_allocator, out_topology);
     if (out_topology->group_count) {
       const uint32_t processor = (uint32_t)first_budget_cpu;
       out_topology->groups[0].processor_index = processor;
@@ -997,8 +998,8 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
     }
   }
 
-  iree_status_t status =
-      iree_task_topology_fixup_constructive_sharing_masks(out_topology);
+  iree_status_t status = iree_task_topology_fixup_constructive_sharing_masks(
+      host_allocator, out_topology);
   if (iree_status_is_ok(status) && max_core_count && !core_count) {
     status = iree_make_status(IREE_STATUS_UNAVAILABLE,
                               "no physical cores satisfy the processor budget "

@@ -42,7 +42,8 @@ class CpuXdnaNativeTest : public ::testing::TestWithParam<CpuHandoffMode> {
       return;
     }
     iree_task_topology_t topology;
-    iree_task_topology_initialize_from_group_count(4, &topology);
+    iree_task_topology_initialize_from_group_count(4, iree_allocator_system(),
+                                                   &topology);
     iree_task_executor_options_t executor_options;
     iree_task_executor_options_initialize(&executor_options);
     iree_status_t status = iree_task_executor_create(

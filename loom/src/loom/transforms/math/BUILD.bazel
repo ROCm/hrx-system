@@ -15,8 +15,10 @@ package(
 loom_cc_library(
     name = "legalize",
     srcs = [
-        "approximate_f32.c",
-        "approximate_f32.h",
+        "compensated.c",
+        "compensated.h",
+        "elementwise_program.c",
+        "elementwise_program.h",
         "evaluation.c",
         "evaluation.h",
         "exponent.c",
@@ -41,8 +43,8 @@ loom_cc_library(
     textual_hdrs = [
         "approximate_f32_cos_turns.inl",
         "approximate_f32_exp2.inl",
-        "approximate_f32_power.inl",
         "approximate_f32_sin_turns.inl",
+        "power_domain.inl",
     ],
     deps = [
         "//loom/src/loom/error:error_defs",

@@ -29,6 +29,8 @@ static const loom_target_math_policy_feature_bits_t
 };
 
 #define LOOM_AMDGPU_MATH_CONSTRAINTS(_)                                      \
+  _(RECIPE_EXTENDED_POWER, recipe_extended_power,                            \
+    "math.recipe.extended_power")                                            \
   _(BASIC_KEEP, basic_keep, "math.basic.keep")                               \
   _(ELEMENT_F32, element_f32, "math.element.f32")                            \
   _(ELEMENT_NATIVE_FLOAT, element_native_float, "math.element.native_float") \
@@ -43,7 +45,6 @@ static const loom_target_math_policy_feature_bits_t
   _(OP_NATIVE_RSQRT_AFN, op_native_rsqrt_afn, "math.op.native_rsqrt_afn")    \
   _(OP_NATIVE_SQRT, op_native_sqrt, "math.op.native_sqrt")                   \
   _(OP_SUPPORTED, op_supported, "math.op.supported")                         \
-  _(POW_EXACT_F32, pow_exact_f32, "math.pow.exact_f32")                      \
   _(RECIPE_COS_TURNS_F32, recipe_cos_turns_f32, "math.recipe.cos_turns_f32") \
   _(RECIPE_ERF_RATIONAL_F32, recipe_erf_rational_f32,                        \
     "math.recipe.erf_rational_f32")                                          \
@@ -200,6 +201,8 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
     UNKNOWN, NONE, NONE, NONE, OP_NATIVE_F64, NONE)                            \
   _(ROUND_REWRITE, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, NONE,       \
     ROUND_AWAY, NONE, AFN, NONE, RECIPE_ROUND_AWAY, NONE)                      \
+  _(EXTENDED_POWER, LOOM_SCALAR_TYPE_SET_FLOAT, ALL, ANY, 0, 0, NONE, NONE,    \
+    EXTENDED_POWER, NONE, NONE, NONE, RECIPE_EXTENDED_POWER, NONE)             \
   _(GRADUAL_EXP2_F32, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, NONE,    \
     GRADUAL_EXP2_F32, AFN, AFN, NONE, RECIPE_GRADUAL_EXP2_F32, NONE)           \
   _(EXPONENTIAL, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, ALL,     \
@@ -306,7 +309,7 @@ static const loom_target_math_policy_rule_t
   _(TANHF, LOOM_SCALAR_TYPE_SET_F32, AFN, TANH_LOGISTIC_F32, NONE, NONE,       \
     RECIPE_TANH_LOGISTIC_F32, TANH_EXACT_F32)                                  \
   _(POWF, LOOM_SCALAR_TYPE_SET_F32, AFN, POW_LOG2_EXP2_F32, NONE, NONE,        \
-    RECIPE_POW_LOG2_EXP2_F32, POW_EXACT_F32)                                   \
+    RECIPE_POW_LOG2_EXP2_F32, NONE)                                            \
   _(CEILF, LOOM_SCALAR_TYPE_SET_F32, NONE, UNKNOWN, NONE, NONE, OP_NATIVE_F32, \
     NONE)                                                                      \
   _(FLOORF, LOOM_SCALAR_TYPE_SET_F32, NONE, UNKNOWN, NONE, NONE,               \
@@ -379,7 +382,7 @@ static const loom_target_math_policy_direct_rule_t
   _(COSTURNSF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)          \
   _(COSPIF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)             \
   _(TANHF, 0, 0, ELEMENT_F32)                                                \
-  _(POWF, 0, 0, ELEMENT_F32)                                                 \
+  _(POWF, LOOM_AMDGPU_MATH_RULE_EXTENDED_POWER, 1, OP_SUPPORTED)             \
   _(CEILF, LOOM_AMDGPU_MATH_RULE_ROUNDING_F64, 1, ELEMENT_F32)               \
   _(FLOORF, LOOM_AMDGPU_MATH_RULE_ROUNDING_F64, 1, ELEMENT_F32)              \
   _(ROUNDF, LOOM_AMDGPU_MATH_RULE_ROUND_REWRITE, 1, ELEMENT_F32)             \
