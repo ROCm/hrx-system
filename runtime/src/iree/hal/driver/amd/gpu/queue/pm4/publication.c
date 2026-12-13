@@ -692,9 +692,11 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
       submission->native_wait_count * 7 + scratch_words + program_words;
   const bool native_signal =
       iree_hal_amd_gpu_pm4_needs_native_signal(submission->signals);
+  const bool release_to_host = sample_length || (command->inline_program &&
+                                                 command->writes_private_data);
   const iree_hal_amd_gpu_pm4_barrier_t after = {
       .release_cache_control =
-          sample_length ? queue->options.barriers.release : 0,
+          release_to_host ? queue->options.barriers.release : 0,
   };
   const uint32_t tail_words =
       iree_hal_amd_gpu_pm4_barrier_tail_word_count(after) +
@@ -859,9 +861,6 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   before.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;
   iree_hal_amd_gpu_pm4_barrier_t after = request->after;
   after.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;
-  if (sample_length) {
-    after.release_cache_control |= queue->options.barriers.release;
-  }
   if (dispatch) {
     if (cooperative) {
       // Exclusive queue admission prevents competition from other queues;
@@ -885,6 +884,12 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   const uint32_t prepare_words =
       iree_hal_amd_gpu_pm4_dispatch_prepare_word_count(
           prepare_packet, argument_storage.count_offset != 0);
+  // The helper-to-kernel dependency can leave hidden counts or dispatch
+  // packet geometry dirty in L2. Write them back before retirement lets the
+  // host overwrite those slots, even when it never reads the old contents.
+  if (sample_length || prepare_words) {
+    after.release_cache_control |= queue->options.barriers.release;
+  }
   const uint32_t launch_words =
       dispatch ? prepare_words +
                      (function->launch.user_data_count

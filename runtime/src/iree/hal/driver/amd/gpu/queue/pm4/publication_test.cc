@@ -24,7 +24,8 @@ class PublicationTest
     : public ::testing::TestWithParam<iree_hal_amd_gpu_gfxip_version_t> {
  protected:
   static constexpr uint32_t kAcquire = 0x58, kBind = 0x76, kDispatch = 0x15,
-                            kJoin = 0x46, kRelease = 0x49;
+                            kIndirect = 0x16, kJoin = 0x46, kRelease = 0x49,
+                            kWrite = 0x37;
   using Operations = std::vector<std::pair<uint32_t, uint64_t>>;
 
   void SetUp() override {
@@ -86,8 +87,10 @@ class PublicationTest
     }
     buffer_bytes_.resize(length);
     IREE_ASSERT_OK(iree_hal_heap_buffer_wrap(
-        {}, IREE_HAL_MEMORY_TYPE_HOST_LOCAL, IREE_HAL_MEMORY_ACCESS_ALL, usage,
-        length, iree_make_byte_span(buffer_bytes_.data(), length), {},
+        {},
+        IREE_HAL_MEMORY_TYPE_HOST_LOCAL | IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE,
+        IREE_HAL_MEMORY_ACCESS_ALL, usage, length,
+        iree_make_byte_span(buffer_bytes_.data(), length), {},
         iree_allocator_system(), &buffer_));
     buffer_->memory = {.contract = contract_, .bindings = &binding_};
   }
@@ -116,7 +119,17 @@ class PublicationTest
         if (((packet[2] >> 24) & 7) == 3) {
           emitted.emplace_back(opcode, packet[1] >> 12);
         }
-      } else if (opcode == kJoin || opcode == kDispatch) {
+      } else if (opcode == kWrite && packet[1] == ((2u << 8) | (1u << 20))) {
+        // Confirmed TC/L2 writes to private data, excluding the retirement
+        // protocol's writes to the queue's separate completion records.
+        ASSERT_GE(length, 5u);
+        const uint64_t address = packet[2] | (uint64_t(packet[3]) << 32);
+        if (address >= arguments_.address &&
+            address - arguments_.address < arguments_.capacity) {
+          emitted.emplace_back(opcode, address);
+        }
+      } else if (opcode == kJoin || opcode == kDispatch ||
+                 opcode == kIndirect) {
         emitted.emplace_back(opcode, 0);
       }
       inspected_ += length;
@@ -164,12 +177,13 @@ class PublicationTest
     const iree_hal_amd_gpu_pm4_dispatch_publication_t publication = {
         .dispatch = &request,
     };
+    std::vector<uint64_t> addresses(request.bindings.count);
     iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
     iree_status_t status = iree_ok_status();
-    ASSERT_EQ(
-        iree_hal_amd_gpu_pm4_publish_dispatch(
-            &queue_, position, 0, &publication, nullptr, &submission, &status),
-        expected);
+    ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_dispatch(
+                  &queue_, position, 0, &publication, addresses.data(),
+                  &submission, &status),
+              expected);
     IREE_ASSERT_OK(status);
   }
 
@@ -428,6 +442,152 @@ TEST_P(PublicationTest, ShaderAtomicAcquiresReusedArgumentsWithEmptyBarriers) {
       EXPECT_EQ(inputs.value, params.operand);
     }
     Retire(i);
+  }
+}
+
+TEST_P(PublicationTest, PrivateIndirectWritesReleaseEvenWithEmptyBarriers) {
+  ASSERT_NO_FATAL_FAILURE(
+      PrepareBuffer(32, IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS));
+  const iree_hal_amd_gpu_metadata_argument_t field = {
+      .size = 4,
+      .kind = IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X,
+  };
+  const iree_hal_amd_gpu_metadata_kernel_t metadata = {
+      .kernarg_segment_size = 4,
+      .kernarg_segment_alignment = 4,
+      .has_argument_metadata = true,
+      .argument_count = 1,
+      .arguments = &field,
+  };
+  iree_hal_amd_gpu_kernarg_layout_t* layout = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_kernarg_layout_allocate(
+      &metadata, iree_allocator_system(), &layout));
+  iree_hal_amd_gpu_pm4_function_t function = {
+      .base = {.metadata = &metadata, .kernarg = layout},
+      .launch = programs_.blit,
+  };
+  iree_hal_amd_gpu_pm4_dispatch_request_t request = {
+      .function = &function,
+      .parameters = iree_hal_make_buffer_ref(buffer_, 0, 12),
+      .flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS,
+  };
+
+  // The count program writes into the host's kernarg allocation.
+  iree_hal_amd_gpu_pm4_dispatch_program_t program = {};
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_pm4_count_program_query(GetParam(), &program));
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
+      GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &program.kernel,
+      0x40000, &programs_.counts));
+  ASSERT_NO_FATAL_FAILURE(Dispatch(0, request));
+  ExpectOperations({{kAcquire, acquire()},
+                    {kBind, arguments_.address + 8},
+                    {kDispatch, 0},
+                    {kJoin, 0},
+                    {kAcquire, queue_.options.barriers.shader},
+                    {kBind, arguments_.address},
+                    {kIndirect, 0},
+                    {kRelease, release()}});
+  Retire(0);
+
+  // With caller-owned native arguments there are no hidden count writes.
+  iree_hal_buffer_ref_t external = iree_hal_make_buffer_ref(buffer_, 16, 4);
+  request.flags |= IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS;
+  request.bindings = {1, &external};
+  ASSERT_NO_FATAL_FAILURE(Dispatch(1, request));
+  ExpectOperations({{kAcquire, acquire()},
+                    {kBind, binding_.device_address + 16},
+                    {kIndirect, 0},
+                    {kRelease, 0}});
+  EXPECT_EQ(arguments_.end, granule());
+  Retire(1);
+
+  // A dispatch pointer independently requires a device-filled grid in the
+  // queue's packet slot, even with the same external native arguments.
+  iree_hal_amd_gpu_pm4_launch_t prepare = {};
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_pm4_dispatch_program_query(GetParam(), &program));
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
+      GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &program.kernel,
+      0x50000, &prepare));
+  const iree_hal_amd_gpu_pm4_dispatch_packet_info_t info = {0x60000, &prepare};
+  function.packet = &info;
+  function.launch.requirements |=
+      IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_DISPATCH_POINTER;
+  function.launch.user_data.dispatch_pointer = 0;
+  function.launch.user_data.kernarg_pointer = UINT8_MAX;
+  alignas(256) std::array<uint8_t, 1024> packet_bytes = {};
+  iree_hal_amd_gpu_byte_storage_t packets = {};
+  packets.memory.contents =
+      iree_make_byte_span(packet_bytes.data(), packet_bytes.size());
+  packets.address = 0x70000;
+  packets.capacity = issued_.size() * granule();
+  queue_.packets = &packets;
+  ASSERT_NO_FATAL_FAILURE(Dispatch(2, request));
+  ExpectOperations({{kAcquire, acquire()},
+                    {kBind, arguments_.address + granule()},
+                    {kDispatch, 0},
+                    {kJoin, 0},
+                    {kAcquire, queue_.options.barriers.shader},
+                    {kBind, packets.address + 2 * granule()},
+                    {kIndirect, 0},
+                    {kRelease, release()}});
+  iree_hal_amd_gpu_pm4_dispatch_packet_t packet;
+  std::memcpy(&packet, packet_bytes.data() + 2 * granule(), sizeof(packet));
+  EXPECT_EQ(packet.kernarg_address, binding_.device_address + 16);
+  Retire(2);
+  iree_hal_amd_gpu_kernarg_layout_free(layout);
+}
+
+TEST_P(PublicationTest, InlineTimestampReleasesItsPrivateDrainWord) {
+  ASSERT_NO_FATAL_FAILURE(
+      PrepareBuffer(8, IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
+  spec_.flags = IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_COMMAND_TIMESTAMPS;
+  spec_.timestamp_valid_bits = 64;
+  spec_.timestamp_frequency_hz = 1000000;
+  for (uint32_t i = 0; i < 2; ++i) {
+    iree_hal_command_buffer_t* recording = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_buffer_create(
+        &family_, &programs_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+        IREE_HAL_COMMAND_CATEGORY_ANY, 0, 65536, 0, &queue_.options.barriers,
+        iree_allocator_system(), &recording));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
+    if (i == 0) {
+      // A barrier-only invocation fits even when the backing cannot hold a
+      // single argument granule.
+      arguments_.capacity = 64;
+      const iree_hal_barrier_t barrier = {
+          .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+          .target_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      };
+      IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &barrier));
+    } else {
+      arguments_.capacity = granule();
+      IREE_ASSERT_OK(iree_hal_command_buffer_timestamp(
+          recording, IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+          IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+          iree_hal_make_buffer_ref(buffer_, 0, 8),
+          IREE_HAL_TIMESTAMP_FLAG_NONE));
+    }
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
+    iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_execute(
+        &queue_.captures, false, {}, {}, recording, {},
+        &queue_.options.barriers, 0, &submission));
+    ASSERT_NE(submission->execute.program->inline_program, nullptr);
+    ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_execute(&queue_, submission, i),
+              IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+    if (i == 0) {
+      ExpectOperations({{kAcquire, acquire()}, {kJoin, 0}, {kRelease, 0}});
+      EXPECT_EQ(arguments_.end, 0u);
+    } else {
+      ExpectOperations({{kAcquire, acquire()},
+                        {kWrite, arguments_.address},
+                        {kRelease, release()}});
+      EXPECT_EQ(arguments_.end, granule());
+    }
+    Retire(i);
+    iree_hal_command_buffer_release(recording);
   }
 }
 
