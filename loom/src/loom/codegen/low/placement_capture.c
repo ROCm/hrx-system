@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/codegen/low/placement.h"
+#include "loom/codegen/low/storage_identity.h"
 
 typedef struct loom_low_placement_capture_writes_t {
   // Write-point range starts by required storage origin, with a sentinel.
@@ -156,8 +157,16 @@ iree_status_t loom_low_placement_captures_build(
     const loom_value_ordinal_t origin =
         loom_low_placement_capture_storage_origin(placement,
                                                   relation->source_ordinal);
-    if (!has_edge_uses || !loom_low_placement_capture_required(
-                              liveness, &writes, aggregate, origin)) {
+    // Edge-only aggregates normally read each part at the branch. A
+    // required join can replace the bits between the concat and that read
+    // without producing a tied write point.
+    const bool rebound =
+        placement->storage.content_flags != NULL &&
+        iree_any_bit_set(placement->storage.content_flags[origin],
+                         LOOM_LOW_STORAGE_REBOUND);
+    if (!has_edge_uses ||
+        (!rebound && !loom_low_placement_capture_required(liveness, &writes,
+                                                          aggregate, origin))) {
       continue;
     }
     if (last_captures == NULL) {

@@ -20,6 +20,7 @@
 #include "loom/codegen/low/descriptors.h"
 #include "loom/codegen/low/placement_capture.h"
 #include "loom/codegen/low/placement_recipe.h"
+#include "loom/codegen/low/storage_identity.h"
 #include "loom/ir/ir.h"
 #include "loom/ir/local_value_domain.h"
 
@@ -326,6 +327,9 @@ typedef struct loom_low_placement_table_t {
     uint32_t write_relation_count;
     // Alias families present in the collected structural storage relations.
     loom_low_placement_storage_flags_t flags;
+    // Required contents by local ordinal when optional transfers coexist
+    // with required edges. Also borrowed by allocation repair.
+    const loom_low_storage_content_flags_t* content_flags;
   } storage;
   // Number of relations constraining concrete location choice.
   iree_host_size_t location_relation_count;

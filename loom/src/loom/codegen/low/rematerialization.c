@@ -132,17 +132,6 @@ static loom_op_t* loom_low_rematerialization_recipe_op(
 
 enum { LOOM_LOW_REMATERIALIZATION_VALUE_COLLECTED = 1u << 6 };
 
-enum loom_low_rematerialization_storage_flag_bits_e {
-  // This physical owner has a required alias or destructive result.
-  LOOM_LOW_REMATERIALIZATION_STORAGE_SHARED = 1u << 0,
-  // A join may rebind this physical register through another incoming edge.
-  LOOM_LOW_REMATERIALIZATION_STORAGE_REBOUND = 1u << 1,
-  // Multiple SSA names observe one version of the register contents.
-  LOOM_LOW_REMATERIALIZATION_CONTENT_SHARED = 1u << 2,
-  // A consuming use of any name ends ownership of this version.
-  LOOM_LOW_REMATERIALIZATION_CONTENT_CONSUMED = 1u << 3,
-};
-
 // Immutable producer facts for one consumer-first repair batch. Rewrites may
 // change uses, but cannot change an unprocessed producer's original inputs.
 // New clones never join this domain; they already have private placement.
@@ -157,10 +146,8 @@ typedef struct loom_low_rematerialization_facts_t {
   iree_host_size_t value_count;
   // Borrowed canonical required storage owners, or NULL for independent values.
   const loom_value_ordinal_t* storage_origins;
-  // Canonical content owners in the original domain, if storage is shared.
-  const loom_value_ordinal_t* content_origins;
-  // Rebinding by physical owner and consuming uses by content owner.
-  uint8_t* storage_flags;
+  // Required content classifications, borrowed from placement when available.
+  const loom_low_storage_content_flags_t* content_flags;
   // Borrowed structural register requirements in the original value domain.
   const loom_low_register_requirement_t* register_requirements;
   // Allocation's retained definition order, or NULL when repairing a schedule
@@ -190,143 +177,31 @@ static loom_value_ordinal_t loom_low_rematerialization_ordinal(
   return loom_module_value_ordinal_scratch_lookup(facts->module, value_id);
 }
 
-// A required block argument with one incoming value preserves its contents.
-// Distinct incoming values can rebind its register without consuming an SSA
-// value. Self edges carry the current contents through unchanged.
-static loom_value_ordinal_t loom_low_rematerialization_forwarded_input(
-    const loom_low_rematerialization_facts_t* facts, const loom_value_t* value,
-    loom_value_ordinal_t ordinal) {
-  const loom_block_t* block = loom_value_def_block(value);
-  if (block->region_index == 0) {
-    return ordinal;
-  }
-  if (block->parent_region != facts->region) {
-    // The retained predecessor index only covers the immediate function CFG.
-    return LOOM_VALUE_ORDINAL_INVALID;
-  }
-  const loom_cfg_graph_t* graph = facts->cfg_graph;
-  const loom_cfg_edge_index_span_t predecessors =
-      loom_cfg_graph_predecessor_edges(graph, block->region_index);
-  loom_value_ordinal_t source = ordinal;
-  bool required = false;
-  bool distinct = false;
-  for (iree_host_size_t i = 0; i < predecessors.count; ++i) {
-    const loom_cfg_edge_info_t* edge =
-        loom_cfg_graph_edge(graph, predecessors.values[i]);
-    const loom_value_ordinal_t input = loom_low_rematerialization_ordinal(
-        facts, loom_direct_branch_args(edge->terminator)
-                   .values[loom_value_def_index(value)]);
-    if (input == ordinal) {
-      continue;
-    }
-    required |=
-        facts->storage_origins[input] == facts->storage_origins[ordinal];
-    distinct |= source != ordinal && source != input;
-    source = input;
-  }
-  // An ordinary block argument starts independent ownership even when its
-  // uses introduce a downstream storage alias.
-  if (!required) {
-    return ordinal;
-  }
-  return distinct ? LOOM_VALUE_ORDINAL_INVALID : source;
-}
-
-// A physical register may hold several versions of its contents. Each
-// destructive result starts a fresh version. Nonwriting aliases observe the
-// same version, including any consuming uses through a sibling. Refine the
-// function model's required storage components once, before cloning any use.
-static iree_status_t loom_low_rematerialization_classify_inputs(
-    loom_low_rematerialization_facts_t* facts, iree_arena_allocator_t* arena) {
-  if (facts->storage_origins == NULL) {
-    return iree_ok_status();
-  }
-
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, facts->value_count, sizeof(*facts->storage_flags),
-      (void**)&facts->storage_flags));
-  memset(facts->storage_flags, 0, facts->value_count);
-  loom_value_ordinal_t* contents = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, facts->value_count, sizeof(*contents), (void**)&contents));
-  for (loom_value_ordinal_t i = 0; i < facts->value_count; ++i) {
-    contents[i] = i;
-    if (facts->storage_origins[i] != i) {
-      facts->storage_flags[facts->storage_origins[i]] |=
-          LOOM_LOW_REMATERIALIZATION_STORAGE_SHARED;
-    }
-  }
-  for (loom_value_ordinal_t i = 0; i < facts->value_count; ++i) {
-    const loom_value_ordinal_t storage = facts->storage_origins[i];
-    if (!iree_any_bit_set(facts->storage_flags[storage],
-                          LOOM_LOW_REMATERIALIZATION_STORAGE_SHARED)) {
-      continue;
-    }
-    const loom_value_t* value =
-        loom_module_value(facts->module, facts->value_ids[i]);
-    loom_value_ordinal_t source;
-    if (loom_value_is_block_arg(value)) {
-      source = loom_low_rematerialization_forwarded_input(facts, value, i);
-      if (source == LOOM_VALUE_ORDINAL_INVALID) {
-        facts->storage_flags[storage] |=
-            LOOM_LOW_REMATERIALIZATION_STORAGE_REBOUND;
-        continue;
-      }
-    } else {
-      const loom_value_id_t input = loom_low_capture_identity_source(value);
-      if (input == LOOM_VALUE_ID_INVALID) {
-        continue;
-      }
-      source = loom_low_rematerialization_ordinal(facts, input);
-    }
-    contents[i] = loom_low_storage_identity_origin(contents, source);
-  }
-
-  for (loom_value_ordinal_t i = 0; i < facts->value_count; ++i) {
-    const loom_value_ordinal_t content =
-        loom_low_storage_identity_origin(contents, i);
-    if (content != i) {
-      facts->storage_flags[content] |=
-          LOOM_LOW_REMATERIALIZATION_CONTENT_SHARED;
-    }
-    if (iree_any_bit_set(facts->value_flags[i],
-                         LOOM_LOW_REMATERIALIZATION_VALUE_CONSUMED)) {
-      facts->storage_flags[content] |=
-          LOOM_LOW_REMATERIALIZATION_CONTENT_CONSUMED;
-    }
-  }
-  facts->content_origins = contents;
-  return iree_ok_status();
-}
-
 // Clones only add reads of external inputs. The original proof for shared
 // contents survives those reads. Owner replacement still checks live uses.
 static bool loom_low_rematerialization_capture_is_stable(
     const loom_low_rematerialization_facts_t* facts,
     loom_value_ordinal_t ordinal, bool replacing_owner) {
   const loom_value_id_t value_id = facts->value_ids[ordinal];
-  if (facts->storage_flags != NULL) {
-    if (iree_any_bit_set(facts->storage_flags[facts->storage_origins[ordinal]],
-                         LOOM_LOW_REMATERIALIZATION_STORAGE_REBOUND)) {
-      return false;
-    }
-    const uint8_t flags = facts->storage_flags[facts->content_origins[ordinal]];
-    if (iree_any_bit_set(flags, LOOM_LOW_REMATERIALIZATION_CONTENT_SHARED)) {
-      if (replacing_owner ||
-          iree_any_bit_set(flags,
-                           LOOM_LOW_REMATERIALIZATION_CONTENT_CONSUMED)) {
-        return false;
-      }
-      // A proof about register bits cannot extend a managed lifetime.
-      const loom_type_t type = loom_module_value_type(facts->module, value_id);
-      const loom_low_reg_class_t* register_class =
-          &facts->target->descriptor_set
-               ->reg_classes[loom_low_register_type_class_id(type)];
-      return !iree_any_bit_set(register_class->flags,
-                               LOOM_LOW_REG_CLASS_FLAG_REFERENCE);
-    }
+  const loom_low_storage_content_flags_t flags =
+      facts->content_flags ? facts->content_flags[ordinal] : 0;
+  if (iree_any_bit_set(flags, LOOM_LOW_STORAGE_REBOUND)) {
+    return false;
   }
-  return loom_low_capture_source_is_stable(facts->module, value_id);
+  if (!iree_any_bit_set(flags, LOOM_LOW_STORAGE_CONTENT_SHARED)) {
+    return loom_low_capture_source_is_stable(facts->module, value_id);
+  }
+  if (replacing_owner ||
+      iree_any_bit_set(flags, LOOM_LOW_STORAGE_CONTENT_CONSUMED)) {
+    return false;
+  }
+  // A proof about register bits cannot extend a managed lifetime.
+  const loom_type_t type = loom_module_value_type(facts->module, value_id);
+  const loom_low_reg_class_t* register_class =
+      &facts->target->descriptor_set
+           ->reg_classes[loom_low_register_type_class_id(type)];
+  return !iree_any_bit_set(register_class->flags,
+                           LOOM_LOW_REG_CLASS_FLAG_REFERENCE);
 }
 
 static iree_status_t loom_low_rematerialization_facts_initialize(
@@ -359,8 +234,11 @@ static iree_status_t loom_low_rematerialization_facts_initialize(
     status = loom_low_rematerialization_facts_build(
         &scope, facts->reconstruct_constants, arena, &facts->value_flags);
   }
-  if (iree_status_is_ok(status)) {
-    status = loom_low_rematerialization_classify_inputs(facts, arena);
+  if (iree_status_is_ok(status) && facts->content_flags == NULL) {
+    status = loom_low_storage_contents_classify(
+        facts->cfg_graph, facts->value_ids,
+        (loom_value_ordinal_t)facts->value_count, facts->storage_origins, arena,
+        &facts->content_flags);
   }
   if (!iree_status_is_ok(status)) {
     loom_low_rematerialization_facts_release(facts);
@@ -1646,6 +1524,7 @@ iree_status_t loom_low_allocation_rematerialize_failure(
       .value_ids = table->liveness.value_ids,
       .value_count = table->liveness.value_count,
       .storage_origins = table->placement.tied_storage_origins_by_value_ordinal,
+      .content_flags = table->placement.storage.content_flags,
       .register_requirements = table->register_requirements,
       .liveness = &table->liveness,
       .cfg_graph = &table->cfg_graph,
@@ -1786,6 +1665,7 @@ static iree_status_t loom_low_allocation_rematerialize_spill_plans_impl(
       .value_ids = liveness->value_ids,
       .value_count = liveness->value_count,
       .storage_origins = table->placement.tied_storage_origins_by_value_ordinal,
+      .content_flags = table->placement.storage.content_flags,
       .register_requirements = table->register_requirements,
       .liveness = liveness,
       .cfg_graph = &table->cfg_graph,

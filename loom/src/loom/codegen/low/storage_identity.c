@@ -6,7 +6,12 @@
 
 #include "loom/codegen/low/storage_identity.h"
 
+#include <string.h>
+
 #include "loom/codegen/low/storage_relation.h"
+#include "loom/ir/module.h"
+#include "loom/ops/low/capture.h"
+#include "loom/ops/op_defs.h"
 
 typedef struct loom_low_storage_identity_builder_t {
   // Function-local value domain defining valid identity ordinals.
@@ -114,5 +119,127 @@ iree_status_t loom_low_storage_identity_build(
     }
   }
   *out_origins = builder.origins;
+  return iree_ok_status();
+}
+
+// A required block argument with one incoming value preserves its contents.
+// Distinct incoming values can rebind the register without a consuming use.
+// Self edges carry the current contents through unchanged.
+static loom_value_ordinal_t loom_low_storage_forwarded_input(
+    const loom_cfg_graph_t* graph, const loom_value_ordinal_t* storage_origins,
+    const loom_value_t* value, loom_value_ordinal_t ordinal) {
+  const loom_block_t* block = loom_value_def_block(value);
+  if (block->region_index == 0) {
+    return ordinal;
+  }
+  if (block->parent_region != graph->region) {
+    // The retained predecessor index only covers the immediate function CFG.
+    return LOOM_VALUE_ORDINAL_INVALID;
+  }
+  const loom_cfg_edge_index_span_t predecessors =
+      loom_cfg_graph_predecessor_edges(graph, block->region_index);
+  loom_value_ordinal_t source = ordinal;
+  bool required = false;
+  bool distinct = false;
+  for (iree_host_size_t i = 0; i < predecessors.count; ++i) {
+    const loom_cfg_edge_info_t* edge =
+        loom_cfg_graph_edge(graph, predecessors.values[i]);
+    const loom_value_slice_t args = loom_direct_branch_args(edge->terminator);
+    const loom_value_ordinal_t input = loom_module_value_ordinal_scratch_lookup(
+        graph->module, args.values[loom_value_def_index(value)]);
+    if (input == ordinal) {
+      continue;
+    }
+    required |= storage_origins[input] == storage_origins[ordinal];
+    distinct |= source != ordinal && source != input;
+    source = input;
+  }
+  // Ordinary payloads establish independent ownership even if a downstream
+  // result must share the block argument's register.
+  if (!required) {
+    return ordinal;
+  }
+  return distinct ? LOOM_VALUE_ORDINAL_INVALID : source;
+}
+
+iree_status_t loom_low_storage_contents_classify(
+    const loom_cfg_graph_t* graph, const loom_value_id_t* value_ids,
+    loom_value_ordinal_t value_count,
+    const loom_value_ordinal_t* storage_origins, iree_arena_allocator_t* arena,
+    const loom_low_storage_content_flags_t** out_flags) {
+  *out_flags = NULL;
+  if (storage_origins == NULL) {
+    return iree_ok_status();
+  }
+  loom_low_storage_content_flags_t* flags = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, value_count, sizeof(*flags), (void**)&flags));
+  memset(flags, 0, value_count * sizeof(*flags));
+
+  const iree_arena_checkpoint_t checkpoint = iree_arena_checkpoint_save(arena);
+  loom_value_ordinal_t* contents = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, value_count, sizeof(*contents), (void**)&contents));
+  memset(contents, 0xFF, value_count * sizeof(*contents));
+  for (loom_value_ordinal_t i = 0; i < value_count; ++i) {
+    const loom_value_ordinal_t storage = storage_origins[i];
+    if (storage != i) {
+      contents[storage] = storage;
+      contents[i] = i;
+    }
+  }
+
+  // Refine each required component. Destructive results start fresh
+  // versions. Nonwriting aliases and unchanged edges observe one version.
+  for (loom_value_ordinal_t i = 0; i < value_count; ++i) {
+    if (contents[i] == LOOM_VALUE_ORDINAL_INVALID) {
+      continue;
+    }
+    const loom_value_t* value = loom_module_value(graph->module, value_ids[i]);
+    loom_value_ordinal_t source;
+    if (loom_value_is_block_arg(value)) {
+      source =
+          loom_low_storage_forwarded_input(graph, storage_origins, value, i);
+      if (source == LOOM_VALUE_ORDINAL_INVALID) {
+        flags[storage_origins[i]] |= LOOM_LOW_STORAGE_REBOUND;
+        continue;
+      }
+    } else {
+      const loom_value_id_t input = loom_low_capture_identity_source(value);
+      if (input == LOOM_VALUE_ID_INVALID) {
+        continue;
+      }
+      source = loom_module_value_ordinal_scratch_lookup(graph->module, input);
+    }
+    contents[i] = loom_low_storage_identity_origin(contents, source);
+  }
+
+  // Accumulate ownership by content version and rebinding by physical owner.
+  // Publish both at every member before releasing the temporary parents.
+  for (loom_value_ordinal_t i = 0; i < value_count; ++i) {
+    if (contents[i] == LOOM_VALUE_ORDINAL_INVALID) {
+      continue;
+    }
+    const loom_value_ordinal_t content =
+        loom_low_storage_identity_origin(contents, i);
+    const loom_value_t* value = loom_module_value(graph->module, value_ids[i]);
+    if (content != i) {
+      flags[content] |= LOOM_LOW_STORAGE_CONTENT_SHARED;
+      if (loom_value_is_block_arg(value)) {
+        flags[content] |= LOOM_LOW_STORAGE_CONTENT_FORWARDED;
+      }
+    }
+    if (loom_value_consuming_use_count(value) != 0) {
+      flags[content] |= LOOM_LOW_STORAGE_CONTENT_CONSUMED;
+    }
+  }
+  for (loom_value_ordinal_t i = 0; i < value_count; ++i) {
+    if (contents[i] != LOOM_VALUE_ORDINAL_INVALID) {
+      flags[i] = flags[contents[i]] |
+                 (flags[storage_origins[i]] & LOOM_LOW_STORAGE_REBOUND);
+    }
+  }
+  iree_arena_checkpoint_restore(&checkpoint);
+  *out_flags = flags;
   return iree_ok_status();
 }
