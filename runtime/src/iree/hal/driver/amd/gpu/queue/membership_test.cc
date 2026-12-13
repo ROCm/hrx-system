@@ -98,11 +98,7 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
     vtable_.destroy = [](iree_hal_queue_t* base) {
       auto* queue = reinterpret_cast<Queue*>(base);
       if (!queue->release || queue->release(queue->release_data, base)) {
-        {
-          std::lock_guard<std::mutex> lock(queue->owner->destroyed_mutex_);
-          ++queue->owner->destroyed_;
-        }
-        queue->owner->destroyed_condition_.notify_all();
+        ++queue->owner->destroyed_;
         delete queue;
       }
     };
@@ -341,31 +337,19 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
     }
   }
 
-  void AwaitDestroyed(uint32_t count) {
-    std::unique_lock<std::mutex> lock(destroyed_mutex_);
-    destroyed_condition_.wait(lock, [&] { return destroyed_.load() >= count; });
-  }
-
-  void AwaitLiveQueueCount(uint32_t count) {
-    bool ready = false;
-    while (!ready) {
-      iree_slim_mutex_lock(&membership_.slots_mutex);
-      ready = family_.live_queue_count == count;
-      iree_slim_mutex_unlock(&membership_.slots_mutex);
-      if (!ready) {
-        std::this_thread::yield();
-      }
-    }
-  }
-
-  void AwaitEmpty() {
-    iree_notification_await(
+  // Called after final release hands each tested queue to membership. The
+  // destructor runs before the worker makes the slot vacant and decrements
+  // draining_count. Only queues deliberately held by the test may remain.
+  void AwaitDestroyed(uint32_t count, int32_t still_draining = 0) {
+    auto retired = [&] {
+      return iree_atomic_load(&membership_.draining_count,
+                              iree_memory_order_acquire) == still_draining;
+    };
+    EXPECT_TRUE(iree_notification_await(
         &membership_.notification,
-        [](void* data) {
-          return iree_hal_amd_gpu_queue_membership_is_empty(
-              static_cast<iree_hal_amd_gpu_queue_membership_t*>(data));
-        },
-        &membership_, iree_infinite_timeout());
+        [](void* data) { return (*static_cast<decltype(retired)*>(data))(); },
+        &retired, iree_infinite_timeout()));
+    EXPECT_EQ(destroyed_.load(), count);
   }
 
   void JoinCompletionWorker() {
@@ -436,10 +420,6 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
   std::atomic<uint32_t> shutdowns_{0};
   // Final host queue destructor count.
   std::atomic<uint32_t> destroyed_{0};
-  // Serializes exact destructor completion observation.
-  std::mutex destroyed_mutex_;
-  // Wakes tests waiting for completion-owned host destruction.
-  std::condition_variable destroyed_condition_;
   // Publishes the dependency callout after its function has been initialized.
   std::atomic<bool> run_callout_{false};
   // Optional acquired source selected for the same controlled callback tail.
@@ -523,7 +503,6 @@ void MembershipTest::CallbackRemovalProgress(bool publication) {
     EXPECT_EQ(destroyed_.load(), 0u);
     resume.release();
     AwaitDestroyed(9);
-    AwaitEmpty();
     EXPECT_TRUE(iree_hal_amd_gpu_queue_membership_is_empty(&membership_));
     return;
   }
@@ -542,12 +521,8 @@ void MembershipTest::CallbackRemovalProgress(bool publication) {
     }
   }
   iree_hal_queue_release(independent);
-  AwaitDestroyed(1);
-  // Host destruction precedes publication of the slot's reusable state. Wait
-  // for both halves of that ownership handoff before asserting coordinate
-  // reuse.
-  AwaitLiveQueueCount(2);
-  EXPECT_EQ(destroyed_.load(), 1u);
+  AwaitDestroyed(1, /*still_draining=*/1);
+  EXPECT_EQ(family_.live_queue_count, 2u);
   iree_hal_queue_t* replacement = nullptr;
   IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &replacement));
@@ -562,12 +537,10 @@ void MembershipTest::CallbackRemovalProgress(bool publication) {
     iree_hal_queue_release(next);
   }
   iree_hal_queue_release(replacement);
-  AwaitDestroyed(8);
-  EXPECT_EQ(destroyed_.load(), 8u);
+  AwaitDestroyed(8, /*still_draining=*/1);
   resume.release();
   releaser.join();
   AwaitDestroyed(9);
-  EXPECT_EQ(destroyed_.load(), 9u);
   EXPECT_TRUE(iree_hal_amd_gpu_queue_membership_is_empty(&membership_));
 }
 
@@ -830,7 +803,6 @@ TEST_P(MembershipTest, CompletionCallbackCanAcquireAndReleaseAnIdleQueue) {
   completed.acquire();
   AwaitDestroyed(2);
   EXPECT_EQ(shutdowns_.load(), 2u);
-  EXPECT_EQ(destroyed_.load(), 2u);
   EXPECT_TRUE(iree_hal_amd_gpu_queue_membership_is_empty(&membership_));
 }
 
@@ -896,12 +868,10 @@ TEST_P(MembershipTest, ReleasedQueueDoesNotBlockCallbackAcquisition) {
   run_callout_.store(true);
   EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
   completed.acquire();
-  AwaitDestroyed(1);
-  EXPECT_EQ(destroyed_.load(), 1u);
+  AwaitDestroyed(1, /*still_draining=*/1);
   reinterpret_cast<Queue*>(pending)->idle = true;
   EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
   AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
 }
 
 TEST_P(MembershipTest, PendingReleasesJoinIndependently) {
@@ -925,12 +895,10 @@ TEST_P(MembershipTest, PendingReleasesJoinIndependently) {
   iree_slim_mutex_unlock(&membership_.mutex);
   reinterpret_cast<Queue*>(second)->idle = true;
   EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
-  AwaitDestroyed(1);
-  EXPECT_EQ(destroyed_.load(), 1u);
+  AwaitDestroyed(1, /*still_draining=*/1);
   reinterpret_cast<Queue*>(first)->idle = true;
   EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
   AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
 }
 
 TEST_P(MembershipTest, FinalReleaseAllocatesNothingAndDefersRetirement) {
@@ -1123,13 +1091,11 @@ TEST_P(MembershipTest, RetainedPublisherDoesNotBlockIndependentMembership) {
     iree_hal_queue_release(acquired);
   }
   AwaitDestroyed(4);
-  EXPECT_EQ(destroyed_.load(), 4u);
   EXPECT_FALSE(queue->idle.load());
 
   resume.release();
   iree_hal_queue_release(first);
   AwaitDestroyed(5);
-  EXPECT_EQ(destroyed_.load(), 5u);
 }
 
 TEST_P(MembershipTest, NativeConstructionAllowsIndependentGrowthAndRelease) {
@@ -1169,13 +1135,11 @@ TEST_P(MembershipTest, NativeConstructionAllowsIndependentGrowthAndRelease) {
   iree_hal_queue_release(third);
   iree_hal_queue_release(fourth);
   AwaitDestroyed(3);
-  EXPECT_EQ(destroyed_.load(), 3u);
   resume.release();
   constructor.join();
   EXPECT_EQ(reinterpret_cast<Queue*>(second)->frontier_count, 8u);
   iree_hal_queue_release(second);
   AwaitDestroyed(4);
-  EXPECT_EQ(destroyed_.load(), 4u);
 }
 
 TEST_P(MembershipTest, SlotAllocationAllowsIndependentConstructionAndReuse) {
@@ -1214,7 +1178,6 @@ TEST_P(MembershipTest, SlotAllocationAllowsIndependentConstructionAndReuse) {
   iree_hal_queue_release(reused);
   iree_hal_queue_release(independent);
   AwaitDestroyed(3);
-  EXPECT_EQ(destroyed_.load(), 3u);
   resume.release();
   constructor.join();
   EXPECT_EQ(reinterpret_cast<Queue*>(pending)->ordinal, 3u);
@@ -1283,7 +1246,6 @@ void MembershipTest::SourceAllocationProgress(bool fail) {
   EXPECT_EQ(reinterpret_cast<Queue*>(reused)->ordinal, 1u);
   iree_hal_queue_release(reused);
   AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
   EXPECT_EQ(allocations.load(), 1u);
   resume.release();
   constructor.join();
@@ -1345,7 +1307,6 @@ TEST_P(MembershipTest, SourceStorageFreeAllowsIndependentMembership) {
   EXPECT_EQ(reinterpret_cast<Queue*>(independent)->ordinal, 1u);
   iree_hal_queue_release(independent);
   AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
   resume.release();
   constructor.join();
   free_ = {};
@@ -1377,7 +1338,6 @@ TEST_P(MembershipTest, FailedSlotAllocationReturnsAdmission) {
   EXPECT_EQ(reinterpret_cast<Queue*>(queue)->ordinal, 1u);
   iree_hal_queue_release(queue);
   AwaitDestroyed(1);
-  AwaitLiveQueueCount(1);
   EXPECT_EQ(family_.live_queue_count, 1u);
 }
 
@@ -1412,7 +1372,6 @@ TEST_P(MembershipTest, PendingConstructionReservesFamilyLimit) {
   allocate_ = {};
   iree_hal_queue_release(pending);
   AwaitDestroyed(1);
-  AwaitLiveQueueCount(1);
   EXPECT_EQ(family_.live_queue_count, 1u);
   IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &pending));
@@ -1444,7 +1403,6 @@ TEST_P(MembershipTest, FamilyLimitReturnsOnlyAfterNativeShutdown) {
   EXPECT_EQ(family_.live_queue_count, 2u);
   resume.release();
   AwaitDestroyed(1);
-  AwaitLiveQueueCount(1);
   shutdown_ = {};
   EXPECT_EQ(family_.live_queue_count, 1u);
   IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
@@ -1628,7 +1586,6 @@ TEST_P(MembershipTest, FrontierGrowthAllowsIndependentReleaseAndReuse) {
   iree_hal_queue_release(existing[0]);
   existing[0] = nullptr;
   AwaitDestroyed(1);
-  EXPECT_EQ(destroyed_.load(), 1u);
   iree_hal_queue_t* reused = nullptr;
   IREE_EXPECT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &reused));
@@ -1644,7 +1601,6 @@ TEST_P(MembershipTest, FrontierGrowthAllowsIndependentReleaseAndReuse) {
   EXPECT_EQ(membership_.frontiers.pending_count, 8u);
   iree_hal_queue_release(reused);
   AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
 
   resume.release();
   constructor.join();
@@ -1655,7 +1611,6 @@ TEST_P(MembershipTest, FrontierGrowthAllowsIndependentReleaseAndReuse) {
   }
   iree_hal_queue_release(growing);
   AwaitDestroyed(5);
-  EXPECT_EQ(destroyed_.load(), 5u);
 }
 
 TEST_P(MembershipTest, ReleaseHandoffWaitsOnlyForOwnFrontierVisitor) {
@@ -1690,15 +1645,12 @@ TEST_P(MembershipTest, ReleaseHandoffWaitsOnlyForOwnFrontierVisitor) {
   EXPECT_EQ(destroyed_.load(), 0u);
   iree_hal_queue_release(existing[0]);
   iree_hal_queue_release(existing[1]);
-  AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
+  AwaitDestroyed(2, /*still_draining=*/1);
   resume.release();
   constructor.join();
   AwaitDestroyed(3);
-  EXPECT_EQ(destroyed_.load(), 3u);
   iree_hal_queue_release(growing);
   AwaitDestroyed(4);
-  EXPECT_EQ(destroyed_.load(), 4u);
 }
 
 TEST_P(MembershipTest, FailedFrontierGrowthReturnsReservedCoordinate) {
@@ -1785,7 +1737,6 @@ TEST_P(MembershipTest, FailedFrontierGrowthWakesDependentAcquisition) {
       &membership_, &family_, &params, &reused));
   iree_hal_queue_release(reused);
   AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
 
   resume.release();
   failing.join();
@@ -1837,19 +1788,16 @@ TEST_P(MembershipTest, PrivateFrontierCatchupAllowsIndependentMembership) {
   iree_hal_queue_release(third);
   iree_hal_queue_release(fourth);
   AwaitDestroyed(3);
-  EXPECT_EQ(destroyed_.load(), 3u);
   iree_hal_queue_t* reused = nullptr;
   IREE_EXPECT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &reused));
   iree_hal_queue_release(reused);
   AwaitDestroyed(4);
-  EXPECT_EQ(destroyed_.load(), 4u);
   catchup_resume.release();
   constructor.join();
   EXPECT_EQ(reinterpret_cast<Queue*>(second)->frontier_count, 8u);
   iree_hal_queue_release(second);
   AwaitDestroyed(5);
-  EXPECT_EQ(destroyed_.load(), 5u);
 }
 
 TEST_P(MembershipTest, TerminalTraversalJoinsFrontierExpansion) {
@@ -1954,7 +1902,6 @@ TEST_P(MembershipTest, NativeShutdownDoesNotReserveOtherCoordinates) {
     iree_hal_queue_release(queue);
   }
   AwaitDestroyed(6);
-  EXPECT_EQ(destroyed_.load(), 6u);
 }
 
 TEST_P(MembershipTest, NativeConstructorFailureReturnsItsCoordinate) {
@@ -2204,13 +2151,11 @@ TEST_P(MembershipTest, ReleaseHandoffWaitsOnlyForOwnLifecycleBorrower) {
   IREE_EXPECT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &independent));
   iree_hal_queue_release(independent);
-  AwaitDestroyed(1);
-  EXPECT_EQ(destroyed_.load(), 1u);
+  AwaitDestroyed(1, /*still_draining=*/1);
   EXPECT_EQ(shutdowns_.load(), 1u);
   resume.release();
   notifier.join();
   AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
 }
 
 TEST_P(MembershipTest, TerminalFailureJoinsMembershipLifecycleBorrower) {
@@ -2289,8 +2234,7 @@ TEST_P(MembershipTest, ScratchTrimAllowsIndependentAcquisitionAndRelease) {
   IREE_EXPECT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &independent));
   iree_hal_queue_release(independent);
-  AwaitDestroyed(1);
-  EXPECT_EQ(destroyed_.load(), 1u);
+  AwaitDestroyed(1, /*still_draining=*/1);
   resume.release();
   trimmer.join();
   busy_.acquire();
@@ -2298,7 +2242,6 @@ TEST_P(MembershipTest, ScratchTrimAllowsIndependentAcquisitionAndRelease) {
   reinterpret_cast<Queue*>(first)->idle = true;
   EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
   AwaitDestroyed(2);
-  EXPECT_EQ(destroyed_.load(), 2u);
 }
 
 TEST_P(MembershipTest, TerminalTraversalJoinsAConcurrentConstructor) {
