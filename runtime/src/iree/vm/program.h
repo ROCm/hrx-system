@@ -27,11 +27,13 @@ typedef struct iree_vm_module_span_t {
   iree_host_size_t count;
 } iree_vm_module_span_t;
 
-// Complete composition input for one immutable program.
+// Complete composition input for one immutable program. At least one module
+// is required. The combined module count may be at most 65536.
 typedef struct iree_vm_program_modules_t {
-  // Module defining the host contract and optional automatic initializer.
+  // Module whose initialize export, if any, runs during process creation.
+  // NULL when the host invokes library exports without a startup entry point.
   iree_vm_module_t* executable;
-  // Library modules available to satisfy imports.
+  // Libraries whose exports can satisfy imports and explicit host calls.
   iree_vm_module_span_t libraries;
 } iree_vm_program_modules_t;
 

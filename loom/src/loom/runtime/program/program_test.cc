@@ -114,6 +114,15 @@ class ProgramTest : public ::testing::Test {
   iree_vm_function_t function_ = {};
 };
 
+TEST(ProgramLinkTest, RequiresAModelModule) {
+  loom_runtime_program_t* program = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_runtime_program_link(nullptr, iree_vm_module_span_empty(),
+                                iree_allocator_system(), &program));
+  EXPECT_EQ(program, nullptr);
+}
+
 TEST_F(ProgramTest, CardRolesNeverFallBackToBareExports) {
   constexpr char card_json[] = R"json({
     "schema_version": 1,

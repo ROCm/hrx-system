@@ -242,7 +242,6 @@ TEST(VMProgramTest, LinksOneSlabAndPrecomputesComposition) {
             "lib.beta");
   EXPECT_EQ(ToStringView(program_a->linked_modules[2].module->descriptor->name),
             "root.app");
-  EXPECT_EQ(program_a->executable_module_ordinal, 2u);
   EXPECT_EQ(program_a->callable_mapping_count, 7u);
   EXPECT_EQ(program_a->callable_abi_count, 3u);
 
@@ -441,7 +440,6 @@ void ExpectReverseOrderedComposition(iree_host_size_t module_count) {
               names[i].data());
     EXPECT_EQ(program->linked_modules[i].process_storage_offset, UINT32_MAX);
   }
-  EXPECT_EQ(program->executable_module_ordinal, module_count - 1);
   EXPECT_EQ(program->process_storage_size, 0u);
   iree_vm_program_release(program);
   EXPECT_EQ(allocator.free_count(), 1u);

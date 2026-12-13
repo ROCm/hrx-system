@@ -13,12 +13,29 @@ func.def @generate_trial(%trial: index, %input: buffer) -> (i32) {
   func.return %value : i32
 }
 
+// The trial calls this generator once, after @generate_trial fills its buffer.
+func.def @initialize(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %view = buffer.view %input[%origin] : buffer -> view<4xi32>
+  %before = view.load %view[0] : view<4xi32> -> i32
+  %after = func.call @increment(%before) : (i32) -> (i32)
+  view.store %after, %view[0] : i32, view<4xi32>
+  func.return
+}
+
 func.def @add_generated(%value: i32, %input: buffer) -> (i32) {
   %origin = index.constant 0 : offset
   %storage = buffer.assume.memory_space<global> %input : buffer
   %view = buffer.view %storage[%origin] : buffer -> view<4xi32>
   %stored = view.load %view[0] : view<4xi32> -> i32
   %result = scalar.addi %value, %stored : i32
+  func.return %result : i32
+}
+
+func.def @expected_sum(%value: i32, %input: buffer) -> (i32) {
+  %twice = scalar.addi %value, %value : i32
+  %c1 = scalar.constant 1 : i32
+  %result = scalar.addi %twice, %c1 : i32
   func.return %result : i32
 }
 
@@ -31,7 +48,8 @@ check.scenario public @batched_vm {
   check.trial[3](%trial: index, %entropy: check.entropy) {
     %storage = check.generate.fill value(0) : tensor<4xi32>
     %input = check.generate<@generate_trial>(%trial, %storage) : (index, tensor<4xi32>) -> (i32)
-    check.compare<@add_generated>(%input, %storage) : (i32, tensor<4xi32>) -> [actual(%actual: i32), expected(%expected: i32)] {
+    check.generate<@initialize>(%storage) : (tensor<4xi32>) -> ()
+    check.compare<@add_generated, @expected_sum>(%input, %storage) : (i32, tensor<4xi32>) -> [actual(%actual: i32), expected(%expected: i32)] {
       check.expect.equal actual(%actual) expected(%expected) : i32
       check.expect.bitwise actual(%storage) expected(%storage) : tensor<4xi32>
     }

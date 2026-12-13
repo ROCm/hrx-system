@@ -146,9 +146,7 @@ struct iree_vm_program_t {
   iree_vm_linked_module_t* linked_modules;
   // Number of linked modules in |linked_modules|.
   uint32_t linked_module_count;
-  // Program ordinal of the caller-selected executable module.
-  uint16_t executable_module_ordinal;
-  // Selected executable initializer contract.
+  // Selected initializer contract, empty when no guest startup is required.
   iree_vm_program_initializer_t initializer;
   // Flat mapping words for module-local callable declarations.
   uint32_t* callable_mappings;

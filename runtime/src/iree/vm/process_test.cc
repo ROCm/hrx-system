@@ -63,6 +63,7 @@ enum class FailurePhase : uint8_t {
 enum class FunctionBehavior : uint8_t {
   kNone = 0,
   kYieldingInitializer = 1,
+  kNoArgumentInitializer = 2,
 };
 
 struct TestModule {
@@ -161,6 +162,10 @@ iree_status_t StartTestFunction(
     iree_vm_execution_outcome_t* out_outcome) {
   TestModule* module = CastTestModule(base_module);
   module->log->Record(module->module_id, EventKind::kStart);
+  if (module->function_behavior == FunctionBehavior::kNoArgumentInitializer) {
+    *out_outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+    return iree_ok_status();
+  }
   const uint32_t value =
       static_cast<uint32_t>(iree_vm_call_value_argument_load(&params->call, 0));
   std::memcpy(params->execution.process_storage, &value, sizeof(value));
@@ -229,9 +234,11 @@ void QueryTestExport(const iree_vm_module_t* module, iree_host_size_t ordinal,
 void QueryTestCallableType(
     const iree_vm_module_t* module, iree_host_size_t ordinal,
     iree_vm_module_callable_type_declaration_t* out_callable_type) {
-  (void)module;
   (void)ordinal;
-  *out_callable_type = kInitializerType;
+  *out_callable_type = CastTestModule(module)->function_behavior ==
+                               FunctionBehavior::kYieldingInitializer
+                           ? kInitializerType
+                           : iree_vm_module_callable_type_declaration_t{};
 }
 
 const iree_vm_module_vtable_t kTestModuleVtable = {
@@ -258,8 +265,7 @@ iree_status_t InitializeTestModule(iree_string_view_t name, uint8_t module_id,
   out_module->log = log;
   out_module->module_id = module_id;
   out_module->function_behavior = function_behavior;
-  const bool has_initializer =
-      function_behavior == FunctionBehavior::kYieldingInitializer;
+  const bool has_initializer = function_behavior != FunctionBehavior::kNone;
   out_module->descriptor = iree_vm_module_descriptor_t{
       name,
       IREE_VM_MODULE_FLAG_LINKABLE,
@@ -270,7 +276,8 @@ iree_status_t InitializeTestModule(iree_string_view_t name, uint8_t module_id,
        0,
        has_initializer ? 1u : 0u,
        0,
-       {has_initializer ? 1u : 0u, 0, 0}},
+       {function_behavior == FunctionBehavior::kYieldingInitializer ? 1u : 0u,
+        0, 0}},
       process_storage_size,
   };
   return iree_vm_module_initialize(&kTestModuleVtable, &out_module->descriptor,
@@ -314,7 +321,7 @@ class VMProcessTest : public ::testing::Test {
       library_modules[library_count++] = &module->base;
     }
     IREE_ASSERT_OK(iree_vm_program_create(
-        {&executable->base,
+        {executable ? &executable->base : nullptr,
          iree_vm_module_span_from_ptr(library_modules.data(), library_count)},
         iree_allocator_system(), &program_));
   }
@@ -415,6 +422,31 @@ TEST_F(VMProcessTest, ReverseDetachesAllModulesAfterSealFailure) {
        MakeEvent(3, EventKind::kAttach), MakeEvent(1, EventKind::kSeal),
        MakeEvent(2, EventKind::kSeal), MakeEvent(3, EventKind::kDetach),
        MakeEvent(2, EventKind::kDetach), MakeEvent(1, EventKind::kDetach)});
+}
+
+TEST_F(VMProcessTest, LibraryInitializeRunsOnlyWhenExplicitlyInvoked) {
+  InitializeModule(&alpha_, IREE_SV("alpha"), 1, 0,
+                   FunctionBehavior::kNoArgumentInitializer);
+  CreateProgram(nullptr, {&alpha_});
+
+  iree_vm_process_t* process = nullptr;
+  IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_,
+                                        iree_vm_variant_span_empty(),
+                                        allocator_.allocator(), &process));
+  ExpectEvents(
+      log_, {MakeEvent(1, EventKind::kAttach), MakeEvent(1, EventKind::kSeal)});
+
+  iree_vm_function_t function = iree_vm_function_null();
+  IREE_ASSERT_OK(iree_vm_process_lookup_function(
+      process, IREE_SV("alpha"), IREE_SV("initialize"), &function));
+  IREE_ASSERT_OK(iree_vm_invoke(invocation_, function,
+                                iree_vm_variant_span_empty(),
+                                iree_vm_variant_span_empty()));
+  iree_vm_process_release(process);
+  ExpectEvents(
+      log_,
+      {MakeEvent(1, EventKind::kAttach), MakeEvent(1, EventKind::kSeal),
+       MakeEvent(1, EventKind::kStart), MakeEvent(1, EventKind::kDetach)});
 }
 
 TEST_F(VMProcessTest, PublishesOnlyAfterYieldingInitializerCompletes) {

@@ -1,5 +1,5 @@
-// Public helpers remain open in source and become dependencies of the selected
-// executable roots. A helper also called directly remains a root in that module.
+// Public helpers may be dependencies and direct invocation roots in one module.
+// An explicit export named "initialize" is still an ordinary check subject.
 func.def public export("increment_export") @increment(%value: i32) -> (i32) {
   %increment = scalar.constant 1 : i32
   %result = scalar.addi %value, %increment : i32
@@ -11,7 +11,7 @@ func.def public @forward(%value: i32) -> (i32) {
   func.return %result : i32
 }
 
-func.def public export("entry_export") @entry(%value: i32) -> (i32) {
+func.def public export("initialize") @entry(%value: i32) -> (i32) {
   %result = func.call @forward(%value) : (i32) -> (i32)
   func.return %result : i32
 }

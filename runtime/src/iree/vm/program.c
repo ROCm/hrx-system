@@ -614,9 +614,9 @@ static iree_status_t iree_vm_program_resolve_imports(
 }
 
 static iree_status_t iree_vm_program_select_initializer(
-    iree_vm_program_t* program) {
+    iree_vm_program_t* program, uint16_t executable_ordinal) {
   const iree_vm_linked_module_t* executable =
-      &program->linked_modules[program->executable_module_ordinal];
+      &program->linked_modules[executable_ordinal];
   const iree_vm_module_descriptor_t* descriptor =
       executable->module->descriptor;
   const iree_string_view_t initialize_name = IREE_SV("initialize");
@@ -656,8 +656,8 @@ static iree_status_t iree_vm_program_select_initializer(
   }
   program->initializer = (iree_vm_program_initializer_t){
       .target_bits = iree_vm_program_pack_target_bits(
-          program->executable_module_ordinal,
-          (uint16_t)initializer_export.function_ordinal, mapping),
+          executable_ordinal, (uint16_t)initializer_export.function_ordinal,
+          mapping),
       .callable_abi = callable_abi,
   };
   return iree_ok_status();
@@ -682,20 +682,24 @@ IREE_API_EXPORT iree_status_t iree_vm_program_create(
                             "out_program is required");
   }
   *out_program = NULL;
-  if (!modules.executable ||
+  const iree_host_size_t executable_count = modules.executable != NULL;
+  const iree_host_size_t max_module_count = (iree_host_size_t)UINT16_MAX + 1;
+  if ((!executable_count && !modules.libraries.count) ||
       (modules.libraries.count != 0 && !modules.libraries.data) ||
-      modules.libraries.count > UINT16_MAX) {
+      modules.libraries.count > max_module_count - executable_count) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "program module composition is invalid");
   }
 
-  const iree_host_size_t module_count = modules.libraries.count + 1;
+  const iree_host_size_t module_count =
+      modules.libraries.count + executable_count;
   iree_host_size_t import_count = 0;
   iree_host_size_t callable_count = 0;
   iree_vm_module_callable_field_counts_t field_counts = {0};
   for (iree_host_size_t i = 0; i < module_count; ++i) {
     iree_vm_module_t* module =
-        i == 0 ? modules.executable : modules.libraries.data[i - 1];
+        i < executable_count ? modules.executable
+                             : modules.libraries.data[i - executable_count];
     if (!module || !iree_any_bit_set(module->descriptor->flags,
                                      IREE_VM_MODULE_FLAG_LINKABLE)) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -806,7 +810,8 @@ IREE_API_EXPORT iree_status_t iree_vm_program_create(
 
   for (iree_host_size_t i = 0; i < module_count; ++i) {
     iree_vm_module_t* module =
-        i == 0 ? modules.executable : modules.libraries.data[i - 1];
+        i < executable_count ? modules.executable
+                             : modules.libraries.data[i - executable_count];
     iree_vm_module_retain(module);
     program->linked_modules[i] = (iree_vm_linked_module_t){
         .module = module,
@@ -819,6 +824,7 @@ IREE_API_EXPORT iree_status_t iree_vm_program_create(
   iree_vm_program_sort_linked_modules(program->linked_modules, module_count);
 
   iree_status_t status = iree_ok_status();
+  uint16_t executable_ordinal = 0;
   for (iree_host_size_t i = 0; i < module_count && iree_status_is_ok(status);
        ++i) {
     iree_vm_module_t* module = program->linked_modules[i].module;
@@ -831,7 +837,7 @@ IREE_API_EXPORT iree_status_t iree_vm_program_create(
                            (int)iree_min(module->descriptor->name.size, 128),
                            module->descriptor->name.data);
     } else if (module == modules.executable) {
-      program->executable_module_ordinal = (uint16_t)i;
+      executable_ordinal = (uint16_t)i;
     }
   }
 
@@ -857,8 +863,8 @@ IREE_API_EXPORT iree_status_t iree_vm_program_create(
                                         field_storage);
     status = iree_vm_program_resolve_imports(program, import_target_bits);
   }
-  if (iree_status_is_ok(status)) {
-    status = iree_vm_program_select_initializer(program);
+  if (iree_status_is_ok(status) && modules.executable) {
+    status = iree_vm_program_select_initializer(program, executable_ordinal);
   }
 
   if (iree_status_is_ok(status)) {

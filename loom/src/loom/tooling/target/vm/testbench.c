@@ -372,9 +372,12 @@ static iree_status_t loom_vm_testbench_prepare(
         iree_vm_string_module_create(testbench->host_allocator, &string_module);
   }
   if (iree_status_is_ok(status)) {
+    // The check recipe owns every call, including exports named initialize.
+    iree_vm_module_t* libraries[] = {module, string_module};
     status = iree_vm_program_create(
-        (iree_vm_program_modules_t){.executable = module,
-                                    .libraries = {&string_module, 1}},
+        (iree_vm_program_modules_t){
+            .executable = NULL,
+            .libraries = iree_vm_module_span_from_array(libraries)},
         testbench->host_allocator, &program);
   }
   iree_vm_module_release(string_module);

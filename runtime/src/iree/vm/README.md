@@ -54,11 +54,15 @@ optional reflection metadata. Its implementation may own bytecode, native
 tables, or another representation without exposing that representation through
 the generic API.
 
-An `iree_vm_program_t` links one executable module with zero or more library
-modules. Program creation retains and name-sorts the modules, canonicalizes
-callable types, resolves imports, assigns opaque process-state slices, and
-selects the executable module's optional `initialize` export. Library modules
-have no implicit initialization.
+An `iree_vm_program_t` links one or more modules. Program creation retains and
+name-sorts the modules, canonicalizes callable types, resolves imports, and
+assigns opaque process-state slices. The host may designate one module as the
+executable. Only that module's `initialize` export runs automatically.
+
+A host that drives all calls itself supplies the modules in `libraries` and
+leaves `executable` null. Process creation takes no arguments in this case.
+Every library export, including one named `initialize`, can be called by its
+module and export name with its declared arguments and results.
 
 `iree_vm_import_t`, `iree_vm_export_t`, and `iree_vm_callable_type_t` are
 borrowed identities for static declarations in one module. An
@@ -68,7 +72,7 @@ to host invocation APIs. None of these small identity values owns its module,
 program, or process.
 
 An `iree_vm_process_t` is one mutable instance of a program. Process creation
-attaches every module's opaque state, runs the executable initializer, seals the
+attaches every module's opaque state, runs any selected initializer, seals the
 state for publication, and only then returns the process. A process contains no
 execution lock. The host serializes use of one process and creates independent
 processes when it wants concurrent execution.

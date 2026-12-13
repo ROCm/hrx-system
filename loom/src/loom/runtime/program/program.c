@@ -312,8 +312,12 @@ iree_status_t loom_runtime_program_link(iree_vm_module_t* module,
                                         iree_vm_module_span_t libraries,
                                         iree_allocator_t host_allocator,
                                         loom_runtime_program_t** out_program) {
-  IREE_TRACE_ZONE_BEGIN(z0);
   *out_program = NULL;
+  if (!module) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "model module is required");
+  }
+  IREE_TRACE_ZONE_BEGIN(z0);
   loom_runtime_program_t* program = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_allocator_malloc(host_allocator, sizeof(*program),
