@@ -334,8 +334,50 @@ iree_hal_amd_gpu_pm4_publish_commit(
                                                terminal);
 }
 
-// Non-owning reservation within one current generation. Only publication
-// commits its end; completed prefixes allow an empty ring to rebase to zero.
+// A shader can cache neighboring bytes before the host authors them. A later
+// ACQUIRE_MEM does not join that reader. Reserve whole granules through
+// retirement, even for a short record. Charging the tail to this publication
+// lets its retirement return the entire last granule for reuse after wrap.
+// The ABI bytes alone are written. No cursor advances until publication.
+static iree_hal_amd_gpu_pm4_publication_result_t
+iree_hal_amd_gpu_pm4_reserve_arguments(iree_hal_amd_gpu_pm4_queue_t* queue,
+                                       uint64_t length, uint64_t alignment,
+                                       uint64_t* out_offset,
+                                       uint64_t* out_end) {
+  const iree_hal_amd_gpu_byte_storage_t* storage = queue->producer.arguments;
+  *out_offset = 0;
+  *out_end = storage->end;
+  if (!length) {
+    return IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED;
+  }
+  const uint64_t granule = queue->options.barriers.shader_input_granule;
+  alignment = iree_max(alignment, granule);
+  length = iree_align_uint64(length, granule);
+  if (length > storage->capacity || alignment > storage->capacity) {
+    return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_ARGUMENTS;
+  }
+  uint64_t relative =
+      iree_align_uint64(storage->end - storage->begin, alignment);
+  uint64_t offset = relative & (storage->capacity - 1);
+  if (length > storage->capacity - offset) {
+    relative += storage->capacity - offset;
+    offset = 0;
+  }
+  const uint64_t start = storage->begin + relative;
+  const uint64_t completed = (uint64_t)iree_atomic_load(
+      &queue->completed.arguments, iree_memory_order_acquire);
+  const uint64_t reusable =
+      completed >= storage->end ? start : iree_max(completed, storage->begin);
+  if (start - reusable + length > storage->capacity) {
+    return IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY;
+  }
+  *out_offset = offset;
+  *out_end = start + length;
+  return IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED;
+}
+
+// Transfers pack as many operations as fit in one contiguous span. Only
+// publication commits its end. An empty ring can offer its entire capacity.
 typedef struct iree_hal_amd_gpu_pm4_transfer_span_t {
   // Monotonic first reserved byte, after alignment and any wrap.
   uint64_t start;
@@ -347,29 +389,28 @@ typedef struct iree_hal_amd_gpu_pm4_transfer_span_t {
 
 static iree_hal_amd_gpu_pm4_transfer_span_t
 iree_hal_amd_gpu_pm4_transfer_reserve(iree_hal_amd_gpu_byte_storage_t* storage,
-                                      uint64_t completed, uint64_t alignment,
-                                      uint64_t minimum) {
+                                      uint64_t completed, uint64_t granule) {
   if (completed >= storage->end) {
     storage->begin = storage->end;
     return (iree_hal_amd_gpu_pm4_transfer_span_t){
         .start = storage->end, .available = storage->capacity};
   }
-  uint64_t relative =
-      iree_align_uint64(storage->end - storage->begin, alignment);
-  uint64_t offset = relative & (storage->capacity - 1);
-  if (minimum > storage->capacity - offset) {
-    relative += storage->capacity - offset;
-    offset = 0;
-  }
+  // The granule divides the generation's power-of-two capacity. Alignment
+  // handles physical wrap, including a partial tail left by a DMA payload.
+  const uint64_t relative = iree_align_uint64(storage->end - storage->begin,
+                                              iree_max(granule, UINT64_C(8)));
+  const uint64_t offset = relative & (storage->capacity - 1);
   const uint64_t start = storage->begin + relative;
   const uint64_t used = start - iree_max(completed, storage->begin);
+  const uint64_t available =
+      used >= storage->capacity
+          ? 0
+          : iree_min(storage->capacity - used, storage->capacity - offset);
   return (iree_hal_amd_gpu_pm4_transfer_span_t){
       .start = start,
       .offset = offset,
-      .available =
-          used >= storage->capacity
-              ? 0
-              : iree_min(storage->capacity - used, storage->capacity - offset),
+      // A retired DMA prefix can still share its last line with live bytes.
+      .available = available & ~(granule - 1),
   };
 }
 
@@ -411,12 +452,11 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
       operation->type != IREE_HAL_TRANSFER_OPERATION_TYPE_FILL;
   // Shader downloads avoid CP-DMA's fixed drain cost. Arguments use the
   // existing ABI ring, leaving all transfer capacity for payload. Tiny argument
-  // rings retain DMA rather than growing for a blit.
+  // rings that cannot isolate an 80-byte blit record retain DMA.
+  const uint64_t granule = queue->options.barriers.shader_input_granule;
   const bool program =
-      transfer->program_accessible &&
-      arguments->capacity >= sizeof(iree_hal_amd_gpu_blit_arguments_t) &&
-      (operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_COPY || download ||
-       operation->rectangular);
+      transfer->program_accessible && arguments->capacity >= granule &&
+      iree_hal_amd_gpu_transfer_operation_can_use_program(operation);
   if (transfer->staging_capacity &&
       (!staging || staging->capacity < transfer->staging_capacity)) {
     return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_TRANSFERS;
@@ -427,18 +467,24 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
         arguments,
         (uint64_t)iree_atomic_load(&queue->completed.arguments,
                                    iree_memory_order_acquire),
-        32, sizeof(iree_hal_amd_gpu_blit_arguments_t));
-    if (argument_span.available < sizeof(iree_hal_amd_gpu_blit_arguments_t)) {
+        granule);
+    if (argument_span.available < granule) {
       return IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY;
     }
   }
   iree_hal_amd_gpu_pm4_transfer_span_t staging_span = {0};
+  uint64_t staging_granule = 1;
   if (staging && (!program || staged)) {
+    // Shaders can still be fetching upload bytes or writing a download while
+    // the host fills the next span. Isolate both directions. A smaller
+    // dedicated allocation belongs to one shader publication in its entirety.
+    // CP DMA drains between publications and can keep byte-sized credits.
+    staging_granule = program ? iree_min(granule, staging->capacity) : 1;
     staging_span = iree_hal_amd_gpu_pm4_transfer_reserve(
         staging,
         (uint64_t)iree_atomic_load(&queue->completed.transfers,
                                    iree_memory_order_acquire),
-        8, 1);
+        staging_granule);
   }
   // Admission reserves launch capacity beyond native waits. Keep 96 words for
   // signals, retirement, notification, and alignment, leaving room for DMA
@@ -541,10 +587,14 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
     slot->rollback_transfer_bytes = staging ? staging->end : 0;
   }
   if (argument_length) {
-    arguments->end = argument_span.start + argument_length;
+    // Both argument frontiers advance in whole granules. All the records in
+    // this span are authored before publication and retire together.
+    arguments->end =
+        argument_span.start + iree_align_uint64(argument_length, granule);
   }
   if (chunk.staging_length) {
-    staging->end = staging_span.start + chunk.staging_length;
+    staging->end = staging_span.start +
+                   iree_align_uint64(chunk.staging_length, staging_granule);
   }
   slot->consumed_transfers = staging ? staging->end : 0;
   queue->producer.ring.reserved_words = candidate.reserved_words;
@@ -583,27 +633,14 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
   const uint64_t sample_length = profile ? (uint64_t)profile->completion.count *
                                                profile->completion.sample_stride
                                          : 0;
-  const uint32_t argument_length = command->argument_length;
-  const uint32_t alignment = command->argument_alignment;
   iree_hal_amd_gpu_byte_storage_t* arguments = queue->producer.arguments;
-  if (iree_max(argument_length, alignment) > arguments->capacity) {
-    return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_ARGUMENTS;
-  }
-  uint64_t relative =
-      iree_align_uint64(arguments->end - arguments->begin, alignment);
-  uint64_t offset = relative & (arguments->capacity - 1);
-  if (argument_length > arguments->capacity - offset) {
-    relative += arguments->capacity - offset;
-    offset = 0;
-  }
-  const uint64_t start = arguments->begin + relative;
-  const uint64_t completed = (uint64_t)iree_atomic_load(
-      &queue->completed.arguments, iree_memory_order_acquire);
-  const uint64_t reusable = completed >= arguments->end
-                                ? start
-                                : iree_max(completed, arguments->begin);
-  if (start - reusable + argument_length > arguments->capacity) {
-    return IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY;
+  uint64_t offset, argument_end;
+  const iree_hal_amd_gpu_pm4_publication_result_t argument_result =
+      iree_hal_amd_gpu_pm4_reserve_arguments(queue, command->argument_length,
+                                             command->argument_alignment,
+                                             &offset, &argument_end);
+  if (argument_result != IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED) {
+    return argument_result;
   }
   uint64_t sample_offset = 0, sample_end = 0;
   if (sample_length) {
@@ -660,9 +697,11 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
       submission->native_wait_count * 7 + scratch_words + program_words;
   const bool native_signal =
       iree_hal_amd_gpu_pm4_needs_native_signal(submission->signals);
+  const bool release_to_host = sample_length || (command->inline_program &&
+                                                 command->writes_private_data);
   const iree_hal_amd_gpu_pm4_barrier_t after = {
       .release_cache_control =
-          sample_length ? queue->options.barriers.release : 0,
+          release_to_host ? queue->options.barriers.release : 0,
   };
   const uint32_t tail_words =
       iree_hal_amd_gpu_pm4_barrier_tail_word_count(after) +
@@ -725,7 +764,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
     iree_hal_amd_gpu_pm4_abandon(queue, submission, status);
     return IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED;
   }
-  arguments->end = start + argument_length;
+  arguments->end = argument_end;
   queue->issued[position & queue->retirement.capacity_mask].consumed_values =
       values_end;
   if (values_end) {
@@ -809,35 +848,17 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
                  : IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY;
     }
   }
-  const uint64_t argument_length = argument_storage.length;
   iree_hal_amd_gpu_byte_storage_t* arguments = queue->producer.arguments;
-  uint64_t argument_offset = 0;
-  uint64_t argument_end = arguments->end;
-  uint64_t argument_address = 0;
-  if (argument_length) {
-    const uint64_t alignment = argument_storage.alignment;
-    if (argument_length > arguments->capacity ||
-        alignment > arguments->capacity) {
-      return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_ARGUMENTS;
-    }
-    uint64_t relative =
-        iree_align_uint64(arguments->end - arguments->begin, alignment);
-    argument_offset = relative & (arguments->capacity - 1);
-    if (argument_offset + argument_length > arguments->capacity) {
-      relative += arguments->capacity - argument_offset;
-      argument_offset = 0;
-    }
-    argument_end = arguments->begin + relative + argument_length;
-    const uint64_t completed = (uint64_t)iree_atomic_load(
-        &queue->completed.arguments, iree_memory_order_acquire);
-    const uint64_t reusable = completed >= arguments->end
-                                  ? arguments->begin + relative
-                                  : iree_max(completed, arguments->begin);
-    if (argument_end - reusable > arguments->capacity) {
-      return IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY;
-    }
-    argument_address = arguments->address + argument_offset;
+  uint64_t argument_offset, argument_end;
+  const iree_hal_amd_gpu_pm4_publication_result_t argument_result =
+      iree_hal_amd_gpu_pm4_reserve_arguments(queue, argument_storage.length,
+                                             argument_storage.alignment,
+                                             &argument_offset, &argument_end);
+  if (argument_result != IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED) {
+    return argument_result;
   }
+  uint64_t argument_address =
+      argument_storage.length ? arguments->address + argument_offset : 0;
   iree_hal_amd_gpu_pm4_barrier_t before = request->before;
   // Transfer chunks and resident-program exits join their own CP DMA. Direct
   // dispatch setup also joins its copies before launching, so neither boundary
@@ -845,9 +866,6 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   before.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;
   iree_hal_amd_gpu_pm4_barrier_t after = request->after;
   after.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;
-  if (sample_length) {
-    after.release_cache_control |= queue->options.barriers.release;
-  }
   if (dispatch) {
     if (cooperative) {
       // Exclusive queue admission prevents competition from other queues;
@@ -871,6 +889,12 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   const uint32_t prepare_words =
       iree_hal_amd_gpu_pm4_dispatch_prepare_word_count(
           prepare_packet, argument_storage.count_offset != 0);
+  // The helper-to-kernel dependency can leave hidden counts or dispatch
+  // packet geometry dirty in L2. Write them back before retirement lets the
+  // host overwrite those slots, even when it never reads the old contents.
+  if (sample_length || prepare_words) {
+    after.release_cache_control |= queue->options.barriers.release;
+  }
   const uint32_t launch_words =
       dispatch ? prepare_words +
                      (function->launch.user_data_count
@@ -1015,7 +1039,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   if (dispatch && function->packet) {
     const uint64_t packet_offset =
         (position & queue->retirement.capacity_mask) *
-        sizeof(iree_hal_amd_gpu_pm4_dispatch_packet_t);
+        queue->options.barriers.shader_input_granule;
     packet_address = queue->packets->address + packet_offset;
     iree_hal_amd_gpu_pm4_dispatch_packet_t* packet =
         (void*)(queue->packets->memory.contents.data + packet_offset);
@@ -1129,27 +1153,13 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_control(
   iree_hal_amd_gpu_byte_storage_t* arguments = queue->producer.arguments;
   uint64_t argument_offset = 0, argument_end = arguments->end;
   if (program) {
-    const uint64_t length =
-        sizeof(iree_hal_amd_gpu_control_program_arguments_t);
-    if (length > arguments->capacity) {
-      return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_ARGUMENTS;
+    const iree_hal_amd_gpu_pm4_publication_result_t argument_result =
+        iree_hal_amd_gpu_pm4_reserve_arguments(
+            queue, sizeof(iree_hal_amd_gpu_control_program_arguments_t), 8,
+            &argument_offset, &argument_end);
+    if (argument_result != IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED) {
+      return argument_result;
     }
-    uint64_t relative = iree_align_uint64(arguments->end - arguments->begin, 8);
-    argument_offset = relative & (arguments->capacity - 1);
-    if (length > arguments->capacity - argument_offset) {
-      relative += arguments->capacity - argument_offset;
-      argument_offset = 0;
-    }
-    const uint64_t start = arguments->begin + relative;
-    const uint64_t completed = (uint64_t)iree_atomic_load(
-        &queue->completed.arguments, iree_memory_order_acquire);
-    const uint64_t reusable = completed >= arguments->end
-                                  ? start
-                                  : iree_max(completed, arguments->begin);
-    if (start - reusable + length > arguments->capacity) {
-      return IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY;
-    }
-    argument_end = start + length;
   }
   iree_hal_amd_gpu_pm4_barrier_t before = submission->before;
   iree_hal_amd_gpu_pm4_barrier_t after = submission->after;
@@ -1160,7 +1170,10 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_control(
           : 0,
       &before, &after);
   if (program) {
-    before.acquire_cache_control |= queue->options.barriers.shader;
+    // The host writes the shader's target address and operand into a reusable
+    // slot. Acquire those bytes from system memory even for a relaxed atomic
+    // with no caller-supplied payload barriers.
+    before.acquire_cache_control |= queue->options.barriers.acquire;
   }
   // Every earlier publication joins its own DMA before leaving the CP.
   before.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;

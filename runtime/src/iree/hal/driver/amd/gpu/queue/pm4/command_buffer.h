@@ -59,9 +59,12 @@ typedef struct iree_hal_amd_gpu_pm4_command_program_t {
   uint16_t argument_alignment;
   // Bounded confirmed-write extent, or zero for the shader fixup path.
   uint16_t fixup_word_count;
-  // Recording excludes changing native inputs and invocation-private writes;
-  // sealing also requires external addresses that remain valid after first use.
+  // Fixed address repairs can be skipped after first use without racing a
+  // prior invocation's readers.
   bool invariant_fixups;
+  // The GPU writes invocation data. Inline invocations return that storage
+  // to the host, while resident instances keep it on the device timeline.
+  bool writes_private_data;
   // Number of public dispatch IDs consumed by one complete execution.
   uint32_t dispatch_count;
   // Maximum admitted private bytes per hardware wave across all dispatches.

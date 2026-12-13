@@ -1224,6 +1224,88 @@ TEST_F(GpuNativeTest, NonfinalReleaseFromFailedDependencyCallback) {
   EXPECT_EQ(allocator_.live_count.load(), 0u);
 }
 
+// A shader atomic must fetch the new target and operand even when its previous
+// invocation has finished. Alternate between two live cells with increasing
+// operands so stale arguments change the sums without faulting the queue.
+TEST_F(GpuNativeTest, RelaxedAtomicAcquiresReusedShaderArguments) {
+  using iree::hal::cts::Ref;
+  // The first ADD grows the ring to one granule. Each later ADD reuses it.
+  options_.queue.argument_capacity = 8;
+  Create();
+  if (HasFatalFailure() || IsSkipped()) {
+    return;
+  }
+  auto* queue = queues_[0];
+  const auto* family = iree_hal_queue_family(queue);
+  constexpr auto kAdd = IREE_HAL_ATOMIC_OPERATION_FLAG_RMW_ADD;
+  const iree_hal_pool_family_access_t access = {
+      .family = family,
+      .usage = IREE_HAL_BUFFER_USAGE_STORAGE,
+      .atomics = {.queue = {.system_scope_32 = kAdd}},
+  };
+  const iree_hal_pool_scope_t scope = {
+      .family_count = 1,
+      .families = &access,
+      .host = {IREE_HAL_MEMORY_ACCESS_READ | IREE_HAL_MEMORY_ACCESS_WRITE,
+               IREE_HAL_MAPPING_MODE_SCOPED},
+  };
+  const iree_hal_slab_pool_options_t options = {};
+  Ref<iree_hal_pool_t> pool;
+  iree_status_t status = iree_hal_slab_pool_create(
+      group_, scope, &options, iree_allocator_system(), pool.out());
+  if (iree_status_is_unavailable(status)) {
+    iree_status_ignore(status);
+    GTEST_SKIP() << "No host-mappable pool supports system-scope ADD";
+  }
+  IREE_ASSERT_OK(status);
+  iree_hal_memory_scope_t queue_scope;
+  IREE_ASSERT_OK(iree_hal_device_group_resolve_memory_scope(
+      group_, {IREE_HAL_MEMORY_SITE_QUEUE, family}, &queue_scope));
+  const auto native =
+      iree_hal_pool_query_zero_compute_atomic_operations(pool, queue_scope);
+  if (native.system_scope_32 & kAdd) {
+    GTEST_SKIP() << "This pool uses command processor ADD";
+  }
+  uint32_t cells[2] = {};
+  Ref<iree_hal_buffer_t> target;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool, iree_hal_make_pool_reservation_request(sizeof(cells), 4),
+      iree_infinite_timeout(), target.out()));
+  IREE_ASSERT_OK(iree_hal_buffer_map_write(target, 0, cells, sizeof(cells)));
+  Ref<iree_hal_semaphore_t> done;
+  CreateSemaphore(done.out());
+  auto* timeline = done.get();
+  const iree_hal_barrier_list_t empty = {};
+  // Prime the slot with a full entry acquire, and give the final host read
+  // its default exit barrier. All intermediate commands have empty barriers.
+  constexpr uint32_t kCount = 32;
+  uint32_t expected[2] = {};
+  for (uint32_t i = 0; i < kCount; ++i) {
+    const uint32_t operand = i + 1;
+    const size_t index = i % IREE_ARRAYSIZE(cells);
+    const iree_hal_atomic_rmw_params_t add = {
+        .operand = operand,
+        .flags = IREE_HAL_ATOMIC_FLAG_SYSTEM_SCOPE,
+        .width = IREE_HAL_ATOMIC_WIDTH_32,
+        .operation = IREE_HAL_ATOMIC_RMW_OPERATION_ADD,
+    };
+    const iree_hal_queue_barriers_t barriers = {
+        .before = i == 0 ? nullptr : &empty,
+        .after = i + 1 == kCount ? nullptr : &empty,
+    };
+    uint64_t value = i + 1;
+    IREE_ASSERT_OK(iree_hal_queue_atomic_rmw(queue, {}, {1, &timeline, &value},
+                                             target, index * sizeof(cells[0]),
+                                             add, &barriers));
+    IREE_ASSERT_OK(iree_hal_semaphore_wait(done, value, iree_infinite_timeout(),
+                                           IREE_ASYNC_WAIT_FLAG_NONE));
+    expected[index] += operand;
+  }
+  IREE_ASSERT_OK(iree_hal_buffer_map_read(target, 0, cells, sizeof(cells)));
+  EXPECT_EQ(cells[0], expected[0]);
+  EXPECT_EQ(cells[1], expected[1]);
+}
+
 class GpuNativeAtomicTest : public GpuNativeTest,
                             public ::testing::WithParamInterface<
                                 std::pair<amdf_queue_command_type_t, bool>> {

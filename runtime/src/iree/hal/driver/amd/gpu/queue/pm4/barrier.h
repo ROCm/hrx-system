@@ -26,6 +26,8 @@ typedef struct iree_hal_amd_gpu_pm4_barrier_profile_t {
   uint32_t release;
   // Forward writeback/invalidation preserving unrelated dirty cache lines.
   uint32_t acquire;
+  // Minimum cache-isolated extent of an independent shader input, in bytes.
+  uint16_t shader_input_granule;
   // CP accesses bypass shader L2 and require maintenance when crossing clients.
   bool command_processor_bypasses_l2;
 } iree_hal_amd_gpu_pm4_barrier_profile_t;

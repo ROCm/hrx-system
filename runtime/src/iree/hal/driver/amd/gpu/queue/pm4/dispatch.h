@@ -64,7 +64,7 @@ typedef struct iree_hal_amd_gpu_pm4_dispatch_packet_t {
   uint64_t completion_signal;
 } iree_hal_amd_gpu_pm4_dispatch_packet_t;
 static_assert(sizeof(iree_hal_amd_gpu_pm4_dispatch_packet_t) == 64,
-              "AMDHSA dispatch packets occupy one cache line");
+              "AMDHSA dispatch packets must match the 64-byte ABI");
 
 // Kernarg geometry, independent of the invocation's native addresses. The
 // shader-readable dispatch packet has separate retirement or invocation

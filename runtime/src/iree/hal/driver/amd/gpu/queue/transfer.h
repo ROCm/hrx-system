@@ -43,6 +43,15 @@ typedef struct iree_hal_amd_gpu_transfer_operation_t {
   };
 } iree_hal_amd_gpu_transfer_operation_t;
 
+// Queue-site operations eligible for execution by a blit shader. Capture
+// must qualify the same native slot at the program site before promotion.
+static inline bool iree_hal_amd_gpu_transfer_operation_can_use_program(
+    const iree_hal_amd_gpu_transfer_operation_t* operation) {
+  return operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_COPY ||
+         operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD ||
+         operation->rectangular;
+}
+
 // Useful byte count established by public admission and retained at capture.
 static inline uint64_t iree_hal_amd_gpu_transfer_operation_length(
     const iree_hal_amd_gpu_transfer_operation_t* operation) {
@@ -101,8 +110,8 @@ typedef struct iree_hal_amd_gpu_transfer_t {
   bool host_wait_required;
   // Downloads finish on the host and cannot signal a native completion early.
   bool host_completion_required;
-  // Every COPY slot also admits its transfer usage at PROGRAM, and the family
-  // can dispatch. Publication needs no repeated contract query.
+  // The family can dispatch and every promotable operation's device slots
+  // admit the requested transfer usage at PROGRAM.
   bool program_accessible;
 } iree_hal_amd_gpu_transfer_t;
 

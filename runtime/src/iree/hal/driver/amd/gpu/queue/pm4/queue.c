@@ -850,6 +850,8 @@ iree_hal_amd_gpu_pm4_process_submission(
                                                 submission->dispatch.flags);
       required = iree_max(storage.length, storage.alignment);
     }
+    // A power-of-two generation must fit both the ABI and a whole cache line.
+    required = iree_max(required, queue->options.barriers.shader_input_granule);
     capacity = queue->producer.arguments->capacity;
     while (capacity < required) {
       capacity *= 2;
@@ -870,7 +872,7 @@ iree_hal_amd_gpu_pm4_process_submission(
   } else if (result == IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_PACKETS) {
     kind = IREE_HAL_AMD_GPU_PM4_ENTRY_GROW_PACKETS;
     capacity = (uint64_t)queue->options.retirement_capacity *
-               sizeof(iree_hal_amd_gpu_pm4_dispatch_packet_t);
+               queue->options.barriers.shader_input_granule;
   } else if (result == IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_TRANSFERS) {
     kind = IREE_HAL_AMD_GPU_PM4_ENTRY_GROW_TRANSFERS;
     capacity = iree_max(

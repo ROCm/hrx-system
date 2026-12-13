@@ -147,8 +147,8 @@ struct iree_hal_amd_gpu_pm4_queue_t {
   iree_atomic_int64_t native_failure;
   // Timestamp-session native owner, independent of launch argument capacity.
   iree_hal_amd_gpu_byte_storage_pool_t* samples;
-  // Lazy shader-readable packets, one per retirement slot; native shutdown
-  // precedes release. Slot credit supplies all reuse ordering.
+  // Lazy shader-readable dispatch packets. Each retirement slot owns a whole
+  // shader input granule. Native shutdown precedes backing release.
   iree_hal_amd_gpu_byte_storage_t* packets;
   // Coalesced explicit trim request, consumed under publication ownership.
   struct {

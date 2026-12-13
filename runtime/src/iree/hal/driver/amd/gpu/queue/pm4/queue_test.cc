@@ -1042,47 +1042,89 @@ TEST_F(KernelQueueTest, RetiredTransferStorageReusesItsFullCapacity) {
   EXPECT_EQ(Read(buffer, expected.size()), expected);
 }
 
-TEST_F(KernelQueueTest, ShaderCopyArgumentsWrapPastShortTail) {
-  auto buffer = Buffer(8);
+// Keep two records live across wrap and then restart from a drained ring.
+TEST_F(KernelQueueTest, IndependentArgumentRecordsOccupyDistinctGranules) {
+  auto buffer = Buffer(64);
   auto* queue =
       reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0].get());
   auto* storage = queue->producer.arguments;
+  constexpr uint64_t kGranule = 256;  // GFX12
   const uint64_t capacity = storage->capacity;
-  constexpr uint64_t kArgumentLength =
-      sizeof(iree_hal_amd_gpu_blit_arguments_t);
-  uint64_t previous_end = 0;
-  bool wrapped = false;
-  for (uint32_t i = 0; i < 96; ++i) {
-    SCOPED_TRACE(i);
-    IREE_ASSERT_OK(iree_hal_queue_copy_linear(queues_[0], {}, {}, buffer, 4,
-                                              buffer, 0, 4, nullptr,
-                                              IREE_HAL_COPY_FLAG_NONE));
-    Publish(0);
-    ASSERT_EQ(native_queues_[0].commands.size(), i + 1);
-    ASSERT_EQ(queue->producer.arguments, storage);
-    const uint64_t end = storage->end - storage->begin;
-    ASSERT_GE(end, kArgumentLength);
-    const uint64_t offset = (end - kArgumentLength) & (capacity - 1);
-    EXPECT_LE(offset + kArgumentLength, capacity);
-    wrapped |= end / capacity > previous_end / capacity;
-    previous_end = end;
-    iree_hal_amd_gpu_blit_arguments_t arguments;
-    std::memcpy(&arguments, storage->memory.contents.data + offset,
-                sizeof(arguments));
-    EXPECT_EQ(arguments.source, arguments.target + 4);
-    EXPECT_EQ(arguments.length, 4u);
-    EXPECT_EQ(arguments.row_count, 1u);
-    EXPECT_EQ(arguments.slice_count, 1u);
-    // Keep the newest command live so the storage cannot reset to byte zero.
-    if (i != 0) {
-      ASSERT_NO_FATAL_FAILURE(Execute(0, 1));
-      Poll(0);
+  for (uint32_t round = 0; round < 2; ++round) {
+    SCOPED_TRACE(round);
+    for (uint32_t i = 0; i <= capacity / kGranule; ++i) {
+      SCOPED_TRACE(i);
+      const uint32_t source_offset = (i % 3) * 8;
+      IREE_ASSERT_OK(iree_hal_queue_copy_linear(
+          queues_[0], {}, {}, buffer, source_offset, buffer, 32, 4, nullptr,
+          IREE_HAL_COPY_FLAG_NONE));
+      Publish(0);
+      ASSERT_EQ(queue->producer.arguments, storage);
+      EXPECT_EQ(storage->end - storage->begin, (i + 1) * kGranule);
+      const uint64_t offset = (i * kGranule) & (capacity - 1);
+      iree_hal_amd_gpu_blit_arguments_t arguments;
+      std::memcpy(&arguments, storage->memory.contents.data + offset,
+                  sizeof(arguments));
+      EXPECT_EQ(arguments.source, arguments.target - 32 + source_offset);
+      EXPECT_EQ(arguments.length, 4u);
+      EXPECT_EQ(arguments.row_count, 1u);
+      EXPECT_EQ(arguments.slice_count, 1u);
+      if (i > 1) {
+        ASSERT_NO_FATAL_FAILURE(Execute(0, 1));
+        Poll(0);
+      }
     }
+    ASSERT_NO_FATAL_FAILURE(Execute(0));
+    Poll(0);
   }
+  EXPECT_EQ(storage->capacity, capacity);
+}
+
+// A direct dispatch following a live builtin copy keeps the same separation,
+// although its own ABI alignment is only eight bytes.
+TEST_F(KernelQueueTest, DispatchArgumentsDoNotShareALiveCopyGranule) {
+  auto buffer = Buffer(16);
+  auto* queue =
+      reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0].get());
+  auto* storage = queue->producer.arguments;
+  constexpr uint64_t kGranule = 256;  // GFX12
+  IREE_ASSERT_OK(iree_hal_queue_copy_linear(queues_[0], {}, {}, buffer, 4,
+                                            buffer, 0, 4, nullptr,
+                                            IREE_HAL_COPY_FLAG_NONE));
+  Publish(0);
+  ASSERT_EQ(storage->end - storage->begin, kGranule);
+
+  const iree_hal_amd_gpu_metadata_kernel_t metadata = {};
+  iree_hal_amd_gpu_kernarg_layout_t layout = {
+      .byte_length = 16,
+      .alignment = 8,
+      .native_byte_length = 16,
+  };
+  iree_hal_amd_gpu_pm4_function_t function = {};
+  function.base.metadata = &metadata;
+  function.base.kernarg = &layout;
+  iree_hal_amd_gpu_pm4_dispatch_t dispatch = {};
+  for (uint32_t i = 0; i < 3; ++i) {
+    dispatch.geometry.workgroup_size[i] = 1;
+    dispatch.geometry.workgroup_count[i] = 1;
+  }
+  const std::array<uint64_t, 2> arguments = {11, 17};
+  iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create(
+      &queue->captures, false, {}, {}, nullptr, &function, dispatch, {},
+      iree_make_const_byte_span(arguments.data(), sizeof(arguments)), {},
+      &queue->options.barriers, nullptr,
+      IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS, &submission));
+  iree_hal_amd_gpu_publication_enqueue(&publication_, 0, &queue->publisher,
+                                       &submission->entry.publication);
+  Publish(0);
+  ASSERT_EQ(native_queues_[0].commands.size(), 2u);
+  EXPECT_EQ(storage->end - storage->begin, 2 * kGranule);
+  EXPECT_EQ(std::memcmp(storage->memory.contents.data + kGranule,
+                        arguments.data(), sizeof(arguments)),
+            0);
   ASSERT_NO_FATAL_FAILURE(Execute(0));
   Poll(0);
-  EXPECT_TRUE(wrapped);
-  EXPECT_EQ(queue->producer.arguments->capacity, capacity);
 }
 
 TEST_F(KernelQueueTest, RejectionRollsBackTheBorrowedPayloadGeneration) {
@@ -1204,9 +1246,9 @@ TEST_F(KernelQueueTest,
   EXPECT_EQ(queue->issued[2].rollback_transfers, storage);
   EXPECT_EQ(queue->kernel->rollback.bytes, 0u);
   EXPECT_EQ(queue->issued[2].rollback_transfer_bytes, before);
-  EXPECT_EQ(storage->end, before + 51);
+  EXPECT_EQ(storage->end, before + barrier_profile_.shader_input_granule);
   EXPECT_EQ(queue->producer.arguments->end,
-            sizeof(iree_hal_amd_gpu_blit_arguments_t));
+            barrier_profile_.shader_input_granule);
   iree_hal_amd_gpu_blit_arguments_t arguments;
   std::memcpy(&arguments, queue->producer.arguments->memory.contents.data,
               sizeof(arguments));
@@ -1293,7 +1335,8 @@ TEST_F(KernelQueueTest, PacketStorageSurvivesBusyAndRejectedDispatches) {
       packets = queue->packets;
     }
     EXPECT_EQ(queue->packets, packets);
-    EXPECT_EQ(packets->capacity, 4 * 64u);
+    constexpr uint64_t kGranule = 256;  // GFX12
+    EXPECT_EQ(packets->capacity, 4 * kGranule);
     EXPECT_EQ(queue->producer.arguments, original_arguments);
     EXPECT_EQ(original_arguments->capacity, arguments.size());
     EXPECT_EQ(original_arguments->end, arguments.size());
@@ -1302,8 +1345,7 @@ TEST_F(KernelQueueTest, PacketStorageSurvivesBusyAndRejectedDispatches) {
               0);
     const auto* packet =
         reinterpret_cast<const iree_hal_amd_gpu_pm4_dispatch_packet_t*>(
-            packets->memory.contents.data) +
-        (position & 3);
+            packets->memory.contents.data + (position & 3) * kGranule);
     EXPECT_EQ(packet->kernarg_address, original_arguments->address);
     EXPECT_EQ(packet->kernel_object, packet_info.kernel_object);
     EXPECT_EQ(packet->grid_size[0], iteration + 1);
@@ -1373,7 +1415,8 @@ TEST_F(KernelQueueTest, SampleRejectionRetainsTheGenerationAcrossNativeGrowth) {
   Publish(0);
   ASSERT_NE(queue->kernel->pending.byte_length, 0u);
   EXPECT_EQ(original->end, 16u);
-  EXPECT_EQ(queue->producer.arguments->end, 16u);
+  EXPECT_EQ(queue->producer.arguments->end,
+            barrier_profile_.shader_input_granule);
   EXPECT_EQ(queue->samples->pending, original);
 
   // A separate native result is allowed to install while that command is BUSY.

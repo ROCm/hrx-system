@@ -301,6 +301,12 @@ typedef struct amdf_gpu_device_info_t {
 /// to the proven consumed prefix. Later notification packets and padding are
 /// not covered by the earlier marker. Reclaiming referenced code, arguments or
 /// payloads additionally requires their own execution and visibility join.
+/// A cache acquire can run while earlier shaders are still reading. In both
+/// publication modes, give each independently populated span of cacheable
+/// shader inputs exclusive ownership of its GPU cache lines through last use.
+/// Apply the memory pair's host release and queue acquire for host writes.
+/// Release any GPU writes before the completion that permits host reuse,
+/// including when the host will overwrite the data without reading it.
 /// Kernel publication accepts an immutable dword-aligned first-level IB.
 /// A USER primary ring can call a first-level IB and resume after it. KERNEL
 /// submits that IB directly; placing the ring's call inside a KERNEL buffer

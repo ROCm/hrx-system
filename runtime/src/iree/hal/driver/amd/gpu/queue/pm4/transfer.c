@@ -61,7 +61,7 @@ iree_status_t iree_hal_amd_gpu_pm4_transfer_prepare_program_chunk(
     const bool fill = operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_FILL;
     const bool download =
         operation->type == IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD;
-    if ((!copy && !download && !operation->rectangular) ||
+    if (!iree_hal_amd_gpu_transfer_operation_can_use_program(operation) ||
         staged != (!copy && !fill)) {
       break;
     }

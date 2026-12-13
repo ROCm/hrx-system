@@ -403,6 +403,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_drain_timestamps(
       IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE, buffer->timestamp_scratch_offset, 0,
       IREE_HAL_AMD_GPU_RECORDING_FIXUP_ADDEND_DATA |
           IREE_HAL_AMD_GPU_RECORDING_FIXUP_WIDE));
+  buffer->program->writes_private_data = true;
   buffer->timestamps.count = 0;
   return iree_ok_status();
 }
@@ -1056,6 +1057,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
   if (prepare_words) {
     // The body rewrites private geometry/arguments. Even fixed address repairs
     // cannot remove the join protecting a prior invocation's shader readers.
+    buffer->program->writes_private_data = true;
     buffer->program->invariant_fixups = false;
   }
   const uint32_t dispatch_words = indirect_parameters ? 4 : 5;

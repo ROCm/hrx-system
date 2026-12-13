@@ -47,6 +47,11 @@ TEST(TransferTest, ProgramPromotionRequiresAnExecutingFamily) {
       .target_strides = {.row_stride = 8},
   };
   const iree_hal_fill_region_t fill_region = {4, 2, 1, {8, 0}};
+  const iree_hal_transfer_region_t linear = {
+      .row_length = 8,
+      .row_count = 1,
+      .slice_count = 1,
+  };
   std::array<uint8_t, 64> host = {};
   const uint32_t pattern = 0;
   const iree_hal_transfer_operation_t operations[] = {
@@ -95,6 +100,15 @@ TEST(TransferTest, ProgramPromotionRequiresAnExecutingFamily) {
                   .source_buffer = &buffer,
                   .target = host.data(),
                   .region = &region,
+              },
+      },
+      {
+          .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+          .download =
+              {
+                  .source_buffer = &buffer,
+                  .target = host.data(),
+                  .region = &linear,
               },
       },
   };
