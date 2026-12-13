@@ -168,7 +168,7 @@ TEST_F(KfdUserQueueTest, PublishesExactNativeQueueAndHostMapping) {
       KFD_IOC_ALLOC_MEM_FLAGS_GTT | AMDF_GPU_KFD_ALLOC_MEM_FLAGS_WRITABLE |
       KFD_IOC_ALLOC_MEM_FLAGS_EXECUTABLE | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT;
   EXPECT_EQ(native_state_.buffers[0].create_info.native_flags,
-            host_storage_flags);
+            host_storage_flags | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED);
   EXPECT_EQ(native_state_.buffers[0].create_info.byte_length, 4096u);
   EXPECT_EQ(native_state_.buffers[0].create_info.alignment, 4096u);
   EXPECT_EQ(native_state_.buffers[0].create_info.host_access,
@@ -355,7 +355,7 @@ TEST_F(KfdUserQueueTest, PublishesExactSdmaQueueAndHostMapping) {
       KFD_IOC_ALLOC_MEM_FLAGS_GTT | AMDF_GPU_KFD_ALLOC_MEM_FLAGS_WRITABLE |
       KFD_IOC_ALLOC_MEM_FLAGS_EXECUTABLE | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT;
   EXPECT_EQ(native_state_.buffers[0].create_info.native_flags,
-            host_storage_flags);
+            host_storage_flags | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED);
   EXPECT_EQ(native_state_.buffers[0].create_info.byte_length, 4096u);
   EXPECT_EQ(native_state_.buffers[1].create_info.native_flags,
             host_storage_flags | KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED);

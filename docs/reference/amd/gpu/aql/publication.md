@@ -209,14 +209,19 @@ ring does not imply device-memory indices: the latter placement requires
 CPU atomic access and is explicitly excluded for PCIe-connected devices by
 the extension's descriptor contract. [Placement flags][placement]
 
-ROCr's device-ring allocator requires Large BAR, requests executable access
-for CP packet fetches and selects GPU-uncached backing. Its ordinary system
-allocation also requests executable access. GPU UC is a PTE/cache-route
-attribute, not a declaration that the CPU mapping is UC. CLR distinguishes
-write-combining PCIe mappings from CPU write-back coherent mappings and uses
-non-temporal packet stores on its x86 path. These stores still need their
-specified ordering when the underlying mapping is write-back.
-[Ring allocation][ring-allocation] [CLR mapping and store rationale][clr-x86]
+ROCr requests executable access for CP packet fetches in both placements.
+The device ring requires Large BAR and requests GPU-uncached backing
+explicitly. The system ring inherits the same policy from the fine-grained
+kernarg pool selected by the system allocator. ROCr's KFD backend preserves
+the pool's uncached flag when the allocation request omits it.
+[Ring allocation][ring-allocation] [System allocator][system-allocator]
+[Pool flags][kernarg-pool] [KFD allocation flags][kfd-allocation-flags]
+
+GPU UC selects the memory type in the GPU page tables. CPU cacheability is
+independent. CLR distinguishes write-combining PCIe mappings from CPU
+write-back coherent mappings and uses non-temporal packet stores on its x86
+path. These stores still need their specified ordering when the underlying
+mapping is write-back. [CLR mapping and store rationale][clr-x86]
 
 The [KFD storage contract](../architectures.md#kfd-queue-storage) separately
 requires BO mappings for the ring and control words. ROCr's later nonpaged
@@ -335,7 +340,10 @@ Return to [AQL](README.md), [kernel dispatch](dispatch.md), or the
 [thunk-capability]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/libhsakmt/include/hsakmt/hsakmttypes.h#L199-L211
 [doorbell-types]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/include/uapi/linux/kfd_sysfs.h#L38-L44
 [placement]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/inc/hsa_ext_amd.h#L3722-L3746
-[ring-allocation]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_aql_queue.cpp#L594-L638
+[ring-allocation]: https://github.com/ROCm/rocm-systems/blob/d5e3206bfb708cbb882b6243d82d408b2e6608f4/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_aql_queue.cpp#L645-L677
+[system-allocator]: https://github.com/ROCm/rocm-systems/blob/d5e3206bfb708cbb882b6243d82d408b2e6608f4/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/runtime.cpp#L268-L292
+[kernarg-pool]: https://github.com/ROCm/rocm-systems/blob/d5e3206bfb708cbb882b6243d82d408b2e6608f4/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_memory_region.cpp#L116-L123
+[kfd-allocation-flags]: https://github.com/ROCm/rocm-systems/blob/d5e3206bfb708cbb882b6243d82d408b2e6608f4/projects/rocr-runtime/runtime/hsa-runtime/core/driver/kfd/amd_kfd_driver.cpp#L274-L331
 [clr-x86]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/clr/rocclr/utils/nontemporal.hpp#L29-L80
 [clr-placement]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/clr/rocclr/device/rocm/rocdevice.cpp#L3512-L3531
 [clr-body]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/clr/rocclr/utils/nontemporal.hpp#L334-L358

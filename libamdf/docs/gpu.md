@@ -61,6 +61,15 @@ context storage on admitted CDNA and RDNA endpoints. A compiler still uses
 endpoint architecture information to produce compatible kernel code; queue
 selection does not make that code portable between architectures.
 
+libamdf requests `COHERENT | UNCACHED` for KFD AQL, PM4, and SDMA primary
+rings in system and device memory. The engine must fetch fresh packet bytes
+when the producer reuses a slot. An acquire encoded in the packet takes
+effect only after that fetch. On gfx950 and GFX12, even coherent system
+memory can be GPU-cached. GPU cache policy is independent of CPU cacheability
+and the publication ordering required by the selected placement. See
+[ROCr's AQL allocation](../../docs/reference/amd/gpu/aql/publication.md#ring-placement-and-x86-stores)
+and the [KFD queue tests](https://github.com/ROCm/rocm-systems/blob/d5e3206bfb708cbb882b6243d82d408b2e6608f4/projects/rocr-runtime/libhsakmt/tests/kfdtest/src/BaseQueue.cpp#L54-L66).
+
 ### DXG scheduler admission
 
 The Windows and Linux DXG interfaces publish D3DKMT node ordinals and assign a

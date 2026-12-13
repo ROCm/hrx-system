@@ -361,6 +361,10 @@ static bool amdf_gpu_kfd_user_queue_select_plan(
           create_info->ring_byte_length <= family->maximum_ring_byte_length))) {
       *out_plan = *plan;
       out_plan->family.user_queue_capabilities = capabilities;
+      // A command engine must fetch fresh bytes from a reused slot before
+      // it can execute any acquire in the packet. COHERENT alone permits
+      // GPU caching even for GTT rings on gfx950 and GFX12.
+      out_plan->ring.storage.native_flags |= KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
       if (ring_placement == AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL) {
         out_plan->ring.placement = AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL;
         if (!device->topology.integrated) {
@@ -370,8 +374,7 @@ static bool amdf_gpu_kfd_user_queue_select_plan(
           out_plan->ring.storage.native_flags =
               (out_plan->ring.storage.native_flags &
                ~KFD_IOC_ALLOC_MEM_FLAGS_GTT) |
-              KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC |
-              KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
+              KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC;
           const bool header_commit =
               family->command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL;
           out_plan->ring.host_publish_executor =
