@@ -142,6 +142,39 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @move_halfwo
 
 aie4.target<core> @core
 
+// The first load advances its pointer. The store still needs the original
+// base to compute the address of the second element.
+func.def target(@core) @duplicate_head(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %data = buffer.view %storage[%origin] : buffer -> view<2xi64>
+  %head = vector.load %data[0] : view<2xi64> -> vector<1xi64>
+  vector.store %head, %data[1] : vector<1xi64>, view<2xi64>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @duplicate_head(%storage: reg<aie4.p>) asm {
+  %5 = copy %storage : reg<aie4.p> -> reg<aie4.p>
+  %6, %7 = load.r.32.post %5, 4
+  %8 = vbroadcast.32.x %6
+  %9, %10 = load.r.32.post %7, 4
+  %11 = vpush.hi.32 %9, %8
+  %12 = mov.r 56
+  %head = vshift.x %11, %11, %12
+  %14 = mov.r.long 8
+  %15 = mov.r.p %storage
+  %16 = add.p %15, %14
+  %17 = vextract.32 %head, 0
+  %18 = store.r.32.post %17, %16, 4
+  %19 = vextract.32 %head, 1
+  %20 = store.r.32.post %19, %18, 4
+  return
+}
+
+// ====
+
+aie4.target<core> @core
+
 // A 64-bit field at a two-byte boundary can walk in halfwords.
 func.def target(@core) @copy_packed_field(%source: buffer, %destination: buffer) {
   %field_offset = index.constant 2 : offset

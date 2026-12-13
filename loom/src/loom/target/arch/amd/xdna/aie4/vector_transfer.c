@@ -196,7 +196,13 @@ static iree_status_t loom_aie4_emit_transfer_origin(
   const loom_value_id_t root = loom_low_lower_lookup_value(
       context, loom_low_source_memory_access_address_value_id(access));
   if (!access->dynamic_term_count && !access->static_byte_offset) {
-    *out_cursor = root;
+    // Postincrement ties the first write to its input. Give it a distinct
+    // identity so allocation can reuse the base only after its last read.
+    loom_op_t* copy = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_copy_build(
+        loom_low_lower_context_builder(context), root, /*detached=*/false,
+        pointer_type, op->location, &copy));
+    *out_cursor = loom_low_copy_result(copy);
     return iree_ok_status();
   }
   const loom_low_lower_rule_set_t* rules =
