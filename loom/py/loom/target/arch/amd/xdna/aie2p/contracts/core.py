@@ -21,6 +21,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
 from loom.target.arch.amd.xdna.aie2p.contracts.i64 import (
     AIE2P_PAIR_VECTOR_TYPES,
 )
+from loom.target.arch.amd.xdna.aie2p.contracts.predicate_words import complete_low_word
 from loom.target.arch.amd.xdna.aie2p.contracts.selection import (
     PredicateUpdate as _PredicateUpdate,
 )
@@ -272,22 +273,6 @@ def _integer_minmax_rule(
     )
 
 
-def _conversion_alias_rule(
-    source_op: Op,
-    input_type: TypePattern,
-    result_type: TypePattern,
-) -> ValueAliasRule:
-    return ValueAliasRule(
-        source_op=source_op,
-        source=ValueRef.operand("input"),
-        result=ValueRef.result("result"),
-        guards=(
-            Guard.value_type("input", input_type),
-            Guard.value_type("result", result_type),
-        ),
-    )
-
-
 def _vector_binary_rule(
     source_op: Op,
     type_pattern: TypePattern,
@@ -516,20 +501,6 @@ def _vector_select_rule(
     )
 
 
-def _predicate_complete_emit(
-    source: ValueRef,
-    result: ValueRef,
-) -> EmitDescriptorOp:
-    descriptor = _descriptor("amd.xdna.aie2p.predicate.complete.zero.high32")
-    return EmitDescriptorOp(
-        descriptor=descriptor,
-        operands={"storage": source},
-        results={"dst": result},
-        immediates={"i": 0},
-        form=DescriptorEmitForm.OP,
-    )
-
-
 def _vector_predicate_binary_rules(
     source_op: Op,
     operation: str,
@@ -636,7 +607,7 @@ def _vector_compare_rule(
                 results={"cmp": comparison},
                 result_types=({"cmp": DescriptorResultType()} if width != 8 else None),
             ),
-            *((_predicate_complete_emit(comparison, result),) if width != 8 else ()),
+            *((complete_low_word(comparison, result),) if width != 8 else ()),
         )
         descriptor = (
             compare
@@ -687,7 +658,7 @@ def _vector_compare_rule(
                     results={"d0": comparison},
                     result_types={"d0": DescriptorResultType()},
                 ),
-                _predicate_complete_emit(comparison, result),
+                complete_low_word(comparison, result),
             )
             descriptor = _descriptor("amd.xdna.aie2p.predicate.complete.zero.high32")
     else:
@@ -702,7 +673,7 @@ def _vector_compare_rule(
                 results={"cmp": comparison},
                 result_types=({"cmp": DescriptorResultType()} if width != 8 else None),
             ),
-            *((_predicate_complete_emit(comparison, result),) if width != 8 else ()),
+            *((complete_low_word(comparison, result),) if width != 8 else ()),
         )
         descriptor = (
             compare

@@ -299,10 +299,10 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @unsigned_pair(%di
   %496 = sel.nez %489, %76, %495
   %504 = and %496, %98
   %522 = ltu %436, %477
-  %523 = eq %436, %477
-  %524 = ltu %504, %466
-  %525 = and %523, %524
-  %526 = or %522, %525
+  %523 = ltu %504, %466
+  %524 = eq %477, %436
+  %525 = copy %524 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %526 = sel.nez %523, %522, %525
   %527 = mov.i32 1
   %528 = mov.i32 0
   %537 = copy %526 : reg<aie2p.er> -> reg<aie2p.mr27_select>

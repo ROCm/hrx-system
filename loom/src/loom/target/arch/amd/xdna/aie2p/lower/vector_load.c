@@ -20,6 +20,10 @@
 enum {
   // Bytes in the X register filled by each cursor.
   LOOM_AIE2P_VECTOR_LOAD_PACKET_BYTES = 64,
+  // Independent DJ registers available to address individual scalar loads.
+  LOOM_AIE2P_VECTOR_LOAD_DISPLACEMENT_COUNT = 8,
+  // Scalar words a single snapshot can occupy in the 32-register R bank.
+  LOOM_AIE2P_VECTOR_LOAD_SCALAR_BUDGET = 16,
   LOOM_AIE2P_VECTOR_LOAD_OFFSET_CHUNK_MAXIMUM = 127,
 };
 
@@ -74,11 +78,13 @@ static bool loom_aie2p_vector_load_element_supported(
   }
 }
 
+// With no output plan, decide whether legalization should retain the load.
+// With a plan, its packet representation is already fixed and the original
+// consumers may have been rewritten.
 static bool loom_aie2p_vector_load_plan_match(
     const loom_module_t* module, const loom_op_t* source_op,
     const loom_low_source_memory_access_plan_t* access,
     loom_aie2p_vector_load_plan_t* out_plan) {
-  *out_plan = (loom_aie2p_vector_load_plan_t){0};
   if (!loom_vector_load_isa(source_op) || access == NULL ||
       access->operation_kind != LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD ||
       access->vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
@@ -110,8 +116,19 @@ static bool loom_aie2p_vector_load_plan_match(
 
   const uint32_t scalar_unit_count =
       (uint32_t)lane_count * (element_bit_count == 64 ? 2u : 1u);
-  if (scalar_unit_count <= 16) {
+  if (scalar_unit_count <= LOOM_AIE2P_VECTOR_LOAD_DISPLACEMENT_COUNT) {
     return false;
+  }
+  if (!out_plan && scalar_unit_count <= LOOM_AIE2P_VECTOR_LOAD_SCALAR_BUDGET) {
+    // Stores and extracts can forward individual scalar lanes. An elementwise
+    // consumer needs the whole packet, often alongside several others. Build
+    // it as we load to avoid keeping a separate register live for each read.
+    const loom_use_t* use = loom_value_single_use(
+        loom_module_value(module, loom_vector_load_result(source_op)));
+    if (!use || !iree_any_bit_set(loom_use_user_op(*use)->traits,
+                                  LOOM_TRAIT_ELEMENTWISE)) {
+      return false;
+    }
   }
   const loom_aie2p_vector_carrier_t carrier =
       loom_aie2p_vector_carrier_for_type(result_type);
@@ -132,6 +149,9 @@ static bool loom_aie2p_vector_load_plan_match(
     return false;
   }
 
+  if (!out_plan) {
+    return true;
+  }
   // Narrow packed fields feed byte or halfword pushes directly. Once word
   // loads are legal, a doubleword element can keep its paired-word push.
   const uint32_t push_bytes =
@@ -166,12 +186,11 @@ iree_status_t loom_aie2p_query_vector_load_contract(
       &analyzed_environment));
   loom_low_source_memory_access_plan_t access = {0};
   loom_low_source_memory_access_diagnostic_t diagnostic = {0};
-  loom_aie2p_vector_load_plan_t plan = {0};
   if (loom_low_source_memory_access_plan_build(
           analyzed_environment.view_regions, source_op,
           /*axis_byte_strides=*/NULL, &access, &diagnostic) &&
       loom_aie2p_vector_load_plan_match(analyzed_environment.module, source_op,
-                                        &access, &plan)) {
+                                        &access, /*out_plan=*/NULL)) {
     out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   }
   return iree_ok_status();

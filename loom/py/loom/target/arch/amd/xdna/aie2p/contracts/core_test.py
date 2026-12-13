@@ -68,6 +68,15 @@ from loom.target.contracts import (
 )
 
 
+def _selects_predicates(rule: DescriptorRule) -> bool:
+    payload = next(
+        guard.type_pattern
+        for guard in rule.guards
+        if guard.field == "result" and guard.type_pattern is not None
+    )
+    return payload.element == "i1"
+
+
 def test_core_contract_closes_scalar_and_vector_families() -> None:
     rules = tuple(
         case
@@ -1228,8 +1237,7 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     payload_select_rules = [
         rule
         for rule in rules
-        if rule.source_op is vector.vector_select
-        and rule.guards[1].type_pattern.element != "i1"
+        if rule.source_op is vector.vector_select and not _selects_predicates(rule)
     ]
     packet_f32_select_rules = [
         rule
@@ -1253,11 +1261,6 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         "amd.xdna.aie2p.select.i32x16.mask64",
         "amd.xdna.aie2p.select.i32x16.mask64",
         "amd.xdna.aie2p.select.i32x16.mask64",
-    ]
-    pair_payload_select_rules = [
-        rule
-        for rule in payload_select_rules
-        if rule.descriptor.key == "amd.xdna.aie2p.select.i32x16"
     ]
     packet_rules_by_representation = {}
     for rule in packet_f32_select_rules:
@@ -1330,23 +1333,6 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         assert "false_value" in select.operands["s1"].field
         assert "true_value" in select.operands["s2"].field
         assert select.operands["sel"].field == "condition"
-    assert [
-        (
-            rule.guards[1].type_pattern.element,
-            rule.guards[1].type_pattern.minimum_static_elements,
-            rule.guards[1].type_pattern.maximum_static_elements,
-        )
-        for rule in pair_payload_select_rules
-    ] == [
-        (element_type, minimum_lanes, maximum_lanes)
-        for element_type in ("i64", "f64")
-        for minimum_lanes, maximum_lanes in (
-            (1, 1),
-            (2, 2),
-            (3, 4),
-            (5, 8),
-        )
-    ]
     ordinary_payload_select_rules = [
         rule for rule in payload_select_rules if rule not in packet_f32_select_rules
     ]
@@ -1357,9 +1343,6 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     for rule in native_payload_select_rules:
         select = rule.emit[-1]
         assert select.operands["sel"].field == "condition"
-    assert all(
-        rule.emit[-1].copy_operands == ("sel",) for rule in pair_payload_select_rules
-    )
 
     vector_compare_rules = [
         rule for rule in rules if rule.source_op is vector.vector_cmpi
@@ -1393,9 +1376,12 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     assert swapped_signed_less_equal.operands["s1"].field == "rhs"
     assert swapped_signed_less_equal.operands["s2"].field == "lhs"
 
+    def selected_type(rule):
+        return next(g.type_pattern for g in rule.guards if g.field == "true_value")
+
     whole_select_rules = [rule for rule in rules if rule.source_op is scf.scf_select]
     scalar_select_rules = [rule for rule in whole_select_rules if len(rule.emit) == 1]
-    assert [rule.guards[1].type_pattern for rule in scalar_select_rules] == [
+    assert [selected_type(rule) for rule in scalar_select_rules] == [
         Scalar("i1"),
         Scalar("i8"),
         Scalar("f8E4M3"),
@@ -1422,22 +1408,20 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         rule
         for rule in whole_select_rules
         if rule.descriptor.key == "amd.xdna.aie2p.select.nonzero.i32"
-        and rule.guards[1].type_pattern.kind == "scalar"
+        and selected_type(rule).kind == "scalar"
         and len(rule.emit) != 1
     ]
-    assert [
-        rule.guards[1].type_pattern.element for rule in pair_scalar_select_rules
-    ] == [
-        "i64",
-        "f64",
-    ]
-    assert all(len(rule.emit) == 7 for rule in pair_scalar_select_rules)
+    assert {
+        element
+        for rule in pair_scalar_select_rules
+        for element in selected_type(rule).elements
+    } == {"i64", "f64"}
     vector_select_rules = [
         rule
         for rule in whole_select_rules
         if rule.descriptor.key == "amd.xdna.aie2p.select.i32x16"
     ]
-    assert [rule.guards[1].type_pattern for rule in vector_select_rules] == [
+    assert [selected_type(rule) for rule in vector_select_rules] == [
         Vector("i8", minimum_static_elements=1, maximum_static_elements=64),
         Vector("f8E4M3", minimum_static_elements=1, maximum_static_elements=64),
         Vector("f8E5M2", minimum_static_elements=1, maximum_static_elements=64),
@@ -1460,7 +1444,7 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     predicate_select_rules = [
         rule
         for rule in whole_select_rules
-        if rule.guards[1].type_pattern
+        if selected_type(rule)
         == Vector("i1", minimum_static_elements=1, maximum_static_elements=64)
     ]
     assert len(predicate_select_rules) == 2
@@ -1494,9 +1478,9 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     address_select_rules = [
         rule
         for rule in whole_select_rules
-        if rule.guards[1].type_pattern in (Buffer(), View(AIE2P_VIEW_ELEMENT_TYPES))
+        if selected_type(rule) in (Buffer(), View(AIE2P_VIEW_ELEMENT_TYPES))
     ]
-    assert [rule.guards[1].type_pattern for rule in address_select_rules] == [
+    assert [selected_type(rule) for rule in address_select_rules] == [
         Buffer(),
         View(AIE2P_VIEW_ELEMENT_TYPES),
     ]
@@ -1890,7 +1874,7 @@ def test_predicate_select_reuses_true_value_only_at_its_last_use() -> None:
         for case in AIE2P_CORE_CONTRACT_FRAGMENT.cases
         if isinstance(case, DescriptorRule)
         and case.source_op is vector.vector_select
-        and case.guards[1].type_pattern.element == "i1"
+        and _selects_predicates(case)
     ]
     assert len(rules) == 2
     update_true, preserve_true = rules

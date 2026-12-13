@@ -7,6 +7,7 @@
 """Integer vector arithmetic, packed predicates, and selection on AIE4."""
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie import word_pairs
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.contracts import (
     DescriptorEmitForm,
@@ -99,6 +100,32 @@ def _compares(descriptor, width):
                 ),
                 emit=tuple(emits),
             )
+
+
+def _doubleword_predicates(descriptor):
+    def mask(bank):
+        return word_pairs.WordMask(
+            eqz=descriptor(f"veqz.32.{bank}"),
+            lt=descriptor(f"vlt.u32.{bank}"),
+            select=descriptor(f"vsel.32.{bank}"),
+        )
+
+    # One X holds all sixteen decisions even when the payload occupies a Y.
+    for bank, first, last, _ in _shapes(64):
+        yield from word_pairs.vector_rules(
+            first,
+            last,
+            words=mask(bank),
+            lanes=mask("x"),
+            move=descriptor("mov.r"),
+            move_sign=descriptor("mov.r.long"),
+            splat_word=descriptor("vbroadcast.32.x"),
+            splat_pair=descriptor(f"vbroadcast.64.{bank}"),
+            difference=descriptor(f"vbxor.{bank}"),
+            select_half=descriptor("vsel.16.x"),
+            eqz_half=descriptor("veqz.16.x"),
+            ge_lane=descriptor("vge.u32.x"),
+        )
 
 
 def _word_pair(op):
@@ -275,6 +302,7 @@ def logic_rules(descriptor):
         yield from _compares(descriptor, width)
         yield from _selects(descriptor, width, elements)
     yield from _arithmetic(descriptor, 64)
+    yield from _doubleword_predicates(descriptor)
     # F32 arithmetic keeps its live payload in a Y pair even for short vectors.
     yield from _selects(descriptor, 32, ("f32",), wide=True)
 

@@ -126,10 +126,23 @@ def test_wide_pair_extract_selects_each_scalar_word() -> None:
     )
 
     assert isinstance(rule.emit[-1], EmitRegisterConcat)
-    assert tuple(source.field for source in rule.emit[-1].sources) == (
-        "selected_0",
-        "selected_1",
-    )
+    slices = {
+        step.result: step for step in rule.emit if isinstance(step, EmitRegisterSlice)
+    }
+    selects = {
+        step.results["d0"]: step.operands
+        for step in rule.emit
+        if isinstance(step, EmitDescriptorOp)
+        and step.descriptor.key == "amd.xdna.aie2p.select.nonzero.i32"
+    }
+    low, high = (selects[word] for word in rule.emit[-1].sources)
+    assert low["s2"] == high["s2"]
+    for field in ("s0", "s1"):
+        assert slices[low[field]].source == slices[high[field]].source
+        assert (slices[low[field]].unit_offset, slices[high[field]].unit_offset) == (
+            0,
+            1,
+        )
 
 
 def _slice_rule(

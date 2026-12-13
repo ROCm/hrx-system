@@ -9,6 +9,7 @@
 from dataclasses import dataclass
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie2p.contracts.predicate_words import complete_low_word
 from loom.target.arch.amd.xdna.aie2p.contracts.scalar_program import ScalarProgram
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     AIE2P_CORE_DESCRIPTOR_SET,
@@ -123,18 +124,6 @@ def _append_low_word(
     return low
 
 
-def _append_zero_high_word(program: ScalarProgram, low: ValueRef) -> None:
-    program.emits.append(
-        EmitDescriptorOp(
-            descriptor=_descriptor("amd.xdna.aie2p.predicate.complete.zero.high32"),
-            operands={"storage": low},
-            results={"dst": ValueRef.result("result")},
-            immediates={"i": 0},
-            form=DescriptorEmitForm.OP,
-        )
-    )
-
-
 def _append_high_word(
     program: ScalarProgram,
     low: ValueRef,
@@ -159,13 +148,14 @@ def _prefix_range_emits(
 
     if maximum_lanes <= 31:
         low_mask = _emit_partial_word_mask(program, count, prefix="range_low")
-        _append_zero_high_word(program, _append_low_word(program, low_mask))
+        low = _append_low_word(program, low_mask)
+        program.emits.append(complete_low_word(low, ValueRef.result("result")))
         return tuple(program.emits)
 
     low_mask = _emit_full_word_mask(program, count, prefix="range_low")
     low = _append_low_word(program, low_mask)
     if maximum_lanes == 32:
-        _append_zero_high_word(program, low)
+        program.emits.append(complete_low_word(low, ValueRef.result("result")))
         return tuple(program.emits)
 
     thirty_two = program.constant("range_high_base", 32)

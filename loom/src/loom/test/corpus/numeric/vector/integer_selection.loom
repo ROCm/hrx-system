@@ -373,6 +373,56 @@ check.scenario @ordered_word_pairs_values {
   check.return
 }
 
+// Replace the middle nine floating payloads when the signed integer key
+// is at most the threshold. The mask must select both words of a lane.
+func.def @update_word_pairs(%keys: buffer, %thresholds: buffer, %values: buffer) {
+  %base = index.constant 0 : offset
+  %keys_view = buffer.view %keys[%base] : buffer -> view<9xi64>
+  %thresholds_view = buffer.view %thresholds[%base] : buffer -> view<9xi64>
+  %out = buffer.view %values[%base] : buffer -> view<11xf64>
+  %key = vector.load %keys_view[0] : view<9xi64> -> vector<9xi64>
+  %threshold = vector.load %thresholds_view[0] : view<9xi64> -> vector<9xi64>
+  %previous = vector.load %out[1] : view<11xf64> -> vector<9xf64>
+  %replace = vector.cmpi sle, %key, %threshold : vector<9xi64> -> vector<9xi1>
+  %payload = vector.bitcast %key : vector<9xi64> to vector<9xf64>
+  %next = vector.select %replace, %payload, %previous : vector<9xf64>
+  vector.store %next, %out[1] : vector<9xf64>, view<11xf64>
+  func.return
+}
+
+func.def @update_word_pairs_reference(%keys: buffer, %thresholds: buffer, %values: buffer) {
+  %base = index.constant 0 : offset
+  %keys_view = buffer.view %keys[%base] : buffer -> view<9xi64>
+  %thresholds_view = buffer.view %thresholds[%base] : buffer -> view<9xi64>
+  %out = buffer.view %values[%base] : buffer -> view<11xi64>
+  %begin = index.constant 0 : index
+  %count = index.constant 9 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %count step %step] {
+    %key = view.load %keys_view[%lane] : view<9xi64> -> i64
+    %threshold = view.load %thresholds_view[%lane] : view<9xi64> -> i64
+    %replace = scalar.cmpi sle, %key, %threshold : i64
+    scf.if %replace {
+      %index = index.add %lane, %step : index
+      view.store %key, %out[%index] : i64, view<11xi64>
+    }
+  }
+  func.return
+}
+
+check.scenario @update_word_pairs_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %keys = check.generate.fill value(0) : tensor<9xi64>
+    %thresholds = check.generate.fill value(0) : tensor<9xi64>
+    check.generate<@ordered_word_pairs_inputs>(%keys, %thresholds) : (tensor<9xi64>, tensor<9xi64>) -> ()
+    %previous = check.generate.iota offset(9218868437227405313) step(4294967309) : tensor<11xi64>
+    check.compare<@update_word_pairs, @update_word_pairs_reference>(%keys, %thresholds, %previous) : (tensor<9xi64>, tensor<9xi64>, tensor<11xi64>) -> () {
+      check.expect.bitwise actual(%previous) expected(%previous) : tensor<11xi64>
+    }
+  }
+  check.return
+}
+
 // Order the leading pair in place. Every load and store uses the original
 // base, and the untouched third lane detects a cursor advancing too far.
 func.def @order_adjacent_lanes(%storage: buffer) {

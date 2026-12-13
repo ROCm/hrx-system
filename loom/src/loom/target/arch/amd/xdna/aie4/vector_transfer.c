@@ -179,14 +179,15 @@ typedef struct loom_aie4_transfer_ops_t {
    AIE4_CORE_DESCRIPTOR_REF_CORE_VPUSH_HI_##width,       \
    AIE4_CORE_DESCRIPTOR_REF_CORE_VEXTRACT_##width}
 static const loom_aie4_transfer_ops_t kWordOps[] = {
-    LOOM_AIE4_WORD_OPS(8), LOOM_AIE4_WORD_OPS(16), LOOM_AIE4_WORD_OPS(32)};
+    LOOM_AIE4_WORD_OPS(8), LOOM_AIE4_WORD_OPS(16), LOOM_AIE4_WORD_OPS(32),
+    LOOM_AIE4_WORD_OPS(64)};
 #undef LOOM_AIE4_WORD_OPS
 
 // Materialize the complete byte address once in the pointer register file.
 // Each subsequent memory operation both uses and advances this same pointer.
 static iree_status_t loom_aie4_emit_transfer_origin(
     loom_low_lower_context_t* context, const loom_op_t* op,
-    const loom_low_source_memory_access_plan_t* access, loom_type_t word_type,
+    const loom_low_source_memory_access_plan_t* access,
     loom_type_t pointer_type, loom_value_id_t* out_cursor) {
   const loom_value_id_t root = loom_low_lower_lookup_value(
       context, loom_low_source_memory_access_address_value_id(access));
@@ -207,9 +208,11 @@ static iree_status_t loom_aie4_emit_transfer_origin(
       loom_low_lower_materialize_source_memory_complete_byte_offset(
           context, rules, rules->source_memory_byte_offset_materializers, op,
           access, &offset));
+  const loom_type_t address_type = loom_low_register_type(
+      AIE4_CORE_DESCRIPTOR_SET_ID, AIE4_CORE_REG_CLASS_ID_AIE4_R, 1);
   IREE_RETURN_IF_ERROR(loom_aie_emit_register_op(
       context, op->location, AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_R_P, &root, 1,
-      word_type, &base));
+      address_type, &base));
   const loom_value_id_t addends[] = {base, offset};
   return loom_aie_emit_register_op(context, op->location,
                                    AIE4_CORE_DESCRIPTOR_REF_CORE_ADD_P, addends,
@@ -225,7 +228,7 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
   // Choose the largest scalar transfer that divides both the alignment and
   // the extent. It can join several narrow lanes or split a packed field.
   const uint32_t word_shift = iree_math_count_trailing_zeros_u32(
-      access->minimum_alignment | byte_count | 4u);
+      access->minimum_alignment | byte_count | 8u);
   const uint32_t word_bytes = 1u << word_shift;
   const bool load = loom_vector_load_isa(op);
   const loom_aie4_transfer_ops_t* words = &kWordOps[word_shift];
@@ -238,13 +241,13 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
                                   .operand_index = load ? 0 : 1};
   const loom_low_lower_memory_origin_t* origin =
       loom_low_lower_source_memory_origin(context);
-  loom_type_t word_type, pointer_type, x_type;
-  IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
-      context, AIE4_CORE_REG_CLASS_ID_AIE4_R, 1, &word_type));
-  IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
-      context, AIE4_CORE_REG_CLASS_ID_AIE4_P, 1, &pointer_type));
-  IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
-      context, AIE4_CORE_REG_CLASS_ID_AIE4_X, 1, &x_type));
+  const loom_type_t word_type = loom_low_register_type(
+      AIE4_CORE_DESCRIPTOR_SET_ID, AIE4_CORE_REG_CLASS_ID_AIE4_R,
+      word_bytes == 8 ? 2 : 1);
+  const loom_type_t pointer_type = loom_low_register_type(
+      AIE4_CORE_DESCRIPTOR_SET_ID, AIE4_CORE_REG_CLASS_ID_AIE4_P, 1);
+  const loom_type_t x_type = loom_low_register_type(
+      AIE4_CORE_DESCRIPTOR_SET_ID, AIE4_CORE_REG_CLASS_ID_AIE4_X, 1);
   const loom_type_t load_types[] = {word_type, pointer_type};
   const loom_type_t* result_types = load ? load_types : &pointer_type;
   const loom_low_lower_resolved_descriptor_t extract = {
@@ -258,8 +261,8 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
         loom_builder_intern_string(builder, IREE_SV("idx"), &lane.name_id));
   }
   loom_value_id_t cursor;
-  IREE_RETURN_IF_ERROR(loom_aie4_emit_transfer_origin(
-      context, op, access, word_type, pointer_type, &cursor));
+  IREE_RETURN_IF_ERROR(loom_aie4_emit_transfer_origin(context, op, access,
+                                                      pointer_type, &cursor));
   const loom_value_id_t payload = loom_aie4_transfer_value(op);
   const loom_type_t vector_type =
       loom_low_lower_value_binding_type(context, payload);

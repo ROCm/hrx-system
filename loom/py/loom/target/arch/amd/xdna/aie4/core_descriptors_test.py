@@ -49,12 +49,14 @@ def test_extrema_reserve_the_entire_comparison_destination() -> None:
 
 def test_cursor_updates_preserve_memory_direction_and_tie_the_pointer() -> None:
     descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
-    for width in (8, 16, 32):
+    for width in (8, 16, 32, 64):
         for operation, direction in (
             ("load", d.EffectKind.READ),
             ("store", d.EffectKind.WRITE),
         ):
             op = descriptors[f"{operation}.r.{width}.post"]
+            payload = op.operands[0 if operation == "load" else 1]
+            assert payload.unit_count == (2 if width == 64 else 1)
             (effect,) = op.effects
             assert (effect.kind, effect.width_bits) == (direction, width)
             (tie,) = op.constraints
@@ -74,7 +76,7 @@ def test_pressure_repair_can_recreate_literals_and_scalar_transfers() -> None:
         elif op.op_kind is d.DescriptorOpKind.CONST:
             assert d.Constraint(repeatable, 0) in op.constraints
     broadcasts = (
-        f"vbroadcast.{width}.{bank}" for width in (8, 16, 32) for bank in ("x", "y")
+        f"vbroadcast.{width}.{bank}" for width in (8, 16, 32, 64) for bank in ("x", "y")
     )
     for name in ("mov.r.p", *broadcasts):
         op = descriptors[name]

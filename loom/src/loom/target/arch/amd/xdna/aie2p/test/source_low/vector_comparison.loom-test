@@ -87,24 +87,19 @@ func.def @wide_integer_comparison(%lhs: vector<2xi64>, %rhs: vector<2xi64>) -> (
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @wide_integer_comparison(%lhs: reg<aie2p.vec256 x2>, %rhs: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
-  %11 = mova.i32 4
-  %12 = mova.i32 5
-  %13 = vshuffle %lhs, %lhs, %11
-  %14 = vshuffle %lhs, %lhs, %12
-  %15 = vshuffle %rhs, %rhs, %11
-  %16 = vshuffle %rhs, %rhs, %12
-  %17 = vsub.32 %16, %14
-  %18 = veqz.32.el.low32 %17
-  %19 = vlt.u32x16.el.low32 %16, %14
-  %20 = vlt.u32x16.el.low32 %15, %13
-  %21 = predicate.and.low32 %18, %20
-  %22 = predicate.or.low32 %19, %21
-  %mask = predicate.complete.zero.high32 %22, 0
-  %24 = mov.short 1
-  %25 = vbcst.32 %24
-  %26 = mov.short 0
-  %27 = vbcst.32 %26
-  %result = vsel.32.mask64 %27, %25, %mask
+  %11 = mov.short 0
+  %12 = vbcst.32 %11
+  %13 = mov.short -1
+  %14 = vbcst.32 %13
+  %15 = vlt.u32x16.native %rhs, %lhs
+  %16 = vsel.16.native %12, %14, %15
+  %17 = vlt.u32x16.native %lhs, %rhs
+  %18 = vsel.16.native %12, %14, %17
+  %19 = vlt.u32x16.el.low32 %18, %16
+  %mask = predicate.complete.zero.high32 %19, 0
+  %21 = mov.short 1
+  %22 = vbcst.32 %21
+  %result = vsel.32.mask64 %12, %22, %mask
   return %result
 }
 

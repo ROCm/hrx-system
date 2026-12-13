@@ -152,26 +152,12 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i64_five_lane_sel
   %21 = vlt.u8x64 %17, %20
   %22 = vextbcst.64 %table, 0
   %23 = vextbcst.64 %table, 1
-  %24 = mov.short 255
-  %25 = predicate.mask.low32 %21, %24
-  %26 = mov.short 4
-  %27 = lshl %25, %26
-  %28 = or %25, %27
-  %29 = mov.i32 3855
-  %30 = and %28, %29
-  %31 = mov.short 2
-  %32 = lshl %30, %31
-  %33 = or %30, %32
-  %34 = mov.i32 13107
-  %35 = and %33, %34
-  %37 = lshl %35, %18
-  %38 = or %35, %37
-  %39 = mov.i32 21845
-  %40 = and %38, %39
-  %41 = lshl %40, %18
-  %42 = or %40, %41
-  %43 = copy %42 : reg<aie2p.er> -> reg<aie2p.ers16>
-  %result = vsel.32 %22, %23, %43
+  %25 = vbcst.32 %16
+  %26 = mov.short -1
+  %27 = vbcst.32 %26
+  %28 = vsel.32.mask64 %27, %25, %21
+  %29 = veqz.16.native %28
+  %result = vsel.32 %22, %23, %29
   return %result
 }
 
