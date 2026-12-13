@@ -586,6 +586,16 @@ TEST_F(SourceTextServiceTest, StoppingRetiresOverlappingPreparation) {
   CheckPreparationOverlap(OverlapAction::kStop);
 }
 
+TEST_F(SourceTextServiceTest, DisconnectDuringRejectedPreparation) {
+  CheckPreparationOverlap(OverlapAction::kDisconnect, "?",
+                          IREE_STATUS_INVALID_ARGUMENT);
+}
+
+TEST_F(SourceTextServiceTest, StoppingDuringRejectedPreparation) {
+  CheckPreparationOverlap(OverlapAction::kStop, "?",
+                          IREE_STATUS_INVALID_ARGUMENT);
+}
+
 TEST_F(SourceTextServiceTest, StalledOutputPreservesPeerProgressAndResumes) {
   CheckOutputBackpressure(OverlapAction::kComplete);
 }
