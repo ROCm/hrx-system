@@ -54,6 +54,8 @@ typedef struct loom_serve_text_chat_policy_t {
   // True when chat_begin returns a third buffer for this request. The same
   // read-only buffer is the final argument to each chat_message and chat_end.
   bool has_render_context;
+  // True when output_next and parse_tools consume original special token spans.
+  bool has_output_controls;
   // Initial fragment, opaque scalar state, and optional request context.
   iree_vm_function_t chat_begin;
   // chat_message(raw, role, text, parts, frames, reasoning, calls, state,
@@ -65,7 +67,8 @@ typedef struct loom_serve_text_chat_policy_t {
   iree_vm_function_t chat_message;
   // Final prompt fragment, conversation validation and initial output state.
   iree_vm_function_t chat_end;
-  // parse_tools(schemas: buffer, response: buffer, truncated: i64) returns
+  // parse_tools(schemas, suffix, truncated) or, with output controls,
+  // parse_tools(schemas, suffix, controls, truncated, suffix_origin) returns
   // standard function-call records, omitting an unfinished call at the limit.
   iree_vm_function_t parse_tools;
   // Canonical tool formatter shared by input history and generated output.
@@ -75,7 +78,9 @@ typedef struct loom_serve_text_chat_policy_t {
   // i32 token IDs, and media.h spans. Counts/capacity are i64; format/boundary
   // are i32. Source determines exact logical image rows without token scanning.
   iree_vm_function_t prepare_input;
-  // Next typed output span and opaque parser state.
+  // output_next(response, cursor, state, phase[, controls]) returns the next
+  // typed output span and opaque parser state. Both callbacks see controls
+  // whose end exceeds the cursor, in absolute response byte coordinates.
   iree_vm_function_t output_next;
   // complete_text(prompt, response, content, reasoning, tools, initial_state,
   // final_state) returns (owned transcript buffer, reusable i32 boolean).
@@ -149,6 +154,11 @@ typedef struct loom_serve_text_chat_t {
     int64_t state;
     // Consumed byte frontier in the accumulated decoded response.
     iree_host_size_t cursor;
+    // Ordered little-endian i64 triples (byte begin, byte end, tokenizer ID).
+    // Each half-open span contains the special token's vocabulary spelling.
+    iree_string_builder_t controls;
+    // Byte offset of the first record not fully consumed by output_next.
+    iree_host_size_t control_offset;
     // Answer bytes without source framing.
     iree_string_builder_t content;
     // Reasoning bytes without source framing.
@@ -184,6 +194,14 @@ typedef struct loom_serve_text_chat_t {
     iree_string_builder_t metadata;
   } projections;
 } loom_serve_text_chat_t;
+
+// Records a complete special token appended to the decoded response. Ordinary
+// text that happens to spell a delimiter has no record. The terminal EOS is
+// counted for usage but never belongs to the response.
+iree_status_t loom_serve_text_chat_append_control(loom_serve_text_chat_t* chat,
+                                                  int32_t token_id,
+                                                  iree_host_size_t begin,
+                                                  iree_host_size_t end);
 
 // Validates and renders the supported chat request. Unknown execution options
 // fail instead of pretending to implement unsupported execution modes. Source
@@ -246,9 +264,9 @@ typedef struct loom_serve_text_chat_output_t {
 } loom_serve_text_chat_output_t;
 
 // Consumes one source-defined span and appends it to the request's channel.
-// output_next(response, cursor, state, phase) returns (kind, begin, end,
-// state). Bounds are cursor <= begin <= end <= response.size; end advances the
-// cursor, while [cursor, begin) is framing. No progress leaves parser state
+// output_next(response, cursor, state, phase[, controls]) returns (kind, begin,
+// end, state). Bounds are cursor <= begin <= end <= response.size; end advances
+// the cursor, while [cursor, begin) is framing. No progress leaves parser state
 // unchanged. Response is borrowed synchronously; published bytes are never
 // retracted. scratch_allocator owns only temporary VM argument wrappers; all
 // references to that storage retire before return, so it may be a batch arena.

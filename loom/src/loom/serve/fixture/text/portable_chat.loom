@@ -98,8 +98,9 @@ func.def public @prepare_input(%text: buffer, %markers: buffer, %marker_count: i
   func.return %output, %count, %empty : buffer, i64, buffer
 }
 
-// This deliberately conservative streaming policy publishes at completion.
-func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %phase: i32) -> (i64, i64, i64, i64) {
+// The control IDs separate reasoning, text, and a final array of tool calls.
+// An unframed array is also accepted. Ordinary text can spell either marker.
+func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %phase: i32, %controls: buffer) -> (i64, i64, i64, i64) {
   %c0 = index.constant 0 : offset
   %zero64 = scalar.constant 0 : i64
   %zero32 = scalar.constant 0 : i32
@@ -117,17 +118,51 @@ func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %ph
   %streaming = scalar.cmpi eq, %phase, %zero32 : i32
   %withhold = scalar.ori %streaming, %json : i1
   %count = index.cast %length : offset to i64
-  %end = scf.select %withhold, %zero64, %count : i64
   %content = scalar.constant 1 : i64
-  func.return %content, %previous, %end, %state : i64, i64, i64, i64
+  %size = buffer.length %controls
+  %pending = index.cmp ne, %size, %c0 : offset
+  %kind, %end = scf.if %pending -> (i64, i64) {
+    %first = buffer.view %controls[%c0] : buffer -> view<3xi64>
+    %begin = view.load %first[0] : view<3xi64> -> i64
+    %after = view.load %first[1] : view<3xi64> -> i64
+    %id = view.load %first[2] : view<3xi64> -> i64
+    %reasoning_end = scalar.constant 128 : i64
+    %reasoning = scalar.constant 2 : i64
+    %reasoned = scalar.cmpi eq, %id, %reasoning_end : i64
+    %channel = scf.select %reasoned, %reasoning, %content : i64
+    %here = scalar.cmpi eq, %previous, %begin : i64
+    %consume = scalar.andi %reasoned, %here : i1
+    %kind = scf.select %consume, %zero64, %channel : i64
+    %end = scf.select %consume, %after, %begin : i64
+    scf.yield %kind, %end : i64, i64
+  } else {
+    %end = scf.select %withhold, %previous, %count : i64
+    scf.yield %content, %end : i64, i64
+  }
+  func.return %kind, %previous, %end, %state : i64, i64, i64, i64
 }
 
-func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i64) -> (buffer) {
+func.def public @parse_tools(%schemas: buffer, %response: buffer, %controls: buffer, %truncated: i64, %origin: i64) -> (buffer) {
   %c0 = index.constant 0 : offset
   %length = buffer.length %response
   %nonempty = index.cmp ne, %length, %c0 : offset
   %empty = buffer.constant utf8("[]") : buffer
-  %result = scf.select %nonempty, %response, %empty : buffer
+  %size = buffer.length %controls
+  %framed = index.cmp ne, %size, %c0 : offset
+  %result = scf.if %framed -> (buffer) {
+    %first = buffer.view %controls[%c0] : buffer -> view<3xi64>
+    %after = view.load %first[1] : view<3xi64> -> i64
+    %relative = scalar.subi %after, %origin : i64
+    %positive = scalar.assume %relative [range(%relative, 0, 9223372036854775807)] : i64
+    %start = index.cast %positive : i64 to offset
+    %remaining = index.sub %length, %start : offset
+    %calls = buffer.alloca<private> align(1) %remaining : buffer
+    buffer.copy %response[%start], %calls[%c0], %remaining
+    scf.yield %calls : buffer
+  } else {
+    %calls = scf.select %nonempty, %response, %empty : buffer
+    scf.yield %calls : buffer
+  }
   func.return %result : buffer
 }
 

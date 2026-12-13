@@ -140,3 +140,8 @@ const loom_serve_text_chat_policy_t* loom_serve_test_text_policy_chat(
     const loom_serve_test_text_policy_t* policy) {
   return &policy->chat;
 }
+
+const iree_tokenizer_t* loom_serve_test_text_policy_tokenizer(
+    const loom_serve_test_text_policy_t* policy) {
+  return policy->tokenizer;
+}

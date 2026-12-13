@@ -7,6 +7,7 @@
 """Complete source-tool transactions through the production chat caller."""
 
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ class ToolPolicyTest(unittest.TestCase):
         tools=None,
         checker_args=(),
         control_source=None,
+        chunk_size=7,
         **options,
     ):
         with tempfile.TemporaryDirectory() as temporary:
@@ -35,12 +37,30 @@ class ToolPolicyTest(unittest.TestCase):
                 control = directory / "control.loom"
                 control.write_text(control_source, encoding="utf-8")
             tokenizer = directory / "tokenizer.json"
+            markers = {"</think>": 128, "<tools>": 129}
             tokenizer.write_text(
                 json.dumps(
                     {
+                        "added_tokens": [
+                            {
+                                "id": token_id,
+                                "content": spelling,
+                                "special": True,
+                                "single_word": False,
+                                "normalized": False,
+                                "lstrip": False,
+                                "rstrip": False,
+                            }
+                            for spelling, token_id in markers.items()
+                        ],
+                        "decoder": {"type": "ByteFallback"},
                         "model": {
                             "type": "BPE",
-                            "vocab": {chr(index): index for index in range(128)},
+                            "vocab": {
+                                **{chr(index): index for index in range(128)},
+                                **markers,
+                                "<0xC3>": 130,
+                            },
                             "merges": [],
                         },
                         "post_processor": {
@@ -83,15 +103,20 @@ class ToolPolicyTest(unittest.TestCase):
                 encoding="utf-8",
             )
             response = directory / "response.txt"
-            response.write_text(calls, encoding="utf-8")
+            if isinstance(calls, str):
+                response.write_text(calls, encoding="utf-8")
+                response_arg = f"--response={response}"
+            else:
+                response.write_bytes(struct.pack(f"<{len(calls)}i", *calls))
+                response_arg = f"--response_tokens={response}"
             return subprocess.run(
                 [
                     str(CHECKER),
                     f"--control={control}",
                     f"--tokenizer={tokenizer}",
                     f"--request={request}",
-                    f"--response={response}",
-                    "--response_chunk_size=7",
+                    response_arg,
+                    f"--response_chunk_size={chunk_size}",
                     *checker_args,
                 ],
                 capture_output=True,
@@ -185,6 +210,22 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
             "type": "function",
             "function": {"name": name, "arguments": arguments},
         }
+
+    def test_control_ids_frame_the_response_but_literal_spellings_do_not(self):
+        call = self.call("read", "{}")
+        # ByteFallback must flush the incomplete UTF-8 prefix before </think>.
+        ids = [*b"why", 130, 128, *b"print('</think><tools>')", 129]
+        ids.extend(json.dumps([call]).encode())
+        for chunk_size in (0, 1, len(ids)):
+            with self.subTest(chunk_size=chunk_size):
+                result = self.execute(ids, chunk_size=chunk_size)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                value = json.loads(result.stdout)
+                self.assertEqual(value["reasoning_content"], "why\ufffd")
+                self.assertEqual(value["content"], "print('</think><tools>')")
+                self.assertEqual(
+                    value["tool_calls"], [{"id": "call_1_0", "index": 0, **call}]
+                )
 
     def test_complete_records_have_stable_ids_and_decoded_values(self):
         arguments = json.dumps({"path": 'λ\n"a"'}, ensure_ascii=False)

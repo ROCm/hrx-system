@@ -329,8 +329,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   iree_vm_buffer_release(*options);
   *options = NULL;
   if (iree_status_is_ok(status)) {
-    status = loom_serve_text_session_begin(
-        session, loom_serve_text_model_tokenizer(queue->model), model_name);
+    status = loom_serve_text_session_begin(session, model_name);
   }
   if (iree_status_is_ok(status)) {
     const loom_serve_text_pool_usage_t pool =
