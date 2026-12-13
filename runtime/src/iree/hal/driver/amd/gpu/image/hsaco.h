@@ -20,6 +20,10 @@ extern "C" {
 // stay in source_sequence until loaded, without a whole-image contiguous copy.
 // The source is retained on success. Failure leaves out_image zeroed.
 //
+// Dispatch and reflection contain kernels with instruction storage in source
+// order. A compiled-out kernel at the end of an executable segment retains
+// its linked symbols but has no dispatch ordinal.
+//
 // The image records target, resource, import, dependency and runtime-service
 // requirements. Admission does not assert that a particular device/runtime can
 // execute them. Native code is not sandboxed or instruction-validated.

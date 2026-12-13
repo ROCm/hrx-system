@@ -14533,8 +14533,6 @@ HIPAPI hipError_t hipModuleUnload(hipModule_t module) {
 HIPAPI hipError_t hipModuleGetFunction(hipFunction_t* function,
                                        hipModule_t module, const char* kname) {
   HIP_API_BEGIN();
-  HIP_DEBUG_LOG("[HIP_API] hipModuleGetFunction(module=%p, kname='%s')\n",
-                (void*)module, kname ? kname : "(null)");
   if (!function || !kname) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
@@ -14553,40 +14551,16 @@ HIPAPI hipError_t hipModuleGetFunction(hipFunction_t* function,
     HIP_RETURN_ERROR(module ? hipErrorInvalidHandle : acquire_result);
   }
 
+  // Libraries can probe multiple modules for the same kernel. Report a miss
+  // to the caller without emitting a diagnostic for each candidate.
   iree_hal_streaming_symbol_t* stream_symbol = NULL;
   iree_status_t status =
       iree_hal_streaming_module_function(stream_module, kname, &stream_symbol);
-  if (iree_status_is_ok(status)) {
-    hipError_t handle_result = iree_hip_live_module_create_function_handle(
-        module, stream_symbol, function);
-    if (handle_result != hipSuccess) {
-      iree_hal_streaming_module_release(stream_module);
-      HIP_RETURN_ERROR(handle_result);
-    }
-    HIP_DEBUG_LOG(
-        "[HIP_API] hipModuleGetFunction: found symbol %p -> handle %p\n",
-        (void*)stream_symbol, (void*)*function);
-  } else {
-    if (getenv("HRX_DEBUG_MODULE_LOOKUP")) {
-      fprintf(stderr,
-              "[HRX] hipModuleGetFunction failed for '%s'; module has %" PRIhsz
-              " symbols\n",
-              kname, stream_module->symbol_count);
-      for (iree_host_size_t i = 0; i < stream_module->symbol_count; ++i) {
-        const iree_hal_streaming_symbol_t* symbol = &stream_module->symbols[i];
-        fprintf(stderr, "[HRX]   symbol[%" PRIhsz "] type=%d name='%.*s'\n", i,
-                (int)symbol->type, (int)symbol->name.size,
-                symbol->name.data ? symbol->name.data : "");
-      }
-    }
-    // NOT_FOUND is common and expected: rocBLAS scans multiple modules and
-    // relies on this call to probe for kernels. Leave normal error signalling
-    // via the return value and avoid spamming stderr.
-    HIP_DEBUG_LOG("[HIP_API] hipModuleGetFunction: FAILED to find '%s'\n",
-                  kname);
-  }
-
   hipError_t result = iree_status_to_hip_result(status);
+  if (result == hipSuccess) {
+    result = iree_hip_live_module_create_function_handle(module, stream_symbol,
+                                                         function);
+  }
   iree_hal_streaming_module_release(stream_module);
   HIP_RETURN_ERROR(result);
 }
@@ -15167,6 +15141,10 @@ static hipError_t iree_hip_resolve_function_symbol(
     iree_status_t lookup_status = iree_hal_streaming_context_symbol_map_lookup(
         &context->symbol_map, (void*)function_address, &symbol, &module);
     if (!iree_status_is_ok(lookup_status)) {
+      if (iree_status_is_not_found(lookup_status)) {
+        iree_status_free(lookup_status);
+        return hipErrorInvalidDeviceFunction;
+      }
       return iree_status_to_fixed_hip_result(lookup_status,
                                              hipErrorInvalidDeviceFunction);
     }

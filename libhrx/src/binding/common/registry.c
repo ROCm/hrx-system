@@ -7,7 +7,6 @@
 #include "common/registry.h"
 
 #include <stdbool.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "common/module.h"
@@ -930,15 +929,8 @@ static iree_status_t iree_hal_streaming_context_symbol_map_prepare_module(
         }
       }
       if (!symbol) {
-        // A fat binary may register stubs for symbols omitted from the selected
-        // target image. Leave those stubs unresolved without rejecting the
-        // other symbols in the image.
-        fprintf(stderr,
-                "[WARN] registered symbol `%.*s` not found in module with %zu "
-                "symbols\n",
-                (int)registered_name.size, registered_name.data,
-                entry->module->symbol_count);
-        // Skip this symbol and continue with the rest.
+        // Host registrations span all targets in a fat binary. Leave a
+        // symbol absent from this target unresolved and report it on lookup.
         continue;
       }
 
@@ -1122,10 +1114,8 @@ iree_status_t iree_hal_streaming_context_symbol_map_lookup(
         status, "preparing statically registered module for context");
   }
 
-  // Now look up again in the hash table using the original hash.
-  // The symbol should be there now after module preparation.
-  // Note: We must recompute the index because the hash table may have been
-  // resized during prepare_module.
+  // Module preparation may resize the map and leaves registrations absent
+  // from this target unresolved.
   index = hash & (map->capacity - 1);
   for (iree_host_size_t i = 0; i < map->capacity; ++i) {
     const void* entry_key = map->entries[index].key;
@@ -1137,7 +1127,7 @@ iree_status_t iree_hal_streaming_context_symbol_map_lookup(
       iree_slim_mutex_unlock(&map->registry->mutex);
       return iree_ok_status();
     } else if (entry_key == IREE_HAL_STREAMING_SYMBOL_MAP_EMPTY_KEY) {
-      break;  // still not found (shouldn't happen)
+      break;
     }
     index = (index + 1) & (map->capacity - 1);  // continue linear probe
   }

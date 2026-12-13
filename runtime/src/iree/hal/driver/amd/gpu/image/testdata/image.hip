@@ -30,6 +30,14 @@ __attribute__((global)) void image_transform(unsigned* output, unsigned value) {
   }
 }
 
+// A target specialization can compile to zero bytes. The separate section
+// places this entry after any instruction padding at the end of .text while
+// its kernel metadata remains between two live entries.
+__attribute__((global, section(".text.unreachable"))) void
+image_unreachable(unsigned*) {
+  __builtin_unreachable();
+}
+
 __attribute__((global)) void image_increment(unsigned* output, unsigned value) {
   if (__builtin_amdgcn_workgroup_id_x() == 0 &&
       __builtin_amdgcn_workitem_id_x() == 0) {

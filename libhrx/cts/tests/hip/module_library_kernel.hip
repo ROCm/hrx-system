@@ -10,6 +10,13 @@ extern "C" __attribute__((constant, used, visibility("default"))) unsigned int
 extern "C" __attribute__((constant, used, visibility("default"))) unsigned char
     hrx_attribute_unused_constants[129] = {};
 
+// The host registration survives even on targets where the specialization
+// has no body. Place it after the assembler's executable padding.
+extern "C" __attribute__((global, section(".text.unreachable"))) void
+hrx_unreachable(unsigned int*) {
+  __builtin_unreachable();
+}
+
 extern "C" __attribute__((global)) void hrx_load_attribute_constant(
     unsigned int* output, unsigned int index) {
   if (__builtin_amdgcn_workgroup_id_x() == 0 &&

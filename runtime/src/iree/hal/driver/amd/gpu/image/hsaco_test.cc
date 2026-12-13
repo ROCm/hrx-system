@@ -190,6 +190,23 @@ size_t FindSymbol(const std::vector<uint8_t>& bytes, const char* name) {
   return 0;
 }
 
+// Give another kernel the same symbol and descriptor layout as the compiler's
+// unreachable entry.
+void SetEmptyKernel(std::vector<uint8_t>& bytes, const char* name,
+                    uint64_t entry) {
+  const size_t function = FindSymbol(bytes, name);
+  const size_t descriptor =
+      FindSymbol(bytes, (std::string(name) + ".kd").c_str());
+  ASSERT_NE(function, 0u);
+  ASSERT_NE(descriptor, 0u);
+  const uint64_t address = Read64(bytes, descriptor + 8);
+  const size_t offset = FileOffset(bytes, address);
+  ASSERT_NE(offset, 0u);
+  Write64(bytes, function + 8, entry);
+  Write64(bytes, function + 16, 0);
+  Write64(bytes, offset + 16, entry - address);
+}
+
 size_t FindSymbolStartingWith(const std::vector<uint8_t>& bytes,
                               const char* prefix) {
   size_t strings = FileOffset(bytes, Read64(bytes, FindDynamic(bytes, 5) + 8));
@@ -241,7 +258,12 @@ TEST_F(HsacoAsanTest, ExactGlobalRangesExcludeActualDescriptorsOnly) {
           &image.value, IREE_SV("lookup_table.kd"));
       ASSERT_NE(table, nullptr);
       EXPECT_EQ(image.value.asan_data_objects[2].offset, table->address.offset);
-      EXPECT_EQ(image.value.metadata.kernel_count, 1u);
+      EXPECT_NE(iree_hal_amd_gpu_image_find_symbol(
+                    &image.value, IREE_SV("asan_unreachable.kd")),
+                nullptr);
+      ASSERT_EQ(image.value.metadata.kernel_count, 1u);
+      EXPECT_TRUE(iree_string_view_equal(image.value.metadata.kernels[0].name,
+                                         IREE_SV("asan_read_shadow")));
     }
   }
 }
@@ -385,6 +407,108 @@ TEST_P(HsacoTest, LoadsRealHipGlobalsAndDescriptors) {
                 kernel.compute_pgm_rsrc1);
     }
   }
+}
+
+TEST_P(HsacoTest, UnsizedFunctionAtSharedBoundaryUsesExecutableSegment) {
+  const size_t rodata = FindProgram(bytes_, 1);
+  const size_t text = rodata + 56;
+  ASSERT_EQ(Read32(bytes_, text), 1u);
+  const size_t function = FindSymbol(bytes_, "image_transform");
+  ASSERT_NE(function, 0u);
+  const uint64_t entry = Read64(bytes_, function + 8);
+  ASSERT_EQ(entry, Read64(bytes_, text + 16));
+  Write64(bytes_, rodata + 40, entry - Read64(bytes_, rodata + 16));
+  Write64(bytes_, function + 16, 0);
+
+  Image image;
+  IREE_ASSERT_OK(Initialize(bytes_, &image));
+  const auto* symbol = iree_hal_amd_gpu_image_find_symbol(
+      &image.value, IREE_SV("image_transform"));
+  ASSERT_NE(symbol, nullptr);
+  EXPECT_TRUE(symbol->access & IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE);
+  EXPECT_EQ(image.value.metadata.kernel_count, 6u);
+  EXPECT_EQ(image.value.kernels[0].entry_offset, symbol->address.offset);
+}
+
+TEST_P(HsacoTest, OmitsUnbackedKernelsAndKeepsLiveReflectionInOrder) {
+  Image original;
+  IREE_ASSERT_OK(Initialize(bytes_, &original));
+  const auto* empty = iree_hal_amd_gpu_image_find_symbol(
+      &original.value, IREE_SV("image_unreachable"));
+  ASSERT_NE(empty, nullptr);
+  ASSERT_EQ(empty->length, 0u);
+  const uint64_t end = original.value.virtual_base + empty->address.offset;
+  SetEmptyKernel(bytes_, "image_increment", end);
+  SetEmptyKernel(bytes_, "image_dispatch_packet", end);
+
+  Image image;
+  IREE_ASSERT_OK(Initialize(bytes_, &image, 7));
+  const auto& metadata = image.value.metadata;
+  ASSERT_EQ(metadata.kernel_count, 4u);
+  size_t ordinal = 0;
+  size_t arguments = 0;
+  size_t argument_names = 0;
+  size_t kernel_names = 0;
+  for (size_t i = 0; i < original.value.metadata.kernel_count; ++i) {
+    const auto& before = original.value.metadata.kernels[i];
+    if (iree_string_view_equal(before.name, IREE_SV("image_increment")) ||
+        iree_string_view_equal(before.name, IREE_SV("image_dispatch_packet"))) {
+      continue;
+    }
+    ASSERT_LT(ordinal, metadata.kernel_count);
+    const auto& after = metadata.kernels[ordinal];
+    EXPECT_TRUE(iree_string_view_equal(after.name, before.name));
+    EXPECT_EQ(image.value.kernels[ordinal].entry_offset,
+              original.value.kernels[i].entry_offset);
+    EXPECT_EQ(image.value.kernels[ordinal].descriptor_offset,
+              original.value.kernels[i].descriptor_offset);
+    ASSERT_EQ(after.argument_count, before.argument_count);
+    EXPECT_EQ(after.arguments, metadata.arguments + arguments);
+    for (size_t j = 0; j < after.argument_count; ++j) {
+      EXPECT_EQ(after.arguments[j].offset, before.arguments[j].offset);
+      EXPECT_TRUE(iree_string_view_equal(after.arguments[j].name,
+                                         before.arguments[j].name));
+    }
+    arguments += after.argument_count;
+    argument_names += before.argument_name_storage_size;
+    kernel_names += before.reflection_name.size;
+    ++ordinal;
+  }
+  EXPECT_EQ(metadata.argument_count, arguments);
+  EXPECT_EQ(metadata.argument_name_storage_size, argument_names);
+  EXPECT_EQ(metadata.reflection_name_storage_size, kernel_names);
+}
+
+TEST_P(HsacoTest, RejectsPartialInstructionsAndUnmatchedEndEntries) {
+  const size_t text = FindProgram(bytes_, 1) + 56;
+  const size_t function = FindSymbol(bytes_, "image_unreachable");
+  ASSERT_NE(function, 0u);
+  const uint64_t entry = Read64(bytes_, function + 8);
+  const uint64_t length = entry - Read64(bytes_, text + 16);
+  ASSERT_EQ(length, Read64(bytes_, text + 32));
+  ASSERT_EQ(length, Read64(bytes_, text + 40));
+  Image image;
+  for (uint64_t remaining : {1, 2, 3}) {
+    SCOPED_TRACE(remaining);
+    Write64(bytes_, text + 32, length + remaining);
+    Write64(bytes_, text + 40, length + remaining);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          Initialize(bytes_, &image));
+  }
+  // A zero-filled tail also supplies no instruction bytes.
+  Write64(bytes_, text + 32, length);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Initialize(bytes_, &image));
+
+  // An end address alone cannot establish that the kernel was compiled out.
+  Write64(bytes_, text + 40, length);
+  Write64(bytes_, function + 8, entry - 256);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Initialize(bytes_, &image));
+  Write64(bytes_, function + 8, entry);
+  bytes_[function + 4] = 0x10;  // STB_GLOBAL | STT_NOTYPE.
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Initialize(bytes_, &image));
 }
 
 TEST_P(HsacoTest, SourceOutlivesCallerAndCallbackSpans) {
