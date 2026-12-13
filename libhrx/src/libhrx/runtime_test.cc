@@ -4,7 +4,9 @@
 #include "runtime.h"
 
 #include <atomic>
+#include <cstring>
 #include <memory>
+#include <string_view>
 
 #include "hrx_runtime_cxx.h"
 #include "iree/async/operations/scheduling.h"
@@ -25,6 +27,45 @@ testing::AssertionResult Check(hrx_status_t status) {
   }
   hrx_status_ignore(status);
   return result;
+}
+
+TEST(RuntimeTest, DriverFailureRetainsNativeResultAndBorrowedMessage) {
+  bool received = false;
+  const auto on_event = [](void* user_data, const hrx_device_event_t* event) {
+    ASSERT_EQ(event->type, HRX_DEVICE_EVENT_TYPE_DRIVER_FAILURE);
+    hrx_device_driver_failure_event_t failure;
+    ASSERT_EQ(event->payload.data_length, sizeof(failure));
+    std::memcpy(&failure, event->payload.data, sizeof(failure));
+    EXPECT_EQ(failure.record_length, sizeof(failure));
+    EXPECT_EQ(failure.abi_version,
+              HRX_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0);
+    EXPECT_EQ(failure.status_code, HRX_STATUS_DATA_LOSS);
+    EXPECT_EQ(failure.flags, HRX_DEVICE_DRIVER_FAILURE_FLAG_NONE);
+    EXPECT_EQ(failure.backend_result_code, UINT64_C(0x600000003));
+    EXPECT_EQ(std::string_view(failure.message.data, failure.message.size),
+              "queue stopped");
+    *static_cast<bool*>(user_data) = true;
+  };
+  const hrx_runtime_options_t options = {
+      .event_sink = {.fn = on_event, .user_data = &received},
+  };
+  hrx::runtime::runtime_ptr runtime;
+  ASSERT_TRUE(Check(hrx_runtime_create(&options, hrx_host_allocator_system(),
+                                       runtime.for_output())));
+  const iree_hal_device_driver_failure_event_t failure = {
+      .record_length = sizeof(failure),
+      .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
+      .status_code = IREE_STATUS_DATA_LOSS,
+      .backend_result_code = UINT64_C(0x600000003),
+      .message = IREE_SV("queue stopped"),
+  };
+  auto event = iree_hal_device_event_default();
+  event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
+  event.severity = IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR;
+  event.payload = iree_make_const_byte_span(&failure, sizeof(failure));
+  iree_hal_device_event_sink_publish(hrx_runtime_hal_event_sink(runtime.get()),
+                                     &event);
+  EXPECT_TRUE(received);
 }
 
 TEST(RuntimeTest, DiscoveryOwnsMetadataWithoutActivatingExecutionServices) {
