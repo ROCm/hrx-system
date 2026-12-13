@@ -383,7 +383,7 @@ const loom_target_math_source_function_t* loom_math_source_function_query(
     loom_target_math_source_id_t* out_definition, uint16_t* out_projection) {
   const loom_target_math_policy_t* policy =
       loom_target_math_policy_registry_lookup_for_bundle(policies, bundle);
-  if (!policy || !policy->table || !policy->table->reduced_radians) {
+  if (!policy || !policy->table || !policy->table->source_functions) {
     return NULL;
   }
   loom_target_math_query_t query;
@@ -399,7 +399,7 @@ const loom_target_math_source_function_t* loom_math_source_function_query(
   *out_definition = query.element_type == LOOM_SCALAR_TYPE_F32
                         ? LOOM_TARGET_MATH_SOURCE_SINCOS_F32
                         : LOOM_TARGET_MATH_SOURCE_SINCOS_F64;
-  return &policy->table->reduced_radians[*out_definition];
+  return &policy->table->source_functions[*out_definition];
 }
 
 static iree_string_view_t loom_math_legalize_function_name(

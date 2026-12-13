@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/transforms/math/library/unary_pair.h"
+#include "loom/transforms/math/library/elementwise.h"
 
 #include <inttypes.h>
 
@@ -17,7 +17,7 @@
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/rewriter.h"
 
-static iree_status_t loom_math_unary_pair_new_symbol(
+iree_status_t loom_math_source_new_symbol(
     loom_module_t* module, loom_target_math_source_cache_t* functions,
     loom_symbol_ref_t* out_symbol) {
   loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
@@ -50,7 +50,7 @@ static iree_status_t loom_math_library_location(void* user_data,
   return iree_ok_status();
 }
 
-static iree_status_t loom_math_unary_pair_publish_scalar(
+iree_status_t loom_math_source_clone_scalar(
     loom_module_t* module, loom_target_math_source_cache_t* functions,
     iree_const_byte_span_t bytecode, loom_location_id_t location,
     iree_arena_allocator_t* arena, loom_symbol_ref_t* out_scalar) {
@@ -71,7 +71,7 @@ static iree_status_t loom_math_unary_pair_publish_scalar(
   };
   loom_ir_remap_t remap;
   iree_status_t status =
-      loom_math_unary_pair_new_symbol(module, functions, out_scalar);
+      loom_math_source_new_symbol(module, functions, out_scalar);
   if (iree_status_is_ok(status)) {
     status =
         loom_ir_remap_initialize(source, module, arena, &clone_options, &remap);
@@ -88,21 +88,25 @@ static iree_status_t loom_math_unary_pair_publish_scalar(
   return status;
 }
 
-static iree_status_t loom_math_unary_pair_call(
-    loom_builder_t* builder, loom_symbol_ref_t callee, loom_value_id_t angle,
-    loom_type_t type, loom_location_id_t location, loom_op_t** out_call) {
-  const loom_type_t result_types[] = {type, type};
+// The source operation returns one projection of a homogeneous scalar
+// signature. The scalar declaration owns the complete result list.
+static iree_status_t loom_math_elementwise_call(
+    loom_builder_t* builder, loom_symbol_ref_t callee,
+    const loom_value_id_t* operands, uint16_t operand_count, loom_type_t type,
+    uint16_t result_count, loom_location_id_t location, loom_op_t** out_call) {
+  const loom_type_t types[] = {type, type};
   return loom_func_call_build(
       builder, LOOM_FUNC_CALL_BUILD_FLAG_HAS_EFFECT_CONTRACT,
-      LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, callee, &angle, 1,
-      result_types, IREE_ARRAYSIZE(result_types), NULL, 0, location, out_call);
+      LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, callee, operands,
+      operand_count, types, result_count, NULL, 0, location, out_call);
 }
 
-static iree_status_t loom_math_unary_pair_vector_function(
+static iree_status_t loom_math_elementwise_vector_function(
     loom_module_t* module, loom_target_math_source_cache_t* functions,
     loom_target_math_source_id_t definition, loom_type_t flat_type,
-    uint16_t lane_count, loom_location_id_t location,
-    iree_arena_allocator_t* arena, loom_symbol_ref_t* out_symbol) {
+    uint16_t lane_count, uint16_t operand_count, uint16_t result_count,
+    loom_location_id_t location, iree_arena_allocator_t* arena,
+    loom_symbol_ref_t* out_symbol) {
   // A projection ordinal has 24 bits. Its low 16 bits select the lane count.
   static_assert(LOOM_TARGET_MATH_SOURCE_COUNT <= (1u << 8),
                 "numerical definition must fit in the projection ordinal");
@@ -113,43 +117,48 @@ static iree_status_t loom_math_unary_pair_vector_function(
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(
-      loom_math_unary_pair_new_symbol(module, functions, out_symbol));
+      loom_math_source_new_symbol(module, functions, out_symbol));
   loom_builder_t builder;
   loom_builder_initialize(module, &module->arena, loom_module_block(module),
                           &builder);
-  const loom_type_t result_types[] = {flat_type, flat_type};
+  const loom_type_t types[] = {flat_type, flat_type};
   loom_op_t* function = NULL;
   IREE_RETURN_IF_ERROR(loom_func_def_build(
       &builder, LOOM_FUNC_DEF_BUILD_FLAG_HAS_EFFECT_CONTRACT, 0, 0, 0, 0,
       LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, loom_symbol_ref_null(),
       loom_attr_absent(), 0, loom_named_attr_slice_empty(),
-      LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), *out_symbol,
-      &flat_type, 1, iree_const_byte_span_empty(), result_types,
-      IREE_ARRAYSIZE(result_types), NULL, 0,
+      LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), *out_symbol, types,
+      operand_count, iree_const_byte_span_empty(), types, result_count, NULL, 0,
       (loom_parameterized_attr_array_t){0}, NULL, 0, location, &function));
   loom_region_t* body = loom_func_def_body(function);
   loom_builder_enter_region(&builder, function, body);
-  const loom_value_id_t angles = loom_region_entry_arg_id(body, 0);
   const loom_type_t scalar =
       loom_type_scalar(loom_type_element_type(flat_type));
   loom_value_id_t* elements = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, 2u * lane_count, sizeof(*elements), (void**)&elements));
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate_array(arena, (size_t)result_count * lane_count,
+                                sizeof(*elements), (void**)&elements));
   for (uint32_t lane = 0; lane < lane_count; ++lane) {
     const int64_t index = lane;
-    loom_op_t* extract = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_extract_build(
-        &builder, angles, NULL, 0, &index, 1, scalar, location, &extract));
+    loom_value_id_t operands[2];
+    for (uint16_t arg = 0; arg < operand_count; ++arg) {
+      loom_op_t* extract = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_extract_build(
+          &builder, loom_region_entry_arg_id(body, arg), NULL, 0, &index, 1,
+          scalar, location, &extract));
+      operands[arg] = loom_vector_extract_result(extract);
+    }
     loom_op_t* call = NULL;
-    IREE_RETURN_IF_ERROR(loom_math_unary_pair_call(
-        &builder, functions->scalars[definition],
-        loom_vector_extract_result(extract), scalar, location, &call));
-    elements[lane] = loom_op_results(call)[0];
-    elements[lane_count + lane] = loom_op_results(call)[1];
+    IREE_RETURN_IF_ERROR(loom_math_elementwise_call(
+        &builder, functions->scalars[definition], operands, operand_count,
+        scalar, result_count, location, &call));
+    for (uint16_t result = 0; result < result_count; ++result) {
+      elements[(size_t)result * lane_count + lane] =
+          loom_op_results(call)[result];
+    }
   }
   loom_value_id_t results[2];
-  for (size_t projection = 0; projection < IREE_ARRAYSIZE(results);
-       ++projection) {
+  for (uint16_t projection = 0; projection < result_count; ++projection) {
     loom_op_t* vector = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_from_elements_build(
         &builder, elements + projection * lane_count, lane_count, flat_type,
@@ -157,21 +166,23 @@ static iree_status_t loom_math_unary_pair_vector_function(
     results[projection] = loom_vector_from_elements_result(vector);
   }
   loom_op_t* return_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_func_return_build(
-      &builder, results, IREE_ARRAYSIZE(results), location, &return_op));
+  IREE_RETURN_IF_ERROR(loom_func_return_build(&builder, results, result_count,
+                                              location, &return_op));
   return loom_ordinal_map_insert(&functions->vectors, 0, key,
                                  out_symbol->symbol_id);
 }
 
-iree_status_t loom_math_materialize_unary_pair(
+iree_status_t loom_math_materialize_elementwise(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     loom_target_math_source_cache_t* functions, loom_op_t* op,
     loom_target_math_source_id_t definition, iree_const_byte_span_t bytecode,
-    uint16_t projection) {
+    uint16_t projection, loom_math_publish_source_fn_t publish) {
   loom_module_t* module = rewriter->module;
   const loom_location_id_t location = op->location;
-  loom_value_id_t angle = loom_op_operands(op)[0];
-  const loom_type_t type = loom_module_value_type(module, angle);
+  const uint16_t operand_count = op->operand_count;
+  loom_value_id_t operands[2];
+  memcpy(operands, loom_op_operands(op), operand_count * sizeof(operands[0]));
+  const loom_type_t type = loom_module_value_type(module, operands[0]);
   uint64_t lane_count = 1;
   if (loom_type_is_vector(type) &&
       (!loom_type_static_element_count(type, &lane_count) ||
@@ -187,13 +198,15 @@ iree_status_t loom_math_materialize_unary_pair(
     return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
   }
   if (lane_count == 0) {
-    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &angle, 1);
+    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, operands, 1);
   }
   loom_symbol_ref_t* scalar = &functions->scalars[definition];
   if (!loom_symbol_ref_is_valid(*scalar)) {
-    IREE_RETURN_IF_ERROR(loom_math_unary_pair_publish_scalar(
-        module, functions, bytecode, location, pass->arena, scalar));
+    IREE_RETURN_IF_ERROR(
+        publish(module, functions, bytecode, location, pass->arena, scalar));
   }
+  const uint16_t result_count =
+      module->symbols.entries[scalar->symbol_id].defining_op->result_count;
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_builder_t* builder = &rewriter->builder;
   loom_builder_set_before(builder, op);
@@ -204,19 +217,22 @@ iree_status_t loom_math_materialize_unary_pair(
     call_type = loom_type_shaped_1d(
         LOOM_TYPE_VECTOR, loom_type_element_type(type), lane_count, 0);
     reshape = !loom_type_equal(type, call_type);
-    IREE_RETURN_IF_ERROR(loom_math_unary_pair_vector_function(
+    IREE_RETURN_IF_ERROR(loom_math_elementwise_vector_function(
         module, functions, definition, call_type, (uint16_t)lane_count,
-        location, pass->arena, &callee));
+        operand_count, result_count, location, pass->arena, &callee));
     if (reshape) {
-      loom_op_t* flat = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
-          builder, angle, type, call_type, location, &flat));
-      angle = loom_vector_bitcast_result(flat);
+      for (uint16_t arg = 0; arg < operand_count; ++arg) {
+        loom_op_t* flat = NULL;
+        IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
+            builder, operands[arg], type, call_type, location, &flat));
+        operands[arg] = loom_vector_bitcast_result(flat);
+      }
     }
   }
   loom_op_t* call = NULL;
-  IREE_RETURN_IF_ERROR(loom_math_unary_pair_call(builder, callee, angle,
-                                                 call_type, location, &call));
+  IREE_RETURN_IF_ERROR(
+      loom_math_elementwise_call(builder, callee, operands, operand_count,
+                                 call_type, result_count, location, &call));
   loom_value_id_t value = loom_op_results(call)[projection];
   if (reshape) {
     loom_op_t* cast = NULL;

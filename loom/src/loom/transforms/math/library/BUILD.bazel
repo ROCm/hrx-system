@@ -48,15 +48,15 @@ loom_cc_library(
         ":sincos_f64.inl",
     ],
     deps = [
-        ":unary_pair",
+        ":elementwise",
         "//loom/src/loom/target:math_source",
     ],
 )
 
 loom_cc_library(
-    name = "unary_pair",
-    srcs = ["unary_pair.c"],
-    hdrs = ["unary_pair.h"],
+    name = "elementwise",
+    srcs = ["elementwise.c"],
+    hdrs = ["elementwise.h"],
     deps = [
         "//loom/src/loom/error:error_defs",
         "//loom/src/loom/error:parameter",

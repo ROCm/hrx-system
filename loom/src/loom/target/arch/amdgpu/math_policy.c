@@ -439,7 +439,7 @@ static const loom_target_math_policy_match_t kAmdgpuMathFmaForms[] = {
 };
 
 static const loom_target_math_policy_table_t kAmdgpuMathPolicyTable = {
-    .reduced_radians = loom_math_sincos_library,
+    .source_functions = loom_math_sincos_library,
     .operation_spans = kAmdgpuMathOperationSpans,
     .rules = kAmdgpuMathRules,
     .fma_forms = kAmdgpuMathFmaForms,

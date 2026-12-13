@@ -426,9 +426,8 @@ typedef struct loom_target_math_policy_table_t {
   loom_string_pool_t constraint_strings;
   // One-based evaluation descriptors referenced by rules.
   const loom_target_math_evaluation_t* evaluations;
-  // Source-width pairs indexed by loom_target_math_source_id_t for the
-  // REDUCED_RADIANS recipe. NULL for targets with other realizations.
-  const loom_target_math_source_function_t* reduced_radians;
+  // Optional private functions indexed by loom_target_math_source_id_t.
+  const loom_target_math_source_function_t* source_functions;
   // One-based target feature masks referenced by rule matches.
   const uint64_t* target_feature_masks;
   // One-based policy feature masks referenced by rule matches.
