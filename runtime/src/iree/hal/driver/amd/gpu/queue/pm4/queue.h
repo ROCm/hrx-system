@@ -10,6 +10,7 @@
 #include "iree/hal/driver/amd/fabric/memory.h"
 #include "iree/hal/driver/amd/gpu/completion.h"
 #include "iree/hal/driver/amd/gpu/feedback.h"
+#include "iree/hal/driver/amd/gpu/hostcall.h"
 #include "iree/hal/driver/amd/gpu/profile.h"
 #include "iree/hal/driver/amd/gpu/publication.h"
 #include "iree/hal/driver/amd/gpu/queue/allocation.h"
@@ -68,6 +69,9 @@ typedef struct iree_hal_amd_gpu_pm4_queue_options_t {
   iree_hal_amd_gpu_file_staging_t* file_staging;
   // Optional shared channel drained before host completion on the sole worker.
   iree_hal_amd_gpu_feedback_t* feedback;
+  // Optional device-shared hostcall argument service, provisioned on the first
+  // dispatch that needs it. NULL rejects such kernels.
+  iree_hal_amd_gpu_hostcall_t* hostcall;
   // Prepared physical cache-control encoding.
   iree_hal_amd_gpu_pm4_barrier_profile_t barriers;
   // Power-of-two number of simultaneously published native completion records.

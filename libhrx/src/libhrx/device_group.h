@@ -20,6 +20,10 @@ typedef struct hrx_device_group_s {
   // Serializes profile drains into the shared capture sink for this group.
   // Ordinary queue execution never takes this lock.
   iree_slim_mutex_t profile_mutex;
+  // Hostcall printf provider requested by
+  // HRX_DEVICE_CREATE_FLAG_HOSTCALL_PRINTF, or NULL. Its state must outlive
+  // every native device, so it is released after hal_group.
+  struct iree_hip_blocking_printf_provider_t* hostcall_provider;
   // Number of initialized inline device views.
   size_t device_count;
   // Inline views, allocated with the group and never independently freed.

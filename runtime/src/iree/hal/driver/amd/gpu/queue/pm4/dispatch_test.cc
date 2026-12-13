@@ -27,9 +27,12 @@ class DispatchTest : public ::testing::Test {
       iree_const_byte_span_t constants = iree_const_byte_span_empty(),
       iree_host_size_t binding_count = 0) {
     return iree_hal_amd_gpu_pm4_dispatch_prepare(
-        &function_, 65536, maximum_scratch_wave_byte_length_, config, constants,
-        binding_count, flags, &dispatch_);
+        &function_, 65536, maximum_scratch_wave_byte_length_,
+        hostcall_buffer_address_, config, constants, binding_count, flags,
+        &dispatch_);
   }
+  // Zero unless the fixture provisions the hostcall argument service.
+  uint64_t hostcall_buffer_address_ = 0;
   // Zero unless the fixture explicitly provisions native private storage.
   uint32_t maximum_scratch_wave_byte_length_ = 0;
   // Normalized image metadata; launch inputs remain public caller values.
@@ -317,6 +320,90 @@ TEST_F(DispatchTest, IndirectCountsDescribeOnlyNativeDestinationFields) {
   }
   EXPECT_EQ(iree_hal_amd_gpu_pm4_dispatch_storage(&function_, 0).length, 20u);
   iree_hal_amd_gpu_kernarg_layout_free(layout);
+}
+
+// A kernel with one binding followed by a hidden hostcall buffer pointer.
+class HostcallDispatchTest : public DispatchTest {
+ protected:
+  void SetUp() override {
+    DispatchTest::SetUp();
+    arguments_[0] = {
+        .offset = 0,
+        .size = 8,
+        .kind = IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_GLOBAL_BUFFER};
+    arguments_[1] = {
+        .offset = 8,
+        .size = 8,
+        .kind = IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_HOSTCALL_BUFFER};
+    metadata_.has_argument_metadata = true;
+    metadata_.arguments = arguments_.data();
+    metadata_.argument_count = arguments_.size();
+    metadata_.kernarg_segment_size = 16;
+    metadata_.kernarg_segment_alignment = 8;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_kernarg_layout_allocate(
+        &metadata_, iree_allocator_system(), &layout_owned_));
+    function_.base.kernarg = layout_owned_;
+  }
+  void TearDown() override {
+    iree_hal_amd_gpu_kernarg_layout_free(layout_owned_);
+  }
+  std::array<iree_hal_amd_gpu_metadata_argument_t, 2> arguments_ = {};
+  iree_hal_amd_gpu_kernarg_layout_t* layout_owned_ = nullptr;
+};
+
+TEST_F(HostcallDispatchTest, NamesTheHostcallService) {
+  EXPECT_EQ(function_.base.kernarg->requirements,
+            IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_HOSTCALL);
+}
+
+TEST_F(HostcallDispatchTest, RejectedUntilTheServiceIsProvisioned) {
+  const auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED, Prepare(config, 0, {}, 1));
+}
+
+TEST_F(HostcallDispatchTest, ProvisionedAddressFillsTheHiddenArgument) {
+  const auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  hostcall_buffer_address_ = UINT64_C(0x00007f1234560000);
+  IREE_ASSERT_OK(Prepare(config, 0, {}, 1));
+  const uint64_t bindings[] = {UINT64_C(0x0000700000001000)};
+  const auto storage = iree_hal_amd_gpu_pm4_dispatch_storage(&function_, 0);
+  std::array<uint64_t, 2> arguments = {~UINT64_C(0), ~UINT64_C(0)};
+  iree_hal_amd_gpu_pm4_dispatch_emplace_arguments_hostcall(
+      &function_, &dispatch_, iree_const_byte_span_empty(), bindings, 0,
+      hostcall_buffer_address_, &storage, arguments.data());
+  EXPECT_EQ(arguments[0], bindings[0]);
+  EXPECT_EQ(arguments[1], hostcall_buffer_address_);
+}
+
+TEST_F(HostcallDispatchTest, CallerOwnedNativeArgumentsAreNotProvisioned) {
+  // The address cannot be delivered to arguments the caller supplies, so the
+  // kernel remains rejected instead of reading an unset hostcall pointer.
+  const auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  hostcall_buffer_address_ = UINT64_C(0x00007f1234560000);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNIMPLEMENTED,
+      Prepare(config, IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS, {},
+              1));
+}
+
+TEST_F(DispatchTest, KernelsWithoutTheServiceIgnoreAnyProvisionedAddress) {
+  // A kernel that never names a hidden hostcall buffer has no field to write,
+  // so ordinary launches are byte-identical with or without a provisioned
+  // service.
+  const auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  hostcall_buffer_address_ = UINT64_C(0x00007f1234560000);
+  IREE_ASSERT_OK(Prepare(config));
+  layout_.byte_length = 8;
+  const auto storage = iree_hal_amd_gpu_pm4_dispatch_storage(&function_, 0);
+  std::array<uint64_t, 1> with = {~UINT64_C(0)};
+  iree_hal_amd_gpu_pm4_dispatch_emplace_arguments_hostcall(
+      &function_, &dispatch_, iree_const_byte_span_empty(), nullptr, 0,
+      hostcall_buffer_address_, &storage, with.data());
+  std::array<uint64_t, 1> without = {~UINT64_C(0)};
+  iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
+      &function_, &dispatch_, iree_const_byte_span_empty(), nullptr, 0,
+      &storage, without.data());
+  EXPECT_EQ(with, without);
 }
 
 }  // namespace

@@ -7,6 +7,9 @@
 #include "iree/async/frontier_tracker.h"
 #include "iree/base/internal/path.h"
 #include "runtime.h"
+#if defined(HRX_HAS_BLOCKING_PRINTF_PROVIDER)
+#include "binding/hip/blocking_printf_provider.h"
+#endif  // HRX_HAS_BLOCKING_PRINTF_PROVIDER
 
 static_assert((uint32_t)HRX_WAIT_FLAG_YIELD == IREE_ASYNC_WAIT_FLAG_YIELD,
               "wait flag mismatch");
@@ -48,15 +51,33 @@ iree_status_t hrx_device_group_create_with_extensions(
                             "invalid device group dimensions");
   }
   iree_status_t status = iree_ok_status();
+  bool hostcall_printf = false;
   for (size_t i = 0; i < device_count && iree_status_is_ok(status); ++i) {
     if (!devices[i].uri || !devices[i].uri[0] ||
         (devices[i].completion_wait_flags &
          ~(HRX_WAIT_FLAG_YIELD | HRX_WAIT_FLAG_ACTIVE))) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "invalid device URI or completion wait flags");
+    } else if (devices[i].flags & ~HRX_DEVICE_CREATE_FLAG_HOSTCALL_PRINTF) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "unknown device creation flags 0x%x",
+                                (unsigned)devices[i].flags);
     }
+    hostcall_printf |=
+        (devices[i].flags & HRX_DEVICE_CREATE_FLAG_HOSTCALL_PRINTF) != 0;
   }
   IREE_RETURN_IF_ERROR(status);
+  if (hostcall_printf && extensions) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "hostcall printf cannot be combined with "
+                            "frontend creation extensions");
+  }
+#if !defined(HRX_HAS_BLOCKING_PRINTF_PROVIDER)
+  if (hostcall_printf) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "hostcall printf is unavailable on this platform");
+  }
+#endif  // !HRX_HAS_BLOCKING_PRINTF_PROVIDER
 
   // The topology capacity bounds both this stack scratch and the inline views.
   iree_hal_device_t* hal_devices[IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT] = {0};
@@ -69,7 +90,22 @@ iree_status_t hrx_device_group_create_with_extensions(
   iree_atomic_ref_count_init(&group->ref_count);
   iree_slim_mutex_initialize(&group->profile_mutex);
   group->runtime = runtime;
+  group->hostcall_provider = NULL;
   hrx_runtime_retain(runtime);
+#if defined(HRX_HAS_BLOCKING_PRINTF_PROVIDER)
+  if (hostcall_printf) {
+    status = iree_allocator_malloc(runtime->host_allocator,
+                                   sizeof(*group->hostcall_provider),
+                                   (void**)&group->hostcall_provider);
+    if (iree_status_is_ok(status)) {
+      // Without a configured sink the provider writes stdout / stderr itself;
+      // a discarding sink would drop the program's output.
+      iree_hip_blocking_printf_provider_initialize(
+          hrx_device_event_sink_to_hal_or_unset(&runtime->options.event_sink),
+          runtime->host_allocator, group->hostcall_provider);
+    }
+  }
+#endif  // HRX_HAS_BLOCKING_PRINTF_PROVIDER
 
   size_t created_count = 0;
   for (size_t i = 0; i < device_count && iree_status_is_ok(status); ++i) {
@@ -85,6 +121,12 @@ iree_status_t hrx_device_group_create_with_extensions(
       iree_hal_device_create_params_t params =
           iree_hal_device_create_params_default();
       params.next = extensions;
+#if defined(HRX_HAS_BLOCKING_PRINTF_PROVIDER)
+      if (devices[i].flags & HRX_DEVICE_CREATE_FLAG_HOSTCALL_PRINTF) {
+        params.next = iree_hip_blocking_printf_provider_device_extension(
+            group->hostcall_provider);
+      }
+#endif  // HRX_HAS_BLOCKING_PRINTF_PROVIDER
       params.runtime_features = runtime_features;
       params.proactor_pool = runtime->proactor_pool;
       params.event_sink = hrx_runtime_hal_event_sink(runtime);
@@ -162,6 +204,8 @@ void hrx_device_group_release(hrx_device_group_t group) {
     hrx_device_deinitialize(&group->devices[i]);
   }
   iree_hal_device_group_release(group->hal_group);
+  // The devices have been destroyed; the provider they borrowed may go.
+  iree_allocator_free(runtime->host_allocator, group->hostcall_provider);
   iree_slim_mutex_deinitialize(&group->profile_mutex);
   iree_allocator_free(runtime->host_allocator, group);
   hrx_runtime_release(runtime);

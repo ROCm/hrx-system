@@ -154,11 +154,13 @@ iree_status_t iree_hal_amd_gpu_pm4_count_program_query(
 // executable. Does not access buffers, capture caller storage, or resolve
 // native addresses. Direct calls and command recording use the same ABI
 // contract; their respective public boundaries validate direct or indirect
-// references.
+// references. A nonzero hostcall_buffer_address provisions the hostcall
+// argument service: kernels naming a hidden hostcall buffer are admitted and
+// receive that address. Zero rejects such kernels.
 iree_status_t iree_hal_amd_gpu_pm4_dispatch_prepare(
     const iree_hal_amd_gpu_pm4_function_t* function,
     uint32_t maximum_group_segment_byte_length,
-    uint32_t maximum_scratch_wave_byte_length,
+    uint32_t maximum_scratch_wave_byte_length, uint64_t hostcall_buffer_address,
     iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
     iree_host_size_t binding_count, iree_hal_dispatch_flags_t flags,
     iree_hal_amd_gpu_pm4_dispatch_t* out_dispatch);
@@ -174,6 +176,18 @@ void iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
     const iree_hal_amd_gpu_pm4_dispatch_t* dispatch,
     iree_const_byte_span_t constants, const uint64_t* binding_addresses,
     iree_hal_dispatch_flags_t flags,
+    const iree_hal_amd_gpu_pm4_dispatch_storage_t* storage, void* target);
+
+// Same as iree_hal_amd_gpu_pm4_dispatch_emplace_arguments, and additionally
+// writes hostcall_buffer_address into the hidden hostcall buffer argument.
+// Used only for kernels whose layout names that argument (requirements has
+// IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_HOSTCALL); all other launches take the
+// function above, which is unchanged.
+void iree_hal_amd_gpu_pm4_dispatch_emplace_arguments_hostcall(
+    const iree_hal_amd_gpu_pm4_function_t* function,
+    const iree_hal_amd_gpu_pm4_dispatch_t* dispatch,
+    iree_const_byte_span_t constants, const uint64_t* binding_addresses,
+    iree_hal_dispatch_flags_t flags, uint64_t hostcall_buffer_address,
     const iree_hal_amd_gpu_pm4_dispatch_storage_t* storage, void* target);
 
 // Initializes the immutable packet fields. Device preparation fills indirect

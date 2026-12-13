@@ -7,6 +7,7 @@
 #ifndef IREE_HAL_DRIVER_AMD_GPU_QUEUE_PM4_COMMAND_BUFFER_H_
 #define IREE_HAL_DRIVER_AMD_GPU_QUEUE_PM4_COMMAND_BUFFER_H_
 
+#include "iree/hal/driver/amd/gpu/hostcall.h"
 #include "iree/hal/driver/amd/gpu/profile.h"
 #include "iree/hal/driver/amd/gpu/queue/inputs.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/barrier.h"
@@ -28,6 +29,7 @@ iree_status_t iree_hal_amd_gpu_pm4_command_buffer_create(
     iree_host_size_t binding_capacity,
     uint32_t maximum_group_segment_byte_length,
     uint32_t maximum_scratch_wave_byte_length,
+    iree_hal_amd_gpu_hostcall_t* hostcall,
     const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
     iree_allocator_t host_allocator, iree_hal_command_buffer_t** out_buffer);
 
