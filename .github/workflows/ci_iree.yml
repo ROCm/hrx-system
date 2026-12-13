@@ -17,6 +17,10 @@ on:
         description: Trace recorded replay with the uncached event page
         type: boolean
         default: false
+      qualify:
+        description: Run uninstrumented native clients on the submitted build
+        type: boolean
+        default: false
       ring:
         description: Compare primary-ring GPU cache policy on one endpoint
         type: choice
@@ -264,6 +268,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ inputs.observe_events && 12 || 2 }}
+          ref: ${{ inputs.qualify && 'c869c4b99bc7a1fa11affd4baa211bc7837df864' || github.sha }}
 
       - name: Adjust git config
         run: |
@@ -544,6 +549,7 @@ jobs:
             failure_args=(--keep-going)
           fi
           if [[ "${{ inputs.observe_events }}" == true ]]; then
+            git log -1 --oneline
             uname -r
             if [[ -r /sys/module/amdgpu/srcversion ]]; then
               cat /sys/module/amdgpu/srcversion
@@ -568,7 +574,15 @@ jobs:
               local phase="$1" filter="$2"
               shift 2
               echo "Phase $phase"
-              echo "test --nocache_test_results --test_env=GTEST_FAIL_FAST=1 --test_arg=--gtest_filter=$filter" > "$config"
+              echo "test --nocache_test_results --test_env=GTEST_FAIL_FAST=1" > "$config"
+              if [[ -n "$filter" ]]; then
+                echo "test --test_arg=--gtest_filter=$filter" >> "$config"
+              fi
+              if [[ "$phase" == mixed-repeat ]]; then
+                echo "test --test_output=all --test_arg=--gtest_repeat=25" >> "$config"
+              elif [[ "$phase" == hip ]]; then
+                echo "test --test_env=HRX_GPU_DRIVER=amdgpu" >> "$config"
+              fi
               if [[ "$filter" == "$barrier" || "$filter" == "$reuse" ]]; then
                 echo "test --test_arg=--amdf_require_test=$filter" >> "$config"
               fi
@@ -579,6 +593,21 @@ jobs:
             }
             dispatch=//runtime/src/iree/hal/driver/amd/gpu/cts:dispatch_test
             mixed='*RecordedProgramsRetainBindingsAcrossChunksAndQueues/AqlCrossQueueMixedRingPlacement'
+            if [[ "${{ inputs.qualify }}" == true ]]; then
+              git diff --exit-code HEAD -- libamdf runtime libhrx loom
+              run_cases barrier "$barrier" --target "$aql"
+              run_cases events '*EventTest.*:*QueuePlacementTest.*' "${events[@]}"
+              run_cases mixed-repeat "$mixed" --target "$dispatch"
+              run_cases hip 'HipMemoryInteropApiTest.*' \
+                --target //libhrx/src/binding/hip/test:hip_memory_interop_api_test
+              run_cases loom '' \
+                --target //loom/src/loom/tooling/execution/hal:hardware_test_execute_amd_gpu_hardware_test \
+                --target //loom/src/loom/tooling/execution/hal:scenario_benchmark_test
+              run_cases replay '*/Aql*' --target "$dispatch" \
+                --target //runtime/src/iree/hal/driver/amd/gpu/cts:profile_test \
+                --target //runtime/src/iree/hal/driver/amd/gpu/cts:transfer_storage_test
+              exit 0
+            fi
             if [[ "${{ inputs.ring != 'disabled' }}" == true ]]; then
               # Pair libamdf primary rings on the same GPU. Pointers, completion
               # cells, mailbox, and the rest of the runtime remain identical.
