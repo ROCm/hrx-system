@@ -310,6 +310,20 @@ _R_RESULT = (Register("d0", "r"),)
 
 
 def _vector_logic() -> Iterator[Operation]:
+    # The accumulator ALU selects its integer lane width via the control
+    # operand and takes the saturation mode from crVecSat.
+    for name in ("vadd", "vsub"):
+        yield Operation(
+            f"{name}.int.y",
+            f"{name.upper()}_{name}_int_Y_Y",
+            (Register("dst", "y"),),
+            (
+                Register("src0", "y"),
+                Register("src1", "y"),
+                Register("c", "rv8"),
+                Register("crVecSat", "vecsat"),
+            ),
+        )
     fixed_masks = {"mR16m": "rmask32", "mL8m": "l8", "mX0": "x0"}
     for bank, suffix, destination in (("x", "", "d"), ("y", "_y", "i")):
         payload = (Register("s1", bank), Register("s2", bank))

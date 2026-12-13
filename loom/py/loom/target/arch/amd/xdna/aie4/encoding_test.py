@@ -143,6 +143,14 @@ def test_integer_arithmetic_move_slot(
     assert _packet("I32_MV", _op(form, **fields)) == bytes.fromhex(expected)
 
 
+def test_integer_accumulator_slot() -> None:
+    # LLVM-AIE BinaryOutput/{vadd,vsub}.mir, with a lane mode in R10.
+    add = _op("VADD_vadd_int_Y_Y", dst="y6", src0="y0", src1="y3", c="r10")
+    sub = _op("VSUB_vsub_int_Y_Y", dst="y0", src0="y4", src1="y5", c="r10")
+    assert _packet("I32_VEC1", add) == bytes.fromhex("5c 1a 05 58")
+    assert _packet("I32_VEC1", sub) == bytes.fromhex("5c 6a 05 42")
+
+
 @pytest.mark.parametrize(
     ("transfer", "expected"),
     [
