@@ -112,3 +112,50 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @mask_bits(%
   %both = vband.x %full_left, %full_right
   return %either, %different, %both
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A short vector still clobbers the entire physical comparison result.
+func.def target(@core) @floor(%lhs: vector<4xi8>, %rhs: vector<4xi8>) -> (vector<4xi8>) {
+  %delta = vector.subi %lhs, %rhs : vector<4xi8>
+  %floor = vector.maxsi %delta, %rhs : vector<4xi8>
+  func.return %floor : vector<4xi8>
+}
+
+func.def target(@core) @ceiling(%lhs: vector<128xi8>, %rhs: vector<128xi8>) -> (vector<128xi8>) {
+  %sum = vector.addi %lhs, %rhs : vector<128xi8>
+  %ceiling = vector.minui %sum, %rhs : vector<128xi8>
+  func.return %ceiling : vector<128xi8>
+}
+
+// True is -1 in signed comparisons and 1 in unsigned comparisons.
+func.def target(@core) @boolean_bounds(%lhs: vector<96xi1>, %rhs: vector<96xi1>) -> (vector<96xi1>, vector<96xi1>, vector<96xi1>) {
+  %sum = vector.addi %lhs, %rhs : vector<96xi1>
+  %signed = vector.minsi %lhs, %rhs : vector<96xi1>
+  %unsigned = vector.minui %lhs, %rhs : vector<96xi1>
+  func.return %sum, %signed, %unsigned : vector<96xi1>, vector<96xi1>, vector<96xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @floor(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %delta = vsub.8.x %lhs, %rhs
+  %floor, %23 = vmax.s8.x %delta, %rhs
+  return %floor
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @ceiling(%lhs: reg<aie4.x x2>, %rhs: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %sum = vadd.8.y %lhs, %rhs
+  %ceiling, %29 = vmin.u8.y %sum, %rhs
+  return %ceiling
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @boolean_bounds(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>, reg<aie4.x>) asm {
+  %sum = vbxor.x %lhs, %rhs
+  %signed = vbor.x %lhs, %rhs
+  %unsigned = vband.x %lhs, %rhs
+  return %sum, %signed, %unsigned
+}

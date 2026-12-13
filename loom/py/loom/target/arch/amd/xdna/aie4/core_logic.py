@@ -4,12 +4,15 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Bitwise operations, lane comparisons, and selection on AIE4."""
+"""Integer vector arithmetic, packed predicates, and selection on AIE4."""
 
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.contracts import (
+    DescriptorEmitForm,
+    DescriptorResultType,
     DescriptorRule,
+    EmitDescriptorOp,
     EmitRegisterConcat,
     EmitRegisterCopy,
     EmitRegisterSlice,
@@ -117,24 +120,19 @@ def _word_pair(op):
     return (*emits, EmitRegisterConcat(sources=words, result=_RESULT))
 
 
-def _bitwise(descriptor, source_op, name):
-    def rule(element, first, last, op, emit):
-        return DescriptorRule(
-            source_op=source_op,
-            descriptor=op,
-            guards=(
-                Guard.value_type(
-                    "result",
-                    Vector(
-                        element,
-                        minimum_static_elements=first,
-                        maximum_static_elements=last,
-                    ),
-                ),
-            ),
-            emit=emit,
-        )
+def _result_rule(source, width, first, last, op, emit):
+    shape = Vector(
+        f"i{width}", minimum_static_elements=first, maximum_static_elements=last
+    )
+    return DescriptorRule(
+        source_op=source,
+        descriptor=op,
+        guards=(Guard.value_type("result", shape),),
+        emit=emit,
+    )
 
+
+def _bitwise(descriptor, name, source, mask_aliases):
     # Data logic treats each bit independently, including both halves of
     # each i64 lane. A Y instruction covers two adjacent X registers.
     x, y = (descriptor(f"vb{name}.{bank}") for bank in ("x", "y"))
@@ -142,39 +140,73 @@ def _bitwise(descriptor, source_op, name):
     double = (register_op(y, _RESULT, _LHS, _RHS),)
     for width in (8, 16, 32, 64):
         lanes = 512 // width
-        yield rule(f"i{width}", 1, lanes, x, single)
-        yield rule(f"i{width}", lanes + 1, 2 * lanes, y, double)
+        yield _result_rule(source, width, 1, lanes, x, single)
+        yield _result_rule(source, width, lanes + 1, 2 * lanes, y, double)
 
     # The ALU can use all R registers even when a comparison produced the
     # mask in the high half. Keep the restricted class at the mask boundary.
     word = descriptor(f"{name}.r")
     value = ValueRef.temporary("word")
-    yield rule(
-        "i1",
-        1,
-        32,
-        word,
-        (
-            register_op(word, value, _LHS, _RHS, copy_operands=("s0", "s1")),
-            EmitRegisterCopy(value, _RESULT),
-        ),
+    scalar = (
+        register_op(word, value, _LHS, _RHS, copy_operands=("s0", "s1")),
+        EmitRegisterCopy(value, _RESULT),
     )
-    yield rule("i1", 33, 64, word, _word_pair(word))
-    yield rule("i1", 65, 128, x, single)
+    pair = _word_pair(word)
+    for mask_op in (source, *mask_aliases):
+        yield _result_rule(mask_op, 1, 1, 32, word, scalar)
+        yield _result_rule(mask_op, 1, 33, 64, word, pair)
+        yield _result_rule(mask_op, 1, 65, 128, x, single)
+
+
+def _extremum(op):
+    # Min and max write a second, fixed comparison result. Even when the
+    # source only observes the data, that live range protects overlapping
+    # registers during allocation and packet scheduling.
+    data, mask, lhs, rhs = (o.field_name for o in op.operands)
+    return EmitDescriptorOp(
+        descriptor=op,
+        form=DescriptorEmitForm.OP,
+        results={data: _RESULT, mask: ValueRef.temporary("comparison")},
+        result_types={data: DescriptorResultType(), mask: DescriptorResultType()},
+        operands={lhs: _LHS, rhs: _RHS},
+    )
+
+
+def _arithmetic(descriptor, width):
+    lanes = 512 // width
+    for bank, first, last in (("x", 1, lanes), ("y", lanes + 1, 2 * lanes)):
+        for source, name in (
+            (vector.vector_addi, "vadd"),
+            (vector.vector_subi, "vsub"),
+        ):
+            op = descriptor(f"{name}.{width}.{bank}")
+            emit = (register_op(op, _RESULT, _LHS, _RHS),)
+            yield _result_rule(source, width, first, last, op, emit)
+        for source, name in (
+            (vector.vector_maxsi, "vmax.s"),
+            (vector.vector_maxui, "vmax.u"),
+            (vector.vector_minsi, "vmin.s"),
+            (vector.vector_minui, "vmin.u"),
+        ):
+            op = descriptor(f"{name}{width}.{bank}")
+            yield _result_rule(source, width, first, last, op, (_extremum(op),))
 
 
 def logic_rules(descriptor):
-    for op, name in (
-        (vector.vector_andi, "and"),
-        (vector.vector_ori, "or"),
-        (vector.vector_xori, "xor"),
+    # Signed i1 orders true (-1) below false. Addition and subtraction
+    # wrap modulo two, independently in each packed predicate bit.
+    for name, op, aliases in (
+        ("and", vector.vector_andi, (vector.vector_minui, vector.vector_maxsi)),
+        ("or", vector.vector_ori, (vector.vector_maxui, vector.vector_minsi)),
+        ("xor", vector.vector_xori, (vector.vector_addi, vector.vector_subi)),
     ):
-        yield from _bitwise(descriptor, op, name)
+        yield from _bitwise(descriptor, name, op, aliases)
     for width, elements in (
         (8, ("i8", "f8E4M3", "f8E5M2")),
         (16, ("i16", "f16", "bf16")),
         (32, ("i32",)),
     ):
+        yield from _arithmetic(descriptor, width)
         yield from _compares(descriptor, width)
         yield from _selects(descriptor, width, elements)
     # F32 arithmetic keeps its live payload in a Y pair even for short vectors.

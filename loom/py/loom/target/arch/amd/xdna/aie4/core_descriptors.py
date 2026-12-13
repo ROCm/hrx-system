@@ -76,6 +76,12 @@ _PAIRS = {
     "y": ("x", _pairs("eY", "mXv")),
     "l": ("r", _pairs("eL", "eR")),
 }
+_PHYSICAL_PAIRS = {
+    name: parts for _, views in _PAIRS.values() for name, parts in views.items()
+}
+# Extrema write L8 for a 64-lane comparison. Restrict the candidates while
+# retaining the same physical register and the same two underlying R units.
+_PAIRS["l8"] = ("rmask64", {n: _PHYSICAL_PAIRS[n] for n in _candidates("mL8m")})
 _HALVES = {
     bank: tuple(name for parts in views.values() for name in parts)
     for bank, views in _PAIRS.values()
@@ -90,6 +96,8 @@ _SCALAR_BANKS = {
     "rv8": (32, _candidates("mRv8")),
     "rs8": (32, _candidates("mRS8a")),
     "rcmp": (32, _candidates("mRS16m")),
+    "rmask32": (32, _candidates("mR16m")),
+    "rmask64": (32, _HALVES["rmask64"]),
     "rsel": (32, _candidates("mR27_select")),
     "rinsert": (32, _candidates("mR29_insert")),
     "rdiv": (32, _candidates("mR31_divs")),
@@ -302,6 +310,7 @@ _R_RESULT = (Register("d0", "r"),)
 
 
 def _vector_logic() -> Iterator[Operation]:
+    fixed_masks = {"mR16m": "rmask32", "mL8m": "l8", "mX0": "x0"}
     for bank, suffix, destination in (("x", "", "d"), ("y", "_y", "i")):
         payload = (Register("s1", bank), Register("s2", bank))
         result = (Register(destination, bank),)
@@ -310,6 +319,13 @@ def _vector_logic() -> Iterator[Operation]:
                 f"{name}.{bank}", f"{name.upper()}_vec_log{suffix}", result, payload
             )
         for width in (8, 16, 32):
+            for name in ("vadd", "vsub"):
+                yield Operation(
+                    f"{name}.{width}.{bank}",
+                    f"{name.upper()}_{width}_vec_add{suffix}",
+                    result,
+                    payload,
+                )
             lanes = (512 if bank == "x" else 1024) // width
             storage = {16: "rcmp", 32: "rcmp", 64: "l", 128: "x"}[lanes]
             mask = (Register("cmp", storage),)
@@ -326,6 +342,21 @@ def _vector_logic() -> Iterator[Operation]:
                 (*payload, Register("sel", "x0" if lanes == 128 else storage)),
             )
             for order, mode in (("u", 0), ("s", 1)):
+                for name, predicate in (("max", "LT"), ("min", "GE")):
+                    form = (
+                        f"V{name.upper()}_{predicate}_{width}"
+                        f"_vec_sub_min_max{suffix}_vaddSign{mode}"
+                    )
+                    comparison = _FORMS[form].outputs[1]
+                    destination_mask = Register(
+                        comparison.name, fixed_masks[comparison.type_name]
+                    )
+                    yield Operation(
+                        f"v{name}.{order}{width}.{bank}",
+                        form,
+                        (*result, destination_mask),
+                        payload,
+                    )
                 for relation in ("lt", "ge"):
                     yield Operation(
                         f"v{relation}.{order}{width}.{bank}",
@@ -990,8 +1021,7 @@ def _descriptors():
             *(d.PhysicalRegister(n, (i,)) for n, i in ids.items()),
             *(
                 d.PhysicalRegister(name, tuple(ids[p] for p in parts))
-                for _, views in _PAIRS.values()
-                for name, parts in views.items()
+                for name, parts in _PHYSICAL_PAIRS.items()
             ),
         ),
         reg_classes=tuple(
