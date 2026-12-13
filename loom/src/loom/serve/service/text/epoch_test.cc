@@ -880,4 +880,154 @@ TEST(TextEpochTest, ReducedPublicationPreservesMediaAcrossBothEpochs) {
   EXPECT_EQ(continuation.spans[0].input_offset, 8u);
 }
 
+TEST(TextEpochTest, PublicationAdmissionPreservesInputPauseAcrossAllLimits) {
+  constexpr iree_host_size_t kRowCount = 3;
+  const int32_t tokens[16] = {};
+  Epoch epoch(kRowCount);
+  bool saw_paused_wide_continuation = false;
+  bool saw_paused_single_epoch = false;
+  bool saw_reduced_pause = false;
+  for (iree_host_size_t width : {2u, 4u}) {
+    // 0: idle, 1: decode verifier, 2: paused prefill (input_count=9,
+    // pause=p), 3: unpaused prefill (input_count=9).
+    for (iree_host_size_t pause : {1u, 3u, 6u}) {
+      for (iree_host_size_t continuation_epochs : {1u, 2u}) {
+        for (uint32_t layout = 0; layout < 64; ++layout) {
+          for (iree_host_size_t token_capacity : {4u, 8u, 12u}) {
+            for (iree_host_size_t chunk_size : {2u, 4u, 8u}) {
+              for (loom_service_text_packing_mode_t packing_mode :
+                   {LOOM_SERVICE_TEXT_PACKING_MIXED,
+                    LOOM_SERVICE_TEXT_PACKING_SEPARATE}) {
+                SCOPED_TRACE(::testing::Message()
+                             << width << "/" << pause << "/"
+                             << continuation_epochs << "/" << layout << "/"
+                             << token_capacity << "/" << chunk_size << "/"
+                             << packing_mode);
+                loom_serve_ready_span_t ready[kRowCount] = {};
+                iree_host_size_t input_counts[kRowCount] = {};
+                iree_host_size_t input_pauses[kRowCount] = {};
+                bool has_paused = false;
+                for (iree_host_size_t row = 0; row < kRowCount; ++row) {
+                  const uint32_t kind = (layout >> (row * 2)) & 3;
+                  if (kind == 1) {
+                    ready[row] = {width, width};
+                  } else if (kind == 2) {
+                    ready[row] = {9, 1};
+                    input_counts[row] = 9;
+                    input_pauses[row] = pause;
+                    has_paused = true;
+                  } else if (kind == 3) {
+                    ready[row] = {9, 1};
+                    input_counts[row] = 9;
+                  }
+                }
+                if (!has_paused) {
+                  continue;
+                }
+                if (packing_mode == LOOM_SERVICE_TEXT_PACKING_SEPARATE) {
+                  for (iree_host_size_t i = 0; i < kRowCount; ++i) {
+                    if (!ready[i].token_count) {
+                      continue;
+                    }
+                    const iree_host_size_t minimum = ready[i].minimum_count;
+                    for (iree_host_size_t j = 0; j < kRowCount; ++j) {
+                      if (ready[j].minimum_count != minimum) {
+                        ready[j] = {};
+                      }
+                    }
+                    break;
+                  }
+                }
+                loom_serve_packed_span_t admitted_spans[kRowCount];
+                const auto first =
+                    loom_serve_admit_spans(kRowCount, ready, token_capacity,
+                                           kRowCount, 0, admitted_spans);
+                if (!first.span_count) {
+                  continue;
+                }
+                loom_serve_text_epoch_row_t rows[kRowCount] = {};
+                for (iree_host_size_t i = 0; i < first.span_count; ++i) {
+                  const iree_host_size_t row = admitted_spans[i].row_index;
+                  rows[i] = {
+                      .input_tokens = input_counts[row] ? tokens : nullptr,
+                      .input_count = input_counts[row],
+                      .input_pause = input_pauses[row],
+                      .input_offset = 10 + row * 16,
+                      .output_count = 16,
+                      .position = 0,
+                      .token = static_cast<int32_t>(100 + row),
+                  };
+                }
+                const loom_serve_text_epoch_options_t options = {
+                    .model_mode = LOOM_SERVE_TEXT_MODE_GENERATE,
+                    .context_capacity = 64,
+                    .chunk_size = chunk_size,
+                    .continuation_epochs = continuation_epochs,
+                    .draft_depth = width - 1,
+                    .packing_mode = packing_mode,
+                    .token_capacity = token_capacity,
+                    .span_capacity = kRowCount,
+                };
+                const auto publication = loom_serve_text_epoch_admit(
+                    &options, rows, kRowCount, &first, admitted_spans, &epoch);
+                ASSERT_LE(publication.minimum_token_count,
+                          publication.maximum_token_count);
+                iree_host_size_t previous_total = 0;
+                for (iree_host_size_t limit = publication.minimum_token_count;
+                     limit <= publication.maximum_token_count; ++limit) {
+                  const auto current = loom_serve_text_epoch_admit(
+                      &options, rows, kRowCount, &first, admitted_spans,
+                      &epoch);
+                  loom_serve_text_continuation_t continuation;
+                  loom_serve_text_epoch_prepare_publication(
+                      &options, rows, kRowCount, &current, limit, &epoch,
+                      &continuation);
+                  const iree_host_size_t total =
+                      epoch.input_count + epoch.continuation_token_count;
+                  EXPECT_LE(total, limit);
+                  EXPECT_GE(total, publication.minimum_token_count);
+                  EXPECT_GE(total, previous_total);
+                  EXPECT_EQ(epoch.device_epochs,
+                            publication.device_epoch_count);
+                  if (limit < publication.maximum_token_count) {
+                    EXPECT_EQ(continuation.span_count,
+                              current.continuation.span_count);
+                    saw_reduced_pause = true;
+                  } else if (continuation_epochs == 2) {
+                    saw_paused_wide_continuation |= continuation.span_count > 0;
+                    saw_paused_single_epoch |= continuation.span_count == 0;
+                  }
+                  for (iree_host_size_t i = 0; i < epoch.count; ++i) {
+                    if (!rows[i].input_pause) {
+                      continue;
+                    }
+                    EXPECT_LE(epoch.spans[i].token_count, rows[i].input_pause);
+                    EXPECT_EQ(epoch.spans[i].flags & kSelect, 0u);
+                    iree_host_size_t continued = 0;
+                    for (iree_host_size_t j = 0; j < continuation.span_count;
+                         ++j) {
+                      if (continuation.spans[j].row_index ==
+                          epoch.spans[i].row_index) {
+                        continued += continuation.spans[j].token_count;
+                        EXPECT_EQ(continuation.spans[j].flags & kSelect, 0u);
+                        EXPECT_EQ(continuation.spans[j].flags & kPropose, 0u);
+                      }
+                    }
+                    EXPECT_LE(epoch.spans[i].token_count + continued,
+                              rows[i].input_pause);
+                  }
+                  previous_total = total;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(saw_paused_wide_continuation);
+  EXPECT_TRUE(saw_paused_single_epoch);
+  EXPECT_TRUE(saw_reduced_pause);
+}
+
 }  // namespace

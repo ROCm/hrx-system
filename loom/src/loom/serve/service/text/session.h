@@ -101,6 +101,8 @@ typedef struct loom_serve_text_session_t {
       iree_host_size_t origin;
       // Appended input tokens already consumed by prefill.
       iree_host_size_t offset;
+      // Exact full-prompt token frontier preceding chat_end, or zero.
+      iree_host_size_t history_count;
     } input;
     // Unowned cache provenance used only at serialized capture boundaries.
     loom_serve_text_prefix_request_t prefix;

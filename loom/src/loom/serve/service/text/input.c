@@ -93,12 +93,48 @@ iree_status_t loom_serve_text_input_prepare(
   if (retained) {
     ((int32_t*)iree_vm_buffer_data(tokens))[0] = prefix.token;
   }
+  iree_host_size_t history_count = 0;
+  if (!retained && chat->history_end &&
+      chat->history_end < iree_string_builder_size(&chat->prompt)) {
+    iree_vm_buffer_t* tail_tokens = NULL;
+    iree_host_size_t tail_count = 0;
+    loom_serve_text_media_span_t* tail_media_spans = NULL;
+    iree_host_size_t tail_media_span_count = 0;
+    iree_status_t tail_status = loom_serve_text_chat_prepare_input(
+        chat, chat->history_end, LOOM_SERVE_TEXT_CHAT_INPUT_RENDERED,
+        LOOM_SERVE_TEXT_CHAT_BOUNDARY_FRESH, count, 0, host_allocator,
+        &tail_tokens, &tail_count, &tail_media_spans, &tail_media_span_count);
+    if (iree_status_is_ok(tail_status) && tail_tokens &&
+        !tail_media_span_count && tail_count && tail_count < count) {
+      const iree_host_size_t candidate = count - tail_count;
+      const int32_t* all = iree_vm_buffer_const_data(tokens);
+      const int32_t* tail = iree_vm_buffer_const_data(tail_tokens);
+      bool spans_precede = true;
+      for (iree_host_size_t i = 0; i < media_span_count; ++i) {
+        if ((iree_host_size_t)media_spans[i].input_offset +
+                media_spans[i].input_count >
+            candidate) {
+          spans_precede = false;
+          break;
+        }
+      }
+      if (spans_precede &&
+          !memcmp(all + candidate, tail, tail_count * sizeof(*tail))) {
+        history_count = candidate;
+      }
+    } else {
+      iree_status_ignore(tail_status);
+    }
+    iree_allocator_free(host_allocator, tail_media_spans);
+    iree_vm_buffer_release(tail_tokens);
+  }
   iree_vm_buffer_retain(history);
   loom_serve_text_input_deinitialize(input, host_allocator);
   *input =
       (loom_serve_text_input_t){.token_storage = tokens,
                                 .tokens = iree_vm_buffer_const_data(tokens),
                                 .count = count,
+                                .history_count = history_count,
                                 .media_spans = media_spans,
                                 .media_span_count = media_span_count,
                                 .history = history,

@@ -236,4 +236,78 @@ TEST_F(PrefixCacheTest,
   EXPECT_EQ(entry->incarnation, replacement_incarnation);
 }
 
+TEST_F(PrefixCacheTest, CanCaptureFollowsMinimumGainAndSlotOwnership) {
+  const std::array<int32_t, 16> tokens = {0, 1, 2, 0, 1, 2, 0, 1,
+                                          2, 0, 1, 2, 0, 1, 2, 0};
+  // Single-slot cache: cold capture allowed, sub-block gain rejected, sole
+  // restored root preserved rather than overwritten.
+  InitializeCache(1);
+  loom_serve_text_row_t* row = nullptr;
+  ASSERT_NO_FATAL_FAILURE(PrepareRow(0, &row));
+  loom_serve_text_prefix_request_t cold_request;
+  loom_serve_text_prefix_request_initialize(nullptr, &cold_request);
+  EXPECT_TRUE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 6, tokens.data(), 4, &cold_request, nullptr));
+
+  bool submitted = false, evicted = false;
+  Append(row, tokens, 0, 6);
+  Submit(row, tokens, 6, 6, 6, &cold_request, nullptr, &submitted, &evicted);
+  ASSERT_TRUE(submitted);
+  loom_serve_text_prefix_entry_t* root = &cache_.entries[0];
+
+  // Exact duplicate and sub-block gain over an existing ancestor are rejected.
+  EXPECT_FALSE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 6, tokens.data(), 4, &cold_request, nullptr));
+  EXPECT_FALSE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 9, tokens.data(), 4, &cold_request, nullptr));
+  // Unchanged created entry can advance once gain >= block_size.
+  EXPECT_TRUE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 10, tokens.data(), 4, &cold_request, nullptr));
+  // Protected created entry cannot advance.
+  EXPECT_FALSE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 10, tokens.data(), 4, &cold_request, root));
+
+  // A follow-up request restoring the sole root in a 1-slot cache must not
+  // claim a slot (preserving the sole root).
+  loom_serve_text_prefix_cache_touch(&cache_, root);
+  loom_serve_text_prefix_request_t follow_request;
+  loom_serve_text_prefix_request_initialize(root, &follow_request);
+  EXPECT_FALSE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 12, tokens.data(), 4, &follow_request, nullptr));
+
+  // Two-slot cache: free slot accepts the follow-up; once full, a restored
+  // descendant with an earlier root can advance in place unless shared.
+  loom_serve_text_prefix_cache_reset(&cache_, IREE_STATUS_OK);
+  loom_serve_text_prefix_cache_deinitialize(&cache_);
+  IREE_ASSERT_OK(loom_serve_text_row_reset(row));
+  InitializeCache(2);
+  ASSERT_NO_FATAL_FAILURE(PrepareRow(0, &row));
+  loom_serve_text_prefix_request_initialize(nullptr, &cold_request);
+  Append(row, tokens, 0, 5);
+  Submit(row, tokens, 5, 5, 5, &cold_request, nullptr, &submitted, &evicted);
+  ASSERT_TRUE(submitted);
+  root = &cache_.entries[0];
+
+  loom_serve_text_prefix_cache_touch(&cache_, root);
+  loom_serve_text_prefix_request_initialize(root, &follow_request);
+  EXPECT_TRUE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 10, tokens.data(), 4, &follow_request, nullptr));
+  Append(row, tokens, 5, 5);
+  Submit(row, tokens, 10, 10, 10, &follow_request, nullptr, &submitted,
+         &evicted);
+  ASSERT_TRUE(submitted);
+  ASSERT_EQ(cache_.count, 2u);
+  loom_serve_text_prefix_entry_t* tip = &cache_.entries[1];
+
+  loom_serve_text_prefix_cache_touch(&cache_, tip);
+  loom_serve_text_prefix_request_t turn3;
+  loom_serve_text_prefix_request_initialize(tip, &turn3);
+  EXPECT_TRUE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 14, tokens.data(), 4, &turn3, nullptr));
+  // Sharing tip with another request prevents turn3 from replacing it.
+  loom_serve_text_prefix_cache_touch(&cache_, tip);
+  EXPECT_FALSE(loom_serve_text_prefix_cache_can_capture(
+      &cache_, &chat_, 14, tokens.data(), 4, &turn3, nullptr));
+}
+
 }  // namespace

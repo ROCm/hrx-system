@@ -908,4 +908,200 @@ TEST_F(SourceChatPolicyTest, RetainedHistoryRequiresExactOrderedMedia) {
   loom_serve_text_chat_deinitialize(&first);
 }
 
+TEST_F(SourceChatPolicyTest, HistoryBoundaryTracksNonEmptyChatEnd) {
+  // Default control.loom has an empty chat_end, so history_end and
+  // history_count remain zero.
+  {
+    const auto* policy = loom_serve_test_text_policy_chat(policy_owner_);
+    loom_serve_text_chat_t chat = {};
+    const std::string body = Request(Message("user", "abxab"), 4);
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        policy, policy->name, iree_make_cstring_view(body.c_str()), 1, 16,
+        host_allocator_, &chat));
+    EXPECT_EQ(chat.history_end, 0u);
+    loom_serve_text_input_t input = {};
+    IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, {}, false, 96, &input,
+                                                 host_allocator_));
+    EXPECT_EQ(input.history_count, 0u);
+    loom_serve_text_input_deinitialize(&input, host_allocator_);
+    loom_serve_text_chat_deinitialize(&chat);
+
+    // Raw completions never have a chat_end generation prefix.
+    loom_serve_text_chat_t completion = {};
+    constexpr char raw[] =
+        R"({"model":"fixture-text","prompt":"abxab","max_tokens":4})";
+    IREE_ASSERT_OK(loom_serve_text_completion_initialize(
+        policy, policy->name, IREE_SV(raw), 2, 16, host_allocator_,
+        &completion));
+    EXPECT_EQ(completion.history_end, 0u);
+    IREE_ASSERT_OK(loom_serve_text_input_prepare(&completion, {}, false, 96,
+                                                 &input, host_allocator_));
+    EXPECT_EQ(input.history_count, 0u);
+    loom_serve_text_input_deinitialize(&input, host_allocator_);
+    loom_serve_text_chat_deinitialize(&completion);
+  }
+
+  // Build an in-memory package whose control.loom emits a non-empty chat_end
+  // ("#x") and a second one whose chat_end ("b") merges across the boundary
+  // under a BPE merging tokenizer.
+  const iree_file_toc_t* entries = loom_chat_policy_data_create();
+  std::string control_source;
+  for (size_t i = 0; i < loom_chat_policy_data_size(); ++i) {
+    if (std::strcmp(entries[i].name, "control.loom") == 0) {
+      control_source.assign(reinterpret_cast<const char*>(entries[i].data),
+                            entries[i].size);
+      break;
+    }
+  }
+  ASSERT_FALSE(control_source.empty());
+  const std::string target =
+      "func.def public @chat_end(%state: i64) -> (buffer, i64) {\n"
+      "  %empty = buffer.constant utf8(\"\") : buffer\n"
+      "  func.return %empty, %state : buffer, i64\n"
+      "}";
+  const size_t pos = control_source.find(target);
+  ASSERT_NE(pos, std::string::npos);
+
+  auto make_policy = [&](const std::string& chat_end_literal,
+                         const std::string& tokenizer_json,
+                         loom_serve_test_text_policy_t** out_owner,
+                         loom_runtime_package_t** out_package) {
+    std::string modified = control_source;
+    modified.replace(
+        pos, target.size(),
+        "func.def public @chat_end(%state: i64) -> (buffer, i64) {\n"
+        "  %header = buffer.constant utf8(\"" +
+            chat_end_literal +
+            "\") : buffer\n"
+            "  func.return %header, %state : buffer, i64\n"
+            "}");
+    std::vector<loom_runtime_package_file_t> files;
+    files.reserve(loom_chat_policy_data_size());
+    for (size_t i = 0; i < loom_chat_policy_data_size(); ++i) {
+      if (std::strcmp(entries[i].name, "control.loom") == 0) {
+        files.push_back({
+            .path = IREE_SV("control.loom"),
+            .contents =
+                iree_make_const_byte_span(modified.data(), modified.size()),
+        });
+      } else if (!tokenizer_json.empty() &&
+                 std::strcmp(entries[i].name, "tokenizer.json") == 0) {
+        files.push_back({
+            .path = IREE_SV("tokenizer.json"),
+            .contents = iree_make_const_byte_span(tokenizer_json.data(),
+                                                  tokenizer_json.size()),
+        });
+      } else {
+        files.push_back({
+            .path = iree_make_cstring_view(entries[i].name),
+            .contents =
+                iree_make_const_byte_span(entries[i].data, entries[i].size),
+        });
+      }
+    }
+    IREE_ASSERT_OK(loom_runtime_package_create(IREE_SV("model.json"),
+                                               files.size(), files.data(),
+                                               host_allocator_, out_package));
+    const loom_runtime_sources_t sources = {
+        .control = IREE_SV("control.loom"),
+        .package = *out_package,
+    };
+    loom_runtime_compilation_report_t report = {};
+    IREE_ASSERT_OK(loom_serve_test_text_policy_allocate(
+        &sources, IREE_SV("tokenizer.json"), IREE_SV("{}"), &report,
+        host_allocator_, out_owner));
+  };
+
+  // Exact suffix match sets history_count to the exact pre-chat_end frontier;
+  // retained idle-row continuations leave history_count zero.
+  {
+    loom_serve_test_text_policy_t* owner = nullptr;
+    loom_runtime_package_t* pkg = nullptr;
+    ASSERT_NO_FATAL_FAILURE(make_policy("#x", "", &owner, &pkg));
+    const auto* policy = loom_serve_test_text_policy_chat(owner);
+    loom_serve_text_chat_t chat = {};
+    const std::string body = Request(Message("user", "abxab"), 4);
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        policy, policy->name, iree_make_cstring_view(body.c_str()), 3, 16,
+        host_allocator_, &chat));
+    EXPECT_EQ(chat.history_end, 5u);
+    EXPECT_EQ(iree_string_builder_size(&chat.prompt), 7u);
+    loom_serve_text_input_t input = {};
+    IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, {}, false, 96, &input,
+                                                 host_allocator_));
+    EXPECT_EQ(input.count, 7u);
+    EXPECT_EQ(input.history_count, 5u);
+
+    // A retained continuation sets history_count to zero.
+    loom_serve_text_tool_calls_t tools;
+    loom_serve_text_tool_calls_initialize(host_allocator_, &tools);
+    loom_serve_text_chat_scratch_t completion_scratch;
+    loom_serve_text_chat_scratch_initialize(host_allocator_,
+                                            &completion_scratch);
+    loom_serve_text_chat_completion_failure_t failure;
+    loom_serve_text_chat_completion_t completed = {};
+    IREE_ASSERT_OK(loom_serve_text_chat_complete(
+        &chat, IREE_SV("a"), false, 3, &tools, &completion_scratch,
+        host_allocator_, &completed, &failure));
+    loom_serve_text_chat_t next_chat = {};
+    const std::string next_body =
+        Request(Message("user", "abxab#xa") + "," + Message("assistant", "") +
+                    "," + Message("user", "b"),
+                4);
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        policy, policy->name, iree_make_cstring_view(next_body.c_str()), 4, 16,
+        host_allocator_, &next_chat));
+    const loom_serve_text_input_prefix_t prefix = {
+        .completion = &completed,
+        .position = 7,
+        .token = 0,
+        .boundary = LOOM_SERVE_TEXT_CHAT_BOUNDARY_OPEN,
+    };
+    IREE_ASSERT_OK(loom_serve_text_input_prepare(&next_chat, prefix, true, 96,
+                                                 &input, host_allocator_));
+    EXPECT_EQ(input.retained_count, 7u);
+    EXPECT_EQ(input.history_count, 0u);
+
+    loom_serve_text_chat_deinitialize(&next_chat);
+    loom_serve_text_chat_completion_deinitialize(&completed);
+    loom_serve_text_chat_scratch_deinitialize(&completion_scratch);
+    loom_serve_text_tool_calls_deinitialize(&tools);
+    loom_serve_text_input_deinitialize(&input, host_allocator_);
+    loom_serve_text_chat_deinitialize(&chat);
+    loom_serve_test_text_policy_free(owner);
+    loom_runtime_package_release(pkg);
+  }
+
+  // A BPE merge straddling history_end is detected via exact suffix comparison
+  // and safely falls back to history_count == 0.
+  {
+    const std::string merging_tokenizer =
+        R"({"added_tokens":[{"id":3,"content":"#","single_word":false,)"
+        R"("lstrip":false,"rstrip":false,"normalized":false,"special":true}],)"
+        R"("decoder":{"type":"ByteFallback"},"model":{"type":"BPE",)"
+        R"("vocab":{"a":0,"b":1,"ab":2,"#":3},"merges":[["a","b"]]}})";
+    loom_serve_test_text_policy_t* owner = nullptr;
+    loom_runtime_package_t* pkg = nullptr;
+    ASSERT_NO_FATAL_FAILURE(make_policy("b", merging_tokenizer, &owner, &pkg));
+    const auto* policy = loom_serve_test_text_policy_chat(owner);
+    loom_serve_text_chat_t chat = {};
+    // "ba" + "b" -> "bab" tokenizes as [1, 2], whereas suffix "b" tokenizes as
+    // [1], so the merge across history_end fails suffix verification.
+    const std::string body = Request(Message("user", "ba"), 4);
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        policy, policy->name, iree_make_cstring_view(body.c_str()), 5, 16,
+        host_allocator_, &chat));
+    EXPECT_EQ(chat.history_end, 2u);
+    loom_serve_text_input_t input = {};
+    IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, {}, false, 96, &input,
+                                                 host_allocator_));
+    EXPECT_EQ(input.count, 2u);
+    EXPECT_EQ(input.history_count, 0u);
+    loom_serve_text_input_deinitialize(&input, host_allocator_);
+    loom_serve_text_chat_deinitialize(&chat);
+    loom_serve_test_text_policy_free(owner);
+    loom_runtime_package_release(pkg);
+  }
+}
+
 }  // namespace

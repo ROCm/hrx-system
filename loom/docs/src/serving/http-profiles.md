@@ -593,16 +593,19 @@ intermediate input prefixes. Both remain separately configured limits.
 
 Prefix caching retains exact state at natural prefill boundaries after a
 request advances one configured prefill window beyond its restored origin. A
-smaller physical scheduling cut does not create an earlier cache boundary. A
-later boundary near the prompt's end reduces replay when a client drops
-generated reasoning or changes a later message. In a full table, a request can
-advance its own unchanged frontier; a restored descendant can advance while an
-earlier checkpoint on that branch remains. Frontiers borrowed by another
-request remain shared instead. This keeps useful restart points for shorter
-requests and sibling branches without pinning cache entries for active-request
-lifetimes. New branches and memory pressure can still reclaim entries. Reuse
-depends on exact token and media identity. Message labels do not select an
-entry. `cached_tokens` reports the prefix actually used.
+smaller physical scheduling cut does not create an earlier cache boundary. For
+chat requests whose source `chat_end` appends a generation prefix, prefill can
+also pause once at the exact committed-history boundary preceding `chat_end`
+when at least one KV block of uncached history is gained and a cache slot is
+eligible. That prompt-end boundary (along with natural late boundaries) reduces
+replay when a client omits generated reasoning or changes a later message. In a
+full table, a request can advance its own unchanged frontier; a restored
+descendant can advance while an earlier checkpoint on that branch remains.
+Frontiers borrowed by another request remain shared instead. This keeps useful
+restart points for shorter requests and sibling branches without pinning cache
+entries for active-request lifetimes. New branches and memory pressure can still
+reclaim entries. Reuse depends on exact token and media identity. Message labels
+do not select an entry. `cached_tokens` reports the prefix actually used.
 
 `X-Loom-Checkpoint: NAME` requests an explicit immutable endpoint for the
 destination session. It is not best effort: an unknown name returns 404 and a

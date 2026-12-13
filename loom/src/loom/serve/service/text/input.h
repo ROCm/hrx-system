@@ -36,6 +36,8 @@ typedef struct loom_serve_text_input_t {
   const int32_t* tokens;
   // Number of token IDs in tokens.
   iree_host_size_t count;
+  // Exact full-prompt token prefix preceding chat_end for full replay, or zero.
+  iree_host_size_t history_count;
   // Owned checked media spans in source token order.
   loom_serve_text_media_span_t* media_spans;
   // Number of populated media spans.
