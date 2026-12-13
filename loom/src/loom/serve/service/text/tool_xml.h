@@ -18,6 +18,8 @@ extern "C" {
 // Creates tools.parse_xml(schemas: buffer, text: buffer, truncated: i64).
 // Both buffers contain UTF-8. The result is a JSON array of standard
 // function tool calls, with JSON-encoded argument strings and no assigned IDs.
+// Each <function=...> element is one call, including several elements inside
+// one <tool_call> block.
 // Parameter type hints distinguish literal strings from JSON values; they do
 // not constrain generated names or arguments. Unknown arguments remain literal
 // strings, and duplicate members retain their original order. The harness owns

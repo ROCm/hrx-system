@@ -167,6 +167,53 @@ TEST_F(ToolXmlTest, InvalidLaterCallPublishesNothingAndInvocationIsReusable) {
   }
 }
 
+TEST_F(ToolXmlTest, FunctionsSharingOneToolCallBlockAreSeparateCalls) {
+  const std::string block =
+      "<tool_call>\n<function=get_weather>\n</function>\n"
+      "<function=search>\n<parameter=query>\nhello\n</parameter>\n"
+      "</function>\n</tool_call>";
+  const std::string weather =
+      R"({"type":"function","function":{"name":"get_weather","arguments":"{}"}})";
+  const std::string search =
+      R"({"type":"function","function":{"name":"search","arguments":"{\"query\":\"hello\"}"}})";
+  std::string calls;
+  IREE_ASSERT_OK(
+      Parse(iree_make_string_view(block.data(), block.size()), &calls));
+  EXPECT_EQ(calls, "[" + weather + "," + search + "]");
+
+  const std::string text =
+      block + "\n<tool_call>\n<function=search>\n</function>\n</tool_call>";
+  IREE_ASSERT_OK(
+      Parse(iree_make_string_view(text.data(), text.size()), &calls));
+  EXPECT_EQ(
+      calls,
+      "[" + weather + "," + search +
+          R"(,{"type":"function","function":{"name":"search","arguments":"{}"}}])");
+
+  // A token limit inside the block publishes none of its calls.
+  for (size_t length = 0; length <= block.size(); ++length) {
+    SCOPED_TRACE(length);
+    IREE_ASSERT_OK(
+        Parse(iree_make_string_view(block.data(), length), true, &calls));
+    EXPECT_EQ(calls, length == block.size() ? "[" + weather + "," + search + "]"
+                                            : "[]");
+  }
+
+  const std::string unclosed =
+      "<tool_call><function=get_weather></function>"
+      "<function=search></function>generated-private-canary";
+  auto status =
+      Parse(iree_make_string_view(unclosed.data(), unclosed.size()), &calls);
+  EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
+  const auto message = iree_status_message(status);
+  const std::string diagnostic(message.data, message.size);
+  EXPECT_NE(diagnostic.find("tool call 1 at byte "), std::string::npos)
+      << diagnostic;
+  EXPECT_NE(diagnostic.find("expected '</tool_call>'"), std::string::npos);
+  iree_status_free(status);
+  EXPECT_TRUE(calls.empty());
+}
+
 TEST_F(ToolXmlTest, EmptyOutputDoesNotInspectUnusedSchemas) {
   std::string calls;
   IREE_ASSERT_OK(Parse(IREE_SV("\r\n\t"), IREE_SV("unused"), &calls));

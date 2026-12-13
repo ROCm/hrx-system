@@ -1418,4 +1418,51 @@ TEST_F(SourceTextServiceTest, InputContentLimitDoesNotRetireTheModel) {
             Oracle::Complete("ab", 2));
 }
 
+// The fixture renders no tool calls and parses none. Let it render any call and
+// parse one generated block holding two functions with the native XML codec.
+TEST_F(SourceTextServiceTest, XmlToolCallBlockReturnsEachFunction) {
+  const auto rendered =
+      iree::testing::MakeTempFilePath("xml_tool_render", ".loom");
+  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+      directory_ + "/control.loom", rendered,
+      "  func.call @require(%c0, %error) : (i32, buffer)\n", ""));
+  const auto control =
+      iree::testing::MakeTempFilePath("xml_tool_control", ".loom");
+  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+      rendered, control,
+      "func.def public @parse_tools(%schemas: buffer, %response: buffer, "
+      "%truncated: i64) -> (buffer) {\n"
+      "  %empty = buffer.constant utf8(\"[]\") : buffer\n"
+      "  func.return %empty : buffer\n",
+      "func.decl import(\"tools\") @parse_xml(%schemas: buffer, %text: buffer, "
+      "%truncated: i64) -> (buffer)\n\n"
+      "func.def public @parse_tools(%schemas: buffer, %response: buffer, "
+      "%truncated: i64) -> (buffer) {\n"
+      "  %generated = buffer.constant utf8(\"<tool_call>"
+      "<function=get_weather></function>"
+      "<function=search><parameter=query>hello</parameter></function>"
+      "</tool_call>\") : buffer\n"
+      "  %calls = func.call @parse_xml(%schemas, %generated, %truncated) : "
+      "(buffer, buffer, i64) -> (buffer)\n"
+      "  func.return %calls : buffer\n"));
+  IREE_ASSERT_OK(loom_serve_text_model_free(model_));
+  model_ = nullptr;
+  auto options = ModelOptions();
+  options.sources.control = iree_make_cstring_view(control.c_str());
+  IREE_ASSERT_OK(loom_serve_text_model_allocate(
+      device_, storage_owner_, &options, host_allocator_, &model_));
+  Start();
+  const std::string response = Read(Send(Request(Message("user", "ab"), 2)));
+  ASSERT_EQ(response.find("HTTP/1.1 200"), 0u) << response;
+  ASSERT_EQ(response.find("error"), std::string::npos) << response;
+  const size_t weather = response.find(
+      R"("type":"function","function":{"name":"get_weather","arguments":"{}"})");
+  const size_t search = response.find(
+      R"("type":"function","function":{"name":"search","arguments":"{\"query\":\"hello\"}"})");
+  EXPECT_NE(weather, std::string::npos);
+  EXPECT_NE(search, std::string::npos);
+  EXPECT_LT(weather, search);
+  EXPECT_NE(response.find("data: [DONE]"), std::string::npos);
+}
+
 }  // namespace

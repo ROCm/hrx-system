@@ -300,64 +300,85 @@ static iree_status_t loom_serve_text_tool_xml_parameters_parse(
   return status;
 }
 
+static iree_status_t loom_serve_text_tool_xml_function_parse(
+    const loom_serve_text_tool_schemas_t* schemas,
+    loom_serve_text_tool_xml_cursor_t* cursor, iree_host_size_t index,
+    iree_string_builder_t* arguments, iree_string_builder_t* records) {
+  iree_string_view_t name = iree_string_view_empty();
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_tool_xml_name(cursor, IREE_SV("<function="), &name));
+  const loom_serve_text_chat_tool_t* tool =
+      loom_serve_text_tool_schemas_find(schemas, name);
+  iree_string_builder_reset(arguments);
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_tool_xml_parameters_parse(cursor, tool, arguments));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_tool_xml_consume(cursor, IREE_SV("</function>")));
+  if (cursor->incomplete) {
+    return iree_ok_status();
+  }
+  if (index >= LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "too many generated tool calls");
+  }
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+      records,
+      "%s{\"type\":\"function\",\"function\":{\"name\":", index ? "," : ""));
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_quote(records, name));
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_cstring(records, ",\"arguments\":"));
+  IREE_RETURN_IF_ERROR(loom_serve_text_tool_xml_quote(
+      records, iree_string_builder_view(arguments)));
+  return iree_string_builder_append_cstring(records, "}}");
+}
+
+static bool loom_serve_text_tool_xml_next_function(
+    loom_serve_text_tool_xml_cursor_t* cursor) {
+  const iree_string_view_t prefix = IREE_SV("<function=");
+  cursor->remaining = iree_string_view_trim(cursor->remaining);
+  return iree_string_view_starts_with(cursor->remaining, prefix) ||
+         (cursor->truncated && cursor->remaining.size &&
+          iree_string_view_starts_with(prefix, cursor->remaining));
+}
+
 static iree_status_t loom_serve_text_tool_xml_parse(
     const loom_serve_text_tool_schemas_t* schemas, iree_string_view_t text,
     bool truncated, iree_string_builder_t* tool_calls) {
   iree_host_size_t tool_count = 0;
+  iree_host_size_t current = 0;
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(tool_calls, "["));
   loom_serve_text_tool_xml_cursor_t cursor = {
       .remaining = iree_string_view_trim(text), .truncated = truncated};
   iree_string_builder_t arguments;
   iree_string_builder_initialize(tool_calls->allocator, &arguments);
+  iree_string_builder_t block;
+  iree_string_builder_initialize(tool_calls->allocator, &block);
   iree_status_t status = iree_ok_status();
   while (cursor.remaining.size && !cursor.incomplete &&
          iree_status_is_ok(status)) {
+    iree_host_size_t block_count = 0;
+    current = tool_count;
+    iree_string_builder_reset(&block);
     status = loom_serve_text_tool_xml_consume(&cursor, IREE_SV("<tool_call>"));
-    iree_string_view_t name = iree_string_view_empty();
-    if (iree_status_is_ok(status)) {
-      status =
-          loom_serve_text_tool_xml_name(&cursor, IREE_SV("<function="), &name);
-    }
-    const loom_serve_text_chat_tool_t* tool =
-        loom_serve_text_tool_schemas_find(schemas, name);
-    iree_string_builder_reset(&arguments);
-    if (iree_status_is_ok(status)) {
-      status =
-          loom_serve_text_tool_xml_parameters_parse(&cursor, tool, &arguments);
-    }
-    if (iree_status_is_ok(status)) {
-      status =
-          loom_serve_text_tool_xml_consume(&cursor, IREE_SV("</function>"));
-    }
+    do {
+      if (iree_status_is_ok(status)) {
+        current = tool_count + block_count;
+        status = loom_serve_text_tool_xml_function_parse(
+            schemas, &cursor, current, &arguments, &block);
+      }
+      if (iree_status_is_ok(status) && !cursor.incomplete) {
+        ++block_count;
+      }
+    } while (iree_status_is_ok(status) && !cursor.incomplete &&
+             loom_serve_text_tool_xml_next_function(&cursor));
     if (iree_status_is_ok(status)) {
       status =
           loom_serve_text_tool_xml_consume(&cursor, IREE_SV("</tool_call>"));
     }
-    if (iree_status_is_ok(status) && !cursor.incomplete &&
-        tool_count >= LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "too many generated tool calls");
-    }
     if (iree_status_is_ok(status) && !cursor.incomplete) {
-      const iree_host_size_t index = tool_count;
-      status = iree_string_builder_append_format(
-          tool_calls,
-          "%s{\"type\":\"function\",\"function\":{\"name\":", index ? "," : "");
-      if (iree_status_is_ok(status)) {
-        status = loom_serve_text_tool_xml_quote(tool_calls, name);
-      }
-      if (iree_status_is_ok(status)) {
-        status =
-            iree_string_builder_append_cstring(tool_calls, ",\"arguments\":");
-      }
-      if (iree_status_is_ok(status)) {
-        status = loom_serve_text_tool_xml_quote(
-            tool_calls, iree_string_builder_view(&arguments));
-      }
-      if (iree_status_is_ok(status)) {
-        status = iree_string_builder_append_cstring(tool_calls, "}}");
-      }
-      ++tool_count;
+      status = iree_string_builder_append_string(
+          tool_calls, iree_string_builder_view(&block));
+      tool_count += block_count;
       cursor.remaining = iree_string_view_trim(cursor.remaining);
     }
   }
@@ -369,10 +390,11 @@ static iree_status_t loom_serve_text_tool_xml_parse(
     iree_status_t contextual =
         iree_make_status(iree_status_code(status),
                          "tool call %" PRIhsz " at byte %" PRIhsz ": %.*s",
-                         tool_count, text.size - cursor.remaining.size,
+                         current, text.size - cursor.remaining.size,
                          (int)message.size, message.data ? message.data : "");
     status = iree_status_join(contextual, status);
   }
+  iree_string_builder_deinitialize(&block);
   iree_string_builder_deinitialize(&arguments);
   return status;
 }
