@@ -6,8 +6,6 @@
 
 #include "loom/codegen/low/frame.h"
 
-#include <vector>
-
 #include "iree/base/internal/arena.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -145,36 +143,20 @@ low.func.def target<test.low.core> @structural_model() -> (reg<test.i32 x4>) asm
 };
 
 TEST_F(LowEmissionFrameTest, SourceOrderAvoidsMaterializingALocalSpill) {
-  // Resource-stall scheduling measures source pressure against the target's
-  // residency model. Only the integer class has a tier transition here.
-  static const loom_target_residency_cliff_t cliff = {
-      TEST_LOW_CORE_REG_CLASS_ID_TEST_I32, 32, 2, 1};
-  static const auto ranges = [] {
-    std::vector<loom_target_residency_cliff_range_t> rows(
-        loom_test_low_core_descriptor_set()->reg_class_count);
-    rows[TEST_LOW_CORE_REG_CLASS_ID_TEST_I32].count = 1;
-    return rows;
-  }();
-  static const auto names = [] {
-    const auto* descriptors = loom_test_low_core_descriptor_set();
-    std::vector<iree_string_view_t> names;
-    for (uint32_t i = 0; i < descriptors->reg_class_count; ++i) {
-      names.push_back(loom_low_descriptor_set_string(
-          descriptors, descriptors->reg_classes[i].name_string_ref));
-    }
-    return names;
-  }();
-  static const loom_target_residency_model_t model = {
-      .best_tier = 2,
-      .direct_resources = {names.data(), &cliff, 1, ranges.data(),
-                           static_cast<uint16_t>(ranges.size())},
-  };
   for (uint32_t limit : {4u, 5u, 6u}) {
     SCOPED_TRACE(limit);
-    uint64_t builds[2] = {};
-    uint64_t stores[2] = {};
-    uint64_t reloads[2] = {};
-    for (int trial = 0; trial < 2; ++trial) {
+    struct Outcome {
+      // Allocation frames built before reaching the final schedule.
+      uint64_t builds;
+      // Stack stores materialized in the final program.
+      uint64_t stores;
+      // Stack loads materialized in the final program.
+      uint64_t reloads;
+    } outcomes[3] = {};
+    for (const auto policy :
+         {LOOM_LOW_SPILL_SCHEDULE_NONE, LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS,
+          LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC}) {
+      SCOPED_TRACE(policy);
       ModulePtr module = ParseModule(R"(
 low.func.def target<test.low.core> @scale_lane(%address: reg<test.ptr>, %input: reg<test.i32>) -> (reg<test.i32>) asm {
   %words = test.load.v4i32 %address
@@ -193,18 +175,13 @@ low.func.def target<test.low.core> @scale_lane(%address: reg<test.ptr>, %input: 
       loom_low_emission_frame_options_t options = {
           .descriptor_registry = &registry_.registry,
           .function_target_facts = &target_facts_,
-          .residency_query =
-              [](const loom_low_resolved_target_t*,
-                 const loom_low_storage_layout_space_sizes_t*) {
-                return loom_target_residency_view(&model, model.best_tier);
-              },
           .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
           .allocation_budgets = &budget,
           .allocation_budget_count = 1,
           .statistics = &statistics,
       };
       const loom_low_emission_frame_spill_free_options_t repair = {
-          .flags = trial ? LOOM_LOW_SPILL_REPAIR_FLAG_TRY_SOURCE_ORDER : 0u,
+          .schedule_policy = policy,
       };
       loom_low_emission_frame_t frame = {};
       bool accepted = false;
@@ -212,26 +189,88 @@ low.func.def target<test.low.core> @scale_lane(%address: reg<test.ptr>, %input: 
           module.get(), loom_block_op(loom_module_block(module.get()), 0),
           &options, &repair, &arena_, &frame, &accepted));
       ASSERT_TRUE(accepted);
-      builds[trial] = statistics.frame_build_count;
-      stores[trial] = frame.materialized_spill_store_count;
-      reloads[trial] = frame.materialized_reload_count;
+      outcomes[policy] = {statistics.frame_build_count,
+                          frame.materialized_spill_store_count,
+                          frame.materialized_reload_count};
     }
+    const auto& ordinary = outcomes[LOOM_LOW_SPILL_SCHEDULE_NONE];
+    const auto& fitting = outcomes[LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS];
+    const auto& priced = outcomes[LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC];
     if (limit == 5) {
       // Five registers fit when the loaded lane is consumed before the
       // independent right-hand product is computed.
-      EXPECT_GT(stores[0], 0u);
-      EXPECT_EQ(builds[1], 2u);
-      EXPECT_EQ(stores[1], 0u);
-      EXPECT_EQ(reloads[1], 0u);
+      EXPECT_GT(ordinary.stores, 0u);
+      for (const Outcome& alternative : {fitting, priced}) {
+        EXPECT_EQ(alternative.builds, 2u);
+        EXPECT_EQ(alternative.stores, 0u);
+        EXPECT_EQ(alternative.reloads, 0u);
+      }
     } else {
-      // Four registers require spilling in source order. Six already fit the
-      // normal schedule. Neither case pays for an alternate allocation.
-      EXPECT_EQ(stores[0] != 0, limit == 4);
-      EXPECT_EQ(builds[1], builds[0]);
-      EXPECT_EQ(stores[1], stores[0]);
-      EXPECT_EQ(reloads[1], reloads[0]);
+      // Four registers force traffic in either order. Six fit immediately.
+      // The fitting policy can reject the former from the source sweep; the
+      // priced policy compares its physical allocation and keeps the tie.
+      EXPECT_EQ(ordinary.stores != 0, limit == 4);
+      EXPECT_EQ(fitting.builds, ordinary.builds);
+      EXPECT_EQ(priced.builds, ordinary.builds + (limit == 4 ? 1 : 0));
+      for (const Outcome& alternative : {fitting, priced}) {
+        EXPECT_EQ(alternative.stores, ordinary.stores);
+        EXPECT_EQ(alternative.reloads, ordinary.reloads);
+      }
     }
   }
+}
+
+TEST_F(LowEmissionFrameTest, SourceOrderReplaysAConstantToAvoidSpillTraffic) {
+  ModulePtr module = ParseModule(R"(
+low.func.def target<test.low.core> @scale_and_bias(%address: reg<test.ptr>, %input: reg<test.i32>) -> (reg<test.i32>) asm {
+  %bias = test.const.issued.i32 3
+  %words = test.load.v4i32 %address
+  %lane = slice %words[2] : reg<test.i32 x4> -> reg<test.i32>
+  %left_scale = test.mul.i32 %input, %input
+  %left = test.mul.i32 %lane, %left_scale
+  %right_scale = test.mul.i32 %input, %input
+  %factor = test.const.issued.i32 5
+  %right = test.mul.i32 %right_scale, %factor
+  %result = test.resource.serial.i32 %left, %right
+  %biased = test.add.i32 %result, %bias
+  return %biased
+}
+)");
+  auto* function = loom_block_op(loom_module_block(module.get()), 0);
+  loom_low_allocation_budget_t budget = {IREE_SV("test.i32"), 5};
+  loom_low_emission_frame_options_t options = {
+      .descriptor_registry = &registry_.registry,
+      .function_target_facts = &target_facts_,
+      .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
+      .allocation_budgets = &budget,
+      .allocation_budget_count = 1,
+  };
+  // Each original allocation spills one value. The alternate can recreate
+  // the constant at its use, where the ordinary order needs a stack access.
+  const loom_low_schedule_flags_t orders[] = {
+      0, LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER};
+  for (const auto order : orders) {
+    options.schedule_flags = order;
+    loom_low_emission_frame_t frame = {};
+    bool accepted = false;
+    IREE_ASSERT_OK(loom_low_emission_frame_build(
+        module.get(), function, &options, &arena_, &frame, &accepted));
+    ASSERT_TRUE(accepted);
+    EXPECT_EQ(frame.allocation.spill_plan_count, 1u);
+    EXPECT_EQ(frame.allocation.spill_traffic_bytes, order != 0 ? 0u : 8u);
+  }
+
+  options.schedule_flags = 0;
+  const loom_low_emission_frame_spill_free_options_t repair = {
+      .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
+  };
+  loom_low_emission_frame_t frame = {};
+  bool accepted = false;
+  IREE_ASSERT_OK(loom_low_emission_frame_build_spill_free(
+      module.get(), function, &options, &repair, &arena_, &frame, &accepted));
+  ASSERT_TRUE(accepted);
+  EXPECT_EQ(frame.materialized_spill_store_count, 0u);
+  EXPECT_EQ(frame.materialized_reload_count, 0u);
 }
 
 TEST_F(LowEmissionFrameTest, RejectsTargetlessFunctionBeforeScheduling) {

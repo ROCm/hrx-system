@@ -87,6 +87,7 @@ static iree_status_t loom_aie2p_leaf_build_frame(
           options->compile_report != NULL ? &planning_statistics : NULL,
   };
   const loom_low_emission_frame_spill_free_options_t spill_free_options = {
+      .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
       .validate_frame = loom_aie2p_leaf_admit_calls,
       .validate_frame_user_data = (void*)options,
       .materialization_options =
