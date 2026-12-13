@@ -211,3 +211,43 @@ func.def public @entry(%buffer: buffer) -> (i32) {
   %23 = scalar.constant 7 : i32
   func.return %23 : i32
 }
+
+// ====
+// RUN: pass canonicalize,select-templates{mode=final,rewrite=inline},canonicalize,symbol-dce
+// An unknown input needs the fallback. Signed zero and infinity are ordered,
+// while only NaN satisfies inequality with itself.
+#include <loomcxx/template.h>
+#include <loomcxx/predicate.h>
+
+LOOM_TEMPLATE_DECL("input.classify") int classify(double x);
+LOOM_TEMPLATE_DEF(classify) [[loom::priority(10)]]
+int ordered(double x) [[loom::where(x == x)]] { return 1; }
+LOOM_TEMPLATE_DEF(classify) [[loom::priority(10)]]
+int unordered(double x) [[loom::where(x != x)]] { return 2; }
+LOOM_TEMPLATE_DEF(classify) int fallback(double x) { return 3; }
+
+int classify_unknown(double x) { return classify(x); }
+int classify_zero() { return classify(-0.0); }
+int classify_inf() { return classify(__builtin_inf()); }
+int classify_nan() { return classify(__builtin_nan("")); }
+
+// ----
+func.def public @classify_unknown(%x: f64) -> (i32) {
+  %24 = scalar.constant 3 : i32
+  func.return %24 : i32
+}
+
+func.def public @classify_zero() -> (i32) {
+  %30 = scalar.constant 1 : i32
+  func.return %30 : i32
+}
+
+func.def public @classify_inf() -> (i32) {
+  %18 = scalar.constant 1 : i32
+  func.return %18 : i32
+}
+
+func.def public @classify_nan() -> (i32) {
+  %21 = scalar.constant 2 : i32
+  func.return %21 : i32
+}

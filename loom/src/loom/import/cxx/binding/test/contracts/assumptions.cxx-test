@@ -404,3 +404,47 @@ func.def public @constructed_addresses(%count: i32) {
   %10 = index.assume %9 [range(%9, 0, 32)] : offset
   func.return
 }
+
+// ====
+// Predicates refine one binding when it occurs twice, including across helper
+// and operator spellings. The positive endpoint of i64 needs a float operand.
+#include <loomcxx/predicate.h>
+
+double ordered(double x) {
+  loom::assume(loom::predicate::eq(x, x));
+  return x;
+}
+float unordered(float x) {
+  loom::assume(x != x);
+  return x;
+}
+double upper_boundary(double x) {
+  loom::assume(x != 0x1p63);
+  return x;
+}
+double lower_boundary(double x) {
+  loom::assume(x == -0x1p63);
+  return x;
+}
+
+// ----
+func.def public @ordered(%x$0: f64) -> (f64) {
+  %x$2 = scalar.assume %x$0 [not_nan(%x$0)] : f64
+  func.return %x$2 : f64
+}
+
+func.def public @unordered(%x$3: f32) -> (f32) {
+  %x$5 = scalar.assume %x$3 [ne(%x$3, %x$3)] : f32
+  func.return %x$5 : f32
+}
+
+func.def public @upper_boundary(%x$6: f64) -> (f64) {
+  %8 = scalar.constant 9.2233720368547758e+18 : f64
+  %x$9, %10 = scalar.assume %x$6, %8 [ne(%x$6, %8)] : f64, f64
+  func.return %x$9 : f64
+}
+
+func.def public @lower_boundary(%x$11: f64) -> (f64) {
+  %x$13 = scalar.assume %x$11 [eq(%x$11, -9223372036854775808)] : f64
+  func.return %x$13 : f64
+}

@@ -18,9 +18,7 @@
 
 #include <algorithm>
 #include <bit>
-#include <cmath>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -74,47 +72,6 @@ int64_t signed_payload(uint64_t value, int bit_count) {
   return std::bit_cast<int64_t>(value);
 }
 
-std::optional<PredicateConstant> integer_predicate_constant(
-    cxx::TranslationUnit& unit, cxx::ExpressionAST* expression, int bit_count) {
-  auto constant = predicate_scalar_constant(unit, expression);
-  if (!constant) {
-    return std::nullopt;
-  }
-  cxx::ASTInterpreter interpreter(&unit);
-  auto number = interpreter.toInt(*constant);
-  if (!number) {
-    return std::nullopt;
-  }
-  uint64_t raw_value = static_cast<uint64_t>(*number);
-  if (bit_count < 64) {
-    raw_value &= (UINT64_C(1) << bit_count) - 1;
-  }
-  return PredicateConstant{
-      .unsigned_value = raw_value,
-      .signed_value = signed_payload(raw_value, bit_count),
-  };
-}
-
-std::optional<PredicateConstant> float_predicate_constant(
-    cxx::TranslationUnit& unit, cxx::ExpressionAST* expression) {
-  auto constant = predicate_scalar_constant(unit, expression);
-  if (!constant) {
-    return std::nullopt;
-  }
-  cxx::ASTInterpreter interpreter(&unit);
-  auto number = interpreter.toDouble(*constant);
-  if (!number || !std::isfinite(*number) || std::trunc(*number) != *number ||
-      *number < static_cast<double>(std::numeric_limits<int64_t>::min()) ||
-      *number > static_cast<double>(std::numeric_limits<int64_t>::max())) {
-    return std::nullopt;
-  }
-  const auto value = static_cast<int64_t>(*number);
-  return PredicateConstant{
-      .unsigned_value = static_cast<uint64_t>(value),
-      .signed_value = value,
-  };
-}
-
 enum class AddressSourceType { Index, Offset };
 
 std::optional<AddressSourceType> address_source_type(cxx::TranslationUnit& unit,
@@ -136,21 +93,47 @@ std::optional<AddressSourceType> address_source_type(cxx::TranslationUnit& unit,
 }
 
 std::optional<PredicateConstant> predicate_constant(
-    cxx::TranslationUnit& unit, cxx::ExpressionAST* expression,
+    cxx::TranslationUnit& unit, const cxx::ConstValue& constant,
     const cxx::Type* carrier_type) {
-  if (address_source_type(unit, carrier_type)) {
-    return integer_predicate_constant(unit, expression, 64);
-  }
   const auto traits = unit.typeTraits();
+  cxx::ASTInterpreter interpreter(&unit);
   if (traits.is_floating_point(carrier_type)) {
-    return float_predicate_constant(unit, expression);
-  }
-  auto representation = traits.integral_representation(carrier_type);
-  if (!representation || representation->bits <= 0 ||
-      representation->bits > 64) {
+    const auto number = interpreter.toDouble(constant);
+    // INT64_MAX rounds up to 2^63 in binary64. Use the exact, open upper
+    // endpoint before converting a floating literal to an integer payload.
+    if (number && *number >= -0x1p63 && *number < 0x1p63) {
+      const auto value = static_cast<int64_t>(*number);
+      if (static_cast<double>(value) == *number) {
+        return PredicateConstant{
+            .unsigned_value = static_cast<uint64_t>(value),
+            .signed_value = value,
+        };
+      }
+    }
     return std::nullopt;
   }
-  return integer_predicate_constant(unit, expression, representation->bits);
+
+  int bit_count = 64;
+  if (!address_source_type(unit, carrier_type)) {
+    const auto representation = traits.integral_representation(carrier_type);
+    if (!representation || representation->bits <= 0 ||
+        representation->bits > 64) {
+      return std::nullopt;
+    }
+    bit_count = representation->bits;
+  }
+  const auto number = interpreter.toInt(constant);
+  if (!number) {
+    return std::nullopt;
+  }
+  uint64_t raw_value = static_cast<uint64_t>(*number);
+  if (bit_count < 64) {
+    raw_value &= (UINT64_C(1) << bit_count) - 1;
+  }
+  return PredicateConstant{
+      .unsigned_value = raw_value,
+      .signed_value = signed_payload(raw_value, bit_count),
+  };
 }
 
 std::optional<bool> constant_truth(cxx::TranslationUnit& unit,
@@ -512,8 +495,17 @@ PredicateOperand predicate_operand(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     cxx::ExpressionAST* expression, const cxx::Type* carrier_type,
     PredicateExpressionPolicy expression_policy) {
-  if (auto constant = predicate_constant(unit, expression, carrier_type)) {
-    return *constant;
+  if (auto scalar = predicate_scalar_constant(unit, expression)) {
+    if (auto constant = predicate_constant(unit, *scalar, carrier_type)) {
+      return *constant;
+    }
+    if (expression_policy == PredicateExpressionPolicy::RetainedValues &&
+        unit.typeTraits().is_floating_point(carrier_type)) {
+      diagnostics.reject(
+          unit, expression,
+          "a floating literal in a signature or config predicate must be "
+          "exactly representable as a signed 64-bit integer");
+    }
   }
   if (auto value =
           predicate_value(unit, diagnostics, expression, expression_policy)) {
@@ -526,12 +518,14 @@ PredicateOperand predicate_operand(
 }
 
 bool same_value(const PredicateValue& left, const PredicateValue& right) {
-  if (left.origin == PredicateValueOrigin::Expression ||
-      right.origin == PredicateValueOrigin::Expression) {
-    return left.origin == right.origin && left.source == right.source;
+  if (left.origin != right.origin ||
+      left.converted->type != right.converted->type) {
+    return false;
   }
-  return left.origin == right.origin && left.binding == right.binding &&
-         left.members == right.members;
+  if (left.origin == PredicateValueOrigin::Expression) {
+    return left.source == right.source;
+  }
+  return left.binding == right.binding && left.members == right.members;
 }
 
 bool is_relation_operator(cxx::TokenKind op) {
@@ -585,7 +579,32 @@ void append_range_predicate(PredicateValue value, int64_t lower, int64_t upper,
   output.push_back(std::move(projected));
 }
 
-void append_value_predicate(loom_predicate_kind_t kind, PredicateValue left,
+// Floating self-comparisons test a single value's NaN class. Keep one
+// binding and one refined alias for both operator and helper spellings.
+void append_projected_predicate(cxx::TranslationUnit& unit,
+                                ProjectedPredicate&& projected,
+                                std::vector<ProjectedPredicate>& output) {
+  auto& predicate = projected.predicate;
+  if (projected.value_count == 2 &&
+      (predicate.kind == LOOM_PREDICATE_EQ ||
+       predicate.kind == LOOM_PREDICATE_NE) &&
+      same_value(projected.values[0], projected.values[1]) &&
+      unit.typeTraits().is_floating_point(projected.values[0].source->type)) {
+    projected.value_count = 1;
+    predicate.args[1] = 0;
+    if (predicate.kind == LOOM_PREDICATE_EQ) {
+      predicate = {
+          .kind = LOOM_PREDICATE_NOT_NAN,
+          .arg_count = 1,
+          .arg_tags = {LOOM_PRED_ARG_VALUE},
+      };
+    }
+  }
+  output.push_back(std::move(projected));
+}
+
+void append_value_predicate(cxx::TranslationUnit& unit,
+                            loom_predicate_kind_t kind, PredicateValue left,
                             PredicateValue right,
                             std::vector<ProjectedPredicate>& output) {
   ProjectedPredicate projected = {};
@@ -598,7 +617,7 @@ void append_value_predicate(loom_predicate_kind_t kind, PredicateValue left,
       .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_VALUE},
       .args = {0, 1},
   };
-  output.push_back(std::move(projected));
+  append_projected_predicate(unit, std::move(projected), output);
 }
 
 loom_predicate_kind_t relation_kind(cxx::TranslationUnit& unit,
@@ -829,7 +848,7 @@ void append_helper_predicate(cxx::TranslationUnit& unit,
       projected.predicate.args[1] > projected.predicate.args[2]) {
     reject_false(unit, diagnostics, call);
   }
-  output.push_back(std::move(projected));
+  append_projected_predicate(unit, std::move(projected), output);
 }
 
 void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
@@ -933,7 +952,7 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     reject_false(unit, diagnostics, expression);
   }
   if (right_value) {
-    if (same_value(*left_value, *right_value)) {
+    if (!floating && same_value(*left_value, *right_value)) {
       if (kind == LOOM_PREDICATE_EQ || kind == LOOM_PREDICATE_LE ||
           kind == LOOM_PREDICATE_GE) {
         return;
@@ -943,7 +962,7 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     if (!floating && !representation->isSigned) {
       kind = unsigned_relation_kind(kind);
     }
-    append_value_predicate(kind, std::move(*left_value),
+    append_value_predicate(unit, kind, std::move(*left_value),
                            std::move(*right_value), predicates);
     return;
   }
