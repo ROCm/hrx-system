@@ -1246,7 +1246,7 @@ TEST_F(KernelQueueTest,
   EXPECT_EQ(queue->issued[2].rollback_transfers, storage);
   EXPECT_EQ(queue->kernel->rollback.bytes, 0u);
   EXPECT_EQ(queue->issued[2].rollback_transfer_bytes, before);
-  EXPECT_EQ(storage->end, before + 51);
+  EXPECT_EQ(storage->end, before + barrier_profile_.shader_input_granule);
   EXPECT_EQ(queue->producer.arguments->end,
             barrier_profile_.shader_input_granule);
   iree_hal_amd_gpu_blit_arguments_t arguments;

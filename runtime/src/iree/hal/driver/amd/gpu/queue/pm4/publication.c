@@ -389,29 +389,28 @@ typedef struct iree_hal_amd_gpu_pm4_transfer_span_t {
 
 static iree_hal_amd_gpu_pm4_transfer_span_t
 iree_hal_amd_gpu_pm4_transfer_reserve(iree_hal_amd_gpu_byte_storage_t* storage,
-                                      uint64_t completed, uint64_t alignment,
-                                      uint64_t minimum) {
+                                      uint64_t completed, uint64_t granule) {
   if (completed >= storage->end) {
     storage->begin = storage->end;
     return (iree_hal_amd_gpu_pm4_transfer_span_t){
         .start = storage->end, .available = storage->capacity};
   }
-  uint64_t relative =
-      iree_align_uint64(storage->end - storage->begin, alignment);
-  uint64_t offset = relative & (storage->capacity - 1);
-  if (minimum > storage->capacity - offset) {
-    relative += storage->capacity - offset;
-    offset = 0;
-  }
+  // The granule divides the generation's power-of-two capacity. Alignment
+  // handles physical wrap, including a partial tail left by a DMA payload.
+  const uint64_t relative = iree_align_uint64(storage->end - storage->begin,
+                                              iree_max(granule, UINT64_C(8)));
+  const uint64_t offset = relative & (storage->capacity - 1);
   const uint64_t start = storage->begin + relative;
   const uint64_t used = start - iree_max(completed, storage->begin);
+  const uint64_t available =
+      used >= storage->capacity
+          ? 0
+          : iree_min(storage->capacity - used, storage->capacity - offset);
   return (iree_hal_amd_gpu_pm4_transfer_span_t){
       .start = start,
       .offset = offset,
-      .available =
-          used >= storage->capacity
-              ? 0
-              : iree_min(storage->capacity - used, storage->capacity - offset),
+      // A retired DMA prefix can still share its last line with live bytes.
+      .available = available & ~(granule - 1),
   };
 }
 
@@ -468,18 +467,24 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
         arguments,
         (uint64_t)iree_atomic_load(&queue->completed.arguments,
                                    iree_memory_order_acquire),
-        granule, granule);
+        granule);
     if (argument_span.available < granule) {
       return IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY;
     }
   }
   iree_hal_amd_gpu_pm4_transfer_span_t staging_span = {0};
+  uint64_t staging_granule = 1;
   if (staging && (!program || staged)) {
+    // Shaders can still be fetching upload bytes or writing a download while
+    // the host fills the next span. Isolate both directions. A smaller
+    // dedicated allocation belongs to one shader publication in its entirety.
+    // CP DMA drains between publications and can keep byte-sized credits.
+    staging_granule = program ? iree_min(granule, staging->capacity) : 1;
     staging_span = iree_hal_amd_gpu_pm4_transfer_reserve(
         staging,
         (uint64_t)iree_atomic_load(&queue->completed.transfers,
                                    iree_memory_order_acquire),
-        8, 1);
+        staging_granule);
   }
   // Admission reserves launch capacity beyond native waits. Keep 96 words for
   // signals, retirement, notification, and alignment, leaving room for DMA
@@ -588,7 +593,8 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
         argument_span.start + iree_align_uint64(argument_length, granule);
   }
   if (chunk.staging_length) {
-    staging->end = staging_span.start + chunk.staging_length;
+    staging->end = staging_span.start +
+                   iree_align_uint64(chunk.staging_length, staging_granule);
   }
   slot->consumed_transfers = staging ? staging->end : 0;
   queue->producer.ring.reserved_words = candidate.reserved_words;

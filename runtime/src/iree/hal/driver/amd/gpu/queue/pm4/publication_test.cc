@@ -335,6 +335,92 @@ TEST_P(PublicationTest, CopiesWithinOnePublicationStayPacked) {
   Retire(0);
 }
 
+TEST_P(PublicationTest, ShaderStagingOwnsWholeLinesBetweenDmaPayloads) {
+  ASSERT_NO_FATAL_FAILURE(PrepareBuffer(32, IREE_HAL_BUFFER_USAGE_TRANSFER));
+  alignas(256) std::array<uint8_t, 512> payload;
+  payload.fill(0xCD);
+  iree_hal_amd_gpu_byte_storage_t staging = {};
+  staging.memory.contents = iree_make_byte_span(payload.data(), payload.size());
+  staging.address = 0x2000000;
+  staging.capacity = 2 * granule();
+  queue_.producer.transfers.current = &staging;
+  const iree_hal_barrier_list_t empty = {};
+  const iree_hal_queue_barriers_t barriers = {&empty, &empty};
+  auto capture = [&](iree_hal_transfer_operation_t operation,
+                     iree_hal_amd_gpu_pm4_submission_t** out_submission) {
+    return iree_hal_amd_gpu_pm4_submission_create_transfer(
+        &queue_.captures, false, &family_, {}, {}, 1, &operation,
+        &queue_.options.barriers, &barriers, {}, out_submission);
+  };
+  const iree_hal_transfer_region_t linear = {
+      .row_length = 8,
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  const uint8_t input[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  iree_hal_transfer_operation_t upload = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD,
+      .upload = {.source = input, .target_buffer = buffer_, .region = &linear},
+  };
+  iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+  for (uint32_t i = 0; i < 2; ++i) {
+    upload.upload.target_offset = i * 8;
+    IREE_ASSERT_OK(capture(upload, &submission));
+    ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_transfer(&queue_, submission, i),
+              IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+  }
+  EXPECT_EQ(staging.end, 16u);
+  EXPECT_EQ(arguments_.end, 0u);
+
+  // The shader writes the second line, which remains live through the host
+  // copy. The first line still holds two independent DMA inputs.
+  uint8_t result[8] = {};
+  const iree_hal_transfer_operation_t download = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+      .download = {buffer_, 16, result, &linear},
+  };
+  IREE_ASSERT_OK(capture(download, &submission));
+  ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_transfer(&queue_, submission, 2),
+            IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+  iree_hal_amd_gpu_blit_arguments_t blit;
+  std::memcpy(&blit, bytes_.data(), sizeof(blit));
+  EXPECT_EQ(blit.target, staging.address + granule());
+  EXPECT_EQ(staging.end, 2 * granule());
+  std::fill_n(payload.begin() + granule(), sizeof(result), 0x5A);
+  Retire(0);
+
+  // A wrapped shader upload fits in the eight retired bytes, but would
+  // share a cache line with the still-live second DMA input.
+  const iree_hal_transfer_region_t rectangle = {
+      .row_length = 4,
+      .row_count = 2,
+      .slice_count = 1,
+      .source_strides = {.row_stride = 4},
+      .target_strides = {.row_stride = 8},
+  };
+  upload.upload.target_offset = 0;
+  upload.upload.region = &rectangle;
+  IREE_ASSERT_OK(capture(upload, &submission));
+  const uint64_t published = doorbell_;
+  ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_transfer(&queue_, submission, 3),
+            IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY);
+  EXPECT_EQ(doorbell_, published);
+  Retire(1);
+  Retire(2);
+  EXPECT_TRUE(std::all_of(std::begin(result), std::end(result),
+                          [](uint8_t byte) { return byte == 0x5A; }));
+
+  // The drained generation also works when smaller than a shader line.
+  staging.capacity = 64;
+  payload.fill(0xCD);
+  ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_transfer(&queue_, submission, 3),
+            IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+  EXPECT_EQ(staging.end - staging.begin, staging.capacity);
+  EXPECT_EQ(std::memcmp(payload.data(), input, sizeof(input)), 0);
+  EXPECT_EQ(payload[sizeof(input)], 0xCD);
+  Retire(3);
+}
+
 TEST_P(PublicationTest, RetiringAShortRecordReturnsTheWholeGranule) {
   arguments_.capacity = 2 * granule();
   const uint64_t constants[3] = {11, 17, 29};
