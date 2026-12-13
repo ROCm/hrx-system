@@ -551,12 +551,15 @@ func.def @pack_halfwords(%src: view<36xf16>, %dst: view<36xf8E5M2>) {
 
 // ----
 func.def @pack_halfwords(%src: view<36xf16>, %dst: view<36xf8E5M2>) {
-  %values = vector.load %src[0] : view<36xf16> -> vector<36xf16>
-  %4 = vector.slice %values[0] : vector<36xf16> -> vector<32xf16>
-  %5 = vector.fptrunc<daz|ftz> %4 : vector<32xf16> to vector<32xf8E5M2>
-  %6 = vector.slice %values[32] : vector<36xf16> -> vector<4xf16>
-  %7 = vector.fptrunc<daz|ftz> %6 : vector<4xf16> to vector<4xf8E5M2>
-  %packed = vector.concat<0> %5, %7 : vector<32xf8E5M2>, vector<4xf8E5M2> -> vector<36xf8E5M2>
+  %4 = vector.load %src[0] : view<36xf16> -> vector<32xf16>
+  %5 = view.load %src[32] : view<36xf16> -> f16
+  %6 = view.load %src[33] : view<36xf16> -> f16
+  %7 = view.load %src[34] : view<36xf16> -> f16
+  %8 = view.load %src[35] : view<36xf16> -> f16
+  %9 = vector.from_elements %5, %6, %7, %8 : vector<4xf16>
+  %11 = vector.fptrunc<daz|ftz> %4 : vector<32xf16> to vector<32xf8E5M2>
+  %12 = vector.fptrunc<daz|ftz> %9 : vector<4xf16> to vector<4xf8E5M2>
+  %packed = vector.concat<0> %11, %12 : vector<32xf8E5M2>, vector<4xf8E5M2> -> vector<36xf8E5M2>
   vector.store %packed, %dst[0] : vector<36xf8E5M2>, view<36xf8E5M2>
   func.return
 }

@@ -448,14 +448,14 @@ iree_status_t loom_vector_packet_load_candidate_bits(
       if (selected_lane_count != packet_lane_count) {
         continue;
       }
+      // Full packets dominate the computation width. The exact load plan
+      // joins a shorter packet from narrower reads in its own carrier.
       const uint32_t tail_lane_count = source_lane_count % packet_lane_count;
-      if (tail_lane_count != 0) {
-        IREE_RETURN_IF_ERROR(loom_vector_packet_memory_chunk_lane_count_select(
-            context, op, policy, vector_type, tail_lane_count,
-            &selected_lane_count));
-        if (selected_lane_count != tail_lane_count) {
-          continue;
-        }
+      if (tail_lane_count != 0 &&
+          !loom_target_legalization_has_source_vector_carrier(
+              context, loom_vector_packet_type(vector_type, tail_lane_count),
+              LOOM_VALUE_ID_INVALID)) {
+        continue;
       }
     }
     if (!loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,

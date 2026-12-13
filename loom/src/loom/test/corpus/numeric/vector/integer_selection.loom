@@ -251,6 +251,33 @@ check.scenario @partial_row_minimum_values {
   check.return
 }
 
+// A single missing byte at the end must not force the two full
+// 128-byte packets into narrow operations. Leave the guard byte untouched.
+func.def @partial_byte_minimum(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<384xi8>
+  %b = buffer.view %right[%origin] : buffer -> view<384xi8>
+  %result = buffer.view %dest[%origin] : buffer -> view<384xi8>
+  %x = vector.load %a[0] : view<384xi8> -> vector<383xi8>
+  %y = vector.load %b[0] : view<384xi8> -> vector<383xi8>
+  %minimum = vector.minsi %x, %y : vector<383xi8>
+  vector.store %minimum, %result[0] : vector<383xi8>, view<384xi8>
+  func.return
+}
+
+check.scenario @partial_byte_minimum_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-120) step(7) period(35) : tensor<384xi8>
+    %rhs = check.generate.iota offset(120) step(-11) period(23) : tensor<384xi8>
+    %out = check.generate.fill value(127) : tensor<384xi8>
+    check.compare<@partial_byte_minimum>(%lhs, %rhs, %out) : (tensor<384xi8>, tensor<384xi8>, tensor<384xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<384xi8>
+    }
+  }
+  check.return
+}
+
 // Observe all three operations on the same predicates across the 32-lane boundary.
 func.def @sign_mask_logic(%lhs: buffer, %rhs: buffer, %out: buffer) {
   %origin = index.constant 0 : offset
