@@ -36,7 +36,7 @@ __attribute__((device, always_inline)) inline void cooperative_grid_sync(
     scratch[workgroup_id] = incarnation + workgroup_id;
   }
 
-  if constexpr (split_barrier) {
+  if (split_barrier) {
     const unsigned int token = __ockl_grid_bar_arrive();
     __ockl_grid_bar_wait(token);
   } else {
