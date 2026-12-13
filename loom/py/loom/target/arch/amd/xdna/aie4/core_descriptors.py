@@ -161,8 +161,8 @@ class Operation:
     access_bits: int = 0
     # Synchronization event shared by the encodings of one lock operation.
     lock: str = ""
-    # Replicates a scalar register across the lanes of one vector result.
-    scalar_broadcast: bool = False
+    # Moves a scalar between register banks or replicates it across lanes.
+    scalar_transfer: bool = False
 
 
 def _locks() -> Iterator[Operation]:
@@ -203,6 +203,7 @@ _VECTOR_TRANSFERS = (
 )
 
 
+AIE4_X_BYTES = _BANKS["x"][0] // 8
 AIE4_VECTOR_TRANSFER_BYTES = tuple(bits // 8 for bits, _, _ in _VECTOR_TRANSFERS)
 
 
@@ -396,6 +397,7 @@ _OPERATIONS = (
         "MOV_alu_mv_mv_mv_scl",
         (Register("dst", "r"),),
         (Register("src", "p"),),
+        scalar_transfer=True,
     ),
     *(
         Operation(
@@ -541,7 +543,7 @@ _OPERATIONS = (
             f"VBCST_{width}_vec_broadcast_{bank}",
             (Register("dst", bank),),
             (Register("src", "r"),),
-            scalar_broadcast=True,
+            scalar_transfer=True,
         )
         for width in (8, 16, 32)
         for bank in ("x", "y")
@@ -984,9 +986,9 @@ def _descriptors():
         elif op_kind is d.DescriptorOpKind.CONST:
             flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
             constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0),)
-        elif op.scalar_broadcast:
-            # A broadcast transports its single scalar source into a wider
-            # bank. Pressure repair may recreate both the word and its splat.
+        elif op.scalar_transfer:
+            # A transfer can retain its scalar source or reconstruct a
+            # constant source along with the destination.
             flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
             instruction_classes = (d.InstructionClass.REGISTER_MOVE,)
             constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0, 1),)

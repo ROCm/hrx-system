@@ -63,7 +63,7 @@ def test_cursor_updates_preserve_memory_direction_and_tie_the_pointer() -> None:
             assert op.operands[tie.rhs_operand_index].field_name == "ptr"
 
 
-def test_pressure_repair_can_recreate_literals_and_broadcasts() -> None:
+def test_pressure_repair_can_recreate_literals_and_scalar_transfers() -> None:
     descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
     repeatable = d.ConstraintKind.REMATERIALIZABLE
     for op in descriptors.values():
@@ -73,8 +73,10 @@ def test_pressure_repair_can_recreate_literals_and_broadcasts() -> None:
             assert all(c.kind is not repeatable for c in op.constraints)
         elif op.op_kind is d.DescriptorOpKind.CONST:
             assert d.Constraint(repeatable, 0) in op.constraints
-    for width in (8, 16, 32):
-        for bank in ("x", "y"):
-            op = descriptors[f"vbroadcast.{width}.{bank}"]
-            assert d.Constraint(repeatable, 0, 1) in op.constraints
-            assert d.InstructionClass.REGISTER_MOVE in op.instruction_classes
+    broadcasts = (
+        f"vbroadcast.{width}.{bank}" for width in (8, 16, 32) for bank in ("x", "y")
+    )
+    for name in ("mov.r.p", *broadcasts):
+        op = descriptors[name]
+        assert d.Constraint(repeatable, 0, 1) in op.constraints
+        assert d.InstructionClass.REGISTER_MOVE in op.instruction_classes

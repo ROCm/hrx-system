@@ -189,3 +189,36 @@ check.scenario @decompose_overlapping_tile_values {
   }
   check.return
 }
+
+// Each row spans nine 16-byte transfers. The row index is shared by
+// both destinations, and every input has a different fraction and power.
+func.def @decompose_rows(%input: buffer, %fraction: buffer, %exponent: buffer) {
+  %source, %fraction_out, %exponent_out = buffer.assume.noalias %input, %fraction, %exponent : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<144xf32>
+  %fractions = buffer.view %fraction_out[%origin] : buffer -> view<144xf32>
+  %exponents = buffer.view %exponent_out[%origin] : buffer -> view<144xi32>
+  %start = index.constant 0 : index
+  %end = index.constant 144 : index
+  %stride = index.constant 36 : index
+  scf.for %row = [%start to %end step %stride] {
+    %x = vector.load %values[%row] : view<144xf32> -> vector<36xf32>
+    %f, %e = vector.frexpf %x : vector<36xf32>, vector<36xi32>
+    vector.store %f, %fractions[%row] : vector<36xf32>, view<144xf32>
+    vector.store %e, %exponents[%row] : vector<36xi32>, view<144xi32>
+  }
+  func.return
+}
+
+check.scenario @decompose_rows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(805306368) step(8388609) period(144) : tensor<144xi32>
+    %fraction = check.generate.fill value(1.0) : tensor<144xf32>
+    %exponent = check.generate.fill value(255) : tensor<144xi32>
+    check.compare<@decompose_rows>(%input, %fraction, %exponent) : (tensor<144xi32>, tensor<144xf32>, tensor<144xi32>) -> () {
+      check.expect.bitwise actual(%fraction) expected(%fraction) : tensor<144xf32>
+      check.expect.bitwise actual(%exponent) expected(%exponent) : tensor<144xi32>
+    }
+  }
+  check.return
+}
