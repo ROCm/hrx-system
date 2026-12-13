@@ -345,19 +345,14 @@ iree_status_t loom_aie2p_emit_vector_transfer_plan(
   // Volatile transfers preserve individual accesses.
   const bool is_volatile =
       iree_any_bit_set(access->access_flags, LOOM_MEMORY_ACCESS_FLAG_VOLATILE);
-  const uint32_t word_shift = iree_math_count_trailing_zeros_u32(
-      4u | access->minimum_alignment | byte_count |
+  const uint32_t maximum_shift = iree_math_count_trailing_zeros_u32(
+      4u | access->minimum_alignment |
       (is_volatile ? access->element_byte_count : 0u));
-  const uint8_t word_bytes = 1u << word_shift;
+  const uint32_t maximum_bytes = 1u << maximum_shift;
   const uint8_t word_count =
-      load && word_bytes == 4 && access->element_byte_count == 8 ? 2 : 1;
-  const uint8_t step_bytes = word_count * word_bytes;
-  const loom_aie2p_transfer_ops_t* ops = &kWordOps[word_shift];
+      load && maximum_bytes == 4 && access->element_byte_count == 8 ? 2 : 1;
   const loom_low_descriptor_set_t* set =
       loom_low_lower_context_descriptor_set(context);
-  const loom_low_descriptor_t* memory =
-      &set->descriptors[load ? ops->load[is_volatile]
-                             : ops->store[is_volatile]];
 
   loom_aie2p_vector_packet_emitter_t emitter;
   IREE_RETURN_IF_ERROR(loom_aie2p_vector_packet_emitter_initialize(
@@ -376,14 +371,18 @@ iree_status_t loom_aie2p_emit_vector_transfer_plan(
   const loom_type_t result_types[] = {emitter.scalar_type, pointer_type};
   const loom_tied_result_t tie = {.result_index = load ? 1 : 0,
                                   .operand_index = load ? 0 : 1};
+  const loom_aie2p_transfer_ops_t* full = &kWordOps[maximum_shift];
   loom_named_attr_t increment;
   IREE_RETURN_IF_ERROR(loom_aie2p_vector_transfer_immediate_attr(
-      &emitter, memory, word_bytes, &increment));
+      &emitter,
+      &set->descriptors[load ? full->load[is_volatile]
+                             : full->store[is_volatile]],
+      0, &increment));
   loom_named_attr_t lane;
   loom_value_id_t payload = LOOM_VALUE_ID_INVALID;
   if (!load) {
     IREE_RETURN_IF_ERROR(loom_aie2p_vector_transfer_immediate_attr(
-        &emitter, &set->descriptors[ops->extract], 0, &lane));
+        &emitter, &set->descriptors[full->extract], 0, &lane));
     payload = loom_low_lower_lookup_value(context, value);
   }
 
@@ -407,8 +406,13 @@ iree_status_t loom_aie2p_emit_vector_transfer_plan(
     // Full packets and all stores advance in address order.
     const bool reverse =
         load && packet_bytes < LOOM_AIE2P_VECTOR_TRANSFER_PACKET_BYTES;
+    uint32_t word_shift =
+        reverse
+            ? iree_math_count_trailing_zeros_u32(maximum_bytes | packet_bytes)
+            : maximum_shift;
     const uint32_t first_byte =
-        packet_start + (reverse ? packet_bytes - step_bytes : 0);
+        packet_start +
+        (reverse ? packet_bytes - (word_count << word_shift) : 0);
     loom_value_id_t cursor = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_aie2p_vector_transfer_emit_cursor(
         &emitter, root, complete_byte_offset, first_byte, pointer_type,
@@ -419,9 +423,26 @@ iree_status_t loom_aie2p_emit_vector_transfer_plan(
       IREE_RETURN_IF_ERROR(loom_aie2p_vector_packet_read_vector(
           &emitter, payload, carrier, packet, &packed));
     }
-    for (uint32_t offset = 0; offset < packet_bytes; offset += step_bytes) {
-      const uint32_t byte_offset =
-          reverse ? first_byte - offset : first_byte + offset;
+    uint32_t remaining = packet_bytes;
+    while (remaining) {
+      while ((1u << word_shift) > remaining) {
+        --word_shift;
+      }
+      const loom_aie2p_transfer_ops_t* ops = &kWordOps[word_shift];
+      const loom_low_descriptor_t* memory =
+          &set->descriptors[load ? ops->load[is_volatile]
+                                 : ops->store[is_volatile]];
+      const uint8_t word_bytes = 1u << word_shift;
+      const uint8_t step_bytes = word_count * word_bytes;
+      const uint32_t offset =
+          reverse ? remaining - step_bytes : packet_bytes - remaining;
+      remaining -= step_bytes;
+      // Walking backwards, the next aligned word ends at the current
+      // word's start. For example, an 11-byte prefix reads 1, 2, 4, 4.
+      if (reverse && word_shift < maximum_shift) {
+        word_shift =
+            iree_math_count_trailing_zeros_u32(maximum_bytes | remaining);
+      }
       loom_value_id_t words[2] = {LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID};
       if (!load) {
         lane.value = loom_attr_i64(offset / word_bytes);
@@ -434,7 +455,8 @@ iree_status_t loom_aie2p_emit_vector_transfer_plan(
         // A reversed word pair reads low then high, stepping back 12 bytes
         // from the high word to the preceding low word.
         increment.value = loom_attr_i64(reverse && word + 1 == word_count
-                                            ? word_bytes - 2 * step_bytes
+                                            ? word_bytes - step_bytes -
+                                                  (word_count << word_shift)
                                             : word_bytes);
         const loom_value_id_t inputs[] = {words[word], cursor};
         loom_op_t* low_op;
@@ -451,8 +473,8 @@ iree_status_t loom_aie2p_emit_vector_transfer_plan(
           words[word] = results.values[0];
         }
         const loom_low_lower_memory_packet_geometry_t geometry = {
-            .static_byte_offset =
-                access->static_byte_offset + byte_offset + word * word_bytes,
+            .static_byte_offset = access->static_byte_offset + packet_start +
+                                  offset + word * word_bytes,
             .element_byte_count = word_bytes,
             .vector_lane_count = 1,
             .vector_lane_byte_stride = word_bytes,
@@ -471,7 +493,7 @@ iree_status_t loom_aie2p_emit_vector_transfer_plan(
             builder, words, 2, wide_scalar_type, source_op->location, &pair));
         scalar = loom_low_concat_result(pair);
       }
-      if (offset == 0) {
+      if (packed == LOOM_VALUE_ID_INVALID) {
         IREE_RETURN_IF_ERROR(loom_aie2p_vector_packet_emit_scalar_splat(
             &emitter, step_bytes * 8, scalar, &packed));
       } else {

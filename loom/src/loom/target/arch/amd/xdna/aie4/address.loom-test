@@ -142,33 +142,41 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @move_halfwo
 
 aie4.target<core> @core
 
-// Each aligned word carries four byte lanes. The overlapping store
-// must observe the complete snapshot before overwriting either word.
+// Cover the header with transfers of 8, 4, 2, and 1 byte. Load the
+// whole snapshot before the first store overwrites the trailing fields.
 func.def target(@core) @shift_byte_header(%storage: buffer) {
-  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 8} : buffer
   %origin = index.constant 0 : offset
-  %bytes = buffer.view %aligned[%origin] : buffer -> view<12xi8>
-  %header = vector.load %bytes[0] : view<12xi8> -> vector<8xi8>
-  vector.store %header, %bytes[4] : vector<8xi8>, view<12xi8>
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<23xi8>
+  %header = vector.load %bytes[0] : view<23xi8> -> vector<15xi8>
+  vector.store %header, %bytes[8] : vector<15xi8>, view<23xi8>
   func.return
 }
 
 // ----
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shift_byte_header(%aligned: reg<aie4.p>) asm {
   %6 = copy %aligned : reg<aie4.p> -> reg<aie4.p>
-  %7, %8 = load.r.32.post %6, 4
-  %9 = vbroadcast.32.x %7
+  %7, %8 = load.r.64.post %6, 8
+  %9 = vbroadcast.64.x %7
   %10, %11 = load.r.32.post %8, 4
   %12 = vpush.hi.32 %10, %9
-  %13 = mov.r 56
-  %header = vshift.x %12, %12, %13
-  %15 = mov.r.long 4
-  %16 = mov.r.p %aligned
-  %17 = add.p %16, %15
-  %18 = vextract.32 %header, 0
-  %19 = store.r.32.post %18, %17, 4
-  %20 = vextract.32 %header, 1
-  %21 = store.r.32.post %20, %19, 4
+  %13, %14 = load.r.16.post %11, 2
+  %15 = vpush.hi.16 %13, %12
+  %16, %17 = load.r.8.post %14, 1
+  %18 = vpush.hi.8 %16, %15
+  %19 = mov.r 49
+  %header = vshift.x %18, %18, %19
+  %21 = mov.r.long 8
+  %22 = mov.r.p %aligned
+  %23 = add.p %22, %21
+  %24 = vextract.64 %header, 0
+  %25 = store.r.64.post %24, %23, 8
+  %26 = vextract.32 %header, 2
+  %27 = store.r.32.post %26, %25, 4
+  %28 = vextract.16 %header, 6
+  %29 = store.r.16.post %28, %27, 2
+  %30 = vextract.8 %header, 14
+  %31 = store.r.8.post %30, %29, 1
   return
 }
 
@@ -391,4 +399,35 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @copy_packed
   %22 = add.dj %18, %21
   store.r.32.dj %13, %destination, %22
   return
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The address permits a wider read, but each volatile byte is separate.
+func.def target(@core) @read_status_bytes(%source: buffer) -> (vector<5xi8>) {
+  %aligned = buffer.assume.alignment %source {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %status = buffer.view %aligned[%origin] : buffer -> view<5xi8>
+  %bytes = vector.load<volatile> %status[0] : view<5xi8> -> vector<5xi8>
+  func.return %bytes : vector<5xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @read_status_bytes(%aligned: reg<aie4.p>) -> (reg<aie4.x>) asm {
+  %8 = copy %aligned : reg<aie4.p> -> reg<aie4.p>
+  %9, %10 = load.r.8.post<volatile> %8, 1
+  %11 = vbroadcast.8.x %9
+  %12, %13 = load.r.8.post<volatile> %10, 1
+  %14 = vpush.hi.8 %12, %11
+  %15, %16 = load.r.8.post<volatile> %13, 1
+  %17 = vpush.hi.8 %15, %14
+  %18, %19 = load.r.8.post<volatile> %16, 1
+  %20 = vpush.hi.8 %18, %17
+  %21, %22 = load.r.8.post<volatile> %19, 1
+  %23 = vpush.hi.8 %21, %20
+  %24 = mov.r 59
+  %bytes = vshift.x %23, %23, %24
+  return %bytes
 }

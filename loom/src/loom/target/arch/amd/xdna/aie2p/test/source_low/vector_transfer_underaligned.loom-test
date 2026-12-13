@@ -94,7 +94,7 @@ aie2p.target<core> @target
 
 func.def target(@target) @load_i16x17_volatile_constant(%source: buffer) -> (vector<17xi16>) {
   %source_constant = buffer.assume.memory_space<constant> %source : buffer
-  %source_aligned = buffer.assume.alignment %source_constant {minimum_alignment = 2} : buffer
+  %source_aligned = buffer.assume.alignment %source_constant {minimum_alignment = 4} : buffer
   %base = index.constant 0 : offset
   %source_view = buffer.view %source_aligned[%base] : buffer -> view<17xi16>
   %value = vector.load<volatile> %source_view[0] : view<17xi16> -> vector<17xi16>
@@ -280,18 +280,18 @@ low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @load_f64
 
 // RUN: emit source-low output=low
 
-// Three aligned words carry twelve byte lanes. The partial load pushes
-// backwards into the low end of X. Stores advance from the first word.
+// Read the byte and halfword at the end before pushing two aligned words
+// into the low end of X. Writes cover the same eleven bytes in reverse order.
 aie2p.target<core> @target
 
 func.def target(@target) @flip_signs(%data: buffer) {
   %words = buffer.assume.alignment %data {minimum_alignment = 4} : buffer
   %origin = index.constant 0 : offset
-  %row = buffer.view %words[%origin] : buffer -> view<12xi8>
-  %bytes = vector.load %row[0] : view<12xi8> -> vector<12xi8>
-  %sign = vector.splati -128 : vector<12xi8>
-  %flipped = vector.xori %bytes, %sign : vector<12xi8>
-  vector.store %flipped, %row[0] : vector<12xi8>, view<12xi8>
+  %row = buffer.view %words[%origin] : buffer -> view<11xi8>
+  %bytes = vector.load %row[0] : view<11xi8> -> vector<11xi8>
+  %sign = vector.splati -128 : vector<11xi8>
+  %flipped = vector.xori %bytes, %sign : vector<11xi8>
+  vector.store %flipped, %row[0] : vector<11xi8>, view<11xi8>
   func.return
 }
 
@@ -301,27 +301,31 @@ low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @flip_sig
   %8 = mov.short -128
   %sign = vbcst.8 %8
   %10 = mov.static-byte-offset 0
-  %11 = add.nc.immediate %10, 8
+  %11 = add.nc.immediate %10, 10
   %12 = mov.modifier %11
   %13 = copy %words : reg<aie2p.ep> -> reg<aie2p.ep>
   %14 = padda.modifier %13, %12
-  %15, %16 = lda.i32.post %14, -4
-  %17 = vbcst.32 %15
-  %18, %19 = lda.i32.post %16, -4
-  %20 = vpush.lo.32 %18, %17
+  %15, %16 = lda.u8.post %14, -2
+  %17 = vbcst.8 %15
+  %18, %19 = lda.u16.post %16, -4
+  %20 = vpush.lo.16 %18, %17
   %21, %22 = lda.i32.post %19, -4
-  %bytes = vpush.lo.32 %21, %20
-  %24 = vbor %bytes, %sign
-  %25 = vband %bytes, %sign
-  %flipped = vsub.8 %24, %25
-  %28 = mov.modifier %10
-  %29 = copy %words : reg<aie2p.ep> -> reg<aie2p.ep>
-  %30 = padda.modifier %29, %28
-  %31 = vextract.32.imm %flipped, 0
-  %32 = st.i32.post %31, %30, 4
-  %33 = vextract.32.imm %flipped, 1
-  %34 = st.i32.post %33, %32, 4
-  %35 = vextract.32.imm %flipped, 2
-  %36 = st.i32.post %35, %34, 4
+  %23 = vpush.lo.32 %21, %20
+  %24, %25 = lda.i32.post %22, -4
+  %bytes = vpush.lo.32 %24, %23
+  %27 = vbor %bytes, %sign
+  %28 = vband %bytes, %sign
+  %flipped = vsub.8 %27, %28
+  %31 = mov.modifier %10
+  %32 = copy %words : reg<aie2p.ep> -> reg<aie2p.ep>
+  %33 = padda.modifier %32, %31
+  %34 = vextract.32.imm %flipped, 0
+  %35 = st.i32.post %34, %33, 4
+  %36 = vextract.32.imm %flipped, 1
+  %37 = st.i32.post %36, %35, 4
+  %38 = vextract.16.imm %flipped, 4
+  %39 = st.i16.post %38, %37, 2
+  %40 = vextract.8.imm %flipped, 10
+  %41 = st.i8.post %40, %39, 1
   return
 }
