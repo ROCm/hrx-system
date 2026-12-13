@@ -1,4 +1,4 @@
-// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+// RUN: emit source-low target=amd.xdna.aie2p:core output=low
 
 // A narrow transfer preserves its exact extent inside an ordinary X carrier.
 func.def @copy_i64x2(%input: buffer, %output: buffer) -> (vector<2xi64>) {
@@ -12,11 +12,17 @@ func.def @copy_i64x2(%input: buffer, %output: buffer) -> (vector<2xi64>) {
 }
 
 // ----
-CHECK: low.func.def * @copy_i64x2() -> (reg<aie2p.vec256 x2>) asm {
-CHECK: * = vlda.128.i64x2 %source, 16
-CHECK: vst.128.i64x2 *, %destination, 0
-CHECK-NOT: *vextract*
-CHECK-NOT: *vinsert*
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @copy_i64x2() -> (reg<aie2p.vec256 x2>) asm {
+  %source = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %destination = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
+  %12 = mov.short 0
+  %13 = vbcst.32 %12
+  %14 = slice %13[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %15 = vlda.128.i64x2 %source, 16
+  %value = concat(%15, %14) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  vst.128.i64x2 %15, %destination, 0
+  return %value
+}
 
 // ====
 
@@ -32,10 +38,13 @@ func.def @copy_f64x4_volatile(%input: buffer, %output: buffer) {
 }
 
 // ----
-CHECK: * = vlda.256.f64x4.volatile<volatile> %source, 32
-CHECK: vst.256.f64x4.volatile<volatile> *, %destination, 0
-CHECK-NOT: *vextract*
-CHECK-NOT: *vinsert*
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @copy_f64x4_volatile() asm {
+  %source = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %destination = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
+  %13 = vlda.256.f64x4.volatile<volatile> %source, 32
+  vst.256.f64x4.volatile<volatile> %13, %destination, 0
+  return
+}
 
 // ====
 
@@ -51,10 +60,14 @@ func.def @copy_i64x8_dynamic(%input: buffer, %output: buffer, %position: offset)
 }
 
 // ----
-CHECK: %value = vlda.512.i64x8.index %source, *
-CHECK: vst.512.i64x8.index %value, %destination, *
-CHECK-NOT: *vextract*
-CHECK-NOT: *vinsert*
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @copy_i64x8_dynamic(%offset: reg<aie2p.er>) asm {
+  %source = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %destination = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
+  %12 = mov.address-index %offset
+  %value = vlda.512.i64x8.index %source, %12
+  vst.512.i64x8.index %value, %destination, %12
+  return
+}
 
 // ====
 
@@ -71,11 +84,17 @@ func.def @copy_f64x4_aligned16(%input: buffer, %output: buffer) {
 }
 
 // ----
-CHECK: * = vlda.128.i8x16 %source, 16
-CHECK: * = vlda.128.i8x16 %source, 32
-CHECK: * = vshift *
-CHECK: * = vsel.32 *
-CHECK: vst.256.f64x4 *, %destination, 0
-CHECK-NOT: *vlda.256*
-CHECK-NOT: *vextract*
-CHECK-NOT: *vinsert*
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @copy_f64x4_aligned16() asm {
+  %source = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %destination = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
+  %10 = vlda.128.i8x16 %source, 16
+  %11 = vlda.128.i8x16 %source, 32
+  %12 = concat(%10, %11) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  %13 = mov.short 0
+  %14 = vbcst.32 %13
+  %15 = mova.i32 8
+  %value = vshuffle %12, %14, %15
+  %17 = slice %value[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  vst.256.f64x4 %17, %destination, 0
+  return
+}

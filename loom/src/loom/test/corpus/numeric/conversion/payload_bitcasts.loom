@@ -110,21 +110,22 @@ check.scenario @halfword_encodings {
 }
 
 // Give each row the final value of the previous row as its first lane.
-// The row boundary carries both words of a binary64 value through the loop.
+// A row spans 112 bytes, so the second row is only 16-byte aligned.
+// Both words of the carried value must survive the loop backedge.
 func.def @link_double_rows(%input: buffer, %output: buffer) {
   %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
-  %src = buffer.view %source[%base] : buffer -> view<32xf64>
-  %dst = buffer.view %destination[%base] : buffer -> view<32xf64>
+  %src = buffer.view %source[%base] : buffer -> view<28xf64>
+  %dst = buffer.view %destination[%base] : buffer -> view<28xf64>
   %begin = index.constant 0 : index
-  %end = index.constant 32 : index
-  %width = index.constant 16 : index
-  %last = view.load %src[31] : view<32xf64> -> f64
+  %end = index.constant 28 : index
+  %width = index.constant 14 : index
+  %last = view.load %src[27] : view<28xf64> -> f64
   %tail = scf.for %start = [%begin to %end step %width](%carry = %last : f64) -> (f64) {
-    %row = vector.load %src[%start] : view<32xf64> -> vector<16xf64>
-    %next = vector.extract %row[15] : vector<16xf64> -> f64
-    %updated = vector.insert %carry into %row[0] : f64, vector<16xf64>
-    vector.store %updated, %dst[%start] : vector<16xf64>, view<32xf64>
+    %row = vector.load %src[%start] : view<28xf64> -> vector<14xf64>
+    %next = vector.extract %row[13] : vector<14xf64> -> f64
+    %updated = vector.insert %carry into %row[0] : f64, vector<14xf64>
+    vector.store %updated, %dst[%start] : vector<14xf64>, view<28xf64>
     scf.yield %next : f64
   }
   func.return
@@ -132,24 +133,24 @@ func.def @link_double_rows(%input: buffer, %output: buffer) {
 
 func.def @link_integer_rows(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %src = buffer.view %input[%base] : buffer -> view<32xi64>
-  %dst = buffer.view %output[%base] : buffer -> view<32xi64>
-  %rows = vector.load %src[0] : view<32xi64> -> vector<32xi64>
-  %first_tail = view.load %src[15] : view<32xi64> -> i64
-  %last = view.load %src[31] : view<32xi64> -> i64
-  vector.store %rows, %dst[0] : vector<32xi64>, view<32xi64>
-  view.store %last, %dst[0] : i64, view<32xi64>
-  view.store %first_tail, %dst[16] : i64, view<32xi64>
+  %src = buffer.view %input[%base] : buffer -> view<28xi64>
+  %dst = buffer.view %output[%base] : buffer -> view<28xi64>
+  %rows = vector.load %src[0] : view<28xi64> -> vector<28xi64>
+  %first_tail = view.load %src[13] : view<28xi64> -> i64
+  %last = view.load %src[27] : view<28xi64> -> i64
+  vector.store %rows, %dst[0] : vector<28xi64>, view<28xi64>
+  view.store %last, %dst[0] : i64, view<28xi64>
+  view.store %first_tail, %dst[14] : i64, view<28xi64>
   func.return
 }
 
 check.scenario @carry_signaling_nan_payloads {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     // Distinct high and low words make a torn payload observable.
-    %input = check.generate.iota offset(9218868437227405313) step(4294967309) : tensor<32xi64>
-    %output = check.generate.fill value(42) : tensor<33xi64>
-    check.compare<@link_double_rows, @link_integer_rows>(%input, %output) : (tensor<32xi64>, tensor<33xi64>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<33xi64>
+    %input = check.generate.iota offset(9218868437227405313) step(4294967309) : tensor<28xi64>
+    %output = check.generate.fill value(42) : tensor<29xi64>
+    check.compare<@link_double_rows, @link_integer_rows>(%input, %output) : (tensor<28xi64>, tensor<29xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<29xi64>
     }
   }
   check.return

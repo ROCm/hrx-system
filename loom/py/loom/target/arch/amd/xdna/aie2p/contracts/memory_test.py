@@ -1092,28 +1092,22 @@ def test_256bit_vector_loads_split_at_16_byte_alignment() -> None:
                 assert len(memory_emits) == 2
                 assert all(not emit.copy_operands for emit in memory_emits)
                 assert all("storage" not in emit.operands for emit in memory_emits)
-                concats = [
-                    emit for emit in rule.emit if isinstance(emit, EmitRegisterConcat)
-                ]
-                assert len(concats) == 2
-                assert all(
-                    concat.sources[1].field == "split_padding" for concat in concats
+                pair, zero, padding, mode, shuffle = rule.emit[-5:]
+                assert isinstance(pair, EmitRegisterConcat)
+                assert pair.sources == tuple(
+                    value for read in memory_emits for value in read.results.values()
                 )
-
-                descriptor_tail = [
-                    emit.descriptor.key
-                    for emit in rule.emit[-4:]
-                    if isinstance(emit, EmitDescriptorOp)
-                ]
-                assert descriptor_tail == [
-                    "amd.xdna.aie2p.constant.i32.mova",
-                    "amd.xdna.aie2p.shift.bytes.x.configured",
-                    "amd.xdna.aie2p.constant.i32.select",
-                    "amd.xdna.aie2p.select.i32x16",
-                ]
-                final_select = rule.emit[-1]
-                assert isinstance(final_select, EmitDescriptorOp)
-                assert final_select.results["d"].field == "result"
+                assert zero.immediates["i"] == 0
+                assert padding.operands["src"] == zero.results["dst"]
+                # T128_4x2_lo keeps the two loaded quarters and two zero quarters.
+                assert mode.immediates["i"] == 8
+                assert shuffle.descriptor.key == "amd.xdna.aie2p.shuffle.x.configured"
+                assert shuffle.operands == {
+                    "s1": pair.result,
+                    "s2": padding.results["dst"],
+                    "mod": mode.results["dst"],
+                }
+                assert shuffle.results["dst"] == ValueRef.result("result")
 
             immediate_projects = [
                 emit.immediates["imm"]

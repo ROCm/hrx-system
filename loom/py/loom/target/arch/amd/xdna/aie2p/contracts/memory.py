@@ -15,6 +15,7 @@ from loom.dialect.buffer import defs as buffer
 from loom.dialect.vector import defs as vector
 from loom.dialect.view import defs as view
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.memory import (
     access_guards,
     indexed_access,
@@ -1168,23 +1169,12 @@ def _split_256bit_vector_load_rule(
         part_count=2,
     )
 
-    zero = ValueRef.temporary("vector_zero")
-    padding = ValueRef.temporary("split_padding")
-    emits: list[ContractEmit] = [
-        *_zero_x_emits(1),
-        EmitRegisterSlice(
-            source=zero,
-            result=padding,
-            unit_offset=1,
-            unit_count=1,
-        ),
-    ]
-
-    chunk_x_values = []
-    for chunk_index in range(2):
-        chunk_byte_offset = chunk_index * transfer_bytes(memory_descriptor)
-        chunk = ValueRef.temporary(f"split_chunk_{chunk_index}")
-        chunk_x = ValueRef.temporary(f"split_chunk_x_{chunk_index}")
+    # Each 128-bit load writes the low half of a W. Pair those registers
+    # and gather the even 128-bit quarters from them and a zero X. The result
+    # contains both reads in order followed by two zero quarters.
+    chunks = (ValueRef.temporary("lower"), ValueRef.temporary("upper"))
+    emits: list[ContractEmit] = []
+    for index, chunk in enumerate(chunks):
         emits.extend(
             _memory_access_emits(
                 address_form,
@@ -1192,62 +1182,24 @@ def _split_256bit_vector_load_rule(
                 source_memory,
                 chunk,
                 result_type=DescriptorResultType(),
-                additional_static_byte_offset=chunk_byte_offset,
-                temporary_suffix=f"_{chunk_index}",
+                additional_static_byte_offset=index * transfer_bytes(memory_descriptor),
+                temporary_suffix=f"_{index}",
             )
         )
-        emits.append(
-            EmitRegisterConcat(
-                sources=(chunk, padding),
-                result=chunk_x,
-                result_type=ValueRef.result("result"),
-            )
-        )
-        chunk_x_values.append(chunk_x)
-
-    shift_constant = _descriptor("amd.xdna.aie2p.constant.i32.mova")
-    select_constant = _descriptor("amd.xdna.aie2p.constant.i32.select")
-    shift = _descriptor("amd.xdna.aie2p.shift.bytes.x.configured")
-    select = _descriptor("amd.xdna.aie2p.select.i32x16")
-    shift_control = ValueRef.temporary("split_shift_control")
-    shifted_high = ValueRef.temporary("split_shifted_high")
-    select_control = ValueRef.temporary("split_select_control")
+    pair = ValueRef.temporary("pair")
+    even_quarters = ValueRef.temporary("even_quarters")
     emits.extend(
         (
-            EmitDescriptorOp(
-                descriptor=shift_constant,
-                results={"dst": shift_control},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"i": 48},
-                form=DescriptorEmitForm.CONST,
-            ),
-            EmitDescriptorOp(
-                descriptor=shift,
-                operands={
-                    "s1": zero,
-                    "s2": chunk_x_values[1],
-                    "shift": shift_control,
-                },
-                results={"d": shifted_high},
-                result_types={"d": DescriptorResultType()},
-                form=DescriptorEmitForm.OP,
-            ),
-            EmitDescriptorOp(
-                descriptor=select_constant,
-                results={"dst": select_control},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"i": 15},
-                form=DescriptorEmitForm.CONST,
-            ),
-            EmitDescriptorOp(
-                descriptor=select,
-                operands={
-                    "s1": shifted_high,
-                    "s2": chunk_x_values[0],
-                    "sel": select_control,
-                },
-                results={"d": ValueRef.result("result")},
-                form=DescriptorEmitForm.OP,
+            EmitRegisterConcat(sources=chunks, result=pair, unit_count=2),
+            *_zero_x_emits(4),
+            # T128_4x2_lo selects quarters 0, 2, 4, 6.
+            constant(_descriptor("amd.xdna.aie2p.constant.i32.mova"), even_quarters, 8),
+            register_op(
+                _descriptor("amd.xdna.aie2p.shuffle.x.configured"),
+                ValueRef.result("result"),
+                pair,
+                ValueRef.temporary("vector_zero"),
+                even_quarters,
             ),
         )
     )
