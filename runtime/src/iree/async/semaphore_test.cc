@@ -65,40 +65,6 @@ struct TimepointCallback {
   }
 };
 
-// Creates a frontier with the given entries.
-class FrontierBuilder {
- public:
-  FrontierBuilder() = default;
-
-  FrontierBuilder& Add(iree_async_axis_t axis, uint64_t epoch) {
-    entries_.push_back({axis, epoch});
-    return *this;
-  }
-
-  // Returns a pointer to a stack-allocated frontier.
-  // Only valid until the next call or destruction.
-  iree_async_frontier_t* Build() {
-    // Sort by axis.
-    std::sort(entries_.begin(), entries_.end(),
-              [](const auto& a, const auto& b) { return a.axis < b.axis; });
-
-    // Allocate space for header + entries.
-    buffer_.resize(sizeof(iree_async_frontier_t) +
-                   entries_.size() * sizeof(iree_async_frontier_entry_t));
-    auto* frontier = reinterpret_cast<iree_async_frontier_t*>(buffer_.data());
-    iree_async_frontier_initialize(frontier,
-                                   static_cast<uint8_t>(entries_.size()));
-    for (size_t i = 0; i < entries_.size(); ++i) {
-      frontier->entries[i] = entries_[i];
-    }
-    return frontier;
-  }
-
- private:
-  std::vector<iree_async_frontier_entry_t> entries_;
-  std::vector<uint8_t> buffer_;
-};
-
 //===----------------------------------------------------------------------===//
 // Create / Destroy
 //===----------------------------------------------------------------------===//
@@ -189,7 +155,11 @@ TEST(SemaphoreTest, SignalAfterFailurePreservesTimeline) {
                         iree_async_semaphore_signal(semaphore, 11, nullptr));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED,
                         iree_async_semaphore_signal(semaphore, 10, nullptr));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_CANCELLED,
+      iree_async_semaphore_signal_untainted(semaphore, 11, nullptr));
   EXPECT_EQ(iree_async_semaphore_query(semaphore), 10u);
+  EXPECT_EQ(iree_async_semaphore_query_untainted_value(semaphore), 10u);
 
   iree_async_semaphore_release(semaphore);
 }
@@ -557,14 +527,15 @@ TEST(SemaphoreTest, SignalWithFrontier) {
   iree_async_axis_t axis_a = iree_async_axis_make_queue(1, 0, 0, 0, 0);
   iree_async_axis_t axis_b = iree_async_axis_make_queue(1, 0, 1, 0, 0);
 
-  FrontierBuilder fb;
-  IREE_ASSERT_OK(
-      iree_async_semaphore_signal(sem, 1, fb.Add(axis_a, 10).Build()));
+  iree_async_single_frontier_t position;
+  iree_async_single_frontier_initialize(&position, axis_a, 10);
+  const auto* frontier =
+      iree_async_single_frontier_as_const_frontier(&position);
+  IREE_ASSERT_OK(iree_async_semaphore_signal(sem, 1, frontier));
 
-  // Query the accumulated frontier.
-  uint8_t storage[sizeof(iree_async_frontier_t) +
-                  2 * sizeof(iree_async_frontier_entry_t)];
-  auto* out = reinterpret_cast<iree_async_frontier_t*>(storage);
+  IREE_ASYNC_FIXED_FRONTIER_TYPE(PairFrontier, 2);
+  PairFrontier snapshot = {};
+  auto* out = iree_async_fixed_frontier_as_frontier(&snapshot);
   uint8_t count = iree_async_semaphore_query_frontier(sem, 2, out);
 
   EXPECT_EQ(count, 1u);
@@ -572,9 +543,9 @@ TEST(SemaphoreTest, SignalWithFrontier) {
   EXPECT_EQ(out->entries[0].axis, axis_a);
   EXPECT_EQ(out->entries[0].epoch, 10u);
 
-  // Signal with another frontier — should merge.
-  IREE_ASSERT_OK(
-      iree_async_semaphore_signal(sem, 2, fb.Add(axis_b, 5).Build()));
+  // The second signal contributes only B. The snapshot must retain A.
+  iree_async_single_frontier_initialize(&position, axis_b, 5);
+  IREE_ASSERT_OK(iree_async_semaphore_signal(sem, 2, frontier));
   count = iree_async_semaphore_query_frontier(sem, 2, out);
 
   EXPECT_EQ(count, 2u);
@@ -595,20 +566,19 @@ TEST(SemaphoreTest, FrontierMergeMaxEpoch) {
 
   iree_async_axis_t axis = iree_async_axis_make_queue(1, 0, 0, 0, 0);
 
-  FrontierBuilder fb1;
-  IREE_ASSERT_OK(
-      iree_async_semaphore_signal(sem, 1, fb1.Add(axis, 10).Build()));
+  iree_async_single_frontier_t position;
+  iree_async_single_frontier_initialize(&position, axis, 10);
+  const auto* frontier =
+      iree_async_single_frontier_as_const_frontier(&position);
+  IREE_ASSERT_OK(iree_async_semaphore_signal(sem, 1, frontier));
+  iree_async_single_frontier_initialize(&position, axis, 5);
+  IREE_ASSERT_OK(iree_async_semaphore_signal(sem, 2, frontier));
 
-  FrontierBuilder fb2;
-  IREE_ASSERT_OK(iree_async_semaphore_signal(sem, 2, fb2.Add(axis, 5).Build()));
-
-  // Merged frontier should have max(10, 5) = 10.
-  uint8_t storage[sizeof(iree_async_frontier_t) +
-                  sizeof(iree_async_frontier_entry_t)];
-  auto* out = reinterpret_cast<iree_async_frontier_t*>(storage);
-  iree_async_semaphore_query_frontier(sem, 1, out);
-
-  EXPECT_EQ(out->entries[0].epoch, 10u);  // Max of 10 and 5.
+  iree_async_single_frontier_t snapshot = {};
+  EXPECT_EQ(iree_async_semaphore_query_frontier(
+                sem, 1, iree_async_single_frontier_as_frontier(&snapshot)),
+            1u);
+  EXPECT_EQ(snapshot.entries[0].epoch, 10u);
 
   iree_async_semaphore_release(sem);
 }
@@ -701,19 +671,57 @@ TEST(SemaphoreTest, PublishUntaintedDispatchesOnce) {
   iree_async_semaphore_release(sem);
 }
 
-TEST(SemaphoreTest, PublishUntaintedPastCurrentIsNoOp) {
+TEST(SemaphoreTest, LateSignalsLeaveFrontierUnchanged) {
   iree_async_semaphore_t* sem = nullptr;
   IREE_ASSERT_OK(iree_async_semaphore_create(
       test_proactor(), 0, IREE_ASYNC_SEMAPHORE_DEFAULT_FRONTIER_CAPACITY,
       iree_allocator_system(), &sem));
 
   IREE_ASSERT_OK(iree_async_semaphore_publish_untainted(sem, 10, nullptr));
-  IREE_ASSERT_OK(iree_async_semaphore_publish_untainted(sem, 5, nullptr));
+  iree_async_single_frontier_t position;
+  iree_async_single_frontier_initialize(
+      &position, iree_async_axis_make_queue(1, 0, 0, 0, 0), 5);
+  const auto* frontier =
+      iree_async_single_frontier_as_const_frontier(&position);
+  IREE_ASSERT_OK(iree_async_semaphore_publish_untainted(sem, 5, frontier));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_async_semaphore_signal_untainted(sem, 10, frontier));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_async_semaphore_signal(sem, 10, frontier));
 
   EXPECT_EQ(iree_async_semaphore_query(sem), 10u);
   EXPECT_EQ(iree_async_semaphore_query_untainted_value(sem), 10u);
+  EXPECT_EQ(iree_async_semaphore_query_frontier(sem, 0, nullptr), 0u);
 
   iree_async_semaphore_release(sem);
+}
+
+TEST(SemaphoreTest, FrontierOverflowLeavesCompletionTainted) {
+  iree_async_semaphore_t* semaphore = nullptr;
+  IREE_ASSERT_OK(iree_async_semaphore_create(
+      test_proactor(), 0, 1, iree_allocator_system(), &semaphore));
+  const auto first = iree_async_axis_make_queue(1, 0, 0, 0, 0);
+  const auto second = iree_async_axis_make_queue(1, 0, 1, 0, 0);
+  iree_async_single_frontier_t position;
+  iree_async_single_frontier_initialize(&position, first, 3);
+  const auto* frontier =
+      iree_async_single_frontier_as_const_frontier(&position);
+  IREE_ASSERT_OK(iree_async_semaphore_signal_untainted(semaphore, 1, frontier));
+  iree_async_single_frontier_initialize(&position, second, 8);
+  IREE_ASSERT_OK(
+      iree_async_semaphore_publish_untainted(semaphore, 2, frontier));
+
+  EXPECT_EQ(iree_async_semaphore_query(semaphore), 2u);
+  EXPECT_EQ(iree_async_semaphore_query_untainted_value(semaphore), 1u);
+  iree_async_single_frontier_t snapshot = {};
+  EXPECT_EQ(
+      iree_async_semaphore_query_frontier(
+          semaphore, 1, iree_async_single_frontier_as_frontier(&snapshot)),
+      1u);
+  EXPECT_EQ(snapshot.entries[0].axis, first);
+  EXPECT_EQ(snapshot.entries[0].epoch, 3u);
+  iree_async_semaphore_release(semaphore);
 }
 
 TEST(SemaphoreTest, PublishUntaintedFailedSemaphoreReturnsFailure) {
@@ -1839,6 +1847,46 @@ TEST(SemaphoreTest, IndexGrowthFailurePreservesPendingAndCallerOwnership) {
 //===----------------------------------------------------------------------===//
 // Concurrency
 //===----------------------------------------------------------------------===//
+
+TEST(SemaphoreTest, FrontierQueryAfterWaitIncludesSignal) {
+  iree_async_semaphore_t* semaphore = nullptr;
+  IREE_ASSERT_OK(iree_async_semaphore_create(
+      test_proactor(), 0, 1, iree_allocator_system(), &semaphore));
+
+  constexpr std::array kSignals = {iree_async_semaphore_signal,
+                                   iree_async_semaphore_signal_untainted,
+                                   iree_async_semaphore_publish_untainted};
+  constexpr uint64_t kCount = 1024 * kSignals.size();
+  const auto axis = iree_async_axis_make_queue(1, 0, 0, 0, 0);
+  // Each timeline value carries the same queue epoch. A later signal may
+  // contribute to the snapshot, but it cannot trail an observed value.
+  std::thread producer([&] {
+    for (uint64_t value = 1; value <= kCount; ++value) {
+      iree_async_single_frontier_t frontier;
+      iree_async_single_frontier_initialize(&frontier, axis, value);
+      auto signal = kSignals[(value - 1) % kSignals.size()];
+      IREE_CHECK_OK(
+          signal(semaphore, value,
+                 iree_async_single_frontier_as_const_frontier(&frontier)));
+    }
+  });
+  for (uint64_t value = 1; value <= kCount; ++value) {
+    IREE_CHECK_OK(iree_async_semaphore_multi_wait(
+        IREE_ASYNC_WAIT_MODE_ALL, &semaphore, &value, 1,
+        iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE,
+        iree_allocator_system()));
+    const uint64_t observed =
+        iree_async_semaphore_query_published_value(semaphore);
+    iree_async_single_frontier_t frontier = {};
+    EXPECT_EQ(
+        iree_async_semaphore_query_frontier(
+            semaphore, 1, iree_async_single_frontier_as_frontier(&frontier)),
+        1u);
+    EXPECT_GE(frontier.entries[0].epoch, observed);
+  }
+  producer.join();
+  iree_async_semaphore_release(semaphore);
+}
 
 TEST(SemaphoreTest, ConcurrentSignals) {
   iree_async_semaphore_t* sem = nullptr;

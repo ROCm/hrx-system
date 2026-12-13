@@ -343,8 +343,8 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_acquire_timepoint(
 
   iree_slim_mutex_lock(&semaphore->mutex);
 
-  // A publisher updates the value before taking this mutex to dispatch, so it
-  // either precedes this check or observes the entry inserted below.
+  // Dispatch detaches satisfied timepoints under this mutex after publication.
+  // Either this check sees the value or dispatch sees the new timepoint.
   current_value = iree_async_semaphore_query_published_value(semaphore);
   if (current_value >= minimum_value) {
     iree_slim_mutex_unlock(&semaphore->mutex);
@@ -538,104 +538,95 @@ IREE_API_EXPORT void iree_async_semaphore_mark_tainted_above(
       iree_memory_order_release, iree_memory_order_relaxed));
 }
 
+typedef enum iree_async_semaphore_signal_mode_e {
+  IREE_ASYNC_SEMAPHORE_ADVANCE_TIMELINE,
+  IREE_ASYNC_SEMAPHORE_SIGNAL_UNTAINTED,
+  IREE_ASYNC_SEMAPHORE_PUBLISH_UNTAINTED,
+} iree_async_semaphore_signal_mode_t;
+
+// Compare unsigned timeline values even though the atomic stores signed bits.
+// A failed compare-exchange supplies the new current value for the next try.
+static inline bool iree_async_semaphore_try_advance(
+    iree_atomic_int64_t* counter, int64_t current, uint64_t value) {
+  bool advanced = false;
+  while (!advanced && (uint64_t)current < value) {
+    advanced = iree_atomic_compare_exchange_weak(
+        counter, &current, (int64_t)value, iree_memory_order_acq_rel,
+        iree_memory_order_acquire);
+  }
+  return advanced;
+}
+
+static inline iree_status_t iree_async_semaphore_publish(
+    iree_async_semaphore_t* semaphore, uint64_t value,
+    const iree_async_frontier_t* frontier,
+    iree_async_semaphore_signal_mode_t mode) {
+  const int64_t current =
+      iree_atomic_load(&semaphore->timeline_value, iree_memory_order_acquire);
+  const bool needs_merge =
+      (uint64_t)current < value && frontier && frontier->entry_count > 0;
+
+  // A wait can observe the value as soon as the compare-exchange succeeds.
+  // Holding the frontier mutex across publication orders a subsequent query
+  // after the merge. Value-only advances and late observers need no lock.
+  if (needs_merge) {
+    iree_slim_mutex_lock(&semaphore->mutex);
+  }
+  iree_status_t failure = (iree_status_t)iree_atomic_load(
+      &semaphore->failure_status, iree_memory_order_acquire);
+  const bool advanced = iree_status_is_ok(failure) &&
+                        iree_async_semaphore_try_advance(
+                            &semaphore->timeline_value, current, value);
+  bool merged = true;
+  if (needs_merge) {
+    if (advanced) {
+      merged = iree_async_frontier_merge(
+          semaphore->frontier, semaphore->frontier_capacity, frontier);
+    }
+    iree_slim_mutex_unlock(&semaphore->mutex);
+  }
+
+  if (advanced && mode == IREE_ASYNC_SEMAPHORE_PUBLISH_UNTAINTED) {
+    // A terminal failure can race native completion independently of the lock.
+    failure = (iree_status_t)iree_atomic_load(&semaphore->failure_status,
+                                              iree_memory_order_acquire);
+  }
+  if (IREE_UNLIKELY(!iree_status_is_ok(failure))) {
+    return iree_status_clone(failure);
+  }
+  if (!advanced) {
+    if (mode == IREE_ASYNC_SEMAPHORE_PUBLISH_UNTAINTED) {
+      return iree_ok_status();
+    }
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "semaphore already signaled past %" PRIu64, value);
+  }
+  if (mode != IREE_ASYNC_SEMAPHORE_ADVANCE_TIMELINE) {
+    // On overflow the old frontier remains a lower bound and the completion
+    // stays tainted. Only a complete merge can advance the watermark.
+    if (merged) {
+      const int64_t watermark = iree_atomic_load(
+          &semaphore->last_untainted_value, iree_memory_order_acquire);
+      iree_async_semaphore_try_advance(&semaphore->last_untainted_value,
+                                       watermark, value);
+    }
+    iree_async_semaphore_dispatch_timepoints(semaphore, value);
+  }
+  return iree_ok_status();
+}
+
 IREE_API_EXPORT iree_status_t iree_async_semaphore_signal_untainted(
     iree_async_semaphore_t* semaphore, uint64_t value,
     const iree_async_frontier_t* frontier) {
-  // CAS loop to advance the timeline value monotonically.
-  int64_t current_raw = 0;
-  do {
-    current_raw =
-        iree_atomic_load(&semaphore->timeline_value, iree_memory_order_acquire);
-    if (value <= (uint64_t)current_raw) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "semaphore already signaled past %" PRIu64,
-                              value);
-    }
-  } while (!iree_atomic_compare_exchange_weak(
-      &semaphore->timeline_value, &current_raw, (int64_t)value,
-      iree_memory_order_release, iree_memory_order_relaxed));
-
-  // Merge frontier and conditionally advance the untainted watermark.
-  // The watermark is only advanced if the merge succeeds — on overflow the
-  // frontier is left unchanged (valid lower bound) but the value stays
-  // tainted so consumers fall back to device-side synchronization.
-  bool frontier_merged = true;
-  if (frontier != NULL && frontier->entry_count > 0) {
-    iree_slim_mutex_lock(&semaphore->mutex);
-    frontier_merged = iree_async_frontier_merge(
-        semaphore->frontier, semaphore->frontier_capacity, frontier);
-    iree_slim_mutex_unlock(&semaphore->mutex);
-  }
-  if (frontier_merged) {
-    int64_t watermark_raw = 0;
-    do {
-      watermark_raw = iree_atomic_load(&semaphore->last_untainted_value,
-                                       iree_memory_order_acquire);
-      if (value <= (uint64_t)watermark_raw) {
-        break;
-      }
-    } while (!iree_atomic_compare_exchange_weak(
-        &semaphore->last_untainted_value, &watermark_raw, (int64_t)value,
-        iree_memory_order_release, iree_memory_order_relaxed));
-  }
-
-  iree_async_semaphore_dispatch_timepoints(semaphore, value);
-
-  return iree_ok_status();
+  return iree_async_semaphore_publish(semaphore, value, frontier,
+                                      IREE_ASYNC_SEMAPHORE_SIGNAL_UNTAINTED);
 }
 
 IREE_API_EXPORT iree_status_t iree_async_semaphore_publish_untainted(
     iree_async_semaphore_t* semaphore, uint64_t value,
     const iree_async_frontier_t* frontier) {
-  iree_status_t failure = (iree_status_t)iree_atomic_load(
-      &semaphore->failure_status, iree_memory_order_acquire);
-  if (IREE_UNLIKELY(!iree_status_is_ok(failure))) {
-    return iree_status_clone(failure);
-  }
-
-  // CAS loop to advance the timeline value monotonically. Unlike strict
-  // signal, a concurrent or earlier publication of the same completion is OK.
-  int64_t current_raw = 0;
-  do {
-    current_raw =
-        iree_atomic_load(&semaphore->timeline_value, iree_memory_order_acquire);
-    if (value <= (uint64_t)current_raw) {
-      return iree_ok_status();
-    }
-  } while (!iree_atomic_compare_exchange_weak(
-      &semaphore->timeline_value, &current_raw, (int64_t)value,
-      iree_memory_order_release, iree_memory_order_relaxed));
-
-  failure = (iree_status_t)iree_atomic_load(&semaphore->failure_status,
-                                            iree_memory_order_acquire);
-  if (IREE_UNLIKELY(!iree_status_is_ok(failure))) {
-    return iree_status_clone(failure);
-  }
-
-  // Merge frontier and conditionally advance the untainted watermark.
-  bool frontier_merged = true;
-  if (frontier != NULL && frontier->entry_count > 0) {
-    iree_slim_mutex_lock(&semaphore->mutex);
-    frontier_merged = iree_async_frontier_merge(
-        semaphore->frontier, semaphore->frontier_capacity, frontier);
-    iree_slim_mutex_unlock(&semaphore->mutex);
-  }
-  if (frontier_merged) {
-    int64_t watermark_raw = 0;
-    do {
-      watermark_raw = iree_atomic_load(&semaphore->last_untainted_value,
-                                       iree_memory_order_acquire);
-      if (value <= (uint64_t)watermark_raw) {
-        break;
-      }
-    } while (!iree_atomic_compare_exchange_weak(
-        &semaphore->last_untainted_value, &watermark_raw, (int64_t)value,
-        iree_memory_order_release, iree_memory_order_relaxed));
-  }
-
-  iree_async_semaphore_dispatch_timepoints(semaphore, value);
-
-  return iree_ok_status();
+  return iree_async_semaphore_publish(semaphore, value, frontier,
+                                      IREE_ASYNC_SEMAPHORE_PUBLISH_UNTAINTED);
 }
 
 IREE_API_EXPORT bool iree_async_semaphore_merge_frontier(
@@ -664,47 +655,8 @@ iree_async_semaphore_query_untainted_value(iree_async_semaphore_t* semaphore) {
 IREE_API_EXPORT iree_status_t iree_async_semaphore_advance_timeline(
     iree_async_semaphore_t* semaphore, uint64_t value,
     const iree_async_frontier_t* frontier) {
-  // Publishes the timeline value and merges the frontier without dispatching
-  // pending timepoints. Newly acquired timepoints can complete immediately
-  // after publication; this helper does not defer visibility to dispatch.
-  //
-  // Returns INVALID_ARGUMENT if the timeline is already at or past |value| —
-  // each timeline value must be signaled exactly once and concurrent races are
-  // not valid (they indicate duplicate signals or non-monotonic scheduling).
-
-  iree_status_t failure = (iree_status_t)iree_atomic_load(
-      &semaphore->failure_status, iree_memory_order_acquire);
-  if (IREE_UNLIKELY(!iree_status_is_ok(failure))) {
-    return iree_status_clone(failure);
-  }
-
-  // CAS loop to advance the timeline value monotonically.
-  // We store uint64 values as bit patterns in int64_t atomics. Comparisons
-  // must cast BOTH sides to uint64_t to handle the full range correctly.
-  int64_t current_raw = 0;
-  do {
-    current_raw =
-        iree_atomic_load(&semaphore->timeline_value, iree_memory_order_acquire);
-    if (value <= (uint64_t)current_raw) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "semaphore already signaled past %" PRIu64,
-                              value);
-    }
-  } while (!iree_atomic_compare_exchange_weak(
-      &semaphore->timeline_value, &current_raw, (int64_t)value,
-      iree_memory_order_release, iree_memory_order_relaxed));
-
-  // Merge frontier if provided. On overflow the frontier is left unchanged
-  // (still a valid lower bound) — this is not an error because the frontier
-  // is an acceleration structure, not a correctness requirement.
-  if (frontier != NULL && frontier->entry_count > 0) {
-    iree_slim_mutex_lock(&semaphore->mutex);
-    iree_async_frontier_merge(semaphore->frontier, semaphore->frontier_capacity,
-                              frontier);
-    iree_slim_mutex_unlock(&semaphore->mutex);
-  }
-
-  return iree_ok_status();
+  return iree_async_semaphore_publish(semaphore, value, frontier,
+                                      IREE_ASYNC_SEMAPHORE_ADVANCE_TIMELINE);
 }
 
 IREE_API_EXPORT void iree_async_semaphore_dispatch_timepoints(
