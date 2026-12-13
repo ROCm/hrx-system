@@ -552,7 +552,9 @@ iree_status_t loom_low_allocation_spill_search_find_victims(
     loom_low_allocation_spill_search_workspace_t* workspace,
     iree_arena_allocator_t* arena,
     loom_low_allocation_spill_search_victim_set_t* out_victim_set) {
-  *out_victim_set = (loom_low_allocation_spill_search_victim_set_t){0};
+  *out_victim_set = (loom_low_allocation_spill_search_victim_set_t){
+      .minimum_pressure_traffic_bytes = UINT64_MAX,
+  };
   const loom_low_reg_class_t* reg_class =
       &context->descriptor_set->reg_classes[capacity->descriptor_reg_class_id];
   const bool uses_explicit_physical_registers =
@@ -728,6 +730,14 @@ iree_status_t loom_low_allocation_spill_search_find_victims(
                                                  interval->value_id);
     IREE_RETURN_IF_ERROR(loom_low_allocation_spill_search_traffic_cost(
         context, value_ordinal, &incoming_traffic_cost));
+    // Both rankings break ties between zero-cost sets identically. Otherwise
+    // absolute ranking already priced the cheapest active set. A different
+    // choice must pay at least the lesser of that and the incoming spill,
+    // before the ranking-only charge for its definition.
+    if (!use_pressure_efficiency && best_traffic_cost != 0) {
+      out_victim_set->minimum_pressure_traffic_bytes =
+          iree_min(best_traffic_cost, incoming_traffic_cost);
+    }
     // A spilled result still needs physical storage at its definition. Charge
     // one spill/reload round trip for that temporary footprint instead of
     // treating an incoming spill as an immediately free register assignment.
@@ -755,13 +765,11 @@ iree_status_t loom_low_allocation_spill_search_find_victims(
       return iree_ok_status();
     }
   }
-  *out_victim_set = (loom_low_allocation_spill_search_victim_set_t){
-      .location_base = best_location_base,
-      .assignment_indices = best_assignment_indices,
-      .assignment_count = best_assignment_count,
-      .released_value_ids = workspace->best_released_value_ids,
-      .released_value_count = best_released_value_count,
-      .found = true,
-  };
+  out_victim_set->location_base = best_location_base;
+  out_victim_set->assignment_indices = best_assignment_indices;
+  out_victim_set->assignment_count = best_assignment_count;
+  out_victim_set->released_value_ids = workspace->best_released_value_ids;
+  out_victim_set->released_value_count = best_released_value_count;
+  out_victim_set->found = true;
   return iree_ok_status();
 }

@@ -44,6 +44,10 @@ typedef struct loom_low_allocation_spill_search_workspace_t {
 
 // Active assignment set selected for spilling before an interval is assigned.
 typedef struct loom_low_allocation_spill_search_victim_set_t {
+  // Least traffic an optional first-fit victim choice could incur under a
+  // different ranking, including spilling the incoming value. UINT64_MAX when
+  // the pressure-efficiency ranking cannot change this decision.
+  uint64_t minimum_pressure_traffic_bytes;
   // Base location where the incoming interval can be placed after spilling.
   uint32_t location_base;
   // Assignment indices to spill before placing the incoming interval. Borrowed

@@ -192,6 +192,26 @@ loom_low_allocation_make_interval_assignment_context(
   };
 }
 
+// Both a provisional spill and an exhausted mandatory operand may be
+// repaired by changing locations on the same schedule.
+static bool loom_low_allocation_needs_repair(
+    const loom_low_allocation_build_state_t* state) {
+  return (state->target_constraints.error_count == 0 &&
+          state->interval_assignment.spill_count != 0) ||
+         loom_low_allocation_failure_is_present(
+             &state->target_constraints.failure);
+}
+
+// A failed placement has no traffic score. Otherwise a comparison must
+// improve on the incumbent even at the trial's lowest possible cost.
+static bool loom_low_allocation_can_improve_traffic(
+    const loom_low_allocation_build_state_t* state, uint64_t minimum_bytes) {
+  return (state->target_constraints.error_count == 0 &&
+          state->interval_assignment.spill_traffic_bytes > minimum_bytes) ||
+         loom_low_allocation_failure_is_present(
+             &state->target_constraints.failure);
+}
+
 // Compares the retained coloring with one isolated alternative assignment. A
 // winning alternative retains its owned arrays and recycles the prior state.
 static iree_status_t loom_low_allocation_try_alternative_assignment(
@@ -978,23 +998,6 @@ static iree_status_t loom_low_allocate_function_impl(
         &interval_assignment_context, &decision_arena,
         &state.interval_assignment);
   }
-  // A complete pressure-efficient coloring must improve predicted spill
-  // traffic before replacing first-fit. The comparison attempt stops as soon
-  // as it reaches the retained coloring's traffic.
-  if (retained_location_table == NULL && iree_status_is_ok(status) &&
-      !state.options->has_allocation_repair &&
-      ((state.target_constraints.error_count == 0 &&
-        state.interval_assignment.spill_count != 0) ||
-       loom_low_allocation_failure_is_present(
-           &state.target_constraints.failure))) {
-    status = loom_low_allocation_try_alternative_assignment(
-        &state, model, value_domain,
-        LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PRESSURE_EFFICIENCY,
-        state.options->residency,
-        /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
-        /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
-        &decision_arena);
-  }
   // Physical numbering can permute independent ranges but cannot separate
   // overlap-connected aggregates. Recolor a successful first-fit assignment
   // only when that topology fixes a nonzero instruction cost, and retain the
@@ -1051,10 +1054,7 @@ static iree_status_t loom_low_allocate_function_impl(
   // alternative packing has also been considered.
   if (retained_location_table == NULL && iree_status_is_ok(status) &&
       state.interval_plan.order.has_packable_aggregates &&
-      ((state.target_constraints.error_count == 0 &&
-        state.interval_assignment.spill_count != 0) ||
-       loom_low_allocation_failure_is_present(
-           &state.target_constraints.failure))) {
+      loom_low_allocation_needs_repair(&state)) {
     status = loom_low_allocation_try_alternative_assignment(
         &state, model, value_domain,
         LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR,
@@ -1070,18 +1070,31 @@ static iree_status_t loom_low_allocate_function_impl(
   // Both attempts reuse the same analyses and enforce the same hard capacity;
   // the second may replace the first only by reducing reconstruction-aware
   // spill traffic. A zero-traffic incumbent has nothing left to improve.
-  if (retained_location_table == NULL && iree_status_is_ok(status) &&
-      !state.options->has_allocation_repair &&
-      state.interval_plan.order.has_packable_aggregates &&
-      !loom_target_residency_model_is_empty(state.options->residency.model) &&
-      ((state.target_constraints.error_count == 0 &&
-        state.interval_assignment.spill_traffic_bytes != 0) ||
-       loom_low_allocation_failure_is_present(
-           &state.target_constraints.failure))) {
+  const bool initial_assignment =
+      retained_location_table == NULL && !state.options->has_allocation_repair;
+  const bool compare_placements =
+      initial_assignment && iree_status_is_ok(status) &&
+      loom_low_allocation_can_improve_traffic(&state, 0);
+  if (compare_placements && state.interval_plan.order.has_packable_aggregates &&
+      !loom_target_residency_model_is_empty(state.options->residency.model)) {
     status = loom_low_allocation_try_alternative_assignment(
         &state, model, value_domain,
         LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR,
         /*residency=*/(loom_target_residency_view_t){0},
+        /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
+        /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
+        &decision_arena);
+  }
+  // Placement trials can avoid spilling altogether. Victim ranking first
+  // differs at an irreversible spill. Compare it last and only while that
+  // decision's minimum cost could beat the retained assignment.
+  if (initial_assignment && iree_status_is_ok(status) &&
+      loom_low_allocation_can_improve_traffic(
+          &state, state.spill_analysis.minimum_pressure_traffic_bytes)) {
+    status = loom_low_allocation_try_alternative_assignment(
+        &state, model, value_domain,
+        LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PRESSURE_EFFICIENCY,
+        state.options->residency,
         /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
         /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
         &decision_arena);

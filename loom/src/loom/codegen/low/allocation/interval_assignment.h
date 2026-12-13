@@ -62,6 +62,9 @@ typedef struct loom_low_allocation_spill_analysis_t {
   uint8_t* rematerialization_flags;
   // Predictions for values considered as spill victims in this snapshot.
   loom_low_allocation_spill_traffic_table_t traffic;
+  // Traffic a pressure-efficient ranking must pay before it can diverge
+  // from first fit. UINT64_MAX if the two rankings always agree.
+  uint64_t minimum_pressure_traffic_bytes;
 } loom_low_allocation_spill_analysis_t;
 
 // Inputs shared by all register assignment strategies for one schedule.

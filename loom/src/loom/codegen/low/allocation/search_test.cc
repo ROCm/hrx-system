@@ -1825,6 +1825,7 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
   EXPECT_EQ(victim_set.location_base, 2u);
   ASSERT_EQ(victim_set.assignment_count, 1u);
   EXPECT_EQ(victim_set.assignment_indices[0], 1u);
+  EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes, 16u);
 
   // A closed producer avoids memory traffic only when its ownership permits
   // private reconstruction. Partial users also preserve the wide producer
@@ -1846,6 +1847,8 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
       ASSERT_EQ(victim_set.assignment_count, 1u);
       EXPECT_EQ(victim_set.assignment_indices[0],
                 has_stable_capture && !has_narrow_uses ? 0u : 1u);
+      EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes,
+                has_stable_capture && !has_narrow_uses ? UINT64_MAX : 16u);
       EXPECT_EQ(spill_traffic[1].store_bytes, 8u);
       EXPECT_EQ(spill_traffic[1].reload_bytes, 64u);
     }
@@ -1885,6 +1888,11 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
     // pressure. Hard register requirements retain absolute-traffic ranking.
     spill_traffic[2].reload_count = 5;
     spill_traffic[2].reload_bytes = 40;
+    IREE_ASSERT_OK(loom_low_allocation_spill_search_find_victims(
+        &context, &intervals[0], &capacity,
+        /*interval_requires_register=*/false, &workspace, &arena_,
+        &victim_set));
+    EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes, 48u);
     context.use_pressure_efficiency = true;
     for (bool requires_register : {false, true}) {
       IREE_ASSERT_OK(loom_low_allocation_spill_search_find_victims(
@@ -1914,6 +1922,10 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
         &context, &intervals[0], &capacity, requires_register, &workspace,
         &arena_, &victim_set));
     EXPECT_EQ(victim_set.found, requires_register);
+    // Spilling the incoming value costs 16 bytes. The extra charge for
+    // assigning its definition ranks victims but is not actual traffic.
+    EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes,
+              requires_register ? UINT64_MAX : 16u);
     if (requires_register) {
       ASSERT_EQ(victim_set.assignment_count, 1u);
       EXPECT_EQ(victim_set.assignment_indices[0], 1u);
@@ -1928,6 +1940,17 @@ TEST_F(LowAllocationSearchTest, SelectsLowerTrafficActiveSpillVictimSetTie) {
       &workspace, &arena_, &victim_set));
   ASSERT_TRUE(victim_set.found);
   EXPECT_EQ(victim_set.assignment_indices[0], 1u);
+
+  // A reconstructible incoming value provides a zero lower bound even
+  // when every active victim would require memory.
+  rematerialization_flags[0] = LOOM_LOW_REMATERIALIZATION_VALUE_CLASSIFIED |
+                               LOOM_LOW_REMATERIALIZATION_VALUE_ELIGIBLE |
+                               LOOM_LOW_REMATERIALIZATION_VALUE_CLOSED |
+                               LOOM_LOW_REMATERIALIZATION_VALUE_STABLE_CAPTURE;
+  IREE_ASSERT_OK(loom_low_allocation_spill_search_find_victims(
+      &context, &intervals[0], &capacity, /*interval_requires_register=*/false,
+      &workspace, &arena_, &victim_set));
+  EXPECT_EQ(victim_set.minimum_pressure_traffic_bytes, 0u);
 
   loom_module_value_ordinal_scratch_clear(module, candidate_value);
   loom_module_value_ordinal_scratch_clear(module, expensive_value);

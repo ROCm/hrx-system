@@ -1767,6 +1767,10 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
   const loom_low_allocation_interval_order_t* order =
       &context->interval_plan->order;
   state->interval_count = order->interval_count;
+  if (context->search_strategy ==
+      LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FIRST_FIT) {
+    context->spill_analysis->minimum_pressure_traffic_bytes = UINT64_MAX;
+  }
   IREE_RETURN_IF_ERROR(
       loom_low_allocation_interval_assignment_initialize_result_storage(state));
   if (order->interval_count == 0) {
@@ -1984,6 +1988,19 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
       IREE_RETURN_IF_ERROR(loom_low_allocation_spill_search_find_victims(
           &search_context, interval, &capacity, interval_requires_register,
           &state->search_workspace, state->scratch_arena, &victim_set));
+      if (context->search_strategy ==
+          LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FIRST_FIT) {
+        loom_low_allocation_spill_analysis_t* analysis =
+            context->spill_analysis;
+        // Both rankings make identical choices until the first optional,
+        // nonzero-cost victim set. Costs already incurred are unavoidable.
+        if (analysis->minimum_pressure_traffic_bytes == UINT64_MAX) {
+          analysis->minimum_pressure_traffic_bytes =
+              iree_math_saturating_add_u64(
+                  state->result.spill_traffic_bytes,
+                  victim_set.minimum_pressure_traffic_bytes);
+        }
+      }
       if (victim_set.found) {
         for (uint16_t i = 0; i < victim_set.assignment_count; ++i) {
           const uint32_t victim_index = victim_set.assignment_indices[i];
