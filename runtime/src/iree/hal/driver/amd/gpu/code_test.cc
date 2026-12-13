@@ -9,9 +9,9 @@
 #include <array>
 #include <cstring>
 #include <semaphore>
+#include <span>
 #include <string>
 #include <thread>
-#include <vector>
 
 #include "iree/hal/driver/amd/fabric/event.h"
 #include "iree/hal/driver/amd/gpu/code_queue.h"
@@ -26,8 +26,10 @@ namespace {
 class CodeTest : public ::testing::Test {
  protected:
   struct Memory {
-    // Native bytes, distinct for queue control and final code.
-    std::vector<uint8_t> bytes;
+    // Shared host and GPU storage, owned until memory_destroy.
+    std::span<uint8_t> bytes;
+    // Guaranteed alignment of both address kinds.
+    uint64_t alignment = 0;
     // Placement requirements received from the production allocation request.
     amdf_memory_flags_t flags = 0;
     // Native allocation remains owned until explicit destruction.
@@ -109,7 +111,13 @@ class CodeTest : public ::testing::Test {
         return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
       }
       auto& memory = self->memories_[self->acquisitions_ - 1];
-      memory.bytes.assign(info->byte_length, 0xa5);
+      void* data = nullptr;
+      IREE_CHECK_OK(iree_allocator_malloc_aligned(
+          iree_allocator_system(), info->byte_length, info->minimum_alignment,
+          0, &data));
+      memory.bytes = {static_cast<uint8_t*>(data), info->byte_length};
+      memory.alignment = info->minimum_alignment;
+      std::memset(data, 0xa5, memory.bytes.size());
       memory.flags = info->required_flags;
       memory.allocated = true;
       memory.allocation_thread = std::this_thread::get_id();
@@ -119,7 +127,7 @@ class CodeTest : public ::testing::Test {
     api_.memory_query_info = [](amdf_memory_t* memory,
                                 amdf_memory_info_t* info) {
       info->byte_length = GetMemory(memory).bytes.size();
-      info->alignment = 64;
+      info->alignment = GetMemory(memory).alignment;
       info->flags = GetMemory(memory).flags;
       return AMDF_STATUS_OK;
     };
@@ -173,7 +181,8 @@ class CodeTest : public ::testing::Test {
       EXPECT_TRUE(memory.allocated);
       EXPECT_FALSE(memory.mapped);
       memory.allocated = false;
-      memory.bytes.clear();
+      iree_allocator_free_aligned(iree_allocator_system(), memory.bytes.data());
+      memory.bytes = {};
       return AMDF_STATUS_OK;
     };
     api_.instance_destroy = [](amdf_instance_t*) { return AMDF_STATUS_OK; };
@@ -349,15 +358,6 @@ class CodeTest : public ::testing::Test {
     context_.target_info.gfx_ip.major =
         command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL ? 9 : 12;
     family_.command_type = command_type;
-    // Cache publication consumes opaque aligned device addresses. This fixture
-    // does not execute uploads through these independent native addresses.
-    api_.memory_query_address = [](amdf_memory_t* memory, uint32_t,
-                                   amdf_memory_address_kind_t,
-                                   uint64_t* address) {
-      *address = iree_align_uint64(
-          reinterpret_cast<uintptr_t>(GetMemory(memory).bytes.data()), 64);
-      return AMDF_STATUS_OK;
-    };
     IREE_RETURN_IF_ERROR(Allocate());
 
     native_cache_.aql = command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL;
