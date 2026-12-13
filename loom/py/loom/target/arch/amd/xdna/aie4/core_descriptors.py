@@ -12,7 +12,7 @@ Implicit matrix and arithmetic state are ordinary Low defs and uses.
 """
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
 
@@ -865,6 +865,13 @@ def _descriptors():
     for op in _OPERATIONS:
         order, immediates, fields, choices = _project(op)
         timing = next(iter(choices.values()))
+        # Y byte comparisons forward their mask to VSEL's X0 predicate,
+        # just like the mask from an extremum. The native itinerary omits
+        # this bypass. X payload readers still need an extra cycle.
+        if op.results == (Register("cmp", "x"),):
+            timing = replace(
+                timing, bypasses=("MV_Scalar_Bypass", *timing.bypasses[1:])
+            )
         operands = []
         for ordinal, reg in enumerate(op.results + op.sources):
             result = ordinal < len(op.results)

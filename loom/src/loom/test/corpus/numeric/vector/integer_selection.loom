@@ -108,6 +108,37 @@ check.scenario @select_unsigned_bytes_values {
   check.return
 }
 
+// Three packets have distinct sign patterns. Preparing a later comparison
+// must not replace the predicate still selecting an earlier packet.
+func.def @choose_opposite_sign(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<384xi8>
+  %b = buffer.view %right[%origin] : buffer -> view<384xi8>
+  %result = buffer.view %dest[%origin] : buffer -> view<384xi8>
+  %x = vector.load %a[0] : view<384xi8> -> vector<384xi8>
+  %y = vector.load %b[0] : view<384xi8> -> vector<384xi8>
+  %sign_boundary = vector.splati 0 : vector<384xi8>
+  %x_negative = vector.cmpi slt, %x, %sign_boundary : vector<384xi8> -> vector<384xi1>
+  %y_negative = vector.cmpi slt, %y, %sign_boundary : vector<384xi8> -> vector<384xi1>
+  %different = vector.xori %x_negative, %y_negative : vector<384xi1>
+  %chosen = vector.select %different, %x, %y : vector<384xi8>
+  vector.store %chosen, %result[0] : vector<384xi8>, view<384xi8>
+  func.return
+}
+
+check.scenario @choose_opposite_sign_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-101) step(11) period(19) : tensor<384xi8>
+    %rhs = check.generate.iota offset(113) step(-17) period(13) : tensor<384xi8>
+    %out = check.generate.fill value(42) : tensor<384xi8>
+    check.compare<@choose_opposite_sign>(%lhs, %rhs, %out) : (tensor<384xi8>, tensor<384xi8>, tensor<384xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<384xi8>
+    }
+  }
+  check.return
+}
+
 // Observe all three operations on the same predicates across the 32-lane boundary.
 func.def @sign_mask_logic(%lhs: buffer, %rhs: buffer, %out: buffer) {
   %origin = index.constant 0 : offset
