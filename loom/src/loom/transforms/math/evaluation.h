@@ -188,11 +188,6 @@ iree_status_t loom_math_evaluation_build_clamp(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
     double lower, double upper, loom_math_evaluation_value_t* out_value);
 
-// Clamps even unordered values into the finite interval before conversion.
-iree_status_t loom_math_evaluation_build_number_clamp(
-    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value,
-    double lower, double upper, loom_math_evaluation_value_t* out_value);
-
 // Returns significand * 2^exponent, where the floating exponent is a
 // representable i32 integer. Scaling includes gradual underflow.
 iree_status_t loom_math_evaluation_build_integral_scale(
