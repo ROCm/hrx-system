@@ -8,6 +8,11 @@ name: Loom
 
 on:
   workflow_dispatch:
+    inputs:
+      observe_events:
+        description: Compare KFD mailbox mappings on one GPU per family
+        type: boolean
+        default: false
   pull_request:
     paths:
       - ".bazelrc"
@@ -70,6 +75,7 @@ permissions:
 jobs:
   bazel_linux:
     name: Bazel / ${{ matrix.platform || 'Linux x86-64' }} / ${{ matrix.name }}
+    if: ${{ !inputs.observe_events }}
     strategy:
       fail-fast: false
       matrix:
@@ -192,7 +198,8 @@ jobs:
             target_selector: gfx1150
             optional: true
             container_options: *amdgpu_container_options
-          - name: Clang / Fastbuild / AMD gfx120x
+          - &linux_gfx12
+            name: Clang / Fastbuild / AMD gfx120x
             kind: amdgpu
             command: iree-bazel-amdgpu
             uncached: true
@@ -224,31 +231,31 @@ jobs:
             artifact_set: core
             target_selector: gfx942
             container_options: *amdgpu_container_options
-    concurrency:
+    concurrency: &linux_concurrency
       group: iree-bazel-linux-${{ matrix.kind }}-${{ matrix.command }}-${{ matrix.target_selector || matrix.runner }}-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.optional || false }}
     timeout-minutes: 45
-    defaults:
+    defaults: &linux_defaults
       run:
         shell: bash
-    container:
+    container: &linux_container
       image: ${{ matrix.command == 'iree-bazel-repository-build' && matrix.kind != 'windows_msvc' && 'ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:702a5133851e6d1daf1207d2c9fbb01c2667914a5b6dc5a01faeb3ce66ea6421' || 'ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:4150afe4759d14822f0e3f8930e1124f26e11f68b5c7b91ec9a02b20b1ebbb98' }}
       options: ${{ matrix.container_options || '' }}
-    env:
+    env: &linux_env
       IREE_CI_PLATFORM_COVERAGE: ${{ matrix.platform_coverage && '1' || '0' }}
       IREE_CI_ARTIFACT_SET: ${{ matrix.artifact_set || '' }}
       IREE_CI_BAZEL_REMOTE_CACHE: ${{ matrix.uncached && '0' || '1' }}
       IREE_CI_COMMAND: ${{ matrix.command }}
       IREE_CI_LOOM_IMPORTER: ${{ matrix.loom_importer }}
       IREE_CI_TARGET_SELECTOR: ${{ matrix.target_selector }}
-    steps:
+    steps: &linux_steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ inputs.observe_events && 5 || 2 }}
 
       - name: Adjust git config
         run: |
@@ -528,6 +535,47 @@ jobs:
           if [[ "$IREE_CI_KIND" == cpu || "$IREE_CI_KIND" == windows_msvc ]]; then
             failure_args=(--keep-going)
           fi
+          if [[ "${{ inputs.observe_events }}" == true ]]; then
+            uname -r
+            if [[ -r /sys/module/amdgpu/srcversion ]]; then
+              cat /sys/module/amdgpu/srcversion
+            fi
+            config="$RUNNER_TEMP/event-tests.bazelrc"
+            results="$RUNNER_TEMP/native-test-results-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            echo "import $config" >> .bazelrc.local
+            barrier=AqlBarrierEventTest.BarrierWithoutDependenciesWakesHost
+            aql=//libamdf/cts/gpu/aql:aql_dynamic
+            events=(--target "$aql" --target //libamdf/cts/gpu/sdma:sdma_dynamic)
+            if [[ "$IREE_CI_TARGET_SELECTOR" != gfx950 ]]; then
+              events+=(--target //libamdf/cts/gpu/pm4:pm4_dynamic)
+            fi
+            run_cases() {
+              local phase="$1" filter="$2"
+              shift 2
+              echo "Phase $phase"
+              echo "test --nocache_test_results --test_env=GTEST_FAIL_FAST=1 --test_arg=--gtest_filter=$filter" > "$config"
+              if [[ "$filter" == "$barrier" ]]; then
+                echo "test --test_arg=--amdf_require_test=$barrier" >> "$config"
+              fi
+              python3 build_tools/devtools/ci.py "$IREE_CI_COMMAND" \
+                "${target_args[@]}" "${importer_args[@]}" "$@" \
+                --bazel-test-results-dir "$results/$phase" \
+                --bazel-profile-dir "$RUNNER_TEMP/bazel-profiles/$phase"
+            }
+            run_cases uncached-barrier "$barrier" --target "$aql"
+            run_cases uncached-events '*EventTest.*' "${events[@]}"
+            run_cases uncached-replay '*/Aql*' \
+              --target //runtime/src/iree/hal/driver/amd/gpu/cts:dispatch_test \
+              --target //runtime/src/iree/hal/driver/amd/gpu/cts:profile_test
+
+            # Retain the same tests and all other runtime code for the control.
+            allocator=libamdf/src/gpu/umd/kfd/instance.c
+            git show "09e461b01154d5afe53187be00c9c7492d6e1813:$allocator" > "$allocator"
+            git diff -- "$allocator"
+            run_cases coherent-barrier "$barrier" --target "$aql"
+            run_cases coherent-events '*EventTest.*' "${events[@]}"
+            exit 0
+          fi
           python3 build_tools/devtools/ci.py "$IREE_CI_COMMAND" \
             "${target_args[@]}" "${importer_args[@]}" "${scope_args[@]}" "${result_args[@]}" "${compilation_args[@]}" \
             --bazel-profile-dir "${RUNNER_TEMP}/bazel-profiles" "${failure_args[@]}"
@@ -611,7 +659,32 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  observe_events:
+    name: Native KFD events / ${{ matrix.target_selector }}
+    if: github.event_name == 'workflow_dispatch' && inputs.observe_events
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - *linux_gfx12
+          - name: Clang / Fastbuild / AMD gfx950
+            kind: amdgpu
+            command: iree-bazel-amdgpu
+            uncached: true
+            runner: linux-gfx950-1gpu-ccs-ossci-rocm
+            artifact_set: core
+            target_selector: gfx950
+            container_options: *amdgpu_container_options
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    concurrency: *linux_concurrency
+    defaults: *linux_defaults
+    container: *linux_container
+    env: *linux_env
+    steps: *linux_steps
+
   sdk:
+    if: ${{ !inputs.observe_events }}
     name: SDK
     uses: $/.github/workflows/build_loom_sdk.yml
     with:
@@ -639,6 +712,7 @@ jobs:
 
   bazel_windows:
     name: Bazel / Windows x86-64 / ${{ matrix.name }}
+    if: ${{ !inputs.observe_events }}
     strategy:
       fail-fast: false
       matrix:
@@ -1027,7 +1101,7 @@ jobs:
 
   cmake_linux:
     name: CMake / Linux x86-64 / Clang / RelWithDebInfo
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && !inputs.observe_events
     concurrency:
       group: iree-cmake-linux-repository-build-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
@@ -1107,7 +1181,7 @@ jobs:
 
   cmake_windows_cross:
     name: CMake / Windows x86-64 (via Linux) / Clang CL / RelWithDebInfo
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && !inputs.observe_events
     concurrency:
       group: iree-cmake-windows-cross-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
