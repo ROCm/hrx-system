@@ -10,7 +10,11 @@ on:
   workflow_dispatch:
     inputs:
       observe_events:
-        description: Compare KFD mailbox mappings on gfx950
+        description: Probe native queue progress on gfx950
+        type: boolean
+        default: false
+      replay:
+        description: Trace recorded replay with the uncached event page
         type: boolean
         default: false
   pull_request:
@@ -568,6 +572,14 @@ jobs:
                 --bazel-profile-dir "$RUNNER_TEMP/bazel-profiles/$phase"
             }
             run_cases uncached-barrier "$barrier" --target "$aql"
+            if [[ "${{ inputs.replay }}" == true ]]; then
+              dispatch=//runtime/src/iree/hal/driver/amd/gpu/cts:dispatch_test
+              mixed='*RecordedProgramsRetainBindingsAcrossChunksAndQueues/AqlCrossQueueMixedRingPlacement'
+              run_cases mixed "$mixed" --target "$dispatch"
+              run_cases replay '*/Aql*' --target "$dispatch" \
+                --target //runtime/src/iree/hal/driver/amd/gpu/cts:profile_test
+              exit 0
+            fi
             run_cases uncached-events '*EventTest.*' "${events[@]}"
 
             # Retain the same tests and all other runtime code for the control.

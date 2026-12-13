@@ -5,8 +5,13 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -26,6 +31,8 @@
 #include "iree/hal/driver/amd/gpu/queue/aql/state.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/command_buffer.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/state.h"
+#include "iree/hal/driver/amd/gpu/queue/semaphore.h"
+#include "iree/hal/driver/amd/gpu/queue/signal.h"
 #include "iree/hal/slab_pool.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -897,6 +904,61 @@ TEST_P(GpuNativeDispatchTest,
     CreateSemaphore(&semaphore);
     done_owners.emplace_back(semaphore);
   }
+  // Observe both placements without changing submission, waits or deadlines.
+  // The thread joins before any of the queues or semaphore owners can leave.
+  std::atomic<uint64_t> epoch_value(0);
+  std::atomic<const char*> stage("record");
+  std::jthread observer;
+  if (command_type() == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL &&
+      GetParam().mixed_placement) {
+    observer = std::jthread([&](std::stop_token stop) {
+      std::mutex mutex;
+      std::unique_lock<std::mutex> lock(mutex);
+      std::condition_variable_any finished;
+      for (int delay : {2, 10}) {
+        finished.wait_for(lock, stop, std::chrono::seconds(delay),
+                          [] { return false; });
+        if (stop.stop_requested()) {
+          break;
+        }
+        const uint64_t value = epoch_value.load();
+        fprintf(stderr, "Replay stage=%s gate=%" PRIu64 "\n", stage.load(),
+                value);
+        for (uint32_t i = 0; i < 2; ++i) {
+          auto* q = reinterpret_cast<iree_hal_amd_gpu_aql_queue_t*>(queues_[i]);
+          const auto load = [](auto* p) {
+            return (int64_t)iree_atomic_load(p, iree_memory_order_acquire);
+          };
+          fprintf(stderr,
+                  "queue=%u placement=%u read=%" PRId64 " write=%" PRId64
+                  " retired=%" PRId64 " issued=%" PRId64 " enrolled=%" PRId64
+                  " owners=%" PRId64 " publisher=%" PRId64 " capacity=%" PRId64
+                  " failure=%" PRId64 " wake_epoch=%" PRId64 "\n",
+                  i, (unsigned)q->storage.placement,
+                  load(q->producer.ring.read_index),
+                  load(q->producer.ring.write_index), load(&q->completed.count),
+                  load(&q->producer.count), load(&q->completed.waiting),
+                  load(&q->pending.host_owners), load(&q->publisher.state),
+                  load(&q->capacity.pending), load(&q->failure),
+                  load(&q->context->wake_epoch));
+          for (uint32_t n = i; n < kInvocations; n += 2) {
+            iree_hal_amd_gpu_semaphore_wait_t point = {};
+            iree_status_t status = iree_hal_amd_gpu_semaphore_acquire_wait(
+                done[n], value, q->context, &point);
+            const int64_t signal =
+                point.signal
+                    ? load((iree_atomic_int64_t*)point.signal->host_value)
+                    : -1;
+            fprintf(stderr, "done=%u status=%u state=%u signal=%" PRId64 "\n",
+                    n, (unsigned)iree_status_code(status),
+                    (unsigned)point.state, signal);
+            iree_hal_amd_gpu_signal_release(point.signal);
+            iree_status_free(status);
+          }
+        }
+      }
+    });
+  }
   const iree_hal_barrier_t acquire = {
       .source_stage_mask = IREE_HAL_EXECUTION_STAGE_HOST,
       .target_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
@@ -992,6 +1054,8 @@ TEST_P(GpuNativeDispatchTest,
       IREE_ASSERT_OK(iree_hal_buffer_map_write(output, 0, initial.data(),
                                                sizeof(initial)));
       uint64_t gate_value = count * 2 + epoch;
+      epoch_value.store(gate_value);
+      stage.store("submit");
       for (uint32_t i = 0; i < kInvocations; ++i) {
         std::array<iree_hal_buffer_binding_t, 3> table = {};
         table[2] = {.buffer = output, .offset = i * 4, .length = 4};
@@ -1004,18 +1068,22 @@ TEST_P(GpuNativeDispatchTest,
       if (epoch == 2) {
         recording_owner.reset();
       }
+      stage.store("open");
       IREE_ASSERT_OK(iree_hal_semaphore_signal(gate, gate_value, nullptr));
+      stage.store("wait");
       for (auto semaphore : done) {
         IREE_ASSERT_OK(iree_hal_semaphore_wait(semaphore, gate_value,
                                                iree_infinite_timeout(),
                                                IREE_ASYNC_WAIT_FLAG_NONE));
       }
+      stage.store("check");
       std::array<uint32_t, kInvocations> actual = {};
       IREE_ASSERT_OK(
           iree_hal_buffer_map_read(output, 0, actual.data(), sizeof(actual)));
       for (auto value : actual) {
         EXPECT_EQ(value, 7 + count * (count + 1) / 2);
       }
+      stage.store("trim");
       IREE_ASSERT_OK(iree_hal_device_trim(device_));
       // The eight-byte initial capacity forces real native argument growth.
       check_arguments();
@@ -1076,6 +1144,8 @@ TEST_P(GpuNativeDispatchTest,
     }
   }
   uint64_t final_value = 1000;
+  epoch_value.store(final_value);
+  stage.store("join");
   const iree_hal_buffer_binding_t table[] = {
       {.buffer = output, .offset = 0, .length = 4},
       {.buffer = output, .offset = 4, .length = 4},
