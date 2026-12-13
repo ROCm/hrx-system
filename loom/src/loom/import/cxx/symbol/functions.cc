@@ -469,6 +469,12 @@ ControlFlow* Functions::prepare_callee_analysis(
     // edges with a shared source argument representation.
     if (const auto* launch = std::get_if<KernelLaunchIntrinsic>(binding)) {
       prepare_analysis(launch->kernel, types, functions, calls);
+    } else if (const auto* command =
+                   std::get_if<CommandLaunchIntrinsic>(binding)) {
+      prepare_analysis(command->program, types, functions, calls);
+    } else if (const auto* compose =
+                   std::get_if<PipelineComposeIntrinsic>(binding)) {
+      prepare_analysis(compose->pipeline, types, functions, calls);
     } else if (const auto* check = std::get_if<CheckIntrinsic>(binding)) {
       if (check->subject) {
         prepare_analysis(check->subject, types, functions, calls);
