@@ -335,14 +335,15 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
         queue->failure = queue->context->api->user_queue_query_status(
             queue->user.queue, progress);
         if (!amdf_status_is_ok(queue->failure)) {
+          // A failed query leaves the previous sample intact.
           operation = "query compute code queue status";
-          progress->state = 0;
           break;
         }
         queue->failure = progress->terminal_status;
-        if (!amdf_status_is_ok(queue->failure)) {
-          break;
-        }
+        // The native query can overlap completion or close. If the queue is
+        // still healthy, recheck both before declaring timeout or parking.
+        user_wait_expired = false;
+        continue;
       }
     }
     if (iree_timeout_as_duration_ns(timeout) == 0) {
