@@ -28,16 +28,16 @@ func.def target(@core) @mask(%a: index, %b: index, %mask: index) -> (index) {
 // ----
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @predicate(%a: reg<aie4.r>, %b: reg<aie4.r>, %c: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
   %sum = xor.r %a, %b
-  %29 = and.r %a, %b
-  %bit = xor.r %c, %29
+  %32 = and.r %a, %b
+  %bit = xor.r %c, %32
   return %sum, %bit
 }
 
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @residue(%a: reg<aie4.r>, %b: reg<aie4.r>, %acc: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
-  %36 = copy %acc : reg<aie4.r> -> reg<aie4.r>
-  %sum = mac.r %36, %a, %b
-  %38 = mov.r 0
-  %neg = sub.r %38, %sum
+  %39 = copy %acc : reg<aie4.r> -> reg<aie4.r>
+  %sum = mac.r %39, %a, %b
+  %41 = mov.r 0
+  %neg = sub.r %41, %sum
   return %neg, %acc
 }
 
@@ -111,4 +111,105 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @mask_bits(%
   %different = concat(%43, %46) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
   %both = vband.x %full_left, %full_right
   return %either, %different, %both
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A short vector still clobbers the entire physical comparison result.
+func.def target(@core) @floor(%lhs: vector<4xi8>, %rhs: vector<4xi8>) -> (vector<4xi8>) {
+  %delta = vector.subi %lhs, %rhs : vector<4xi8>
+  %floor = vector.maxsi %delta, %rhs : vector<4xi8>
+  func.return %floor : vector<4xi8>
+}
+
+func.def target(@core) @ceiling(%lhs: vector<128xi8>, %rhs: vector<128xi8>) -> (vector<128xi8>) {
+  %sum = vector.addi %lhs, %rhs : vector<128xi8>
+  %ceiling = vector.minui %sum, %rhs : vector<128xi8>
+  func.return %ceiling : vector<128xi8>
+}
+
+// True is -1 in signed comparisons and 1 in unsigned comparisons.
+func.def target(@core) @boolean_bounds(%lhs: vector<96xi1>, %rhs: vector<96xi1>) -> (vector<96xi1>, vector<96xi1>, vector<96xi1>) {
+  %sum = vector.addi %lhs, %rhs : vector<96xi1>
+  %signed = vector.minsi %lhs, %rhs : vector<96xi1>
+  %unsigned = vector.minui %lhs, %rhs : vector<96xi1>
+  func.return %sum, %signed, %unsigned : vector<96xi1>, vector<96xi1>, vector<96xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @floor(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %delta = vsub.8.x %lhs, %rhs
+  %floor, %26 = vmax.s8.x %delta, %rhs
+  return %floor
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @ceiling(%lhs: reg<aie4.x x2>, %rhs: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %sum = vadd.8.y %lhs, %rhs
+  %ceiling, %32 = vmin.u8.y %sum, %rhs
+  return %ceiling
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @boolean_bounds(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>, reg<aie4.x>) asm {
+  %sum = vbxor.x %lhs, %rhs
+  %signed = vbor.x %lhs, %rhs
+  %unsigned = vband.x %lhs, %rhs
+  return %sum, %signed, %unsigned
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The accumulator ALU carries within each doubleword. Short packets
+// observe the low half of its Y result.
+func.def target(@core) @borrow(%lhs: vector<3xi64>, %rhs: vector<3xi64>) -> (vector<3xi64>) {
+  %difference = vector.subi %lhs, %rhs : vector<3xi64>
+  func.return %difference : vector<3xi64>
+}
+
+// Signed high words decide first. An unsigned low word breaks a tie.
+func.def target(@core) @bounded_sum(%lhs: vector<16xi64>, %rhs: vector<16xi64>) -> (vector<16xi64>) {
+  %sum = vector.addi %lhs, %rhs : vector<16xi64>
+  %bounded = vector.minsi %sum, %lhs : vector<16xi64>
+  func.return %bounded : vector<16xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @borrow(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %12 = mov.rv8 536
+  %13 = mov.vecsat 0
+  %14 = vmov.y.low %lhs
+  %15 = vmov.y.low %rhs
+  %16 = vsub.int.y %14, %15, %12, %13
+  %difference = slice %16[0] : reg<aie4.x x2> -> reg<aie4.x>
+  return %difference
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @bounded_sum(%lhs: reg<aie4.x x2>, %rhs: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %21 = mov.rv8 536
+  %22 = mov.vecsat 0
+  %sum = vadd.int.y %lhs, %rhs, %21, %22
+  %24 = vlt.u32.y %sum, %lhs
+  %25 = copy %24 : reg<aie4.rcmp> -> reg<aie4.r>
+  %26 = vlt.s32.y %sum, %lhs
+  %27 = vge.s32.y %lhs, %sum
+  %28 = mov.r.long -1431655766
+  %29 = mov.r -1
+  %30 = add.r %25, %25
+  %31 = copy %26 : reg<aie4.rcmp> -> reg<aie4.r>
+  %32 = or.r %31, %30
+  %33 = copy %27 : reg<aie4.rcmp> -> reg<aie4.r>
+  %34 = and.r %33, %28
+  %35 = and.r %32, %34
+  %36 = lshl.r %35, %29
+  %37 = or.r %35, %36
+  %38 = copy %37 : reg<aie4.r> -> reg<aie4.rcmp>
+  %bounded = vsel.32.y %lhs, %sum, %38
+  return %bounded
 }

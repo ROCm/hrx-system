@@ -79,6 +79,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/float/clamp.loom",
     "numeric/float/classification.loom",
     "numeric/float/comparison.loom",
+    "numeric/float/decomposition.loom",
     "numeric/float/exponent.loom",
     "numeric/float/reciprocal.loom",
     "numeric/float/remainder.loom",

@@ -108,6 +108,64 @@ check.scenario @select_unsigned_bytes_values {
   check.return
 }
 
+// Three packets have distinct sign patterns. Preparing a later comparison
+// must not replace the predicate still selecting an earlier packet.
+func.def @choose_opposite_sign(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<384xi8>
+  %b = buffer.view %right[%origin] : buffer -> view<384xi8>
+  %result = buffer.view %dest[%origin] : buffer -> view<384xi8>
+  %x = vector.load %a[0] : view<384xi8> -> vector<384xi8>
+  %y = vector.load %b[0] : view<384xi8> -> vector<384xi8>
+  %sign_boundary = vector.splati 0 : vector<384xi8>
+  %x_negative = vector.cmpi slt, %x, %sign_boundary : vector<384xi8> -> vector<384xi1>
+  %y_negative = vector.cmpi slt, %y, %sign_boundary : vector<384xi8> -> vector<384xi1>
+  %different = vector.xori %x_negative, %y_negative : vector<384xi1>
+  %chosen = vector.select %different, %x, %y : vector<384xi8>
+  vector.store %chosen, %result[0] : vector<384xi8>, view<384xi8>
+  func.return
+}
+
+check.scenario @choose_opposite_sign_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-101) step(11) period(19) : tensor<384xi8>
+    %rhs = check.generate.iota offset(113) step(-17) period(13) : tensor<384xi8>
+    %out = check.generate.fill value(42) : tensor<384xi8>
+    check.compare<@choose_opposite_sign>(%lhs, %rhs, %out) : (tensor<384xi8>, tensor<384xi8>, tensor<384xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<384xi8>
+    }
+  }
+  check.return
+}
+
+// The middle 128 bytes begin on a word boundary in every buffer.
+// Add the following byte too, and leave both guards intact.
+func.def @offset_byte_sum(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<136xi8>
+  %b = buffer.view %right[%origin] : buffer -> view<136xi8>
+  %result = buffer.view %dest[%origin] : buffer -> view<136xi8>
+  %x = vector.load %a[4] : view<136xi8> -> vector<129xi8>
+  %y = vector.load %b[4] : view<136xi8> -> vector<129xi8>
+  %sum = vector.addi %x, %y : vector<129xi8>
+  vector.store %sum, %result[4] : vector<129xi8>, view<136xi8>
+  func.return
+}
+
+check.scenario @offset_byte_sum_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-120) step(1) : tensor<136xi8>
+    %rhs = check.generate.iota offset(-97) step(7) period(29) : tensor<136xi8>
+    %out = check.generate.fill value(73) : tensor<136xi8>
+    check.compare<@offset_byte_sum>(%lhs, %rhs, %out) : (tensor<136xi8>, tensor<136xi8>, tensor<136xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<136xi8>
+    }
+  }
+  check.return
+}
+
 // Observe all three operations on the same predicates across the 32-lane boundary.
 func.def @sign_mask_logic(%lhs: buffer, %rhs: buffer, %out: buffer) {
   %origin = index.constant 0 : offset
@@ -141,6 +199,185 @@ check.scenario @sign_mask_logic_values {
     %out = check.generate.fill value(86) : tensor<144xi8>
     check.compare<@sign_mask_logic>(%lhs, %rhs, %out) : (tensor<48xi8>, tensor<48xi8>, tensor<144xi8>) -> () {
       check.expect.bitwise actual(%out) expected(%out) : tensor<144xi8>
+    }
+  }
+  check.return
+}
+
+// When the signs differ, choose the negative byte. Otherwise keep the right
+// operand. Signed i1 minimum means either sign is set, unsigned minimum
+// means both, and addition modulo two distinguishes the two cases.
+// The mask is read on both sides of an extremum and spans two mask words.
+func.def @select_negative_byte(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<48xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<48xi8>
+  %result = buffer.view %out[%origin] : buffer -> view<48xi8>
+  %x = vector.load %left[0] : view<48xi8> -> vector<48xi8>
+  %y = vector.load %right[0] : view<48xi8> -> vector<48xi8>
+  %sign_boundary = vector.splati 0 : vector<48xi8>
+  %x_negative = vector.cmpi slt, %x, %sign_boundary : vector<48xi8> -> vector<48xi1>
+  %y_negative = vector.cmpi slt, %y, %sign_boundary : vector<48xi8> -> vector<48xi1>
+  %either = vector.minsi %x_negative, %y_negative : vector<48xi1>
+  %both = vector.minui %x_negative, %y_negative : vector<48xi1>
+  %different = vector.addi %either, %both : vector<48xi1>
+  %candidate = vector.select %different, %y, %x : vector<48xi8>
+  %smaller = vector.minsi %candidate, %x : vector<48xi8>
+  %value = vector.select %different, %smaller, %y : vector<48xi8>
+  vector.store %value, %result[0] : vector<48xi8>, view<48xi8>
+  func.return
+}
+
+func.def @select_negative_byte_reference(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<48xi8>
+  %right = buffer.view %rhs[%origin] : buffer -> view<48xi8>
+  %result = buffer.view %out[%origin] : buffer -> view<48xi8>
+  %begin = index.constant 0 : index
+  %end = index.constant 48 : index
+  %step = index.constant 1 : index
+  %sign_boundary = scalar.constant 0 : i8
+  scf.for %lane = [%begin to %end step %step] {
+    %x = view.load %left[%lane] : view<48xi8> -> i8
+    %y = view.load %right[%lane] : view<48xi8> -> i8
+    %negative = scalar.cmpi slt, %x, %sign_boundary : i8
+    %nonnegative = scalar.cmpi sge, %y, %sign_boundary : i8
+    %take_left = scalar.andi %negative, %nonnegative : i1
+    %value = scf.select %take_left, %x, %y : i8
+    view.store %value, %result[%lane] : i8, view<48xi8>
+  }
+  func.return
+}
+
+check.scenario @select_negative_byte_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-41) step(23) period(4) : tensor<48xi8>
+    %rhs = check.generate.iota offset(-17) step(17) period(3) : tensor<48xi8>
+    %out = check.generate.fill value(42) : tensor<48xi8>
+    check.compare<@select_negative_byte, @select_negative_byte_reference>(%lhs, %rhs, %out) : (tensor<48xi8>, tensor<48xi8>, tensor<48xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<48xi8>
+    }
+  }
+  check.return
+}
+
+// Compare whole 64-bit lanes. Equal high words force an unsigned low-word
+// comparison even for signed order. Equal low words exercise the high-word
+// selection. The sums and differences cross both word and sign boundaries.
+// Each result row also has an untouched tenth lane.
+func.def @ordered_word_pairs_inputs(%lhs: buffer, %rhs: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %lhs[%origin] : buffer -> view<9xi64>
+  %right = buffer.view %rhs[%origin] : buffer -> view<9xi64>
+  %x = vector.constanti [4294967295, 4294967296, 6442450943, -2147483648, -1, 42, 9223372036854775807, -9223372036854775808, -8589934591] : vector<9xi64>
+  %y = vector.constanti [1, 1, 6442450944, -2147483649, 1, 42, 1, 1, 4294967297] : vector<9xi64>
+  vector.store %x, %left[0] : vector<9xi64>, view<9xi64>
+  vector.store %y, %right[0] : vector<9xi64>, view<9xi64>
+  func.return
+}
+
+func.def @ordered_word_pairs(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %result = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<9xi64>
+  %b = buffer.view %right[%origin] : buffer -> view<9xi64>
+  %values = buffer.view %result[%origin] : buffer -> view<6x10xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 9 : index
+  %step = index.constant 3 : index
+  scf.for %lane = [%begin to %end step %step] {
+    %x = vector.load %a[%lane] : view<9xi64> -> vector<3xi64>
+    %y = vector.load %b[%lane] : view<9xi64> -> vector<3xi64>
+    %sum = vector.addi %x, %y : vector<3xi64>
+    vector.store %sum, %values[0, %lane] : vector<3xi64>, view<6x10xi64>
+    %difference = vector.subi %x, %y : vector<3xi64>
+    vector.store %difference, %values[1, %lane] : vector<3xi64>, view<6x10xi64>
+    %signed_min = vector.minsi %x, %y : vector<3xi64>
+    vector.store %signed_min, %values[2, %lane] : vector<3xi64>, view<6x10xi64>
+    %signed_max = vector.maxsi %x, %y : vector<3xi64>
+    vector.store %signed_max, %values[3, %lane] : vector<3xi64>, view<6x10xi64>
+    %unsigned_min = vector.minui %x, %y : vector<3xi64>
+    vector.store %unsigned_min, %values[4, %lane] : vector<3xi64>, view<6x10xi64>
+    %unsigned_max = vector.maxui %x, %y : vector<3xi64>
+    vector.store %unsigned_max, %values[5, %lane] : vector<3xi64>, view<6x10xi64>
+  }
+  func.return
+}
+
+func.def @ordered_word_pairs_reference(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %origin = index.constant 0 : offset
+  %a = buffer.view %lhs[%origin] : buffer -> view<9xi64>
+  %b = buffer.view %rhs[%origin] : buffer -> view<9xi64>
+  %values = buffer.view %out[%origin] : buffer -> view<6x10xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 9 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %end step %step] {
+    %x = view.load %a[%lane] : view<9xi64> -> i64
+    %y = view.load %b[%lane] : view<9xi64> -> i64
+    %sum = scalar.addi %x, %y : i64
+    %difference = scalar.subi %x, %y : i64
+    %signed_less = scalar.cmpi slt, %x, %y : i64
+    %unsigned_less = scalar.cmpi ult, %x, %y : i64
+    %signed_min = scf.select %signed_less, %x, %y : i64
+    %signed_max = scf.select %signed_less, %y, %x : i64
+    %unsigned_min = scf.select %unsigned_less, %x, %y : i64
+    %unsigned_max = scf.select %unsigned_less, %y, %x : i64
+    view.store %sum, %values[0, %lane] : i64, view<6x10xi64>
+    view.store %difference, %values[1, %lane] : i64, view<6x10xi64>
+    view.store %signed_min, %values[2, %lane] : i64, view<6x10xi64>
+    view.store %signed_max, %values[3, %lane] : i64, view<6x10xi64>
+    view.store %unsigned_min, %values[4, %lane] : i64, view<6x10xi64>
+    view.store %unsigned_max, %values[5, %lane] : i64, view<6x10xi64>
+  }
+  func.return
+}
+
+check.scenario @ordered_word_pairs_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.fill value(0) : tensor<9xi64>
+    %rhs = check.generate.fill value(0) : tensor<9xi64>
+    check.generate<@ordered_word_pairs_inputs>(%lhs, %rhs) : (tensor<9xi64>, tensor<9xi64>) -> ()
+    %out = check.generate.fill value(-17) : tensor<6x10xi64>
+    check.compare<@ordered_word_pairs, @ordered_word_pairs_reference>(%lhs, %rhs, %out) : (tensor<9xi64>, tensor<9xi64>, tensor<6x10xi64>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<6x10xi64>
+    }
+  }
+  check.return
+}
+
+// Order the leading pair in place. Every load and store uses the original
+// base, and the untouched third lane detects a cursor advancing too far.
+func.def @order_adjacent_lanes(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %storage[%origin] : buffer -> view<3xi64>
+  %x = vector.load %values[0] : view<3xi64> -> vector<1xi64>
+  %y = vector.load %values[1] : view<3xi64> -> vector<1xi64>
+  %first = vector.minsi %x, %y : vector<1xi64>
+  %second = vector.maxsi %x, %y : vector<1xi64>
+  vector.store %first, %values[0] : vector<1xi64>, view<3xi64>
+  vector.store %second, %values[1] : vector<1xi64>, view<3xi64>
+  func.return
+}
+
+func.def @order_adjacent_lanes_reference(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %storage[%origin] : buffer -> view<3xi64>
+  %first = view.load %values[0] : view<3xi64> -> i64
+  %second = view.load %values[1] : view<3xi64> -> i64
+  %reverse = scalar.cmpi sgt, %first, %second : i64
+  scf.if %reverse {
+    view.store %second, %values[0] : i64, view<3xi64>
+    view.store %first, %values[1] : i64, view<3xi64>
+  }
+  func.return
+}
+
+check.scenario @order_adjacent_lanes_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(4294967295) step(-4294967297) : tensor<3xi64>
+    check.compare<@order_adjacent_lanes, @order_adjacent_lanes_reference>(%data) : (tensor<3xi64>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<3xi64>
     }
   }
   check.return

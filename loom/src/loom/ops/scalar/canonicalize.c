@@ -12,6 +12,7 @@
 #include "loom/ops/elementwise_fold.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/power.h"
+#include "loom/ops/scalar/combining.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/rewrite/rewriter.h"
 
@@ -656,8 +657,34 @@ const loom_value_id_t* loom_scalar_match_local_inverse(
       rhs && rhs->parent_block == op->parent_block ? rhs : NULL);
 }
 
+// Reductions and pointwise arithmetic have the same truth table on i1.
+// Keep no-wrap requirements on their source operation.
+static bool loom_scalar_is_modular_i1(loom_op_t* op,
+                                      loom_rewriter_t* rewriter) {
+  return !op->instance_flags &&
+         loom_scalar_type_is_i1(loom_scalar_single_result_type(rewriter, op));
+}
+
+static iree_status_t loom_scalar_canonicalize_i1_arithmetic(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_combining_kind_t kind) {
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  loom_builder_set_before(&rewriter->builder, op);
+  loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_combining_build(
+      &rewriter->builder, kind, /*fastmath_flags=*/0, operands[0], operands[1],
+      loom_type_scalar(LOOM_SCALAR_TYPE_I1), op->location, &replacement));
+  IREE_RETURN_IF_ERROR(loom_rewriter_copy_value_name(
+      rewriter, loom_op_const_results(op)[0], replacement));
+  return loom_scalar_replace_single_result_with_value(op, rewriter,
+                                                      replacement);
+}
+
 iree_status_t loom_scalar_addi_canonicalize(loom_op_t* op,
                                             loom_rewriter_t* rewriter) {
+  if (loom_scalar_is_modular_i1(op, rewriter)) {
+    return loom_scalar_canonicalize_i1_arithmetic(op, rewriter,
+                                                  LOOM_COMBINING_KIND_ADDI);
+  }
   loom_value_id_t lhs = loom_scalar_addi_lhs(op);
   loom_value_id_t rhs = loom_scalar_addi_rhs(op);
   if (loom_scalar_value_facts_are_exact_i64(rewriter, lhs, 0)) {
@@ -777,6 +804,11 @@ iree_status_t loom_scalar_subi_build_value(loom_op_t* op,
 
 iree_status_t loom_scalar_subi_canonicalize(loom_op_t* op,
                                             loom_rewriter_t* rewriter) {
+  // Every one-bit integer is its own additive inverse modulo two.
+  if (loom_scalar_is_modular_i1(op, rewriter)) {
+    return loom_scalar_canonicalize_i1_arithmetic(op, rewriter,
+                                                  LOOM_COMBINING_KIND_ADDI);
+  }
   loom_value_id_t value = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_subi_build_value(op, rewriter, &value));
   return value != LOOM_VALUE_ID_INVALID
@@ -889,6 +921,10 @@ static iree_status_t loom_scalar_scale_canonicalize(loom_op_t* op,
 
 iree_status_t loom_scalar_muli_canonicalize(loom_op_t* op,
                                             loom_rewriter_t* rewriter) {
+  if (loom_scalar_is_modular_i1(op, rewriter)) {
+    return loom_scalar_canonicalize_i1_arithmetic(op, rewriter,
+                                                  LOOM_COMBINING_KIND_MULI);
+  }
   return loom_scalar_scale_canonicalize(op, rewriter);
 }
 
@@ -1166,6 +1202,11 @@ static iree_status_t loom_scalar_signed_minmax_canonicalize(
   if (lhs == rhs) {
     return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
   }
+  if (loom_scalar_type_is_i1(loom_scalar_single_result_type(rewriter, op))) {
+    return loom_scalar_canonicalize_i1_arithmetic(
+        op, rewriter,
+        is_minimum ? LOOM_COMBINING_KIND_MINSI : LOOM_COMBINING_KIND_MAXSI);
+  }
 
   int64_t minimum = 0;
   int64_t maximum = 0;
@@ -1217,6 +1258,11 @@ static iree_status_t loom_scalar_unsigned_minmax_canonicalize(
   }
 
   const loom_type_t type = loom_scalar_single_result_type(rewriter, op);
+  if (loom_scalar_type_is_i1(type)) {
+    return loom_scalar_canonicalize_i1_arithmetic(
+        op, rewriter,
+        is_minimum ? LOOM_COMBINING_KIND_MINUI : LOOM_COMBINING_KIND_MAXUI);
+  }
 
   int64_t lhs_value = 0;
   if (loom_scalar_query_exact_i64(rewriter, lhs, &lhs_value)) {

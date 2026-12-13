@@ -59,6 +59,7 @@ loom_corpus_test(
             "numeric/conversion/narrow_widening.loom",
             "numeric/float/activations.loom",
             "numeric/float/clamp.loom",
+            "numeric/float/decomposition.loom",
             "numeric/float/exponent.loom",
             "numeric/float/exponential.loom",
             "numeric/float/fused_arithmetic.loom",

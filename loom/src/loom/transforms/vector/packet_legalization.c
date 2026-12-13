@@ -490,6 +490,8 @@ static iree_status_t loom_vector_packet_legalize_dynamic_snapshot_selection(
       (void**)&result_packets));
 
   const loom_value_id_t source = loom_vector_slice_source(slice_op);
+  const loom_type_t source_type =
+      loom_module_value_type(context->module, source);
   for (uint32_t chunk_index = 0; chunk_index < result_shape->chunk_count;
        ++chunk_index) {
     const uint32_t packet_offset = chunk_index * result_shape->chunk_lane_count;
@@ -497,7 +499,9 @@ static iree_status_t loom_vector_packet_legalize_dynamic_snapshot_selection(
         iree_min(result_shape->lane_count - packet_offset,
                  result_shape->chunk_lane_count);
     const bool selects_scalar =
-        consumer_branch_count == 0 && packet_lane_count == 1u;
+        consumer_branch_count == 0 &&
+        loom_vector_packet_is_scalar_lane(packetization->policy, source_type,
+                                          packet_lane_count);
     loom_value_id_t selected_values[LOOM_VECTOR_PACKET_DYNAMIC_WINDOW_OP_LIMIT];
     for (uint32_t candidate_index = 0;
          candidate_index < domain.lane_offset_count; ++candidate_index) {
@@ -1176,12 +1180,13 @@ static iree_status_t loom_vector_packet_store_lane_count_is_supported(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy,
     const loom_vector_memory_footprint_t* footprint, uint32_t store_lane_count,
-    uint32_t lane_count, bool allow_scalar_transfers, bool* out_supported) {
+    uint32_t lane_count, bool allow_narrow_transfers, bool* out_supported) {
   *out_supported = false;
   if (lane_count == 0 || lane_count > store_lane_count) {
     return iree_ok_status();
   }
-  if (lane_count == 1) {
+  if (loom_vector_packet_is_scalar_lane(policy, footprint->vector_type,
+                                        lane_count)) {
     *out_supported = true;
     return iree_ok_status();
   }
@@ -1195,10 +1200,9 @@ static iree_status_t loom_vector_packet_store_lane_count_is_supported(
   const bool scalar_memory_for_compute = iree_any_bit_set(
       policy->flags,
       LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
-  if (allow_scalar_transfers && scalar_memory_for_compute) {
-    // Scalar-memory targets consume native computation through narrower
-    // stores. A missing vector memory instruction must not force those
-    // producers to be replayed at scalar width.
+  if (allow_narrow_transfers) {
+    // Store legalization can split a computed packet without replaying its
+    // producer at the memory instruction width.
     *out_supported = true;
     return iree_ok_status();
   }
@@ -1259,6 +1263,14 @@ iree_status_t loom_vector_packet_store_supports_partition(
           context, &footprint, &scalar_origin_shape)) {
     return iree_ok_status();
   }
+  if (loom_vector_packet_keeps_singleton(policy, footprint.vector_type)) {
+    IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
+        context, op, policy, &footprint, store_lane_count, 1u,
+        /*allow_narrow_transfers=*/false, out_supported));
+    if (*out_supported) {
+      return iree_ok_status();
+    }
+  }
   const uint32_t tail = store_lane_count % lane_count;
   // An uneven component may own the store only when its full packets and
   // tail are all vector transfers. Otherwise the store planner can choose a
@@ -1266,13 +1278,18 @@ iree_status_t loom_vector_packet_store_supports_partition(
   if (tail == 1) {
     return iree_ok_status();
   }
+  const bool allow_narrow_transfers =
+      tail == 0 &&
+      iree_any_bit_set(
+          policy->flags,
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
   IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
       context, op, policy, &footprint, store_lane_count, lane_count,
-      /*allow_scalar_transfers=*/tail == 0, out_supported));
+      allow_narrow_transfers, out_supported));
   if (*out_supported && tail != 0) {
     return loom_vector_packet_store_lane_count_is_supported(
         context, op, policy, &footprint, store_lane_count, tail,
-        /*allow_scalar_transfers=*/false, out_supported);
+        /*allow_narrow_transfers=*/false, out_supported);
   }
   return iree_ok_status();
 }
@@ -1286,7 +1303,8 @@ static iree_status_t loom_vector_packet_legalize_partition_store(
     const loom_target_vector_packet_policy_t* policy,
     const loom_vector_memory_footprint_t* footprint,
     loom_vector_memory_cache_policy_t cache_policy,
-    loom_value_fact_vector_partition_t partition, bool* out_rewritten) {
+    loom_value_fact_vector_partition_t partition, bool allow_narrow_transfers,
+    bool* out_rewritten) {
   *out_rewritten = false;
   uint32_t store_lane_count = 0;
   if (partition.count == 0 ||
@@ -1350,11 +1368,7 @@ static iree_status_t loom_vector_packet_legalize_partition_store(
       bool component_supported = false;
       IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
           context, op, policy, footprint, store_lane_count,
-          component_lane_count,
-          iree_any_bit_set(
-              partition.flags,
-              LOOM_VALUE_FACT_VECTOR_PARTITION_FLAG_COMPUTED_PACKETS),
-          &component_supported));
+          component_lane_count, allow_narrow_transfers, &component_supported));
       if (!component_supported) {
         return iree_ok_status();
       }
@@ -1503,7 +1517,7 @@ iree_status_t loom_vector_packet_legalize_store(
     // actual vector transfer. Keep scalar-only copies with the normal fallback.
     return loom_vector_packet_legalize_partition_store(
         context, op, policy, &store_footprint, store_cache_policy,
-        source_partition, out_rewritten);
+        source_partition, /*allow_narrow_transfers=*/false, out_rewritten);
   }
   loom_vector_packet_shape_t shape = {0};
   bool requires_packet_shape = loom_vector_packet_shape_from_type(
@@ -1520,9 +1534,12 @@ iree_status_t loom_vector_packet_legalize_store(
       requires_packet_shape = false;
     }
   }
+  const bool allow_narrow_transfers =
+      partition_has_computed_packets &&
+      (scalar_memory_for_compute ||
+       loom_vector_packet_keeps_singleton(policy, store_footprint.vector_type));
   if (has_vector_packet_components &&
-      (!requires_packet_shape ||
-       (scalar_memory_for_compute && partition_has_computed_packets))) {
+      (!requires_packet_shape || allow_narrow_transfers)) {
     const loom_value_t* source_value =
         loom_module_value(context->module, store_footprint.value);
     loom_op_t* source_op = loom_value_is_block_arg(source_value)
@@ -1530,7 +1547,7 @@ iree_status_t loom_vector_packet_legalize_store(
                                : loom_value_def_op(source_value);
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_partition_store(
         context, op, policy, &store_footprint, store_cache_policy,
-        source_partition, out_rewritten));
+        source_partition, allow_narrow_transfers, out_rewritten));
     if (*out_rewritten) {
       if (source_op != NULL) {
         bool erased = false;
@@ -1599,7 +1616,7 @@ iree_status_t loom_vector_packet_legalize_store(
             context->module, store_footprint.value, op)) {
       IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_partition_store(
           context, op, policy, &store_footprint, store_cache_policy,
-          source_partition, out_rewritten));
+          source_partition, allow_narrow_transfers, out_rewritten));
       if (*out_rewritten) {
         return iree_ok_status();
       }
@@ -1655,7 +1672,7 @@ iree_status_t loom_vector_packet_legalize_store(
           context->module, source_partition)) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_partition_store(
         context, op, policy, &store_footprint, store_cache_policy,
-        source_partition, out_rewritten));
+        source_partition, allow_narrow_transfers, out_rewritten));
     if (*out_rewritten) {
       IREE_RETURN_IF_ERROR(
           loom_vector_packet_erase_dead_sources(&packetization, NULL));

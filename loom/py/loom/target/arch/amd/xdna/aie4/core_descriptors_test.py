@@ -8,6 +8,45 @@ from loom.target import low_descriptors as d
 from loom.target.arch.amd.xdna.aie4.core_descriptors import AIE4_CORE_DESCRIPTOR_SET
 
 
+def test_byte_mask_forwarding_distinguishes_predicates_from_payloads() -> None:
+    descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
+    separation = {
+        (row.producer_event, row.consumer_event): row.minimum_issue_separation_cycles
+        for row in AIE4_CORE_DESCRIPTOR_SET.event_separations
+    }
+    predicate = descriptors["vsel.8.y"].operands[-1].read_event
+    payload = descriptors["vbxor.x"].operands[1].read_event
+    for name in ("veqz.8.y", "vlt.s8.y", "vlt.u8.y", "vge.s8.y", "vge.u8.y"):
+        comparison = descriptors[name].operands[0].write_event
+        assert separation[comparison, predicate] == 1
+        # A later comparison cannot issue ahead of an older select.
+        assert separation[predicate, comparison] == 0
+        assert separation[comparison, payload] == 2
+    assert separation[descriptors["vbxor.x"].operands[0].write_event, predicate] == 2
+
+
+def test_extrema_reserve_the_entire_comparison_destination() -> None:
+    descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
+    classes = {cls.name: cls for cls in AIE4_CORE_DESCRIPTOR_SET.reg_classes}
+    # The destination depends on the physical lane count. A short logical
+    # vector still writes the mask for the whole instruction.
+    for bank, bits in (("x", 512), ("y", 1024)):
+        for width in (8, 16, 32):
+            registers = {
+                16: ("r16",),
+                32: ("r16",),
+                64: ("r16", "r17"),
+                128: ("x0",),
+            }[bits // width]
+            for name in ("vmin.s", "vmin.u", "vmax.s", "vmax.u"):
+                op = descriptors[f"{name}{width}.{bank}"]
+                mask = op.operands[1]
+                assert mask.role is d.OperandRole.RESULT
+                assert mask.unit_count == len(registers)
+                storage = classes[mask.reg_alts[0].reg_class]
+                assert storage.physical_registers == registers
+
+
 def test_cursor_updates_preserve_memory_direction_and_tie_the_pointer() -> None:
     descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
     for width in (8, 16, 32):

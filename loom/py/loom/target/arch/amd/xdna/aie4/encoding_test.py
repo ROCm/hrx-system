@@ -124,6 +124,34 @@ def test_vector_logic_move_slot(
 
 
 @pytest.mark.parametrize(
+    ("form", "dst", "lhs", "rhs", "expected"),
+    [
+        ("VADD_8_vec_add", "x2", "x12", "x15", "7c 8a f0 2c"),
+        ("VSUB_16_vec_add_y", "y0", "y6", "y7", "7c 6a da 1b"),
+        ("VMAX_LT_32_vec_sub_min_max_vaddSign1", "x6", "x11", "x0", "7c 56 06 6b"),
+        ("VMAX_LT_16_vec_sub_min_max_y_vaddSign0", "y4", "y3", "y7", "7c ca 90 8f"),
+        ("VMIN_GE_8_vec_sub_min_max_vaddSign0", "x13", "x14", "x11", "7c 96 b9 de"),
+        ("VMIN_GE_8_vec_sub_min_max_y_vaddSign1", "y7", "y6", "y4", "7c ca 4e fa"),
+    ],
+)
+def test_integer_arithmetic_move_slot(
+    form: str, dst: str, lhs: str, rhs: str, expected: str
+) -> None:
+    # LLVM-AIE BinaryOutput/{vadd,vsub,vmax,vmin}.mir. Min/max also
+    # write R16, R17:R16, or X0 without encoding a fourth register.
+    fields = {"i" if dst.startswith("y") else "d": dst, "s1": lhs, "s2": rhs}
+    assert _packet("I32_MV", _op(form, **fields)) == bytes.fromhex(expected)
+
+
+def test_integer_accumulator_slot() -> None:
+    # LLVM-AIE BinaryOutput/{vadd,vsub}.mir, with a lane mode in R10.
+    add = _op("VADD_vadd_int_Y_Y", dst="y6", src0="y0", src1="y3", c="r10")
+    sub = _op("VSUB_vsub_int_Y_Y", dst="y0", src0="y4", src1="y5", c="r10")
+    assert _packet("I32_VEC1", add) == bytes.fromhex("5c 1a 05 58")
+    assert _packet("I32_VEC1", sub) == bytes.fromhex("5c 6a 05 42")
+
+
+@pytest.mark.parametrize(
     ("transfer", "expected"),
     [
         (

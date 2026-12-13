@@ -142,6 +142,73 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @move_halfwo
 
 aie4.target<core> @core
 
+// Each aligned word carries four byte lanes. The overlapping store
+// must observe the complete snapshot before overwriting either word.
+func.def target(@core) @shift_byte_header(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %aligned[%origin] : buffer -> view<12xi8>
+  %header = vector.load %bytes[0] : view<12xi8> -> vector<8xi8>
+  vector.store %header, %bytes[4] : vector<8xi8>, view<12xi8>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shift_byte_header(%aligned: reg<aie4.p>) asm {
+  %6 = copy %aligned : reg<aie4.p> -> reg<aie4.p>
+  %7, %8 = load.r.32.post %6, 4
+  %9 = vbroadcast.32.x %7
+  %10, %11 = load.r.32.post %8, 4
+  %12 = vpush.hi.32 %10, %9
+  %13 = mov.r 56
+  %header = vshift.x %12, %12, %13
+  %15 = mov.r.long 4
+  %16 = mov.r.p %aligned
+  %17 = add.p %16, %15
+  %18 = vextract.32 %header, 0
+  %19 = store.r.32.post %18, %17, 4
+  %20 = vextract.32 %header, 1
+  %21 = store.r.32.post %20, %19, 4
+  return
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The first load advances its pointer. The store still needs the original
+// base to compute the address of the second element.
+func.def target(@core) @duplicate_head(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %data = buffer.view %storage[%origin] : buffer -> view<2xi64>
+  %head = vector.load %data[0] : view<2xi64> -> vector<1xi64>
+  vector.store %head, %data[1] : vector<1xi64>, view<2xi64>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @duplicate_head(%storage: reg<aie4.p>) asm {
+  %5 = copy %storage : reg<aie4.p> -> reg<aie4.p>
+  %6, %7 = load.r.32.post %5, 4
+  %8 = vbroadcast.32.x %6
+  %9, %10 = load.r.32.post %7, 4
+  %11 = vpush.hi.32 %9, %8
+  %12 = mov.r 56
+  %head = vshift.x %11, %11, %12
+  %14 = mov.r.long 8
+  %15 = mov.r.p %storage
+  %16 = add.p %15, %14
+  %17 = vextract.32 %head, 0
+  %18 = store.r.32.post %17, %16, 4
+  %19 = vextract.32 %head, 1
+  %20 = store.r.32.post %19, %18, 4
+  return
+}
+
+// ====
+
+aie4.target<core> @core
+
 // A 64-bit field at a two-byte boundary can walk in halfwords.
 func.def target(@core) @copy_packed_field(%source: buffer, %destination: buffer) {
   %field_offset = index.constant 2 : offset
@@ -179,3 +246,68 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @copy_packed
   %35 = store.r.16.post %34, %33, 2
   return
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The first store overwrites the last source lane. Capture the aligned
+// pair and both words of the tail before writing either packet.
+func.def target(@core) @move_triple(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 16} : buffer
+  %origin = index.constant 0 : offset
+  %data = buffer.view %aligned[%origin] : buffer -> view<5xf64>
+  %triple = vector.load %data[0] : view<5xf64> -> vector<3xf64>
+  vector.store %triple, %data[2] : vector<3xf64>, view<5xf64>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @move_triple(%aligned: reg<aie4.p>) asm {
+  %8 = load.x.128 %aligned, 0
+  %9 = mov.r.long 16
+  %10 = mov.r.p %aligned
+  %11 = add.p %10, %9
+  %12, %13 = load.r.32.post %11, 4
+  %14 = vbroadcast.32.x %12
+  %15, %16 = load.r.32.post %13, 4
+  %17 = vpush.hi.32 %15, %14
+  %18 = mov.r 56
+  %19 = vshift.x %17, %17, %18
+  store.x.128 %8, %aligned, 16
+  %20 = mov.r.long 32
+  %22 = add.p %10, %20
+  %23 = vextract.32 %19, 0
+  %24 = store.r.32.post %23, %22, 4
+  %25 = vextract.32 %19, 1
+  %26 = store.r.32.post %25, %24, 4
+  return
+}
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize
+
+// The right input is word-pair aligned and the output admits a 128-bit store.
+// Neither transfer width should narrow the full accumulator or its remainder.
+func.def @add_uneven_packets(%left: buffer, %right: buffer, %output: buffer) {
+  %left_base = buffer.assume.alignment %left {minimum_alignment = 128} : buffer
+  %right_base = buffer.assume.alignment %right {minimum_alignment = 8} : buffer
+  %out_base = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %a, %b, %out = buffer.assume.noalias %left_base, %right_base, %out_base : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %lhs = buffer.view %a[%origin] : buffer -> view<31xi64>
+  %rhs = buffer.view %b[%origin] : buffer -> view<31xi64>
+  %result = buffer.view %out[%origin] : buffer -> view<31xi64>
+  %x = vector.load %lhs[0] : view<31xi64> -> vector<31xi64>
+  %y = vector.load %rhs[0] : view<31xi64> -> vector<31xi64>
+  %sum = vector.addi %x, %y : vector<31xi64>
+  vector.store %sum, %result[0] : vector<31xi64>, view<31xi64>
+  func.return
+}
+
+// ----
+CHECK: * = vector.addi *, * : vector<16xi64>
+CHECK: * = vector.addi *, * : vector<15xi64>

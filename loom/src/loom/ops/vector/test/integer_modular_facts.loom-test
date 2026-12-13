@@ -158,3 +158,45 @@ func.def @range_boundaries(%high0: i32, %promised0: i8) -> (i64, i64, i64, i64) 
   %mathematical_hi = scalar.constant 143 : i64
   func.return %wrapped_lo, %wrapped_hi, %mathematical_lo, %mathematical_hi : i64, i64, i64, i64
 }
+
+// ====
+
+// True orders below false for signed extrema. Addition and subtraction
+// wrap modulo two, and multiplication selects the intersection.
+func.def @one_bit_arithmetic(%left: vector<48xi1>, %right: vector<48xi1>) -> (vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>) {
+  %sum = vector.addi %left, %right : vector<48xi1>
+  %difference = vector.subi %left, %right : vector<48xi1>
+  %product = vector.muli %left, %right : vector<48xi1>
+  %signed_min = vector.minsi %left, %right : vector<48xi1>
+  %signed_max = vector.maxsi %left, %right : vector<48xi1>
+  %unsigned_min = vector.minui %left, %right : vector<48xi1>
+  %unsigned_max = vector.maxui %left, %right : vector<48xi1>
+  func.return %sum, %difference, %product, %signed_min, %signed_max, %unsigned_min, %unsigned_max : vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>
+}
+
+// An overflow requirement constrains execution of the original operation.
+func.def @required_no_wrap(%left: vector<48xi1>, %right: vector<48xi1>) -> (vector<48xi1>, vector<48xi1>, vector<48xi1>) {
+  %sum = vector.addi<nuw> %left, %right : vector<48xi1>
+  %difference = vector.subi<nuw> %left, %right : vector<48xi1>
+  %product = vector.muli<nsw> %left, %right : vector<48xi1>
+  func.return %sum, %difference, %product : vector<48xi1>, vector<48xi1>, vector<48xi1>
+}
+
+// ----
+func.def @one_bit_arithmetic(%left: vector<48xi1>, %right: vector<48xi1>) -> (vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>) {
+  %sum = vector.xori %left, %right : vector<48xi1>
+  %difference = vector.xori %left, %right : vector<48xi1>
+  %product = vector.andi %left, %right : vector<48xi1>
+  %signed_min = vector.ori %left, %right : vector<48xi1>
+  %signed_max = vector.andi %left, %right : vector<48xi1>
+  %unsigned_min = vector.andi %left, %right : vector<48xi1>
+  %unsigned_max = vector.ori %left, %right : vector<48xi1>
+  func.return %sum, %difference, %product, %signed_min, %signed_max, %unsigned_min, %unsigned_max : vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>, vector<48xi1>
+}
+
+func.def @required_no_wrap(%left: vector<48xi1>, %right: vector<48xi1>) -> (vector<48xi1>, vector<48xi1>, vector<48xi1>) {
+  %sum = vector.addi<nuw> %left, %right : vector<48xi1>
+  %difference = vector.subi<nuw> %left, %right : vector<48xi1>
+  %product = vector.muli<nsw> %left, %right : vector<48xi1>
+  func.return %sum, %difference, %product : vector<48xi1>, vector<48xi1>, vector<48xi1>
+}

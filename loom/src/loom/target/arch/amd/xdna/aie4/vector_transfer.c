@@ -48,13 +48,8 @@ static bool loom_aie4_has_cursor_shape(const loom_module_t* module,
       bits < 8) {
     return false;
   }
-  if (projected_lanes) {
-    // Retain a residual as one vector access when it is too small for a
-    // native transfer but would need more scalar displacements than exist.
-    return projected_lanes > LOOM_AIE4_DISPLACEMENT_REGISTER_COUNT &&
-           (uint64_t)projected_lanes * bits < LOOM_AIE4_MIN_TRANSFER_BYTES * 8;
-  }
-  const int64_t lanes = loom_type_dim_static_size_at(type, 0);
+  const int64_t lanes =
+      projected_lanes ? projected_lanes : loom_type_dim_static_size_at(type, 0);
   if (lanes <= 0 || lanes > 2 * LOOM_AIE4_X_BYTES * 8 / bits) {
     return false;
   }
@@ -196,7 +191,13 @@ static iree_status_t loom_aie4_emit_transfer_origin(
   const loom_value_id_t root = loom_low_lower_lookup_value(
       context, loom_low_source_memory_access_address_value_id(access));
   if (!access->dynamic_term_count && !access->static_byte_offset) {
-    *out_cursor = root;
+    // Postincrement ties the first write to its input. Give it a distinct
+    // identity so allocation can reuse the base only after its last read.
+    loom_op_t* copy = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_copy_build(
+        loom_low_lower_context_builder(context), root, /*detached=*/false,
+        pointer_type, op->location, &copy));
+    *out_cursor = loom_low_copy_result(copy);
     return iree_ok_status();
   }
   const loom_low_lower_rule_set_t* rules =
@@ -221,12 +222,13 @@ iree_status_t loom_aie4_emit_vector_transfer(loom_low_lower_context_t* context,
   const loom_low_source_memory_access_plan_t* access = plan.target_data;
   const uint32_t byte_count =
       access->element_byte_count * access->vector_lane_count;
-  // Packed records may explicitly reduce alignment below the element width.
-  const uint32_t word_bytes = iree_min(iree_min(access->element_byte_count, 4u),
-                                       access->minimum_alignment);
+  // Choose the largest scalar transfer that divides both the alignment and
+  // the extent. It can join several narrow lanes or split a packed field.
+  const uint32_t word_shift = iree_math_count_trailing_zeros_u32(
+      access->minimum_alignment | byte_count | 4u);
+  const uint32_t word_bytes = 1u << word_shift;
   const bool load = loom_vector_load_isa(op);
-  const loom_aie4_transfer_ops_t* words =
-      &kWordOps[iree_math_count_trailing_zeros_u32(word_bytes)];
+  const loom_aie4_transfer_ops_t* words = &kWordOps[word_shift];
   loom_builder_t* builder = loom_low_lower_context_builder(context);
   const loom_low_descriptor_set_t* set =
       loom_low_lower_context_descriptor_set(context);

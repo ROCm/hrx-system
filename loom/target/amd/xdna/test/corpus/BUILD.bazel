@@ -36,6 +36,7 @@ loom_corpus_test(
     profile_sources = {
         _PORTABLE_PROFILE.name: [
             "numeric/float/classification.loom",
+            "numeric/float/decomposition.loom",
             "numeric/float/remainder_f16.loom",
             "numeric/float/remainder_fp8.loom",
             "numeric/vector/integer_selection.loom",

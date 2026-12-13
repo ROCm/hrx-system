@@ -415,32 +415,49 @@ iree_status_t loom_vector_packet_load_candidate_bits(
       !loom_vector_packet_static_lane_count(vector_type, &source_lane_count)) {
     return iree_ok_status();
   }
+  // A legal one-lane projection covers the full authored extent. Memory
+  // alignment can then split an access without narrowing the computation.
+  bool has_singleton_transfer = false;
+  if (loom_vector_packet_keeps_singleton(policy, vector_type)) {
+    loom_target_contract_query_result_t result =
+        loom_target_contract_query_result_empty();
+    IREE_RETURN_IF_ERROR(loom_vector_packet_component_query(
+        context, op, source_lane_count, 1, &result));
+    has_singleton_transfer = result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL;
+  }
   for (uint8_t i = 0; i < policy->native_lane_count_count; ++i) {
     const uint32_t packet_lane_count = policy->native_lane_counts[i];
     if (packet_lane_count == 0 || packet_lane_count >= source_lane_count) {
       continue;
-    }
-    uint32_t selected_lane_count = 0;
-    IREE_RETURN_IF_ERROR(loom_vector_packet_memory_chunk_lane_count_select(
-        context, op, policy, vector_type, packet_lane_count,
-        &selected_lane_count));
-    if (selected_lane_count != packet_lane_count) {
-      continue;
-    }
-    const uint32_t tail_lane_count = source_lane_count % packet_lane_count;
-    if (tail_lane_count != 0) {
-      IREE_RETURN_IF_ERROR(loom_vector_packet_memory_chunk_lane_count_select(
-          context, op, policy, vector_type, tail_lane_count,
-          &selected_lane_count));
-      if (selected_lane_count != tail_lane_count) {
-        continue;
-      }
     }
     const loom_vector_packet_shape_t shape = {
         .lane_count = source_lane_count,
         .chunk_lane_count = packet_lane_count,
         .chunk_count = (source_lane_count - 1u) / packet_lane_count + 1u,
     };
+    if (has_singleton_transfer) {
+      if (!loom_vector_packet_shape_has_source_carriers(context, vector_type,
+                                                        &shape)) {
+        continue;
+      }
+    } else {
+      uint32_t selected_lane_count = 0;
+      IREE_RETURN_IF_ERROR(loom_vector_packet_memory_chunk_lane_count_select(
+          context, op, policy, vector_type, packet_lane_count,
+          &selected_lane_count));
+      if (selected_lane_count != packet_lane_count) {
+        continue;
+      }
+      const uint32_t tail_lane_count = source_lane_count % packet_lane_count;
+      if (tail_lane_count != 0) {
+        IREE_RETURN_IF_ERROR(loom_vector_packet_memory_chunk_lane_count_select(
+            context, op, policy, vector_type, tail_lane_count,
+            &selected_lane_count));
+        if (selected_lane_count != tail_lane_count) {
+          continue;
+        }
+      }
+    }
     if (!loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
                                                            &shape)) {
       continue;
@@ -1431,7 +1448,9 @@ static iree_status_t loom_vector_packet_select_memory_load_shape(
   }
   // Scalar packet materialization uses view.load and wraps the result in a
   // one-lane vector. It does not require a native vector.load contract.
-  if (inout_shape->chunk_lane_count == 1u) {
+  if (loom_vector_packet_is_scalar_lane(packetization->policy,
+                                        footprint.vector_type,
+                                        inout_shape->chunk_lane_count)) {
     *out_selected = true;
     return iree_ok_status();
   }

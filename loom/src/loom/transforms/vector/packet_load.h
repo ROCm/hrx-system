@@ -58,14 +58,14 @@ iree_status_t loom_vector_packet_load_plan_select(
     uint32_t maximum_lane_count, bool require_native_memory,
     loom_vector_packet_load_plan_t** out_plan);
 
-// Retains the exact widths admitted within an already-selected shape. A NULL
-// policy keeps its regular geometric widths. An exact expansion that exceeds
-// the static packet bound returns a NULL plan without changing IR.
+// Retains regular geometric widths or selects exact memory widths within
+// |shape|. Both forms use the target's representation for single lanes.
+// Exact expansions beyond the static packet bound return a NULL plan.
 iree_status_t loom_vector_packet_load_plan_allocate(
     loom_target_legalization_context_t* context, loom_op_t* source_op,
     const loom_target_vector_packet_policy_t* policy,
     const loom_vector_memory_footprint_t* footprint,
-    const loom_vector_packet_shape_t* shape,
+    const loom_vector_packet_shape_t* shape, bool exact_components,
     loom_vector_memory_cache_policy_t cache_policy,
     loom_vector_packet_load_plan_t** out_plan);
 
