@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
+from loom.target.arch.amd.xdna.aie.word_pairs import select_words
 from loom.target.contracts import (
     AttrProject,
     DescriptorEmitForm,
@@ -137,6 +138,37 @@ class PairLaneInsert:
     select: Descriptor
 
 
+@dataclass(frozen=True, slots=True)
+class WordMaskInsert:
+    # Replicates one or two scalar words into every lane of the pair.
+    broadcast: Descriptor
+    # Converts a doubleword lane index to the first word index.
+    add: Descriptor
+    # Moves the lane's write mask to the selected word position.
+    shift: Descriptor
+    # Routes a 32-bit payload word for each set bit of the mask.
+    select: Descriptor
+
+    def emit(self, move: Descriptor) -> Iterator[EmitDescriptorOp]:
+        words = self.broadcast.operands[1].unit_count
+        index = _INDEX
+        if words == 2:
+            index = ValueRef.temporary("word_index")
+            yield register_op(self.add, index, _INDEX, _INDEX)
+        bits, mask, value = map(ValueRef.temporary, ("lane_bits", "mask", "broadcast"))
+        yield constant(move, bits, (1 << words) - 1)
+        yield register_op(self.shift, mask, bits, index)
+        yield register_op(self.broadcast, value, ValueRef.operand("value"))
+        yield register_op(
+            self.select,
+            _RESULT,
+            ValueRef.operand("dest"),
+            value,
+            mask,
+            copy_operands=("sel",),
+        )
+
+
 def view_inserts(
     scalar_type: TypePattern,
     vector_type: TypePattern,
@@ -145,7 +177,7 @@ def view_inserts(
     indexed: Descriptor,
     move: Descriptor,
     *,
-    pair: PairLaneInsert | None = None,
+    pair: PairLaneInsert | WordMaskInsert | None = None,
     low_view: bool = False,
 ) -> Iterator[DescriptorRule]:
     """Update a lane in one X or a pair, preserving the untouched lanes."""
@@ -234,6 +266,9 @@ def view_inserts(
             (*setup, insert(written, halves[0], _INDEX, value), *reassemble(0)),
         )
         return
+    if isinstance(pair, WordMaskInsert):
+        yield rule(pair.select, 1, dynamic, dynamic, tuple(pair.emit(move)))
+        return
     position, high, index_ops = _pair_index(lanes, move, pair.bitwise_and)
     emit = [*setup, *index_ops]
     # Only the selected half receives the scalar. The other receives its own
@@ -305,30 +340,7 @@ def pair_extracts(
             register_op(register, hi, halves[1], position),
         )
     )
-    words = register.operands[0].unit_count
-    selected = []
-    for i in range(words):
-        left, right, result = lo, hi, _RESULT
-        if words > 1:
-            left, right = ValueRef.temporary(f"lo_{i}"), ValueRef.temporary(f"hi_{i}")
-            emit.extend(
-                (
-                    EmitRegisterSlice(lo, left, unit_offset=i, unit_count=1),
-                    EmitRegisterSlice(hi, right, unit_offset=i, unit_count=1),
-                )
-            )
-            result = ValueRef.temporary(f"selected_{i}")
-            selected.append(result)
-        emit.append(
-            register_op(
-                select,
-                result,
-                right,
-                left,
-                high,
-                copy_operands=(select.operands[-1].field_name,),
-            )
-        )
-    if selected:
-        emit.append(EmitRegisterConcat(sources=selected, result=_RESULT))
+    emit.extend(
+        select_words(select, register.operands[0].unit_count, _RESULT, hi, lo, high)
+    )
     yield _dynamic(register, types, emit)

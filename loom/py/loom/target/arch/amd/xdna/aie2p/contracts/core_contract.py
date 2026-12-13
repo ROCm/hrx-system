@@ -19,7 +19,6 @@ from loom.dialect.scalar import ALL_SCALAR_OPS
 from loom.dialect.scalar import arithmetic as scalar_arithmetic
 from loom.dialect.scalar import bitwise as scalar_bitwise
 from loom.dialect.scalar import comparison as scalar_comparison
-from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.scf import ALL_SCF_OPS
 from loom.dialect.vector import ALL_VECTOR_OPS
 from loom.dialect.vector import defs as vector
@@ -830,11 +829,6 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
         *(
             core_rules._whole_vector_select_rule(result_type)
             for result_type in core_rules._WHOLE_VECTOR_SELECT_TYPES
-        ),
-        core_rules._conversion_alias_rule(
-            scalar_conversion.scalar_bitcast,
-            Scalar(("i64", "f64")),
-            Scalar(("i64", "f64")),
         ),
         *core_rules._vector_bitcast_alias_rules(),
         arithmetic.binary(scalar_bitwise.scalar_shli, core_rules._I32, shift_left),

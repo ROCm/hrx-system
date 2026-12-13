@@ -20,7 +20,7 @@ from loom.dialect.vector import ALL_VECTOR_OPS
 from loom.dialect.vector import defs as vector
 from loom.dialect.view import ALL_VIEW_OPS
 from loom.dialect.view import defs as view
-from loom.target.arch.amd.xdna.aie import arithmetic
+from loom.target.arch.amd.xdna.aie import arithmetic, word_pairs
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.floating_dot import dot_terms
 from loom.target.arch.amd.xdna.aie.memory import (
@@ -394,10 +394,9 @@ _WORD_ELEMENTS = tuple(
 
 def _transfers(operation: SourceMemoryOperation, address: _Address):
     for size, elements in _PAYLOADS:
-        if size <= 4:
-            yield from _transfer_rules(
-                operation, elements, size, 1, scalar=True, address=address
-            )
+        yield from _transfer_rules(
+            operation, elements, size, 1, scalar=True, address=address
+        )
         for width in AIE4_VECTOR_TRANSFER_BYTES:
             yield from _transfer_rules(
                 operation,
@@ -545,6 +544,14 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             comparison.scalar_cmpi,
             (Scalar("i32"),),
             lambda mode: _descriptor(f"cmp.{mode}"),
+        ),
+        *word_pairs.rules(
+            move=_descriptor("mov.r.long"),
+            bit_and=_descriptor("and.r"),
+            bit_or=_descriptor("or.r"),
+            bit_xor=_descriptor("xor.r"),
+            compare=lambda mode: _descriptor(f"cmp.{mode}"),
+            select=_descriptor("sel.nez"),
         ),
         *_floating_arithmetic(),
         *logic_rules(_descriptor),

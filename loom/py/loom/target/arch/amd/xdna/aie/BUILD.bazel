@@ -105,6 +105,7 @@ iree_py_library(
     deps = [
         ":arithmetic",
         ":package_init",
+        ":word_pairs",
         "//loom/py/loom/dialect/vector",
         "//loom/py/loom/target:low_descriptors",
         "//loom/py/loom/target/contracts",

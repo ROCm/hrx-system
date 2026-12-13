@@ -188,10 +188,12 @@ def _locks() -> Iterator[Operation]:
                 )
 
 
+# eL names an even/odd pair in the same R file used by narrower lanes.
 _SCALAR_TRANSFERS = (
-    (8, "LDA_u8", "ST_s8"),
-    (16, "LDA_u16", "ST_s16"),
-    (32, "LDA_dms_lda_scalar_ld", "ST_dms_sts_scalar_st"),
+    (8, "r", "LDA_u8", "ST_s8"),
+    (16, "r", "LDA_u16", "ST_s16"),
+    (32, "r", "LDA_dms_lda_scalar_ld", "ST_dms_sts_scalar_st"),
+    (64, "l", "LDA_dml_lda_scalar_L_ld", "ST_dml_sts_scalar_st"),
 )
 
 
@@ -248,21 +250,21 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
             Operation(
                 f"load.r.{bits}{suffix}",
                 f"{load}_{form}",
-                (Register("dst", "r"),),
+                (Register("dst", bank),),
                 address,
                 access_bits=bits,
             )
-            for bits, load, _ in _SCALAR_TRANSFERS
+            for bits, bank, load, _ in _SCALAR_TRANSFERS
         ),
         *(
             Operation(
                 f"store.r.{bits}{suffix}",
                 f"{store}_{form}",
                 (),
-                (Register("src", "r"), *address),
+                (Register("src", bank), *address),
                 access_bits=bits,
             )
-            for bits, _, store in _SCALAR_TRANSFERS
+            for bits, bank, _, store in _SCALAR_TRANSFERS
         ),
         *vectors,
         Operation(
@@ -288,11 +290,11 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
 def _cursor_transfers() -> Iterator[Operation]:
     pointer = Register("ptr", "p")
     advanced = Register("ptr_out", "p")
-    for bits, load, store in _SCALAR_TRANSFERS:
+    for bits, bank, load, store in _SCALAR_TRANSFERS:
         yield Operation(
             f"load.r.{bits}.post",
             f"{load}_pstm_nrm_imm",
-            (Register("dst", "r"), advanced),
+            (Register("dst", bank), advanced),
             (pointer,),
             access_bits=bits,
         )
@@ -300,7 +302,7 @@ def _cursor_transfers() -> Iterator[Operation]:
             f"store.r.{bits}.post",
             f"{store}_pstm_nrm_imm",
             (advanced,),
-            (Register("src", "r"), pointer),
+            (Register("src", bank), pointer),
             access_bits=bits,
         )
 
@@ -509,9 +511,9 @@ _OPERATIONS = (
             f"vpush.hi.{bits}",
             f"VPUSH_hi_{bits}",
             (Register("d", "x"),),
-            (Register("s2", "r"), Register("s1", "x")),
+            (Register("s2", bank), Register("s1", "x")),
         )
-        for bits, _, _ in _SCALAR_TRANSFERS
+        for bits, bank, _, _ in _SCALAR_TRANSFERS
     ),
     Operation(
         "vmov.y.low",
@@ -542,10 +544,10 @@ _OPERATIONS = (
             f"vbroadcast.{width}.{bank}",
             f"VBCST_{width}_vec_broadcast_{bank}",
             (Register("dst", bank),),
-            (Register("src", "r"),),
+            (Register("src", scalar_bank),),
             scalar_transfer=True,
         )
-        for width in (8, 16, 32)
+        for width, scalar_bank, _, _ in _SCALAR_TRANSFERS
         for bank in ("x", "y")
     ),
     *(
@@ -553,9 +555,9 @@ _OPERATIONS = (
             f"vinsert.{width}{suffix}",
             f"VINSERT_{width}_{form}",
             (Register("dst", "x"),),
-            (Register("s1", "x"), *index, Register("src", "r")),
+            (Register("s1", "x"), *index, Register("src", scalar_bank)),
         )
-        for width in (8, 16, 32)
+        for width, scalar_bank, _, _ in _SCALAR_TRANSFERS
         for suffix, form, index in (
             (".zero", "mIdxImm0", ()),
             (".r", "mR29_insert", (Register("r29", "rinsert"),)),
@@ -565,10 +567,10 @@ _OPERATIONS = (
         Operation(
             f"vextract.{width}{suffix}",
             f"VEXTRACT_{width}_vec_extract_{kind}_vaddSign0",
-            (Register("dst", "r"),),
+            (Register("dst", scalar_bank),),
             (Register("s1", "x"), *index),
         )
-        for width in (8, 16, 32)
+        for width, scalar_bank, _, _ in _SCALAR_TRANSFERS
         for suffix, kind, index in (
             ("", "imm", ()),
             (".r", "r", (Register("idx", "r"),)),

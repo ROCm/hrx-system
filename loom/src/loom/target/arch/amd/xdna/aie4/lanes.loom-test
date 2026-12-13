@@ -404,3 +404,42 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @reinterpret
   %paired = vmov.y.low %words
   return %narrow, %paired
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Exchange the runtime-selected doubleword and return its original bits.
+func.def target(@core) @exchange_lane(%input: vector<16xf64>, %lane: index, %payload: f64) -> (vector<16xf64>, f64) {
+  %previous = vector.extract %input[%lane] : vector<16xf64> -> f64
+  %updated = vector.insert %payload into %input[%lane] : f64, vector<16xf64>
+  func.return %updated, %previous : vector<16xf64>, f64
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @exchange_lane(%input: reg<aie4.x x2>, %lane: reg<aie4.r>, %payload: reg<aie4.r x2>) -> (reg<aie4.x x2>, reg<aie4.r x2>) asm {
+  %12 = slice %input[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %13 = slice %input[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %14 = mov.r 7
+  %15 = mov.r 8
+  %16 = and.r %lane, %14
+  %17 = and.r %lane, %15
+  %18 = vextract.64.r %12, %16
+  %19 = vextract.64.r %13, %16
+  %20 = slice %19[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %21 = slice %19[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %22 = slice %18[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %23 = slice %18[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %24 = copy %17 : reg<aie4.r> -> reg<aie4.rsel>
+  %25 = sel.nez %20, %22, %24
+  %26 = copy %17 : reg<aie4.r> -> reg<aie4.rsel>
+  %27 = sel.nez %21, %23, %26
+  %previous = concat(%25, %27) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  %29 = add.r %lane, %lane
+  %30 = mov.r 3
+  %31 = lshl.r %30, %29
+  %32 = vbroadcast.64.y %payload
+  %33 = copy %31 : reg<aie4.r> -> reg<aie4.rcmp>
+  %updated = vsel.32.y %input, %32, %33
+  return %updated, %previous
+}

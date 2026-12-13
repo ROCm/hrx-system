@@ -290,3 +290,22 @@ def test_overlapping_destinations_and_negative_spill_offset() -> None:
     assert _packet("I32_ST", _op("VST_128_spill", src="wh3", imm=-16)) == bytes.fromhex(
         "bc649fff"
     )
+
+
+def test_even_odd_scalar_pairs_in_memory_and_vector_slots() -> None:
+    # LLVM-AIE BinaryOutput/{lda,st,vbcst,vinsert,vextract,vpush}.mir.
+    # The scalar field encodes an L ordinal (L15 names R31:R30).
+    load = _op("LDA_dml_lda_scalar_L_ld_idx_imm", dst="l8", ptr="p2", imm=-64)
+    store = _op("ST_dml_sts_scalar_st_pstm_nrm_imm", src="l13", ptr="p0", imm=8)
+    assert _packet("I32_LDA", load) == bytes.fromhex("3c be 40 a1")
+    assert _packet("I32_ST", store) == bytes.fromhex("bc 68 6c c4")
+    for op, expected in (
+        (_op("VBCST_64_vec_broadcast_y", dst="y5", src="l4"), "7c ea c4 a8"),
+        (_op("VINSERT_64_mR29_insert", dst="x1", s1="x13", src="l4"), "7c 78 a3 1d"),
+        (
+            _op("VEXTRACT_64_vec_extract_r_vaddSign0", dst="l8", s1="x11", idx="r23"),
+            "7c c8 eb 85",
+        ),
+        (_op("VPUSH_hi_64", d="x13", s1="x7", s2="l15"), "7c 4a f6 d7"),
+    ):
+        assert _packet("I32_MV", op) == bytes.fromhex(expected)

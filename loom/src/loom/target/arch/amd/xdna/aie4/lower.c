@@ -150,16 +150,11 @@ static bool loom_aie4_vector_supported(
   return loom_aie4_vector_class(type, &units) != UINT16_MAX;
 }
 
-// Every scalar payload that fits in R is also legal on a CFG edge.
-static bool loom_aie4_word_supported(void* user_data,
-                                     const loom_module_t* module,
-                                     loom_type_t type) {
-  return loom_type_is_scalar(type) &&
-         loom_scalar_type_set_contains(
-             LOOM_SCALAR_TYPE_SET_ADDRESS | LOOM_SCALAR_TYPE_SET_I1 |
-                 LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32 |
-                 LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
-             loom_type_element_type(type));
+// Every scalar has a carrier on a CFG edge, independent of its operations.
+static bool loom_aie4_scalar_supported(void* user_data,
+                                       const loom_module_t* module,
+                                       loom_type_t type) {
+  return loom_type_is_scalar(type);
 }
 
 static iree_status_t loom_aie4_map_type(void* user_data,
@@ -171,8 +166,12 @@ static iree_status_t loom_aie4_map_type(void* user_data,
   uint16_t reg_class;
   if (loom_type_is_buffer(type)) {
     reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_P;
-  } else if (loom_aie4_word_supported(
-                 user_data, loom_low_lower_context_module(context), type)) {
+  } else if (loom_type_is_scalar(type)) {
+    const loom_scalar_type_t element = loom_type_element_type(type);
+    // L is an aligned pair of R registers. Both address types stay in R.
+    units = element == LOOM_SCALAR_TYPE_I64 || element == LOOM_SCALAR_TYPE_F64
+                ? 2
+                : 1;
     reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_R;
   } else {
     reg_class = loom_aie4_vector_class(type, &units);
@@ -181,7 +180,9 @@ static iree_status_t loom_aie4_map_type(void* user_data,
     return loom_low_lower_emit_source_type_unsupported(context, source_op,
                                                        IREE_SV("source"), type);
   }
-  return loom_low_lower_make_register_type(context, reg_class, units, out_type);
+  *out_type =
+      loom_low_register_type(AIE4_CORE_DESCRIPTOR_SET_ID, reg_class, units);
+  return iree_ok_status();
 }
 
 static const loom_aie_interleave_rules_t kInterleave = {
@@ -493,7 +494,7 @@ static const loom_low_lower_policy_t kCore = {
     .function_storage = {kStorage, IREE_ARRAYSIZE(kStorage)},
     .name = IREE_SVL("amd-xdna-aie4-core-low-lower"),
     .error_catalog = &loom_xdna_error_catalog,
-    .source_type_supported = {.fn = loom_aie4_word_supported},
+    .source_type_supported = {.fn = loom_aie4_scalar_supported},
     .source_vector_carrier_supported = {.fn = loom_aie4_vector_supported},
     .map_type = {.fn = loom_aie4_map_type},
     .contract = LOOM_AIE4_CORE_CONTRACT,

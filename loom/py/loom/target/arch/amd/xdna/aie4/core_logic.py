@@ -59,7 +59,10 @@ def _compares(descriptor, width):
             "uge",
         ):
             emits = []
-            if predicate in ("eq", "ne"):
+            if width == 64:
+                emits.extend(_doubleword_compare(descriptor, bank, predicate))
+                compare = emits[-1].descriptor
+            elif predicate in ("eq", "ne"):
                 # XOR differs from zero exactly where the lane bit patterns differ.
                 delta = ValueRef.temporary("difference")
                 emits.append(
@@ -99,6 +102,61 @@ def _compares(descriptor, width):
                 ),
                 emit=tuple(emits),
             )
+
+
+def _mask_words(descriptor):
+    for name, bits in (("zero", 0), ("ones", -1)):
+        reg = ValueRef.temporary(name)
+        yield constant(descriptor("mov.r"), reg, bits)
+        yield register_op(
+            descriptor("vbroadcast.32.x"), ValueRef.temporary(name + "_x"), reg
+        )
+
+
+def _doubleword_compare(descriptor, bank, predicate):
+    zeros, ones = map(ValueRef.temporary, ("zero_x", "ones_x"))
+    yield from _mask_words(descriptor)
+    if predicate in ("eq", "ne"):
+        # Two halfwords of zero mean that both words of an i64 lane match.
+        delta, equal, different = map(
+            ValueRef.temporary, ("delta", "equal", "different")
+        )
+        yield register_op(descriptor(f"vbxor.{bank}"), delta, _LHS, _RHS)
+        yield register_op(descriptor(f"veqz.32.{bank}"), equal, delta)
+        yield register_op(descriptor("vsel.16.x"), different, ones, zeros, equal)
+        if predicate == "eq":
+            yield register_op(descriptor("veqz.32.x"), _RESULT, different)
+        else:
+            yield register_op(descriptor("vlt.u32.x"), _RESULT, zeros, different)
+        return
+
+    lhs, rhs = _LHS, _RHS
+    if predicate[0] == "s":
+        # Bias only the high word so unsigned compares order signed lanes.
+        sign, bias, signs, lhs, rhs = map(
+            ValueRef.temporary, ("sign", "bias", "signs", "biased_lhs", "biased_rhs")
+        )
+        yield constant(descriptor("mov.r.long"), sign, -(1 << 31))
+        yield EmitRegisterConcat(
+            sources=(ValueRef.temporary("zero"), sign), result=bias, unit_count=2
+        )
+        yield register_op(descriptor(f"vbroadcast.64.{bank}"), signs, bias)
+        yield register_op(descriptor(f"vbxor.{bank}"), lhs, _LHS, signs)
+        yield register_op(descriptor(f"vbxor.{bank}"), rhs, _RHS, signs)
+
+    # Compress a strict win on each word into 16 bits. Comparing the two
+    # scores as unsigned 32-bit lanes lets the high word decide, using the
+    # low word only on ties. This produces one normal mask bit per lane.
+    left, right = map(ValueRef.temporary, ("left", "right"))
+    for score, a, b in ((left, lhs, rhs), (right, rhs, lhs)):
+        win = ValueRef.temporary(score.field + "_win")
+        yield register_op(descriptor(f"vlt.u32.{bank}"), win, b, a)
+        yield register_op(descriptor("vsel.16.x"), score, zeros, ones, win)
+    relation = predicate[1:]
+    if relation in ("gt", "le"):
+        left, right = right, left
+    op = "lt" if relation in ("lt", "gt") else "ge"
+    yield register_op(descriptor(f"v{op}.u32.x"), _RESULT, left, right)
 
 
 def _word_pair(op):
@@ -270,21 +328,38 @@ def logic_rules(descriptor):
         (8, ("i8", "f8E4M3", "f8E5M2")),
         (16, ("i16", "f16", "bf16")),
         (32, ("i32",)),
+        (64, ("i64", "f64")),
     ):
         yield from _arithmetic(descriptor, width)
         yield from _compares(descriptor, width)
         yield from _selects(descriptor, width, elements)
-    yield from _arithmetic(descriptor, 64)
     # F32 arithmetic keeps its live payload in a Y pair even for short vectors.
     yield from _selects(descriptor, 32, ("f32",), wide=True)
 
 
 def _selects(descriptor, width, elements, *, wide=False):
     for bank, first, last, extend in _shapes(width, wide=wide):
-        select = descriptor(f"vsel.{width}.{bank}")
+        select = descriptor(f"vsel.{min(width, 32)}.{bank}")
         emits = []
         mask = _CONDITION
-        if extend:
+        if width == 64:
+            # A selected zero word contains two zero halfwords. Comparing
+            # both duplicates one logical mask bit across both payload words.
+            marks, mask = map(ValueRef.temporary, ("marks", "word_mask"))
+            emits.extend(
+                (
+                    *_mask_words(descriptor),
+                    register_op(
+                        descriptor("vsel.32.x"),
+                        marks,
+                        ValueRef.temporary("ones_x"),
+                        ValueRef.temporary("zero_x"),
+                        _CONDITION,
+                    ),
+                    register_op(descriptor("veqz.16.x"), mask, marks),
+                )
+            )
+        elif extend:
             # Inactive high lanes never escape the result's logical shape.
             mask = ValueRef.temporary("native_mask")
             emits.append(

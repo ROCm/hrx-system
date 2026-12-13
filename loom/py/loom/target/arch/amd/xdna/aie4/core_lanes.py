@@ -11,9 +11,11 @@ from itertools import product
 from loom.dialect.scalar import conversion as scalar
 from loom.dialect.vector import defs as vector
 from loom.scalar_type import ScalarTypeKind
+from loom.target.arch.amd.xdna.aie import word_pairs
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.lanes import (
     PairLaneInsert,
+    WordMaskInsert,
     extract_immediate,
     pair_extracts,
     view_extracts,
@@ -91,24 +93,27 @@ def _broadcasts(descriptor, width, elements, pair, first, last, *, accumulator=F
         types = tuple(t for t in elements if t.startswith("i") == integer)
         if not types:
             continue
-        if integer:
-            guard = Guard.value_exact_i64("result")
-            literal = ValueProject.exact_i64_i32_word("result", word_index=0)
+        guard = (
+            Guard.value_exact_i64("result")
+            if integer
+            else Guard.value_exact_float("result")
+        )
+        move = descriptor("mov.r.long")
+        if width == 64:
+            setup = word_pairs.literal(move, types[0], bits)
         else:
-            guard = Guard.value_exact_float("result")
-            literal = (
-                ValueProject.float_as_f32_i32("result")
-                if width == 32
-                else ValueProject.float_bits("result")
-            )
+            if integer:
+                literal = ValueProject.exact_i64_i32_word("result", word_index=0)
+            elif width == 32:
+                literal = ValueProject.float_as_f32_i32("result")
+            else:
+                literal = ValueProject.float_bits("result")
+            setup = (constant(move, bits, literal),)
         yield DescriptorRule(
             source_op=vector.vector_splati if integer else vector.vector_splatf,
             descriptor=broadcast,
             guards=(shape(types), guard),
-            emit=(
-                constant(descriptor("mov.r.long"), bits, literal),
-                *emit(bits),
-            ),
+            emit=(*setup, *emit(bits)),
         )
 
 
@@ -794,9 +799,6 @@ def lane_rules(descriptor, payloads):
             bitwise_and=descriptor("and.r"),
         )
         yield from packets.concats(elements, size, 2 * lanes)
-        if width > 32:
-            # Scalar payloads occupy one R register.
-            continue
         views = (
             ((True, 1, 2 * lanes),)
             if paired_stream
@@ -806,8 +808,17 @@ def lane_rules(descriptor, payloads):
             yield from _broadcasts(descriptor, width, elements, pair, first, last)
         immediate = descriptor(f"vextract.{width}")
         register = descriptor(f"vextract.{width}.r")
-        pair_insert = PairLaneInsert(
-            register, descriptor("and.r"), descriptor("sel.nez")
+        # One scalar mask addresses all 32 words of Y. Finer updates
+        # use the indexed insert in each X and preserve its other lanes.
+        pair_insert = (
+            WordMaskInsert(
+                descriptor(f"vbroadcast.{width}.y"),
+                descriptor("add.r"),
+                descriptor("lshl.r"),
+                descriptor("vsel.32.y"),
+            )
+            if width >= 32
+            else PairLaneInsert(register, descriptor("and.r"), descriptor("sel.nez"))
         )
         for pair, first, last in (
             (paired_stream, 1, lanes),

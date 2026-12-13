@@ -67,3 +67,40 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @full_bytes(
   %bytes = vsel.8.y %y, %x, %16
   return %bytes
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Signed order depends on the high word. Preserve the compact mask even
+// when selecting the floating payload needs a separate bit for each word.
+func.def target(@core) @replace_payloads(%a: vector<16xi64>, %b: vector<16xi64>, %previous: vector<16xf64>) -> (vector<16xf64>, vector<16xi1>) {
+  %mask = vector.cmpi sle, %a, %b : vector<16xi64> -> vector<16xi1>
+  %bits = vector.bitcast %a : vector<16xi64> to vector<16xf64>
+  %next = vector.select %mask, %bits, %previous : vector<16xf64>
+  func.return %next, %mask : vector<16xf64>, vector<16xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_payloads(%bits: reg<aie4.x x2>, %b: reg<aie4.x x2>, %previous: reg<aie4.x x2>) -> (reg<aie4.x x2>, reg<aie4.rcmp>) asm {
+  %13 = mov.r 0
+  %14 = vbroadcast.32.x %13
+  %15 = mov.r -1
+  %16 = vbroadcast.32.x %15
+  %17 = mov.r.long -2147483648
+  %18 = concat(%13, %17) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  %19 = vbroadcast.64.y %18
+  %20 = vbxor.y %bits, %19
+  %21 = vbxor.y %b, %19
+  %22 = vlt.u32.y %21, %20
+  %23 = vsel.16.x %14, %16, %22
+  %24 = vlt.u32.y %20, %21
+  %25 = vsel.16.x %14, %16, %24
+  %mask = vge.u32.x %25, %23
+  %31 = vsel.32.x %16, %14, %mask
+  %32 = veqz.16.x %31
+  %next = vsel.32.y %previous, %bits, %32
+  return %next, %mask
+}

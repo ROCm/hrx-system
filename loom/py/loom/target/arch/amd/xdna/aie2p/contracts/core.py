@@ -272,22 +272,6 @@ def _integer_minmax_rule(
     )
 
 
-def _conversion_alias_rule(
-    source_op: Op,
-    input_type: TypePattern,
-    result_type: TypePattern,
-) -> ValueAliasRule:
-    return ValueAliasRule(
-        source_op=source_op,
-        source=ValueRef.operand("input"),
-        result=ValueRef.result("result"),
-        guards=(
-            Guard.value_type("input", input_type),
-            Guard.value_type("result", result_type),
-        ),
-    )
-
-
 def _vector_binary_rule(
     source_op: Op,
     type_pattern: TypePattern,
