@@ -86,7 +86,7 @@ iree_status_t iree_task_topology_push_group(
 // This is implemented by platform-specific logic and may be a no-op if the
 // platform doesn't support querying the required cache information.
 iree_status_t iree_task_topology_fixup_constructive_sharing_masks(
-    iree_task_topology_t* topology);
+    iree_allocator_t host_allocator, iree_task_topology_t* topology);
 
 // Queries representative cache sizes for the running system.
 // Used when creating groups without specific processor assignments.
@@ -96,10 +96,11 @@ iree_status_t iree_task_topology_fixup_constructive_sharing_masks(
 // This is implemented by platform-specific logic. On platforms without cache
 // query support all fields will be zero.
 void iree_task_topology_query_default_caches(
-    iree_task_topology_caches_t* out_caches);
+    iree_allocator_t host_allocator, iree_task_topology_caches_t* out_caches);
 
 void iree_task_topology_initialize_from_group_count(
-    iree_host_size_t group_count, iree_task_topology_t* out_topology) {
+    iree_host_size_t group_count, iree_allocator_t host_allocator,
+    iree_task_topology_t* out_topology) {
   // Clamp to the maximum we support.
   group_count = iree_min(group_count, IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT);
 
@@ -109,7 +110,7 @@ void iree_task_topology_initialize_from_group_count(
   // Query cache sizes from the running system. Falls back to conservative
   // estimates when platform queries are unavailable.
   iree_task_topology_caches_t caches = {0};
-  iree_task_topology_query_default_caches(&caches);
+  iree_task_topology_query_default_caches(host_allocator, &caches);
   if (!caches.l1_data) {
     caches.l1_data = 32 * 1024;
   }
@@ -132,7 +133,7 @@ void iree_task_topology_initialize_from_group_count(
 iree_status_t iree_task_topology_initialize_from_thread_affinities(
     iree_host_size_t group_count,
     const iree_thread_affinity_t* group_affinities,
-    iree_task_topology_t* out_topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   // Today we have a fixed limit on the number of groups within a particular
   // topology.
   if (group_count > IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT) {
@@ -156,29 +157,28 @@ iree_status_t iree_task_topology_initialize_from_thread_affinities(
 
   // Try to use platform support to set the constructive sharing masks.
   // No-op if the platform support is not available.
-  iree_status_t status =
-      iree_task_topology_fixup_constructive_sharing_masks(out_topology);
+  iree_status_t status = iree_task_topology_fixup_constructive_sharing_masks(
+      host_allocator, out_topology);
 
   IREE_TRACE_ZONE_END(z0);
   return status;
 }
 
 iree_status_t iree_task_topology_initialize_from_logical_cpu_set_string(
-    iree_string_view_t cpu_id_set, iree_task_topology_t* out_topology) {
+    iree_string_view_t cpu_id_set, iree_allocator_t host_allocator,
+    iree_task_topology_t* out_topology) {
   if (iree_string_view_is_empty(cpu_id_set)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "at least one CPU ID must be provided");
   }
-  iree_host_size_t count = 1;
-  for (iree_host_size_t i = 0; i < cpu_id_set.size; ++i) {
-    if (cpu_id_set.data[i] == ',') {
-      ++count;
-    }
-  }
-  uint32_t* cpu_ids = (uint32_t*)iree_alloca(count * sizeof(uint32_t));
-  memset(cpu_ids, 0, count * sizeof(uint32_t));
+  uint32_t cpu_ids[IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT];
   iree_host_size_t cpu_count = 0;
   while (!iree_string_view_is_empty(cpu_id_set)) {
+    if (cpu_count == IREE_ARRAYSIZE(cpu_ids)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "CPU list exceeds topology capacity of %d",
+                              IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT);
+    }
     iree_string_view_t cpu_id_string = iree_string_view_empty();
     iree_string_view_split(cpu_id_set, ',', &cpu_id_string, &cpu_id_set);
     if (!iree_string_view_atoi_uint32(iree_string_view_trim(cpu_id_string),
@@ -188,6 +188,6 @@ iree_status_t iree_task_topology_initialize_from_logical_cpu_set_string(
                               (int)cpu_id_string.size, cpu_id_string.data);
     }
   }
-  return iree_task_topology_initialize_from_logical_cpu_set(cpu_count, cpu_ids,
-                                                            out_topology);
+  return iree_task_topology_initialize_from_logical_cpu_set(
+      cpu_count, cpu_ids, host_allocator, out_topology);
 }

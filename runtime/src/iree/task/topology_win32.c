@@ -9,39 +9,71 @@
 
 #if defined(IREE_PLATFORM_WINDOWS)
 
+// Windows returns variable-sized records for the entire machine, even when
+// selecting only one worker. Each query owns its snapshot until selection ends.
+typedef struct iree_task_win32_relationships_t {
+  // First record in the allocation owned by the query's host allocator.
+  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* begin;
+  // One past the last byte returned by Windows.
+  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* end;
+} iree_task_win32_relationships_t;
+
+static inline const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*
+iree_task_win32_next_relationship(
+    const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* relationship) {
+  const uint8_t* next = (const uint8_t*)relationship + relationship->Size;
+  return (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)next;
+}
+
+static iree_status_t iree_task_win32_query_relationships(
+    LOGICAL_PROCESSOR_RELATIONSHIP type, iree_allocator_t host_allocator,
+    iree_task_win32_relationships_t* out_relationships) {
+  memset(out_relationships, 0, sizeof(*out_relationships));
+  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* buffer = NULL;
+  DWORD size = 0;
+  iree_status_t status = iree_ok_status();
+  while (iree_status_is_ok(status) &&
+         !GetLogicalProcessorInformationEx(type, buffer, &size)) {
+    const DWORD error = GetLastError();
+    iree_allocator_free(host_allocator, buffer);
+    buffer = NULL;
+    if (error == ERROR_INSUFFICIENT_BUFFER) {
+      // Also handles a processor arriving between sizing and reading.
+      status = iree_allocator_malloc_uninitialized(host_allocator, size,
+                                                   (void**)&buffer);
+    } else {
+      status = iree_make_status(iree_status_code_from_win32_error(error),
+                                "GetLogicalProcessorInformationEx failed (%u)",
+                                (unsigned)error);
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    out_relationships->begin = buffer;
+    out_relationships->end =
+        (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uint8_t*)buffer + size);
+  }
+  return status;
+}
+
 //===----------------------------------------------------------------------===//
 // NUMA queries
 //===----------------------------------------------------------------------===//
 
 void iree_task_topology_query_default_caches(
-    iree_task_topology_caches_t* out_caches) {
+    iree_allocator_t host_allocator, iree_task_topology_caches_t* out_caches) {
   memset(out_caches, 0, sizeof(*out_caches));
   // Query all cache relationships and extract sizes for the first data/unified
   // cache at each level. Since this is used for unpinned groups any
   // representative sample of the hardware is sufficient.
-  DWORD cache_relationships_size = 0;
-  if (!GetLogicalProcessorInformationEx(RelationCache, NULL,
-                                        &cache_relationships_size) &&
-      GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+  iree_task_win32_relationships_t relationships;
+  iree_status_t status = iree_task_win32_query_relationships(
+      RelationCache, host_allocator, &relationships);
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
     return;
   }
-  if (cache_relationships_size > 64 * 1024) {
-    return;
-  }
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* cache_relationships =
-      (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)iree_alloca(
-          cache_relationships_size);
-  if (!GetLogicalProcessorInformationEx(RelationCache, cache_relationships,
-                                        &cache_relationships_size)) {
-    return;
-  }
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* end =
-      (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)
-                                                     cache_relationships +
-                                                 cache_relationships_size);
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = cache_relationships;
-       p < end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
+  for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = relationships.begin;
+       p < relationships.end; p = iree_task_win32_next_relationship(p)) {
     if (p->Relationship != RelationCache) {
       continue;
     }
@@ -72,6 +104,7 @@ void iree_task_topology_query_default_caches(
       break;
     }
   }
+  iree_allocator_free(host_allocator, relationships.begin);
 }
 
 iree_host_size_t iree_task_topology_query_node_count(void) {
@@ -135,30 +168,6 @@ static inline int iree_task_count_trailing_zeros_kaffinity(
 #else
   return iree_math_count_trailing_zeros_u32(affinity_mask);
 #endif  // _WIN64
-}
-
-static inline int iree_task_count_kaffinity_bits(KAFFINITY affinity_mask) {
-#if defined(_WIN64)
-  return iree_math_count_ones_u64(affinity_mask);
-#else
-  return iree_math_count_ones_u32(affinity_mask);
-#endif  // _WIN64
-}
-
-// Sets |out_affinity| to be pinned to |processor|.
-static void iree_task_topology_set_affinity_from_processor(
-    const PROCESSOR_RELATIONSHIP* processor,
-    iree_thread_affinity_t* out_affinity) {
-  memset(out_affinity, 0, sizeof(*out_affinity));
-
-  out_affinity->group = processor->GroupMask[0].Group;
-
-  out_affinity->id_assigned = 1;
-  out_affinity->id =
-      iree_task_count_trailing_zeros_kaffinity(processor->GroupMask[0].Mask);
-
-  // Special bit to indicate that (if required) we want the entire core.
-  out_affinity->smt = (processor->Flags & LTP_PC_SMT) == LTP_PC_SMT;
 }
 
 // Uses |group_mask| to assign |cache| information to select topology groups.
@@ -230,12 +239,10 @@ static void iree_task_topology_assign_constructive_sharing(
 // which other topology groups share L3 caches (if any).
 static void
 iree_task_topology_fixup_constructive_sharing_masks_from_relationships(
-    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* relationships,
-    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* relationships_end,
+    iree_task_win32_relationships_t relationships,
     iree_task_topology_t* topology) {
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = relationships;
-       p < relationships_end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
+  for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = relationships.begin;
+       p < relationships.end; p = iree_task_win32_next_relationship(p)) {
     if (p->Relationship == RelationCache) {
       if (p->Cache.GroupCount == 0) {
         iree_task_topology_assign_cache_info(topology, p->Cache.GroupMask,
@@ -263,50 +270,62 @@ iree_task_topology_fixup_constructive_sharing_masks_from_relationships(
 }
 
 iree_status_t iree_task_topology_fixup_constructive_sharing_masks(
-    iree_task_topology_t* topology) {
-  // Query the total size required for just cache information and allocate
-  // storage for it on the stack - it's generally just a few KB.
-  DWORD cache_relationships_size = 0;
-  if (!GetLogicalProcessorInformationEx(RelationCache, NULL,
-                                        &cache_relationships_size) &&
-      GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
-    return iree_make_status(
-        iree_status_code_from_win32_error(GetLastError()),
-        "failed to query logical processor information size (%08X)",
-        (unsigned)GetLastError());
-  }
-  if (cache_relationships_size > 64 * 1024) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "logical processor information size overflow (got "
-                            "%u which is large for a stack alloc)",
-                            (unsigned)cache_relationships_size);
-  }
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* cache_relationships =
-      (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)iree_alloca(
-          cache_relationships_size);
-
-  // Query again to populate the storage with cache relationship information.
-  if (!GetLogicalProcessorInformationEx(RelationCache, cache_relationships,
-                                        &cache_relationships_size)) {
-    return iree_make_status(
-        iree_status_code_from_win32_error(GetLastError()),
-        "failed to query logical processor information (%08X)",
-        (unsigned)GetLastError());
-  }
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* cache_relationships_end =
-      (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)
-                                                     cache_relationships +
-                                                 cache_relationships_size);
-
-  // Perform the assignment.
+    iree_allocator_t host_allocator, iree_task_topology_t* topology) {
+  iree_task_win32_relationships_t relationships;
+  IREE_RETURN_IF_ERROR(iree_task_win32_query_relationships(
+      RelationCache, host_allocator, &relationships));
   iree_task_topology_fixup_constructive_sharing_masks_from_relationships(
-      cache_relationships, cache_relationships_end, topology);
+      relationships, topology);
+  iree_allocator_free(host_allocator, relationships.begin);
+  return iree_ok_status();
+}
+
+static iree_status_t iree_task_win32_select_logical_processors(
+    iree_task_win32_relationships_t relationships, iree_host_size_t cpu_count,
+    const uint32_t* cpu_ids, iree_task_topology_t* out_topology) {
+  // Windows numbers a logical CPU by group * 64 + bit. Core records are
+  // variable-sized and their enumeration order does not define a CPU ID.
+  const GROUP_RELATIONSHIP* groups = NULL;
+  for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = relationships.begin;
+       p < relationships.end; p = iree_task_win32_next_relationship(p)) {
+    if (p->Relationship == RelationGroup) {
+      groups = &p->Group;
+      break;
+    }
+  }
+  if (!groups) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "Windows reported no processor groups");
+  }
+  for (iree_host_size_t i = 0; i < cpu_count; ++i) {
+    const uint32_t cpu_id = cpu_ids[i];
+    const uint32_t group_number = cpu_id / 64;
+    const uint32_t bit = cpu_id % 64;
+    if (group_number >= groups->ActiveGroupCount ||
+        bit >= sizeof(KAFFINITY) * 8 ||
+        !(groups->GroupInfo[group_number].ActiveProcessorMask &
+          ((KAFFINITY)1 << bit))) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "cpu_ids[%" PRIhsz "] %u is not active", i,
+                              cpu_id);
+    }
+    iree_task_topology_group_t* group = &out_topology->groups[i];
+    iree_task_topology_group_initialize((uint8_t)i, group);
+    group->processor_index = cpu_id;
+    group->ideal_thread_affinity.group = group_number;
+    group->ideal_thread_affinity.id_assigned = 1;
+    group->ideal_thread_affinity.id = bit;
+    group->constructive_sharing_mask = iree_task_affinity_set_empty();
+  }
+  out_topology->group_count = cpu_count;
+  iree_task_topology_fixup_constructive_sharing_masks_from_relationships(
+      relationships, out_topology);
   return iree_ok_status();
 }
 
 iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
     iree_host_size_t cpu_count, const uint32_t* cpu_ids,
-    iree_task_topology_t* out_topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   // Today we have a fixed limit on the number of groups within a particular
   // topology.
   if (cpu_count > IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT) {
@@ -321,121 +340,16 @@ iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
 
   iree_task_topology_initialize(out_topology);
 
-  // Query the total size required for all information and allocate storage for
-  // it on the stack - it's generally just a few KB.
-  DWORD all_relationships_size = 0;
-  if (!GetLogicalProcessorInformationEx(RelationAll, NULL,
-                                        &all_relationships_size) &&
-      GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(
-        iree_status_code_from_win32_error(GetLastError()),
-        "failed to query logical processor information size (%08X)",
-        (unsigned)GetLastError());
+  iree_task_win32_relationships_t relationships;
+  iree_status_t status = iree_task_win32_query_relationships(
+      RelationAll, host_allocator, &relationships);
+  if (iree_status_is_ok(status)) {
+    status = iree_task_win32_select_logical_processors(relationships, cpu_count,
+                                                       cpu_ids, out_topology);
+    iree_allocator_free(host_allocator, relationships.begin);
   }
-  if (all_relationships_size > 64 * 1024) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "logical processor information size overflow (got "
-                            "%u which is large for a stack alloc)",
-                            (unsigned)all_relationships_size);
-  }
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* all_relationships =
-      (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)iree_alloca(
-          all_relationships_size);
-
-  // Query again to populate the storage with all relationship information.
-  if (!GetLogicalProcessorInformationEx(RelationAll, all_relationships,
-                                        &all_relationships_size)) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(
-        iree_status_code_from_win32_error(GetLastError()),
-        "failed to query logical processor information (%08X)",
-        (unsigned)GetLastError());
-  }
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* all_relationships_end =
-      (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)all_relationships +
-                                                 all_relationships_size);
-
-  // Count up the total number of logical processors (bits in each core group).
-  uint32_t total_processor_count = 0;
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = all_relationships;
-       p < all_relationships_end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
-    if (p->Relationship == RelationProcessorCore) {
-      assert(p->Processor.GroupCount == 1);
-      total_processor_count +=
-          iree_task_count_kaffinity_bits(p->Processor.GroupMask[0].Mask);
-    }
-  }
-
-  // Validate the CPU IDs provided and build a lookup table of processors we
-  // have selected. This could be a bitmap but it's not worth the code today.
-  uint8_t* included_processors =
-      (uint8_t*)iree_alloca(total_processor_count * sizeof(uint8_t));
-  memset(included_processors, 0, total_processor_count * sizeof(uint8_t));
-  for (iree_host_size_t i = 0; i < cpu_count; ++i) {
-    if (cpu_ids[i] >= total_processor_count) {
-      IREE_TRACE_ZONE_END(z0);
-      return iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "cpu_ids[%" PRIhsz
-          "] %u out of bounds, only %u logical processors available",
-          i, cpu_ids[i], total_processor_count);
-    }
-    included_processors[cpu_ids[i]] = 1;
-  }
-
-  // Build an on-stack table for random access into all logical processors.
-  // This isn't strictly required but makes it easier to walk the CPU table.
-  iree_host_size_t global_processor_count = 0;
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = all_relationships;
-       p < all_relationships_end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
-    if (p->Relationship != RelationProcessorCore) {
-      continue;
-    }
-    assert(p->Processor.GroupCount == 1);
-    KAFFINITY mask = p->Processor.GroupMask[0].Mask;
-    int group_offset = 0;
-    while (mask) {
-      int bit_offset = iree_task_count_trailing_zeros_kaffinity(mask);
-      mask = mask >> (bit_offset + 1);
-      iree_host_size_t global_processor_index = global_processor_count++;
-      if (included_processors[global_processor_index]) {
-        // Setup the group for the processor.
-        uint8_t group_index = (uint8_t)out_topology->group_count++;
-        iree_task_topology_group_t* group = &out_topology->groups[group_index];
-        iree_task_topology_group_initialize(group_index, group);
-        group->processor_index = (uint32_t)global_processor_index;
-        group->constructive_sharing_mask =
-            iree_task_affinity_set_empty();  // set below
-
-        // Pin group to the processor.
-        iree_thread_affinity_t* affinity = &group->ideal_thread_affinity;
-        memset(affinity, 0, sizeof(*affinity));
-        affinity->group_any = 0;
-        affinity->group = p->Processor.GroupMask[0].Group;
-        affinity->id_assigned = 1;
-        affinity->id = group_offset + bit_offset;
-        affinity->smt = (p->Processor.Flags & LTP_PC_SMT) == LTP_PC_SMT;
-      }
-      group_offset += bit_offset + 1;
-      if (out_topology->group_count >= cpu_count) {
-        break;
-      }
-    }
-    if (out_topology->group_count >= cpu_count) {
-      break;
-    }
-  }
-
-  // Assign constructive sharing masks to each topology group.
-  iree_task_topology_fixup_constructive_sharing_masks_from_relationships(
-      all_relationships, all_relationships_end, out_topology);
-
   IREE_TRACE_ZONE_END(z0);
-  return iree_ok_status();
+  return status;
 }
 
 static bool iree_task_topology_core_is_selected(
@@ -460,98 +374,56 @@ static bool iree_task_topology_core_is_selected(
   }
 }
 
-iree_status_t iree_task_topology_initialize_from_physical_cores(
+static iree_status_t iree_task_win32_select_physical_cores(
+    iree_task_win32_relationships_t relationships,
     iree_task_topology_node_id_t node_id,
     iree_task_topology_performance_level_t performance_level,
-    iree_task_topology_distribution_t distribution,
     iree_host_size_t max_core_count,
     const iree_thread_affinity_set_t* processor_set,
-    iree_task_topology_t* out_topology) {
-  iree_task_topology_initialize(out_topology);
-  if (processor_set && iree_thread_affinity_set_is_empty(processor_set)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "processor budget contains no CPUs");
-  }
-  // NOTE: win32 implementation doesn't currently support cache-domain-aware
-  // distribution strategies. The distribution parameter is accepted for API
-  // compatibility but ignored.
-  (void)distribution;
-
-  IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)node_id);
-
-  // Query the total size required for all information and allocate storage for
-  // it on the stack - it's generally just a few KB.
-  DWORD all_relationships_size = 0;
-  if (!GetLogicalProcessorInformationEx(RelationAll, NULL,
-                                        &all_relationships_size) &&
-      GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(
-        iree_status_code_from_win32_error(GetLastError()),
-        "failed to query logical processor information size (%08X)",
-        (unsigned)GetLastError());
-  }
-  if (all_relationships_size > 64 * 1024) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "logical processor information size overflow (got "
-                            "%u which is large for a stack alloc)",
-                            (unsigned)all_relationships_size);
-  }
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* all_relationships =
-      (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)iree_alloca(
-          all_relationships_size);
-
-  // Query again to populate the storage with all relationship information.
-  if (!GetLogicalProcessorInformationEx(RelationAll, all_relationships,
-                                        &all_relationships_size)) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(
-        iree_status_code_from_win32_error(GetLastError()),
-        "failed to query logical processor information (%08X)",
-        (unsigned)GetLastError());
-  }
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* all_relationships_end =
-      (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)all_relationships +
-                                                 all_relationships_size);
-
-  // Allocate an on-stack table of Windows group information.
-  // This will let us easily look up information by PROCESSOR_NUMBER::Group and
-  // KAFFINITY.
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   iree_host_size_t max_group_count = 0;
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = all_relationships;
-       p < all_relationships_end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
+  iree_host_size_t total_core_count = 0;
+  bool has_heterogeneous_cores = false;
+  for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = relationships.begin;
+       p < relationships.end; p = iree_task_win32_next_relationship(p)) {
     if (p->Relationship == RelationGroup) {
       max_group_count += p->Group.MaximumGroupCount;
+    } else if (p->Relationship == RelationProcessorCore) {
+      ++total_core_count;
+      if (p->Processor.EfficiencyClass != 0) {
+        has_heterogeneous_cores = true;
+      }
     }
   }
-  typedef struct group_info_t {
-    // CPUs permitted by the NUMA-node filter and application budget.
-    KAFFINITY permitted_mask;
-    // Bitmask indicating which cores in the group are selected for use.
-    KAFFINITY affinity_mask;
-  } group_info_t;
-  group_info_t* group_table =
-      iree_alloca(sizeof(group_info_t) * max_group_count);
-  memset(group_table, 0, sizeof(group_info_t) * max_group_count);
+
+  // Index allowed CPUs by native group and core records by ordinal.
+  iree_host_size_t scratch_size = 0, cores_offset = 0;
+  IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
+      0, &scratch_size, IREE_STRUCT_FIELD(max_group_count, KAFFINITY, NULL),
+      IREE_STRUCT_FIELD(total_core_count, const PROCESSOR_RELATIONSHIP*,
+                        &cores_offset)));
+  KAFFINITY* permitted_masks = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
+      host_allocator, scratch_size, (void**)&permitted_masks));
+  memset(permitted_masks, 0, max_group_count * sizeof(*permitted_masks));
+  const PROCESSOR_RELATIONSHIP** all_cores =
+      (const PROCESSOR_RELATIONSHIP**)((uint8_t*)permitted_masks +
+                                       cores_offset);
 
   // Filter out groups selected by the NUMA node filter and populate the group
   // table with information.
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = all_relationships;
-       p < all_relationships_end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
+  for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = relationships.begin;
+       p < relationships.end; p = iree_task_win32_next_relationship(p)) {
     if (p->Relationship == RelationNumaNode ||
         p->Relationship == RelationNumaNodeEx) {
       if (node_id == IREE_TASK_TOPOLOGY_NODE_ID_ANY ||
           p->NumaNode.NodeNumber == node_id) {
         if (p->NumaNode.GroupCount == 0) {
-          group_table[p->NumaNode.GroupMask.Group].permitted_mask |=
+          permitted_masks[p->NumaNode.GroupMask.Group] |=
               p->NumaNode.GroupMask.Mask;
         } else {
           for (WORD i = 0; i < p->NumaNode.GroupCount; ++i) {
-            group_table[p->NumaNode.GroupMasks[i].Group].permitted_mask |=
+            permitted_masks[p->NumaNode.GroupMasks[i].Group] |=
                 p->NumaNode.GroupMasks[i].Mask;
           }
         }
@@ -568,34 +440,24 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
           budget_mask |= (KAFFINITY)1 << bit;
         }
       }
-      group_table[group].permitted_mask &= budget_mask;
+      permitted_masks[group] &= budget_mask;
     }
   }
 
-  // Calculate the total number of cores and whether they are homogenous.
-  iree_host_size_t total_core_count = 0;
-  bool has_heterogeneous_cores = false;
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = all_relationships;
-       p < all_relationships_end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
-    if (p->Relationship == RelationProcessorCore) {
-      assert(p->Processor.GroupCount == 1);
-      ++total_core_count;
-      if (p->Processor.EfficiencyClass > 0) {
-        has_heterogeneous_cores = true;
-      }
-    }
-  }
-
+  // Rotate past the calling core when it is among the allowed processors.
+  PROCESSOR_NUMBER base_processor;
+  GetCurrentProcessorNumberEx(&base_processor);
+  iree_host_size_t base_core_index = SIZE_MAX;
+  iree_host_size_t global_core_index = 0;
   iree_host_size_t selected_core_count = 0;
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = all_relationships;
-       p < all_relationships_end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
+  for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = relationships.begin;
+       p < relationships.end; p = iree_task_win32_next_relationship(p)) {
     if (p->Relationship == RelationProcessorCore) {
       assert(p->Processor.GroupCount == 1);
-      group_info_t* group_info = &group_table[p->Processor.GroupMask[0].Group];
+      all_cores[global_core_index++] = &p->Processor;
+      const GROUP_AFFINITY affinity = p->Processor.GroupMask[0];
       const KAFFINITY permitted_mask =
-          p->Processor.GroupMask[0].Mask & group_info->permitted_mask;
+          affinity.Mask & permitted_masks[affinity.Group];
       if (!permitted_mask) {
         // This core has no CPUs satisfying the node and budget filters.
         continue;
@@ -605,29 +467,19 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
         // Core filtered based on performance level setting.
         continue;
       }
-      group_info->affinity_mask |= permitted_mask;
+      if (affinity.Group == base_processor.Group &&
+          (permitted_mask & (1ull << base_processor.Number))) {
+        base_core_index = global_core_index - 1;
+      }
       ++selected_core_count;
     }
   }
   if (!selected_core_count) {
-    IREE_TRACE_ZONE_END(z0);
+    iree_allocator_free(host_allocator, permitted_masks);
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "no processors satisfy NUMA node ID %u and the "
                             "processor budget",
                             node_id);
-  }
-
-  // Build an on-stack table for random access into all cores.
-  PROCESSOR_RELATIONSHIP** all_cores =
-      iree_alloca(sizeof(PROCESSOR_RELATIONSHIP*) * total_core_count);
-  iree_host_size_t global_core_index = 0;
-  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = all_relationships;
-       p < all_relationships_end;
-       p = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)((uintptr_t)p + p->Size)) {
-    if (p->Relationship == RelationProcessorCore) {
-      assert(p->Processor.GroupCount == 1);
-      all_cores[global_core_index++] = &p->Processor;
-    }
   }
 
   // Clamp the total number of cores available to the max provided.
@@ -635,27 +487,6 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
   iree_host_size_t used_core_count =
       iree_min(selected_core_count,
                iree_min(max_core_count, IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT));
-
-  // Check if the current (base) processor is part of the filtered groups.
-  // If so we perform rotation to favor cores other than the current one.
-  // Were we to just use any core there's a high likelihood that we'd pick the
-  // current one and compete for resources.
-  PROCESSOR_NUMBER base_processor_number;
-  GetCurrentProcessorNumberEx(&base_processor_number);
-  group_info_t* base_group = &group_table[base_processor_number.Group];
-  iree_host_size_t base_core_index = -1;
-  if (base_group->affinity_mask & (1ull << base_processor_number.Number)) {
-    for (iree_host_size_t core_index = 0; core_index < total_core_count;
-         ++core_index) {
-      if (all_cores[core_index]->GroupMask[0].Group ==
-              base_processor_number.Group &&
-          (all_cores[core_index]->GroupMask[0].Mask &
-           (1ull << base_processor_number.Number))) {
-        base_core_index = core_index;
-        break;
-      }
-    }
-  }
 
   // TODO(benvanik): round up to the next cache aligned chunk of cores instead
   // of wherever the current base_core_index is. Today if there's 0,1,2,3 and
@@ -670,7 +501,7 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
        out_topology->group_count < used_core_count;
        ++core_offset) {
     iree_host_size_t adjusted_core_index = core_offset;
-    if (base_core_index != -1) {
+    if (base_core_index != SIZE_MAX) {
       // Rotate the starting core index by the base core such that we only use
       // the base core if all other available cores are utilized.
       adjusted_core_index =
@@ -678,10 +509,9 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
           total_core_count;
     }
 
-    PROCESSOR_RELATIONSHIP* core = all_cores[adjusted_core_index];
+    const PROCESSOR_RELATIONSHIP* core = all_cores[adjusted_core_index];
     const KAFFINITY permitted_mask =
-        core->GroupMask[0].Mask &
-        group_table[core->GroupMask[0].Group].permitted_mask;
+        core->GroupMask[0].Mask & permitted_masks[core->GroupMask[0].Group];
     if (!permitted_mask ||
         !iree_task_topology_core_is_selected(has_heterogeneous_cores,
                                              performance_level, core)) {
@@ -707,10 +537,42 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
 
   // Assign constructive sharing masks to each topology group.
   iree_task_topology_fixup_constructive_sharing_masks_from_relationships(
-      all_relationships, all_relationships_end, out_topology);
-
-  IREE_TRACE_ZONE_END(z0);
+      relationships, out_topology);
+  iree_allocator_free(host_allocator, permitted_masks);
   return iree_ok_status();
+}
+
+iree_status_t iree_task_topology_initialize_from_physical_cores(
+    iree_task_topology_node_id_t node_id,
+    iree_task_topology_performance_level_t performance_level,
+    iree_task_topology_distribution_t distribution,
+    iree_host_size_t max_core_count,
+    const iree_thread_affinity_set_t* processor_set,
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
+  iree_task_topology_initialize(out_topology);
+  if (processor_set && iree_thread_affinity_set_is_empty(processor_set)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "processor budget contains no CPUs");
+  }
+  // NOTE: win32 implementation doesn't currently support cache-domain-aware
+  // distribution strategies. The distribution parameter is accepted for API
+  // compatibility but ignored.
+  (void)distribution;
+
+  IREE_TRACE_ZONE_BEGIN(z0);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)node_id);
+
+  iree_task_win32_relationships_t relationships;
+  iree_status_t status = iree_task_win32_query_relationships(
+      RelationAll, host_allocator, &relationships);
+  if (iree_status_is_ok(status)) {
+    status = iree_task_win32_select_physical_cores(
+        relationships, node_id, performance_level, max_core_count,
+        processor_set, host_allocator, out_topology);
+    iree_allocator_free(host_allocator, relationships.begin);
+  }
+  IREE_TRACE_ZONE_END(z0);
+  return status;
 }
 
 #endif  // IREE_PLATFORM_WINDOWS

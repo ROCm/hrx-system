@@ -44,7 +44,8 @@ class TaskQueueTest : public ::testing::TestWithParam<iree_host_size_t> {
  protected:
   void SetUp() override {
     iree_task_topology_t topology;
-    iree_task_topology_initialize_from_group_count(GetParam(), &topology);
+    iree_task_topology_initialize_from_group_count(
+        GetParam(), iree_allocator_system(), &topology);
     iree_task_executor_options_t executor_options;
     iree_task_executor_options_initialize(&executor_options);
     iree_status_t executor_status = iree_task_executor_create(

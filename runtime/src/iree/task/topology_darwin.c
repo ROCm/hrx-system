@@ -52,7 +52,7 @@ static bool iree_task_sysctlbyname_perflevel_int32(int level, const char* key,
 //===----------------------------------------------------------------------===//
 
 void iree_task_topology_query_default_caches(
-    iree_task_topology_caches_t* out_caches) {
+    iree_allocator_t host_allocator, iree_task_topology_caches_t* out_caches) {
   memset(out_caches, 0, sizeof(*out_caches));
   // Apple provides system-wide cache size queries that don't require thread
   // pinning or processor identification.
@@ -105,7 +105,7 @@ iree_numa_node_id_t iree_task_topology_query_numa_node(
 //===----------------------------------------------------------------------===//
 
 iree_status_t iree_task_topology_fixup_constructive_sharing_masks(
-    iree_task_topology_t* topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* topology) {
   // Darwin exposes no CPU-to-cache mapping for caller-provided affinities.
   // Preserve the conservative sharing masks initialized with each group.
   // Worker startup separately applies affinity tags and node constraints.
@@ -114,7 +114,7 @@ iree_status_t iree_task_topology_fixup_constructive_sharing_masks(
 
 iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
     iree_host_size_t cpu_count, const uint32_t* cpu_ids,
-    iree_task_topology_t* out_topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                           "assignment to individual CPUs is not available on "
                           "Apple platforms due to a lack of APIs");
@@ -179,7 +179,7 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
     iree_task_topology_distribution_t distribution,
     iree_host_size_t max_core_count,
     const iree_thread_affinity_set_t* processor_set,
-    iree_task_topology_t* out_topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   if (processor_set) {
     iree_task_topology_initialize(out_topology);
     return iree_make_status(
@@ -239,7 +239,8 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
   }
 
   iree_host_size_t core_count = iree_min(physicalcpu_max, max_core_count);
-  iree_task_topology_initialize_from_group_count(core_count, out_topology);
+  iree_task_topology_initialize_from_group_count(core_count, host_allocator,
+                                                 out_topology);
   for (iree_host_size_t i = 0; i < out_topology->group_count; ++i) {
     iree_task_topology_group_t* group = &out_topology->groups[i];
     group->processor_index = i;

@@ -75,7 +75,8 @@ iree_status_t loomc_benchmark_compile_pool_initialize_owning(
 
   loomc_benchmark_compile_pool_initialize_empty(out_pool);
   iree_task_topology_t topology;
-  iree_task_topology_initialize_from_group_count(worker_count, &topology);
+  iree_task_topology_initialize_from_group_count(worker_count, host_allocator,
+                                                 &topology);
 
   iree_task_executor_options_t options;
   iree_task_executor_options_initialize(&options);

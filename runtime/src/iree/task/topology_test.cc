@@ -7,6 +7,7 @@
 #include "iree/task/topology.h"
 
 #include <cstddef>
+#include <string>
 
 #if defined(IREE_PLATFORM_WINDOWS)
 #include <windows.h>
@@ -108,7 +109,8 @@ TEST(TopologyTest, FromGroupCount) {
   iree_task_topology_t topology;
   iree_task_topology_initialize(&topology);
 
-  iree_task_topology_initialize_from_group_count(kGroupCount, &topology);
+  iree_task_topology_initialize_from_group_count(
+      kGroupCount, iree_allocator_system(), &topology);
   EXPECT_LE(iree_task_topology_group_count(&topology),
             iree_task_topology_group_capacity(&topology));
   EXPECT_EQ(iree_task_topology_group_count(&topology), kGroupCount);
@@ -149,12 +151,60 @@ TEST(TopologyTest, FromPhysicalCores) {
   IREE_ASSERT_OK(iree_task_topology_initialize_from_physical_cores(
       IREE_TASK_TOPOLOGY_NODE_ID_ANY, IREE_TASK_TOPOLOGY_PERFORMANCE_LEVEL_ANY,
       IREE_TASK_TOPOLOGY_DISTRIBUTION_SCATTER, kMaxGroupCount, nullptr,
-      &topology));
+      iree_allocator_system(), &topology));
   EnsureTopologyValid(kMaxGroupCount, &topology);
   iree_task_topology_deinitialize(&topology);
 }
 
+TEST(TopologyTest, LogicalCpuListExceedsGroupCapacity) {
+  std::string ids = "0";
+  for (size_t i = 0; i < IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT; ++i) {
+    ids += ",0";
+  }
+  iree_task_topology_t topology;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_task_topology_initialize_from_logical_cpu_set_string(
+          iree_make_string_view(ids.data(), ids.size()), iree_allocator_null(),
+          &topology));
+}
+
 #if defined(IREE_PLATFORM_WINDOWS)
+TEST(TopologyTest, PlacementRequiresScratchButUnpinnedGroupsRemainUsable) {
+  IREE_ALLOCATOR_INLINE_STORAGE(storage, 1);
+  auto allocator = iree_allocator_inline_arena(&storage.header);
+  iree_task_topology_t topology;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_task_topology_initialize_from_physical_cores(
+                            IREE_TASK_TOPOLOGY_NODE_ID_ANY,
+                            IREE_TASK_TOPOLOGY_PERFORMANCE_LEVEL_ANY,
+                            IREE_TASK_TOPOLOGY_DISTRIBUTION_SCATTER, 1, nullptr,
+                            allocator, &topology));
+  EXPECT_EQ(topology.group_count, 0u);
+  iree_task_topology_initialize_from_group_count(1, allocator, &topology);
+  ASSERT_EQ(topology.group_count, 1u);
+  EXPECT_GT(topology.groups[0].caches.l1_data, 0u);
+  EXPECT_GT(topology.groups[0].caches.l2_data, 0u);
+  iree_task_topology_deinitialize(&topology);
+}
+
+TEST(TopologyTest, LogicalCpuSelectsOnlyTheNamedProcessor) {
+  PROCESSOR_NUMBER processor;
+  GetCurrentProcessorNumberEx(&processor);
+  const uint32_t cpu_id = processor.Group * 64u + processor.Number;
+  iree_task_topology_t topology;
+  IREE_ASSERT_OK(iree_task_topology_initialize_from_logical_cpu_set(
+      1, &cpu_id, iree_allocator_system(), &topology));
+  ASSERT_EQ(topology.group_count, 1u);
+  EXPECT_EQ(topology.groups[0].processor_index, cpu_id);
+  const auto& affinity = topology.groups[0].ideal_thread_affinity;
+  EXPECT_TRUE(affinity.id_assigned);
+  EXPECT_EQ(affinity.group, processor.Group);
+  EXPECT_EQ(affinity.id, processor.Number);
+  EXPECT_FALSE(affinity.smt);
+  iree_task_topology_deinitialize(&topology);
+}
+
 TEST(TopologyTest, PhysicalCoreBudgetUsesNativeGroupAndProcessor) {
   PROCESSOR_NUMBER processor;
   GetCurrentProcessorNumberEx(&processor);
@@ -166,7 +216,8 @@ TEST(TopologyTest, PhysicalCoreBudgetUsesNativeGroupAndProcessor) {
   iree_task_topology_t topology;
   IREE_ASSERT_OK(iree_task_topology_initialize_from_physical_cores(
       IREE_TASK_TOPOLOGY_NODE_ID_ANY, IREE_TASK_TOPOLOGY_PERFORMANCE_LEVEL_ANY,
-      IREE_TASK_TOPOLOGY_DISTRIBUTION_SCATTER, 4, &budget, &topology));
+      IREE_TASK_TOPOLOGY_DISTRIBUTION_SCATTER, 4, &budget,
+      iree_allocator_system(), &topology));
   ASSERT_EQ(topology.group_count, 1u);
   const auto& affinity = topology.groups[0].ideal_thread_affinity;
   EXPECT_TRUE(affinity.id_assigned);

@@ -72,7 +72,8 @@ static iree_task_executor_t* CreateExecutor(
     iree_host_size_t worker_count,
     iree_allocator_t allocator = iree_allocator_system()) {
   iree_task_topology_t topology;
-  iree_task_topology_initialize_from_group_count(worker_count, &topology);
+  iree_task_topology_initialize_from_group_count(worker_count, allocator,
+                                                 &topology);
 
   iree_task_executor_options_t options;
   iree_task_executor_options_initialize(&options);
@@ -325,7 +326,7 @@ TEST(ExecutorProcessTest, ReportsPhysicalNumaNodeFromWorkerAffinity) {
 #endif
   iree_task_topology_t topology;
   IREE_ASSERT_OK(iree_task_topology_initialize_from_thread_affinities(
-      1, &affinity, &topology));
+      1, &affinity, iree_allocator_system(), &topology));
   iree_task_executor_options_t options;
   iree_task_executor_options_initialize(&options);
   iree_task_executor_t* executor = nullptr;

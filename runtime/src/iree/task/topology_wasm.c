@@ -13,7 +13,7 @@
 extern int iree_wasm_logical_core_count(void);
 
 void iree_task_topology_query_default_caches(
-    iree_task_topology_caches_t* out_caches) {
+    iree_allocator_t host_allocator, iree_task_topology_caches_t* out_caches) {
   memset(out_caches, 0, sizeof(*out_caches));
   // No cache query API available in the browser environment.
 }
@@ -30,14 +30,14 @@ iree_numa_node_id_t iree_task_topology_query_numa_node(
 }
 
 iree_status_t iree_task_topology_fixup_constructive_sharing_masks(
-    iree_task_topology_t* topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* topology) {
   // No-op.
   return iree_ok_status();
 }
 
 iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
     iree_host_size_t cpu_count, const uint32_t* cpu_ids,
-    iree_task_topology_t* out_topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   // Today we have a fixed limit on the number of groups within a particular
   // topology.
   if (cpu_count > IREE_TASK_TOPOLOGY_MAX_GROUP_COUNT) {
@@ -70,8 +70,8 @@ iree_status_t iree_task_topology_initialize_from_logical_cpu_set(
     affinity->id = cpu_ids[i];
   }
 
-  iree_status_t status =
-      iree_task_topology_fixup_constructive_sharing_masks(out_topology);
+  iree_status_t status = iree_task_topology_fixup_constructive_sharing_masks(
+      host_allocator, out_topology);
 
   IREE_TRACE_ZONE_END(z0);
   return status;
@@ -83,7 +83,7 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
     iree_task_topology_distribution_t distribution,
     iree_host_size_t max_core_count,
     const iree_thread_affinity_set_t* processor_set,
-    iree_task_topology_t* out_topology) {
+    iree_allocator_t host_allocator, iree_task_topology_t* out_topology) {
   if (processor_set) {
     iree_task_topology_initialize(out_topology);
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
@@ -108,7 +108,8 @@ iree_status_t iree_task_topology_initialize_from_physical_cores(
   if (group_count > 1 && (group_count % 2) == 0) {
     group_count /= 2;
   }
-  iree_task_topology_initialize_from_group_count(group_count, out_topology);
+  iree_task_topology_initialize_from_group_count(group_count, host_allocator,
+                                                 out_topology);
 
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();

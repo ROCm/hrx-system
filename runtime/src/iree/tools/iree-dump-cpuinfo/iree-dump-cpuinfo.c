@@ -38,7 +38,7 @@ int main(int argc, char* argv[]) {
 
   iree_status_t status = iree_ok_status();
   if (FLAG_dump_task_topologies) {
-    status = iree_task_topologies_print_from_flags();
+    status = iree_task_topologies_print_from_flags(iree_allocator_system());
   } else {
     iree_dump_cpuinfo_print_cpu_features();
   }

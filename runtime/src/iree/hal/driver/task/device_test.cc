@@ -55,7 +55,7 @@ class TaskDeviceLocalityTest : public ::testing::Test {
     iree_thread_affinity_set_group_any(node_id_, &affinity);
     iree_task_topology_t topology;
     IREE_ASSERT_OK(iree_task_topology_initialize_from_thread_affinities(
-        1, &affinity, &topology));
+        1, &affinity, iree_allocator_system(), &topology));
     if (iree_task_topology_query_numa_node(&topology) == IREE_NUMA_NODE_ANY) {
       iree_task_topology_deinitialize(&topology);
       GTEST_SKIP() << "The task topology cannot resolve a physical NUMA node";
@@ -100,7 +100,8 @@ class TaskDeviceLocalityTest : public ::testing::Test {
 
   iree_status_t CreateUnplacedExecutor() {
     iree_task_topology_t topology;
-    iree_task_topology_initialize_from_group_count(1, &topology);
+    iree_task_topology_initialize_from_group_count(1, iree_allocator_system(),
+                                                   &topology);
     iree_task_executor_options_t options;
     iree_task_executor_options_initialize(&options);
     iree_status_t status = iree_task_executor_create(
