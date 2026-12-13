@@ -191,9 +191,9 @@ static iree_status_t loom_vector_grouped_packetize(
           ? policy->maximum_component_expansion_op_count
           : 64u;
   uint32_t packet_lane_count = 0;
-  // A ranked dot can also use a single flattened packet. For an interleave
-  // the full shape was already queried. Only smaller, row-aligned partitions
-  // can change the result. Validate the whole partition before emitting IR.
+  // Axis-independent groups can also use a single flattened packet. For
+  // interleaves only smaller, row-aligned partitions can change the result.
+  // Validate the whole partition before emitting IR.
   const uint32_t candidate_count = policy->native_lane_count_count + flatten;
   for (uint32_t i = 0; i < candidate_count; ++i) {
     const uint32_t candidate = i < policy->native_lane_count_count
@@ -379,7 +379,7 @@ static iree_status_t loom_vector_grouped_packetize(
   return iree_ok_status();
 }
 
-static iree_status_t loom_vector_legalize_grouped_dot(
+static iree_status_t loom_vector_legalize_lane_groups(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
@@ -426,13 +426,21 @@ static const loom_target_legalizer_rule_t kGroupedPacketLegalizerRules[] = {
     {.root_kind = LOOM_OP_VECTOR_DEINTERLEAVE,
      .legalize = loom_vector_legalize_interleave_packets},
     {.root_kind = LOOM_OP_VECTOR_DOT2F,
-     .legalize = loom_vector_legalize_grouped_dot},
+     .legalize = loom_vector_legalize_lane_groups},
     {.root_kind = LOOM_OP_VECTOR_DOT4I,
-     .legalize = loom_vector_legalize_grouped_dot},
+     .legalize = loom_vector_legalize_lane_groups},
     {.root_kind = LOOM_OP_VECTOR_DOT8I4,
-     .legalize = loom_vector_legalize_grouped_dot},
+     .legalize = loom_vector_legalize_lane_groups},
     {.root_kind = LOOM_OP_VECTOR_DOT4F8,
-     .legalize = loom_vector_legalize_grouped_dot},
+     .legalize = loom_vector_legalize_lane_groups},
+    // Each input lane contributes a fraction and a signed exponent. Both
+    // follow the same packet boundaries even though their element types
+    // differ. The reference legalizer widens narrow formats first.
+    {.root_kind = LOOM_OP_VECTOR_FREXPF,
+     .first_operand_element_types =
+         LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
+     .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+     .legalize = loom_vector_legalize_lane_groups},
 };
 
 static const loom_target_legalizer_provider_t kGroupedPacketLegalizerProvider =

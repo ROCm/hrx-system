@@ -165,3 +165,27 @@ check.scenario @frexp_f32_values {
   }
   check.return
 }
+
+// Lane i has encoded exponent 96 + i and fraction field i. Writing the
+// first half of the fractions overwrites the second half of the input.
+// Both results must still use the original snapshot of the whole tile.
+func.def @decompose_overlapping_tile(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %floats = buffer.view %storage[%origin] : buffer -> view<10x16xf32>
+  %words = buffer.view %storage[%origin] : buffer -> view<10x16xi32>
+  %values = vector.load %floats[0, 0] : view<10x16xf32> -> vector<4x16xf32>
+  %fraction, %exponent = vector.frexpf %values : vector<4x16xf32>, vector<4x16xi32>
+  vector.store %fraction, %floats[2, 0] : vector<4x16xf32>, view<10x16xf32>
+  vector.store %exponent, %words[6, 0] : vector<4x16xi32>, view<10x16xi32>
+  func.return
+}
+
+check.scenario @decompose_overlapping_tile_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(805306368) step(8388609) period(64) : tensor<160xi32>
+    check.compare<@decompose_overlapping_tile>(%storage) : (tensor<160xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<160xi32>
+    }
+  }
+  check.return
+}

@@ -351,3 +351,32 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @decompose_t
   %exponent = vsub.32.y %45, %48
   return %fraction, %exponent
 }
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,dce
+
+// Split 33 lanes into a full packet and a singleton. Capture both inputs
+// before either output writes, even when the views may overlap.
+func.def @decompose_tail(%src: view<33xf32>, %fractions: view<33xf32>, %exponents: view<33xi32>) {
+  %values = vector.load %src[0] : view<33xf32> -> vector<33xf32>
+  %fraction, %exponent = vector.frexpf %values : vector<33xf32>, vector<33xi32>
+  vector.store %fraction, %fractions[0] : vector<33xf32>, view<33xf32>
+  vector.store %exponent, %exponents[0] : vector<33xi32>, view<33xi32>
+  func.return
+}
+
+// ----
+func.def @decompose_tail(%src: view<33xf32>, %fractions: view<33xf32>, %exponents: view<33xi32>) {
+  %16 = vector.load %src[0] : view<33xf32> -> vector<32xf32>
+  %17 = view.load %src[32] : view<33xf32> -> f32
+  %20 = vector.splat %17 : vector<1xf32>
+  %7, %8 = vector.frexpf %16 : vector<32xf32>, vector<32xi32>
+  %10, %11 = vector.frexpf %20 : vector<1xf32>, vector<1xi32>
+  vector.store %7, %fractions[0] : vector<32xf32>, view<33xf32>
+  %15 = vector.extract %10[0] : vector<1xf32> -> f32
+  view.store %15, %fractions[32] : f32, view<33xf32>
+  vector.store %8, %exponents[0] : vector<32xi32>, view<33xi32>
+  %14 = vector.extract %11[0] : vector<1xi32> -> i32
+  view.store %14, %exponents[32] : i32, view<33xi32>
+  func.return
+}
