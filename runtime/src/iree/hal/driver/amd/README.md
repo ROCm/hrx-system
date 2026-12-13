@@ -172,10 +172,14 @@ more CPU without completing faster. Idle devices can sleep.
 (default 60,000 ms). The loader establishes one absolute deadline before host
 publication and carries it across every native upload chunk. While accepted
 work remains pending, native events are treated as wake hints and authoritative
-retirement is rechecked no later than every five milliseconds. Deadline expiry
-fails the device and preserves the target allocation until native execution is
-proven stopped; it never resubmits the accepted command. Setting zero permits
-only the immediate checked retirement observation after submission.
+retirement is rechecked after waits of at most five milliseconds. On a USER
+queue, if the completion word is still pending when a wait expires, the loader
+also checks native queue status for faults. When available, failure reports
+include the last producer and consumed indices in PM4 DWORDs or AQL packets. Ring
+consumption alone cannot prove the code is ready. A native failure or deadline
+expiry fails the device and preserves the target allocation until native
+execution is proven stopped. The loader never resubmits an accepted command.
+Setting zero permits only the immediate retirement observation after submission.
 
 Each materialized device retains the fabric independently. Releasing the
 registry and driver leaves those devices operational. The fabric owns the native

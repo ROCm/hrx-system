@@ -6,6 +6,8 @@
 
 #include "iree/hal/driver/amd/gpu/code_queue.h"
 
+#include <inttypes.h>
+
 #include "iree/hal/driver/amd/fabric/event.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/ring.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/barrier.h"
@@ -284,7 +286,12 @@ static amdf_status_t iree_hal_amd_gpu_code_queue_submit_user(
 }
 
 static iree_status_t iree_hal_amd_gpu_code_queue_wait(
-    iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout) {
+    iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout,
+    amdf_user_queue_status_t* progress) {
+  // Only report progress sampled for this upload chunk.
+  progress->state = 0;
+  bool user_wait_expired = false;
+  const char* operation = "wait for compute code publication";
   const amdf_native_event_t notification =
       iree_hal_amd_fabric_event_native_handle(&queue->kernel_event);
   if (queue->kernel && amdf_status_is_ok(queue->failure)) {
@@ -321,6 +328,22 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
       if (completed) {
         break;
       }
+      // The retirement worker cannot observe this private queue. Only a
+      // stalled publication needs a native fault query. Even a fully consumed
+      // ring does not prove that the GPU finished writing the code.
+      if (user_wait_expired) {
+        queue->failure = queue->context->api->user_queue_query_status(
+            queue->user.queue, progress);
+        if (!amdf_status_is_ok(queue->failure)) {
+          operation = "query compute code queue status";
+          progress->state = 0;
+          break;
+        }
+        queue->failure = progress->terminal_status;
+        if (!amdf_status_is_ok(queue->failure)) {
+          break;
+        }
+      }
     }
     if (iree_timeout_as_duration_ns(timeout) == 0) {
       queue->failure = amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED);
@@ -345,14 +368,15 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
       queue->failure = queue->context->gpu->event_wait(
           queue->event,
           iree_hal_amd_gpu_code_queue_timeout_nanoseconds(wait_timeout));
-      if (queue->failure ==
-          amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED)) {
+      user_wait_expired =
+          queue->failure ==
+          amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED);
+      if (user_wait_expired) {
         queue->failure = AMDF_STATUS_OK;
       }
     }
   }
-  return IREE_HAL_AMD_STATUS_FROM_AMDF(queue->failure,
-                                       "wait for compute code publication");
+  return IREE_HAL_AMD_STATUS_FROM_AMDF(queue->failure, operation);
 }
 
 iree_status_t iree_hal_amd_gpu_code_queue_publish(
@@ -376,6 +400,10 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
       queue->failure, "compute code publisher is closed");
   bool accepted = false;
   bool final = false;
+  amdf_user_queue_status_t progress = {
+      .type = AMDF_STRUCTURE_TYPE_USER_QUEUE_STATUS,
+      .structure_size = sizeof(progress),
+  };
   for (iree_host_size_t offset = 0; !final && iree_status_is_ok(status);) {
     const uint32_t count =
         (uint32_t)iree_min((contents.data_length - offset) / 4,
@@ -430,7 +458,7 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
           queue, (uint32_t)(words - begin));
     }
     accepted = amdf_status_is_ok(queue->failure);
-    status = iree_hal_amd_gpu_code_queue_wait(queue, timeout);
+    status = iree_hal_amd_gpu_code_queue_wait(queue, timeout, &progress);
     if (iree_status_is_ok(status)) {
       accepted = false;
       offset += count * 4;
@@ -448,8 +476,22 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
   const amdf_status_t failure = queue->failure;
   iree_slim_mutex_unlock(&queue->mutex);
   if (!amdf_status_is_ok(failure)) {
-    iree_hal_amd_gpu_context_fail_execution(queue->context, failure,
-                                            "compute code publication");
+    char details[128];
+    iree_hal_amd_gpu_execution_failure_observation_t observation = {
+        .queue_ordinal = UINT32_MAX,
+    };
+    if (progress.state) {
+      iree_snprintf(details, sizeof(details),
+                    "last pending USER %s producer=%" PRIu64
+                    " consumed=%" PRIu64 " (%s)",
+                    queue->aql ? "AQL" : "PM4", progress.producer_index,
+                    progress.consumed_index, queue->aql ? "packets" : "DWORDs");
+      observation.details = iree_make_cstring_view(details);
+      status = iree_status_annotate_copy(status, observation.details);
+    }
+    iree_hal_amd_gpu_context_fail_execution_observed(
+        queue->context, failure, "compute code publication",
+        progress.state ? &observation : NULL);
     iree_hal_amd_gpu_context_wake_failure(queue->context);
   }
   IREE_TRACE_ZONE_END(z0);
