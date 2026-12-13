@@ -388,14 +388,14 @@ does this across three rows, each with one output slot.
 All streams attached to one AIE4 worker run together. They need
 disjoint local storage and independent external writes, including
 across repeated records. A tile can receive two streams and send one.
-Each column can receive four from external memory and send two back.
-For example, two workers per column can each stream activations and
-weights and write a separate result. In a three-column partition all
-six workers can run together. Two independent input streams reading
-the same weights each transfer a copy to their own tile.
-Workers that need the same tile or exceed the available channels run
-in successive groups. Each group finishes its workers and all their
-transfers before the next uses those resources.
+Each column has four shim channels for reading external memory and
+two for writing it. Two workers can each stream activations and
+weights and write a result directly. To run all four workers in a
+column together, they can share a weight stream, replay activations
+from column SRAM, and hold two results there until the shim writers
+are free. Workers that need the same tile or exceed the available
+channels run in successive groups. Each group finishes its workers
+and transfers before the next uses those resources.
 
 ### Share an input between workers
 
@@ -462,7 +462,7 @@ fifo.replay 0, 0, 0, 12288 {records = 2080, period = 65, binding_stride = 12288,
 Loom must prove the input is stable. Use `buffer.assume.noalias` when
 the caller guarantees separate storage. Each packed period must fit
 in the column's 3 MiB memory tile alongside explicit allocations and
-other retained inputs. The preload gathers strided views without their
+other packed streams. The preload gathers strided views without their
 padding. A fixed input address takes one record of SRAM.
 
 The controller joins the preloads before starting the workers. The core
@@ -471,7 +471,7 @@ becomes available to the next group at the join. If the sequence is
 read only once, stability is unknown, or the period does not fit, the
 worker receives the stream directly from the shim with `fifo.load`.
 
-### Write panels directly into a row-major result
+### Write panels into a row-major result
 
 Suppose a worker produces 48 rows of 64 BF16 values per FIFO record.
 To place each panel in a matrix with 6,144 columns, give the destination
@@ -495,6 +495,22 @@ guarantee it. Several workers can share that output if their records
 occupy disjoint bytes and no other strand observes the writes. Returning
 a FIFO slot allows the producer to reuse SRAM. Completion of the array
 program covers the final write to the external binding.
+
+When an AIE4 column needs a third or fourth writer, Loom chooses the
+smallest exclusive output still using a direct route. If its payload
+fits in unused column SRAM, the worker can join the group. For example,
+32 records of 32 × 64 BF16 values take 128 KiB, regardless of the
+row stride in the binding. `fifo.drain` sends those packed records to
+the memory tile. After the workers finish, the shim writes them using
+the original destination strides. If no eligible output fits, the
+new worker starts the next group.
+
+The fanout example places four writers in one column with this command.
+It checks both the result and an untouched strip at the end of each row.
+
+```bash
+loom-test streamed_fanout.loom --device='xdna://0?columns=2' --config=inner_column=0
+```
 
 On AIE4, the innermost dimension visits consecutive words. The shim
 has three further dimensions with steps of 1 to 4,194,303 words.

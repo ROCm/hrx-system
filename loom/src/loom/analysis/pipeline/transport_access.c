@@ -345,17 +345,19 @@ static bool loom_pipeline_worker_sources_stable(
   return true;
 }
 
-// Separate record envelopes repeat at the stream stride. When they overlap,
-// apply the channel slot proof to the elements of one record and cover all
-// its copies with a band in byte units.
+// A writer can interleave its own records within a row, or advance by
+// whole rows while other writers occupy the gaps in each record. Keep the
+// interval proof when the entire record fits within |strip_limit| bytes.
 static bool loom_pipeline_output_band(const loom_module_t* module,
                                       const loom_pipeline_worker_t* worker,
+                                      uint64_t strip_limit,
                                       loom_storage_geometry_band_t* out_band) {
   const loom_pipeline_transport_phase_t* phase = worker->transport.output;
   const loom_movement_endpoint_t* dest = &phase->transfer->request.dest;
   const uint64_t stride = (uint64_t)phase->byte_stride;
   const uint64_t span = (uint64_t)dest->static_byte_length;
-  if (phase->transfers == 1 || stride >= span) {
+  const bool separate = phase->transfers == 1 || stride >= span;
+  if (separate && span <= strip_limit) {
     *out_band = (loom_storage_geometry_band_t){
         .period = phase->transfers == 1 ? 0 : stride, .width = span};
     return true;
@@ -367,16 +369,24 @@ static bool loom_pipeline_output_band(const loom_module_t* module,
     return false;
   }
   const uint16_t bits = geometry.element_bit_count;
+  // For separate records, find a strip in a single record. Otherwise all
+  // the copies must fit side by side in one row to prove self-disjointness.
+  const uint64_t step = separate ? strip_limit : stride;
+  const uint64_t count = separate ? 1 : phase->transfers;
   loom_storage_geometry_band_t band;
-  if ((stride * 8) % bits ||
-      !loom_storage_geometry_interleave(&geometry, 0, stride * 8 / bits,
-                                        phase->transfers, &band) ||
+  if ((step * 8) % bits ||
+      !loom_storage_geometry_interleave(&geometry, 0, step * 8 / bits, count,
+                                        &band) ||
       (band.period * bits) % 8) {
     return false;
   }
   *out_band = (loom_storage_geometry_band_t){
       .period = band.period * bits / 8, .width = (band.width * bits + 7) / 8};
-  return true;
+  if (separate && phase->transfers > 1) {
+    // Both the row pitch and the record stride translate the same strip.
+    out_band->period = iree_math_gcd_u64(out_band->period, stride);
+  }
+  return out_band->width <= out_band->period;
 }
 
 // Origins are sorted. Nonintersecting envelopes start independent groups.
@@ -415,13 +425,23 @@ static bool loom_pipeline_output_records_disjoint(
       return false;
     }
     const uint64_t begin = (uint64_t)phase->base_byte_offset;
+    // The first writer has room up to the next origin. Later writers must
+    // fit inside the period established by the first.
+    uint64_t strip_limit = UINT64_MAX;
+    if (begin < end) {
+      strip_limit = cover.period;
+    } else if (i + 1 < count) {
+      const loom_pipeline_transport_phase_t* next =
+          rows[i + 1].writer->transport.output;
+      strip_limit = (uint64_t)next->base_byte_offset - begin;
+    }
     uint64_t limit = 0;
     loom_storage_geometry_band_t band;
     if (!iree_checked_mul_u64(phase->transfers - 1, phase->byte_stride,
                               &limit) ||
         !iree_checked_add_u64(limit, begin + dest->static_byte_length,
                               &limit) ||
-        !loom_pipeline_output_band(module, worker, &band)) {
+        !loom_pipeline_output_band(module, worker, strip_limit, &band)) {
       return false;
     }
     if (begin >= end) {

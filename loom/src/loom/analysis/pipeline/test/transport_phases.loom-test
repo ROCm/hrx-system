@@ -421,10 +421,10 @@ worker 0: transport=borrowed-movement execution_counts=exact batches=0 streams=1
 // ====
 // RUN: emit pipeline-transport @columns phases
 
-// Each stream writes three pairs of columns in each of two rows. The first
-// two streams exactly fill their rows, in reverse declaration order. The
-// next pair crosses a row boundary and a reader observes the final stream.
-func.def @write(%output: buffer, %first: index, %records: channel<tile<2x2xi32>>) {
+// Each writer moves three two-row strips. Adjacent columns can belong to
+// different writers whether records advance across rows or down them. A
+// shortened step down the rows aliases a neighbor on the second transfer.
+func.def @write(%output: buffer, %first: index, %pitch: index, %records: channel<tile<2x2xi32>>) {
   %begin = index.constant 0 : index
   %end = index.constant 3 : index
   %step = index.constant 1 : index
@@ -434,7 +434,7 @@ func.def @write(%output: buffer, %first: index, %records: channel<tile<2x2xi32>>
   %more = index.cmp ult, %i, %end : index
   cfg.cond_br %more, ^copy, ^done
 ^copy:
-  %strip = index.add %first, %i : index
+  %strip = index.madd %i, %pitch, %first : index
   %position = index.mul %strip, %bytes : index
   %offset = index.cast %position : index to offset
   %dst = buffer.view %output[%offset] : buffer -> view<2x2xi32, #encoding.layout.strided<strides=[12, 1]>>
@@ -458,37 +458,54 @@ func.def @peek(%output: buffer, %receipt: buffer) {
   func.return
 }
 
-pipeline.def public @columns() run(%a: buffer, %b: buffer, %c: buffer, %d: buffer, %storage: buffer) {
-  %u, %v, %w, %x = buffer.assume.noalias %a, %b, %c, %d : buffer, buffer, buffer, buffer
+pipeline.def public @columns() run(%a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %storage: buffer) {
+  %u, %v, %w, %x, %y, %z = buffer.assume.noalias %a, %b, %c, %d, %e, %f : buffer, buffer, buffer, buffer, buffer, buffer
   %full = buffer.assume.memory_space<global> %u : buffer
   %crossing = buffer.assume.memory_space<global> %v : buffer
   %observed = buffer.assume.memory_space<global> %w : buffer
   %receipt = buffer.assume.memory_space<global> %x : buffer
+  %separate = buffer.assume.memory_space<global> %y : buffer
+  %overlapping = buffer.assume.memory_space<global> %z : buffer
   %local = buffer.assume.memory_space<workgroup> %storage : buffer
   %origin = index.constant 0 : offset
   %left = index.constant 0 : index
   %right = index.constant 3 : index
   %edge = index.constant 4 : index
+  %c1 = index.constant 1 : index
+  %record_stride = index.constant 12 : index
+  %short = index.constant 11 : index
   %capacity = index.constant 2 : index
   %slots = buffer.view %local[%origin] : buffer -> view<2x2x2xi32>
   %records = channel.bind<fifo> %slots, %capacity : view<2x2x2xi32>, index -> channel<tile<2x2xi32>>
   pipeline.strand workers([0], [1], [1]) {
-    func.call @write(%full, %right, %records) : (buffer, index, channel<tile<2x2xi32>>)
+    func.call @write(%full, %right, %c1, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
   }
   pipeline.strand workers([1], [1], [1]) {
-    func.call @write(%full, %left, %records) : (buffer, index, channel<tile<2x2xi32>>)
+    func.call @write(%full, %left, %c1, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
   }
   pipeline.strand workers([2], [1], [1]) {
-    func.call @write(%crossing, %left, %records) : (buffer, index, channel<tile<2x2xi32>>)
+    func.call @write(%crossing, %left, %c1, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
   }
   pipeline.strand workers([3], [1], [1]) {
-    func.call @write(%crossing, %edge, %records) : (buffer, index, channel<tile<2x2xi32>>)
+    func.call @write(%crossing, %edge, %c1, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
   }
   pipeline.strand workers([4], [1], [1]) {
-    func.call @write(%observed, %left, %records) : (buffer, index, channel<tile<2x2xi32>>)
+    func.call @write(%observed, %left, %c1, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
   }
   pipeline.strand workers([5], [1], [1]) {
     func.call @peek(%observed, %receipt) : (buffer, buffer)
+  }
+  pipeline.strand workers([6], [1], [1]) {
+    func.call @write(%separate, %left, %record_stride, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
+  }
+  pipeline.strand workers([7], [1], [1]) {
+    func.call @write(%separate, %c1, %record_stride, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
+  }
+  pipeline.strand workers([8], [1], [1]) {
+    func.call @write(%overlapping, %left, %record_stride, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
+  }
+  pipeline.strand workers([9], [1], [1]) {
+    func.call @write(%overlapping, %c1, %short, %records) : (buffer, index, index, channel<tile<2x2xi32>>)
   }
 }
 
@@ -539,3 +556,39 @@ worker 4: transport=borrowed-movement execution_counts=exact batches=0 streams=1
     kernel.async.wait: executions=3 scope=0
     channel.release: executions=3 scope=0
 worker 5: transport=unproven execution_counts=unknown batches=0 streams=0
+worker 6: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=3 sources_stable=no
+  sequence: sites=4 repetitions=3
+  output: transfers=3 period=3 source_offset=0 destination_offset=0 destination_stride=96 exclusive=yes
+    loop 0: iterations=3 parent=none
+    channel.acquire: executions=3 scope=0
+    kernel.async.copy: executions=3 scope=0
+    kernel.async.wait: executions=3 scope=0
+    channel.release: executions=3 scope=0
+worker 7: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=3 sources_stable=no
+  sequence: sites=4 repetitions=3
+  output: transfers=3 period=3 source_offset=0 destination_offset=8 destination_stride=96 exclusive=yes
+    loop 0: iterations=3 parent=none
+    channel.acquire: executions=3 scope=0
+    kernel.async.copy: executions=3 scope=0
+    kernel.async.wait: executions=3 scope=0
+    channel.release: executions=3 scope=0
+worker 8: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=3 sources_stable=no
+  sequence: sites=4 repetitions=3
+  output: transfers=3 period=3 source_offset=0 destination_offset=0 destination_stride=96 exclusive=no
+    loop 0: iterations=3 parent=none
+    channel.acquire: executions=3 scope=0
+    kernel.async.copy: executions=3 scope=0
+    kernel.async.wait: executions=3 scope=0
+    channel.release: executions=3 scope=0
+worker 9: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=3 sources_stable=no
+  sequence: sites=4 repetitions=3
+  output: transfers=3 period=3 source_offset=0 destination_offset=8 destination_stride=88 exclusive=no
+    loop 0: iterations=3 parent=none
+    channel.acquire: executions=3 scope=0
+    kernel.async.copy: executions=3 scope=0
+    kernel.async.wait: executions=3 scope=0
+    channel.release: executions=3 scope=0

@@ -583,6 +583,22 @@ credits. A full local ring stalls the stream until the worker returns
 a credit. Keep the packed period intact until the memory sender
 finishes. [DMA task fields][aie4-dma-tables]
 
+### Holding an output in column SRAM
+
+An AIE4 column has four compute MM2S channels and two shim S2MM
+channels. A worker whose writes are private until the group finishes
+can stream to a memory-tile S2MM channel while both shim receivers
+are busy. Reserve `records × record_words` contiguous words for the
+entire output. The compute MM2S descriptor takes a ready credit and
+returns a free credit per record. The memory tile receives all
+records with one descriptor execution.
+
+Join the workers and both ends of their DMA streams. Arm a shim
+S2MM task with the destination dimensions and record step, then
+send the packed words once from the memory tile. Join both channels
+before releasing the SRAM or reporting completion. Padding in the
+destination consumes no SRAM. [DMA task fields][aie4-dma-tables]
+
 ### Sending one stream to several cores
 
 Two destinations on an AIE4 stream switch can select the same source

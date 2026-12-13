@@ -702,3 +702,65 @@ pipeline.def<kernel> public retain @partial_record() run(%source: buffer) {
     channel.release %r : read<tile<2xi32>>
   }
 }
+
+// ====
+
+// RUN: with-checks emit source-low @writers target=amd.xdna.aie4:1x6 output=low
+
+// Four writers use distinct bindings. The first worker's records fit the
+// column memory tile exactly. The two longer streams keep their direct
+// routes and the last worker needs a new group.
+pipeline.def<kernel> @write(%row: index, %count: index) run(%output: buffer) {
+  %pool = pipeline.memory<workgroup>[0, %row] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 1024 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x256xi32>
+  %results = channel.bind<fifo> %slots, %c1 : view<1x256xi32>, index -> channel<tile<256xi32>>
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    %width = index.constant 256 : index
+    %fill = scalar.constant 42 : i32
+    scf.for %i = [%c0 to %count step %c1] {
+      %w, %slot = channel.reserve %results : channel<tile<256xi32>> -> (write<tile<256xi32>>, view<256xi32>)
+      scf.for %j = [%c0 to %width step %c1] {
+        view.store %fill, %slot[%j] : i32, view<256xi32>
+      }
+      channel.publish %w : write<tile<256xi32>>
+    }
+  }
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    %pitch = index.constant 2048 : index
+    scf.for %i = [%c0 to %count step %c1] {
+      %address = index.mul %i, %pitch : index
+      %offset = index.cast %address : index to offset
+      %dst = buffer.view %output[%offset] : buffer -> view<256xi32>
+      %r, %slot = channel.acquire %results : channel<tile<256xi32>> -> (read<tile<256xi32>>, view<256xi32>)
+      %copy = kernel.async.copy %slot to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<256xi32> to view<256xi32> -> kernel.async.token
+      %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+      channel.release %r : read<tile<256xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain @writers() run(%a: buffer, %b: buffer, %c: buffer, %d: buffer) {
+  %u, %v, %w, %x = buffer.assume.noalias %a, %b, %c, %d : buffer, buffer, buffer, buffer
+  %out0, %out1, %out2, %out3 = buffer.assume.alignment %u, %v, %w, %x {minimum_alignment = 4} : buffer, buffer, buffer, buffer
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %full = index.constant 3072 : index
+  %large = index.constant 3073 : index
+  %tail = index.constant 2 : index
+  pipeline.compose @write[%c2, %full](%out0) : [index, index](buffer)
+  pipeline.compose @write[%c3, %large](%out1) : [index, index](buffer)
+  pipeline.compose @write[%c4, %large](%out2) : [index, index](buffer)
+  pipeline.compose @write[%c5, %tail](%out3) : [index, index](buffer)
+}
+
+// ----
+CHECK: program.group 3
+CHECK: fifo.drain 0, 0, 0, 1024 {records = 3072, period = 3072, binding_stride = 2048, capacity = 1, tile_stride = 1024, free_lock = 0, via_offset = 0}

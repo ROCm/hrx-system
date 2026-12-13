@@ -37,6 +37,11 @@ starting the group. via_offset names scratch bytes there, disjoint from all
 other live storage. The memory tile sends the packed period repeatedly to the
 same ring. A zero binding stride needs only one scratch record.
 
+fifo.drain holds all records published by a worker in the same kind of
+column scratch. After the cores and their streams finish, the shim scatters
+the packed records to the binding. The group joins these writes. The binding
+bytes must be private to the writer until the group completes.
+
 fifo.receive branches an earlier fifo.load or fifo.replay to a different core
 in the same column. The source index counts FIFO instructions from zero in
 the enclosing program group. Each receiver supplies its own ring and locks.
@@ -119,6 +124,7 @@ _TRANSFER = ("binding", "binding_offset", "column", "row", "tile_offset", "lengt
 _RECORD = ("binding", "binding_offset", "tile_offset", "length")
 _SLOTS = ("capacity", "tile_stride", "free_lock")
 _RING = ("records", "period", "binding_stride", *_SLOTS)
+_VIA_COLUMN = (*_RING, "via_offset", *_WORD_DIMENSIONS)
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,
@@ -152,8 +158,9 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("dma.group", ("count",)),
         _operation("fifo.load", _RECORD, _RING + _WORD_DIMENSIONS),
         _operation("fifo.store", _RECORD, _RING + _WORD_DIMENSIONS),
-        _operation("fifo.replay", _RECORD, (*_RING, "via_offset", *_WORD_DIMENSIONS)),
+        _operation("fifo.replay", _RECORD, _VIA_COLUMN),
         _operation("fifo.receive", ("source", "tile_offset"), _SLOTS),
+        _operation("fifo.drain", _RECORD, _VIA_COLUMN),
     ),
     requires_explicit_asm_surface=True,
 )
