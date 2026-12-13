@@ -129,7 +129,7 @@ class HipVisibilityTest : public testing::TestWithParam<Observer> {
     void* arguments[] = {&device_output_, &incarnation};
     ASSERT_EQ(hipSuccess, Resolve<decltype(&hipModuleLaunchKernel)>(
                               "hipModuleLaunchKernel")(
-                              function_, kWorkgroupCount, 1, 1, 64, 1, 1, 0,
+                              function_, kWorkgroupCount, 1, 1, 1, 64, 1, 0,
                               stream, arguments, nullptr));
   }
 

@@ -29,35 +29,26 @@ iree_status_t iree_hal_streaming_query_dispatch_occupancy(
 
 iree_status_t iree_hal_streaming_check_cooperative_dispatch_residency(
     hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
-    iree_hal_dispatch_config_t config, bool* out_exceeds_residency) {
-  uint64_t block_size_xy = 0;
-  uint64_t block_size = 0;
-  if (IREE_UNLIKELY(!iree_checked_mul_u64(config.workgroup_size[0],
-                                          config.workgroup_size[1],
-                                          &block_size_xy) ||
-                    !iree_checked_mul_u64(
-                        block_size_xy, config.workgroup_size[2], &block_size) ||
-                    block_size == 0 || block_size > UINT32_MAX)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "cooperative workgroup size is invalid");
-  }
-
+    const uint32_t workgroup_count[3], const uint32_t workgroup_size[3],
+    uint32_t dynamic_workgroup_local_memory, bool* out_exceeds_residency) {
+  const hrx_dispatch_concurrency_params_t params = {
+      .workgroup_size = {workgroup_size[0], workgroup_size[1],
+                         workgroup_size[2]},
+      .dynamic_workgroup_local_memory_bytes = dynamic_workgroup_local_memory,
+  };
   hrx_dispatch_concurrency_t concurrency;
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-      queue, executable, export_ordinal, (uint32_t)block_size,
-      config.dynamic_workgroup_local_memory, &concurrency));
+  IREE_RETURN_IF_ERROR(HRX_CALL(hrx_queue_query_dispatch_concurrency(
+      queue, executable, export_ordinal, &params, &concurrency)));
   const uint64_t maximum_workgroup_count =
       (uint64_t)concurrency.scheduling_domain_count *
       concurrency.maximum_concurrent_workgroup_count_per_domain;
 
-  uint64_t grid_size_xy = 0;
+  const uint64_t grid_size_xy =
+      (uint64_t)workgroup_count[0] * workgroup_count[1];
   uint64_t grid_size = 0;
-  const bool grid_size_valid =
-      iree_checked_mul_u64(config.workgroup_count[0], config.workgroup_count[1],
-                           &grid_size_xy) &&
-      iree_checked_mul_u64(grid_size_xy, config.workgroup_count[2], &grid_size);
   *out_exceeds_residency =
-      !grid_size_valid || grid_size > maximum_workgroup_count;
+      !iree_checked_mul_u64(grid_size_xy, workgroup_count[2], &grid_size) ||
+      grid_size > maximum_workgroup_count;
   return iree_ok_status();
 }
 

@@ -9,7 +9,6 @@
 
 #include "hrx_runtime.h"
 #include "iree/base/api.h"
-#include "iree/hal/api.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,13 +27,13 @@ iree_status_t iree_hal_streaming_query_dispatch_occupancy(
     uint32_t block_size, uint32_t dynamic_workgroup_local_memory,
     hrx_dispatch_concurrency_t* out_concurrency);
 
-// Checks whether |config| fits the concurrent residency of |queue|.
-// Workgroup and grid products are computed with checked arithmetic and the
-// occupancy query is issued against the exact queue and executable export.
-// |out_exceeds_residency| is unchanged on failure.
+// Checks whether the entire grid can reside on |queue| with the exact
+// workgroup dimensions and local memory of the dispatch. A grid whose size
+// overflows uint64_t exceeds residency. The output is unchanged on failure.
 iree_status_t iree_hal_streaming_check_cooperative_dispatch_residency(
     hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
-    iree_hal_dispatch_config_t config, bool* out_exceeds_residency);
+    const uint32_t workgroup_count[3], const uint32_t workgroup_size[3],
+    uint32_t dynamic_workgroup_local_memory, bool* out_exceeds_residency);
 
 // Selects the block size with the greatest resident invocation count per
 // scheduling domain. Equal scores select the larger block. The returned grid

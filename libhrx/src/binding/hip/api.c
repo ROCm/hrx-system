@@ -15741,10 +15741,8 @@ HIPAPI hipError_t hipExtLaunchKernel(const void* function_address,
 
 static hipError_t iree_hip_validate_cooperative_launch_residency(
     iree_hal_streaming_context_t* context, iree_hal_streaming_stream_t* stream,
-    iree_hal_streaming_symbol_t* symbol, unsigned int grid_dim_x,
-    unsigned int grid_dim_y, unsigned int grid_dim_z, unsigned int block_dim_x,
-    unsigned int block_dim_y, unsigned int block_dim_z,
-    unsigned int shared_memory_bytes) {
+    iree_hal_streaming_symbol_t* symbol,
+    const iree_hal_streaming_dispatch_params_t* params) {
   iree_hal_streaming_device_t* device = context->device_entry;
   if (!device->supports_cooperative_launch) {
     return hipErrorNotSupported;
@@ -15764,13 +15762,9 @@ static hipError_t iree_hip_validate_cooperative_launch_residency(
 
   bool grid_exceeds_residency = false;
   if (iree_status_is_ok(status)) {
-    const iree_hal_dispatch_config_t config = {
-        .workgroup_size = {block_dim_x, block_dim_y, block_dim_z},
-        .workgroup_count = {grid_dim_x, grid_dim_y, grid_dim_z},
-        .dynamic_workgroup_local_memory = shared_memory_bytes,
-    };
     status = iree_hal_streaming_check_cooperative_dispatch_residency(
-        cooperative_queue, symbol->executable, symbol->export_ordinal, config,
+        cooperative_queue, symbol->executable, symbol->export_ordinal,
+        params->grid_dim, params->block_dim, params->shared_memory_bytes,
         &grid_exceeds_residency);
   }
   hrx_queue_release(cooperative_queue);
@@ -15896,8 +15890,7 @@ static hipError_t iree_hip_module_launch_kernel_on_resolved_stream(
         iree_any_bit_set(launch_flags,
                          IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE)) {
       result = iree_hip_validate_cooperative_launch_residency(
-          context, resolved_stream->stream, symbol, gridDimX, gridDimY,
-          gridDimZ, blockDimX, blockDimY, blockDimZ, sharedMemBytes);
+          context, resolved_stream->stream, symbol, &params);
     }
     if (result == hipSuccess) {
       result = iree_hip_launch_prepared_kernel(resolved_stream, symbol, &params,
@@ -16097,13 +16090,6 @@ static hipError_t iree_hip_launch_cooperative_symbol(
   if (!kernel_params && symbol->export_info->parameter_count != 0) {
     return hipErrorInvalidValue;
   }
-  result = iree_hip_validate_cooperative_launch_residency(
-      context, stream, symbol, grid_dim_x, grid_dim_y, grid_dim_z, block_dim_x,
-      block_dim_y, block_dim_z, shared_memory_bytes);
-  if (result != hipSuccess) {
-    return result;
-  }
-
   const iree_hal_streaming_dispatch_params_t params = {
       .binding_function = (void*)binding_function,
       .grid_dim = {grid_dim_x, grid_dim_y, grid_dim_z},
@@ -16113,6 +16099,11 @@ static hipError_t iree_hip_launch_cooperative_symbol(
       .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE |
                IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY,
   };
+  result = iree_hip_validate_cooperative_launch_residency(context, stream,
+                                                          symbol, &params);
+  if (result != hipSuccess) {
+    return result;
+  }
   result = iree_hip_order_legacy_stream_dependencies(context, stream);
   if (result != hipSuccess) {
     return result;

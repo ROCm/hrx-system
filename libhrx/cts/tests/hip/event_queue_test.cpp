@@ -194,7 +194,7 @@ TEST_P(HipCooperativeEventTest, RetainsTheCooperativePointAcrossRerecording) {
     void* arguments[] = {&output_, &incarnation};
     ASSERT_EQ(hipSuccess, Resolve<decltype(&hipModuleLaunchCooperativeKernel)>(
                               "hipModuleLaunchCooperativeKernel")(
-                              function_, kWorkgroupCount, 1, 1, 64, 1, 1, 0,
+                              function_, kWorkgroupCount, 1, 1, 1, 64, 1, 0,
                               streams_[0], arguments));
     ASSERT_EQ(hipSuccess, record(events_[0], streams_[0]));
     ASSERT_EQ(hipSuccess,

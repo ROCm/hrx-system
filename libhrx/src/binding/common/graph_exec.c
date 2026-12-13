@@ -700,7 +700,9 @@ iree_hal_streaming_graph_exec_preflight_cooperative_dispatches_locked(
     IREE_RETURN_IF_ERROR(
         iree_hal_streaming_check_cooperative_dispatch_residency(
             cooperative_queue, dispatch->executable, dispatch->export_ordinal,
-            dispatch->config, out_exceeds_residency));
+            dispatch->config.workgroup_count, dispatch->config.workgroup_size,
+            dispatch->config.dynamic_workgroup_local_memory,
+            out_exceeds_residency));
     if (*out_exceeds_residency) {
       return iree_ok_status();
     }

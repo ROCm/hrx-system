@@ -68,6 +68,7 @@ ScopeExit(Cleanup) -> ScopeExit<Cleanup>;
 // queue below answers occupancy without consulting executable metadata and no
 // dispatch is allowed to reach the executable.
 struct AtomicPreflightExecutable {
+  // Resource retained by the graph's kernel nodes.
   iree_hal_executable_t base;
 };
 
@@ -84,7 +85,9 @@ const iree_hal_executable_vtable_t kAtomicPreflightExecutableVtable = {
         [](iree_hal_executable_t*, iree_hal_executable_function_t,
            iree_hal_executable_function_info_t* out_info) {
           *out_info = {
-              .maximum_workgroup_invocations = 1,
+              .flags = IREE_HAL_EXECUTABLE_FUNCTION_FLAG_WORKGROUP_SIZE_DYNAMIC,
+              .maximum_workgroup_invocations = 24,
+              .workgroup_size = {1, 1, 1},
           };
           return iree_ok_status();
         },
@@ -99,11 +102,16 @@ const iree_hal_executable_vtable_t kAtomicPreflightExecutableVtable = {
 // rejects every submission. A correct launch only asks it the former question;
 // submission counters make any prefix that escapes preflight observable.
 struct AtomicPreflightQueue {
+  // Queue installed on the stream for launch preflight.
   iree_hal_queue_t base;
+  // Retained queue supplying the original device and queue family.
   iree_hal_queue_t* target = nullptr;
+  // Residency queries completed by the queue.
   std::atomic<int> concurrency_query_count = 0;
+  // Work that reached the queue despite the oversized grid.
   std::atomic<int> submission_count = 0;
-  uint32_t queried_workgroup_size[3] = {};
+  // Geometry and local memory supplied by the most recent preflight.
+  iree_hal_queue_dispatch_concurrency_params_t queried_params = {};
 };
 
 AtomicPreflightQueue* CastAtomicPreflightQueue(iree_hal_queue_t* base_queue) {
@@ -158,8 +166,7 @@ iree_status_t AtomicPreflightQueueQueryDispatchConcurrency(
   (void)function;
   (void)flags;
   auto* queue = CastAtomicPreflightQueue(base_queue);
-  memcpy(queue->queried_workgroup_size, params.workgroup_size,
-         sizeof(queue->queried_workgroup_size));
+  queue->queried_params = params;
   queue->concurrency_query_count.fetch_add(1, std::memory_order_acq_rel);
   *out_concurrency = {
       .scheduling_domain_count = 1,
@@ -1944,6 +1951,10 @@ TEST_F(GraphExecTest,
   };
   iree_hal_streaming_dispatch_params_t updated_dispatch = original_dispatch;
   updated_dispatch.grid_dim[0] = 2;
+  updated_dispatch.block_dim[0] = 2;
+  updated_dispatch.block_dim[1] = 3;
+  updated_dispatch.block_dim[2] = 4;
+  updated_dispatch.shared_memory_bytes = 128;
 
   IREE_ASSERT_OK(iree_hal_streaming_graph_create(
       context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
@@ -2044,9 +2055,10 @@ TEST_F(GraphExecTest,
   EXPECT_EQ(IREE_HAL_SEMAPHORE_MAX_VALUE, pending_after_reservation_check);
   EXPECT_EQ(2,
             test_queue.concurrency_query_count.load(std::memory_order_acquire));
-  EXPECT_EQ(1u, test_queue.queried_workgroup_size[0]);
-  EXPECT_EQ(1u, test_queue.queried_workgroup_size[1]);
-  EXPECT_EQ(1u, test_queue.queried_workgroup_size[2]);
+  EXPECT_EQ(2u, test_queue.queried_params.workgroup_size[0]);
+  EXPECT_EQ(3u, test_queue.queried_params.workgroup_size[1]);
+  EXPECT_EQ(4u, test_queue.queried_params.workgroup_size[2]);
+  EXPECT_EQ(128u, test_queue.queried_params.dynamic_workgroup_local_memory);
   EXPECT_EQ(0, test_queue.submission_count.load(std::memory_order_acquire));
 
   uint64_t final_timeline_value = 0;
