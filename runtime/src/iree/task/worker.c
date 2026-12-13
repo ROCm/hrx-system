@@ -285,13 +285,8 @@ static bool iree_task_worker_drain_process(iree_task_worker_t* worker) {
 // dependents. Called by the first worker to claim completion via CAS on
 // completion_claimed.
 //
-// Does NOT transition schedule_state to IDLE — that happens in
-// release_compute_process after the slot is fully cleaned up. Setting IDLE
-// here would allow schedule_process to reschedule the process into a new
-// slot before the release callback fires, causing overlapping releases.
-//
-// Does NOT free drain-accessed resources — that is handled by
-// iree_task_worker_release_compute_process when the last drainer exits.
+// Terminal processes stay non-idle to exclude reactivation. The release
+// callback can reclaim process storage after every placement relinquishes it.
 static void iree_task_worker_eager_complete_compute_process(
     iree_task_worker_t* worker, iree_task_process_t* process) {
   iree_task_executor_t* executor = worker->executor;

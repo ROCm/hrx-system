@@ -104,33 +104,6 @@ static void iree_hal_task_queue_debug_record_destroy(
 }
 #endif  // !defined(NDEBUG)
 
-// Each submission creates an arena-allocated operation that flows through:
-//
-//  submit()
-//    |
-//    |   +--------------+
-//    +-> | +--------------+  Unsatisfied waits register async semaphore
-//    .   +-|  sema waits  |  timepoints. Same-queue semaphores are typically
-//    .     +--------------+  already satisfied (fast path skips entirely).
-//    .        | | | | |
-//    +--------+-+-+-+-+
-//    |
-//    v
-//  +--------------------+
-//  |   ready list       |  Operations with all waits satisfied. MPSC slist.
-//  +--------------------+
-//    |
-//    v
-//  +--------------------+    Queue process (wake_budget == 1) pops operations
-//  and |   queue drain()    |    handles them by type: command buffers are
-//  issued
-//  +--------------------+    as separate compute processes; barriers and host
-//    |                       calls are handled inline.
-//    v
-//  +--------------------+    CB process completion (or inline for barriers/
-//  |   completion       |    host calls): signal semaphores, advance frontier,
-//  +--------------------+    retire operation, free arena.
-
 //===----------------------------------------------------------------------===//
 // Profiling helpers
 //===----------------------------------------------------------------------===//
@@ -1485,8 +1458,7 @@ static iree_status_t iree_hal_task_queue_drain_recording(
     iree_hal_task_queue_compute_item_slist_push(&queue->compute_pending, item);
   }
 
-  // Schedule the compute process (places in executor slot on first call,
-  // subsequent calls just wake workers via the wake tree).
+  // Reacquire a slot if the process went idle between recordings.
   iree_task_executor_schedule_process(queue->executor, &queue->compute_process);
 
   return iree_ok_status();
@@ -2766,9 +2738,7 @@ iree_status_t iree_hal_task_queue_initialize(
   // Initialize the ready list.
   iree_hal_task_queue_op_slist_initialize(&out_queue->ready_list);
 
-  // Initialize the queue process. It uses wake_budget == 1 and starts
-  // suspended with suspend_count=0 (immediately runnable but not scheduled
-  // until the first submission arrives).
+  // Queue control starts runnable and idle until work or shutdown arrives.
   iree_task_process_initialize(iree_hal_task_queue_process_drain,
                                /*suspend_count=*/0, /*wake_budget=*/1,
                                &out_queue->process);
@@ -2776,12 +2746,8 @@ iree_status_t iree_hal_task_queue_initialize(
   // Only release_fn may relinquish the queue after the worker leaves drain.
   out_queue->process.release_fn = iree_hal_task_queue_process_release;
 
-  // Initialize the compute process. It uses wake_budget > 1 with N equal to
-  // the worker count. Not scheduled until the first recording is pushed to
-  // compute_pending by drain_commands. The first schedule_process call places
-  // it in a compute slot; subsequent calls just wake workers.
-  //
-  // Release waits until the last compute drainer has left the process.
+  // Require cooperative placement even on a single worker or when a region
+  // lowers the wake budget to one. Release joins every active placement.
   iree_task_process_initialize(
       iree_hal_task_queue_compute_process_drain,
       /*suspend_count=*/0,
