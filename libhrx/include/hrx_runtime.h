@@ -520,6 +520,9 @@ HRX_API hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
 
 // Allocates on the stream's queue after its preceding work. This convenience
 // call waits for backing to become available before returning the buffer.
+// Failure to obtain backing after queue acceptance is terminal for the stream
+// and propagates to work waiting on its timeline. Callers can allocate
+// independently of any stream with hrx_mem_pool_allocate_buffer().
 HRX_API hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
                                          hrx_memory_type_t mem_type,
                                          hrx_buffer_usage_t usage,

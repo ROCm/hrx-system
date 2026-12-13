@@ -106,8 +106,10 @@ static void iree_hal_task_queue_alloca_memory_wait_resolved(
     void* user_data, iree_status_t status) {
   iree_hal_task_queue_op_t* operation = user_data;
   if (!iree_status_is_ok(status)) {
+    // The consuming queue has not used these bytes. Cleanup returns any
+    // held reservations with their original reuse prerequisites.
     iree_hal_task_queue_profile_record_failed_before_ready(operation);
-    iree_hal_task_queue_op_fail(operation, status);
+    iree_hal_task_queue_op_destroy(operation, status);
     return;
   }
 
@@ -360,8 +362,10 @@ static void iree_hal_task_queue_alloca_acquire_completed(
   }
   status = iree_hal_task_queue_drain_alloca_acquired(operation);
   if (!iree_status_is_ok(status)) {
+    // No backing was committed or queue epoch reserved. Fail dependents
+    // without invalidating independent work on the same queue axis.
     iree_hal_task_queue_profile_record_failed_before_ready(operation);
-    iree_hal_task_queue_op_fail(operation, status);
+    iree_hal_task_queue_op_destroy(operation, status);
   }
 }
 
