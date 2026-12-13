@@ -396,6 +396,7 @@ def source_memory_row(
     )
     _append_field(fields, "shape_index", shape_index, always=True)
     _append_field(fields, "minimum_alignment", constraint.minimum_alignment)
+    _append_field(fields, "static_byte_offset_mask", row.static_byte_offset_mask)
     _append_field(fields, "element_stride_unsigned_bit_count", constraint.element_stride_unsigned_bit_count)
     _append_field(
         fields,

@@ -264,6 +264,8 @@ class LowerSourceMemory:
     rejection_diagnostic_indices: tuple[int, ...]
     byte_offset_materializer: SourceMemoryByteOffsetMaterializer | None = None
     address_materializer: SourceMemoryAddressMaterializer | None = None
+    # Bits of the residual displacement which must be zero in the encoding.
+    static_byte_offset_mask: int = 0
 
 
 @dataclass(frozen=True, slots=True)

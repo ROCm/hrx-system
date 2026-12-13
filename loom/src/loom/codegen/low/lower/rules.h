@@ -545,7 +545,7 @@ static_assert(sizeof(loom_low_lower_diagnostic_t) == 6,
 
 #define LOOM_LOW_LOWER_DIAGNOSTIC_NONE UINT16_MAX
 
-typedef uint16_t loom_low_lower_memory_space_mask_t;
+typedef loom_memory_space_mask_t loom_low_lower_memory_space_mask_t;
 
 typedef enum loom_low_lower_source_memory_root_kind_e {
   // Root memory value may have any source provenance.
@@ -769,6 +769,8 @@ typedef struct loom_low_lower_source_memory_t {
   uint16_t diagnostics_index;
   // Accepted target-independent source memory spaces.
   loom_low_lower_memory_space_mask_t memory_space_mask;
+  // Low bits of the residual displacement excluded by immediate encodings.
+  uint8_t static_byte_offset_mask;
   // Rule-set source-memory shape row index.
   uint16_t shape_index;
   // Exact logical lane count, or zero when source guards select the shape.

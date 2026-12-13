@@ -177,6 +177,24 @@ TEST(LowLowerSourceMemoryMatchTest, SelectsExactRejectionReason) {
   EXPECT_EQ(diagnostic_index,
             100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET);
 
+  // The final address is aligned and the offset fits the signed range.
+  // Only the stepped displacement form excludes an interior byte.
+  shape.static_byte_offset_minimum = -16;
+  shape.static_byte_offset_maximum = 16;
+  EXPECT_TRUE(loom_low_lower_rule_source_memory_matches(
+      &context, &constraint, &shape, &diagnostics, &access, 0,
+      &diagnostic_index));
+  constraint.static_byte_offset_mask = 3;
+  EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
+      &context, &constraint, &shape, &diagnostics, &access, 0,
+      &diagnostic_index));
+  EXPECT_EQ(diagnostic_index,
+            100 + LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET);
+  access.static_byte_offset = -12;
+  EXPECT_TRUE(loom_low_lower_rule_source_memory_matches(
+      &context, &constraint, &shape, &diagnostics, &access, 0,
+      &diagnostic_index));
+
   EXPECT_FALSE(loom_low_lower_rule_source_memory_matches(
       &context, &constraint, &shape, &diagnostics, nullptr,
       LOOM_LOW_SOURCE_MEMORY_ACCESS_REJECTION_LAYOUT, &diagnostic_index));

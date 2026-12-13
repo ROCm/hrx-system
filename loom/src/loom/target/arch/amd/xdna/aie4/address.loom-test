@@ -431,3 +431,25 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @read_status
   %bytes = vshift.x %23, %23, %24
   return %bytes
 }
+
+// ====
+
+aie4.target<core> @core
+
+// The word itself is naturally aligned. Its displacement from the incoming
+// pointer cannot use the scaled immediate of a word load or store.
+func.def target(@core) @exchange_interior_word(%input: buffer, %replacement: i32) -> (i32) {
+  %bias = index.constant 2 : offset
+  %field = buffer.view %input[%bias] : buffer -> view<1xi32>
+  %previous = view.load %field[0] : view<1xi32> -> i32
+  view.store %replacement, %field[0] : i32, view<1xi32>
+  func.return %previous : i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @exchange_interior_word(%input: reg<aie4.p>, %replacement: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %9 = mov.dj 2
+  %previous = load.r.32.dj %input, %9
+  store.r.32.dj %replacement, %input, %9
+  return %previous
+}

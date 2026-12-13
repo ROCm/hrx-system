@@ -532,7 +532,8 @@ loom_low_lower_rule_source_memory_rejection_reason(
       loom_low_lower_rule_source_memory_static_byte_offset(source_memory,
                                                            access);
   if (static_byte_offset < source_memory_shape->static_byte_offset_minimum ||
-      static_byte_offset > source_memory_shape->static_byte_offset_maximum) {
+      static_byte_offset > source_memory_shape->static_byte_offset_maximum ||
+      (static_byte_offset & source_memory->static_byte_offset_mask) != 0) {
     return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_STATIC_OFFSET;
   }
   if (!iree_any_bit_set(source_memory->flags,

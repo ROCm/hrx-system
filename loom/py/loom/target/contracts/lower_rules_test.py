@@ -2992,7 +2992,7 @@ def test_compile_lower_rule_set_compiles_source_memory_static_offset_projects() 
         TEST_LOW_LOAD_INDEX_V4I32_DESCRIPTOR,
         key="test.load.index.v4i32.offsets",
         immediates=(
-            Immediate("offset_plus", ImmediateKind.SIGNED, bit_width=32),
+            Immediate("offset_plus", ImmediateKind.SIGNED, bit_width=32, value_step=8),
             Immediate("offset_quotient", ImmediateKind.SIGNED, bit_width=32),
             Immediate("offset_remainder", ImmediateKind.SIGNED, bit_width=32),
         ),
@@ -3052,6 +3052,7 @@ def test_compile_lower_rule_set_compiles_source_memory_static_offset_projects() 
 
     compiled = compile_lower_rule_set(table, dialect_ops={"vector": ALL_VECTOR_OPS})
 
+    assert compiled.source_memories[0].static_byte_offset_mask == 7
     assert tuple(attr_copy.kind for attr_copy in compiled.attr_copies) == (
         LowerAttrCopyKind.SOURCE_MEMORY_STATIC_BYTE_OFFSET_PLUS_LITERAL,
         LowerAttrCopyKind.SOURCE_MEMORY_STATIC_BYTE_OFFSET_QUOTIENT,
@@ -3066,6 +3067,20 @@ def test_compile_lower_rule_set_compiles_source_memory_static_offset_projects() 
     source_emit = table.cases[0].emit[0]
     assert isinstance(source_emit, EmitDescriptorOp)
     assert source_emit.source_memory is not None
+    biased_emit = replace(
+        source_emit,
+        immediates={
+            **source_emit.immediates,
+            "offset_plus": SourceMemoryProject.static_byte_offset_plus(4),
+        },
+    )
+    _expect_value_error(
+        lambda: compile_lower_rule_set(
+            replace(table, cases=(replace(table.cases[0], emit=(biased_emit,)),)),
+            dialect_ops={"vector": ALL_VECTOR_OPS},
+        ),
+        "cannot encode the step of 'offset_plus' as a byte displacement mask",
+    )
     overflowing_emit = replace(
         source_emit,
         source_memory=replace(

@@ -46,6 +46,34 @@ def _f64_bits(value: float) -> int:
     return int.from_bytes(struct.pack("<d", value), byteorder="little", signed=False)
 
 
+def _static_byte_offset_mask(emit: EmitDescriptorOp) -> int:
+    """Collects the low displacement bits required by stepped immediates."""
+    if not isinstance(emit.immediates, Mapping):
+        return 0
+    mask = 0
+    for immediate in emit.descriptor.immediates:
+        project = emit.immediates.get(immediate.field_name)
+        step = immediate.value_step
+        if step == 1 or not isinstance(project, SourceMemoryProject):
+            continue
+        if (
+            project.kind
+            not in (
+                SourceMemoryProjectKind.STATIC_BYTE_OFFSET,
+                SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL,
+            )
+            or not 1 <= step <= 256
+            or step & (step - 1)
+            or project.literal_i64 % step
+        ):
+            raise ValueError(
+                f"{emit.descriptor.key}: cannot encode the step of "
+                f"'{immediate.field_name}' as a byte displacement mask"
+            )
+        mask |= step - 1
+    return mask
+
+
 def _lower_source_memory_project(
     target_name: str,
     project: SourceMemoryProject,
