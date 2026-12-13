@@ -116,6 +116,32 @@ static void loom_op_mark_operand_ownership(loom_module_t* module,
   loom_value_update_overflow_use_counts(value, old_flags, new_flags);
 }
 
+// A direct branch can require storage identity for just part of its payload.
+// Parsing builds uses before verification, so only index a complete range.
+static void loom_op_record_branch_identity(loom_module_t* module,
+                                           const loom_op_t* op,
+                                           const loom_op_vtable_t* vtable) {
+  const uint8_t start_index = vtable->branch_identity.start_attr_index;
+  const uint8_t count_index = vtable->branch_identity.count_attr_index;
+  if (start_index >= op->attribute_count ||
+      count_index >= op->attribute_count) {
+    return;
+  }
+  const loom_attribute_t* attrs = loom_op_const_attrs(op);
+  if (attrs[start_index].kind != LOOM_ATTR_I64 ||
+      attrs[count_index].kind != LOOM_ATTR_I64) {
+    return;
+  }
+  const uint64_t start = (uint64_t)loom_attr_as_i64(attrs[start_index]);
+  const uint64_t count = (uint64_t)loom_attr_as_i64(attrs[count_index]);
+  if (start > op->operand_count || count > op->operand_count - start) {
+    return;
+  }
+  for (uint16_t i = (uint16_t)start; i < start + count; ++i) {
+    loom_op_mark_operand_ownership(module, op, i, LOOM_USE_FLAG_IDENTITY);
+  }
+}
+
 // Ownership classification is produced once from the complete operation, not
 // rediscovered by each user query.
 static void loom_op_record_operand_ownership(loom_module_t* module,
@@ -145,6 +171,8 @@ static void loom_op_record_operand_ownership(loom_module_t* module,
     } else if (loom_traits_are_value_alias(vtable->traits) &&
                op->result_count) {
       loom_op_mark_operand_ownership(module, op, 0, LOOM_USE_FLAG_IDENTITY);
+    } else if (loom_direct_branch_isa(op) && op->attribute_count) {
+      loom_op_record_branch_identity(module, op, vtable);
     }
   }
   if (vtable->result_descriptors) {

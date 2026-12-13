@@ -1792,9 +1792,8 @@ loom_attribute_t loom_memory_access_atomic_scope(loom_memory_access_t access);
 // use entry on the referenced value.
 
 // Replaces an attribute on a constructed operation, maintaining exact SSA
-// attribute-use records, effective traits and direct semantic summaries.
-// Raw attribute writes are only valid before finalization or when preserving
-// the exact SSA reference set (for example remapping symbol IDs).
+// attribute uses, operand ownership, effective traits, and direct summaries.
+// After finalization, raw attribute writes must preserve these properties.
 iree_status_t loom_op_set_attr(loom_module_t* module, loom_op_t* op,
                                uint8_t attribute_index,
                                loom_attribute_t attribute);

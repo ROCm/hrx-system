@@ -892,7 +892,7 @@ low_br_identity = Op(
     ],
     successors=[Successor("dest", doc="Destination low block.")],
     traits=[TERMINATOR, STORAGE_RELATION],
-    interfaces=[DirectBranchInterface(args="args", dest="dest")],
+    interfaces=[DirectBranchInterface(args="args", dest="dest", identity_range=("start", "count"))],
     verify="loom_low_br_identity_verify",
     format=[
         GLUE,

@@ -1,5 +1,33 @@
 // RUN: pass canonicalize
 
+// Only the second payload shares storage with the destination. Its snapshot
+// must survive the destructive update through the successor argument.
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @captures_across_identity_range(%plain: reg<test.i32>, %seed: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>, reg<test.i32>) asm {
+  %forwarded = slice %plain[0] : reg<test.i32> -> reg<test.i32>
+  %saved = slice %seed[0] : reg<test.i32> -> reg<test.i32>
+  low.br.identity(1, 1) ^advance(%plain: reg<test.i32>, %seed: reg<test.i32>)
+^advance(%other: reg<test.i32>, %current: reg<test.i32>):
+  %next = test.tied.any %current
+  %sum = test.add.i32 %forwarded, %other
+  return %sum, %saved, %next
+}
+
+// ----
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @captures_across_identity_range(%plain: reg<test.i32>, %seed: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>, reg<test.i32>) asm {
+  %saved = slice %seed[0] : reg<test.i32> -> reg<test.i32>
+  low.br.identity(1, 1) ^advance(%plain: reg<test.i32>, %seed: reg<test.i32>)
+^advance(%other: reg<test.i32>, %current: reg<test.i32>):
+  %next = test.tied.any %current
+  %sum = test.add.i32 %plain, %other
+  return %sum, %saved, %next
+}
+
+// ====
+
 // One textual observation still captures a fresh owner on each loop iteration.
 test.target<low_core> @target
 

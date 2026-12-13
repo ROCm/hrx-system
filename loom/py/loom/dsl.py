@@ -5908,6 +5908,9 @@ class DirectBranchInterface(NamedTuple):
     args: str | None
     # Sole successor field naming the destination block.
     dest: str
+    # Required i64 start and count attributes selecting payload positions
+    # that must share storage with the corresponding destination arguments.
+    identity_range: tuple[str, str] | None = None
 
 
 class ValueDuplicationInterface(NamedTuple):
