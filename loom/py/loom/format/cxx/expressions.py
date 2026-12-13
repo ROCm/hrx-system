@@ -31,6 +31,7 @@ from loom.ir import (
     ScalarType,
     ShapedType,
 )
+from loom.scalar_type import ScalarTypeKind
 
 _ENCODING_SCHEMA_FIELDS = {
     "encoding.f4e2m1": (
@@ -732,10 +733,11 @@ class CxxExpressionRenderer(CxxRenderContext):
         ]
         if reference_id is not None:
             reference_type = self.module.values[reference_id].type
-            if isinstance(reference_type, ScalarType) and repr(reference_type) in {
-                "index",
-                "offset",
-            }:
+            if isinstance(reference_type, ScalarType) and not (
+                ScalarTypeKind.I1 <= reference_type.kind <= ScalarTypeKind.I64
+            ):
+                # Floating and address helpers preserve the operand domains.
+                self.uses_predicate_functions = True
                 joined = ", ".join(arguments)
                 return f"loom::predicate::{predicate.kind}({joined})"
         binary = {

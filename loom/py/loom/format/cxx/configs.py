@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 
+from loom.format.cxx.context import cxx_i64_literal
 from loom.format.cxx.errors import CxxRenderError
 from loom.format.cxx.kernel_configurations import CxxKernelConfigurationRenderer
 from loom.format.cxx.naming import clean_identifier
@@ -107,6 +108,7 @@ class CxxConfigRenderer(CxxKernelConfigurationRenderer):
             self._config_predicate_constant(argument.value, subject)
             for argument in predicate.args[1:]
         )
+        self.uses_predicate_functions = True
         return f"loom::predicate::{predicate.kind}({arguments})"
 
     def _config_predicate_constant(self, value: int, subject: int) -> str:
@@ -122,14 +124,10 @@ class CxxConfigRenderer(CxxKernelConfigurationRenderer):
                     None, "Boolean config predicate constant is not zero or one"
                 )
             return "true" if value else "false"
-        if type_name.startswith("f") or type_name == "bf16":
-            return self._literal(float(value), subject)
         if type_name in {"i8", "i16"}:
             return f"static_cast<{self.cpp_type(subject)}>({value})"
         if type_name == "i64" and subject in self.signed_values:
-            if value == -(1 << 63):
-                return "(-9223372036854775807ll - 1ll)"
-            return f"{value}ll"
+            return cxx_i64_literal(value)
         return self._predicate_constant(value, subject)
 
     def _config_attributes(self, operation: Operation) -> str:

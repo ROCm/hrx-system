@@ -12,7 +12,7 @@
 // implementation. The helper names match Loom's textual predicate vocabulary.
 namespace loom {
 
-// Declares integer truth, comparison, and conjunction contracts. Conditions
+// Declares scalar truth, comparison, and conjunction contracts. Conditions
 // are retained as Loom facts without runtime evaluation. Calls, mutation,
 // volatile reads, and expressions without a retained scalar identity diagnose
 // at import.
@@ -21,7 +21,8 @@ namespace loom {
 namespace predicate {
 
 // The first operand selects the predicate carrier. Later retained values use
-// that same type, while pure constants may keep their ordinary literal types.
+// that same type. A floating subject compares an integer literal exactly,
+// even when conversion to the subject's type would round it.
 template <class T, class U>
 [[loom::predicate("eq")]] bool eq(const T& left, const U& right);
 template <class T, class U>
@@ -65,9 +66,7 @@ template <class T>
 
 // Subject-implicit overloads constrain a loom::config declaration. The
 // omitted first operand is the declared config value. Numeric arguments use
-// that value's source type and retain ordinary C++ suffix requirements. Index
-// configs accept integral and enum constants because their first operand is
-// supplied by the enclosing declaration rather than template deduction.
+// its source type. Address and floating configs also accept integer literals.
 template <class T>
 [[loom::predicate("eq")]] bool eq(const T& value);
 template <class T>

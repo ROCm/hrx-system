@@ -68,13 +68,13 @@ loom::type::index default_tile_size() {
 
 // ====
 // REQUIRES: loom-export-cxx
-// RUN: emit cxx
-// Predicate constants retain the declared C++ scalar family.
+// RUN: emit cxx roundtrip
+// Floating configs can compare against exact integers between adjacent floats.
 #include <loomcxx/predicate.h>
 
 [[loom::config("pipeline.enabled"), loom::where(loom::predicate::eq(true))]]
 extern const bool enabled;
-[[loom::config("pipeline.scale"), loom::where(loom::predicate::eq(1.0f) && loom::predicate::finite())]]
+[[loom::config("pipeline.scale"), loom::where(loom::predicate::eq(1.0f) && loom::predicate::ne(16777217u) && loom::predicate::finite())]]
 extern const float scale;
 [[loom::config("pipeline.byte"), loom::where(loom::predicate::range(static_cast<unsigned char>(1), static_cast<unsigned char>(127)))]]
 extern const unsigned char byte;
@@ -90,7 +90,7 @@ float configured_scalars() {
 
 [[loom::config("pipeline.enabled"), loom::where(loom::predicate::eq(true))]]
 extern const bool enabled;
-[[loom::config("pipeline.scale"), loom::where(loom::predicate::eq(1.0f) && loom::predicate::finite())]]
+[[loom::config("pipeline.scale"), loom::where(loom::predicate::eq(1) && loom::predicate::ne(16777217) && loom::predicate::finite())]]
 extern const float scale;
 [[loom::config("pipeline.byte"), loom::where(loom::predicate::range(static_cast<unsigned char>(1), static_cast<unsigned char>(127)))]]
 extern const unsigned char byte;

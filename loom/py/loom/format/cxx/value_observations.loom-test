@@ -148,3 +148,28 @@ UInt32x4 observe_packet(loom::type::view<loom::type::shape<4>, unsigned> values,
   loom::vector::store<loom::memory_access::may_alias>(observed, values, {0});
   return observed;
 }
+
+// ====
+// RUN: emit cxx roundtrip
+// Floating classification and mathematical integer bounds survive a C++
+// round trip, including the signed minimum and an integer between doubles.
+func.def public @observed(%value: f64) -> (f64) {
+  %ordered = scalar.assume %value [not_nan(%value)] : f64
+  %adjacent = scalar.assume %ordered [ne(%ordered, 9007199254740993)] : f64
+  %refined = scalar.assume %adjacent [ne(%adjacent, -9223372036854775808)] : f64
+  func.return %refined : f64
+}
+
+// ----
+#include <loomcxx/predicate.h>
+
+[[loom::symbol("observed")]]
+double observed(double value);
+
+[[loom::symbol("observed")]]
+double observed(double value) {
+  loom::assume(loom::predicate::not_nan(value));
+  loom::assume(loom::predicate::ne(value, 9007199254740993));
+  loom::assume(loom::predicate::ne(value, (-9223372036854775807ll - 1ll)));
+  return value;
+}

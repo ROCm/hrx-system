@@ -9,6 +9,7 @@
 #include <cxx/ast.h>
 #include <cxx/ast_interpreter.h>
 #include <cxx/attributes.h>
+#include <cxx/const_value.h>
 #include <cxx/initialization.h>
 #include <cxx/names.h>
 #include <cxx/standard_conversion.h>
@@ -18,9 +19,7 @@
 
 #include <algorithm>
 #include <bit>
-#include <cmath>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -74,47 +73,6 @@ int64_t signed_payload(uint64_t value, int bit_count) {
   return std::bit_cast<int64_t>(value);
 }
 
-std::optional<PredicateConstant> integer_predicate_constant(
-    cxx::TranslationUnit& unit, cxx::ExpressionAST* expression, int bit_count) {
-  auto constant = predicate_scalar_constant(unit, expression);
-  if (!constant) {
-    return std::nullopt;
-  }
-  cxx::ASTInterpreter interpreter(&unit);
-  auto number = interpreter.toInt(*constant);
-  if (!number) {
-    return std::nullopt;
-  }
-  uint64_t raw_value = static_cast<uint64_t>(*number);
-  if (bit_count < 64) {
-    raw_value &= (UINT64_C(1) << bit_count) - 1;
-  }
-  return PredicateConstant{
-      .unsigned_value = raw_value,
-      .signed_value = signed_payload(raw_value, bit_count),
-  };
-}
-
-std::optional<PredicateConstant> float_predicate_constant(
-    cxx::TranslationUnit& unit, cxx::ExpressionAST* expression) {
-  auto constant = predicate_scalar_constant(unit, expression);
-  if (!constant) {
-    return std::nullopt;
-  }
-  cxx::ASTInterpreter interpreter(&unit);
-  auto number = interpreter.toDouble(*constant);
-  if (!number || !std::isfinite(*number) || std::trunc(*number) != *number ||
-      *number < static_cast<double>(std::numeric_limits<int64_t>::min()) ||
-      *number > static_cast<double>(std::numeric_limits<int64_t>::max())) {
-    return std::nullopt;
-  }
-  const auto value = static_cast<int64_t>(*number);
-  return PredicateConstant{
-      .unsigned_value = static_cast<uint64_t>(value),
-      .signed_value = value,
-  };
-}
-
 enum class AddressSourceType { Index, Offset };
 
 std::optional<AddressSourceType> address_source_type(cxx::TranslationUnit& unit,
@@ -135,22 +93,65 @@ std::optional<AddressSourceType> address_source_type(cxx::TranslationUnit& unit,
   return std::nullopt;
 }
 
-std::optional<PredicateConstant> predicate_constant(
-    cxx::TranslationUnit& unit, cxx::ExpressionAST* expression,
-    const cxx::Type* carrier_type) {
-  if (address_source_type(unit, carrier_type)) {
-    return integer_predicate_constant(unit, expression, 64);
-  }
-  const auto traits = unit.typeTraits();
-  if (traits.is_floating_point(carrier_type)) {
-    return float_predicate_constant(unit, expression);
-  }
-  auto representation = traits.integral_representation(carrier_type);
-  if (!representation || representation->bits <= 0 ||
-      representation->bits > 64) {
+// The C++ frontend applies the usual arithmetic conversions to operators.
+// Named helpers receive the original literal, including all its integer bits.
+std::optional<int64_t> exact_predicate_integer(
+    cxx::ASTInterpreter& interpreter, const cxx::ConstValue& constant) {
+  if (const auto* integer = std::get_if<cxx::ConstInt>(&constant)) {
+    const auto limit =
+        static_cast<uint64_t>(INT64_MAX) + (integer->isNegative() ? 1u : 0u);
+    if (integer->magnitude() <= limit) {
+      return integer->toIntMax();
+    }
     return std::nullopt;
   }
-  return integer_predicate_constant(unit, expression, representation->bits);
+  const auto number = interpreter.toLongDouble(constant);
+  // INT64_MAX can round up to 2^63. Test the exact open upper endpoint.
+  if (number && *number >= -0x1p63L && *number < 0x1p63L) {
+    const auto value = static_cast<int64_t>(*number);
+    if (static_cast<long double>(value) == *number) {
+      return value;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<PredicateConstant> predicate_constant(
+    cxx::TranslationUnit& unit, const cxx::ConstValue& constant,
+    const cxx::Type* carrier_type) {
+  const auto traits = unit.typeTraits();
+  cxx::ASTInterpreter interpreter(&unit);
+  if (traits.is_floating_point(carrier_type)) {
+    if (auto value = exact_predicate_integer(interpreter, constant)) {
+      return PredicateConstant{
+          .unsigned_value = static_cast<uint64_t>(*value),
+          .signed_value = *value,
+      };
+    }
+    return std::nullopt;
+  }
+
+  int bit_count = 64;
+  if (!address_source_type(unit, carrier_type)) {
+    const auto representation = traits.integral_representation(carrier_type);
+    if (!representation || representation->bits <= 0 ||
+        representation->bits > 64) {
+      return std::nullopt;
+    }
+    bit_count = representation->bits;
+  }
+  const auto number = interpreter.toInt(constant);
+  if (!number) {
+    return std::nullopt;
+  }
+  uint64_t raw_value = static_cast<uint64_t>(*number);
+  if (bit_count < 64) {
+    raw_value &= (UINT64_C(1) << bit_count) - 1;
+  }
+  return PredicateConstant{
+      .unsigned_value = raw_value,
+      .signed_value = signed_payload(raw_value, bit_count),
+  };
 }
 
 std::optional<bool> constant_truth(cxx::TranslationUnit& unit,
@@ -512,8 +513,23 @@ PredicateOperand predicate_operand(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     cxx::ExpressionAST* expression, const cxx::Type* carrier_type,
     PredicateExpressionPolicy expression_policy) {
-  if (auto constant = predicate_constant(unit, expression, carrier_type)) {
-    return *constant;
+  if (auto scalar = predicate_scalar_constant(unit, expression)) {
+    if (auto constant = predicate_constant(unit, *scalar, carrier_type)) {
+      return *constant;
+    }
+    if (unit.typeTraits().is_floating_point(carrier_type)) {
+      if (std::holds_alternative<cxx::ConstInt>(*scalar)) {
+        diagnostics.reject(unit, expression,
+                           "an integer literal in a floating predicate must "
+                           "fit in a signed 64-bit integer");
+      }
+      if (expression_policy == PredicateExpressionPolicy::RetainedValues) {
+        diagnostics.reject(
+            unit, expression,
+            "a floating literal in a signature or config predicate must be "
+            "exactly representable as a signed 64-bit integer");
+      }
+    }
   }
   if (auto value =
           predicate_value(unit, diagnostics, expression, expression_policy)) {
@@ -526,12 +542,14 @@ PredicateOperand predicate_operand(
 }
 
 bool same_value(const PredicateValue& left, const PredicateValue& right) {
-  if (left.origin == PredicateValueOrigin::Expression ||
-      right.origin == PredicateValueOrigin::Expression) {
-    return left.origin == right.origin && left.source == right.source;
+  if (left.origin != right.origin ||
+      left.converted->type != right.converted->type) {
+    return false;
   }
-  return left.origin == right.origin && left.binding == right.binding &&
-         left.members == right.members;
+  if (left.origin == PredicateValueOrigin::Expression) {
+    return left.source == right.source;
+  }
+  return left.binding == right.binding && left.members == right.members;
 }
 
 bool is_relation_operator(cxx::TokenKind op) {
@@ -585,7 +603,32 @@ void append_range_predicate(PredicateValue value, int64_t lower, int64_t upper,
   output.push_back(std::move(projected));
 }
 
-void append_value_predicate(loom_predicate_kind_t kind, PredicateValue left,
+// Floating self-comparisons test a single value's NaN class. Keep one
+// binding and one refined alias for both operator and helper spellings.
+void append_projected_predicate(cxx::TranslationUnit& unit,
+                                ProjectedPredicate&& projected,
+                                std::vector<ProjectedPredicate>& output) {
+  auto& predicate = projected.predicate;
+  if (projected.value_count == 2 &&
+      (predicate.kind == LOOM_PREDICATE_EQ ||
+       predicate.kind == LOOM_PREDICATE_NE) &&
+      same_value(projected.values[0], projected.values[1]) &&
+      unit.typeTraits().is_floating_point(projected.values[0].source->type)) {
+    projected.value_count = 1;
+    predicate.args[1] = 0;
+    if (predicate.kind == LOOM_PREDICATE_EQ) {
+      predicate = {
+          .kind = LOOM_PREDICATE_NOT_NAN,
+          .arg_count = 1,
+          .arg_tags = {LOOM_PRED_ARG_VALUE},
+      };
+    }
+  }
+  output.push_back(std::move(projected));
+}
+
+void append_value_predicate(cxx::TranslationUnit& unit,
+                            loom_predicate_kind_t kind, PredicateValue left,
                             PredicateValue right,
                             std::vector<ProjectedPredicate>& output) {
   ProjectedPredicate projected = {};
@@ -598,7 +641,7 @@ void append_value_predicate(loom_predicate_kind_t kind, PredicateValue left,
       .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_VALUE},
       .args = {0, 1},
   };
-  output.push_back(std::move(projected));
+  append_projected_predicate(unit, std::move(projected), output);
 }
 
 loom_predicate_kind_t relation_kind(cxx::TranslationUnit& unit,
@@ -745,11 +788,36 @@ void append_unsigned_constant_predicate(
                             constant.signed_value, predicates);
 }
 
+// Config helpers omit their first operand. Its declaration supplies the
+// carrier even when the literal uses a narrower or wider integer type.
+void check_config_argument_type(cxx::TranslationUnit& unit,
+                                Diagnostics& diagnostics,
+                                cxx::ExpressionAST* argument,
+                                const cxx::Type* subject_type) {
+  const auto traits = unit.typeTraits();
+  const auto* argument_type = cxx::unattributed_type(
+      traits.remove_restrict(traits.remove_cv(argument->type)));
+  if (argument_type == subject_type) {
+    return;
+  }
+  const bool address = address_source_type(unit, subject_type).has_value();
+  if ((address || traits.is_floating_point(subject_type)) &&
+      traits.is_integral_or_enum(argument_type) &&
+      argument_type->kind() != cxx::TypeKind::kBool) {
+    return;
+  }
+  diagnostics.reject(unit, argument,
+                     address ? "address config predicate arguments must be "
+                               "integral or enum constants"
+                             : "config predicate arguments must match the "
+                               "declared source type");
+}
+
 void append_helper_predicate(cxx::TranslationUnit& unit,
                              Diagnostics& diagnostics,
                              cxx::CallExpressionAST* call,
                              loom_predicate_kind_t kind,
-                             PredicateSubject subject,
+                             const cxx::Type* implicit_subject_type,
                              PredicateExpressionPolicy expression_policy,
                              std::vector<ProjectedPredicate>& output) {
   const uint8_t expected_count = loom_predicate_kind_argument_count(kind);
@@ -758,13 +826,13 @@ void append_helper_predicate(cxx::TranslationUnit& unit,
     (void)ignored;
     ++source_count;
   }
-  const size_t implicit_count = subject == PredicateSubject::Implicit ? 1 : 0;
+  const size_t implicit_count = implicit_subject_type ? 1 : 0;
   if (expected_count < implicit_count ||
       source_count != expected_count - implicit_count) {
     diagnostics.reject(
         unit, call,
         std::string(loom_predicate_kind_name(kind)) +
-            (subject == PredicateSubject::Implicit
+            (implicit_subject_type
                  ? " config predicate has the wrong argument count"
                  : " predicate has the wrong argument count"));
   }
@@ -772,23 +840,24 @@ void append_helper_predicate(cxx::TranslationUnit& unit,
   ProjectedPredicate projected = {};
   projected.predicate.kind = kind;
   projected.predicate.arg_count = expected_count;
-  if (subject == PredicateSubject::Implicit) {
+  if (implicit_subject_type) {
     projected.values[0].origin = PredicateValueOrigin::Subject;
     projected.predicate.arg_tags[0] = LOOM_PRED_ARG_VALUE;
     projected.predicate.args[0] = 0;
     projected.value_count = 1;
   }
 
-  const cxx::Type* carrier_type =
-      call->expressionList ? call->expressionList->value->type : nullptr;
+  const cxx::Type* carrier_type = implicit_subject_type;
   size_t argument_index = implicit_count;
   for (auto* expression : cxx::ListView{call->expressionList}) {
-    if (!carrier_type) {
+    if (implicit_subject_type) {
+      check_config_argument_type(unit, diagnostics, expression,
+                                 implicit_subject_type);
+    } else if (argument_index == 0) {
       carrier_type = expression->type;
     }
     auto operand = predicate_operand(unit, diagnostics, expression,
                                      carrier_type, expression_policy);
-    projected.argument_types[argument_index] = expression->type;
     if (auto* value = std::get_if<PredicateValue>(&operand)) {
       if (argument_index > 0 &&
           !unit.typeTraits().is_same(
@@ -829,22 +898,22 @@ void append_helper_predicate(cxx::TranslationUnit& unit,
       projected.predicate.args[1] > projected.predicate.args[2]) {
     reject_false(unit, diagnostics, call);
   }
-  output.push_back(std::move(projected));
+  append_projected_predicate(unit, std::move(projected), output);
 }
 
 void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
                         cxx::ExpressionAST* expression,
-                        PredicateSubject subject,
+                        const cxx::Type* implicit_subject_type,
                         PredicateExpressionPolicy expression_policy,
                         std::vector<ProjectedPredicate>& predicates) {
   auto* condition =
       cxx::ast_cast<cxx::BinaryExpressionAST>(unwrap_expression(expression));
   if (condition && !condition->symbol &&
       condition->op == cxx::TokenKind::T_AMP_AMP) {
-    collect_predicates(unit, diagnostics, condition->leftExpression, subject,
-                       expression_policy, predicates);
-    collect_predicates(unit, diagnostics, condition->rightExpression, subject,
-                       expression_policy, predicates);
+    collect_predicates(unit, diagnostics, condition->leftExpression,
+                       implicit_subject_type, expression_policy, predicates);
+    collect_predicates(unit, diagnostics, condition->rightExpression,
+                       implicit_subject_type, expression_policy, predicates);
     return;
   }
   if (auto truth = constant_truth(unit, expression)) {
@@ -857,8 +926,9 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
   if (auto* call = cxx::ast_cast<cxx::CallExpressionAST>(
           unwrap_expression(expression))) {
     if (auto kind = helper_kind(unit, diagnostics, call)) {
-      append_helper_predicate(unit, diagnostics, call, *kind, subject,
-                              expression_policy, predicates);
+      append_helper_predicate(unit, diagnostics, call, *kind,
+                              implicit_subject_type, expression_policy,
+                              predicates);
       return;
     }
   }
@@ -933,7 +1003,7 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     reject_false(unit, diagnostics, expression);
   }
   if (right_value) {
-    if (same_value(*left_value, *right_value)) {
+    if (!floating && same_value(*left_value, *right_value)) {
       if (kind == LOOM_PREDICATE_EQ || kind == LOOM_PREDICATE_LE ||
           kind == LOOM_PREDICATE_GE) {
         return;
@@ -943,7 +1013,7 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     if (!floating && !representation->isSigned) {
       kind = unsigned_relation_kind(kind);
     }
-    append_value_predicate(kind, std::move(*left_value),
+    append_value_predicate(unit, kind, std::move(*left_value),
                            std::move(*right_value), predicates);
     return;
   }
@@ -987,11 +1057,11 @@ bool predicate_accepts_source_type(cxx::TranslationUnit& unit,
 
 std::vector<ProjectedPredicate> project_predicates(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
-    cxx::ExpressionAST* expression, PredicateSubject subject,
+    cxx::ExpressionAST* expression, const cxx::Type* implicit_subject_type,
     PredicateExpressionPolicy expression_policy) {
   std::vector<ProjectedPredicate> predicates;
-  collect_predicates(unit, diagnostics, expression, subject, expression_policy,
-                     predicates);
+  collect_predicates(unit, diagnostics, expression, implicit_subject_type,
+                     expression_policy, predicates);
   return predicates;
 }
 
