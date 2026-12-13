@@ -153,12 +153,14 @@ iree_hip_physical_device_identity(const iree_hal_streaming_device_t* device) {
   return NULL;
 }
 
-static void iree_hip_copy_device_uuid(const iree_hal_streaming_device_t* device,
-                                      const iree_hal_uuid_t* source,
-                                      hipUUID* target) {
+static void iree_hip_copy_device_uuid(
+    const iree_hal_streaming_device_t* device,
+    const iree_hal_physical_device_identity_t* physical_identity,
+    hipUUID* target) {
   const iree_hal_device_identity_spec_t* identity =
       iree_hal_device_spec_identity(iree_hal_device_spec(device->hal_device));
-  iree_hip_format_device_uuid(identity->driver_id, source, target->bytes);
+  iree_hip_format_device_uuid(identity->driver_id, physical_identity,
+                              target->bytes);
 }
 
 HIPAPI int hrx_hip_binding_active(void) { return 1; }
@@ -2577,12 +2579,7 @@ HIPAPI hipError_t hipGetDeviceProperties(hipDeviceProp_t* prop, int device) {
   }
   if (physical_identity) {
     prop->asicRevision = (int)physical_identity->revision_id;
-  }
-  if (physical_identity &&
-      iree_all_bits_set(physical_identity->flags,
-                        IREE_HAL_PHYSICAL_DEVICE_IDENTITY_FLAG_UUID)) {
-    iree_hip_copy_device_uuid(device_obj, &physical_identity->uuid,
-                              &prop->uuid);
+    iree_hip_copy_device_uuid(device_obj, physical_identity, &prop->uuid);
   }
   prop->tccDriver = 0;
   prop->asyncEngineCount = 2;
@@ -3103,28 +3100,21 @@ HIPAPI hipError_t hipDeviceGetName(char* name, int len, int device) {
   HIP_RETURN_ERROR(result);
 }
 
-// Gets the UUID of a compute device.
+// Gets the same physical device UUID reported by hipGetDeviceProperties.
+// If the device has no native UUID, all 16 bytes are zero. This value cannot
+// distinguish devices. Native identifiers may change with partitioning.
 //
 // Parameters:
 //  - uuid: [OUT] Pointer to receive the device UUID.
 //  - dev: [IN] Device handle to query.
 //
 // Returns:
-//  - hipSuccess: UUID retrieved successfully.
+//  - hipSuccess: The native UUID or all zeros were written.
 //  - hipErrorInvalidValue: uuid is NULL.
 //  - hipErrorInvalidDevice: Invalid device handle.
-//  - hipErrorNotSupported: The backend did not publish a stable UUID.
+//  - hipErrorNotSupported: No physical device resolves to this HIP ordinal.
 //
 // Synchronization: This operation is synchronous.
-//
-// UUID behavior:
-// - Returns a unique identifier for the physical device.
-// - Native identifiers may change with device partitioning.
-// - Can be used to identify specific GPUs in multi-GPU systems.
-// - AMD native/HSA identifiers use 16 lowercase ASCII hex digits, matching HIP.
-//   Other providers preserve their opaque 16-byte UUID.
-//
-// Multi-GPU: The provider's native identifier names the physical device.
 //
 // See also: hipDeviceGet, hipGetDeviceProperties.
 HIPAPI hipError_t hipDeviceGetUuid(hipUUID* uuid, hipDevice_t dev) {
@@ -3142,12 +3132,10 @@ HIPAPI hipError_t hipDeviceGetUuid(hipUUID* uuid, hipDevice_t dev) {
   }
   const iree_hal_physical_device_identity_t* physical_identity =
       iree_hip_physical_device_identity(device);
-  if (!physical_identity ||
-      !iree_all_bits_set(physical_identity->flags,
-                         IREE_HAL_PHYSICAL_DEVICE_IDENTITY_FLAG_UUID)) {
+  if (!physical_identity) {
     HIP_RETURN_ERROR(hipErrorNotSupported);
   }
-  iree_hip_copy_device_uuid(device, &physical_identity->uuid, uuid);
+  iree_hip_copy_device_uuid(device, physical_identity, uuid);
   HIP_RETURN_ERROR(hipSuccess);
 }
 

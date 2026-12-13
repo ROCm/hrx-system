@@ -149,21 +149,22 @@ TEST_F(HipDeviceSelectionTest, SelectedDevicesHaveDenseExecutableOrdinals) {
     if (!expected_pci_addresses.empty()) {
       EXPECT_EQ(expected_pci_addresses[ordinal], actual_pci);
     }
-    hipUUID uuid = {};
-    const hipError_t uuid_result = device_uuid(&uuid, ordinal);
-    if (uuid_result == hipSuccess) {
+    hipUUID uuid;
+    std::memset(uuid.bytes, 0xA5, sizeof(uuid.bytes));
+    ASSERT_EQ(hipSuccess, device_uuid(&uuid, ordinal));
+    EXPECT_EQ(
+        std::memcmp(uuid.bytes, properties.uuid.bytes, sizeof(uuid.bytes)), 0);
+    const hipUUID missing_uuid = {};
+    if (std::memcmp(uuid.bytes, missing_uuid.bytes, sizeof(uuid.bytes)) == 0) {
+      EXPECT_TRUE(expected_uuids.empty()) << "required native UUID missing";
+    } else {
       const std::string text(reinterpret_cast<const char*>(uuid.bytes),
                              sizeof(uuid.bytes));
       EXPECT_EQ(text.find_first_not_of("0123456789abcdef"), std::string::npos);
-      EXPECT_EQ(std::memcmp(uuid.bytes, properties.uuid.bytes, sizeof(uuid)),
-                0);
       RecordProperty("uuid_" + std::to_string(ordinal), text);
       if (!expected_uuids.empty()) {
         EXPECT_EQ(expected_uuids[ordinal], text);
       }
-    } else {
-      EXPECT_EQ(uuid_result, hipErrorNotSupported);
-      EXPECT_TRUE(expected_uuids.empty()) << "required native UUID missing";
     }
     const auto image =
         hrx_cts::FindAmdgpuExecutableTestImage(properties.gcnArchName);
@@ -191,6 +192,13 @@ TEST_F(HipDeviceSelectionTest, SelectedDevicesHaveDenseExecutableOrdinals) {
   EXPECT_EQ(hipErrorInvalidDevice,
             device_name(invalid_name, sizeof(invalid_name), count));
   EXPECT_STREQ(invalid_name, "unchanged");
+  EXPECT_EQ(hipErrorInvalidValue, device_uuid(nullptr, 0));
+  hipUUID invalid_uuid;
+  std::memset(invalid_uuid.bytes, 0xA5, sizeof(invalid_uuid.bytes));
+  EXPECT_EQ(hipErrorInvalidDevice, device_uuid(&invalid_uuid, count));
+  for (uint8_t byte : invalid_uuid.bytes) {
+    EXPECT_EQ(0xA5, byte);
+  }
 
   // Selection is captured once. A later environment edit cannot mutate the
   // sealed group or turn an otherwise valid API call into hipErrorNoDevice.
