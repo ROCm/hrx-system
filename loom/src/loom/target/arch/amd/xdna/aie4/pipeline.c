@@ -130,8 +130,10 @@ typedef struct loom_aie4_progress_t {
   iree_host_size_t within_block;
   // Record slots by admission ordinal, or NULL when every FIFO is single-slot.
   uint32_t* slots;
-  // Compute SRAM base in core address space. Zero for controller strands.
-  uint32_t core_base;
+  // Local address and lock aperture. NULL for controller strands.
+  const loom_xdna_address_window_t* window;
+  // Index of the worker that owns this core's closed instruction body.
+  iree_host_size_t program;
   // Whether read handles need to carry offsets across control-flow edges.
   bool reborrows;
   // A core group starts and joins all transfers of this controller strand.
@@ -750,6 +752,37 @@ static iree_string_view_t loom_aie4_attach_stream(
   return iree_string_view_empty();
 }
 
+// A core with only a run step has no static slot assignments. One distinct
+// stream per formal rules out other captures and aliased channels. For the
+// same function, first use then fixes which operand owns each pair of locks.
+// Only the local rings and locks enter the body. Each tile keeps its DMA plan.
+static bool loom_aie4_same_stream_program(const loom_aie4_progress_t* prior,
+                                          const loom_aie4_progress_t* added) {
+  const loom_aie4_stream_t* a = prior->streams;
+  const loom_aie4_stream_t* b = added->streams;
+  if (!a || a->owner->function.op != b->owner->function.op ||
+      prior->window != added->window || prior->count != 1 ||
+      added->count != 1) {
+    return false;
+  }
+  uint16_t argument_count;
+  loom_func_like_arg_ids(a->owner->function, &argument_count);
+  if (a->owner->binding_count != argument_count) {
+    return false;
+  }
+  uint32_t stream_count = 0;
+  for (; a && b; a = a->next, b = b->next, ++stream_count) {
+    if (a->capacity != b->capacity || a->free_lock != b->free_lock ||
+        a->storage->offset != b->storage->offset ||
+        a->storage->stride != b->storage->stride ||
+        a->storage->length != b->storage->length ||
+        loom_aie4_ingress(a) != loom_aie4_ingress(b)) {
+      return false;
+    }
+  }
+  return !a && !b && stream_count == argument_count;
+}
+
 // Each core adds at most one writer. When it would exhaust the live shim
 // receivers, stage the smallest exclusive output until the group drains.
 // Preserve all earlier placements and shared sources on a failed join.
@@ -770,9 +803,14 @@ static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
   uint8_t source = UINT8_MAX;
   loom_aie4_stream_t* branch = NULL;
   loom_aie4_progress_t* owner = NULL;
+  iree_host_size_t program = added->program;
   for (iree_host_size_t i = first; i < pipeline->count; ++i) {
     const loom_aie4_action_t* run = &pipeline->actions[i];
     loom_aie4_progress_t* worker = &pipeline->workers[run->ordinal];
+    if (worker != added && program == added->program &&
+        loom_aie4_same_stream_program(worker, added)) {
+      program = worker->program;
+    }
     for (loom_aie4_stream_t* stream = worker->streams; stream;
          stream = stream->next, ++ordinal) {
       const bool sender =
@@ -827,6 +865,7 @@ static bool loom_aie4_join_stream_group(loom_aie4_pipeline_t* pipeline,
     next += (uint32_t)drain_bytes;
   }
   *used = next;
+  added->program = program;
   if (branch) {
     owner->multicast_source = added->multicast_source = source;
     branch->source = source;
@@ -870,7 +909,11 @@ static iree_status_t loom_aie4_select_strand(
         pass, worker->source->declaration,
         IREE_SV("a compute tile for the AIE4 worker"));
   }
-  cursor->core_base = core ? tile->memory.local_load_base : 0;
+  if (core) {
+    cursor->window =
+        loom_xdna_array_load_window(pipeline->family, coord, coord);
+    cursor->program = i;
+  }
   if (cursor->streamed) {
     // The core's action starts and joins the entire transfer.
     *out_valid = true;
@@ -1169,7 +1212,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
     for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
       loom_aie4_progress_t* cursor = &pipeline->workers[i];
       const iree_host_size_t next = cursor->next;
-      if (next == cursor->count || cursor->core_base) {
+      if (next == cursor->count || cursor->window) {
         continue;
       }
       loom_pipeline_worker_t* worker = &source->workers[i];
@@ -1192,7 +1235,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
     for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
       loom_aie4_progress_t* cursor = &pipeline->workers[i];
       const iree_host_size_t next = cursor->next;
-      if (next == cursor->count || !cursor->core_base) {
+      if (next == cursor->count || !cursor->window) {
         continue;
       }
       loom_pipeline_worker_t* worker = &source->workers[i];
@@ -1235,7 +1278,8 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
 static bool loom_aie4_has_worker_body(const void* user_data,
                                       iree_host_size_t worker_index) {
   const loom_aie4_pipeline_t* pipeline = user_data;
-  return pipeline->workers[worker_index].core_base != 0;
+  const loom_aie4_progress_t* worker = &pipeline->workers[worker_index];
+  return worker->window && worker->program == worker_index;
 }
 
 typedef struct loom_aie4_endpoint_t {
@@ -1350,9 +1394,7 @@ static iree_status_t loom_aie4_bind_streams(loom_aie4_bindings_t* bindings,
                                             const loom_aie4_progress_t* worker,
                                             loom_value_id_t* initial_state,
                                             iree_host_size_t* state_count) {
-  const loom_xdna_tile_coordinate_t tile = worker->streams->transfer.tile;
-  const loom_xdna_address_window_t* window =
-      loom_xdna_array_load_window(bindings->pipeline->family, tile, tile);
+  const loom_xdna_address_window_t* window = worker->window;
   loom_op_t* origin;
   IREE_RETURN_IF_ERROR(
       loom_index_constant_build(&rewriter->builder, loom_attr_i64(0),
@@ -1364,7 +1406,7 @@ static iree_status_t loom_aie4_bind_streams(loom_aie4_bindings_t* bindings,
     const loom_location_id_t location = stream->transfer.location;
     loom_aie4_endpoint_t* endpoint =
         &bindings->endpoints[stream->free_lock / 2];
-    const uint32_t address = worker->core_base + stream->storage->offset;
+    const uint32_t address = window->base + stream->storage->offset;
     loom_symbol_ref_t base;
     IREE_RETURN_IF_ERROR(
         loom_aie4_address_helper(bindings, rewriter, address, location, &base));
@@ -1421,7 +1463,7 @@ static iree_status_t loom_aie4_bind_channel(
   const loom_value_id_t payload = loom_op_results(action->op)[payload_index];
   const bool borrowed = loom_module_value_has_uses(rewriter->module, payload);
   const loom_type_t type = loom_module_value_type(rewriter->module, payload);
-  const uint32_t base = worker->core_base + channel->storage.offset;
+  const uint32_t base = worker->window->base + channel->storage.offset;
   loom_value_id_t record;
   if (wait) {
     // The read handle already owns this record, even across a CFG edge.
@@ -1622,14 +1664,16 @@ static iree_status_t loom_aie4_emit_instruction(
 
 static iree_status_t loom_aie4_emit_action(
     loom_builder_t* builder, const loom_low_descriptor_set_t* set,
+    const loom_aie4_pipeline_t* pipeline,
     const loom_pipeline_realization_t* source,
     const loom_aie4_action_t* action) {
   const bool run =
       action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN;
-  const loom_symbol_ref_t entry =
-      run ? loom_func_like_callee(
-                source->instances[action->ordinal].channels.function)
-          : loom_symbol_ref_null();
+  loom_symbol_ref_t entry = loom_symbol_ref_null();
+  if (run) {
+    const iree_host_size_t program = pipeline->workers[action->ordinal].program;
+    entry = loom_func_like_callee(source->instances[program].channels.function);
+  }
   const uint64_t values[] = {action->ordinal,     action->binding_offset,
                              action->tile.column, action->tile.row,
                              action->tile_offset, action->length};
@@ -1735,7 +1779,8 @@ static iree_status_t loom_aie4_entry(
           &builder, set, descriptor, loom_symbol_ref_null(), 1, &count, NULL,
           action->location));
     }
-    IREE_RETURN_IF_ERROR(loom_aie4_emit_action(&builder, set, source, action));
+    IREE_RETURN_IF_ERROR(
+        loom_aie4_emit_action(&builder, set, pipeline, source, action));
     if (action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN) {
       for (const loom_aie4_stream_t* stream =
                pipeline->workers[action->ordinal].streams;
