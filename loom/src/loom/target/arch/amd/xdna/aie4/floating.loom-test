@@ -292,3 +292,62 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @widen_bytes
   %wide = vsub.f32.r %11, %9, %8
   return %wide
 }
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Both X halves contribute to the signed exponents. The incomplete high
+// half has no dependency on bits rotated in from an inactive lane.
+func.def target(@core) @decompose_tile(%x: vector<3x9xf32>) -> (vector<3x9xf32>, vector<3x9xi32>) {
+  %fraction, %exponent = vector.frexpf %x : vector<3x9xf32>, vector<3x9xi32>
+  func.return %fraction, %exponent : vector<3x9xf32>, vector<3x9xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @decompose_tile(%x: reg<aie4.x x2>) -> (reg<aie4.x x2>, reg<aie4.x x2>) asm {
+  %8 = mov.r.long 2147483647
+  %9 = vbroadcast.32.y %8
+  %10 = mov.r.long 8388607
+  %11 = vbroadcast.32.y %10
+  %12 = mov.rs8.long 1056964608
+  %13 = vband.y %x, %9
+  %14 = vbxor.y %x, %13
+  %15 = vge.u32.y %11, %13
+  %16 = veqz.32.y %13
+  %17 = vbor.y %13, %11
+  %18 = vge.u32.y %17, %9
+  %19 = copy %16 : reg<aie4.rcmp> -> reg<aie4.r>
+  %20 = copy %18 : reg<aie4.rcmp> -> reg<aie4.r>
+  %21 = or.r %19, %20
+  %22 = vband.y %x, %11
+  %23 = mov.rv8 0
+  %24 = mov.rv8 520
+  %25 = vadd.i32.r %22, %12, %24
+  %26 = vsub.f32.r %25, %12, %23
+  %27 = vsel.32.y %13, %26, %15
+  %28 = vband.y %27, %11
+  %29 = vadd.i32.r %28, %12, %24
+  %30 = vbor.y %14, %29
+  %31 = copy %21 : reg<aie4.r> -> reg<aie4.rcmp>
+  %fraction = vsel.32.y %30, %x, %31
+  %33 = vbxor.y %27, %28
+  %34 = vadd.32.y %33, %33
+  %35 = mov.r 3
+  %36 = slice %34[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %37 = vshift.x %36, %36, %35
+  %38 = slice %34[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %39 = vshift.x %38, %38, %35
+  %40 = concat(%37, %39) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %41 = mov.rs8.long 126
+  %42 = mov.rs8.long 251
+  %43 = vadd.i32.r %40, %41, %24
+  %44 = vadd.i32.r %40, %42, %24
+  %45 = vadd.32.y %40, %40
+  %46 = vsel.32.y %43, %44, %15
+  %47 = copy %21 : reg<aie4.r> -> reg<aie4.rcmp>
+  %48 = vsel.32.y %46, %45, %47
+  %exponent = vsub.32.y %45, %48
+  return %fraction, %exponent
+}

@@ -1,9 +1,10 @@
 // Read floating encodings from runtime buffers and observe both outputs of
-// frexp independently. Each group of four lanes exercises a boundary.
+// frexp independently. Each format includes the same four boundary groups.
 //   Signed zeros, +1 and -3 units of the smallest subnormal
 //   The last two subnormals and the first two normals
 //   One and its neighbors, and the most negative finite value
 //   Both infinities, the largest positive finite value, and a quiet NaN
+// The F32 packet also includes sixteen successive subnormal powers of two.
 // The reference tables use exact fraction bits and signed exponents.
 // Only the NaN fraction is compared by class.
 
@@ -21,15 +22,10 @@ func.def @frexp_f16(%input: buffer, %fraction: buffer, %exponent: buffer) {
   %values = buffer.view %source[%origin] : buffer -> view<16xf16>
   %fractions = buffer.view %fraction_out[%origin] : buffer -> view<16xf16>
   %exponents = buffer.view %exponent_out[%origin] : buffer -> view<16xi32>
-  %begin = index.constant 0 : index
-  %end = index.constant 16 : index
-  %packet = index.constant 4 : index
-  scf.for %lane = [%begin to %end step %packet] {
-    %x = vector.load %values[%lane] : view<16xf16> -> vector<4xf16>
-    %f, %e = vector.frexpf %x : vector<4xf16>, vector<4xi32>
-    vector.store %f, %fractions[%lane] : vector<4xf16>, view<16xf16>
-    vector.store %e, %exponents[%lane] : vector<4xi32>, view<16xi32>
-  }
+  %x = vector.load %values[0] : view<16xf16> -> vector<16xf16>
+  %f, %e = vector.frexpf %x : vector<16xf16>, vector<16xi32>
+  vector.store %f, %fractions[0] : vector<16xf16>, view<16xf16>
+  vector.store %e, %exponents[0] : vector<16xi32>, view<16xi32>
   func.return
 }
 
@@ -117,53 +113,54 @@ check.scenario @frexp_bf16_values {
 
 func.def @frexp_f32_inputs(%input: buffer) {
   %origin = index.constant 0 : offset
-  %values = buffer.view %input[%origin] : buffer -> view<16xi32>
+  %values = buffer.view %input[%origin] : buffer -> view<32xi32>
+  %subnormals = vector.constanti [2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536] : vector<16xi32>
   %bits = vector.constanti [0, -2147483648, 1, -2147483645, -2139095042, 8388607, 8388608, -2139095039, 1065353215, 1065353216, 1065353217, -8388609, 2139095040, -8388608, 2139095039, 2143289344] : vector<16xi32>
-  vector.store %bits, %values[0] : vector<16xi32>, view<16xi32>
+  vector.store %subnormals, %values[0] : vector<16xi32>, view<32xi32>
+  vector.store %bits, %values[16] : vector<16xi32>, view<32xi32>
   func.return
 }
 
 func.def @frexp_f32(%input: buffer, %fraction: buffer, %exponent: buffer) {
   %source, %fraction_out, %exponent_out = buffer.assume.noalias %input, %fraction, %exponent : buffer, buffer, buffer
   %origin = index.constant 0 : offset
-  %values = buffer.view %source[%origin] : buffer -> view<16xf32>
-  %fractions = buffer.view %fraction_out[%origin] : buffer -> view<16xf32>
-  %exponents = buffer.view %exponent_out[%origin] : buffer -> view<16xi32>
-  %begin = index.constant 0 : index
-  %end = index.constant 16 : index
-  %packet = index.constant 4 : index
-  scf.for %lane = [%begin to %end step %packet] {
-    %x = vector.load %values[%lane] : view<16xf32> -> vector<4xf32>
-    %f, %e = vector.frexpf %x : vector<4xf32>, vector<4xi32>
-    vector.store %f, %fractions[%lane] : vector<4xf32>, view<16xf32>
-    vector.store %e, %exponents[%lane] : vector<4xi32>, view<16xi32>
-  }
+  %values = buffer.view %source[%origin] : buffer -> view<32xf32>
+  %fractions = buffer.view %fraction_out[%origin] : buffer -> view<32xf32>
+  %exponents = buffer.view %exponent_out[%origin] : buffer -> view<32xi32>
+  %x = vector.load %values[0] : view<32xf32> -> vector<32xf32>
+  %f, %e = vector.frexpf %x : vector<32xf32>, vector<32xi32>
+  vector.store %f, %fractions[0] : vector<32xf32>, view<32xf32>
+  vector.store %e, %exponents[0] : vector<32xi32>, view<32xi32>
   func.return
 }
 
 func.def @frexp_f32_reference(%input: buffer, %fraction: buffer, %exponent: buffer) {
   %origin = index.constant 0 : offset
-  %fractions = buffer.view %fraction[%origin] : buffer -> view<16xi32>
-  %exponents = buffer.view %exponent[%origin] : buffer -> view<16xi32>
+  %fractions = buffer.view %fraction[%origin] : buffer -> view<32xi32>
+  %exponents = buffer.view %exponent[%origin] : buffer -> view<32xi32>
+  %half = vector.splati 1056964608 : vector<16xi32>
+  %subnormal_powers = vector.constanti [-147, -146, -145, -144, -143, -142, -141, -140, -139, -138, -137, -136, -135, -134, -133, -132] : vector<16xi32>
+  vector.store %half, %fractions[0] : vector<16xi32>, view<32xi32>
+  vector.store %subnormal_powers, %exponents[0] : vector<16xi32>, view<32xi32>
   %bits = vector.constanti [0, -2147483648, 1056964608, -1086324736, -1082130436, 1065353214, 1056964608, -1090519039, 1065353215, 1056964608, 1056964609, -1082130433, 2139095040, -8388608, 1065353215, 2143289344] : vector<16xi32>
   %powers = vector.constanti [0, 0, -148, -147, -126, -126, -125, -125, 0, 1, 1, 128, 0, 0, 128, 0] : vector<16xi32>
-  vector.store %bits, %fractions[0] : vector<16xi32>, view<16xi32>
-  vector.store %powers, %exponents[0] : vector<16xi32>, view<16xi32>
+  vector.store %bits, %fractions[16] : vector<16xi32>, view<32xi32>
+  vector.store %powers, %exponents[16] : vector<16xi32>, view<32xi32>
   func.return
 }
 
 check.scenario @frexp_f32_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.fill value(0) : tensor<16xi32>
-    check.generate<@frexp_f32_inputs>(%input) : (tensor<16xi32>) -> ()
-    %fraction = check.generate.fill value(1.0) : tensor<16xf32>
-    %exponent = check.generate.fill value(255) : tensor<16xi32>
-    %numbers = check.tensor.view %fraction offset(0) : tensor<16xf32> -> tensor<15xf32>
-    %nan = check.tensor.view %fraction offset(60) : tensor<16xf32> -> tensor<1xf32>
-    check.compare<@frexp_f32, @frexp_f32_reference>(%input, %fraction, %exponent) : (tensor<16xi32>, tensor<16xf32>, tensor<16xi32>) -> () {
-      check.expect.bitwise actual(%numbers) expected(%numbers) : tensor<15xf32>
+    %input = check.generate.fill value(0) : tensor<32xi32>
+    check.generate<@frexp_f32_inputs>(%input) : (tensor<32xi32>) -> ()
+    %fraction = check.generate.fill value(1.0) : tensor<32xf32>
+    %exponent = check.generate.fill value(255) : tensor<32xi32>
+    %numbers = check.tensor.view %fraction offset(0) : tensor<32xf32> -> tensor<31xf32>
+    %nan = check.tensor.view %fraction offset(124) : tensor<32xf32> -> tensor<1xf32>
+    check.compare<@frexp_f32, @frexp_f32_reference>(%input, %fraction, %exponent) : (tensor<32xi32>, tensor<32xf32>, tensor<32xi32>) -> () {
+      check.expect.bitwise actual(%numbers) expected(%numbers) : tensor<31xf32>
       check.expect.approximate actual(%nan) expected(%nan) atol(0.0) rtol(0.0) nan(same) : tensor<1xf32>, tensor<1xf32>
-      check.expect.bitwise actual(%exponent) expected(%exponent) : tensor<16xi32>
+      check.expect.bitwise actual(%exponent) expected(%exponent) : tensor<32xi32>
     }
   }
   check.return
