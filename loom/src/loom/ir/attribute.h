@@ -15,6 +15,8 @@
 #ifndef LOOM_IR_ATTRIBUTE_H_
 #define LOOM_IR_ATTRIBUTE_H_
 
+#include <string.h>
+
 #include "iree/base/api.h"
 #include "loom/ir/types.h"
 
@@ -110,6 +112,8 @@ enum loom_predicate_arg_tag_e {
   LOOM_PRED_ARG_VALUE = 1,
   // Integer constant.
   LOOM_PRED_ARG_CONST = 2,
+  // Binary64 literal stored by bit pattern. It compares at its full precision.
+  LOOM_PRED_ARG_F64 = 3,
   // Number of predicate argument tags.
   LOOM_PRED_ARG_COUNT_,
 };
@@ -118,7 +122,8 @@ enum loom_predicate_arg_tag_e {
 //
 // Predicates constrain dynamic dimension values in where clauses and assume
 // ops. Each predicate has a kind (eq, multiple_of, range, etc.) and 1-3
-// arguments. Arguments are tagged: SSA value references or integer constants.
+// arguments. Each slot is an SSA reference, an exact integer, or a binary64
+// literal.
 typedef struct loom_predicate_t {
   // Predicate kind.
   loom_predicate_kind_t kind;
@@ -134,6 +139,18 @@ typedef struct loom_predicate_t {
 
 static_assert(sizeof(loom_predicate_t) == 32,
               "loom_predicate_t must be 32 bytes");
+
+// Returns whether a predicate operand carries an immediate numeric value.
+static inline bool loom_predicate_arg_is_literal(loom_predicate_arg_tag_t tag) {
+  return tag == LOOM_PRED_ARG_CONST || tag == LOOM_PRED_ARG_F64;
+}
+
+// Decodes the binary64 bit pattern in a LOOM_PRED_ARG_F64 argument slot.
+static inline double loom_predicate_f64_value(int64_t payload) {
+  double value;
+  memcpy(&value, &payload, sizeof(value));
+  return value;
+}
 
 // Returns the canonical text spelling for |kind| or NULL if |kind| is outside
 // the predicate vocabulary.

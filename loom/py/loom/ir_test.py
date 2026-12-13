@@ -1551,7 +1551,7 @@ class TestContext:
 
 class TestPredicateArg:
     def test_rejects_unresolved_name(self) -> None:
-        with pytest.raises(TypeError, match="integer IDs or constants"):
+        with pytest.raises(TypeError, match="payloads must be integers"):
             PredicateArg("value", "extent")  # type: ignore[arg-type]
 
     def test_rejects_invalid_value_id(self) -> None:
@@ -1575,6 +1575,14 @@ class TestPredicateEvaluation:
             self._pred("eq", ("value", 3), ("const", 16)),
             {3: 16},
         )
+
+    def test_fractional_equality(self) -> None:
+        predicate = Predicate(
+            "eq", (PredicateArg("value", 3), PredicateArg.from_f64(0.5))
+        )
+        assert evaluate_predicate(predicate, {3: 0.5})
+        assert not evaluate_predicate(predicate, {3: math.nextafter(0.5, 1.0)})
+        assert not evaluate_predicate(predicate, {3: math.nan})
 
     def test_eq_false(self) -> None:
         assert not evaluate_predicate(

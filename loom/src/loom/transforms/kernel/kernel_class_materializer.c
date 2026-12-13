@@ -123,7 +123,8 @@ loom_kernel_class_materialize_predicate(
       const uint32_t constant_ordinal =
           loom_decision_program_operand_ordinal(operand_ref);
       IREE_ASSERT(constant_ordinal < decision->model->program.constant_count);
-      out_predicate->arg_tags[i] = LOOM_PRED_ARG_CONST;
+      out_predicate->arg_tags[i] =
+          loom_decision_program_literal_tag(operand_ref);
       out_predicate->args[i] =
           decision->model->program.constants[constant_ordinal];
       continue;

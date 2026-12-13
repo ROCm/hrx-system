@@ -6,6 +6,8 @@
 
 #include "loom/ir/facts.h"
 
+#include <math.h>
+
 #include "iree/base/internal/math.h"
 
 // Float type ordinals 8 through 13 are encoded in fact flag bits 14 through
@@ -1149,22 +1151,31 @@ bool loom_value_facts_predicate_conflict(
 void loom_value_facts_apply_predicate(loom_value_facts_t* facts,
                                       const loom_predicate_t* predicate) {
   if (loom_value_facts_is_float(*facts)) {
-    int64_t constant = 0;
     switch ((loom_predicate_kind_t)predicate->kind) {
       case LOOM_PREDICATE_EQ:
-        if (loom_value_facts_predicate_const_arg(predicate, 1, &constant)) {
+      case LOOM_PREDICATE_NE: {
+        if (predicate->arg_count != 2 ||
+            !loom_predicate_arg_is_literal(predicate->arg_tags[1])) {
+          return;
+        }
+        // Zero and finiteness do not depend on rounding a mathematical i64.
+        const double value = predicate->arg_tags[1] == LOOM_PRED_ARG_F64
+                                 ? loom_predicate_f64_value(predicate->args[1])
+                                 : (double)predicate->args[1];
+        if (predicate->kind == LOOM_PREDICATE_EQ && !isnan(value)) {
           facts->flags |= LOOM_VALUE_FACT_NOT_NAN;
-          if (constant == 0) {
+          if (isfinite(value)) {
             facts->flags |= LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE;
+          }
+        } else if (predicate->kind == LOOM_PREDICATE_NE) {
+          const int64_t mask =
+              predicate->arg_tags[1] == LOOM_PRED_ARG_F64 ? INT64_MAX : -1;
+          if ((predicate->args[1] & mask) == 0) {
+            facts->flags |= LOOM_VALUE_FACT_NON_ZERO;
           }
         }
         return;
-      case LOOM_PREDICATE_NE:
-        if (loom_value_facts_predicate_const_arg(predicate, 1, &constant) &&
-            constant == 0) {
-          facts->flags |= LOOM_VALUE_FACT_NON_ZERO;
-        }
-        return;
+      }
       case LOOM_PREDICATE_NOT_NAN:
       case LOOM_PREDICATE_NOT_INF:
       case LOOM_PREDICATE_FINITE:

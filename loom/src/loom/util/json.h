@@ -73,6 +73,10 @@ iree_status_t loom_json_string_begin(loom_output_stream_t* stream,
 // require cleanup, and further writes could obscure the original sink failure.
 iree_status_t loom_json_string_end(loom_json_string_writer_t* writer);
 
+// Writes a binary64 number, or the string "nan", "inf", or "-inf" for a
+// nonfinite value that JSON cannot represent as a number.
+iree_status_t loom_json_write_f64(loom_output_stream_t* stream, double value);
+
 // Writes a JSON-escaped string value (with surrounding quotes).
 iree_status_t loom_json_write_escaped_string(loom_output_stream_t* stream,
                                              iree_string_view_t value);

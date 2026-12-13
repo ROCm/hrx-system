@@ -38,6 +38,8 @@ static iree_string_view_t loom_config_predicate_arg_kind_name(uint8_t tag) {
       return IREE_SV("value");
     case LOOM_PRED_ARG_CONST:
       return IREE_SV("const");
+    case LOOM_PRED_ARG_F64:
+      return IREE_SV("f64");
     default:
       return IREE_SV("unknown");
   }
@@ -60,6 +62,13 @@ static iree_status_t loom_config_format_predicate_arg_json(
     case LOOM_PRED_ARG_VALUE: {
       IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
           &object, IREE_SV("value_id"), value));
+      break;
+    }
+    case LOOM_PRED_ARG_F64: {
+      IREE_RETURN_IF_ERROR(
+          loom_json_object_begin_field(&object, IREE_SV("value")));
+      IREE_RETURN_IF_ERROR(
+          loom_json_write_f64(stream, loom_predicate_f64_value(value)));
       break;
     }
     case LOOM_PRED_ARG_CONST: {

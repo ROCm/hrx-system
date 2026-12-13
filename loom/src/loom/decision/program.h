@@ -63,6 +63,21 @@ loom_decision_program_constant_ref(uint32_t ordinal) {
   return UINT32_C(0x80000000) | ordinal;
 }
 
+// Encodes the literal interpretation in the reference, leaving all 30
+// ordinal bits and the shared 64-bit constant pool available to both types.
+static inline loom_decision_program_operand_ref_t
+loom_decision_program_literal_ref(loom_predicate_arg_tag_t tag,
+                                  uint32_t ordinal) {
+  return tag == LOOM_PRED_ARG_F64 ? UINT32_C(0xc0000000) | ordinal
+                                  : loom_decision_program_constant_ref(ordinal);
+}
+
+// Returns the literal tag for a constant-table operand reference.
+static inline loom_predicate_arg_tag_t loom_decision_program_literal_tag(
+    loom_decision_program_operand_ref_t ref) {
+  return (ref & UINT32_C(0x40000000)) ? LOOM_PRED_ARG_F64 : LOOM_PRED_ARG_CONST;
+}
+
 // Returns true when |ref| identifies a constant-table operand.
 static inline bool loom_decision_program_operand_is_constant(
     loom_decision_program_operand_ref_t ref) {
@@ -175,7 +190,7 @@ typedef struct loom_decision_program_t {
   // Borrowed equal-priority groups. Choice offsets are implicit prefix sums.
   const loom_decision_program_priority_group_t* priority_groups;
 
-  // Borrowed signed integer constants referenced by predicates.
+  // Borrowed 64-bit literal payloads. Operand references supply their tags.
   const int64_t* constants;
 
   // Hard requirements applied before ranked alternatives.

@@ -328,8 +328,10 @@ static iree_status_t loom_low_call_resolve_precondition_operand(
   switch (
       (loom_predicate_arg_tag_t)predicate->arg_tags[predicate_argument_index]) {
     case LOOM_PRED_ARG_CONST:
-      out_operand->facts =
-          loom_value_facts_exact_i64(predicate->args[predicate_argument_index]);
+    case LOOM_PRED_ARG_F64:
+      out_operand->facts = loom_value_facts_predicate_literal(
+          predicate->arg_tags[predicate_argument_index],
+          predicate->args[predicate_argument_index]);
       return iree_ok_status();
     case LOOM_PRED_ARG_VALUE: {
       const int64_t raw_value_id = predicate->args[predicate_argument_index];

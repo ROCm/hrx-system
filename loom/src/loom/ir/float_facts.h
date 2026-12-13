@@ -65,6 +65,12 @@ typedef struct loom_float_conversion_policy_t {
 loom_value_facts_t loom_value_facts_exact_float(loom_scalar_type_t scalar_type,
                                                 double value);
 
+// Returns whether any value in |scalar_type| can equal this numeric literal.
+// NaNs have no equal value, and finite-only formats have no infinity.
+bool loom_float_predicate_literal_can_equal(loom_scalar_type_t scalar_type,
+                                            loom_predicate_arg_tag_t tag,
+                                            int64_t payload);
+
 // Returns facts bounding every result obtained by rounding a finite interval
 // to |scalar_type|. Finite rounded endpoints are retained in the compact fact
 // payload. A destination overflow keeps the guaranteed non-NaN class but drops

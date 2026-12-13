@@ -21,11 +21,42 @@ iree_status_t loom_print_value_ref(const loom_print_context_t* ctx,
                                               value_id);
 }
 
+static iree_status_t loom_print_f64(loom_output_stream_t* stream,
+                                    double value) {
+  if (isnan(value)) {
+    return loom_output_stream_write_cstring(stream, "nan");
+  }
+  if (isinf(value)) {
+    return loom_output_stream_write_cstring(stream,
+                                            value < 0.0 ? "-inf" : "inf");
+  }
+  char buffer[32];
+  int length = iree_snprintf(buffer, sizeof(buffer), "%.17g", value);
+  bool has_dot = false;
+  bool has_exp = false;
+  for (int i = 0; i < length; ++i) {
+    if (buffer[i] == '.') {
+      has_dot = true;
+    }
+    if (buffer[i] == 'e' || buffer[i] == 'E') {
+      has_exp = true;
+    }
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_output_stream_write(stream, iree_make_string_view(buffer, length)));
+  if (!has_dot && !has_exp) {
+    IREE_RETURN_IF_ERROR(loom_output_stream_write_cstring(stream, ".0"));
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_print_predicate_arg(const loom_print_context_t* ctx,
                                               uint8_t tag, int64_t value) {
   switch (tag) {
     case LOOM_PRED_ARG_VALUE:
       return loom_print_value_ref(ctx, (loom_value_id_t)value);
+    case LOOM_PRED_ARG_F64:
+      return loom_print_f64(ctx->stream, loom_predicate_f64_value(value));
     case LOOM_PRED_ARG_CONST:
       return loom_output_stream_write_format(ctx->stream, "%" PRId64, value);
     default:
@@ -189,35 +220,6 @@ static iree_status_t loom_print_scalar_type(loom_output_stream_t* stream,
 
 // Parameterized types, static encodings, and type-valued attributes are
 // mutually recursive.
-static iree_status_t loom_print_f64(loom_output_stream_t* stream,
-                                    double value) {
-  if (isnan(value)) {
-    return loom_output_stream_write_cstring(stream, "nan");
-  }
-  if (isinf(value)) {
-    return loom_output_stream_write_cstring(stream,
-                                            value < 0.0 ? "-inf" : "inf");
-  }
-  char buffer[32];
-  int length = iree_snprintf(buffer, sizeof(buffer), "%.17g", value);
-  bool has_dot = false;
-  bool has_exp = false;
-  for (int i = 0; i < length; ++i) {
-    if (buffer[i] == '.') {
-      has_dot = true;
-    }
-    if (buffer[i] == 'e' || buffer[i] == 'E') {
-      has_exp = true;
-    }
-  }
-  IREE_RETURN_IF_ERROR(
-      loom_output_stream_write(stream, iree_make_string_view(buffer, length)));
-  if (!has_dot && !has_exp) {
-    IREE_RETURN_IF_ERROR(loom_output_stream_write_cstring(stream, ".0"));
-  }
-  return iree_ok_status();
-}
-
 static iree_status_t loom_print_attr_impl(
     loom_output_stream_t* stream, const loom_attribute_t* attr,
     const loom_module_t* module, const loom_attr_descriptor_t* descriptor,

@@ -10,7 +10,9 @@
 #include <cxx/ast_interpreter.h>
 #include <cxx/attributes.h>
 #include <cxx/const_value.h>
+#include <cxx/control.h>
 #include <cxx/initialization.h>
+#include <cxx/memory_layout.h>
 #include <cxx/names.h>
 #include <cxx/standard_conversion.h>
 #include <cxx/symbols.h>
@@ -32,10 +34,10 @@ namespace loom::cxx_import {
 namespace {
 
 struct PredicateConstant {
-  // Raw value after conversion to the predicate's promoted integer type.
-  uint64_t unsigned_value;
-  // The same bits interpreted in Loom's signed carrier fact domain.
-  int64_t signed_value;
+  // Mathematical integer or binary64 bits after source-language conversions.
+  int64_t payload;
+  // Literal tag carried through signatures, body predicates, and config.
+  loom_predicate_arg_tag_t tag = LOOM_PRED_ARG_CONST;
 };
 
 using PredicateOperand = std::variant<PredicateValue, PredicateConstant>;
@@ -93,40 +95,46 @@ std::optional<AddressSourceType> address_source_type(cxx::TranslationUnit& unit,
   return std::nullopt;
 }
 
-// The C++ frontend applies the usual arithmetic conversions to operators.
-// Named helpers receive the original literal, including all its integer bits.
-std::optional<int64_t> exact_predicate_integer(
-    cxx::ASTInterpreter& interpreter, const cxx::ConstValue& constant) {
-  if (const auto* integer = std::get_if<cxx::ConstInt>(&constant)) {
-    const auto limit =
-        static_cast<uint64_t>(INT64_MAX) + (integer->isNegative() ? 1u : 0u);
-    if (integer->magnitude() <= limit) {
-      return integer->toIntMax();
-    }
-    return std::nullopt;
+// An IEEE destination must cover the source exponent range and precision to
+// preserve every finite value, both zero signs, infinity, and NaN comparisons.
+bool is_exact_float_conversion(cxx::TranslationUnit& unit,
+                               const cxx::Type* source,
+                               const cxx::Type* destination) {
+  const auto traits = unit.typeTraits();
+  source = cxx::unattributed_type(traits.remove_cv(source));
+  destination = cxx::unattributed_type(traits.remove_cv(destination));
+  if (source == destination) {
+    return true;
   }
-  const auto number = interpreter.toLongDouble(constant);
-  // INT64_MAX can round up to 2^63. Test the exact open upper endpoint.
-  if (number && *number >= -0x1p63L && *number < 0x1p63L) {
-    const auto value = static_cast<int64_t>(*number);
-    if (static_cast<long double>(value) == *number) {
-      return value;
-    }
-  }
-  return std::nullopt;
+  const auto* layout = unit.control()->memoryLayout();
+  const auto from = layout->floatingPointFormat(source);
+  const auto to = layout->floatingPointFormat(destination);
+  return from && to &&
+         to->specialValueEncoding ==
+             cxx::FloatingPointFormat::SpecialValueEncoding::kIEEE &&
+         from->maxExponent() <= to->maxExponent() &&
+         from->significandDigits <= to->significandDigits;
 }
 
+// The C++ frontend applies the usual arithmetic conversions to operators.
+// Named helpers receive the original literal, including all its integer bits.
 std::optional<PredicateConstant> predicate_constant(
     cxx::TranslationUnit& unit, const cxx::ConstValue& constant,
     const cxx::Type* carrier_type) {
   const auto traits = unit.typeTraits();
   cxx::ASTInterpreter interpreter(&unit);
   if (traits.is_floating_point(carrier_type)) {
-    if (auto value = exact_predicate_integer(interpreter, constant)) {
-      return PredicateConstant{
-          .unsigned_value = static_cast<uint64_t>(*value),
-          .signed_value = *value,
-      };
+    if (const auto* integer = std::get_if<cxx::ConstInt>(&constant)) {
+      const uint64_t limit =
+          static_cast<uint64_t>(INT64_MAX) + integer->isNegative();
+      if (integer->magnitude() > limit) {
+        return std::nullopt;
+      }
+      return PredicateConstant{integer->toIntMax()};
+    }
+    if (auto value = interpreter.toDouble(constant)) {
+      return PredicateConstant{std::bit_cast<int64_t>(*value),
+                               LOOM_PRED_ARG_F64};
     }
     return std::nullopt;
   }
@@ -148,10 +156,7 @@ std::optional<PredicateConstant> predicate_constant(
   if (bit_count < 64) {
     raw_value &= (UINT64_C(1) << bit_count) - 1;
   }
-  return PredicateConstant{
-      .unsigned_value = raw_value,
-      .signed_value = signed_payload(raw_value, bit_count),
-  };
+  return PredicateConstant{signed_payload(raw_value, bit_count)};
 }
 
 std::optional<bool> constant_truth(cxx::TranslationUnit& unit,
@@ -513,22 +518,22 @@ PredicateOperand predicate_operand(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     cxx::ExpressionAST* expression, const cxx::Type* carrier_type,
     PredicateExpressionPolicy expression_policy) {
+  if (unit.typeTraits().is_floating_point(expression->type) &&
+      !is_exact_float_conversion(unit, expression->type,
+                                 unit.control()->getDoubleType())) {
+    diagnostics.reject(unit, expression,
+                       "floating predicate operands require a source format "
+                       "no wider than binary64");
+  }
   if (auto scalar = predicate_scalar_constant(unit, expression)) {
     if (auto constant = predicate_constant(unit, *scalar, carrier_type)) {
       return *constant;
     }
-    if (unit.typeTraits().is_floating_point(carrier_type)) {
-      if (std::holds_alternative<cxx::ConstInt>(*scalar)) {
-        diagnostics.reject(unit, expression,
-                           "an integer literal in a floating predicate must "
-                           "fit in a signed 64-bit integer");
-      }
-      if (expression_policy == PredicateExpressionPolicy::RetainedValues) {
-        diagnostics.reject(
-            unit, expression,
-            "a floating literal in a signature or config predicate must be "
-            "exactly representable as a signed 64-bit integer");
-      }
+    if (unit.typeTraits().is_floating_point(carrier_type) &&
+        std::holds_alternative<cxx::ConstInt>(*scalar)) {
+      diagnostics.reject(unit, expression,
+                         "an integer literal in a floating predicate must "
+                         "fit in a signed 64-bit integer");
     }
   }
   if (auto value =
@@ -573,17 +578,17 @@ void reject_false(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
                      "unreachable-path contract representation");
 }
 
-void append_constant_predicate(loom_predicate_kind_t kind, PredicateValue value,
-                               int64_t constant,
-                               std::vector<ProjectedPredicate>& output) {
+void append_literal_predicate(loom_predicate_kind_t kind, PredicateValue value,
+                              PredicateConstant literal,
+                              std::vector<ProjectedPredicate>& output) {
   ProjectedPredicate projected = {};
   projected.values[0] = std::move(value);
   projected.value_count = 1;
   projected.predicate = {
       .kind = kind,
       .arg_count = 2,
-      .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST},
-      .args = {0, constant},
+      .arg_tags = {LOOM_PRED_ARG_VALUE, literal.tag},
+      .args = {0, literal.payload},
   };
   output.push_back(std::move(projected));
 }
@@ -711,12 +716,12 @@ void append_unsigned_constant_predicate(
   const uint64_t signed_maximum = sign_bit - 1;
   const uint64_t unsigned_maximum =
       bit_count == 64 ? UINT64_MAX : (UINT64_C(1) << bit_count) - 1;
-  const uint64_t bound = constant.unsigned_value;
+  const uint64_t bound =
+      static_cast<uint64_t>(constant.payload) & unsigned_maximum;
   switch (kind) {
     case LOOM_PREDICATE_EQ:
     case LOOM_PREDICATE_NE:
-      append_constant_predicate(kind, std::move(value), constant.signed_value,
-                                predicates);
+      append_literal_predicate(kind, std::move(value), constant, predicates);
       return;
     case LOOM_PREDICATE_LT:
       if (bound == 0) {
@@ -728,9 +733,9 @@ void append_unsigned_constant_predicate(
         return;
       }
       if (bound == unsigned_maximum) {
-        append_constant_predicate(LOOM_PREDICATE_NE, std::move(value),
-                                  signed_payload(unsigned_maximum, bit_count),
-                                  predicates);
+        append_literal_predicate(LOOM_PREDICATE_NE, std::move(value),
+                                 {signed_payload(unsigned_maximum, bit_count)},
+                                 predicates);
         return;
       }
       break;
@@ -744,16 +749,16 @@ void append_unsigned_constant_predicate(
         return;
       }
       if (bound == unsigned_maximum - 1) {
-        append_constant_predicate(LOOM_PREDICATE_NE, std::move(value),
-                                  signed_payload(unsigned_maximum, bit_count),
-                                  predicates);
+        append_literal_predicate(LOOM_PREDICATE_NE, std::move(value),
+                                 {signed_payload(unsigned_maximum, bit_count)},
+                                 predicates);
         return;
       }
       break;
     case LOOM_PREDICATE_GT:
       if (bound == 0) {
-        append_constant_predicate(LOOM_PREDICATE_NE, std::move(value), 0,
-                                  predicates);
+        append_literal_predicate(LOOM_PREDICATE_NE, std::move(value), {0},
+                                 predicates);
         return;
       }
       if (bound == unsigned_maximum) {
@@ -771,12 +776,12 @@ void append_unsigned_constant_predicate(
         return;
       }
       if (bound == 1) {
-        append_constant_predicate(LOOM_PREDICATE_NE, std::move(value), 0,
-                                  predicates);
+        append_literal_predicate(LOOM_PREDICATE_NE, std::move(value), {0},
+                                 predicates);
         return;
       }
       if (bound >= sign_bit) {
-        append_range_predicate(std::move(value), constant.signed_value, -1,
+        append_range_predicate(std::move(value), constant.payload, -1,
                                predicates);
         return;
       }
@@ -784,8 +789,8 @@ void append_unsigned_constant_predicate(
     default:
       break;
   }
-  append_constant_predicate(unsigned_relation_kind(kind), std::move(value),
-                            constant.signed_value, predicates);
+  append_literal_predicate(unsigned_relation_kind(kind), std::move(value),
+                           constant, predicates);
 }
 
 // Config helpers omit their first operand. Its declaration supplies the
@@ -797,7 +802,9 @@ void check_config_argument_type(cxx::TranslationUnit& unit,
   const auto traits = unit.typeTraits();
   const auto* argument_type = cxx::unattributed_type(
       traits.remove_restrict(traits.remove_cv(argument->type)));
-  if (argument_type == subject_type) {
+  if (argument_type == subject_type ||
+      (traits.is_floating_point(subject_type) &&
+       traits.is_floating_point(argument_type))) {
     return;
   }
   const bool address = address_source_type(unit, subject_type).has_value();
@@ -877,8 +884,8 @@ void append_helper_predicate(cxx::TranslationUnit& unit,
       projected.values[projected.value_count++] = std::move(*value);
     } else {
       auto constant = std::get<PredicateConstant>(operand);
-      projected.predicate.arg_tags[argument_index] = LOOM_PRED_ARG_CONST;
-      projected.predicate.args[argument_index] = constant.signed_value;
+      projected.predicate.arg_tags[argument_index] = constant.tag;
+      projected.predicate.args[argument_index] = constant.payload;
     }
     ++argument_index;
   }
@@ -943,16 +950,16 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
       if (auto value = predicate_value(unit, diagnostics, unary->expression,
                                        expression_policy);
           value && traits.is_integral(value->source->type)) {
-        append_constant_predicate(LOOM_PREDICATE_EQ, std::move(*value), 0,
-                                  predicates);
+        append_literal_predicate(LOOM_PREDICATE_EQ, std::move(*value), {0},
+                                 predicates);
         return;
       }
     }
     if (auto value =
             predicate_value(unit, diagnostics, expression, expression_policy);
         value && traits.is_integral(value->source->type)) {
-      append_constant_predicate(LOOM_PREDICATE_NE, std::move(*value), 0,
-                                predicates);
+      append_literal_predicate(LOOM_PREDICATE_NE, std::move(*value), {0},
+                               predicates);
       return;
     }
   }
@@ -1020,8 +1027,13 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
 
   const auto& right_constant = std::get<PredicateConstant>(right);
   if (floating || representation->isSigned) {
-    append_constant_predicate(kind, std::move(*left_value),
-                              right_constant.signed_value, predicates);
+    if (floating && left_value->source->type != left_value->converted->type &&
+        is_exact_float_conversion(unit, left_value->source->type,
+                                  left_value->converted->type)) {
+      left_value->converted = left_value->source;
+    }
+    append_literal_predicate(kind, std::move(*left_value), right_constant,
+                             predicates);
     return;
   }
   append_unsigned_constant_predicate(unit, diagnostics, expression, kind,

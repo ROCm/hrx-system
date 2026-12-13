@@ -1976,6 +1976,7 @@ class BytecodeWriter:
     # Predicate arg tag bytes.
     _PRED_ARG_TAG_VALUE = 1
     _PRED_ARG_TAG_CONST = 2
+    _PRED_ARG_TAG_F64 = 3
 
     # Predicate kind name → byte mapping.
     _PRED_KIND_BYTES: ClassVar[dict[str, int]] = {
@@ -2019,6 +2020,9 @@ class BytecodeWriter:
             case "const":
                 buf.write_u8(self._PRED_ARG_TAG_CONST)
                 buf.write_signed_varint(arg.value)
+            case "f64":
+                buf.write_u8(self._PRED_ARG_TAG_F64)
+                buf.write_u64_le(arg.value)
             case _:
                 raise ValueError(f"unknown predicate arg tag: {arg.tag!r}")
 

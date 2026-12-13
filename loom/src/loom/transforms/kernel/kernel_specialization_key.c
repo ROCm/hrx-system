@@ -510,19 +510,20 @@ static iree_status_t loom_kernel_literal_next(
         IREE_RETURN_IF_ERROR(
             loom_kernel_literal_sequence(cursor, LOOM_KERNEL_LITERAL_PREDICATES,
                                          predicate + 1, task.count - 1));
+        uint32_t shape = predicate->arg_count;
         for (uint8_t i = predicate->arg_count; i && iree_status_is_ok(status);
              --i) {
-          if (predicate->arg_tags[i - 1] != LOOM_PRED_ARG_CONST) {
+          if (!loom_predicate_arg_is_literal(predicate->arg_tags[i - 1])) {
             status = iree_make_status(
                 IREE_STATUS_INVALID_ARGUMENT,
                 "staged literal predicate refers to a caller SSA value");
           } else {
+            shape = (shape << 2) | predicate->arg_tags[i - 1];
             status = loom_kernel_literal_word(cursor, predicate->args[i - 1]);
           }
         }
         IREE_RETURN_IF_ERROR(status);
-        IREE_RETURN_IF_ERROR(
-            loom_kernel_literal_word(cursor, predicate->arg_count));
+        IREE_RETURN_IF_ERROR(loom_kernel_literal_word(cursor, shape));
         status = loom_kernel_literal_word(cursor, predicate->kind);
         break;
       }

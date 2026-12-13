@@ -98,14 +98,16 @@ class CxxConfigRenderer(CxxKernelConfigurationRenderer):
             not predicate.args
             or predicate.args[0].tag != "value"
             or predicate.args[0].value != subject
-            or any(argument.tag != "const" for argument in predicate.args[1:])
+            or any(argument.tag == "value" for argument in predicate.args[1:])
         ):
             raise CxxRenderError(
                 operation,
                 "config predicate is not a subject with constant arguments",
             )
         arguments = ", ".join(
-            self._config_predicate_constant(argument.value, subject)
+            self._predicate_f64(argument.as_f64())
+            if argument.tag == "f64"
+            else self._config_predicate_constant(argument.value, subject)
             for argument in predicate.args[1:]
         )
         self.uses_predicate_functions = True

@@ -1062,6 +1062,7 @@ static iree_status_t loom_parse_predicate(loom_parser_t* parser,
     }
 
     loom_token_t arg_token = loom_tokenizer_peek(&parser->tokenizer);
+    double float_value = 0.0;
     if (arg_token.kind == LOOM_TOKEN_SSA_VALUE) {
       // SSA value reference.
       loom_tokenizer_next(&parser->tokenizer);
@@ -1087,6 +1088,18 @@ static iree_status_t loom_parse_predicate(loom_parser_t* parser,
       }
       predicate.arg_tags[predicate.arg_count] = LOOM_PRED_ARG_CONST;
       predicate.args[predicate.arg_count] = value;
+    } else if (arg_token.kind == LOOM_TOKEN_FLOAT ||
+               (arg_token.kind == LOOM_TOKEN_BARE_IDENT &&
+                loom_parse_special_f64_spelling(arg_token.text,
+                                                &float_value))) {
+      loom_tokenizer_next(&parser->tokenizer);
+      if (arg_token.kind == LOOM_TOKEN_FLOAT) {
+        IREE_RETURN_IF_ERROR(
+            loom_parse_f64_token(parser, arg_token, &float_value));
+      }
+      predicate.arg_tags[predicate.arg_count] = LOOM_PRED_ARG_F64;
+      predicate.args[predicate.arg_count] =
+          (int64_t)iree_math_f64_to_bits(float_value);
     } else {
       return loom_parser_emit_unexpected_token(parser, arg_token,
                                                IREE_SV("a predicate argument"));

@@ -107,8 +107,9 @@ static bool loom_value_fact_table_resolve_predicate_operand(
   };
   switch ((loom_predicate_arg_tag_t)predicate->arg_tags[argument_index]) {
     case LOOM_PRED_ARG_CONST:
-      out_operand->facts =
-          loom_value_facts_exact_i64(predicate->args[argument_index]);
+    case LOOM_PRED_ARG_F64:
+      out_operand->facts = loom_value_facts_predicate_literal(
+          predicate->arg_tags[argument_index], predicate->args[argument_index]);
       return true;
     case LOOM_PRED_ARG_VALUE: {
       if (predicate->args[argument_index] < 0) {

@@ -1109,6 +1109,8 @@ def _format_predicate_arg(arg: PredicateArg, value_name: Callable[[int], str]) -
             return value_name(arg.value)
         case "const":
             return str(arg.value)
+        case "f64":
+            return _format_float(arg.as_f64())
         case _:
             raise ValueError(f"unknown predicate arg tag: {arg.tag!r}")
 

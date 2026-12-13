@@ -41,8 +41,9 @@ static const loom_predicate_t* loom_symbol_value_find_violation(
     }
     loom_decision_predicate_operand_t operands[3] = {0};
     for (uint8_t j = 0; j < predicate->arg_count; ++j) {
-      if (predicate->arg_tags[j] == LOOM_PRED_ARG_CONST) {
-        operands[j].facts = loom_value_facts_exact_i64(predicate->args[j]);
+      if (loom_predicate_arg_is_literal(predicate->arg_tags[j])) {
+        operands[j].facts = loom_value_facts_predicate_literal(
+            predicate->arg_tags[j], predicate->args[j]);
         operands[j].identity = LOOM_DECISION_OPERAND_IDENTITY_NONE;
       } else {
         const loom_value_id_t value = (loom_value_id_t)predicate->args[j];

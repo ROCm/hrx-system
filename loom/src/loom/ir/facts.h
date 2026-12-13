@@ -301,6 +301,10 @@ static inline loom_value_facts_t loom_value_facts_unknown(void) {
 // Exact integer value. Computes all flags from the value.
 loom_value_facts_t loom_value_facts_exact_i64(int64_t value);
 
+// Interprets a numeric predicate literal without rounding it to its subject.
+loom_value_facts_t loom_value_facts_predicate_literal(
+    loom_predicate_arg_tag_t tag, int64_t payload);
+
 // General constructor: range with divisor. Computes flags from the
 // range and divisor values.
 loom_value_facts_t loom_value_facts_make(int64_t lo, int64_t hi,

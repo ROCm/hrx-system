@@ -6,6 +6,7 @@
 
 #include "loom/ir/float_facts.h"
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -125,6 +126,41 @@ static double EvaluateTurns(loom_scalar_type_t scalar_type,
       scalar_type,
       EvaluateTurnsFacts(scalar_type, kind,
                          loom_value_facts_exact_float(scalar_type, input)));
+}
+
+TEST(FloatFacts, PredicateLiteralsRespectTheSourceFormatWithHostFlushing) {
+  const iree_fpu_state_t saved =
+      iree_fpu_state_push(IREE_FPU_STATE_FLAG_FLUSH_DENORMALS_TO_ZERO |
+                          IREE_FPU_STATE_FLAG_MASK_EXCEPTIONS);
+  struct Format {
+    // Source scalar format subject to a checked equality.
+    loom_scalar_type_t type;
+    // Smallest positive value in that format, including subnormals.
+    double minimum;
+  };
+  for (const auto& [type, minimum] :
+       {Format{LOOM_SCALAR_TYPE_F8E4M3, 0x1p-9},
+        Format{LOOM_SCALAR_TYPE_F8E5M2, 0x1p-16},
+        Format{LOOM_SCALAR_TYPE_F16, 0x1p-24},
+        Format{LOOM_SCALAR_TYPE_BF16, 0x1p-133},
+        Format{LOOM_SCALAR_TYPE_F32, 0x1p-149},
+        Format{LOOM_SCALAR_TYPE_F64, 0x1p-1074}}) {
+    SCOPED_TRACE(loom_scalar_type_name(type));
+    for (double value : {minimum, -minimum, -0.0, 0.5}) {
+      EXPECT_TRUE(loom_float_predicate_literal_can_equal(
+          type, LOOM_PRED_ARG_F64, std::bit_cast<int64_t>(value)));
+    }
+    EXPECT_EQ(loom_float_predicate_literal_can_equal(
+                  type, LOOM_PRED_ARG_F64, std::bit_cast<int64_t>(0.5) + 1),
+              type == LOOM_SCALAR_TYPE_F64);
+    EXPECT_EQ(
+        loom_float_predicate_literal_can_equal(
+            type, LOOM_PRED_ARG_F64, std::bit_cast<int64_t>(double{INFINITY})),
+        type != LOOM_SCALAR_TYPE_F8E4M3);
+    EXPECT_FALSE(loom_float_predicate_literal_can_equal(
+        type, LOOM_PRED_ARG_F64, std::bit_cast<int64_t>(double{NAN})));
+  }
+  iree_fpu_state_pop(saved);
 }
 
 TEST(FloatFacts, BinaryExponentFamily) {

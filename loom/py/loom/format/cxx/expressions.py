@@ -696,6 +696,8 @@ class CxxExpressionRenderer(CxxRenderContext):
     def _predicate_arg(
         self, argument: PredicateArg, *, reference_id: int | None = None
     ) -> str:
+        if argument.tag == "f64":
+            return self._predicate_f64(argument.as_f64())
         if argument.tag == "const":
             return self._predicate_constant(argument.value, reference_id)
         value_type = self.module.values[argument.value].type

@@ -149,7 +149,7 @@ static iree_status_t loom_template_decision_count_contract(
   for (uint16_t i = 0; i < predicate_count; ++i) {
     const loom_predicate_t* predicate = &predicates[i];
     for (uint8_t j = 0; j < predicate->arg_count; ++j) {
-      if (predicate->arg_tags[j] == LOOM_PRED_ARG_CONST) {
+      if (loom_predicate_arg_is_literal(predicate->arg_tags[j])) {
         IREE_RETURN_IF_ERROR(
             loom_template_decision_add_count(1, &build_family->constant_count));
       } else if (predicate->arg_tags[j] == LOOM_PRED_ARG_VALUE) {
@@ -508,9 +508,10 @@ static void loom_template_decision_compile_contract(
         .operand_count = source->arg_count,
     };
     for (uint8_t j = 0; j < source->arg_count; ++j) {
-      if (source->arg_tags[j] == LOOM_PRED_ARG_CONST) {
+      if (loom_predicate_arg_is_literal(source->arg_tags[j])) {
         cursor->constants[cursor->constant_ordinal] = source->args[j];
-        predicate->operands[j] = loom_decision_program_constant_ref(
+        predicate->operands[j] = loom_decision_program_literal_ref(
+            source->arg_tags[j],
             cursor->constant_ordinal++ - cursor->constant_ref_base);
       } else {
         predicate->operands[j] = loom_template_decision_compile_value_operand(

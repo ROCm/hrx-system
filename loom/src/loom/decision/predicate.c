@@ -121,15 +121,16 @@ static loom_decision_truth_t loom_decision_predicate_float_equal(
   const bool lhs_is_float = loom_value_facts_is_float(lhs->facts);
   const bool rhs_is_float = loom_value_facts_is_float(rhs->facts);
   if (lhs_is_float && rhs_is_float) {
-    double lhs_value = 0.0;
-    double rhs_value = 0.0;
-    if (!loom_value_facts_as_exact_float(LOOM_SCALAR_TYPE_F64, lhs->facts,
-                                         &lhs_value) ||
-        !loom_value_facts_as_exact_float(LOOM_SCALAR_TYPE_F64, rhs->facts,
-                                         &rhs_value)) {
+    if (!loom_value_facts_is_exact(lhs->facts) ||
+        !loom_value_facts_is_exact(rhs->facts)) {
       return LOOM_DECISION_TRUTH_UNKNOWN;
     }
-    return loom_decision_truth_from_bool(lhs_value == rhs_value);
+    // IEEE equality merges the two zero encodings. Compare retained bits so
+    // host denormal flushing cannot merge a subnormal with zero.
+    const int64_t lhs_bits = lhs->facts.range_lo;
+    const int64_t rhs_bits = rhs->facts.range_lo;
+    return loom_decision_truth_from_bool(
+        lhs_bits == rhs_bits || ((lhs_bits | rhs_bits) & INT64_MAX) == 0);
   }
 
   // Integer literals retain their exact value. Converting them to double could
@@ -143,6 +144,10 @@ static loom_decision_truth_t loom_decision_predicate_float_equal(
                                        &float_value) ||
       !loom_value_facts_as_exact_i64(integer_facts, &integer_value)) {
     return LOOM_DECISION_TRUTH_UNKNOWN;
+  }
+  if (integer_value == 0) {
+    return loom_decision_truth_from_bool((float_facts.range_lo & INT64_MAX) ==
+                                         0);
   }
   if (float_value < -0x1p63 || float_value >= 0x1p63) {
     return LOOM_DECISION_TRUTH_FALSE;

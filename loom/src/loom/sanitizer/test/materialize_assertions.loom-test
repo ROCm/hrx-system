@@ -562,3 +562,32 @@ kernel.def @integer_literal_equality() {
   kernel.assert %7 : i1
   kernel.return
 }
+
+// ====
+// RUN: pass sanitizer-materialize-assertions,canonicalize,cse,dce
+// 0.5 is exactly representable in f16. The next double is distinct even
+// though narrowing it to f16 would yield the same bits.
+kernel.def @fractional_equality() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%x: f16) {
+  %a = sanitizer.assert.value %x [eq(%x, 0.5)] : f16
+  %b = sanitizer.assert.value %x [eq(%x, 0.50000000000000011)] : f16
+  %c = sanitizer.assert.value %x [ne(%x, nan)] : f16
+  kernel.return
+}
+
+// ----
+kernel.def @fractional_equality() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%x: f16) {
+  %9 = scalar.constant 0.5 : f16
+  %10 = scalar.cmpf oeq, %x, %9 : f16
+  kernel.assert %10 : i1
+  %7 = scalar.constant false : i1
+  kernel.assert %7 : i1
+  %5 = scalar.constant true : i1
+  kernel.assert %5 : i1
+  kernel.return
+}

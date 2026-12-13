@@ -176,6 +176,13 @@ bool loom_bytecode_attribute_read_predicate(
             decoder, cursor, &predicate.value_numbers[i]));
         break;
       }
+      case LOOM_PRED_ARG_F64: {
+        uint64_t bits;
+        LOOM_BYTECODE_RETURN_IF_REJECTED(
+            loom_bytecode_reader_read_u64_le(decoder, cursor, &bits));
+        predicate.value.args[i] = (int64_t)bits;
+        break;
+      }
       case LOOM_PRED_ARG_CONST: {
         LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_reader_read_svarint(
             decoder, cursor, &predicate.value.args[i]));

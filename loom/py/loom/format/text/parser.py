@@ -1177,8 +1177,12 @@ def _parse_predicate_arg_from_tokens(
     if token.kind == TokenKind.INTEGER:
         tokenizer.next()
         return PredicateArg("const", int(token.text))
+    if token.kind in (TokenKind.FLOAT, TokenKind.BARE_IDENT):
+        return PredicateArg.from_f64(
+            _parse_f64_attr_value(tokenizer, tokenizer._filename)
+        )
     raise ParseError(
-        f"expected predicate argument: %name or integer, "
+        f"expected an SSA reference or numeric predicate literal, "
         f"got {token.kind.name} '{token.text}'",
         token.location,
         tokenizer._filename,
