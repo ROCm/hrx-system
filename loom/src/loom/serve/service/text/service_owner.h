@@ -144,6 +144,10 @@ struct loom_serve_text_service_t {
   loom_serve_text_session_cache_t cache;
   // Shared consumed-token frontiers, independent of completed chat histories.
   loom_serve_text_prefix_cache_t prefixes;
+  // Minimum uncached shared-prefix advance (in tokens) required to coalesce a
+  // queued follower behind an active prefilling leader. Zero disables
+  // coalescing.
+  iree_host_size_t prefix_coalesce_minimum;
   // Shared CPU encoding scratch, copied into consumer-owned staged output.
   iree_string_builder_t scratch;
   // Shared validated tool records used after complete source parsing.
@@ -177,5 +181,12 @@ iree_status_t loom_serve_text_sample(void* self,
 // Publishes owner-only model/session facts to the heartbeat snapshot.
 void loom_serve_text_observe(loom_serve_text_service_t* service,
                              const char* phase);
+
+// Whether an active prefilling session is already computing a long uncached
+// prefix shared by `pending` and will reach a capture boundary before
+// diverging. Deferring `pending` avoids redundant parallel prefill.
+bool loom_serve_text_has_prefix_leader(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending);
 
 #endif  // LOOM_SERVE_SERVICE_TEXT_SERVICE_OWNER_H_

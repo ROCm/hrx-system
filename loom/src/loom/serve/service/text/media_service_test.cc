@@ -616,4 +616,88 @@ TEST_F(MediaServiceTest, CrossRequestImagesConditionTextAndRetainedFollowup) {
   EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
 }
 
+class PrefixCoalesceMediaServiceTest : public MediaServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = SourceTextServiceTest::ModelOptions();
+    options.checkpoint_capacity = 0;
+    options.cache.prefix_capacity = 4;
+    options.prefill_capacity = 4;
+    return options;
+  }
+
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = SourceTextServiceTest::ServiceOptions();
+    options.chunk_size = 4;
+    options.prefix_cache_capacity = 4;
+    return options;
+  }
+
+  void SetUp() override {
+    setenv("LOOM_SERVE_PREFIX_COALESCE_MIN", "4", 1);
+    MediaServiceTest::SetUp();
+  }
+
+  void TearDown() override {
+    MediaServiceTest::TearDown();
+    unsetenv("LOOM_SERVE_PREFIX_COALESCE_MIN");
+  }
+
+  static size_t CachedTokens(const std::string& response) {
+    const size_t pos = response.find("\"cached_tokens\":");
+    EXPECT_NE(pos, std::string::npos) << response;
+    return pos == std::string::npos ? SIZE_MAX
+                                    : std::stoul(response.substr(pos + 16));
+  }
+};
+
+TEST_F(PrefixCoalesceMediaServiceTest,
+       DistinctImageInSharedTextPrefixDoesNotCoalesce) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM)) {
+    return;
+  }
+  // Both requests share identical text tokens ("abx" + image + "abbxab"), with
+  // the image placed at token offset 3 (< coalesce_min = 4) and distinct image
+  // payloads (kPam vs kAlphaPam).
+  const std::string img1 =
+      ImageMessage("abx", "image/x-portable-arbitrarymap", kPam, "low",
+                   "abbxab");
+  const std::string img2 =
+      ImageMessage("abx", "image/x-portable-arbitrarymap", kAlphaPam, "low",
+                   "abbxab");
+
+  // Admit req1 into active PREFILL first so req2 arrives while req1 is an
+  // active prefilling leader.
+  const int c1 = Send(Request(img1, 2));
+  loom_serve_http_claim_t* conn1 = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(c1, interface_, &conn1));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    const auto s = interface_.snapshot(interface_.runtime.self);
+    return std::string(s.phase) == "execute" && s.active_requests == 1u;
+  }));
+
+  // Req2 shares the same token IDs on [0, 4) but has a distinct image digest;
+  // it must NOT coalesce behind req1 and must produce its own image output
+  // with zero cached tokens.
+  const int c2 = Send(Request(img2, 2));
+  loom_serve_http_claim_t* conn2 = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(c2, interface_, &conn2));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+
+  const std::string r1 = Read(c1);
+  const std::string r2 = Read(c2);
+  Oracle o1;
+  o1.Consume("abx");
+  o1.Consume(Feature(511));
+  o1.Consume("abbxab");
+  EXPECT_EQ(Content(r1), Complete(o1, 2));
+  EXPECT_EQ(CachedTokens(r1), 0u);
+
+  Oracle o2;
+  o2.Consume("abx");
+  o2.Consume(Feature(11));
+  o2.Consume("abbxab");
+  EXPECT_EQ(Content(r2), Complete(o2, 2));
+  EXPECT_EQ(CachedTokens(r2), 0u);
+}
 }  // namespace

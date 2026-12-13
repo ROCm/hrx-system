@@ -634,6 +634,27 @@ iree_status_t loom_serve_text_complete_reservation(
 iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
                                             bool allow_preparation) {
+  // If a capacity-blocked tail is parked at cursor > 0 behind earlier
+  // coalesced followers, re-check whether any of those earlier followers has
+  // been released by its leader so it can admit immediately. Preserve the
+  // parked request's residency turn while all earlier followers stay coalesced.
+  if (service->pending.admission.cursor > 0) {
+    bool released = false;
+    for (iree_host_size_t i = 0; i < service->pending.admission.cursor; ++i) {
+      loom_serve_text_pending_request_t* earlier = service->pending.values[i];
+      if (earlier->prefix_coalesced &&
+          !loom_serve_text_has_prefix_leader(service, earlier)) {
+        earlier->prefix_coalesced = false;
+        released = true;
+      }
+    }
+    if (released) {
+      loom_runtime_residency_cancel_admission(
+          loom_serve_text_model_residency(service->model));
+      memset(&service->pending.prepared, 0, sizeof(service->pending.prepared));
+      service->pending.admission.cursor = 0;
+    }
+  }
   // Cancellation can leave a completed full-cache exchange without its
   // incoming admission. Settle that excess here, never in terminal teardown's
   // host-only pending removal while device ownership may remain unresolved.
@@ -671,6 +692,21 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
     loom_serve_text_session_t* session = service->pending.prepared.session;
     const iree_host_size_t retained_count = pending->input.retained_count;
     const iree_host_size_t reservation = pending->reservation;
+    if (service->pending.prepared.index == service->pending.admission.cursor) {
+      if (loom_serve_text_has_prefix_leader(service, pending)) {
+        pending->prefix_coalesced = true;
+        loom_runtime_residency_cancel_admission(
+            loom_serve_text_model_residency(service->model));
+        memset(&service->pending.prepared, 0, sizeof(service->pending.prepared));
+        if (service->pending.admission.cursor + 1 < service->pending.count) {
+          ++service->pending.admission.cursor;
+          continue;
+        }
+        service->pending.admission.cursor = 0;
+        break;
+      }
+      pending->prefix_coalesced = false;
+    }
     bool media_ready = true;
     bool state_capacity = false;
     status =

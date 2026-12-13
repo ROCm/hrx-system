@@ -6,6 +6,7 @@
 
 #include "loom/serve/service/text/service.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "iree/async/util/proactor_pool.h"
@@ -374,6 +375,138 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
                                checkpoint, encodes ? &sequence : NULL, receipt);
 }
 
+// Reads an optional nonnegative decimal process setting. Absent, empty or
+// malformed values keep the default; settings are read once per service.
+static iree_host_size_t loom_serve_text_environment_size(
+    const char* name, iree_host_size_t default_value) {
+  const char* text = getenv(name);
+  if (!text || !*text) {
+    return default_value;
+  }
+  char* end = NULL;
+  const unsigned long long value = strtoull(text, &end, 10);
+  if (*end || text[0] == '-' || value > INT32_MAX) {
+    return default_value;
+  }
+  return (iree_host_size_t)value;
+}
+
+static bool loom_serve_text_chat_media_equal(
+    const loom_serve_text_chat_t* lhs, const loom_serve_text_chat_t* rhs) {
+  if (lhs->projections.count != rhs->projections.count) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < lhs->projections.count; ++i) {
+    if (memcmp(lhs->projections.values[i].identity_digest.bytes,
+               rhs->projections.values[i].identity_digest.bytes,
+               sizeof(lhs->projections.values[i].identity_digest.bytes)) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool loom_serve_text_is_eligible_prefix_leader(
+    const loom_serve_text_session_t* leader) {
+  return leader->request.consumer.self &&
+         leader->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL &&
+         leader->request.retained_count == leader->request.input.origin &&
+         !leader->request.diagnostic.code &&
+         !leader->request.publication.diagnostic.code &&
+         leader->request.input.storage &&
+         leader->request.consumer.vtable->is_open(
+             leader->request.consumer.self) &&
+         !leader->request.consumer.vtable->is_blocked(
+             leader->request.consumer.self);
+}
+
+bool loom_serve_text_has_prefix_leader(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending) {
+  if (!service->prefixes.capacity || !service->prefix_coalesce_minimum ||
+      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE ||
+      pending->continuation.session || pending->replay_prefix ||
+      pending->input.retained_count || pending->checkpoint ||
+      !pending->input.tokens) {
+    return false;
+  }
+  const iree_host_size_t coalesce_min = iree_max(
+      service->prefix_coalesce_minimum, service->pool.geometry.block_size);
+  if (pending->input.count <= coalesce_min) {
+    return false;
+  }
+  // Only defer when an active in-flight leader is genuinely prefilling a
+  // capturable prompt; queued requests never wait on each other.
+  bool has_active_prefill = false;
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    if (loom_serve_text_is_eligible_prefix_leader(service->sessions[i])) {
+      has_active_prefill = true;
+      break;
+    }
+  }
+  if (!has_active_prefill) {
+    return false;
+  }
+  const loom_serve_text_prefix_entry_t* existing =
+      loom_serve_text_prefix_cache_find(&service->prefixes, &pending->chat,
+                                        pending->input.count,
+                                        pending->input.tokens);
+  const iree_host_size_t consumed = existing ? existing->count : 0;
+  if (pending->input.count <= consumed + coalesce_min) {
+    return false;
+  }
+  const iree_host_size_t window = service->scheduling.chunk_size *
+                                  service->scheduling.continuation_epochs;
+  if (!window) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    const loom_serve_text_session_t* leader = service->sessions[i];
+    if (!loom_serve_text_is_eligible_prefix_leader(leader)) {
+      continue;
+    }
+    const iree_host_size_t leader_origin = leader->request.input.origin;
+    const iree_host_size_t leader_pos =
+        leader_origin + leader->request.input.offset;
+    const iree_host_size_t leader_total =
+        leader_origin + leader->request.input.count;
+    if (leader_total <= 1) {
+      continue;
+    }
+    const iree_host_size_t max_common =
+        iree_min(leader_total, pending->input.count) - 1;
+    if (max_common <= leader_pos || max_common < consumed + coalesce_min) {
+      continue;
+    }
+    const iree_host_size_t capture_start =
+        leader_origin + iree_min(leader->request.input.count, window);
+    const iree_host_size_t chunk_min =
+        leader->request.prefix.created.entry || leader_origin > 0
+            ? iree_max(capture_start,
+                       leader_total - iree_min(leader_total, window))
+            : capture_start;
+    if (chunk_min >= leader_total || chunk_min > max_common) {
+      continue;
+    }
+    const iree_host_size_t target = iree_max(
+        iree_max(consumed + coalesce_min, leader_pos + 1), chunk_min);
+    if (target > max_common) {
+      continue;
+    }
+    if (!loom_serve_text_chat_media_equal(&leader->request.chat,
+                                          &pending->chat)) {
+      continue;
+    }
+    const int32_t* leader_tokens =
+        iree_vm_buffer_const_data(leader->request.input.storage);
+    if (memcmp(leader_tokens, pending->input.tokens,
+               target * sizeof(*leader_tokens)) != 0) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 // Delivery owns a published slot and a staging slot. An empty stage permits
 // another epoch even while the preceding output is unread. A full stage behind
 // a stalled consumer pauses only that row; cancellation waits for retirement.
@@ -1054,6 +1187,8 @@ iree_status_t loom_serve_text_service_allocate(
                   .admission = {.budget = options->admission_overtakes}},
       .cache = {.capacity = options->session_cache_capacity},
       .prefixes = {.capacity = options->prefix_cache_capacity},
+      .prefix_coalesce_minimum = loom_serve_text_environment_size(
+          "LOOM_SERVE_PREFIX_COALESCE_MIN", 1024),
       .pool = {.geometry = loom_serve_text_model_pool_usage(model)},
       .scheduling = {
           .model_mode = model_mode,

@@ -41,6 +41,8 @@ typedef struct loom_serve_text_pending_request_t {
   loom_serve_text_pending_continuation_t continuation;
   // Optional prefix sharing was declined; retain the original replay input.
   bool replay_prefix;
+  // Deferred during admission behind an active in-flight prefix leader.
+  bool prefix_coalesced;
   // Page-rounded completion requirement for the prepared history.
   iree_host_size_t reservation;
   // Cumulative CPU preparation time, excluding unchanged admission retries.
