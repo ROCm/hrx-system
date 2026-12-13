@@ -93,6 +93,39 @@ static iree_status_t loom_value_add_use(loom_module_t* module,
   return iree_ok_status();
 }
 
+// The outgoing use and incoming argument describe the same storage relation.
+// Count by payload position so rebuilding a branch and editing the target
+// signature can happen in either order. Bulk value replacement preserves
+// each position's flags and therefore leaves these counts unchanged.
+static void loom_op_update_arg_identity(const loom_op_t* op, uint16_t index,
+                                        loom_use_flags_t before,
+                                        loom_use_flags_t after) {
+  if (!iree_any_bit_set(before ^ after, LOOM_USE_FLAG_IDENTITY) ||
+      !loom_direct_branch_isa(op)) {
+    return;
+  }
+  loom_block_t* dest = loom_direct_branch_dest(op);
+  // Text fragments can be finalized before successor labels are resolved.
+  if (!dest) {
+    return;
+  }
+  uint32_t* counts = loom_block_arg_identity_counts(dest);
+  if (iree_any_bit_set(after, LOOM_USE_FLAG_IDENTITY)) {
+    ++counts[index];
+  } else {
+    IREE_ASSERT_GT(counts[index], 0u);
+    --counts[index];
+  }
+}
+
+static bool loom_op_has_branch_identity(const loom_module_t* module,
+                                        const loom_op_t* op) {
+  return loom_direct_branch_isa(op) && op->attribute_count &&
+         op->operand_count &&
+         loom_op_vtable(module, op)->branch_identity.start_attr_index !=
+             LOOM_ATTR_INDEX_NONE;
+}
+
 static void loom_op_mark_operand_ownership(loom_module_t* module,
                                            const loom_op_t* op,
                                            uint16_t operand_index,
@@ -114,6 +147,7 @@ static void loom_op_mark_operand_ownership(loom_module_t* module,
   const loom_use_flags_t new_flags = old_flags | flags;
   *use = loom_use_with_flags(*use, new_flags);
   loom_value_update_overflow_use_counts(value, old_flags, new_flags);
+  loom_op_update_arg_identity(op, operand_index, old_flags, new_flags);
 }
 
 // A direct branch can require storage identity for just part of its payload.
@@ -246,8 +280,8 @@ static void loom_op_record_operand_ownership(loom_module_t* module,
   }
 }
 
-void loom_op_refresh_operand_ownership(loom_module_t* module,
-                                       const loom_op_t* op) {
+static void loom_op_clear_operand_ownership(loom_module_t* module,
+                                            const loom_op_t* op) {
   const loom_value_id_t* operands = loom_op_const_operands(op);
   const loom_use_index_t* indices = loom_op_operand_use_indices(op);
   for (uint16_t i = 0; i < op->operand_count; ++i) {
@@ -256,20 +290,49 @@ void loom_op_refresh_operand_ownership(loom_module_t* module,
     }
     loom_value_t* value = loom_module_value(module, operands[i]);
     loom_use_t* use = &loom_value_uses_mutable(value)[indices[i]];
-    loom_value_update_overflow_use_counts(value, loom_use_flags(*use), 0);
+    const loom_use_flags_t flags = loom_use_flags(*use);
+    loom_value_update_overflow_use_counts(value, flags, 0);
+    loom_op_update_arg_identity(op, i, flags, 0);
     *use = loom_use_with_flags(*use, 0);
   }
+}
+
+void loom_op_refresh_operand_ownership(loom_module_t* module,
+                                       const loom_op_t* op) {
+  loom_op_clear_operand_ownership(module, op);
   loom_op_record_operand_ownership(module, op);
 }
 
 iree_status_t loom_op_record_operand_uses(loom_module_t* module,
                                           loom_op_t* op) {
+  if (loom_op_has_branch_identity(module, op) && loom_direct_branch_dest(op)) {
+    IREE_RETURN_IF_ERROR(loom_block_reserve_arg_identities(
+        module, loom_direct_branch_dest(op), op->operand_count));
+  }
   const loom_value_id_t* operands = loom_op_const_operands(op);
   for (uint16_t i = 0; i < op->operand_count; ++i) {
     if (operands[i] != LOOM_VALUE_ID_INVALID) {
       IREE_RETURN_IF_ERROR(loom_value_add_use(module, operands[i], op, i, 0));
     }
   }
+  loom_op_record_operand_ownership(module, op);
+  return iree_ok_status();
+}
+
+iree_status_t loom_op_set_successor(loom_module_t* module, loom_op_t* op,
+                                    uint8_t index, loom_block_t* destination) {
+  loom_block_t** slot = &loom_op_successors(op)[index];
+  if (*slot == destination) {
+    return iree_ok_status();
+  }
+  if (!loom_op_has_branch_identity(module, op)) {
+    *slot = destination;
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_block_reserve_arg_identities(module, destination,
+                                                         op->operand_count));
+  loom_op_clear_operand_ownership(module, op);
+  *slot = destination;
   loom_op_record_operand_ownership(module, op);
   return iree_ok_status();
 }
@@ -283,8 +346,9 @@ void loom_value_remove_use(loom_module_t* module, loom_value_id_t value_id,
   IREE_ASSERT(use_index < value->use_count &&
               loom_use_user_op(uses[use_index]) == user_op &&
               loom_use_operand_index(uses[use_index]) == operand_index);
-  loom_value_update_overflow_use_counts(value, loom_use_flags(uses[use_index]),
-                                        0);
+  const loom_use_flags_t flags = loom_use_flags(uses[use_index]);
+  loom_value_update_overflow_use_counts(value, flags, 0);
+  loom_op_update_arg_identity(user_op, operand_index, flags, 0);
   // Swap with last and decrement. Update the moved user's backpointer so
   // future removals stay O(1).
   loom_use_index_t last_index = value->use_count - 1;
@@ -318,6 +382,7 @@ iree_status_t loom_op_set_operand(loom_module_t* module, loom_op_t* op,
   if (new_value_id != LOOM_VALUE_ID_INVALID) {
     IREE_RETURN_IF_ERROR(
         loom_value_add_use(module, new_value_id, op, operand_index, flags));
+    loom_op_update_arg_identity(op, operand_index, 0, flags);
     if (old_value_id == LOOM_VALUE_ID_INVALID) {
       loom_op_record_operand_ownership(module, op);
     }
@@ -343,6 +408,10 @@ static void loom_region_reset_summaries(loom_region_t* region) {
   loom_block_t* block = NULL;
   loom_region_for_each_block(region, block) {
     block->parent_region = region;
+    uint32_t* counts = loom_block_arg_identity_counts(block);
+    if (counts) {
+      memset(counts, 0, block->arg_capacity * sizeof(*counts));
+    }
     loom_op_t* op = NULL;
     loom_block_for_each_op(block, op) {
       op->flags &= ~LOOM_OP_FLAG_SUMMARIES_COUNTED;

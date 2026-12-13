@@ -129,7 +129,10 @@ static loom_value_ordinal_t loom_low_storage_forwarded_input(
     const loom_cfg_graph_t* graph, const loom_value_ordinal_t* storage_origins,
     const loom_value_t* value, loom_value_ordinal_t ordinal) {
   const loom_block_t* block = loom_value_def_block(value);
-  if (block->region_index == 0) {
+  const uint16_t index = loom_value_def_index(value);
+  if (!loom_block_arg_has_identity(block, index)) {
+    // Ordinary incoming edges establish independent ownership, even if a
+    // downstream alias or destructive update shares this argument's register.
     return ordinal;
   }
   if (block->parent_region != graph->region) {
@@ -146,7 +149,7 @@ static loom_value_ordinal_t loom_low_storage_forwarded_input(
         loom_cfg_graph_edge(graph, predecessors.values[i]);
     const loom_value_slice_t args = loom_direct_branch_args(edge->terminator);
     const loom_value_ordinal_t input = loom_module_value_ordinal_scratch_lookup(
-        graph->module, args.values[loom_value_def_index(value)]);
+        graph->module, args.values[index]);
     if (input == ordinal) {
       continue;
     }
@@ -154,8 +157,7 @@ static loom_value_ordinal_t loom_low_storage_forwarded_input(
     distinct |= source != ordinal && source != input;
     source = input;
   }
-  // Ordinary payloads establish independent ownership even if a downstream
-  // result must share the block argument's register.
+  // If only self edges require identity, the argument still owns its inputs.
   if (!required) {
     return ordinal;
   }

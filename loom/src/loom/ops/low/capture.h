@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 // Returns the input whose register and contents a nonwriting result must
-// share, or LOOM_VALUE_ID_INVALID when the value starts its own ownership.
+// share, or LOOM_VALUE_ID_INVALID for other results and block arguments.
 // Fact identities pair operands and results by position. A value alias has
 // one result corresponding to operand zero.
 loom_value_id_t loom_low_capture_identity_source(const loom_value_t* value);

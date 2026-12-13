@@ -1,5 +1,31 @@
 // RUN: pass canonicalize
 
+// The dominating predecessor name can overwrite a snapshot made through the
+// successor argument. The ordinary argument still folds to its own name.
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @captures_from_identity_range(%plain: reg<test.i32>, %seed: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>, reg<test.i32>) asm {
+  low.br.identity(1, 1) ^advance(%plain: reg<test.i32>, %seed: reg<test.i32>)
+^advance(%other: reg<test.i32>, %current: reg<test.i32>):
+  %forwarded = slice %other[0] : reg<test.i32> -> reg<test.i32>
+  %saved = slice %current[0] : reg<test.i32> -> reg<test.i32>
+  %next = test.tied.any %seed
+  return %forwarded, %saved, %next
+}
+
+// ----
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @captures_from_identity_range(%plain: reg<test.i32>, %seed: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>, reg<test.i32>) asm {
+  low.br.identity(1, 1) ^advance(%plain: reg<test.i32>, %seed: reg<test.i32>)
+^advance(%other: reg<test.i32>, %current: reg<test.i32>):
+  %saved = slice %current[0] : reg<test.i32> -> reg<test.i32>
+  %next = test.tied.any %seed
+  return %other, %saved, %next
+}
+
+// ====
+
 // Only the second payload shares storage with the destination. Its snapshot
 // must survive the destructive update through the successor argument.
 test.target<low_core> @target

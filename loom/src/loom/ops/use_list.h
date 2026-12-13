@@ -41,9 +41,8 @@ static inline void loom_value_update_overflow_use_counts(
 // after operands, result descriptors and explicit ties are available.
 iree_status_t loom_op_record_operand_uses(loom_module_t* module, loom_op_t* op);
 
-// Refreshes existing use classifications after changing an operation's result
-// shape or populating a previously absent operand. Operand use records must
-// already be registered. Ordinary operand replacement carries its old tag.
+// Refreshes registered use classifications after a change to the result
+// shape or branch identity range. Operand replacement carries its old tag.
 void loom_op_refresh_operand_ownership(loom_module_t* module,
                                        const loom_op_t* op);
 
@@ -62,6 +61,11 @@ void loom_value_remove_use(loom_module_t* module, loom_value_id_t value_id,
 iree_status_t loom_op_set_operand(loom_module_t* module, loom_op_t* op,
                                   uint16_t operand_index,
                                   loom_value_id_t new_value_id);
+
+// Retargets a finalized operation, moving required argument identities to
+// |destination|. Raw edits after construction must preserve those identities.
+iree_status_t loom_op_set_successor(loom_module_t* module, loom_op_t* op,
+                                    uint8_t index, loom_block_t* destination);
 
 // Rebuilds all use lists and structural ownership from scratch by walking every
 // live op in the module. Clears all values' use data, then re-adds uses from

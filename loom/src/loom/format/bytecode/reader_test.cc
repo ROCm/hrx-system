@@ -5073,6 +5073,31 @@ TEST_F(ReaderTest, ReadsFunctionBodySuccessorReferences) {
   loom_module_free(module);
 }
 
+TEST_F(ReaderTest, RejectsInvalidDirectBranchArityBeforeBuildingUses) {
+  loom_module_t* module = CreateSuccessorFunctionModule();
+  auto bytes = WriteModule(module);
+  loom_module_free(module);
+  const size_t offset = FirstFixedBodyOpCountOffsets(bytes).successor_count;
+  ASSERT_EQ(bytes[offset], 1u);
+  for (uint8_t count : {0, 2}) {
+    SCOPED_TRACE(count);
+    bytes[offset] = count;
+    std::string failure_code;
+    const loom_bytecode_read_options_t options = {
+        .diagnostic_sink = {CaptureBodyFailureCode, &failure_code},
+    };
+    loom_bytecode_read_result_t result = {0};
+    loom_module_t* read_module = nullptr;
+    IREE_ASSERT_OK(loom_bytecode_read_module(
+        iree_make_const_byte_span(bytes.data(), bytes.size()),
+        IREE_SV("test.loombc"), &context_, &block_pool_, &options,
+        iree_allocator_system(), &result, &read_module));
+    EXPECT_GT(result.error_count, 0u);
+    EXPECT_EQ(failure_code, "direct_branch_requires_one_successor");
+    EXPECT_EQ(read_module, nullptr);
+  }
+}
+
 TEST_F(ReaderTest, ReadsNestedRegionBodyModule) {
   loom_module_t* module = CreateTiedBodyOpModule();
   auto bytes = WriteModule(module);

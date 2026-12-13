@@ -614,9 +614,30 @@ func.def @merge_reordered_loop_tails(%choice: i32, %selector: i32, %value: i32) 
 // ====
 // RUN: with-low-asm pass cfg-simplify,test.acquire-value-facts{expect=reuse}
 
-// Equivalent Low blocks may share one body even when the incoming direct
-// branches retain a physical-storage identity contract. Retargeting preserves
-// that positional contract without rebuilding either branch payload.
+// Merging these tails would force two independent function arguments into
+// the same physical register.
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @retains_distinct_registers_in_equivalent_tails(%cond: reg<test.i32>, %a: reg<test.i32>, %b: reg<test.i32>) -> (reg<test.i32>) asm {
+  low.cond_br %cond, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^one(%a: reg<test.i32>)
+^right:
+  low.br.identity(0, 1) ^two(%b: reg<test.i32>)
+^one(%first: reg<test.i32>):
+  %sum1 = test.add.i32 %first, %first
+  return %sum1
+^two(%second: reg<test.i32>):
+  %sum2 = test.add.i32 %second, %second
+  return %sum2
+}
+
+// ====
+
+// RUN: with-low-asm pass cfg-simplify,test.acquire-value-facts{expect=reuse}
+
+// Both branches require the same register. They can share one body while
+// retaining their positional identity contracts.
 test.target<low_core> @device
 
 low.func.def target<test.low.core>(@device) @merge_identity_destinations(%choose: reg<test.i32>, %value: reg<test.i32>) -> (reg<test.i32>) asm {

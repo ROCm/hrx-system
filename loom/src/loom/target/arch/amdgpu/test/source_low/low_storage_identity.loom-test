@@ -467,6 +467,29 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @write_through_forwarded_copy(
   s_endpgm
 
 // ====
+// The write can also use the dominating name of the successor's register.
+// Capture the original bits even though the successor argument is only read.
+// RUN: emit amdgpu-assembly @write_through_predecessor
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @write_through_predecessor(%size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  low.br.identity(0, 1) ^advance(%size: reg<amdgpu.sgpr>)
+^advance(%current: reg<amdgpu.sgpr>):
+  %saved = slice %current[0] : reg<amdgpu.sgpr> -> reg<amdgpu.sgpr>
+  %next = s_addk_i32 %size, 2
+  %result = s_add_u32 %saved, %next
+  return %result
+}
+
+// ----
+.Lbb1:
+  s_mov_b32 s1, s0
+  s_addk_i32 s0, 2
+  s_add_u32 s0, s1, s0
+  s_endpgm
+
+// ====
 // The add produces an independent result. The snapshot and the original
 // can still share the register that crosses the edge.
 // RUN: emit amdgpu-assembly @coalesce_unchanged_edge

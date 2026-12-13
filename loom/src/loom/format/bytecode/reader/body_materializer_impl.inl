@@ -421,6 +421,12 @@ IREE_ATTRIBUTE_NOINLINE static bool loom_bytecode_body_reader_read_op_record(
         &body_reader->values, successor_count_offset,
         IREE_SV("successor_count_exceeds_field_width"));
   }
+  if (iree_any_bit_set(vtable->vtable_flags, LOOM_OP_VTABLE_DIRECT_BRANCH) &&
+      successor_count != 1) {
+    return loom_bytecode_value_scope_emit_invalid(
+        &body_reader->values, successor_count_offset,
+        IREE_SV("direct_branch_requires_one_successor"));
+  }
   loom_block_t* inline_successors[LOOM_BYTECODE_BODY_INLINE_SUCCESSORS];
   loom_block_t** successors = NULL;
   LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_body_prepare_scratch_array(

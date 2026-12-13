@@ -2113,7 +2113,7 @@ enum loom_block_flag_bits_e {
   // non-semantic source presentation preserved across exact cloning.
   LOOM_BLOCK_FLAG_LEADING_BLANK_LINE = 1u << 0,
 };
-typedef uint16_t loom_block_flags_t;
+typedef uint8_t loom_block_flags_t;
 
 #define LOOM_BLOCK_SOURCE_PRESENTATION_FLAG_MASK \
   ((loom_block_flags_t)LOOM_BLOCK_FLAG_LEADING_BLANK_LINE)
@@ -2137,9 +2137,11 @@ typedef struct loom_block_t {
   uint32_t result_operation_count;
   // Per-block instance flags.
   loom_block_flags_t flags;
+  // Whether the argument array also stores incoming identity counts.
+  bool has_identity_counts;
   // Position in parent_region->blocks, or LOOM_BLOCK_REGION_INDEX_INVALID.
   uint16_t region_index;
-  // Block argument value IDs.
+  // Argument IDs, optionally followed by arg_capacity positional counts.
   loom_value_id_t* arg_ids;
   // First live operation in block order.
   loom_op_t* first_op;
@@ -2158,6 +2160,21 @@ static inline loom_value_id_t loom_block_arg_id(const loom_block_t* block,
                                                 uint16_t arg_index) {
   IREE_ASSERT(arg_index < block->arg_count);
   return block->arg_ids[arg_index];
+}
+
+// Counts required incoming register identities by payload position. An edge
+// may name slots before their arguments exist. Signature edits move argument
+// IDs, while only edits to incoming branches move these positional counts.
+static inline uint32_t* loom_block_arg_identity_counts(
+    const loom_block_t* block) {
+  return block->has_identity_counts ? block->arg_ids + block->arg_capacity
+                                    : NULL;
+}
+
+static inline bool loom_block_arg_has_identity(const loom_block_t* block,
+                                               uint16_t arg_index) {
+  const uint32_t* counts = loom_block_arg_identity_counts(block);
+  return counts && counts[arg_index] != 0;
 }
 
 // Returns the |op_index|-th operation in |block| by walking the ordered list.

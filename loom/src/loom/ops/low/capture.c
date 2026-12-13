@@ -21,12 +21,21 @@ loom_value_id_t loom_low_capture_identity_source(const loom_value_t* value) {
   return loom_op_const_operands(definition)[loom_value_def_index(value)];
 }
 
+// A successor argument can share a register with a dominating value whose
+// destructive uses are invisible in the argument's own use list.
+static bool loom_low_capture_has_identity(const loom_value_t* value) {
+  if (loom_value_is_block_arg(value)) {
+    return loom_block_arg_has_identity(loom_value_def_block(value),
+                                       loom_value_def_index(value));
+  }
+  return loom_low_capture_identity_source(value) != LOOM_VALUE_ID_INVALID;
+}
+
 bool loom_low_capture_source_is_stable(const loom_module_t* module,
                                        loom_value_id_t source) {
   const loom_value_t* source_value = loom_module_value(module, source);
   // A required alias cannot see its source's consumers in its own use list.
-  return loom_low_capture_identity_source(source_value) ==
-             LOOM_VALUE_ID_INVALID &&
+  return !loom_low_capture_has_identity(source_value) &&
          loom_value_ownership_use_count(source_value) == 0;
 }
 
@@ -35,7 +44,7 @@ bool loom_low_capture_can_forward(const loom_module_t* module,
                                   loom_value_id_t result,
                                   uint16_t source_occurrences) {
   const loom_value_t* source_value = loom_module_value(module, source);
-  if (loom_low_capture_identity_source(source_value) != LOOM_VALUE_ID_INVALID) {
+  if (loom_low_capture_has_identity(source_value)) {
     return false;
   }
   const loom_value_t* result_value = loom_module_value(module, result);

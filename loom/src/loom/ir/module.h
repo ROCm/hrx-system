@@ -731,6 +731,12 @@ iree_status_t loom_region_insert_block(loom_module_t* module,
                                        uint16_t block_index,
                                        loom_block_t** out_block);
 
+// Reserves incoming identity counts for a branch payload, including forward
+// edges whose destination signature has not yet been read.
+iree_status_t loom_block_reserve_arg_identities(loom_module_t* module,
+                                                loom_block_t* block,
+                                                uint16_t payload_count);
+
 // Adds a block argument. The value_id must already be defined in the
 // module's value table (via loom_module_define_value). Sets
 // LOOM_VALUE_FLAG_BLOCK_ARG on the value and records the block

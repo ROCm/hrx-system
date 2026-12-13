@@ -4603,35 +4603,50 @@ iree_status_t loom_region_insert_block(loom_module_t* module,
 //===----------------------------------------------------------------------===//
 
 static iree_status_t loom_block_arg_ids_ensure_capacity(
-    loom_module_t* module, loom_block_t* block, uint32_t required_count) {
+    loom_module_t* module, loom_block_t* block, uint32_t required_count,
+    bool needs_identity_counts) {
   if (required_count > UINT16_MAX) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "block arg count exceeds UINT16_MAX");
   }
-  if (required_count > block->arg_capacity) {
-    iree_host_size_t doubled_capacity =
-        (iree_host_size_t)block->arg_capacity * 2;
-    iree_host_size_t new_capacity =
-        doubled_capacity > 4 ? doubled_capacity : (iree_host_size_t)4;
-    iree_host_size_t required_capacity = required_count;
-    if (new_capacity < required_capacity) {
-      new_capacity = required_capacity;
-    }
-    if (new_capacity > UINT16_MAX) {
-      new_capacity = UINT16_MAX;
-    }
-    loom_value_id_t* new_arg_ids = NULL;
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(&module->arena, new_capacity,
-                                                   sizeof(*new_arg_ids),
-                                                   (void**)&new_arg_ids));
-    if (block->arg_count > 0) {
-      memcpy(new_arg_ids, block->arg_ids,
-             (iree_host_size_t)block->arg_count * sizeof(*new_arg_ids));
-    }
-    block->arg_ids = new_arg_ids;
-    block->arg_capacity = (uint16_t)new_capacity;
+  if (required_count <= block->arg_capacity &&
+      (!needs_identity_counts || block->has_identity_counts)) {
+    return iree_ok_status();
   }
+  uint32_t capacity = block->arg_capacity;
+  if (required_count > capacity) {
+    capacity = iree_min(UINT16_MAX,
+                        iree_max(required_count, iree_max(4u, capacity * 2)));
+  }
+  const bool has_counts = needs_identity_counts || block->has_identity_counts;
+  loom_value_id_t* ids = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      &module->arena, capacity,
+      sizeof(*ids) + (has_counts ? sizeof(uint32_t) : 0), (void**)&ids));
+  if (block->arg_count) {
+    memcpy(ids, block->arg_ids, block->arg_count * sizeof(*ids));
+  }
+  if (has_counts) {
+    uint32_t* counts = ids + capacity;
+    const uint32_t retained =
+        block->has_identity_counts ? block->arg_capacity : 0;
+    if (retained) {
+      memcpy(counts, loom_block_arg_identity_counts(block),
+             retained * sizeof(*counts));
+    }
+    memset(counts + retained, 0, (capacity - retained) * sizeof(*counts));
+  }
+  block->arg_ids = ids;
+  block->arg_capacity = (uint16_t)capacity;
+  block->has_identity_counts = has_counts;
   return iree_ok_status();
+}
+
+iree_status_t loom_block_reserve_arg_identities(loom_module_t* module,
+                                                loom_block_t* block,
+                                                uint16_t payload_count) {
+  return loom_block_arg_ids_ensure_capacity(module, block, payload_count,
+                                            /*needs_identity_counts=*/true);
 }
 
 iree_status_t loom_block_add_arg(loom_module_t* module, loom_block_t* block,
@@ -4656,8 +4671,8 @@ iree_status_t loom_block_insert_arg(loom_module_t* module, loom_block_t* block,
   }
 
   const uint32_t required_count = (uint32_t)block->arg_count + 1;
-  IREE_RETURN_IF_ERROR(
-      loom_block_arg_ids_ensure_capacity(module, block, required_count));
+  IREE_RETURN_IF_ERROR(loom_block_arg_ids_ensure_capacity(
+      module, block, required_count, /*needs_identity_counts=*/false));
 
   for (uint16_t i = block->arg_count; i > arg_index; --i) {
     const loom_value_id_t shifted_id = block->arg_ids[i - 1];
