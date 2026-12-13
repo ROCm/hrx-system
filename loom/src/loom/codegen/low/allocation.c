@@ -31,6 +31,7 @@
 #include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
 #include "loom/target/registers.h"
+#include "loom/target/residency.h"
 
 typedef struct loom_low_allocation_build_state_t {
   // Module containing the allocated low function.
@@ -192,6 +193,19 @@ loom_low_allocation_make_interval_assignment_context(
   };
 }
 
+// Acceptance objective for an isolated alternative assignment trial.
+typedef enum loom_low_allocation_alternative_policy_e {
+  // Replace a failing or spilling incumbent with zero spills or strictly lower
+  // spill traffic.
+  LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_SPILL_TRAFFIC = 0,
+  // Replace a zero-spill incumbent only when unavoidable instruction numbering
+  // cost strictly drops without worsening preferences or register extents.
+  LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_NUMBERING_COST = 1,
+  // Replace a zero-spill incumbent only when whole-model residency strictly
+  // improves with zero spills and no per-resource residency tier regression.
+  LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_RESIDENCY_TIER = 2,
+} loom_low_allocation_alternative_policy_t;
+
 // Compares the retained coloring with one isolated alternative assignment. A
 // winning alternative retains its owned arrays and recycles the prior state.
 static iree_status_t loom_low_allocation_try_alternative_assignment(
@@ -199,8 +213,10 @@ static iree_status_t loom_low_allocation_try_alternative_assignment(
     const loom_low_function_model_t* model,
     const loom_local_value_domain_t* value_domain,
     loom_low_allocation_search_strategy_t search_strategy,
+    loom_low_allocation_alternative_policy_t policy,
     loom_target_residency_view_t residency,
     iree_bitmap_t fragmentation_repair_reg_classes,
+    const uint32_t* residency_repair_frontiers_by_reg_class,
     const loom_low_allocation_numbering_analysis_t* baseline_numbering,
     const iree_arena_checkpoint_t* assignment_checkpoint,
     iree_arena_allocator_t* decision_arena) {
@@ -262,50 +278,78 @@ static iree_status_t loom_low_allocation_try_alternative_assignment(
                 ? &state->interval_assignment.spill_traffic_bytes
                 : NULL);
     scratch_context.residency = residency;
+    scratch_context.residency_repair_frontiers_by_reg_class =
+        residency_repair_frontiers_by_reg_class;
     status = loom_low_allocation_interval_assignment_build(
         &scratch_context, decision_arena, &scratch_result);
   }
   if (iree_status_is_ok(status)) {
     bool use_repair = false;
-    if (baseline_numbering != NULL &&
-        !scratch_result.reached_spill_traffic_limit &&
-        scratch_target_constraints.error_count == 0 &&
-        scratch_result.spill_count == 0 &&
-        scratch_result.spill_plan_count == 0) {
-      const uint32_t* baseline_extents =
-          state->target_constraints.max_assigned_location_end_by_reg_class;
-      const uint32_t* candidate_extents =
-          scratch_target_constraints.max_assigned_location_end_by_reg_class;
-      bool preserves_resources = true;
-      for (iree_host_size_t i = 0; i < reg_class_count; ++i) {
-        preserves_resources &= candidate_extents[i] <= baseline_extents[i];
+    if (policy == LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_NUMBERING_COST) {
+      if (baseline_numbering != NULL &&
+          !scratch_result.reached_spill_traffic_limit &&
+          scratch_target_constraints.error_count == 0 &&
+          scratch_result.spill_count == 0 &&
+          scratch_result.spill_plan_count == 0) {
+        const uint32_t* baseline_extents =
+            state->target_constraints.max_assigned_location_end_by_reg_class;
+        const uint32_t* candidate_extents =
+            scratch_target_constraints.max_assigned_location_end_by_reg_class;
+        bool preserves_resources = true;
+        for (iree_host_size_t i = 0; i < reg_class_count; ++i) {
+          preserves_resources &= candidate_extents[i] <= baseline_extents[i];
+        }
+        loom_low_allocation_numbering_analysis_t candidate_numbering = {0};
+        if (preserves_resources) {
+          const loom_low_allocation_numbering_context_t numbering_context = {
+              .placement = &state->placement,
+              .preferences = &state->preferences,
+              .target_constraints = &scratch_target_constraints,
+              .entry_locations = state->options->entry_locations,
+              .entry_location_count = state->options->entry_location_count,
+              .unit_liveness = &state->unit_liveness,
+              .interval_assignment = &scratch_result,
+              .storage_leases = &scratch_storage_leases,
+          };
+          status = loom_low_allocation_numbering_analyze(
+              &numbering_context,
+              /*unavoidable_instruction_reg_classes=*/(iree_bitmap_t){0},
+              decision_arena, &candidate_numbering);
+        }
+        use_repair = iree_status_is_ok(status) && preserves_resources &&
+                     candidate_numbering.unavoidable_instruction_cost <
+                         baseline_numbering->unavoidable_instruction_cost &&
+                     candidate_numbering.instruction_cost <=
+                         baseline_numbering->instruction_cost &&
+                     candidate_numbering.unavoidable_scheduled_pair_cost <=
+                         baseline_numbering->unavoidable_scheduled_pair_cost &&
+                     candidate_numbering.scheduled_pair_cost <=
+                         baseline_numbering->scheduled_pair_cost;
       }
-      loom_low_allocation_numbering_analysis_t candidate_numbering = {0};
-      if (preserves_resources) {
-        const loom_low_allocation_numbering_context_t numbering_context = {
-            .placement = &state->placement,
-            .preferences = &state->preferences,
-            .target_constraints = &scratch_target_constraints,
-            .entry_locations = state->options->entry_locations,
-            .entry_location_count = state->options->entry_location_count,
-            .unit_liveness = &state->unit_liveness,
-            .interval_assignment = &scratch_result,
-            .storage_leases = &scratch_storage_leases,
-        };
-        status = loom_low_allocation_numbering_analyze(
-            &numbering_context,
-            /*unavoidable_instruction_reg_classes=*/(iree_bitmap_t){0},
-            decision_arena, &candidate_numbering);
+    } else if (policy ==
+               LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_RESIDENCY_TIER) {
+      const loom_target_residency_view_t full_residency =
+          state->options->residency;
+      if (!scratch_result.reached_spill_traffic_limit &&
+          scratch_target_constraints.error_count == 0 &&
+          scratch_result.spill_count == 0 &&
+          scratch_result.spill_plan_count == 0 &&
+          !loom_target_residency_model_is_empty(full_residency.model)) {
+        const iree_host_size_t direct_resource_count =
+            full_residency.model->direct_resources.resource_count;
+        const uint32_t* baseline_extents =
+            state->target_constraints.max_assigned_location_end_by_reg_class;
+        const uint32_t* candidate_extents =
+            scratch_target_constraints.max_assigned_location_end_by_reg_class;
+        const uint32_t baseline_tier = loom_target_residency_evaluate_tier(
+            full_residency, baseline_extents, direct_resource_count);
+        const uint32_t candidate_tier = loom_target_residency_evaluate_tier(
+            full_residency, candidate_extents, direct_resource_count);
+        use_repair = candidate_tier > baseline_tier &&
+                     !loom_target_residency_any_resource_tier_decreases(
+                         full_residency, baseline_extents, candidate_extents,
+                         direct_resource_count);
       }
-      use_repair = iree_status_is_ok(status) && preserves_resources &&
-                   candidate_numbering.unavoidable_instruction_cost <
-                       baseline_numbering->unavoidable_instruction_cost &&
-                   candidate_numbering.instruction_cost <=
-                       baseline_numbering->instruction_cost &&
-                   candidate_numbering.unavoidable_scheduled_pair_cost <=
-                       baseline_numbering->unavoidable_scheduled_pair_cost &&
-                   candidate_numbering.scheduled_pair_cost <=
-                       baseline_numbering->scheduled_pair_cost;
     } else {
       use_repair = !scratch_result.reached_spill_traffic_limit &&
                    scratch_target_constraints.error_count == 0 &&
@@ -990,8 +1034,10 @@ static iree_status_t loom_low_allocate_function_impl(
     status = loom_low_allocation_try_alternative_assignment(
         &state, model, value_domain,
         LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PRESSURE_EFFICIENCY,
+        LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_SPILL_TRAFFIC,
         state.options->residency,
         /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
+        /*residency_repair_frontiers_by_reg_class=*/NULL,
         /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
         &decision_arena);
   }
@@ -1042,8 +1088,130 @@ static iree_status_t loom_low_allocate_function_impl(
       status = loom_low_allocation_try_alternative_assignment(
           &state, model, value_domain,
           LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR,
-          state.options->residency, repair_reg_classes, &baseline_numbering,
+          LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_NUMBERING_COST,
+          state.options->residency, repair_reg_classes,
+          /*residency_repair_frontiers_by_reg_class=*/NULL, &baseline_numbering,
           &interval_assignment_checkpoint, &decision_arena);
+    }
+  }
+  // First-fit can scatter scalar intervals across low registers and push wide
+  // aggregates over a residency cliff even when scheduled peak liveness fits in
+  // a higher occupancy tier. Recolor zero-spill assignments when fragmentation
+  // lost a residency tier, retaining the alternative only when it recovers a
+  // strictly higher tier with zero spills and no per-resource tier regression.
+  if (retained_location_table == NULL && iree_status_is_ok(status) &&
+      state.target_constraints.error_count == 0 &&
+      state.interval_assignment.spill_count == 0 &&
+      state.interval_assignment.spill_plan_count == 0 &&
+      state.interval_plan.order.has_packable_aggregates &&
+      !loom_target_residency_model_is_empty(state.options->residency.model)) {
+    const loom_target_residency_view_t residency = state.options->residency;
+    const iree_host_size_t direct_resource_count =
+        residency.model->direct_resources.resource_count;
+    const iree_host_size_t reg_class_count =
+        state.target.descriptor_set->reg_class_count;
+    if (direct_resource_count != 0 &&
+        direct_resource_count <= reg_class_count) {
+      uint32_t* peak_units = NULL;
+      status = iree_arena_allocate_array(&decision_arena, direct_resource_count,
+                                         sizeof(*peak_units),
+                                         (void**)&peak_units);
+      if (iree_status_is_ok(status)) {
+        memset(peak_units, 0, direct_resource_count * sizeof(*peak_units));
+        for (iree_host_size_t i = 0; i < state.liveness.pressure_summary_count;
+             ++i) {
+          const loom_liveness_pressure_summary_t* summary =
+              &state.liveness.pressure_summaries[i];
+          if (summary->value_class.type_kind != LOOM_TYPE_REGISTER) {
+            continue;
+          }
+          const uint16_t class_id = summary->value_class.register_class_id;
+          if (class_id < direct_resource_count) {
+            peak_units[class_id] = summary->peak_live_units;
+          }
+        }
+        const uint32_t* baseline_extents =
+            state.target_constraints.max_assigned_location_end_by_reg_class;
+        const uint32_t baseline_tier = loom_target_residency_evaluate_tier(
+            residency, baseline_extents, direct_resource_count);
+        const uint32_t peak_tier = loom_target_residency_evaluate_tier(
+            residency, peak_units, direct_resource_count);
+        if (baseline_tier < peak_tier) {
+          iree_bitmap_t repair_reg_classes = {.bit_count = reg_class_count};
+          const iree_host_size_t word_count =
+              iree_bitmap_calculate_words(reg_class_count);
+          status = iree_arena_allocate_array(&decision_arena, word_count,
+                                             sizeof(*repair_reg_classes.words),
+                                             (void**)&repair_reg_classes.words);
+          if (iree_status_is_ok(status)) {
+            memset(repair_reg_classes.words, 0,
+                   word_count * sizeof(*repair_reg_classes.words));
+            for (iree_host_size_t c = 0; c < direct_resource_count; ++c) {
+              if (baseline_extents[c] > peak_units[c] &&
+                  loom_target_residency_evaluate_tier_with_direct_resource_override(
+                      residency, peak_units, (uint16_t)c,
+                      baseline_extents[c]) < peak_tier) {
+                iree_bitmap_set(repair_reg_classes, c);
+              }
+            }
+            if (!iree_bitmap_any_set(repair_reg_classes)) {
+              for (iree_host_size_t c = 0; c < direct_resource_count; ++c) {
+                if (baseline_extents[c] > peak_units[c]) {
+                  iree_bitmap_set(repair_reg_classes, c);
+                }
+              }
+            }
+            if (iree_bitmap_any_set(repair_reg_classes)) {
+              uint32_t* repair_frontiers = NULL;
+              status = iree_arena_allocate_array(
+                  &decision_arena, reg_class_count, sizeof(*repair_frontiers),
+                  (void**)&repair_frontiers);
+              if (iree_status_is_ok(status)) {
+                memset(repair_frontiers, 0,
+                       reg_class_count * sizeof(*repair_frontiers));
+                bool has_frontier = false;
+                for (iree_host_size_t c = 0; c < direct_resource_count; ++c) {
+                  if (!iree_bitmap_test(repair_reg_classes, c) ||
+                      loom_low_reg_class_uses_explicit_physical_registers(
+                          &state.target.descriptor_set->reg_classes[c])) {
+                    continue;
+                  }
+                  const loom_target_residency_cliff_range_t range =
+                      residency.model->direct_resources.cliff_ranges[c];
+                  uint32_t frontier = peak_units[c];
+                  if (range.count != 0) {
+                    const loom_target_residency_cliff_t* cliffs =
+                        &residency.model->direct_resources.cliffs[range.start];
+                    const iree_host_size_t cliff_index =
+                        loom_target_residency_cliff_start_below_tier(
+                            cliffs, range.count, peak_tier);
+                    if (cliff_index < range.count &&
+                        cliffs[cliff_index].cliff_units > 1) {
+                      frontier = cliffs[cliff_index].cliff_units - 1u;
+                    }
+                  }
+                  if (frontier != 0) {
+                    repair_frontiers[c] = frontier;
+                    has_frontier = true;
+                  }
+                }
+                if (has_frontier) {
+                  const loom_target_residency_view_t repair_residency =
+                      loom_target_residency_view_with_bounds(
+                          residency.model, peak_tier, residency.required_tier);
+                  status = loom_low_allocation_try_alternative_assignment(
+                      &state, model, value_domain,
+                      LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_RESIDENCY_REPAIR,
+                      LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_RESIDENCY_TIER,
+                      repair_residency, repair_reg_classes, repair_frontiers,
+                      /*baseline_numbering=*/NULL,
+                      &interval_assignment_checkpoint, &decision_arena);
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
   // Required register values can fail placement through fragmentation just as
@@ -1058,8 +1226,10 @@ static iree_status_t loom_low_allocate_function_impl(
     status = loom_low_allocation_try_alternative_assignment(
         &state, model, value_domain,
         LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR,
+        LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_SPILL_TRAFFIC,
         state.options->residency,
         /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
+        /*residency_repair_frontiers_by_reg_class=*/NULL,
         /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
         &decision_arena);
   }
@@ -1081,8 +1251,10 @@ static iree_status_t loom_low_allocate_function_impl(
     status = loom_low_allocation_try_alternative_assignment(
         &state, model, value_domain,
         LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR,
+        LOOM_LOW_ALLOCATION_ALTERNATIVE_POLICY_SPILL_TRAFFIC,
         /*residency=*/(loom_target_residency_view_t){0},
         /*fragmentation_repair_reg_classes=*/(iree_bitmap_t){0},
+        /*residency_repair_frontiers_by_reg_class=*/NULL,
         /*baseline_numbering=*/NULL, &interval_assignment_checkpoint,
         &decision_arena);
   }

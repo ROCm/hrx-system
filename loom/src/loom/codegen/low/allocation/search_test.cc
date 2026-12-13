@@ -1165,6 +1165,24 @@ TEST_F(LowAllocationSearchTest,
       &context, &intervals[1], Capacity(/*max_units=*/8), &location_base));
   EXPECT_EQ(location_base, 1u);
 
+  // Residency repair packs wide aggregates downward from the class frontier
+  // while leaving scalars ascending from zero alongside fixed ABI live-ins.
+  const uint32_t residency_frontiers[] = {8u};
+  auto downward_context = context;
+  downward_context.scalar_packing = {
+      .overlapping_intervals = {},
+      .frontiers_by_reg_class = residency_frontiers,
+      .pack_aggregates_downward = true,
+  };
+  EXPECT_TRUE(loom_low_allocation_search_find_free_location(
+      &downward_context, &intervals[1], Capacity(/*max_units=*/8),
+      &location_base));
+  EXPECT_EQ(location_base, 4u);
+  EXPECT_TRUE(loom_low_allocation_search_find_free_location(
+      &downward_context, &intervals[0], Capacity(/*max_units=*/8),
+      &location_base));
+  EXPECT_EQ(location_base, 1u);
+
   // The preferred descending range intersects an active tuple. Keep the
   // first-fit packing order when active conflicts and reserved gaps alternate.
   assignments[0] = Assignment(wide_value, /*start=*/0, /*end=*/7, value_class,

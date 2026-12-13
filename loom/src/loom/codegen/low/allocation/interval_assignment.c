@@ -183,7 +183,9 @@ static bool loom_low_allocation_interval_assignment_repairs_fragmentation(
     const loom_low_allocation_interval_assignment_context_t* context,
     uint16_t descriptor_reg_class_id) {
   if (context->search_strategy !=
-      LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR) {
+          LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FRAGMENTATION_REPAIR &&
+      context->search_strategy !=
+          LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_RESIDENCY_REPAIR) {
     return false;
   }
   const iree_bitmap_t repair_reg_classes =
@@ -1781,6 +1783,14 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
         context->target->descriptor_set, context->liveness, order,
         context->fragmentation_repair_reg_classes, state->scratch_arena,
         &state->scalar_packing));
+  } else if (context->search_strategy ==
+                 LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_RESIDENCY_REPAIR &&
+             context->residency_repair_frontiers_by_reg_class != NULL) {
+    state->scalar_packing = (loom_low_allocation_scalar_packing_t){
+        .frontiers_by_reg_class =
+            context->residency_repair_frontiers_by_reg_class,
+        .pack_aggregates_downward = true,
+    };
   }
 
   for (iree_host_size_t i = 0; i < order->interval_count; ++i) {

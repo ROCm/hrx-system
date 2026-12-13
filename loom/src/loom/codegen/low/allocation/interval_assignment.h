@@ -51,6 +51,10 @@ typedef enum loom_low_allocation_search_strategy_e {
   // stops without a planning error when any location is unavailable under the
   // current liveness and target constraints.
   LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_RETAINED_LOCATIONS = 3,
+  // Packs wide aggregates downward from each repaired class's residency
+  // ceiling while keeping scalars ascending from zero, recovering residency
+  // tiers lost to first-fit fragmentation.
+  LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_RESIDENCY_REPAIR = 4,
 } loom_low_allocation_search_strategy_t;
 
 // Pressure-only facts shared by every assignment attempt. Its arena is separate
@@ -148,8 +152,12 @@ typedef struct loom_low_allocation_interval_assignment_context_t {
   // the comparison caller must discard. Null leaves the attempt unbounded.
   const uint64_t* spill_traffic_exclusive_limit;
   // Optional register classes whose scalar/aggregate topology is repacked by
-  // FRAGMENTATION_REPAIR. An empty bitmap repairs every applicable class.
+  // FRAGMENTATION_REPAIR or RESIDENCY_REPAIR. An empty bitmap repairs every
+  // applicable class.
   iree_bitmap_t fragmentation_repair_reg_classes;
+  // Optional borrowed per-register-class exclusive packing frontiers used by
+  // RESIDENCY_REPAIR (indexed by descriptor reg class ID; zero skips a class).
+  const uint32_t* residency_repair_frontiers_by_reg_class;
   // Concrete-location ordering for this whole-function assignment attempt.
   loom_low_allocation_search_strategy_t search_strategy;
 } loom_low_allocation_interval_assignment_context_t;

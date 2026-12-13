@@ -23,9 +23,12 @@ extern "C" {
 typedef struct loom_low_allocation_scalar_packing_t {
   // Scalar intervals overlapping aggregate storage, indexed by interval index.
   iree_bitmap_t overlapping_intervals;
-  // Exclusive scalar packing frontier for each descriptor register class.
-  // Null outside a fragmentation-repair assignment attempt.
+  // Exclusive packing frontier for each descriptor register class.
+  // Null outside a fragmentation- or residency-repair assignment attempt.
   const uint32_t* frontiers_by_reg_class;
+  // When true, wide aggregates pack downward from each class's frontier while
+  // scalars retain ascending placement from zero alongside fixed ABI live-ins.
+  bool pack_aggregates_downward;
 } loom_low_allocation_scalar_packing_t;
 
 // Plans scalar placement preferences before coloring. Scalars overlapping

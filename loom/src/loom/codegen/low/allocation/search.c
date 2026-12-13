@@ -870,7 +870,9 @@ loom_low_allocation_search_find_location_for_release_policy(
 
 // Fragmentation repair is an independent aggregate coloring, not another pass
 // through the aligned-first order that already failed. Scalar repair retains
-// the ordinary frontier-aware search above.
+// the ordinary frontier-aware search above. Residency repair packs aggregates
+// downward from each repaired class's residency ceiling so wide spans stay
+// separated from low scalar intervals and fixed ABI live-ins.
 IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
 loom_low_allocation_search_find_dense_aggregate_location(
     loom_low_allocation_search_context_t* context,
@@ -881,6 +883,42 @@ loom_low_allocation_search_find_dense_aggregate_location(
     loom_low_allocation_search_location_choice_t* out_choice) {
   *out_choice = (loom_low_allocation_search_location_choice_t){0};
   const uint64_t candidate_count = (uint64_t)last_base / alignment + 1;
+  if (context->scalar_packing.pack_aggregates_downward) {
+    const uint32_t frontier =
+        context->scalar_packing
+            .frontiers_by_reg_class[candidate_template->descriptor_reg_class_id];
+    const uint64_t pack_count =
+        frontier >= candidate_template->location_count
+            ? (uint64_t)iree_min(last_base,
+                                 frontier -
+                                     candidate_template->location_count) /
+                      alignment +
+                  1
+            : 0;
+    for (uint64_t i = pack_count; i > 0; --i) {
+      const uint32_t base = (uint32_t)((i - 1) * alignment);
+      if (base < minimum_base) {
+        break;
+      }
+      if (loom_low_allocation_search_consider_linear_location(
+              context, candidate_template, query, base, release_policy,
+              out_choice)) {
+        return;
+      }
+    }
+    for (uint64_t i = pack_count; i < candidate_count; ++i) {
+      const uint32_t base = (uint32_t)(i * alignment);
+      if (base < minimum_base) {
+        continue;
+      }
+      if (loom_low_allocation_search_consider_linear_location(
+              context, candidate_template, query, base, release_policy,
+              out_choice)) {
+        return;
+      }
+    }
+    return;
+  }
   for (uint64_t i = 0; i < candidate_count; ++i) {
     const uint32_t base = (uint32_t)(i * alignment);
     if (base < minimum_base) {
