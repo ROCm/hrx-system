@@ -953,10 +953,16 @@ iree_status_t loom_aie4_worker_image(
         .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
         .schedule_flags = LOOM_LOW_SCHEDULE_FLAG_RETAIN_DEPENDENCY_INDEX,
     };
+    // Allow shared pressure repair to recreate literals near their uses.
+    // Core workers reserve no memory for spill traffic.
+    const loom_low_emission_frame_spill_free_options_t repair = {
+        .materialization_options = {.has_supported_storage_spaces = true},
+    };
     loom_low_emission_frame_t frame;
     bool accepted = false;
-    IREE_RETURN_IF_ERROR(loom_low_emission_frame_build(
-        module, function, &options, request->scratch_arena, &frame, &accepted));
+    IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_spill_free(
+        module, function, &options, &repair, request->scratch_arena, &frame,
+        &accepted));
     if (!accepted) {
       return iree_ok_status();
     }

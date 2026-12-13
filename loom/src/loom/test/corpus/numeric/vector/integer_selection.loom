@@ -166,6 +166,33 @@ check.scenario @offset_byte_sum_values {
   check.return
 }
 
+// Compare three aligned halfword packets. The last packet stops one
+// lane short of the end of the row. Preserve that lane in the output.
+func.def @partial_row_minimum(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %left, %right, %dest = buffer.assume.noalias %lhs, %rhs, %out : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %left[%origin] : buffer -> view<192xi16>
+  %b = buffer.view %right[%origin] : buffer -> view<192xi16>
+  %result = buffer.view %dest[%origin] : buffer -> view<192xi16>
+  %x = vector.load %a[0] : view<192xi16> -> vector<191xi16>
+  %y = vector.load %b[0] : view<192xi16> -> vector<191xi16>
+  %minimum = vector.minsi %x, %y : vector<191xi16>
+  vector.store %minimum, %result[0] : vector<191xi16>, view<192xi16>
+  func.return
+}
+
+check.scenario @partial_row_minimum_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-2200) step(31) : tensor<192xi16>
+    %rhs = check.generate.iota offset(3700) step(-411) period(17) : tensor<192xi16>
+    %out = check.generate.fill value(-32000) : tensor<192xi16>
+    check.compare<@partial_row_minimum>(%lhs, %rhs, %out) : (tensor<192xi16>, tensor<192xi16>, tensor<192xi16>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<192xi16>
+    }
+  }
+  check.return
+}
+
 // Observe all three operations on the same predicates across the 32-lane boundary.
 func.def @sign_mask_logic(%lhs: buffer, %rhs: buffer, %out: buffer) {
   %origin = index.constant 0 : offset

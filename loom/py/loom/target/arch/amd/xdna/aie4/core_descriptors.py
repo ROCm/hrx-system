@@ -161,6 +161,8 @@ class Operation:
     access_bits: int = 0
     # Synchronization event shared by the encodings of one lock operation.
     lock: str = ""
+    # Replicates a scalar register across the lanes of one vector result.
+    scalar_broadcast: bool = False
 
 
 def _locks() -> Iterator[Operation]:
@@ -539,6 +541,7 @@ _OPERATIONS = (
             f"VBCST_{width}_vec_broadcast_{bank}",
             (Register("dst", bank),),
             (Register("src", "r"),),
+            scalar_broadcast=True,
         )
         for width in (8, 16, 32)
         for bank in ("x", "y")
@@ -949,6 +952,19 @@ def _descriptors():
             )
         )
         operand_names = [o.field_name for o in operands]
+        constraints = tuple(
+            d.Constraint(
+                d.ConstraintKind.TIED,
+                operand_names.index(tie.definition),
+                operand_names.index(tie.use),
+            )
+            for tie in _FORMS[op.form].ties
+        )
+        op_kind = (
+            d.DescriptorOpKind.CONST
+            if op.results and not op.sources and not effects
+            else d.DescriptorOpKind.OP
+        )
         branch = _ENCODINGS[op.form].delay_slot_count != 0
         if branch:
             instruction_classes = (d.InstructionClass.BRANCH,)
@@ -965,24 +981,24 @@ def _descriptors():
             # Acquire gates subsequent execution. Release orders memory and
             # other locks while allowing independent arithmetic to advance.
             flags = (d.DescriptorFlag.BARRIER,)
+        elif op_kind is d.DescriptorOpKind.CONST:
+            flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
+            constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0),)
+        elif op.scalar_broadcast:
+            # A broadcast transports its single scalar source into a wider
+            # bank. Pressure repair may recreate both the word and its splat.
+            flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
+            instruction_classes = (d.InstructionClass.REGISTER_MOVE,)
+            constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0, 1),)
         descriptors.append(
             d.Descriptor(
                 key=f"{_KEY}.{op.name}",
                 mnemonic=op.name,
                 semantic_tag=None,
-                op_kind=d.DescriptorOpKind.CONST
-                if op.results and not op.sources
-                else d.DescriptorOpKind.OP,
+                op_kind=op_kind,
                 instruction_classes=instruction_classes,
                 operands=tuple(operands),
-                constraints=tuple(
-                    d.Constraint(
-                        d.ConstraintKind.TIED,
-                        operand_names.index(tie.definition),
-                        operand_names.index(tie.use),
-                    )
-                    for tie in _FORMS[op.form].ties
-                ),
+                constraints=constraints,
                 schedule_class=timing.name.lower(),
                 effects=effects,
                 flags=flags,

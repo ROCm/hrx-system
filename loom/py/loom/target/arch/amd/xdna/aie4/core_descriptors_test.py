@@ -61,3 +61,20 @@ def test_cursor_updates_preserve_memory_direction_and_tie_the_pointer() -> None:
             assert tie.kind is d.ConstraintKind.TIED
             assert op.operands[tie.lhs_operand_index].field_name == "ptr_out"
             assert op.operands[tie.rhs_operand_index].field_name == "ptr"
+
+
+def test_pressure_repair_can_recreate_literals_and_broadcasts() -> None:
+    descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
+    repeatable = d.ConstraintKind.REMATERIALIZABLE
+    for op in descriptors.values():
+        if op.effects or any(
+            d.OperandFlag.STATE_WRITE in operand.flags for operand in op.operands
+        ):
+            assert all(c.kind is not repeatable for c in op.constraints)
+        elif op.op_kind is d.DescriptorOpKind.CONST:
+            assert d.Constraint(repeatable, 0) in op.constraints
+    for width in (8, 16, 32):
+        for bank in ("x", "y"):
+            op = descriptors[f"vbroadcast.{width}.{bank}"]
+            assert d.Constraint(repeatable, 0, 1) in op.constraints
+            assert d.InstructionClass.REGISTER_MOVE in op.instruction_classes
