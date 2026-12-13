@@ -156,6 +156,82 @@ check.scenario @carry_signaling_nan_payloads {
   check.return
 }
 
+// The tag makes each record 68 bytes long. The double payload in the
+// second record still needs eight-byte alignment. Preserve its header.
+func.def @copy_tagged_doubles(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %start = index.constant 8 : offset
+  %end = index.constant 64 : offset
+  %values = buffer.view %source[%start] : buffer -> view<7xf64>
+  %bits = buffer.view %destination[%start] : buffer -> view<7xi64>
+  %src_tag = buffer.view %source[%end] : buffer -> view<1xi32>
+  %dst_tag = buffer.view %destination[%end] : buffer -> view<1xi32>
+  %doubles = vector.load %values[0] : view<7xf64> -> vector<7xf64>
+  %payload = vector.bitcast %doubles : vector<7xf64> to vector<7xi64>
+  vector.store %payload, %bits[0] : vector<7xi64>, view<7xi64>
+  %tag = view.load %src_tag[0] : view<1xi32> -> i32
+  view.store %tag, %dst_tag[0] : i32, view<1xi32>
+  func.return
+}
+
+func.def @copy_tagged_words(%input: buffer, %output: buffer) {
+  %start = index.constant 8 : offset
+  %source = buffer.view %input[%start] : buffer -> view<15xi32>
+  %destination = buffer.view %output[%start] : buffer -> view<15xi32>
+  %words = vector.load %source[0] : view<15xi32> -> vector<15xi32>
+  vector.store %words, %destination[0] : vector<15xi32>, view<15xi32>
+  func.return
+}
+
+check.scenario @tagged_double_payload {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(2146435073) step(127) : tensor<17xi32>
+    %output = check.generate.fill value(-71) : tensor<17xi32>
+    check.compare<@copy_tagged_doubles, @copy_tagged_words>(%input, %output) : (tensor<17xi32>, tensor<17xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17xi32>
+    }
+  }
+  check.return
+}
+
+// The caller supplies one word of the displacement and the view supplies
+// another. Both the vector and scalar accesses are naturally aligned.
+func.def @copy_interior_doubles(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %word = index.constant 4 : offset
+  %values = buffer.view %source[%word] : buffer -> view<7xf64>
+  %bits = buffer.view %destination[%word] : buffer -> view<7xi64>
+  %doubles = vector.load %values[0] : view<7xf64> -> vector<6xf64>
+  %payload = vector.bitcast %doubles : vector<6xf64> to vector<6xi64>
+  vector.store %payload, %bits[0] : vector<6xi64>, view<7xi64>
+  %last = view.load %values[6] : view<7xf64> -> f64
+  %last_bits = scalar.bitcast %last : f64 to i64
+  view.store %last_bits, %bits[6] : i64, view<7xi64>
+  func.return
+}
+
+func.def @copy_interior_words(%input: buffer, %output: buffer) {
+  %word = index.constant 4 : offset
+  %source = buffer.view %input[%word] : buffer -> view<14xi32>
+  %destination = buffer.view %output[%word] : buffer -> view<14xi32>
+  %words = vector.load %source[0] : view<14xi32> -> vector<14xi32>
+  vector.store %words, %destination[0] : vector<14xi32>, view<14xi32>
+  func.return
+}
+
+check.scenario @interior_double_payload {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %source = check.generate.iota offset(115) step(11) : tensor<17xi32>
+    %destination = check.generate.fill value(-103) : tensor<17xi32>
+    %input = check.tensor.view %source offset(4) : tensor<17xi32> -> tensor<15xi32>
+    %output = check.tensor.view %destination offset(4) : tensor<17xi32> -> tensor<15xi32>
+    check.compare<@copy_interior_doubles, @copy_interior_words>(%input, %output) : (tensor<15xi32>, tensor<15xi32>) -> () {
+      check.expect.bitwise actual(%destination) expected(%destination) : tensor<17xi32>
+    }
+  }
+  check.return
+}
+
 // Row boundaries cross native packets. The two reshapes preserve lane
 // order through a pointwise operation, including the final three lanes.
 func.def @negate_rows(%input: buffer, %output: buffer) {

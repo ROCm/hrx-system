@@ -24,6 +24,7 @@
 #include "loom/ops/pipeline/ops.h"
 #include "loom/ops/type_builders.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/ops/view/ops.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/arch/amd/xdna/array/facts.h"
@@ -107,6 +108,17 @@ typedef struct loom_xdna_kernel_access_plan_t {
   uint16_t binding_count;
 } loom_xdna_kernel_access_plan_t;
 
+// An external field can be aligned by the sum of a binding displacement
+// and a view offset. The local allocation replaces only the former.
+typedef struct loom_xdna_kernel_packed_access_t {
+  // Next access whose original alignment does not survive relocation.
+  struct loom_xdna_kernel_packed_access_t* next;
+  // Source operation needing a packed view of its local storage.
+  loom_op_t* operation;
+  // MemoryAccess operand that names the view.
+  uint8_t operand_index;
+} loom_xdna_kernel_packed_access_t;
+
 typedef enum loom_xdna_kernel_realization_mode_e {
   // Bulk ingress, independent compute, and bulk egress are source-equivalent.
   LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT = 0,
@@ -142,6 +154,9 @@ typedef struct loom_xdna_kernel_realization_plan_t {
 
   // Allocated row capacity for access_bindings during planning.
   iree_host_size_t access_binding_capacity;
+
+  // Sparse list of accesses with a weaker local alignment.
+  loom_xdna_kernel_packed_access_t* packed_accesses;
 
   // Analysis-owned refinement rows for source roots replaced by local storage.
   struct {
@@ -201,13 +216,8 @@ static bool loom_xdna_kernel_is_unit_launch(
          size->y == 1 && size->z == 1;
 }
 
-static loom_value_id_t loom_xdna_kernel_access_root(
-    const loom_value_fact_table_t* facts,
-    const loom_view_region_table_t* regions, loom_value_id_t value_id) {
-  const loom_view_region_t* region = NULL;
-  if (loom_view_region_table_try_lookup(regions, value_id, &region)) {
-    return region->byte_origin_value_id;
-  }
+static loom_value_id_t loom_xdna_kernel_reference_root(
+    const loom_value_fact_table_t* facts, loom_value_id_t value_id) {
   const loom_value_facts_t value_facts =
       loom_value_fact_table_lookup(facts, value_id);
   const loom_fact_context_t* context = &facts->context;
@@ -591,8 +601,11 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
   for (const loom_storage_access_use_t* use =
            storage_access && !plan->rejected ? storage_access->uses : NULL;
        use && iree_status_is_ok(status); use = use->next_in_function) {
+    const loom_view_region_t* region = NULL;
     const loom_value_id_t root =
-        loom_xdna_kernel_access_root(facts, &regions, use->value_id);
+        loom_view_region_table_try_lookup(&regions, use->value_id, &region)
+            ? region->byte_origin_value_id
+            : loom_xdna_kernel_reference_root(facts, use->value_id);
     const uint16_t binding_index =
         loom_xdna_kernel_find_binding(module, plan, root);
     if (binding_index == UINT16_MAX) {
@@ -620,6 +633,36 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
       break;
     }
     loom_xdna_kernel_binding_plan_t* binding = &plan->bindings[binding_index];
+    if (region &&
+        region->static_element_byte_count > (int64_t)plan->byte_alignment &&
+        loom_memory_access_isa(memory_access)) {
+      const uint8_t alignment = loom_type_view_alignment(
+          loom_module_value_type(module, use->value_id));
+      if (alignment > plan->byte_alignment) {
+        // A typed access aligns the field. When its displacement is aligned,
+        // align local byte zero too. Otherwise the caller supplies part of
+        // the alignment. Replacing one DMA-aligned root with another preserves
+        // only DMA alignment for that access.
+        if ((region->begin_byte_offset.constant & (alignment - 1)) == 0) {
+          binding->byte_alignment =
+              iree_max(binding->byte_alignment, alignment);
+        } else {
+          loom_xdna_kernel_packed_access_t* packed = NULL;
+          status = iree_arena_allocate(pass->arena, sizeof(*packed),
+                                       (void**)&packed);
+          if (!iree_status_is_ok(status)) {
+            break;
+          }
+          *packed = (loom_xdna_kernel_packed_access_t){
+              .next = plan->packed_accesses,
+              .operation = (loom_op_t*)use->operation,
+              .operand_index =
+                  memory_access.op_vtable->memory_access->view_operand_index,
+          };
+          plan->packed_accesses = packed;
+        }
+      }
+    }
     if (binding->byte_alignment <
         iree_max(memory->vector_alignment, memory->accumulator_alignment)) {
       const uint32_t alignment = loom_xdna_kernel_access_alignment(
@@ -1057,6 +1100,24 @@ static iree_status_t loom_xdna_kernel_move_source_body(
         (loom_op_t*)builder->plan->memory_space_refinements.entries[i]
             .operation,
         0, loom_attr_enum(LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP)));
+  }
+  for (const loom_xdna_kernel_packed_access_t* packed =
+           builder->plan->packed_accesses;
+       packed; packed = packed->next) {
+    loom_op_t* access = packed->operation;
+    const loom_value_id_t view =
+        loom_op_const_operands(access)[packed->operand_index];
+    const loom_type_t type = loom_type_view_with_alignment(
+        loom_module_value_type(builder->module, view),
+        (uint8_t)builder->plan->byte_alignment);
+    loom_builder_t* ir = &builder->rewriter.builder;
+    loom_builder_set_before(ir, access);
+    loom_op_t* refinement = NULL;
+    IREE_RETURN_IF_ERROR(
+        loom_view_refine_build(ir, view, type, access->location, &refinement));
+    IREE_RETURN_IF_ERROR(loom_rewriter_set_operand(
+        &builder->rewriter, access, packed->operand_index,
+        loom_view_refine_result(refinement)));
   }
   return iree_ok_status();
 }

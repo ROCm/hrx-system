@@ -360,3 +360,35 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_dou
   store.r.64.dj %payload, %storage, %15
   return %bits
 }
+
+// ====
+
+aie4.target<core> @core
+
+// A word-aligned scalar pair splits in register order. The fixed field and
+// the indexed destination use different displacement forms.
+func.def target(@core) @copy_packed_double(%source: buffer, %destination: buffer, %ordinal: index) {
+  %element = index.assume %ordinal [range(%ordinal, 0, 7)] : index
+  %start = index.constant 4 : offset
+  %field = buffer.view %source[%start] : buffer -> view<1xf64, align(4)>
+  %records = buffer.view %destination[%start] : buffer -> view<8xi64, align(4)>
+  %value = view.load %field[0] : view<1xf64, align(4)> -> f64
+  %bits = scalar.bitcast %value : f64 to i64
+  view.store %bits, %records[%element] : i64, view<8xi64, align(4)>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @copy_packed_double(%source: reg<aie4.p>, %destination: reg<aie4.p>, %element: reg<aie4.r>) asm {
+  %12 = load.r.32 %source, 4
+  %13 = load.r.32 %source, 8
+  %16 = mov.r.long 4
+  %17 = mov.r.long 8
+  %18 = mac.r %16, %element, %17
+  %19 = mov.dj.r %18
+  store.r.32.dj %12, %destination, %19
+  %21 = mov.r 4
+  %22 = add.dj %18, %21
+  store.r.32.dj %13, %destination, %22
+  return
+}

@@ -284,14 +284,14 @@ def _transfer_rules(
     lanes: int,
     *,
     fragment: bool = False,
-    scalar: bool = False,
+    scalar_bytes: int = 0,
     address: _Address,
 ) -> Iterator[DescriptorRule]:
     load = operation is SourceMemoryOperation.LOAD
     width = lanes * element_bytes
     split_store = not load and width == 256
-    if scalar:
-        name = f"{operation.name.lower()}.r.{8 * width}"
+    if scalar_bytes:
+        name = f"{operation.name.lower()}.r.{8 * scalar_bytes}"
     elif width == 256:
         name = "load.cm" if load else "store.dm.low"
     else:
@@ -316,7 +316,7 @@ def _transfer_rules(
     register_offset = address is not _Address.IMMEDIATE
     suffix = ".dj" if register_offset else ""
     descriptor = _descriptor(name + suffix) if register_offset else immediate
-    payload = Scalar(elements) if scalar else Vector(elements, lanes=lanes)
+    payload = Scalar(elements) if scalar_bytes else Vector(elements, lanes=lanes)
     modifiers = ()
     if address is _Address.STATIC:
         # Each part needs an exact signed displacement from the same root.
@@ -332,7 +332,7 @@ def _transfer_rules(
             for i in range(parts)
         )
     elif address is _Address.DYNAMIC:
-        if not load and not scalar and width < AIE4_X_BYTES:
+        if not load and not scalar_bytes and width < AIE4_X_BYTES:
             yield _row_store(immediate, memory, payload)
         memory = replace(
             memory,
@@ -350,7 +350,7 @@ def _transfer_rules(
         )
     guards = access_guards(memory, payload)
     source_op = vector.vector_load if load else vector.vector_store
-    if scalar:
+    if scalar_bytes:
         source_op = view.view_load if load else view.view_store
     elif fragment:
         source_op = (
@@ -394,9 +394,12 @@ _WORD_ELEMENTS = tuple(
 
 def _transfers(operation: SourceMemoryOperation, address: _Address):
     for size, elements in _PAYLOADS:
-        yield from _transfer_rules(
-            operation, elements, size, 1, scalar=True, address=address
-        )
+        # The halves of a scalar register pair can use independent
+        # word transfers when a packed field only guarantees word alignment.
+        for scalar_bytes in (8, 4) if size == 8 else (size,):
+            yield from _transfer_rules(
+                operation, elements, size, 1, scalar_bytes=scalar_bytes, address=address
+            )
         for width in AIE4_VECTOR_TRANSFER_BYTES:
             yield from _transfer_rules(
                 operation,
