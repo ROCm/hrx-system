@@ -20,6 +20,8 @@ namespace {
 struct FakeQueueState {
   // Mapped completion storage owned by the native queue dependency.
   volatile uint64_t progress = 0;
+  // Native queue creation result before any queue is published.
+  NTSTATUS create_status = STATUS_SUCCESS;
   // Native submission rejection selected by the test.
   NTSTATUS submit_status = STATUS_SUCCESS;
   // Native completion-signal result after command acceptance.
@@ -28,6 +30,8 @@ struct FakeQueueState {
   NTSTATUS wait_status = STATUS_SUCCESS;
   // Native teardown result returned by the provider dependency.
   NTSTATUS destroy_status = STATUS_SUCCESS;
+  // Device execution state returned by cold-path diagnosis.
+  D3DKMT_DEVICEEXECUTION_STATE execution_state = D3DKMT_DEVICEEXECUTION_ACTIVE;
   // Number of final provider release calls.
   uint32_t destroy_count = 0;
   // Host queue metadata still owned by the production provider.
@@ -92,6 +96,10 @@ amdf_dxg_provider_result_t FakeCreateQueue(
   auto* state = reinterpret_cast<FakeQueueState*>(adapter);
   EXPECT_EQ(create_info->device_handle, 0x10u);
   EXPECT_EQ(create_info->command_type, state->command_type);
+  if (state->create_status != STATUS_SUCCESS) {
+    *out_native_status = static_cast<uint32_t>(state->create_status);
+    return AMDF_DXG_PROVIDER_RESULT_NATIVE_FAILURE;
+  }
   *out_info = {};
   out_info->command_buffer_alignment = 4;
   out_info->maximum_command_buffer_byte_length = 4096;
@@ -143,7 +151,7 @@ amdf_dxg_provider_result_t FakeDestroyQueue(
 
 NTSTATUS APIENTRY FakeGetDeviceState(D3DKMT_GETDEVICESTATE* query) {
   ++current_state->diagnostic_count;
-  query->ExecutionState = D3DKMT_DEVICEEXECUTION_ACTIVE;
+  query->ExecutionState = current_state->execution_state;
   return STATUS_SUCCESS;
 }
 
@@ -251,6 +259,33 @@ class WindowsGpuKernelQueueTest
   // Production UMD queue under test.
   amdf_gpu_umd_kernel_queue_t* queue_ = nullptr;
 };
+
+TEST_P(WindowsGpuKernelQueueTest, CreationDiagnosesSharedDeviceFailure) {
+  auto* output = queue_;
+  EXPECT_EQ(state_.diagnostic_count, 0u);
+  state_.create_status = STATUS_UNSUCCESSFUL;
+  EXPECT_EQ(amdf_gpu_umd_kernel_queue_create(&device_, GetParam(), &output),
+            amdf_kmt_make_status(STATUS_UNSUCCESSFUL));
+  EXPECT_EQ(output, queue_);
+  EXPECT_EQ(amdf_gpu_umd_kernel_queue_query_terminal_status(queue_),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(state_.diagnostic_count, 1u);
+
+  state_.execution_state = D3DKMT_DEVICEEXECUTION_HUNG;
+  const auto failure = amdf_make_status(
+      AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, D3DKMT_DEVICEEXECUTION_HUNG);
+  EXPECT_EQ(amdf_gpu_umd_kernel_queue_create(&device_, GetParam(), &output),
+            failure);
+  EXPECT_EQ(output, queue_);
+  EXPECT_EQ(amdf_gpu_umd_kernel_queue_query_terminal_status(queue_), failure);
+  EXPECT_EQ(state_.diagnostic_count, 2u);
+  const uint32_t allocations = state_.allocation_count;
+  EXPECT_EQ(amdf_gpu_umd_kernel_queue_create(&device_, GetParam(), &output),
+            failure);
+  EXPECT_EQ(output, queue_);
+  EXPECT_EQ(state_.allocation_count, allocations);
+  EXPECT_EQ(state_.diagnostic_count, 2u);
+}
 
 TEST_P(WindowsGpuKernelQueueTest,
        ProgressObservationRequiresCacheableLiveMapping) {

@@ -521,6 +521,12 @@ resources. `kernel_queue_query_info` reports the achieved pending capacity and
 maximum command count; the GPU provider accepts one command range per
 submission and permits multiple submissions to remain in flight.
 
+On Windows and Linux DXG, an ambiguous native queue creation failure
+triggers a device execution-state query. If the device is active, the caller
+gets the original native error. A confirmed terminal failure is shared with
+existing queues and rejects further queue creation on that logical device.
+Neither result retires work already accepted by a sibling queue.
+
 The caller encodes and publishes a complete native stream in memory with
 EXECUTE access and a stable DEVICE_ADDRESS attachment for the queue's device.
 `amdf_gpu_kernel_command_t` identifies that memory, access ordinal, byte offset

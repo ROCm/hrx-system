@@ -29,6 +29,8 @@ constexpr NTSTATUS kStatusUnsuccessful = static_cast<NTSTATUS>(0xC0000001u);
 struct FakeQueueState {
   // Mapped completion storage owned by the native queue dependency.
   volatile uint64_t progress = 0;
+  // Native queue creation result before any queue is published.
+  NTSTATUS create_status = kStatusSuccess;
   // Native submission rejection selected by the test.
   NTSTATUS submit_status = kStatusSuccess;
   // Native completion-signal result after command acceptance.
@@ -110,6 +112,10 @@ amdf_dxg_provider_result_t FakeCreateQueue(
   auto* state = reinterpret_cast<FakeQueueState*>(adapter);
   EXPECT_EQ(create_info->device_handle, 0x10u);
   EXPECT_EQ(create_info->command_type, state->command_type);
+  if (state->create_status != kStatusSuccess) {
+    *out_native_status = static_cast<uint32_t>(state->create_status);
+    return AMDF_DXG_PROVIDER_RESULT_NATIVE_FAILURE;
+  }
   *out_info = {};
   out_info->command_buffer_alignment = 4;
   out_info->maximum_command_buffer_byte_length = 4096;
@@ -151,15 +157,6 @@ amdf_dxg_provider_result_t FakeSubmitQueue(
   *out_native_status = static_cast<uint32_t>(status);
   return status == kStatusSuccess ? AMDF_DXG_PROVIDER_RESULT_SUCCESS
                                   : AMDF_DXG_PROVIDER_RESULT_NATIVE_FAILURE;
-}
-
-amdf_dxg_provider_result_t FakeFailCreateQueue(
-    amdf_dxg_provider_gpu_adapter_t*,
-    const amdf_dxg_provider_gpu_kernel_queue_create_info_t*,
-    amdf_dxg_provider_gpu_kernel_queue_t**,
-    amdf_dxg_provider_gpu_kernel_queue_info_t*, uint32_t* out_native_status) {
-  *out_native_status = static_cast<uint32_t>(kStatusNoMemory);
-  return AMDF_DXG_PROVIDER_RESULT_NATIVE_FAILURE;
 }
 
 amdf_dxg_provider_result_t FakeDestroyQueue(
@@ -731,7 +728,7 @@ TEST_P(LinuxDxgKernelQueueTest, UnsupportedCommandTypePreservesOutput) {
 
 TEST_P(LinuxDxgKernelQueueTest,
        NativeCreationFailureReleasesColdStateAndPreservesOutput) {
-  provider_.gpu_kernel_queue_create = FakeFailCreateQueue;
+  state_.create_status = kStatusNoMemory;
   auto* sentinel = reinterpret_cast<amdf_gpu_umd_kernel_queue_t*>(uintptr_t{1});
   const amdf_status_t failure = amdf_make_status(
       AMDF_STATUS_DOMAIN_NTSTATUS, static_cast<uint32_t>(kStatusNoMemory));
@@ -741,6 +738,38 @@ TEST_P(LinuxDxgKernelQueueTest,
   EXPECT_EQ(sentinel,
             reinterpret_cast<amdf_gpu_umd_kernel_queue_t*>(uintptr_t{1}));
   EXPECT_EQ(state_.live_allocation_count, 1u);
+}
+
+TEST_P(LinuxDxgKernelQueueTest, CreationDiagnosesSharedDeviceFailure) {
+  auto* output = queue_;
+  EXPECT_EQ(state_.diagnostic_count, 0u);
+  state_.create_status = kStatusUnsuccessful;
+  EXPECT_EQ(
+      amdf_gpu_linux_dxg_kernel_queue_create(&device_, GetParam(), &output),
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS,
+                       static_cast<uint32_t>(kStatusUnsuccessful)));
+  EXPECT_EQ(output, queue_);
+  EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_terminal_status(queue_),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(state_.diagnostic_count, 1u);
+
+  state_.execution_state = D3DKMT_DEVICEEXECUTION_HUNG;
+  const auto failure = amdf_make_status(
+      AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, D3DKMT_DEVICEEXECUTION_HUNG);
+  EXPECT_EQ(
+      amdf_gpu_linux_dxg_kernel_queue_create(&device_, GetParam(), &output),
+      failure);
+  EXPECT_EQ(output, queue_);
+  EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_terminal_status(queue_),
+            failure);
+  EXPECT_EQ(state_.diagnostic_count, 2u);
+  const uint32_t allocations = state_.allocation_count;
+  EXPECT_EQ(
+      amdf_gpu_linux_dxg_kernel_queue_create(&device_, GetParam(), &output),
+      failure);
+  EXPECT_EQ(output, queue_);
+  EXPECT_EQ(state_.allocation_count, allocations);
+  EXPECT_EQ(state_.diagnostic_count, 2u);
 }
 
 INSTANTIATE_TEST_SUITE_P(CommandFormats, LinuxDxgKernelQueueTest,
