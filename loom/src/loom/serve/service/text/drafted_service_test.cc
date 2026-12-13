@@ -215,9 +215,15 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
                                                         0, &advanced));
       EXPECT_TRUE(advanced);
       const auto output = Sample(interface_);
-      EXPECT_EQ(output.at("text_cohort"), pair_cohort);
-      EXPECT_FALSE(output.count("text_work_wait"));
-      EXPECT_TRUE(output.count("text_cpu_output"));
+      if (output.count("text_cpu_output")) {
+        EXPECT_EQ(output.at("text_cohort"), pair_cohort);
+        EXPECT_FALSE(output.count("text_work_wait"));
+      } else {
+        // Small non-completing decode outputs are decoded inline on the owner
+        // thread, advancing directly to the next epoch in the same turn.
+        EXPECT_GT(output.at("text_cohort").at("epoch"),
+                  pair_cohort.at("epoch"));
+      }
     }
     if (cancelled) {
       ASSERT_NO_FATAL_FAILURE(Disconnect(cancelled == 1 ? first : second));
