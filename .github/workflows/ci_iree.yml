@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       observe_events:
-        description: Compare KFD mailbox mappings on one GPU per family
+        description: Compare KFD mailbox mappings on gfx950
         type: boolean
         default: false
   pull_request:
@@ -198,8 +198,7 @@ jobs:
             target_selector: gfx1150
             optional: true
             container_options: *amdgpu_container_options
-          - &linux_gfx12
-            name: Clang / Fastbuild / AMD gfx120x
+          - name: Clang / Fastbuild / AMD gfx120x
             kind: amdgpu
             command: iree-bazel-amdgpu
             uncached: true
@@ -255,7 +254,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ inputs.observe_events && 5 || 2 }}
+          fetch-depth: ${{ inputs.observe_events && 12 || 2 }}
 
       - name: Adjust git config
         run: |
@@ -540,6 +539,12 @@ jobs:
             if [[ -r /sys/module/amdgpu/srcversion ]]; then
               cat /sys/module/amdgpu/srcversion
             fi
+            endpoint="/sys/class/drm/renderD${AMDF_CTS_GPU_NATIVE_IDENTITY##*:}/device"
+            for property in product_name device revision; do
+              if [[ -r "$endpoint/$property" ]]; then
+                echo "$property=$(cat "$endpoint/$property")"
+              fi
+            done
             config="$RUNNER_TEMP/event-tests.bazelrc"
             results="$RUNNER_TEMP/native-test-results-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             echo "import $config" >> .bazelrc.local
@@ -564,9 +569,6 @@ jobs:
             }
             run_cases uncached-barrier "$barrier" --target "$aql"
             run_cases uncached-events '*EventTest.*' "${events[@]}"
-            run_cases uncached-replay '*/Aql*' \
-              --target //runtime/src/iree/hal/driver/amd/gpu/cts:dispatch_test \
-              --target //runtime/src/iree/hal/driver/amd/gpu/cts:profile_test
 
             # Retain the same tests and all other runtime code for the control.
             allocator=libamdf/src/gpu/umd/kfd/instance.c
@@ -666,7 +668,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - *linux_gfx12
           - name: Clang / Fastbuild / AMD gfx950
             kind: amdgpu
             command: iree-bazel-amdgpu
