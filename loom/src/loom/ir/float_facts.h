@@ -167,8 +167,9 @@ void loom_value_facts_eval_float_binary(loom_scalar_type_t scalar_type,
                                         loom_float_binary_f64_fn_t f64_fn,
                                         loom_value_facts_t* out_facts);
 
-// Decomposes an exact input into its same-format fraction and signed i32
-// exponent. Special values have exponent zero; unknown inputs remain unknown.
+// Decomposes an input into its same-format fraction and signed i32 exponent.
+// The fraction is never subnormal and retains the input's exact formats and
+// special-value classes. Special values have exponent zero.
 void loom_value_facts_eval_float_frexp(loom_scalar_type_t scalar_type,
                                        const loom_value_facts_t* input,
                                        loom_value_facts_t* out_fraction,

@@ -1,12 +1,64 @@
 // Read floating encodings from runtime buffers and observe both outputs of
-// frexp independently. Each format includes the same four boundary groups.
+// frexp independently. FP8 covers both complete encoding spaces. The
+// wider formats include four boundary groups.
 //   Signed zeros, +1 and -3 units of the smallest subnormal
 //   The last two subnormals and the first two normals
 //   One and its neighbors, and the most negative finite value
 //   Both infinities, the largest positive finite value, and a quiet NaN
 // The F32 packet also includes sixteen successive subnormal powers of two.
 // The reference tables use exact fraction bits and signed exponents.
-// Only the NaN fraction is compared by class.
+// Only NaN fractions are compared by class.
+
+func.def @frexp_float8(%input: buffer, %fraction: buffer, %exponent: buffer) {
+  %source, %fraction_out, %exponent_out = buffer.assume.noalias %input, %fraction, %exponent : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %e4 = buffer.view %source[%origin] : buffer -> view<256xf8E4M3>
+  %e5 = buffer.view %source[%origin] : buffer -> view<256xf8E5M2>
+  %e4_fractions = buffer.view %fraction_out[%origin] : buffer -> view<2x256xf8E4M3>
+  %e5_fractions = buffer.view %fraction_out[%origin] : buffer -> view<2x256xf8E5M2>
+  %exponents = buffer.view %exponent_out[%origin] : buffer -> view<2x256xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %width = index.constant 8 : index
+  scf.for %i = [%begin to %end step %width] {
+    %a = vector.load %e4[%i] : view<256xf8E4M3> -> vector<8xf8E4M3>
+    %e4_fraction, %e4_exponent = vector.frexpf %a : vector<8xf8E4M3>, vector<8xi32>
+    vector.store %e4_fraction, %e4_fractions[0, %i] : vector<8xf8E4M3>, view<2x256xf8E4M3>
+    vector.store %e4_exponent, %exponents[0, %i] : vector<8xi32>, view<2x256xi32>
+    %b = vector.load %e5[%i] : view<256xf8E5M2> -> vector<8xf8E5M2>
+    %e5_fraction, %e5_exponent = vector.frexpf %b : vector<8xf8E5M2>, vector<8xi32>
+    vector.store %e5_fraction, %e5_fractions[1, %i] : vector<8xf8E5M2>, view<2x256xf8E5M2>
+    vector.store %e5_exponent, %exponents[1, %i] : vector<8xi32>, view<2x256xi32>
+  }
+  func.return
+}
+
+// Each sign starts with zero and ends with one E4M3 or three E5M2
+// NaN encodings. Check the intervening blocks bitwise, including the
+// sign of zero and both E5M2 infinities.
+check.scenario @frexp_float8_all_bits {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
+    %fraction = check.generate.fill value(42) : tensor<2x256xi8>
+    %exponent = check.generate.fill value(255) : tensor<2x256xi32>
+    %e4 = check.tensor.view %fraction offset(0) : tensor<2x256xi8> -> tensor<256xf8E4M3>
+    %e5 = check.tensor.view %fraction offset(256) : tensor<2x256xi8> -> tensor<256xf8E5M2>
+    %e4_negative = check.tensor.view %fraction offset(0) : tensor<2x256xi8> -> tensor<127xi8>
+    %e4_positive = check.tensor.view %fraction offset(128) : tensor<2x256xi8> -> tensor<127xi8>
+    %e5_negative = check.tensor.view %fraction offset(256) : tensor<2x256xi8> -> tensor<125xi8>
+    %e5_positive = check.tensor.view %fraction offset(384) : tensor<2x256xi8> -> tensor<125xi8>
+    check.compare<@frexp_float8>(%input, %fraction, %exponent) : (tensor<256xi8>, tensor<2x256xi8>, tensor<2x256xi32>) -> () {
+      check.expect.bitwise actual(%exponent) expected(%exponent) : tensor<2x256xi32>
+      check.expect.bitwise actual(%e4_negative) expected(%e4_negative) : tensor<127xi8>
+      check.expect.bitwise actual(%e4_positive) expected(%e4_positive) : tensor<127xi8>
+      check.expect.bitwise actual(%e5_negative) expected(%e5_negative) : tensor<125xi8>
+      check.expect.bitwise actual(%e5_positive) expected(%e5_positive) : tensor<125xi8>
+      check.expect.approximate actual(%e4) expected(%e4) atol(0.0) rtol(0.0) nan(same) : tensor<256xf8E4M3>, tensor<256xf8E4M3>
+      check.expect.approximate actual(%e5) expected(%e5) atol(0.0) rtol(0.0) nan(same) : tensor<256xf8E5M2>, tensor<256xf8E5M2>
+    }
+  }
+  check.return
+}
 
 func.def @frexp_f16_inputs(%input: buffer) {
   %origin = index.constant 0 : offset

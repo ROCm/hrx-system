@@ -6,8 +6,11 @@
 
 """AIE4 operations on X and Y lanes and transfers to the accumulator bank."""
 
+from itertools import product
+
 from loom.dialect.scalar import conversion as scalar
 from loom.dialect.vector import defs as vector
+from loom.scalar_type import ScalarTypeKind
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.lanes import (
     PairLaneInsert,
@@ -293,7 +296,7 @@ def _encode_e4m3(program, source, result, element, bank, *, may_be_infinite):
     program.emits.append(register_op(conv, result, *args, rnd, sat))
 
 
-def _encode_e5m2(program, source, result, element, *, may_be_nan):
+def _encode_e5m2(program, source, result, element, *, may_be_nan, exact_half):
     # E5M2 occupies the high byte of F16. Its rounding boundaries,
     # including those of the subnormal binade, need at most three
     # fraction bits. Preserve them and jam the 20 discarded F32 bits
@@ -301,7 +304,7 @@ def _encode_e5m2(program, source, result, element, *, may_be_nan):
     # exactly throughout the E5M2 rounding range [2^-17, 61440].
     op = program.op
     rnd = program.literal("rnd", "mov.rnd", 12)
-    if element == "f32":
+    if element == "f32" and not exact_half:
         mask = program.splat("mask", 0x000FFFFF, 32, "y")
         sticky = program.splat("sticky", 0x00080000, 32, "y")
         tail = op("tail", "vband.y", source, mask)
@@ -361,7 +364,14 @@ def _float8_narrowings(descriptor, element, dest):
             )
             for name, t in (("input", element), ("result", dest))
         )
-        for proven in (True, False):
+        # Exact F16 inputs cannot double round on the way to E5M2.
+        half_proofs = (True, False) if element == "f32" and not e4m3 else (False,)
+        for exact_half, proven in product(half_proofs, (True, False)):
+            guards = types
+            if exact_half:
+                guards += (Guard.value_exact_float_type("input", ScalarTypeKind.F16),)
+            if proven:
+                guards += (fact,)
             program = _LaneProgram(descriptor)
             source = ValueRef.operand("input")
             result = _RESULT
@@ -374,7 +384,14 @@ def _float8_narrowings(descriptor, element, dest):
                     program, source, result, element, bank, may_be_infinite=not proven
                 )
             else:
-                _encode_e5m2(program, source, result, element, may_be_nan=not proven)
+                _encode_e5m2(
+                    program,
+                    source,
+                    result,
+                    element,
+                    may_be_nan=not proven,
+                    exact_half=exact_half,
+                )
             conversion = program.emits[-1].descriptor
             if is_scalar:
                 program.emits.append(
@@ -383,7 +400,7 @@ def _float8_narrowings(descriptor, element, dest):
             yield DescriptorRule(
                 source_op=scalar.scalar_fptrunc if is_scalar else vector.vector_fptrunc,
                 descriptor=conversion,
-                guards=(*types, fact) if proven else types,
+                guards=guards,
                 emit=tuple(program.emits),
             )
 
@@ -534,8 +551,8 @@ def _integer_to_float(descriptor, element, sign, first, last):
     )
 
 
-def _frexp(descriptor, first, last):
-    """Decomposes F32 without lane-wise leading zero counts or shifts."""
+def _frexp(descriptor, first, last, *, normalize):
+    """Replaces the exponent field, then recovers its signed change."""
     program = _LaneProgram(descriptor)
     emits, literal, op = program.emits, program.literal, program.op
     # F32 always occupies a Y pair. For up to 16 lanes keep the integer
@@ -552,105 +569,113 @@ def _frexp(descriptor, first, last):
     def splat(name, bits):
         return program.splat(name, bits, 32, bank)
 
+    def select(name, regular, alternate, mask):
+        return op(name, f"vsel.32.{bank}", regular, alternate, mask, copy=("sel",))
+
     source = prefix("input_words", ValueRef.operand("input"))
-    positive = splat("positive", 0x7FFFFFFF)
-    mantissa = splat("mantissa", 0x007FFFFF)
-    half_word = literal(
-        "half_word", "mov.r.long" if bank == "x" else "mov.rs8.long", 0x3F000000
-    )
-    magnitude = op("magnitude", f"vband.{bank}", source, positive)
-    sign = op("sign", f"vbxor.{bank}", source, magnitude)
-    tiny = op("tiny", f"vge.u32.{bank}", mantissa, magnitude)
-    zero = op("zero", f"veqz.32.{bank}", magnitude)
-    # Filling the fraction bits makes every infinity or NaN exactly
-    # 0x7fffffff, reusing the two masks already live here.
-    filled = op("filled", f"vbor.{bank}", magnitude, mantissa)
-    special = op("special", f"vge.u32.{bank}", filled, positive)
-    bypass = op("bypass", "or.r", zero, special, copy=("s0", "s1"))
-
-    # For a fraction field M, (0.5 + M * 2^-24) - 0.5 is exact.
-    # Both operands and every nonzero result are normal. In a subnormal
-    # lane the difference is the original magnitude scaled by 2^125.
-    field = op("field", f"vband.{bank}", source, mantissa)
-    mode = literal("mode", "mov.rv8", 0)
-    if bank == "x":
-        half = op("half", "vbroadcast.32.x", half_word)
-        biased = op("biased", "vbor.x", field, half)
-        biased = op("biased_pair", "vmov.y.low", biased)
-        difference = op(
-            "difference", "vsub.f32.r", biased, half_word, mode, copy=("src1",)
-        )
-    else:
-        # The Y arithmetic port accepts a scalar. Adding these disjoint
-        # bit fields avoids keeping a broadcast pair live across packets.
-        signed = literal("signed", "mov.rv8", _WORD_ADD_MODE)
-        biased = op("biased", "vadd.i32.r", field, half_word, signed)
-        difference = op("difference", "vsub.f32.r", biased, half_word, mode)
-    difference = prefix("difference_words", difference)
-    normalized = op("normalized", f"vsel.32.{bank}", magnitude, difference, tiny)
-    digits = op("digits", f"vband.{bank}", normalized, mantissa)
-    if bank == "x":
-        payload = op("payload", "vbor.x", digits, half)
-    else:
-        payload = op("payload", "vadd.i32.r", digits, half_word, signed)
-    fraction = op("fraction", f"vbor.{bank}", sign, payload)
     result = ValueRef.result("fraction")
-    final = ValueRef.temporary("fraction_words") if bank == "x" else result
-    emits.append(
-        register_op(
-            descriptor(f"vsel.32.{bank}"),
-            final,
-            fraction,
-            source,
-            bypass,
-            copy_operands=("sel",),
+    output = ValueRef.temporary("fraction_words") if bank == "x" else result
+    if not normalize:
+        # Exponent zero now means signed zero. Removing the exponent
+        # leaves both the sign and all significant digits in place.
+        mask = splat("mask", 0x7F800000)
+        exponent_field = op("exponent_field", f"vband.{bank}", source, mask)
+        sign_digits = op("sign_digits", f"vbxor.{bank}", source, exponent_field)
+        zero = op("zero", f"veqz.32.{bank}", exponent_field)
+        special = op("special", f"vge.u32.{bank}", exponent_field, mask)
+        bypass = op("bypass", "or.r", zero, special, copy=("s0", "s1"))
+        if bank == "x":
+            half = splat("half", 0x3F000000)
+            fraction = op("fraction", "vbor.x", sign_digits, half)
+        else:
+            half_word = literal("half_word", "mov.rs8.long", 0x3F000000)
+            signed = literal("signed", "mov.rv8", _WORD_ADD_MODE)
+            fraction = op("fraction", "vadd.i32.r", sign_digits, half_word, signed)
+        select(output, fraction, source, bypass)
+        original, adjusted = source, output
+    else:
+        positive = splat("positive", 0x7FFFFFFF)
+        mantissa = splat("mantissa", 0x007FFFFF)
+        half_word = literal(
+            "half_word", "mov.r.long" if bank == "x" else "mov.rs8.long", 0x3F000000
         )
-    )
-    if bank == "x":
-        emits.append(register_op(descriptor("vmov.y.low"), result, final))
+        magnitude = op("magnitude", f"vband.{bank}", source, positive)
+        sign = op("sign", f"vbxor.{bank}", source, magnitude)
+        tiny = op("tiny", f"vge.u32.{bank}", mantissa, magnitude)
+        zero = op("zero", f"veqz.32.{bank}", magnitude)
+        subnormal = op("subnormal", "xor.r", tiny, zero, copy=("s0", "s1"))
+        # Filling the fraction bits makes every infinity or NaN exactly
+        # 0x7fffffff, reusing the two masks already live here.
+        filled = op("filled", f"vbor.{bank}", magnitude, mantissa)
+        special = op("special", f"vge.u32.{bank}", filled, positive)
+        bypass = op("bypass", "or.r", zero, special, copy=("s0", "s1"))
 
-    # Clear the fraction bits and double to put the exponent in the
-    # top byte. The neighboring bytes rotated into each word are zero.
-    exponent_field = op("exponent_field", f"vbxor.{bank}", normalized, digits)
-    doubled = op("doubled", f"vadd.32.{bank}", exponent_field, exponent_field)
-    distance = literal("distance", "mov.r", 3)
-    if bank == "x":
-        encoded = op("encoded", "vshift.x", doubled, doubled, distance)
-    else:
-        parts = []
-        for index in range(2):
-            part = ValueRef.temporary(f"words_{index}")
-            emits.append(
-                EmitRegisterSlice(doubled, part, unit_offset=index, unit_count=1)
+        # For a fraction field M, (0.5 + M * 2^-24) - 0.5 is exact.
+        # Both operands and every nonzero result are normal. In a subnormal
+        # lane the difference is the original magnitude scaled by 2^125.
+        field = op("field", f"vband.{bank}", source, mantissa)
+        mode = literal("mode", "mov.rv8", 0)
+        if bank == "x":
+            half = op("half", "vbroadcast.32.x", half_word)
+            biased = op("biased", "vbor.x", field, half)
+            biased = op("biased_pair", "vmov.y.low", biased)
+            difference = op(
+                "difference", "vsub.f32.r", biased, half_word, mode, copy=("src1",)
             )
-            parts.append(op(f"bytes_{index}", "vshift.x", part, part, distance))
-        encoded = ValueRef.temporary("encoded")
-        emits.append(
-            EmitRegisterConcat(sources=tuple(parts), result=encoded, unit_count=2)
-        )
-    # frexp puts the fraction in [0.5, 1) at encoded exponent 126.
-    # Undo the extra factor of 2^125 for the normalized subnormal.
+        else:
+            # The Y arithmetic port accepts a scalar. Adding these disjoint
+            # bit fields avoids keeping a broadcast pair live across packets.
+            signed = literal("signed", "mov.rv8", _WORD_ADD_MODE)
+            biased = op("biased", "vadd.i32.r", field, half_word, signed)
+            difference = op("difference", "vsub.f32.r", biased, half_word, mode)
+        difference = prefix("difference_words", difference)
+        normalized = select("normalized", magnitude, difference, subnormal)
+        digits = op("digits", f"vband.{bank}", normalized, mantissa)
+        if bank == "x":
+            payload = op("payload", "vbor.x", digits, half)
+        else:
+            payload = op("payload", "vadd.i32.r", digits, half_word, signed)
+        final_payload = select("final_payload", payload, normalized, bypass)
+        op(output, f"vbor.{bank}", final_payload, sign)
+        original, adjusted = normalized, final_payload
     if bank == "x":
-        base = encoded
-        normal_bias = splat("normal_bias", 126)
-        tiny_bias = splat("tiny_bias", 126 + 125)
-    else:
-        # Write e - b as 2e - (e + b). Scalar additions avoid two more
-        # Y broadcasts. Their nonnegative operands and results fit in
-        # signed words regardless of the incoming saturation mode.
-        normal = literal("normal", "mov.rs8.long", 126)
-        subnormal = literal("subnormal", "mov.rs8.long", 126 + 125)
-        normal_bias = op("normal_bias", "vadd.i32.r", encoded, normal, signed)
-        tiny_bias = op("tiny_bias", "vadd.i32.r", encoded, subnormal, signed)
-        base = op("base", "vadd.32.y", encoded, encoded)
-    bias = op("bias", f"vsel.32.{bank}", normal_bias, tiny_bias, tiny)
-    # Bypassed lanes subtract the base from itself for exponent zero.
-    adjust = op("adjust", f"vsel.32.{bank}", bias, base, bypass, copy=("sel",))
-    subtract = descriptor(f"vsub.32.{bank}")
-    emits.append(register_op(subtract, ValueRef.result("exponent"), base, adjust))
+        op(result, "vmov.y.low", output)
+
+    # Undo the 2^125 scaling by subtracting 125 from the exponent
+    # field. This depends only on the normalized magnitude, so the
+    # correction can issue in parallel with the fraction calculation.
+    if normalize:
+        if bank == "x":
+            offset = splat("offset", 125 << 23)
+            corrected = op("corrected", "vsub.32.x", original, offset)
+        else:
+            offset = literal("offset", "mov.rs8.long", -(125 << 23))
+            corrected = op("corrected", "vadd.i32.r", original, offset, signed)
+        original = select("restored", original, corrected, subnormal)
+
+    # Integer subtraction cancels identical signs and significands,
+    # leaving the signed exponent difference in units of 2^23. Bypassed
+    # lanes subtract themselves. All intermediate results fit in i32.
+    delta = op("power", f"vsub.32.{bank}", original, adjusted)
+
+    # All 23 discarded bits are zero. Shift into signed halfwords
+    # (the exponent range is [-148, 128]) and extend to the i32 result.
+    if bank == "x":
+        delta = op("pair", "vmov.y.low", delta)
+    rnd = literal("rnd", "mov.rnd", 12)
+    srs = literal("srs", "mov.srs", 0)
+    sat = literal("sat", "mov.sat", 0)
+    shift = literal("shift", "mov.s", 23)
+    powers = op("powers", "vsrs.2x", delta, shift, rnd, srs, sat)
+    ups = literal("ups", "mov.ups", 0)
+    unshifted = literal("unshifted", "mov.s", 0)
+    dest = ValueRef.result("exponent")
+    wide = op("wide" if bank == "x" else dest, "vups.2x.signed", powers, unshifted, ups)
+    if bank == "x":
+        emits.append(EmitRegisterSlice(wide, dest))
     return DescriptorRule(
         source_op=vector.vector_frexpf,
-        descriptor=subtract,
+        descriptor=descriptor("vups.2x.signed"),
         guards=(
             Guard.value_type(
                 "input",
@@ -658,7 +683,8 @@ def _frexp(descriptor, first, last):
                     "f32", minimum_static_elements=first, maximum_static_elements=last
                 ),
             ),
-        ),
+        )
+        + (() if normalize else (Guard.value_not_subnormal("input"),)),
         emit=tuple(emits),
     )
 
@@ -822,8 +848,9 @@ def lane_rules(descriptor, payloads):
             yield from _float8_narrowings(descriptor, wide, narrow)
             for may_be_nan in (False, True):
                 yield _float8_widening(descriptor, narrow, wide, may_be_nan=may_be_nan)
-    yield _frexp(descriptor, 1, 16)
-    yield _frexp(descriptor, 17, 32)
+    for first, last in ((1, 16), (17, 32)):
+        yield _frexp(descriptor, first, last, normalize=False)
+        yield _frexp(descriptor, first, last, normalize=True)
     for sign in ("signed", "unsigned"):
         for element, first, last in (
             ("i8", 1, 32),

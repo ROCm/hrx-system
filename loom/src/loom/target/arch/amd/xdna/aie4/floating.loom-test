@@ -298,8 +298,8 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @widen_bytes
 
 aie4.target<core> @core
 
-// Both X halves contribute to the signed exponents. The incomplete high
-// half has no dependency on bits rotated in from an inactive lane.
+// Either X half may include subnormals. Replacing the exponent field
+// preserves the significant bits so the signed shift is exact.
 func.def target(@core) @decompose_tile(%x: vector<3x9xf32>) -> (vector<3x9xf32>, vector<3x9xi32>) {
   %fraction, %exponent = vector.frexpf %x : vector<3x9xf32>, vector<3x9xi32>
   func.return %fraction, %exponent : vector<3x9xf32>, vector<3x9xi32>
@@ -316,40 +316,102 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @decompose_t
   %14 = vbxor.y %x, %13
   %15 = vge.u32.y %11, %13
   %16 = veqz.32.y %13
-  %17 = vbor.y %13, %11
-  %18 = vge.u32.y %17, %9
-  %19 = copy %16 : reg<aie4.rcmp> -> reg<aie4.r>
-  %20 = copy %18 : reg<aie4.rcmp> -> reg<aie4.r>
-  %21 = or.r %19, %20
-  %22 = vband.y %x, %11
-  %23 = mov.rv8 0
-  %24 = mov.rv8 520
-  %25 = vadd.i32.r %22, %12, %24
-  %26 = vsub.f32.r %25, %12, %23
-  %27 = vsel.32.y %13, %26, %15
-  %28 = vband.y %27, %11
-  %29 = vadd.i32.r %28, %12, %24
-  %30 = vbor.y %14, %29
-  %31 = copy %21 : reg<aie4.r> -> reg<aie4.rcmp>
-  %fraction = vsel.32.y %30, %x, %31
-  %33 = vbxor.y %27, %28
-  %34 = vadd.32.y %33, %33
-  %35 = mov.r 3
-  %36 = slice %34[0] : reg<aie4.x x2> -> reg<aie4.x>
-  %37 = vshift.x %36, %36, %35
-  %38 = slice %34[1] : reg<aie4.x x2> -> reg<aie4.x>
-  %39 = vshift.x %38, %38, %35
-  %40 = concat(%37, %39) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
-  %41 = mov.rs8.long 126
-  %42 = mov.rs8.long 251
-  %43 = vadd.i32.r %40, %41, %24
-  %44 = vadd.i32.r %40, %42, %24
-  %45 = vadd.32.y %40, %40
-  %46 = vsel.32.y %43, %44, %15
-  %47 = copy %21 : reg<aie4.r> -> reg<aie4.rcmp>
-  %48 = vsel.32.y %46, %45, %47
-  %exponent = vsub.32.y %45, %48
+  %17 = copy %15 : reg<aie4.rcmp> -> reg<aie4.r>
+  %18 = copy %16 : reg<aie4.rcmp> -> reg<aie4.r>
+  %19 = xor.r %17, %18
+  %20 = vbor.y %13, %11
+  %21 = vge.u32.y %20, %9
+  %22 = copy %16 : reg<aie4.rcmp> -> reg<aie4.r>
+  %23 = copy %21 : reg<aie4.rcmp> -> reg<aie4.r>
+  %24 = or.r %22, %23
+  %25 = vband.y %x, %11
+  %26 = mov.rv8 0
+  %27 = mov.rv8 520
+  %28 = vadd.i32.r %25, %12, %27
+  %29 = vsub.f32.r %28, %12, %26
+  %30 = copy %19 : reg<aie4.r> -> reg<aie4.rcmp>
+  %31 = vsel.32.y %13, %29, %30
+  %32 = vband.y %31, %11
+  %33 = vadd.i32.r %32, %12, %27
+  %34 = copy %24 : reg<aie4.r> -> reg<aie4.rcmp>
+  %35 = vsel.32.y %33, %31, %34
+  %fraction = vbor.y %35, %14
+  %37 = mov.rs8.long -1048576000
+  %38 = vadd.i32.r %31, %37, %27
+  %39 = copy %19 : reg<aie4.r> -> reg<aie4.rcmp>
+  %40 = vsel.32.y %31, %38, %39
+  %41 = vsub.32.y %40, %35
+  %42 = mov.rnd 12
+  %43 = mov.srs 0
+  %44 = mov.sat 0
+  %45 = mov.s 23
+  %46 = vsrs.2x %41, %45, %42, %43, %44
+  %47 = mov.ups 0
+  %48 = mov.s 0
+  %exponent = vups.2x.signed %46, %48, %47
   return %fraction, %exponent
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Even an F16 subnormal widens to a normal F32. The fraction still fits
+// F16 exactly, so narrowing it to E5M2 cannot double round. NaNs remain
+// possible and require correction.
+func.def target(@core) @decompose_half(%input: vector<16xf16>) -> (vector<16xf8E5M2>, vector<16xi32>) {
+  %wide = vector.extf %input : vector<16xf16> to vector<16xf32>
+  %fraction, %exponent = vector.frexpf %wide : vector<16xf32>, vector<16xi32>
+  %packed = vector.fptrunc %fraction : vector<16xf32> to vector<16xf8E5M2>
+  func.return %packed, %exponent : vector<16xf8E5M2>, vector<16xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @decompose_half(%input: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>) asm {
+  %wide = vextf.f16 %input
+  %11 = slice %wide[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %12 = mov.r.long 2139095040
+  %13 = vbroadcast.32.x %12
+  %14 = vband.x %11, %13
+  %15 = vbxor.x %11, %14
+  %16 = veqz.32.x %14
+  %17 = vge.u32.x %14, %13
+  %18 = copy %16 : reg<aie4.rcmp> -> reg<aie4.r>
+  %19 = copy %17 : reg<aie4.rcmp> -> reg<aie4.r>
+  %20 = or.r %18, %19
+  %21 = mov.r.long 1056964608
+  %22 = vbroadcast.32.x %21
+  %23 = vbor.x %15, %22
+  %24 = copy %20 : reg<aie4.r> -> reg<aie4.rcmp>
+  %25 = vsel.32.x %23, %11, %24
+  %fraction = vmov.y.low %25
+  %27 = vsub.32.x %11, %25
+  %28 = vmov.y.low %27
+  %29 = mov.rnd 12
+  %30 = mov.srs 0
+  %31 = mov.sat 0
+  %32 = mov.s 23
+  %33 = vsrs.2x %28, %32, %29, %30, %31
+  %34 = mov.ups 0
+  %35 = mov.s 0
+  %36 = vups.2x.signed %33, %35, %34
+  %exponent = slice %36[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %39 = mov.fpconv 0
+  %40 = vfptrunc.f16 %fraction, %29, %39
+  %41 = mov.r.long -2048
+  %42 = vbroadcast.16.x %41
+  %43 = vadd.16.x %40, %40
+  %44 = vlt.u16.x %42, %43
+  %45 = vband.x %40, %42
+  %46 = mov.r.long 1792
+  %47 = vbroadcast.16.x %46
+  %48 = vbor.x %45, %47
+  %49 = vsel.16.x %40, %48, %44
+  %52 = vups.2x.signed %49, %35, %34
+  %55 = mov.s 8
+  %packed = vsrs.4x %52, %55, %29, %30, %31
+  return %packed, %exponent
 }
 
 // ====
