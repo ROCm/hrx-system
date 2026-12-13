@@ -51,14 +51,13 @@ typedef struct loom_low_borrow_plan_t {
 struct loom_low_schedule_table_t;
 
 // Builds once after scheduling. The plan borrows this immutable schedule and
-// lives in |arena|; any rewriting or rescheduling requires a new plan. Exact
-// storage identities come from the function model, not a second alias walk.
+// lives in |arena|. Rewriting or rescheduling requires a new plan. The
+// schedule retains the function model's required storage identities.
 // Copy components are flattened once before use queries. Elision proves a
 // block-local covering owner; uncertain control/storage paths retain
 // protection.
 iree_status_t loom_low_schedule_borrow_plan_build(
     const struct loom_low_schedule_table_t* schedule,
-    const loom_value_ordinal_t* storage_origins,
     iree_arena_allocator_t* scratch_arena, iree_arena_allocator_t* arena,
     loom_low_borrow_plan_t* out_plan);
 

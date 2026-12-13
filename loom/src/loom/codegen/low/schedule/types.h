@@ -836,6 +836,9 @@ typedef struct loom_low_schedule_table_t {
   const loom_value_id_t* value_ids;
   // Number of entries in |value_ids|.
   loom_value_ordinal_t value_count;
+  // Borrowed canonical physical storage owners indexed by local ordinal.
+  // NULL when every value has independent storage.
+  const loom_value_ordinal_t* storage_origins;
   // Borrowed structural register requirements indexed by local value ordinal.
   // NULL when the function snapshot has no structural requirements.
   const loom_low_register_requirement_t* register_requirements;

@@ -719,11 +719,11 @@ def _validate_region_branch_interface(op: Op, iface: RegionBranchInterface, inte
             raise ValueError(f"{interface_name} on {op.name!r}: case_keys must be a required attribute")
 
 
-def op_implements_direct_branch(op: Op) -> bool:
-    """Validates and returns DirectBranchInterface membership for ``op``."""
+def direct_branch_initializer(op: Op) -> str | None:
+    """Validates a direct branch and resolves its optional storage identity range."""
     iface = c_queries.find_interface(op, DirectBranchInterface)
     if iface is None:
-        return False
+        return None
     interface_name = "DirectBranchInterface"
     if not op.has_trait("Terminator"):
         raise ValueError(f"{interface_name} on {op.name!r}: operation must be a terminator")
@@ -736,10 +736,17 @@ def op_implements_direct_branch(op: Op) -> bool:
     if iface.args is None:
         if op.operands:
             raise ValueError(f"{interface_name} on {op.name!r}: args=None requires an operandless operation")
-        return True
-    if len(op.operands) != 1 or op.operands[0].name != iface.args or not op.operands[0].variadic:
+    elif len(op.operands) != 1 or op.operands[0].name != iface.args or not op.operands[0].variadic:
         raise ValueError(f"{interface_name} on {op.name!r}: args {iface.args!r} must name the sole variadic operand field")
-    return True
+    if iface.identity_range is None:
+        return "{.start_attr_index = LOOM_ATTR_INDEX_NONE, .count_attr_index = LOOM_ATTR_INDEX_NONE}"
+    if iface.args is None or not op.has_trait("StorageRelation"):
+        raise ValueError(f"{interface_name} on {op.name!r}: identity_range requires a payload and StorageRelation")
+    start, count = (c_queries.resolve_attr_index(op, name, interface_name) for name in iface.identity_range)
+    attrs = c_queries.non_flags_attrs(op)
+    if start == count or any(attrs[i].optional or attrs[i].attr_type != ATTR_TYPE_I64 for i in (start, count)):
+        raise ValueError(f"{interface_name} on {op.name!r}: identity_range requires two distinct required i64 attributes")
+    return f"{{.start_attr_index = {start}, .count_attr_index = {count}}}"
 
 
 def op_implements_value_duplication(op: Op) -> bool:

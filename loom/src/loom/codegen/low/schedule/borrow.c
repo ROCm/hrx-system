@@ -8,6 +8,7 @@
 #include "loom/analysis/ownership.h"
 #include "loom/codegen/low/ownership.h"
 #include "loom/codegen/low/schedule/types.h"
+#include "loom/codegen/low/storage_identity.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/module.h"
@@ -24,20 +25,6 @@ typedef struct loom_low_borrow_component_t {
   // Whether control or storage prevents a block-local proof.
   loom_low_borrow_protection_t protection;
 } loom_low_borrow_component_t;
-
-static loom_value_ordinal_t loom_low_borrow_root(loom_value_ordinal_t* parents,
-                                                 loom_value_ordinal_t value) {
-  loom_value_ordinal_t root = value;
-  while (parents[root] != root) {
-    root = parents[root];
-  }
-  while (parents[value] != root) {
-    const loom_value_ordinal_t next = parents[value];
-    parents[value] = root;
-    value = next;
-  }
-  return root;
-}
 
 static bool loom_low_borrow_value_is_pointer(
     const loom_low_schedule_table_t* schedule, loom_value_ordinal_t ordinal) {
@@ -59,8 +46,7 @@ static void loom_low_borrow_protect(loom_low_borrow_component_t* component,
 
 static void loom_low_borrow_note_owner_end(
     const loom_low_schedule_table_t* schedule, uint32_t node_index,
-    loom_value_ordinal_t value, const loom_value_ordinal_t* storage_origins,
-    uint32_t* owner_ends, uint8_t* ambiguous_ends) {
+    loom_value_ordinal_t value, uint32_t* owner_ends, uint8_t* ambiguous_ends) {
   const loom_type_t* type = loom_type_register_value_type(
       loom_module_value_type(schedule->module, schedule->value_ids[value]));
   if (!type || !loom_type_is_reference(*type) ||
@@ -68,7 +54,7 @@ static void loom_low_borrow_note_owner_end(
     return;
   }
   const loom_value_ordinal_t owner =
-      storage_origins ? storage_origins[value] : value;
+      schedule->storage_origins ? schedule->storage_origins[value] : value;
   const uint32_t previous = owner_ends[owner];
   if (previous == UINT32_MAX) {
     owner_ends[owner] = node_index;
@@ -83,7 +69,6 @@ static void loom_low_borrow_note_owner_end(
 
 iree_status_t loom_low_schedule_borrow_plan_build(
     const loom_low_schedule_table_t* schedule,
-    const loom_value_ordinal_t* storage_origins,
     iree_arena_allocator_t* scratch_arena, iree_arena_allocator_t* arena,
     loom_low_borrow_plan_t* out_plan) {
   *out_plan = (loom_low_borrow_plan_t){0};
@@ -121,7 +106,7 @@ iree_status_t loom_low_schedule_borrow_plan_build(
   memset(ambiguous_ends, 0, count * sizeof(*ambiguous_ends));
   memset(shared_storage, 0, count * sizeof(*shared_storage));
   for (loom_value_ordinal_t i = 0; i < count; ++i) {
-    parents[i] = storage_origins ? storage_origins[i] : i;
+    parents[i] = schedule->storage_origins ? schedule->storage_origins[i] : i;
     owner_ends[i] = UINT32_MAX;
     components[i] =
         (loom_low_borrow_component_t){.borrow_node = UINT32_MAX,
@@ -153,9 +138,9 @@ iree_status_t loom_low_schedule_borrow_plan_build(
       }
       if (effect.effect == LOOM_RESULT_OWNERSHIP_MOVED ||
           effect.effect == LOOM_RESULT_OWNERSHIP_TIED) {
-        loom_low_borrow_note_owner_end(
-            schedule, i, operands[effect.source_operand_index], storage_origins,
-            owner_ends, ambiguous_ends);
+        loom_low_borrow_note_owner_end(schedule, i,
+                                       operands[effect.source_operand_index],
+                                       owner_ends, ambiguous_ends);
       }
       if ((effect.effect != LOOM_RESULT_OWNERSHIP_COPIED &&
            effect.effect != LOOM_RESULT_OWNERSHIP_MOVED) ||
@@ -163,14 +148,14 @@ iree_status_t loom_low_schedule_borrow_plan_build(
         continue;
       }
       const loom_value_ordinal_t destination =
-          loom_low_borrow_root(parents, results[j]);
-      const loom_value_ordinal_t source =
-          loom_low_borrow_root(parents, operands[effect.source_operand_index]);
+          loom_low_storage_identity_origin(parents, results[j]);
+      const loom_value_ordinal_t source = loom_low_storage_identity_origin(
+          parents, operands[effect.source_operand_index]);
       parents[destination] = source;
     }
   }
   for (loom_value_ordinal_t i = 0; i < count; ++i) {
-    parents[i] = loom_low_borrow_root(parents, i);
+    parents[i] = loom_low_storage_identity_origin(parents, i);
   }
   for (loom_value_ordinal_t i = 0; i < count; ++i) {
     if (shared_storage[i]) {
@@ -208,8 +193,7 @@ iree_status_t loom_low_schedule_borrow_plan_build(
           (has_effect && effect.effect != LOOM_OPERAND_OWNERSHIP_BORROW &&
            effect.effect != LOOM_OPERAND_OWNERSHIP_RETAIN &&
            effect.effect != LOOM_OPERAND_OWNERSHIP_COPY)) {
-        loom_low_borrow_note_owner_end(schedule, i, operands[j],
-                                       storage_origins, owner_ends,
+        loom_low_borrow_note_owner_end(schedule, i, operands[j], owner_ends,
                                        ambiguous_ends);
       }
       loom_low_borrow_component_t* component =
@@ -241,7 +225,7 @@ iree_status_t loom_low_schedule_borrow_plan_build(
     const loom_value_ordinal_t source =
         loom_low_schedule_node_const_operand_ordinals(node)[0];
     const loom_value_ordinal_t owner =
-        storage_origins ? storage_origins[source] : source;
+        schedule->storage_origins ? schedule->storage_origins[source] : source;
     loom_low_borrow_component_t component = components[parents[result]];
     const uint32_t end = owner_ends[owner];
     if (shared_storage[owner]) {

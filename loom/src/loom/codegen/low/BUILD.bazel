@@ -586,6 +586,9 @@ loom_cc_library(
     deps = [
         ":storage_relation",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/util:cfg_graph",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
     ],
@@ -674,6 +677,7 @@ loom_cc_library(
     deps = [
         ":descriptors",
         ":placement_recipe",
+        ":storage_identity",
         "//loom/src/loom/analysis:liveness",
         "//loom/src/loom/ir",
         "//runtime/src/iree/base",
@@ -857,6 +861,7 @@ loom_cc_library(
         ":register_requirements",
         ":rematerialization_facts",
         ":representation_binding",
+        ":storage_identity",
         ":storage_relation",
         ":target_binding",
         "//loom/src/loom/codegen/low/allocation:live_range",

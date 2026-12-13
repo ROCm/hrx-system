@@ -199,7 +199,12 @@ static iree_status_t loom_parser_resolve_pending_successor_refs(
       return loom_parser_emit(parser, LOOM_ERR_PARSE_032, params,
                               IREE_ARRAYSIZE(params), ref.label_token);
     }
-    loom_op_successors(ref.op)[ref.successor_index] = target;
+    if (parser->finalize_operations) {
+      IREE_RETURN_IF_ERROR(loom_op_set_successor(parser->module, ref.op,
+                                                 ref.successor_index, target));
+    } else {
+      loom_op_successors(ref.op)[ref.successor_index] = target;
+    }
   }
   pending->count = pending_start;
   return iree_ok_status();

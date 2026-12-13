@@ -165,6 +165,30 @@ TEST_F(LowStorageRelationTest, DirectBranchIdentityRangeIsMandatory) {
     EXPECT_EQ(identity_relations[i].flags,
               i == 1 ? LOOM_LOW_STORAGE_RELATION_FLAG_HARD
                      : LOOM_LOW_STORAGE_RELATION_FLAG_PREFERRED);
+    const loom_value_t* source = loom_module_value(module_, identity_args[i]);
+    EXPECT_EQ(loom_value_ownership_use_count(source), i == 1 ? 1u : 0u);
+    EXPECT_EQ(loom_value_consuming_use_count(source), 0u);
+    EXPECT_EQ(loom_block_arg_has_identity(destination, i), i == 1);
+  }
+
+  const loom_op_vtable_t* vtable = loom_op_vtable(module_, identity_branch);
+  IREE_ASSERT_OK(loom_op_set_attr(module_, identity_branch,
+                                  vtable->branch_identity.start_attr_index,
+                                  loom_attr_i64(0)));
+  EXPECT_EQ(loom_value_ownership_use_count(
+                loom_module_value(module_, identity_args[1])),
+            0u);
+  EXPECT_FALSE(loom_block_arg_has_identity(destination, 1));
+  IREE_ASSERT_OK(loom_op_set_attr(module_, identity_branch,
+                                  vtable->branch_identity.count_attr_index,
+                                  loom_attr_i64(2)));
+  const auto updated_relations = Collect(identity_branch);
+  ASSERT_EQ(updated_relations.size(), IREE_ARRAYSIZE(identity_args));
+  for (uint16_t i = 0; i < IREE_ARRAYSIZE(identity_args); ++i) {
+    EXPECT_EQ(loom_block_arg_has_identity(destination, i), i < 2);
+    EXPECT_EQ(updated_relations[i].flags,
+              i < 2 ? LOOM_LOW_STORAGE_RELATION_FLAG_HARD
+                    : LOOM_LOW_STORAGE_RELATION_FLAG_PREFERRED);
   }
 
   const std::vector<loom_low_storage_relation_t> ordinary_relations =

@@ -78,6 +78,26 @@ def test_generate_tables_marks_direct_branch_interface() -> None:
     source = generate_tables_c("test", 0, [_direct_branch_test_op()])
 
     assert "LOOM_OP_VTABLE_DIRECT_BRANCH" in source
+    assert ".branch_identity = {.start_attr_index = LOOM_ATTR_INDEX_NONE, .count_attr_index = LOOM_ATTR_INDEX_NONE}" in source
+
+
+def test_generate_tables_resolves_direct_branch_identity_range() -> None:
+    op = replace(
+        _direct_branch_test_op(
+            interface=DirectBranchInterface(args="args", dest="dest", identity_range=("first", "length")),
+            traits=[TERMINATOR, STORAGE_RELATION],
+        ),
+        attrs=(AttrDef("length", ATTR_TYPE_I64), AttrDef("first", ATTR_TYPE_I64)),
+    )
+    assert ".branch_identity = {.start_attr_index = 1, .count_attr_index = 0}" in generate_tables_c("test", 0, [op])
+    with pytest.raises(ValueError, match="identity_range requires a payload and StorageRelation"):
+        generate_tables_c("test", 0, [replace(op, traits=(TERMINATOR,))])
+    for length in (AttrDef("length", ATTR_TYPE_I64, optional=True), AttrDef("length", ATTR_TYPE_I64_ARRAY)):
+        with pytest.raises(ValueError, match="identity_range requires two distinct required i64 attributes"):
+            generate_tables_c("test", 0, [replace(op, attrs=(length, op.attrs[1]))])
+    interface = DirectBranchInterface(args="args", dest="dest", identity_range=("first", "first"))
+    with pytest.raises(ValueError, match="identity_range requires two distinct required i64 attributes"):
+        generate_tables_c("test", 0, [replace(op, interfaces=(interface,))])
 
 
 def test_generate_tables_rejects_direct_branch_without_terminator() -> None:

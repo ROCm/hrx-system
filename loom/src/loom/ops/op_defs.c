@@ -11,6 +11,7 @@
 
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/use_list.h"
 
 //===----------------------------------------------------------------------===//
 // Vtable helpers
@@ -1652,6 +1653,10 @@ iree_status_t loom_op_set_attr(loom_module_t* module, loom_op_t* op,
       loom_module_set_op_attribute(module, op, attribute_index, attribute));
   loom_trait_flags_t old_traits = op->traits;
   loom_op_refresh_effective_traits(module, op);
+  if (loom_direct_branch_isa(op) &&
+      loom_traits_have_storage_relation(op->traits)) {
+    loom_op_refresh_operand_ownership(module, op);
+  }
   loom_module_update_op_direct_summaries(module, op, old_traits, op->traits);
   return iree_ok_status();
 }

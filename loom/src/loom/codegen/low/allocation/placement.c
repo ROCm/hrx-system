@@ -13,6 +13,7 @@
 #include "loom/codegen/low/allocation/ordinal_component.h"
 #include "loom/codegen/low/allocation/unit_location.h"
 #include "loom/codegen/low/representation_binding.h"
+#include "loom/codegen/low/storage_identity.h"
 #include "loom/codegen/low/storage_relation.h"
 #include "loom/ops/low/ops.h"
 
@@ -100,12 +101,16 @@ typedef struct loom_low_placement_build_state_t {
   struct {
     // Final mandatory writing relation indices in liveness operation order.
     uint32_t* write_relation_indices;
+    // Contents of required edge storage used by optional transfer selection.
+    const loom_low_storage_content_flags_t* content_flags;
     // Number of writing relations counted during collection.
     uint32_t write_relation_count;
     // Number of write indices populated at their final relation locations.
     uint32_t appended_write_relation_count;
     // Alias families present before optional storage refinement.
     loom_low_placement_storage_flags_t flags;
+    // Whether a branch requires a payload and argument to share storage.
+    bool has_required_edges;
   } storage;
   // Relation ranges indexed by result ordinal or hard-location storage owner.
   // Before prefixing, start marks a reserved defining-transfer first slot.
@@ -253,6 +258,8 @@ static iree_status_t loom_low_placement_collect_relation(
   if (loom_low_placement_relation_is_edge_payload(relation)) {
     IREE_ASSERT_LT(state->edge_relation_count, UINT32_MAX);
     ++state->edge_relation_count;
+    state->storage.has_required_edges |= iree_any_bit_set(
+        relation->flags, LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD);
     if (relation->source_ordinal == relation->result_ordinal &&
         relation->source_unit_offset == relation->result_unit_offset) {
       collected_relation->flags |=
@@ -1366,6 +1373,16 @@ static loom_value_ordinal_t loom_low_placement_unit_value(
   return first - 1;
 }
 
+// The structural first-write order stops at CFG edges. When such an edge
+// requires physical identity, a join or a consume in the successor can
+// overwrite a live snapshot on either side of an optional transfer.
+static bool loom_low_placement_edge_contents_can_change(
+    loom_low_storage_content_flags_t flags) {
+  return iree_any_bit_set(flags, LOOM_LOW_STORAGE_REBOUND) ||
+         iree_all_bits_set(flags, LOOM_LOW_STORAGE_CONTENT_FORWARDED |
+                                      LOOM_LOW_STORAGE_CONTENT_CONSUMED);
+}
+
 // Storage equality and bit identity are different facts: a tied result writes
 // new bits, while slice/concat/copy paths forward existing bits. Compose those
 // paths once, then retain only edge identity and selected transport sources.
@@ -1379,6 +1396,16 @@ static iree_status_t loom_low_placement_select_copy_sources(
     return iree_ok_status();
   }
   const loom_value_ordinal_t value_count = state->value_domain->value_count;
+  if (state->storage.has_required_edges &&
+      iree_any_bit_set(state->storage.flags,
+                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES)) {
+    IREE_RETURN_IF_ERROR(loom_low_storage_contents_classify(
+        state->loop_nest->graph, state->liveness->value_ids, value_count,
+        state->tied_storage_origins_by_value_ordinal, state->arena,
+        &state->storage.content_flags));
+  }
+  const loom_low_storage_content_flags_t* contents =
+      state->storage.content_flags;
   const bool select_sources =
       state->target_constraints->fixed_value_count != 0 &&
       iree_any_bit_set(state->storage.flags,
@@ -1418,7 +1445,7 @@ static iree_status_t loom_low_placement_select_copy_sources(
     origins[u] = u;
   }
   bool has_fixed_destination = false;
-  for (const loom_low_placement_relation_chunk_t* chunk =
+  for (loom_low_placement_relation_chunk_t* chunk =
            state->collected_relations.head;
        chunk != NULL; chunk = chunk->next) {
     const uint32_t count = chunk->next != NULL
@@ -1426,7 +1453,7 @@ static iree_status_t loom_low_placement_select_copy_sources(
                                : 1 + (state->relation_count - 1) %
                                          LOOM_LOW_PLACEMENT_RELATIONS_PER_CHUNK;
     for (uint32_t i = 0; i < count; ++i) {
-      const loom_low_placement_relation_t* relation = &chunk->values[i];
+      loom_low_placement_relation_t* relation = &chunk->values[i];
       if (select_sources &&
           loom_low_placement_relation_is_edge_payload(relation)) {
         has_fixed_destination |=
@@ -1452,6 +1479,19 @@ static iree_status_t loom_low_placement_select_copy_sources(
           !loom_low_placement_relation_can_alias(relation) ||
           iree_any_bit_set(relation->flags,
                            LOOM_LOW_PLACEMENT_RELATION_FLAG_WRITES_STORAGE)) {
+        continue;
+      }
+      if (contents != NULL &&
+          relation->cause != LOOM_LOW_PLACEMENT_CAUSE_TIED_RESULT &&
+          (loom_low_placement_edge_contents_can_change(
+               contents[relation->source_ordinal]) ||
+           loom_low_placement_edge_contents_can_change(
+               contents[relation->result_ordinal]))) {
+        // Keep the placement preference for disjoint lifetimes. This
+        // transfer cannot justify overlap or a transitive bit identity.
+        relation->flags &= ~LOOM_LOW_PLACEMENT_RELATION_FLAG_CAN_ALIAS_STORAGE;
+        relation->flags |=
+            LOOM_LOW_PLACEMENT_RELATION_FLAG_INDEPENDENT_LIFETIMES;
         continue;
       }
       for (uint32_t u = 0; u < relation->unit_count; ++u) {
@@ -1731,6 +1771,7 @@ static iree_status_t loom_low_placement_build(
               .write_relation_indices = state->storage.write_relation_indices,
               .write_relation_count = state->storage.write_relation_count,
               .flags = state->storage.flags,
+              .content_flags = state->storage.content_flags,
           },
       .location_relation_count = state->location_relation_count,
       .hard_location_relation_count = state->hard_location_relation_count,

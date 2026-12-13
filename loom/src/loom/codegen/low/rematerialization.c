@@ -16,6 +16,7 @@
 #include "loom/codegen/low/rematerialization_facts.h"
 #include "loom/codegen/low/representation_binding.h"
 #include "loom/codegen/low/schedule/types.h"
+#include "loom/codegen/low/storage_identity.h"
 #include "loom/codegen/low/storage_relation.h"
 #include "loom/codegen/low/target_binding.h"
 #include "loom/error/error_catalog.h"
@@ -143,6 +144,10 @@ typedef struct loom_low_rematerialization_facts_t {
   const loom_value_id_t* value_ids;
   // Number of entries in the borrowed local value domain.
   iree_host_size_t value_count;
+  // Borrowed canonical required storage owners, or NULL for independent values.
+  const loom_value_ordinal_t* storage_origins;
+  // Required content classifications, borrowed from placement when available.
+  const loom_low_storage_content_flags_t* content_flags;
   // Borrowed structural register requirements in the original value domain.
   const loom_low_register_requirement_t* register_requirements;
   // Allocation's retained definition order, or NULL when repairing a schedule
@@ -170,6 +175,33 @@ static void loom_low_rematerialization_facts_release(
 static loom_value_ordinal_t loom_low_rematerialization_ordinal(
     const loom_low_rematerialization_facts_t* facts, loom_value_id_t value_id) {
   return loom_module_value_ordinal_scratch_lookup(facts->module, value_id);
+}
+
+// Clones only add reads of external inputs. The original proof for shared
+// contents survives those reads. Owner replacement still checks live uses.
+static bool loom_low_rematerialization_capture_is_stable(
+    const loom_low_rematerialization_facts_t* facts,
+    loom_value_ordinal_t ordinal, bool replacing_owner) {
+  const loom_value_id_t value_id = facts->value_ids[ordinal];
+  const loom_low_storage_content_flags_t flags =
+      facts->content_flags ? facts->content_flags[ordinal] : 0;
+  if (iree_any_bit_set(flags, LOOM_LOW_STORAGE_REBOUND)) {
+    return false;
+  }
+  if (!iree_any_bit_set(flags, LOOM_LOW_STORAGE_CONTENT_SHARED)) {
+    return loom_low_capture_source_is_stable(facts->module, value_id);
+  }
+  if (replacing_owner ||
+      iree_any_bit_set(flags, LOOM_LOW_STORAGE_CONTENT_CONSUMED)) {
+    return false;
+  }
+  // A proof about register bits cannot extend a managed lifetime.
+  const loom_type_t type = loom_module_value_type(facts->module, value_id);
+  const loom_low_reg_class_t* register_class =
+      &facts->target->descriptor_set
+           ->reg_classes[loom_low_register_type_class_id(type)];
+  return !iree_any_bit_set(register_class->flags,
+                           LOOM_LOW_REG_CLASS_FLAG_REFERENCE);
 }
 
 static iree_status_t loom_low_rematerialization_facts_initialize(
@@ -201,6 +233,12 @@ static iree_status_t loom_low_rematerialization_facts_initialize(
     };
     status = loom_low_rematerialization_facts_build(
         &scope, facts->reconstruct_constants, arena, &facts->value_flags);
+  }
+  if (iree_status_is_ok(status) && facts->content_flags == NULL) {
+    status = loom_low_storage_contents_classify(
+        facts->cfg_graph, facts->value_ids,
+        (loom_value_ordinal_t)facts->value_count, facts->storage_origins, arena,
+        &facts->content_flags);
   }
   if (!iree_status_is_ok(status)) {
     loom_low_rematerialization_facts_release(facts);
@@ -488,10 +526,8 @@ static iree_status_t loom_low_rematerialization_plan_recipe(
                            LOOM_LOW_REMATERIALIZATION_VALUE_COLLECTED)) {
         continue;
       }
-      // Fresh structural identities can be recreated when their captures keep
-      // the same contents. Required aliases and ownership-sensitive uses need
-      // a lifetime proof beyond the captured value's direct consuming uses.
-      eligible = loom_low_capture_source_is_stable(module, input);
+      eligible = loom_low_rematerialization_capture_is_stable(
+          facts, ordinal, /*replacing_owner=*/false);
       has_required_external_input |=
           iree_any_bit_set(facts->value_flags[ordinal],
                            LOOM_LOW_REMATERIALIZATION_VALUE_UNSPILLABLE) ||
@@ -837,7 +873,8 @@ static iree_status_t loom_low_rematerialization_prepare_value(
     // Cloning an observed owner requires stable contents. Placement retention
     // keeps the original producer and consuming use intact, including a
     // partial value whose following write completes its register.
-    if (!loom_low_capture_source_is_stable(module, value_id)) {
+    if (!loom_low_rematerialization_capture_is_stable(
+            facts, ordinal, /*replacing_owner=*/true)) {
       return iree_ok_status();
     }
     // A reload executes at its user, so one recreatable packet can replace it
@@ -1039,6 +1076,7 @@ iree_status_t loom_low_schedule_rematerialize_failure(
       .module = module,
       .value_ids = schedule->value_ids,
       .value_count = schedule->value_count,
+      .storage_origins = schedule->storage_origins,
       .register_requirements = schedule->register_requirements,
       .cfg_graph = &schedule->cfg_graph,
       .region = schedule->blocks[0].block->parent_region,
@@ -1485,6 +1523,8 @@ iree_status_t loom_low_allocation_rematerialize_failure(
       .module = module,
       .value_ids = table->liveness.value_ids,
       .value_count = table->liveness.value_count,
+      .storage_origins = table->placement.tied_storage_origins_by_value_ordinal,
+      .content_flags = table->placement.storage.content_flags,
       .register_requirements = table->register_requirements,
       .liveness = &table->liveness,
       .cfg_graph = &table->cfg_graph,
@@ -1624,6 +1664,8 @@ static iree_status_t loom_low_allocation_rematerialize_spill_plans_impl(
       .module = module,
       .value_ids = liveness->value_ids,
       .value_count = liveness->value_count,
+      .storage_origins = table->placement.tied_storage_origins_by_value_ordinal,
+      .content_flags = table->placement.storage.content_flags,
       .register_requirements = table->register_requirements,
       .liveness = liveness,
       .cfg_graph = &table->cfg_graph,

@@ -867,13 +867,38 @@ static bool loom_cfg_simplify_ops_equal_after_map(
          loom_cfg_simplify_attributes_equal(source_op, target_op);
 }
 
+// An ordinary argument can be renamed freely. A required argument needs a
+// common physical owner in both tails. When all incoming edges require
+// identity, any one of their operands proves that relationship. Keep mixed
+// joins local since the first edge need not carry the required register.
+static loom_value_id_t loom_cfg_simplify_arg_storage_key(
+    const loom_cfg_graph_t* graph, const loom_block_t* block, uint16_t index) {
+  const uint32_t* counts = loom_block_arg_identity_counts(block);
+  if (!counts || !counts[index]) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  const loom_cfg_edge_index_span_t edges =
+      loom_cfg_graph_predecessor_edges(graph, block->region_index);
+  if (counts[index] != edges.count) {
+    return loom_block_arg_id(block, index);
+  }
+  const loom_cfg_edge_info_t* edge =
+      loom_cfg_graph_edge(graph, edges.values[0]);
+  return loom_direct_branch_args(edge->terminator).values[index];
+}
+
 static bool loom_cfg_simplify_block_args_equal_after_map(
-    const loom_cfg_simplify_state_t* state, const loom_block_t* source_block,
-    const loom_block_t* target_block, loom_cfg_simplify_value_map_t* map) {
+    const loom_cfg_simplify_state_t* state, const loom_cfg_graph_t* graph,
+    const loom_block_t* source_block, const loom_block_t* target_block,
+    loom_cfg_simplify_value_map_t* map) {
   if (source_block->arg_count != target_block->arg_count) {
     return false;
   }
   for (uint16_t i = 0; i < source_block->arg_count; ++i) {
+    if (loom_cfg_simplify_arg_storage_key(graph, source_block, i) !=
+        loom_cfg_simplify_arg_storage_key(graph, target_block, i)) {
+      return false;
+    }
     if (!loom_cfg_simplify_value_map_append(
             map, loom_block_arg_id(source_block, i),
             loom_block_arg_id(target_block, i))) {
@@ -902,7 +927,7 @@ static bool loom_cfg_simplify_blocks_alpha_equivalent(
   }
 
   loom_cfg_simplify_value_map_t map = {0};
-  if (!loom_cfg_simplify_block_args_equal_after_map(state, source_block,
+  if (!loom_cfg_simplify_block_args_equal_after_map(state, graph, source_block,
                                                     target_block, &map)) {
     return false;
   }
@@ -957,6 +982,12 @@ static bool loom_cfg_simplify_alpha_block_fingerprint(
 
   loom_cfg_simplify_local_values_t local_values = {0};
   for (uint16_t i = 0; i < block->arg_count; ++i) {
+    const loom_value_id_t storage =
+        loom_cfg_simplify_arg_storage_key(graph, block, i);
+    if (storage != LOOM_VALUE_ID_INVALID) {
+      fingerprint = loom_cfg_simplify_hash_u32(i, fingerprint);
+      fingerprint = loom_cfg_simplify_hash_u32(storage, fingerprint);
+    }
     if (!loom_cfg_simplify_local_values_append(&local_values,
                                                loom_block_arg_id(block, i))) {
       return false;
@@ -1095,8 +1126,11 @@ static iree_status_t loom_cfg_simplify_redirect_block_predecessors(
     loom_op_t* terminator = (loom_op_t*)edge->terminator;
     // Argument replacement was proved before mutation. Keeping the operation
     // and its operands preserves every original edge's edit location.
-    loom_op_successors(terminator)[edge->successor_index] = new_dest;
-    status = loom_rewriter_add_to_worklist(state->rewriter, terminator);
+    status = loom_op_set_successor(state->module, terminator,
+                                   (uint8_t)edge->successor_index, new_dest);
+    if (iree_status_is_ok(status)) {
+      status = loom_rewriter_add_to_worklist(state->rewriter, terminator);
+    }
   }
   return status;
 }

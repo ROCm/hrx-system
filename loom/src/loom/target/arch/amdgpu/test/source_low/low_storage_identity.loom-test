@@ -443,6 +443,117 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @partial_write_consumes_alias_
 }
 
 // ====
+// The required edge forwards the copy. A write through the destination's
+// alias must leave the original size intact.
+// RUN: emit amdgpu-assembly @write_through_forwarded_copy
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @write_through_forwarded_copy(%size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  %saved = copy %size : reg<amdgpu.sgpr> -> reg<amdgpu.sgpr>
+  low.br.identity(0, 1) ^advance(%saved: reg<amdgpu.sgpr>)
+^advance(%current: reg<amdgpu.sgpr>):
+  %constrained = low.assume %current [range(%current, 0, 1024)] : reg<amdgpu.sgpr>
+  %next = s_addk_i32 %constrained, 2
+  %result = s_add_u32 %size, %next
+  return %result
+}
+
+// ----
+  s_mov_b32 s1, s0
+.Lbb1:
+  s_addk_i32 s1, 2
+  s_add_u32 s0, s0, s1
+  s_endpgm
+
+// ====
+// The write can also use the dominating name of the successor's register.
+// Capture the original bits even though the successor argument is only read.
+// RUN: emit amdgpu-assembly @write_through_predecessor
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @write_through_predecessor(%size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  low.br.identity(0, 1) ^advance(%size: reg<amdgpu.sgpr>)
+^advance(%current: reg<amdgpu.sgpr>):
+  %saved = slice %current[0] : reg<amdgpu.sgpr> -> reg<amdgpu.sgpr>
+  %next = s_addk_i32 %size, 2
+  %result = s_add_u32 %saved, %next
+  return %result
+}
+
+// ----
+.Lbb1:
+  s_mov_b32 s1, s0
+  s_addk_i32 s0, 2
+  s_add_u32 s0, s1, s0
+  s_endpgm
+
+// ====
+// The add produces an independent result. The snapshot and the original
+// can still share the register that crosses the edge.
+// RUN: emit amdgpu-assembly @coalesce_unchanged_edge
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @coalesce_unchanged_edge(%size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  %saved = copy %size : reg<amdgpu.sgpr> -> reg<amdgpu.sgpr>
+  low.br.identity(0, 1) ^advance(%size: reg<amdgpu.sgpr>)
+^advance(%current: reg<amdgpu.sgpr>):
+  %next = s_add_u32_rhs_inline %current, 2
+  %result = s_add_u32 %saved, %next
+  return %result
+}
+
+// ----
+.Lbb1:
+  s_add_u32 s1, s0, 2
+  s_add_u32 s0, s0, s1
+  s_endpgm
+
+// ====
+// The ordinary backedge overwrites the required entry register. The exit
+// transports both parts of the tuple from one snapshot of the entry size.
+// RUN: emit amdgpu-assembly @capture_tuple_before_backedge
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @capture_tuple_before_backedge(%ordinal: reg<amdgpu.sgpr>, %size: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+  %pair = concat(%size, %size) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  low.br.identity(0, 1) ^loop(%size: reg<amdgpu.sgpr>)
+^loop(%current: reg<amdgpu.sgpr>):
+  %more = s_cmp_lt_u32 %current, %ordinal
+  low.cond_br %more, ^advance, ^done : reg<amdgpu.scc>
+^advance:
+  %next = s_add_u32_rhs_inline %current, 2
+  low.br ^loop(%next: reg<amdgpu.sgpr>)
+^done:
+  low.br ^use(%pair: reg<amdgpu.sgpr x2>)
+^use(%bits: reg<amdgpu.sgpr x2>):
+  %saved = slice %bits[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %second = slice %bits[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %sum = s_add_u32 %saved, %second
+  %result = s_add_u32 %sum, %current
+  return %result
+}
+
+// ----
+  s_mov_b32 s2, s0
+.Lbb1:
+  s_cmp_lt_u32 s0, s1
+  s_delay_alu instid0(SALU_CYCLE_1)
+  s_cbranch_scc0 .Lbb3
+.Lbb2:
+  s_add_u32 s0, s0, 2
+  s_branch .Lbb1
+.Lbb3:
+  s_mov_b32 s3, s2
+.Lbb4:
+  s_add_u32 s1, s2, s3
+  s_add_u32 s0, s1, s0
+  s_endpgm
+
+// ====
 // Prefetches may overlap LDS publication, but their required loop slots cannot
 // overlap intermediate values that are still awaiting their LDS writes.
 // RUN: emit amdgpu-assembly @prefetch

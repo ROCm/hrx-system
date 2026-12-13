@@ -1301,7 +1301,8 @@ def generate_tables_c(
             vtable_flag_bits.append("LOOM_OP_VTABLE_KEYED_MODULE_RECORD")
         if successor_selector_operand_index is not None:
             vtable_flag_bits.append("LOOM_OP_VTABLE_HAS_SUCCESSOR_SELECTOR")
-        if c_interfaces.op_implements_direct_branch(op):
+        direct_branch = c_interfaces.direct_branch_initializer(op)
+        if direct_branch is not None:
             vtable_flag_bits.append("LOOM_OP_VTABLE_DIRECT_BRANCH")
         if c_interfaces.op_implements_value_duplication(op):
             vtable_flag_bits.append("LOOM_OP_VTABLE_VALUE_DUPLICATION")
@@ -1362,6 +1363,8 @@ def generate_tables_c(
             lines.append(f"    .operand_role_mask = {' | '.join(sorted(set(operand_role_mask_parts)))},")
         if successor_selector_operand_index is not None:
             lines.append(f"    .successor_selector_operand_index = {successor_selector_operand_index},")
+        if direct_branch is not None:
+            lines.append(f"    .branch_identity = {direct_branch},")
         if sym_kind != "LOOM_SYMBOL_NONE":
             lines.append(f"    .symbol_kind = {sym_kind},")
         append_nonnull("canonicalize", canon)

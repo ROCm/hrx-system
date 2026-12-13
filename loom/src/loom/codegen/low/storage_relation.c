@@ -130,14 +130,13 @@ static void loom_low_storage_relation_from_value_relation(
     case LOOM_VALUE_RELATION_CFG_ARGUMENT:
       cause = LOOM_LOW_STORAGE_RELATION_CAUSE_LOW_BRANCH;
       flags = LOOM_LOW_STORAGE_RELATION_FLAG_PREFERRED;
-      if (loom_low_br_identity_isa(op)) {
-        const uint16_t identity_start =
-            (uint16_t)loom_low_br_identity_start(op);
-        const uint16_t identity_count =
-            (uint16_t)loom_low_br_identity_count(op);
-        if (value_relation->source_operand_index >= identity_start &&
-            value_relation->source_operand_index <
-                identity_start + identity_count) {
+      if (loom_direct_branch_isa(op) && op->attribute_count) {
+        const loom_value_t* source =
+            loom_module_value(module, value_relation->source_value_id);
+        const loom_use_index_t use_index = loom_op_operand_use_indices(
+            op)[value_relation->source_operand_index];
+        if (iree_any_bit_set(loom_use_flags(loom_value_uses(source)[use_index]),
+                             LOOM_USE_FLAG_IDENTITY)) {
           flags = LOOM_LOW_STORAGE_RELATION_FLAG_HARD;
         }
       }

@@ -240,6 +240,46 @@ TEST_F(UseListTest, StorageFactIdentityClassifiesEveryOperandOccurrence) {
   ExpectUses(source, 0, 0);
 }
 
+TEST_F(UseListTest, IncomingIdentitiesSurviveForwardEdgesAndPayloadEdits) {
+  loom_region_t* region = nullptr;
+  IREE_ASSERT_OK(loom_module_allocate_region(module_, 3, &region));
+  loom_block_t* entry = loom_region_entry_block(region);
+  loom_block_t* loop = loom_region_block(region, 1);
+  loom_block_t* exit = loom_region_block(region, 2);
+  const loom_type_t type = loom_low_register_type(1, 0, 1);
+  loom_value_id_t seed = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(&builder_, entry, type, &seed));
+  loom_builder_set_block(&builder_, entry);
+  loom_op_t* incoming = nullptr;
+  IREE_ASSERT_OK(loom_low_br_identity_build(&builder_, 0, 1, loop, &seed, 1,
+                                            LOOM_LOCATION_UNKNOWN, &incoming));
+
+  // The bytecode reader defines the successor after the incoming branch.
+  loom_value_id_t current = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(
+      loom_builder_define_block_arg(&builder_, loop, type, &current));
+  EXPECT_TRUE(loom_block_arg_has_identity(loop, 0));
+  loom_builder_set_block(&builder_, loop);
+  loom_op_t* backedge = nullptr;
+  IREE_ASSERT_OK(loom_low_br_identity_build(&builder_, 0, 1, loop, &current, 1,
+                                            LOOM_LOCATION_UNKNOWN, &backedge));
+  IREE_ASSERT_OK(loom_op_set_operand(module_, backedge, 0, seed));
+  ExpectUses(seed, 2, 2);
+  ExpectUses(current, 0, 0);
+  loom_value_id_t result = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(&builder_, exit, type, &result));
+  IREE_ASSERT_OK(loom_op_set_successor(module_, backedge, 0, exit));
+  EXPECT_TRUE(loom_block_arg_has_identity(loop, 0));
+  EXPECT_TRUE(loom_block_arg_has_identity(exit, 0));
+  IREE_ASSERT_OK(loom_op_set_successor(module_, backedge, 0, loop));
+  EXPECT_FALSE(loom_block_arg_has_identity(exit, 0));
+  IREE_ASSERT_OK(loom_op_erase(module_, incoming));
+  EXPECT_TRUE(loom_block_arg_has_identity(loop, 0));
+  IREE_ASSERT_OK(loom_op_erase(module_, backedge));
+  EXPECT_FALSE(loom_block_arg_has_identity(loop, 0));
+  ExpectUses(seed, 0, 0);
+}
+
 TEST_F(UseListTest, DirectConsumptionHasNoResultDependency) {
   const loom_value_id_t source = Allocate();
   loom_op_t* consumer = nullptr;

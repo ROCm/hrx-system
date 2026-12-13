@@ -111,3 +111,55 @@ check.case @selected_buffer_per_workgroup_case {
   check.expect.equal actual(%output) expected(%expected) : tensor<3xi32>
   check.return
 }
+
+// The two launches give %limit a range. The add overwrites the condition
+// bit before the select, so the kernel must reread the constrained argument.
+kernel.def @select_after_add() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%limit: index, %output: buffer) {
+  %ordinal = kernel.workgroup.id<x> : index
+  %before = index.cmp ult, %ordinal, %limit : index
+  %next = index.add %ordinal, %limit : index
+  %result = scf.select %before, %ordinal, %next : index
+  %word = index.cast %result : index to i32
+  %base = index.constant 0 : offset
+  %values = buffer.view %output[%base] : buffer -> view<2xi32>
+  view.store %word, %values[%ordinal] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def @select_at_two_limits() launch(%first: buffer, %second: buffer) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  kernel.launch @select_after_add(%c1, %first) : (index, buffer)
+  kernel.launch @select_after_add(%c2, %second) : (index, buffer)
+  command.return
+}
+
+func.def @expected_at_two_limits(%first: buffer, %second: buffer) {
+  %base = index.constant 0 : offset
+  %first_values = buffer.view %first[%base] : buffer -> view<2xi32>
+  %second_values = buffer.view %second[%base] : buffer -> view<2xi32>
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %c2 = scalar.constant 2 : i32
+  view.store %c0, %first_values[0] : i32, view<2xi32>
+  view.store %c2, %first_values[1] : i32, view<2xi32>
+  view.store %c0, %second_values[0] : i32, view<2xi32>
+  view.store %c1, %second_values[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @select_at_two_limits_case {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %first = check.generate.fill value(-1) : tensor<2xi32>
+    %second = check.generate.fill value(-1) : tensor<2xi32>
+    check.compare<@select_at_two_limits, @expected_at_two_limits>(%first, %second) : (tensor<2xi32>, tensor<2xi32>) -> () {
+      check.expect.equal actual(%first) expected(%first) : tensor<2xi32>
+      check.expect.equal actual(%second) expected(%second) : tensor<2xi32>
+    }
+  }
+  check.return
+}

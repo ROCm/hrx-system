@@ -171,7 +171,7 @@ typedef uint8_t loom_field_ref_t;
 enum loom_use_flag_bits_e {
   // The operand transfers or terminates its linear ownership.
   LOOM_USE_FLAG_CONSUMES = 1u << 0,
-  // A result preserves this operand's identity rather than capturing a copy.
+  // A result or successor argument preserves this operand's identity.
   LOOM_USE_FLAG_IDENTITY = 1u << 1,
 };
 typedef uint8_t loom_use_flags_t;
@@ -1751,9 +1751,18 @@ struct loom_op_vtable_t {
   uint8_t operand_descriptor_count;
   // Bitmask of semantic operand roles present on this op kind.
   uint8_t operand_role_mask;
-  // Selector operand index for multi-successor terminators. Valid only when
-  // vtable_flags has LOOM_OP_VTABLE_HAS_SUCCESSOR_SELECTOR.
-  uint16_t successor_selector_operand_index;
+  // Direct branches and successor selectors are mutually exclusive.
+  union {
+    // Selector operand index when LOOM_OP_VTABLE_HAS_SUCCESSOR_SELECTOR.
+    uint16_t successor_selector_operand_index;
+    // Storage identity range when LOOM_OP_VTABLE_DIRECT_BRANCH.
+    struct {
+      // Attribute holding the first identity position, or LOOM_ATTR_INDEX_NONE.
+      uint8_t start_attr_index;
+      // Attribute holding the identity count, or LOOM_ATTR_INDEX_NONE.
+      uint8_t count_attr_index;
+    } branch_identity;
+  };
 
   loom_canonicalize_fn_t canonicalize;
   loom_op_infer_facts_fn_t infer_facts;
@@ -2104,7 +2113,7 @@ enum loom_block_flag_bits_e {
   // non-semantic source presentation preserved across exact cloning.
   LOOM_BLOCK_FLAG_LEADING_BLANK_LINE = 1u << 0,
 };
-typedef uint16_t loom_block_flags_t;
+typedef uint8_t loom_block_flags_t;
 
 #define LOOM_BLOCK_SOURCE_PRESENTATION_FLAG_MASK \
   ((loom_block_flags_t)LOOM_BLOCK_FLAG_LEADING_BLANK_LINE)
@@ -2128,9 +2137,11 @@ typedef struct loom_block_t {
   uint32_t result_operation_count;
   // Per-block instance flags.
   loom_block_flags_t flags;
+  // Whether the argument array also stores incoming identity counts.
+  bool has_identity_counts;
   // Position in parent_region->blocks, or LOOM_BLOCK_REGION_INDEX_INVALID.
   uint16_t region_index;
-  // Block argument value IDs.
+  // Argument IDs, optionally followed by arg_capacity positional counts.
   loom_value_id_t* arg_ids;
   // First live operation in block order.
   loom_op_t* first_op;
@@ -2149,6 +2160,21 @@ static inline loom_value_id_t loom_block_arg_id(const loom_block_t* block,
                                                 uint16_t arg_index) {
   IREE_ASSERT(arg_index < block->arg_count);
   return block->arg_ids[arg_index];
+}
+
+// Counts required incoming register identities by payload position. An edge
+// may name slots before their arguments exist. Signature edits move argument
+// IDs, while only edits to incoming branches move these positional counts.
+static inline uint32_t* loom_block_arg_identity_counts(
+    const loom_block_t* block) {
+  return block->has_identity_counts ? block->arg_ids + block->arg_capacity
+                                    : NULL;
+}
+
+static inline bool loom_block_arg_has_identity(const loom_block_t* block,
+                                               uint16_t arg_index) {
+  const uint32_t* counts = loom_block_arg_identity_counts(block);
+  return counts && counts[arg_index] != 0;
 }
 
 // Returns the |op_index|-th operation in |block| by walking the ordered list.
