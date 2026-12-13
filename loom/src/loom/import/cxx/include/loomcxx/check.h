@@ -260,9 +260,10 @@ template <class Actual, class Expected>
 [[loom::op("check.expect.close.unsigned")]] void expect_close_unsigned(
     Actual actual, Expected expected, unsigned long long maximum_distance);
 
-// Declares provider metadata using a string provider followed by name/value
-// pairs. Names and string values are literals; scalar values are compile-time
-// constants. The selected provider owns the meaning of the attributes.
+// Declares a requirement in the body of a case or scenario. An unmet
+// requirement skips the entire record, including all trials. The provider
+// and attribute names are string literals. Attribute values are string
+// literals or compile-time scalars interpreted by the provider.
 template <class... Attributes>
 [[loom::op("check.requires")]] void require(const char* provider,
                                             Attributes... attributes);
