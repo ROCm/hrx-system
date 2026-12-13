@@ -1,0 +1,275 @@
+// The first row contains both signs of signaling NaN, zero, infinity,
+// and the largest finite F32. The other rows bracket FP8 midpoints by
+// one F32 ULP. Narrowing through F16 loses which side of the tie they
+// came from. Negative inputs are ordered by increasing magnitude.
+func.def @midpoint_inputs(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<32xi32>
+  %special = vector.constanti [2139095041, -8388607, 0, -2147483648, 2139095040, -8388608, 2139095039, -8388609] : vector<8xi32>
+  %midpoints = vector.constantf [0.0009765625, 1.0625, -1.1875, 432.0, 7.62939453125e-06, 1.125, -1.375, 61440.0] : vector<8xf32>
+  %ties = vector.bitcast %midpoints : vector<8xf32> to vector<8xi32>
+  %ulp = vector.splati 1 : vector<8xi32>
+  %smaller = vector.subi %ties, %ulp : vector<8xi32>
+  %larger = vector.addi %ties, %ulp : vector<8xi32>
+  vector.store %special, %values[0] : vector<8xi32>, view<32xi32>
+  vector.store %smaller, %values[8] : vector<8xi32>, view<32xi32>
+  vector.store %ties, %values[16] : vector<8xi32>, view<32xi32>
+  vector.store %larger, %values[24] : vector<8xi32>, view<32xi32>
+  func.return
+}
+
+func.def @narrow_f32(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<32xf32>
+  %e4 = buffer.view %destination[%origin] : buffer -> view<2x32xf8E4M3>
+  %e5 = buffer.view %destination[%origin] : buffer -> view<2x32xf8E5M2>
+  %x = vector.load %values[0] : view<32xf32> -> vector<32xf32>
+  %a = vector.fptrunc %x : vector<32xf32> to vector<32xf8E4M3>
+  %b = vector.fptrunc %x : vector<32xf32> to vector<32xf8E5M2>
+  vector.store %a, %e4[0, 0] : vector<32xf8E4M3>, view<2x32xf8E4M3>
+  vector.store %b, %e5[1, 0] : vector<32xf8E5M2>, view<2x32xf8E5M2>
+  func.return
+}
+
+func.def @narrow_scalar(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<32xf32>
+  %e4 = buffer.view %destination[%origin] : buffer -> view<2x32xf8E4M3>
+  %e5 = buffer.view %destination[%origin] : buffer -> view<2x32xf8E5M2>
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %end step %step] {
+    %x = view.load %values[%lane] : view<32xf32> -> f32
+    %a = scalar.fptrunc %x : f32 to f8E4M3
+    %b = scalar.fptrunc %x : f32 to f8E5M2
+    view.store %a, %e4[0, %lane] : f8E4M3, view<2x32xf8E4M3>
+    view.store %b, %e5[1, %lane] : f8E5M2, view<2x32xf8E5M2>
+  }
+  func.return
+}
+
+// The first four midpoints exercise E4M3 and the last four E5M2.
+// Each set starts at half the smallest subnormal, crosses an even
+// and an odd tie, and ends at a rounding boundary near overflow.
+func.def @midpoint_bytes(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %output[%origin] : buffer -> view<2x32xi8>
+  %e4 = vector.constanti [127, -1, 0, -128, 126, -2, 126, -2, 0, 56, -71, 125, 0, 57, -69, 126, 0, 56, -70, 126, 0, 57, -69, 126, 1, 57, -70, 126, 0, 57, -69, 126] : vector<32xi8>
+  %e5 = vector.constanti [127, -1, 0, -128, 124, -4, 124, -4, 20, 60, -67, 95, 0, 60, -67, 123, 20, 60, -67, 95, 0, 60, -66, 124, 20, 60, -67, 95, 1, 61, -66, 124] : vector<32xi8>
+  vector.store %e4, %bytes[0, 0] : vector<32xi8>, view<2x32xi8>
+  vector.store %e5, %bytes[1, 0] : vector<32xi8>, view<2x32xi8>
+  func.return
+}
+
+check.scenario @round_midpoints {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<32xi32>
+    check.generate<@midpoint_inputs>(%input) : (tensor<32xi32>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x32xi8>
+    %e4_nan = check.tensor.view %output offset(0) : tensor<2x32xi8> -> tensor<2xf8E4M3>
+    %e4_values = check.tensor.view %output offset(2) : tensor<2x32xi8> -> tensor<30xi8>
+    %e5_nan = check.tensor.view %output offset(32) : tensor<2x32xi8> -> tensor<2xf8E5M2>
+    %e5_values = check.tensor.view %output offset(34) : tensor<2x32xi8> -> tensor<30xi8>
+    check.compare<@narrow_f32, @midpoint_bytes>(%input, %output) : (tensor<32xi32>, tensor<2x32xi8>) -> () {
+      check.expect.approximate actual(%e4_nan) expected(%e4_nan) atol(0.0) rtol(0.0) nan(same) : tensor<2xf8E4M3>, tensor<2xf8E4M3>
+      check.expect.bitwise actual(%e4_values) expected(%e4_values) : tensor<30xi8>
+      check.expect.approximate actual(%e5_nan) expected(%e5_nan) atol(0.0) rtol(0.0) nan(same) : tensor<2xf8E5M2>, tensor<2xf8E5M2>
+      check.expect.bitwise actual(%e5_values) expected(%e5_values) : tensor<30xi8>
+    }
+  }
+  check.return
+}
+
+check.scenario @round_single_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<32xi32>
+    check.generate<@midpoint_inputs>(%input) : (tensor<32xi32>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x32xi8>
+    %e4_nan = check.tensor.view %output offset(0) : tensor<2x32xi8> -> tensor<2xf8E4M3>
+    %e4_values = check.tensor.view %output offset(2) : tensor<2x32xi8> -> tensor<30xi8>
+    %e5_nan = check.tensor.view %output offset(32) : tensor<2x32xi8> -> tensor<2xf8E5M2>
+    %e5_values = check.tensor.view %output offset(34) : tensor<2x32xi8> -> tensor<30xi8>
+    check.compare<@narrow_scalar, @midpoint_bytes>(%input, %output) : (tensor<32xi32>, tensor<2x32xi8>) -> () {
+      check.expect.approximate actual(%e4_nan) expected(%e4_nan) atol(0.0) rtol(0.0) nan(same) : tensor<2xf8E4M3>, tensor<2xf8E4M3>
+      check.expect.bitwise actual(%e4_values) expected(%e4_values) : tensor<30xi8>
+      check.expect.approximate actual(%e5_nan) expected(%e5_nan) atol(0.0) rtol(0.0) nan(same) : tensor<2xf8E5M2>, tensor<2xf8E5M2>
+      check.expect.bitwise actual(%e5_values) expected(%e5_values) : tensor<30xi8>
+    }
+  }
+  check.return
+}
+
+// Read each halfword as F16 and BF16. A 36-lane row crosses a packet
+// boundary. The two formats put different rounding bits in the same word.
+func.def @narrow_rows(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %half_rows = buffer.view %source[%origin] : buffer -> view<144xf16>
+  %bfloat_rows = buffer.view %source[%origin] : buffer -> view<144xbf16>
+  %e4 = buffer.view %destination[%origin] : buffer -> view<4x144xf8E4M3>
+  %e5 = buffer.view %destination[%origin] : buffer -> view<4x144xf8E5M2>
+  %begin = index.constant 0 : index
+  %end = index.constant 144 : index
+  %width = index.constant 36 : index
+  scf.for %row = [%begin to %end step %width] {
+    %half = vector.load %half_rows[%row] : view<144xf16> -> vector<36xf16>
+    %bfloat = vector.load %bfloat_rows[%row] : view<144xbf16> -> vector<36xbf16>
+    %half_e4 = vector.fptrunc %half : vector<36xf16> to vector<36xf8E4M3>
+    vector.store %half_e4, %e4[0, %row] : vector<36xf8E4M3>, view<4x144xf8E4M3>
+    %half_e5 = vector.fptrunc %half : vector<36xf16> to vector<36xf8E5M2>
+    vector.store %half_e5, %e5[1, %row] : vector<36xf8E5M2>, view<4x144xf8E5M2>
+    %bfloat_e4 = vector.fptrunc %bfloat : vector<36xbf16> to vector<36xf8E4M3>
+    vector.store %bfloat_e4, %e4[2, %row] : vector<36xf8E4M3>, view<4x144xf8E4M3>
+    %bfloat_e5 = vector.fptrunc %bfloat : vector<36xbf16> to vector<36xf8E5M2>
+    vector.store %bfloat_e5, %e5[3, %row] : vector<36xf8E5M2>, view<4x144xf8E5M2>
+  }
+  func.return
+}
+
+// Encodings from negative zero through large finite negative values.
+// The odd stride varies the low rounding bits at each exponent.
+check.scenario @round_halfword_rows {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32768) step(221) period(144) : tensor<144xi16>
+    %output = check.generate.fill value(42) : tensor<4x144xi8>
+    check.compare<@narrow_rows>(%input, %output) : (tensor<144xi16>, tensor<4x144xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x144xi8>
+    }
+  }
+  check.return
+}
+
+// Every narrow payload is supplied through memory after compilation. This
+// keeps widening dynamic while exercising the exact F32 destination used by
+// ordinary ML kernels.
+func.def @widen_float8_to_f32(%byte_bits: buffer, %e4_output: buffer, %e5_output: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %byte_end = index.constant 256 : index
+  %step = index.constant 8 : index
+  %aligned_input = buffer.assume.alignment %byte_bits {minimum_alignment = 8} : buffer
+  %source, %e4_destination, %e5_destination = buffer.assume.noalias %aligned_input, %e4_output, %e5_output : buffer, buffer, buffer
+  %e4_input = buffer.view %source[%base] : buffer -> view<256xf8E4M3>
+  %e5_input = buffer.view %source[%base] : buffer -> view<256xf8E5M2>
+  %e4_results = buffer.view %e4_destination[%base] : buffer -> view<256xf32>
+  %e5_results = buffer.view %e5_destination[%base] : buffer -> view<256xf32>
+  scf.for %i = [%begin to %byte_end step %step] {
+    %e4 = vector.load %e4_input[%i] : view<256xf8E4M3> -> vector<8xf8E4M3>
+    %e5 = vector.load %e5_input[%i] : view<256xf8E5M2> -> vector<8xf8E5M2>
+    %wide_e4 = vector.extf %e4 : vector<8xf8E4M3> to vector<8xf32>
+    %wide_e5 = vector.extf %e5 : vector<8xf8E5M2> to vector<8xf32>
+    vector.store %wide_e4, %e4_results[%i] : vector<8xf32>, view<256xf32>
+    vector.store %wide_e5, %e5_results[%i] : vector<8xf32>, view<256xf32>
+  }
+  func.return
+}
+
+// Scalar loads and extensions keep the oracle independent of the packed vector
+// paths under test.
+func.def @widen_float8_to_f32_oracle(%byte_bits: buffer, %e4_output: buffer, %e5_output: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %byte_end = index.constant 256 : index
+  %step = index.constant 1 : index
+  %e4_input = buffer.view %byte_bits[%base] : buffer -> view<256xf8E4M3>
+  %e5_input = buffer.view %byte_bits[%base] : buffer -> view<256xf8E5M2>
+  %e4_results = buffer.view %e4_output[%base] : buffer -> view<256xf32>
+  %e5_results = buffer.view %e5_output[%base] : buffer -> view<256xf32>
+  scf.for %i = [%begin to %byte_end step %step] {
+    %e4 = view.load %e4_input[%i] : view<256xf8E4M3> -> f8E4M3
+    %e5 = view.load %e5_input[%i] : view<256xf8E5M2> -> f8E5M2
+    %wide_e4 = scalar.extf %e4 : f8E4M3 to f32
+    %wide_e5 = scalar.extf %e5 : f8E5M2 to f32
+    view.store %wide_e4, %e4_results[%i] : f32, view<256xf32>
+    view.store %wide_e5, %e5_results[%i] : f32, view<256xf32>
+  }
+  func.return
+}
+
+check.scenario @float8_to_f32_all_bits {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %byte_bits = check.generate.iota offset(-128) step(1) : tensor<256xi8>
+    %expected_byte_bits = check.generate.iota offset(-128) step(1) : tensor<256xi8>
+
+    %e4_storage = check.generate.fill value(-123.5) : tensor<258xf32>
+    %e5_storage = check.generate.fill value(-123.5) : tensor<258xf32>
+    %e4_output = check.tensor.view %e4_storage offset(4) : tensor<258xf32> -> tensor<256xf32>
+    %e5_output = check.tensor.view %e5_storage offset(4) : tensor<258xf32> -> tensor<256xf32>
+
+    %e4_negative_zero = check.tensor.view %e4_output offset(0) : tensor<256xf32> -> tensor<1xf32>
+    %e4_positive_zero = check.tensor.view %e4_output offset(512) : tensor<256xf32> -> tensor<1xf32>
+    %e5_negative_zero = check.tensor.view %e5_output offset(0) : tensor<256xf32> -> tensor<1xf32>
+    %e5_positive_zero = check.tensor.view %e5_output offset(512) : tensor<256xf32> -> tensor<1xf32>
+
+    %guard = check.generate.fill value(-123.5) : tensor<1xf32>
+    %e4_prefix = check.tensor.view %e4_storage offset(0) : tensor<258xf32> -> tensor<1xf32>
+    %e4_suffix = check.tensor.view %e4_storage offset(1028) : tensor<258xf32> -> tensor<1xf32>
+    %e5_prefix = check.tensor.view %e5_storage offset(0) : tensor<258xf32> -> tensor<1xf32>
+    %e5_suffix = check.tensor.view %e5_storage offset(1028) : tensor<258xf32> -> tensor<1xf32>
+
+    check.compare<@widen_float8_to_f32, @widen_float8_to_f32_oracle>(%byte_bits, %e4_output, %e5_output) : (tensor<256xi8>, tensor<256xf32>, tensor<256xf32>) -> () {
+      check.expect.approximate actual(%e4_output) expected(%e4_output) atol(0.0) rtol(0.0) nan(same) : tensor<256xf32>, tensor<256xf32>
+      check.expect.approximate actual(%e5_output) expected(%e5_output) atol(0.0) rtol(0.0) nan(same) : tensor<256xf32>, tensor<256xf32>
+      check.expect.bitwise actual(%e4_negative_zero) expected(%e4_negative_zero) : tensor<1xf32>
+      check.expect.bitwise actual(%e4_positive_zero) expected(%e4_positive_zero) : tensor<1xf32>
+      check.expect.bitwise actual(%e5_negative_zero) expected(%e5_negative_zero) : tensor<1xf32>
+      check.expect.bitwise actual(%e5_positive_zero) expected(%e5_positive_zero) : tensor<1xf32>
+      check.expect.bitwise actual(%byte_bits) expected(%expected_byte_bits) : tensor<256xi8>
+      check.expect.bitwise actual(%e4_prefix) expected(%guard) : tensor<1xf32>
+      check.expect.bitwise actual(%e4_suffix) expected(%guard) : tensor<1xf32>
+      check.expect.bitwise actual(%e5_prefix) expected(%guard) : tensor<1xf32>
+      check.expect.bitwise actual(%e5_suffix) expected(%guard) : tensor<1xf32>
+    }
+  }
+  check.return
+}
+
+// Every finite FP8 value is exactly representable in F16 and BF16.
+// Compare all four expanded rows directly to the original FP8 bytes.
+func.def @widen_float8_to_halfwords(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %e4 = buffer.view %source[%origin] : buffer -> view<256xf8E4M3>
+  %e5 = buffer.view %source[%origin] : buffer -> view<256xf8E5M2>
+  %half = buffer.view %destination[%origin] : buffer -> view<4x256xf16>
+  %bfloat = buffer.view %destination[%origin] : buffer -> view<4x256xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %width = index.constant 8 : index
+  scf.for %i = [%begin to %end step %width] {
+    %a = vector.load %e4[%i] : view<256xf8E4M3> -> vector<8xf8E4M3>
+    %b = vector.load %e5[%i] : view<256xf8E5M2> -> vector<8xf8E5M2>
+    %e4_half = vector.extf %a : vector<8xf8E4M3> to vector<8xf16>
+    %e5_half = vector.extf %b : vector<8xf8E5M2> to vector<8xf16>
+    %e4_bfloat = vector.extf %a : vector<8xf8E4M3> to vector<8xbf16>
+    %e5_bfloat = vector.extf %b : vector<8xf8E5M2> to vector<8xbf16>
+    vector.store %e4_half, %half[0, %i] : vector<8xf16>, view<4x256xf16>
+    vector.store %e5_half, %half[1, %i] : vector<8xf16>, view<4x256xf16>
+    vector.store %e4_bfloat, %bfloat[2, %i] : vector<8xbf16>, view<4x256xbf16>
+    vector.store %e5_bfloat, %bfloat[3, %i] : vector<8xbf16>, view<4x256xbf16>
+  }
+  func.return
+}
+
+check.scenario @float8_to_halfwords_all_bits {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
+    %e4 = check.tensor.view %input offset(0) : tensor<256xi8> -> tensor<256xf8E4M3>
+    %e5 = check.tensor.view %input offset(0) : tensor<256xi8> -> tensor<256xf8E5M2>
+    %output = check.generate.fill value(42) : tensor<4x256xi16>
+    %e4_half = check.tensor.view %output offset(0) : tensor<4x256xi16> -> tensor<256xf16>
+    %e5_half = check.tensor.view %output offset(512) : tensor<4x256xi16> -> tensor<256xf16>
+    %e4_bfloat = check.tensor.view %output offset(1024) : tensor<4x256xi16> -> tensor<256xbf16>
+    %e5_bfloat = check.tensor.view %output offset(1536) : tensor<4x256xi16> -> tensor<256xbf16>
+    check.compare<@widen_float8_to_halfwords>(%input, %output) : (tensor<256xi8>, tensor<4x256xi16>) -> () {
+      check.expect.approximate actual(%e4_half) expected(%e4) atol(0.0) rtol(0.0) nan(same) : tensor<256xf16>, tensor<256xf8E4M3>
+      check.expect.approximate actual(%e5_half) expected(%e5) atol(0.0) rtol(0.0) nan(same) : tensor<256xf16>, tensor<256xf8E5M2>
+      check.expect.approximate actual(%e4_bfloat) expected(%e4) atol(0.0) rtol(0.0) nan(same) : tensor<256xbf16>, tensor<256xf8E4M3>
+      check.expect.approximate actual(%e5_bfloat) expected(%e5) atol(0.0) rtol(0.0) nan(same) : tensor<256xbf16>, tensor<256xf8E5M2>
+    }
+  }
+  check.return
+}

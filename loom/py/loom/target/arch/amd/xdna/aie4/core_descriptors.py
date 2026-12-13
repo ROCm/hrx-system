@@ -161,6 +161,8 @@ class Operation:
     access_bits: int = 0
     # Synchronization event shared by the encodings of one lock operation.
     lock: str = ""
+    # Moves a scalar between register banks or replicates it across lanes.
+    scalar_transfer: bool = False
 
 
 def _locks() -> Iterator[Operation]:
@@ -201,6 +203,7 @@ _VECTOR_TRANSFERS = (
 )
 
 
+AIE4_X_BYTES = _BANKS["x"][0] // 8
 AIE4_VECTOR_TRANSFER_BYTES = tuple(bits // 8 for bits, _, _ in _VECTOR_TRANSFERS)
 
 
@@ -394,6 +397,7 @@ _OPERATIONS = (
         "MOV_alu_mv_mv_mv_scl",
         (Register("dst", "r"),),
         (Register("src", "p"),),
+        scalar_transfer=True,
     ),
     *(
         Operation(
@@ -539,6 +543,7 @@ _OPERATIONS = (
             f"VBCST_{width}_vec_broadcast_{bank}",
             (Register("dst", bank),),
             (Register("src", "r"),),
+            scalar_transfer=True,
         )
         for width in (8, 16, 32)
         for bank in ("x", "y")
@@ -609,17 +614,20 @@ _OPERATIONS = (
         (Register("dst", "y"),),
         (Register("src0", "y"), Register("src1", "rs8"), Register("c", "rv8")),
     ),
-    Operation(
-        "vsrs.2x",
-        "VSRS_2x_mv_x_srs_y_srsSign1",
-        (Register("dst", "x"),),
-        (
-            Register("src", "y"),
-            Register("base", "s"),
-            Register("crRnd", "rnd"),
-            Register("crSRSMode", "srs"),
-            Register("crSat", "sat"),
-        ),
+    *(
+        Operation(
+            f"vsrs.{factor}x",
+            f"VSRS_{factor}x_mv_{dst}_srs_y_srsSign1",
+            (Register("dst", "x"),),
+            (
+                Register("src", "y"),
+                Register("base", "s"),
+                Register("crRnd", "rnd"),
+                Register("crSRSMode", "srs"),
+                Register("crSat", "sat"),
+            ),
+        )
+        for factor, dst in ((2, "x"), (4, "w"))
     ),
     *(
         operation
@@ -645,12 +653,36 @@ _OPERATIONS = (
     ),
     *(
         Operation(
+            f"vfptrunc.fp8.{element}",
+            form,
+            (Register("dst", "x"),),
+            (
+                Register("src", "y"),
+                *((Register("i", "s"),) if element != "f16" else ()),
+                Register("crRnd", "rnd"),
+                Register("crFPConvSat", "fpconv"),
+            ),
+        )
+        for element, form in (
+            ("bf16", "VCONV_fp8_bf16"),
+            ("f16", "VCONV_fp8_fp16"),
+            ("f32", "VCONV_fp8_fp32_mv_w_srs_fp8_y"),
+        )
+    ),
+    *(
+        Operation(
             f"{name}.f",
             f"{name.upper()}_f_{name}_f16_X_X_Y",
             (Register("dst", "y"),),
             (*seed, Register("srcx", "x"), Register("srcy", "x"), Register("c", "rv8")),
         )
         for name, seed in (("vmul", ()), ("vmac", (Register("srca", "y"),)))
+    ),
+    Operation(
+        "vmul.f16.r",
+        "VMUL_f_vmul_f16_X_R_Y",
+        (Register("dst", "y"),),
+        (Register("srcx", "x"), Register("srcy", "rs8"), Register("c", "rv8")),
     ),
     Operation(
         "broadcast.za",
@@ -949,6 +981,19 @@ def _descriptors():
             )
         )
         operand_names = [o.field_name for o in operands]
+        constraints = tuple(
+            d.Constraint(
+                d.ConstraintKind.TIED,
+                operand_names.index(tie.definition),
+                operand_names.index(tie.use),
+            )
+            for tie in _FORMS[op.form].ties
+        )
+        op_kind = (
+            d.DescriptorOpKind.CONST
+            if op.results and not op.sources and not effects
+            else d.DescriptorOpKind.OP
+        )
         branch = _ENCODINGS[op.form].delay_slot_count != 0
         if branch:
             instruction_classes = (d.InstructionClass.BRANCH,)
@@ -965,24 +1010,24 @@ def _descriptors():
             # Acquire gates subsequent execution. Release orders memory and
             # other locks while allowing independent arithmetic to advance.
             flags = (d.DescriptorFlag.BARRIER,)
+        elif op_kind is d.DescriptorOpKind.CONST:
+            flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
+            constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0),)
+        elif op.scalar_transfer:
+            # A transfer can retain its scalar source or reconstruct a
+            # constant source along with the destination.
+            flags = (d.DescriptorFlag.DEAD_REMOVABLE,)
+            instruction_classes = (d.InstructionClass.REGISTER_MOVE,)
+            constraints += (d.Constraint(d.ConstraintKind.REMATERIALIZABLE, 0, 1),)
         descriptors.append(
             d.Descriptor(
                 key=f"{_KEY}.{op.name}",
                 mnemonic=op.name,
                 semantic_tag=None,
-                op_kind=d.DescriptorOpKind.CONST
-                if op.results and not op.sources
-                else d.DescriptorOpKind.OP,
+                op_kind=op_kind,
                 instruction_classes=instruction_classes,
                 operands=tuple(operands),
-                constraints=tuple(
-                    d.Constraint(
-                        d.ConstraintKind.TIED,
-                        operand_names.index(tie.definition),
-                        operand_names.index(tie.use),
-                    )
-                    for tie in _FORMS[op.form].ties
-                ),
+                constraints=constraints,
                 schedule_class=timing.name.lower(),
                 effects=effects,
                 flags=flags,

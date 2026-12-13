@@ -1336,13 +1336,20 @@ static iree_status_t loom_low_lower_rule_guard_matches(
               loom_value_fact_table_lookup(match_context->fact_table, value));
       return iree_ok_status();
     }
-    case LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN: {
+    case LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN:
+    case LOOM_LOW_LOWER_GUARD_VALUE_NOT_INF: {
+      if (!match_context->fact_table) {
+        *out_matches = false;
+        return iree_ok_status();
+      }
       const loom_value_id_t value_id = loom_low_lower_rule_source_value(
           match_context->module, rule_set, source_op,
           guard->selector.value.value_ref_index);
-      *out_matches = match_context->fact_table &&
-                     loom_value_facts_is_not_nan(loom_value_fact_table_lookup(
-                         match_context->fact_table, value_id));
+      const loom_value_facts_t facts =
+          loom_value_fact_table_lookup(match_context->fact_table, value_id);
+      *out_matches = guard->kind == LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN
+                         ? loom_value_facts_is_not_nan(facts)
+                         : loom_value_facts_is_not_inf(facts);
       return iree_ok_status();
     }
     case LOOM_LOW_LOWER_GUARD_VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL: {

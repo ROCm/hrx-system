@@ -3620,12 +3620,12 @@ iree_status_t loom_vector_frexpf_facts(loom_fact_context_t* context,
                                        loom_value_facts_t* result_facts) {
   const loom_scalar_type_t scalar_type =
       loom_vector_result_element_type(module, op);
-  loom_value_facts_t input = {0};
-  if (loom_vector_facts_query_uniform_element(context, operand_facts[0],
-                                              &input)) {
+  loom_value_fact_uniform_element_t uniform = {0};
+  if (loom_value_facts_query_uniform_element(context, operand_facts[0],
+                                             &uniform)) {
     loom_value_facts_t fraction = {0};
     loom_value_facts_t exponent = {0};
-    loom_value_facts_eval_float_frexp(scalar_type, &input, &fraction,
+    loom_value_facts_eval_float_frexp(scalar_type, &uniform.element, &fraction,
                                       &exponent);
     IREE_RETURN_IF_ERROR(loom_value_facts_make_uniform_element(
         context, fraction, &result_facts[0]));
@@ -3636,12 +3636,21 @@ iree_status_t loom_vector_frexpf_facts(loom_fact_context_t* context,
   loom_value_fact_small_static_lanes_t input_lanes = {0};
   if (!loom_vector_facts_query_small_lanes(context, operand_facts[0],
                                            &input_lanes)) {
-    result_facts[0] = loom_value_facts_unknown();
-    result_facts[1] = loom_value_facts_unknown();
-    // Only the floating fraction retains the source's native fragment layout.
-    bool fragment_handled = false;
-    return loom_vector_try_preserve_lanewise_fragment_facts(
-        context, 0, operand_facts, 1, result_facts, &fragment_handled);
+    // Class and precision apply to arbitrary lanes. Keep them directly on
+    // the results without interning two uniform-element extensions.
+    const loom_value_facts_t input =
+        loom_vector_numeric_element_facts(operand_facts[0]);
+    loom_value_facts_eval_float_frexp(scalar_type, &input, &result_facts[0],
+                                      &result_facts[1]);
+    if (operand_facts[0].extension_id != LOOM_VALUE_FACT_EXTENSION_ID_NONE) {
+      // Only the floating fraction retains the native fragment layout.
+      loom_value_facts_t layout = loom_value_facts_unknown();
+      bool fragment_handled = false;
+      IREE_RETURN_IF_ERROR(loom_vector_try_preserve_lanewise_fragment_facts(
+          context, 0, operand_facts, 1, &layout, &fragment_handled));
+      result_facts[0].extension_id = layout.extension_id;
+    }
+    return iree_ok_status();
   }
   loom_value_facts_t fractions[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT] = {{0}};
   loom_value_facts_t exponents[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT] = {{0}};

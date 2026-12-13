@@ -16,6 +16,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "conversion/conversion.loom",
         "conversion/f32_narrowing.loom",
         "conversion/float_narrowing_matrix.loom",
+        "conversion/float8_casts.loom",
         "conversion/float8_dequantization.loom",
         "conversion/float8_facts.loom",
         "conversion/float8_schema_conversion.loom",

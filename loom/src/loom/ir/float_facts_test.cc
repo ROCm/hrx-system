@@ -190,9 +190,58 @@ TEST(FloatFacts, BinaryExponentFamily) {
     loom_value_facts_eval_float_frexp(format.type, &input, &fraction,
                                       &exponent);
     EXPECT_FALSE(loom_value_facts_is_exact(fraction));
+    EXPECT_TRUE(loom_value_facts_is_not_subnormal(fraction));
+    EXPECT_FALSE(loom_value_facts_is_not_nan(fraction));
+    EXPECT_EQ(loom_value_facts_is_not_inf(fraction),
+              format.type == LOOM_SCALAR_TYPE_F8E4M3);
+    EXPECT_TRUE(loom_scalar_type_set_contains(
+        loom_value_facts_exact_float_types(fraction), format.type));
     EXPECT_FALSE(loom_value_facts_is_exact(exponent));
   }
   iree_fpu_state_pop(saved);
+}
+
+TEST(FloatFacts, FractionRetainsPrecisionAndSpecialValueClasses) {
+  for (const auto narrow : {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2,
+                            LOOM_SCALAR_TYPE_F16, LOOM_SCALAR_TYPE_BF16}) {
+    SCOPED_TRACE(loom_scalar_type_name(narrow));
+    auto input = loom_value_facts_unknown();
+    loom_value_facts_t wide, fraction, exponent;
+    loom_value_facts_eval_float_conversion(narrow, LOOM_SCALAR_TYPE_F32, {},
+                                           &input, &wide);
+    loom_value_facts_eval_float_frexp(LOOM_SCALAR_TYPE_F32, &wide, &fraction,
+                                      &exponent);
+    ExpectExactFloatTypes(fraction, loom_value_facts_exact_float_types(wide));
+    EXPECT_TRUE(loom_value_facts_is_not_subnormal(fraction));
+    EXPECT_FALSE(loom_value_facts_is_not_nan(fraction));
+    EXPECT_EQ(loom_value_facts_is_not_inf(fraction),
+              narrow == LOOM_SCALAR_TYPE_F8E4M3);
+    EXPECT_FALSE(loom_value_facts_is_exact(exponent));
+  }
+
+  const auto range =
+      loom_value_facts_make_float_range(LOOM_SCALAR_TYPE_F32, -1024.0, 0.0);
+  loom_value_facts_t input, fraction, exponent;
+  loom_value_facts_eval_float_abs(LOOM_SCALAR_TYPE_F32, &range, &input);
+  loom_value_facts_eval_float_frexp(LOOM_SCALAR_TYPE_F32, &input, &fraction,
+                                    &exponent);
+  EXPECT_TRUE(loom_value_facts_is_finite(fraction));
+  EXPECT_TRUE(loom_value_facts_float_sign_clear(fraction));
+  EXPECT_FALSE(loom_value_facts_has_float_endpoints(fraction));
+  EXPECT_TRUE(loom_value_facts_is_not_subnormal(fraction));
+
+  const double infinity = std::numeric_limits<double>::infinity();
+  const auto positive =
+      loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, infinity);
+  const auto negative =
+      loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, -infinity);
+  loom_value_facts_meet(&positive, &negative, &input);
+  loom_value_facts_eval_float_frexp(LOOM_SCALAR_TYPE_F32, &input, &fraction,
+                                    &exponent);
+  EXPECT_TRUE(loom_value_facts_is_inf(fraction));
+  EXPECT_FALSE(loom_value_facts_is_exact(fraction));
+  EXPECT_TRUE(loom_value_facts_is_exact(exponent));
+  EXPECT_EQ(0, exponent.range_lo);
 }
 
 TEST(FloatFacts, RemainderPreservesEachFormatsBinaryGrid) {

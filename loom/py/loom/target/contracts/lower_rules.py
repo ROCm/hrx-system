@@ -1233,6 +1233,7 @@ class _LowerRuleSetCompiler:
             GuardKind.VALUE_EXACT_FLOAT_TYPE,
             GuardKind.VALUE_EXACT_POWER_OF_TWO_FLOAT,
             GuardKind.VALUE_NOT_NAN,
+            GuardKind.VALUE_NOT_INF,
             GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
             GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL,
             GuardKind.VALUE_I64_RANGE,
@@ -1671,6 +1672,7 @@ class _LowerRuleSetCompiler:
         if guard.kind in (
             GuardKind.VALUE_EXACT_FLOAT,
             GuardKind.VALUE_NOT_NAN,
+            GuardKind.VALUE_NOT_INF,
             GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
         ):
             self._guards.append(

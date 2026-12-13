@@ -6,6 +6,7 @@
 
 """AIE4 core operations and exact-width indexed SRAM transfers."""
 
+from collections.abc import Iterator
 from dataclasses import replace
 from enum import Enum, auto
 
@@ -24,9 +25,11 @@ from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.floating_dot import dot_terms
 from loom.target.arch.amd.xdna.aie.memory import (
     access_guards,
+    indexed_access,
     indexed_memory,
     indexed_transfer,
     matrix_fragment_guards,
+    static_displacement,
     static_index,
     transfer_bytes,
 )
@@ -36,6 +39,7 @@ from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_ADDRESS_INDEX_BITS,
     AIE4_CORE_DESCRIPTOR_SET,
     AIE4_VECTOR_TRANSFER_BYTES,
+    AIE4_X_BYTES,
     vector_transfer_view,
 )
 from loom.target.arch.amd.xdna.aie4.core_lanes import (
@@ -57,6 +61,7 @@ from loom.target.contracts import (
     Scalar,
     SourceMemoryAddressLayout,
     SourceMemoryByteOffsetMaterializer,
+    SourceMemoryDynamicIndexSource,
     SourceMemoryOperation,
     UnsupportedRule,
     ValueAliasRule,
@@ -220,7 +225,59 @@ def _dynamic_index(memory, byte_offset, result):
     return (*setup, move), result
 
 
-def _transfer(
+def _address_pointer(memory, displacement):
+    """Adds a projected byte offset to the tile pointer in the scalar ALU."""
+    root = ValueRef.temporary("root")
+    pointer = ValueRef.temporary("pointer")
+    setup = (
+        replace(
+            register_op(_descriptor("mov.r.p"), root, ValueRef.source_memory_root()),
+            source_memory=memory,
+        ),
+        replace(
+            register_op(_descriptor("add.p"), pointer, root, displacement),
+            source_memory=memory,
+            source_memory_byte_offset_materializer=_OFFSET_ARITHMETIC,
+        ),
+    )
+    return setup, pointer
+
+
+def _row_store(descriptor, memory, payload):
+    # A full Y takes four 32-byte or eight 16-byte transfers. Reusing each
+    # load index in a later store can occupy the whole DJ bank across the
+    # computation. Use one destination pointer with native displacements.
+    # For one affine term the static bias is outside the dynamic projection.
+    memory = replace(
+        memory,
+        static_byte_offset_minimum=memory.minimum_alignment,
+        dynamic_term_count=1,
+        dynamic_index_source=SourceMemoryDynamicIndexSource.VALUE,
+        dynamic_byte_stride=None,
+        allow_dynamic_stride_values=True,
+        byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
+    )
+    setup, pointer = _address_pointer(
+        memory, ValueRef.source_memory_dynamic_byte_offset()
+    )
+    return DescriptorRule(
+        source_op=vector.vector_store,
+        descriptor=descriptor,
+        guards=access_guards(memory, payload),
+        emit=(
+            *setup,
+            indexed_access(
+                descriptor,
+                memory,
+                ValueRef.operand("value"),
+                static_displacement(0),
+                pointer=pointer,
+            ),
+        ),
+    )
+
+
+def _transfer_rules(
     operation: SourceMemoryOperation,
     elements: tuple[str, ...],
     element_bytes: int,
@@ -229,7 +286,7 @@ def _transfer(
     fragment: bool = False,
     scalar: bool = False,
     address: _Address,
-) -> DescriptorRule:
+) -> Iterator[DescriptorRule]:
     load = operation is SourceMemoryOperation.LOAD
     width = lanes * element_bytes
     split_store = not load and width == 256
@@ -238,7 +295,9 @@ def _transfer(
     elif width == 256:
         name = "load.cm" if load else "store.dm.low"
     else:
-        carrier = vector_transfer_view(8 * width, pair=width > 64 or "f32" in elements)
+        carrier = vector_transfer_view(
+            8 * width, pair=width > AIE4_X_BYTES or "f32" in elements
+        )
         name = f"{operation.name.lower()}.{carrier}"
     immediate = _descriptor(name)
     part_bytes = transfer_bytes(immediate)
@@ -257,6 +316,7 @@ def _transfer(
     register_offset = address is not _Address.IMMEDIATE
     suffix = ".dj" if register_offset else ""
     descriptor = _descriptor(name + suffix) if register_offset else immediate
+    payload = Scalar(elements) if scalar else Vector(elements, lanes=lanes)
     modifiers = ()
     if address is _Address.STATIC:
         # Each part needs an exact signed displacement from the same root.
@@ -272,6 +332,8 @@ def _transfer(
             for i in range(parts)
         )
     elif address is _Address.DYNAMIC:
+        if not load and not scalar and width < AIE4_X_BYTES:
+            yield _row_store(immediate, memory, payload)
         memory = replace(
             memory,
             static_byte_offset_minimum=-(1 << 31),
@@ -286,9 +348,7 @@ def _transfer(
             _dynamic_index(memory, i * part_bytes, ValueRef.temporary(f"index_{i}"))
             for i in range(parts)
         )
-    guards = access_guards(
-        memory, Scalar(elements) if scalar else Vector(elements, lanes=lanes)
-    )
+    guards = access_guards(memory, payload)
     source_op = vector.vector_load if load else vector.vector_store
     if scalar:
         source_op = view.view_load if load else view.view_store
@@ -300,7 +360,7 @@ def _transfer(
     store_views = (
         (descriptor, _descriptor("store.dm.high" + suffix)) if split_store else ()
     )
-    return DescriptorRule(
+    yield DescriptorRule(
         source_op=source_op,
         descriptor=descriptor,
         guards=guards,
@@ -335,9 +395,11 @@ _WORD_ELEMENTS = tuple(
 def _transfers(operation: SourceMemoryOperation, address: _Address):
     for size, elements in _PAYLOADS:
         if size <= 4:
-            yield _transfer(operation, elements, size, 1, scalar=True, address=address)
+            yield from _transfer_rules(
+                operation, elements, size, 1, scalar=True, address=address
+            )
         for width in AIE4_VECTOR_TRANSFER_BYTES:
-            yield _transfer(
+            yield from _transfer_rules(
                 operation,
                 elements,
                 size,
@@ -346,9 +408,9 @@ def _transfers(operation: SourceMemoryOperation, address: _Address):
             )
     # Dense byte panels fit in X. The 64-word integer accumulator occupies
     # two CM units. Fragment transfers additionally require the compact layout.
-    yield _transfer(operation, ("i32",), 4, 64, address=address)
+    yield from _transfer_rules(operation, ("i32",), 4, 64, address=address)
     for element, size in (("i8", 1), ("i32", 4)):
-        yield _transfer(
+        yield from _transfer_rules(
             operation,
             (element,),
             size,
@@ -487,7 +549,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_floating_arithmetic(),
         *logic_rules(_descriptor),
         *lane_rules(_descriptor, _PAYLOADS),
-        *panel_rules(_descriptor, _OFFSET_ARITHMETIC),
+        *panel_rules(_descriptor, _address_pointer),
         ValueAliasRule(
             source_op=vector.vector_fragment,
             source=ValueRef.operand("data"),

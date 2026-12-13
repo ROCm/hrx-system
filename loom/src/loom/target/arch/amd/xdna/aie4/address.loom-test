@@ -311,3 +311,39 @@ func.def @add_uneven_packets(%left: buffer, %right: buffer, %output: buffer) {
 // ----
 CHECK: * = vector.addi *, * : vector<16xi64>
 CHECK: * = vector.addi *, * : vector<15xi64>
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Both store widths share one row base through their last positive
+// displacement. One step beyond the 16-byte form needs an index.
+func.def target(@core) @store_row_edges(%output: buffer, %ordinal: index, %short: vector<4xi32>, %wide: vector<8xi32>) {
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 32} : buffer
+  %row = index.assume %ordinal [range(%ordinal, 0, 3)] : index
+  %origin = index.constant 0 : offset
+  %rows = buffer.view %aligned[%origin] : buffer -> view<4x64xi32>
+  vector.store %short, %rows[%row, 4] : vector<4xi32>, view<4x64xi32>
+  vector.store %short, %rows[%row, 28] : vector<4xi32>, view<4x64xi32>
+  vector.store %short, %rows[%row, 32] : vector<4xi32>, view<4x64xi32>
+  vector.store %wide, %rows[%row, 56] : vector<8xi32>, view<4x64xi32>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @store_row_edges(%aligned: reg<aie4.p>, %row: reg<aie4.r>, %short: reg<aie4.x>, %wide: reg<aie4.x>) asm {
+  %23 = mov.r.p %aligned
+  %24 = mov.r.long 8
+  %25 = lshl.r %row, %24
+  %26 = add.p %23, %25
+  store.x.128 %short, %26, 16
+  store.x.128 %short, %26, 112
+  %29 = mov.r.long 128
+  %30 = mov.r.long 256
+  %31 = mac.r %29, %row, %30
+  %32 = mov.dj.r %31
+  store.x.128.dj %short, %aligned, %32
+  store.x.256 %wide, %26, 224
+  return
+}

@@ -124,6 +124,7 @@ class GuardKind(Enum):
     VALUE_EXACT_FLOAT_TYPE = "value_exact_float_type"
     VALUE_EXACT_POWER_OF_TWO_FLOAT = "value_exact_power_of_two_float"
     VALUE_NOT_NAN = "value_not_nan"
+    VALUE_NOT_INF = "value_not_inf"
     VALUE_POSITIVE_NORMAL_FINITE = "value_positive_normal_finite"
     VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL = (
         "value_not_subnormal_or_instance_flags_has_all"
@@ -778,6 +779,11 @@ class Guard:
         )
 
     @classmethod
+    def value_not_inf(cls, field: str) -> Self:
+        """Excludes both infinities in every lane. NaNs remain possible."""
+        return cls(kind=GuardKind.VALUE_NOT_INF, field=field)
+
+    @classmethod
     def value_positive_normal_finite(cls, field: str) -> Self:
         """Requires every floating operand lane to be positive, normal, and finite."""
         return cls(kind=GuardKind.VALUE_POSITIVE_NORMAL_FINITE, field=field)
@@ -1246,6 +1252,7 @@ class Guard:
             GuardKind.VALUE_EXACT_FLOAT_TYPE,
             GuardKind.VALUE_EXACT_POWER_OF_TWO_FLOAT,
             GuardKind.VALUE_NOT_NAN,
+            GuardKind.VALUE_NOT_INF,
             GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
             GuardKind.VALUE_I64_RANGE,
             GuardKind.VALUE_I64_RANGE_LE,

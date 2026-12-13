@@ -292,3 +292,359 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @widen_bytes
   %wide = vsub.f32.r %11, %9, %8
   return %wide
 }
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Either X half may include subnormals. Replacing the exponent field
+// preserves the significant bits so the signed shift is exact.
+func.def target(@core) @decompose_tile(%x: vector<3x9xf32>) -> (vector<3x9xf32>, vector<3x9xi32>) {
+  %fraction, %exponent = vector.frexpf %x : vector<3x9xf32>, vector<3x9xi32>
+  func.return %fraction, %exponent : vector<3x9xf32>, vector<3x9xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @decompose_tile(%x: reg<aie4.x x2>) -> (reg<aie4.x x2>, reg<aie4.x x2>) asm {
+  %8 = mov.r.long 2147483647
+  %9 = vbroadcast.32.y %8
+  %10 = mov.r.long 8388607
+  %11 = vbroadcast.32.y %10
+  %12 = mov.rs8.long 1056964608
+  %13 = vband.y %x, %9
+  %14 = vbxor.y %x, %13
+  %15 = vge.u32.y %11, %13
+  %16 = veqz.32.y %13
+  %17 = copy %15 : reg<aie4.rcmp> -> reg<aie4.r>
+  %18 = copy %16 : reg<aie4.rcmp> -> reg<aie4.r>
+  %19 = xor.r %17, %18
+  %20 = vbor.y %13, %11
+  %21 = vge.u32.y %20, %9
+  %22 = copy %16 : reg<aie4.rcmp> -> reg<aie4.r>
+  %23 = copy %21 : reg<aie4.rcmp> -> reg<aie4.r>
+  %24 = or.r %22, %23
+  %25 = vband.y %x, %11
+  %26 = mov.rv8 0
+  %27 = mov.rv8 520
+  %28 = vadd.i32.r %25, %12, %27
+  %29 = vsub.f32.r %28, %12, %26
+  %30 = copy %19 : reg<aie4.r> -> reg<aie4.rcmp>
+  %31 = vsel.32.y %13, %29, %30
+  %32 = vband.y %31, %11
+  %33 = vadd.i32.r %32, %12, %27
+  %34 = copy %24 : reg<aie4.r> -> reg<aie4.rcmp>
+  %35 = vsel.32.y %33, %31, %34
+  %fraction = vbor.y %35, %14
+  %37 = mov.rs8.long -1048576000
+  %38 = vadd.i32.r %31, %37, %27
+  %39 = copy %19 : reg<aie4.r> -> reg<aie4.rcmp>
+  %40 = vsel.32.y %31, %38, %39
+  %41 = vsub.32.y %40, %35
+  %42 = mov.rnd 12
+  %43 = mov.srs 0
+  %44 = mov.sat 0
+  %45 = mov.s 23
+  %46 = vsrs.2x %41, %45, %42, %43, %44
+  %47 = mov.ups 0
+  %48 = mov.s 0
+  %exponent = vups.2x.signed %46, %48, %47
+  return %fraction, %exponent
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Even an F16 subnormal widens to a normal F32. The fraction still fits
+// F16 exactly, so narrowing it to E5M2 cannot double round. NaNs remain
+// possible and require correction.
+func.def target(@core) @decompose_half(%input: vector<16xf16>) -> (vector<16xf8E5M2>, vector<16xi32>) {
+  %wide = vector.extf %input : vector<16xf16> to vector<16xf32>
+  %fraction, %exponent = vector.frexpf %wide : vector<16xf32>, vector<16xi32>
+  %packed = vector.fptrunc %fraction : vector<16xf32> to vector<16xf8E5M2>
+  func.return %packed, %exponent : vector<16xf8E5M2>, vector<16xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @decompose_half(%input: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>) asm {
+  %wide = vextf.f16 %input
+  %11 = slice %wide[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %12 = mov.r.long 2139095040
+  %13 = vbroadcast.32.x %12
+  %14 = vband.x %11, %13
+  %15 = vbxor.x %11, %14
+  %16 = veqz.32.x %14
+  %17 = vge.u32.x %14, %13
+  %18 = copy %16 : reg<aie4.rcmp> -> reg<aie4.r>
+  %19 = copy %17 : reg<aie4.rcmp> -> reg<aie4.r>
+  %20 = or.r %18, %19
+  %21 = mov.r.long 1056964608
+  %22 = vbroadcast.32.x %21
+  %23 = vbor.x %15, %22
+  %24 = copy %20 : reg<aie4.r> -> reg<aie4.rcmp>
+  %25 = vsel.32.x %23, %11, %24
+  %fraction = vmov.y.low %25
+  %27 = vsub.32.x %11, %25
+  %28 = vmov.y.low %27
+  %29 = mov.rnd 12
+  %30 = mov.srs 0
+  %31 = mov.sat 0
+  %32 = mov.s 23
+  %33 = vsrs.2x %28, %32, %29, %30, %31
+  %34 = mov.ups 0
+  %35 = mov.s 0
+  %36 = vups.2x.signed %33, %35, %34
+  %exponent = slice %36[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %39 = mov.fpconv 0
+  %40 = vfptrunc.f16 %fraction, %29, %39
+  %41 = mov.r.long -2048
+  %42 = vbroadcast.16.x %41
+  %43 = vadd.16.x %40, %40
+  %44 = vlt.u16.x %42, %43
+  %45 = vband.x %40, %42
+  %46 = mov.r.long 1792
+  %47 = vbroadcast.16.x %46
+  %48 = vbor.x %45, %47
+  %49 = vsel.16.x %40, %48, %44
+  %52 = vups.2x.signed %49, %35, %34
+  %55 = mov.s 8
+  %packed = vsrs.4x %52, %55, %29, %30, %31
+  return %packed, %exponent
+}
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,dce
+
+// Split 33 lanes into a full packet and a singleton. Capture both inputs
+// before either output writes, even when the views may overlap.
+func.def @decompose_tail(%src: view<33xf32>, %fractions: view<33xf32>, %exponents: view<33xi32>) {
+  %values = vector.load %src[0] : view<33xf32> -> vector<33xf32>
+  %fraction, %exponent = vector.frexpf %values : vector<33xf32>, vector<33xi32>
+  vector.store %fraction, %fractions[0] : vector<33xf32>, view<33xf32>
+  vector.store %exponent, %exponents[0] : vector<33xi32>, view<33xi32>
+  func.return
+}
+
+// ----
+func.def @decompose_tail(%src: view<33xf32>, %fractions: view<33xf32>, %exponents: view<33xi32>) {
+  %16 = vector.load %src[0] : view<33xf32> -> vector<32xf32>
+  %17 = view.load %src[32] : view<33xf32> -> f32
+  %20 = vector.splat %17 : vector<1xf32>
+  %7, %8 = vector.frexpf %16 : vector<32xf32>, vector<32xi32>
+  %10, %11 = vector.frexpf %20 : vector<1xf32>, vector<1xi32>
+  vector.store %7, %fractions[0] : vector<32xf32>, view<33xf32>
+  %15 = vector.extract %10[0] : vector<1xf32> -> f32
+  view.store %15, %fractions[32] : f32, view<33xf32>
+  vector.store %8, %exponents[0] : vector<32xi32>, view<33xi32>
+  %14 = vector.extract %11[0] : vector<1xi32> -> i32
+  view.store %14, %exponents[32] : i32, view<33xi32>
+  func.return
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The two infinities saturate to the largest finite E4M3 magnitude.
+// Other lanes, including signed NaNs, reach the native conversion unchanged.
+func.def target(@core) @saturate_e4m3(%value: vector<32xf32>) -> (vector<32xf8E4M3>) {
+  %result = vector.fptrunc %value : vector<32xf32> to vector<32xf8E4M3>
+  func.return %result : vector<32xf8E4M3>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @saturate_e4m3(%value: reg<aie4.x x2>) -> (reg<aie4.x>) asm {
+  %5 = mov.r.long -16777216
+  %6 = vbroadcast.32.y %5
+  %7 = vadd.32.y %value, %value
+  %8 = vbxor.y %7, %6
+  %9 = veqz.32.y %8
+  %10 = vband.y %value, %6
+  %11 = vsel.32.y %value, %10, %9
+  %12 = mov.s 0
+  %13 = mov.rnd 12
+  %14 = mov.fpconv 1
+  %result = vfptrunc.fp8.f32 %11, %12, %13, %14
+  return %result
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Excluding infinities alone permits the native conversion even for NaNs.
+func.def target(@core) @noninfinite_e4m3(%raw: bf16) -> (f8E4M3) {
+  %value = scalar.assume %raw [not_inf(%raw)] : bf16
+  %result = scalar.fptrunc %value : bf16 to f8E4M3
+  func.return %result : f8E4M3
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @noninfinite_e4m3(%value: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %6 = vbroadcast.16.y %value
+  %7 = mov.s 0
+  %8 = mov.rnd 12
+  %9 = mov.fpconv 1
+  %10 = vfptrunc.fp8.bf16 %6, %7, %8, %9
+  %result = vextract.8 %10, 0
+  return %result
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Keep one sticky bit below the E5M2 rounding bit before converting to F16.
+func.def target(@core) @round_e5m2(%value: vector<32xf32>) -> (vector<32xf8E5M2>) {
+  %result = vector.fptrunc %value : vector<32xf32> to vector<32xf8E5M2>
+  func.return %result : vector<32xf8E5M2>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @round_e5m2(%value: reg<aie4.x x2>) -> (reg<aie4.x>) asm {
+  %5 = mov.rnd 12
+  %6 = mov.r.long 1048575
+  %7 = vbroadcast.32.y %6
+  %8 = mov.r.long 524288
+  %9 = vbroadcast.32.y %8
+  %10 = vband.y %value, %7
+  %11 = veqz.32.y %10
+  %12 = vbxor.y %value, %10
+  %13 = vbor.y %12, %9
+  %14 = vsel.32.y %13, %12, %11
+  %15 = mov.fpconv 0
+  %16 = vfptrunc.f16 %14, %5, %15
+  %17 = mov.r.long -2048
+  %18 = vbroadcast.16.x %17
+  %19 = vadd.16.x %16, %16
+  %20 = vlt.u16.x %18, %19
+  %21 = vband.x %16, %18
+  %22 = mov.r.long 1792
+  %23 = vbroadcast.16.x %22
+  %24 = vbor.x %21, %23
+  %25 = vsel.16.x %16, %24, %20
+  %26 = mov.ups 0
+  %27 = mov.s 0
+  %28 = vups.2x.signed %25, %27, %26
+  %29 = mov.srs 0
+  %30 = mov.sat 0
+  %31 = mov.s 8
+  %result = vsrs.4x %28, %31, %5, %29, %30
+  return %result
+}
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,dce
+
+// Read a complete packet and a short tail before writing either result.
+func.def @pack_halfwords(%src: view<36xf16>, %dst: view<36xf8E5M2>) {
+  %values = vector.load %src[0] : view<36xf16> -> vector<36xf16>
+  %packed = vector.fptrunc<daz|ftz> %values : vector<36xf16> to vector<36xf8E5M2>
+  vector.store %packed, %dst[0] : vector<36xf8E5M2>, view<36xf8E5M2>
+  func.return
+}
+
+// ----
+func.def @pack_halfwords(%src: view<36xf16>, %dst: view<36xf8E5M2>) {
+  %values = vector.load %src[0] : view<36xf16> -> vector<36xf16>
+  %4 = vector.slice %values[0] : vector<36xf16> -> vector<32xf16>
+  %5 = vector.fptrunc<daz|ftz> %4 : vector<32xf16> to vector<32xf8E5M2>
+  %6 = vector.slice %values[32] : vector<36xf16> -> vector<4xf16>
+  %7 = vector.fptrunc<daz|ftz> %6 : vector<4xf16> to vector<4xf8E5M2>
+  %packed = vector.concat<0> %5, %7 : vector<32xf8E5M2>, vector<4xf8E5M2> -> vector<36xf8E5M2>
+  vector.store %packed, %dst[0] : vector<36xf8E5M2>, view<36xf8E5M2>
+  func.return
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Interleave each payload with a zero low byte. Comparing the magnitudes
+// keeps both signs of infinity and quiets all six E5M2 NaNs.
+func.def target(@core) @extend_e5m2(%values: vector<32xf8E5M2>) -> (vector<32xf16>) {
+  %result = vector.extf %values : vector<32xf8E5M2> to vector<32xf16>
+  func.return %result : vector<32xf16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @extend_e5m2(%values: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %5 = vbxor.x %values, %values
+  %6 = mov.rv8 98
+  %7 = vshuffle.x %5, %values, %6
+  %8 = mov.r.long -2048
+  %9 = vbroadcast.16.x %8
+  %10 = vadd.16.x %7, %7
+  %11 = vlt.u16.x %9, %10
+  %12 = mov.r.long 32256
+  %13 = vbroadcast.16.x %12
+  %result = vsel.16.x %7, %13, %11
+  return %result
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Multiplication restores the exponent bias. Quiet the two exceptional
+// lanes afterwards because the multiplier can produce signaling NaNs.
+func.def target(@core) @extend_e4m3(%values: vector<32xf8E4M3>) -> (vector<32xf32>) {
+  %result = vector.extf %values : vector<32xf8E4M3> to vector<32xf32>
+  func.return %result : vector<32xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @extend_e4m3(%values: reg<aie4.x>) -> (reg<aie4.x x2>) asm {
+  %5 = mov.s 7
+  %6 = mov.ups 0
+  %7 = vups.4x.signed %values, %5, %6
+  %8 = mov.s 0
+  %9 = mov.rnd 12
+  %10 = mov.srs 0
+  %11 = mov.sat 0
+  %12 = vsrs.2x %7, %8, %9, %10, %11
+  %13 = mov.r.long 49151
+  %14 = vbroadcast.16.x %13
+  %15 = vband.x %12, %14
+  %16 = mov.r.long 32256
+  %17 = vbroadcast.16.x %16
+  %18 = vadd.16.x %15, %15
+  %19 = vlt.u16.x %17, %18
+  %20 = mov.rs8.long 1543527424
+  %21 = mov.rv8 778
+  %22 = vmul.f16.r %15, %20, %21
+  %23 = mov.r.long 2143289344
+  %24 = vbroadcast.32.y %23
+  %result = vsel.32.y %22, %24, %19
+  return %result
+}
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,dce
+
+// The 36 source bytes fit one X register. Their F32 destinations need
+// two packets. Keep the original bytes even if the destination aliases them.
+func.def @expand_bytes(%src: view<36xf8E4M3>, %dst: view<36xf32>) {
+  %values = vector.load %src[0] : view<36xf8E4M3> -> vector<36xf8E4M3>
+  %floats = vector.extf<daz> %values : vector<36xf8E4M3> to vector<36xf32>
+  vector.store %floats, %dst[0] : vector<36xf32>, view<36xf32>
+  func.return
+}
+
+// ----
+func.def @expand_bytes(%src: view<36xf8E4M3>, %dst: view<36xf32>) {
+  %4 = vector.load %src[0] : view<36xf8E4M3> -> vector<32xf8E4M3>
+  %5 = vector.load %src[32] : view<36xf8E4M3> -> vector<4xf8E4M3>
+  %6 = vector.extf<daz> %4 : vector<32xf8E4M3> to vector<32xf32>
+  %7 = vector.extf<daz> %5 : vector<4xf8E4M3> to vector<4xf32>
+  vector.store %6, %dst[0] : vector<32xf32>, view<36xf32>
+  vector.store %7, %dst[32] : vector<4xf32>, view<36xf32>
+  func.return
+}

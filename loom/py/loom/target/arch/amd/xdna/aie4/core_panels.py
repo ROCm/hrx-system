@@ -11,7 +11,7 @@ from dataclasses import replace
 from loom.dialect.encoding import defs as encoding
 from loom.dialect.vector import defs as vector
 from loom.dsl import EncodingOperandSummaryDef
-from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
+from loom.target.arch.amd.xdna.aie.arithmetic import constant
 from loom.target.arch.amd.xdna.aie.memory import access_guards, indexed_memory
 from loom.target.arch.amd.xdna.aie4.core_descriptors import AIE4_ADDRESS_INDEX_BITS
 from loom.target.contracts import (
@@ -42,7 +42,7 @@ def _schema(element, k):
     )
 
 
-def _panel_load(descriptor, arithmetic, mode, element, k):
+def _panel_load(descriptor, address_pointer, mode, element, k):
     stage = descriptor("load.za")
     memory = replace(
         indexed_memory(
@@ -58,22 +58,11 @@ def _panel_load(descriptor, arithmetic, mode, element, k):
         reuse_view_base=True,
         byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
     )
-    root = ValueRef.temporary("root")
-    pointer = ValueRef.temporary("pointer")
+    setup, pointer = address_pointer(memory, ValueRef.source_memory_byte_offset())
     index = ValueRef.temporary("index")
     control = ValueRef.temporary("mode")
     emits = [
-        replace(
-            register_op(descriptor("mov.r.p"), root, ValueRef.source_memory_root()),
-            source_memory=memory,
-        ),
-        replace(
-            register_op(
-                descriptor("add.p"), pointer, root, ValueRef.source_memory_byte_offset()
-            ),
-            source_memory=memory,
-            source_memory_byte_offset_materializer=arithmetic,
-        ),
+        *setup,
         constant(descriptor("mov.i"), index, 0),
         constant(descriptor("mov.intmode"), control, mode),
     ]
@@ -130,11 +119,11 @@ def _panel_load(descriptor, arithmetic, mode, element, k):
     )
 
 
-def panel_rules(descriptor, arithmetic):
+def panel_rules(descriptor, address_pointer):
     # crIntMMode controls the sign extension stored in the four-bit planes.
     for mode, element in enumerate(("u4", "i4", "u8", "i8")):
         k = 2 * _COLUMN_BYTES if mode < 2 else _COLUMN_BYTES
-        yield _panel_load(descriptor, arithmetic, mode, element, k)
+        yield _panel_load(descriptor, address_pointer, mode, element, k)
 
     # Byte signedness changes only the multiply control. Four-bit sign
     # planes belong to the loaded state, so changing them requires a new load.

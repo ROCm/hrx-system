@@ -670,6 +670,26 @@ void loom_value_facts_eval_float_frexp(loom_scalar_type_t scalar_type,
             : iree_math_frexp_f64(value, &exponent);
     *out_fraction = loom_value_facts_exact_float(scalar_type, fraction);
     *out_exponent = loom_value_facts_exact_i64(exponent);
+  } else {
+    // frexp preserves zeros and special values. Every other fraction has
+    // magnitude in [0.5, 1), with no more significant bits than the input.
+    // It is therefore normal and exact in every format exact for the input.
+    out_fraction->flags =
+        (input->flags & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK) |
+        LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_NOT_SUBNORMAL;
+    if (loom_value_facts_float_sign_clear(*input) &&
+        loom_value_facts_is_not_nan(*input)) {
+      out_fraction->flags |= LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
+    }
+    if (scalar_type == LOOM_SCALAR_TYPE_F8E4M3) {
+      loom_value_facts_assume_float_class(out_fraction, false, true);
+    }
+    loom_value_facts_set_exact_float_types(
+        out_fraction, loom_value_facts_exact_float_types(*input) |
+                          loom_float_type_exact_destinations(scalar_type));
+    if (loom_value_facts_is_inf(*input)) {
+      *out_exponent = loom_value_facts_exact_i64(0);
+    }
   }
   loom_value_facts_propagate_unary_distribution(*input, out_fraction);
   loom_value_facts_propagate_unary_distribution(*input, out_exponent);
