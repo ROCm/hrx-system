@@ -245,6 +245,7 @@ fixed_identity_sources:
       .sgpr_count: 8
       .vgpr_count: 4
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1
@@ -384,6 +385,7 @@ retained_dispatch_alias:
       .sgpr_count: 6
       .vgpr_count: 4
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1
@@ -553,6 +555,7 @@ saved_source_extents:
       .sgpr_count: 8
       .vgpr_count: 8
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1

@@ -108,6 +108,7 @@ swap_words:
       .sgpr_count: 3
       .vgpr_count: 2
       .max_flat_workgroup_size: 32
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 32
         - 1
@@ -229,6 +230,7 @@ swap_scalar_words:
       .sgpr_count: 6
       .vgpr_count: 0
       .max_flat_workgroup_size: 32
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 32
         - 1
@@ -326,6 +328,7 @@ workgroup_pair:
       .sgpr_count: 2
       .vgpr_count: 0
       .max_flat_workgroup_size: 32
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 32
         - 1

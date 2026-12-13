@@ -116,20 +116,6 @@ static bool loom_amdgpu_kernel_descriptor_is_xnack_on_or_any(
          xnack_selection == LOOM_AMDGPU_ELF_FEATURE_XNACK_ON_V4;
 }
 
-static bool loom_amdgpu_kernel_descriptor_supports_wgp_mode(
-    const loom_amdgpu_processor_info_t* processor) {
-  switch (processor->properties.kernel_descriptor.profile) {
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX12:
-      return true;
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_NONE:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX125:
-      return false;
-  }
-  return false;
-}
-
 static uint32_t loom_amdgpu_kernel_descriptor_user_sgpr_count_width(
     const loom_amdgpu_processor_info_t* processor) {
   if (processor->properties.kernel_descriptor.profile ==
@@ -279,7 +265,7 @@ void loom_amdgpu_kernel_descriptor_encode(
           LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_DX10_CLAMP_AND_IEEE_MODE));
   loom_amdgpu_kernel_descriptor_set_bit_u32(
       &compute_pgm_rsrc1, LOOM_AMDGPU_COMPUTE_PGM_RSRC1_WGP_MODE_SHIFT,
-      loom_amdgpu_kernel_descriptor_supports_wgp_mode(processor));
+      metadata_kernel->workgroup_processor_mode);
   loom_amdgpu_kernel_descriptor_set_bit_u32(
       &compute_pgm_rsrc1, LOOM_AMDGPU_COMPUTE_PGM_RSRC1_MEM_ORDERED_SHIFT,
       loom_amdgpu_processor_properties_kernel_descriptor_has_flags(

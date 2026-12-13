@@ -277,6 +277,7 @@ TEST(AmdgpuMetadataTest, AppendsEveryGeneratedTargetMetadataProperty) {
 
 TEST(AmdgpuMetadataTest, AppendsMsgpackMetadataForNoArgumentKernel) {
   loom_amdgpu_metadata_kernel_t kernel = MinimalKernel();
+  kernel.workgroup_processor_mode = true;
   loom_amdgpu_code_object_metadata_t metadata = MetadataForKernel(&kernel);
 
   iree_string_builder_t builder;
@@ -292,7 +293,9 @@ TEST(AmdgpuMetadataTest, AppendsMsgpackMetadataForNoArgumentKernel) {
   EXPECT_TRUE(Contains(bytes, "amdgcn-amd-amdhsa--gfx1100"));
   EXPECT_TRUE(Contains(bytes, "loom_kernel"));
   EXPECT_TRUE(Contains(bytes, "loom_kernel.kd"));
-  EXPECT_TRUE(Contains(bytes, ".wavefront_size"));
+  ExpectOrderedSubstrings(
+      bytes,
+      {".wavefront_size", ".workgroup_processor_mode\x01", "amdhsa.target"});
   EXPECT_TRUE(Contains(bytes, ".args"));
   EXPECT_FALSE(Contains(bytes, ".amdgpu_metadata"));
 }

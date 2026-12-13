@@ -277,6 +277,7 @@ retained_input:
       .sgpr_count: 2
       .vgpr_count: 1
       .max_flat_workgroup_size: 64
+      .workgroup_processor_mode: 1
       .reqd_workgroup_size:
         - 64
         - 1

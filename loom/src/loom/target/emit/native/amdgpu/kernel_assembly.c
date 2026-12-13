@@ -22,20 +22,6 @@ static uint32_t loom_amdgpu_kernel_assembly_flag(
   return iree_any_bit_set(record->descriptor_flags, flag) ? 1u : 0u;
 }
 
-static bool loom_amdgpu_kernel_assembly_supports_wgp_mode(
-    const loom_amdgpu_processor_info_t* processor) {
-  switch (processor->properties.kernel_descriptor.profile) {
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX12:
-      return true;
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_NONE:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9:
-    case LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX125:
-      return false;
-  }
-  return false;
-}
-
 static iree_status_t loom_amdgpu_kernel_assembly_append_metadata(
     const loom_amdgpu_kernel_record_t* record,
     iree_string_view_t code_object_target_id, iree_string_builder_t* builder) {
@@ -177,9 +163,9 @@ static iree_status_t loom_amdgpu_kernel_assembly_append_metadata(
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(builder, "  .amdhsa_tg_split 0\n"));
   }
-  if (loom_amdgpu_kernel_assembly_supports_wgp_mode(record->processor)) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        builder, "  .amdhsa_workgroup_processor_mode %u\n", 1u));
+  if (kernel->workgroup_processor_mode) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+        builder, "  .amdhsa_workgroup_processor_mode 1\n"));
   }
   if (uses_gfx10_sgpr_encoding) {
     IREE_RETURN_IF_ERROR(
