@@ -26,16 +26,14 @@ from loom.target.arch.amd.xdna.aie2p.contracts.scalar_program import ScalarProgr
 from loom.target.arch.amd.xdna.aie2p.contracts.selection import (
     PredicateUpdate,
     predicate_binary_emits,
+    predicate_constant_emits,
 )
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     AIE2P_CORE_DESCRIPTOR_SET,
 )
 from loom.target.contracts import (
     ContractCase,
-    DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
-    EmitDescriptorOp,
     EmitRegisterConcat,
     EmitRegisterSlice,
     Guard,
@@ -336,24 +334,9 @@ def _predicate_complement_rule(
             report_key="integer_count.predicate.complement",
         )
 
-    low = ValueRef.temporary("ones_low")
     ones = ValueRef.temporary("ones")
     emits = (
-        EmitDescriptorOp(
-            descriptor=_descriptor("amd.xdna.aie2p.constant.i32.predicate.low32"),
-            results={"dst": low},
-            result_types={"dst": DescriptorResultType()},
-            immediates={"i": -1},
-            form=DescriptorEmitForm.CONST,
-        ),
-        EmitDescriptorOp(
-            descriptor=_descriptor("amd.xdna.aie2p.predicate.complete.constant.high32"),
-            operands={"storage": low},
-            results={"dst": ones},
-            result_types={"dst": DescriptorResultType()},
-            immediates={"i": -1},
-            form=DescriptorEmitForm.OP,
-        ),
+        *predicate_constant_emits(ones, -1, -1),
         *predicate_binary_emits(
             "xor",
             ValueRef.operand("input"),

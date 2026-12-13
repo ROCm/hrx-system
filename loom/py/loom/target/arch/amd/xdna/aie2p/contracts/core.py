@@ -29,6 +29,9 @@ from loom.target.arch.amd.xdna.aie2p.contracts.selection import (
     predicate_binary_emits as _predicate_binary_emits,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.selection import (
+    predicate_constant_emits,
+)
+from loom.target.arch.amd.xdna.aie2p.contracts.selection import (
     predicate_select_emits as _predicate_select_emits,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.selection import (
@@ -451,25 +454,16 @@ def _vector_predicate_splat_rule() -> DescriptorRule:
 
 
 def _vector_predicate_constant_rule() -> DescriptorRule:
+    word = ValueProject.exact_i64_negate("result")
+    emits = predicate_constant_emits(ValueRef.result("result"), word, word)
     return DescriptorRule(
         source_op=vector.vector_splati,
-        descriptor=_descriptor("amd.xdna.aie2p.cmp.lt.unsigned.i8x64"),
+        descriptor=emits[-1].descriptor,
         guards=(
             Guard.value_type("result", _I1_VECTOR),
             Guard.value_exact_i64("result"),
-            Guard.value_i64_range("result", 0, 1),
         ),
-        emit=(
-            _const_emit(
-                _descriptor("amd.xdna.aie2p.constant.i32.short"),
-                ValueRef.temporary("condition"),
-                ValueProject.exact_i64("result"),
-                result_type=DescriptorResultType(),
-            ),
-            *_vector_predicate_splat_emits(
-                ValueRef.temporary("condition"), ValueRef.result("result")
-            ),
-        ),
+        emit=emits,
     )
 
 

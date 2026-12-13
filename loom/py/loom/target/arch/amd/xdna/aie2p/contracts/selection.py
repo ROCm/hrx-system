@@ -16,7 +16,10 @@ from loom.target.contracts import (
     DescriptorResultType,
     EmitDescriptorOp,
     ResultTypeBinding,
+    SourceValueKind,
+    ValueProject,
     ValueRef,
+    ValueTypeProject,
     descriptor_by_key,
 )
 from loom.target.low_descriptors import Descriptor
@@ -48,6 +51,37 @@ class PredicateUpdate(Enum):
     NONE = "none"
     LHS = "lhs"
     RHS = "rhs"
+
+
+def predicate_constant_emits(
+    result: ValueRef,
+    low_bits: int | ValueProject | ValueTypeProject,
+    high_bits: int | ValueProject | ValueTypeProject,
+) -> tuple[EmitDescriptorOp, ...]:
+    """Writes the two words of a packed mask through its scalar aliases."""
+    low = ValueRef.temporary(f"{result.field}_low")
+    complete = "zero" if high_bits == 0 else "constant"
+    return (
+        EmitDescriptorOp(
+            descriptor=_descriptor("amd.xdna.aie2p.constant.i32.predicate.low32"),
+            results={"dst": low},
+            result_types={"dst": DescriptorResultType()},
+            immediates={"i": low_bits},
+            form=DescriptorEmitForm.CONST,
+        ),
+        EmitDescriptorOp(
+            descriptor=_descriptor(
+                f"amd.xdna.aie2p.predicate.complete.{complete}.high32"
+            ),
+            operands={"storage": low},
+            results={"dst": result},
+            result_types={"dst": DescriptorResultType()}
+            if result.kind is SourceValueKind.TEMPORARY
+            else None,
+            immediates={"i": high_bits},
+            form=DescriptorEmitForm.OP,
+        ),
+    )
 
 
 def predicate_splat_emits(

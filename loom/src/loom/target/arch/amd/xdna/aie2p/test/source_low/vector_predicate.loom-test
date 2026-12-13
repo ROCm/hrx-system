@@ -225,13 +225,9 @@ func.def target(@target) @predicate_constants() -> (vector<64xi1>, vector<17xi1>
 
 // ----
 low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @predicate_constants() -> (reg<aie2p.elpredicate>, reg<aie2p.elpredicate>) asm {
-  %6 = mov.short 1
-  %7 = vbcst.8 %6
-  %8 = vsub.8 %7, %7
-  %true_mask = vlt.u8x64 %8, %7
-  %10 = mov.short 0
-  %11 = vbcst.8 %10
-  %12 = vsub.8 %11, %11
-  %false_mask = vlt.u8x64 %12, %11
+  %6 = predicate.constant.low32 -1
+  %true_mask = predicate.complete.constant.high32 %6, -1
+  %8 = predicate.constant.low32 0
+  %false_mask = predicate.complete.constant.high32 %8, 0
   return %true_mask, %false_mask
 }

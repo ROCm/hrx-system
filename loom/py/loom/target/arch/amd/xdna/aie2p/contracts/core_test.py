@@ -1693,19 +1693,11 @@ def test_vector_literal_splat_rules_materialize_each_register_carrier() -> None:
             pattern.lanes,
         )
 
-    predicate = next(
-        rule
-        for rule in rules
-        if rule.descriptor.key == "amd.xdna.aie2p.cmp.lt.unsigned.i8x64"
-    )
-    assert (predicate.guards[-1].minimum, predicate.guards[-1].maximum) == (0, 1)
-    assert [emit.descriptor.key for emit in predicate.emit] == [
-        "amd.xdna.aie2p.constant.i32.short",
-        "amd.xdna.aie2p.splat.i8x64",
-        "amd.xdna.aie2p.sub.i8x64",
-        "amd.xdna.aie2p.cmp.lt.unsigned.i8x64",
-    ]
-    assert predicate.emit[0].immediates["i"].kind is ValueProjectKind.EXACT_I64
+    predicate = next(rule for rule in rules if result_shape(rule)[0] == "i1")
+    low, high = predicate.emit
+    assert low.immediates["i"].kind is ValueProjectKind.EXACT_I64_NEGATE
+    assert high.immediates["i"] == low.immediates["i"]
+    assert high.operands["storage"] == low.results["dst"]
 
     packet_families = (
         ("i8", 64, 1),

@@ -104,3 +104,28 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_pay
   %next = vsel.32.y %previous, %bits, %32
   return %next, %mask
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A set bit fills one restricted word, two adjacent words, or an X register.
+func.def target(@core) @uniform_masks(%condition: i1) -> (vector<32xi1>, vector<33xi1>, vector<65xi1>) {
+  %narrow = vector.splat %condition : vector<32xi1>
+  %pair = vector.splati 1 : vector<33xi1>
+  %wide = vector.splat %condition : vector<65xi1>
+  func.return %narrow, %pair, %wide : vector<32xi1>, vector<33xi1>, vector<65xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @uniform_masks(%condition: reg<aie4.r>) -> (reg<aie4.rcmp>, reg<aie4.r x2>, reg<aie4.x>) asm {
+  %11 = mov.r 0
+  %12 = sub.r %11, %condition
+  %narrow = copy %12 : reg<aie4.r> -> reg<aie4.rcmp>
+  %14 = mov.r -1
+  %pair = concat(%14, %14) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  %wide = vbroadcast.32.x %12
+  return %narrow, %pair, %wide
+}
