@@ -90,6 +90,31 @@ edge effect 2 -> 3: separation=2 source=event-pair quality=exact producer-event=
 
 // ====
 
+// Each outstanding store must delay the backedge for the next iteration's
+// loads. A timing query requires exactly one raw dependency for that pair,
+// even when more than one load or a weaker write also observes the producer.
+// RUN: emit low-schedule-query @packet_backedge kind=effect timing=3:5 edge=effect:4:5
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @packet_backedge(%condition: reg<test.i32>, %first: reg<test.ptr>, %second: reg<test.ptr>) asm {
+  low.br ^loop
+^loop:
+  %left = test.load.v4i32 %first
+  %right = test.load.v4i32 %second
+  test.store.v4i32 %first, %right
+  test.store.v4i32 %second, %left
+  low.cond_br %condition, ^loop, ^exit : reg<test.i32>
+^exit:
+  return
+}
+
+// ----
+timing 3 -> 5: separation=2 source=event-pair quality=exact
+edge effect 4 -> 5: separation=2 source=event-pair quality=exact producer-event=test.memory.write consumer-event=test.memory.read
+
+// ====
+
 // RUN: emit low-schedule-query @read_only kind=effect strategy=resource-stall consumer=*
 
 // Reads alone acquire no memory-ordering edges.

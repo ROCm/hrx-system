@@ -170,32 +170,40 @@ TEST(MemoryAccessTest, TypeDisjointSummariesDoNotAlias) {
       &floating, &floating, LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT));
   EXPECT_TRUE(loom_low_memory_access_summaries_may_alias(
       &floating, universal, LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT));
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&floating, &integer));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &floating, &integer, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
 }
 
 TEST(MemoryAccessTest, EqualSummariesPreserveIdentityAndFootprintFacts) {
   const auto original = MakeStridedSummary(7, 64, 0, 16);
   auto other = original;
-  EXPECT_TRUE(loom_low_memory_access_summaries_equal(&original, &other));
+  EXPECT_TRUE(loom_low_memory_access_summaries_equal(
+      &original, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   ++other.alias_root_id;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&original, &other));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &original, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   other = original;
   other.strided_interval.begin_bytes = 8;
   EXPECT_TRUE(loom_low_memory_access_summaries_may_alias(
       &original, &other, LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT));
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&original, &other));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &original, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   other = original;
   other.strided_interval.end_bytes = 32;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&original, &other));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &original, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   other = original;
   other.strided_interval.stride_bytes = 128;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&original, &other));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &original, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   other = original;
   other.memory_space = LOOM_LOW_MEMORY_SPACE_GLOBAL;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&original, &other));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &original, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   other = original;
   other.precision_flags &= ~LOOM_LOW_MEMORY_ACCESS_PRECISION_ROOT;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&original, &other));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &original, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
 }
 
 TEST(MemoryAccessTest, EqualIntervalsCompareOwnedFactsAndExpressions) {
@@ -203,14 +211,18 @@ TEST(MemoryAccessTest, EqualIntervalsCompareOwnedFactsAndExpressions) {
   loom_low_byte_interval_t right_interval;
   const auto left = MakeIntervalSummary(&left_interval, 11, 0, 16);
   auto right = MakeIntervalSummary(&right_interval, 11, 0, 16);
-  EXPECT_TRUE(loom_low_memory_access_summaries_equal(&left, &right));
+  EXPECT_TRUE(loom_low_memory_access_summaries_equal(
+      &left, &right, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   right_interval.end_facts.range_hi = 32;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&left, &right));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &left, &right, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   right_interval = left_interval;
   right_interval.begin_expr_id = 42;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&left, &right));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &left, &right, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   right.byte_interval = nullptr;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&left, &right));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &left, &right, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
 }
 
 TEST(MemoryAccessTest, EqualSummariesIgnoreAbsentIdentityPayloads) {
@@ -220,13 +232,16 @@ TEST(MemoryAccessTest, EqualSummariesIgnoreAbsentIdentityPayloads) {
   other.alias_root_id = 42;
   other.alias_group_id = 7;
   other.strided_interval = {64, 16, 32};
-  EXPECT_TRUE(loom_low_memory_access_summaries_equal(space, &other));
+  EXPECT_TRUE(loom_low_memory_access_summaries_equal(
+      space, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
 
   other.precision_flags |= LOOM_LOW_MEMORY_ACCESS_PRECISION_GROUP;
   auto group = other;
-  EXPECT_TRUE(loom_low_memory_access_summaries_equal(&group, &other));
+  EXPECT_TRUE(loom_low_memory_access_summaries_equal(
+      &group, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   ++other.alias_group_id;
-  EXPECT_FALSE(loom_low_memory_access_summaries_equal(&group, &other));
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &group, &other, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
 }
 
 TEST(MemoryAccessTest, EqualAliasSummariesIgnoreSourceSemantics) {
@@ -235,8 +250,8 @@ TEST(MemoryAccessTest, EqualAliasSummariesIgnoreSourceSemantics) {
   auto atomic_observation = *space;
   atomic_observation.source_flags =
       LOOM_LOW_MEMORY_ACCESS_SOURCE_FLAG_ATOMIC_OBSERVATION;
-  EXPECT_TRUE(
-      loom_low_memory_access_summaries_equal(space, &atomic_observation));
+  EXPECT_TRUE(loom_low_memory_access_summaries_equal(
+      space, &atomic_observation, LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   EXPECT_TRUE(loom_low_memory_access_summaries_may_alias(
       space, &atomic_observation, LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT));
 }
@@ -254,6 +269,10 @@ TEST(MemoryAccessTest, DisjointStorageRequiresOneCapturedEvaluation) {
     accesses[i].memory_space = LOOM_LOW_MEMORY_SPACE_WORKGROUP;
     accesses[i].relative_interval = &intervals[i];
   }
+  EXPECT_FALSE(loom_low_memory_access_summaries_equal(
+      &accesses[0], &accesses[1], LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
+  EXPECT_TRUE(loom_low_memory_access_summaries_equal(
+      &accesses[0], &accesses[1], LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT));
   EXPECT_FALSE(loom_low_memory_access_summaries_may_alias(
       &accesses[0], &accesses[1], LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION));
   EXPECT_FALSE(loom_low_memory_access_summaries_may_alias(

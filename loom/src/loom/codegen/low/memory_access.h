@@ -222,14 +222,14 @@ bool loom_low_memory_access_summaries_may_alias(
     const loom_low_memory_access_summary_t* right,
     loom_low_memory_comparison_t comparison);
 
-// Returns true when the summaries have identical conservative alias facts.
-// Source flags do not participate. This proves equivalent may-alias queries,
-// not identical runtime addresses or full overwrite. Retiring an access
-// additionally requires an established completion dependency through an
-// intervening opposite-kind access.
+// Returns true when the summaries are interchangeable in may-alias queries
+// under |comparison|. Independent executions cannot share a captured relative
+// interval. Source flags do not participate. Retiring an access additionally
+// requires completion through an intervening opposite-kind access.
 bool loom_low_memory_access_summaries_equal(
     const loom_low_memory_access_summary_t* left,
-    const loom_low_memory_access_summary_t* right);
+    const loom_low_memory_access_summary_t* right,
+    loom_low_memory_comparison_t comparison);
 
 #ifdef __cplusplus
 }  // extern "C"
