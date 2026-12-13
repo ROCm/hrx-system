@@ -166,6 +166,31 @@ check.scenario @offset_byte_sum_values {
   check.return
 }
 
+// Move a clipped row forward by one word. Both reads are snapshots. A
+// packet written too early would replace the start of the next packet.
+func.def @shift_clipped_row(%data: buffer, %limits: buffer) {
+  %row, %bounds = buffer.assume.noalias %data, %limits : buffer, buffer
+  %origin = index.constant 0 : offset
+  %pixels = buffer.view %row[%origin] : buffer -> view<144xi8>
+  %ceilings = buffer.view %bounds[%origin] : buffer -> view<144xi8>
+  %samples = vector.load %pixels[4] : view<144xi8> -> vector<135xi8>
+  %maximum = vector.load %ceilings[4] : view<144xi8> -> vector<135xi8>
+  %clipped = vector.minui %samples, %maximum : vector<135xi8>
+  vector.store %clipped, %pixels[8] : vector<135xi8>, view<144xi8>
+  func.return
+}
+
+check.scenario @shift_clipped_row_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(-120) step(1) : tensor<144xi8>
+    %limits = check.generate.iota offset(-93) step(17) period(13) : tensor<144xi8>
+    check.compare<@shift_clipped_row>(%data, %limits) : (tensor<144xi8>, tensor<144xi8>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<144xi8>
+    }
+  }
+  check.return
+}
+
 // Compare three aligned halfword packets. The last packet stops one
 // lane short of the end of the row. Preserve that lane in the output.
 func.def @partial_row_minimum(%lhs: buffer, %rhs: buffer, %out: buffer) {

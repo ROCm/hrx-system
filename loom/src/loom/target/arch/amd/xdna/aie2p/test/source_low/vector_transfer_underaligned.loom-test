@@ -275,3 +275,53 @@ low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @load_f64
   %value = concat(%60, %70) : (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x4>
   return %value
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+// Three aligned words carry twelve byte lanes. The partial load pushes
+// backwards into the low end of X. Stores advance from the first word.
+aie2p.target<core> @target
+
+func.def target(@target) @flip_signs(%data: buffer) {
+  %words = buffer.assume.alignment %data {minimum_alignment = 4} : buffer
+  %origin = index.constant 0 : offset
+  %row = buffer.view %words[%origin] : buffer -> view<12xi8>
+  %bytes = vector.load %row[0] : view<12xi8> -> vector<12xi8>
+  %sign = vector.splati -128 : vector<12xi8>
+  %flipped = vector.xori %bytes, %sign : vector<12xi8>
+  vector.store %flipped, %row[0] : vector<12xi8>, view<12xi8>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @flip_signs() asm {
+  %words = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
+  %8 = mov.short -128
+  %sign = vbcst.8 %8
+  %10 = mov.static-byte-offset 0
+  %11 = add.nc.immediate %10, 8
+  %12 = mov.modifier %11
+  %13 = copy %words : reg<aie2p.ep> -> reg<aie2p.ep>
+  %14 = padda.modifier %13, %12
+  %15, %16 = lda.i32.post %14, -4
+  %17 = vbcst.32 %15
+  %18, %19 = lda.i32.post %16, -4
+  %20 = vpush.lo.32 %18, %17
+  %21, %22 = lda.i32.post %19, -4
+  %bytes = vpush.lo.32 %21, %20
+  %24 = vbor %bytes, %sign
+  %25 = vband %bytes, %sign
+  %flipped = vsub.8 %24, %25
+  %28 = mov.modifier %10
+  %29 = copy %words : reg<aie2p.ep> -> reg<aie2p.ep>
+  %30 = padda.modifier %29, %28
+  %31 = vextract.32.imm %flipped, 0
+  %32 = st.i32.post %31, %30, 4
+  %33 = vextract.32.imm %flipped, 1
+  %34 = st.i32.post %33, %32, 4
+  %35 = vextract.32.imm %flipped, 2
+  %36 = st.i32.post %35, %34, 4
+  return
+}

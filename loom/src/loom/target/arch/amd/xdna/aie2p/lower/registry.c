@@ -23,7 +23,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/lower/shuffle.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/transpose.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/vector_construct.h"
-#include "loom/target/arch/amd/xdna/aie2p/lower/vector_load.h"
+#include "loom/target/arch/amd/xdna/aie2p/lower/vector_transfer.h"
 #include "loom/target/arch/amd/xdna/aie2p/ops/ops.h"
 #include "loom/target/arch/amd/xdna/aie2p/ops/source_types.h"
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
@@ -75,7 +75,7 @@ static iree_status_t loom_aie2p_query_op_contract(
   if (out_result->outcome != LOOM_TARGET_CONTRACT_QUERY_UNHANDLED) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_aie2p_query_vector_load_contract(
+  IREE_RETURN_IF_ERROR(loom_aie2p_query_vector_transfer_contract(
       user_data, environment, source_op, out_result));
   if (out_result->outcome != LOOM_TARGET_CONTRACT_QUERY_UNHANDLED) {
     return iree_ok_status();
@@ -208,8 +208,18 @@ static iree_status_t loom_aie2p_map_type(void* user_data,
 
 // Native BFP operands carry 64 signed mantissa bytes followed by eight shared
 // exponent bytes in EX. Other schemas retain their ordinary vector carrier.
-static bool loom_aie2p_value_has_bfp_storage(
-    const loom_value_fact_table_t* fact_table, loom_value_id_t value) {
+uint16_t loom_aie2p_bfp_register_count(
+    const loom_value_fact_table_t* fact_table, loom_value_id_t value,
+    loom_type_t type) {
+  if (!loom_type_is_vector(type) || loom_type_rank(type) != 1 ||
+      loom_type_element_type(type) != LOOM_SCALAR_TYPE_I8 ||
+      loom_type_dim_is_dynamic_at(type, 0)) {
+    return 0;
+  }
+  const int64_t bytes = loom_type_dim_static_size_at(type, 0);
+  if (bytes <= 0 || bytes % 72 != 0 || bytes / 72 > UINT16_MAX) {
+    return 0;
+  }
   const loom_value_fact_encoded_operand_schema_t native = {
       .element_format = LOOM_VALUE_FACT_NUMERIC_FORMAT_BFP16EBS8,
       .payload_packing = LOOM_VALUE_FACT_PAYLOAD_PACKING_TARGET_FRAGMENT,
@@ -220,10 +230,13 @@ static bool loom_aie2p_value_has_bfp_storage(
   const loom_value_facts_t facts =
       loom_value_fact_table_lookup(fact_table, value);
   loom_value_fact_storage_schema_t schema;
-  return loom_vector_facts_query_payload_storage_schema(&fact_table->context,
-                                                        facts, &schema) &&
-         loom_value_fact_encoded_operand_schema_equal(schema.encoded_operand,
-                                                      native);
+  if (!loom_vector_facts_query_payload_storage_schema(&fact_table->context,
+                                                      facts, &schema) ||
+      !loom_value_fact_encoded_operand_schema_equal(schema.encoded_operand,
+                                                    native)) {
+    return 0;
+  }
+  return (uint16_t)(bytes / 72);
 }
 
 static iree_status_t loom_aie2p_map_value(void* user_data,
@@ -248,18 +261,11 @@ static iree_status_t loom_aie2p_map_value(void* user_data,
     IREE_ASSERT(representation == LOOM_LOW_REPRESENTATION_ID_NONE ||
                 representation == LOOM_AIE2P_F32_REPRESENTATION_VECTOR);
   }
-  if (loom_type_is_vector(source_type) && loom_type_rank(source_type) == 1 &&
-      loom_type_element_type(source_type) == LOOM_SCALAR_TYPE_I8 &&
-      loom_aie2p_value_has_bfp_storage(
-          loom_low_lower_context_fact_table(context), source_value_id)) {
-    // Each packed matrix block contributes one complete native EX carrier.
-    const int64_t byte_count = loom_type_dim_static_size_at(source_type, 0);
-    if (byte_count > 0 && byte_count % 72 == 0 &&
-        byte_count / 72 <= UINT16_MAX) {
-      return loom_low_lower_make_register_type(
-          context, AIE2P_CORE_REG_CLASS_ID_AIE2P_MEXA,
-          (uint16_t)(byte_count / 72), out_low_type);
-    }
+  const uint16_t blocks = loom_aie2p_bfp_register_count(
+      loom_low_lower_context_fact_table(context), source_value_id, source_type);
+  if (blocks) {
+    return loom_low_lower_make_register_type(
+        context, AIE2P_CORE_REG_CLASS_ID_AIE2P_MEXA, blocks, out_low_type);
   }
   return loom_aie2p_map_type(user_data, context, source_op, source_type,
                              out_low_type);
@@ -347,8 +353,8 @@ static void loom_aie2p_mark_plan_storage_demands(
   switch ((loom_aie2p_plan_kind_t)plan.id) {
     case LOOM_AIE2P_PLAN_FIFO_STATE_IMPORT:
       return;
-    case LOOM_AIE2P_PLAN_VECTOR_LOAD_SCALAR_PACKETS:
-      loom_aie2p_mark_vector_load_plan_demands(context, source_op, plan);
+    case LOOM_AIE2P_PLAN_VECTOR_TRANSFER_SCALAR_PACKETS:
+      loom_aie2p_mark_vector_transfer_plan_demands(context, source_op, plan);
       return;
     case LOOM_AIE2P_PLAN_VECTOR_CONSTRUCT_PUSH:
     case LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE:
@@ -387,8 +393,8 @@ static iree_status_t loom_aie2p_describe_plan(
     case LOOM_AIE2P_PLAN_FIFO_STATE_IMPORT:
       loom_aie2p_describe_fifo_state_plan(out_report);
       break;
-    case LOOM_AIE2P_PLAN_VECTOR_LOAD_SCALAR_PACKETS:
-      loom_aie2p_describe_vector_load_plan(out_report);
+    case LOOM_AIE2P_PLAN_VECTOR_TRANSFER_SCALAR_PACKETS:
+      loom_aie2p_describe_vector_transfer_plan(plan, out_report);
       break;
     case LOOM_AIE2P_PLAN_VECTOR_CONSTRUCT_PUSH:
       loom_aie2p_describe_vector_construct_plan(out_report);
@@ -426,8 +432,8 @@ static iree_status_t loom_aie2p_emit_op(void* user_data,
   switch ((loom_aie2p_plan_kind_t)plan.id) {
     case LOOM_AIE2P_PLAN_FIFO_STATE_IMPORT:
       return loom_aie2p_emit_fifo_state_plan(context, source_op, plan);
-    case LOOM_AIE2P_PLAN_VECTOR_LOAD_SCALAR_PACKETS:
-      return loom_aie2p_emit_vector_load_plan(context, source_op, plan);
+    case LOOM_AIE2P_PLAN_VECTOR_TRANSFER_SCALAR_PACKETS:
+      return loom_aie2p_emit_vector_transfer_plan(context, source_op, plan);
     case LOOM_AIE2P_PLAN_VECTOR_CONSTRUCT_PUSH:
       return loom_aie2p_emit_vector_construct_plan(context, source_op, plan);
     case LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8:
@@ -553,7 +559,7 @@ static const loom_low_lower_policy_t kAie2pCoreLowLowerPolicy = {
     .source_plan_observer = &loom_aie2p_f32_representation_observer,
     .prepare_source_memory =
         {
-            .fn = loom_aie2p_prepare_vector_load_plan,
+            .fn = loom_aie2p_prepare_vector_transfer_plan,
             .user_data = NULL,
         },
     .preselect_op = {.fn = loom_aie2p_preselect_op, .user_data = NULL},
