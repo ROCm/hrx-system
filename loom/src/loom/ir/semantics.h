@@ -142,7 +142,7 @@ typedef struct loom_op_semantics_t {
   // Equal operation kinds, attributes, and result types request one input
   // within that invocation; ordinary helpers may receive it as an argument.
   uint8_t invocation_input : 1;
-  // Element types eligible for a target-selected unary source function.
+  // Element types eligible for a target-selected elementwise source function.
   loom_scalar_type_set_t source_function_types;
   // Target-contract families required to preserve this op's semantics.
   loom_contract_family_set_t contract_families;

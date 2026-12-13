@@ -63,6 +63,15 @@ typedef struct loom_math_evaluation_value_t {
   loom_value_id_t product;
 } loom_math_evaluation_value_t;
 
+typedef struct loom_math_scalar_arithmetic_t {
+  // Correctly rounded binary addition.
+  loom_symbol_ref_t add;
+  // Correctly rounded binary multiplication.
+  loom_symbol_ref_t multiply;
+  // Single-rounding ternary multiply-add.
+  loom_symbol_ref_t fused_multiply_add;
+} loom_math_scalar_arithmetic_t;
+
 typedef struct loom_math_evaluation_t {
   // Authored primary operand retained for source-fact queries.
   loom_value_id_t source_input;
@@ -102,6 +111,9 @@ typedef struct loom_math_evaluation_t {
   loom_target_math_evaluation_t descriptor;
   // Scalar or vector operation table for the selected representation.
   const loom_math_evaluation_lane_ops_t* lane_ops;
+  // Optional out-of-line scalar operations for instruction-store-limited
+  // targets.
+  const loom_math_scalar_arithmetic_t* scalar_arithmetic;
   // Rewriter owning emitted operations and value facts.
   loom_rewriter_t* rewriter;
   // Lazily materialized zero in the accumulator domain.
@@ -109,6 +121,12 @@ typedef struct loom_math_evaluation_t {
   // Lazily materialized zero in the narrow product domain.
   loom_value_id_t zero_product;
 } loom_math_evaluation_t;
+
+// Begins a scalar binary recipe in a private function with software arithmetic.
+void loom_math_evaluation_initialize_scalar_function(
+    loom_rewriter_t* rewriter, loom_type_t type, loom_value_id_t lhs,
+    loom_value_id_t rhs, const loom_math_scalar_arithmetic_t* arithmetic,
+    loom_location_id_t location, loom_math_evaluation_t* out_evaluation);
 
 // Imports the source operands into the representation selected by the policy
 // decision. The source representation is preserved when no alternate

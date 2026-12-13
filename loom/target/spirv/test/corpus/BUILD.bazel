@@ -92,6 +92,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/float/remainder_fp8.loom",
     "numeric/float/error_functions.loom",
     "numeric/float/exponential.loom",
+    "numeric/float/power_f32.loom",
     "numeric/float/extrema.loom",
     "numeric/float/fused_arithmetic.loom",
     "numeric/float/half_extrema.loom",
@@ -655,6 +656,8 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = {
     "numeric/vector/f32.loom:@vector_bf16_origin_fma_values": "TARGET/003",
     "numeric/vector/f32.loom:@vector_bf16_origin_scale_values": "TARGET/003,EXPECT/002",
     "numeric/vector/f32.loom:@vector_compensated_integer_product_values": "TARGET/003",
+    # OpFDiv without DenormPreserve may flush a subnormal quotient to zero.
+    "numeric/vector/f32.loom:@vector_f32_division_subnormal_ties": "EXPECT/002",
     "numeric/vector/float_comparison.loom:@vector_float_comparison_bf16_values": "TARGET/003,EXPECT/002",
     "numeric/vector/float_comparison.loom:@vector_float_comparison_constant_sources": "EXPECT/002",
     "numeric/vector/float_comparison.loom:@vector_float_comparison_f32_values": "EXPECT/002",

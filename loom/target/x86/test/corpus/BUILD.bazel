@@ -64,6 +64,7 @@ loom_corpus_test(
             "numeric/float/decomposition.loom",
             "numeric/float/exponent.loom",
             "numeric/float/exponential.loom",
+            "numeric/float/power_f32.loom",
             "numeric/float/fused_arithmetic.loom",
             "numeric/float/trigonometry_f32.loom",
             "numeric/float/trigonometry_f64.loom",

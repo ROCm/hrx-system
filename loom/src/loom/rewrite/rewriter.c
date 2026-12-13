@@ -10,12 +10,14 @@
 
 #include "loom/ir/context.h"
 #include "loom/ir/facts.h"
+#include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ir/type_refs.h"
 #include "loom/ir/value_refs.h"
 #include "loom/ops/op_defs.h"
 #include "loom/target/math_policy.h"
 #include "loom/util/fact_cfg.h"
+#include "loom/util/fact_extensions.h"
 #include "loom/util/fact_loop.h"
 #include "loom/util/fact_observation.h"
 #include "loom/util/fact_vector_partition.h"
@@ -36,6 +38,30 @@ IREE_ATTRIBUTE_NOINLINE loom_op_t* loom_rewriter_value_defining_op(
   return definition && !iree_any_bit_set(definition->flags, LOOM_OP_FLAG_DEAD)
              ? definition
              : NULL;
+}
+
+loom_value_facts_t loom_rewriter_float_element_facts(
+    const loom_rewriter_t* rewriter, loom_value_id_t value, loom_type_t type) {
+  loom_value_facts_t facts = loom_rewriter_value_facts(rewriter, value);
+  if (loom_type_is_vector(type) &&
+      facts.extension_id != LOOM_VALUE_FACT_EXTENSION_ID_NONE) {
+    const loom_fact_context_t* context = &rewriter->fact_table->context;
+    loom_value_fact_uniform_element_t uniform = {0};
+    if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+      facts = uniform.element;
+    } else {
+      loom_value_fact_small_static_lanes_t lanes = {0};
+      if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes) ||
+          !lanes.count) {
+        return loom_value_facts_unknown();
+      }
+      facts = lanes.lanes[0];
+      for (iree_host_size_t i = 1; i < lanes.count; ++i) {
+        loom_value_facts_meet_float(&facts, &lanes.lanes[i], &facts);
+      }
+    }
+  }
+  return facts;
 }
 
 bool loom_rewriter_prefers_fma(const loom_rewriter_t* rewriter,

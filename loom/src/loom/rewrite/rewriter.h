@@ -238,6 +238,11 @@ static inline loom_value_facts_t loom_rewriter_value_facts(
   return loom_value_fact_table_lookup(rewriter->fact_table, value_id);
 }
 
+// Returns the floating-point facts shared by every element of a scalar or
+// vector value. A nonuniform static vector contributes the meet of its lanes.
+loom_value_facts_t loom_rewriter_float_element_facts(
+    const loom_rewriter_t* rewriter, loom_value_id_t value, loom_type_t type);
+
 // Returns the retained SSA identity without changing the facts attached to
 // |value_id|. This is an indexed lookup through rank-bounded retained handles,
 // not an IR walk. Without analysis, the value is its own identity.

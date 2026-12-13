@@ -49,6 +49,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "float/inverse_trigonometry.loom",
         "float/logarithm.loom",
         "float/narrow_reduction.loom",
+        "float/power_f32.loom",
         "float/reciprocal.loom",
         "float/remainder.loom",
         "float/remainder_f16.loom",

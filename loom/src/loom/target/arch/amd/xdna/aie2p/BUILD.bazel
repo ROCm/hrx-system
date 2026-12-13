@@ -201,6 +201,7 @@ loom_cc_library(
     hdrs = ["math_policy.h"],
     deps = [
         "//loom/src/loom/target:math_policy",
+        "//loom/src/loom/transforms/math:legalize",
         "//runtime/src/iree/base",
     ],
 )

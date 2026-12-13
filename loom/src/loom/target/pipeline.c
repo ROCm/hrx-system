@@ -822,8 +822,6 @@ static iree_status_t loom_target_pipeline_build_expanded_source_body(
       builder, loom_target_pipeline_build_cleanup_expanded_target_functions,
       NULL));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
-      builder, IREE_SV("materialize-math-functions")));
-  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("materialize-buffer-constants")));
   return loom_target_pipeline_build_run(builder,
                                         IREE_SV("materialize-locations"));
@@ -932,6 +930,18 @@ static iree_status_t loom_target_pipeline_build_finalize_refined_callgraph(
   return loom_target_pipeline_build_cleanup_target_functions(builder, NULL);
 }
 
+static iree_status_t loom_target_pipeline_build_math_function_callgraph(
+    loom_builder_t* builder, void* user_data) {
+  // Bind the tables and target versions introduced by private definitions.
+  // The following source pipeline already normalizes their callers.
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("materialize-buffer-constants")));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("specialize-target-callgraph")));
+  return loom_target_pipeline_build_inline_callables(builder,
+                                                     IREE_SV("prepare"));
+}
+
 static iree_status_t loom_target_pipeline_build_refine_boundaries(
     loom_builder_t* builder) {
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run_with_string_option(
@@ -1013,6 +1023,15 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
       builder, IREE_SV("source"),
       loom_target_pipeline_build_source_preparation_before_legalize, user_data,
       &for_op));
+  // A program target may realize a different ISA for its workers. Select
+  // private math after function-local legalization has used the worker
+  // facts to fold identities and select fixed-degree products and roots.
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("materialize-math-functions")));
+  loom_op_t* functions_changed = NULL;
+  IREE_RETURN_IF_ERROR(loom_pass_ir_build_if_changed(
+      builder, loom_target_pipeline_build_math_function_callgraph, NULL,
+      &functions_changed));
   IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_target_legalize(builder, IREE_SV("eager")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(

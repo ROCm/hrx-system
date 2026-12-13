@@ -24,7 +24,7 @@ extern "C" {
 const loom_target_legalizer_provider_t* loom_math_target_legalizer_provider(
     void);
 
-// Returns the selected radian function, its cache identity and result, or
+// Returns the selected source function, its cache identity and result, or
 // NULL when the target realizes the source operation by another mechanism.
 const loom_target_math_source_function_t* loom_math_source_function_query(
     const loom_module_t* module, const loom_op_t* op,

@@ -107,10 +107,11 @@ static iree_status_t loom_math_elementwise_vector_function(
     uint16_t lane_count, uint16_t operand_count, uint16_t result_count,
     loom_location_id_t location, iree_arena_allocator_t* arena,
     loom_symbol_ref_t* out_symbol) {
-  // A projection ordinal has 24 bits. Its low 16 bits select the lane count.
-  static_assert(LOOM_TARGET_MATH_SOURCE_COUNT <= (1u << 8),
-                "numerical definition must fit in the projection ordinal");
+  // The ordinal map accepts 24-bit keys. The shape occupies the low 16.
+  static_assert(LOOM_TARGET_MATH_SOURCE_COUNT <= 256,
+                "math source key exceeds 24 bits");
   const uint32_t key = ((uint32_t)definition << 16) | lane_count;
+  const loom_symbol_ref_t scalar_symbol = functions->scalars[definition];
   uint32_t symbol_id = 0;
   if (loom_ordinal_map_lookup(&functions->vectors, 0, key, &symbol_id)) {
     *out_symbol = (loom_symbol_ref_t){.module_id = 0, .symbol_id = symbol_id};
@@ -121,7 +122,7 @@ static iree_status_t loom_math_elementwise_vector_function(
   loom_builder_t builder;
   loom_builder_initialize(module, &module->arena, loom_module_block(module),
                           &builder);
-  const loom_type_t types[] = {flat_type, flat_type};
+  const loom_type_t types[] = {flat_type, flat_type, flat_type};
   loom_op_t* function = NULL;
   IREE_RETURN_IF_ERROR(loom_func_def_build(
       &builder, LOOM_FUNC_DEF_BUILD_FLAG_HAS_EFFECT_CONTRACT, 0, 0, 0, 0,
@@ -140,7 +141,7 @@ static iree_status_t loom_math_elementwise_vector_function(
                                 sizeof(*elements), (void**)&elements));
   for (uint32_t lane = 0; lane < lane_count; ++lane) {
     const int64_t index = lane;
-    loom_value_id_t operands[2];
+    loom_value_id_t operands[3];
     for (uint16_t arg = 0; arg < operand_count; ++arg) {
       loom_op_t* extract = NULL;
       IREE_RETURN_IF_ERROR(loom_vector_extract_build(
@@ -150,8 +151,8 @@ static iree_status_t loom_math_elementwise_vector_function(
     }
     loom_op_t* call = NULL;
     IREE_RETURN_IF_ERROR(loom_math_elementwise_call(
-        &builder, functions->scalars[definition], operands, operand_count,
-        scalar, result_count, location, &call));
+        &builder, scalar_symbol, operands, operand_count, scalar, result_count,
+        location, &call));
     for (uint16_t result = 0; result < result_count; ++result) {
       elements[(size_t)result * lane_count + lane] =
           loom_op_results(call)[result];
@@ -172,6 +173,52 @@ static iree_status_t loom_math_elementwise_vector_function(
                                  out_symbol->symbol_id);
 }
 
+iree_status_t loom_math_apply_elementwise(
+    loom_module_t* module, loom_target_math_source_cache_t* functions,
+    loom_builder_t* builder, loom_target_math_source_id_t definition,
+    const loom_value_id_t* source_operands, uint16_t operand_count,
+    loom_type_t type, uint16_t lane_count, uint16_t projection,
+    loom_location_id_t location, iree_arena_allocator_t* arena,
+    loom_value_id_t* out_value) {
+  loom_value_id_t operands[3];
+  memcpy(operands, source_operands, operand_count * sizeof(*operands));
+  const loom_symbol_ref_t scalar = functions->scalars[definition];
+  const uint16_t result_count =
+      module->symbols.entries[scalar.symbol_id].defining_op->result_count;
+  loom_symbol_ref_t callee = scalar;
+  loom_type_t call_type = type;
+  bool reshape = false;
+  if (loom_type_is_vector(type)) {
+    call_type = loom_type_shaped_1d(
+        LOOM_TYPE_VECTOR, loom_type_element_type(type), lane_count, 0);
+    reshape = !loom_type_equal(type, call_type);
+    IREE_RETURN_IF_ERROR(loom_math_elementwise_vector_function(
+        module, functions, definition, call_type, (uint16_t)lane_count,
+        operand_count, result_count, location, arena, &callee));
+    if (reshape) {
+      for (uint16_t arg = 0; arg < operand_count; ++arg) {
+        loom_op_t* flat = NULL;
+        IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
+            builder, operands[arg], type, call_type, location, &flat));
+        operands[arg] = loom_vector_bitcast_result(flat);
+      }
+    }
+  }
+  loom_op_t* call = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_math_elementwise_call(builder, callee, operands, operand_count,
+                                 call_type, result_count, location, &call));
+  loom_value_id_t value = loom_op_results(call)[projection];
+  if (reshape) {
+    loom_op_t* cast = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(builder, value, call_type,
+                                                   type, location, &cast));
+    value = loom_vector_bitcast_result(cast);
+  }
+  *out_value = value;
+  return iree_ok_status();
+}
+
 iree_status_t loom_math_materialize_elementwise(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     loom_target_math_source_cache_t* functions, loom_op_t* op,
@@ -180,8 +227,7 @@ iree_status_t loom_math_materialize_elementwise(
   loom_module_t* module = rewriter->module;
   const loom_location_id_t location = op->location;
   const uint16_t operand_count = op->operand_count;
-  loom_value_id_t operands[2];
-  memcpy(operands, loom_op_operands(op), operand_count * sizeof(operands[0]));
+  const loom_value_id_t* operands = loom_op_const_operands(op);
   const loom_type_t type = loom_module_value_type(module, operands[0]);
   uint64_t lane_count = 1;
   if (loom_type_is_vector(type) &&
@@ -205,42 +251,24 @@ iree_status_t loom_math_materialize_elementwise(
     IREE_RETURN_IF_ERROR(
         publish(module, functions, bytecode, location, pass->arena, scalar));
   }
-  const uint16_t result_count =
-      module->symbols.entries[scalar->symbol_id].defining_op->result_count;
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
-  loom_builder_t* builder = &rewriter->builder;
-  loom_builder_set_before(builder, op);
-  loom_symbol_ref_t callee = *scalar;
-  loom_type_t call_type = type;
-  bool reshape = false;
-  if (loom_type_is_vector(type)) {
-    call_type = loom_type_shaped_1d(
-        LOOM_TYPE_VECTOR, loom_type_element_type(type), lane_count, 0);
-    reshape = !loom_type_equal(type, call_type);
-    IREE_RETURN_IF_ERROR(loom_math_elementwise_vector_function(
-        module, functions, definition, call_type, (uint16_t)lane_count,
-        operand_count, result_count, location, pass->arena, &callee));
-    if (reshape) {
-      for (uint16_t arg = 0; arg < operand_count; ++arg) {
-        loom_op_t* flat = NULL;
-        IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
-            builder, operands[arg], type, call_type, location, &flat));
-        operands[arg] = loom_vector_bitcast_result(flat);
-      }
-    }
-  }
-  loom_op_t* call = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_math_elementwise_call(builder, callee, operands, operand_count,
-                                 call_type, result_count, location, &call));
-  loom_value_id_t value = loom_op_results(call)[projection];
-  if (reshape) {
-    loom_op_t* cast = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(builder, value, call_type,
-                                                   type, location, &cast));
-    value = loom_vector_bitcast_result(cast);
-  }
+  loom_builder_set_before(&rewriter->builder, op);
+  loom_value_id_t value;
+  IREE_RETURN_IF_ERROR(loom_math_apply_elementwise(
+      module, functions, &rewriter->builder, definition, operands,
+      operand_count, type, (uint16_t)lane_count, projection, location,
+      pass->arena, &value));
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &value, 1, checkpoint));
   return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &value, 1);
+}
+
+iree_status_t loom_math_materialize_embedded(
+    loom_pass_t* pass, loom_rewriter_t* rewriter,
+    loom_target_math_source_cache_t* functions, loom_op_t* op,
+    loom_target_math_source_id_t definition, iree_const_byte_span_t bytecode,
+    uint16_t projection) {
+  return loom_math_materialize_elementwise(pass, rewriter, functions, op,
+                                           definition, bytecode, projection,
+                                           loom_math_source_clone_scalar);
 }

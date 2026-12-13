@@ -6871,7 +6871,7 @@ class Op:
         retained numeric origins; execution context and independently changing
         values are separate dependencies.
     source_function_types: Element types for which target policy can realize this
-        unary operation with a private source function.
+        elementwise operation with a private source function.
     invocation_input: Whether this pure zero-operand query reads a stable value
         from the current execution invocation that helpers can receive as an
         ordinary argument. The operation kind, attributes, and result type
@@ -7109,9 +7109,10 @@ class Op:
                 "and closed enum parameters"
             )
         object.__setattr__(self, "invocation_input", invocation_input)
-        if source_function_types and (len(operands) != 1 or len(results) != 1):
+        if source_function_types and (len(operands) not in (1, 2) or len(results) != 1):
             raise ValueError(
-                f"{name}: source function candidates require one operand and one result"
+                f"{name}: source function candidates require one or two operands "
+                "and one result"
             )
         object.__setattr__(self, "source_function_types", source_function_types)
         object.__setattr__(self, "type_transfer", type_transfer)

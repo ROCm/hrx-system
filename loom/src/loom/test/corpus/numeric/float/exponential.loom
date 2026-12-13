@@ -276,42 +276,6 @@ check.scenario @power_values {
   check.return
 }
 
-// The first four powers straddle the final rounding midpoints. Their
-// exponents amplify rounding in the logarithm of a normal or near-unit base.
-// The remaining rows distinguish signed endpoints, a subnormal exponent,
-// parity at the significand limit, and the zero-exponent identity.
-func.def @runtime_power_boundary_input(%trial: index) -> (f32, f32) {
-  %bases = vector.constanti [696311009, 1065321517, 782547690, 1065283289, -2147483648, -1073741824, -1082130432, 2143289344] : vector<8xi32>
-  %exponents = vector.constanti [1079655130, 1196867821, -1066169251, -962202414, -1069547520, 1, 1266679807, 0] : vector<8xi32>
-  %xb = vector.extract %bases[%trial] : vector<8xi32> -> i32
-  %yb = vector.extract %exponents[%trial] : vector<8xi32> -> i32
-  %x = scalar.bitcast %xb : i32 to f32
-  %y = scalar.bitcast %yb : i32 to f32
-  func.return %x, %y : f32, f32
-}
-
-func.def @runtime_power_boundary_oracle(%trial: index, %base: f32, %exponent: f32) -> (i32) {
-  %results = vector.constanti [1, 1, 2139095040, 2139095039, -8388608, 2143289344, -1082130432, 1065353216] : vector<8xi32>
-  %expected = vector.extract %results[%trial] : vector<8xi32> -> i32
-  func.return %expected : i32
-}
-
-func.def @runtime_power_bits(%trial: index, %base: f32, %exponent: f32) -> (i32) {
-  %result = scalar.powf %base, %exponent : f32
-  %bits = scalar.bitcast %result : f32 to i32
-  func.return %bits : i32
-}
-
-check.scenario @runtime_power_boundaries {
-  check.trial[8](%trial: index, %entropy: check.entropy) {
-    %x, %y = check.generate<@runtime_power_boundary_input>(%trial) : (index) -> (f32, f32)
-    check.compare<@runtime_power_bits, @runtime_power_boundary_oracle>(%trial, %x, %y) : (index, f32, f32) -> [actual(%bits: i32), expected(%oracle: i32)] {
-      check.expect.bitwise actual(%bits) expected(%oracle) : i32
-    }
-  }
-  check.return
-}
-
 func.def @runtime_power_wide(%base: f64, %exponent: f64) -> (f64) {
   %result = scalar.powf %base, %exponent : f64
   func.return %result : f64

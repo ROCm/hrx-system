@@ -376,6 +376,40 @@ static bool loom_math_legalize_query_for_op(
   return true;
 }
 
+static const loom_target_math_source_function_t* loom_math_recipe_source(
+    const loom_target_math_policy_t* policy,
+    const loom_target_math_query_t* query, loom_target_math_recipe_t recipe,
+    loom_target_math_source_id_t* out_definition, uint16_t* out_projection) {
+  if (!policy->table || !policy->table->source_functions) {
+    return NULL;
+  }
+  switch (recipe) {
+    case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
+      *out_projection = query->math_op == LOOM_TARGET_MATH_OP_COSF ? 1 : 0;
+      *out_definition = query->element_type == LOOM_SCALAR_TYPE_F32
+                            ? LOOM_TARGET_MATH_SOURCE_SINCOS_F32
+                            : LOOM_TARGET_MATH_SOURCE_SINCOS_F64;
+      break;
+    case LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32:
+      *out_definition = LOOM_TARGET_MATH_SOURCE_DIV_F32;
+      *out_projection = 0;
+      break;
+    case LOOM_TARGET_MATH_RECIPE_RESTORING_SQRT_F32:
+      *out_definition = LOOM_TARGET_MATH_SOURCE_SQRT_F32;
+      *out_projection = 0;
+      break;
+    case LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER:
+      *out_definition = LOOM_TARGET_MATH_SOURCE_POWER_F32;
+      *out_projection = 0;
+      break;
+    default:
+      return NULL;
+  }
+  const loom_target_math_source_function_t* function =
+      &policy->table->source_functions[*out_definition];
+  return function->materialize ? function : NULL;
+}
+
 const loom_target_math_source_function_t* loom_math_source_function_query(
     const loom_module_t* module, const loom_op_t* op,
     const loom_target_bundle_t* bundle,
@@ -392,14 +426,8 @@ const loom_target_math_source_function_t* loom_math_source_function_query(
   }
   loom_target_math_policy_decision_t decision;
   loom_target_math_policy_query(policy, &query, &decision);
-  if (decision.recipe != LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS) {
-    return NULL;
-  }
-  *out_projection = query.math_op == LOOM_TARGET_MATH_OP_COSF ? 1 : 0;
-  *out_definition = query.element_type == LOOM_SCALAR_TYPE_F32
-                        ? LOOM_TARGET_MATH_SOURCE_SINCOS_F32
-                        : LOOM_TARGET_MATH_SOURCE_SINCOS_F64;
-  return &policy->table->source_functions[*out_definition];
+  return loom_math_recipe_source(policy, &query, decision.recipe,
+                                 out_definition, out_projection);
 }
 
 static iree_string_view_t loom_math_legalize_function_name(
@@ -631,6 +659,14 @@ static iree_status_t loom_math_legalize_build_value(
     return iree_ok_status();
   }
 
+  // The module pass publishes the private function once after all workers
+  // have selected their short recipes, including roots created by power.
+  loom_target_math_source_id_t definition;
+  uint16_t projection;
+  if (loom_math_recipe_source(state->policy, &query, decision.recipe,
+                              &definition, &projection)) {
+    return iree_ok_status();
+  }
   const loom_math_legalize_recipe_context_t context = {
       .pass = state->pass,
       .module = state->module,

@@ -43,6 +43,7 @@ from loom.dsl import (
     binary_op,
     unary_op,
 )
+from loom.scalar_type import ScalarTypeKind
 
 __all__ = ["ALL_ARITHMETIC_OPS"]
 
@@ -463,6 +464,7 @@ scalar_divf = binary_op(
     traits=[SAFE_TO_SPECULATE],
     flags=("fastmath", FastMathFlags),
     facts="loom_scalar_divf_facts",
+    source_function_types=(ScalarTypeKind.F32,),
     facts_from_operands=True,
     canonicalize="loom_scalar_divf_canonicalize",
     examples=["%result = scalar.divf %lhs, %rhs : f32"],

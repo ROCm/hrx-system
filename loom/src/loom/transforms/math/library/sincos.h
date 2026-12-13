@@ -17,7 +17,7 @@ extern "C" {
 // first result and cosine the second. Only targets selecting full-range
 // source reduction link these bytecodes.
 extern const loom_target_math_source_function_t
-    loom_math_sincos_library[LOOM_TARGET_MATH_SOURCE_COUNT];
+    loom_math_sincos_library[LOOM_TARGET_MATH_SOURCE_POLICY_COUNT];
 
 #ifdef __cplusplus
 }

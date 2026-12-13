@@ -32,11 +32,20 @@ iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
     loom_math_evaluation_value_t* out_value);
 
+// Optional target realization of a finite positive magnitude. The common
+// signed-power program still owns every endpoint, parity, and sign decision.
+typedef iree_status_t (*loom_math_finite_power_fn_t)(
+    void* user_data, loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_value_t magnitude,
+    loom_math_evaluation_value_t* out_value);
+
 // Specializes the signed power recipe to facts shared by every operand lane.
 iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
                                     loom_value_facts_t base,
                                     loom_value_facts_t exponent,
                                     bool approximate,
+                                    loom_math_finite_power_fn_t finite_power,
+                                    void* user_data,
                                     loom_math_evaluation_value_t* out_value);
 
 #ifdef __cplusplus

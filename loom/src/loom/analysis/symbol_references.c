@@ -638,8 +638,8 @@ static iree_status_t loom_symbol_reference_visit_region(
         IREE_RETURN_IF_ERROR(loom_symbol_reference_append_template_demand(
             builder, nested_source_scope, op));
       }
-      if (builder->observer.source_function && op->operand_count == 1 &&
-          op->result_count == 1 &&
+      if (builder->observer.source_function && op->operand_count >= 1 &&
+          op->operand_count <= 2 && op->result_count == 1 &&
           nested_source_scope.symbol_id != LOOM_SYMBOL_ID_INVALID) {
         const loom_scalar_type_set_t types =
             loom_op_semantics(builder->module, op).source_function_types;

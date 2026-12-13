@@ -20,6 +20,16 @@ extern "C" {
 typedef enum loom_target_math_source_id_e {
   LOOM_TARGET_MATH_SOURCE_SINCOS_F32,
   LOOM_TARGET_MATH_SOURCE_SINCOS_F64,
+  LOOM_TARGET_MATH_SOURCE_POWER_F32,
+  LOOM_TARGET_MATH_SOURCE_SQRT_F32,
+  LOOM_TARGET_MATH_SOURCE_DIV_F32,
+  LOOM_TARGET_MATH_SOURCE_POLICY_COUNT,
+  // Private callees cached alongside public recipe definitions.
+  LOOM_TARGET_MATH_SOURCE_ADD_F32 = LOOM_TARGET_MATH_SOURCE_POLICY_COUNT,
+  LOOM_TARGET_MATH_SOURCE_MULTIPLY_F32,
+  LOOM_TARGET_MATH_SOURCE_FMA_F32,
+  LOOM_TARGET_MATH_SOURCE_EXPONENTIAL_PRODUCT_F32,
+  LOOM_TARGET_MATH_SOURCE_FINITE_POWER_F32,
   LOOM_TARGET_MATH_SOURCE_COUNT,
 } loom_target_math_source_id_t;
 
@@ -33,10 +43,9 @@ typedef struct loom_target_math_source_cache_t {
   uint32_t next_suffix;
 } loom_target_math_source_cache_t;
 
-// A linked target supplies both the private source module and its realization.
-// A compiler that has no such target carries neither the bytecode nor builder.
+// A linked target supplies each private numerical definition it uses.
 typedef struct loom_target_math_source_function_t {
-  // Build-time verified, immutable private module.
+  // Build-time verified private module, empty for a generated body.
   iree_const_byte_span_t bytecode;
   // Replaces a selected source operation by its projection of the function.
   iree_status_t (*materialize)(loom_pass_t* pass, loom_rewriter_t* rewriter,
