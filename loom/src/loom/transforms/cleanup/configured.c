@@ -195,6 +195,7 @@ static const loom_rewrite_pattern_provider_t* const
 
 static const loom_rewrite_pattern_provider_t* const
     kConfiguredFactIndependentPatternProviders[] = {
+        &loom_scalar_fact_independent_pattern_provider,
         &loom_vector_fact_independent_pattern_provider,
 };
 

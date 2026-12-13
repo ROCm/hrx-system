@@ -44,47 +44,37 @@ class CanonicalizerTest : public ::testing::Test {
     iree_arena_block_pool_initialize(4096, iree_allocator_system(),
                                      &block_pool_);
     loom_context_initialize(iree_allocator_system(), &context_);
-    iree_host_size_t vtable_count = 0;
-    const loom_op_vtable_t* const* vtables =
-        loom_test_dialect_vtables(&vtable_count);
-    IREE_ASSERT_OK(loom_context_register_dialect(
-        &context_, LOOM_DIALECT_TEST, vtables, (uint16_t)vtable_count));
-    vtables = loom_index_dialect_vtables(&vtable_count);
-    IREE_ASSERT_OK(loom_context_register_dialect(
-        &context_, LOOM_DIALECT_INDEX, vtables, (uint16_t)vtable_count));
-    vtables = loom_scalar_dialect_vtables(&vtable_count);
-    IREE_ASSERT_OK(loom_context_register_dialect(
-        &context_, LOOM_DIALECT_SCALAR, vtables, (uint16_t)vtable_count));
-    vtables = loom_scf_dialect_vtables(&vtable_count);
-    IREE_ASSERT_OK(loom_context_register_dialect(
-        &context_, LOOM_DIALECT_SCF, vtables, (uint16_t)vtable_count));
-    vtables = loom_vector_dialect_vtables(&vtable_count);
-    IREE_ASSERT_OK(loom_context_register_dialect(
-        &context_, LOOM_DIALECT_VECTOR, vtables, (uint16_t)vtable_count));
+    auto register_dialect = [&](uint8_t dialect, auto get_vtables) {
+      iree_host_size_t count = 0;
+      const auto* vtables = get_vtables(&count);
+      return loom_context_register_dialect(&context_, dialect, vtables,
+                                           static_cast<uint16_t>(count));
+    };
+    IREE_ASSERT_OK(
+        register_dialect(LOOM_DIALECT_TEST, loom_test_dialect_vtables));
+    IREE_ASSERT_OK(
+        register_dialect(LOOM_DIALECT_INDEX, loom_index_dialect_vtables));
+    IREE_ASSERT_OK(
+        register_dialect(LOOM_DIALECT_SCALAR, loom_scalar_dialect_vtables));
+    IREE_ASSERT_OK(
+        register_dialect(LOOM_DIALECT_SCF, loom_scf_dialect_vtables));
+    IREE_ASSERT_OK(
+        register_dialect(LOOM_DIALECT_VECTOR, loom_vector_dialect_vtables));
     IREE_ASSERT_OK(loom_context_finalize(&context_));
     IREE_ASSERT_OK(loom_module_allocate(&context_, IREE_SV("test"),
                                         &block_pool_, NULL,
                                         iree_allocator_system(), &module_));
-    // Build a test.func op on the module body block to provide a real
-    // func-like interface for passes under test.
-    loom_builder_t module_builder;
     loom_builder_initialize(module_, &module_->arena,
-                            loom_module_block(module_), &module_builder);
-    loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
-    IREE_ASSERT_OK(loom_builder_intern_string(&module_builder,
-                                              IREE_SV("test_fn"), &name_id));
-    uint16_t symbol_id = LOOM_SYMBOL_ID_INVALID;
-    IREE_ASSERT_OK(loom_module_add_symbol(module_, name_id, &symbol_id));
-    loom_symbol_ref_t callee = {.module_id = 0, .symbol_id = symbol_id};
-    loom_op_t* func_op = NULL;
-    IREE_ASSERT_OK(loom_test_func_build(&module_builder, 0, 0, 0, callee, NULL,
-                                        0, NULL, 0, NULL, 0, NULL, 0,
+                            loom_module_block(module_), &builder_);
+    loom_symbol_ref_t callee;
+    IREE_ASSERT_OK(add_symbol(IREE_SV("test_fn"), &callee));
+    loom_op_t* func_op = nullptr;
+    IREE_ASSERT_OK(loom_test_func_build(&builder_, 0, 0, 0, callee, nullptr, 0,
+                                        nullptr, 0, nullptr, 0, nullptr, 0,
                                         LOOM_LOCATION_UNKNOWN, &func_op));
     func_like_ = loom_func_like_cast(module_, func_op);
     body_ = loom_func_like_body(func_like_);
-    loom_builder_initialize(module_, &module_->arena,
-                            loom_region_entry_block(body_), &builder_);
-    builder_.ip.parent_op = func_op;
+    loom_builder_enter_region(&builder_, func_op, body_);
   }
 
   void TearDown() override {
@@ -247,21 +237,11 @@ TEST_F(CanonicalizerTest, InitializesRegionOnceAndMaintainsNewRoots) {
   InitializeSinglePatternRegistry(&pre_fold_pattern, &pre_fold_storage);
 
   const loom_canonicalizer_options_t options = {
-      .max_iterations = 0,
       .patterns =
           {
-              .region_initialization =
-                  loom_rewrite_pattern_registry_storage_registry(
-                      &initialization_storage),
-              .pre_fold = loom_rewrite_pattern_registry_storage_registry(
-                  &pre_fold_storage),
-              .post_type = nullptr,
-              .post_canonicalization = nullptr,
+              .region_initialization = &initialization_storage.registry,
+              .pre_fold = &pre_fold_storage.registry,
           },
-      .target_facts = nullptr,
-      .math_policy = nullptr,
-      .seed_facts = {},
-      .refine_boundary = {},
   };
   IREE_EXPECT_OK(run_canonicalize(func_like_, &options));
   EXPECT_EQ(state.visit_count, 1u);
@@ -304,9 +284,13 @@ TEST_F(CanonicalizerTest, PreFoldPatternsKeepPriority) {
   loom_rewrite_pattern_registry_storage_deinitialize(&storage);
 }
 
-// Each branch produces both the next selector and a dynamic payload. Folding
-// one owner at a time republishes the transitive suffix after every choice.
-TEST_F(CanonicalizerTest, PreparesDependentBranchChoices) {
+class CanonicalizerBranchBatchTest
+    : public CanonicalizerTest,
+      public ::testing::WithParamInterface<bool> {};
+
+// Each branch produces both the next selector and a dynamic payload. The
+// first choice is a literal or becomes exact by canceling an aliased XOR.
+TEST_P(CanonicalizerBranchBatchTest, PreparesDependentBranchChoices) {
   constexpr int kStages = 32;
   const loom_type_t types[] = {loom_type_scalar(LOOM_SCALAR_TYPE_I1),
                                loom_type_scalar(LOOM_SCALAR_TYPE_I32)};
@@ -314,13 +298,28 @@ TEST_F(CanonicalizerTest, PreparesDependentBranchChoices) {
   loom_value_id_t input = LOOM_VALUE_ID_INVALID;
   IREE_ASSERT_OK(
       loom_builder_define_block_arg(&builder_, block, types[1], &input));
+  loom_value_id_t flag = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(
+      loom_builder_define_block_arg(&builder_, block, types[0], &flag));
   loom_op_t* yes = nullptr;
-  loom_op_t* no = nullptr;
   IREE_ASSERT_OK(loom_scalar_constant_build(
       &builder_, loom_attr_i64(1), types[0], LOOM_LOCATION_UNKNOWN, &yes));
-  IREE_ASSERT_OK(loom_scalar_constant_build(
-      &builder_, loom_attr_i64(0), types[0], LOOM_LOCATION_UNKNOWN, &no));
   auto condition = loom_scalar_constant_result(yes);
+  const bool computed = GetParam();
+  if (computed) {
+    loom_op_t* alias = nullptr;
+    IREE_ASSERT_OK(loom_scalar_assume_build(&builder_, &flag, 1, nullptr, 0,
+                                            types, 1, LOOM_LOCATION_UNKNOWN,
+                                            &alias));
+    loom_op_t* inverted = nullptr;
+    IREE_ASSERT_OK(loom_scalar_xori_build(&builder_, flag, condition, types[0],
+                                          LOOM_LOCATION_UNKNOWN, &inverted));
+    loom_op_t* choice = nullptr;
+    IREE_ASSERT_OK(loom_scalar_xori_build(
+        &builder_, loom_scalar_xori_result(inverted), loom_op_results(alias)[0],
+        types[0], LOOM_LOCATION_UNKNOWN, &choice));
+    condition = loom_scalar_xori_result(choice);
+  }
   auto previous = input;
   for (int i = 0; i < kStages; ++i) {
     loom_op_t* branch = nullptr;
@@ -338,7 +337,7 @@ TEST_F(CanonicalizerTest, PreparesDependentBranchChoices) {
     IREE_ASSERT_OK(
         loom_scf_yield_build(&nested, taken, 2, LOOM_LOCATION_UNKNOWN, &yield));
     loom_builder_enter_region(&nested, branch, loom_scf_if_else_region(branch));
-    const loom_value_id_t other[] = {loom_scalar_constant_result(no), previous};
+    const loom_value_id_t other[] = {flag, previous};
     IREE_ASSERT_OK(
         loom_scf_yield_build(&nested, other, 2, LOOM_LOCATION_UNKNOWN, &yield));
     condition = loom_op_results(branch)[0];
@@ -368,7 +367,9 @@ TEST_F(CanonicalizerTest, PreparesDependentBranchChoices) {
   loom_cleanup_pattern_registry_storage_deinitialize(&configured);
 
   EXPECT_GT(state.published_count, 0u);
-  EXPECT_LE(state.published_count, 4u * kStages);
+  // Exposing the selector and folding the branches each publish at most
+  // one linear batch. Per-branch publication revisits the entire suffix.
+  EXPECT_LE(state.published_count, (computed ? 8u : 4u) * kStages);
   previous = input;
   auto* op = block->first_op;
   for (int i = 0; i < kStages; ++i) {
@@ -381,6 +382,9 @@ TEST_F(CanonicalizerTest, PreparesDependentBranchChoices) {
   EXPECT_EQ(op, use);
   EXPECT_EQ(loom_test_use_values(use).values[0], previous);
 }
+
+INSTANTIATE_TEST_SUITE_P(ComputedSelector, CanonicalizerBranchBatchTest,
+                         ::testing::Bool());
 
 class CanonicalizerValueBatchTest : public CanonicalizerTest,
                                     public ::testing::WithParamInterface<bool> {

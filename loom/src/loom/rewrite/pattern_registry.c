@@ -62,7 +62,7 @@ static iree_status_t loom_rewrite_pattern_registry_count_patterns(
             "rewrite pattern provider '%.*s' has an invalid root kind",
             (int)provider->name.size, provider->name.data);
       }
-      if (pattern->match_and_rewrite == NULL) {
+      if (!pattern->match_and_rewrite && !pattern->prepare) {
         return iree_make_status(
             IREE_STATUS_INVALID_ARGUMENT,
             "rewrite pattern provider '%.*s' has no callback",
@@ -268,14 +268,11 @@ iree_status_t loom_rewrite_pattern_registry_apply(
   *out_changed = false;
   const loom_rewrite_pattern_span_t span =
       loom_rewrite_pattern_registry_lookup_kind(registry, op->kind);
-  for (uint16_t pattern_index = 0; pattern_index < span.count;
-       ++pattern_index) {
-    bool changed = false;
-    IREE_RETURN_IF_ERROR(span.patterns[pattern_index]->match_and_rewrite(
-        span.patterns[pattern_index], context, op, rewriter, &changed));
-    if (changed) {
-      *out_changed = true;
-      return iree_ok_status();
+  for (uint16_t i = 0; i < span.count && !*out_changed; ++i) {
+    const loom_rewrite_pattern_t* pattern = span.patterns[i];
+    if (pattern->match_and_rewrite) {
+      IREE_RETURN_IF_ERROR(pattern->match_and_rewrite(pattern, context, op,
+                                                      rewriter, out_changed));
     }
   }
   return iree_ok_status();
@@ -283,21 +280,16 @@ iree_status_t loom_rewrite_pattern_registry_apply(
 
 iree_status_t loom_rewrite_pattern_registry_prepare_op(
     const loom_rewrite_pattern_registry_t* registry,
-    const loom_module_t* module, const loom_value_fact_table_t* facts,
-    const loom_op_t* op, iree_arena_allocator_t* arena,
-    loom_rewrite_action_t** out_action) {
+    const loom_rewriter_t* rewriter, const loom_op_t* op,
+    iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
   *out_action = NULL;
   const loom_rewrite_pattern_span_t span =
       loom_rewrite_pattern_registry_lookup_kind(registry, op->kind);
-  for (uint16_t i = 0; i < span.count; ++i) {
+  for (uint16_t i = 0; i < span.count && !*out_action; ++i) {
     const loom_rewrite_pattern_t* pattern = span.patterns[i];
-    if (!pattern->prepare) {
-      continue;
-    }
-    IREE_RETURN_IF_ERROR(
-        pattern->prepare(pattern, module, facts, op, arena, out_action));
-    if (*out_action) {
-      break;
+    if (pattern->prepare) {
+      IREE_RETURN_IF_ERROR(
+          pattern->prepare(pattern, rewriter, op, arena, out_action));
     }
   }
   return iree_ok_status();

@@ -13,6 +13,10 @@
 extern "C" {
 #endif
 
+// Initial rewrites prepared against coherent operand identities.
+extern const loom_rewrite_pattern_provider_t
+    loom_scalar_fact_independent_pattern_provider;
+
 // Universal post-type cleanup patterns contributed by the scalar dialect.
 extern const loom_rewrite_pattern_provider_t
     loom_scalar_universal_post_type_pattern_provider;

@@ -218,8 +218,8 @@ iree_status_t loom_greedy_rewrite_apply_prepared(
 static iree_status_t loom_greedy_rewrite_prepare_pattern(
     void* user_data, const loom_rewriter_t* rewriter, const loom_op_t* op,
     iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
-  return loom_rewrite_pattern_registry_prepare_op(
-      user_data, rewriter->module, rewriter->fact_table, op, arena, out_action);
+  return loom_rewrite_pattern_registry_prepare_op(user_data, rewriter, op,
+                                                  arena, out_action);
 }
 
 typedef struct loom_rewrite_value_substitution_t {

@@ -1,5 +1,50 @@
 // RUN: pass canonicalize
 
+// The canceled terms have distinct SSA names. Keep the shared producer and
+// forward the surviving refinement through all three overlapping inverses.
+func.def @aliased_inverses(%key: i64, %value: i64) -> (i64, i64) {
+  %payload, %alias = scalar.assume %key, %value [ne(%key, 31), ne(%value, 0)] : i64, i64
+  %encoded = scalar.xori %alias, %payload : i64
+  %decoded = scalar.xori %value, %encoded : i64
+  %difference = scalar.subi %decoded, %value : i64
+  %restored = scalar.addi %alias, %difference : i64
+  %sum = scalar.addi %value, %restored : i64
+  %result = scalar.subi %sum, %alias : i64
+  func.return %encoded, %result : i64, i64
+}
+
+// ----
+func.def @aliased_inverses(%key: i64, %value: i64) -> (i64, i64) {
+  %payload, %alias = scalar.assume %key, %value [ne(%key, 31), ne(%value, 0)] : i64, i64
+  %encoded = scalar.xori %alias, %payload : i64
+  func.return %encoded, %payload : i64, i64
+}
+
+// ====
+
+// Operand order and both operations' overflow contracts constrain cancellation.
+func.def @ordered_and_flagged_inverses(%a: i8, %b: i8) -> (i8, i8, i8) {
+  %sum = scalar.addi %a, %b : i8
+  %reversed = scalar.subi %b, %sum : i8
+  %outer = scalar.subi<nuw> %sum, %b : i8
+  %delta = scalar.subi<nsw> %a, %b : i8
+  %inner = scalar.addi %b, %delta : i8
+  func.return %reversed, %outer, %inner : i8, i8, i8
+}
+
+// ====
+
+// Forwarding the key early would lose the poisoned input.
+func.def @poisoned_inverse(%key: i32) -> (i32) {
+  %poison = scalar.poison : i32
+  %encoded = scalar.xori %poison, %key : i32
+  %decoded = scalar.xori %encoded, %poison : i32
+  // ERROR@+1: TYPE/012 "poison" "observation boundary" "func.return"
+  func.return %decoded : i32
+}
+
+// ====
+
 // A local refinement preserves bits, but leaves the original facts unchanged.
 func.def @scalar_equalities(%value: i16, %take: i1) -> (i16, i16, i16, i16, i16, i16, i16, i16, i16, i16, i16, i16, i16) {
   %refined = scalar.assume %value [ne(%value, 0)] : i16

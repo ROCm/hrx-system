@@ -307,8 +307,7 @@ TEST_P(PreparedRewriteTest, CollectsBeforeMutatingAndPublishesBeforeObserving) {
       State* state;
     };
     static iree_status_t Prepare(const loom_rewrite_pattern_t* pattern,
-                                 const loom_module_t*,
-                                 const loom_value_fact_table_t* facts,
+                                 const loom_rewriter_t* rewriter,
                                  const loom_op_t* op,
                                  iree_arena_allocator_t* arena,
                                  loom_rewrite_action_t** out_action) {
@@ -321,8 +320,8 @@ TEST_P(PreparedRewriteTest, CollectsBeforeMutatingAndPublishesBeforeObserving) {
           state->prepared * iree_host_align(sizeof(Action), iree_max_align_t));
       int64_t rhs = 0;
       if (!loom_value_facts_as_exact_i64(
-              loom_value_fact_table_lookup(facts,
-                                           loom_op_const_operands(op)[1]),
+              loom_rewriter_value_facts(rewriter,
+                                        loom_op_const_operands(op)[1]),
               &rhs) ||
           rhs != 0) {
         return iree_ok_status();
@@ -360,7 +359,6 @@ TEST_P(PreparedRewriteTest, CollectsBeforeMutatingAndPublishesBeforeObserving) {
   } state = {GetParam()};
   const loom_rewrite_pattern_t patterns[] = {{
       .root_kind = LOOM_OP_TEST_ADDI,
-      .match_and_rewrite = pattern_two_no_match,
       .user_data = &state,
       .prepare = State::Prepare,
   }};

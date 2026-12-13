@@ -1211,14 +1211,13 @@ static iree_status_t loom_scf_switch_branch_fact_pattern(
 }
 
 static iree_status_t loom_scf_prepare_branch(
-    const loom_rewrite_pattern_t* pattern, const loom_module_t* module,
-    const loom_value_fact_table_t* facts, const loom_op_t* op,
-    iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
+    const loom_rewrite_pattern_t* pattern, const loom_rewriter_t* rewriter,
+    const loom_op_t* op, iree_arena_allocator_t* arena,
+    loom_rewrite_action_t** out_action) {
   (void)pattern;
-  (void)module;
   *out_action = NULL;
   const uint8_t selected =
-      loom_value_fact_table_lookup_branch_selection(facts, op);
+      loom_value_fact_table_lookup_branch_selection(rewriter->fact_table, op);
   if (selected != LOOM_REGION_INDEX_NONE) {
     IREE_RETURN_IF_ERROR(
         iree_arena_allocate(arena, sizeof(**out_action), (void**)out_action));

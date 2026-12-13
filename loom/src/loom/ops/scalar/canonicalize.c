@@ -604,6 +604,58 @@ static bool loom_scalar_op_is_float_rounding(const loom_op_t* op) {
 // Integer arithmetic
 //===----------------------------------------------------------------------===//
 
+// Match the other input of an unflagged binary producer. Only subtraction
+// requires the canceled term on the right. Keep the actual producer's
+// operand slot even when an alias proves the equality.
+static const loom_value_id_t* loom_scalar_match_other_operand(
+    const loom_rewriter_t* rewriter, const loom_op_t* producer,
+    loom_op_kind_t kind, loom_value_id_t term) {
+  if (!producer || producer->kind != kind ||
+      !loom_scalar_op_has_no_instance_flags(producer)) {
+    return NULL;
+  }
+  const loom_value_id_t* inputs = loom_op_const_operands(producer);
+  if (kind != LOOM_OP_SCALAR_SUBI &&
+      loom_rewriter_values_equal(rewriter, inputs[0], term)) {
+    return &inputs[1];
+  }
+  return loom_rewriter_values_equal(rewriter, inputs[1], term) ? &inputs[0]
+                                                               : NULL;
+}
+
+// (x - y) + y, (x + y) - y, and (x ^ y) ^ y including commuted forms.
+static const loom_value_id_t* loom_scalar_match_inverse_operand(
+    const loom_rewriter_t* rewriter, const loom_op_t* op, const loom_op_t* lhs,
+    const loom_op_t* rhs) {
+  if (!loom_scalar_op_has_no_instance_flags(op)) {
+    return NULL;
+  }
+  const loom_op_kind_t kind =
+      op->kind == LOOM_OP_SCALAR_ADDI   ? LOOM_OP_SCALAR_SUBI
+      : op->kind == LOOM_OP_SCALAR_SUBI ? LOOM_OP_SCALAR_ADDI
+                                        : LOOM_OP_SCALAR_XORI;
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const loom_value_id_t* source =
+      loom_scalar_match_other_operand(rewriter, lhs, kind, operands[1]);
+  if (source || op->kind == LOOM_OP_SCALAR_SUBI) {
+    return source;
+  }
+  return loom_scalar_match_other_operand(rewriter, rhs, kind, operands[0]);
+}
+
+const loom_value_id_t* loom_scalar_match_local_inverse(
+    const loom_rewriter_t* rewriter, const loom_op_t* op) {
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const loom_op_t* lhs = loom_rewriter_value_defining_op(rewriter, operands[0]);
+  const loom_op_t* rhs =
+      op->kind == LOOM_OP_SCALAR_SUBI
+          ? NULL
+          : loom_rewriter_value_defining_op(rewriter, operands[1]);
+  return loom_scalar_match_inverse_operand(
+      rewriter, op, lhs && lhs->parent_block == op->parent_block ? lhs : NULL,
+      rhs && rhs->parent_block == op->parent_block ? rhs : NULL);
+}
+
 iree_status_t loom_scalar_addi_canonicalize(loom_op_t* op,
                                             loom_rewriter_t* rewriter) {
   loom_value_id_t lhs = loom_scalar_addi_lhs(op);
@@ -615,23 +667,12 @@ iree_status_t loom_scalar_addi_canonicalize(loom_op_t* op,
     return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
   }
 
-  loom_op_t* lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
-  if (loom_scalar_op_has_no_instance_flags(op) && lhs_def &&
-      loom_scalar_subi_isa(lhs_def) &&
-      loom_scalar_op_has_no_instance_flags(lhs_def) &&
-      loom_rewriter_values_equal(rewriter, loom_scalar_subi_rhs(lhs_def),
-                                 rhs)) {
-    return loom_scalar_replace_single_result_with_value(
-        op, rewriter, loom_scalar_subi_lhs(lhs_def));
-  }
-  loom_op_t* rhs_def = loom_rewriter_value_defining_op(rewriter, rhs);
-  if (loom_scalar_op_has_no_instance_flags(op) && rhs_def &&
-      loom_scalar_subi_isa(rhs_def) &&
-      loom_scalar_op_has_no_instance_flags(rhs_def) &&
-      loom_rewriter_values_equal(rewriter, loom_scalar_subi_rhs(rhs_def),
-                                 lhs)) {
-    return loom_scalar_replace_single_result_with_value(
-        op, rewriter, loom_scalar_subi_lhs(rhs_def));
+  const loom_op_t* lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
+  const loom_op_t* rhs_def = loom_rewriter_value_defining_op(rewriter, rhs);
+  const loom_value_id_t* source =
+      loom_scalar_match_inverse_operand(rewriter, op, lhs_def, rhs_def);
+  if (source) {
+    return loom_scalar_replace_single_result_with_value(op, rewriter, *source);
   }
 
   int64_t rhs_constant = 0;
@@ -706,20 +747,11 @@ iree_status_t loom_scalar_subi_build_value(loom_op_t* op,
         rewriter, op, out_value, 1, checkpoint);
   }
 
-  loom_op_t* lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
-  if (loom_scalar_op_has_no_instance_flags(op) && lhs_def &&
-      loom_scalar_addi_isa(lhs_def) &&
-      loom_scalar_op_has_no_instance_flags(lhs_def)) {
-    if (loom_rewriter_values_equal(rewriter, loom_scalar_addi_lhs(lhs_def),
-                                   rhs)) {
-      *out_value = loom_scalar_addi_rhs(lhs_def);
-      return iree_ok_status();
-    }
-    if (loom_rewriter_values_equal(rewriter, loom_scalar_addi_rhs(lhs_def),
-                                   rhs)) {
-      *out_value = loom_scalar_addi_lhs(lhs_def);
-      return iree_ok_status();
-    }
+  const loom_value_id_t* source = loom_scalar_match_inverse_operand(
+      rewriter, op, loom_rewriter_value_defining_op(rewriter, lhs), NULL);
+  if (source) {
+    *out_value = *source;
+    return iree_ok_status();
   }
 
   int64_t rhs_constant = 0;
@@ -1487,36 +1519,21 @@ iree_status_t loom_scalar_truncf_canonicalize(loom_op_t* op,
 // Bitwise
 //===----------------------------------------------------------------------===//
 
-static loom_value_id_t loom_scalar_xori_mask(const loom_rewriter_t* rewriter,
-                                             loom_value_id_t value,
-                                             loom_value_id_t input) {
-  const loom_op_t* producer = loom_rewriter_value_defining_op(rewriter, value);
-  if (!producer || !loom_scalar_xori_isa(producer)) {
-    return LOOM_VALUE_ID_INVALID;
-  }
-  const loom_value_id_t lhs = loom_scalar_xori_lhs(producer);
-  const loom_value_id_t rhs = loom_scalar_xori_rhs(producer);
-  if (loom_rewriter_values_equal(rewriter, lhs, input)) {
-    return rhs;
-  }
-  return loom_rewriter_values_equal(rewriter, rhs, input)
-             ? lhs
-             : LOOM_VALUE_ID_INVALID;
-}
-
 loom_value_id_t loom_scalar_xori_complement_mask(
     const loom_rewriter_t* rewriter, loom_value_id_t value,
     loom_value_id_t input) {
-  const loom_value_id_t mask = loom_scalar_xori_mask(rewriter, value, input);
+  const loom_value_id_t* mask = loom_scalar_match_other_operand(
+      rewriter, loom_rewriter_value_defining_op(rewriter, value),
+      LOOM_OP_SCALAR_XORI, input);
   int64_t bits = 0;
-  if (mask == LOOM_VALUE_ID_INVALID ||
-      !loom_value_facts_as_exact_i64(loom_rewriter_value_facts(rewriter, mask),
+  if (!mask ||
+      !loom_value_facts_as_exact_i64(loom_rewriter_value_facts(rewriter, *mask),
                                      &bits) ||
       !loom_scalar_integer_value_is_all_ones(
-          loom_module_value_type(rewriter->module, mask), bits)) {
+          loom_module_value_type(rewriter->module, *mask), bits)) {
     return LOOM_VALUE_ID_INVALID;
   }
-  return mask;
+  return *mask;
 }
 
 static bool loom_scalar_match_xori_with_exact_operand(
@@ -1684,14 +1701,12 @@ iree_status_t loom_scalar_xori_canonicalize(loom_op_t* op,
     return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
   }
 
-  loom_value_id_t mask = loom_scalar_xori_mask(rewriter, lhs, rhs);
-  if (mask == LOOM_VALUE_ID_INVALID) {
-    mask = loom_scalar_xori_mask(rewriter, rhs, lhs);
-  }
-  if (mask != LOOM_VALUE_ID_INVALID) {
-    return loom_scalar_replace_single_result_with_value(op, rewriter, mask);
-  }
-  return iree_ok_status();
+  const loom_value_id_t* source = loom_scalar_match_inverse_operand(
+      rewriter, op, loom_rewriter_value_defining_op(rewriter, lhs),
+      loom_rewriter_value_defining_op(rewriter, rhs));
+  return source ? loom_scalar_replace_single_result_with_value(op, rewriter,
+                                                               *source)
+                : iree_ok_status();
 }
 
 static iree_status_t loom_scalar_right_shift_canonicalize(

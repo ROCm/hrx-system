@@ -13,6 +13,12 @@
 extern "C" {
 #endif
 
+// Returns the surviving operand slot when an unflagged scalar.addi, subi or
+// xori cancels a producer in the same block. A miss returns NULL. A prepared
+// action may borrow the slot until the preceding producer is rewritten.
+const loom_value_id_t* loom_scalar_match_local_inverse(
+    const loom_rewriter_t* rewriter, const loom_op_t* op);
+
 // Builds the canonical subtraction or forwards its proven operand identity.
 iree_status_t loom_scalar_subi_build_value(loom_op_t* op,
                                            loom_rewriter_t* rewriter,

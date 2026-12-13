@@ -427,8 +427,7 @@ static iree_status_t loom_canonicalize_prepare_op(
     if (span.count) {
       const loom_rewrite_pattern_t* first = span.patterns[0];
       return first->prepare
-                 ? first->prepare(first, rewriter->module, rewriter->fact_table,
-                                  op, arena, out_action)
+                 ? first->prepare(first, rewriter, op, arena, out_action)
                  : iree_ok_status();
     }
   }
