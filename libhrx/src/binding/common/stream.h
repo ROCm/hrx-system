@@ -275,6 +275,22 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
     iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_stream_t* const* sources, iree_host_size_t source_count);
 
+// Tries to reserve the primary queue for blocking work when HRX does not
+// already own a progress lane. The caller holds |stream->mutex|.
+bool iree_hal_streaming_stream_try_isolate_locked(
+    iree_hal_streaming_stream_t* stream);
+
+// Commits the exact accepted wait or rolls back a rejected reservation.
+void iree_hal_streaming_stream_finish_isolation_locked(
+    iree_hal_streaming_stream_t* stream, uint64_t accepted_value,
+    iree_hal_streaming_queue_lease_t* out_prefix_lease);
+
+// Joins external points with the requested progress guarantee. The caller
+// holds |stream->mutex|. |out_timepoint| identifies only an accepted join.
+iree_status_t iree_hal_streaming_stream_wait_points_locked(
+    iree_hal_streaming_stream_t* stream, iree_hal_semaphore_list_t points,
+    bool requires_independent_queue, uint64_t* out_timepoint);
+
 // Orders future work on |stream| after all |wait_semaphores| with one queue
 // barrier. The stream is flushed before the barrier is appended and must not
 // be capturing. The semaphore list is borrowed for the duration of the call.

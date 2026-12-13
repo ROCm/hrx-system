@@ -337,18 +337,17 @@ iree_status_t iree_hal_streaming_event_record_after_streams(
             .semaphores = wait_semaphores,
             .payload_values = wait_values,
         },
-        wait_capacity, /*requires_independent_lane=*/true);
+        wait_capacity, HRX_STREAM_WAIT_INDEPENDENT, /*out_timepoint=*/NULL);
   }
 
   iree_hal_streaming_graph_t* dropped_capture_graph = NULL;
   if (iree_status_is_ok(status)) {
     iree_slim_mutex_lock(&event->mutex);
-    const uint64_t preceding_generation =
-        hrx_event_generation(event->hrx_event);
-    status = HRX_CALL(
-        hrx_event_record(event->hrx_event, context->event_coordination_stream));
-    const uint64_t accepted_generation = hrx_event_generation(event->hrx_event);
-    if (accepted_generation != preceding_generation) {
+    uint64_t accepted_generation = 0;
+    status = hrx_event_record_stream(event->hrx_event,
+                                     context->event_coordination_stream,
+                                     /*isolated=*/false, &accepted_generation);
+    if (accepted_generation) {
       if (out_recorded_point) {
         iree_hal_streaming_event_snapshot_recorded_point_locked(
             event, out_recorded_point);
@@ -498,22 +497,16 @@ iree_status_t iree_hal_streaming_event_record(
   // invalidation one frontend transition. HRX owns the queue operation, exact
   // accepted point, timestamp storage, and independent-lane provenance.
   iree_slim_mutex_lock(&event->mutex);
-  const uint64_t preceding_generation = hrx_event_generation(event->hrx_event);
-  iree_status_t status =
-      HRX_CALL(hrx_event_record(event->hrx_event, stream->hrx_stream));
-  const uint64_t accepted_generation = hrx_event_generation(event->hrx_event);
+  uint64_t accepted_generation = 0;
+  iree_status_t status = hrx_event_record_stream(
+      event->hrx_event, stream->hrx_stream,
+      iree_hal_streaming_queue_lease_is_isolated(&stream->queue_lease),
+      &accepted_generation);
   iree_hal_streaming_graph_t* dropped_capture_graph = NULL;
-  if (accepted_generation != preceding_generation) {
-    hrx_timeline_point_t position;
-    iree_status_t position_status = HRX_CALL(
-        hrx_stream_get_timeline_position(stream->hrx_stream, &position));
-    if (iree_status_is_ok(position_status)) {
-      event->recorded_generation = accepted_generation;
-      event->recorded_stream_id = stream->stream_id;
-      event->recorded_stream_value = position.value;
-    } else {
-      status = iree_status_join(status, position_status);
-    }
+  if (accepted_generation) {
+    event->recorded_generation = accepted_generation;
+    event->recorded_stream_id = stream->stream_id;
+    event->recorded_stream_value = stream->hrx_stream->timepoint;
     dropped_capture_graph = event->capture_graph;
     event->capture_graph = NULL;
     event->capture_event_generation = 0;

@@ -42,6 +42,12 @@ typedef struct hrx_stream_s {
   uint32_t flags;
 } hrx_stream_s;
 
+// Conservative progress information for dependents. Concurrent lane pressure
+// can detach the lane only after observing the accepted tail complete.
+static inline bool hrx_stream_has_lane(hrx_stream_t stream) {
+  return iree_atomic_load(&stream->lane, iree_memory_order_acquire) != 0;
+}
+
 // One prepared stream timeline transition. Preparation snapshots the accepted
 // predecessor and next signal value without publishing either. The operation
 // performing the native queue call must end every successful preparation with
@@ -91,11 +97,11 @@ iree_status_t hrx_stream_submission_prepare_on_queue(
     hrx_stream_t stream, iree_hal_queue_t* queue,
     hrx_stream_submission_t* out_submission);
 
-// Prepares a transition on an already locked active or reserved lane. The
-// caller transfers that lock to the returned submission and must publish,
-// reject, or abort it before returning.
-iree_status_t hrx_stream_submission_prepare_with_locked_lane(
-    hrx_stream_t stream, struct hrx_stream_lane_s* lane, bool attaches_lane,
+// Reserves timeline capacity and any required progress lane before flushing
+// pending work. The predecessor stays on its original queue. On success the
+// caller must publish, reject, or abort the returned transition.
+iree_status_t hrx_stream_submission_prepare_after_flush(
+    hrx_stream_t stream, bool requires_independent_lane,
     hrx_stream_submission_t* out_submission);
 
 // Returns the canonical predecessor wait for a prepared transition.
@@ -170,11 +176,6 @@ void hrx_stream_observe_wait_result_at(hrx_stream_t stream,
 void hrx_stream_observe_wait_result(hrx_stream_t stream,
                                     const iree_status_t status);
 
-// Flushes pending recorded work on an already locked active lane and retains
-// the lane lock across success or failure for the caller's next transaction.
-iree_status_t hrx_stream_flush_pending_with_locked_lane(
-    hrx_stream_t stream, struct hrx_stream_lane_s* lane);
-
 // Advances |stream| after one retained native point. When
 // |requires_independent_lane| is true, the dependency is accepted on an exact
 // matching lane and that lane remains reserved until its published tail
@@ -187,21 +188,30 @@ iree_status_t hrx_stream_wait_on_native(hrx_stream_t stream,
                                         uint64_t value,
                                         bool requires_independent_lane);
 
-// Advances |stream| after a retained set of native points. Duplicate
-// semaphores are reduced to their greatest value before one canonical queue
-// transition is submitted. When |requires_independent_lane| is true, already
-// completed points are discarded before reserving a correctness lane.
-iree_status_t hrx_stream_wait_on_native_many(hrx_stream_t stream,
-                                             iree_hal_semaphore_list_t points,
-                                             bool requires_independent_lane);
+typedef enum hrx_stream_wait_placement_e {
+  // An ordered dependency can use the current queue.
+  HRX_STREAM_WAIT_ORDERED,
+  // Unresolved dependencies require a matching independent lane.
+  HRX_STREAM_WAIT_INDEPENDENT,
+  // The caller has isolated the primary queue through the accepted wait.
+  HRX_STREAM_WAIT_ISOLATED,
+} hrx_stream_wait_placement_t;
+
+// Advances |stream| after a retained set of points. Independent and isolated
+// waits omit completed points. A non-NULL |out_timepoint| receives the value
+// of the accepted barrier, even on flush failure, or zero if none was issued.
+iree_status_t hrx_stream_wait_on_native_many(
+    hrx_stream_t stream, iree_hal_semaphore_list_t points,
+    hrx_stream_wait_placement_t placement, uint64_t* out_timepoint);
 
 // Variant for callers that own mutable |points| storage with room for at least
 // |point_capacity| entries. The call canonicalizes waits in place and may use
 // one extra entry for the stream predecessor; |point_capacity| must therefore
-// be at least |points.count + 1| whenever a dependency remains to submit.
+// be at least |points.count + 1| for a nonempty list.
 iree_status_t hrx_stream_wait_on_native_many_in_place(
     hrx_stream_t stream, iree_hal_semaphore_list_t points,
-    iree_host_size_t point_capacity, bool requires_independent_lane);
+    iree_host_size_t point_capacity, hrx_stream_wait_placement_t placement,
+    uint64_t* out_timepoint);
 
 // Enqueues one already prepared native host call after pending stream work.
 // The queue operation copies |args| before returning and retains |call| through

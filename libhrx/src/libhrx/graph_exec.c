@@ -14,7 +14,6 @@
 #include "hrx_internal.h"
 #include "iree/base/api.h"
 #include "iree/hal/utils/resource_set.h"
-#include "stream_lane.h"
 
 //===----------------------------------------------------------------------===//
 // Block types and structures
@@ -311,10 +310,11 @@ static iree_status_t hrx_graph_exec_launch_empty(
   iree_hal_semaphore_t* stream_semaphore = stream->semaphore->hal_semaphore;
   if (!exec->last_launch_semaphore ||
       exec->last_launch_semaphore == stream_semaphore) {
-    return iree_ok_status();
+    return hrx_status_to_iree(hrx_stream_flush(stream));
   }
   hrx_stream_submission_t submission;
-  IREE_RETURN_IF_ERROR(hrx_stream_submission_prepare(stream, &submission));
+  IREE_RETURN_IF_ERROR(hrx_stream_submission_prepare_after_flush(
+      stream, /*requires_independent_lane=*/false, &submission));
   iree_hal_semaphore_t* wait_semaphores[] = {exec->last_launch_semaphore,
                                              submission.timeline};
   uint64_t wait_values[] = {exec->last_launch_value,
@@ -342,18 +342,6 @@ static iree_status_t hrx_graph_exec_launch_empty(
     hrx_stream_submission_reject(stream, &submission);
   }
   return status;
-}
-
-static void hrx_graph_exec_cancel_lane(hrx_stream_lane_t* lane,
-                                       bool attaches_lane) {
-  if (!lane) {
-    return;
-  }
-  if (attaches_lane) {
-    hrx_stream_lane_cancel_reservation_locked(lane);
-  } else {
-    hrx_stream_lane_unlock(lane);
-  }
 }
 
 hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
@@ -388,39 +376,7 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
                               "graph launch generation exhausted");
   }
 
-  const bool needs_empty_join =
-      !has_blocks && exec->last_launch_semaphore &&
-      exec->last_launch_semaphore != stream->semaphore->hal_semaphore;
-  const uint64_t transition_count =
-      (stream->pending_cb || stream->pending_full_barrier ? 1 : 0) +
-      (has_blocks || needs_empty_join ? 1 : 0);
-  if (iree_status_is_ok(status) &&
-      transition_count > IREE_HAL_SEMAPHORE_MAX_VALUE - stream->timepoint) {
-    status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "stream timeline value exhausted");
-  }
   if (!iree_status_is_ok(status)) {
-    iree_slim_mutex_unlock(&exec->launch_mutex);
-    IREE_TRACE_ZONE_END(z0);
-    return hrx_status_from_iree(status);
-  }
-
-  // A graph containing a wait reserves its independent exact lane before any
-  // pending recording is submitted. An attached lane carries pending work;
-  // a new reservation leaves earlier pending work on the primary queue.
-  hrx_stream_lane_t* lane = NULL;
-  bool attaches_lane = false;
-  if (has_blocks && recording->requires_independent_lane) {
-    status = hrx_stream_lane_lock_for_wait(stream, &lane, &attaches_lane);
-  }
-  if (iree_status_is_ok(status) &&
-      (stream->pending_cb || stream->pending_full_barrier)) {
-    status = lane && !attaches_lane
-                 ? hrx_stream_flush_pending_with_locked_lane(stream, lane)
-                 : hrx_status_to_iree(hrx_stream_flush(stream));
-  }
-  if (!iree_status_is_ok(status)) {
-    hrx_graph_exec_cancel_lane(lane, attaches_lane);
     iree_slim_mutex_unlock(&exec->launch_mutex);
     IREE_TRACE_ZONE_END(z0);
     return hrx_status_from_iree(status);
@@ -436,11 +392,9 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
   }
 
   hrx_stream_submission_t submission;
-  status = lane ? hrx_stream_submission_prepare_with_locked_lane(
-                      stream, lane, attaches_lane, &submission)
-                : hrx_stream_submission_prepare(stream, &submission);
+  status = hrx_stream_submission_prepare_after_flush(
+      stream, recording->requires_independent_lane, &submission);
   if (!iree_status_is_ok(status)) {
-    hrx_graph_exec_cancel_lane(lane, attaches_lane);
     iree_slim_mutex_unlock(&exec->launch_mutex);
     IREE_TRACE_ZONE_END(z0);
     return hrx_status_from_iree(status);

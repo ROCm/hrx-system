@@ -77,6 +77,14 @@ iree_status_t hrx_atomic_operation_resolve_validated(
 iree_hal_atomic_capabilities_t hrx_atomic_queue_capabilities(
     hrx_queue_t queue, bool zero_compute, bool filter_independent_wait);
 
+// Submits a nonempty batch. A caller that has isolated the primary queue
+// through the accepted wait may use it without acquiring another lane.
+// |out_timepoint| receives the accepted value or zero on rejection.
+iree_status_t hrx_stream_submit_atomic_batch(
+    hrx_stream_t stream, size_t operation_count,
+    const hrx_atomic_operation_t* operations, bool isolated,
+    uint64_t* out_timepoint);
+
 // Replaces semantic atomic batches in |schedule| with queue-family-resolved
 // recording payloads allocated from |temporary_arena|. Other source entries
 // remain unchanged. Every batch is resolved before command recording begins.

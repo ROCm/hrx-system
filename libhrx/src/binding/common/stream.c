@@ -199,8 +199,13 @@ iree_status_t iree_hal_streaming_stream_create(
   stream->host_allocator = host_allocator;
   iree_slim_mutex_initialize(&stream->mutex);
 
+  hrx_queue_t default_queue =
+      context->default_stream
+          ? hrx_stream_get_queue(context->default_stream->hrx_stream)
+          : NULL;
   iree_status_t status = iree_hal_streaming_queue_pool_acquire(
-      context->device_entry->queue_pool, queue_params, &stream->queue_lease);
+      context->device_entry->queue_pool, queue_params, default_queue,
+      &stream->queue_lease);
   hrx_queue_t hrx_queue =
       iree_hal_streaming_queue_lease_queue(&stream->queue_lease);
   if (iree_status_is_ok(status)) {
@@ -252,7 +257,7 @@ iree_status_t iree_hal_streaming_stream_select_cooperative_queue_locked(
   params.features |= HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH;
   IREE_RETURN_IF_ERROR(iree_hal_streaming_queue_pool_acquire(
       stream->context->device_entry->queue_pool, &params,
-      &stream->cooperative_queue_lease));
+      /*default_queue=*/NULL, &stream->cooperative_queue_lease));
   cooperative_queue =
       iree_hal_streaming_queue_lease_queue(&stream->cooperative_queue_lease);
   *out_queue = cooperative_queue;
@@ -536,7 +541,7 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
       status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                                 "destination stream is capturing");
     } else {
-      const uint64_t preceding_value = stream->hrx_stream->timepoint;
+      uint64_t accepted_value = 0;
       status = hrx_stream_wait_on_native_many_in_place(
           stream->hrx_stream,
           (iree_hal_semaphore_list_t){
@@ -544,13 +549,10 @@ iree_status_t iree_hal_streaming_stream_wait_streams(
               .semaphores = wait_semaphores,
               .payload_values = wait_values,
           },
-          wait_capacity, /*requires_independent_lane=*/false);
-      // A queue may accept the join and then fail while publishing it. The
-      // advanced canonical tail still owns the source dependency even though
-      // the stream is now terminal; withdrawing it could permit reuse while
-      // the ambiguously published join remains native work.
-      ordered = iree_status_is_ok(status) ||
-                stream->hrx_stream->timepoint != preceding_value;
+          wait_capacity, HRX_STREAM_WAIT_ORDERED, &accepted_value);
+      // Only acceptance of the join establishes the dependency. Flushing a
+      // pending predecessor alone can also advance the timeline.
+      ordered = iree_status_is_ok(status) || accepted_value != 0;
     }
     iree_slim_mutex_unlock(&stream->mutex);
   }
@@ -575,6 +577,44 @@ iree_status_t iree_hal_streaming_stream_wait_stream(
   return iree_hal_streaming_stream_wait_streams(stream, &source_stream, 1);
 }
 
+bool iree_hal_streaming_stream_try_isolate_locked(
+    iree_hal_streaming_stream_t* stream) {
+  return !hrx_stream_has_lane(stream->hrx_stream) &&
+         iree_hal_streaming_queue_lease_try_isolate(&stream->queue_lease);
+}
+
+void iree_hal_streaming_stream_finish_isolation_locked(
+    iree_hal_streaming_stream_t* stream, uint64_t accepted_value,
+    iree_hal_streaming_queue_lease_t* out_prefix_lease) {
+  iree_hal_streaming_queue_lease_finish_isolation(
+      &stream->queue_lease,
+      (hrx_timeline_point_t){stream->hrx_stream->semaphore, accepted_value},
+      !iree_status_is_ok(stream->hrx_stream->terminal_status),
+      out_prefix_lease);
+}
+
+iree_status_t iree_hal_streaming_stream_wait_points_locked(
+    iree_hal_streaming_stream_t* stream, iree_hal_semaphore_list_t points,
+    bool requires_independent_queue, uint64_t* out_timepoint) {
+  hrx_stream_wait_placement_t placement = HRX_STREAM_WAIT_ORDERED;
+  if (requires_independent_queue) {
+    placement = iree_hal_streaming_stream_try_isolate_locked(stream)
+                    ? HRX_STREAM_WAIT_ISOLATED
+                    : HRX_STREAM_WAIT_INDEPENDENT;
+  }
+  uint64_t accepted_value = 0;
+  iree_status_t status = hrx_stream_wait_on_native_many(
+      stream->hrx_stream, points, placement, &accepted_value);
+  if (placement == HRX_STREAM_WAIT_ISOLATED) {
+    iree_hal_streaming_stream_finish_isolation_locked(
+        stream, accepted_value, /*out_prefix_lease=*/NULL);
+  }
+  if (out_timepoint) {
+    *out_timepoint = accepted_value;
+  }
+  return status;
+}
+
 static iree_status_t iree_hal_streaming_stream_wait_semaphores_impl(
     iree_hal_streaming_stream_t* stream,
     iree_hal_semaphore_list_t wait_semaphores, bool requires_independent_lane) {
@@ -590,8 +630,9 @@ static iree_status_t iree_hal_streaming_stream_wait_semaphores_impl(
     status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                               "stream is capturing");
   } else {
-    status = hrx_stream_wait_on_native_many(stream->hrx_stream, wait_semaphores,
-                                            requires_independent_lane);
+    status = iree_hal_streaming_stream_wait_points_locked(
+        stream, wait_semaphores, requires_independent_lane,
+        /*out_timepoint=*/NULL);
   }
   iree_slim_mutex_unlock(&stream->mutex);
   IREE_TRACE_ZONE_END(z0);
@@ -925,15 +966,19 @@ iree_status_t iree_hal_streaming_stream_wait_event(
       status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                                 "stream execution context has been destroyed");
     } else if (recorded_point.semaphore) {
-      const uint64_t preceding_value = stream->hrx_stream->timepoint;
-      status = hrx_stream_wait_on_native(
-          stream->hrx_stream, recorded_point.semaphore, recorded_point.value,
-          recorded_point.requires_independent_queue);
+      uint64_t accepted_value = 0;
+      status = iree_hal_streaming_stream_wait_points_locked(
+          stream,
+          (iree_hal_semaphore_list_t){
+              .count = 1,
+              .semaphores = &recorded_point.semaphore,
+              .payload_values = &recorded_point.value,
+          },
+          recorded_point.requires_independent_queue, &accepted_value);
       // Preserve a dependency accepted before a publication-side failure. Its
       // native work may still execute even though the canonical stream is
       // terminal and the caller observes the failure.
-      ordered = iree_status_is_ok(status) ||
-                stream->hrx_stream->timepoint != preceding_value;
+      ordered = iree_status_is_ok(status) || accepted_value != 0;
     } else {
       ordered = true;
     }

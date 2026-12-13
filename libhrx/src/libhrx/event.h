@@ -28,8 +28,7 @@ typedef struct hrx_event_point_t {
   hrx_event_timestamp_slot_t* timestamp_slot;
   // Clock identity borrowed from |device| while |timestamp_slot| is retained.
   const iree_hal_queue_family_t* timestamp_family;
-  // True when a consumer must acquire an independent stream lane before
-  // waiting for this point.
+  // True when waiting for this point requires independent queue progress.
   bool requires_independent_lane;
 } hrx_event_point_t;
 
@@ -58,16 +57,21 @@ void hrx_event_point_release(hrx_event_point_t* point);
 // Returns the current accepted-record generation.
 uint64_t hrx_event_generation(hrx_event_t event);
 
-// Records one event point carried by an enclosing accepted graph or context
-// submission. The event and recording device must match. On success the event
-// owns |semaphore|/|value| and any timestamp slot written by the queue call;
-// rejection preserves the preceding point and generation.
-iree_status_t hrx_event_record_native(
-    hrx_event_t event, hrx_device_t recording_device,
-    const iree_hal_queue_family_t* recording_family, iree_hal_queue_t* queue,
-    iree_hal_semaphore_list_t waits, iree_hal_semaphore_list_t signals,
-    iree_hal_semaphore_t* semaphore, uint64_t value,
-    bool requires_independent_lane, bool allow_missing_timestamp);
+// Records the stream point, including any caller-owned queue isolation.
+// |out_generation| receives the accepted generation even on flush failure,
+// or zero when the preceding record is unchanged.
+iree_status_t hrx_event_record_stream(hrx_event_t event, hrx_stream_t stream,
+                                      bool isolated, uint64_t* out_generation);
+
+// Records a graph block's first signal as the event point, with timing when
+// supported. The caller has checked that the recording and event share a
+// device. Rejection preserves the preceding point and returns generation 0.
+iree_status_t hrx_event_record_native(hrx_event_t event,
+                                      iree_hal_queue_t* queue,
+                                      iree_hal_semaphore_list_t waits,
+                                      iree_hal_semaphore_list_t signals,
+                                      bool requires_independent_lane,
+                                      uint64_t* out_generation);
 
 #ifdef __cplusplus
 }  // extern "C"

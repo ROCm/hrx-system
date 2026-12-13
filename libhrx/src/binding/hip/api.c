@@ -12944,8 +12944,8 @@ static hipError_t iree_hip_enqueue_stream_value_write(
     result = iree_hip_stream_value_try_capture_batch(
         resolved_stream.stream, &graph_params, &operation, &captured);
     if (result == hipSuccess && !captured) {
-      status = iree_hal_streaming_queue_value_operations(resolved_stream.stream,
-                                                         1, &operation);
+      status = iree_hal_streaming_queue_value_operations(
+          resolved_stream.stream, 1, &operation, /*contains_wait=*/false);
       result = iree_hip_stream_value_status_to_result(status);
     }
   }
@@ -13005,8 +13005,8 @@ static hipError_t iree_hip_enqueue_stream_value_wait(
                                                        resolved_stream.stream);
   }
   if (result == hipSuccess) {
-    status = iree_hal_streaming_queue_value_operations(resolved_stream.stream,
-                                                       1, &operation);
+    status = iree_hal_streaming_queue_value_operations(
+        resolved_stream.stream, 1, &operation, /*contains_wait=*/true);
     result = iree_hip_stream_value_status_to_result(status);
   }
   if (admitted) {
@@ -13359,7 +13359,7 @@ HIPAPI hipError_t hipStreamBatchMemOp(hipStream_t stream, unsigned int count,
     }
     if (result == hipSuccess && !captured) {
       status = iree_hal_streaming_queue_value_operations(
-          resolved_stream.stream, count, batch.operations);
+          resolved_stream.stream, count, batch.operations, batch.contains_wait);
       result = iree_hip_stream_value_status_to_result(status);
     }
   }

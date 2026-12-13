@@ -37,7 +37,7 @@ static iree_status_t iree_hal_streaming_direct_transfer_queue(
   if (!context->transfer_queue_lease.pool) {
     status = iree_hal_streaming_queue_pool_acquire(
         context->device_entry->queue_pool, /*requested_params=*/NULL,
-        &context->transfer_queue_lease);
+        /*default_queue=*/NULL, &context->transfer_queue_lease);
   }
   *out_queue =
       iree_hal_streaming_queue_lease_queue(&context->transfer_queue_lease);

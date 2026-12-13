@@ -616,15 +616,15 @@ static iree_status_t hrx_atomic_record_batch(
   return status;
 }
 
-hrx_status_t hrx_stream_atomic_batch(hrx_stream_t stream,
-                                     size_t operation_count,
-                                     const hrx_atomic_operation_t* operations) {
-  if (!stream || !operation_count || !operations) {
-    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                           "stream atomic batch is empty or invalid");
+iree_status_t hrx_stream_submit_atomic_batch(
+    hrx_stream_t stream, size_t operation_count,
+    const hrx_atomic_operation_t* operations, bool isolated,
+    uint64_t* out_timepoint) {
+  if (out_timepoint) {
+    *out_timepoint = 0;
   }
   if (!iree_status_is_ok(stream->terminal_status)) {
-    return hrx_status_from_iree(iree_status_clone(stream->terminal_status));
+    return iree_status_clone(stream->terminal_status);
   }
 
   const iree_hal_queue_family_t* queue_family =
@@ -634,8 +634,8 @@ hrx_status_t hrx_stream_atomic_batch(hrx_stream_t stream,
   hrx_stream_lane_family_t* lane_family =
       hrx_stream_lane_family_lookup(stream->queue->device, queue_family);
   if (!lane_family) {
-    return hrx_make_status(HRX_STATUS_UNIMPLEMENTED,
-                           "stream queue family has no atomic policy");
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "stream queue family has no atomic policy");
   }
   hrx_resolved_atomic_operation_t scalar_operation;
   iree_hal_command_buffer_t* command_buffer = NULL;
@@ -654,61 +654,15 @@ hrx_status_t hrx_stream_atomic_batch(hrx_stream_t stream,
         lane_family->queue_memory_scope, &command_buffer, &contains_wait);
   }
   if (!iree_status_is_ok(status)) {
-    return hrx_status_from_iree(status);
-  }
-
-  // Reserve every timeline point this call may need before flushing the
-  // previously accepted recording. This keeps exhaustion transactional.
-  const uint64_t transition_count =
-      (stream->pending_cb || stream->pending_full_barrier) ? 2 : 1;
-  if (stream->timepoint > IREE_HAL_SEMAPHORE_MAX_VALUE - transition_count) {
-    iree_hal_command_buffer_release(command_buffer);
-    return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
-                           "stream timeline value exhausted");
-  }
-
-  hrx_stream_lane_t* lane = NULL;
-  bool attaches_lane = false;
-  if (contains_wait) {
-    status = hrx_stream_lane_lock_for_wait(stream, &lane, &attaches_lane);
-  }
-  if (iree_status_is_ok(status) &&
-      (stream->pending_cb || stream->pending_full_barrier)) {
-    if (lane && !attaches_lane) {
-      status = hrx_stream_flush_pending_with_locked_lane(stream, lane);
-    } else {
-      status = hrx_status_to_iree(hrx_stream_flush(stream));
-    }
-  }
-  if (!iree_status_is_ok(status)) {
-    if (lane) {
-      if (attaches_lane) {
-        hrx_stream_lane_cancel_reservation_locked(lane);
-      } else {
-        hrx_stream_lane_unlock(lane);
-      }
-    }
-    iree_hal_command_buffer_release(command_buffer);
-    return hrx_status_from_iree(status);
+    return status;
   }
 
   hrx_stream_submission_t submission;
-  if (lane) {
-    status = hrx_stream_submission_prepare_with_locked_lane(
-        stream, lane, attaches_lane, &submission);
-  } else {
-    status = hrx_stream_submission_prepare(stream, &submission);
-  }
+  status = hrx_stream_submission_prepare_after_flush(
+      stream, contains_wait && !isolated, &submission);
   if (!iree_status_is_ok(status)) {
-    if (lane) {
-      if (attaches_lane) {
-        hrx_stream_lane_cancel_reservation_locked(lane);
-      } else {
-        hrx_stream_lane_unlock(lane);
-      }
-    }
     iree_hal_command_buffer_release(command_buffer);
-    return hrx_status_from_iree(status);
+    return status;
   }
 
   const iree_hal_semaphore_list_t waits =
@@ -735,9 +689,23 @@ hrx_status_t hrx_stream_atomic_batch(hrx_stream_t stream,
   iree_hal_command_buffer_release(command_buffer);
   if (!iree_status_is_ok(status)) {
     hrx_stream_submission_reject(stream, &submission);
-    return hrx_status_from_iree(status);
+    return status;
   }
 
-  return hrx_status_from_iree(
-      hrx_stream_submission_publish_and_flush(stream, &submission));
+  if (out_timepoint) {
+    *out_timepoint = submission.signal_value;
+  }
+  return hrx_stream_submission_publish_and_flush(stream, &submission);
+}
+
+hrx_status_t hrx_stream_atomic_batch(hrx_stream_t stream,
+                                     size_t operation_count,
+                                     const hrx_atomic_operation_t* operations) {
+  if (!stream || !operation_count || !operations) {
+    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                           "stream atomic batch is empty or invalid");
+  }
+  return hrx_status_from_iree(hrx_stream_submit_atomic_batch(
+      stream, operation_count, operations, /*isolated=*/false,
+      /*out_timepoint=*/NULL));
 }

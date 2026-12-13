@@ -52,15 +52,16 @@ void iree_hal_streaming_queue_pool_release(
     iree_hal_streaming_queue_pool_t* pool);
 
 // Assigns one exact queue class for a logical stream. Compatible ordinary
-// streams use unused slots before rotating among the least-live assignments,
+// streams use unused slots before balancing the live assignments,
 // except that duplicate compatible growth preserves the last unrealized slot
 // or idle cached queue for advertised cooperative dispatch. A requested
 // distinct class can consume that capacity. A new exact queue is acquired only
-// on this cold lifecycle path. |out_lease| must be empty and is unchanged on
-// failure.
+// on this cold lifecycle path. |default_queue| names the context's implicit
+// stream for balancing explicit streams, or NULL for other owners.
+// |out_lease| must be empty and is unchanged on failure.
 iree_status_t iree_hal_streaming_queue_pool_acquire(
     iree_hal_streaming_queue_pool_t* pool,
-    const hrx_queue_params_t* requested_params,
+    const hrx_queue_params_t* requested_params, hrx_queue_t default_queue,
     iree_hal_streaming_queue_lease_t* out_lease);
 
 // Returns the borrowed exact queue selected for |lease|, or NULL when empty.
@@ -68,9 +69,30 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
 hrx_queue_t iree_hal_streaming_queue_lease_queue(
     const iree_hal_streaming_queue_lease_t* lease);
 
+// Reserves the queue for a blocking submission if |lease| is its sole
+// possible user. Provisioned and cooperative queues can have other owners.
+// Every successful reservation must be finished before releasing |lease|.
+bool iree_hal_streaming_queue_lease_try_isolate(
+    const iree_hal_streaming_queue_lease_t* lease);
+
+// Finishes a reservation. A nonzero |accepted_point| keeps the queue isolated
+// until that exact point retires. Zero restores the preceding isolation.
+// A terminal submission permanently excludes the queue from reassignment.
+// A partially accepted graph has no canonical signal. It receives a second
+// terminal lease in |out_prefix_lease| to hold until all its producers retire.
+void iree_hal_streaming_queue_lease_finish_isolation(
+    const iree_hal_streaming_queue_lease_t* lease,
+    hrx_timeline_point_t accepted_point, bool terminal,
+    iree_hal_streaming_queue_lease_t* out_prefix_lease);
+
+// Whether dependent work may still need independent progress. Reading this
+// conservative marker never queries the timeline or takes the pool lock.
+bool iree_hal_streaming_queue_lease_is_isolated(
+    const iree_hal_streaming_queue_lease_t* lease);
+
 // Releases one stable assignment and clears |lease|. The queue may remain as
 // one bounded cold-path cache entry until an incompatible class replaces it or
-// the pool is destroyed.
+// the pool is destroyed. Its owner must first drain any isolated work.
 void iree_hal_streaming_queue_lease_release(
     iree_hal_streaming_queue_lease_t* lease);
 

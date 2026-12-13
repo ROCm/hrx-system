@@ -6,8 +6,8 @@
 
 #include "common/stream_value.h"
 
-#include "common/hrx_bridge.h"
 #include "common/stream.h"
+#include "libhrx/src/libhrx/atomic_operation.h"
 
 static iree_status_t iree_hal_streaming_validate_value_stream_locked(
     iree_hal_streaming_stream_t* stream) {
@@ -31,7 +31,7 @@ static iree_status_t iree_hal_streaming_validate_value_stream_locked(
 
 iree_status_t iree_hal_streaming_queue_value_operations(
     iree_hal_streaming_stream_t* stream, iree_host_size_t operation_count,
-    const hrx_atomic_operation_t* operations) {
+    const hrx_atomic_operation_t* operations, bool contains_wait) {
   IREE_ASSERT_ARGUMENT(stream);
   if (IREE_UNLIKELY(operation_count == 0 || !operations)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -44,8 +44,16 @@ iree_status_t iree_hal_streaming_queue_value_operations(
   iree_status_t status =
       iree_hal_streaming_validate_value_stream_locked(stream);
   if (iree_status_is_ok(status)) {
-    status = HRX_CALL(hrx_stream_atomic_batch(stream->hrx_stream,
-                                              operation_count, operations));
+    const bool isolated =
+        contains_wait && iree_hal_streaming_stream_try_isolate_locked(stream);
+    uint64_t accepted_value = 0;
+    status =
+        hrx_stream_submit_atomic_batch(stream->hrx_stream, operation_count,
+                                       operations, isolated, &accepted_value);
+    if (isolated) {
+      iree_hal_streaming_stream_finish_isolation_locked(
+          stream, accepted_value, /*out_prefix_lease=*/NULL);
+    }
   }
   iree_slim_mutex_unlock(&stream->mutex);
 

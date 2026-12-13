@@ -12,19 +12,34 @@
 #include "hrx_atomic.h"
 #include "iree/base/threading/mutex.h"
 
+typedef enum iree_hal_streaming_queue_isolation_e {
+  // Provisioned inventory and the cooperative singleton can have other users.
+  IREE_HAL_STREAMING_QUEUE_SHARED = 0,
+  // An ordinary dynamic queue can be isolated when it has just one lease.
+  IREE_HAL_STREAMING_QUEUE_ELIGIBLE,
+  // Submission in progress. The previous retirement point, if any, is intact.
+  IREE_HAL_STREAMING_QUEUE_RESERVED,
+  // An accepted blocking operation owns the queue through its exact point.
+  IREE_HAL_STREAMING_QUEUE_ISOLATED,
+  // A failed queue must be discarded once its owners finish draining it.
+  IREE_HAL_STREAMING_QUEUE_TERMINAL,
+} iree_hal_streaming_queue_isolation_t;
+
 typedef struct iree_hal_streaming_queue_pool_slot_t {
   // Retained exact queue represented by this slot, or NULL while unused.
   hrx_queue_t queue;
-  // Number of logical streams with a stable assignment to |queue|.
+  // Live assignments, including any terminal graph retirement hold.
   uint32_t live_lease_count;
-  // True when the device owns the queue through its provisioned inventory.
-  bool is_provisioned;
+  // Pool-locked state, also read by event recording for dependency provenance.
+  iree_atomic_int32_t isolation;
+  // Retained canonical point of the last accepted isolated wait, if any.
+  hrx_timeline_point_t retirement;
 } iree_hal_streaming_queue_pool_slot_t;
 
 struct iree_hal_streaming_queue_pool_t {
   // References held by the parent context and every nonempty lease.
   iree_atomic_ref_count_t ref_count;
-  // Serializes cold stream-lifecycle selection and release.
+  // Serializes queue selection, blocking reservations, and release.
   iree_slim_mutex_t mutex;
   // Host allocator owning this coallocated pool and slot table.
   iree_allocator_t host_allocator;
@@ -34,6 +49,8 @@ struct iree_hal_streaming_queue_pool_t {
   uint32_t family_ordinal;
   // Number of stable compatibility-placement slots in |slots|.
   uint32_t slot_count;
+  // Number of leading slots owned by the device's provisioned inventory.
+  uint32_t provisioned_count;
   // Rotating origin for unused and least-live selection.
   uint32_t next_slot_ordinal;
   // Achieved placement of the primary queue used to canonicalize DEFAULT.
@@ -179,6 +196,7 @@ iree_status_t iree_hal_streaming_queue_pool_create(
   pool->device = device;
   pool->family_ordinal = family_ordinal;
   pool->slot_count = slot_count;
+  pool->provisioned_count = family_info.provisioned_queue_count;
   pool->next_slot_ordinal = 0;
   pool->default_placement = primary_params.placement;
   pool->execution_resource_count = family_info.execution_resource_count;
@@ -189,11 +207,7 @@ iree_status_t iree_hal_streaming_queue_pool_create(
     hrx_queue_t queue = hrx_device_get_queue(device, family_ordinal, i);
     IREE_ASSERT(queue);
     hrx_queue_retain(queue);
-    pool->slots[i] = (iree_hal_streaming_queue_pool_slot_t){
-        .queue = queue,
-        .live_lease_count = 0,
-        .is_provisioned = true,
-    };
+    pool->slots[i].queue = queue;
   }
 
   *out_pool = pool;
@@ -226,9 +240,37 @@ static uint32_t iree_hal_streaming_queue_pool_rotated_distance(
              : pool->slot_count - pool->next_slot_ordinal + slot_ordinal;
 }
 
+// Only placement and final lease release need to observe native completion.
+// A failed point remains visible to its stream and excludes this queue from
+// reuse without failing acquisitions for other slots.
+static iree_hal_streaming_queue_isolation_t
+iree_hal_streaming_queue_slot_reconcile_locked(
+    iree_hal_streaming_queue_pool_slot_t* slot) {
+  iree_hal_streaming_queue_isolation_t state =
+      iree_atomic_load(&slot->isolation, iree_memory_order_relaxed);
+  if (state != IREE_HAL_STREAMING_QUEUE_ISOLATED) {
+    return state;
+  }
+  uint64_t completed_value = 0;
+  iree_status_t status = HRX_CALL(
+      hrx_semaphore_query(slot->retirement.semaphore, &completed_value));
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
+    state = IREE_HAL_STREAMING_QUEUE_TERMINAL;
+  } else if (completed_value >= slot->retirement.value) {
+    hrx_semaphore_release(slot->retirement.semaphore);
+    slot->retirement = (hrx_timeline_point_t){0};
+    state = IREE_HAL_STREAMING_QUEUE_ELIGIBLE;
+  } else {
+    return state;
+  }
+  iree_atomic_store(&slot->isolation, state, iree_memory_order_relaxed);
+  return state;
+}
+
 iree_status_t iree_hal_streaming_queue_pool_acquire(
     iree_hal_streaming_queue_pool_t* pool,
-    const hrx_queue_params_t* requested_params,
+    const hrx_queue_params_t* requested_params, hrx_queue_t default_queue,
     iree_hal_streaming_queue_lease_t* out_lease) {
   IREE_ASSERT_ARGUMENT(pool);
   IREE_ASSERT_ARGUMENT(out_lease);
@@ -240,7 +282,7 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
 
   iree_slim_mutex_lock(&pool->mutex);
   uint32_t selected_ordinal = UINT32_MAX;
-  uint32_t selected_live_count = UINT32_MAX;
+  uint32_t selected_load = UINT32_MAX;
   uint32_t selected_distance = UINT32_MAX;
   bool selected_is_provisioned = false;
   uint32_t empty_distance = UINT32_MAX;
@@ -263,6 +305,11 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
       }
       continue;
     }
+    if (iree_hal_streaming_queue_slot_reconcile_locked(slot) >=
+        IREE_HAL_STREAMING_QUEUE_RESERVED) {
+      continue;
+    }
+    const bool is_provisioned = i < pool->provisioned_count;
     hrx_queue_params_t achieved_params;
     iree_status_t query_status =
         HRX_CALL(hrx_queue_query_params(slot->queue, &achieved_params));
@@ -279,18 +326,24 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
       has_cooperative_slot = true;
     }
     if (iree_hal_streaming_queue_params_equal(&achieved_params, &params)) {
-      if (slot->live_lease_count < selected_live_count ||
-          (slot->live_lease_count == selected_live_count &&
-           slot->is_provisioned && !selected_is_provisioned) ||
-          (slot->live_lease_count == selected_live_count &&
-           slot->is_provisioned == selected_is_provisioned &&
+      // The implicit default stream keeps its queue occupied for growth.
+      // Once it shares, other leases determine its load. Exclusivity and
+      // eviction always use the full count.
+      uint32_t load = slot->live_lease_count;
+      if (slot->queue == default_queue && load > 1) {
+        --load;
+      }
+      if (load < selected_load ||
+          (load == selected_load && is_provisioned &&
+           !selected_is_provisioned) ||
+          (load == selected_load && is_provisioned == selected_is_provisioned &&
            distance < selected_distance)) {
         selected_ordinal = i;
-        selected_live_count = slot->live_lease_count;
+        selected_load = load;
         selected_distance = distance;
-        selected_is_provisioned = slot->is_provisioned;
+        selected_is_provisioned = is_provisioned;
       }
-    } else if (!slot->is_provisioned && slot->live_lease_count == 0) {
+    } else if (!is_provisioned && slot->live_lease_count == 0) {
       ++growth_candidate_count;
       if (slot_is_cooperative && distance < cooperative_evictable_distance) {
         cooperative_evictable_ordinal = i;
@@ -326,7 +379,7 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
       ((!has_cooperative_slot && growth_candidate_count <= 1) ||
        growth_replaces_cooperative);
   bool selected_needs_acquisition = false;
-  if (selected_ordinal != UINT32_MAX && selected_live_count > 0 &&
+  if (selected_ordinal != UINT32_MAX && selected_load > 0 &&
       !requests_cooperative && !preserve_cooperative_from_duplicate &&
       growth_ordinal != UINT32_MAX) {
     selected_ordinal = growth_ordinal;
@@ -350,7 +403,7 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
   if (iree_status_is_ok(status) && selected_needs_acquisition) {
     iree_hal_streaming_queue_pool_slot_t* slot = &pool->slots[selected_ordinal];
     if (slot->queue) {
-      IREE_ASSERT(!slot->is_provisioned);
+      IREE_ASSERT(selected_ordinal >= pool->provisioned_count);
       IREE_ASSERT(slot->live_lease_count == 0);
       hrx_queue_release(slot->queue);
       slot->queue = NULL;
@@ -361,7 +414,11 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
         HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, &queue));
     if (iree_status_is_ok(status)) {
       slot->queue = queue;
-      slot->is_provisioned = false;
+      iree_atomic_store(&slot->isolation,
+                        requests_cooperative
+                            ? IREE_HAL_STREAMING_QUEUE_SHARED
+                            : IREE_HAL_STREAMING_QUEUE_ELIGIBLE,
+                        iree_memory_order_relaxed);
     }
   }
 
@@ -393,6 +450,68 @@ hrx_queue_t iree_hal_streaming_queue_lease_queue(
   return lease->pool->slots[lease->slot_ordinal].queue;
 }
 
+bool iree_hal_streaming_queue_lease_try_isolate(
+    const iree_hal_streaming_queue_lease_t* lease) {
+  iree_hal_streaming_queue_pool_t* pool = lease->pool;
+  iree_hal_streaming_queue_pool_slot_t* slot =
+      &pool->slots[lease->slot_ordinal];
+  if (iree_atomic_load(&slot->isolation, iree_memory_order_relaxed) ==
+      IREE_HAL_STREAMING_QUEUE_SHARED) {
+    return false;
+  }
+  iree_slim_mutex_lock(&pool->mutex);
+  const iree_hal_streaming_queue_isolation_t state =
+      iree_atomic_load(&slot->isolation, iree_memory_order_relaxed);
+  const bool reserved = slot->live_lease_count == 1 &&
+                        (state == IREE_HAL_STREAMING_QUEUE_ELIGIBLE ||
+                         state == IREE_HAL_STREAMING_QUEUE_ISOLATED);
+  if (reserved) {
+    iree_atomic_store(&slot->isolation, IREE_HAL_STREAMING_QUEUE_RESERVED,
+                      iree_memory_order_relaxed);
+  }
+  iree_slim_mutex_unlock(&pool->mutex);
+  return reserved;
+}
+
+void iree_hal_streaming_queue_lease_finish_isolation(
+    const iree_hal_streaming_queue_lease_t* lease,
+    hrx_timeline_point_t accepted_point, bool terminal,
+    iree_hal_streaming_queue_lease_t* out_prefix_lease) {
+  iree_hal_streaming_queue_pool_t* pool = lease->pool;
+  iree_hal_streaming_queue_pool_slot_t* slot =
+      &pool->slots[lease->slot_ordinal];
+  iree_slim_mutex_lock(&pool->mutex);
+  IREE_ASSERT(iree_atomic_load(&slot->isolation, iree_memory_order_relaxed) ==
+              IREE_HAL_STREAMING_QUEUE_RESERVED);
+  if (accepted_point.value) {
+    if (!slot->retirement.semaphore) {
+      hrx_semaphore_retain(accepted_point.semaphore);
+    } else {
+      IREE_ASSERT(slot->retirement.semaphore == accepted_point.semaphore);
+    }
+    slot->retirement = accepted_point;
+  }
+  if (out_prefix_lease) {
+    IREE_ASSERT(terminal && !accepted_point.value);
+    ++slot->live_lease_count;
+    iree_hal_streaming_queue_pool_retain(pool);
+    *out_prefix_lease = *lease;
+  }
+  const iree_hal_streaming_queue_isolation_t state =
+      terminal                 ? IREE_HAL_STREAMING_QUEUE_TERMINAL
+      : slot->retirement.value ? IREE_HAL_STREAMING_QUEUE_ISOLATED
+                               : IREE_HAL_STREAMING_QUEUE_ELIGIBLE;
+  iree_atomic_store(&slot->isolation, state, iree_memory_order_relaxed);
+  iree_slim_mutex_unlock(&pool->mutex);
+}
+
+bool iree_hal_streaming_queue_lease_is_isolated(
+    const iree_hal_streaming_queue_lease_t* lease) {
+  return iree_atomic_load(&lease->pool->slots[lease->slot_ordinal].isolation,
+                          iree_memory_order_relaxed) >=
+         IREE_HAL_STREAMING_QUEUE_RESERVED;
+}
+
 void iree_hal_streaming_queue_lease_release(
     iree_hal_streaming_queue_lease_t* lease) {
   if (!lease || !lease->pool) {
@@ -404,8 +523,20 @@ void iree_hal_streaming_queue_lease_release(
 
   IREE_ASSERT(slot_ordinal < pool->slot_count);
   iree_slim_mutex_lock(&pool->mutex);
-  IREE_ASSERT(pool->slots[slot_ordinal].live_lease_count > 0);
-  --pool->slots[slot_ordinal].live_lease_count;
+  iree_hal_streaming_queue_pool_slot_t* slot = &pool->slots[slot_ordinal];
+  IREE_ASSERT(slot->live_lease_count > 0);
+  if (!--slot->live_lease_count) {
+    const iree_hal_streaming_queue_isolation_t state =
+        iree_hal_streaming_queue_slot_reconcile_locked(slot);
+    IREE_ASSERT(state != IREE_HAL_STREAMING_QUEUE_RESERVED &&
+                state != IREE_HAL_STREAMING_QUEUE_ISOLATED);
+    if (state == IREE_HAL_STREAMING_QUEUE_TERMINAL) {
+      hrx_semaphore_release(slot->retirement.semaphore);
+      slot->retirement = (hrx_timeline_point_t){0};
+      hrx_queue_release(slot->queue);
+      slot->queue = NULL;
+    }
+  }
   iree_slim_mutex_unlock(&pool->mutex);
   iree_hal_streaming_queue_pool_release(pool);
 }

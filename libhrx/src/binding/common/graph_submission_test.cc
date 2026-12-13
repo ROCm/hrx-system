@@ -8,6 +8,7 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "common/context.h"
 #include "common/device.h"
@@ -89,6 +90,10 @@ struct RejectGraphQueue {
   int rejected_call_index = 1;
   // Zero-based command-buffer execution to reject once, or -1 for none.
   int rejected_execute_index = -1;
+  // Zero-based barrier to reject once, or -1 for none.
+  int rejected_barrier_index = -1;
+  // Reports a publication failure after forwarding accepted work.
+  bool fail_flush = false;
   // Number of command buffers presented to this wrapper.
   std::atomic<int> execute_count = 0;
   // Number of barriers presented to this wrapper.
@@ -116,7 +121,10 @@ iree_status_t RejectGraphQueueBarrier(
     const iree_hal_queue_barriers_t* barriers,
     iree_hal_queue_barrier_flags_t flags) {
   auto* queue = CastRejectGraphQueue(base_queue);
-  queue->barrier_count.fetch_add(1, std::memory_order_acq_rel);
+  if (queue->barrier_count.fetch_add(1, std::memory_order_acq_rel) ==
+      queue->rejected_barrier_index) {
+    return iree_make_status(IREE_STATUS_ABORTED, "injected barrier rejection");
+  }
   return iree_hal_queue_barrier(queue->target, wait_semaphore_list,
                                 signal_semaphore_list, barriers, flags);
 }
@@ -196,7 +204,11 @@ iree_status_t RejectGraphQueueHostCall(
 }
 
 iree_status_t RejectGraphQueueFlush(iree_hal_queue_t* base_queue) {
-  return iree_hal_queue_flush(CastRejectGraphQueue(base_queue)->target);
+  auto* queue = CastRejectGraphQueue(base_queue);
+  IREE_RETURN_IF_ERROR(iree_hal_queue_flush(queue->target));
+  return queue->fail_flush ? iree_make_status(IREE_STATUS_ABORTED,
+                                              "injected publication failure")
+                           : iree_ok_status();
 }
 
 const iree_hal_queue_vtable_t kRejectGraphQueueVtable = {
@@ -262,6 +274,8 @@ class GraphSubmissionTestBase : public ::testing::Test {
  protected:
   // Owns the task device and its runtime through fixture cleanup.
   hrx_device_group_t group_ = nullptr;
+  // Real Task inventory used to exercise dynamic placement under pressure.
+  hrx_queue_family_info_t family_ = {};
 
   void SetUp() override {
     iree_hal_streaming_host_callback_queue_initialize(iree_allocator_system(),
@@ -295,9 +309,20 @@ class GraphSubmissionTestBase : public ::testing::Test {
     };
     IREE_ASSERT_OK(iree_hal_streaming_context_create(
         &device_entry_, context_flags, iree_allocator_system(), &context_));
-    IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-        context_, /*queue_params=*/nullptr, IREE_HAL_STREAMING_STREAM_FLAG_NONE,
-        /*priority=*/0, iree_allocator_system(), &stream_));
+    IREE_ASSERT_OK(HRX_CALL(hrx_device_query_queue_family(
+        hrx_device, hrx_queue_get_family_ordinal(context_->hrx_queue),
+        &family_)));
+    // The registry keeps each provisioned queue occupied through teardown.
+    // Install the fault wrapper only on a privately owned dynamic queue.
+    for (uint32_t i = 0; i < family_.provisioned_queue_count; ++i) {
+      iree_hal_streaming_stream_release(stream_);
+      IREE_ASSERT_OK(iree_hal_streaming_stream_create(
+          context_, /*queue_params=*/nullptr,
+          IREE_HAL_STREAMING_STREAM_FLAG_NONE, /*priority=*/0,
+          iree_allocator_system(), &stream_));
+    }
+    ASSERT_GE(stream_->queue_lease.slot_ordinal,
+              family_.provisioned_queue_count);
   }
 
   void TearDown() override {
@@ -392,16 +417,101 @@ TEST_F(GraphSubmissionTestBase,
   EXPECT_TRUE(stream_marker_ran_.load(std::memory_order_acquire));
 }
 
-TEST_F(GraphSubmissionTestBase,
-       AcceptedEventRecordMakesRejectedSuffixTerminal) {
+TEST_F(GraphSubmissionTestBase, OnlyAnAcceptedWaitOwnsTheEventDependency) {
+  iree_hal_streaming_event_t* event = nullptr;
+  hrx_semaphore_t gate = nullptr;
+  RejectGraphQueue queue = {};
+  iree_hal_queue_t* original = nullptr;
+  ScopeExit cleanup([&] {
+    if (gate) {
+      IREE_EXPECT_OK(HRX_CALL(hrx_semaphore_signal(gate, 1)));
+      hrx_semaphore_release(gate);
+    }
+    if (original) {
+      iree_hal_queue_release(ReplaceGraphExecTestQueue(stream_, original));
+    }
+    iree_hal_streaming_event_release(event);
+  });
+  auto* source = context_->default_stream;
+  IREE_ASSERT_OK(
+      HRX_CALL(hrx_semaphore_create(device_entry_.hrx_device, 0, &gate)));
+  uint64_t value = 1;
+  IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
+      source, {1, &gate->hal_semaphore, &value}));
+  IREE_ASSERT_OK(iree_hal_streaming_event_create(
+      context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
+      iree_allocator_system(), &event));
+  IREE_ASSERT_OK(iree_hal_streaming_event_record(
+      event, source, /*capture_external_record=*/false));
+  const uint64_t source_value = StreamPosition(source);
+
+  InitializeRejectGraphQueue(stream_->hrx_stream->hal_queue,
+                             &launch_observation_, &queue);
+  original = ReplaceGraphExecTestQueue(stream_, &queue.base);
+  IREE_ASSERT_OK(HRX_CALL(hrx_stream_barrier(stream_->hrx_stream, nullptr)));
+  queue.rejected_barrier_index = 1;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        iree_hal_streaming_stream_wait_event(
+                            stream_, event, /*capture_external_wait=*/false));
+  EXPECT_EQ(StreamPosition(stream_), 1u);
+  EXPECT_FALSE(iree_hal_streaming_stream_has_memory_reuse_dependency(
+      stream_, source->stream_id, source_value));
+  EXPECT_FALSE(
+      iree_hal_streaming_queue_lease_is_isolated(&stream_->queue_lease));
+
+  // The retry accepts the join and then fails to flush. Its exact point and
+  // dependency remain valid, and the primary must never be offered for reuse.
+  queue.fail_flush = true;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        iree_hal_streaming_stream_wait_event(
+                            stream_, event, /*capture_external_wait=*/false));
+  expect_context_failure_ = true;
+  EXPECT_EQ(StreamPosition(stream_), 2u);
+  EXPECT_TRUE(iree_hal_streaming_stream_has_memory_reuse_dependency(
+      stream_, source->stream_id, source_value));
+  IREE_ASSERT_OK(HRX_CALL(hrx_semaphore_signal(gate, 1)));
+  hrx_semaphore_release(gate);
+  gate = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        HRX_CALL(hrx_stream_synchronize(stream_->hrx_stream,
+                                                        HRX_WAIT_FLAG_NONE)));
+  iree_hal_streaming_queue_lease_t next = IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY;
+  IREE_ASSERT_OK(iree_hal_streaming_queue_pool_acquire(
+      device_entry_.queue_pool, nullptr, nullptr, &next));
+  EXPECT_TRUE(
+      iree_hal_streaming_queue_lease_is_isolated(&stream_->queue_lease));
+  iree_hal_streaming_queue_lease_release(&next);
+}
+
+class IsolatedGraphSubmissionTest : public GraphSubmissionTestBase,
+                                    public ::testing::WithParamInterface<bool> {
+};
+
+TEST_P(IsolatedGraphSubmissionTest,
+       RejectedSuffixHoldsIsolatedQueueThroughBothOwners) {
+  const bool stream_first = GetParam();
   iree_hal_streaming_graph_t* graph = nullptr;
   iree_hal_streaming_graph_exec_t* exec = nullptr;
   iree_hal_streaming_event_t* event = nullptr;
   iree_hal_streaming_event_t* replacement = nullptr;
+  hrx_semaphore_t gate = nullptr;
+  std::vector<iree_hal_streaming_queue_lease_t> pressure(
+      family_.maximum_queue_count, IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY);
   RejectGraphQueue fault_queue = {};
   iree_hal_queue_t* original_queue = nullptr;
   bool wrapper_installed = false;
+  auto unblock = [&] {
+    if (gate) {
+      IREE_EXPECT_OK(HRX_CALL(hrx_semaphore_signal(gate, 1)));
+      hrx_semaphore_release(gate);
+      gate = nullptr;
+    }
+  };
   ScopeExit release_handles([&] {
+    unblock();
+    for (auto& lease : pressure) {
+      iree_hal_streaming_queue_lease_release(&lease);
+    }
     if (wrapper_installed) {
       iree_hal_queue_t* installed_queue =
           ReplaceGraphExecTestQueue(stream_, original_queue);
@@ -419,13 +529,24 @@ TEST_F(GraphSubmissionTestBase,
   IREE_ASSERT_OK(iree_hal_streaming_event_create(
       context_, IREE_HAL_STREAMING_EVENT_FLAG_DISABLE_TIMING,
       iree_allocator_system(), &replacement));
+  IREE_ASSERT_OK(
+      HRX_CALL(hrx_semaphore_create(device_entry_.hrx_device, 0, &gate)));
+  IREE_ASSERT_OK(HRX_CALL(
+      hrx_stream_wait_on(context_->default_stream->hrx_stream, {gate, 1})));
+  IREE_ASSERT_OK(
+      iree_hal_streaming_event_record(replacement, context_->default_stream,
+                                      /*capture_external_record=*/false));
   IREE_ASSERT_OK(iree_hal_streaming_graph_create(
       context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
       &graph));
+  iree_hal_streaming_graph_node_t* wait_node = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_event_node(
+      graph, nullptr, 0, IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EVENT_WAIT,
+      replacement, &wait_node));
   iree_hal_streaming_graph_node_t* record_node = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_event_node(
-      graph, nullptr, 0, IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EVENT_RECORD, event,
-      &record_node));
+      graph, &wait_node, 1, IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EVENT_RECORD,
+      event, &record_node));
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
       graph, &record_node, 1, &SetFlag, &stream_marker_ran_, nullptr));
   IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
@@ -445,7 +566,7 @@ TEST_F(GraphSubmissionTestBase,
       IREE_STATUS_ABORTED,
       iree_hal_streaming_graph_exec_launch(exec, stream_, &launch_result));
   EXPECT_EQ(IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR, launch_result);
-  EXPECT_EQ(fault_queue.barrier_count.load(std::memory_order_acquire), 1);
+  EXPECT_EQ(fault_queue.barrier_count.load(std::memory_order_acquire), 2);
   EXPECT_EQ(
       fault_queue.accepted_host_call_count.load(std::memory_order_acquire), 0);
   EXPECT_EQ(StreamPosition(stream_), initial_pending_value);
@@ -456,12 +577,58 @@ TEST_F(GraphSubmissionTestBase,
           exec, record_node, IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EVENT_RECORD,
           replacement));
   EXPECT_FALSE(stream_marker_ran_.load(std::memory_order_acquire));
-  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_destroy_handle(exec));
-  exec = nullptr;
-  bool complete = false;
+  iree_hal_streaming_recorded_point_t point = {};
+  iree_hal_streaming_event_acquire_recorded_point(event, &point);
+  EXPECT_TRUE(point.requires_independent_queue);
+  iree_hal_streaming_event_release_recorded_point(&point);
+  bool complete = true;
+  IREE_ASSERT_OK(HRX_CALL(hrx_event_query(event->hrx_event, &complete)));
+  EXPECT_FALSE(complete);
+  EXPECT_TRUE(
+      iree_hal_streaming_queue_lease_is_isolated(&stream_->queue_lease));
+  EXPECT_FALSE(hrx_stream_has_lane(stream_->hrx_stream));
+  iree_hal_queue_release(ReplaceGraphExecTestQueue(stream_, original_queue));
+  wrapper_installed = false;
+
+  const uint32_t ordinal = stream_->queue_lease.slot_ordinal;
+  auto release_stream = [&] {
+    iree_hal_streaming_context_unregister_stream(context_, stream_);
+    iree_hal_streaming_stream_release(stream_);
+    stream_ = nullptr;
+    expect_context_failure_ = false;
+  };
+  auto release_exec = [&] {
+    unblock();
+    IREE_ASSERT_OK(iree_hal_streaming_graph_exec_destroy_handle(exec));
+    exec = nullptr;
+  };
+  if (stream_first) {
+    release_stream();
+  } else {
+    release_exec();
+  }
+  // Either the outstanding prefix or the terminal stream still owns the slot.
+  for (auto& lease : pressure) {
+    IREE_ASSERT_OK(iree_hal_streaming_queue_pool_acquire(
+        device_entry_.queue_pool, nullptr, nullptr, &lease));
+    EXPECT_NE(ordinal, lease.slot_ordinal);
+  }
+  if (stream_first) {
+    release_exec();
+  } else {
+    release_stream();
+  }
   IREE_ASSERT_OK(HRX_CALL(hrx_event_query(event->hrx_event, &complete)));
   EXPECT_TRUE(complete);
+  iree_hal_streaming_queue_lease_t next = IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY;
+  IREE_ASSERT_OK(iree_hal_streaming_queue_pool_acquire(
+      device_entry_.queue_pool, nullptr, nullptr, &next));
+  EXPECT_EQ(ordinal, next.slot_ordinal);
+  iree_hal_streaming_queue_lease_release(&next);
 }
+
+INSTANTIATE_TEST_SUITE_P(StreamFirst, IsolatedGraphSubmissionTest,
+                         ::testing::Bool());
 
 // A rejection inside or after a child must not let accepted blocks outlive
 // graph-exec state. The rejected final block cannot signal the reserved point,
