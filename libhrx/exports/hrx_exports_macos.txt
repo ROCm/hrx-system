@@ -30,11 +30,14 @@ _hrx_device_query_queue_execution_resource
 _hrx_device_query_queue_execution_resource_group
 _hrx_device_get_queue
 _hrx_queue_acquire
+_hrx_queue_acquire_with_flags
 _hrx_queue_retain
 _hrx_queue_release
 _hrx_queue_get_device
 _hrx_queue_get_family_ordinal
 _hrx_queue_query_params
+_hrx_queue_query_atomic_capabilities
+_hrx_queue_query_zero_compute_atomic_capabilities
 _hrx_device_get_type
 _hrx_device_retain
 _hrx_device_release
@@ -56,7 +59,7 @@ _hrx_stream_flush
 _hrx_stream_get_semaphore
 _hrx_stream_get_device
 _hrx_stream_get_timeline_position
-_hrx_stream_advance_timeline
+_hrx_stream_wait_on_many
 _hrx_stream_wait_on
 _hrx_buffer_allocate
 _hrx_buffer_retain
@@ -82,6 +85,8 @@ _hrx_queue_copy_linear
 _hrx_queue_barrier
 _hrx_queue_dispatch
 _hrx_stream_dispatch
+_hrx_stream_dispatch_on_queue
+_hrx_stream_atomic_batch
 _hrx_queue_host_call
 _hrx_stream_barrier
 _hrx_stream_flush_with_barrier
@@ -93,6 +98,7 @@ _hrx_executable_export_count
 _hrx_executable_export_info
 _hrx_executable_lookup_export_by_name
 _hrx_executable_try_lookup_global
+_hrx_queue_query_dispatch_concurrency
 _hrx_fence_create
 _hrx_fence_create_at
 _hrx_fence_retain
@@ -140,6 +146,7 @@ _hrx_graph_add_kernel_node
 _hrx_graph_add_copy_buffer_node
 _hrx_graph_add_fill_buffer_node
 _hrx_graph_add_host_call_node
+_hrx_graph_add_atomic_batch_node
 _hrx_graph_add_dependencies
 _hrx_graph_size
 _hrx_graph_get_nodes

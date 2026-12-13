@@ -23,21 +23,12 @@
 extern "C" {
 #endif  // __cplusplus
 
-// Indicates the current state of a worker or, in the case of EXITING, the state
-// the worker should transition to.
-//
-// Transition graph:
-//   SUSPENDED -> RUNNING (IDLE<->PROCESSING) -> EXITING -> ZOMBIE
-//
-// NOTE: state values are ordered such that </> comparisons can be used; ensure
-// that for example all states after resuming are > SUSPENDED and all states
-// before exiting are < EXITING.
+// Worker lifecycle, ordered from creation through exit. Both idle and active
+// workers remain RUNNING until the executor requests shutdown.
 typedef enum iree_task_worker_state_e {
-  // Worker is idle or actively processing tasks (either its own or others).
+  // Worker is idle or draining processes.
   IREE_TASK_WORKER_STATE_RUNNING = 0,
-  // Worker should exit (or is exiting) and will soon enter the zombie state.
-  // Coordinators can request workers to exit by setting their state to this and
-  // then waking.
+  // The executor has requested this worker's exit.
   IREE_TASK_WORKER_STATE_EXITING = 1,
   // Worker has exited and entered a zombie state (waiting for join).
   // The thread handle is still valid and must be destroyed.
@@ -46,11 +37,8 @@ typedef enum iree_task_worker_state_e {
 
 // A worker within the executor pool.
 //
-// Workers drain processes from two sources:
-//   - wake_budget == 1 immediate list: popped exclusively and drained to
-//     completion or sleep.
-//   - wake_budget > 1 compute slots: scanned round-robin and cooperatively
-//     drained.
+// Workers take exclusive ownership of immediate jobs and share cooperative
+// jobs by scanning compute slots round-robin.
 //
 // Cache line layout:
 //   Line 0 (cross-thread written): state, wake_notification,

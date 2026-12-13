@@ -4,24 +4,15 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Task queue: two persistent processes, a wake_budget == 1 control process and
-// a wake_budget > 1 compute process, that cooperatively execute queue
-// operations.
+// A Task queue owns two persistent processes on a shared executor. After
+// semaphore waits resolve, one control worker issues ready operations.
+// Workers share the compute process to execute command recordings. It
+// returns its executor slot when idle and can acquire any slot on its next
+// activation. Mapping batches run as finite processes on the same executor.
 //
-// Submissions flow through semaphore waits into the ready list. The
-// wake_budget == 1 control process pops operations and handles them by type:
-// barriers, host calls, and allocations are handled inline; command buffers are
-// filled into recording items and pushed to the compute process's pending list.
-// Mapping batches run as finite processes on the existing executor workers.
-//
-// The wake_budget > 1 compute process drains recording items cooperatively
-// across all workers via the block processor. It occupies a single compute slot
-// for the queue's lifetime. Per-recording two-phase completion ensures
-// semaphores are signaled eagerly while resources stay alive until all
-// workers have exited drain.
-//
-// Operations are arena-allocated at submit time and freed by the completion
-// callback. No per-submission task allocations at issue time.
+// Closing a recording allows the next ready recording to start. The last
+// worker to leave the closed item consumes the result and completes or
+// fails the operation, including its signal semaphores.
 //
 // Shutdown first retires the control process, the sole compute-item producer,
 // and only its release callback requests compute-process termination. This
@@ -127,9 +118,8 @@ typedef struct iree_hal_task_queue_op_debug_state_t {
 } iree_hal_task_queue_op_debug_state_t;
 #endif  // !defined(NDEBUG)
 
-// A single queued operation. Arena-allocated; the arena is freed when the
-// operation completes (barriers/host calls in drain, command buffers in
-// the CB process completion callback).
+// A single queued operation. Its arena outlives the submission call when
+// waits, workers, or callbacks still own the operation.
 //
 // The slist_next field must be at a stable offset for the MPSC ready list.
 struct iree_hal_task_queue_op_t {
@@ -337,28 +327,11 @@ IREE_TYPED_ATOMIC_SLIST_WRAPPER(iree_hal_task_queue_op,
 typedef struct iree_hal_task_queue_compute_item_t
     iree_hal_task_queue_compute_item_t;
 
-// A single recording being drained by the compute process. Arena-allocated
-// with a trailing worker_states[] FAM. Items cycle through:
-//   free_pool → (wake_budget == 1 fills) → pending → (compute installs) →
-//   current → (completion + release) → free_pool
-//
-// Each item holds the block processor context and per-worker drain state for
-// one command buffer recording. The low-bit drainer count in item->drainers is
-// per-recording (separate from the compute slot's per-process active_drainers):
-// the compute process occupies one slot persistently, but recordings flow
-// through it sequentially.
-//
-// Two-phase lifecycle per recording:
-//   Eager close:       First worker to observe completed=true sets CLOSED and
-//                      installs the next pending recording (or NULL) in
-//                      compute_current so unrelated work can start
-//                      immediately.
-//   Final release:     Last worker to leave after CLOSED is set claims
-//                      RELEASE_CLAIMED, consumes the processor result exactly
-//                      once, completes/fails the operation, tears down the
-//                      processor context and any item-owned recording blocks,
-//                      bumps the generation, and returns the item to the free
-//                      pool.
+// One reusable recording item with a block processor context and trailing
+// per-worker state. Control installs the item directly or queues it for
+// promotion. Closing the recording publishes the next item, so workers can
+// enter that item while peers still hold claims on this one. The final claim
+// returns this item to the pool before signaling the operation.
 struct iree_hal_task_queue_compute_item_t {
   // Intrusive slist node for the pending list and free pool.
   iree_atomic_slist_intrusive_ptr_t slist_next;
@@ -372,7 +345,7 @@ struct iree_hal_task_queue_compute_item_t {
   // release_pending) to eliminate the TOCTOU race between checking the
   // drainer count and setting the completion flag.
   //
-  //   bits 63-32: generation (monotonic, ABA prevention for recycled items)
+  //   bits 63-32: generation (wraps on reuse, distinguishes recycled items)
   //   bit 31:     CLOSED flag (set when recording completes)
   //   bit 30:     RELEASE_CLAIMED flag (one worker owns final cleanup)
   //   bits 29-0:  active drainer count
@@ -502,30 +475,36 @@ typedef struct iree_hal_task_queue_create_params_t {
   iree_hal_allocator_t* device_allocator;
 } iree_hal_task_queue_create_params_t;
 
-// Called after a separately allocated queue is quiesced and its frontier axis
-// is retired. The parent device remains live by contract.
-typedef void(IREE_API_PTR* iree_hal_task_queue_release_slot_fn_t)(
+// Marks a dynamic queue's device-local identity as retiring.
+typedef void(IREE_API_PTR* iree_hal_task_queue_slot_retire_fn_t)(
     void* user_data, uint8_t queue_index);
 
-// Callback returning a dynamic queue identity slot to its parent device.
-typedef struct iree_hal_task_queue_release_slot_callback_t {
-  // Callback function invoked exactly once during queue destruction.
-  iree_hal_task_queue_release_slot_fn_t fn;
+// Returns a retired identity and its terminal causal epoch to the device.
+typedef void(IREE_API_PTR* iree_hal_task_queue_slot_retired_fn_t)(
+    void* user_data, uint8_t queue_index, uint64_t completed_epoch);
 
-  // Opaque parent-device state passed to |fn|.
+// Device callbacks bracketing asynchronous dynamic queue retirement.
+typedef struct iree_hal_task_queue_slot_lifecycle_t {
+  // Publishes that final caller release has started queue retirement.
+  iree_hal_task_queue_slot_retire_fn_t begin_retire;
+
+  // Returns the identity after the queue's final native access retires.
+  iree_hal_task_queue_slot_retired_fn_t end_retire;
+
+  // Opaque parent-device state passed to both callbacks.
   void* user_data;
 
-  // Device-local queue identity slot returned to |fn|.
+  // Device-local identity passed to both callbacks.
   uint8_t queue_index;
-} iree_hal_task_queue_release_slot_callback_t;
+} iree_hal_task_queue_slot_lifecycle_t;
 
 // Storage ownership present only on separately allocated queues.
 typedef struct iree_hal_task_queue_storage_t {
   // Allocator used to reclaim the queue after it has quiesced.
   iree_allocator_t allocator;
 
-  // Callback returning the queue identity slot before storage reclamation.
-  iree_hal_task_queue_release_slot_callback_t release_slot;
+  // Dynamic identity lifetime surrounding asynchronous queue retirement.
+  iree_hal_task_queue_slot_lifecycle_t slot_lifecycle;
 } iree_hal_task_queue_storage_t;
 
 struct iree_hal_task_queue_t {
@@ -596,8 +575,9 @@ struct iree_hal_task_queue_t {
   // Control/compute release callbacks and the shutdown wake's final access.
   iree_atomic_int32_t pending_shutdown_count;
 
-  // Borrowed destruction caller's wait, published before closing admission.
-  // The final shutdown participant makes its last access before waking it.
+  // Borrowed provisioned-queue destruction wait, or NULL for a dynamic queue.
+  // The final shutdown participant either wakes that external caller or
+  // reclaims the dynamic queue after its own final access.
   iree_hal_task_queue_shutdown_t* shutdown;
 
 #if !defined(NDEBUG)
@@ -615,52 +595,23 @@ struct iree_hal_task_queue_t {
   // process after the control process has released its producer ownership.
   iree_atomic_int32_t shutdown_phase;
 
-  // The queue's persistent control process. Uses wake_budget == 1 and drains
-  // operations from the ready list sequentially. When the ready list is empty,
-  // the process returns did_work=false and the executor's sleeping protocol
-  // parks it. New submissions wake it via schedule_process. Completes during
-  // the CONTROL shutdown phase started by deinitialize.
-  //
-  // For COMMANDS operations, this process fills a recording item and pushes
-  // it to compute_pending (delegating actual execution to the compute
-  // process below). For all other operation types, this process handles
-  // them inline, except mappings scheduled as finite processes on the executor.
-  //
-  // Its release callback relinquishes queue ownership only after the worker
-  // has exited the drain stack and requested compute-process termination.
+  // Persistent immediate process. A single worker issues ready operations
+  // and publishes recording items. Its release callback requests compute
+  // shutdown after the last producer leaves drain.
   iree_alignas(iree_hardware_destructive_interference_size)
       iree_task_process_t process;
 
-  // Persistent wake_budget > 1 compute process for executing command buffer
-  // recordings. Placed in a compute slot on first recording; stays there
-  // for the queue's lifetime. Workers cooperatively drain recordings from
-  // this process via the block processor.
-  //
-  // The wake_budget == 1 control process above is the control plane: it pops
-  // operations from the ready list, fills recording items, and pushes them
-  // to compute_pending. This compute process is the data plane: its drain
-  // function loads the current recording item and delegates to
-  // processor_drain for cooperative tile execution.
-  //
-  // schedule_process behavior for a persistent process: the first call
-  // CAS(IDLE->DRAINING) and places it in a compute slot. Subsequent calls
-  // fail the CAS (already DRAINING) but still wake workers. The process
-  // stays in its slot until shutdown.
-  //
-  // Its release callback relinquishes queue ownership after the last drainer
-  // exits. Completes only after the control process release callback advances
-  // shutdown to the COMPUTE phase, ensuring no producer can touch the item
-  // pool.
+  // Persistent cooperative process. Uses an executor slot while active,
+  // even when the block processor sets the wake budget to one. Its final
+  // release callback can clean up the pool after all drainers have left.
   iree_alignas(iree_hardware_destructive_interference_size)
       iree_task_process_t compute_process;
 
-  // MPSC list of filled recording items ready to drain. The wake_budget == 1
-  // process pushes items after filling; the compute drain function's
-  // completer pops the next item when the current recording finishes.
+  // Filled items that control could not install directly. Compute workers
+  // promote these items as the current recording closes.
   iree_hal_task_queue_compute_item_slist_t compute_pending;
 
-  // Free pool of recording items. All items start here at initialization.
-  // wake_budget == 1 process pops to acquire; final release pushes to return.
+  // Recording items available to control. Final item release returns them.
   iree_hal_task_queue_compute_item_slist_t compute_free_pool;
 
   // Current recording being drained by workers. Pointer to the active item,
@@ -710,17 +661,22 @@ iree_status_t iree_hal_task_queue_initialize(
 // Creates a dynamic task queue.
 //
 // Execution-resource ordinals in |params| are copied into queue-owned storage.
-// |release_slot| is captured only on success; callers retain responsibility for
-// returning the slot when allocation fails. |out_queue| is unchanged on
-// failure.
+// |slot_lifecycle| is captured only on success; callers retain responsibility
+// for returning the slot when allocation fails. Final queue release begins
+// retirement and returns without waiting for accepted work; |end_retire| runs
+// after the final native access. |out_queue| is unchanged on failure.
 iree_status_t iree_hal_task_queue_create(
     const iree_hal_task_queue_create_params_t* params,
-    iree_hal_task_queue_release_slot_callback_t release_slot,
+    iree_hal_task_queue_slot_lifecycle_t slot_lifecycle,
     iree_allocator_t host_allocator, iree_hal_task_queue_t** out_queue);
 
-iree_status_t iree_hal_task_queue_assign_frontier(
+// Assigns an axis already registered by the parent device and resumes its
+// terminal epoch. Dynamic queue generations share one continuous axis per
+// device slot; provisioned queues begin at epoch zero.
+void iree_hal_task_queue_assign_frontier(
     iree_hal_task_queue_t* queue,
-    iree_async_frontier_tracker_t* frontier_tracker, iree_async_axis_t axis);
+    iree_async_frontier_tracker_t* frontier_tracker, iree_async_axis_t axis,
+    uint64_t initial_epoch);
 
 void iree_hal_task_queue_retire_frontier(iree_hal_task_queue_t* queue);
 

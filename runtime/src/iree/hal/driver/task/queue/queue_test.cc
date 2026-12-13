@@ -148,6 +148,58 @@ class TaskQueueTest : public ::testing::TestWithParam<iree_host_size_t> {
   iree_async_proactor_pool_t* proactor_pool_ = nullptr;
 };
 
+TEST_P(TaskQueueTest, RecordingPublishesAndRetiresAcrossCounterWrap) {
+  for (int64_t boundary : {int64_t{INT64_MAX}, int64_t{-1}}) {
+    iree_hal_device_group_t* group = nullptr;
+    IREE_ASSERT_OK(CreateDeviceGroup(&group));
+    auto* device = iree_hal_device_group_device_at(group, 0);
+    auto* queue = iree_hal_device_queue(device, 0, 0);
+    auto* task_queue = reinterpret_cast<iree_hal_task_queue_t*>(queue);
+
+    // Seed a fresh queue just before the sign bit changes or all bits wrap.
+    // Leave the publication lock and the item drainer counts clear.
+    iree_atomic_store(&task_queue->compute_current_revision, boundary - 1,
+                      iree_memory_order_relaxed);
+    const int64_t generation = boundary & ~int64_t{UINT32_MAX};
+    for (auto* item = task_queue->compute_item_head; item;
+         item = item->next_allocated) {
+      iree_atomic_store(&item->drainers, generation, iree_memory_order_relaxed);
+    }
+
+    iree_hal_command_buffer_t* commands = nullptr;
+    IREE_ASSERT_OK(iree_hal_command_buffer_create(
+        iree_hal_queue_family(queue), IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+        IREE_HAL_COMMAND_CATEGORY_TRANSFER, 0, &commands));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(commands));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(commands));
+    iree_hal_semaphore_t* done = nullptr;
+    IREE_ASSERT_OK(
+        iree_hal_semaphore_create(device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
+                                  IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &done));
+    uint64_t value = 1;
+    const iree_hal_semaphore_list_t signals = {1, &done, &value};
+    IREE_ASSERT_OK(iree_hal_queue_execute(queue, {}, signals, commands, {},
+                                          IREE_HAL_QUEUE_EXECUTE_FLAG_NONE));
+    IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+        signals, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+
+    // Exactly one item has been recycled by the time the operation signals.
+    int recycled_count = 0;
+    for (auto* item = task_queue->compute_item_head; item;
+         item = item->next_allocated) {
+      int64_t tag =
+          iree_atomic_load(&item->drainers, iree_memory_order_acquire);
+      if ((tag & ~int64_t{UINT32_MAX}) == (boundary == -1 ? 0 : INT64_MIN)) {
+        ++recycled_count;
+      }
+    }
+    EXPECT_EQ(recycled_count, 1);
+    iree_hal_semaphore_release(done);
+    iree_hal_command_buffer_release(commands);
+    iree_hal_device_group_release(group);
+  }
+}
+
 TEST_P(TaskQueueTest, FailurePreservesFrontierDiagnostic) {
   iree_hal_device_group_t* device_group = nullptr;
   IREE_ASSERT_OK(CreateDeviceGroup(&device_group));
@@ -1368,7 +1420,7 @@ TEST_P(TaskQueueTest, AbortOnFailurePreservesDiagnostic) {
       diagnostic);
 }
 
-TEST_P(TaskQueueTest, ReusedDynamicQueueSlotAdvancesIncarnation) {
+TEST_P(TaskQueueTest, ReusedDynamicQueueSlotContinuesCausalEpoch) {
   iree_hal_device_group_t* device_group = nullptr;
   IREE_ASSERT_OK(CreateDeviceGroup(&device_group));
   iree_hal_device_t* device = iree_hal_device_group_device_at(device_group, 0);
@@ -1378,30 +1430,92 @@ TEST_P(TaskQueueTest, ReusedDynamicQueueSlotAdvancesIncarnation) {
 
   iree_hal_queue_params_t params;
   iree_hal_queue_params_initialize(&params);
-  iree_hal_queue_t* queue_a = nullptr;
-  IREE_ASSERT_OK(iree_hal_queue_acquire(queue_family, &params, &queue_a));
-  iree_hal_queue_t* queue_b = nullptr;
-  IREE_ASSERT_OK(iree_hal_queue_acquire(queue_family, &params, &queue_b));
+  const iree_hal_queue_family_spec_t* family_spec =
+      iree_hal_queue_family_spec(queue_family);
+  std::vector<iree_hal_queue_t*> queues(family_spec->maximum_queue_count -
+                                        family_spec->provisioned_queue_count);
+  for (auto& queue : queues) {
+    IREE_ASSERT_OK(iree_hal_queue_acquire(queue_family, &params, &queue));
+  }
+  iree_hal_queue_t* queue_a = queues.front();
   const iree_async_axis_t axis_a = ((iree_hal_task_queue_t*)queue_a)->axis;
-  const iree_async_axis_t axis_b = ((iree_hal_task_queue_t*)queue_b)->axis;
-  EXPECT_NE(iree_async_axis_queue_index(axis_a),
-            iree_async_axis_queue_index(axis_b));
-  EXPECT_NE(axis_a, axis_b);
+  iree_hal_semaphore_t* completion = nullptr;
+  IREE_ASSERT_OK(iree_hal_semaphore_create(
+      device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, /*initial_value=*/0,
+      IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &completion));
+  uint64_t completion_value = 1;
+  const iree_hal_semaphore_list_t signals = {1, &completion, &completion_value};
+  IREE_ASSERT_OK(iree_hal_queue_barrier(
+      queue_a, iree_hal_semaphore_list_empty(), signals, /*barriers=*/nullptr,
+      IREE_HAL_QUEUE_BARRIER_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(signals, iree_infinite_timeout(),
+                                              IREE_ASYNC_WAIT_FLAG_NONE));
 
   iree_hal_queue_release(queue_a);
-  queue_a = nullptr;
+  queues.front() = nullptr;
 
   iree_hal_queue_t* queue_c = nullptr;
-  IREE_ASSERT_OK(iree_hal_queue_acquire(queue_family, &params, &queue_c));
+  IREE_ASSERT_OK(iree_hal_queue_acquire_with_flags(
+      queue_family, &params,
+      IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, &queue_c));
   const iree_async_axis_t axis_c = ((iree_hal_task_queue_t*)queue_c)->axis;
-  EXPECT_EQ(iree_async_axis_queue_index(axis_a),
-            iree_async_axis_queue_index(axis_c));
-  EXPECT_EQ(iree_async_axis_queue_incarnation(axis_a) + 1,
-            iree_async_axis_queue_incarnation(axis_c));
-  EXPECT_NE(axis_a, axis_c);
+  EXPECT_EQ(axis_a, axis_c);
+  EXPECT_EQ(completion_value,
+            iree_atomic_load(&((iree_hal_task_queue_t*)queue_c)->epoch,
+                             iree_memory_order_acquire));
 
   iree_hal_queue_release(queue_c);
-  iree_hal_queue_release(queue_b);
+  for (auto* queue : queues) {
+    iree_hal_queue_release(queue);
+  }
+  iree_hal_semaphore_release(completion);
+  iree_hal_device_group_release(device_group);
+}
+
+TEST_P(TaskQueueTest, DynamicQueueReleaseDoesNotWaitForAcceptedWork) {
+  iree_hal_device_group_t* device_group = nullptr;
+  IREE_ASSERT_OK(CreateDeviceGroup(&device_group));
+  iree_hal_device_t* device = iree_hal_device_group_device_at(device_group, 0);
+  const iree_hal_queue_family_t* queue_family =
+      iree_hal_device_queue_family(device, /*family_ordinal=*/0);
+
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  iree_hal_queue_t* queue = nullptr;
+  IREE_ASSERT_OK(iree_hal_queue_acquire(queue_family, &params, &queue));
+
+  iree_hal_semaphore_t* ready = nullptr;
+  IREE_ASSERT_OK(iree_hal_semaphore_create(
+      device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, /*initial_value=*/0,
+      IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &ready));
+  iree_hal_semaphore_t* completed = nullptr;
+  IREE_ASSERT_OK(iree_hal_semaphore_create(
+      device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, /*initial_value=*/0,
+      IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &completed));
+  uint64_t ready_value = 1;
+  uint64_t completed_value = 1;
+  const iree_hal_semaphore_list_t waits = {1, &ready, &ready_value};
+  const iree_hal_semaphore_list_t signals = {1, &completed, &completed_value};
+  IREE_ASSERT_OK(iree_hal_queue_barrier(queue, waits, signals,
+                                        /*barriers=*/nullptr,
+                                        IREE_HAL_QUEUE_BARRIER_FLAG_NONE));
+
+  std::promise<void> release_returned;
+  auto release_result = release_returned.get_future();
+  std::thread release_thread([&] {
+    iree_hal_queue_release(queue);
+    release_returned.set_value();
+  });
+  // Release must return while the accepted barrier is still unresolved. The
+  // outer test harness catches a contract regression without a local deadline.
+  release_result.get();
+  IREE_ASSERT_OK(iree_hal_semaphore_signal(ready, ready_value, nullptr));
+  IREE_ASSERT_OK(iree_hal_semaphore_list_wait(signals, iree_infinite_timeout(),
+                                              IREE_ASYNC_WAIT_FLAG_NONE));
+  release_thread.join();
+
+  iree_hal_semaphore_release(completed);
+  iree_hal_semaphore_release(ready);
   iree_hal_device_group_release(device_group);
 }
 
@@ -1486,12 +1600,13 @@ TEST_P(TaskQueueTest, ConcurrentQueueAcquisitionWithQueueProgress) {
     thread.join();
   }
   IREE_EXPECT_OK(status);
+  const iree_async_axis_t provisioned_axis =
+      ((iree_hal_task_queue_t*)provisioned_queue)->axis;
   for (iree_async_axis_t axis : axes) {
+    EXPECT_NE(axis, provisioned_axis);
     EXPECT_TRUE(
         iree_async_frontier_tracker_query_epoch(frontier_tracker, axis, 1));
   }
-  std::sort(axes.begin(), axes.end());
-  EXPECT_EQ(std::adjacent_find(axes.begin(), axes.end()), axes.end());
   iree_hal_semaphore_release(completion);
   iree_hal_device_group_release(device_group);
 }

@@ -9,13 +9,11 @@
 #include <cstdint>
 #include <cstring>
 #include <semaphore>
-#include <utility>
 
 #include "binding/common/context.h"
 #include "binding/common/stream.h"
 #include "binding/hip/api.h"
 #include "binding/hip/hip_dso_test_util.h"
-#include "iree/hal/semaphore.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -277,30 +275,6 @@ class HipMemoryInteropApiTest : public testing::Test {
   decltype(&hipGraphExecDestroy) graph_exec_destroy_ = nullptr;
 };
 
-// Replaces a quiescent stream's synchronization dependency and restores its
-// original owner on every exit, before fixture cleanup can submit more work.
-class ScopedStreamTimeline {
- public:
-  ScopedStreamTimeline(iree_hal_streaming_stream_t* stream,
-                       iree_hal_semaphore_t* replacement)
-      : stream_(stream),
-        original_(std::exchange(stream->timeline_semaphore, replacement)) {}
-
-  ScopedStreamTimeline(const ScopedStreamTimeline&) = delete;
-  ScopedStreamTimeline& operator=(const ScopedStreamTimeline&) = delete;
-
-  ~ScopedStreamTimeline() {
-    iree_hal_semaphore_release(
-        std::exchange(stream_->timeline_semaphore, original_));
-  }
-
- private:
-  // Borrowed stream, quiescent for the entire replacement scope.
-  iree_hal_streaming_stream_t* stream_;
-  // Owned timeline reference transferred back to |stream_| on exit.
-  iree_hal_semaphore_t* original_;
-};
-
 TEST_F(HipMemoryInteropApiTest,
        SynchronousCopiesPreserveProducerFailureAndDestinationBytes) {
   const auto current_context =
@@ -325,6 +299,7 @@ TEST_F(HipMemoryInteropApiTest,
   ASSERT_EQ(hipSuccess, copy_(target, initial_target.data(), kLength,
                               hipMemcpyHostToDevice));
   ASSERT_EQ(hipSuccess, synchronize_());
+  ASSERT_NO_FATAL_FAILURE(CreateCopyContext());
 
   hipCtx_t context_handle = nullptr;
   ASSERT_EQ(hipSuccess, current_context(&context_handle));
@@ -333,24 +308,31 @@ TEST_F(HipMemoryInteropApiTest,
   ASSERT_NE(nullptr, context);
   auto* stream = context->default_stream;
   ASSERT_NE(nullptr, stream);
-  iree_hal_semaphore_t* failed_timeline = nullptr;
-  IREE_ASSERT_OK(iree_hal_semaphore_create(
-      context->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
-      stream->pending_value, IREE_HAL_SEMAPHORE_FLAG_NONE, &failed_timeline));
-  iree_hal_semaphore_fail(
-      failed_timeline, iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED));
-  {
-    ScopedStreamTimeline timeline(stream, failed_timeline);
-    EXPECT_EQ(hipErrorOutOfMemory,
-              copy_(target, input.data(), kLength, hipMemcpyHostToDevice));
-    EXPECT_EQ(hipErrorOutOfMemory,
-              copy_(output.data(), source, kLength, hipMemcpyDeviceToHost));
-    EXPECT_EQ(hipErrorOutOfMemory,
-              copy_(target, source, kLength, hipMemcpyDeviceToDevice));
-  }
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_hal_streaming_execute_host_operation(
+          stream,
+          +[](void*) {
+            return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+          },
+          nullptr));
+  EXPECT_EQ(hipErrorOutOfMemory,
+            copy_(target, input.data(), kLength, hipMemcpyHostToDevice));
+  EXPECT_EQ(hipErrorOutOfMemory,
+            copy_(output.data(), source, kLength, hipMemcpyDeviceToHost));
+  EXPECT_EQ(hipErrorOutOfMemory,
+            copy_(target, source, kLength, hipMemcpyDeviceToDevice));
   std::array<uint8_t, kLength> untouched_output;
   untouched_output.fill(0xA3);
   EXPECT_EQ(untouched_output, output);
+
+  // Host access to mapped device memory joins every live context because
+  // native kernel arguments can hide cross-context uses. Retire the failed
+  // context before inspecting the destination from its owning context. A
+  // successful teardown and inspection do not clear the ordinary last error.
+  ASSERT_EQ(hipSuccess, set_context_(allocation_context_));
+  ASSERT_EQ(hipSuccess, destroy_context_(copy_context_));
+  copy_context_ = nullptr;
   ASSERT_EQ(hipSuccess,
             copy_(output.data(), target, kLength, hipMemcpyDeviceToHost));
   EXPECT_EQ(initial_target, output);

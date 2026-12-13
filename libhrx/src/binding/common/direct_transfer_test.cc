@@ -19,8 +19,23 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/stream.h"
+#include "libhrx/src/libhrx/timeline_semaphore.h"
 
 namespace {
+
+uint64_t StreamPosition(iree_hal_streaming_stream_t* stream) {
+  iree_slim_mutex_lock(&stream->mutex);
+  hrx_timeline_point_t position = {};
+  IREE_EXPECT_OK(HRX_CALL(
+      hrx_stream_get_timeline_position(stream->hrx_stream, &position)));
+  iree_slim_mutex_unlock(&stream->mutex);
+  return position.value;
+}
+
+iree_hal_semaphore_t* StreamTimeline(iree_hal_streaming_stream_t* stream) {
+  return stream->hrx_stream->semaphore->hal_semaphore;
+}
 
 class ContextTransferTest : public ::testing::TestWithParam<bool> {
  protected:
@@ -39,6 +54,8 @@ class ContextTransferTest : public ::testing::TestWithParam<bool> {
       device.hrx_device =
           hrx_device_group_get_device(group_, GetParam() ? i : 0);
       device.hal_device = hrx_device_hal(device.hrx_device);
+      IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+          &device, iree_allocator_system()));
       iree_slim_mutex_initialize(&device.primary_context_mutex);
       iree_slim_mutex_initialize(&device.graph_memory_mutex);
       iree_arena_block_pool_initialize(4096, iree_allocator_system(),
@@ -51,7 +68,7 @@ class ContextTransferTest : public ::testing::TestWithParam<bool> {
           &device, flags, iree_allocator_system(), &contexts_[i]));
     }
     IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-        contexts_[1], contexts_[1]->queue,
+        contexts_[1], /*queue_params=*/nullptr,
         IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING, 0, iree_allocator_system(),
         &stream_));
     IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
@@ -70,6 +87,7 @@ class ContextTransferTest : public ::testing::TestWithParam<bool> {
       iree_hal_streaming_context_release(context);
     }
     for (size_t i = 0; i < initialized_devices_; ++i) {
+      iree_hal_streaming_queue_pool_release(devices_[i].queue_pool);
       iree_arena_block_pool_deinitialize(&devices_[i].block_pool);
       iree_slim_mutex_deinitialize(&devices_[i].graph_memory_mutex);
       iree_slim_mutex_deinitialize(&devices_[i].primary_context_mutex);
@@ -221,7 +239,7 @@ TEST_P(ContextTransferTest, HostCopyWaitsOnlyForItsPredecessor) {
   uint64_t gate_value = 1;
   IREE_ASSERT_OK(iree_hal_streaming_stream_wait_semaphores(
       stream_, {1, &gate, &gate_value}));
-  const uint64_t predecessor = stream_->pending_value;
+  const uint64_t predecessor = StreamPosition(stream_);
   const iree_hal_transfer_region_t region = {
       .row_length = 12,
       .row_count = 1,
@@ -238,9 +256,7 @@ TEST_P(ContextTransferTest, HostCopyWaitsOnlyForItsPredecessor) {
   // must own its timeline point before another thread appends following work.
   uint64_t copy_point = predecessor;
   while (copy_point == predecessor) {
-    iree_slim_mutex_lock(&stream_->mutex);
-    copy_point = stream_->pending_value;
-    iree_slim_mutex_unlock(&stream_->mutex);
+    copy_point = StreamPosition(stream_);
     std::this_thread::yield();
   }
   EXPECT_EQ(predecessor + 1, copy_point);
@@ -258,8 +274,7 @@ TEST_P(ContextTransferTest, HostCopyWaitsOnlyForItsPredecessor) {
     EXPECT_EQ(i < 12 ? 0x42 : 0x67, target[i]);
   }
   uint64_t completed = 0;
-  IREE_EXPECT_OK(
-      iree_hal_semaphore_query(stream_->timeline_semaphore, &completed));
+  IREE_EXPECT_OK(iree_hal_semaphore_query(StreamTimeline(stream_), &completed));
   EXPECT_EQ(copy_point, completed);
   IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, 2, nullptr));
   IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
@@ -275,7 +290,7 @@ TEST_P(ContextTransferTest, FailedHostCopyDoesNotTouchDestination) {
       .slice_count = 1,
   };
   expected_completion_ = IREE_STATUS_ABORTED;
-  iree_hal_semaphore_fail(stream_->timeline_semaphore,
+  iree_hal_semaphore_fail(StreamTimeline(stream_),
                           iree_status_from_code(expected_completion_));
   IREE_EXPECT_STATUS_IS(
       expected_completion_,

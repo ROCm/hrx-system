@@ -42,6 +42,17 @@ struct QueueTransferResources {
   uint64_t completion_value = 0;
 };
 
+struct AcquiredQueues {
+  ~AcquiredQueues() {
+    for (hrx_queue_t queue : handles) {
+      hrx().queue_release(queue);
+    }
+  }
+
+  // Distinct owning queue references in acquisition order.
+  std::vector<hrx_queue_t> handles;
+};
+
 }  // namespace
 
 TEST_CASE_METHOD(HrxTestFixture,
@@ -50,7 +61,7 @@ TEST_CASE_METHOD(HrxTestFixture,
   const uint32_t family = hrx().queue_get_family_ordinal(transfer_queue_);
   hrx_queue_family_info_t info;
   REQUIRE_OK(hrx().device_query_queue_family(device_, family, &info));
-  if (!info.supports_acquisition) {
+  if (info.maximum_queue_count == info.provisioned_queue_count) {
     SKIP("Queue family does not support dynamic acquisition");
   }
   REQUIRE(info.priority_count > 0);
@@ -76,7 +87,8 @@ TEST_CASE_METHOD(HrxTestFixture,
       .execution_resources = {ordinals.size(), ordinals.data()},
   };
   QueueTransferResources resources;
-  REQUIRE_OK(hrx().queue_acquire(device_, family, &params, &resources.queue));
+  REQUIRE_OK(AcquireQueueWaitingForRetirement(device_, family, &params,
+                                              &resources.queue));
   hrx_queue_params_t achieved;
   REQUIRE_OK(hrx().queue_query_params(resources.queue, &achieved));
   REQUIRE(achieved.priority == params.priority);
@@ -94,11 +106,12 @@ TEST_CASE_METHOD(HrxTestFixture,
   const uint32_t family = hrx().queue_get_family_ordinal(transfer_queue_);
   hrx_queue_family_info_t info;
   REQUIRE_OK(hrx().device_query_queue_family(device_, family, &info));
-  if (!info.supports_acquisition) {
+  if (info.maximum_queue_count == info.provisioned_queue_count) {
     SKIP("Queue family does not support dynamic acquisition");
   }
   QueueTransferResources resources;
-  REQUIRE_OK(hrx().queue_acquire(device_, family, nullptr, &resources.queue));
+  REQUIRE_OK(AcquireQueueWaitingForRetirement(device_, family, nullptr,
+                                              &resources.queue));
   REQUIRE(resources.queue != transfer_queue_);
   REQUIRE(hrx().queue_get_device(resources.queue) == device_);
   REQUIRE(hrx().queue_get_family_ordinal(resources.queue) == family);
@@ -181,6 +194,51 @@ TEST_CASE_METHOD(HrxTestFixture,
   for (uint32_t value : result) {
     REQUIRE(value == pattern);
   }
+}
+
+TEST_CASE_METHOD(HrxTestFixture,
+                 "Queue family live limit bounds exact acquisition",
+                 "[queue_ops][acquire][limit]") {
+  const uint32_t family = hrx().queue_get_family_ordinal(transfer_queue_);
+  hrx_queue_family_info_t info;
+  REQUIRE_OK(hrx().device_query_queue_family(device_, family, &info));
+  REQUIRE(info.maximum_queue_count >= info.provisioned_queue_count);
+  if (info.maximum_queue_count == info.provisioned_queue_count) {
+    SKIP("Queue family has a fixed provisioned inventory");
+  }
+
+  AcquiredQueues acquired;
+  for (uint32_t live_count = info.provisioned_queue_count;
+       live_count < info.maximum_queue_count; ++live_count) {
+    hrx_queue_t queue = nullptr;
+    REQUIRE_OK(hrx().queue_acquire(device_, family, nullptr, &queue));
+    REQUIRE(queue != nullptr);
+    acquired.handles.push_back(queue);
+  }
+
+  hrx_queue_t excess = nullptr;
+  hrx_status_t status = hrx().queue_acquire(device_, family, nullptr, &excess);
+  if (excess) {
+    acquired.handles.push_back(excess);
+  }
+  const hrx_status_code_t code = hrx().status_code(status);
+  hrx().status_ignore(status);
+  REQUIRE(code == HRX_STATUS_OUT_OF_MEMORY);
+  REQUIRE(excess == nullptr);
+
+  hrx().queue_release(acquired.handles.back());
+  acquired.handles.pop_back();
+  hrx_queue_t replacement = nullptr;
+  REQUIRE_OK(hrx().queue_acquire_with_flags(
+      device_, family, nullptr,
+      HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, &replacement));
+  REQUIRE(replacement != nullptr);
+  acquired.handles.push_back(replacement);
+
+  hrx_queue_family_info_t after;
+  REQUIRE_OK(hrx().device_query_queue_family(device_, family, &after));
+  REQUIRE(after.provisioned_queue_count == info.provisioned_queue_count);
+  REQUIRE(after.maximum_queue_count == info.maximum_queue_count);
 }
 
 TEST_CASE_METHOD(HrxTestFixture,

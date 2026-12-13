@@ -613,6 +613,7 @@ iree_runtime_cc_library(
     }),
     deps = [
         ":backing",
+        ":family_spec",
         ":program",
         "//libamdf:headers",
         "//runtime/src/iree/async",
@@ -925,6 +926,7 @@ iree_runtime_cc_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
+        ":family_spec",
         ":membership",
         ":program",
         "//runtime/src/iree/base",

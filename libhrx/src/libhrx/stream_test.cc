@@ -21,6 +21,13 @@ using EventPtr =
 struct WaitSemaphore {
   WaitSemaphore() {
     static const iree_hal_semaphore_vtable_t vtable = {
+        .async =
+            {
+                .query = [](iree_async_semaphore_t* base) -> uint64_t {
+                  auto* self = reinterpret_cast<WaitSemaphore*>(base);
+                  return self->current_value;
+                },
+            },
         .wait = [](iree_hal_semaphore_t* base, uint64_t value,
                    iree_timeout_t timeout,
                    iree_async_wait_flags_t flags) -> iree_status_t {
@@ -50,6 +57,8 @@ struct WaitSemaphore {
   iree_async_wait_flags_t flags = IREE_ASYNC_WAIT_FLAG_NONE;
   // Backend result returned unchanged through HRX's status representation.
   iree_status_code_t result = IREE_STATUS_OK;
+  // Healthy canonical value reported after a transient wait failure.
+  uint64_t current_value = 0;
 };
 
 TEST(HostWaitTest, ForwardsPolicyTimeoutAndFailure) {
@@ -65,7 +74,11 @@ TEST(HostWaitTest, ForwardsPolicyTimeoutAndFailure) {
       .semaphore = &semaphore,
       .timepoint = 17,
   };
-  hrx_event_s event = {.semaphore = &semaphore, .signal_value = 17};
+  hrx_event_s event = {
+      .point = {.semaphore = backend.get(), .value = 17},
+      .device = &device,
+  };
+  iree_slim_mutex_initialize(&event.mutex);
   for (hrx_wait_flags_t flags :
        {HRX_WAIT_FLAG_NONE, HRX_WAIT_FLAG_YIELD, HRX_WAIT_FLAG_ACTIVE,
         HRX_WAIT_FLAG_YIELD | HRX_WAIT_FLAG_ACTIVE}) {
@@ -100,6 +113,7 @@ TEST(HostWaitTest, ForwardsPolicyTimeoutAndFailure) {
     }
   }
   EXPECT_EQ(backend.calls, 48u);
+  iree_slim_mutex_deinitialize(&event.mutex);
 }
 
 TEST(HostWaitTest, InvalidPolicyDoesNotSubmitOrWait) {
@@ -303,6 +317,72 @@ TEST_F(StreamTest, FullBarrierStaysPendingUntilFlushOrFinalRelease) {
   EXPECT_EQ(completed, 2u);
 }
 
+TEST_F(StreamTest, TimelineExhaustionPreservesPendingWork) {
+  hrx::runtime::stream_ptr stream;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
+      hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_barrier(stream.get(), nullptr)));
+  stream.get()->timepoint = IREE_HAL_SEMAPHORE_MAX_VALUE;
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        hrx_status_to_iree(hrx_stream_flush(stream.get())));
+  EXPECT_EQ(stream.get()->timepoint, IREE_HAL_SEMAPHORE_MAX_VALUE);
+  EXPECT_TRUE(stream.get()->pending_full_barrier);
+
+  // Restore a representable predecessor and prove the rejected preparation
+  // left the pending operation available to a later accepted submission.
+  stream.get()->timepoint = 0;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_flush(stream.get())));
+  EXPECT_EQ(stream.get()->timepoint, 1u);
+}
+
+TEST_F(StreamTest, MultipleTimelineDependenciesPublishOnePoint) {
+  hrx::runtime::stream_ptr stream;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
+      hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
+  hrx::runtime::semaphore_ptr first;
+  hrx::runtime::semaphore_ptr second;
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_semaphore_create(device_, 0, first.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_semaphore_create(device_, 0, second.for_output())));
+  // Exceed the inline fan-in capacity while repeating native semaphores. The
+  // one accepted barrier must retain only each semaphore's greatest value.
+  const hrx_timeline_point_t positions[] = {
+      {first.get(), 1},  {second.get(), 1}, {first.get(), 2},
+      {second.get(), 2}, {first.get(), 1},  {second.get(), 3},
+      {first.get(), 2},  {second.get(), 1}, {first.get(), 1},
+  };
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_wait_on_many(stream.get(), positions, std::size(positions))));
+  hrx_timeline_point_t tail;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_get_timeline_position(stream.get(), &tail)));
+  EXPECT_EQ(tail.value, 1u);
+
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_semaphore_signal(first.get(), 2)));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_semaphore_signal(second.get(), 3)));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(stream.get(), HRX_WAIT_FLAG_NONE)));
+}
+
+TEST_F(StreamTest, RejectsFuturePointOnOwnTimeline) {
+  hrx::runtime::stream_ptr stream;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
+      hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_barrier(stream.get(), nullptr)));
+  ASSERT_TRUE(stream.get()->pending_full_barrier);
+  hrx_timeline_point_t tail;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_get_timeline_position(stream.get(), &tail)));
+  tail.value = 1;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      hrx_status_to_iree(hrx_stream_wait_on(stream.get(), tail)));
+  EXPECT_EQ(stream.get()->timepoint, 0u);
+  EXPECT_TRUE(stream.get()->pending_full_barrier);
+}
+
 TEST_F(StreamTest, InvalidCreationClearsOutput) {
   hrx_stream_t stream = reinterpret_cast<hrx_stream_t>(uintptr_t{1});
   IREE_EXPECT_STATUS_IS(
@@ -371,16 +451,15 @@ TEST_F(StreamTest, FinalReleaseReportsFailedTimeline) {
   hrx::runtime::stream_ptr stream;
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
       hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
-  hrx_semaphore_t semaphore = nullptr;
+  hrx::runtime::semaphore_ptr gate;
   IREE_ASSERT_OK(
-      hrx_status_to_iree(hrx_stream_get_semaphore(stream.get(), &semaphore)));
-  uint64_t value = 0;
+      hrx_status_to_iree(hrx_semaphore_create(device_, 0, gate.for_output())));
   IREE_ASSERT_OK(
-      hrx_status_to_iree(hrx_stream_advance_timeline(stream.get(), &value)));
-  // The external producer fails before any native work is accepted. This is
-  // an ordinary failed timeline, not a simulated loss of in-flight hardware.
+      hrx_status_to_iree(hrx_stream_wait_on(stream.get(), {gate.get(), 1})));
+  // The dependent barrier is accepted before its external producer fails, so
+  // the canonical stream point carries that failure to final release.
   iree_hal_semaphore_fail(
-      semaphore->hal_semaphore,
+      gate.get()->hal_semaphore,
       iree_make_status(IREE_STATUS_ABORTED, "external producer failed"));
   const uint32_t previous_failure_count =
       failure_count_.load(std::memory_order_relaxed);

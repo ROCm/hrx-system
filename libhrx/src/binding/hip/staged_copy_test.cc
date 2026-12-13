@@ -21,6 +21,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/queue.h"
 
 namespace {
 
@@ -84,6 +85,8 @@ class StagedCopyTest : public ::testing::Test {
   void SetUp() override {
     device_entry_.hrx_device = hrx_device_group_get_device(group_, 0);
     device_entry_.hal_device = hrx_device_hal(device_entry_.hrx_device);
+    IREE_ASSERT_OK(iree_hal_streaming_device_initialize_queue_pool(
+        &device_entry_, iree_allocator_system()));
     device_entry_.host_callbacks = &callbacks_;
     iree_hal_streaming_host_callback_queue_initialize(iree_allocator_system(),
                                                       &callbacks_);
@@ -99,7 +102,7 @@ class StagedCopyTest : public ::testing::Test {
           &device_entry_, flags, iree_allocator_system(), &context));
     }
     IREE_ASSERT_OK(iree_hal_streaming_stream_create(
-        contexts_[0], contexts_[0]->queue,
+        contexts_[0], /*queue_params=*/nullptr,
         IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING, 0, iree_allocator_system(),
         &stream_));
     for (size_t i = 0; i < buffers_.size(); ++i) {
@@ -116,7 +119,7 @@ class StagedCopyTest : public ::testing::Test {
     }
     iree_hal_streaming_host_callback_queue_stop(&callbacks_);
     if (original_context_queue_) {
-      contexts_[0]->queue = original_context_queue_;
+      contexts_[0]->hrx_queue->hal_queue = original_context_queue_;
       iree_hal_queue_release(&fault_queue_.base);
     }
     if (stream_) {
@@ -132,6 +135,7 @@ class StagedCopyTest : public ::testing::Test {
     for (auto* context : contexts_) {
       iree_hal_streaming_context_release(context);
     }
+    iree_hal_streaming_queue_pool_release(device_entry_.queue_pool);
     iree_arena_block_pool_deinitialize(&device_entry_.block_pool);
     iree_slim_mutex_deinitialize(&device_entry_.graph_memory_mutex);
     iree_slim_mutex_deinitialize(&device_entry_.primary_context_mutex);
@@ -150,7 +154,8 @@ class StagedCopyTest : public ::testing::Test {
   }
 
   void LaunchCopy(iree_hip_staged_copy_endpoint_t destination,
-                  iree_hip_staged_copy_endpoint_t source) {
+                  iree_hip_staged_copy_endpoint_t source,
+                  bool reject_context_transfer = false) {
     destination_ = destination;
     source_ = source;
     IREE_ASSERT_OK(iree_hal_streaming_graph_create(
@@ -178,6 +183,11 @@ class StagedCopyTest : public ::testing::Test {
     IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable_, stream_,
                                                         &launch_result));
     EXPECT_EQ(launch_result, IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS);
+    if (reject_context_transfer) {
+      original_context_queue_ = contexts_[0]->hrx_queue->hal_queue;
+      fault_queue_.Initialize(original_context_queue_);
+      contexts_[0]->hrx_queue->hal_queue = &fault_queue_.base;
+    }
     released_ = true;
     release_.release();
   }
@@ -210,7 +220,7 @@ class StagedCopyTest : public ::testing::Test {
   std::atomic<bool> dependent_ran_{false};
   // Expected terminal stream status, including an injected dependency failure.
   iree_status_code_t expected_status_ = IREE_STATUS_OK;
-  // Context's owned native queue, restored before context teardown.
+  // Context HRX queue's native target, restored before context teardown.
   iree_hal_queue_t* original_context_queue_ = nullptr;
   // CPU-only dependency wrapper, live until the frontend worker is joined.
   RejectTransferQueue fault_queue_ = {};
@@ -267,9 +277,6 @@ TEST_F(StagedCopyTest, LinearContextBridgeIgnoresUnusedStrides) {
 
 TEST_F(StagedCopyTest, ContextQueueRejectionPreservesTargetAndFailsDependents) {
   host_source_.fill(0x5A);
-  original_context_queue_ = contexts_[0]->queue;
-  fault_queue_.Initialize(original_context_queue_);
-  contexts_[0]->queue = &fault_queue_.base;
   expected_status_ = IREE_STATUS_ABORTED;
   const iree_hip_staged_copy_endpoint_t source_endpoint = {
       .context = nullptr,
@@ -279,7 +286,8 @@ TEST_F(StagedCopyTest, ContextQueueRejectionPreservesTargetAndFailsDependents) {
       .row_pitch = 8,
       .slice_pitch = 24,
   };
-  LaunchCopy(DeviceEndpoint(0), source_endpoint);
+  LaunchCopy(DeviceEndpoint(0), source_endpoint,
+             /*reject_context_transfer=*/true);
   ASSERT_FALSE(HasFatalFailure());
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
                         iree_hal_streaming_stream_synchronize(stream_));

@@ -68,11 +68,12 @@ extern "C" {
 // native endpoints without a scheme and retain their meaning across aliases;
 // they are not the public URI ordinals. Visibility is device selection policy,
 // not access control. The `columns` XDNA parameter selects context width
-// (default 1). GPU options are `queue_count` (default 4), `queue_family` (an
-// exact native family ordinal; otherwise prefer AQL on CDNA and PM4 on RDNA),
-// and `host_numa_node` (an explicit CPU NUMA override). GPU and XDNA devices
-// automatically prefer their native host node within the caller's proactor
-// pool, otherwise using its first entry. An override must name a pool entry.
+// (default 1). GPU options are `maximum_queue_count` (default 4 for the
+// selected compute family), `queue_family` (an exact native family ordinal;
+// otherwise prefer AQL on CDNA and PM4 on RDNA), and `host_numa_node` (an
+// explicit CPU NUMA override). GPU and XDNA devices automatically prefer their
+// native host node within the caller's proactor pool, otherwise using its first
+// entry. An override must name a pool entry.
 iree_status_t iree_hal_amd_driver_create(amdf_native_lifetime_t native_lifetime,
                                          iree_allocator_t host_allocator,
                                          iree_hal_driver_t** out_driver);

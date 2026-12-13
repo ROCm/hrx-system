@@ -52,9 +52,9 @@ struct iree_hal_amd_gpu_sdma_queue_t {
   iree_hal_amd_gpu_sdma_native_queue_t* native;
   // Native format features and packet writers shared by all queue operations.
   iree_hal_amd_gpu_dma_transfer_encoding_t encoding;
-  // Optional final-release join installed by device membership.
+  // Optional final-release handoff installed by device membership.
   struct {
-    // Joins sources, captures, and native access before returning ownership.
+    // Transfers the zero-reference queue to device-owned retirement.
     bool (*fn)(void* user_data, iree_hal_queue_t* queue);
     // Stable device-owned membership slot.
     void* user_data;

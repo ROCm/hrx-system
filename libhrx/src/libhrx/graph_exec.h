@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 // Compiled state installed as one unit. Accepted queue operations retain their
-// own command buffers and semaphore lists, so retiring this CPU recording never
+// own command buffers and semaphore lists, so replacing the recording never
 // waits for device completion. Pools, allocation epochs, and application
 // callback data remain owned by the caller.
 typedef struct hrx_graph_recording_t {
@@ -31,11 +31,15 @@ typedef struct hrx_graph_recording_t {
   iree_hal_resource_set_t* resource_set;
   // Exact queue features required before submitting any compiled block.
   iree_hal_queue_feature_flags_t required_queue_features;
+  // True when launch must reserve and retain an exact independent queue.
+  bool requires_independent_lane;
 } hrx_graph_recording_t;
 
 typedef struct hrx_graph_exec_s {
   // References to this executable and its installed recording.
   iree_atomic_ref_count_t ref_count;
+  // Fully accepted blocks to retire if the last launch rejected its suffix.
+  uint32_t accepted_prefix_count;
   // Recording family borrowed from the device retained by |recording.graph|.
   const iree_hal_queue_family_t* queue_family;
   // Instantiation flags supplied by the application.
@@ -45,10 +49,10 @@ typedef struct hrx_graph_exec_s {
   iree_slim_mutex_t launch_mutex;
   // Reserved generation signaled once per internal edge of each launch.
   uint64_t launch_generation;
-  // Retained completion semaphore ordering replays across streams and updates.
-  iree_hal_semaphore_t* last_launch_semaphore;
-  // Accepted value on |last_launch_semaphore|, never an observed payload.
-  uint64_t last_launch_value;
+  // Orders replays across streams and updates, including blocking work.
+  hrx_graph_launch_point_t last_launch;
+  // Sticky accepted-prefix failure, protected by |launch_mutex|.
+  iree_status_t terminal_status;
   // Installed compiled state, read and exchanged under |launch_mutex|.
   hrx_graph_recording_t recording;
   // Serializes edit preparation. Launch never takes this lock. Its own cache

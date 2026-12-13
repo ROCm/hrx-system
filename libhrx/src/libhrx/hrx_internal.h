@@ -10,6 +10,8 @@
 #include "buffer_table.h"
 #include "command_recording.h"
 #include "device.h"
+#include "event.h"
+#include "executable.h"
 #include "graph_analysis.h"
 #include "graph_exec.h"
 #include "hrx_runtime.h"
@@ -24,6 +26,7 @@
 #include "queue.h"
 #include "runtime.h"
 #include "stream.h"
+#include "timeline_semaphore.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -205,34 +208,6 @@ typedef struct hrx_status_s {
   char* message;
 } hrx_status_s;
 
-// Timeline semaphore.
-typedef struct hrx_semaphore_s {
-  // References to the wrapper, which owns its dependencies once.
-  iree_atomic_ref_count_t ref_count;
-  // Retained native timeline.
-  iree_hal_semaphore_t* hal_semaphore;
-  // Retained device keeping the timeline's group and services alive.
-  hrx_device_t device;
-} hrx_semaphore_s;
-
-// Event: marks a point in a stream's timeline for cross-stream sync.
-typedef struct hrx_event_s {
-  // Public references to this event and its retained completion point.
-  iree_atomic_ref_count_t ref_count;
-  // Creation options, including whether queue timing is enabled.
-  hrx_event_flags_t flags;
-  // Retained recording stream semaphore, or NULL before the first record.
-  hrx_semaphore_t semaphore;
-  // Accepted value captured from |semaphore|; zero denotes no pending work.
-  uint64_t signal_value;
-  // Retained creation device, including when no record names a semaphore.
-  hrx_device_t device;
-  // Retained tick storage for the last accepted timed record, or NULL.
-  hrx_event_timestamp_slot_t* timestamp_slot;
-  // Clock identity borrowed from the recording device retained by |semaphore|.
-  const iree_hal_queue_family_t* timestamp_family;
-} hrx_event_s;
-
 //===----------------------------------------------------------------------===//
 // Graph internals
 //===----------------------------------------------------------------------===//
@@ -245,6 +220,8 @@ enum hrx_graph_node_type_internal_e {
   HRX_GRAPH_NODE_TYPE_INTERNAL_MEMSET = 3 | HRX_GRAPH_NODE_TYPE_RECORDABLE_BIT,
   HRX_GRAPH_NODE_TYPE_INTERNAL_HOST_CALL = 4,
   HRX_GRAPH_NODE_TYPE_INTERNAL_GRAPH = 5,
+  HRX_GRAPH_NODE_TYPE_INTERNAL_ATOMIC_BATCH =
+      6 | HRX_GRAPH_NODE_TYPE_RECORDABLE_BIT,
 };
 typedef uint8_t hrx_graph_node_type_internal_t;
 
@@ -314,6 +291,10 @@ typedef struct hrx_graph_s {
 
   // Union of exact queue features required by accepted kernel nodes.
   iree_hal_queue_feature_flags_t required_queue_features;
+  // True when accepted nodes require atomic resolution during instantiation.
+  bool has_atomic_batches;
+  // True when any accepted atomic batch requires a distinct execution lane.
+  bool requires_independent_lane;
 
   uint32_t flags;
 } hrx_graph_s;
@@ -344,20 +325,6 @@ typedef struct hrx_buffer_view_s {
   // Retained allocation owner, including its pool and device group.
   hrx_buffer_t buffer;
 } hrx_buffer_view_s;
-
-// HRX owner for one loaded executable and its immutable metadata snapshot.
-typedef struct hrx_executable_s {
-  // Retainable resource prefix used by graph ownership sets.
-  iree_hal_resource_t resource;
-  // Retained HAL executable containing the native functions.
-  iree_hal_executable_t* hal_executable;
-  // Retained device that owns the HAL executable.
-  hrx_device_t device;
-  // Number of snapshotted exports.
-  iree_host_size_t export_count;
-  // Export metadata stored in the same allocation as this owner.
-  hrx_executable_export_info_t* exports;
-} hrx_executable_s;
 
 typedef struct iree_async_proactor_pool_t iree_async_proactor_pool_t;
 

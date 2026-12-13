@@ -25,6 +25,7 @@ iree_package_boundary(
 iree_cc_library(
     name = "defines",
     hdrs = [
+        "include/hrx_atomic.h",
         "include/hrx_base.h",
         "include/hrx_device.h",
         "include/hrx_memory.h",
@@ -38,6 +39,7 @@ filegroup(
     name = "macos_export_contract_sources",
     srcs = [
         "exports/hrx_exports_macos.txt",
+        "include/hrx_atomic.h",
         "include/hrx_base.h",
         "include/hrx_device.h",
         "include/hrx_memory.h",

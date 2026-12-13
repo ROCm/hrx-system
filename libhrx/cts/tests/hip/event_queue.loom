@@ -7,14 +7,15 @@
 // A cooperative launch changes the native queue realization. Independent
 // workgroup outputs let an event verify completion without a grid barrier.
 // Accumulating into the output also observes the preceding stream memset.
+// The fixed Y dimension makes residency depend on the exact block shape.
 kernel.def export("event_queue") @event_queue() {
   %one = index.constant 1 : index
   %groups = index.constant 4 : index
   %width = index.constant 64 : index
-  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%width, %one, %one) : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %width, %one) : index
 } launch(%output: buffer, %incarnation: i32) {
   %group = kernel.workgroup.id<x> : index
-  %lane = kernel.workitem.id<x> : index
+  %lane = kernel.workitem.id<y> : index
   %zero = index.constant 0 : index
   %count = index.constant 4 : index
   %origin = index.constant 0 : offset

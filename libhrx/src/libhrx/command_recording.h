@@ -4,6 +4,7 @@
 #ifndef LIBHRX_SRC_LIBHRX_COMMAND_RECORDING_H_
 #define LIBHRX_SRC_LIBHRX_COMMAND_RECORDING_H_
 
+#include "atomic_operation.h"
 #include "graph_analysis.h"
 #include "hrx_runtime.h"
 #include "iree/hal/api.h"
@@ -12,11 +13,12 @@
 extern "C" {
 #endif
 
-// Producer-resolved commands stored inline in frontend graph nodes. Resources
-// are borrowed under each producer's lifetime contract; argument storage is
-// graph-owned. Retaining HAL command buffers capture their usual references.
-// These records add no owner, allocation, or replay-time translation. The four
-// kinds also index the compilation-only partition command mask.
+// Commands stored inline in frontend graph nodes. Dispatch, copy, and fill are
+// producer-resolved; semantic atomics are queue-resolved during graph
+// instantiation. Resources are borrowed under each producer's lifetime
+// contract, and argument storage is graph-owned. Retaining HAL command buffers
+// capture their usual references. The four kinds also index the
+// compilation-only partition command mask.
 enum hrx_command_kind_e {
   HRX_COMMAND_DISPATCH = 0,
   HRX_COMMAND_COPY,
@@ -31,6 +33,18 @@ typedef struct hrx_command_t {
   // Resolved operation kind; frontend node classification stays separate.
   uint8_t kind;
 } hrx_command_t;
+
+// Queue-independent graph payload retained until instantiation resolves the
+// exact recording family. Replay never consumes this representation.
+typedef struct hrx_command_atomic_batch_semantic_t {
+  // Common first member used by graph analysis to classify the command.
+  hrx_command_t command;
+  // Number of semantic entries in |operations|.
+  iree_host_size_t operation_count;
+  // Mutable graph-owned descriptors whose target wrappers are retained by the
+  // graph. Graph edit APIs may replace entries before instantiation.
+  hrx_atomic_operation_t* operations;
+} hrx_command_atomic_batch_semantic_t;
 
 typedef struct hrx_command_dispatch_t {
   // Common first member used by the recorder to select a typed payload.
@@ -149,43 +163,14 @@ typedef struct hrx_command_fill_slices_t {
   iree_device_size_t target_slice_stride;
 } hrx_command_fill_slices_t;
 
-// Operation represented by one atomic batch entry.
-typedef enum hrx_atomic_operation_kind_e {
-  HRX_ATOMIC_OPERATION_WAIT = 0,
-  HRX_ATOMIC_OPERATION_STORE = 1,
-  HRX_ATOMIC_OPERATION_UPDATE = 2,
-} hrx_atomic_operation_kind_t;
-
-// Parameters for one atomic batch entry.
-typedef union hrx_atomic_operation_params_u {
-  // Parameters used by HRX_ATOMIC_OPERATION_WAIT.
-  iree_hal_atomic_wait_params_t wait;
-  // Parameters used by HRX_ATOMIC_OPERATION_STORE.
-  iree_hal_atomic_store_params_t store;
-  // Parameters used by HRX_ATOMIC_OPERATION_UPDATE.
-  iree_hal_atomic_rmw_params_t update;
-} hrx_atomic_operation_params_t;
-
-// Fully resolved operation submitted at one position in an atomic batch.
-typedef struct hrx_atomic_operation_t {
-  // Operation performed by this entry.
-  hrx_atomic_operation_kind_t kind;
-  // HAL allocation containing the naturally aligned target cell.
-  iree_hal_buffer_t* target_buffer;
-  // Byte offset of the target cell in |target_buffer|.
-  iree_device_size_t target_offset;
-  // Parameters selected by |kind|.
-  hrx_atomic_operation_params_t params;
-} hrx_atomic_operation_t;
-
 // One ordered batch with the same execution-stage policy as its producer.
 typedef struct hrx_command_atomic_batch_t {
   // Common first member used by the recorder to select this payload.
   hrx_command_t command;
   // Number of resolved entries in |operations|.
   iree_host_size_t operation_count;
-  // Frontend-owned validated operations.
-  hrx_atomic_operation_t* operations;
+  // Borrowed validated operations kept live by the recording producer.
+  hrx_resolved_atomic_operation_t* operations;
   // Operations preceding the first atomic in this batch.
   iree_hal_execution_stage_t source_stage;
   // Operations ordered after each atomic in this batch.
@@ -203,7 +188,7 @@ iree_hal_dispatch_config_t hrx_command_dispatch_config(
 // harmless. Validation and queue admission belong to the caller.
 iree_status_t hrx_command_record_atomics(
     iree_hal_command_buffer_t* command_buffer, iree_host_size_t operation_count,
-    const hrx_atomic_operation_t* operations,
+    const hrx_resolved_atomic_operation_t* operations,
     iree_hal_execution_stage_t source_stage,
     iree_hal_execution_stage_t target_stage);
 

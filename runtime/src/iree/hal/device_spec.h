@@ -450,6 +450,10 @@ struct iree_hal_queue_family_spec_t {
   // Number of queues in the immutable device provisioned-queue table.
   // Dynamically acquired queues are not included.
   uint32_t provisioned_queue_count;
+  // Maximum number of simultaneously live queues in this family, including
+  // provisioned and dynamically acquired queues. Acquisition may fail before
+  // reaching this limit when another required resource is unavailable.
+  uint32_t maximum_queue_count;
   // Number of supported entries in |priorities|.
   iree_host_size_t priority_count;
   // Sorted unique scheduling priorities accepted by this family.

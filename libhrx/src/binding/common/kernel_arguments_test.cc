@@ -218,18 +218,15 @@ TEST(KernelArgumentsTest, UnpacksDenseLayoutInSourceOrder) {
   memcpy(packed.data() + 4, &null_pointer, sizeof(null_pointer));
   memcpy(packed.data() + 12, &opaque_pointer, sizeof(opaque_pointer));
   std::array<uint8_t, 12> constants = {};
-  iree_hal_buffer_ref_t binding = {
+  hrx_buffer_ref_t binding = {
       .offset = 99,
       .length = 99,
-  };
-  iree_hal_buffer_ref_list_t bindings = {
-      .count = 1,
-      .values = &binding,
   };
   iree_hal_streaming_context_t context = {};
 
   IREE_ASSERT_OK(iree_hal_streaming_unpack_parameters(
-      &context, &symbol, packed.data(), constants.data(), &bindings));
+      &context, &symbol, packed.data(), /*binding_count=*/1, constants.data(),
+      &binding));
 
   std::array<uint8_t, 12> expected_constants = {};
   memcpy(expected_constants.data(), &opaque_pointer, sizeof(opaque_pointer));

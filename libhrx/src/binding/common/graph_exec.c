@@ -11,16 +11,21 @@
 #include "common/graph_memory.h"
 #include "common/graph_update.h"
 #include "common/host_callback.h"
+#include "common/hrx_bridge.h"
 #include "common/module.h"
 #include "common/occupancy.h"
 #include "common/stream.h"
-#include "common/stream_queue.h"
 #include "common/stream_value.h"
 #include "iree/base/api.h"
 #include "iree/hal/utils/resource_set.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/event.h"
 #include "libhrx/src/libhrx/executable.h"
 #include "libhrx/src/libhrx/graph_dependencies.h"
+#include "libhrx/src/libhrx/graph_replay.h"
+#include "libhrx/src/libhrx/queue.h"
+#include "libhrx/src/libhrx/stream.h"
+#include "libhrx/src/libhrx/timeline_semaphore.h"
 
 //===----------------------------------------------------------------------===//
 // iree_hal_streaming_graph_exec_t (instantiation)
@@ -63,22 +68,32 @@ typedef struct iree_hal_streaming_graph_exec_t {
   // Number of entries in |node_disabled_states|.
   iree_host_size_t node_disabled_state_count;
 
-  // Reserved once per invocation, including a partially rejected launch.
+  // Published once per invocation that accepts at least one queue operation.
   uint64_t launch_generation;
+  // Owned sticky accepted-prefix failure, protected by |launch_mutex|.
+  iree_status_t terminal_status;
+
+  // Work without a final signal after a suffix rejection. The installed
+  // recording owns these internal timelines, allocations, and children.
+  struct {
+    // Nonfinal blocks that accepted their signal at |launch_generation|.
+    uint32_t block_count;
+    // The next block is a child with its own accepted prefix.
+    bool partial_child;
+    // Private allocation timeline if the next block accepted only a prefix.
+    iree_hal_semaphore_t* memory_semaphore;
+    // Last accepted allocation or unmap before the rejected memory operation.
+    uint64_t memory_value;
+    // Root's isolated queue, held through retirement even if the stream dies.
+    iree_hal_streaming_queue_lease_t queue_lease;
+  } prefix;
 
   // Stable logical root identity shared by children and rebuild candidates.
   // Borrowed by children, which are owned by the root's compiled blocks.
   iree_hal_streaming_graph_exec_t* execution_owner;
 
   // Completion of the last accepted launch, preserved through parameter edits.
-  struct {
-    // Retained stream timeline; NULL before the first accepted launch.
-    iree_hal_semaphore_t* semaphore;
-    // Value proving all workstreams of that launch completed.
-    uint64_t value;
-    // A dependent stream must not block the shared producer queue.
-    bool requires_independent_queue;
-  } last_launch;
+  hrx_graph_launch_point_t last_launch;
 
   // Immutable instantiation policy.
   unsigned long long flags;
@@ -91,6 +106,39 @@ typedef struct iree_hal_streaming_graph_exec_t {
 
 static void iree_hal_streaming_graph_exec_destroy(
     iree_hal_streaming_graph_exec_t* exec);
+
+static bool iree_hal_streaming_graph_exec_has_prefix(
+    const iree_hal_streaming_graph_exec_t* exec) {
+  return exec->prefix.block_count || exec->prefix.partial_child ||
+         exec->prefix.memory_semaphore;
+}
+
+// Called only during teardown, outside all admission locks. A whole child
+// signals its parent's block point. Only a partially accepted child needs
+// its own points drained.
+static iree_status_t iree_hal_streaming_graph_exec_drain_prefix(
+    iree_hal_streaming_graph_exec_t* exec, iree_async_wait_flags_t flags) {
+  const hrx_graph_block_list_t* blocks = &exec->recording.blocks;
+  iree_status_t status = hrx_graph_blocks_wait_prefix(
+      blocks, exec->prefix.block_count, exec->launch_generation, flags);
+  if (exec->prefix.partial_child) {
+    hrx_graph_block_t* block = blocks->values[exec->prefix.block_count];
+    status = iree_status_join(
+        status,
+        iree_hal_streaming_graph_exec_drain_prefix(
+            iree_hal_streaming_graph_block_child_graph(block)->exec, flags));
+  } else if (exec->prefix.memory_semaphore) {
+    status = iree_status_join(
+        status, iree_hal_semaphore_wait(exec->prefix.memory_semaphore,
+                                        exec->prefix.memory_value,
+                                        iree_infinite_timeout(), flags));
+  }
+  if (iree_status_is_ok(status)) {
+    iree_hal_streaming_queue_lease_release(&exec->prefix.queue_lease);
+    memset(&exec->prefix, 0, sizeof(exec->prefix));
+  }
+  return status;
+}
 
 static iree_hal_streaming_graph_compile_params_t
 iree_hal_streaming_graph_exec_compile_params(
@@ -122,6 +170,7 @@ iree_status_t iree_hal_streaming_graph_exec_create(
   iree_hal_streaming_graph_exec_t* exec = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_allocator_malloc(host_allocator, sizeof(*exec), (void**)&exec));
+  memset(exec, 0, sizeof(*exec));
 
   iree_atomic_ref_count_init(&exec->ref_count);
   exec->host_allocator = host_allocator;
@@ -133,10 +182,8 @@ iree_status_t iree_hal_streaming_graph_exec_create(
   exec->node_disabled_states = NULL;
   exec->node_disabled_state_count = graph->node_count;
   exec->launch_generation = 0;
+  exec->terminal_status = iree_ok_status();
   exec->execution_owner = execution_owner ? execution_owner : exec;
-  exec->last_launch.semaphore = NULL;
-  exec->last_launch.value = 0;
-  exec->last_launch.requires_independent_queue = false;
   exec->flags = flags;
   iree_slim_mutex_initialize(&exec->edit_mutex);
   iree_slim_mutex_initialize(&exec->launch_mutex);
@@ -205,9 +252,18 @@ static void iree_hal_streaming_graph_exec_destroy(
     iree_hal_streaming_graph_exec_t* exec) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
+  if (iree_hal_streaming_graph_exec_has_prefix(exec)) {
+    hrx_device_report_failure(
+        exec->context->device_entry->hrx_device,
+        iree_hal_streaming_graph_exec_drain_prefix(
+            exec, iree_hal_streaming_context_wait_flags(exec->context)));
+    // Final release also disposes of a hold left by a failed native point.
+    iree_hal_streaming_queue_lease_release(&exec->prefix.queue_lease);
+  }
   iree_hal_streaming_graph_recording_deinitialize(&exec->recording);
 
   iree_hal_semaphore_release(exec->last_launch.semaphore);
+  iree_status_free(exec->terminal_status);
 
   iree_allocator_free(exec->host_allocator, exec->node_disabled_states);
   iree_allocator_free(exec->host_allocator, exec->node_mappings);
@@ -279,7 +335,7 @@ iree_status_t iree_hal_streaming_graph_exec_destroy_handle(
 
   // Replays carry the previous launch into their dependencies, and the final
   // signal joins every graph partition. This point therefore covers every
-  // accepted launch, including work compiled before a parameter update. Later
+  // complete launch, including work compiled before a parameter update. Later
   // stream operations and independent contexts are outside this lifetime.
   // The executable owns the semaphore and context throughout the unlocked wait.
   iree_status_t status = iree_ok_status();
@@ -287,6 +343,12 @@ iree_status_t iree_hal_streaming_graph_exec_destroy_handle(
     status = iree_hal_semaphore_wait(
         semaphore, value, iree_infinite_timeout(),
         iree_hal_streaming_context_wait_flags(exec->context));
+  }
+  if (iree_hal_streaming_graph_exec_has_prefix(exec)) {
+    status = iree_status_join(
+        status,
+        iree_hal_streaming_graph_exec_drain_prefix(
+            exec, iree_hal_streaming_context_wait_flags(exec->context)));
   }
   if (!iree_status_is_ok(status)) {
     iree_slim_mutex_lock(&exec->edit_mutex);
@@ -411,9 +473,13 @@ iree_status_t iree_hal_streaming_graph_exec_rebuild_locked(
       iree_hal_streaming_graph_recording_initialize(&params, &edit->recording);
   if (iree_status_is_ok(status)) {
     iree_slim_mutex_lock(&exec->launch_mutex);
-    iree_hal_streaming_graph_recording_t previous = exec->recording;
-    exec->recording = edit->recording;
-    edit->recording = previous;
+    if (iree_status_is_ok(exec->terminal_status)) {
+      iree_hal_streaming_graph_recording_t previous = exec->recording;
+      exec->recording = edit->recording;
+      edit->recording = previous;
+    } else {
+      status = iree_status_clone(exec->terminal_status);
+    }
     iree_slim_mutex_unlock(&exec->launch_mutex);
   }
   return status;
@@ -463,24 +529,30 @@ iree_status_t iree_hal_streaming_graph_exec_set_event_node_event(
   }
   iree_hal_streaming_event_t* old_block_event = NULL;
   iree_hal_streaming_event_t* old_node_event = NULL;
+  iree_status_t status = iree_ok_status();
   if (selected_block) {
-    iree_hal_streaming_event_retain(event);
-    iree_hal_streaming_event_retain(event);
-    old_node_event = iree_hal_streaming_graph_node_event(node)->event;
-    iree_hal_streaming_graph_node_event(node)->event = event;
     iree_slim_mutex_lock(&exec->launch_mutex);
-    old_block_event =
-        iree_hal_streaming_graph_block_event(selected_block)->event;
-    iree_hal_streaming_graph_block_event(selected_block)->event = event;
+    if (iree_status_is_ok(exec->terminal_status)) {
+      iree_hal_streaming_event_retain(event);
+      iree_hal_streaming_event_retain(event);
+      old_node_event = iree_hal_streaming_graph_node_event(node)->event;
+      iree_hal_streaming_graph_node_event(node)->event = event;
+      old_block_event =
+          iree_hal_streaming_graph_block_event(selected_block)->event;
+      iree_hal_streaming_graph_block_event(selected_block)->event = event;
+    } else {
+      status = iree_status_clone(exec->terminal_status);
+    }
     iree_slim_mutex_unlock(&exec->launch_mutex);
+  } else {
+    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
   }
   iree_hal_streaming_graph_exec_end_edit(exec, &edit);
   iree_hal_streaming_event_release(old_block_event);
   iree_hal_streaming_event_release(old_node_event);
 
   IREE_TRACE_ZONE_END(z0);
-  return selected_block ? iree_ok_status()
-                        : iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
+  return status;
 }
 
 // Cells one chunk of the dropped-graph list holds. The first chunk lives in
@@ -541,6 +613,8 @@ iree_hal_streaming_dropped_graph_list_push_empty(
     iree_hal_streaming_dropped_graph_chunk_t* chunk = NULL;
     IREE_RETURN_IF_ERROR(iree_allocator_malloc(list->host_allocator,
                                                sizeof(*chunk), (void**)&chunk));
+    chunk->next = NULL;
+    chunk->count = 0;
     tail->next = chunk;
     list->tail = chunk;
     tail = chunk;
@@ -569,14 +643,25 @@ static void iree_hal_streaming_dropped_graph_list_deinitialize(
   }
 }
 
+// Borrowed by every nested block during one serialized root launch.
+typedef struct iree_hal_streaming_graph_launch_t {
+  // Logical owner of all nodes, including child event records.
+  iree_hal_streaming_stream_t* stream;
+  // Prepared root queue and canonical predecessor and signal values.
+  const hrx_stream_submission_t* submission;
+  // Compatible singleton selected for cooperative dispatch, if required.
+  iree_hal_queue_t* cooperative_queue;
+  // Consumers may require independent progress on either kind of placement.
+  bool requires_independent_queue;
+  // Capture references deferred until after both launch locks are released.
+  iree_hal_streaming_dropped_graph_list_t* dropped_graphs;
+} iree_hal_streaming_graph_launch_t;
+
 static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
-    iree_hal_streaming_graph_exec_t* exec, iree_hal_streaming_stream_t* stream,
-    iree_hal_queue_t* queue, iree_hal_queue_t* cooperative_queue,
-    uint64_t launch_stream_tail_value,
+    iree_hal_streaming_graph_exec_t* exec,
+    const iree_hal_streaming_graph_launch_t* launch,
     iree_hal_semaphore_list_t external_wait_semaphores,
-    iree_hal_semaphore_list_t external_signal_semaphores,
-    iree_hal_streaming_dropped_graph_list_t* dropped_graphs,
-    bool* inout_retirement_failed);
+    iree_hal_semaphore_list_t external_signal_semaphores);
 
 // Checks every cooperative dispatch in |exec| and its child executable tree
 // against the queue selected for |stream|. The caller holds the root
@@ -584,7 +669,7 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
 // and borrowed queue stable throughout the recursive walk.
 static iree_status_t
 iree_hal_streaming_graph_exec_preflight_cooperative_dispatches_locked(
-    iree_hal_streaming_graph_exec_t* exec, iree_hal_queue_t* cooperative_queue,
+    iree_hal_streaming_graph_exec_t* exec, hrx_queue_t cooperative_queue,
     bool* out_exceeds_residency) {
   for (uint32_t block_index = 0; block_index < exec->recording.blocks.count;
        ++block_index) {
@@ -615,7 +700,9 @@ iree_hal_streaming_graph_exec_preflight_cooperative_dispatches_locked(
     IREE_RETURN_IF_ERROR(
         iree_hal_streaming_check_cooperative_dispatch_residency(
             cooperative_queue, dispatch->executable, dispatch->export_ordinal,
-            dispatch->config, out_exceeds_residency));
+            dispatch->config.workgroup_count, dispatch->config.workgroup_size,
+            dispatch->config.dynamic_workgroup_local_memory,
+            out_exceeds_residency));
     if (*out_exceeds_residency) {
       return iree_ok_status();
     }
@@ -623,30 +710,27 @@ iree_hal_streaming_graph_exec_preflight_cooperative_dispatches_locked(
   return iree_ok_status();
 }
 
-// Submits |block| on |stream| behind |wait_semaphores|, signaling
-// |signal_semaphores| when it completes. |launch_stream_tail_value| and
-// |dropped_graphs| are meaningful only to a child graph block, which carries
-// them down into the child's own walk, and |record_point| only to an event
-// record block, which receives it describing the point the record signals and
-// leaves it owning what it names.
+// Compound blocks preserve the retirement points of accepted operations if
+// their final signal is rejected.
 static iree_status_t iree_hal_streaming_graph_submit_block(
-    hrx_graph_block_t* block, iree_hal_streaming_stream_t* stream,
-    iree_hal_queue_t* queue, iree_hal_queue_t* cooperative_queue,
-    uint64_t launch_stream_tail_value,
+    iree_hal_streaming_graph_exec_t* exec, hrx_graph_block_t* block,
+    const iree_hal_streaming_graph_launch_t* launch,
     iree_hal_semaphore_list_t wait_semaphores,
-    iree_hal_semaphore_list_t signal_semaphores,
-    iree_hal_streaming_recorded_point_t* record_point,
-    iree_hal_streaming_dropped_graph_list_t* dropped_graphs,
-    bool* inout_retirement_failed) {
+    iree_hal_semaphore_list_t signal_semaphores) {
+  iree_hal_streaming_stream_t* stream = launch->stream;
+  iree_hal_queue_t* queue = launch->submission->queue;
   if (block->type == IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_CHILD_GRAPH) {
     iree_hal_streaming_graph_exec_t* child_exec =
         iree_hal_streaming_graph_block_child_graph(block)->exec;
-    // Every child entry carries this block's waits. A rejected child drains
-    // its partial prefix before the parent drains its own preceding blocks.
-    return iree_hal_streaming_graph_exec_submit_blocks_locked(
-        child_exec, stream, queue, cooperative_queue, launch_stream_tail_value,
-        wait_semaphores, signal_semaphores, dropped_graphs,
-        inout_retirement_failed);
+    // Every child entry carries this block's waits. Acceptance inside a child
+    // is acceptance of the parent launch even when the child output rejects.
+    iree_status_t status = iree_hal_streaming_graph_exec_submit_blocks_locked(
+        child_exec, launch, wait_semaphores, signal_semaphores);
+    if (!iree_status_is_ok(status)) {
+      exec->prefix.partial_child =
+          iree_hal_streaming_graph_exec_has_prefix(child_exec);
+    }
+    return status;
   }
   // Compilation gives every block a completion, joining parallel exits before
   // publishing the external signal. Failure cleanup relies on that proof.
@@ -663,38 +747,75 @@ static iree_status_t iree_hal_streaming_graph_submit_block(
       status = iree_hal_streaming_graph_allocation_enqueue(
           memory->allocation, queue, wait_semaphores, signal_semaphores,
           memory->flags, &accepted_semaphore, &accepted_value);
-      if (!iree_status_is_ok(status) && accepted_semaphore) {
-        // An allocation block can accept an allocation/unmap before a later
-        // map rejects. Its private point covers that prefix; the compiled
-        // block's output was never accepted and must not be waited upon.
-        iree_status_t drain_status = iree_hal_semaphore_wait(
-            accepted_semaphore, accepted_value, iree_infinite_timeout(),
-            IREE_ASYNC_WAIT_FLAG_NONE);
-        if (!iree_status_is_ok(drain_status)) {
-          *inout_retirement_failed = true;
-        }
-        status = iree_status_join(status, drain_status);
+      if (!iree_status_is_ok(status)) {
+        exec->prefix.memory_semaphore = accepted_semaphore;
+        exec->prefix.memory_value = accepted_value;
       }
       break;
     }
-    case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_RECORD:
-      status = iree_hal_streaming_event_enqueue_record(
-          iree_hal_streaming_graph_block_event(block)->event, stream->context,
-          queue, wait_semaphores, signal_semaphores, record_point);
-      break;
-    case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_WAIT:
+    case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_RECORD: {
+      iree_hal_streaming_event_t* event =
+          iree_hal_streaming_graph_block_event(block)->event;
+      iree_hal_streaming_graph_t** dropped_capture_graph = NULL;
+      IREE_RETURN_IF_ERROR(iree_hal_streaming_dropped_graph_list_push_empty(
+          launch->dropped_graphs, &dropped_capture_graph));
+      iree_slim_mutex_lock(&event->mutex);
+      uint64_t accepted_generation = 0;
+      status = hrx_event_record_native(
+          event->hrx_event, queue, wait_semaphores, signal_semaphores,
+          launch->requires_independent_queue, &accepted_generation);
+      if (accepted_generation) {
+        // An internal record covers the stream predecessor. Only a terminal
+        // record can claim the completion of this entire launch.
+        event->recorded_generation = accepted_generation;
+        event->recorded_stream_id = stream->stream_id;
+        event->recorded_stream_value =
+            signal_semaphores.semaphores[0] == launch->submission->timeline
+                ? launch->submission->signal_value
+                : launch->submission->predecessor_value;
+        *dropped_capture_graph = event->capture_graph;
+        event->capture_graph = NULL;
+        event->capture_event_generation = 0;
+        event->capture_id = 0;
+        event->capture_dependency_count = 0;
+      }
+      iree_slim_mutex_unlock(&event->mutex);
+    } break;
+    case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_WAIT: {
+      // Keep one immutable record through acceptance, including concurrent
+      // rerecording. The dynamic point adds one entry to a partition join.
+      iree_hal_streaming_recorded_point_t point;
+      iree_hal_streaming_event_acquire_recorded_point(
+          iree_hal_streaming_graph_block_event(block)->event, &point);
+      iree_hal_semaphore_t* semaphores[HRX_GRAPH_MAX_WORKSTREAMS + 1];
+      uint64_t values[IREE_ARRAYSIZE(semaphores)];
+      if (point.semaphore) {
+        for (iree_host_size_t i = 0; i < wait_semaphores.count; ++i) {
+          semaphores[i] = wait_semaphores.semaphores[i];
+          values[i] = wait_semaphores.payload_values[i];
+        }
+        semaphores[wait_semaphores.count] = point.semaphore;
+        values[wait_semaphores.count] = point.value;
+        wait_semaphores = (iree_hal_semaphore_list_t){
+            .count = wait_semaphores.count + 1,
+            .semaphores = semaphores,
+            .payload_values = values,
+        };
+      }
       status = iree_hal_queue_barrier(queue, wait_semaphores, signal_semaphores,
                                       /*barriers=*/NULL,
                                       IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
+      iree_hal_streaming_event_release_recorded_point(&point);
       break;
+    }
     case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_QUEUE_DISPATCH: {
       const iree_hal_streaming_graph_dispatch_block_attrs_t* dispatch =
           iree_hal_streaming_graph_block_dispatch(block);
       iree_hal_queue_t* dispatch_queue = queue;
       if (iree_any_bit_set(dispatch->flags,
                            IREE_HAL_DISPATCH_FLAG_COOPERATIVE)) {
-        IREE_ASSERT(cooperative_queue);
-        dispatch_queue = cooperative_queue;
+        IREE_ASSERT(launch->cooperative_queue);
+        dispatch_queue = launch->cooperative_queue;
       }
       status = hrx_executable_queue_dispatch(
           dispatch_queue, wait_semaphores, signal_semaphores,
@@ -728,29 +849,24 @@ static iree_status_t iree_hal_streaming_graph_submit_block(
   return status;
 }
 
-// |launch_stream_tail_value| is the value on |stream|'s timeline that the whole
-// launch waits behind, or 0 when the stream had never submitted. Every block
-// in the first partition carries the external waits. Subsequent partitions
-// join every workstream in their predecessor, including the final completion.
+// Each entry carries the caller's waits. The final signal joins every exit.
 static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
-    iree_hal_streaming_graph_exec_t* exec, iree_hal_streaming_stream_t* stream,
-    iree_hal_queue_t* queue, iree_hal_queue_t* cooperative_queue,
-    uint64_t launch_stream_tail_value,
+    iree_hal_streaming_graph_exec_t* exec,
+    const iree_hal_streaming_graph_launch_t* launch,
     iree_hal_semaphore_list_t external_wait_semaphores,
-    iree_hal_semaphore_list_t external_signal_semaphores,
-    iree_hal_streaming_dropped_graph_list_t* dropped_graphs,
-    bool* inout_retirement_failed) {
-  if (exec->recording.blocks.count == 0) {
-    return iree_hal_queue_barrier(
-        queue, external_wait_semaphores, external_signal_semaphores,
-        /*barriers=*/NULL, IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
-  }
-
+    iree_hal_semaphore_list_t external_signal_semaphores) {
+  iree_hal_queue_t* queue = launch->submission->queue;
+  const bool has_blocks = exec->recording.blocks.count != 0;
   // Every replay follows the prior launch's completion. Reserve values instead
   // of querying asynchronous progress: a later signal must never satisfy an
-  // earlier invocation's wait. Rejected prefixes are drained before return;
-  // skipping their generation leaves all subsequent edge values unambiguous.
-  const uint64_t generation = ++exec->launch_generation;
+  // earlier invocation's wait. A generation is published only if at least one
+  // operation accepts it; zero-acceptance rejection leaves it reusable.
+  if (has_blocks &&
+      IREE_UNLIKELY(exec->launch_generation >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "graph launch generation exhausted");
+  }
+  const uint64_t generation = exec->launch_generation + (has_blocks ? 1 : 0);
   uint64_t values[HRX_GRAPH_MAX_WORKSTREAMS];
   if (exec->recording.blocks.semaphore_count) {
     for (uint32_t i = 0; i < IREE_ARRAYSIZE(values); ++i) {
@@ -759,8 +875,7 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
   }
   iree_status_t status = iree_ok_status();
   uint32_t block_index = 0;
-  while (iree_status_is_ok(status) &&
-         block_index < exec->recording.blocks.count) {
+  do {
     status = hrx_graph_blocks_submit(
         &exec->recording.blocks, queue, values, external_wait_semaphores,
         external_signal_semaphores, /*barriers=*/NULL, &block_index);
@@ -777,94 +892,19 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
         exec->recording.blocks.semaphores, values, external_wait_semaphores,
         external_signal_semaphores, &wait_semaphores, &signal_semaphores);
 
-    // Event nodes add one dynamic point to a bounded partition join. Child
-    // entry waits inherit their parent's span (at most MAX_WORKSTREAMS), or
-    // the root's two external stream dependencies. Other blocks borrow their
-    // semaphore arrays directly from the compiled recording or caller.
-    const bool block_waits_event =
-        block->type == IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_WAIT;
-    const bool block_records_event =
-        block->type == IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_RECORD;
-    iree_hal_semaphore_t* event_wait_semaphores[HRX_GRAPH_MAX_WORKSTREAMS + 1];
-    uint64_t event_wait_values[IREE_ARRAYSIZE(event_wait_semaphores)];
-    iree_hal_streaming_recorded_point_t event_wait_point = {0};
-    if (block_waits_event) {
-      // Keep the named timeline alive through the queue call even if another
-      // thread records this event concurrently. The point does not enter the
-      // stream's memory-reuse ledger; this only withholds otherwise safe reuse.
-      iree_hal_streaming_event_acquire_recorded_point(
-          iree_hal_streaming_graph_block_event(block)->event,
-          &event_wait_point);
-      if (event_wait_point.semaphore) {
-        for (iree_host_size_t i = 0; i < wait_semaphores.count; ++i) {
-          event_wait_semaphores[i] = wait_semaphores.semaphores[i];
-          event_wait_values[i] = wait_semaphores.payload_values[i];
-        }
-        event_wait_semaphores[wait_semaphores.count] =
-            event_wait_point.semaphore;
-        event_wait_values[wait_semaphores.count] = event_wait_point.value;
-        wait_semaphores = (iree_hal_semaphore_list_t){
-            .count = wait_semaphores.count + 1,
-            .semaphores = event_wait_semaphores,
-            .payload_values = event_wait_values,
-        };
-      }
-    }
-
-    iree_hal_streaming_recorded_point_t record_point = {0};
-    iree_hal_streaming_graph_t** dropped_capture_graph = NULL;
-    if (block_records_event) {
-      // An isolated record node names its own completion. Only a terminal
-      // record signals the launch stream; internal points retain the stream
-      // tail known at entry without claiming the whole graph has completed.
-      const bool signals_launch_stream_timeline =
-          signal_semaphores.semaphores[0] == stream->timeline_semaphore;
-      record_point = (iree_hal_streaming_recorded_point_t){
-          .semaphore = signal_semaphores.semaphores[0],
-          .value = signal_semaphores.payload_values[0],
-          .ordered_after_stream_id = stream->stream_id,
-          .ordered_after_stream_value =
-              signals_launch_stream_timeline
-                  ? signal_semaphores.payload_values[0]
-                  : launch_stream_tail_value,
-      };
-      // Reserve cleanup storage before acceptance; release capture references
-      // outside the launch locks only after the record was accepted.
-      status = iree_hal_streaming_dropped_graph_list_push_empty(
-          dropped_graphs, &dropped_capture_graph);
-    }
-    if (iree_status_is_ok(status)) {
-      status = iree_hal_streaming_graph_submit_block(
-          block, stream, queue, cooperative_queue, launch_stream_tail_value,
-          wait_semaphores, signal_semaphores, &record_point, dropped_graphs,
-          inout_retirement_failed);
-      if (iree_status_is_ok(status) && block_records_event) {
-        // A rejected record keeps its old point. Later blocks in this launch
-        // must observe the new point immediately after its acceptance.
-        *dropped_capture_graph = iree_hal_streaming_event_commit_recorded_point(
-            iree_hal_streaming_graph_block_event(block)->event, record_point);
-      }
-    }
-    iree_hal_streaming_event_release_recorded_point(&event_wait_point);
+    status = iree_hal_streaming_graph_submit_block(
+        exec, block, launch, wait_semaphores, signal_semaphores);
     if (iree_status_is_ok(status)) {
       ++block_index;
     }
-  }
+  } while (iree_status_is_ok(status) &&
+           block_index < exec->recording.blocks.count);
   if (!iree_status_is_ok(status)) {
-    // The index names the first unaccepted block. Every earlier block signals
-    // its indexed internal semaphore at generation; only the final block
-    // signals externally, so no rejected tail enters this span. A completed
-    // child contributes its parent point, while a rejected child already
-    // drained its own partial prefix during recursive unwind.
-    for (uint32_t i = 0; i < block_index; ++i) {
-      iree_status_t drain_status = iree_hal_semaphore_wait(
-          exec->recording.blocks.semaphores[i], generation,
-          iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE);
-      if (!iree_status_is_ok(drain_status)) {
-        *inout_retirement_failed = true;
-      }
-      status = iree_status_join(status, drain_status);
-    }
+    exec->prefix.block_count = block_index;
+  }
+  if (iree_status_is_ok(status) ||
+      iree_hal_streaming_graph_exec_has_prefix(exec)) {
+    exec->launch_generation = generation;
   }
   return status;
 }
@@ -878,45 +918,41 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR;
 
-  // Mutex needed for launch as multiple threads can submit at once.
-  // It also protects the reserved generation of this executable and its
-  // privately owned children; no child can be launched independently.
+  // Frontend policy externally serializes one logical stream. The executable
+  // lock nests beneath it and owns replay generation/publication only.
+  iree_slim_mutex_lock(&stream->mutex);
   iree_slim_mutex_lock(&exec->launch_mutex);
   if (exec->is_destroyed) {
     iree_slim_mutex_unlock(&exec->launch_mutex);
+    iree_slim_mutex_unlock(&stream->mutex);
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
   }
-  // A graph may begin with a host callback. Publish preceding native writes
-  // under the same stream lock that captures the graph's incoming dependency.
-  iree_slim_mutex_lock(&stream->mutex);
-  iree_status_t status = iree_hal_streaming_stream_flush_locked(stream);
-  if (!iree_status_is_ok(status)) {
-    iree_slim_mutex_unlock(&stream->mutex);
+  if (!iree_status_is_ok(exec->terminal_status)) {
+    iree_status_t status = iree_status_clone(exec->terminal_status);
     iree_slim_mutex_unlock(&exec->launch_mutex);
+    iree_slim_mutex_unlock(&stream->mutex);
     IREE_TRACE_ZONE_END(z0);
     return status;
   }
-  // An empty recording needs no submission unless it must carry a previous
-  // launch across streams after a parameter update removed all executable work.
-  if (exec->recording.blocks.count == 0 &&
-      (!exec->last_launch.semaphore ||
-       exec->last_launch.semaphore == stream->timeline_semaphore)) {
-    *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;
-    iree_slim_mutex_unlock(&stream->mutex);
+  if (!stream->context) {
     iree_slim_mutex_unlock(&exec->launch_mutex);
+    iree_slim_mutex_unlock(&stream->mutex);
     IREE_TRACE_ZONE_END(z0);
-    return iree_ok_status();
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "stream execution context has been destroyed");
   }
+
+  iree_status_t status = iree_ok_status();
+  const bool has_blocks = exec->recording.blocks.count != 0;
+  iree_hal_semaphore_t* stream_timeline =
+      stream->hrx_stream->semaphore->hal_semaphore;
   // Every record this executable holds names an event of |exec->context|, so on
-  // a stream of any other context iree_hal_streaming_event_enqueue_record would
-  // refuse each of them in turn. Deciding the same question here refuses the
-  // launch before it submits any of the graph, where the walk below breaks on
-  // the first refusal and leaves the blocks ahead of the record in flight with
-  // nothing signaling the launching stream's timeline.
+  // a stream of any other context the canonical event record would refuse each
+  // in turn. Reject the whole launch before any block can be accepted.
   if (exec->recording.records_events && stream->context != exec->context) {
-    iree_slim_mutex_unlock(&stream->mutex);
     iree_slim_mutex_unlock(&exec->launch_mutex);
+    iree_slim_mutex_unlock(&stream->mutex);
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(
         IREE_STATUS_INCOMPATIBLE,
@@ -930,7 +966,7 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
   iree_hal_streaming_dropped_graph_list_initialize(exec->host_allocator,
                                                    &dropped_graphs);
 
-  iree_hal_queue_t* cooperative_queue = NULL;
+  hrx_queue_t cooperative_queue = NULL;
   bool cooperative_launch_too_large = false;
   if (exec->recording.has_cooperative_dispatches) {
     status = iree_hal_streaming_stream_select_cooperative_queue_locked(
@@ -948,92 +984,115 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
         "cooperative graph dispatch exceeds concurrent residency");
   }
   if (!iree_status_is_ok(status)) {
-    iree_slim_mutex_unlock(&stream->mutex);
     iree_slim_mutex_unlock(&exec->launch_mutex);
+    iree_slim_mutex_unlock(&stream->mutex);
+    iree_hal_streaming_dropped_graph_list_deinitialize(&dropped_graphs);
+    IREE_TRACE_ZONE_END(z0);
+    return status;
+  }
+  iree_hal_queue_t* cooperative_hal_queue =
+      cooperative_queue ? cooperative_queue->hal_queue : NULL;
+
+  bool waits_for_previous_launch = false;
+  bool requires_independent_queue = false;
+  status = hrx_graph_launch_point_resolve(
+      &exec->last_launch, stream_timeline, exec->recording.waits_for_events,
+      &waits_for_previous_launch, &requires_independent_queue);
+  if (!iree_status_is_ok(status) ||
+      (!has_blocks && !waits_for_previous_launch)) {
+    // An empty launch with no dependency still publishes pending stream work.
+    if (iree_status_is_ok(status)) {
+      status = HRX_CALL(hrx_stream_flush(stream->hrx_stream));
+    }
+    if (iree_status_is_ok(status)) {
+      *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;
+    }
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    iree_slim_mutex_unlock(&stream->mutex);
     iree_hal_streaming_dropped_graph_list_deinitialize(&dropped_graphs);
     IREE_TRACE_ZONE_END(z0);
     return status;
   }
 
-  // Reserve the next stream timeline value while holding the stream lock so
-  // concurrent host threads cannot submit same-stream work with the same wait
-  // or signal value. The graph waits on the current stream tail, not the last
-  // completion observed by the host; HIP stream ordering requires repeated
-  // graph launches on the same stream to execute FIFO even when the caller does
-  // not synchronize between launches.
-  uint64_t stream_wait_value = 0;
-  uint64_t stream_signal_value = 0;
-  status = iree_hal_streaming_stream_reserve_next_value_locked(
-      stream, &stream_wait_value, &stream_signal_value);
+  const bool isolated = requires_independent_queue &&
+                        iree_hal_streaming_stream_try_isolate_locked(stream);
+  hrx_stream_submission_t submission;
+  status = hrx_stream_submission_prepare_after_flush(
+      stream->hrx_stream, requires_independent_queue && !isolated, &submission);
+  if (!iree_status_is_ok(status)) {
+    if (isolated) {
+      iree_hal_streaming_stream_finish_isolation_locked(
+          stream, /*accepted_value=*/0, /*out_prefix_lease=*/NULL);
+    }
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    iree_slim_mutex_unlock(&stream->mutex);
+    iree_hal_streaming_dropped_graph_list_deinitialize(&dropped_graphs);
+    IREE_TRACE_ZONE_END(z0);
+    return status;
+  }
 
   iree_hal_semaphore_t* wait_semaphores_storage[2];
   uint64_t wait_values_storage[2];
   iree_hal_semaphore_list_t wait_semaphores = {
-      .count = 0,
       .semaphores = wait_semaphores_storage,
       .payload_values = wait_values_storage,
   };
-  if (stream_wait_value > 0) {
-    wait_semaphores_storage[wait_semaphores.count] = stream->timeline_semaphore;
-    wait_values_storage[wait_semaphores.count++] = stream_wait_value;
+  if (submission.predecessor_value > 0) {
+    wait_semaphores_storage[wait_semaphores.count] = submission.timeline;
+    wait_values_storage[wait_semaphores.count++] = submission.predecessor_value;
   }
-  // Replays of one executable are ordered even when issued on different
-  // streams. The same-stream tail already contains this edge. Cross-stream
-  // launches carry it directly into the graph instead of adding a host wait
-  // or a separate queue operation.
-  const bool waits_for_previous_launch =
-      exec->last_launch.semaphore &&
-      exec->last_launch.semaphore != stream->timeline_semaphore;
   if (waits_for_previous_launch) {
     wait_semaphores_storage[wait_semaphores.count] =
         exec->last_launch.semaphore;
     wait_values_storage[wait_semaphores.count++] = exec->last_launch.value;
   }
-  const bool requires_independent_queue =
-      exec->recording.waits_for_events ||
-      (waits_for_previous_launch &&
-       exec->last_launch.requires_independent_queue);
-  iree_hal_streaming_submission_t submission = {0};
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_submission_prepare_locked(
-        stream, stream->queue, stream_signal_value,
-        requires_independent_queue
-            ? IREE_HAL_STREAMING_SUBMISSION_FLAG_INDEPENDENT
-            : IREE_HAL_STREAMING_SUBMISSION_FLAG_NONE,
-        &submission);
-  }
-  bool retirement_failed = false;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_graph_exec_submit_blocks_locked(
-        exec, stream, submission.queue, cooperative_queue, stream_wait_value,
-        wait_semaphores, submission.signals, &dropped_graphs,
-        &retirement_failed);
-  }
+  const iree_hal_semaphore_list_t signal_semaphores =
+      hrx_stream_submission_signals(&submission);
 
-  if (retirement_failed && submission.completion) {
-    // A failed prefix signal cannot prove hardware retirement. The final graph
-    // signal was not accepted, so preserve the lane for queue teardown.
-    iree_slim_mutex_lock(&stream->context->value_wait_lane_mutex);
-    submission.completion->lane->has_failed_submission = true;
-    iree_slim_mutex_unlock(&stream->context->value_wait_lane_mutex);
-  }
+  const iree_hal_streaming_graph_launch_t launch = {
+      .stream = stream,
+      .submission = &submission,
+      .cooperative_queue = cooperative_hal_queue,
+      .requires_independent_queue =
+          submission.lane != NULL || isolated ||
+          iree_hal_streaming_queue_lease_is_isolated(&stream->queue_lease),
+      .dropped_graphs = &dropped_graphs,
+  };
+  status = iree_hal_streaming_graph_exec_submit_blocks_locked(
+      exec, &launch, wait_semaphores, signal_semaphores);
 
-  iree_hal_streaming_submission_finish_locked(stream, &submission,
-                                              iree_status_is_ok(status));
+  uint64_t accepted_value = 0;
+  iree_hal_semaphore_t* previous_semaphore = NULL;
   if (iree_status_is_ok(status)) {
-    *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;
-    if (exec->last_launch.semaphore != stream->timeline_semaphore) {
-      iree_hal_semaphore_retain(stream->timeline_semaphore);
-      iree_hal_semaphore_release(exec->last_launch.semaphore);
-      exec->last_launch.semaphore = stream->timeline_semaphore;
+    accepted_value = submission.signal_value;
+    status = hrx_stream_submission_publish_and_flush_queues(
+        stream->hrx_stream, &submission, cooperative_hal_queue);
+    previous_semaphore = hrx_graph_launch_point_record(
+        &exec->last_launch, submission.timeline, submission.signal_value,
+        launch.requires_independent_queue);
+    if (iree_status_is_ok(status)) {
+      *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;
+    } else {
+      exec->terminal_status = iree_status_clone(status);
     }
-    exec->last_launch.value = stream_signal_value;
-    exec->last_launch.requires_independent_queue =
-        submission.queue != stream->context->queue;
+  } else if (iree_hal_streaming_graph_exec_has_prefix(exec)) {
+    status = hrx_stream_submission_abort(stream->hrx_stream, &submission,
+                                         cooperative_hal_queue, status);
+    exec->terminal_status = iree_status_clone(status);
+  } else {
+    hrx_stream_submission_reject(stream->hrx_stream, &submission);
+  }
+  if (isolated) {
+    iree_hal_streaming_stream_finish_isolation_locked(
+        stream, accepted_value,
+        iree_hal_streaming_graph_exec_has_prefix(exec)
+            ? &exec->prefix.queue_lease
+            : NULL);
   }
 
-  iree_slim_mutex_unlock(&stream->mutex);
   iree_slim_mutex_unlock(&exec->launch_mutex);
+  iree_slim_mutex_unlock(&stream->mutex);
+  iree_hal_semaphore_release(previous_semaphore);
   // Release captured graph references outside admission locks. The records
   // ended these associations even if a later block was rejected.
   iree_hal_streaming_dropped_graph_list_deinitialize(&dropped_graphs);

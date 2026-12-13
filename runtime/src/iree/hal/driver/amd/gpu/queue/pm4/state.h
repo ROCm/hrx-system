@@ -110,9 +110,9 @@ struct iree_hal_amd_gpu_pm4_queue_t {
   iree_hal_amd_gpu_context_t* context;
   // Immutable native construction and memory facts.
   iree_hal_amd_gpu_pm4_queue_options_t options;
-  // Optional device membership join, armed only after successful construction.
+  // Optional device membership handoff, armed after successful construction.
   struct {
-    // Synchronously joins this queue before its host wrapper is freed.
+    // Transfers the zero-reference queue when device retirement is required.
     bool (*fn)(void* user_data, iree_hal_queue_t* queue);
     // Borrowed device-owned slot, live through final device destruction.
     void* user_data;

@@ -144,9 +144,9 @@ iree_status_t iree_hal_amd_gpu_aql_queue_reserve_frontiers(
     iree_hal_queue_t* queue, uint32_t queue_count,
     iree_notification_t* notification);
 
-// Arms synchronous final-release ownership after both worker sources are live.
-// The callback joins accepted work and native ownership before returning true;
-// false preserves this queue when native quiescence cannot be proven.
+// Arms the final-release handoff after both worker sources are live. False
+// transfers the zero-reference wrapper to device-owned retirement; the device
+// clears the callback after joining accepted work and native ownership.
 void iree_hal_amd_gpu_aql_queue_set_release(iree_hal_queue_t* queue,
                                             bool (*release)(void*,
                                                             iree_hal_queue_t*),

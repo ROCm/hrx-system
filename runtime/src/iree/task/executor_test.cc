@@ -24,6 +24,7 @@
 #include "iree/task/affinity_set.h"
 #include "iree/task/process.h"
 #include "iree/task/topology.h"
+#include "iree/task/tuning.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -876,7 +877,7 @@ TEST(ExecutorProcessTest, DependencyChainWithMultipleDrains) {
 }
 
 //===----------------------------------------------------------------------===//
-// Compute slot tests (wake_budget > 1)
+// Compute slot tests
 //===----------------------------------------------------------------------===//
 
 // Context for a compute process that simulates parallel tile work.
@@ -1160,7 +1161,7 @@ struct InterleavedControlContext : public TestWaiter {
   std::atomic<bool> started{false};
   // Published by the finite control process and observed by compute turns.
   std::atomic<bool> control_ran{false};
-  // Both processes have reached final executor release.
+  // Number of compute and control processes that reached final release.
   std::atomic<int> released{0};
 };
 
@@ -1223,6 +1224,35 @@ TEST(ExecutorProcessTest, ReadyComputeInterleavesImmediateControlOnOneWorker) {
         [&] { return context.released.load(std::memory_order_acquire) == 2; });
     iree_task_executor_release(executor);
   }
+}
+
+TEST(ExecutorProcessTest, OverflowCompletesAcrossConcurrentSlotReturns) {
+  constexpr int kComputeCount = 2 * IREE_TASK_EXECUTOR_MAX_COMPUTE_SLOTS;
+  iree_task_executor_t* executor = CreateExecutor(4);
+  InterleavedControlContext context;
+  iree_task_process_t control;
+  iree_task_process_initialize(interleaved_control_drain, 0, 1, &control);
+  control.user_data = &context;
+  control.release_fn = interleaved_process_release;
+
+  // Every compute process stays active until the control job runs. Fill all
+  // slots and leave one process waiting, then race further arrivals against
+  // terminal releases. No later submission can rescue stranded work.
+  iree_task_process_t compute[kComputeCount];
+  for (int i = 0; i < kComputeCount; ++i) {
+    iree_task_process_initialize(interleaved_compute_drain, 0, 4, &compute[i]);
+    compute[i].user_data = &context;
+    compute[i].release_fn = interleaved_process_release;
+    iree_task_executor_schedule_process(executor, &compute[i]);
+    if (i == IREE_TASK_EXECUTOR_MAX_COMPUTE_SLOTS) {
+      iree_task_executor_schedule_process(executor, &control);
+    }
+  }
+  context.WaitUntil([&] {
+    return context.released.load(std::memory_order_acquire) ==
+           kComputeCount + 1;
+  });
+  iree_task_executor_release(executor);
 }
 
 TEST(ExecutorProcessTest, ComputeSlotSingleProcess) {
@@ -1406,20 +1436,18 @@ TEST(ExecutorProcessTest, ComputeSlotErrorPropagation) {
 }
 
 TEST(ExecutorProcessTest, ComputeSlotRepeatedSleepWakeCycles) {
-  // Exercises a non-terminal wake_budget > 1 process that repeatedly goes idle
-  // and is rescheduled with one unit of new work. This is the generic
-  // process-level contract the task driver's persistent compute process
-  // depends on.
-  // Unlike the wake_budget == 1 path, a wake_budget > 1 process may transition
-  // to IDLE after a final did_work=true drain when no additional drain was
-  // requested, so this test waits on schedule_state rather than expecting a
-  // final did_work=false drain.
+  // Each arrival reactivates an idle persistent process, as a new recording
+  // can reactivate a Task queue. A long-lived queue can cross both the signed
+  // epoch boundary and zero without losing a wake or an entire placement.
   iree_task_executor_t* executor = CreateExecutor(4);
 
   RepeatedComputeWakeContext context;
   auto* process = new iree_task_process_t;
   iree_task_process_initialize(repeated_compute_wake_drain,
                                /*suspend_count=*/0, /*wake_budget=*/4, process);
+  iree_atomic_store(&process->placement_epoch, -2, iree_memory_order_relaxed);
+  iree_atomic_store(&process->retention_epoch, INT32_MAX,
+                    iree_memory_order_relaxed);
   process->completion_fn = repeated_compute_wake_completion;
   process->release_fn = repeated_compute_wake_release_and_free;
   process->user_data = &context;

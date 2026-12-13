@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 #include "iree/base/internal/math.h"
+#include "iree/base/threading/mutex.h"
 #include "iree/task/affinity_set.h"
 #include "iree/task/executor.h"
 #include "iree/task/process.h"
@@ -19,10 +20,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif  // __cplusplus
-
-// Temporary marker for a compute slot that has been claimed by a scheduler
-// thread but has not yet published a drainable process pointer.
-#define IREE_TASK_COMPUTE_SLOT_RESERVED ((intptr_t)1)
 
 // A single compute slot in the executor's slot array. Holds a process
 // pointer, a count of workers currently engaged with this slot, and a flag
@@ -40,40 +37,13 @@ extern "C" {
 // signaling, dependent activation).
 typedef struct iree_alignas(iree_hardware_destructive_interference_size)
     iree_task_compute_slot_t {
-  // Process pointer: 0 (empty), IREE_TASK_COMPUTE_SLOT_RESERVED while the
-  // scheduler publishes slot metadata, or a valid process.
+  // Drainable process pointer, or 0 until placement is fully published.
   iree_atomic_intptr_t process;
 
-  // Process placement epoch captured at publication time. Slot releases
-  // snapshot this before clearing the slot so they can detect if the same
-  // persistent process was republished before the old release callback runs.
-  iree_atomic_int32_t placement_epoch;
-
-  // Wake demand captured before the process pointer is published. Releasing
-  // workers use this slot-owned copy to re-wake a replacement placement
-  // without dereferencing process storage they do not own.
-  iree_atomic_int32_t wake_budget;
-
-  // Tagged drainer counter: {generation(32) | count(32)}.
-  //
-  // The low 32 bits are the active drainer count — workers between their
-  // fetch_add and fetch_sub. The high 32 bits are a monotonically increasing
-  // generation counter, incremented each time the slot is released. This
-  // prevents a generational ABA race where a worker's CAS(0→sentinel)
-  // succeeds on a different "lifetime" of the slot:
-  //
-  //   Worker A: fetch_sub → count=0, about to CAS but preempted.
-  //   Worker B: re-enters slot, drains, releases (gen++, count reset to 0).
-  //   Worker A: CAS would match count=0 from the new generation without
-  //             the generation tag. WITH the tag, the CAS fails because
-  //             gen_old ≠ gen_new.
-  //
-  // Worker entry uses fetch_add(1). Useful-work exits use fetch_sub(1), while a
-  // potential final drainer transfers gen|1 directly to gen|SENTINEL so it can
-  // inspect process-owned release state without exposing a zero-count lifetime
-  // gap. These operations affect only the count bits (the count is always
-  // small and never overflows into the generation). The sentinel (INT32_MIN in
-  // the count bits) is detected via (int32_t)prev < 0.
+  // Low 32 bits count registered drainers. A negative count denotes the
+  // exclusive release sentinel. High 32 bits identify the slot generation.
+  // After dropping its last warm reference a worker may access the process
+  // again only by claiming that same generation with zero active drainers.
   iree_atomic_int64_t active_drainers;
   // Set to 1 by the first worker to claim completion (via CAS). Ensures
   // the eager completion callback (signaling, dependent activation) runs
@@ -206,7 +176,7 @@ struct iree_task_executor_t {
   // Process scheduling
   //===--------------------------------------------------------------------===//
 
-  // Shared ready list for wake_budget == 1 processes (queue management, host
+  // Shared ready list for serial processes (queue management, host
   // callbacks, retire/signal). Empty pops only read the atomic head; mutations
   // serialize through the list's mutex.
   //
@@ -216,42 +186,17 @@ struct iree_task_executor_t {
   iree_alignas(iree_hardware_destructive_interference_size)
       iree_task_process_slist_t immediate_list;
 
-  // Fixed-size array of compute process slots for wake_budget > 1 processes.
-  // Each slot holds a process pointer, an active drainer count, and a
-  // completion-claimed flag. Workers scan these round-robin after draining
-  // the immediate list, calling drain() on each occupied slot to
-  // cooperatively execute bounded work.
-  //
-  // Compute-slot lifecycle:
-  //   Activate:  CAS(process: 0 → ptr) by schedule_process.
-  //   Drain:     Workers claim active_drainers before entering drain().
-  //              Multiple workers drain concurrently.
-  //   Complete:  First worker to CAS completion_claimed runs completion_fn
-  //              eagerly (signals semaphores, activates dependents).
-  //   Release:   The final active drainer transfers directly into exclusive
-  //              sentinel ownership. Once no warm retainers remain, that owner
-  //              clears the slot and calls release_fn for terminal processes.
-  //
-  // This separation ensures the completion callback fires immediately
-  // when work finishes (zero latency on downstream signaling) while the
-  // processor context stays alive until every worker has exited drain().
-  //
-  // 16 slots supports up to 16 concurrent wake_budget > 1 processes. In
-  // practice this is far more than needed — the task driver typically has
-  // 1-3 active command buffer processes at a time.
-  //
-  // Each slot is cache-line aligned (via iree_task_compute_slot_t's alignas)
-  // to prevent false sharing between workers draining different slots.
+  // Cooperative processes scanned round-robin between immediate jobs.
   iree_task_compute_slot_t compute_slots[IREE_TASK_EXECUTOR_MAX_COMPUTE_SLOTS];
 
-  // Overflow list for wake_budget > 1 processes that could not be placed in a
-  // compute slot because all slots were occupied. Processes in this list have
-  // schedule_state=DRAINING but are not yet in a slot — they wait for a slot
-  // to be released. The releasing worker promotes from this list into the
-  // newly freed slot. In practice this list is almost always empty (16
-  // concurrent wake_budget > 1 processes is far beyond typical usage), but it
-  // eliminates the hard slot limit and prevents silent process drops.
-  iree_task_process_slist_t compute_overflow;
+  // Bit i is set when compute_slots[i] is reset and available for placement.
+  // A nonzero mask guarantees there are no processes waiting for a slot.
+  iree_atomic_uint32_t available_compute_slots;
+  // Serializes adding a waiter with returning the first available slot.
+  iree_slim_mutex_t compute_overflow_mutex;
+  // Runnable processes awaiting placement, linked by slist_next under the
+  // mutex.
+  iree_task_process_t* compute_overflow_head;
 };
 
 // Drops a worker's storage lifetime claim after its final executor access.
@@ -259,12 +204,13 @@ struct iree_task_executor_t {
 // storage after this call.
 void iree_task_executor_worker_exit(iree_task_executor_t* executor);
 
-// Tries to place a process into the first available compute slot. Returns true
-// if placed, false if all slots are occupied. Exposed for use by worker.c's
-// overflow promotion path, which needs to try alternative slots when the
-// releasing slot was concurrently filled.
-bool iree_task_executor_try_place_in_compute_slot(
-    iree_task_executor_t* executor, iree_task_process_t* process);
+// Takes scheduling ownership of |process| and wakes workers upon placement.
+void iree_task_executor_place_in_compute_slot(iree_task_executor_t* executor,
+                                              iree_task_process_t* process);
+
+// Returns a fully reset slot, handing it directly to a waiter if present.
+void iree_task_executor_return_compute_slot(iree_task_executor_t* executor,
+                                            iree_task_compute_slot_t* slot);
 
 // Dumps the wake/sleep state of all workers and compute slots to |file|.
 // Diagnostic function for debugging lost wake bugs. Reads all state with

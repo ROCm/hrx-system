@@ -249,29 +249,34 @@ a specific device. `?feedback&asan&tsan` is also valid; explicit `feedback`
 adds general authored diagnostics to the sanitizer services. A backend that
 cannot provide a requested service rejects the URI during device creation.
 
-Models on one device share its provisioned queues, independently of their pools. Each
-loaded model holds a queue assignment until its last execution reference
-retires. New assignments choose the fewest live model executions in each
-selected queue family; removing and reloading a model reuses the available
-inventory. A single-queue device is supported, and models share queues when
-there are more live executions than queues.
+Models on one device receive long-lived dispatch-queue bindings independently
+of their pools. Loom retains the queues already provisioned by the device. When
+those queues all have model borrowers, cold model binding acquires another exact
+queue while the device family has capacity. Once no more queues are available,
+new models share the least-borrowed retained queue. Removing a model returns its
+binding, and dynamically acquired queues retire when their final model borrower
+does.
 
-AMDGPU devices provision four compute queues by default, so independent models
-need no extra queue configuration:
+AMDGPU devices provision one compute queue by default, so ordinary serving
+starts with one native compute queue and grows only for concurrently loaded
+models that can use another:
 
 ```sh
 loom-serve --device=amdgpu://0 \
   --model=models/chat/model.json --model=models/speech/model.json
 ```
 
-With this shortcut, both model documents select the same device and pool.
-The provisioned queue count remains fixed for the device lifetime;
-an explicit URI parameter such as `?queue_count=1` overrides the default.
-Separate queues allow independent submissions to overlap, but
-do not reserve compute or memory bandwidth and provide no latency guarantee.
-Assignment counts live executions; request batching and residency pinning remain
-separate controls. Vulkan uses its provisioned inventory, and task devices use
-the application's shared CPU workers.
+With this shortcut, both model documents select the same device and pool. Their
+execution timelines use distinct queues when another queue can be acquired and
+otherwise remain correct on a shared queue. Queue acquisition happens only at
+model binding, never on request submission. A distinct queue permits independent
+progress, but it does not reserve compute or memory bandwidth and provides no
+latency or exclusivity guarantee. The server exposes no Loom-specific physical
+queue-count setting; the device family's maximum remains the upper bound.
+Models do not currently declare required queue capacity, so ordinary capacity
+pressure shares an existing queue instead of rejecting a model. A future
+service-level capacity contract can make that requirement part of scheduling
+admission instead of machine configuration.
 
 The model's native source must compile for that device. `task` uses native x86
 CPU execution. AMDGPU and Vulkan require the corresponding compiler target,

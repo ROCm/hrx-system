@@ -4,17 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Process: the universal work unit for the cooperative task scheduler.
-//
-// A process is any unit of work that can be drained incrementally by one or
-// more workers. Workers call drain() on processes, do bounded work, and
-// return — freeing them to handle other work (I/O completions, higher-priority
-// processes, newly-arrived submissions) before coming back.
-//
-// Processes are activated when their suspend_count reaches zero. External
-// events (semaphore signals, upstream process completion, user submission)
-// decrement the suspend_count. The thread that drives it to zero pushes the
-// process onto a run list and wakes workers.
+// A process does bounded work in drain(). The thread that resolves its last
+// initial dependency schedules it on an executor. A process with no initial
+// dependencies can be scheduled directly. Persistent processes can go idle
+// and be scheduled again when a producer publishes new work.
 //
 // See runtime/src/iree/task/README.md for the full design.
 
@@ -68,10 +61,8 @@ typedef struct iree_task_process_drain_result_t {
   // True when the process has finished all work or encountered a fatal error.
   // Once true, all subsequent drain() calls also return completed=true.
   bool completed;
-  // True if this drain() call performed useful work. False means no work was
-  // available (e.g., between region transitions, waiting for completer).
-  // The executor uses this to deprioritize processes that repeatedly return
-  // did_work=false (sleeping processes).
+  // True if this call performed useful work. On a nonterminal process this
+  // requests another drain before going idle.
   bool did_work;
 
   // True if this drain() call did not perform useful work but the process
@@ -111,10 +102,8 @@ typedef struct iree_task_process_drain_result_t {
   int32_t keep_warm_epoch;
 } iree_task_process_drain_result_t;
 
-// Called by workers to do bounded work on a process. Multiple workers may call
-// concurrently. Each call should do a bounded amount of work and return
-// quickly — the scheduler relies on drain() returning to check for higher-
-// priority work between calls.
+// Called by workers to do bounded work on a process. Cooperative drains can
+// run concurrently. Returning lets the worker check other ready processes.
 //
 // |worker_context| describes the calling worker. The worker index is stable for
 // the worker lifetime and may include an executor-specific base offset. Drain
@@ -126,27 +115,17 @@ typedef iree_status_t (*iree_task_process_drain_fn_t)(
     const iree_task_worker_context_t* worker_context,
     iree_task_process_drain_result_t* out_result);
 
-// Called exactly once when a process completes (after the last drain() returns
-// completed=true). Handles cleanup, semaphore signaling, arena deallocation,
-// etc. The callback runs on the worker that observed completion — it should
-// be fast with no blocking or heavy allocation.
-//
-// For wake_budget > 1 processes, this fires eagerly as soon as the first worker
-// observes completion. Other workers may still be inside drain(), so the
-// callback must NOT free resources accessed during drain (processor context,
-// worker state, etc.). Use release_fn for deferred resource cleanup.
+// Called once by the first worker to claim completion. Cooperative processes
+// can still have active drainers, even with a wake budget of one. Keep the
+// process and resources those workers access alive until release_fn runs.
 //
 // |status| is iree_ok_status() on success or the first error from drain().
 // The callback takes ownership of the status.
 typedef void (*iree_task_process_completion_fn_t)(iree_task_process_t* process,
                                                   iree_status_t status);
 
-// Called when it is safe to free the process and resources accessed by
-// drain(). For
-// wake_budget > 1 processes with cooperative multi-worker draining, this may
-// fire after completion_fn when the last active drainer exits. For
-// wake_budget == 1 processes with a single exclusive drainer, this fires
-// immediately after completion_fn.
+// Immediate processes release immediately after completion_fn. Cooperative
+// processes release after completion and the last compute placement exits.
 //
 // This is the executor's final process access. The callback may free the
 // process itself, processor context, issue context wrapper, and other
@@ -183,7 +162,7 @@ typedef enum iree_task_process_schedule_state_e {
   // Immediate process with a pending wake. Either on the immediate list or
   // owned by a worker that must consume the wake before going idle.
   IREE_TASK_PROCESS_SCHEDULE_NOTIFIED = 1,
-  // Owned by an immediate worker or a compute-slot placement.
+  // Owned by an immediate worker, placed in a compute slot, or awaiting one.
   IREE_TASK_PROCESS_SCHEDULE_DRAINING = 2,
 } iree_task_process_schedule_state_t;
 
@@ -197,8 +176,7 @@ typedef enum iree_task_process_schedule_state_e {
 //           workers, cancellation). Read by workers at scan time.
 //   Line 2: scheduling and warm retention. Written by drain functions and read
 //           by the executor's wake/release scheduler.
-//   Line 3: slist intrusion. The slist_next field is used by the immediate
-//           list and dependent activation chains.
+//   Line 3: intrusive link for scheduling and dependent activation.
 struct iree_task_process_t {
   //--- Cache line 0: immutable after initialization -------------------------
 
@@ -211,12 +189,8 @@ struct iree_task_process_t {
   // completion work is needed.
   iree_task_process_completion_fn_t completion_fn;
 
-  // Called on the executor's final process access, when it is safe to free the
-  // process and drain-accessed resources. For
-  // wake_budget > 1 processes, this fires when the last active drainer exits
-  // after completion_fn. For wake_budget == 1 processes, this fires
-  // immediately after completion_fn. May be NULL if no deferred release is
-  // needed.
+  // Optional callback on the executor's final process access. May reclaim
+  // the process itself and all resources used by drainers.
   iree_task_process_release_fn_t release_fn;
 
   // Opaque user data for the drain, completion, and release functions.
@@ -258,12 +232,10 @@ struct iree_task_process_t {
 
   iree_alignas(iree_hardware_destructive_interference_size)
 
-      // Wake demand hint. The scheduler uses this to seed the executor wake
-      // tree when a process is activated or republished. This is not an
-      // admission limit: already-active workers may still enter drain().
-      // The process scheduler class is separate: processes with
-      // IREE_TASK_PROCESS_FLAG_COMPUTE_SLOT stay in compute slots even when
-      // their current wake demand is one.
+      // Number of workers to try to wake when publishing work. Already
+      // active workers can also enter a cooperative drain. A process whose
+      // budget can drop to one uses IREE_TASK_PROCESS_FLAG_COMPUTE_SLOT to
+      // preserve cooperative scheduling.
       //
       // Drain functions may update the hint at region transitions when the
       // amount of useful parallel work changes.
@@ -272,10 +244,8 @@ struct iree_task_process_t {
   // Immutable scheduler and lifecycle flags.
   iree_task_process_flags_t flags;
 
-  // Monotonic compute-slot placement generation. Incremented immediately
-  // before publishing this process into a compute slot and sampled by slot
-  // release paths so stale releases cannot mutate process-global schedule
-  // state after a newer slot lifetime has begun.
+  // Advances on each compute placement. A worker uses this to recognize a
+  // newer placement after publishing IDLE. All values are valid on wrap.
   iree_atomic_int32_t placement_epoch;
 
   // Active compute-slot placement count with terminal release in the high bit.
@@ -321,8 +291,7 @@ struct iree_task_process_t {
 
   iree_alignas(iree_hardware_destructive_interference_size)
 
-      // Intrusive slist pointer for the immediate list. Must be at a stable
-      // offset for IREE_TYPED_ATOMIC_SLIST_WRAPPER.
+      // Links an immediate job, a compute waiter, or an activated dependent.
       iree_atomic_slist_intrusive_ptr_t slist_next;
 };
 
@@ -365,9 +334,8 @@ IREE_TYPED_ATOMIC_SLIST_WRAPPER(iree_task_process, iree_task_process_t,
 //===----------------------------------------------------------------------===//
 
 // Initializes a process with the given drain function and configuration.
-// The process starts in SUSPENDED state with the given suspend_count.
-// If suspend_count is 0, the process is immediately runnable (but not yet
-// on any run list — the caller must activate it).
+// A positive suspend_count starts the process suspended. A zero count starts
+// it runnable. The caller schedules it when ready.
 //
 // All pointer fields (completion_fn, user_data, dependents) may be set
 // after initialization but before the process is activated.
@@ -446,14 +414,9 @@ static inline bool iree_task_process_has_error(
 // activated dependents are returned in
 // |out_activated_head|/|out_activated_tail|.
 //
-// If the process was RUNNABLE, workers will see the terminal state on their
-// next drain() call and complete it through the normal path. The out lists
-// will be empty.
-//
-// After cancellation of a RUNNABLE process:
-// - drain() sees is_terminal()/has_error() and returns completed=true.
-// - wake() returns false (the process should not be re-activated).
-// - complete() resolves dependents normally (they see the error).
+// A RUNNABLE process needs a scheduled worker to resolve completion. The
+// out lists remain empty. Cancellation does not enqueue idle processes or
+// forward the cancellation status to dependents.
 void iree_task_process_cancel(iree_task_process_t* process,
                               iree_task_process_t** out_activated_head,
                               iree_task_process_t** out_activated_tail);
@@ -495,9 +458,9 @@ static inline int32_t iree_task_process_placement_epoch(
 // Advances and returns the compute-slot placement epoch.
 static inline int32_t iree_task_process_advance_placement_epoch(
     iree_task_process_t* process) {
-  return iree_atomic_fetch_add(&process->placement_epoch, 1,
-                               iree_memory_order_acq_rel) +
-         1;
+  const uint32_t previous = (uint32_t)iree_atomic_fetch_add(
+      &process->placement_epoch, 1, iree_memory_order_acq_rel);
+  return (int32_t)(previous + 1u);
 }
 
 // Returns the process-local warm-retention epoch.
@@ -538,9 +501,8 @@ static inline bool iree_task_process_try_retain_warm(
 // Advances the process-local warm-retention epoch and returns the new value.
 static inline int32_t iree_task_process_advance_retention_epoch(
     iree_task_process_t* process) {
-  const int32_t new_epoch = iree_atomic_fetch_add(&process->retention_epoch, 1,
-                                                  iree_memory_order_acq_rel) +
-                            1;
+  const uint32_t previous = (uint32_t)iree_atomic_fetch_add(
+      &process->retention_epoch, 1, iree_memory_order_acq_rel);
   if (iree_atomic_load(&process->retention_sleepers,
                        iree_memory_order_acquire) > 0) {
     IREE_TRACE_ZONE_BEGIN_NAMED(z_wake,
@@ -548,7 +510,7 @@ static inline int32_t iree_task_process_advance_retention_epoch(
     iree_wait_address_wake_all(&process->retention_epoch);
     IREE_TRACE_ZONE_END(z_wake);
   }
-  return new_epoch;
+  return (int32_t)(previous + 1u);
 }
 
 #ifdef __cplusplus

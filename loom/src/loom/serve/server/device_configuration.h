@@ -39,8 +39,8 @@ typedef struct loom_serve_device_configuration_t {
 } loom_serve_device_configuration_t;
 
 // Parses independent nonempty "devices" and "pools" maps. Device entries
-// contain a HAL "uri". Pool entries name a nonempty "devices" array and support
-// pool_backing, weight_slab_bytes, state_slab_bytes, memory_bytes,
+// contain one HAL "uri". Pool entries name a nonempty "devices" array and
+// support pool_backing, weight_slab_bytes, state_slab_bytes, memory_bytes,
 // memory_prewarm_bytes, workspace_idle_ms, parameter_idle_ms, and placement.
 // Placement takes one selector: {"device":"key"} names a device's allocation
 // domain, or {"host_numa":N} names an OS NUMA node. Device keys

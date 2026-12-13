@@ -16,6 +16,7 @@
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/internal/arena.h"
 #include "iree/base/threading/mutex.h"
+#include "iree/base/threading/notification.h"
 #include "iree/hal/driver/task/allocation_queue.h"
 #include "iree/hal/driver/task/atomic.h"
 #include "iree/hal/driver/task/command/block_command_buffer.h"
@@ -37,15 +38,23 @@
 
 // Device-local allocator for dynamically acquired queue identity slots.
 typedef struct iree_hal_task_device_queue_slots_t {
-  // Serializes slot allocation, release, and incarnation advancement.
+  // Serializes slot allocation, retirement, and causal epoch continuation.
   iree_slim_mutex_t mutex;
+
+  // Wakes cold acquisitions and device teardown after retirement progress.
+  iree_notification_t notification;
 
   // Bitmap of slots currently owned by live dynamically acquired queues.
   uint64_t live_bits[IREE_HAL_TASK_DEVICE_QUEUE_SLOT_WORD_COUNT];
 
-  // Last incarnation assigned to each slot. Zero is reserved for provisioned
-  // queues and a slot is permanently retired after reaching the maximum.
-  uint32_t incarnations[IREE_HAL_TASK_DEVICE_QUEUE_SLOT_COUNT];
+  // Live slots whose final caller reference has begun native retirement.
+  uint64_t retiring_bits[IREE_HAL_TASK_DEVICE_QUEUE_SLOT_WORD_COUNT];
+
+  // Slots whose stable frontier axes are registered in the current topology.
+  uint64_t registered_bits[IREE_HAL_TASK_DEVICE_QUEUE_SLOT_WORD_COUNT];
+
+  // Terminal epoch resumed by the next native generation of each slot.
+  uint64_t epochs[IREE_HAL_TASK_DEVICE_QUEUE_SLOT_COUNT];
 } iree_hal_task_device_queue_slots_t;
 
 typedef struct iree_hal_task_device_t {
@@ -127,8 +136,8 @@ static iree_hal_task_device_t* iree_hal_task_device_cast(
   return (iree_hal_task_device_t*)base_value;
 }
 
-static bool iree_hal_task_device_has_live_dynamic_queues(
-    iree_hal_task_device_t* device) {
+static bool iree_hal_task_device_has_live_dynamic_queues(void* user_data) {
+  iree_hal_task_device_t* device = (iree_hal_task_device_t*)user_data;
   bool has_live_queues = false;
   iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
   for (iree_host_size_t i = 0; i < IREE_HAL_TASK_DEVICE_QUEUE_SLOT_WORD_COUNT;
@@ -139,52 +148,137 @@ static bool iree_hal_task_device_has_live_dynamic_queues(
   return has_live_queues;
 }
 
-static iree_status_t iree_hal_task_device_acquire_dynamic_queue_slot(
-    iree_hal_task_device_t* device, uint8_t* out_queue_index,
-    uint32_t* out_incarnation) {
-  iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
-  bool found = false;
-  uint8_t queue_index = 0;
-  uint32_t incarnation = 0;
-  for (iree_host_size_t i = device->queue_count;
-       i < IREE_HAL_TASK_DEVICE_QUEUE_SLOT_COUNT; ++i) {
-    const iree_host_size_t word_index = i / 64u;
-    const uint64_t bit = UINT64_C(1) << (i % 64u);
-    if (device->dynamic_queue_slots.live_bits[word_index] & bit) {
-      continue;
-    }
-    if (device->dynamic_queue_slots.incarnations[i] >=
-        IREE_ASYNC_QUEUE_INCARNATION_MAX) {
-      continue;
-    }
-    incarnation = ++device->dynamic_queue_slots.incarnations[i];
-    device->dynamic_queue_slots.live_bits[word_index] |= bit;
-    queue_index = (uint8_t)i;
-    found = true;
-    break;
-  }
-  iree_slim_mutex_unlock(&device->dynamic_queue_slots.mutex);
-
-  if (!found) {
-    return iree_make_status(
-        IREE_STATUS_RESOURCE_EXHAUSTED,
-        "all task queue identity slots are live or permanently retired");
-  }
-  *out_queue_index = queue_index;
-  *out_incarnation = incarnation;
-  return iree_ok_status();
+static bool iree_hal_task_device_has_no_live_dynamic_queues(void* user_data) {
+  return !iree_hal_task_device_has_live_dynamic_queues(user_data);
 }
 
-static void iree_hal_task_device_release_dynamic_queue_slot(
+static bool iree_hal_task_device_has_unreleased_dynamic_queues(
+    iree_hal_task_device_t* device) {
+  bool has_unreleased_queues = false;
+  iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
+  for (iree_host_size_t i = 0; i < IREE_HAL_TASK_DEVICE_QUEUE_SLOT_WORD_COUNT;
+       ++i) {
+    has_unreleased_queues |=
+        (device->dynamic_queue_slots.live_bits[i] &
+         ~device->dynamic_queue_slots.retiring_bits[i]) != 0;
+  }
+  iree_slim_mutex_unlock(&device->dynamic_queue_slots.mutex);
+  return has_unreleased_queues;
+}
+
+static iree_status_t iree_hal_task_device_acquire_dynamic_queue_slot(
+    iree_hal_task_device_t* device, iree_hal_queue_acquire_flags_t flags,
+    uint8_t* out_queue_index, bool* out_register_axis,
+    uint64_t* out_initial_epoch) {
+  for (;;) {
+    const iree_wait_token_t wait_token = iree_notification_prepare_wait(
+        &device->dynamic_queue_slots.notification);
+    bool found = false;
+    bool has_retiring_queue = false;
+    uint8_t queue_index = 0;
+    bool register_axis = false;
+    uint64_t initial_epoch = 0;
+    iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
+    for (iree_host_size_t i = device->queue_count;
+         i < IREE_HAL_TASK_DEVICE_QUEUE_SLOT_COUNT; ++i) {
+      const iree_host_size_t word_index = i / 64u;
+      const uint64_t bit = UINT64_C(1) << (i % 64u);
+      if (device->dynamic_queue_slots.live_bits[word_index] & bit) {
+        has_retiring_queue |=
+            (device->dynamic_queue_slots.retiring_bits[word_index] & bit) != 0;
+        continue;
+      }
+      register_axis =
+          !(device->dynamic_queue_slots.registered_bits[word_index] & bit);
+      initial_epoch = device->dynamic_queue_slots.epochs[i];
+      device->dynamic_queue_slots.live_bits[word_index] |= bit;
+      queue_index = (uint8_t)i;
+      found = true;
+      break;
+    }
+    iree_slim_mutex_unlock(&device->dynamic_queue_slots.mutex);
+
+    if (found) {
+      iree_notification_cancel_wait(&device->dynamic_queue_slots.notification);
+      *out_queue_index = queue_index;
+      *out_register_axis = register_axis;
+      *out_initial_epoch = initial_epoch;
+      return iree_ok_status();
+    }
+    if (!has_retiring_queue ||
+        !iree_any_bit_set(
+            flags, IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY)) {
+      iree_notification_cancel_wait(&device->dynamic_queue_slots.notification);
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "all task queue identity slots are live");
+    }
+    iree_notification_commit_wait(&device->dynamic_queue_slots.notification,
+                                  wait_token, IREE_DURATION_ZERO,
+                                  IREE_TIME_INFINITE_FUTURE);
+  }
+}
+
+static void iree_hal_task_device_mark_dynamic_queue_axis_registered(
+    iree_hal_task_device_t* device, uint8_t queue_index) {
+  const iree_host_size_t word_index = queue_index / 64u;
+  const uint64_t bit = UINT64_C(1) << (queue_index % 64u);
+  iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
+  IREE_ASSERT(device->dynamic_queue_slots.live_bits[word_index] & bit,
+              "registered dynamic queue axis must have a live owner");
+  IREE_ASSERT(!(device->dynamic_queue_slots.registered_bits[word_index] & bit),
+              "dynamic queue axis must be registered once per topology");
+  device->dynamic_queue_slots.registered_bits[word_index] |= bit;
+  iree_slim_mutex_unlock(&device->dynamic_queue_slots.mutex);
+}
+
+static void iree_hal_task_device_begin_dynamic_queue_retirement(
     void* user_data, uint8_t queue_index) {
   iree_hal_task_device_t* device = (iree_hal_task_device_t*)user_data;
   const iree_host_size_t word_index = queue_index / 64u;
   const uint64_t bit = UINT64_C(1) << (queue_index % 64u);
   iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
   IREE_ASSERT(device->dynamic_queue_slots.live_bits[word_index] & bit,
-              "dynamic queue slot must be live until queue destruction");
+              "dynamic queue slot must be live when retirement begins");
+  IREE_ASSERT(!(device->dynamic_queue_slots.retiring_bits[word_index] & bit),
+              "dynamic queue slot retirement must begin once");
+  device->dynamic_queue_slots.retiring_bits[word_index] |= bit;
+  iree_slim_mutex_unlock(&device->dynamic_queue_slots.mutex);
+}
+
+static void iree_hal_task_device_end_dynamic_queue_retirement(
+    void* user_data, uint8_t queue_index, uint64_t completed_epoch) {
+  iree_hal_task_device_t* device = (iree_hal_task_device_t*)user_data;
+  const iree_host_size_t word_index = queue_index / 64u;
+  const uint64_t bit = UINT64_C(1) << (queue_index % 64u);
+  iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
+  IREE_ASSERT(device->dynamic_queue_slots.live_bits[word_index] & bit,
+              "dynamic queue slot must remain live through retirement");
+  IREE_ASSERT(device->dynamic_queue_slots.retiring_bits[word_index] & bit,
+              "dynamic queue slot must be retiring before it returns");
+  IREE_ASSERT(
+      completed_epoch >= device->dynamic_queue_slots.epochs[queue_index],
+      "dynamic queue epochs must advance monotonically");
+  device->dynamic_queue_slots.epochs[queue_index] = completed_epoch;
+  device->dynamic_queue_slots.live_bits[word_index] &= ~bit;
+  device->dynamic_queue_slots.retiring_bits[word_index] &= ~bit;
+  iree_notification_post(&device->dynamic_queue_slots.notification,
+                         IREE_ALL_WAITERS);
+  iree_slim_mutex_unlock(&device->dynamic_queue_slots.mutex);
+}
+
+static void iree_hal_task_device_abandon_dynamic_queue_slot(
+    iree_hal_task_device_t* device, uint8_t queue_index) {
+  const iree_host_size_t word_index = queue_index / 64u;
+  const uint64_t bit = UINT64_C(1) << (queue_index % 64u);
+  iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
+  IREE_ASSERT(device->dynamic_queue_slots.live_bits[word_index] & bit,
+              "abandoned dynamic queue slot must still be live");
+  IREE_ASSERT(!(device->dynamic_queue_slots.retiring_bits[word_index] & bit),
+              "owned dynamic queue slots retire through their queue");
   device->dynamic_queue_slots.live_bits[word_index] &= ~bit;
   iree_slim_mutex_unlock(&device->dynamic_queue_slots.mutex);
+  iree_notification_post(&device->dynamic_queue_slots.notification,
+                         IREE_ALL_WAITERS);
 }
 
 static bool iree_hal_task_device_query_pool_epoch(void* user_data,
@@ -324,6 +418,7 @@ iree_status_t iree_hal_task_device_create(
   memset(device, 0, total_size);
   iree_hal_resource_initialize(&iree_hal_task_device_vtable, &device->resource);
   iree_slim_mutex_initialize(&device->dynamic_queue_slots.mutex);
+  iree_notification_initialize(&device->dynamic_queue_slots.notification);
   iree_string_view_append_to_buffer(identifier, &device->identifier,
                                     (char*)device + identifier_offset);
   device->host_allocator = host_allocator;
@@ -466,6 +561,45 @@ iree_status_t iree_hal_task_device_create(
   return status;
 }
 
+static void iree_hal_task_device_retire_topology(
+    iree_hal_task_device_t* device) {
+  if (!device->frontier_tracker) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i < device->queue_count; ++i) {
+    iree_hal_task_queue_retire_frontier(&device->queues[i]);
+  }
+
+  uint64_t registered_bits[IREE_HAL_TASK_DEVICE_QUEUE_SLOT_WORD_COUNT];
+  iree_slim_mutex_lock(&device->dynamic_queue_slots.mutex);
+  memcpy(registered_bits, device->dynamic_queue_slots.registered_bits,
+         sizeof(registered_bits));
+  memset(device->dynamic_queue_slots.registered_bits, 0,
+         sizeof(device->dynamic_queue_slots.registered_bits));
+  memset(device->dynamic_queue_slots.epochs, 0,
+         sizeof(device->dynamic_queue_slots.epochs));
+  iree_slim_mutex_unlock(&device->dynamic_queue_slots.mutex);
+
+  const iree_async_axis_t base_axis = device->topology_info.frontier.base_axis;
+  for (iree_host_size_t i = device->queue_count;
+       i < IREE_HAL_TASK_DEVICE_QUEUE_SLOT_COUNT; ++i) {
+    const uint64_t bit = UINT64_C(1) << (i % 64u);
+    if (!(registered_bits[i / 64u] & bit)) {
+      continue;
+    }
+    const iree_async_axis_t queue_axis = iree_async_axis_make_queue(
+        iree_async_axis_session(base_axis), iree_async_axis_machine(base_axis),
+        iree_async_axis_device_index(base_axis), (uint8_t)i,
+        /*queue_incarnation=*/0);
+    iree_async_frontier_tracker_retire_axis(
+        device->frontier_tracker, queue_axis,
+        iree_status_from_code(IREE_STATUS_CANCELLED));
+  }
+  iree_async_frontier_tracker_release(device->frontier_tracker);
+  device->frontier_tracker = NULL;
+  memset(&device->topology_info, 0, sizeof(device->topology_info));
+}
+
 static iree_status_t iree_hal_task_device_clear_topology_info(
     iree_hal_task_device_t* device) {
   if (IREE_UNLIKELY(iree_hal_task_device_has_live_dynamic_queues(device))) {
@@ -473,12 +607,7 @@ static iree_status_t iree_hal_task_device_clear_topology_info(
         IREE_STATUS_FAILED_PRECONDITION,
         "cannot clear task device topology while dynamic queues are live");
   }
-  for (iree_host_size_t i = 0; i < device->queue_count; ++i) {
-    iree_hal_task_queue_retire_frontier(&device->queues[i]);
-  }
-  iree_async_frontier_tracker_release(device->frontier_tracker);
-  device->frontier_tracker = NULL;
-  memset(&device->topology_info, 0, sizeof(device->topology_info));
+  iree_hal_task_device_retire_topology(device);
   return iree_ok_status();
 }
 
@@ -489,17 +618,22 @@ static void iree_hal_task_device_destroy(iree_hal_device_t* base_device) {
 
   IREE_ASSERT(!device->profile_recorder,
               "profiling sessions must be ended before device destruction");
-  IREE_ASSERT(!iree_hal_task_device_has_live_dynamic_queues(device),
+  IREE_ASSERT(!iree_hal_task_device_has_unreleased_dynamic_queues(device),
               "dynamic queues must be released before their parent device");
+  // Final queue release may leave accepted work and native process tails
+  // retiring asynchronously. Applications complete submitted work before
+  // device release; join the implementation-owned tail before reclaiming the
+  // queues' shared pools and identity allocator.
+  iree_notification_await(&device->dynamic_queue_slots.notification,
+                          iree_hal_task_device_has_no_live_dynamic_queues,
+                          device, iree_infinite_timeout());
 
   for (iree_host_size_t i = 0; i < device->queue_count; ++i) {
     iree_hal_queue_t* queue = &device->queues[i].base;
     iree_atomic_ref_count_abort_if_uses(&queue->resource.ref_count);
     iree_hal_queue_release(queue);
   }
-  iree_async_frontier_tracker_release(device->frontier_tracker);
-  device->frontier_tracker = NULL;
-  memset(&device->topology_info, 0, sizeof(device->topology_info));
+  iree_hal_task_device_retire_topology(device);
 
   for (iree_host_size_t i = 0; i < device->loader_count; ++i) {
     iree_hal_executable_loader_release(device->loaders[i]);
@@ -517,6 +651,7 @@ static void iree_hal_task_device_destroy(iree_hal_device_t* base_device) {
 
   iree_arena_block_pool_deinitialize(&device->large_block_pool);
   iree_arena_block_pool_deinitialize(&device->small_block_pool);
+  iree_notification_deinitialize(&device->dynamic_queue_slots.notification);
   iree_slim_mutex_deinitialize(&device->dynamic_queue_slots.mutex);
 
   iree_allocator_free_aligned(host_allocator, device);
@@ -591,7 +726,8 @@ static iree_hal_queue_t* iree_hal_task_device_queue(
 
 static iree_status_t iree_hal_task_device_acquire_queue(
     iree_hal_device_t* base_device, const iree_hal_queue_family_t* queue_family,
-    const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue) {
+    const iree_hal_queue_params_t* params, iree_hal_queue_acquire_flags_t flags,
+    iree_hal_queue_t** out_queue) {
   iree_hal_task_device_t* device = iree_hal_task_device_cast(base_device);
   if (IREE_UNLIKELY(!device->frontier_tracker)) {
     return iree_make_status(
@@ -605,9 +741,25 @@ static iree_status_t iree_hal_task_device_acquire_queue(
   }
 
   uint8_t queue_index = 0;
-  uint32_t incarnation = 0;
+  bool register_axis = false;
+  uint64_t initial_epoch = 0;
   IREE_RETURN_IF_ERROR(iree_hal_task_device_acquire_dynamic_queue_slot(
-      device, &queue_index, &incarnation));
+      device, flags, &queue_index, &register_axis, &initial_epoch));
+
+  const iree_async_axis_t base_axis = device->topology_info.frontier.base_axis;
+  const iree_async_axis_t queue_axis = iree_async_axis_make_queue(
+      iree_async_axis_session(base_axis), iree_async_axis_machine(base_axis),
+      iree_async_axis_device_index(base_axis), queue_index,
+      /*queue_incarnation=*/0);
+  iree_status_t status = iree_ok_status();
+  if (register_axis) {
+    status = iree_async_frontier_tracker_register_axis(
+        device->frontier_tracker, queue_axis, /*semaphore=*/NULL);
+    if (iree_status_is_ok(status)) {
+      iree_hal_task_device_mark_dynamic_queue_axis_registered(device,
+                                                              queue_index);
+    }
+  }
 
   // Reuse the executor/service pairing established for the provisioned queue.
   const iree_hal_task_queue_t* provisioned_queue =
@@ -625,31 +777,24 @@ static iree_status_t iree_hal_task_device_acquire_queue(
       .large_block_pool = &device->large_block_pool,
       .device_allocator = device->device_allocator,
   };
-  const iree_hal_task_queue_release_slot_callback_t release_slot = {
-      .fn = iree_hal_task_device_release_dynamic_queue_slot,
+  const iree_hal_task_queue_slot_lifecycle_t slot_lifecycle = {
+      .begin_retire = iree_hal_task_device_begin_dynamic_queue_retirement,
+      .end_retire = iree_hal_task_device_end_dynamic_queue_retirement,
       .user_data = device,
       .queue_index = queue_index,
   };
   iree_hal_task_queue_t* queue = NULL;
-  iree_status_t status = iree_hal_task_queue_create(
-      &queue_create_params, release_slot, device->host_allocator, &queue);
-  bool queue_owns_slot = iree_status_is_ok(status);
   if (iree_status_is_ok(status)) {
-    const iree_async_axis_t base_axis =
-        device->topology_info.frontier.base_axis;
-    const iree_async_axis_t queue_axis = iree_async_axis_make_queue(
-        iree_async_axis_session(base_axis), iree_async_axis_machine(base_axis),
-        iree_async_axis_device_index(base_axis), queue_index, incarnation);
-    status = iree_hal_task_queue_assign_frontier(
-        queue, device->frontier_tracker, queue_axis);
+    status = iree_hal_task_queue_create(&queue_create_params, slot_lifecycle,
+                                        device->host_allocator, &queue);
   }
 
   if (iree_status_is_ok(status)) {
+    iree_hal_task_queue_assign_frontier(queue, device->frontier_tracker,
+                                        queue_axis, initial_epoch);
     *out_queue = &queue->base;
-  } else if (queue_owns_slot) {
-    iree_hal_task_queue_release(queue);
   } else {
-    iree_hal_task_device_release_dynamic_queue_slot(device, queue_index);
+    iree_hal_task_device_abandon_dynamic_queue_slot(device, queue_index);
   }
   return status;
 }
@@ -701,9 +846,11 @@ static iree_status_t iree_hal_task_device_assign_topology_info(
     iree_async_axis_t queue_axis = iree_async_axis_make_queue(
         session_epoch, machine_index, device_index, (uint8_t)i,
         /*queue_incarnation=*/0);
-    status = iree_hal_task_queue_assign_frontier(&device->queues[i],
-                                                 frontier_tracker, queue_axis);
+    status = iree_async_frontier_tracker_register_axis(
+        frontier_tracker, queue_axis, /*semaphore=*/NULL);
     if (iree_status_is_ok(status)) {
+      iree_hal_task_queue_assign_frontier(&device->queues[i], frontier_tracker,
+                                          queue_axis, /*initial_epoch=*/0);
       assigned_queue_count = i + 1;
     }
   }

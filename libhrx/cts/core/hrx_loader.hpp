@@ -130,6 +130,7 @@ class HrxLoader {
       device_query_queue_execution_resource_group;
   decltype(&hrx_device_get_queue) device_get_queue;
   decltype(&hrx_queue_acquire) queue_acquire;
+  decltype(&hrx_queue_acquire_with_flags) queue_acquire_with_flags;
   decltype(&hrx_queue_retain) queue_retain;
   decltype(&hrx_queue_release) queue_release;
   decltype(&hrx_queue_get_device) queue_get_device;
@@ -157,9 +158,10 @@ class HrxLoader {
   decltype(&hrx_stream_get_semaphore) stream_get_semaphore;
   decltype(&hrx_stream_get_device) stream_get_device;
   decltype(&hrx_stream_get_timeline_position) stream_get_timeline_position;
-  decltype(&hrx_stream_advance_timeline) stream_advance_timeline;
+  decltype(&hrx_stream_wait_on_many) stream_wait_on_many;
   decltype(&hrx_stream_wait_on) stream_wait_on;
   decltype(&hrx_stream_dispatch) stream_dispatch;
+  decltype(&hrx_stream_dispatch_on_queue) stream_dispatch_on_queue;
   decltype(&hrx_stream_barrier) stream_barrier;
   decltype(&hrx_stream_flush_with_barrier) stream_flush_with_barrier;
 

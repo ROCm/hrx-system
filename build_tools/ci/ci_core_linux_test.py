@@ -160,6 +160,44 @@ class CiCoreLinuxTest(unittest.TestCase):
             [command[command.index("--component") + 1] for command in installs],
         )
 
+    def test_package_core_requires_public_headers(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            public_install_dir = root / "public"
+            (public_install_dir / "lib" / "cmake" / "hrx").mkdir(parents=True)
+            (public_install_dir / "bin").mkdir()
+            (public_install_dir / "include" / "hrx").mkdir(parents=True)
+            (public_install_dir / "lib" / "libhrx.so").touch()
+            (public_install_dir / "bin" / "hrx-info").touch()
+            (public_install_dir / "lib" / "cmake" / "hrx" / "hrx-config.cmake").touch()
+            args = argparse.Namespace(
+                rocm_root=root / "rocm",
+                package_output_dir=root / "packages",
+                public_install_dir=public_install_dir,
+                public_deps_dir=root / "public-deps",
+                package_suffix="test",
+                build_loom=False,
+            )
+            with (
+                mock.patch.object(ci_core_linux, "prepare_public_deps_root"),
+                mock.patch.object(ci_core_linux, "package_tree"),
+            ):
+                headers = [
+                    "hrx_atomic.h",
+                    "hrx_runtime.h",
+                    "hrx_runtime_cxx.h",
+                ]
+                for header in headers:
+                    (public_install_dir / "include" / "hrx" / header).touch()
+                for header in headers:
+                    with self.subTest(header=header):
+                        header_path = public_install_dir / "include" / "hrx" / header
+                        header_path.unlink()
+                        with self.assertRaises(FileNotFoundError):
+                            ci_core_linux.package_core(args)
+                        header_path.touch()
+                ci_core_linux.package_core(args)
+
     def test_sanitizer_build_only_configures_the_source_test_tree(self):
         commands = self.build_core_commands({"HRX_SANITIZER": "asan"})
 

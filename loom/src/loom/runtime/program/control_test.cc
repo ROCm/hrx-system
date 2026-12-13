@@ -409,7 +409,7 @@ class ControlTest
   iree_hal_pool_t* storage_pool_ = nullptr;
   // Shared command backing independent of model ordering.
   loom_runtime_workspace_t* workspace_ = nullptr;
-  // Fixed queue inventory retained by each model execution.
+  // Device queues retained by each model execution.
   loom_runtime_execution_queues_t* execution_queues_ = nullptr;
   // Owned model execution capability.
   loom_runtime_execution_t* execution_ = nullptr;

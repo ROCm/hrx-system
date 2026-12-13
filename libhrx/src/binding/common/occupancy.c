@@ -6,142 +6,138 @@
 
 #include "common/occupancy.h"
 
-#include <limits.h>
+#include <string.h>
 
-#include "libhrx/src/libhrx/executable.h"
+#include "common/hrx_bridge.h"
+
+// A scalar HIP query has no axes. A fixed-size AMD GPU export supplies a
+// verified shape whose product fits the function limit. Dynamic exports
+// accept a one-dimensional block. Return the required thread count, or zero
+// when the caller selects the size.
+static uint32_t iree_hal_streaming_prepare_occupancy_query(
+    const hrx_executable_export_info_t* export_info, uint32_t block_size,
+    uint32_t dynamic_workgroup_local_memory,
+    hrx_dispatch_concurrency_params_t* out_params) {
+  out_params->dynamic_workgroup_local_memory_bytes =
+      dynamic_workgroup_local_memory;
+  if (iree_any_bit_set(export_info->flags,
+                       HRX_EXECUTABLE_EXPORT_FLAG_WORKGROUP_SIZE_DYNAMIC)) {
+    out_params->workgroup_size[0] = block_size;
+    out_params->workgroup_size[1] = 1;
+    out_params->workgroup_size[2] = 1;
+    return 0;
+  }
+  const uint32_t* size = export_info->workgroup_size;
+  memcpy(out_params->workgroup_size, size, sizeof(out_params->workgroup_size));
+  return size[0] * size[1] * size[2];
+}
 
 iree_status_t iree_hal_streaming_query_dispatch_occupancy(
-    iree_hal_queue_t* queue, hrx_executable_t executable,
-    uint32_t export_ordinal, uint32_t block_size,
-    uint32_t dynamic_workgroup_local_memory,
-    iree_hal_queue_dispatch_concurrency_t* out_concurrency) {
-  const iree_hal_queue_dispatch_concurrency_params_t params = {
-      .workgroup_size = {block_size, 1, 1},
-      .dynamic_workgroup_local_memory = dynamic_workgroup_local_memory,
-  };
-  iree_hal_queue_dispatch_concurrency_t concurrency;
-  iree_status_t status = hrx_executable_query_dispatch_concurrency(
-      queue, executable, export_ordinal, params,
-      IREE_HAL_QUEUE_DISPATCH_CONCURRENCY_FLAG_NONE, &concurrency);
-  if (iree_status_is_ok(status)) {
-    *out_concurrency = concurrency;
+    hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_executable_export_info_t* export_info, uint32_t block_size,
+    uint32_t dynamic_workgroup_local_memory, uint32_t* out_blocks_per_domain) {
+  hrx_dispatch_concurrency_params_t params;
+  const uint32_t required_size = iree_hal_streaming_prepare_occupancy_query(
+      export_info, block_size, dynamic_workgroup_local_memory, &params);
+  if (required_size && block_size != required_size) {
+    *out_blocks_per_domain = 0;
+    return iree_ok_status();
   }
-  return status;
+  hrx_dispatch_concurrency_t concurrency;
+  IREE_RETURN_IF_ERROR(HRX_CALL(hrx_queue_query_dispatch_concurrency(
+      queue, executable, export_ordinal, &params, &concurrency)));
+  *out_blocks_per_domain =
+      concurrency.maximum_concurrent_workgroup_count_per_domain;
+  return iree_ok_status();
 }
 
 iree_status_t iree_hal_streaming_check_cooperative_dispatch_residency(
-    iree_hal_queue_t* queue, hrx_executable_t executable,
-    uint32_t export_ordinal, iree_hal_dispatch_config_t config,
-    bool* out_exceeds_residency) {
-  uint64_t block_size_xy = 0;
-  uint64_t block_size = 0;
-  if (IREE_UNLIKELY(!iree_checked_mul_u64(config.workgroup_size[0],
-                                          config.workgroup_size[1],
-                                          &block_size_xy) ||
-                    !iree_checked_mul_u64(
-                        block_size_xy, config.workgroup_size[2], &block_size) ||
-                    block_size == 0 || block_size > UINT32_MAX)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "cooperative workgroup size is invalid");
-  }
-
-  iree_hal_queue_dispatch_concurrency_t concurrency;
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-      queue, executable, export_ordinal, (uint32_t)block_size,
-      config.dynamic_workgroup_local_memory, &concurrency));
+    hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
+    const uint32_t workgroup_count[3], const uint32_t workgroup_size[3],
+    uint32_t dynamic_workgroup_local_memory, bool* out_exceeds_residency) {
+  const hrx_dispatch_concurrency_params_t params = {
+      .workgroup_size = {workgroup_size[0], workgroup_size[1],
+                         workgroup_size[2]},
+      .dynamic_workgroup_local_memory_bytes = dynamic_workgroup_local_memory,
+  };
+  hrx_dispatch_concurrency_t concurrency;
+  IREE_RETURN_IF_ERROR(HRX_CALL(hrx_queue_query_dispatch_concurrency(
+      queue, executable, export_ordinal, &params, &concurrency)));
   const uint64_t maximum_workgroup_count =
-      iree_hal_queue_dispatch_concurrency_total_workgroup_count(concurrency);
+      (uint64_t)concurrency.scheduling_domain_count *
+      concurrency.maximum_concurrent_workgroup_count_per_domain;
 
-  uint64_t grid_size_xy = 0;
+  const uint64_t grid_size_xy =
+      (uint64_t)workgroup_count[0] * workgroup_count[1];
   uint64_t grid_size = 0;
-  const bool grid_size_valid =
-      iree_checked_mul_u64(config.workgroup_count[0], config.workgroup_count[1],
-                           &grid_size_xy) &&
-      iree_checked_mul_u64(grid_size_xy, config.workgroup_count[2], &grid_size);
   *out_exceeds_residency =
-      !grid_size_valid || grid_size > maximum_workgroup_count;
+      !iree_checked_mul_u64(grid_size_xy, workgroup_count[2], &grid_size) ||
+      grid_size > maximum_workgroup_count;
   return iree_ok_status();
 }
 
 iree_status_t iree_hal_streaming_select_optimal_dispatch_occupancy(
-    iree_hal_queue_t* queue, hrx_executable_t executable,
-    uint32_t export_ordinal, uint32_t maximum_block_size,
-    uint32_t maximum_dynamic_workgroup_local_memory,
-    iree_host_size_t fixed_dynamic_workgroup_local_memory,
-    iree_hal_streaming_block_size_to_dynamic_memory_fn_t dynamic_memory_fn,
-    uint32_t block_size_limit, uint32_t* out_block_size,
-    uint64_t* out_minimum_grid_size) {
-  if (IREE_UNLIKELY(maximum_block_size == 0)) {
-    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "function does not report a maximum block size");
-  }
-  if (IREE_UNLIKELY(maximum_block_size > INT_MAX)) {
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "maximum block size %u exceeds the compatibility API range",
-        maximum_block_size);
-  }
-
-  uint32_t search_block_size = maximum_block_size;
-  if (block_size_limit != 0) {
-    search_block_size = iree_min(search_block_size, block_size_limit);
-  }
-
+    hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_executable_export_info_t* export_info,
+    uint32_t maximum_block_size, uint32_t dynamic_workgroup_local_memory,
+    uint32_t* out_block_size, uint64_t* out_minimum_grid_size) {
+  hrx_dispatch_concurrency_params_t params;
+  const uint32_t required_size = iree_hal_streaming_prepare_occupancy_query(
+      export_info, maximum_block_size, dynamic_workgroup_local_memory, &params);
   uint32_t best_block_size = 0;
+  uint64_t best_grid_size = 0;
   uint64_t best_resident_invocation_count = 0;
-  iree_hal_queue_dispatch_concurrency_t best_concurrency = {0};
-  for (uint32_t candidate_block_size = search_block_size;
-       candidate_block_size != 0; --candidate_block_size) {
-    const iree_host_size_t dynamic_workgroup_local_memory =
-        dynamic_memory_fn ? dynamic_memory_fn((int)candidate_block_size)
-                          : fixed_dynamic_workgroup_local_memory;
-    if (dynamic_workgroup_local_memory >
-            maximum_dynamic_workgroup_local_memory ||
-        dynamic_workgroup_local_memory > UINT32_MAX) {
-      continue;
-    }
 
-    iree_hal_queue_dispatch_concurrency_t concurrency;
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-        queue, executable, export_ordinal, candidate_block_size,
-        (uint32_t)dynamic_workgroup_local_memory, &concurrency));
-    const uint64_t resident_invocation_count =
-        (uint64_t)candidate_block_size *
+  // A fixed shape contributes at most one candidate. For dynamic shapes,
+  // descend so that equal scores favor the larger block.
+  uint32_t candidate = required_size ? required_size : maximum_block_size;
+  iree_status_t status = iree_ok_status();
+  while (candidate && candidate <= maximum_block_size) {
+    hrx_dispatch_concurrency_t concurrency;
+    status = HRX_CALL(hrx_queue_query_dispatch_concurrency(
+        queue, executable, export_ordinal, &params, &concurrency));
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    const uint32_t blocks_per_domain =
         concurrency.maximum_concurrent_workgroup_count_per_domain;
+    const uint64_t resident_invocation_count =
+        (uint64_t)candidate * blocks_per_domain;
     if (resident_invocation_count > best_resident_invocation_count) {
-      best_block_size = candidate_block_size;
+      best_block_size = candidate;
+      best_grid_size =
+          (uint64_t)concurrency.scheduling_domain_count * blocks_per_domain;
       best_resident_invocation_count = resident_invocation_count;
-      best_concurrency = concurrency;
     }
+    if (required_size) {
+      break;
+    }
+    params.workgroup_size[0] = --candidate;
   }
-
-  const uint64_t minimum_grid_size =
-      best_block_size == 0
-          ? 0
-          : iree_hal_queue_dispatch_concurrency_total_workgroup_count(
-                best_concurrency);
-  *out_block_size = best_block_size;
-  *out_minimum_grid_size = minimum_grid_size;
-  return iree_ok_status();
+  if (iree_status_is_ok(status)) {
+    *out_block_size = best_block_size;
+    *out_minimum_grid_size = best_grid_size;
+  }
+  return status;
 }
 
 iree_status_t iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
-    iree_hal_queue_t* queue, hrx_executable_t executable,
-    uint32_t export_ordinal, uint32_t block_size,
+    hrx_queue_t queue, hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_executable_export_info_t* export_info, uint32_t block_size,
     uint32_t required_workgroup_count_per_domain,
     uint32_t maximum_dynamic_workgroup_local_memory,
     uint32_t* out_dynamic_workgroup_local_memory) {
-  if (IREE_UNLIKELY(block_size == 0 ||
-                    required_workgroup_count_per_domain == 0)) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "block size and required workgroup count must be positive");
+  hrx_dispatch_concurrency_params_t params;
+  const uint32_t required_size = iree_hal_streaming_prepare_occupancy_query(
+      export_info, block_size, /*dynamic_workgroup_local_memory=*/0, &params);
+  if (required_size && block_size != required_size) {
+    *out_dynamic_workgroup_local_memory = 0;
+    return iree_ok_status();
   }
 
-  iree_hal_queue_dispatch_concurrency_t concurrency;
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-      queue, executable, export_ordinal, block_size,
-      /*dynamic_workgroup_local_memory=*/0, &concurrency));
+  hrx_dispatch_concurrency_t concurrency;
+  IREE_RETURN_IF_ERROR(HRX_CALL(hrx_queue_query_dispatch_concurrency(
+      queue, executable, export_ordinal, &params, &concurrency)));
   if (concurrency.maximum_concurrent_workgroup_count_per_domain <
       required_workgroup_count_per_domain) {
     *out_dynamic_workgroup_local_memory = 0;
@@ -152,12 +148,16 @@ iree_status_t iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
   uint32_t upper_bound = maximum_dynamic_workgroup_local_memory;
   // Increasing per-workgroup local memory cannot increase residency, so the
   // exact query provides a monotonic predicate over the byte range.
+  iree_status_t status = iree_ok_status();
   while (lower_bound < upper_bound) {
     const uint32_t candidate =
         lower_bound + (uint32_t)(((uint64_t)upper_bound - lower_bound + 1) / 2);
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-        queue, executable, export_ordinal, block_size, candidate,
-        &concurrency));
+    params.dynamic_workgroup_local_memory_bytes = candidate;
+    status = HRX_CALL(hrx_queue_query_dispatch_concurrency(
+        queue, executable, export_ordinal, &params, &concurrency));
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
     if (concurrency.maximum_concurrent_workgroup_count_per_domain >=
         required_workgroup_count_per_domain) {
       lower_bound = candidate;
@@ -166,6 +166,8 @@ iree_status_t iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
     }
   }
 
-  *out_dynamic_workgroup_local_memory = lower_bound;
-  return iree_ok_status();
+  if (iree_status_is_ok(status)) {
+    *out_dynamic_workgroup_local_memory = lower_bound;
+  }
+  return status;
 }

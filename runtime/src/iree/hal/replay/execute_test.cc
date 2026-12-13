@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "iree/async/frontier_tracker.h"
+#include "iree/async/notification.h"
 #include "iree/async/util/proactor_pool.h"
 #include "iree/hal/driver/task/registration/driver_module.h"
 #include "iree/hal/memory/tlsf_pool.h"
@@ -965,13 +966,22 @@ static void CaptureFdBackedQueueRead(
   }
 
   iree_hal_semaphore_release(signal_semaphore);
-  // Final queue release joins the no-signal operation and its cleanup tail.
-  // Pool capacity notifications do not establish that lifetime boundary.
-  // Queue release records no replay operation: replay must still synthesize
-  // completion for the captured no-signal read at end-of-file.
+  // The read intentionally has no signal. Observe its dedicated one-allocation
+  // target pool before dropping caller ownership, then wait for that allocation
+  // to retire without treating nonblocking queue release as a completion fence.
+  iree_async_notification_t* target_pool_notification =
+      iree_hal_pool_notification(target_pool);
+  ASSERT_NE(nullptr, target_pool_notification);
+  const uint32_t target_pool_wait_token =
+      iree_async_notification_begin_observe(target_pool_notification);
   iree_hal_queue_release(queue);
   iree_hal_buffer_release(target_buffer);
   iree_hal_file_release(file);
+  const bool target_pool_released = iree_async_notification_wait_for_token(
+      target_pool_notification, target_pool_wait_token,
+      iree_infinite_timeout());
+  iree_async_notification_end_observe(target_pool_notification);
+  ASSERT_TRUE(target_pool_released);
 
   IREE_ASSERT_OK(iree_hal_replay_recorder_close(recorder));
   iree_hal_pool_release(target_pool);

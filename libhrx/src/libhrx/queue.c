@@ -3,7 +3,11 @@
 
 #include "queue.h"
 
+#include <string.h>
+
 #include "hrx_internal.h"
+#include "stream.h"
+#include "stream_lane.h"
 
 static_assert(HRX_QUEUE_ROLE_DISPATCH ==
                   IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH,
@@ -35,17 +39,54 @@ static_assert(HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH ==
 iree_status_t hrx_device_initialize_queues(hrx_device_t device) {
   const iree_hal_device_queue_spec_t* spec =
       iree_hal_device_spec_queues(iree_hal_device_spec(device->hal_device));
-  iree_host_size_t count = 0;
+  iree_host_size_t queue_count = 0;
+  iree_host_size_t embedded_lane_count = 0;
   for (iree_host_size_t i = 0; i < spec->family_count; ++i) {
-    if (!iree_host_size_checked_add(
-            count, spec->families[i].provisioned_queue_count, &count)) {
+    if (!iree_host_size_checked_add(queue_count,
+                                    spec->families[i].provisioned_queue_count,
+                                    &queue_count)) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "provisioned queue count overflows");
     }
+    embedded_lane_count +=
+        hrx_stream_lane_family_supports_independent_wait(&spec->families[i]);
   }
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
-      iree_allocator_system(), count, sizeof(*device->queues),
-      (void**)&device->queues));
+
+  iree_host_size_t total_size = 0;
+  if (!iree_host_size_checked_mul(queue_count, sizeof(*device->queues),
+                                  &total_size)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "provisioned queue storage overflows");
+  }
+  iree_host_size_t families_offset = 0;
+  if (!iree_host_size_checked_align(total_size,
+                                    iree_alignof(hrx_stream_lane_family_t),
+                                    &families_offset) ||
+      !iree_host_size_checked_mul_add(families_offset, spec->family_count,
+                                      sizeof(hrx_stream_lane_family_t),
+                                      &total_size)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "queue family policy storage overflows");
+  }
+  iree_host_size_t lanes_offset = 0;
+  if (!iree_host_size_checked_align(total_size, iree_alignof(hrx_stream_lane_t),
+                                    &lanes_offset) ||
+      !iree_host_size_checked_mul_add(lanes_offset, embedded_lane_count,
+                                      sizeof(hrx_stream_lane_t), &total_size)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "embedded stream lane storage overflows");
+  }
+
+  uint8_t* storage = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(iree_allocator_system(),
+                                             total_size, (void**)&storage));
+  memset(storage, 0, total_size);
+  device->queues = (hrx_queue_s*)storage;
+  device->stream_lane_families =
+      (hrx_stream_lane_family_t*)(storage + families_offset);
+  hrx_stream_lane_t* embedded_lanes =
+      (hrx_stream_lane_t*)(storage + lanes_offset);
+
   iree_host_size_t position = 0;
   for (iree_host_size_t i = 0; i < spec->family_count; ++i) {
     for (uint32_t j = 0; j < spec->families[i].provisioned_queue_count; ++j) {
@@ -56,12 +97,49 @@ iree_status_t hrx_device_initialize_queues(hrx_device_t device) {
           iree_hal_device_queue(device->hal_device, (uint32_t)i, j);
     }
   }
-  return iree_ok_status();
+
+  iree_host_size_t embedded_lane_position = 0;
+  iree_host_size_t initialized_family_count = 0;
+  iree_status_t status = iree_ok_status();
+  for (; initialized_family_count < spec->family_count;
+       ++initialized_family_count) {
+    const iree_hal_queue_family_t* queue_family = iree_hal_device_queue_family(
+        device->hal_device, (uint32_t)initialized_family_count);
+    hrx_stream_lane_t* embedded_lane = NULL;
+    if (hrx_stream_lane_family_supports_independent_wait(
+            &spec->families[initialized_family_count])) {
+      embedded_lane = &embedded_lanes[embedded_lane_position++];
+    }
+    status = hrx_stream_lane_family_initialize(
+        device, queue_family, embedded_lane,
+        &device->stream_lane_families[initialized_family_count]);
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+  }
+  if (!iree_status_is_ok(status)) {
+    for (iree_host_size_t i = 0; i < initialized_family_count; ++i) {
+      hrx_stream_lane_family_deinitialize(&device->stream_lane_families[i]);
+    }
+    iree_allocator_free(iree_allocator_system(), storage);
+    device->queues = NULL;
+    device->stream_lane_families = NULL;
+  }
+  return status;
 }
 
 void hrx_device_deinitialize_queues(hrx_device_t device) {
+  if (!device->queues) {
+    return;
+  }
+  const iree_hal_device_queue_spec_t* spec =
+      iree_hal_device_spec_queues(iree_hal_device_spec(device->hal_device));
+  for (iree_host_size_t i = 0; i < spec->family_count; ++i) {
+    hrx_stream_lane_family_deinitialize(&device->stream_lane_families[i]);
+  }
   iree_allocator_free(iree_allocator_system(), device->queues);
   device->queues = NULL;
+  device->stream_lane_families = NULL;
 }
 
 size_t hrx_device_queue_family_count(hrx_device_t device) {
@@ -92,8 +170,7 @@ hrx_status_t hrx_device_query_queue_family(hrx_device_t device,
   }
   *out_info = (hrx_queue_family_info_t){
       .provisioned_queue_count = spec->provisioned_queue_count,
-      .supports_acquisition = iree_any_bit_set(
-          spec->flags, IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION),
+      .maximum_queue_count = spec->maximum_queue_count,
       .roles = spec->role_flags,
       .placements = spec->placement_capabilities,
       .features = spec->supported_queue_features,
@@ -163,10 +240,23 @@ hrx_queue_t hrx_device_get_queue(hrx_device_t device, uint32_t family_ordinal,
 hrx_status_t hrx_queue_acquire(hrx_device_t device, uint32_t family_ordinal,
                                const hrx_queue_params_t* params,
                                hrx_queue_t* out_queue) {
+  return hrx_queue_acquire_with_flags(device, family_ordinal, params,
+                                      HRX_QUEUE_ACQUIRE_FLAG_NONE, out_queue);
+}
+
+hrx_status_t hrx_queue_acquire_with_flags(hrx_device_t device,
+                                          uint32_t family_ordinal,
+                                          const hrx_queue_params_t* params,
+                                          hrx_queue_acquire_flags_t flags,
+                                          hrx_queue_t* out_queue) {
   if (!out_queue) {
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "queue output is NULL");
   }
   *out_queue = NULL;
+  if (flags & ~HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY) {
+    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                           "unsupported queue acquisition flags");
+  }
   const iree_hal_queue_family_t* family =
       device ? iree_hal_device_queue_family(device->hal_device, family_ordinal)
              : NULL;
@@ -186,8 +276,12 @@ hrx_status_t hrx_queue_acquire(hrx_device_t device, uint32_t family_ordinal,
   hrx_queue_t queue = NULL;
   HRX_RETURN_IF_IREE_ERROR(iree_allocator_malloc(
       iree_allocator_system(), sizeof(*queue), (void**)&queue));
-  iree_status_t status =
-      iree_hal_queue_acquire(family, &hal_params, &queue->hal_queue);
+  iree_hal_queue_acquire_flags_t hal_flags = IREE_HAL_QUEUE_ACQUIRE_FLAG_NONE;
+  if (flags == HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY) {
+    hal_flags |= IREE_HAL_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY;
+  }
+  iree_status_t status = iree_hal_queue_acquire_with_flags(
+      family, &hal_params, hal_flags, &queue->hal_queue);
   if (iree_status_is_ok(status)) {
     iree_atomic_ref_count_init(&queue->ref_count);
     queue->device = device;
@@ -228,6 +322,9 @@ iree_hal_command_category_t hrx_queue_family_command_categories(
   if (iree_any_bit_set(roles, IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH)) {
     categories |= IREE_HAL_COMMAND_CATEGORY_DISPATCH;
   }
+  if (iree_any_bit_set(roles, IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_ATOMIC)) {
+    categories |= IREE_HAL_COMMAND_CATEGORY_ATOMIC;
+  }
   return categories;
 }
 
@@ -238,6 +335,41 @@ iree_status_t hrx_queue_validate_roles(hrx_queue_t queue,
   if (!iree_all_bits_set(spec->role_flags, required_roles)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "selected queue does not support this operation");
+  }
+  return iree_ok_status();
+}
+
+static bool hrx_queue_execution_resources_equal(
+    iree_hal_queue_execution_resource_list_t lhs,
+    iree_hal_queue_execution_resource_list_t rhs) {
+  return lhs.count == rhs.count &&
+         (lhs.count == 0 || memcmp(lhs.ordinals, rhs.ordinals,
+                                   lhs.count * sizeof(lhs.ordinals[0])) == 0);
+}
+
+iree_status_t hrx_queue_validate_stream_compatible(hrx_stream_t stream,
+                                                   hrx_queue_t queue) {
+  iree_hal_queue_t* primary_queue = stream->queue->hal_queue;
+  iree_hal_queue_t* selected_queue = queue->hal_queue;
+  if (queue->device != stream->queue->device ||
+      iree_hal_queue_family(selected_queue) !=
+          iree_hal_queue_family(primary_queue)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "selected stream queue belongs to another device or family");
+  }
+  if (iree_hal_queue_priority(selected_queue) !=
+          iree_hal_queue_priority(primary_queue) ||
+      iree_hal_queue_placement(selected_queue) !=
+          iree_hal_queue_placement(primary_queue) ||
+      !iree_all_bits_set(iree_hal_queue_features(selected_queue),
+                         iree_hal_queue_features(primary_queue)) ||
+      !hrx_queue_execution_resources_equal(
+          iree_hal_queue_execution_resources(selected_queue),
+          iree_hal_queue_execution_resources(primary_queue))) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "selected stream queue changes immutable execution parameters");
   }
   return iree_ok_status();
 }

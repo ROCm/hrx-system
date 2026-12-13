@@ -529,6 +529,8 @@ TEST_F(CompletionTest,
   entered.acquire();
   EXPECT_TRUE(iree_hal_amd_gpu_completion_remove_source(&completion_,
                                                         binding.fn, &callout));
+  EXPECT_FALSE(
+      iree_hal_amd_gpu_completion_source_is_joined(&completion_, &callout));
   // The earlier source already received failure and is removed. The active
   // callout moves to index zero; the terminal round must continue past it.
   std::array<iree_hal_amd_gpu_completion_source_t, 2> replacement = {
@@ -1158,6 +1160,8 @@ TEST_F(CompletionTest, ExactSourceJoinDoesNotDisableCoherentObservation) {
   resume.release();
   helper.join();
   joiner.join();
+  EXPECT_TRUE(
+      iree_hal_amd_gpu_completion_source_is_joined(&completion_, &callout));
   IREE_ASSERT_OK(iree_hal_amd_gpu_completion_deinitialize(&completion_));
 }
 

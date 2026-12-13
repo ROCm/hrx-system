@@ -50,7 +50,7 @@ TEST_F(DeviceConfigurationTest, OwnsIndependentDeviceAndPoolInventories) {
       "images":{"devices":["gpu"],"memory_bytes":"16gib"},
       "audio":{"devices":["npu"],"pool_backing":"fixed"}},
     "devices":{
-      "g\u0070u":{"uri":"amdgpu://0?queue_count=4"},
+      "g\u0070u":{"uri":"amdgpu://0"},
       "npu":{"uri":"xdna://0"}}
   })";
   IREE_ASSERT_OK(Parse(json));
@@ -58,7 +58,7 @@ TEST_F(DeviceConfigurationTest, OwnsIndependentDeviceAndPoolInventories) {
   ASSERT_EQ(configuration_.count, 2u);
   ASSERT_EQ(configuration_.pool_count, 3u);
   EXPECT_EQ(String(configuration_.options[0].name), "gpu");
-  EXPECT_EQ(String(configuration_.options[0].uri), "amdgpu://0?queue_count=4");
+  EXPECT_EQ(String(configuration_.options[0].uri), "amdgpu://0");
   EXPECT_EQ(configuration_.options[0].driver, nullptr);
   EXPECT_EQ(configuration_.options[0].completion_wait_flags,
             IREE_ASYNC_WAIT_FLAG_ACTIVE);
@@ -298,6 +298,7 @@ TEST_F(DeviceConfigurationTest,
         R"({"gpu":{"uri":""}})", R"({"gpu":{"uri":0}})",
         R"({"gpu":{"uri":"task\u0000"}})",
         R"({"gpu":{"uri":"task","uri":"xdna"}})",
+        R"({"gpu":{"uri":"task","dispatch_queue_count":2}})",
         R"({"gpu":{"uri":"task","memory_bytes":"64gib"}})"}) {
     const std::string json = std::string(R"({"devices":)") + devices +
                              R"(,"pools":{"pool":{"devices":["gpu"]}}})";

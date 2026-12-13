@@ -193,6 +193,7 @@ static const std::vector<uint8_t>& iree_hal_device_spec_fuzz_seed(void) {
     };
     queue_family.name = iree_make_cstring_view("dispatch-and-transfer");
     queue_family.provisioned_queue_count = 4;
+    queue_family.maximum_queue_count = 16;
     queue_family.priority_count = IREE_ARRAYSIZE(queue_priorities);
     queue_family.priorities = queue_priorities;
     queue_family.execution_unit_count = 4;

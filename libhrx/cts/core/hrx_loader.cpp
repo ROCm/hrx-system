@@ -168,6 +168,7 @@ void HrxLoader::load(const std::string& path) {
   LOAD(device_query_queue_execution_resource_group);
   LOAD(device_get_queue);
   LOAD(queue_acquire);
+  LOAD(queue_acquire_with_flags);
   LOAD(queue_retain);
   LOAD(queue_release);
   LOAD(queue_get_device);
@@ -193,9 +194,10 @@ void HrxLoader::load(const std::string& path) {
   LOAD(stream_get_semaphore);
   LOAD(stream_get_device);
   LOAD(stream_get_timeline_position);
-  LOAD(stream_advance_timeline);
+  LOAD(stream_wait_on_many);
   LOAD(stream_wait_on);
   LOAD(stream_dispatch);
+  LOAD(stream_dispatch_on_queue);
   LOAD(stream_barrier);
   LOAD(stream_flush_with_barrier);
 

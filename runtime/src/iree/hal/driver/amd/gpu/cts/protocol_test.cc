@@ -67,7 +67,7 @@ class GpuProtocolInteropTest : public GpuNativeTest {
     IREE_ASSERT_OK(iree_hal_amd_gpu_context_allocate(
         fabric_, peer_id, iree_hal_device_event_sink_stderr(),
         iree_allocator_system(), &peer_context_));
-    options_.queue_count = 1;
+    options_.maximum_queue_count = 1;
     options_.queue.ring_byte_length = 4096;
     options_.queue.retirement_capacity = 4;
     auto params = iree_hal_device_create_params_default();

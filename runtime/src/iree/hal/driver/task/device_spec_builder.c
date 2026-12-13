@@ -279,6 +279,7 @@ IREE_API_EXPORT iree_status_t iree_hal_task_device_spec_create(
   iree_hal_queue_family_spec_t queue_family = {
       .name = IREE_SV("default"),
       .provisioned_queue_count = (uint32_t)params->queue_count,
+      .maximum_queue_count = (uint32_t)IREE_HAL_TASK_QUEUE_AXIS_CAPACITY,
       .priority_count = IREE_ARRAYSIZE(queue_priorities),
       .priorities = queue_priorities,
       .placement_capabilities =
@@ -297,7 +298,9 @@ IREE_API_EXPORT iree_status_t iree_hal_task_device_spec_create(
       .atomic_capabilities = params->atomic_capabilities,
       .zero_compute_atomic_capabilities =
           params->zero_compute_atomic_capabilities,
-      .flags = IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION |
+      .flags = (params->queue_count < IREE_HAL_TASK_QUEUE_AXIS_CAPACITY
+                    ? IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION
+                    : IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_NONE) |
                IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_HOST_MEMORY_BARRIERS |
                IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_COMMAND_TIMESTAMPS |
                IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_INDIRECT_COMMAND_TIMESTAMPS,

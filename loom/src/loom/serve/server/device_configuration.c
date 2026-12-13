@@ -94,17 +94,28 @@ static iree_status_t loom_serve_device_configuration_field(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_device_configuration_uri(
+typedef struct loom_serve_device_configuration_device_fields_t {
+  // Decoder owning storage for the URI string.
+  loom_serve_device_configuration_parser_t* parser;
+  // Decoded HAL URI; empty data marks omission.
+  iree_string_view_t uri;
+} loom_serve_device_configuration_device_fields_t;
+
+static iree_status_t loom_serve_device_configuration_device_field(
     void* self, iree_string_view_t key, iree_json_value_type_t type,
     iree_string_view_t value) {
-  loom_serve_device_configuration_fields_t* fields = self;
-  if (!iree_string_view_equal(key, IREE_SV("uri")) ||
-      type != IREE_JSON_VALUE_TYPE_STRING || fields->values[0].data) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "device entries require exactly one 'uri' string");
+  loom_serve_device_configuration_device_fields_t* fields = self;
+  if (iree_string_view_equal(key, IREE_SV("uri"))) {
+    if (type != IREE_JSON_VALUE_TYPE_STRING || fields->uri.data) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "device entries require one 'uri' string");
+    }
+    return loom_serve_device_configuration_string(fields->parser, value,
+                                                  &fields->uri);
   }
-  return loom_serve_device_configuration_string(fields->parser, value,
-                                                &fields->values[0]);
+  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                          "unknown device field '%.*s'", (int)key.size,
+                          key.data);
 }
 
 static iree_status_t loom_serve_device_configuration_name(
@@ -144,17 +155,17 @@ static iree_status_t loom_serve_device_configuration_entry(
                               (int)options->name.size, options->name.data);
     }
   }
-  loom_serve_device_configuration_fields_t fields = {.parser = parser};
-  IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
-                           value, loom_serve_device_configuration_uri, &fields),
-                       "device '%.*s'", (int)options->name.size,
-                       options->name.data);
-  if (!fields.values[0].data) {
+  loom_serve_device_configuration_device_fields_t fields = {.parser = parser};
+  IREE_RETURN_IF_ERROR(
+      iree_json_enumerate_object_typed(
+          value, loom_serve_device_configuration_device_field, &fields),
+      "device '%.*s'", (int)options->name.size, options->name.data);
+  if (!fields.uri.data) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "device '%.*s' requires 'uri'",
                             (int)options->name.size, options->name.data);
   }
-  options->uri = fields.values[0];
+  options->uri = fields.uri;
   ++configuration->count;
   return iree_ok_status();
 }

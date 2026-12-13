@@ -214,6 +214,8 @@ hrx_cc_test(
     deps = _HIP_GPU_TEST_DEPS + [
         "//build_tools/bazel:pthreads",
         "//libhrx/src/binding/common",
+        "//libhrx/src/binding/common:hrx_bridge",
+        "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/hal",
     ],
 )

@@ -49,7 +49,9 @@ typedef struct iree_hal_amd_gpu_queue_lifecycle_t {
   // Widens host dependency metadata under the exact publisher.
   iree_status_t (*reserve_frontiers)(iree_hal_queue_t* queue, uint32_t count,
                                      iree_notification_t* notification);
-  // Arms the synchronous final-release join after source registration.
+  // Arms the bounded final-release handoff after source registration. The
+  // installed callback returns false to transfer the zero-reference queue to
+  // the lifecycle owner.
   void (*set_release)(iree_hal_queue_t* queue,
                       bool (*release)(void*, iree_hal_queue_t*),
                       void* user_data);
@@ -66,7 +68,6 @@ typedef struct iree_hal_amd_gpu_queue_lifecycle_t {
 typedef struct iree_hal_amd_gpu_queue_slot_t iree_hal_amd_gpu_queue_slot_t;
 typedef struct iree_hal_amd_gpu_queue_sources_t
     iree_hal_amd_gpu_queue_sources_t;
-typedef struct iree_hal_amd_gpu_queue_join_t iree_hal_amd_gpu_queue_join_t;
 typedef struct iree_hal_amd_gpu_queue_family_t iree_hal_amd_gpu_queue_family_t;
 
 // One cold construction request. Coordinates and backing belong to the device
@@ -78,10 +79,9 @@ typedef iree_status_t (*iree_hal_amd_gpu_queue_create_fn_t)(
     iree_hal_amd_gpu_signal_cache_t* signals,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
 
-// Device-owned family identity and immutable native ownership contract. Every
-// queue borrows this same identity through final native removal. Construction
-// and cold membership operations use the family; execution stays
-// protocol-local.
+// Device-owned family identity and native ownership contract. Every queue
+// borrows this same identity through final native removal. Construction and
+// cold membership operations use the family; execution stays protocol-local.
 struct iree_hal_amd_gpu_queue_family_t {
   // Public identity, first so a queue's existing family pointer selects it.
   iree_hal_queue_family_t base;
@@ -91,10 +91,14 @@ struct iree_hal_amd_gpu_queue_family_t {
   iree_hal_amd_gpu_queue_create_fn_t create;
   // Borrowed construction owner, live through device cleanup.
   void* user_data;
+  // Every provisioned or non-vacant dynamic queue generation consuming this
+  // family's simultaneous-live limit. Protected by the parent membership's
+  // slots_mutex after the family is published.
+  uint32_t live_queue_count;
 };
 
 // Device-owned cold queue membership. Native vector coordinates are reused only
-// within their original family after synchronous removal proves completion.
+// within their original family after completion-owned removal proves idleness.
 // Their monotonically continuing epochs preserve old signal readers and
 // resident-program reuse proofs. All arrays grow on acquisition; release uses
 // already-secured source-table scratch. No steady-state submission or
@@ -144,11 +148,15 @@ typedef struct iree_hal_amd_gpu_queue_membership_t {
     // terminal traversal reads this under slots_mutex.
     uint32_t slot_count;
   } pending_allocations;
-  // Predicate notification for metadata/frontier growth and exact releases.
+  // Predicate notification for metadata growth and retirement ownership
+  // changes.
   iree_notification_t notification;
+  // Released queues awaiting completion-owned retirement. Final release
+  // publishes with release ordering; the permanent completion source acquires.
+  iree_atomic_int32_t draining_count;
   // Prepared active/spare tables; spare storage makes release allocation-free.
   iree_hal_amd_gpu_queue_sources_t* sources;
-  // Borrowed active capture, installed on new queues before they are exposed.
+  // Borrowed active capture, protected by mutex and installed before exposure.
   iree_hal_amd_gpu_profile_t* profile;
   // Optional queue-local shader state, borrowed from the parent device.
   iree_hal_amd_gpu_tsan_registry_t* tsan;
@@ -167,9 +175,6 @@ typedef struct iree_hal_amd_gpu_queue_membership_t {
     // Successfully registered contiguous coordinate count.
     uint32_t count;
   } frontier;
-  // Caller-stack release joins, protected by the completion drain mutex. The
-  // optional completion observer exists only while this list is nonempty.
-  iree_hal_amd_gpu_queue_join_t* joins;
   // Terminal ownership result, distinct from the failed execution result.
   struct {
     // Release-publishes the cleanup attempt's result, including failure.
@@ -182,8 +187,9 @@ typedef struct iree_hal_amd_gpu_queue_membership_t {
 void iree_hal_amd_gpu_queue_membership_initialize(
     iree_hal_amd_gpu_queue_membership_t* membership);
 
-// Called after all queue owners and both worker callback tables have joined.
-// Returns false if an application still owns an acquired queue.
+// Releases vacant coordinate storage after both workers and every lifecycle
+// borrower have joined. Returns false if any acquired queue generation or
+// pending constructor still owns membership state.
 bool iree_hal_amd_gpu_queue_membership_deinitialize(
     iree_hal_amd_gpu_queue_membership_t* membership);
 
@@ -191,9 +197,29 @@ bool iree_hal_amd_gpu_queue_membership_deinitialize(
 bool iree_hal_amd_gpu_queue_membership_is_empty(
     iree_hal_amd_gpu_queue_membership_t* membership);
 
+// Rejects final device release when a constructor or application still owns an
+// acquired queue. Otherwise joins healthy completion-owned queue retirement.
+// A failed completion owner is joined by the device before terminal cleanup.
+bool iree_hal_amd_gpu_queue_membership_prepare_device_release(
+    iree_hal_amd_gpu_queue_membership_t* membership);
+
+// Finishes released queues after the completion worker has joined. This is
+// normally empty; it owns releases arriving after successful terminal failure
+// cleanup. Returns false when native ownership remains deliberately preserved.
+bool iree_hal_amd_gpu_queue_membership_finish_device_release(
+    iree_hal_amd_gpu_queue_membership_t* membership);
+
 iree_status_t iree_hal_amd_gpu_queue_membership_acquire(
     iree_hal_amd_gpu_queue_membership_t* membership,
-    const iree_hal_amd_gpu_queue_family_t* family,
+    iree_hal_amd_gpu_queue_family_t* family,
+    const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
+
+// Acquires after any already-released queue generations that currently hold
+// the family limit finish native retirement. Live queues still produce exact
+// resource exhaustion instead of making this call wait for another owner.
+iree_status_t iree_hal_amd_gpu_queue_membership_acquire_after_retiring_capacity(
+    iree_hal_amd_gpu_queue_membership_t* membership,
+    iree_hal_amd_gpu_queue_family_t* family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
 
 // Assigns or clears the group namespace before public work. Registration is
@@ -219,7 +245,8 @@ bool iree_hal_amd_gpu_queue_membership_try_failure(
     iree_hal_amd_gpu_failure_phase_t phase, iree_status_code_t code,
     amdf_status_t* out_status);
 
-// Publishes the terminal lifetime result to acquired-queue final releases.
+// Retires released queues covered by the terminal proof and publishes the
+// terminal lifetime result to the final device owner.
 void iree_hal_amd_gpu_queue_membership_finish_failure(
     iree_hal_amd_gpu_queue_membership_t* membership, amdf_status_t status);
 // Trims provisioned and acquired queues, including idle native scratch. Native
@@ -227,9 +254,10 @@ void iree_hal_amd_gpu_queue_membership_finish_failure(
 amdf_status_t iree_hal_amd_gpu_queue_membership_trim(
     iree_hal_amd_gpu_queue_membership_t* membership);
 
-// Begins/ends capture across all live queues. The public profiling contract
-// joins submissions and externally serializes this call with acquisition and
-// release. Failure clears every session borrow before returning.
+// Begins/ends capture across provisioned and acquired queues. A published
+// policy covers concurrent construction; stable lifecycle borrows protect
+// released generations without blocking completion-owned retirement. Failure
+// clears every session borrow before returning.
 iree_status_t iree_hal_amd_gpu_queue_membership_set_profile(
     iree_hal_amd_gpu_queue_membership_t* membership,
     iree_hal_amd_gpu_profile_t* profile);

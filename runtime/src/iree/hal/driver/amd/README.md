@@ -128,11 +128,18 @@ path publishes native work only after the required packet bytes are visible.
 Both protocols share memory, dependency admission, and device progress owners.
 Other native services fail explicitly at construction or operation admission.
 
-GPU devices provision four compute queues by default, sharing the device's
-execution workers. `rdna://0`, `cdna://0`, and `amdgpu://0` use this default
-on their selected endpoint. An explicit `queue_count` selects a different
-inventory; for example, `rdna://0?queue_count=1` provisions a single compute
-queue. `queue_family` selects an exact native family ordinal instead of the
+GPU devices provision one public compute queue and allow callers to acquire
+additional queues on demand. At most four public queues in the selected compute
+family are live by default, including the provisioned queue. An exact device URI
+can select a different family limit; for example,
+`rdna://0?maximum_queue_count=1` permits only the provisioned compute queue on
+that RDNA device. This setting does not affect other devices or the device's
+independently acquired SDMA families. Final dynamic queue release transfers
+retirement to the device completion owner; capacity returns after accepted
+work, callback owners, and native backing retire, so an immediate acquisition
+can transiently report `RESOURCE_EXHAUSTED`.
+
+`queue_family` selects an exact native family ordinal instead of the
 architecture preference.
 
 GPU and XDNA devices automatically prefer the endpoint's reported host NUMA node
