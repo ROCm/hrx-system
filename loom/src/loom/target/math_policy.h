@@ -194,11 +194,13 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32 = 34,
   // Evaluate a small dyadic power whose exponent was proved constant.
   LOOM_TARGET_MATH_RECIPE_FIXED_POWER = 35,
+  // Use a native binary64 operation and round directly to a narrow result.
+  LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND = 36,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_FIXED_POWER + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX

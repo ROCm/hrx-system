@@ -16,7 +16,9 @@
   _(RECIPE_INVERSE_HYPERBOLIC_F32, recipe_inverse_hyperbolic_f32,   \
     "math.recipe.inverse_hyperbolic_f32")                           \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                 \
-    "math.recipe.widen_f32_round")
+    "math.recipe.widen_f32_round")                                  \
+  _(RECIPE_WIDEN_F64_ROUND, recipe_widen_f64_round,                 \
+    "math.recipe.widen_f64_round")
 
 enum loom_vm_math_constraint_e {
   LOOM_VM_MATH_CONSTRAINT_NONE = 0,
@@ -165,6 +167,7 @@ enum loom_vm_math_rule_e {
   LOOM_VM_MATH_RULE_INVERSE_NARROW = 0,
   LOOM_VM_MATH_RULE_ELEMENTARY_ORDINARY,
   LOOM_VM_MATH_RULE_ARITHMETIC_NARROW,
+  LOOM_VM_MATH_RULE_POWER_NARROW,
   LOOM_VM_MATH_RULE_COUNT_,
 };
 
@@ -186,6 +189,15 @@ static const loom_target_math_policy_rule_t
                 .recipe = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND,
                 .decision_constraint =
                     LOOM_VM_MATH_CONSTRAINT_RECIPE_WIDEN_F32_ROUND,
+            },
+        // Binary32 can round a power to a narrow midpoint from either side.
+        // Run the native binary64 operation and round once to the result type.
+        [LOOM_VM_MATH_RULE_POWER_NARROW] =
+            {
+                .match = LOOM_VM_MATH_MATCH(LOOM_SCALAR_TYPE_SET_FLOAT_LE16, 0),
+                .recipe = LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND,
+                .decision_constraint =
+                    LOOM_VM_MATH_CONSTRAINT_RECIPE_WIDEN_F64_ROUND,
             },
         [LOOM_VM_MATH_RULE_INVERSE_NARROW] =
             {
@@ -241,7 +253,9 @@ static const loom_target_math_policy_rule_span_t
         LOOM_VM_MATH_ARITHMETIC_SPAN(SINHF),
         LOOM_VM_MATH_ARITHMETIC_SPAN(COSHF),
         LOOM_VM_MATH_ARITHMETIC_SPAN(TANHF),
-        LOOM_VM_MATH_ARITHMETIC_SPAN(POWF),
+        [LOOM_TARGET_MATH_OP_POWF] =
+            LOOM_VM_MATH_SPAN(LOOM_VM_MATH_RULE_POWER_NARROW, 1,
+                              LOOM_VM_MATH_CONSTRAINT_ELEMENT_F32_F64),
         LOOM_VM_MATH_ARITHMETIC_SPAN(SQRTF),
         LOOM_VM_MATH_ARITHMETIC_SPAN(RSQRTF),
         LOOM_VM_MATH_ARITHMETIC_SPAN(CBRTF),

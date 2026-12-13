@@ -640,10 +640,12 @@ void loom_value_facts_eval_float_binary(loom_scalar_type_t scalar_type,
   if (!loom_value_facts_as_exact_float(scalar_type, *lhs, &lhs_value) ||
       !loom_value_facts_as_exact_float(scalar_type, *rhs, &rhs_value)) {
     *out_facts = loom_value_facts_unknown();
-  } else if (loom_float_type_uses_f32_arithmetic(scalar_type)) {
+  } else if (scalar_type == LOOM_SCALAR_TYPE_F32) {
     *out_facts = loom_value_facts_exact_float(
         scalar_type, (double)f32_fn((float)lhs_value, (float)rhs_value));
   } else {
+    // Round narrow results directly from binary64. A binary32 intermediate
+    // can land on a destination midpoint and erase the direction of rounding.
     *out_facts =
         loom_value_facts_exact_float(scalar_type, f64_fn(lhs_value, rhs_value));
   }

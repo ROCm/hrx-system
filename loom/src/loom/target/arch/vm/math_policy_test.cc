@@ -89,10 +89,13 @@ TEST(MathPolicyTest, OrdinaryElementaryFamily) {
                       operation == LOOM_TARGET_MATH_OP_SINF
                           ? LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32
                           : LOOM_TARGET_MATH_RECIPE_COS_TURNS_F32);
-          } else if (narrow || inverse_recipe) {
+          } else if (inverse_recipe) {
             EXPECT_EQ(decision.recipe,
-                      inverse_recipe
-                          ? LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32
+                      LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32);
+          } else if (narrow) {
+            EXPECT_EQ(decision.recipe,
+                      operation == LOOM_TARGET_MATH_OP_POWF
+                          ? LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND
                           : LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
           }
           EXPECT_EQ(decision.recipe_fastmath_flags, 0);

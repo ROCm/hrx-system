@@ -203,3 +203,20 @@ func.def @minmax_preserve_signed_zero_semantics() -> (i32, i32) {
   %maximum_bits = scalar.constant 0 : i32
   func.return %minimum_bits, %maximum_bits : i32, i32
 }
+
+// ====
+
+// The binary32 result lies on the binary16 midpoint between zero and its
+// least subnormal. Rounding directly to binary16 preserves the positive tail.
+func.def @powf_half_subnormal_midpoint() -> (f16) {
+  %base = scalar.constant 0.006805419921875 : f16
+  %exponent = scalar.constant 3.47265625 : f16
+  %result = scalar.powf %base, %exponent : f16
+  func.return %result : f16
+}
+
+// ----
+func.def @powf_half_subnormal_midpoint() -> (f16) {
+  %result = scalar.constant 5.9604644775390625e-08 : f16
+  func.return %result : f16
+}

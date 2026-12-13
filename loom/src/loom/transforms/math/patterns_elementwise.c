@@ -753,7 +753,10 @@ static void loom_math_legalize_widen_source_initialize(
       .location = op->location,
   };
   out_source->widened_type = loom_math_legalize_type_with_element(
-      out_source->result_type, LOOM_SCALAR_TYPE_F32);
+      out_source->result_type,
+      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND
+          ? LOOM_SCALAR_TYPE_F64
+          : LOOM_SCALAR_TYPE_F32);
   if (loom_type_is_scalar(out_source->result_type)) {
     out_source->extf_build = loom_scalar_extf_build;
     out_source->fptrunc_build = loom_scalar_fptrunc_build;
@@ -795,7 +798,7 @@ static void loom_math_legalize_project_exact_float_extension(
 // Widens one recipe operand directly from its exact source representation.
 // Uniform vectors retain their scalar representation so the target sees one
 // scalar conversion followed by a splat instead of a lane-wise conversion.
-static iree_status_t loom_math_legalize_build_widen_f32_operand(
+static iree_status_t loom_math_legalize_build_widen_operand(
     loom_builder_t* builder, const loom_math_legalize_recipe_context_t* context,
     const loom_math_legalize_widen_source_t* source, loom_value_id_t input,
     loom_value_id_t* out_value) {
@@ -814,8 +817,8 @@ static iree_status_t loom_math_legalize_build_widen_f32_operand(
     loom_op_t* widened_scalar_op = NULL;
     IREE_RETURN_IF_ERROR(loom_scalar_extf_build(
         builder, /*instance_flags=*/0, scalar, scalar_type,
-        loom_type_scalar(LOOM_SCALAR_TYPE_F32), source->location,
-        &widened_scalar_op));
+        loom_type_scalar(loom_type_element_type(source->widened_type)),
+        source->location, &widened_scalar_op));
     loom_op_t* splat_op = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_splat_build(
         builder, loom_scalar_extf_result(widened_scalar_op),
@@ -831,13 +834,13 @@ static iree_status_t loom_math_legalize_build_widen_f32_operand(
                                        source->location, out_value);
 }
 
-// Target policy selects unary/binary operations whose F32 evaluation followed
+// Target policy selects unary/binary operations whose wider evaluation followed
 // by source-format rounding matches their narrow semantics. Rebuild the same
 // operation with widened operands/results while retaining every semantic
 // attribute, including GELU's variant and F64-authored scale. The scale is not
 // narrowed to the source format before the selected-width operation consumes
 // it.
-static iree_status_t loom_math_legalize_build_widen_f32_round(
+static iree_status_t loom_math_legalize_build_widen_round(
     loom_builder_t* builder, const loom_math_legalize_recipe_context_t* context,
     const loom_op_t* op, loom_value_id_t* out_value) {
   loom_math_legalize_widen_source_t source;
@@ -848,13 +851,15 @@ static iree_status_t loom_math_legalize_build_widen_f32_round(
   iree_status_t status = iree_ok_status();
   for (uint16_t i = 0; i < op->operand_count && iree_status_is_ok(status);
        ++i) {
-    status = loom_math_legalize_build_widen_f32_operand(
+    status = loom_math_legalize_build_widen_operand(
         builder, context, &source, loom_op_const_operands(op)[i],
         &wide_operands[i]);
   }
   IREE_RETURN_IF_ERROR(status);
 
-  if (context->decision.recipe != LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND) {
+  if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 ||
+      context->decision.recipe ==
+          LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC) {
     return loom_math_build_fp8_arithmetic(builder, op, &context->query,
                                           context->decision.recipe,
                                           wide_operands, out_value);
@@ -1004,6 +1009,7 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
     case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
     case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
+    case LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       IREE_ASSERT_UNREACHABLE("recipe is not elementwise math legalization");
       IREE_BUILTIN_UNREACHABLE();
@@ -1024,11 +1030,12 @@ static iree_status_t loom_math_legalize_build_recipe(
         out_value);
   }
   if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND ||
+      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND ||
       context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 ||
       context->decision.recipe ==
           LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC) {
-    return loom_math_legalize_build_widen_f32_round(&rewriter->builder, context,
-                                                    op, out_value);
+    return loom_math_legalize_build_widen_round(&rewriter->builder, context, op,
+                                                out_value);
   }
 
   loom_math_legalize_source_t source;
@@ -1077,6 +1084,7 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
     case LOOM_TARGET_MATH_RECIPE_REMAINDER_U64:
     case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
     case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
+    case LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND:
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       return true;
     case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
