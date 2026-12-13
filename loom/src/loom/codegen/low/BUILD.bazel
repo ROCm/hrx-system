@@ -711,6 +711,7 @@ loom_cc_library(
         ":target_binding",
         "//loom/src/loom/analysis:consumption",
         "//loom/src/loom/analysis:liveness",
+        "//loom/src/loom/codegen/low/allocation:active_capacity",
         "//loom/src/loom/codegen/low/allocation:active_set",
         "//loom/src/loom/codegen/low/allocation:active_unit",
         "//loom/src/loom/codegen/low/allocation:assignment",
@@ -750,6 +751,7 @@ loom_cc_library(
         "//loom/src/loom/target:registers",
         "//loom/src/loom/target:residency",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
         "//runtime/src/iree/base/internal:arena",
     ],
 )

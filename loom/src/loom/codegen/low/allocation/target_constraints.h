@@ -129,7 +129,17 @@ typedef struct loom_low_allocation_class_capacity_t {
   bool is_spillable;
   // True when |max_units| is a hard allocation budget.
   bool is_bounded;
+  // True when an operand can address fewer units than the class budget allows.
+  bool is_operand_limited;
 } loom_low_allocation_class_capacity_t;
+
+// Prefix of one linearly addressed register class accessible to an operand.
+typedef struct loom_low_allocation_register_prefix_t {
+  // Class owning the prefix, or LOOM_LOW_REG_CLASS_NONE for mixed pressure.
+  uint16_t descriptor_reg_class_id;
+  // Exclusive address limit. Zero denotes an absent prefix.
+  uint16_t unit_count;
+} loom_low_allocation_register_prefix_t;
 
 typedef enum loom_low_allocation_failure_blocking_kind_e {
   // No specific blocking constraint was recorded.
@@ -344,6 +354,14 @@ iree_status_t loom_low_allocation_target_constraints_interval_capacity(
     const loom_low_placement_table_t* placement,
     const loom_liveness_interval_t* interval,
     loom_low_allocation_class_capacity_t* out_capacity);
+
+// Records the address limit of the interval that ran out of locations.
+// A zero-initialized prefix stays nonempty only while all misses are confined
+// to the same proper prefix of an independent, linearly addressed bank.
+void loom_low_allocation_register_prefix_record_miss(
+    const loom_low_descriptor_set_t* descriptor_set,
+    const loom_low_allocation_class_capacity_t* capacity,
+    loom_low_allocation_register_prefix_t* prefix);
 
 // Returns true when |location_*| fits inside |capacity|.
 bool loom_low_allocation_target_constraints_location_range_fits_capacity(

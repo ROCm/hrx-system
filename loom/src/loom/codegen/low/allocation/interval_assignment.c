@@ -62,6 +62,8 @@ typedef struct loom_low_allocation_interval_assignment_state_t {
   iree_arena_allocator_t* scratch_arena;
   // Scalar/aggregate lifetime preferences shared by every location query.
   loom_low_allocation_scalar_packing_t scalar_packing;
+  // Operand range receiving priority during a prefix-packing attempt.
+  loom_low_allocation_register_prefix_t packed_prefix;
   // Reusable peer snapshots, private to this assignment attempt.
   loom_low_allocation_preference_workspace_t preference_workspace;
   // Reusable consumed-value query for the allocated function body.
@@ -162,6 +164,8 @@ loom_low_allocation_interval_assignment_search_context(
           state->context->search_strategy ==
           LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PRESSURE_EFFICIENCY,
       .scalar_packing = state->scalar_packing,
+      .packed_prefix = state->packed_prefix,
+      .prefix_units = state->context->prefix_units,
       .physical_domains = state->context->physical_domains,
   };
 }
@@ -627,11 +631,22 @@ static iree_status_t loom_low_allocation_interval_assignment_record_spill(
           .budget_units =
               capacity->is_bounded ? capacity->max_units : UINT32_MAX,
       };
-  state->result.spill_traffic_bytes = iree_math_saturating_add_u64(
-      state->result.spill_traffic_bytes,
-      loom_low_allocation_spill_plan_traffic_cost(
-          traffic, state->context->spill_analysis
-                       ->rematerialization_flags[value_ordinal]));
+  const loom_low_allocation_spill_analysis_t* analysis =
+      state->context->spill_analysis;
+  const uint64_t cost = loom_low_allocation_spill_plan_traffic_cost(
+      traffic, analysis->rematerialization_flags[value_ordinal]);
+  state->result.spill_traffic_bytes =
+      iree_math_saturating_add_u64(state->result.spill_traffic_bytes, cost);
+  if (analysis->exhausted_prefix.unit_count &&
+      assignment->descriptor_reg_class_id ==
+          analysis->exhausted_prefix.descriptor_reg_class_id) {
+    if (cost != 0) {
+      state->result.prefix_memory_spill_units = iree_max(
+          state->result.prefix_memory_spill_units, assignment->unit_count);
+    }
+    state->result.prefix_spills_reconstructible =
+        state->result.prefix_memory_spill_units == 0;
+  }
   const uint64_t* spill_traffic_exclusive_limit =
       state->context->spill_traffic_exclusive_limit;
   if (spill_traffic_exclusive_limit &&
@@ -1769,6 +1784,8 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
   state->interval_count = order->interval_count;
   if (context->search_strategy ==
       LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FIRST_FIT) {
+    context->spill_analysis->exhausted_prefix =
+        (loom_low_allocation_register_prefix_t){0};
     context->spill_analysis->minimum_pressure_traffic_bytes = UINT64_MAX;
   }
   IREE_RETURN_IF_ERROR(
@@ -1785,6 +1802,9 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
         context->target->descriptor_set, context->liveness, order,
         context->fragmentation_repair_reg_classes, state->scratch_arena,
         &state->scalar_packing));
+  } else if (context->search_strategy ==
+             LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_PREFIX_PACKING) {
+    state->packed_prefix = context->spill_analysis->exhausted_prefix;
   }
 
   for (iree_host_size_t i = 0; i < order->interval_count; ++i) {
@@ -1990,8 +2010,20 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
           &state->search_workspace, state->scratch_arena, &victim_set));
       if (context->search_strategy ==
           LOOM_LOW_ALLOCATION_SEARCH_STRATEGY_FIRST_FIT) {
+        // The displaced value can have wider access than the requesting
+        // operand. Record the request before accounting for any victims.
         loom_low_allocation_spill_analysis_t* analysis =
             context->spill_analysis;
+        const bool had_prefix = analysis->exhausted_prefix.unit_count != 0;
+        loom_low_allocation_register_prefix_record_miss(
+            context->target->descriptor_set, &capacity,
+            &analysis->exhausted_prefix);
+        if (!had_prefix && analysis->exhausted_prefix.unit_count) {
+          analysis->prefix_class_peak_live_units =
+              loom_low_allocation_interval_assignment_peak_live_units(
+                  context->liveness, interval->value_class,
+                  interval->unit_count);
+        }
         // Both rankings make identical choices until the first optional,
         // nonzero-cost victim set. Costs already incurred are unavoidable.
         if (analysis->minimum_pressure_traffic_bytes == UINT64_MAX) {

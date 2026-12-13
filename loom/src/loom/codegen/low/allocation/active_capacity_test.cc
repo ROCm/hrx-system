@@ -152,6 +152,71 @@ TEST_F(LowAllocationActiveCapacityTest, ReservesConnectedResultsEarly) {
                  /*edges=*/{{1, 0}});
 }
 
+TEST_F(LowAllocationActiveCapacityTest, CountsConcurrentAddressableUnits) {
+  // A pair reserves storage through point 4. The last scalar acquires
+  // storage before its definition and overlaps the pair by one point.
+  const loom_liveness_interval_t intervals[] = {
+      Interval(0, 3, 2), Interval(1, 7, 1), Interval(1, 7, 1),
+      Interval(1, 7, 1, 1), Interval(5, 7, 1)};
+  uint32_t indices[] = {0, 1, 2, 3, 4};
+  const loom_liveness_analysis_t liveness = {
+      .intervals = intervals,
+      .interval_count = IREE_ARRAYSIZE(intervals),
+      .value_count = IREE_ARRAYSIZE(indices),
+      .value_interval_indices = indices,
+  };
+  loom_low_allocation_unit_liveness_value_t values[] = {
+      {0, 0}, {2, 1}, {3, 1}, {4, 1}, {5, 4}};
+  uint32_t starts[] = {0, 0, 1, 1, 1, 4};
+  uint32_t ends[] = {3, 5, 7, 7, 7, 7};
+  const loom_low_allocation_unit_liveness_t unit_liveness = {
+      .values = values,
+      .start_points = starts,
+      .end_points = ends,
+      .point_count = IREE_ARRAYSIZE(ends),
+  };
+  loom_low_placement_operand_constraints_t operands[] = {
+      {.addressable_unit_count = 4},
+      {},
+      {.addressable_unit_count = 8},
+      {.addressable_unit_count = 4},
+      {.addressable_unit_count = 2}};
+  const loom_low_placement_table_t placement = {
+      .operand_constraints_by_interval = operands,
+  };
+  const loom_low_descriptor_set_t descriptor_set = {
+      .reg_classes = classes_,
+      .reg_class_count = IREE_ARRAYSIZE(classes_),
+  };
+  loom_low_allocation_active_capacity_t capacity = {};
+  IREE_ASSERT_OK(loom_low_allocation_active_capacity_calculate(
+      &descriptor_set, &liveness, &unit_liveness, &placement, &pool_,
+      &capacity));
+  iree_arena_allocator_t scratch;
+  iree_arena_initialize(&pool_, &scratch);
+  auto expect = [&](uint16_t limit, uint16_t expected) {
+    uint16_t units = 0;
+    IREE_ASSERT_OK(loom_low_allocation_active_capacity_prefix_units(
+        &capacity, &liveness, &unit_liveness, &placement, /*reg_class_id=*/0,
+        limit, &scratch, &units));
+    EXPECT_EQ(units, expected);
+    EXPECT_EQ(scratch.used_allocation_size, 0u);
+  };
+  // The other class and unrestricted scalar never contribute. Subsets nest.
+  expect(2, 1);
+  expect(4, 3);
+  expect(8, 4);
+  operands[0].addressable_unit_count = 2;
+  expect(2, 2);  // Three claims cannot require more than the two legal units.
+  values[4].acquisition_start_point = starts[5] = 5;
+  expect(4, 2);  // Touching lifetimes can reuse the same units.
+  // Changing value ordinals preserves interval constraints and storage.
+  std::swap(indices[0], indices[1]);
+  std::swap(values[0], values[1]);
+  expect(4, 2);
+  iree_arena_deinitialize(&scratch);
+}
+
 TEST_F(LowAllocationActiveCapacityTest, TraversesBothDirectionsAndCycles) {
   // The root has the latest start; a cycle and a reverse edge reach the early
   // definition. Unconnected values retain their own start.

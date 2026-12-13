@@ -477,7 +477,8 @@ loom_low_allocation_concat_reservation_find_location_for_source(
     loom_low_allocation_assignment_flags_t reservation_flags,
     bool source_has_unique_affinity_path,
     const loom_low_allocation_preference_query_t* preferences,
-    uint32_t default_result_location_base, uint32_t* out_result_location_base,
+    uint32_t default_result_location_base, uint32_t minimum_base,
+    uint32_t maximum_base, uint32_t* out_result_location_base,
     bool* out_found) {
   *out_found = false;
   const loom_low_reg_class_t* reg_class =
@@ -577,7 +578,8 @@ loom_low_allocation_concat_reservation_find_location_for_source(
           context->unit_liveness->point_count, &reservation);
   const loom_low_descriptor_set_t* descriptor_set = context->descriptor_set;
   const uint32_t preferred_alignment =
-      context->scalar_packing.frontiers_by_reg_class != NULL
+      loom_low_allocation_scalar_packing_frontier(
+          &context->scalar_packing, capacity.descriptor_reg_class_id)
           ? result_alignment
           : iree_max(result_alignment,
                      loom_low_reg_class_preferred_unit_alignment(
@@ -591,7 +593,9 @@ loom_low_allocation_concat_reservation_find_location_for_source(
       .location_kind = source_capacity.location_kind,
       .location_count = source_interval->unit_count,
   };
-  bool found = default_result_location_base != UINT32_MAX;
+  bool found = default_result_location_base != UINT32_MAX &&
+               default_result_location_base >= minimum_base &&
+               default_result_location_base <= maximum_base;
   uint32_t best_penalty = UINT32_MAX;
   uint32_t best_tier = 0;
   uint32_t tier_limit = 0;
@@ -659,6 +663,8 @@ loom_low_allocation_concat_reservation_find_location_for_source(
       last_base =
           (uint32_t)iree_min((uint64_t)last_base, (uint64_t)last_source_base);
     }
+    first_base = iree_max(first_base, minimum_base);
+    last_base = iree_min(last_base, maximum_base);
     if (last_base < first_base) {
       *out_found = found;
       return iree_ok_status();
@@ -997,13 +1003,26 @@ iree_status_t loom_low_allocation_concat_reservation_find(
 
   uint32_t result_location_base = 0;
   bool found_result_location = false;
-  IREE_RETURN_IF_ERROR(
-      loom_low_allocation_concat_reservation_find_location_for_source(
-          context, source_interval, relation, result_interval, result_range,
-          sources, source_capacity, capacity, reservation_start_point,
-          reservation_flags, source_has_unique_affinity_path, &preferences,
-          default_result_location_base, &result_location_base,
-          &found_result_location));
+  // An assembly can claim many low registers before its result exists.
+  // Prefer higher bases but keep the full legal range, including fixed
+  // results or sources that anchor the assembly inside the prefix.
+  const uint32_t preferred_minimum =
+      loom_low_allocation_search_preferred_minimum(context, &capacity);
+  const uint32_t range_count = preferred_minimum ? 2 : 1;
+  iree_status_t status = iree_ok_status();
+  for (uint32_t i = 0;
+       i < range_count && !found_result_location && iree_status_is_ok(status);
+       ++i) {
+    const uint32_t first = i == 0 ? preferred_minimum : 0;
+    const uint32_t last = i == 0 ? UINT32_MAX : preferred_minimum - 1;
+    status = loom_low_allocation_concat_reservation_find_location_for_source(
+        context, source_interval, relation, result_interval, result_range,
+        sources, source_capacity, capacity, reservation_start_point,
+        reservation_flags, source_has_unique_affinity_path, &preferences,
+        default_result_location_base, first, last, &result_location_base,
+        &found_result_location);
+  }
+  IREE_RETURN_IF_ERROR(status);
   if (!found_result_location) {
     return iree_ok_status();
   }
