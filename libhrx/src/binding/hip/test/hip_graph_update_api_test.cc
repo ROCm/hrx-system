@@ -8,6 +8,100 @@
 
 namespace hrx::hip::testing {
 
+void HipGraphMemoryApiTest::CheckThreeByteAllocation(void* address) {
+  auto* bytes = static_cast<uint8_t*>(address);
+  hipDeviceptr_t base = nullptr;
+  size_t size = 0;
+  ASSERT_EQ(hipSuccess, api_.address_range(&base, &size, bytes + 2));
+  EXPECT_EQ(address, base);
+  ASSERT_EQ(3u, size);
+  hipGraphNode_t fill = nullptr;
+  hipMemsetParams params = {
+      .dst = bytes,
+      .elementSize = 1,
+      .height = 1,
+      .value = 0xAB,
+      .width = 3,
+  };
+  ASSERT_EQ(hipSuccess, api_.add_fill(&fill, graph_, nullptr, 0, &params));
+  hipGraphNode_t copy = nullptr;
+  ASSERT_EQ(hipSuccess,
+            api_.add_copy_1d(&copy, graph_, &fill, 1, destination_.data(),
+                             bytes + 1, 2, hipMemcpyDefault));
+  ASSERT_EQ(hipSuccess, api_.instantiate(&executable_, graph_, 0));
+
+  hipGraphNode_t invalid = nullptr;
+  params.dst = bytes + 1;
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.add_fill(&invalid, graph_, nullptr, 0, &params));
+  EXPECT_EQ(hipErrorInvalidValue, api_.set_fill(fill, &params));
+  ASSERT_EQ(hipSuccess, api_.set_enabled(executable_, fill, 0));
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.set_executable_fill(executable_, fill, &params));
+  ASSERT_EQ(hipSuccess, api_.set_enabled(executable_, fill, 1));
+  // A pointer in the padding must still classify as an allocation. Falling
+  // through to the pageable host path would accept this one-byte copy.
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.add_copy_1d(&invalid, graph_, nullptr, 0, destination_.data(),
+                             bytes + 3, 1, hipMemcpyDefault));
+  EXPECT_EQ(
+      hipErrorInvalidValue,
+      api_.set_copy(copy, destination_.data(), bytes + 1, 3, hipMemcpyDefault));
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.set_executable_copy(executable_, copy, destination_.data(),
+                                     bytes, 4, hipMemcpyDefault));
+
+  ASSERT_EQ(hipSuccess,
+            api_.begin_capture(stream_, hipStreamCaptureModeGlobal));
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.fill_2d_async(bytes, 3, 0, 1, 2, stream_));
+  EXPECT_EQ(hipErrorInvalidValue, api_.copy_async(bytes + 1, source_.data(), 3,
+                                                  hipMemcpyDefault, stream_));
+  ASSERT_EQ(hipSuccess, api_.end_capture(stream_, &clone_));
+  size_t node_count = 0;
+  ASSERT_EQ(hipSuccess, api_.get_nodes(clone_, nullptr, &node_count));
+  EXPECT_EQ(0u, node_count);
+  Replay();
+  ASSERT_FALSE(HasFatalFailure());
+  EXPECT_EQ(0xAB, destination_[0]);
+  EXPECT_EQ(0xAB, destination_[1]);
+  EXPECT_EQ(0, destination_[2]);
+}
+
+TEST_F(HipGraphMemoryApiTest, DeviceOperationsRespectRequestedSize) {
+  ASSERT_EQ(hipSuccess, api_.allocate(&device_, 3));
+  CheckThreeByteAllocation(device_);
+}
+
+TEST_F(HipGraphMemoryApiTest, ReusedPoolAllocationPublishesNewSize) {
+  ASSERT_EQ(hipSuccess, api_.allocate_async(&device_, 7, stream_));
+  HoldStreamAtGate();
+  ASSERT_FALSE(HasFatalFailure());
+  const auto previous = device_;
+  ASSERT_EQ(hipSuccess, api_.free_async(device_, stream_));
+  device_ = nullptr;
+  ASSERT_EQ(hipSuccess, api_.allocate_async(&device_, 3, stream_));
+  EXPECT_EQ(previous, device_);
+  ReleaseStreamGate();
+  ASSERT_EQ(hipSuccess, api_.stream_synchronize(stream_));
+  CheckThreeByteAllocation(device_);
+}
+
+TEST_F(HipGraphMemoryApiTest, ManagedOperationsRespectRequestedSize) {
+  ASSERT_EQ(hipSuccess, api_.allocate_managed(&device_, 3, hipMemAttachGlobal));
+  CheckThreeByteAllocation(device_);
+}
+
+TEST_F(HipGraphMemoryApiTest, PinnedOperationsRespectRequestedSize) {
+  ASSERT_EQ(hipSuccess,
+            api_.allocate_host(&host_buffers_[0], 3, hipHostAllocDefault));
+  hipGraphNode_t invalid = nullptr;
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.add_copy_1d(&invalid, graph_, nullptr, 0, host_buffers_[0],
+                             source_.data(), 4, hipMemcpyHostToHost));
+  CheckThreeByteAllocation(host_buffers_[0]);
+}
+
 void HipGraphMemoryApiTest::CheckPendingUserObject(Replacement replacement) {
   hipGraphNode_t child = nullptr;
   hipGraph_t leaf = graph_;

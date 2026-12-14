@@ -5571,16 +5571,14 @@ static hipError_t iree_hip_malloc_from_pool(
   }
 
   iree_hal_streaming_buffer_t* buffer = NULL;
-  const size_t allocation_size = iree_max(size, (size_t)8);
   iree_status_t status =
       stream ? iree_hal_streaming_memory_allocate_device_from_pool_async(
-                   context, pool, allocation_size, /*flags=*/0, stream, &buffer)
+                   context, pool, size, /*flags=*/0, stream, &buffer)
              : iree_hal_streaming_memory_allocate_device_from_pool(
-                   context, pool, allocation_size, /*flags=*/0, &buffer);
+                   context, pool, size, /*flags=*/0, &buffer);
   if (!iree_status_is_ok(status)) {
     return iree_status_to_hip_result(status);
   }
-  buffer->logical_size = (iree_device_size_t)size;
   *out_ptr = (void*)buffer->device_ptr;
   return hipSuccess;
 }
@@ -6015,12 +6013,10 @@ HIPAPI hipError_t hipMalloc(void** ptr, size_t size) {
   }
 
   iree_hal_streaming_buffer_t* buffer = NULL;
-  const size_t allocation_size = iree_max(size, (size_t)8);
   iree_status_t status = iree_hal_streaming_memory_allocate_device(
-      context, allocation_size, /*flags=*/0, &buffer);
+      context, size, /*flags=*/0, &buffer);
   hipError_t result = iree_status_to_hip_result(status);
   if (result == hipSuccess) {
-    buffer->logical_size = (iree_device_size_t)size;
     *ptr = (void*)buffer->device_ptr;
   }
   IREE_TRACE_ZONE_END(z0);
@@ -7115,71 +7111,6 @@ static bool iree_hip_buffer_ref_is_device_memory(
   return buffer_ref.buffer->memory_kind != IREE_HAL_STREAMING_MEMORY_KIND_HOST;
 }
 
-static hipError_t iree_hip_resolve_memcpy_kind(
-    iree_hal_streaming_context_t* context, const void* dst, const void* src,
-    hipMemcpyKind kind, hipMemcpyKind* out_kind) {
-  IREE_ASSERT_ARGUMENT(context);
-  IREE_ASSERT_ARGUMENT(out_kind);
-
-  if (kind == hipMemcpyDeviceToDeviceNoCU) {
-    *out_kind = hipMemcpyDeviceToDevice;
-    return hipSuccess;
-  }
-  if (kind != hipMemcpyDefault) {
-    if (kind == hipMemcpyHostToHost || kind == hipMemcpyHostToDevice ||
-        kind == hipMemcpyDeviceToHost || kind == hipMemcpyDeviceToDevice) {
-      *out_kind = kind;
-      return hipSuccess;
-    }
-    return hipErrorInvalidValue;
-  }
-
-  iree_hal_streaming_buffer_ref_t dst_ref;
-  iree_status_t dst_status = iree_hal_streaming_memory_lookup(
-      context, (iree_hal_streaming_deviceptr_t)dst, &dst_ref);
-  bool dst_is_device = iree_status_is_ok(dst_status) &&
-                       iree_hip_buffer_ref_is_device_memory(dst_ref);
-  if (!dst_is_device && iree_status_code(dst_status) == IREE_STATUS_NOT_FOUND) {
-    iree_status_ignore(dst_status);
-    iree_hal_streaming_context_t* owner_context = NULL;
-    dst_status = iree_hal_streaming_memory_lookup_range_across_contexts(
-        (iree_hal_streaming_deviceptr_t)dst, 1, &owner_context, &dst_ref);
-    if (iree_status_is_ok(dst_status)) {
-      dst_is_device = iree_hip_buffer_ref_is_device_memory(dst_ref);
-      iree_hal_streaming_context_release(owner_context);
-    }
-  }
-  iree_status_ignore(dst_status);
-
-  iree_hal_streaming_buffer_ref_t src_ref;
-  iree_status_t src_status = iree_hal_streaming_memory_lookup(
-      context, (iree_hal_streaming_deviceptr_t)src, &src_ref);
-  bool src_is_device = iree_status_is_ok(src_status) &&
-                       iree_hip_buffer_ref_is_device_memory(src_ref);
-  if (!src_is_device && iree_status_code(src_status) == IREE_STATUS_NOT_FOUND) {
-    iree_status_ignore(src_status);
-    iree_hal_streaming_context_t* owner_context = NULL;
-    src_status = iree_hal_streaming_memory_lookup_range_across_contexts(
-        (iree_hal_streaming_deviceptr_t)src, 1, &owner_context, &src_ref);
-    if (iree_status_is_ok(src_status)) {
-      src_is_device = iree_hip_buffer_ref_is_device_memory(src_ref);
-      iree_hal_streaming_context_release(owner_context);
-    }
-  }
-  iree_status_ignore(src_status);
-
-  if (dst_is_device && src_is_device) {
-    *out_kind = hipMemcpyDeviceToDevice;
-  } else if (dst_is_device && !src_is_device) {
-    *out_kind = hipMemcpyHostToDevice;
-  } else if (!dst_is_device && src_is_device) {
-    *out_kind = hipMemcpyDeviceToHost;
-  } else {
-    *out_kind = hipMemcpyHostToHost;
-  }
-  return hipSuccess;
-}
-
 static hipError_t iree_hip_validate_memcpy_kind(hipMemcpyKind kind) {
   switch (kind) {
     case hipMemcpyHostToHost:
@@ -7192,82 +7123,6 @@ static hipError_t iree_hip_validate_memcpy_kind(hipMemcpyKind kind) {
     default:
       return hipErrorInvalidMemcpyDirection;
   }
-}
-
-static hipError_t iree_hip_validate_hip_visible_memcpy_range(
-    iree_hal_streaming_buffer_ref_t range_ref, size_t count) {
-  if (!range_ref.buffer || count > (size_t)IREE_DEVICE_SIZE_MAX) {
-    return hipErrorInvalidValue;
-  }
-  const iree_device_size_t device_count = (iree_device_size_t)count;
-  const iree_device_size_t logical_size = range_ref.buffer->logical_size;
-  if (range_ref.offset > logical_size ||
-      device_count > logical_size - range_ref.offset) {
-    return hipErrorInvalidValue;
-  }
-  return hipSuccess;
-}
-
-static hipError_t iree_hip_validate_known_memcpy_range(
-    iree_hal_streaming_context_t* context, const void* ptr, size_t count,
-    bool use_hip_visible_pool_size) {
-  if (count == 0) {
-    return hipSuccess;
-  }
-
-  iree_hal_streaming_buffer_ref_t range_ref;
-  iree_status_t status = iree_hal_streaming_memory_lookup_range(
-      context, (iree_hal_streaming_deviceptr_t)ptr, count, &range_ref);
-  if (iree_status_is_ok(status)) {
-    if (use_hip_visible_pool_size) {
-      return iree_hip_validate_hip_visible_memcpy_range(range_ref, count);
-    }
-    return hipSuccess;
-  }
-  const iree_status_code_t code = iree_status_code(status);
-  if (code != IREE_STATUS_NOT_FOUND) {
-    return iree_status_to_hip_result(status);
-  }
-  iree_status_ignore(status);
-
-  iree_hal_streaming_context_t* owner_context = NULL;
-  status = iree_hal_streaming_memory_lookup_range_across_contexts(
-      (iree_hal_streaming_deviceptr_t)ptr, count, &owner_context, &range_ref);
-  if (iree_status_is_ok(status)) {
-    hipError_t result = hipSuccess;
-    if (use_hip_visible_pool_size) {
-      result = iree_hip_validate_hip_visible_memcpy_range(range_ref, count);
-    }
-    iree_hal_streaming_context_release(owner_context);
-    return result;
-  }
-  if (iree_status_code(status) != IREE_STATUS_NOT_FOUND) {
-    return iree_status_to_hip_result(status);
-  }
-  iree_status_ignore(status);
-
-  iree_hal_streaming_buffer_ref_t buffer_ref;
-  status = iree_hal_streaming_memory_lookup(
-      context, (iree_hal_streaming_deviceptr_t)ptr, &buffer_ref);
-  if (iree_status_is_ok(status)) {
-    return hipErrorInvalidValue;
-  }
-  if (iree_status_code(status) != IREE_STATUS_NOT_FOUND) {
-    return iree_status_to_hip_result(status);
-  }
-  iree_status_ignore(status);
-
-  status = iree_hal_streaming_memory_lookup_range_across_contexts(
-      (iree_hal_streaming_deviceptr_t)ptr, 1, &owner_context, &buffer_ref);
-  if (iree_status_is_ok(status)) {
-    iree_hal_streaming_context_release(owner_context);
-    return hipErrorInvalidValue;
-  }
-  if (iree_status_code(status) != IREE_STATUS_NOT_FOUND) {
-    return iree_status_to_hip_result(status);
-  }
-  iree_status_ignore(status);
-  return hipSuccess;
 }
 
 static hipError_t iree_hip_memcpy_peer_staged(

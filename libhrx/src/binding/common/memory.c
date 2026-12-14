@@ -131,16 +131,15 @@ bool iree_hal_streaming_memory_try_lookup(
   return found;
 }
 
-static iree_status_t iree_hal_streaming_buffer_ref_validate_range(
-    const iree_hal_streaming_buffer_ref_t* ref, iree_device_size_t size) {
-  if (!ref->buffer) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "buffer reference is empty");
-  }
-  if (ref->offset > ref->buffer->size ||
-      size > ref->buffer->size - ref->offset) {
+static iree_status_t iree_hal_streaming_buffer_validate_range(
+    const iree_hal_streaming_buffer_t* buffer, iree_device_size_t offset,
+    iree_device_size_t size) {
+  if (IREE_UNLIKELY(
+          !iree_hal_streaming_buffer_contains(buffer, offset, size))) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "buffer reference range exceeds allocation");
+                            "range at offset %" PRIdsz " of length %" PRIdsz
+                            " exceeds allocation of %" PRIdsz " bytes",
+                            offset, size, buffer->logical_size);
   }
   return iree_ok_status();
 }
@@ -227,8 +226,8 @@ static iree_status_t iree_hal_streaming_capture_build_host_to_device(
   if (iree_hal_streaming_memory_try_lookup(
           graph->context, (iree_hal_streaming_deviceptr_t)capture->src,
           &source_ref)) {
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_buffer_ref_validate_range(
-        &source_ref, capture->size));
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_buffer_validate_range(
+        source_ref.buffer, source_ref.offset, capture->size));
     if (source_ref.buffer->memory_kind ==
         IREE_HAL_STREAMING_MEMORY_KIND_DEVICE) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -311,8 +310,8 @@ static iree_status_t iree_hal_streaming_capture_build_device_to_host(
   if (iree_hal_streaming_memory_try_lookup(
           graph->context, (iree_hal_streaming_deviceptr_t)capture->dst,
           &destination_ref)) {
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_buffer_ref_validate_range(
-        &destination_ref, capture->size));
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_buffer_validate_range(
+        destination_ref.buffer, destination_ref.offset, capture->size));
     if (destination_ref.buffer->memory_kind ==
         IREE_HAL_STREAMING_MEMORY_KIND_DEVICE) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -460,9 +459,9 @@ static void iree_hal_streaming_buffer_release_context(
 // Wraps an HRX buffer in a stream buffer and caches exported pointer metadata.
 static iree_status_t iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
     iree_hal_streaming_context_t* context, hrx_buffer_t hrx_buf,
-    iree_device_size_t logical_size, int memory_type,
-    iree_hal_streaming_memory_kind_t memory_kind, void* imported_host_ptr,
-    iree_hal_streaming_mem_pool_t* allocation_pool,
+    iree_device_size_t registered_size, iree_device_size_t logical_size,
+    int memory_type, iree_hal_streaming_memory_kind_t memory_kind,
+    void* imported_host_ptr, iree_hal_streaming_mem_pool_t* allocation_pool,
     iree_hal_streaming_buffer_context_ownership_t context_ownership,
     iree_hal_streaming_buffer_t** out_wrapper) {
   IREE_ASSERT_ARGUMENT(context);
@@ -505,8 +504,8 @@ static iree_status_t iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
   iree_slim_mutex_initialize(&wrapper->context_import_mutex);
   wrapper->context_imports = NULL;
   wrapper->ipc_handle = NULL;
-  wrapper->size = logical_size;
-  wrapper->logical_size = wrapper->size;
+  wrapper->size = registered_size;
+  wrapper->logical_size = logical_size;
   iree_hal_streaming_buffer_activate_pool_allocation(wrapper);
 
   // Initialize unified memory attributes.
@@ -564,8 +563,9 @@ static iree_status_t iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
 // Wraps a HAL buffer in a stream buffer and caches information.
 static iree_status_t iree_hal_streaming_buffer_wrap(
     iree_hal_streaming_context_t* context, iree_hal_buffer_t* buffer,
-    int memory_type, iree_hal_streaming_memory_kind_t memory_kind,
-    void* imported_host_ptr, iree_hal_streaming_mem_pool_t* allocation_pool,
+    iree_device_size_t logical_size, int memory_type,
+    iree_hal_streaming_memory_kind_t memory_kind, void* imported_host_ptr,
+    iree_hal_streaming_mem_pool_t* allocation_pool,
     iree_hal_streaming_buffer_context_ownership_t context_ownership,
     iree_hal_streaming_buffer_t** out_wrapper) {
   IREE_ASSERT_ARGUMENT(context);
@@ -584,7 +584,7 @@ static iree_status_t iree_hal_streaming_buffer_wrap(
               (size_t)iree_hal_buffer_byte_length(buffer), NULL, &hrx_buf));
 
   iree_status_t status = iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
-      context, hrx_buf, hrx_buf->size, memory_type, memory_kind,
+      context, hrx_buf, hrx_buf->size, logical_size, memory_type, memory_kind,
       imported_host_ptr, allocation_pool, context_ownership, out_wrapper);
   hrx_buffer_release(hrx_buf);
 
@@ -656,7 +656,8 @@ iree_status_t iree_hal_streaming_memory_wrap_buffer(
   *out_buffer = NULL;
 
   return iree_hal_streaming_buffer_wrap(
-      context, buffer, (int)iree_hal_buffer_memory_type(buffer),
+      context, buffer, iree_hal_buffer_byte_length(buffer),
+      (int)iree_hal_buffer_memory_type(buffer),
       IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
       /*imported_host_ptr=*/NULL, /*allocation_pool=*/NULL, context_ownership,
       out_buffer);
@@ -671,7 +672,7 @@ iree_status_t iree_hal_streaming_memory_wrap_hrx_buffer(
   IREE_ASSERT_ARGUMENT(out_buffer);
   *out_buffer = NULL;
   return iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
-      context, buffer, buffer->size, (int)buffer->mem_type,
+      context, buffer, buffer->size, buffer->size, (int)buffer->mem_type,
       IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
       /*imported_host_ptr=*/NULL, /*allocation_pool=*/NULL, context_ownership,
       out_buffer);
@@ -685,8 +686,8 @@ iree_status_t iree_hal_streaming_memory_wrap_virtual_reservation(
   IREE_ASSERT_ARGUMENT(out_buffer);
   *out_buffer = NULL;
   return iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
-      context, virtual_buffer, logical_size, HRX_MEMORY_TYPE_DEVICE_LOCAL,
-      IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
+      context, virtual_buffer, logical_size, logical_size,
+      HRX_MEMORY_TYPE_DEVICE_LOCAL, IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
       /*imported_host_ptr=*/NULL, /*allocation_pool=*/NULL,
       IREE_HAL_STREAMING_BUFFER_CONTEXT_RETAINED, out_buffer);
 }
@@ -734,9 +735,13 @@ iree_status_t iree_hal_streaming_memory_lookup_range(
   IREE_ASSERT_ARGUMENT(out_ref);
   memset(out_ref, 0, sizeof(*out_ref));
   size_t offset = 0;
+  iree_hal_streaming_buffer_t* buffer = NULL;
   IREE_RETURN_IF_ERROR(HRX_CALL(hrx_buffer_table_find_range(
       &context->buffer_table, device_ptr, (size_t)size, NULL, &offset,
-      (void**)&out_ref->buffer)));
+      (void**)&buffer)));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_streaming_buffer_validate_range(buffer, offset, size));
+  out_ref->buffer = buffer;
   out_ref->offset = (iree_device_size_t)offset;
   return iree_ok_status();
 }
@@ -865,7 +870,7 @@ static iree_status_t iree_hal_streaming_memory_adopt_table_ref(
       iree_hal_buffer_memory_type(out_ref->execution_buffer->hal_buffer);
   out_ref->device_pointer = table_ref->device_ptr;
   out_ref->host_pointer = table_ref->host_ptr;
-  out_ref->allocation_size = table_ref->size;
+  out_ref->allocation_size = owner_wrapper->logical_size;
   out_ref->host_register_flags = owner_wrapper->host_register_flags;
   out_ref->is_cross_context = false;
   out_ref->owner_context = owner_context;
@@ -888,6 +893,12 @@ iree_status_t iree_hal_streaming_memory_lookup_range_retain(
       iree_hal_streaming_buffer_preparation_acquire_callback,
       /*callback_user_data=*/NULL, &table_ref));
   if (!iree_status_is_ok(status)) {
+    return status;
+  }
+  status = iree_hal_streaming_buffer_validate_range(table_ref.user_data,
+                                                    table_ref.offset, size);
+  if (!iree_status_is_ok(status)) {
+    iree_hal_streaming_memory_release_table_ref(&table_ref);
     return status;
   }
   return iree_hal_streaming_memory_adopt_table_ref(context, &table_ref,
@@ -1234,6 +1245,23 @@ static iree_status_t iree_hal_streaming_memory_lookup_ranges_in_context(
       iree_hal_streaming_buffer_preparation_acquire_callback,
       /*callback_user_data=*/NULL, (size_t)unresolved_count,
       workspace->table_refs, &table_ref_count, workspace->table_matches));
+  // The table coalesces preparation leases. Check each operand, including
+  // different offsets or widths targeting the same retained allocation.
+  for (iree_host_size_t i = 0;
+       i < unresolved_count && iree_status_is_ok(status); ++i) {
+    const hrx_buffer_table_range_match_t match = workspace->table_matches[i];
+    if (match.ref_index == SIZE_MAX) {
+      continue;
+    }
+    const iree_host_size_t request_index = workspace->request_indices[i];
+    status = iree_hal_streaming_buffer_validate_range(
+        workspace->table_refs[match.ref_index].user_data, match.offset,
+        requests[request_index].length);
+    out_matches[request_index] = (iree_hal_streaming_memory_range_match_t){
+        .ref_index = *inout_ref_count + match.ref_index,
+        .offset = match.offset,
+    };
+  }
   if (!iree_status_is_ok(status)) {
     for (size_t i = 0; i < table_ref_count; ++i) {
       iree_hal_streaming_memory_release_table_ref(&workspace->table_refs[i]);
@@ -1241,7 +1269,6 @@ static iree_status_t iree_hal_streaming_memory_lookup_ranges_in_context(
     return status;
   }
 
-  const iree_host_size_t ref_base = *inout_ref_count;
   const bool peer_access_enabled = table_ref_count == 0 ||
                                    owner_context == execution_context ||
                                    iree_hal_streaming_context_has_enabled_peer(
@@ -1267,23 +1294,7 @@ static iree_status_t iree_hal_streaming_memory_lookup_ranges_in_context(
       iree_hal_streaming_memory_release_table_ref(&workspace->table_refs[i]);
     }
   }
-  if (!iree_status_is_ok(status)) {
-    return status;
-  }
-
-  for (iree_host_size_t i = 0; i < unresolved_count; ++i) {
-    const hrx_buffer_table_range_match_t table_match =
-        workspace->table_matches[i];
-    if (table_match.ref_index == SIZE_MAX) {
-      continue;
-    }
-    out_matches[workspace->request_indices[i]] =
-        (iree_hal_streaming_memory_range_match_t){
-            .ref_index = ref_base + table_match.ref_index,
-            .offset = (iree_device_size_t)table_match.offset,
-        };
-  }
-  return iree_ok_status();
+  return status;
 }
 
 iree_status_t iree_hal_streaming_memory_lookup_ranges_retain_for_context(
@@ -1422,6 +1433,13 @@ iree_status_t iree_hal_streaming_memory_lookup_ranges_retain_for_context(
   return status;
 }
 
+// Small compatibility allocations still reserve a full word. Register that
+// backing range for classification and publish the requested size separately.
+static iree_device_size_t iree_hal_streaming_memory_backing_size(
+    iree_device_size_t size) {
+  return iree_max(size, (iree_device_size_t)sizeof(uint64_t));
+}
+
 iree_status_t iree_hal_streaming_memory_allocate_device(
     iree_hal_streaming_context_t* context, iree_device_size_t size,
     iree_hal_streaming_memory_flags_t flags,
@@ -1442,7 +1460,8 @@ iree_status_t iree_hal_streaming_memory_allocate_device(
       HRX_BUFFER_USAGE_DEFAULT, &pool);
   if (iree_status_is_ok(status)) {
     const iree_hal_pool_reservation_request_t request =
-        iree_hal_make_pool_reservation_request(size, /*min_alignment=*/64);
+        iree_hal_make_pool_reservation_request(
+            iree_hal_streaming_memory_backing_size(size), /*min_alignment=*/64);
     status = iree_hal_pool_allocate_buffer(pool, request,
                                            iree_infinite_timeout(), &buffer);
   }
@@ -1451,7 +1470,7 @@ iree_status_t iree_hal_streaming_memory_allocate_device(
   iree_hal_streaming_buffer_t* wrapper = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_buffer_wrap(
-        context, buffer, (int)memory_type,
+        context, buffer, size, (int)memory_type,
         IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
         /*imported_host_ptr=*/NULL,
         /*allocation_pool=*/NULL, IREE_HAL_STREAMING_BUFFER_CONTEXT_RETAINED,
@@ -1465,7 +1484,7 @@ iree_status_t iree_hal_streaming_memory_allocate_device(
   if (iree_status_is_ok(status)) {
     *out_buffer = wrapper;
     iree_hal_streaming_memory_account_device_allocation(context->device_entry,
-                                                        size);
+                                                        wrapper->size);
   } else {
     iree_hal_streaming_buffer_free(wrapper);
   }
@@ -1489,12 +1508,15 @@ iree_status_t iree_hal_streaming_memory_allocate_device_from_pool(
         "memory-pool allocations cannot satisfy uncached device memory");
   }
   hrx_buffer_t hrx_buffer = NULL;
+  const iree_device_size_t backing_size =
+      iree_hal_streaming_memory_backing_size(size);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_hal_streaming_mem_pool_allocate_buffer(pool, size, &hrx_buffer));
+      z0, iree_hal_streaming_mem_pool_allocate_buffer(pool, backing_size,
+                                                      &hrx_buffer));
 
   iree_hal_streaming_buffer_t* wrapper = NULL;
   iree_status_t status = iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
-      context, hrx_buffer, size, (int)hrx_buffer->mem_type,
+      context, hrx_buffer, backing_size, size, (int)hrx_buffer->mem_type,
       IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
       /*imported_host_ptr=*/NULL, pool,
       IREE_HAL_STREAMING_BUFFER_CONTEXT_RETAINED, &wrapper);
@@ -1503,7 +1525,7 @@ iree_status_t iree_hal_streaming_memory_allocate_device_from_pool(
   if (iree_status_is_ok(status)) {
     *out_buffer = wrapper;
     iree_hal_streaming_memory_account_device_allocation(context->device_entry,
-                                                        size);
+                                                        wrapper->size);
   }
   IREE_TRACE_ZONE_END(z0);
   return status;
@@ -1656,7 +1678,9 @@ static iree_status_t iree_hal_streaming_memory_try_reuse_pending_free(
   while (*current) {
     iree_hal_streaming_deferred_device_free_t* free_op = *current;
     iree_hal_streaming_buffer_t* buffer = free_op->buffer;
-    bool can_reuse = buffer->allocation_pool == pool && buffer->size == size;
+    bool can_reuse =
+        buffer->allocation_pool == pool &&
+        buffer->size == iree_hal_streaming_memory_backing_size(size);
     if (can_reuse && free_op->source_stream_id != stream->stream_id) {
       const iree_hal_streaming_mem_pool_reuse_t reuse =
           iree_hal_streaming_mem_pool_query_reuse(pool);
@@ -1667,6 +1691,7 @@ static iree_status_t iree_hal_streaming_memory_try_reuse_pending_free(
           (reuse.allow_opportunistic && free_op->is_ready);
     }
     if (can_reuse) {
+      buffer->logical_size = size;
       iree_hal_streaming_allocation_preparation_reopen(&buffer->preparation);
       hrx_status_t insert_status = hrx_buffer_table_insert(
           &context->buffer_table, buffer->device_ptr, buffer->host_ptr,
@@ -2320,7 +2345,8 @@ static iree_status_t iree_hal_streaming_memory_allocate_host_with_context_mode(
       flags, IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_SIGNAL_MEMORY);
   const bool fine_grained =
       mode == IREE_HAL_STREAMING_HOST_ALLOCATION_MODE_FINE_GRAINED;
-  const iree_host_size_t allocation_size = iree_max(size, (iree_host_size_t)8);
+  const iree_host_size_t allocation_size =
+      iree_hal_streaming_memory_backing_size(size);
   const iree_host_size_t host_alignment =
       iree_max((iree_host_size_t)min_alignment,
                (iree_host_size_t)(signal_memory ? sizeof(uint64_t) : 4096));
@@ -2352,7 +2378,7 @@ static iree_status_t iree_hal_streaming_memory_allocate_host_with_context_mode(
   iree_hal_streaming_buffer_t* wrapper = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_buffer_wrap(
-        context, buffer, (int)memory_type, memory_kind,
+        context, buffer, size, (int)memory_type, memory_kind,
         /*imported_host_ptr=*/NULL,
         /*allocation_pool=*/NULL, context_ownership, &wrapper);
   }
@@ -2482,24 +2508,18 @@ iree_status_t iree_hal_streaming_memory_allocate_managed(
   *out_buffer = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  const iree_host_size_t allocation_size = iree_max(size, (iree_host_size_t)8);
   iree_hal_streaming_buffer_t* buffer = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0,
       iree_hal_streaming_memory_allocate_host_with_context_mode(
-          context, allocation_size,
-          IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT,
+          context, size, IREE_HAL_STREAMING_HOST_REGISTER_FLAG_DEFAULT,
           IREE_HAL_STREAMING_HOST_ALLOCATION_MODE_FINE_GRAINED,
           /*min_alignment=*/4096, IREE_HAL_STREAMING_BUFFER_CONTEXT_RETAINED,
           IREE_HAL_STREAMING_MEMORY_KIND_MANAGED, &buffer));
-  iree_status_t status = iree_ok_status();
-  if (iree_status_is_ok(status)) {
-    buffer->host_register_flags =
-        (iree_hal_streaming_host_register_flags_t)allocation_flags;
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_managed_metadata_allocate(context, buffer);
-  }
+  buffer->host_register_flags =
+      (iree_hal_streaming_host_register_flags_t)allocation_flags;
+  iree_status_t status =
+      iree_hal_streaming_managed_metadata_allocate(context, buffer);
   if (!iree_status_is_ok(status)) {
     hrx_buffer_table_remove(&context->buffer_table, buffer->device_ptr);
     iree_hal_streaming_buffer_free(buffer);
@@ -2607,7 +2627,7 @@ static iree_status_t iree_hal_streaming_memory_register_host_with_context_mode(
   iree_hal_streaming_buffer_t* wrapper = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_buffer_wrap(
-        context, buffer,
+        context, buffer, size,
         (int)(IREE_HAL_MEMORY_TYPE_HOST_LOCAL |
               IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE),
         memory_kind, ptr, /*allocation_pool=*/NULL, context_ownership,
@@ -3020,7 +3040,8 @@ static iree_status_t iree_hal_streaming_prepare_host_transfer(
         pointer, 1, out_owner_context, out_ref);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_buffer_ref_validate_range(out_ref, size);
+    status = iree_hal_streaming_buffer_validate_range(out_ref->buffer,
+                                                      out_ref->offset, size);
   }
   if (iree_status_is_ok(status) && !stream) {
     status = iree_hal_streaming_context_synchronize(context);
@@ -3126,7 +3147,8 @@ iree_status_t iree_hal_streaming_memcpy_host_to_device(
     iree_hal_streaming_buffer_ref_t src_ref = {0};
     if (stream && iree_hal_streaming_memory_try_lookup(
                       context, (iree_hal_streaming_deviceptr_t)src, &src_ref)) {
-      status = iree_hal_streaming_buffer_ref_validate_range(&src_ref, size);
+      status = iree_hal_streaming_buffer_validate_range(src_ref.buffer,
+                                                        src_ref.offset, size);
     }
     if (iree_status_is_ok(status)) {
       const iree_hal_transfer_region_t region = {
@@ -3237,7 +3259,8 @@ iree_status_t iree_hal_streaming_memcpy_device_to_host(
     iree_hal_streaming_buffer_ref_t dst_ref = {0};
     if (stream && iree_hal_streaming_memory_try_lookup(
                       context, (iree_hal_streaming_deviceptr_t)dst, &dst_ref)) {
-      status = iree_hal_streaming_buffer_ref_validate_range(&dst_ref, size);
+      status = iree_hal_streaming_buffer_validate_range(dst_ref.buffer,
+                                                        dst_ref.offset, size);
     }
     if (iree_status_is_ok(status)) {
       const iree_hal_transfer_region_t region = {

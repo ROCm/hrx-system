@@ -45,6 +45,10 @@ struct HipGraphApi {
   decltype(&hipLaunchHostFunc) launch_host = nullptr;
   // Allocates a device buffer for graph transfers.
   decltype(&hipMalloc) allocate = nullptr;
+  // Allocates managed storage with device and host visibility.
+  decltype(&hipMallocManaged) allocate_managed = nullptr;
+  // Queries the application-visible extent of a registered address.
+  decltype(&hipMemGetAddressRange) address_range = nullptr;
   // Releases the allocation after graph completion.
   decltype(&hipFree) free = nullptr;
   // Records a graph allocation while a stream is being captured.
@@ -179,6 +183,8 @@ class HipGraphMemoryApiTest : public ::testing::Test {
 
   enum class Replacement { kRoot, kNested, kChildSetter };
   void CheckPendingUserObject(Replacement replacement);
+
+  void CheckThreeByteAllocation(void* address);
 
   static void Increment(void* user_data);
 

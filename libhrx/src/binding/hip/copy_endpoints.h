@@ -31,9 +31,8 @@ iree_hip_copy_endpoint_t iree_hip_copy_endpoint_resolve(
     iree_hal_streaming_context_t* context, const void* pointer,
     bool search_foreign);
 
-// Tests the complete requested span without another pointer lookup. Device
-// operands are bounded by their logical HIP extent; host registrations use
-// their registered range. An unknown pointer is valid only as a host operand.
+// Checks the requested span against the application-visible allocation size.
+// An unknown pointer is valid only as a host operand.
 bool iree_hip_copy_endpoint_contains(const iree_hip_copy_endpoint_t* endpoint,
                                      iree_host_size_t span,
                                      bool device_operand);
@@ -54,9 +53,8 @@ typedef struct iree_hip_copy_endpoints_t {
 } iree_hip_copy_endpoints_t;
 
 // Resolves each endpoint once, preferring |context|, and validates the supplied
-// spans. Device operands respect the allocation's logical HIP extent. A local
-// registered host operand must contain its entire span; an unknown host operand
-// remains pageable. Explicit host-to-host copies need no registry lookup.
+// spans. Explicit host operands only consult local registrations. Unknown
+// host storage remains pageable and its extent is the caller's responsibility.
 // On success, deinitialize with the same |context| after consuming the result.
 // On failure, no references remain owned by |out_endpoints|.
 hipError_t iree_hip_copy_endpoints_initialize(

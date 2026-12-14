@@ -44,11 +44,8 @@ bool iree_hip_copy_endpoint_contains(const iree_hip_copy_endpoint_t* endpoint,
   if (!endpoint->reference.buffer) {
     return !device_operand;
   }
-  const iree_device_size_t limit =
-      device_operand ? endpoint->reference.buffer->logical_size
-                     : endpoint->reference.buffer->size;
-  return endpoint->reference.offset <= limit &&
-         span <= limit - endpoint->reference.offset;
+  return iree_hal_streaming_buffer_contains(endpoint->reference.buffer,
+                                            endpoint->reference.offset, span);
 }
 
 hipError_t iree_hip_copy_endpoints_initialize(
@@ -59,19 +56,19 @@ hipError_t iree_hip_copy_endpoints_initialize(
   if (kind == hipMemcpyDeviceToDeviceNoCU) {
     kind = hipMemcpyDeviceToDevice;
   }
-  if (kind == hipMemcpyHostToHost) {
-    return hipSuccess;
-  }
-  if (kind != hipMemcpyHostToDevice && kind != hipMemcpyDeviceToHost &&
-      kind != hipMemcpyDeviceToDevice && kind != hipMemcpyDefault) {
+  if (kind != hipMemcpyHostToHost && kind != hipMemcpyHostToDevice &&
+      kind != hipMemcpyDeviceToHost && kind != hipMemcpyDeviceToDevice &&
+      kind != hipMemcpyDefault) {
     return hipErrorInvalidMemcpyDirection;
   }
 
   iree_hip_copy_endpoints_t endpoints = {
-      .source = iree_hip_copy_endpoint_resolve(context, source,
-                                               kind != hipMemcpyHostToDevice),
-      .target = iree_hip_copy_endpoint_resolve(context, target,
-                                               kind != hipMemcpyDeviceToHost),
+      .source = iree_hip_copy_endpoint_resolve(
+          context, source,
+          kind != hipMemcpyHostToHost && kind != hipMemcpyHostToDevice),
+      .target = iree_hip_copy_endpoint_resolve(
+          context, target,
+          kind != hipMemcpyHostToHost && kind != hipMemcpyDeviceToHost),
   };
   if (kind == hipMemcpyDefault) {
     const bool device_source =
@@ -85,27 +82,27 @@ hipError_t iree_hip_copy_endpoints_initialize(
   }
   endpoints.kind = kind;
 
-  // Host registrations belong to their context. A foreign host allocation is
-  // still an ordinary host pointer to this graph, not a local device mapping.
-  if ((kind == hipMemcpyHostToDevice || kind == hipMemcpyHostToHost) &&
-      endpoints.source.context != context) {
+  const bool device_source =
+      kind == hipMemcpyDeviceToDevice || kind == hipMemcpyDeviceToHost;
+  const bool device_target =
+      kind == hipMemcpyDeviceToDevice || kind == hipMemcpyHostToDevice;
+  if (!iree_hip_copy_endpoint_contains(&endpoints.source, source_span,
+                                       device_source) ||
+      !iree_hip_copy_endpoint_contains(&endpoints.target, target_span,
+                                       device_target)) {
+    iree_hip_copy_endpoints_deinitialize(context, &endpoints);
+    return hipErrorInvalidValue;
+  }
+
+  // Default may have discovered a foreign host registration. Check its
+  // bounds above, then use the host address without importing its mapping.
+  if (!device_source && endpoints.source.context != context) {
     iree_hip_copy_endpoint_deinitialize(context, &endpoints.source);
     endpoints.source = (iree_hip_copy_endpoint_t){0};
   }
-  if ((kind == hipMemcpyDeviceToHost || kind == hipMemcpyHostToHost) &&
-      endpoints.target.context != context) {
+  if (!device_target && endpoints.target.context != context) {
     iree_hip_copy_endpoint_deinitialize(context, &endpoints.target);
     endpoints.target = (iree_hip_copy_endpoint_t){0};
-  }
-  const bool valid =
-      kind == hipMemcpyHostToHost ||
-      (iree_hip_copy_endpoint_contains(&endpoints.source, source_span,
-                                       kind != hipMemcpyHostToDevice) &&
-       iree_hip_copy_endpoint_contains(&endpoints.target, target_span,
-                                       kind != hipMemcpyDeviceToHost));
-  if (!valid) {
-    iree_hip_copy_endpoints_deinitialize(context, &endpoints);
-    return hipErrorInvalidValue;
   }
   *out_endpoints = endpoints;
   return hipSuccess;

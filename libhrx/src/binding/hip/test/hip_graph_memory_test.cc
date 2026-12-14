@@ -34,6 +34,8 @@ void HipGraphMemoryApiTest::SetUpTestSuite() {
   RESOLVE(stream_query, "hipStreamQuery");
   RESOLVE(launch_host, "hipLaunchHostFunc");
   RESOLVE(allocate, "hipMalloc");
+  RESOLVE(allocate_managed, "hipMallocManaged");
+  RESOLVE(address_range, "hipMemGetAddressRange");
   RESOLVE(free, "hipFree");
   RESOLVE(allocate_async, "hipMallocAsync");
   RESOLVE(free_async, "hipFreeAsync");

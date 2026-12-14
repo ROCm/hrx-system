@@ -88,10 +88,10 @@ typedef struct iree_hal_streaming_buffer_t {
   // Persistent mapping used to expose HOST_VISIBLE non-HOST_LOCAL buffers.
   iree_hal_buffer_mapping_t host_mapping;
 
-  // Total size in bytes of the buffer.
+  // Registered address range, including any minimum allocation padding.
   iree_device_size_t size;
 
-  // Size reported by API metadata queries.
+  // Requested byte range exposed by queries and available to operations.
   iree_device_size_t logical_size;
 
   // HAL buffer (alias for hrx_buf->hal_buffer when hrx_buf is set).
@@ -182,9 +182,20 @@ typedef struct iree_hal_streaming_buffer_t {
 // Device pointers may reference any offset within a buffer.
 // The original device pointer is `buffer->device_ptr + offset`.
 typedef struct iree_hal_streaming_buffer_ref_t {
+  // Borrowed wrapper identified by a device or mapped host address.
   iree_hal_streaming_buffer_t* buffer;
+  // Byte displacement from the base of that address range.
   iree_device_size_t offset;
 } iree_hal_streaming_buffer_ref_t;
+
+// Address classification includes backing padding. A resolved operand can
+// only access the application-visible bytes of its allocation.
+static inline bool iree_hal_streaming_buffer_contains(
+    const iree_hal_streaming_buffer_t* buffer, iree_device_size_t offset,
+    iree_device_size_t length) {
+  return offset <= buffer->logical_size &&
+         length <= buffer->logical_size - offset;
+}
 
 // Resolves the pointer convention used by HIP/CUDA arguments on |device|.
 // Scoped buffers select that device's default program family. In-tree imports
