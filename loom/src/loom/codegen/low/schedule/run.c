@@ -1295,7 +1295,12 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         "low schedule dependency count exceeds uint32_t adjacency capacity");
   }
-  if (loom_low_schedule_strategy_uses_pressure(state->options->strategy)) {
+  // Target residency and requests to retain register-fit facts survive
+  // allocation recovery. Only a pressure strategy owns the simulation and
+  // the node priorities derived from it.
+  const bool uses_pressure =
+      loom_low_schedule_strategy_uses_pressure(state->options->strategy);
+  if (uses_pressure) {
     for (loom_value_ordinal_t ordinal = 0;
          ordinal < state->value_domain->value_count; ++ordinal) {
       loom_low_schedule_value_record_t* value = &state->values[ordinal];
@@ -1310,7 +1315,7 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
         iree_arena_allocate_array(state->scratch_arena, node_count,
                                   sizeof(*indegrees), (void**)&indegrees));
   }
-  if (loom_low_schedule_strategy_uses_pressure(state->options->strategy)) {
+  if (uses_pressure) {
     if (node_count != 0) {
       IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
           state->scratch_arena, node_count,
@@ -1378,9 +1383,9 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
                    sizeof(*state->node_register_packing.completion_sinks));
       }
     }
+    IREE_RETURN_IF_ERROR(loom_low_schedule_pressure_initialize(
+        state, node_count, &pressure_state));
   }
-  IREE_RETURN_IF_ERROR(loom_low_schedule_pressure_initialize(state, node_count,
-                                                             &pressure_state));
   iree_arena_allocator_t dependency_scratch_arena;
   iree_arena_initialize(state->arena->block_pool, &dependency_scratch_arena);
   loom_low_schedule_dependency_detail_index_t dependency_details;
@@ -1394,7 +1399,7 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
           &state->dependencies, (uint32_t)node_count, &dependency_scratch_arena,
           dependency_arena, indegrees, &state->dependency_index,
           &dependency_details);
-  if (iree_status_is_ok(dependency_index_status)) {
+  if (iree_status_is_ok(dependency_index_status) && uses_pressure) {
     loom_low_schedule_pressure_compute_node_priorities(
         state, node_count, &dependency_details, &pressure_state);
   }
@@ -1406,7 +1411,7 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
         &state->dependency_index, state->nodes, state->scratch_arena,
         &state->dependency_incoming_index));
   }
-  if (loom_low_schedule_strategy_uses_pressure(state->options->strategy)) {
+  if (uses_pressure) {
     IREE_RETURN_IF_ERROR(loom_low_schedule_completion_demand_initialize(
         &state->dependency_index, &state->dependency_incoming_index,
         state->pressure_limits.constrained_completion_domain_count,
@@ -1415,12 +1420,11 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
         state, (uint32_t)node_count, &pressure_state));
   }
   const uint8_t ready_view_count =
-      loom_low_schedule_strategy_uses_pressure(state->options->strategy)
-          ? (state->options->strategy ==
-                     LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL
-                 ? LOOM_LOW_SCHEDULE_READY_VIEW_COUNT
-                 : LOOM_LOW_SCHEDULE_READY_VIEW_GRAPH)
-          : 1;
+      uses_pressure ? (state->options->strategy ==
+                               LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL
+                           ? LOOM_LOW_SCHEDULE_READY_VIEW_COUNT
+                           : LOOM_LOW_SCHEDULE_READY_VIEW_GRAPH)
+                    : 1;
   IREE_RETURN_IF_ERROR(loom_low_schedule_ready_policy_initialize(
       state, (uint32_t)node_count, ready_view_count, &ready_policy));
   IREE_RETURN_IF_ERROR(
@@ -1440,7 +1444,7 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
           state, &pressure_state, retained->schedule));
       continue;
     }
-    if (loom_low_schedule_strategy_uses_pressure(state->options->strategy)) {
+    if (uses_pressure) {
       if (block_record->has_issue_alternatives) {
         IREE_RETURN_IF_ERROR(loom_low_schedule_resource_demand_begin(
             state->target.schedule_model, state->scratch_arena,
@@ -1499,7 +1503,7 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
               issue_cycle, &bottleneck_resource_id);
       loom_low_schedule_block_append(state, chosen_node, issue_cycle);
       ++scheduled_in_range;
-      if (loom_low_schedule_strategy_uses_pressure(state->options->strategy)) {
+      if (uses_pressure) {
         loom_low_schedule_candidate_policy_record_decision(
             state, block_index, state->nodes[chosen_node].scheduled_ordinal,
             &selection);
@@ -1543,8 +1547,7 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
         const uint32_t consumer_node = group->consumer_node;
         IREE_ASSERT_GT(indegrees[consumer_node], 0);
         --indegrees[consumer_node];
-        if (loom_low_schedule_strategy_uses_pressure(
-                state->options->strategy)) {
+        if (uses_pressure) {
           const uint32_t remaining_group =
               loom_low_schedule_dependency_frontier_consume_group(
                   &pressure_state.unlocks.frontier, group_index, group);

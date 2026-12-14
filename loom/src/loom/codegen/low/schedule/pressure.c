@@ -86,9 +86,6 @@ iree_status_t loom_low_schedule_pressure_initialize(
     loom_low_schedule_build_state_t* state, iree_host_size_t node_count,
     loom_low_schedule_pressure_state_t* out_pressure_state) {
   *out_pressure_state = (loom_low_schedule_pressure_state_t){0};
-  if (!loom_low_schedule_strategy_uses_pressure(state->options->strategy)) {
-    return iree_ok_status();
-  }
   if (state->pressure_resources != NULL && state->body->block_count != 0 &&
       iree_any_bit_set(state->options->flags,
                        LOOM_LOW_SCHEDULE_FLAG_RETAIN_BLOCK_PRESSURE)) {
