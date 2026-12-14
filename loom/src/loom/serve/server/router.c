@@ -418,10 +418,6 @@ static iree_status_t loom_serve_router_read_model(
     iree_string_builder_t* scratch, iree_string_view_t* out_model) {
   *out_model = iree_string_view_empty();
   if (request->multipart) {
-    if (control) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "model control requires a JSON body");
-    }
     const loom_serve_http_part_list_t parts =
         loom_serve_http_multipart_parts(request->multipart);
     const loom_serve_http_part_t* model_part = NULL;
@@ -1432,12 +1428,13 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
         IREE_SV("unknown service endpoint"), output);
   }
+  const bool remove_voice =
+      iree_string_view_equal(path, IREE_SV("/v1/audio/voices/remove"));
   const bool control =
       iree_string_view_starts_with(path, IREE_SV("/v1/models/")) ||
       iree_string_view_starts_with(path, IREE_SV("/v1/pools/")) ||
       iree_string_view_starts_with(path, IREE_SV("/v1/devices/")) ||
-      iree_string_view_equal(path, IREE_SV("/v1/audio/voices")) ||
-      iree_string_view_equal(path, IREE_SV("/v1/audio/voices/remove"));
+      iree_string_view_equal(path, IREE_SV("/v1/audio/voices")) || remove_voice;
   if (!(access & (control ? LOOM_SERVE_HTTP_ACCESS_MANAGE
                           : LOOM_SERVE_HTTP_ACCESS_INFER))) {
     return loom_serve_router_forbidden(router, claim);
@@ -1445,13 +1442,23 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
   if (post && iree_string_view_equal(path, IREE_SV("/v1/models/register"))) {
     return loom_serve_router_register(router, claim, request);
   }
-  if (post && iree_string_view_equal(path, IREE_SV("/v1/pools/trim"))) {
-    return loom_serve_router_trim(router, claim, request,
-                                  LOOM_SERVE_ROUTER_TRIM_POOL);
+  const bool trim_pool =
+      iree_string_view_equal(path, IREE_SV("/v1/pools/trim"));
+  const bool trim_programs =
+      iree_string_view_equal(path, IREE_SV("/v1/devices/trim"));
+  // Reject forms before borrowing contiguous JSON or holding a model claim.
+  if (request->multipart &&
+      (model_control || trim_pool || trim_programs || remove_voice ||
+       loom_serve_router_is_tokenization(path) ||
+       loom_serve_service_path_requires_json(path))) {
+    return loom_serve_http_response_reject(
+        claim, LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
+        IREE_SV("this operation requires a JSON body"), output);
   }
-  if (post && iree_string_view_equal(path, IREE_SV("/v1/devices/trim"))) {
+  if (trim_pool || trim_programs) {
     return loom_serve_router_trim(router, claim, request,
-                                  LOOM_SERVE_ROUTER_TRIM_PROGRAMS);
+                                  trim_pool ? LOOM_SERVE_ROUTER_TRIM_POOL
+                                            : LOOM_SERVE_ROUTER_TRIM_PROGRAMS);
   }
   iree_string_view_t name;
   bool has_name;
@@ -1578,10 +1585,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
             claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
             IREE_SV("model has no HTTP inference endpoint"), output);
       }
-      const bool voice_removal =
-          state->service.kind == LOOM_SERVICE_KIND_SPEECH &&
-          iree_string_view_equal(path, IREE_SV("/v1/audio/voices/remove"));
-      if (voice_removal ||
+      if ((remove_voice && state->service.kind == LOOM_SERVICE_KIND_SPEECH) ||
           (checkpoint && !post &&
            (state->service.kind == LOOM_SERVICE_KIND_TEXT ||
             state->service.kind == LOOM_SERVICE_KIND_SEQUENCE))) {

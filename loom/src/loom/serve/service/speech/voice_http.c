@@ -138,19 +138,21 @@ static iree_status_t loom_serve_speech_voice_string(
 iree_status_t loom_serve_speech_voice_http_remove_parse(
     const loom_serve_http_request_t* request, iree_string_view_t model,
     iree_string_builder_t* out_id) {
-  const iree_string_view_t body = loom_serve_http_request_body_text(request);
   iree_string_view_t content_type;
   if (!loom_serve_http_request_lookup_header(request, IREE_SV("content-type"),
                                              &content_type) ||
       !(iree_string_view_equal_case(content_type,
                                     IREE_SV("application/json")) ||
         iree_string_view_equal_case(
-            content_type, IREE_SV("application/json; charset=utf-8"))) ||
-      !iree_unicode_utf8_validate(body)) {
+            content_type, IREE_SV("application/json; charset=utf-8")))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "voice removal requires UTF-8 application/json");
   }
-  iree_string_view_t cursor = body;
+  iree_string_view_t cursor = loom_serve_http_request_body_text(request);
+  if (!iree_unicode_utf8_validate(cursor)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "voice removal JSON contains invalid UTF-8");
+  }
   iree_string_view_t object;
   IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
   IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));

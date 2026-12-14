@@ -27,6 +27,10 @@ request ownership. Consumers use those parsed fields without interpreting MIME
 boundaries again. Part order does not control routing. Unsupported transfer
 encodings, ambiguous framing and malformed/truncated multipart bodies reject.
 
+Model registration, variant staging, voice upload, and transcription accept
+`multipart/form-data`. JSON-only endpoints return HTTP 415 for a well-formed
+multipart body before selecting a model or waiting for admission.
+
 A client can send `Expect: 100-continue` and wait before uploading a body.
 The server replies `100 Continue` when it accepts the headers and is waiting for
 the first body bytes. It routes the request after the complete body arrives.
@@ -56,6 +60,10 @@ the first body bytes. It routes the request after the complete body arrives.
 | `GET /metrics` | Prometheus text counters and ownership gauges. |
 | `GET /logz`, `GET /logz/stream` | Bounded JSONL polling or SSE with independent cursors. |
 | `GET /v1/requests`, `GET /v1/sessions` | Bounded live owner inspection; sessions require a retained-text service. |
+
+If a pool or device trim succeeds but the server cannot format its accounting,
+the HTTP 500 error says the trim was accepted. `GET /v1/status` returns current
+resource accounting.
 
 When a request selects a model by ID and the registry has no match, the server
 returns HTTP 404 with `error.code` set to `model_not_found`. A client can

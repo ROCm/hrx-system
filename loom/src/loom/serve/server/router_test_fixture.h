@@ -565,8 +565,8 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
                 address->length),
         0);
     const std::string request =
-        method + " " + target +
-        " HTTP/1.1\r\nHost: local\r\nContent-Type: " + content_type + "\r\n" +
+        method + " " + target + " HTTP/1.1\r\nHost: local\r\n" +
+        (content_type.empty() ? "" : "Content-Type: " + content_type + "\r\n") +
         headers + "Content-Length: " + std::to_string(body.size()) +
         "\r\n\r\n" + body;
     size_t offset = 0;

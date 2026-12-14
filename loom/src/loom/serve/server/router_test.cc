@@ -254,12 +254,6 @@ TEST_P(HttpRouterTest, MultipartRejectsMissingDuplicateOrFileModelSelectors) {
                   .find("HTTP/1.1 400"),
               0u);
   }
-  EXPECT_EQ(Read(Send("POST", "/v1/models/drain",
-                      "--x\r\nContent-Disposition: form-data; "
-                      "name=model\r\n\r\na\r\n--x--",
-                      "", "multipart/form-data; boundary=x"))
-                .find("HTTP/1.1 400"),
-            0u);
 }
 
 TEST_P(HttpRouterTest,
@@ -1315,6 +1309,18 @@ TEST_P(HttpRouterTrimTest, DeviceAccountingFailurePreservesAdmission) {
   CheckAccountingFailure("/v1/devices/trim", R"({"device":"cpu"})");
 }
 
+TEST_P(HttpRouterTrimTest, FailedRejectionClosesOnlyTheOffendingClaim) {
+  ASSERT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+  fail_growth_.store(true);
+  EXPECT_TRUE(Read(Send("POST", "/v1/pools/trim", "--x--", "",
+                        "multipart/form-data; boundary=x"))
+                  .empty());
+  EXPECT_EQ(Read(Send("POST", "/v1/pools/trim",
+                      R"({"pool":"pool","target_bytes":0})"))
+                .find("HTTP/1.1 200"),
+            0u);
+}
+
 TEST_P(HttpRouterTest, DisconnectedHeldClaimReturnsItsAdmissionCredit) {
   EXPECT_NE(Control("drain", "a").find(R"("admission":"drained")"),
             std::string::npos);
@@ -1602,6 +1608,40 @@ class HttpRouterNoHoldingTest : public HttpRouterTest {
     HttpRouterTest::SetUp();
   }
 };
+
+TEST_P(HttpRouterNoHoldingTest, JsonRoutesRejectFormsBeforeModelAdmission) {
+  ASSERT_EQ(Control("drain", "a").find("HTTP/1.1 200"), 0u);
+  const std::string selector =
+      "--x\r\nContent-Disposition: form-data; name=model\r\n\r\na\r\n";
+  const std::string file =
+      "--x\r\nContent-Disposition: form-data; name=file; filename=a\r\n\r\n" +
+      std::string(64 * 1024, '\0') + "\r\n";
+  for (const auto& body : {selector + "--x--", file + selector + "--x--"}) {
+    SCOPED_TRACE(body.size());
+    for (const char* path :
+         {"/tokenize", "/detokenize", "/v1/models/undrain", "/v1/pools/trim",
+          "/v1/devices/trim", "/v1/models/variants/select",
+          "/v1/models/variants/remove", "/v1/audio/voices/remove",
+          "/v1/chat/completions", "/v1/completions",
+          "/v1/chat/completions/input_tokens", "/v1/sequences",
+          "/v1/images/generations", "/v1/embeddings", "/v1/systemone",
+          "/v1/audio/speech"}) {
+      SCOPED_TRACE(path);
+      const auto response =
+          Read(Send("POST", path, body, "", "multipart/form-data; boundary=x"));
+      EXPECT_EQ(response.find("HTTP/1.1 415"), 0u) << response;
+      EXPECT_NE(response.find("JSON body"), std::string::npos);
+    }
+  }
+  const auto json = R"({"model":"a","content":"ab"})";
+  EXPECT_EQ(Read(Send("POST", "/tokenize", json)).find("HTTP/1.1 429"), 0u);
+  ASSERT_EQ(Control("undrain", "a").find("HTTP/1.1 200"), 0u);
+  for (const char* type : {"", "application/json; charset=utf-8"}) {
+    EXPECT_NE(Read(Send("POST", "/tokenize", json, "", type))
+                  .find(R"({"tokens":[0,1]})"),
+              std::string::npos);
+  }
+}
 
 TEST_P(HttpRouterNoHoldingTest, ClosedAdmissionRejectsWithoutRetainingClaims) {
   EXPECT_EQ(Control("drain", "a").find("HTTP/1.1 200"), 0u);

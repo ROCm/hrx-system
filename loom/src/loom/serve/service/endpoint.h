@@ -18,6 +18,10 @@ extern "C" {
 // routes.
 const char* loom_serve_service_endpoint(loom_service_kind_t kind);
 
+// Whether |path| is a canonical inference or input counting endpoint that
+// requires a JSON body. Custom endpoints validate their own body formats.
+bool loom_serve_service_path_requires_json(iree_string_view_t path);
+
 // Whether a POST to |path| performs inference or parameter-backed model
 // preparation for |kind|. This static protocol fact is available before a
 // service instance exists and excludes CPU-only utilities and management
