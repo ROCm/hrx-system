@@ -87,15 +87,12 @@ loom_serve_image_model_t* loom_serve_image_load_take_model(
 // A platform release failure preserves the operation and remaining ownership.
 iree_status_t loom_serve_image_load_free(loom_serve_image_load_t* load);
 
-// Source ABI:
+// Source ABI v1 (default / card version 1):
 // prepare.loom: prepare(i64 height, i64 width, i64 text_capacity,
 //                      buffer checkpoint, buffer adapter, buffer options)
 //   -> (i64 batch_units, i64 request_capacity, buffer tokenizer_asset,
 //       buffer name, buffer state)
-// The source declares commands/configuration/parameter domains through prepare
-// imports. tokenizer_asset is relative to checkpoint. Returned state is opaque
-// and retained independently of the cold program; its VM environment stays
-// live. control.loom:
+// control.loom:
 //   prepare_request(buffer state, i64 height, i64 width, buffer prompt,
 //                   i64 seed, buffer loras) -> (buffer bytes, i64 units, i64
 //                   tag)
@@ -104,6 +101,49 @@ iree_status_t loom_serve_image_load_free(loom_serve_image_load_t* load);
 //   bind_parameters(buffer state, buffer payload, buffer bank_offsets)
 //   generate(i32 first_part, i32 part_count, i32 cursor, i64 output_bytes,
 //            hal.buffer payload, hal.buffer rgba, hal.buffer workspace) -> i32
+//
+// Source ABI v2 (card version 2, dual-mode image generation & editing):
+//   image_prepare_v2(i64 height, i64 width, i64 text_capacity,
+//                    buffer checkpoint, buffer adapter, buffer options)
+//     -> (i64 batch_units, i64 request_capacity, buffer tokenizer_asset,
+//         buffer name, buffer state, buffer media_capabilities)
+//     where media_capabilities must be non-null: either empty (0 bytes, T2I
+//     only) or 48 LE bytes:
+//     {u32 version=1, u32 flags, u32 max_images, u32 max_width,
+//      u32 max_height, u32 reserved=0, u64 max_pixels,
+//      u64 max_compressed_bytes, u64 max_media_bytes}.
+//     flags must be 0 whenever max_images == 0.
+//   image_prepare_request_v2(buffer state, i64 height, i64 width, buffer
+//   prompt,
+//                            i64 seed, buffer loras, buffer options_json,
+//                            buffer media_descriptor)
+//     -> (i64 out_height, i64 out_width, buffer bytes, i64 units, i64 tag)
+//     where width=0,height=0 indicates size="auto" when supported by flags;
+//     options_json encodes {"endpoint":"generations"|"edits", plus optional
+//     "strength", "steps", "guidance_scale", "negative_prompt", "edit_mode"};
+//     media_descriptor is empty (T2I) or the request packet prefix: 32-byte
+//     header + planes directory + 16-byte role metadata
+//     {u32 version=1, u32 image_count, u32 has_mask, u32 reserved=0} padded to
+//     16 bytes (plane directory holds EXIF orientation/display_width/
+//     display_height and places any optional mask at trailing plane
+//     image_count for device-side preprocessing).
+//   image_prepare_batch_v2(buffer state, buffer i64_stage_tags, buffer ranges,
+//                          buffer bytes, buffer media_ranges,
+//                          buffer media_descriptors)
+//     -> (i32 stage, i64 media_bytes, buffer payload, buffer transfer_plan)
+//     where media_ranges contains cohort-count {u64 offset, u64 length} LE
+//     records indexing media_descriptors (zero length for T2I items), and
+//     transfer_plan holds 40-byte records targeting binding 0 (payload) and
+//     binding 1 (media) from sources 0 (payload) and 1+i (media packet i).
+//   image_generate_v2(i32 first_part, i32 part_count, i32 cursor,
+//                     i64 output_bytes, hal.buffer payload, hal.buffer media,
+//                     hal.buffer rgba, hal.buffer workspace) -> i32
+//     with command runner.execute_4(part, input, media, output, workspace).
+//
+// The source declares commands/configuration/parameter domains through prepare
+// imports. tokenizer_asset is relative to checkpoint. Returned state is opaque
+// and retained independently of the cold program; its VM environment stays
+// live.
 // The cursor starts at zero. Each invocation submits its next part and returns
 // a cursor for continuation, or a negative value after final feedback. The
 // owner invokes it again only after both accepted frontiers retire. State is
@@ -128,27 +168,29 @@ iree_status_t loom_serve_image_load_free(loom_serve_image_load_t* load);
 // bank_offsets is an owned read-only buffer of little-endian u64 arena offsets
 // in parameter_bank declaration order. The source patches its opaque payload,
 // retaining item order and strengths. The invocation retains selected banks
-// through actual execution retirement. Each command has three dynamic bindings:
-// opaque request bytes, output packed RGBA8, and workspace. External
-// input/output roots promise only byte alignment; stronger private storage and
-// parameter alignments come from their compiler-reflected contracts. Input
-// capacity comes from source; compiler reflection supplies the workspace extent
-// and alignment. One queue allocation transaction acquires independent output
-// and private workspace roots. execute_3 receives both. Final work or
-// cancellation queue-releases workspace; feedback retains only output through
-// its actual retirement. Private storage belongs to the shared workspace pool,
-// not this model's residency. This model owns independent work and feedback
-// timelines over the device queues. The cold constructor drives the
-// asynchronous load and joins on its outer application caller, never a shared
-// worker. Live registration uses load_advance. Creation indexes parameters and
-// records commands without reading weight payloads. The device and pool outlive
-// the model; the caller serializes all model calls. The pool backs parameter
-// roots independently of cached commands. First generation or explicit
-// activation streams/prepares weights. Active weights remain shared across
-// request specializations; an exact code-cache hit does no JIT or parameter
-// preparation. Failure releases partial ownership and leaves *out_model NULL.
-// Compilation evidence is available through load_report; this wrapper performs
-// no process-global output.
+// through actual execution retirement. Each v1 command has three dynamic
+// bindings: opaque request bytes, output packed RGBA8, and workspace; v2 has
+// four: opaque request bytes, device media buffer, output packed RGBA8, and
+// workspace. External input/output/media roots promise only byte alignment
+// (16B on v2 media); stronger private storage and parameter alignments come
+// from their compiler-reflected contracts. Input capacity comes from source;
+// compiler reflection supplies the workspace extent and alignment. One queue
+// allocation transaction acquires independent input, output, optional media,
+// and private workspace roots. execute_3 / execute_4 receives them. Final work
+// or cancellation queue-releases input, media, and workspace; feedback retains
+// only output through its actual retirement. Private storage belongs to the
+// shared workspace pool, not this model's residency. This model owns
+// independent work and feedback timelines over the device queues. The cold
+// constructor drives the asynchronous load and joins on its outer application
+// caller, never a shared worker. Live registration uses load_advance. Creation
+// indexes parameters and records commands without reading weight payloads. The
+// device and pool outlive the model; the caller serializes all model calls. The
+// pool backs parameter roots independently of cached commands. First generation
+// or explicit activation streams/prepares weights. Active weights remain shared
+// across request specializations; an exact code-cache hit does no JIT or
+// parameter preparation. Failure releases partial ownership and leaves
+// *out_model NULL. Compilation evidence is available through load_report; this
+// wrapper performs no process-global output.
 iree_status_t loom_serve_image_model_allocate(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_serve_image_model_options_t* options,
@@ -221,33 +263,42 @@ loom_serve_image_generator_t loom_serve_image_model_generator(
 
 // CPU-only source preparation, serialized with other model calls. Suitable for
 // a CPU task: no device submission, wait or shared residency mutation occurs.
-// Success transfers opaque prepared bytes to the caller. These may borrow the
-// request storage, which remains live through batch preparation. Multiple
-// prepared requests may coexist without capturing executables or checkpoint
-// banks. Source input rejection returns OK with an owned diagnostic in
-// out_rejection and no retained ownership; terminal VM/host failure returns
-// through the function result.
-// Width/height are positive and their RGBA8 extent fits host storage and i64;
-// the public request parser establishes this representational boundary. Source
+// Success transfers opaque prepared bytes to the caller and resolved positive
+// output geometry to *out_width / *out_height. These may borrow the request
+// storage, which remains live through batch preparation. Multiple prepared
+// requests may coexist without capturing executables or checkpoint banks.
+// Source input rejection returns OK with an owned diagnostic in out_rejection
+// and no retained ownership; terminal VM/host failure returns through the
+// function result.
+// When explicit width/height are given, they are positive and their RGBA8
+// extent fits host storage and i64; for ABI v2 auto-size requests,
+// width==0,height==0 resolves to source-selected positive dimensions. Source
 // preparation validates model-specific geometry before any output allocation.
 // Returns source work/compatibility facts and owned bytes, or zeros on failure.
 iree_status_t loom_serve_image_model_prepare_request(
     loom_serve_image_model_t* model, const loom_serve_image_request_t* request,
-    loom_service_prepared_request_t* out_prepared,
-    iree_status_t* out_rejection);
+    loom_service_prepared_request_t* out_prepared, uint32_t* out_width,
+    uint32_t* out_height, iree_status_t* out_rejection);
 
 // CPU-only preparation of one compatible cohort in stable client order. The
-// caller supplies protocol-validated RGBA8 byte lengths in the same order.
+// caller supplies protocol-validated RGBA8 byte lengths in the same order, and
+// non-null request inputs (with non-null entries) whenever the model accepts
+// input images (max_images > 0); text-only models may pass NULL so ABI v2
+// skips host pixel buffers.
 // Captures one executable generation and the complete checkpoint bank union;
-// there must be no preceding invocation. Source rejection returns OK with an
-// owned diagnostic in out_rejection; terminal failure returns through the
-// function result. Neither retains a prepared cohort.
-// Prepared request bytes remain caller-owned and can be released on return.
+// there must be no preceding invocation (an active invocation fails with
+// FAILED_PRECONDITION). Per-item media decode rejections are
+// stored in out_item_rejections (when non-null) without rejecting valid peers.
+// Source rejection returns OK with an owned diagnostic in out_rejection;
+// terminal failure returns through the function result. Neither retains an
+// invocation. Prepared request bytes remain caller-owned on return.
 iree_status_t loom_serve_image_model_prepare_batch(
     loom_serve_image_model_t* model, iree_host_size_t count,
     const loom_service_prepared_request_t* requests,
+    const loom_serve_image_request_t* const* inputs,
     const iree_host_size_t* output_lengths,
-    loom_service_image_prepared_t* out_prepared, iree_status_t* out_rejection);
+    loom_service_image_prepared_t* out_prepared, uint64_t* out_media_decode_ns,
+    iree_status_t* out_item_rejections, iree_status_t* out_rejection);
 
 // Installs the serialized owner's nonblocking compilation wake. Detachment
 // follows terminal advance of all accepted preparation work.

@@ -522,12 +522,12 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
           fields[DEFINITION_KIND].value.data, (int)selection->kind.size,
           selection->kind.data);
     }
-    const bool text =
+    const bool version2 =
         iree_string_view_equal(selection->kind, IREE_SV("text")) ||
-        iree_string_view_equal(selection->kind, IREE_SV("sequence"));
-    const uint32_t last_version =
-        text || iree_string_view_equal(selection->kind, IREE_SV("speech")) ? 2
-                                                                           : 1;
+        iree_string_view_equal(selection->kind, IREE_SV("sequence")) ||
+        iree_string_view_equal(selection->kind, IREE_SV("image")) ||
+        iree_string_view_equal(selection->kind, IREE_SV("speech"));
+    const uint32_t last_version = version2 ? 2 : 1;
     if (selection->version > last_version) {
       return iree_make_status(
           IREE_STATUS_UNIMPLEMENTED,

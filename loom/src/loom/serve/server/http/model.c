@@ -250,6 +250,24 @@ iree_status_t loom_serve_http_model_write_json(
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, ",\"input_tokens\":true"));
   }
+  if (service->capabilities.image_edit.max_images > 0) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        output,
+        ",\"image_edit\":{\"endpoint\":\"/v1/images/edits\","
+        "\"max_images\":%" PRIu32
+        ",\"mask\":%s,\"auto_size\":%s,"
+        "\"max_width\":%" PRIu32 ",\"max_height\":%" PRIu32
+        ",\"max_pixels\":%" PRIu64 ",\"max_compressed_bytes\":%" PRIu64
+        ",\"max_media_bytes\":%" PRIu64 "}",
+        service->capabilities.image_edit.max_images,
+        service->capabilities.image_edit.mask ? "true" : "false",
+        service->capabilities.image_edit.auto_size ? "true" : "false",
+        service->capabilities.image_edit.max_width,
+        service->capabilities.image_edit.max_height,
+        service->capabilities.image_edit.max_pixels,
+        service->capabilities.image_edit.max_compressed_bytes,
+        service->capabilities.image_edit.max_media_bytes));
+  }
   if (admission->phase == LOOM_SERVE_REGISTRATION_READY &&
       service->reconfiguration.pool) {
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(

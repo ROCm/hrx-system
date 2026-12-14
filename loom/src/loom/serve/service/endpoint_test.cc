@@ -48,6 +48,8 @@ TEST(ServiceEndpointTest, ParameterDemandIncludesCanonicalSecondaryRoutes) {
       {LOOM_SERVICE_KIND_SPEECH, IREE_SV("/v1/audio/speech"), true},
       {LOOM_SERVICE_KIND_SPEECH, IREE_SV("/v1/audio/voices"), true},
       {LOOM_SERVICE_KIND_IMAGE, IREE_SV("/v1/images/generations"), true},
+      {LOOM_SERVICE_KIND_IMAGE, IREE_SV("/v1/images/edits"), true},
+      {LOOM_SERVICE_KIND_IMAGE, IREE_SV("/v1/images/unknown"), false},
       {LOOM_SERVICE_KIND_ACTIVITY, IREE_SV("/v1/completions"), false},
   };
   for (const auto& row : cases) {

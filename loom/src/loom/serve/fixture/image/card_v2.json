@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../../../py/loom/model/model-card.v1.schema.json",
+  "schema_version": 1,
+  "model": {"id": "loom-fixture/image-v2", "name": "Deterministic image edit fixture"},
+  "programs": {
+    "fixture": {
+      "inputs": ["prepare_v2.loom", "control_v2.loom", "service_v2.loom"],
+      "libraries": ["config.loom", "generate_v2.loom"]
+    }
+  },
+  "services": {"render": {"kind": "image", "version": 2}},
+  "variants": {
+    "fixture": {
+      "services": {
+        "render": {
+          "programs": ["fixture"],
+          "tokenizers": {
+            "prompt": {"path": "tokenizer.json", "format": "huggingface-json"}
+          }
+        }
+      }
+    }
+  },
+  "presets": {
+    "check": {
+      "service": "render", "variant": "fixture", "programs": "fixture",
+      "execution": {"width": 7, "height": 5, "text_tokens": 32, "pending_requests": 4}
+    }
+  }
+}

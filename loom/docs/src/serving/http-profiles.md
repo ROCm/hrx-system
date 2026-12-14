@@ -76,6 +76,11 @@ budget in `limits.max_output_tokens`, and the preset in
 `limits.default_output_tokens`. The input and the generated reply share the
 context window.
 `loom.input_tokens:true` advertises exact prepared-chat input counting.
+Image deployments backed by source ABI v2 with `max_images > 0` and build-time
+image codecs enabled publish `"image"` in `architecture.input_modalities`
+(alongside `"text"`) and a `loom.image_edit` object (`endpoint`, `max_images`,
+`mask`, `auto_size`, `max_width`, `max_height`, `max_pixels`,
+`max_compressed_bytes`, `max_media_bytes`).
 Capabilities do not establish learned quality or support for every optional field.
 
 In `/v1/status`, each model's `loom.counters` contains cumulative request
@@ -1092,6 +1097,7 @@ Every successful response also has a top-level `timings` object:
     "base64_bytes": 8390704,
     "queue_ms": 0.18,
     "prepare_ms": 1.4,
+    "media_decode_ms": 0,
     "specialization_ms": 42.7,
     "admission_ms": 0.03,
     "submission_ms": 0.21,
@@ -1116,7 +1122,8 @@ lifecycle and are not device or kernel timings.
 | `png_bytes` | Encoded PNG bytes before base64 and HTTP framing. |
 | `base64_bytes` | Bytes in the base64 payload in `data[0].b64_json`. |
 | `queue_ms` | Receipt through cohort selection, excluding this request's CPU preparation. |
-| `prepare_ms` | Request preparation plus shared cohort capture. |
+| `prepare_ms` | Request preparation plus shared cohort capture (including `media_decode_ms`). |
+| `media_decode_ms` | Shared cohort input-image pixel decoding reported on each participating edit response (0 on text-only generations). |
 | `specialization_ms` | Source specialization and executable resolution before parameter admission. A first shape can compile here. |
 | `admission_ms` | Wait for parameter admission after specialization. |
 | `submission_ms` | Host time spent submitting all model command parts. |
@@ -1157,8 +1164,44 @@ requests, and removes registered zero-strength occurrences before capture.
 Floating-point accumulation follows selection order, so deterministic replay
 uses the same ordered list.
 
-This endpoint is text-to-image; it does not accept reference-image uploads or
-imply image-editing support. Unknown fields reject.
+`POST /v1/images/generations` is text-to-image; it does not accept
+reference-image uploads or imply image-editing support. Image ABI v2
+deployments also accept optional `steps` (or `num_inference_steps`),
+`guidance_scale`, and `negative_prompt` on `/v1/images/generations` when
+supported by the model source. Unknown fields reject.
+
+### Image edits
+
+Deployments declaring image-edit capabilities (`"image"` in
+`architecture.input_modalities` and a populated `loom.image_edit` object with
+`endpoint`, `max_images`, `mask`, `auto_size`, `max_width`, `max_height`,
+`max_pixels`, `max_compressed_bytes`, and `max_media_bytes`, published when both
+the model card and build-time image codecs support image input) accept
+`POST /v1/images/edits` using either `multipart/form-data` or
+`application/json`:
+
+- **Multipart fields**: required `model`, required `prompt`, one or more `image`
+  or `image[]` file parts (up to `max_images`), optional `mask` file part (when
+  `mask:true`), and optional `size` (`WIDTHxHEIGHT` or `"auto"` when
+  `auto_size:true` to adopt the oriented primary input's display dimensions),
+  `seed`, `strength` in `(0, 1]`, `steps` / `num_inference_steps`,
+  `guidance_scale`, `negative_prompt`, `edit_mode` (`"auto"`, `"sdedit"`, or
+  `"reference"`), `loras` (JSON array string), `n:1`, and
+  `response_format:"b64_json"`.
+- **JSON fields**: the same controls with `images` (non-empty array where each
+  element is a `data:image/...;base64,...` data URL string or an OpenAI-style
+  `{"image_url":"data:..."}` object) or singular `image` (string or
+  `{"image_url":"data:..."}`, mutually exclusive with `images`), optional `mask`
+  (string or `{"image_url":"data:..."}`), and `loras` as a JSON array. Remote
+  `http(s)://` URLs and `file_id` references reject with HTTP 400.
+
+Admission rejects single edit requests whose decoded device media packet
+exceeds `max_media_bytes`, and cohort selection splits concurrent requests that
+fit individually across cohorts rather than exceeding `max_media_bytes`. Source
+per-item decode failures (such as corrupt compressed image payloads) reject only
+the malformed request while surviving peers re-queue and re-decode cleanly
+without invalidating their results. Image deployments without edit support, or
+builds without image codecs, reject `POST /v1/images/edits` with HTTP 400.
 
 ## Finite decisions
 

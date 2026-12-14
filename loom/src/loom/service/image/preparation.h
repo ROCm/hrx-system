@@ -23,6 +23,10 @@ typedef struct loom_service_image_prepared_t {
   int64_t tag;
   // Bytes of opaque prepared input consumed by this invocation.
   uint64_t input_bytes;
+  // Bytes of device media input uploaded for this invocation.
+  uint64_t media_bytes;
+  // Number of reference input images uploaded for this request.
+  uint64_t input_images;
 } loom_service_image_prepared_t;
 
 #ifdef __cplusplus

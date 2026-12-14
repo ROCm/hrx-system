@@ -37,27 +37,42 @@ typedef uint32_t loom_serve_image_submit_flags_t;
 typedef struct loom_serve_image_generator_t {
   // Borrowed model owner, outliving the service and every accepted task/wait.
   void* self;
+  // Negotiated image source ABI revision (1 or 2; 0 implies v1 legacy).
+  uint32_t abi_version;
+  // Source-declared image-edit capabilities (max_images == 0 if T2I only).
+  loom_serve_image_media_capabilities_t media;
   // Positive source-declared work limit for one cohort.
   uint64_t batch_limit;
   // CPU source preparation, with no shared admission-policy mutation. Source
   // rejection returns OK and transfers an owned diagnostic through
   // out_rejection with no retained payload; a non-OK function result is
-  // terminal. Success transfers opaque bytes to the request owner; this does
+  // terminal. Success transfers opaque bytes to the request owner and resolved
+  // positive output dimensions in *out_width / *out_height (positive
+  // *out_width * *out_height * 4 must fit in iree_host_size_t); this does
   // not capture executables, parameters, or an invocation.
   iree_status_t (*prepare)(void* self,
                            const loom_serve_image_request_t* request,
                            loom_service_prepared_request_t* out_prepared,
+                           uint32_t* out_width, uint32_t* out_height,
                            iree_status_t* out_rejection);
   // Captures one cohort from compatible requests in stable client order.
-  // Output lengths are the protocol-validated RGBA8 extents in that order.
-  // The source packs one upload and command. Source rejection returns OK and
-  // transfers an owned diagnostic through out_rejection; terminal failure
-  // returns through the function result. Neither retains an invocation.
+  // Optional |inputs| borrows const cohort request handles so ABI v2 can
+  // decode compressed media planes into device upload packets; the service
+  // caller releases compressed buffers after |prepare_batch| succeeds, whereas
+  // per-item rejections return in |out_item_rejections| while decoded packets
+  // are discarded and surviving requests retain compressed inputs to re-decode
+  // on retry.
+  // Output lengths are the resolved RGBA8 extents in that order. The source
+  // packs uploads and command. Source rejection returns OK and transfers an
+  // owned diagnostic through out_rejection; terminal failure returns through
+  // the function result. Neither retains an invocation.
   iree_status_t (*prepare_batch)(
       void* self, iree_host_size_t count,
       const loom_service_prepared_request_t* requests,
+      const loom_serve_image_request_t* const* inputs,
       const iree_host_size_t* output_lengths,
       loom_service_image_prepared_t* out_prepared,
+      uint64_t* out_media_decode_ns, iree_status_t* out_item_rejections,
       iree_status_t* out_rejection);
   // Installs the serialized owner's nonblocking wake before preparation. The
   // owner detaches it only after every accepted compilation has retired.

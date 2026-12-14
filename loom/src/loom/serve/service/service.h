@@ -41,6 +41,26 @@ typedef struct loom_serve_text_checkpoint_control_t
 typedef struct loom_serve_text_stream_t loom_serve_text_stream_t;
 typedef struct loom_serve_http_claim_t loom_serve_http_claim_t;
 
+// Published /v1/models discovery metadata for POST /v1/images/edits when
+// both the image source and build-time codecs support media inputs.
+typedef struct loom_serve_image_edit_capabilities_t {
+  // Maximum reference images admitted per edit request (0 disables edits).
+  uint32_t max_images;
+  // Accepts an optional mask image on POST /v1/images/edits.
+  bool mask;
+  // Resolves omitted or "auto" output geometry from the primary input image.
+  bool auto_size;
+  // Maximum encoded input width and height in pixels.
+  uint32_t max_width;
+  uint32_t max_height;
+  // Maximum encoded pixel count per input image.
+  uint64_t max_pixels;
+  // Maximum compressed byte length per uploaded input image or mask.
+  uint64_t max_compressed_bytes;
+  // Maximum decoded device media buffer bytes per active cohort.
+  uint64_t max_media_bytes;
+} loom_serve_image_edit_capabilities_t;
+
 // One service's optional HTTP projection. Context, endpoint, and admission are
 // paired explicitly; an adapter never borrows runtime.self by convention.
 typedef struct loom_serve_http_service_t {
@@ -121,6 +141,8 @@ typedef struct loom_serve_service_t {
     iree_host_size_t default_output_tokens;
     // Exact source-prepared counting at /v1/chat/completions/input_tokens.
     bool input_token_count;
+    // Source-declared edit capabilities for POST /v1/images/edits.
+    loom_serve_image_edit_capabilities_t image_edit;
     // Source-declared reasoning support and effort selection, if known.
     loom_serve_reasoning_t reasoning;
   } capabilities;

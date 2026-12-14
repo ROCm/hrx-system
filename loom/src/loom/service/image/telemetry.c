@@ -28,6 +28,7 @@ iree_status_t loom_service_image_sample_totals(
       {"service", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"json", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"png_bytes", "bytes", LOOM_RUNTIME_TELEMETRY_COUNTER},
+      {"media_decode", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
   };
   const uint64_t values[] = {
       totals->generated_images,
@@ -44,10 +45,11 @@ iree_status_t loom_service_image_sample_totals(
       totals->work.service_ns,
       totals->work.json_ns,
       totals->work.png_bytes,
+      totals->work.media_decode_ns,
   };
   static_assert(IREE_ARRAYSIZE(fields) == IREE_ARRAYSIZE(values),
                 "one value per image field");
-  const loom_runtime_telemetry_topic_t topic = {"image", 2,
+  const loom_runtime_telemetry_topic_t topic = {"image", 3,
                                                 IREE_ARRAYSIZE(fields), fields};
   return sink.emit(sink.self, &topic, values);
 }
@@ -62,11 +64,14 @@ static iree_status_t loom_service_image_prepared_fields(
       loom_runtime_telemetry_field_uint64("stage", prepared.stage),
       loom_runtime_telemetry_field_int64("tag", prepared.tag),
       loom_runtime_telemetry_field_uint64("input_bytes", prepared.input_bytes),
+      loom_runtime_telemetry_field_uint64("media_bytes", prepared.media_bytes),
+      loom_runtime_telemetry_field_uint64("input_images",
+                                          prepared.input_images),
   };
   return sink.emit(sink.self, IREE_ARRAYSIZE(fields), fields);
 }
 
-enum { IMAGE_WORK_FIELD_COUNT = 12 };
+enum { IMAGE_WORK_FIELD_COUNT = 13 };
 
 static void loom_service_image_work_read_fields(
     const loom_service_image_work_t* work,
@@ -90,6 +95,8 @@ static void loom_service_image_work_read_fields(
   fields[10] = loom_runtime_telemetry_field_uint64("json_ns", work->json_ns);
   fields[11] =
       loom_runtime_telemetry_field_uint64("png_bytes", work->png_bytes);
+  fields[12] = loom_runtime_telemetry_field_uint64("media_decode_ns",
+                                                   work->media_decode_ns);
 }
 
 static iree_status_t loom_service_image_request_fields(

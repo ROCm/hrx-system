@@ -29,6 +29,8 @@ bool loom_serve_service_path_demands_parameters(loom_service_kind_t kind,
   switch (kind) {
     case LOOM_SERVICE_KIND_TEXT:
       return iree_string_view_equal(path, IREE_SV("/v1/completions"));
+    case LOOM_SERVICE_KIND_IMAGE:
+      return iree_string_view_equal(path, IREE_SV("/v1/images/edits"));
     case LOOM_SERVICE_KIND_SPEECH:
       return iree_string_view_equal(path, IREE_SV("/v1/audio/voices"));
     default:
