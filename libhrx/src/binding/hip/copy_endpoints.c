@@ -53,6 +53,10 @@ hipError_t iree_hip_copy_endpoints_initialize(
     const void* target, iree_host_size_t target_span, const void* source,
     iree_host_size_t source_span, iree_hip_copy_endpoints_t* out_endpoints) {
   *out_endpoints = (iree_hip_copy_endpoints_t){.kind = kind};
+  if (target_span > UINTPTR_MAX - (uintptr_t)target ||
+      source_span > UINTPTR_MAX - (uintptr_t)source) {
+    return hipErrorInvalidValue;
+  }
   if (kind == hipMemcpyDeviceToDeviceNoCU) {
     kind = hipMemcpyDeviceToDevice;
   }

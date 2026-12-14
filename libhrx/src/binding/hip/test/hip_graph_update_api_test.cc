@@ -4,6 +4,9 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <algorithm>
+#include <climits>
+
 #include "hip_graph_memory_test.h"
 
 namespace hrx::hip::testing {
@@ -59,6 +62,14 @@ void HipGraphMemoryApiTest::CheckThreeByteAllocation(void* address) {
             api_.fill_2d_async(bytes, 3, 0, 1, 2, stream_));
   EXPECT_EQ(hipErrorInvalidValue, api_.copy_async(bytes + 1, source_.data(), 3,
                                                   hipMemcpyDefault, stream_));
+  const hipMemcpy3DParms outside = {
+      .srcPos = {0, 1, 0},
+      .srcPtr = {bytes, 64, 64, 2},
+      .dstPtr = {destination_.data(), 3, 3, 1},
+      .extent = {3, 1, 1},
+      .kind = hipMemcpyDefault,
+  };
+  EXPECT_EQ(hipErrorInvalidValue, api_.copy_3d_async(&outside, stream_));
   EXPECT_EQ(hipSuccess, api_.fill_async(bytes, 0x55, 3, stream_));
   ASSERT_EQ(hipSuccess, api_.end_capture(stream_, &clone_));
   size_t node_count = 0;
@@ -75,6 +86,85 @@ void HipGraphMemoryApiTest::CheckThreeByteAllocation(void* address) {
   EXPECT_EQ(0xAB, destination_[0]);
   EXPECT_EQ(0xAB, destination_[1]);
   EXPECT_EQ(0x55, destination_[2]);
+}
+
+TEST_F(HipGraphMemoryApiTest, CopyAdmissionChecksUsefulRowsBeforeMutation) {
+  ASSERT_EQ(hipSuccess, api_.allocate(&device_, source_.size()));
+  auto* bytes = static_cast<uint8_t*>(device_);
+  hipMemcpy3DParms columns = {
+      .srcPtr = {bytes, 16, 16, 4},
+      .dstPos = {4, 0, 0},
+      .dstPtr = {bytes, 16, 16, 4},
+      .extent = {4, 4, 1},
+      .kind = hipMemcpyDefault,
+  };
+  hipGraphNode_t node = nullptr;
+  ASSERT_EQ(hipSuccess, api_.add_copy(&node, graph_, nullptr, 0, &columns));
+  ASSERT_EQ(hipSuccess, api_.instantiate(&executable_, graph_, 0));
+  ASSERT_EQ(hipSuccess,
+            api_.set_executable_copy_3d(executable_, node, &columns));
+  ASSERT_EQ(hipSuccess, api_.set_enabled(executable_, node, 0));
+  hipGraphNode_t invalid = nullptr;
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.add_copy_1d(&invalid, graph_, nullptr, 0, bytes + 16, bytes,
+                             17, hipMemcpyDefault));
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.set_copy(node, bytes + 16, bytes, 17, hipMemcpyDefault));
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.set_executable_copy(executable_, node, bytes + 16, bytes, 17,
+                                     hipMemcpyDefault));
+  hipMemcpy3DParms overlap = columns;
+  overlap.dstPos.x = 3;
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.add_copy(&invalid, graph_, nullptr, 0, &overlap));
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.set_executable_copy_3d(executable_, node, &overlap));
+  ASSERT_EQ(hipSuccess, api_.set_enabled(executable_, node, 1));
+
+  ASSERT_EQ(hipSuccess,
+            api_.begin_capture(stream_, hipStreamCaptureModeGlobal));
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.copy_async(bytes + 16, bytes, 17, hipMemcpyDefault, stream_));
+  EXPECT_EQ(hipErrorInvalidValue, api_.copy_3d_async(&overlap, stream_));
+  ASSERT_EQ(hipSuccess, api_.copy_3d_async(&columns, stream_));
+  ASSERT_EQ(hipSuccess, api_.end_capture(stream_, &clone_));
+  ASSERT_EQ(hipSuccess, api_.instantiate(&sibling_, clone_, 0));
+  for (size_t i = 0; i < source_.size(); ++i) {
+    source_[i] = static_cast<uint8_t>(i);
+  }
+  auto expected = source_;
+  for (size_t row = 0; row < 4; ++row) {
+    std::copy_n(&source_[row * 16], 4, &expected[row * 16 + 4]);
+  }
+  for (hipGraphExec_t exec : {executable_, sibling_}) {
+    ASSERT_EQ(hipSuccess, api_.copy(bytes, source_.data(), source_.size(),
+                                    hipMemcpyDefault));
+    Replay(exec);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_EQ(hipSuccess, api_.copy(destination_.data(), bytes,
+                                    destination_.size(), hipMemcpyDefault));
+    EXPECT_EQ(expected, destination_);
+  }
+}
+
+TEST_F(HipGraphMemoryApiTest, UnusedPitchDoesNotLimitAContiguousCopy) {
+  hipMemcpy3DParms params = {
+      .srcPtr = {source_.data(), INT_MAX, 4, 1},
+      .dstPtr = {destination_.data(), INT_MAX, 4, 1},
+      .extent = {4, 1, 1},
+      .kind = hipMemcpyHostToHost,
+  };
+  hipGraphNode_t node = nullptr;
+  ASSERT_EQ(hipSuccess, api_.add_copy(&node, graph_, nullptr, 0, &params));
+  ASSERT_EQ(hipSuccess, api_.instantiate(&executable_, graph_, 0));
+  ASSERT_EQ(hipSuccess, api_.get_copy(node, &params));
+  EXPECT_EQ(params.srcPtr.pitch, static_cast<size_t>(INT_MAX));
+  ASSERT_EQ(hipSuccess,
+            api_.set_executable_copy_3d(executable_, node, &params));
+  source_.fill(31);
+  Replay();
+  EXPECT_EQ(destination_[3], 31);
+  EXPECT_EQ(destination_[4], 0);
 }
 
 TEST_F(HipGraphMemoryApiTest, DeviceOperationsRespectRequestedSize) {

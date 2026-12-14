@@ -46,6 +46,11 @@ typedef struct iree_hip_copy_geometry_t {
 bool iree_hip_copy_geometry_calculate(const hipMemcpy3DParms* params,
                                       iree_hip_copy_geometry_t* out_geometry);
 
+// Tests useful byte ranges for overlap. Addresses include the descriptor
+// origins and both complete spans must fit in the address space.
+bool iree_hip_copy_geometry_overlaps(const iree_hip_copy_geometry_t* geometry,
+                                     uintptr_t source, uintptr_t target);
+
 // Returns the packed layout used by staging for already-validated geometry.
 static inline iree_hip_copy_layout_t iree_hip_copy_geometry_compact_layout(
     const iree_hip_copy_geometry_t* geometry) {

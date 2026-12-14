@@ -111,4 +111,34 @@ TEST(CopyGeometryTest, OverflowRejectsEitherEndpointBeforePointerUse) {
   EXPECT_FALSE(iree_hip_copy_geometry_calculate(&params, &geometry));
 }
 
+TEST(CopyGeometryTest, OverlapMatchesUsefulBytesAcrossRowsAndSlices) {
+  // Cover equal and unequal pitches, interleaved columns, and skipped rows
+  // at the end of either slice. Compare against individual byte addresses.
+  for (size_t source_pitch : {3u, 5u, 8u}) {
+    for (size_t target_pitch : {3u, 5u, 8u}) {
+      const hipMemcpy3DParms params = {
+          .srcPtr = {nullptr, source_pitch, 3, 4},
+          .dstPtr = {nullptr, target_pitch, 3, 3},
+          .extent = {3, 2, 2},
+      };
+      iree_hip_copy_geometry_t geometry;
+      ASSERT_TRUE(iree_hip_copy_geometry_calculate(&params, &geometry));
+      for (uintptr_t target = 0; target <= 96; ++target) {
+        constexpr uintptr_t source = 48;
+        bool overlap = false;
+        for (size_t i = 0; i < 12; ++i) {
+          for (size_t j = 0; j < 12; ++j) {
+            overlap |=
+                source + (i / 6 * 4 + i / 3 % 2) * source_pitch + i % 3 ==
+                target + (j / 6 * 3 + j / 3 % 2) * target_pitch + j % 3;
+          }
+        }
+        EXPECT_EQ(overlap,
+                  iree_hip_copy_geometry_overlaps(&geometry, source, target))
+            << source_pitch << " " << target_pitch << " " << target;
+      }
+    }
+  }
+}
+
 }  // namespace
