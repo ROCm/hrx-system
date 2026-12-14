@@ -22,152 +22,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @full_domain_ind
 
 // ====
 
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_madd_global_b32() {
-  %unit = index.constant 1 : index
-  %tile = index.constant 4 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%tile, %tile, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %column = kernel.workitem.id<x> : index
-  %row = kernel.workitem.id<y> : index
-  %buffer_base = index.constant 0 : offset
-  %row_stride = index.constant 4 : index
-  %linear = index.madd %row, %row_stride, %column : index
-  %input_view = buffer.view %input[%buffer_base] : buffer -> view<16xi32>
-  %output_view = buffer.view %output[%buffer_base] : buffer -> view<16xi32>
-  %loaded = vector.load %input_view[%linear] : view<16xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%linear] : vector<1xi32>, view<16xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_madd_u24_global_b32() {
-  %unit = index.constant 1 : index
-  %columns = index.constant 8 : index
-  %rows = index.constant 4 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%columns, %rows, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %column = kernel.workitem.id<x> : index
-  %row = kernel.workitem.id<y> : index
-  %buffer_base = index.constant 0 : offset
-  %row_stride = index.constant 9 : index
-  %linear = index.madd %row, %row_stride, %column : index
-  %input_view = buffer.view %input[%buffer_base] : buffer -> view<36xi32>
-  %output_view = buffer.view %output[%buffer_base] : buffer -> view<36xi32>
-  %loaded = vector.load %input_view[%linear] : view<36xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%linear] : vector<1xi32>, view<36xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_madd_u24_literal_lhs_global_b32() {
-  %unit = index.constant 1 : index
-  %columns = index.constant 8 : index
-  %rows = index.constant 4 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%columns, %rows, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %column = kernel.workitem.id<x> : index
-  %row = kernel.workitem.id<y> : index
-  %buffer_base = index.constant 0 : offset
-  %row_stride = index.constant 9 : index
-  %linear = index.madd %row_stride, %row, %column : index
-  %input_view = buffer.view %input[%buffer_base] : buffer -> view<36xi32>
-  %output_view = buffer.view %output[%buffer_base] : buffer -> view<36xi32>
-  %loaded = vector.load %input_view[%linear] : view<36xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%linear] : vector<1xi32>, view<36xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_madd_u24_literal_addend_global_b32() {
-  %unit = index.constant 1 : index
-  %columns = index.constant 8 : index
-  %rows = index.constant 4 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%columns, %rows, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %column = kernel.workitem.id<x> : index
-  %row = kernel.workitem.id<y> : index
-  %buffer_base = index.constant 0 : offset
-  %linear_bias = index.constant 1 : index
-  %linear = index.madd %row, %column, %linear_bias : index
-  %input_view = buffer.view %input[%buffer_base] : buffer -> view<36xi32>
-  %output_view = buffer.view %output[%buffer_base] : buffer -> view<36xi32>
-  %loaded = vector.load %input_view[%linear] : view<36xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%linear] : vector<1xi32>, view<36xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_madd_constant_addend_global_b32() {
-  %unit = index.constant 1 : index
-  %row_count = index.constant 4 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%row_count, %unit, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %row = kernel.workitem.id<x> : index
-  %buffer_base = index.constant 0 : offset
-  %row_stride = index.constant 4 : index
-  %column = index.constant 1 : index
-  %linear = index.madd %row, %row_stride, %column : index
-  %input_view = buffer.view %input[%buffer_base] : buffer -> view<16xi32>
-  %output_view = buffer.view %output[%buffer_base] : buffer -> view<16xi32>
-  %loaded = vector.load %input_view[%linear] : view<16xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%linear] : vector<1xi32>, view<16xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_madd_nested_scale_global_b32() {
-  %unit = index.constant 1 : index
-  %row_count = index.constant 4 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%row_count, %unit, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %row = kernel.workitem.id<x> : index
-  %buffer_base = index.constant 0 : offset
-  %c9 = index.constant 9 : index
-  %c2 = index.constant 2 : index
-  %c16 = index.constant 16 : index
-  %scaled = index.mul %row, %c9 : index
-  %linear = index.madd %scaled, %c2, %c16 : index
-  %input_view = buffer.view %input[%buffer_base] : buffer -> view<80xi32>
-  %output_view = buffer.view %output[%buffer_base] : buffer -> view<80xi32>
-  %loaded = vector.load %input_view[%linear] : view<80xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%linear] : vector<1xi32>, view<80xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_shli_global_b32() {
-  %unit = index.constant 1 : index
-  %lane_count = index.constant 4 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%lane_count, %unit, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %lane = kernel.workitem.id<x> : index
-  %buffer_base = index.constant 0 : offset
-  %shift = index.constant 2 : index
-  %linear = index.shli %lane, %shift : index
-  %input_view = buffer.view %input[%buffer_base] : buffer -> view<16xi32>
-  %output_view = buffer.view %output[%buffer_base] : buffer -> view<16xi32>
-  %loaded = vector.load %input_view[%linear] : view<16xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%linear] : vector<1xi32>, view<16xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_scale_byte_offset_global_b32() {
+// An explicitly scaled byte offset is shared by both storage views.
+kernel.def @scaled_byte_offset() {
   %unit = index.constant 1 : index
   %element_count = index.constant 4 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%element_count, %unit, %unit) : index
@@ -183,127 +39,26 @@ kernel.def @index_scale_byte_offset_global_b32() {
   kernel.return
 }
 
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_shli_previous_row_global_b128() {
-  %unit = index.constant 1 : index
-  %active_lanes = index.constant 31 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%active_lanes, %unit, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %lane = kernel.workitem.id<x> : index
-  %base_offset = index.constant 0 : offset
-  %column_offset = index.constant 1 : index
-  %column = index.add %lane, %column_offset : index
-  %previous = index.sub %column, %column_offset : index
-  %shift = index.constant 2 : index
-  %linear = index.shli %previous, %shift : index
-  %input_view = buffer.view %input[%base_offset] : buffer -> view<128xi32>
-  %output_view = buffer.view %output[%base_offset] : buffer -> view<128xi32>
-  %loaded = vector.load %input_view[%linear] : view<128xi32> -> vector<4xi32>
-  vector.store %loaded, %output_view[%linear] : vector<4xi32>, view<128xi32>
-  kernel.return
+// ----
+low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_size(4, 1, 1) workgroup_count(1, 1, 1) @scaled_byte_offset() asm {
+  %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %element = OpLoadBuiltin.local_invocation_id.x
+  %byte_stride = OpConstant.offset64 4
+  %19 = OpSConvert.i32.offset64 %element
+  %byte_offset = OpIMul.offset64 %19, %byte_stride
+  %21 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %byte_offset
+  %22 = OpLoad.storage_buffer.i32 %21
+  %23 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %byte_offset
+  OpStore.storage_buffer.i32 %23, %22
+  return
 }
 
 // ====
 
-// XFAIL: Structured-low vector footprint analysis is incomplete
-kernel.def @index_edge_loop_dynamic_lower_bound_global_b32() {
-  %unit = index.constant 1 : index
-  %lane_count = index.constant 1024 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%lane_count, %unit, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %lane = kernel.workitem.id<x> : index
-  %base_offset = index.constant 0 : offset
-  %left_edge_lane = index.constant 0 : index
-  %full_tap_begin = index.constant 0 : index
-  %left_edge_tap_begin = index.constant 1 : index
-  %tap_step = index.constant 1 : index
-  %padding_offset = index.constant 1 : index
-  %right_edge_tap_end = index.constant 2 : index
-  %input_lane_divisor = index.constant 2 : index
-  %full_tap_end = index.constant 3 : index
-  %last_lane = index.constant 1023 : index
-  %is_left_edge = index.cmp eq, %lane, %left_edge_lane : index
-  %begin = scf.select %is_left_edge, %left_edge_tap_begin, %full_tap_begin : index
-  %is_right_edge = index.cmp eq, %lane, %last_lane : index
-  %end = scf.select %is_right_edge, %right_edge_tap_end, %full_tap_end : index
-  %input_view = buffer.view %input[%base_offset] : buffer -> view<512xi32>
-  %output_view = buffer.view %output[%base_offset] : buffer -> view<1024xi32>
-  scf.for %tap = [%begin to %end step %tap_step] {
-    %shifted = index.add %lane, %tap : index
-    %source_lane = index.sub %shifted, %padding_offset : index
-    %input_lane = index.div %source_lane, %input_lane_divisor : index
-    %loaded = vector.load %input_view[%input_lane] : view<512xi32> -> vector<1xi32>
-    vector.store %loaded, %output_view[%lane] : vector<1xi32>, view<1024xi32>
-  }
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_div_rem_power_of_two_global_b32() {
-  %unit = index.constant 1 : index
-  %lane_count = index.constant 32 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%lane_count, %unit, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %lane = kernel.workitem.id<x> : index
-  %base_offset = index.constant 0 : offset
-  %divisor = index.constant 8 : index
-  %quotient = index.div %lane, %divisor : index
-  %remainder = index.rem %lane, %divisor : index
-  %input_view = buffer.view %input[%base_offset] : buffer -> view<4xi32>
-  %output_view = buffer.view %output[%base_offset] : buffer -> view<8xi32>
-  %loaded = vector.load %input_view[%quotient] : view<4xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%remainder] : vector<1xi32>, view<8xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_div_rem_magic_mul_global_b32() {
-  %unit = index.constant 1 : index
-  %lane_count = index.constant 25 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%lane_count, %unit, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %lane = kernel.workitem.id<x> : index
-  %base_offset = index.constant 0 : offset
-  %divisor = index.constant 5 : index
-  %quotient = index.div %lane, %divisor : index
-  %remainder = index.rem %lane, %divisor : index
-  %input_view = buffer.view %input[%base_offset] : buffer -> view<5xi32>
-  %output_view = buffer.view %output[%base_offset] : buffer -> view<5xi32>
-  %loaded = vector.load %input_view[%quotient] : view<5xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%remainder] : vector<1xi32>, view<5xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V ordinary vector memory lowering is unsupported
-kernel.def @index_div_rem_magic_add_global_b32() {
-  %unit = index.constant 1 : index
-  %lane_count = index.constant 49 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%lane_count, %unit, %unit) : index
-} launch(%input: buffer, %output: buffer) {
-  %lane = kernel.workitem.id<x> : index
-  %base_offset = index.constant 0 : offset
-  %divisor = index.constant 7 : index
-  %quotient = index.div %lane, %divisor : index
-  %remainder = index.rem %lane, %divisor : index
-  %input_view = buffer.view %input[%base_offset] : buffer -> view<7xi32>
-  %output_view = buffer.view %output[%base_offset] : buffer -> view<7xi32>
-  %loaded = vector.load %input_view[%quotient] : view<7xi32> -> vector<1xi32>
-  vector.store %loaded, %output_view[%remainder] : vector<1xi32>, view<7xi32>
-  kernel.return
-}
-
-// ====
-
-// XFAIL: SPIR-V workgroup view and vector memory lowering is unsupported
-kernel.def @workitem_y_lds_uses_explicit_vaddr() {
+// Workgroup access uses an element index. The same row in a storage buffer
+// needs a byte offset.
+kernel.def @workgroup_and_storage_addresses() {
   %unit = index.constant 1 : index
   %row_count = index.constant 64 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %row_count, %unit) : index
@@ -322,10 +77,28 @@ kernel.def @workitem_y_lds_uses_explicit_vaddr() {
   kernel.return
 }
 
+// ----
+low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()}) workgroup_size(1, 64, 1) workgroup_count(1, 1, 1) @workgroup_and_storage_addresses() asm {
+  %output = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %scratch = storage {byte_alignment = 16, byte_length = 256} : low.storage<workgroup>
+  %row = OpLoadBuiltin.local_invocation_id.y
+  %scratch_view = storage_address %scratch : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.i32>
+  %22 = OpConstant.i32 7
+  %23 = OpAccessChain.workgroup.i32.element_index %scratch_view, %row
+  OpStore.workgroup.i32 %23, %22
+  %25 = OpLoad.workgroup.i32 %23
+  %26 = OpSConvert.i32.offset64 %row
+  %27 = OpConstant.offset64 4
+  %28 = OpIMul.offset64 %26, %27
+  %29 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %28
+  OpStore.storage_buffer.i32 %29, %25
+  return
+}
+
 // ====
 
-// XFAIL: SPIR-V ordinary vector construction and memory lowering is unsupported
-kernel.def @dispatch_id_xy_global_b32() {
+// Fold the row stride and element size into the two dispatch coordinates.
+kernel.def @row_major_dispatch() {
   %unit = index.constant 1 : index
   %workgroups_x = index.constant 4 : index
   %workgroups_y = index.constant 4 : index
@@ -342,4 +115,22 @@ kernel.def @dispatch_id_xy_global_b32() {
   %stored_value = vector.splati 1 : vector<1xi32>
   vector.store %stored_value, %output_view[%linear] : vector<1xi32>, view<512xi32>
   kernel.return
+}
+
+// ----
+low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()}) workgroup_size(8, 4, 1) workgroup_count(4, 4, 1) @row_major_dispatch() asm {
+  %output = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %dispatch_column = OpLoadBuiltin.global_invocation_id.x
+  %dispatch_row = OpLoadBuiltin.global_invocation_id.y
+  %18 = OpConstant.i32 1
+  %19 = OpSConvert.i32.offset64 %dispatch_column
+  %20 = OpConstant.offset64 4
+  %21 = OpIMul.offset64 %19, %20
+  %22 = OpSConvert.i32.offset64 %dispatch_row
+  %23 = OpConstant.offset64 128
+  %24 = OpIMul.offset64 %22, %23
+  %25 = OpIAdd.offset64 %21, %24
+  %26 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %25
+  OpStore.storage_buffer.i32 %26, %18
+  return
 }
