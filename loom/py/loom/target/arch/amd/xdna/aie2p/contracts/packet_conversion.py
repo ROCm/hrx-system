@@ -304,18 +304,6 @@ class Float8PacketFormat:
     has_infinity: bool
 
     @property
-    def normal_shift(self) -> int:
-        """Left shift positioning a normal payload as BF16 bits."""
-
-        return 7 - self.mantissa_bits
-
-    @property
-    def normal_base(self) -> int:
-        """BF16 exponent contribution independent of the source payload."""
-
-        return (127 - self.exponent_bias) << 7
-
-    @property
     def special_payload(self) -> int:
         """First unsigned payload carrying the maximum source exponent."""
 
@@ -348,21 +336,19 @@ class Float8PacketFormat:
 
 
 @dataclass(frozen=True, slots=True)
-class _Float8WidenProgram:
-    """Reusable values emitted while widening one FP8 packet."""
+class _Float8Codes:
+    """One FP8 code in the high byte of each halfword."""
 
-    # Widened BF16 packet, or None when a consumer uses the components directly.
-    result: ValueRef | None
-    # Unsigned finite BF16 payload magnitude.
-    finite_magnitude: ValueRef
-    # BF16 sign bits for the source payload.
-    sign: ValueRef
-    # Canonical BF16 NaN packet.
-    canonical_nan: ValueRef
-    # E4M3FN NaN predicate, or None for formats with infinity encodings.
-    is_nan: ValueRef | None
-    # Ordered descriptor program defining the reusable values.
-    emits: tuple[ContractEmit, ...]
+    # Signed payload with its sign already in bit 15.
+    bits: ValueRef
+    # Unsigned payload in the same position.
+    magnitude: ValueRef
+    # Last non-NaN magnitude, including infinity if the format has one.
+    ceiling: ValueRef
+    # One bit per halfword lane containing a NaN.
+    nan_mask: ValueRef
+    # Zero bytes interleaved with the payload.
+    zero: ValueRef
 
 
 @dataclass(frozen=True, slots=True)
@@ -839,8 +825,6 @@ FLOAT_PACKET_FORMATS = (
     _F32_PACKET_FORMAT,
 )
 
-_FP8_PAYLOAD_AND_SIGN_MASK = 0x807F
-_FP8_SUBNORMAL_THRESHOLD = 0x0080
 _CANONICAL_BF16_NAN = 0x7FC0
 
 
@@ -2038,158 +2022,80 @@ def _f32_to_float16_vector_rule(rule_shape: FloatPacketRuleShape) -> DescriptorR
     )
 
 
-def _fp8_to_bf16_emits(
-    fp8_format: Float8PacketFormat,
-    *,
-    result_name: str | None,
-    source: ValueRef | None = None,
-    materialize_result: bool = True,
-    temporary_prefix: str = "fp8_",
-) -> _Float8WidenProgram:
-    """Widens up to thirty-two FP8 lanes into exact BF16 bit patterns."""
-
-    program = PacketProgram(16, temporary_prefix)
-    if source is None:
-        source = ValueRef.operand("input")
+def _fp8_codes(
+    program: PacketProgram, source: ValueRef, fp8_format: Float8PacketFormat
+) -> _Float8Codes:
+    """Expands the low thirty-two codes without extracting scalar lanes."""
     zero = program.operation("zero", "sub.i8x64", "d", s1=source, s2=source)
-    interleave_control = program.constant(
+    control = program.constant(
         "interleave_control",
         I8_INTERLEAVE_CONTROL,
         descriptor_key="amd.xdna.aie2p.constant.i32.mova",
     )
-    low_bytes = program.operation(
-        "low_bytes",
-        "shuffle.x.configured",
-        "dst",
-        s1=source,
-        s2=zero,
-        mod=interleave_control,
+    bits = program.operation(
+        "codes", "shuffle.x.configured", "dst", s1=zero, s2=source, mod=control
     )
-    high_bytes = program.operation(
-        "high_bytes",
-        "shuffle.x.configured",
-        "dst",
-        s1=zero,
-        s2=source,
-        mod=interleave_control,
+    nonsign = program.splat("nonsign_mask", 0x7FFF)
+    magnitude = program.binary("magnitude", "and.bits512", bits, nonsign)
+    ceiling = program.splat("ceiling", fp8_format.finite_clamp << 8)
+    nan_mask = program.operation(
+        "is_nan", "cmp.lt.unsigned.i16x32.native", "cmp", s1=ceiling, s2=magnitude
     )
-    payload_and_sign_mask = program.splat(
-        "payload_and_sign_mask", _FP8_PAYLOAD_AND_SIGN_MASK
-    )
-    payload = program.binary("payload", "and.bits512", low_bytes, payload_and_sign_mask)
-    sign = program.binary("sign", "and.bits512", high_bytes, payload_and_sign_mask)
+    return _Float8Codes(bits, magnitude, ceiling, nan_mask, zero)
 
-    scaled_payloads = [payload]
-    for shift in range(1, 7):
-        scaled_payloads.append(
-            program.binary(
-                f"payload_x{1 << shift}",
-                "add.i16x32",
-                scaled_payloads[-1],
-                scaled_payloads[-1],
-            )
-        )
 
-    threshold = program.splat("subnormal_threshold", _FP8_SUBNORMAL_THRESHOLD)
-    normal_base = program.splat("normal_base", fp8_format.normal_base)
-    normal = program.binary(
-        "normal",
-        "add.i16x32",
-        scaled_payloads[fp8_format.normal_shift],
-        normal_base,
+def _fp8_rebias(
+    program: PacketProgram,
+    codes: _Float8Codes,
+    fp8_format: Float8PacketFormat,
+    result_format: FloatPacketFormat,
+) -> tuple[ValueRef, ValueRef]:
+    """Returns a rebased magnitude and separate sign for halfword lanes."""
+    sign = program.binary("sign", "sub.i16x32", codes.bits, codes.magnitude)
+    shift = result_format.mantissa_bits - fp8_format.mantissa_bits
+    positioned = shift_integer_packet_fixed(
+        program,
+        "positioned",
+        codes.magnitude,
+        shift - 8,
+        rounding_mode=BF16_CONVERSION_ROUNDING,
     )
+    unit = program.splat("unit", 1 << result_format.mantissa_bits)
+    bias = result_format.exponent_bias - fp8_format.exponent_bias
+    base = program.splat(
+        "base", (bias - fp8_format.mantissa_bits) << result_format.mantissa_bits
+    )
+    value = program.binary("initial", "add.i16x32", positioned, base)
+    # For normal inputs each term adds one exponent unit back to the
+    # base. For a subnormal, each leading zero replaces a full unit
+    # with the next doubling of the significand. The largest uncapped
+    # term is 0xFE00 (E4M3 to F16), so unsigned halfwords suffice.
+    scaled = positioned
+    for index in range(fp8_format.mantissa_bits):
+        if index:
+            scaled = program.binary(f"scaled_{index}", "add.i16x32", scaled, scaled)
+        term = program.binary(f"term_{index}", "min.unsigned.i16x32", scaled, unit)
+        value = program.binary(f"rebased_{index}", "add.i16x32", value, term)
 
-    # Each source-subnormal range with the same leading one is affine. The
-    # range base advances by one BF16 exponent bit (0x80), while its payload
-    # shift decreases by one. Build the few ranges from smallest to largest.
-    single_base = normal_base
-    for index in range(fp8_format.mantissa_bits - 1):
-        single_base = program.binary(
-            f"single_base_{index}",
-            "sub.i16x32",
-            single_base,
-            threshold,
-        )
-    is_zero = program.compare_zero("is_zero", payload)
-    subnormal = program.select("subnormal_1", zero, single_base, is_zero)
-    range_base = single_base
-    for leading_bit in range(1, fp8_format.mantissa_bits):
-        payload_shift = 7 - leading_bit
-        candidate = program.binary(
-            f"subnormal_{1 << leading_bit}",
-            "add.i16x32",
-            scaled_payloads[payload_shift],
-            range_base,
-        )
-        below_range = program.compare_unsigned_less_than(
-            f"below_{1 << leading_bit}",
-            scaled_payloads[payload_shift],
-            threshold,
-        )
-        subnormal = program.select(
-            f"subnormal_through_{(1 << (leading_bit + 1)) - 1}",
-            subnormal,
-            candidate,
-            below_range,
-        )
-        if leading_bit + 1 < fp8_format.mantissa_bits:
-            range_base = program.binary(
-                f"range_base_{leading_bit + 1}",
-                "add.i16x32",
-                range_base,
-                threshold,
-            )
-
-    exponent_is_zero = program.compare_unsigned_less_than(
-        "exponent_is_zero",
-        scaled_payloads[fp8_format.normal_shift],
-        threshold,
+    is_zero = program.operation(
+        "is_zero", "cmp.eqz.i16x32.native", "cmp", s2=codes.magnitude
     )
-    finite_unsigned = program.select(
-        "finite_unsigned", subnormal, normal, exponent_is_zero
+    magnitude = program.operation(
+        "nonzero", "select.i16x32.native", "d", s1=value, s2=codes.zero, sel=is_zero
     )
-    finite = (
-        program.binary("finite", "or.bits512", finite_unsigned, sign)
-        if materialize_result
-        else None
-    )
-    canonical_nan = program.splat("canonical_nan", _CANONICAL_BF16_NAN)
-
-    is_nan = None
     if fp8_format.has_infinity:
-        if finite is None:
-            raise ValueError("component-only FP8 widening requires a finite format")
-        special_payload = program.splat("special_payload", fp8_format.special_payload)
-        is_finite = program.compare_unsigned_less_than(
-            "is_finite", payload, special_payload
+        infinity = program.splat("infinity", result_format.infinity_bits)
+        finite = program.operation(
+            "finite",
+            "cmp.lt.unsigned.i16x32.native",
+            "cmp",
+            s1=codes.magnitude,
+            s2=codes.ceiling,
         )
-        special_delta = program.binary(
-            "special_delta", "sub.i16x32", payload, special_payload
+        magnitude = program.operation(
+            "number", "select.i16x32.native", "d", s1=infinity, s2=magnitude, sel=finite
         )
-        is_infinity = program.compare_zero("is_infinity", special_delta)
-        infinity_unsigned = program.binary(
-            "infinity_unsigned", "add.i16x32", normal, normal_base
-        )
-        infinity = program.binary("infinity", "or.bits512", infinity_unsigned, sign)
-        special = program.select("special", infinity, canonical_nan, is_infinity)
-        result = program.select(result_name, finite, special, is_finite)
-    else:
-        nan_payload = program.splat("nan_payload", 0x7F)
-        nan_delta = program.binary("nan_delta", "sub.i16x32", payload, nan_payload)
-        is_nan = program.compare_zero("is_nan", nan_delta)
-        if finite is not None:
-            result = program.select(result_name, canonical_nan, finite, is_nan)
-        else:
-            result = None
-
-    return _Float8WidenProgram(
-        result=result,
-        finite_magnitude=finite_unsigned,
-        sign=sign,
-        canonical_nan=canonical_nan,
-        is_nan=is_nan,
-        emits=tuple(program.emits),
-    )
+    return magnitude, sign
 
 
 def _e8m0_scale_bf16_group_emits(
@@ -2525,11 +2431,13 @@ def _e8m0_scale_bf16_group_emits(
     )
     payload_fixed_result = zero_fixed_result
     if payload_is_nan is not None:
-        payload_fixed_result = program.select(
+        payload_fixed_result = program.operation(
             "payload_fixed_result",
-            canonical_nan,
-            zero_fixed_result,
-            payload_is_nan,
+            "select.i16x32.native",
+            "d",
+            s1=zero_fixed_result,
+            s2=canonical_nan,
+            sel=payload_is_nan,
         )
     scale_is_nan = program.operation(
         "scale_is_nan", "cmp.eq.i32", "d0", s0=scale_byte, s1=byte_mask
@@ -2575,22 +2483,19 @@ def _mxfp8_e4m3fn_e8m0_to_bf16_rule(
                     ),
                 )
             )
-        payload_program = _fp8_to_bf16_emits(
-            _F8E4M3_PACKET_FORMAT,
-            result_name=None,
-            source=payload_source,
-            materialize_result=False,
-            temporary_prefix=f"mxfp8_g{group_ordinal}_payload_",
+        program = PacketProgram(16, f"mxfp8_g{group_ordinal}_payload_")
+        codes = _fp8_codes(program, payload_source, _F8E4M3_PACKET_FORMAT)
+        magnitude, sign = _fp8_rebias(
+            program, codes, _F8E4M3_PACKET_FORMAT, _BF16_PACKET_FORMAT
         )
-        if payload_program.is_nan is None:
-            raise ValueError("MXFP8 E4M3FN widening must produce a NaN predicate")
-        emits.extend(payload_program.emits)
+        canonical_nan = program.splat("canonical_nan", _CANONICAL_BF16_NAN)
+        emits.extend(program.emits)
         group_result_name = None if group_count == 1 else "result"
         group_result, group_emits = _e8m0_scale_bf16_group_emits(
-            finite_magnitude=payload_program.finite_magnitude,
-            sign=payload_program.sign,
-            canonical_nan=payload_program.canonical_nan,
-            payload_is_nan=payload_program.is_nan,
+            finite_magnitude=magnitude,
+            sign=sign,
+            canonical_nan=canonical_nan,
+            payload_is_nan=codes.nan_mask,
             scale=ValueRef.operand("auxiliary", element=0),
             scale_byte_ordinal=group_ordinal,
             result_name=group_result_name,
@@ -2780,50 +2685,53 @@ def _mxfp4_e2m1_e8m0_to_bf16_rule(
     )
 
 
-def _fp8_to_bf16_vector_rule(
+def _fp8_widen_vector_rule(
     fp8_format: Float8PacketFormat,
+    result_format: FloatPacketFormat,
     rule_shape: FloatPacketRuleShape,
 ) -> DescriptorRule:
-    program = _fp8_to_bf16_emits(fp8_format, result_name=None)
-    return DescriptorRule(
-        source_op=vector.vector_extf,
-        descriptor=program.emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", rule_shape.vector_type(fp8_format.element)),
-            Guard.value_type("result", rule_shape.vector_type("bf16")),
-        ),
-        emit=program.emits,
-        report_key=(
-            f"native_{fp8_format.report_name}x{rule_shape.report_lane_range}_to_"
-            f"bfloat16x{rule_shape.report_lane_range}"
-        ),
+    widen_to_f32 = result_format == _F32_PACKET_FORMAT
+    halfword = _BF16_PACKET_FORMAT if widen_to_f32 else result_format
+    program = PacketProgram(16, "fp8_")
+    codes = _fp8_codes(program, ValueRef.operand("input"), fp8_format)
+    # E5M2 is the high byte of binary16, even for signed zeros,
+    # subnormals and infinities. Only its NaNs need correction.
+    number = codes.bits
+    if fp8_format.exponent_bias != halfword.exponent_bias:
+        magnitude, sign = _fp8_rebias(program, codes, fp8_format, halfword)
+        number = program.binary("signed", "or.bits512", magnitude, sign)
+    quiet = program.splat(
+        "quiet", halfword.infinity_bits | (1 << (halfword.mantissa_bits - 1))
     )
-
-
-def _fp8_to_f32_vector_rule(
-    fp8_format: Float8PacketFormat,
-    rule_shape: FloatPacketRuleShape,
-) -> DescriptorRule:
-    program = _fp8_to_bf16_emits(fp8_format, result_name="decoded_bf16")
-    if program.result is None:
-        raise ValueError("FP8-to-F32 widening requires a materialized BF16 packet")
-    convert_emits = _bf16_to_f32_emits(
-        rule_shape, program.result, temporary_prefix="fp8_widen_"
+    value = program.operation(
+        "decoded_bf16" if widen_to_f32 else None,
+        "select.i16x32.native",
+        "d",
+        s1=number,
+        s2=quiet,
+        sel=codes.nan_mask,
     )
-    return DescriptorRule(
-        source_op=vector.vector_extf,
-        descriptor=_descriptor(
+    descriptor = program.emits[-1].descriptor
+    if widen_to_f32:
+        # Every finite FP8 number is exactly representable in BF16.
+        program.emits.extend(
+            _bf16_to_f32_emits(rule_shape, value, temporary_prefix="fp8_widen_")
+        )
+        descriptor = _descriptor(
             f"amd.xdna.aie2p.convert.bf16x{rule_shape.native_lane_count}.to."
             f"f32x{rule_shape.native_lane_count}"
-        ),
+        )
+    return DescriptorRule(
+        source_op=vector.vector_extf,
+        descriptor=descriptor,
         guards=(
             Guard.value_type("input", rule_shape.vector_type(fp8_format.element)),
-            Guard.value_type("result", rule_shape.vector_type("f32")),
+            Guard.value_type("result", rule_shape.vector_type(result_format.element)),
         ),
-        emit=(*program.emits, *convert_emits),
+        emit=tuple(program.emits),
         report_key=(
             f"native_{fp8_format.report_name}x{rule_shape.report_lane_range}_to_"
-            f"binary32x{rule_shape.report_lane_range}"
+            f"{result_format.report_name}x{rule_shape.report_lane_range}"
         ),
     )
 
@@ -3633,13 +3541,10 @@ AIE2P_PACKET_CONVERSION_RULES = (
         )
     ),
     *(
-        rule
+        _fp8_widen_vector_rule(fp8_format, result_format, rule_shape)
         for fp8_format in FLOAT8_PACKET_FORMATS
         for rule_shape in FLOAT_PACKET_RULE_SHAPES
-        for rule in (
-            _fp8_to_bf16_vector_rule(fp8_format, rule_shape),
-            _fp8_to_f32_vector_rule(fp8_format, rule_shape),
-        )
+        for result_format in FLOAT_PACKET_FORMATS
     ),
     *(
         _f32_to_bf16_vector_rule(

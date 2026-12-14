@@ -273,3 +273,33 @@ check.scenario @float8_to_halfwords_all_bits {
   }
   check.return
 }
+
+// The lanes in a row span multiple packets. Successive byte rows are
+// only 16-byte aligned, and successive halfword rows are 32-byte aligned.
+func.def @widen_e4_half_rows(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %codes = buffer.view %source[%origin] : buffer -> view<320xf8E4M3>
+  %values = buffer.view %destination[%origin] : buffer -> view<320xf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 320 : index
+  %width = index.constant 80 : index
+  scf.for %i = [%begin to %end step %width] {
+    %row = vector.load %codes[%i] : view<320xf8E4M3> -> vector<80xf8E4M3>
+    %wide = vector.extf %row : vector<80xf8E4M3> to vector<80xf16>
+    vector.store %wide, %values[%i] : vector<80xf16>, view<320xf16>
+  }
+  func.return
+}
+
+check.scenario @float8_to_half_rows {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %codes = check.generate.iota offset(-128) step(1) period(256) : tensor<320xi8>
+    %expected = check.tensor.view %codes offset(0) : tensor<320xi8> -> tensor<320xf8E4M3>
+    %output = check.generate.fill value(42.0) : tensor<320xf16>
+    check.compare<@widen_e4_half_rows>(%codes, %output) : (tensor<320xi8>, tensor<320xf16>) -> () {
+      check.expect.approximate actual(%output) expected(%expected) atol(0.0) rtol(0.0) nan(same) : tensor<320xf16>, tensor<320xf8E4M3>
+    }
+  }
+  check.return
+}

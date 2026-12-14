@@ -267,8 +267,10 @@ _PACKET_LANE_DESCRIPTOR_KEYS = frozenset(
         "add.i32x16",
         "and.bits512",
         "cmp.eqz.i16x32.el.low32",
+        "cmp.eqz.i16x32.native",
         "cmp.ge.unsigned.i32x16.el.low32",
         "cmp.lt.unsigned.i16x32.el.low32",
+        "cmp.lt.unsigned.i16x32.native",
         "cmp.lt.unsigned.i32x16.el.low32",
         "cmp.lt.unsigned.i32x16.native",
         "max.signed.i16x32",
@@ -322,9 +324,12 @@ def _evaluate_packet_lane_descriptor(
         return operands["s1"] & operands["s2"]
     if descriptor_key == "or.bits512":
         return operands["s1"] | operands["s2"]
-    if descriptor_key == "cmp.eqz.i16x32.el.low32":
+    if descriptor_key in ("cmp.eqz.i16x32.el.low32", "cmp.eqz.i16x32.native"):
         return int((operands["s2"] & 0xFFFF) == 0)
-    if descriptor_key == "cmp.lt.unsigned.i16x32.el.low32":
+    if descriptor_key in (
+        "cmp.lt.unsigned.i16x32.el.low32",
+        "cmp.lt.unsigned.i16x32.native",
+    ):
         return int((operands["s1"] & 0xFFFF) < (operands["s2"] & 0xFFFF))
     if descriptor_key in (
         "cmp.lt.unsigned.i32x16.el.low32",
@@ -359,6 +364,12 @@ def _evaluate_packet_lane_descriptor(
             value = _s32(value)
         return value << operands["su"]
     if descriptor_key.startswith("narrow.2x.c-to-x."):
+        if state["srs-mode"] == 0:
+            assert state["saturation"] == 0 and state["rounding"] == 12
+            value = operands["src"] & 0xFFFFFFFF
+            if ".signed." in descriptor_key:
+                value = _s32(value)
+            return _round_signed_to_even(value, operands["su"]) & 0xFFFF
         assert state["rounding"] in (0, 2)
         assert state["saturation"] == 0
         assert state["srs-mode"] == 1
@@ -1705,7 +1716,7 @@ def test_float8_packet_widening_covers_every_native_logical_width() -> None:
     lane_ranges = ("16", "32", "1-15", "17-31")
     for fp8_format in FLOAT8_PACKET_FORMATS:
         for lane_range in lane_ranges:
-            for result_name in ("bfloat16", "binary32"):
+            for result_name in ("binary16", "bfloat16", "binary32"):
                 rule = _rule(
                     f"native_{fp8_format.report_name}x{lane_range}_to_"
                     f"{result_name}x{lane_range}"
@@ -1714,12 +1725,6 @@ def test_float8_packet_widening_covers_every_native_logical_width() -> None:
                     emit.descriptor.key
                     for emit in rule.emit
                     if isinstance(emit, EmitDescriptorOp)
-                ]
-                assert descriptor_keys[:4] == [
-                    "amd.xdna.aie2p.sub.i8x64",
-                    "amd.xdna.aie2p.constant.i32.mova",
-                    "amd.xdna.aie2p.shuffle.x.configured",
-                    "amd.xdna.aie2p.shuffle.x.configured",
                 ]
                 assert all(
                     ".extract." not in key and ".insert." not in key
@@ -1978,6 +1983,7 @@ def test_mxfp4_packet_decode_matches_exhaustive_oracles() -> None:
 def _assert_float8_packet_widening_matches_oracles(
     fp8_format: Float8PacketFormat, values: Iterable[int]
 ) -> None:
+    f16_rule = _rule(f"native_{fp8_format.report_name}x32_to_binary16x32")
     bf16_rule = _rule(f"native_{fp8_format.report_name}x32_to_bfloat16x32")
     f32_rule = _rule(f"native_{fp8_format.report_name}x32_to_binary32x32")
     for bits in values:
@@ -1987,6 +1993,9 @@ def _assert_float8_packet_widening_matches_oracles(
             mantissa_bits=fp8_format.mantissa_bits,
             has_infinity=fp8_format.has_infinity,
         )
+        assert _evaluate_packet_lane(f16_rule, bits) == _reference_f32_to_f16(
+            expected_f32
+        ), (fp8_format.element, hex(bits), "f16")
         assert _evaluate_packet_lane(bf16_rule, bits) == (expected_f32 >> 16), (
             fp8_format.element,
             hex(bits),

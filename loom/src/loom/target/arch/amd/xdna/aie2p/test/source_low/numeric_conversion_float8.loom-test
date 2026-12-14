@@ -16,49 +16,41 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @vector_extf_f8e4m
   %input = vpush.lo.8 %first, %18
   %20 = vsub.8 %input, %input
   %21 = mova.i32 20
-  %22 = vshuffle %input, %20, %21
-  %23 = vshuffle %20, %input, %21
-  %24 = mov.i32 32895
-  %25 = vbcst.16 %24
-  %26 = vband %22, %25
-  %27 = vband %23, %25
-  %28 = vadd.16 %26, %26
-  %29 = vadd.16 %28, %28
-  %30 = vadd.16 %29, %29
-  %31 = vadd.16 %30, %30
-  %32 = vadd.16 %31, %31
-  %33 = vadd.16 %32, %32
+  %22 = vshuffle %20, %input, %21
+  %23 = mov.i32 32767
+  %24 = vbcst.16 %23
+  %25 = vband %22, %24
+  %26 = mov.i32 32256
+  %27 = vbcst.16 %26
+  %28 = vlt.u16x32.native %27, %25
+  %29 = vsub.16 %22, %25
+  set.saturation 0
+  set.ups-mode 0
+  set.srs-mode 0
+  set.rounding 12
+  %30 = mov.shift 0
+  %31 = vups.2x.x-to-c.unsigned %25, %30
+  %32 = mov.shift 4
+  %33 = vsrs.2x.c-to-x.unsigned %31, %32
   %34 = mov.short 128
   %35 = vbcst.16 %34
-  %36 = mov.i32 15360
+  %36 = mov.i32 14976
   %37 = vbcst.16 %36
-  %38 = vadd.16 %31, %37
-  %39 = vsub.16 %37, %35
-  %40 = vsub.16 %39, %35
-  %41 = veqz.16.el.low32 %26
-  %42 = predicate.complete.zero.high32 %41, 0
-  %43 = vsel.16.mask64 %40, %20, %42
-  %44 = vadd.16 %33, %40
-  %45 = vlt.u16x32.el.low32 %33, %35
-  %46 = predicate.complete.zero.high32 %45, 0
-  %47 = vsel.16.mask64 %44, %43, %46
-  %48 = vadd.16 %40, %35
-  %49 = vadd.16 %32, %48
-  %50 = vlt.u16x32.el.low32 %32, %35
-  %51 = predicate.complete.zero.high32 %50, 0
-  %52 = vsel.16.mask64 %49, %47, %51
-  %53 = vlt.u16x32.el.low32 %31, %35
-  %54 = predicate.complete.zero.high32 %53, 0
-  %55 = vsel.16.mask64 %38, %52, %54
-  %56 = vbor %55, %27
-  %57 = mov.i32 32704
-  %58 = vbcst.16 %57
-  %59 = mov.short 127
-  %60 = vbcst.16 %59
-  %61 = vsub.16 %26, %60
-  %62 = veqz.16.el.low32 %61
-  %63 = predicate.complete.zero.high32 %62, 0
-  %converted = vsel.16.mask64 %56, %58, %63
+  %38 = vadd.16 %33, %37
+  %39 = min.u16x32 %33, %35
+  %40 = vadd.16 %38, %39
+  %41 = vadd.16 %33, %33
+  %42 = min.u16x32 %41, %35
+  %43 = vadd.16 %40, %42
+  %44 = vadd.16 %41, %41
+  %45 = min.u16x32 %44, %35
+  %46 = vadd.16 %43, %45
+  %47 = veqz.16.native %25
+  %48 = vsel.16.native %46, %20, %47
+  %49 = vbor %48, %29
+  %50 = mov.i32 32704
+  %51 = vbcst.16 %50
+  %converted = vsel.16.native %49, %51, %28
   %first_result = vextract.16.imm %converted, 0
   %second_result = vextract.16.imm %converted, 1
   %third_result = vextract.16.imm %converted, 2
@@ -78,15 +70,25 @@ func.def @vector_extf_f8e5m2x3_to_f16x3(%first: f8E5M2, %second: f8E5M2, %third:
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @vector_extf_f8e5m2x3_to_f16x3(%first: reg<aie2p.er>, %second: reg<aie2p.er>, %third: reg<aie2p.er>) -> (reg<aie2p.er>, reg<aie2p.er>, reg<aie2p.er>) asm {
-  %24 = mov.short 255
-  %25 = and %first, %24
-  %26 = mov.short 8
-  %27 = lshl %25, %26
-  %29 = and %second, %24
-  %31 = lshl %29, %26
-  %33 = and %third, %24
-  %35 = lshl %33, %26
-  return %27, %31, %35
+  %17 = vbcst.8 %third
+  %18 = vpush.lo.8 %second, %17
+  %input = vpush.lo.8 %first, %18
+  %20 = vsub.8 %input, %input
+  %21 = mova.i32 20
+  %22 = vshuffle %20, %input, %21
+  %23 = mov.i32 32767
+  %24 = vbcst.16 %23
+  %25 = vband %22, %24
+  %26 = mov.i32 31744
+  %27 = vbcst.16 %26
+  %28 = vlt.u16x32.native %27, %25
+  %29 = mov.i32 32256
+  %30 = vbcst.16 %29
+  %converted = vsel.16.native %22, %30, %28
+  %first_result = vextract.16.imm %converted, 0
+  %second_result = vextract.16.imm %converted, 1
+  %third_result = vextract.16.imm %converted, 2
+  return %first_result, %second_result, %third_result
 }
 
 // ====
