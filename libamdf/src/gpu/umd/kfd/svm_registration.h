@@ -30,9 +30,10 @@ typedef struct amdf_gpu_kfd_svm_registration_info_t {
 } amdf_gpu_kfd_svm_registration_info_t;
 
 // Grants every unique device ACCESS_IN_PLACE to the page-covered host range
-// and applies its access and coherence policy in one SVM transaction. KFD owns
-// process-wide range state rather than returning a registration handle. The
-// caller keeps the source VMA and every participating device live.
+// and applies its access and coherence policy in one SVM request. Interrupted
+// mappings resume with the same attributes. Persistent invalidation returns
+// EAGAIN. KFD owns the process-wide range state. The caller keeps the source
+// VMA and every participating device live.
 amdf_status_t amdf_gpu_kfd_svm_register_host_memory(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_kfd_svm_registration_info_t* info);

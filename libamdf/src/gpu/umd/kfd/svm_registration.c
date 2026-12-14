@@ -27,21 +27,28 @@ static void amdf_gpu_kfd_svm_append_device(struct kfd_ioctl_svm_args* arguments,
   };
 }
 
-static int amdf_gpu_kfd_svm_ioctl(amdf_gpu_umd_device_t* device,
-                                  struct kfd_ioctl_svm_args* arguments) {
+static amdf_status_t amdf_gpu_kfd_svm_apply_attributes(
+    amdf_gpu_umd_device_t* device, struct kfd_ioctl_svm_args* arguments) {
   const size_t attribute_byte_length =
       (size_t)arguments->nattr * sizeof(arguments->attrs[0]);
   const unsigned long request =
       AMDKFD_IOC_SVM + (attribute_byte_length << _IOC_SIZESHIFT);
-  amdf_gpu_kfd_device_lock_memory(device, AMDF_GPU_KFD_MEMORY_PRIORITY_ACQUIRE);
-  int result;
+  // KFD can apply attributes before page invalidation interrupts mapping.
+  // Reapplying the same policy lets KFD finish incomplete ranges. Yield to
+  // pending releases between attempts. KFD exposes no progress count, so
+  // bound repeated invalidations even if the pages never stabilize.
+  const uint32_t invalidation_limit = 8;
+  uint32_t invalidation_count = 0;
+  int error;
   do {
-    result = ioctl(device->descriptor, request, arguments);
-  } while (result == -1 && errno == EINTR);
-  const int error = result == 0 ? 0 : errno;
-  amdf_gpu_kfd_device_unlock_memory(device);
-  errno = error;
-  return result;
+    amdf_gpu_kfd_device_lock_memory(device,
+                                    AMDF_GPU_KFD_MEMORY_PRIORITY_ACQUIRE);
+    const int result = ioctl(device->descriptor, request, arguments);
+    error = result == 0 ? 0 : errno;
+    amdf_gpu_kfd_device_unlock_memory(device);
+  } while (error == EINTR ||
+           (error == EAGAIN && ++invalidation_count < invalidation_limit));
+  return error == 0 ? AMDF_STATUS_OK : amdf_linux_error(error);
 }
 
 amdf_status_t amdf_gpu_kfd_svm_register_host_memory(
@@ -105,9 +112,7 @@ amdf_status_t amdf_gpu_kfd_svm_register_host_memory(
       .value = clear_flags,
   };
 
-  if (amdf_gpu_kfd_svm_ioctl(device, arguments) != 0) {
-    status = amdf_linux_error(errno);
-  }
+  status = amdf_gpu_kfd_svm_apply_attributes(device, arguments);
   amdf_free(device->host_allocator, arguments);
   return status;
 }
