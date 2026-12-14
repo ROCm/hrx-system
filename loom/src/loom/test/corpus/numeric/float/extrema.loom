@@ -1,156 +1,210 @@
-// Raw operands preserve signed zeros, subnormals, and signaling NaNs.
-// Arithmetic NaN payloads are unspecified, so normalize only NaN results for
-// comparison.
-func.def @float_extrema_f32(%lhs_buffer: buffer, %rhs_buffer: buffer, %output: buffer) {
+// Only arithmetic NaN sign and payload may vary. Match the exponent
+// and quiet bit together so a signaling result always fails.
+func.def inline @float_extrema_bits(%value: f32) -> (i32) {
+  %bits = scalar.bitcast %value : f32 to i32
+  %quiet_nan = scalar.constant 2143289344 : i32
+  %tag = scalar.andi %bits, %quiet_nan : i32
+  %is_quiet_nan = scalar.cmpi eq, %tag, %quiet_nan : i32
+  %result = scf.select %is_quiet_nan, %quiet_nan, %bits : i32
+  func.return %result : i32
+}
+
+// Raw inputs keep both signs of zero, subnormals, infinities, quiet NaNs,
+// and signaling NaNs intact all the way to the operation.
+func.def @float_extrema_inputs(%input: buffer) {
   %base = index.constant 0 : offset
-  %lhs_view = buffer.view %lhs_buffer[%base] : buffer -> view<1xi32>
-  %rhs_view = buffer.view %rhs_buffer[%base] : buffer -> view<1xi32>
-  %view = buffer.view %output[%base] : buffer -> view<4xi32>
-  %lhs_bits = view.load %lhs_view[0] : view<1xi32> -> i32
-  %rhs_bits = view.load %rhs_view[0] : view<1xi32> -> i32
-  %lhs = scalar.bitcast %lhs_bits : i32 to f32
-  %rhs = scalar.bitcast %rhs_bits : i32 to f32
-  %nan_bits = scalar.constant 2143289344 : i32
-  %minimumf = scalar.minimumf %lhs, %rhs : f32
-  %minimumf_bits = scalar.bitcast %minimumf : f32 to i32
-  %minimumf_nan = scalar.cmpf uno, %minimumf, %minimumf : f32
-  %minimumf_observed = scf.select %minimumf_nan, %nan_bits, %minimumf_bits : i32
-  view.store %minimumf_observed, %view[0] : i32, view<4xi32>
-  %maximumf = scalar.maximumf %lhs, %rhs : f32
-  %maximumf_bits = scalar.bitcast %maximumf : f32 to i32
-  %maximumf_nan = scalar.cmpf uno, %maximumf, %maximumf : f32
-  %maximumf_observed = scf.select %maximumf_nan, %nan_bits, %maximumf_bits : i32
-  view.store %maximumf_observed, %view[1] : i32, view<4xi32>
-  %minnumf = scalar.minnumf %lhs, %rhs : f32
-  %minnumf_bits = scalar.bitcast %minnumf : f32 to i32
-  %minnumf_nan = scalar.cmpf uno, %minnumf, %minnumf : f32
-  %minnumf_observed = scf.select %minnumf_nan, %nan_bits, %minnumf_bits : i32
-  view.store %minnumf_observed, %view[2] : i32, view<4xi32>
-  %maxnumf = scalar.maxnumf %lhs, %rhs : f32
-  %maxnumf_bits = scalar.bitcast %maxnumf : f32 to i32
-  %maxnumf_nan = scalar.cmpf uno, %maxnumf, %maxnumf : f32
-  %maxnumf_observed = scf.select %maxnumf_nan, %nan_bits, %maxnumf_bits : i32
-  view.store %maxnumf_observed, %view[3] : i32, view<4xi32>
+  %view = buffer.view %input[%base] : buffer -> view<16xi32>
+  %bits = vector.constanti [0, -2147483648, 1, -2147483647, 8388607, -2139095041, 1065353216, -1082130432, 1073741824, 2139095040, -8388608, 2143363909, -4119739, -3849439, 2139169605, -8314043] : vector<16xi32>
+  vector.store %bits, %view[0] : vector<16xi32>, view<16xi32>
+  func.return
+}
+
+func.def @float_extrema_f32(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %operands = buffer.view %source[%base] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%base] : buffer -> view<16x4x16xi32>
+  %begin = index.constant 0 : index
+  %count = index.constant 16 : index
+  %step = index.constant 1 : index
+  scf.for %row = [%begin to %count step %step] {
+    %lhs = view.load %operands[%row] : view<16xf32> -> f32
+    scf.for %column = [%begin to %count step %step] {
+      %rhs = view.load %operands[%column] : view<16xf32> -> f32
+      %minimumf = scalar.minimumf %lhs, %rhs : f32
+      %minimumf_bits = func.call @float_extrema_bits(%minimumf) : (f32) -> (i32)
+      view.store %minimumf_bits, %results[%row, 0, %column] : i32, view<16x4x16xi32>
+      %maximumf = scalar.maximumf %lhs, %rhs : f32
+      %maximumf_bits = func.call @float_extrema_bits(%maximumf) : (f32) -> (i32)
+      view.store %maximumf_bits, %results[%row, 1, %column] : i32, view<16x4x16xi32>
+      %minnumf = scalar.minnumf %lhs, %rhs : f32
+      %minnumf_bits = func.call @float_extrema_bits(%minnumf) : (f32) -> (i32)
+      view.store %minnumf_bits, %results[%row, 2, %column] : i32, view<16x4x16xi32>
+      %maxnumf = scalar.maxnumf %lhs, %rhs : f32
+      %maxnumf_bits = func.call @float_extrema_bits(%maxnumf) : (f32) -> (i32)
+      view.store %maxnumf_bits, %results[%row, 3, %column] : i32, view<16x4x16xi32>
+    }
+  }
   func.return
 }
 
 check.scenario @float_extrema_values {
-  // Finite values.
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(-1082130432) : tensor<1xi32>
-    %rhs = check.generate.fill value(1073741824) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
+    %input = check.generate.fill value(0) : tensor<16xi32>
+    check.generate<@float_extrema_inputs>(%input) : (tensor<16xi32>) -> ()
+    %output = check.generate.fill value(-99) : tensor<16x4x16xi32>
+    check.compare<@float_extrema_f32>(%input, %output) : (tensor<16xi32>, tensor<16x4x16xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16x4x16xi32>
     }
   }
-  // Opposing signed zeros in both orders.
+  check.return
+}
+
+func.def inline @float_extrema_packed_bits(%value: vector<16xf32>) -> (vector<16xi32>) {
+  %bits = vector.bitcast %value : vector<16xf32> to vector<16xi32>
+  %quiet_nan = vector.splati 2143289344 : vector<16xi32>
+  %tag = vector.andi %bits, %quiet_nan : vector<16xi32>
+  %is_quiet_nan = vector.cmpi eq, %tag, %quiet_nan : vector<16xi32> -> vector<16xi1>
+  %result = vector.select %is_quiet_nan, %quiet_nan, %bits : vector<16xi32>
+  func.return %result : vector<16xi32>
+}
+
+// Compare whole rows against the scalar reference. Each vector contains
+// ordered, tied, and unordered lanes when the left operand is numeric.
+func.def @float_extrema_packed_f32(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %operands = buffer.view %source[%base] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%base] : buffer -> view<16x4x16xi32>
+  %begin = index.constant 0 : index
+  %count = index.constant 16 : index
+  %step = index.constant 1 : index
+  %rhs = vector.load %operands[0] : view<16xf32> -> vector<16xf32>
+  scf.for %row = [%begin to %count step %step] {
+    %value = view.load %operands[%row] : view<16xf32> -> f32
+    %lhs = vector.splat %value : vector<16xf32>
+    %minimumf = vector.minimumf %lhs, %rhs : vector<16xf32>
+    %minimumf_bits = func.call @float_extrema_packed_bits(%minimumf) : (vector<16xf32>) -> (vector<16xi32>)
+    vector.store %minimumf_bits, %results[%row, 0, 0] : vector<16xi32>, view<16x4x16xi32>
+    %maximumf = vector.maximumf %lhs, %rhs : vector<16xf32>
+    %maximumf_bits = func.call @float_extrema_packed_bits(%maximumf) : (vector<16xf32>) -> (vector<16xi32>)
+    vector.store %maximumf_bits, %results[%row, 1, 0] : vector<16xi32>, view<16x4x16xi32>
+    %minnumf = vector.minnumf %lhs, %rhs : vector<16xf32>
+    %minnumf_bits = func.call @float_extrema_packed_bits(%minnumf) : (vector<16xf32>) -> (vector<16xi32>)
+    vector.store %minnumf_bits, %results[%row, 2, 0] : vector<16xi32>, view<16x4x16xi32>
+    %maxnumf = vector.maxnumf %lhs, %rhs : vector<16xf32>
+    %maxnumf_bits = func.call @float_extrema_packed_bits(%maxnumf) : (vector<16xf32>) -> (vector<16xi32>)
+    vector.store %maxnumf_bits, %results[%row, 3, 0] : vector<16xi32>, view<16x4x16xi32>
+  }
+  func.return
+}
+
+check.scenario @float_extrema_packed_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(0) : tensor<1xi32>
-    %rhs = check.generate.fill value(-2147483648) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
+    %input = check.generate.fill value(0) : tensor<16xi32>
+    check.generate<@float_extrema_inputs>(%input) : (tensor<16xi32>) -> ()
+    %output = check.generate.fill value(-99) : tensor<16x4x16xi32>
+    check.compare<@float_extrema_packed_f32, @float_extrema_f32>(%input, %output) : (tensor<16xi32>, tensor<16x4x16xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16x4x16xi32>
+    }
+  }
+  check.return
+}
+
+// Use whole 32-byte vectors of independent, mixed-sign pairs.
+func.def @minimumf_f8e4m3_rows(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %left, %right, %result = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %left_view = buffer.view %left[%base] : buffer -> view<256xf8E4M3>
+  %right_view = buffer.view %right[%base] : buffer -> view<256xf8E4M3>
+  %result_view = buffer.view %result[%base] : buffer -> view<256xf8E4M3>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %width = index.constant 32 : index
+  scf.for %row = [%begin to %end step %width] {
+    %a = vector.load %left_view[%row] : view<256xf8E4M3> -> vector<32xf8E4M3>
+    %b = vector.load %right_view[%row] : view<256xf8E4M3> -> vector<32xf8E4M3>
+    %selected = vector.minimumf %a, %b : vector<32xf8E4M3>
+    vector.store %selected, %result_view[%row] : vector<32xf8E4M3>, view<256xf8E4M3>
+  }
+  func.return
+}
+
+check.scenario @minimumf_f8e4m3_rows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %left_seed = check.entropy.read %entropy[0] : check.entropy -> i64
+    %right_seed = check.entropy.read %entropy[1] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%left_seed) range(-448.0 to 448.0) : tensor<256xf8E4M3>
+    %rhs = check.generate.random.uniform seed(%right_seed) range(-448.0 to 448.0) : tensor<256xf8E4M3>
+    %output = check.generate.fill value(0.0) : tensor<256xf8E4M3>
+    check.compare<@minimumf_f8e4m3_rows>(%lhs, %rhs, %output) : (tensor<256xf8E4M3>, tensor<256xf8E4M3>, tensor<256xf8E4M3>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<256xf8E4M3>
+    }
+  }
+  check.return
+}
+
+// Two 512-bit packets per iteration. Both negative operands have the
+// same high word, so the low word must decide each comparison.
+func.def @maxnumf_f64_rows(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %left, %right, %result = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %left_view = buffer.view %left[%base] : buffer -> view<256xf64>
+  %right_view = buffer.view %right[%base] : buffer -> view<256xf64>
+  %result_view = buffer.view %result[%base] : buffer -> view<256xf64>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %width = index.constant 16 : index
+  scf.for %row = [%begin to %end step %width] {
+    %a = vector.load %left_view[%row] : view<256xf64> -> vector<16xf64>
+    %b = vector.load %right_view[%row] : view<256xf64> -> vector<16xf64>
+    %selected = vector.maxnumf %a, %b : vector<16xf64>
+    vector.store %selected, %result_view[%row] : vector<16xf64>, view<256xf64>
+  }
+  func.return
+}
+
+// Reducing a row and broadcasting the result keeps the input and output
+// packets live in the same loop. Reassociation alone still requires the
+// signed-zero and NaN semantics of minimumf.
+func.def @minimumf_f64_row_reduction(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %left, %right, %result = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %left_view = buffer.view %left[%base] : buffer -> view<256xf64>
+  %right_view = buffer.view %right[%base] : buffer -> view<256xf64>
+  %result_view = buffer.view %result[%base] : buffer -> view<256xf64>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %width = index.constant 16 : index
+  scf.for %row = [%begin to %end step %width] {
+    %a = vector.load %left_view[%row] : view<256xf64> -> vector<16xf64>
+    %seed = view.load %right_view[%row] : view<256xf64> -> f64
+    %minimum = vector.reduce<minimumf, reassoc> %a, %seed : vector<16xf64>, f64
+    %selected = vector.splat %minimum : vector<16xf64>
+    vector.store %selected, %result_view[%row] : vector<16xf64>, view<256xf64>
+  }
+  func.return
+}
+
+check.scenario @f64_row_extrema_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %left_seed = check.entropy.read %entropy[0] : check.entropy -> i64
+    %right_seed = check.entropy.read %entropy[1] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%left_seed) range(-1.0000008 to -1.0) : tensor<256xf64>
+    %rhs = check.generate.random.uniform seed(%right_seed) range(-1.0000008 to -1.0) : tensor<256xf64>
+    %output = check.generate.fill value(0.0) : tensor<256xf64>
+    check.compare<@maxnumf_f64_rows>(%lhs, %rhs, %output) : (tensor<256xf64>, tensor<256xf64>, tensor<256xf64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<256xf64>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(-2147483648) : tensor<1xi32>
-    %rhs = check.generate.fill value(0) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  // Opposing infinities and subnormals.
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(-8388608) : tensor<1xi32>
-    %rhs = check.generate.fill value(2139095040) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(-2147483647) : tensor<1xi32>
-    %rhs = check.generate.fill value(1) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  // Positive and negative quiet NaNs in either operand.
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(2143363909) : tensor<1xi32>
-    %rhs = check.generate.fill value(1065353216) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(1065353216) : tensor<1xi32>
-    %rhs = check.generate.fill value(2143363909) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(-4119739) : tensor<1xi32>
-    %rhs = check.generate.fill value(1065353216) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(1065353216) : tensor<1xi32>
-    %rhs = check.generate.fill value(-4119739) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  // Positive and negative signaling NaNs in either operand.
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(2139169605) : tensor<1xi32>
-    %rhs = check.generate.fill value(1065353216) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(1065353216) : tensor<1xi32>
-    %rhs = check.generate.fill value(2139169605) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(-8314043) : tensor<1xi32>
-    %rhs = check.generate.fill value(1065353216) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(1065353216) : tensor<1xi32>
-    %rhs = check.generate.fill value(-8314043) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
-    }
-  }
-  // Two signaling NaNs with opposite signs.
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %lhs = check.generate.fill value(2139169605) : tensor<1xi32>
-    %rhs = check.generate.fill value(-3849439) : tensor<1xi32>
-    %output = check.generate.fill value(0) : tensor<4xi32>
-    check.compare<@float_extrema_f32>(%lhs, %rhs, %output) : (tensor<1xi32>, tensor<1xi32>, tensor<4xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
+    %left_seed = check.entropy.read %entropy[0] : check.entropy -> i64
+    %right_seed = check.entropy.read %entropy[1] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%left_seed) range(-1.0000008 to -1.0) : tensor<256xf64>
+    %rhs = check.generate.random.uniform seed(%right_seed) range(-1.0000008 to -1.0) : tensor<256xf64>
+    %output = check.generate.fill value(0.0) : tensor<256xf64>
+    check.compare<@minimumf_f64_row_reduction>(%lhs, %rhs, %output) : (tensor<256xf64>, tensor<256xf64>, tensor<256xf64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<256xf64>
     }
   }
   check.return

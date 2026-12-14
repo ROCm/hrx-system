@@ -1654,103 +1654,63 @@ def test_avx512_arithmetic_covers_every_native_family() -> None:
 
 
 def test_float_extrema_cover_every_semantic_and_width() -> None:
-    vector_source_operations = {
-        vector.vector_minimumf: "minimumf",
-        vector.vector_maximumf: "maximumf",
-        vector.vector_minnumf: "minnumf",
-        vector.vector_maxnumf: "maxnumf",
-    }
-    for fragment, vector_bit_widths in (
-        (X86_AVX2_CONTRACT_FRAGMENT, AVX2_FLOAT_VECTOR_BIT_WIDTHS),
-        (X86_AVX512_CONTRACT_FRAGMENT, AVX512_VECTOR_BIT_WIDTHS),
+    vector_ops = (
+        vector.vector_minimumf,
+        vector.vector_maximumf,
+        vector.vector_minnumf,
+        vector.vector_maxnumf,
+    )
+    scalar_ops = (
+        scalar_arithmetic.scalar_minimumf,
+        scalar_arithmetic.scalar_maximumf,
+        scalar_arithmetic.scalar_minnumf,
+        scalar_arithmetic.scalar_maxnumf,
+    )
+    for fragment, ops, carriers in (
+        (X86_AVX2_CONTRACT_FRAGMENT, scalar_ops, (Scalar("f32"), Scalar("f64"))),
+        (
+            X86_AVX2_CONTRACT_FRAGMENT,
+            vector_ops,
+            (
+                Vector("f32", minimum_lanes=1, maximum_lanes=4),
+                Vector("f64", minimum_lanes=1, maximum_lanes=2),
+                Vector("f32", lanes=8),
+                Vector("f64", lanes=4),
+            ),
+        ),
+        (
+            X86_AVX512_CONTRACT_FRAGMENT,
+            vector_ops,
+            (Vector("f32", lanes=16), Vector("f64", lanes=8)),
+        ),
     ):
-        extrema_rules = tuple(
+        rules = tuple(
             rule
             for rule in fragment.cases
-            if isinstance(rule, DescriptorRule)
-            and rule.source_op in vector_source_operations
+            if isinstance(rule, DescriptorRule) and rule.source_op in ops
         )
-        assert {
-            (
-                vector_source_operations[rule.source_op],
-                _value_type_guard(rule, "result"),
-            )
-            for rule in extrema_rules
-        } == {
-            (
-                operation,
-                Vector(
-                    element.name,
-                    lanes=vector_bit_width // element.bit_width,
-                ),
-            )
-            for operation in FLOAT_EXTREMA_OPERATIONS
-            for element in FLOAT_ELEMENTS
-            for vector_bit_width in vector_bit_widths
-            if vector_bit_width >= element.bit_width
+        expected = {
+            (op, carrier, priority)
+            for op in ops
+            for carrier in carriers
+            for priority in (0, 1)
         }
-        priorities_by_cell = {}
-        for rule in extrema_rules:
-            key = (rule.source_op, _value_type_guard(rule, "result"))
-            priorities_by_cell.setdefault(key, set()).add(rule.priority)
+        assert len(rules) == len(expected)
         assert {
-            frozenset(priorities) for priorities in priorities_by_cell.values()
-        } == {frozenset((0, 1))}
-        fast_rules = tuple(rule for rule in extrema_rules if rule.priority == 1)
-        assert all(
-            {
+            (rule.source_op, _value_type_guard(rule, "result"), rule.priority)
+            for rule in rules
+        } == expected
+        for rule in rules:
+            permissions = {
                 guard.enum_keyword
                 for guard in rule.guards
                 if guard.kind == GuardKind.INSTANCE_FLAGS_HAS_ALL
             }
-            == {"nnan", "nsz"}
-            for rule in fast_rules
-        )
-
-    scalar_source_operations = {
-        scalar_arithmetic.scalar_minimumf: "minimumf",
-        scalar_arithmetic.scalar_maximumf: "maximumf",
-        scalar_arithmetic.scalar_minnumf: "minnumf",
-        scalar_arithmetic.scalar_maxnumf: "maxnumf",
-    }
-    actual_scalars = {
-        (
-            scalar_source_operations[rule.source_op],
-            _value_type_guard(rule, "result"),
-        )
-        for rule in X86_AVX2_CONTRACT_FRAGMENT.cases
-        if isinstance(rule, DescriptorRule)
-        and rule.source_op in scalar_source_operations
-    }
-    assert actual_scalars == {
-        (operation, Scalar(element.name))
-        for operation in FLOAT_EXTREMA_OPERATIONS
-        for element in FLOAT_ELEMENTS
-    }
-
-    scalar_extrema_rules = tuple(
-        rule
-        for rule in X86_AVX2_CONTRACT_FRAGMENT.cases
-        if isinstance(rule, DescriptorRule)
-        and rule.source_op in scalar_source_operations
-    )
-    priorities_by_cell = {}
-    for rule in scalar_extrema_rules:
-        key = (rule.source_op, _value_type_guard(rule, "result"))
-        priorities_by_cell.setdefault(key, set()).add(rule.priority)
-    assert {frozenset(priorities) for priorities in priorities_by_cell.values()} == {
-        frozenset((0, 1))
-    }
-    fast_rules = tuple(rule for rule in scalar_extrema_rules if rule.priority == 1)
-    assert all(
-        {
-            guard.enum_keyword
-            for guard in rule.guards
-            if guard.kind == GuardKind.INSTANCE_FLAGS_HAS_ALL
-        }
-        == {"nnan", "nsz"}
-        for rule in fast_rules
-    )
+            if rule.priority == 1:
+                assert permissions == {"nnan", "nsz"}
+                assert len(rule.emit) == 1
+            else:
+                assert not permissions
 
 
 def test_integer_reductions_cover_every_native_combine_family() -> None:

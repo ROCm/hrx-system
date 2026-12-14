@@ -312,25 +312,21 @@ func.def target(@target) @fp16_extrema(%scalar_lhs: f16, %scalar_rhs: f16, %vect
 
 // ----
 low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (f16, f16, vector<4xf16>, vector<4xf16>) -> (f16, f16, vector<4xf16>, vector<4xf16>)}) @fp16_extrema(%scalar_lhs: reg<x86.xmm>, %scalar_rhs: reg<x86.xmm>, %vector_lhs: reg<x86.xmm>, %vector_rhs: reg<x86.xmm>) -> (reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>) asm {
-  %20 = vcmpsh.xmm %scalar_lhs, %scalar_rhs, 17
-  %21 = vpblendmw.xmm %20, %scalar_lhs, %scalar_rhs
-  %22 = vcmpsh.xmm %scalar_lhs, %scalar_rhs, 0
-  %23 = vpor.xmm %scalar_lhs, %scalar_rhs
-  %24 = vpblendmw.xmm %22, %23, %21
-  %25 = vcmpsh.xmm %scalar_lhs, %scalar_lhs, 3
-  %26 = vpblendmw.xmm %25, %scalar_lhs, %24
-  %27 = vcmpsh.xmm %scalar_rhs, %scalar_rhs, 3
-  %scalar_exact = vpblendmw.xmm %27, %scalar_rhs, %26
+  %20 = vminsh.xmm %scalar_lhs, %scalar_rhs
+  %21 = vminsh.xmm %scalar_rhs, %scalar_lhs
+  %22 = vpor.xmm %20, %21
+  %23 = vcmpsh.xmm %scalar_lhs, %scalar_rhs, 3
+  %24 = vpternlogd.ones.xmm
+  %scalar_exact = vpblendmw.xmm %23, %24, %22
   %scalar_fast = vmaxsh.xmm %scalar_lhs, %scalar_rhs
-  %30 = vcmpph.xmm %vector_lhs, %vector_rhs, 30
-  %31 = vpblendmw.xmm %30, %vector_lhs, %vector_rhs
-  %32 = vcmpph.xmm %vector_lhs, %vector_rhs, 0
-  %33 = vpand.xmm %vector_lhs, %vector_rhs
-  %34 = vpblendmw.xmm %32, %33, %31
-  %35 = vcmpph.xmm %vector_lhs, %vector_lhs, 3
-  %36 = vpblendmw.xmm %35, %vector_rhs, %34
-  %37 = vcmpph.xmm %vector_rhs, %vector_rhs, 3
-  %vector_exact = vpblendmw.xmm %37, %vector_lhs, %36
+  %27 = vmaxph.xmm %vector_lhs, %vector_rhs
+  %28 = vmaxph.xmm %vector_rhs, %vector_lhs
+  %29 = vpand.xmm %27, %28
+  %30 = vcmpph.xmm %vector_lhs, %vector_lhs, 3
+  %31 = vcmpph.xmm %vector_rhs, %vector_rhs, 3
+  %33 = vpblendmw.xmm %30, %24, %vector_lhs
+  %34 = vpblendmw.xmm %30, %vector_rhs, %29
+  %vector_exact = vpblendmw.xmm %31, %33, %34
   %vector_fast = vminph.xmm %vector_lhs, %vector_rhs
   return %scalar_exact, %scalar_fast, %vector_exact, %vector_fast
 }

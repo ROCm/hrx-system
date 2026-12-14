@@ -22,6 +22,7 @@
 #include "loom/target/arch/amd/xdna/aie4/vector_transfer.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/registers.h"
+#include "loom/transforms/math/legalize.h"
 #include "loom/transforms/scalar/multiply_add.h"
 #include "loom/transforms/vector/target_legalization.h"
 
@@ -453,6 +454,10 @@ static iree_status_t loom_aie4_legalize_remainder(
 }
 
 static const loom_target_legalizer_rule_t kCoreRules[] = {
+    LOOM_MATH_ENCODED_EXTREMA_RULES(SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT),
+    LOOM_MATH_ENCODED_EXTREMA_RULES(VECTOR, LOOM_SCALAR_TYPE_SET_FLOAT),
+    LOOM_MATH_ENCODED_EXTREMA_REDUCTION_RULE(
+        LOOM_SCALAR_TYPE_SET_FLOAT, loom_math_match_extremum_reduction),
     {.root_kind = LOOM_OP_VECTOR_DECODE,
      .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
