@@ -78,3 +78,34 @@ func.def @bounded_power(%x: f32, %y: f32) -> (f32) {
   %result = scalar.exp2f<afn> %12 : f32
   func.return %result : f32
 }
+
+// ====
+
+// Both choices have integral values, including when the runtime degree is
+// negative. Only its parity can change the sign of a unit-magnitude base.
+func.def @joined_degree(%left: i16, %right: i16, %choose: i1) -> (f32) {
+  %a = scalar.sitofp %left : i16 to f32
+  %b = scalar.uitofp %right : i16 to f32
+  %degree = scf.select %choose, %a, %b : f32
+  %base = scalar.constant -1.0 : f32
+  %result = scalar.powf<afn> %base, %degree : f32
+  func.return %result : f32
+}
+
+// ----
+func.def @joined_degree(%left: i16, %right: i16, %choose: i1) -> (f32) {
+  %a = scalar.sitofp %left : i16 to f32
+  %b = scalar.uitofp %right : i16 to f32
+  %degree = scf.select %choose, %a, %b : f32
+  %9 = scalar.constant 2147483647 : i32
+  %11 = scalar.bitcast %degree : f32 to i32
+  %12 = scalar.andi %11, %9 : i32
+  %20 = scalar.constant 1065353216 : i32
+  %14 = scalar.bitcast %12 : i32 to f32
+  %15 = scalar.fptosi %14 : f32 to i32
+  %16 = scalar.constant 31 : i32
+  %17 = scalar.shli %15, %16 : i32
+  %18 = scalar.ori %20, %17 : i32
+  %result = scalar.bitcast %18 : i32 to f32
+  func.return %result : f32
+}

@@ -749,6 +749,10 @@ iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
       loom_value_facts_as_float_range(element_type, &base, &base_lo, &base_hi);
   const bool positive_base =
       loom_value_facts_is_positive(base) || (bounded_base && base_lo > 0.0);
+  if (bounded_base && base_lo == 1.0 && base_hi == 1.0) {
+    return loom_math_evaluation_build_constant(evaluation, 1.0, out_value);
+  }
+  const bool negative_unit = bounded_base && base_lo == -1.0 && base_hi == -1.0;
   const bool negative_base = bounded_base && base_hi < 0.0;
   const bool sign_clear =
       positive_base || loom_value_facts_float_sign_clear(base);
@@ -760,6 +764,9 @@ iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
     FORWARD(ABS_BASE_BITS, BASE_BITS);
     FORWARD(ABS_BASE, BASE);
     FORWARD(IDENTITY_BASE, BASE);
+  } else if (negative_base) {
+    FORWARD(NARROW_ODD_SIGN, PARITY_SIGN);
+    FORWARD(BASE_SIGN, SIGN_MASK);
   }
   const bool normal_or_zero =
       loom_value_facts_is_not_subnormal(base) ||
@@ -790,7 +797,7 @@ iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
     }
   }
 
-  if (approximate) {
+  if (approximate && !negative_unit) {
     FORWARD(MAGNITUDE, APPROXIMATE_MAGNITUDE);
   } else {
     if ((permissions & LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN) ||
@@ -831,6 +838,16 @@ iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
     } else {
       FORWARD(SIGNED_VALUE, MAGNITUDE);
     }
+  } else if (loom_value_facts_float_integral_when_finite(exponent)) {
+    if (element_type == LOOM_SCALAR_TYPE_F32 && bounded_exponent &&
+        exponent_lo >= -0x1p24 && exponent_hi <= 0x1p24) {
+      // Every possible magnitude already fits the parity conversion.
+      FORWARD(CAPPED_BITS, ABS_EXPONENT_BITS);
+    } else if (element_type == LOOM_SCALAR_TYPE_F64) {
+      FORWARD(ABS_EXPONENT, EXPONENT);
+      FORWARD(ODD, ODD_INTEGER);
+    }
+    FORWARD(SIGNED_RESULT, INTEGRAL_RESULT);
   } else if (iree_all_bits_set(permissions,
                                LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN |
                                    LOOM_TARGET_MATH_FASTMATH_FLAG_NINF |
@@ -860,6 +877,13 @@ iree_status_t loom_math_build_power(loom_math_evaluation_t* evaluation,
   }
   if (!may_need_unit_base && !may_need_unit_exponent) {
     FORWARD(RESULT, ZERO_RESULT);
+  }
+  if (negative_unit) {
+    // The magnitude is one for every numeric degree. An unordered degree
+    // still selects NaN, and the signed domain handles odd and fractional
+    // degrees. Both zero and infinity already give +1 here.
+    FORWARD(EXTENDED_MAGNITUDE, ONE);
+    FORWARD(RESULT, SIGNED_VALUE);
   }
 #undef FORWARD
   double max_abs_product = INFINITY;

@@ -296,7 +296,8 @@ loom_scalar_type_set_t loom_value_facts_integer_exact_float_types(
 // Converts an integer fact interval to a floating-point interval. The source
 // interval is first constrained to its declared bit width. Unsigned conversion
 // interprets negative integer facts as raw two's-complement payloads and falls
-// back to the full unsigned domain only when an interval crosses zero.
+// back to the full unsigned domain only when an interval crosses zero. All
+// finite results are integral, including when rounding changes parity.
 void loom_value_facts_eval_integer_to_float(
     loom_scalar_type_t source_type, loom_scalar_type_t result_type,
     loom_float_integer_conversion_kind_t kind,

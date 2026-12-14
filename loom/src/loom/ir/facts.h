@@ -144,6 +144,9 @@ enum loom_value_fact_flag_bits_e {
   // The value is the full x-dimension workgroup-cluster id domain for a
   // kernel launch.
   LOOM_VALUE_FACT_TOPOLOGY_CLUSTER_X = 1u << 25,
+  // Every finite floating alternative is an integer. NaN and infinity have
+  // independent class facts. FLOAT distinguishes this bit from cluster X.
+  LOOM_VALUE_FACT_FLOAT_INTEGRAL = 1u << 25,
   // The value is the full y-dimension workgroup-cluster id domain for a
   // kernel launch.
   LOOM_VALUE_FACT_TOPOLOGY_CLUSTER_Y = 1u << 26,
@@ -496,6 +499,12 @@ static inline bool loom_value_facts_has_float_endpoints(
 static inline bool loom_value_facts_float_sign_clear(loom_value_facts_t facts) {
   return iree_all_bits_set(
       facts.flags, LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR);
+}
+
+static inline bool loom_value_facts_float_integral_when_finite(
+    loom_value_facts_t facts) {
+  return iree_all_bits_set(
+      facts.flags, LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_FLOAT_INTEGRAL);
 }
 
 static inline bool loom_value_facts_is_nan(loom_value_facts_t facts) {

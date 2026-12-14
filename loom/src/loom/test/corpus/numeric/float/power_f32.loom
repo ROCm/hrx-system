@@ -131,3 +131,59 @@ check.scenario @fixed_power_values {
   }
   check.return
 }
+
+// The low bit of the source integer can be lost in the conversion to f32.
+// Other lanes distinguish odd and even powers of signed zero and infinity.
+// A second row raises -1 to unrestricted floating degrees, including NaN.
+func.def @power_degree_input(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %degrees = vector.constanti [-16777217, 16777215, 16777217, 16777219, -3, -2, 3, 2] : vector<8xi32>
+  %dst = buffer.view %input[%origin] : buffer -> view<2x8xi32>
+  vector.store %degrees, %dst[0, 0] : vector<8xi32>, view<2x8xi32>
+  %real = vector.constantf [nan, inf, -inf, 0.5, -0.5, -3.0, 2.0, -0.0] : vector<8xf32>
+  %real_dst = buffer.view %input[%origin] : buffer -> view<2x8xf32>
+  vector.store %real, %real_dst[1, 0] : vector<8xf32>, view<2x8xf32>
+  func.return
+}
+
+func.def @power_degree_signs(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<2x8xi32>
+  %degrees = vector.load %src[0, 0] : view<2x8xi32> -> vector<8xi32>
+  %exponents = vector.sitofp %degrees : vector<8xi32> to vector<8xf32>
+  %bases = vector.constantf [-1.0, -1.0, -1.0, -1.0, -0.0, -0.0, -inf, -inf] : vector<8xf32>
+  %powers = vector.powf<afn> %bases, %exponents : vector<8xf32>
+  %dst = buffer.view %output[%origin] : buffer -> view<2x8xf32>
+  vector.store %powers, %dst[0, 0] : vector<8xf32>, view<2x8xf32>
+  %real_src = buffer.view %input[%origin] : buffer -> view<2x8xf32>
+  %real = vector.load %real_src[1, 0] : view<2x8xf32> -> vector<8xf32>
+  %unit = vector.splatf -1.0 : vector<8xf32>
+  %signs = vector.powf<afn> %unit, %real : vector<8xf32>
+  vector.store %signs, %dst[1, 0] : vector<8xf32>, view<2x8xf32>
+  func.return
+}
+
+func.def @power_degree_oracle(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %expected = vector.constantf [1.0, -1.0, 1.0, 1.0, -inf, inf, -inf, inf] : vector<8xf32>
+  %dst = buffer.view %output[%origin] : buffer -> view<2x8xf32>
+  vector.store %expected, %dst[0, 0] : vector<8xf32>, view<2x8xf32>
+  %signs = vector.constantf [nan, 1.0, 1.0, nan, nan, -1.0, 1.0, 1.0] : vector<8xf32>
+  vector.store %signs, %dst[1, 0] : vector<8xf32>, view<2x8xf32>
+  func.return
+}
+
+check.scenario @power_degree_parity {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<2x8xi32>
+    check.generate<@power_degree_input>(%input) : (tensor<2x8xi32>) -> ()
+    %output = check.generate.fill value(0.0) : tensor<2x8xf32>
+    %integer = check.tensor.view %output offset(0) : tensor<2x8xf32> -> tensor<8xf32>
+    %real = check.tensor.view %output offset(32) : tensor<2x8xf32> -> tensor<8xf32>
+    check.compare<@power_degree_signs, @power_degree_oracle>(%input, %output) : (tensor<2x8xi32>, tensor<2x8xf32>) -> () {
+      check.expect.bitwise actual(%integer) expected(%integer) : tensor<8xf32>
+      check.expect.approximate actual(%real) expected(%real) atol(0.0) rtol(0.0) nan(same) : tensor<8xf32>, tensor<8xf32>
+    }
+  }
+  check.return
+}
