@@ -100,12 +100,11 @@ void loom_serve_text_control_unlink(loom_serve_text_control_t* control);
 void loom_serve_text_control_deinitialize(loom_serve_text_control_t* control);
 
 // Validates known tokens and resolves request policy on an exclusive VM loan.
-// Source may retain the cloned body and immutable tokens; returned options are
-// owned. This call has no retained-row mutation authority.
+// Source may retain either immutable input. The caller owns returned options.
 iree_status_t loom_serve_text_control_prepare_request(
     loom_serve_text_control_t* control, const loom_serve_text_source_t* source,
-    iree_string_view_t body, uint64_t request_id, iree_vm_buffer_t* tokens,
-    iree_allocator_t host_allocator, iree_vm_buffer_t** out_options);
+    iree_vm_buffer_t* body, uint64_t request_id, iree_vm_buffer_t* tokens,
+    iree_vm_buffer_t** out_options);
 
 // Evaluates the checked model source against a validated native cohort, then
 // copies and validates its output ranges before any retained row is mutated.

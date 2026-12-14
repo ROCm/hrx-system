@@ -181,16 +181,15 @@ iree_status_t loom_serve_text_service_try_open(
   if (service->pending.count == service->pending.capacity) {
     return iree_ok_status();
   }
-  loom_serve_text_consumer_t consumer;
+  loom_serve_text_submission_t submission;
   IREE_RETURN_IF_ERROR(loom_serve_text_stream_allocate(
-      service->name, request, service->host_allocator, out_stream, &consumer));
-  const loom_serve_text_request_t* input =
-      loom_serve_text_stream_request(*out_stream);
+      service->name, request, service->host_allocator, out_stream,
+      &submission));
   const loom_serve_text_receipt_t receipt =
       loom_serve_text_telemetry_begin(&service->telemetry);
-  loom_serve_text_pending_push(service, consumer, LOOM_SERVE_TEXT_PROTOCOL_CHAT,
-                               iree_string_builder_view(&input->body),
-                               input->session, checkpoint, NULL, receipt);
+  loom_serve_text_pending_push(service, submission,
+                               LOOM_SERVE_TEXT_PROTOCOL_CHAT, checkpoint, NULL,
+                               receipt);
   return iree_ok_status();
 }
 
@@ -361,19 +360,19 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
         service->host_allocator);
     return;
   }
-  loom_serve_text_consumer_t consumer;
+  loom_serve_text_submission_t submission = {.name = name};
   status = loom_serve_text_http_consumer_allocate(
       claim, &service->telemetry, receipt, protocol, service->host_allocator,
-      &consumer);
+      &submission.consumer);
   if (!iree_status_is_ok(status)) {
     loom_serve_text_http_reject(&service->telemetry, claim, receipt,
                                 LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
                                 status, service->host_allocator);
     return;
   }
-  loom_serve_text_pending_push(service, consumer, protocol,
-                               loom_serve_http_request_body_text(request), name,
-                               checkpoint, encodes ? &sequence : NULL, receipt);
+  submission.body = loom_serve_http_claim_take_body(claim);
+  loom_serve_text_pending_push(service, submission, protocol, checkpoint,
+                               encodes ? &sequence : NULL, receipt);
 }
 
 // Delivery owns a published slot and a staging slot. An empty stage permits

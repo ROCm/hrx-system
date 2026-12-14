@@ -318,18 +318,13 @@ void loom_serve_text_control_deinitialize(loom_serve_text_control_t* control) {
 
 iree_status_t loom_serve_text_control_prepare_request(
     loom_serve_text_control_t* control, const loom_serve_text_source_t* source,
-    iree_string_view_t body, uint64_t request_id, iree_vm_buffer_t* tokens,
-    iree_allocator_t host_allocator, iree_vm_buffer_t** out_options) {
+    iree_vm_buffer_t* body, uint64_t request_id, iree_vm_buffer_t* tokens,
+    iree_vm_buffer_t** out_options) {
   *out_options = NULL;
-  iree_vm_buffer_t* input = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_vm_buffer_clone(IREE_VM_BUFFER_ACCESS_FLAG_READ,
-                           iree_make_const_byte_span(body.data, body.size), 1,
-                           host_allocator, &input));
   iree_vm_variant_t arguments[] = {
       iree_vm_buffer_variant_from_ptr_borrowed(&source->vm_types,
                                                control->defaults),
-      iree_vm_buffer_variant_from_ptr_move(&source->vm_types, &input),
+      iree_vm_buffer_variant_from_ptr_borrowed(&source->vm_types, body),
       iree_vm_variant_from_i64((int64_t)request_id),
       iree_vm_buffer_variant_from_ptr_borrowed(&source->vm_types, tokens)};
   iree_vm_variant_t result = {0};
@@ -346,7 +341,6 @@ iree_status_t loom_serve_text_control_prepare_request(
                               "source request options must not be null");
   }
   iree_vm_variant_reset(&result);
-  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   return status;
 }
 

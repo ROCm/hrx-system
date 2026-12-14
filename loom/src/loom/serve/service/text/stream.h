@@ -19,7 +19,8 @@ extern "C" {
 // and failure leave this value untouched.
 typedef struct loom_serve_text_request_t {
   // Initialized owning builder containing the supported chat JSON document.
-  // Fixed borrowed storage and sizing-only builders are not accepted.
+  // Its allocator must outlive any model references to the input and allow
+  // release on a worker. Fixed storage and sizing-only builders are invalid.
   iree_string_builder_t body;
   // Optional retained-session identifier, borrowed until admission returns.
   iree_string_view_t session;
@@ -53,19 +54,13 @@ typedef struct loom_serve_text_stream_result_t {
   iree_string_view_t finish_reason;
 } loom_serve_text_stream_result_t;
 
-// Admission implementation: copies the deployment name and validated bounded
-// selectors, moves request on success, and creates independent caller/service
-// ownership. Source validation and numerical work remain with the service.
+// Creates the caller's handle and the service's submission. Success moves the
+// input, copies the deployment and session names, and clears request. The
+// caller has already resolved the checkpoint. Failure preserves request.
 iree_status_t loom_serve_text_stream_allocate(
     iree_string_view_t model_name, loom_serve_text_request_t* request,
     iree_allocator_t host_allocator, loom_serve_text_stream_t** out_stream,
-    loom_serve_text_consumer_t* out_consumer);
-
-// Service-only immutable input, alive until its consumer's reject/end call.
-// The admitted queue and source rendering borrow this storage through all CPU
-// and media work; the final caller result does not retain the input document.
-const loom_serve_text_request_t* loom_serve_text_stream_request(
-    const loom_serve_text_stream_t* stream);
+    loom_serve_text_submission_t* out_submission);
 
 // All caller operations share the service's serialized owner. CPU collection
 // uses a separate staging block and never reads caller interest or output

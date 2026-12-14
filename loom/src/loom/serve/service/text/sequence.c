@@ -151,7 +151,7 @@ static iree_status_t loom_serve_text_sequence_token(void* user_data,
 
 iree_status_t loom_serve_text_sequence_prepare(
     loom_serve_text_sequence_t* sequence, loom_serve_text_model_t* model,
-    iree_string_view_t body, uint64_t request_id,
+    iree_vm_buffer_t* body, uint64_t request_id,
     loom_serve_text_input_prefix_t prefix, bool checkpoint,
     iree_allocator_t host_allocator, loom_serve_text_input_t* out_input) {
   const bool retained = sequence->append || checkpoint;
@@ -192,6 +192,7 @@ iree_status_t loom_serve_text_sequence_prepare(
                                                    owned, &sequence->options);
   }
   if (iree_status_is_ok(status)) {
+    sequence->token_ids = iree_string_view_empty();
     *out_input =
         (loom_serve_text_input_t){.token_storage = owned,
                                   .tokens = iree_vm_buffer_const_data(owned),

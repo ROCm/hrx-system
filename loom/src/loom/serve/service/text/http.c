@@ -66,6 +66,8 @@ static void loom_serve_text_http_send_error(
     loom_serve_text_telemetry_t* telemetry, loom_serve_http_claim_t* claim,
     loom_serve_text_receipt_t receipt, loom_serve_http_status_t response_status,
     iree_status_t status, iree_string_view_t response) {
+  // An admission rejection may still own the input when delivery starts.
+  iree_byte_sequence_release(loom_serve_http_claim_take_body(claim));
   if (iree_status_is_ok(status)) {
     const loom_serve_http_response_head_t head =
         loom_serve_text_http_json_head(response_status);
@@ -135,7 +137,7 @@ void loom_serve_text_http_unavailable(loom_serve_text_telemetry_t* telemetry,
 typedef struct loom_serve_text_http_consumer_t {
   // Allocator owning this receipt and its staged encoded packet.
   iree_allocator_t host_allocator;
-  // Claimed immutable input and owner-only delivery state.
+  // Claimed headers and owner-only delivery state.
   loom_serve_http_claim_t* claim;
   // Sole stream owner after the first SSE packet is accepted.
   loom_serve_http_stream_t* stream;

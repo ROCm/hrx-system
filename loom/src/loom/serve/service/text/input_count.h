@@ -14,13 +14,13 @@
 extern "C" {
 #endif
 
-// A stateless input query owns only its transport claim, never a session, KV
-// reservation, parameter pin, or projected media. The claim retains the body.
+// A stateless input query owns its claim and input, with no session, KV
+// reservation, parameter pin, or projected media.
 typedef struct loom_serve_text_input_count_request_t {
   // Claimed request, relinquished once by completion or cancellation.
   loom_serve_http_claim_t* claim;
-  // Immutable JSON borrowing the claimed request storage.
-  iree_string_view_t body;
+  // Immutable JSON moved to the source VM during preparation.
+  iree_byte_sequence_t* body;
   // Original receipt retained across CPU queueing and completion.
   loom_serve_text_receipt_t receipt;
 } loom_serve_text_input_count_request_t;

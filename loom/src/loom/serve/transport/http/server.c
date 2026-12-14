@@ -767,6 +767,11 @@ const loom_serve_http_request_t* loom_serve_http_claim_request(
   return claim->request;
 }
 
+iree_byte_sequence_t* loom_serve_http_claim_take_body(
+    loom_serve_http_claim_t* claim) {
+  return loom_serve_http_request_parser_take_body(claim->parser);
+}
+
 loom_serve_http_origin_policy_t loom_serve_http_claim_origin_policy(
     const loom_serve_http_claim_t* claim) {
   return (loom_serve_http_origin_policy_t){

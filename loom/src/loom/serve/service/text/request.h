@@ -8,6 +8,7 @@
 #define LOOM_SERVE_SERVICE_TEXT_REQUEST_H_
 
 #include "iree/base/api.h"
+#include "iree/vm/buffer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,13 @@ enum loom_serve_text_request_flag_bits_e {
   LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT = 1u << 4,
 };
 typedef uint32_t loom_serve_text_request_flags_t;
+
+// Moves a contiguous JSON body into a read-only VM buffer without copying.
+// A source that retains the buffer or returns a subspan retains its backing.
+// Failure leaves the sequence with the caller.
+iree_status_t loom_serve_text_request_take_body(
+    iree_byte_sequence_t** inout_body, iree_allocator_t host_allocator,
+    iree_vm_buffer_t** out_buffer);
 
 #ifdef __cplusplus
 }  // extern "C"

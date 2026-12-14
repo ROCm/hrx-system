@@ -487,6 +487,7 @@ loom_cc_library(
         "//loom/src/loom/service/telemetry:record",
         "//loom/src/loom/util:json",
         "//runtime/src/iree/base/tooling:flags",
+        "//runtime/src/iree/vm:test_support",
     ],
     alwayslink = True,
 )
@@ -578,6 +579,7 @@ loom_cc_library(
         "chat.c",
         "completion.c",
         "media.c",
+        "request.c",
         "response.c",
         "tool_calls.c",
     ],

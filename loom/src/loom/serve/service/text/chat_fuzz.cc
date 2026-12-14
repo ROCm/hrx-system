@@ -205,9 +205,15 @@ std::string GenerateBody(iree_string_view_t model_name, const uint8_t* data,
 void Exercise(const loom_serve_text_chat_policy_t* policy,
               iree_string_view_t body, bool require_success) {
   loom_serve_text_chat_t chat = {};
+  iree_vm_buffer_t* document = nullptr;
+  IREE_CHECK_OK(
+      iree_vm_buffer_clone(IREE_VM_BUFFER_ACCESS_FLAG_READ,
+                           iree_make_const_byte_span(body.data, body.size), 1,
+                           iree_allocator_system(), &document));
   iree_status_t status =
-      loom_serve_text_chat_initialize(policy, policy->name, body, body.size, 0,
-                                      128, iree_allocator_system(), &chat);
+      loom_serve_text_chat_initialize(policy, policy->name, document, body.size,
+                                      0, 128, iree_allocator_system(), &chat);
+  iree_vm_buffer_release(document);
   if (require_success && !iree_status_is_ok(status)) {
     IREE_CHECK_OK(status);
   }

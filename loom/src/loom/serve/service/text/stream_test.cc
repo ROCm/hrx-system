@@ -31,17 +31,22 @@ class TextStreamTest : public ::testing::Test {
     std::string name = "conversation";
     std::string model = "text";
     request.session = iree_make_cstring_view(name.c_str());
+    loom_serve_text_submission_t submission;
     auto status = loom_serve_text_stream_allocate(
         iree_make_cstring_view(model.c_str()), &request, allocator_, &stream_,
-        &consumer_);
+        &submission);
     iree_string_builder_deinitialize(&request.body);
     IREE_ASSERT_OK(status);
-    const auto* owned = loom_serve_text_stream_request(stream_);
-    EXPECT_EQ(iree_string_builder_buffer(&owned->body), body);
+    consumer_ = submission.consumer;
+    iree_const_byte_span_t span;
+    EXPECT_TRUE(
+        iree_byte_sequence_try_get_contiguous_span(submission.body, &span));
+    EXPECT_EQ(span.data, reinterpret_cast<const uint8_t*>(body));
+    iree_byte_sequence_release(submission.body);
     EXPECT_EQ(request.session.data, nullptr);
     name.assign(name.size(), 'x');
     model.assign(model.size(), 'x');
-    EXPECT_EQ(String(owned->session), "conversation");
+    EXPECT_EQ(String(submission.name), "conversation");
     IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
   }
 
@@ -234,13 +239,14 @@ TEST(TextStreamAdmissionTest, BorrowedInputStorageCannotTransferOwnership) {
                                               &request.body);
   IREE_ASSERT_OK(iree_string_builder_append_cstring(&request.body, "{}"));
   loom_serve_text_stream_t* stream = nullptr;
-  loom_serve_text_consumer_t consumer = {};
+  loom_serve_text_submission_t submission;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         loom_serve_text_stream_allocate(
                             IREE_SV("text"), &request, iree_allocator_system(),
-                            &stream, &consumer));
+                            &stream, &submission));
   EXPECT_EQ(stream, nullptr);
-  EXPECT_EQ(consumer.self, nullptr);
+  EXPECT_EQ(submission.consumer.self, nullptr);
+  EXPECT_EQ(submission.body, nullptr);
   EXPECT_EQ(iree_string_builder_buffer(&request.body), storage);
   EXPECT_EQ(String(iree_string_builder_view(&request.body)), "{}");
   iree_string_builder_deinitialize(&request.body);

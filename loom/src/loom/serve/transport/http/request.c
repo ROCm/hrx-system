@@ -68,8 +68,6 @@ struct loom_serve_http_request_parser_t {
   iree_string_builder_t header_storage;
   // Mutable segmented sink receiving transfer-decoded body bytes.
   iree_io_stream_t* body_stream;
-  // Completed immutable body moved from |body_stream| without copying.
-  iree_byte_sequence_t* body_sequence;
   // Already-prepared transport receive destination.
   iree_byte_span_t receive_buffer;
   // Kind of storage referenced by |receive_buffer|.
@@ -95,9 +93,9 @@ struct loom_serve_http_request_parser_t {
   iree_host_size_t framing_length;
   // Final contiguous public header pairs.
   iree_string_pair_t* header_pairs;
-  // Parsed form metadata owning retained slices of |body_sequence|.
+  // Parsed form metadata owning retained slices of the completed body.
   loom_serve_http_multipart_t* multipart;
-  // Final public request borrowing parser-owned storage.
+  // Completed request owning its body and borrowing the headers above.
   loom_serve_http_request_t request;
 };
 
@@ -437,8 +435,6 @@ static iree_status_t loom_serve_http_parse_headers(
 
 static iree_status_t loom_serve_http_complete_request(
     loom_serve_http_request_parser_t* parser) {
-  IREE_RETURN_IF_ERROR(iree_io_vec_stream_move_contents(
-      parser->body_stream, &parser->body_sequence));
   const iree_host_size_t header_count = parser->header_records.count;
   iree_status_t status = iree_allocator_malloc_array(
       parser->host_allocator, header_count, sizeof(*parser->header_pairs),
@@ -462,8 +458,9 @@ static iree_status_t loom_serve_http_complete_request(
               .count = header_count,
               .pairs = parser->header_pairs,
           },
-      .body = parser->body_sequence,
   };
+  IREE_RETURN_IF_ERROR(iree_io_vec_stream_move_contents(parser->body_stream,
+                                                        &parser->request.body));
   iree_string_view_split(parser->request.target, '?', &parser->request.path,
                          NULL);
   iree_string_view_t content_type;
@@ -481,10 +478,10 @@ static iree_status_t loom_serve_http_complete_request(
   }
   if (iree_status_is_ok(status) && !parser->multipart) {
     iree_const_byte_span_t body_span;
-    if (!iree_byte_sequence_try_get_contiguous_span(parser->body_sequence,
+    if (!iree_byte_sequence_try_get_contiguous_span(parser->request.body,
                                                     &body_span)) {
       iree_byte_span_t clone = iree_byte_span_empty();
-      status = iree_byte_sequence_clone(parser->body_sequence,
+      status = iree_byte_sequence_clone(parser->request.body,
                                         parser->host_allocator, &clone);
       iree_byte_sequence_t* contiguous_sequence = NULL;
       if (iree_status_is_ok(status)) {
@@ -493,8 +490,7 @@ static iree_status_t loom_serve_http_complete_request(
       }
       iree_allocator_free(parser->host_allocator, clone.data);
       if (iree_status_is_ok(status)) {
-        iree_byte_sequence_release(parser->body_sequence);
-        parser->body_sequence = contiguous_sequence;
+        iree_byte_sequence_release(parser->request.body);
         parser->request.body = contiguous_sequence;
       }
     }
@@ -820,7 +816,7 @@ void loom_serve_http_request_parser_free(
   }
   iree_allocator_t host_allocator = parser->host_allocator;
   loom_serve_http_multipart_free(parser->multipart);
-  iree_byte_sequence_release(parser->body_sequence);
+  iree_byte_sequence_release(parser->request.body);
   iree_io_stream_release(parser->body_stream);
   iree_allocator_free(host_allocator, parser->header_pairs);
   iree_allocator_free(host_allocator, parser->header_records.values);
@@ -1203,6 +1199,13 @@ iree_status_t loom_serve_http_request_parser_finalize(
                           missing_headers
                               ? "HTTP connection ended inside the headers"
                               : "HTTP connection ended inside the body");
+}
+
+iree_byte_sequence_t* loom_serve_http_request_parser_take_body(
+    loom_serve_http_request_parser_t* parser) {
+  iree_byte_sequence_t* body = parser->request.body;
+  parser->request.body = NULL;
+  return body;
 }
 
 loom_serve_http_request_rejection_t loom_serve_http_request_parser_rejection(

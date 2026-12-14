@@ -1291,6 +1291,7 @@ static iree_status_t loom_serve_text_chat_tool_limit(
                             "tools must contain at most %d entries",
                             LOOM_SERVE_TEXT_CHAT_MAX_TOOL_COUNT);
   }
+  *(bool*)user_data = true;
   return iree_ok_status();
 }
 
@@ -1372,11 +1373,12 @@ static iree_status_t loom_serve_text_chat_request_render(
       history->chat->flags |= LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE;
     }
   }
-  history->chat->tool_schemas =
+  const iree_string_view_t tools =
       fields[3].value.data ? fields[3].value : IREE_SV("[]");
+  bool has_tools = false;
   IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
-      history->chat->tool_schemas, loom_serve_text_chat_tool_limit, NULL));
-  const iree_string_view_t inputs[] = {body, history->chat->tool_schemas};
+      tools, loom_serve_text_chat_tool_limit, &has_tools));
+  const iree_string_view_t inputs[] = {body, tools};
   IREE_TRACE_ZONE_BEGIN_NAMED(z_begin, "loom_serve_text_chat_begin");
   iree_status_t status = loom_serve_text_chat_render(
       history->chat->policy, history->chat->policy->chat_begin,
@@ -1399,23 +1401,27 @@ static iree_status_t loom_serve_text_chat_request_render(
   IREE_TRACE_ZONE_END(z_end);
   IREE_RETURN_IF_ERROR(status);
   history->chat->output.state = history->chat->output.initial_state;
+  if (has_tools &&
+      !iree_any_bit_set(history->chat->flags,
+                        LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT)) {
+    // Only parse_tools needs these declarations after the render completes.
+    char* schemas = NULL;
+    IREE_RETURN_IF_ERROR(iree_allocator_clone(
+        history->chat->host_allocator,
+        iree_make_const_byte_span(tools.data, tools.size), (void**)&schemas));
+    history->chat->tool_schemas = iree_make_string_view(schemas, tools.size);
+  }
   return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_chat_resolve_options(loom_serve_text_chat_t* chat,
-                                                   iree_string_view_t body,
+                                                   iree_vm_buffer_t* body,
                                                    uint64_t request_id) {
   const loom_serve_text_chat_policy_t* policy = chat->policy;
-  iree_vm_buffer_t* input = NULL;
-  // Source may retain or return this input as its opaque request options.
-  IREE_RETURN_IF_ERROR(
-      iree_vm_buffer_clone(IREE_VM_BUFFER_ACCESS_FLAG_READ,
-                           iree_make_const_byte_span(body.data, body.size), 1,
-                           chat->prompt.allocator, &input));
   iree_vm_variant_t arguments[] = {
       iree_vm_buffer_variant_from_ptr_borrowed(&policy->types,
                                                policy->defaults),
-      iree_vm_buffer_variant_from_ptr_move(&policy->types, &input),
+      iree_vm_buffer_variant_from_ptr_borrowed(&policy->types, body),
       iree_vm_variant_from_i64((int64_t)request_id)};
   iree_vm_variant_t result = {0};
   iree_status_t status =
@@ -1431,7 +1437,6 @@ iree_status_t loom_serve_text_chat_resolve_options(loom_serve_text_chat_t* chat,
                               "source request options must not be null");
   }
   iree_vm_variant_reset(&result);
-  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   return status;
 }
 
@@ -1452,11 +1457,14 @@ void loom_serve_text_chat_initialize_storage(
 
 iree_status_t loom_serve_text_chat_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
-    iree_string_view_t body, uint64_t request_id,
+    iree_vm_buffer_t* body, uint64_t request_id,
     loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
     iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, body.size);
+  const iree_string_view_t json =
+      iree_make_string_view((const char*)iree_vm_buffer_const_data(body),
+                            iree_vm_buffer_length(body));
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, json.size);
   loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
                                           host_allocator, out_chat);
   out_chat->flags = flags;
@@ -1470,7 +1478,7 @@ iree_status_t loom_serve_text_chat_initialize(
   iree_string_builder_initialize(host_allocator, &history.reasoning);
   iree_string_builder_initialize(host_allocator, &history.calls);
   IREE_TRACE_ZONE_BEGIN_NAMED(z_render, "loom_serve_text_chat_request_render");
-  iree_status_t status = loom_serve_text_chat_request_render(body, &history);
+  iree_status_t status = loom_serve_text_chat_request_render(json, &history);
   iree_vm_buffer_release(history.context);
   IREE_TRACE_ZONE_END(z_render);
   if (iree_status_is_ok(status)) {
@@ -1504,6 +1512,7 @@ void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat) {
   loom_serve_text_chat_release_images(chat);
   iree_string_builder_deinitialize(&chat->projections.metadata);
   iree_allocator_free(chat->host_allocator, chat->projections.values);
+  iree_allocator_free(chat->host_allocator, (void*)chat->tool_schemas.data);
   iree_vm_buffer_release(chat->options);
   iree_string_builder_deinitialize(&chat->output.reasoning);
   iree_string_builder_deinitialize(&chat->output.content);
@@ -1836,7 +1845,7 @@ iree_status_t loom_serve_text_chat_complete(
   }
   const iree_host_size_t response_offset = chat->output.cursor;
   const iree_string_view_t inputs[] = {
-      chat->tool_schemas,
+      chat->tool_schemas.data ? chat->tool_schemas : IREE_SV("[]"),
       iree_string_view_substr(response, response_offset, IREE_HOST_SIZE_MAX)};
   loom_serve_text_chat_completion_tools_t tools = {
       .scratch_allocator = scratch_allocator,
@@ -1888,6 +1897,8 @@ iree_status_t loom_serve_text_chat_complete(
     }
   }
   if (iree_status_is_ok(status)) {
+    iree_allocator_free(chat->host_allocator, (void*)chat->tool_schemas.data);
+    chat->tool_schemas = iree_string_view_empty();
     loom_serve_text_chat_completion_deinitialize(inout_completion);
     *inout_completion = result;
   } else {

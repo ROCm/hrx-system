@@ -133,8 +133,7 @@ iree_status_t loom_serve_text_chat_prepare_input(
     loom_serve_text_media_span_t** out_media_spans,
     iree_host_size_t* out_media_span_count);
 
-// One validated chat request. The prompt and compressed images are owned.
-// Tool declarations borrow the consumer-owned request body.
+// One validated chat request independent of its input transport.
 typedef struct loom_serve_text_chat_t {
   // Source policy borrowed from the model for the request lifetime.
   const loom_serve_text_chat_policy_t* policy;
@@ -160,8 +159,7 @@ typedef struct loom_serve_text_chat_t {
   iree_host_size_t max_tokens;
   // Validated request options.
   loom_serve_text_request_flags_t flags;
-  // Declared tools borrowing the request body, independent of this turn's
-  // choice.
+  // Owned JSON declarations for output parsing, empty when no tools apply.
   iree_string_view_t tool_schemas;
   // Host allocator owning request metadata and image descriptors.
   iree_allocator_t host_allocator;
@@ -194,11 +192,11 @@ typedef struct loom_serve_text_chat_t {
 // an explicit seed can override it independently of row or session identity.
 // model_name is the expected deployment route, independent of policy->name.
 // COUNT_INPUT discards each compressed payload immediately after inspection.
-// Body storage outlives the initialized chat. Deinitialize after success only;
-// failure releases partial storage. The HTTP layer bounds the input body.
+// The caller may release the read-only body after this call. Source options
+// can retain it independently. Failure releases partial storage.
 iree_status_t loom_serve_text_chat_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
-    iree_string_view_t body, uint64_t request_id,
+    iree_vm_buffer_t* body, uint64_t request_id,
     loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
     iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat);
 void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat);
@@ -218,7 +216,7 @@ void loom_serve_text_chat_initialize_storage(
 // Resolves source-owned execution options from the complete original request.
 // The initialized request retains the returned opaque buffer through row bind.
 iree_status_t loom_serve_text_chat_resolve_options(loom_serve_text_chat_t* chat,
-                                                   iree_string_view_t body,
+                                                   iree_vm_buffer_t* body,
                                                    uint64_t request_id);
 
 // Source output phase. Final text releases incomplete marker prefixes; complete
@@ -346,7 +344,7 @@ void loom_serve_text_chat_scratch_deinitialize(
 // unfinished call. The original response still determines canonical history
 // reusability.
 //
-// Replaces completion only on success, releasing its prior storage. Failure
+// Success releases tool declarations and replaces the prior completion. Failure
 // leaves completion unchanged and tool_calls empty. out_failure receives the
 // content-free owning stage and only coordinates available at that boundary;
 // it is empty on success. The checkpoint validates subsequent client history;

@@ -87,9 +87,10 @@ iree_status_t loom_serve_text_pending_queue_select_request(
 }
 
 void loom_serve_text_pending_queue_push(
-    loom_serve_text_pending_queue_t* queue, loom_serve_text_consumer_t consumer,
-    loom_serve_text_protocol_t protocol, iree_string_view_t body,
-    iree_string_view_t name, loom_serve_text_checkpoint_entry_t* checkpoint,
+    loom_serve_text_pending_queue_t* queue,
+    loom_serve_text_submission_t submission,
+    loom_serve_text_protocol_t protocol,
+    loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
     loom_serve_text_receipt_t receipt) {
   if (checkpoint) {
@@ -97,10 +98,10 @@ void loom_serve_text_pending_queue_push(
   }
   loom_serve_text_pending_request_t* pending = queue->values[queue->count++];
   *pending = (loom_serve_text_pending_request_t){
-      .consumer = consumer,
+      .consumer = submission.consumer,
       .protocol = protocol,
-      .body = body,
-      .name = name,
+      .body = submission.body,
+      .name = submission.name,
       .checkpoint = checkpoint,
       .receipt = receipt,
   };
@@ -161,17 +162,23 @@ iree_status_t loom_serve_text_pending_queue_prepare(
   iree_status_t status = iree_ok_status();
   const bool encodes =
       loom_serve_text_model_mode(queue->model) == LOOM_SERVE_TEXT_MODE_ENCODE;
-  if (!encodes && !pending->chat.policy) {
+  if (!encodes && pending->body) {
     const loom_serve_text_chat_policy_t* policy =
         loom_serve_text_model_chat_policy(queue->model);
-    status =
-        pending->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
-            ? loom_serve_text_completion_initialize(
-                  policy, name, pending->body, pending->receipt.serial,
-                  default_max_tokens, queue->host_allocator, &pending->chat)
-            : loom_serve_text_chat_initialize(
-                  policy, name, pending->body, pending->receipt.serial, 0,
-                  default_max_tokens, queue->host_allocator, &pending->chat);
+    iree_vm_buffer_t* body = NULL;
+    status = loom_serve_text_request_take_body(&pending->body,
+                                               queue->host_allocator, &body);
+    if (iree_status_is_ok(status)) {
+      status =
+          pending->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
+              ? loom_serve_text_completion_initialize(
+                    policy, name, body, pending->receipt.serial,
+                    default_max_tokens, queue->host_allocator, &pending->chat)
+              : loom_serve_text_chat_initialize(
+                    policy, name, body, pending->receipt.serial, 0,
+                    default_max_tokens, queue->host_allocator, &pending->chat);
+      iree_vm_buffer_release(body);
+    }
   }
   if (iree_status_is_ok(status)) {
     loom_serve_text_session_t* session = loom_serve_text_session_select(
@@ -272,10 +279,13 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->request.queue_duration =
       session->request.start_time - request.receipt.arrival_time;
   session->request.reserved_tokens = reservation;
-  iree_status_t status = loom_serve_text_row_bind_request(
-      session->row, session->mode == LOOM_SERVE_TEXT_MODE_ENCODE
-                        ? request.sequence.options
-                        : request.chat.options);
+  iree_vm_buffer_t** options = session->mode == LOOM_SERVE_TEXT_MODE_ENCODE
+                                   ? &session->request.sequence.options
+                                   : &session->request.chat.options;
+  iree_status_t status =
+      loom_serve_text_row_bind_request(session->row, *options);
+  iree_vm_buffer_release(*options);
+  *options = NULL;
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_session_begin(
         session, loom_serve_text_model_tokenizer(queue->model), model_name);

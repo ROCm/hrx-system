@@ -25,9 +25,9 @@ typedef struct loom_serve_text_sequence_t {
   bool append;
   // Expected consumed frontier, checked against retained state before mutation.
   iree_host_size_t position;
-  // Borrowed raw JSON token array in the claimed immutable request body.
+  // Borrowed JSON token array through the first preparation.
   iree_string_view_t token_ids;
-  // Owned source-validated policy; null until CPU preparation succeeds.
+  // Owned source-validated policy from preparation through row binding.
   iree_vm_buffer_t* options;
 } loom_serve_text_sequence_t;
 
@@ -40,12 +40,12 @@ void loom_serve_text_sequence_deinitialize(
 
 // An exclusive model-VM borrower validates the current retained identity and
 // frontier, actual IDs, and source options before reservation. Tokens are
-// copied once into compact input storage; capacity retries reuse them but
-// recheck the retained frontier. A checkpoint creates a new logical branch
-// identity.
+// copied once into compact input storage. Capacity retries pass a NULL body,
+// reuse the tokens, and recheck the retained frontier. A checkpoint creates
+// a new logical branch identity.
 iree_status_t loom_serve_text_sequence_prepare(
     loom_serve_text_sequence_t* sequence, loom_serve_text_model_t* model,
-    iree_string_view_t body, uint64_t request_id,
+    iree_vm_buffer_t* body, uint64_t request_id,
     loom_serve_text_input_prefix_t prefix, bool checkpoint,
     iree_allocator_t host_allocator, loom_serve_text_input_t* out_input);
 

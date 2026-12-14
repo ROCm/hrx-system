@@ -33,8 +33,6 @@ struct loom_serve_text_stream_block_t {
 struct loom_serve_text_stream_t {
   // Allocator owning this receipt, its name tail, and output blocks.
   iree_allocator_t host_allocator;
-  // Moved request body and copied selectors, released at execution retirement.
-  loom_serve_text_request_t request;
   // Caller ownership, consumed only by close on the serialized owner.
   bool caller_open;
   // Execution ownership, consumed after every source/CPU borrower retires.
@@ -175,7 +173,6 @@ static void loom_serve_text_stream_reject(void* self, iree_status_t failure) {
   loom_serve_text_stream_t* stream = self;
   stream->status = failure;
   stream->service_open = false;
-  iree_string_builder_deinitialize(&stream->request.body);
   loom_serve_text_stream_release(stream);
 }
 
@@ -192,50 +189,49 @@ static void loom_serve_text_stream_end(void* self, bool complete,
     stream->published = false;
   }
   stream->service_open = false;
-  iree_string_builder_deinitialize(&stream->request.body);
   loom_serve_text_stream_release(stream);
 }
 
 iree_status_t loom_serve_text_stream_allocate(
     iree_string_view_t model_name, loom_serve_text_request_t* request,
     iree_allocator_t host_allocator, loom_serve_text_stream_t** out_stream,
-    loom_serve_text_consumer_t* out_consumer) {
+    loom_serve_text_submission_t* out_submission) {
   *out_stream = NULL;
-  *out_consumer = (loom_serve_text_consumer_t){0};
+  *out_submission = (loom_serve_text_submission_t){0};
   if (iree_allocator_is_null(request->body.allocator)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "native text input requires an owning builder");
   }
   iree_host_size_t allocation_size = 0;
-  iree_host_size_t model_offset = 0, session_offset = 0, checkpoint_offset = 0;
+  iree_host_size_t model_offset = 0, session_offset = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       sizeof(loom_serve_text_stream_t), &allocation_size,
       IREE_STRUCT_FIELD(model_name.size, char, &model_offset),
-      IREE_STRUCT_FIELD(request->session.size, char, &session_offset),
-      IREE_STRUCT_FIELD(request->checkpoint.size, char, &checkpoint_offset)));
+      IREE_STRUCT_FIELD(request->session.size, char, &session_offset)));
   loom_serve_text_stream_t* stream = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, allocation_size, (void**)&stream));
+  iree_byte_span_t body =
+      iree_make_byte_span(request->body.buffer, request->body.size);
+  iree_status_t status = iree_byte_sequence_create_from_span_move(
+      &body, request->body.allocator, &out_submission->body);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(host_allocator, stream);
+    return status;
+  }
   stream->host_allocator = host_allocator;
   stream->caller_open = true;
   stream->service_open = true;
-  stream->request = *request;
   char* storage = (char*)stream;
   memcpy(storage + model_offset, model_name.data, model_name.size);
   if (request->session.size) {
     memcpy(storage + session_offset, request->session.data,
            request->session.size);
   }
-  if (request->checkpoint.size) {
-    memcpy(storage + checkpoint_offset, request->checkpoint.data,
-           request->checkpoint.size);
-  }
   stream->result.response.model_name =
       iree_make_string_view(storage + model_offset, model_name.size);
-  stream->request.session =
+  out_submission->name =
       iree_make_string_view(storage + session_offset, request->session.size);
-  stream->request.checkpoint = iree_make_string_view(
-      storage + checkpoint_offset, request->checkpoint.size);
   iree_string_builder_initialize(host_allocator, &stream->staging.storage);
   iree_string_builder_initialize(host_allocator, &stream->delivery.storage);
   iree_string_builder_initialize(host_allocator, &stream->content);
@@ -253,14 +249,9 @@ iree_status_t loom_serve_text_stream_allocate(
       .publish = loom_serve_text_stream_publish,
       .reject = loom_serve_text_stream_reject,
       .end = loom_serve_text_stream_end};
-  *out_consumer =
+  out_submission->consumer =
       (loom_serve_text_consumer_t){.self = stream, .vtable = &vtable};
   return iree_ok_status();
-}
-
-const loom_serve_text_request_t* loom_serve_text_stream_request(
-    const loom_serve_text_stream_t* stream) {
-  return &stream->request;
 }
 
 const loom_serve_text_stream_block_t* loom_serve_text_stream_peek(
