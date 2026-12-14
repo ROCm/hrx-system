@@ -1843,8 +1843,22 @@ TEST_F(HipGraphMemoryApiTest, PeerCopiesCompleteAcrossCompatibilityContexts) {
                 api_.copy(destination, destination_.data(), destination_.size(),
                           hipMemcpyHostToDevice));
       ASSERT_EQ(hipSuccess, api_.set_context(primary_context_));
+      // Only the edited executable owns this transfer. Replace it again
+      // before its helper starts, then replay into a disjoint region.
+      HoldStreamAtGate();
+      ASSERT_FALSE(HasFatalFailure());
+      ASSERT_EQ(hipSuccess, api_.launch(executable_, stream_));
+      ASSERT_EQ(hipSuccess,
+                api_.set_executable_copy(
+                    executable_, node, destination,
+                    static_cast<const uint8_t*>(source) + 48, 16, kind));
+      EXPECT_EQ(hipErrorNotReady, api_.stream_query(stream_));
+      ReleaseStreamGate();
       Replay();
       ASSERT_FALSE(HasFatalFailure());
+      for (size_t i = 0; i < 16; ++i) {
+        expected[i] = source_[48 + i];
+      }
       ASSERT_EQ(hipSuccess, api_.set_context(placement == 1 ? primary_context_
                                                             : remote_context_));
       ASSERT_EQ(hipSuccess,

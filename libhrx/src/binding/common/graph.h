@@ -1035,16 +1035,17 @@ iree_status_t iree_hal_streaming_graph_add_dependencies(
     iree_hal_streaming_graph_node_t** to_nodes, iree_host_size_t count);
 
 // Prepares the staging endpoint and its helper parameter pointer. Templates
-// retain only the recipe; executable snapshots allocate one backing. The caller
-// transfers the returned resource to the helper on successful publication.
+// retain the recipe and any frontend operands in |inout_resource|. Executable
+// staging takes ownership of those operands on success, so one helper
+// reference covers both the mapping and the operands through completion.
 iree_status_t iree_hal_streaming_graph_prepare_copy_staging(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_memcpy_node_attrs_t* attrs,
-    void* callback_parameters, iree_hal_resource_t** out_resource);
+    void* callback_parameters, iree_hal_resource_t** inout_resource);
 
 // Rollback boundary for one append-only staged copy construction. Construction
 // may append copy/host nodes, but cannot edit existing nodes or add
-// additional edges. The frontend balances any external context references.
+// additional edges.
 typedef struct iree_hal_streaming_graph_copy_checkpoint_t {
   // Number of nodes preceding the copy and its helpers.
   iree_host_size_t node_count;

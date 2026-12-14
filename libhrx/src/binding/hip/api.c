@@ -19311,6 +19311,20 @@ static void iree_hip_graph_set_memcpy_geometry(
       out_command->copy.strided ? geometry->extent.width : geometry->length;
 }
 
+// A peer transfer owns its resolved device endpoints through the same host
+// capture as its staging mapping. Neither replay nor retirement consults the
+// pointer registry.
+typedef struct iree_hip_graph_copy_peers_t {
+  // References from the recipe, recording, and accepted callouts.
+  iree_hal_resource_t resource;
+  // Allocator of this independent capture.
+  iree_allocator_t host_allocator;
+  // Retained device target or compact host staging endpoint.
+  iree_hip_staged_copy_endpoint_t target;
+  // Retained device source or compact host staging endpoint.
+  iree_hip_staged_copy_endpoint_t source;
+} iree_hip_graph_copy_peers_t;
+
 typedef struct iree_hip_graph_memcpy_callback_data_t {
   // Destination base pointer used by the host callback.
   void* dst;
@@ -19326,10 +19340,8 @@ typedef struct iree_hip_graph_memcpy_callback_data_t {
   size_t dst_slice_pitch;
   // Source slice pitch in bytes.
   size_t src_slice_pitch;
-  // Destination context for staged peer copies, or NULL for host memory copies.
-  iree_hal_streaming_context_t* dst_context;
-  // Source context for staged peer copies, or NULL for host memory copies.
-  iree_hal_streaming_context_t* src_context;
+  // Device operands kept alive by the host operation, or NULL for CPU copies.
+  iree_hip_graph_copy_peers_t* peers;
 } iree_hip_graph_memcpy_callback_data_t;
 
 // A hidden staging helper needs only the callback payload. Its visible device
@@ -19348,104 +19360,34 @@ static iree_host_size_t iree_hip_graph_memcpy_staging_offset(
              : offsetof(iree_hip_graph_memcpy_callback_data_t, src);
 }
 
-static void iree_hip_streaming_context_retain_refs_unchecked(void* object,
-                                                             uint64_t count) {
-  iree_hal_streaming_context_t* context = (iree_hal_streaming_context_t*)object;
-  for (uint64_t i = 0; i < count; ++i) {
-    iree_hal_streaming_context_retain(context);
-  }
+static void iree_hip_graph_copy_peers_destroy(iree_hal_resource_t* resource) {
+  iree_hip_graph_copy_peers_t* peers = (iree_hip_graph_copy_peers_t*)resource;
+  iree_hal_buffer_release(peers->source.buffer);
+  iree_hal_buffer_release(peers->target.buffer);
+  iree_hal_streaming_context_release(peers->source.context);
+  iree_hal_streaming_context_release(peers->target.context);
+  iree_allocator_free(peers->host_allocator, peers);
 }
 
-static iree_status_t iree_hip_streaming_context_retain_refs(void* object,
-                                                            uint64_t count) {
-  iree_hip_streaming_context_retain_refs_unchecked(object, count);
-  return iree_ok_status();
-}
+static const iree_hal_resource_vtable_t iree_hip_graph_copy_peers_vtable = {
+    .destroy = iree_hip_graph_copy_peers_destroy,
+};
 
-static void iree_hip_streaming_context_release_refs(void* object,
-                                                    uint64_t count) {
-  iree_hal_streaming_context_t* context = (iree_hal_streaming_context_t*)object;
-  for (uint64_t i = 0; i < count; ++i) {
-    iree_hal_streaming_context_release(context);
+static iree_hip_staged_copy_endpoint_t iree_hip_graph_capture_copy_endpoint(
+    const iree_hip_copy_endpoint_t* endpoint,
+    const iree_hip_copy_layout_t* layout) {
+  iree_hip_staged_copy_endpoint_t capture = {
+      .row_pitch = layout->row_pitch,
+      .slice_pitch = layout->slice_pitch,
+  };
+  if (endpoint) {
+    capture.context = endpoint->context;
+    capture.buffer = endpoint->reference.buffer->buffer;
+    capture.offset = endpoint->reference.offset;
+    iree_hal_streaming_context_retain(capture.context);
+    iree_hal_buffer_retain(capture.buffer);
   }
-}
-
-static hipError_t iree_hip_graph_retain_remote_context(
-    iree_hal_streaming_graph_t* stream_graph,
-    iree_hal_streaming_context_t* context) {
-  if (!stream_graph || !context || context == stream_graph->context) {
-    return hipSuccess;
-  }
-
-  for (iree_hal_streaming_graph_user_object_ref_t* ref =
-           stream_graph->user_object_refs;
-       ref; ref = ref->next) {
-    if (ref->object == context &&
-        ref->retain == iree_hip_streaming_context_retain_refs &&
-        ref->release == iree_hip_streaming_context_release_refs) {
-      if (ref->count == UINT64_MAX) {
-        return hipErrorInvalidValue;
-      }
-      iree_hal_streaming_context_retain(context);
-      ++ref->count;
-      return hipSuccess;
-    }
-  }
-
-  iree_hal_streaming_graph_user_object_ref_t* ref = NULL;
-  iree_status_t status =
-      iree_arena_allocate(&stream_graph->arena, sizeof(*ref), (void**)&ref);
-  if (!iree_status_is_ok(status)) {
-    iree_status_ignore(status);
-    return hipErrorOutOfMemory;
-  }
-  ref->object = context;
-  ref->count = 1;
-  ref->retain = iree_hip_streaming_context_retain_refs;
-  ref->release = iree_hip_streaming_context_release_refs;
-  ref->next = stream_graph->user_object_refs;
-  stream_graph->user_object_refs = ref;
-  iree_hal_streaming_context_retain(context);
-  return hipSuccess;
-}
-
-static void iree_hip_graph_release_remote_context(
-    iree_hal_streaming_graph_t* stream_graph,
-    iree_hal_streaming_context_t* context) {
-  if (!stream_graph || !context || context == stream_graph->context) {
-    return;
-  }
-
-  for (iree_hal_streaming_graph_user_object_ref_t** previous_next =
-           &stream_graph->user_object_refs;
-       *previous_next;) {
-    iree_hal_streaming_graph_user_object_ref_t* ref = *previous_next;
-    if (ref->object == context &&
-        ref->retain == iree_hip_streaming_context_retain_refs &&
-        ref->release == iree_hip_streaming_context_release_refs) {
-      if (ref->count > 0) {
-        --ref->count;
-        iree_hal_streaming_context_release(context);
-        if (ref->count == 0) {
-          *previous_next = ref->next;
-        }
-      }
-      return;
-    }
-    previous_next = &ref->next;
-  }
-}
-
-static void iree_hip_graph_release_memcpy_callback_context_refs(
-    iree_hal_streaming_graph_t* stream_graph,
-    const iree_hip_graph_memcpy_callback_data_t* callback_data) {
-  if (!callback_data) {
-    return;
-  }
-  iree_hip_graph_release_remote_context(stream_graph,
-                                        callback_data->dst_context);
-  iree_hip_graph_release_remote_context(stream_graph,
-                                        callback_data->src_context);
+  return capture;
 }
 
 // The host and device halves meet at a compact staging range. The graph
@@ -19457,27 +19399,31 @@ static hipError_t iree_hip_graph_prepare_memcpy_callback(
     iree_hip_graph_memcpy_callback_data_t* out_data) {
   const bool upload = staging == IREE_HAL_STREAMING_GRAPH_STAGING_UPLOAD;
   const bool download = staging == IREE_HAL_STREAMING_GRAPH_STAGING_DOWNLOAD;
-  const bool host_only = copy->endpoints.kind == hipMemcpyHostToHost;
-  iree_hal_streaming_context_t* dst_context =
-      host_only || upload ? NULL : copy->endpoints.target.context;
-  iree_hal_streaming_context_t* src_context =
-      host_only || download ? NULL : copy->endpoints.source.context;
-
-  hipError_t result = iree_hip_graph_retain_remote_context(graph, dst_context);
-  if (result != hipSuccess) {
-    return result;
-  }
-  result = iree_hip_graph_retain_remote_context(graph, src_context);
-  if (result != hipSuccess) {
-    iree_hip_graph_release_remote_context(graph, dst_context);
-    return result;
-  }
-
   const iree_hip_copy_geometry_t* geometry = &copy->geometry;
   const iree_hip_copy_layout_t compact =
       iree_hip_copy_geometry_compact_layout(geometry);
   const iree_hip_copy_layout_t* dst = upload ? &compact : &geometry->target;
   const iree_hip_copy_layout_t* src = download ? &compact : &geometry->source;
+  iree_hip_graph_copy_peers_t* peers = NULL;
+  const bool host_only = copy->endpoints.kind == hipMemcpyHostToHost;
+  const bool device_target =
+      !host_only && !upload && copy->endpoints.target.context;
+  const bool device_source =
+      !host_only && !download && copy->endpoints.source.context;
+  if (device_target || device_source) {
+    hipError_t result = iree_status_to_hip_result(iree_allocator_malloc(
+        graph->host_allocator, sizeof(*peers), (void**)&peers));
+    if (result != hipSuccess) {
+      return result;
+    }
+    iree_hal_resource_initialize(&iree_hip_graph_copy_peers_vtable,
+                                 &peers->resource);
+    peers->host_allocator = graph->host_allocator;
+    peers->target = iree_hip_graph_capture_copy_endpoint(
+        device_target ? &copy->endpoints.target : NULL, dst);
+    peers->source = iree_hip_graph_capture_copy_endpoint(
+        device_source ? &copy->endpoints.source : NULL, src);
+  }
   *out_data = (iree_hip_graph_memcpy_callback_data_t){
       .dst = upload ? NULL : copy->target,
       .src = download ? NULL : copy->source,
@@ -19486,8 +19432,7 @@ static hipError_t iree_hip_graph_prepare_memcpy_callback(
       .src_pitch = src->row_pitch,
       .dst_slice_pitch = dst->slice_pitch,
       .src_slice_pitch = src->slice_pitch,
-      .dst_context = dst_context,
-      .src_context = src_context,
+      .peers = peers,
   };
   return hipSuccess;
 }
@@ -19507,32 +19452,14 @@ static iree_status_t iree_hip_graph_memcpy_callback(void* user_data) {
   const size_t src_pitch = data->src_pitch;
   const size_t dst_slice_pitch = data->dst_slice_pitch;
   const size_t src_slice_pitch = data->src_slice_pitch;
-  if (data->src_context || data->dst_context) {
-    iree_hip_staged_copy_endpoint_t destination = {
-        .context = data->dst_context,
-        .host_pointer = data->dst_context ? NULL : data->dst,
-        .row_pitch = dst_pitch,
-        .slice_pitch = dst_slice_pitch,
-    };
-    if (data->dst_context) {
-      iree_hal_streaming_buffer_ref_t ref;
-      IREE_RETURN_IF_ERROR(iree_hal_streaming_memory_lookup(
-          data->dst_context, (iree_hal_streaming_deviceptr_t)data->dst, &ref));
-      destination.buffer = ref.buffer->buffer;
-      destination.offset = ref.offset;
+  if (data->peers) {
+    iree_hip_staged_copy_endpoint_t destination = data->peers->target;
+    iree_hip_staged_copy_endpoint_t source = data->peers->source;
+    if (!destination.context) {
+      destination.host_pointer = data->dst;
     }
-    iree_hip_staged_copy_endpoint_t source = {
-        .context = data->src_context,
-        .host_pointer = data->src_context ? NULL : (void*)data->src,
-        .row_pitch = src_pitch,
-        .slice_pitch = src_slice_pitch,
-    };
-    if (data->src_context) {
-      iree_hal_streaming_buffer_ref_t ref;
-      IREE_RETURN_IF_ERROR(iree_hal_streaming_memory_lookup(
-          data->src_context, (iree_hal_streaming_deviceptr_t)data->src, &ref));
-      source.buffer = ref.buffer->buffer;
-      source.offset = ref.offset;
+    if (!source.context) {
+      source.host_pointer = (void*)data->src;
     }
     return iree_hip_staged_copy_3d(NULL, &destination, &source, width, height,
                                    depth);
@@ -19603,8 +19530,10 @@ static hipError_t iree_hip_graph_add_host_memcpy_node(
   if (result == hipSuccess) {
     iree_hal_streaming_graph_node_host(*out_node)->user_data_size =
         sizeof(*data);
+    iree_hal_streaming_graph_node_host(*out_node)->resource =
+        (iree_hal_resource_t*)data->callback.peers;
   } else {
-    iree_hip_graph_release_memcpy_callback_context_refs(graph, &data->callback);
+    iree_hal_resource_release(data->callback.peers);
   }
   return result;
 }
@@ -19653,10 +19582,12 @@ static hipError_t iree_hip_graph_add_staged_memcpy_node(
   result = iree_status_to_fixed_hip_result(status, hipErrorInvalidValue);
   if (result == hipSuccess) {
     iree_hal_streaming_graph_node_host(helper)->user_data_size = sizeof(*data);
+    iree_hal_streaming_graph_node_host(helper)->resource =
+        (iree_hal_resource_t*)data->peers;
     iree_hal_streaming_graph_attach_copy_callback(node, helper, !upload);
     *out_node = node;
   } else {
-    iree_hip_graph_release_memcpy_callback_context_refs(graph, data);
+    iree_hal_resource_release(data->peers);
   }
   return result;
 }
@@ -21771,8 +21702,6 @@ static void iree_hip_graph_rollback_memcpy_node_update(
         (iree_hip_graph_memcpy_callback_data_t*)
             iree_hal_streaming_graph_node_host(update->pre_callback_node)
                 ->user_data;
-    iree_hip_graph_release_memcpy_callback_context_refs(node->graph,
-                                                        callback_data);
     iree_hal_resource_release(
         iree_hal_streaming_graph_node_host(update->pre_callback_node)
             ->resource);
@@ -21792,8 +21721,6 @@ static void iree_hip_graph_rollback_memcpy_node_update(
         (iree_hip_graph_memcpy_callback_data_t*)
             iree_hal_streaming_graph_node_host(update->post_callback_node)
                 ->user_data;
-    iree_hip_graph_release_memcpy_callback_context_refs(node->graph,
-                                                        callback_data);
     iree_hal_resource_release(
         iree_hal_streaming_graph_node_host(update->post_callback_node)
             ->resource);
@@ -21810,17 +21737,22 @@ static void iree_hip_graph_rollback_memcpy_node_update(
 }
 
 static void iree_hip_graph_commit_memcpy_node_update(
-    iree_hal_streaming_graph_node_t* node,
     const iree_hip_graph_memcpy_node_update_t* update) {
   iree_hal_resource_release(update->old_pre_resource);
   iree_hal_resource_release(update->old_post_resource);
-  if (update->pre_callback_node) {
-    iree_hip_graph_release_memcpy_callback_context_refs(
-        node->graph, &update->old_pre_callback_data);
-  }
-  if (update->post_callback_node) {
-    iree_hip_graph_release_memcpy_callback_context_refs(
-        node->graph, &update->old_post_callback_data);
+}
+
+static void iree_hip_graph_finish_host_memcpy_edit(
+    iree_hal_streaming_graph_node_t* node,
+    const iree_hip_graph_host_memcpy_t* previous, hipError_t result) {
+  if (result == hipSuccess) {
+    iree_hal_resource_release(previous->callback.peers);
+  } else {
+    iree_hal_streaming_graph_host_call_node_attrs_t* host =
+        iree_hal_streaming_graph_node_host(node);
+    iree_hal_resource_release(host->resource);
+    host->resource = (iree_hal_resource_t*)previous->callback.peers;
+    *(iree_hip_graph_host_memcpy_t*)host->user_data = *previous;
   }
 }
 
@@ -21839,7 +21771,7 @@ typedef struct iree_hip_graph_memcpy_node_plan_t {
   iree_hip_graph_memcpy_callback_data_t pre_callback;
   // Replacement host completion, empty for direct or host-to-device copies.
   iree_hip_graph_memcpy_callback_data_t post_callback;
-  // Prepared executable staging, or NULL for a template/direct copy.
+  // Prepared peer operands and/or executable staging.
   iree_hal_resource_t* resource;
 } iree_hip_graph_memcpy_node_plan_t;
 
@@ -21891,6 +21823,7 @@ static hipError_t iree_hip_graph_prepare_memcpy_node_params(
   hipError_t result =
       iree_hip_graph_prepare_memcpy_callback(graph, copy, staging, callback);
   if (result == hipSuccess) {
+    plan->resource = (iree_hal_resource_t*)callback->peers;
     result =
         iree_status_to_hip_result(iree_hal_streaming_graph_prepare_copy_staging(
             graph, &plan->attrs, callback, &plan->resource));
@@ -21950,10 +21883,6 @@ static hipError_t iree_hip_graph_set_memcpy_node_params(
         iree_hip_graph_add_hidden_memcpy_callback(node, true, &post_callback);
   }
   if (result != hipSuccess) {
-    iree_hip_graph_release_memcpy_callback_context_refs(node->graph,
-                                                        &plan.pre_callback);
-    iree_hip_graph_release_memcpy_callback_context_refs(node->graph,
-                                                        &plan.post_callback);
     iree_hal_resource_release(plan.resource);
     return result;
   }
@@ -21992,7 +21921,7 @@ static hipError_t iree_hip_graph_set_memcpy_node_params(
   if (out_update) {
     *out_update = update;
   } else {
-    iree_hip_graph_commit_memcpy_node_update(node, &update);
+    iree_hip_graph_commit_memcpy_node_update(&update);
   }
   return hipSuccess;
 }
@@ -22427,14 +22356,8 @@ static hipError_t iree_hip_graph_exec_replace_memcpy(
       return (result);
     }
     result = iree_hip_graph_exec_rebuild(exec, edit);
-    if (result != hipSuccess) {
-      iree_hip_graph_release_memcpy_callback_context_refs(
-          stream_node->graph, &callback_data->callback);
-      *callback_data = old_callback_data;
-    } else {
-      iree_hip_graph_release_memcpy_callback_context_refs(
-          stream_node->graph, &old_callback_data.callback);
-    }
+    iree_hip_graph_finish_host_memcpy_edit(stream_node, &old_callback_data,
+                                           result);
     return (result);
   }
   if (stream_node->type != IREE_HAL_STREAMING_GRAPH_NODE_TYPE_MEMCPY) {
@@ -22456,7 +22379,7 @@ static hipError_t iree_hip_graph_exec_replace_memcpy(
   if (result != hipSuccess) {
     iree_hip_graph_rollback_memcpy_node_update(stream_node, &update);
   } else {
-    iree_hip_graph_commit_memcpy_node_update(stream_node, &update);
+    iree_hip_graph_commit_memcpy_node_update(&update);
   }
   return (result);
 }
@@ -23622,11 +23545,12 @@ static hipError_t iree_hip_graph_set_host_memcpy_callback_params(
   hipError_t result =
       iree_hip_graph_prepare_host_memcpy(node->graph, params, copy, data);
   if (result == hipSuccess) {
+    iree_hal_streaming_graph_node_host(node)->resource =
+        (iree_hal_resource_t*)data->callback.peers;
     if (out_old_callback_data) {
       *out_old_callback_data = previous;
     } else {
-      iree_hip_graph_release_memcpy_callback_context_refs(node->graph,
-                                                          &previous.callback);
+      iree_hal_resource_release(previous.callback.peers);
     }
   }
   return result;
@@ -23780,10 +23704,6 @@ HIPAPI hipError_t hipDrvGraphMemcpyNodeSetParams(
     if (result != hipSuccess) {
       HIP_RETURN_ERROR(result);
     }
-    iree_hip_graph_host_memcpy_t* callback_data =
-        (iree_hip_graph_host_memcpy_t*)iree_hal_streaming_graph_node_host(
-            stream_node)
-            ->user_data;
     iree_hip_graph_host_memcpy_t old_callback_data;
     result = iree_hip_graph_set_host_memcpy_callback_params(
         stream_node, &params, &copy, &old_callback_data);
@@ -23794,15 +23714,9 @@ HIPAPI hipError_t hipDrvGraphMemcpyNodeSetParams(
     }
     result = iree_hip_graph_store_driver_host_memcpy_metadata(stream_node,
                                                               nodeParams);
-    if (result != hipSuccess) {
-      iree_hip_graph_release_memcpy_callback_context_refs(
-          stream_node->graph, &callback_data->callback);
-      *callback_data = old_callback_data;
-      HIP_RETURN_ERROR(result);
-    }
-    iree_hip_graph_release_memcpy_callback_context_refs(
-        stream_node->graph, &old_callback_data.callback);
-    HIP_RETURN_ERROR(hipSuccess);
+    iree_hip_graph_finish_host_memcpy_edit(stream_node, &old_callback_data,
+                                           result);
+    HIP_RETURN_ERROR(result);
   }
   result = hipGraphMemcpyNodeSetParams(hNode, &params);
   if (result == hipSuccess) {

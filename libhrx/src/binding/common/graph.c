@@ -245,12 +245,15 @@ typedef struct iree_hal_streaming_graph_staging_t {
   iree_allocator_t host_allocator;
   // Owned wrapper, including its host mapping and native allocation reference.
   iree_hal_streaming_buffer_t* buffer;
+  // Optional peer operands captured by the frontend's host operation.
+  iree_hal_resource_t* operands;
 } iree_hal_streaming_graph_staging_t;
 
 static void iree_hal_streaming_graph_staging_destroy(
     iree_hal_resource_t* base_resource) {
   iree_hal_streaming_graph_staging_t* staging = (void*)base_resource;
   iree_hal_streaming_memory_release_wrapped_buffer(staging->buffer);
+  iree_hal_resource_release(staging->operands);
   iree_allocator_free(staging->host_allocator, staging);
 }
 
@@ -262,8 +265,7 @@ static const iree_hal_resource_vtable_t
 iree_status_t iree_hal_streaming_graph_prepare_copy_staging(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_memcpy_node_attrs_t* attrs,
-    void* callback_parameters, iree_hal_resource_t** out_resource) {
-  *out_resource = NULL;
+    void* callback_parameters, iree_hal_resource_t** inout_resource) {
   if (attrs->staging.direction == IREE_HAL_STREAMING_GRAPH_STAGING_NONE) {
     return iree_ok_status();
   }
@@ -297,7 +299,8 @@ iree_status_t iree_hal_streaming_graph_prepare_copy_staging(
       if (iree_status_is_ok(status)) {
         *buffer = staging->buffer->buffer;
         host_pointer = staging->buffer->host_ptr;
-        *out_resource = &staging->resource;
+        staging->operands = *inout_resource;
+        *inout_resource = &staging->resource;
       } else {
         iree_hal_resource_release(&staging->resource);
       }
@@ -951,15 +954,10 @@ iree_status_t iree_hal_streaming_graph_clone(
                       IREE_HAL_STREAMING_GRAPH_STAGING_UPLOAD
                   ? clone_attrs->pre_callback
                   : clone_attrs->post_callback;
-          iree_hal_resource_t* resource = NULL;
+          iree_hal_streaming_graph_host_call_node_attrs_t* host =
+              iree_hal_streaming_graph_node_host(helper);
           status = iree_hal_streaming_graph_prepare_copy_staging(
-              clone_graph, clone_attrs,
-              iree_hal_streaming_graph_node_host(helper)->user_data, &resource);
-          if (iree_status_is_ok(status)) {
-            iree_hal_resource_release(
-                iree_hal_streaming_graph_node_host(helper)->resource);
-            iree_hal_streaming_graph_node_host(helper)->resource = resource;
-          }
+              clone_graph, clone_attrs, host->user_data, &host->resource);
         }
       }
     }
