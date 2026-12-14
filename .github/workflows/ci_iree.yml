@@ -989,7 +989,25 @@ jobs:
           python build_tools/devtools/ci.py '${{ matrix.command }}' @targetArgs `
             --bazel-profile-dir "$env:RUNNER_TEMP\bazel-profiles" `
             --bazel-test-results-dir $nativeResultsDir
-          exit $LASTEXITCODE
+          $nativeExit = $LASTEXITCODE
+          if ('${{ inputs.observe }}' -eq 'true' -and $nativeExit -ne 0) {
+            $copy = Join-Path $nativeResultsDir 'check-windows-gpu-finite-copies-process-asan\bazel-testlogs\libamdf\cts\gpu\kernel_queue_dynamic'
+            if ((Test-Path "$copy\test.log") -and
+                (Select-String -Path "$copy\test.log" -Pattern '^CreateHwQueue .* status=c0000001$' -Quiet)) {
+              [xml]$report = Get-Content -LiteralPath "$copy\test.xml" -Raw
+              $properties = $report.SelectNodes("//testcase[@classname='Pm4KernelQueueTest' and @name='ExecutesMaterializedCopyData' and failure]/properties/property[@name='amdf_gpu_native_identity']")
+              if ($properties.Count -ne 1) { throw 'Missing unique PM4 failure identity.' }
+              $identity = [regex]::Match($properties[0].GetAttribute('value'), '^windows_adapter:([0-9a-fA-F]{16}):0$')
+              if (-not $identity.Success) { throw 'Expected a single Windows adapter.' }
+              $probe = Join-Path $env:RUNNER_TEMP 'd3d12-compute-probe'
+              & cl.exe /nologo /std:c++17 /TP /W4 /EHsc "/Fe$probe.exe" "/Fo$probe.obj" `
+                build_tools\windows\d3d12_compute_probe.cc /link d3d12.lib dxgi.lib
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to build the independent Direct3D control.' }
+              & "$probe.exe" ($identity.Groups[1].Value)
+              Write-Output "D3D12 control exit=$LASTEXITCODE"
+            }
+          }
+          exit $nativeExit
 
       - name: Report Windows build storage
         if: always()
