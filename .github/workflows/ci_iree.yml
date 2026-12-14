@@ -21,6 +21,10 @@ on:
           - both
           - linux
           - windows
+      observation_windows_label:
+        description: Additional runner label required for the Windows trace
+        type: string
+        default: windows
   pull_request:
     paths:
       - ".bazelrc"
@@ -875,6 +879,11 @@ jobs:
         run: |
           Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
             Format-List Caption, Version, BuildNumber
+          if ('${{ inputs.observe }}' -eq 'true') {
+            Write-Output "HIP_VISIBLE_DEVICES=$env:HIP_VISIBLE_DEVICES"
+            Write-Output "ROCR_VISIBLE_DEVICES=$env:ROCR_VISIBLE_DEVICES"
+            Write-Output "GPU_DEVICE_ORDINAL=$env:GPU_DEVICE_ORDINAL"
+          }
           $accelerators = @()
           if ("${{ matrix.xdna }}" -eq 'true') {
             $accelerators = @(Get-PnpDevice -Class ComputeAccelerator -PresentOnly -ErrorAction Stop)
@@ -1081,7 +1090,9 @@ jobs:
       matrix:
         include:
           - *windows_gfx12
-    runs-on: ${{ matrix.runner }}
+    runs-on:
+      - ${{ matrix.runner }}
+      - ${{ inputs.observation_windows_label }}
     timeout-minutes: 60
     concurrency: *windows_native_concurrency
     env: *windows_native_env
