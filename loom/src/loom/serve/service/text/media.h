@@ -207,10 +207,11 @@ bool loom_serve_text_chat_media_identity_equal_chat(
 bool loom_serve_text_chat_media_equal(const loom_serve_text_chat_t* lhs,
                                       const loom_serve_text_chat_t* rhs);
 
-// Whether the identity is an exact ordered prefix of the request images.
-bool loom_serve_text_chat_media_identity_is_prefix(
+// Matches exactly the ordered projections before the rendered byte offset.
+// A marker crossing the boundary or newly introduced before it cannot match.
+bool loom_serve_text_chat_media_identity_matches_transcript(
     const loom_serve_text_chat_media_identity_t* identity,
-    const loom_serve_text_chat_t* chat);
+    const loom_serve_text_chat_t* chat, iree_host_size_t prompt_offset);
 
 #ifdef __cplusplus
 }  // extern "C"

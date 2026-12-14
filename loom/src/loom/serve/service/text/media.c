@@ -381,12 +381,11 @@ void loom_serve_text_chat_media_identity_deinitialize(
   memset(identity, 0, sizeof(*identity));
 }
 
-bool loom_serve_text_chat_media_identity_is_prefix(
+// The caller has established that the request contains all identity->count
+// projections. Any remaining projections lie outside the matched extent.
+static bool loom_serve_text_chat_media_identity_matches(
     const loom_serve_text_chat_media_identity_t* identity,
     const loom_serve_text_chat_t* chat) {
-  if (identity->count > chat->projections.count) {
-    return false;
-  }
   if (!identity->count) {
     return true;
   }
@@ -403,11 +402,35 @@ bool loom_serve_text_chat_media_identity_is_prefix(
   return true;
 }
 
+bool loom_serve_text_chat_media_identity_matches_transcript(
+    const loom_serve_text_chat_media_identity_t* identity,
+    const loom_serve_text_chat_t* chat, iree_host_size_t prompt_offset) {
+  const iree_host_size_t count = identity->count;
+  if (count > chat->projections.count) {
+    return false;
+  }
+  // prepare_input omits every marker before prompt_offset. Require exactly
+  // those projections, including when the saved transcript was text-only.
+  const loom_serve_text_media_projection_t* projections =
+      chat->projections.values;
+  if (count) {
+    const loom_serve_text_media_projection_t* last = &projections[count - 1];
+    if (last->marker_offset + last->marker_length > prompt_offset) {
+      return false;
+    }
+  }
+  if (count < chat->projections.count &&
+      projections[count].marker_offset < prompt_offset) {
+    return false;
+  }
+  return loom_serve_text_chat_media_identity_matches(identity, chat);
+}
+
 bool loom_serve_text_chat_media_identity_equal_chat(
     const loom_serve_text_chat_media_identity_t* identity,
     const loom_serve_text_chat_t* chat) {
   return identity->count == chat->projections.count &&
-         loom_serve_text_chat_media_identity_is_prefix(identity, chat);
+         loom_serve_text_chat_media_identity_matches(identity, chat);
 }
 
 bool loom_serve_text_chat_media_equal(const loom_serve_text_chat_t* lhs,

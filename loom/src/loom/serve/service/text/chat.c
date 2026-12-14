@@ -1602,8 +1602,8 @@ bool loom_serve_text_chat_completion_is_prefix(
     const loom_serve_text_chat_t* chat) {
   return iree_string_view_starts_with(iree_string_builder_view(&chat->prompt),
                                       completion->transcript) &&
-         loom_serve_text_chat_media_identity_is_prefix(&completion->media,
-                                                       chat);
+         loom_serve_text_chat_media_identity_matches_transcript(
+             &completion->media, chat, completion->transcript.size);
 }
 
 // Returned buffers may alias any argument. Owned input clones make every such

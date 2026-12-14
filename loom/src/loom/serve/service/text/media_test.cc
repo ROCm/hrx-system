@@ -283,8 +283,24 @@ TEST_F(TextMediaTest, GroupsCoverInputsWithoutCrossingContentParts) {
   chat_.projections.count = 0;
   iree_string_builder_reset(&chat_.projections.metadata);
   ApplyMessagePlan();
-  EXPECT_FALSE(
-      loom_serve_text_chat_media_identity_is_prefix(&identity, &chat_));
+  EXPECT_FALSE(loom_serve_text_chat_media_identity_matches_transcript(
+      &identity, &chat_, 13));
+  loom_serve_text_chat_media_identity_deinitialize(&identity);
+}
+
+TEST_F(TextMediaTest, TranscriptCoversExactlyTheSavedProjections) {
+  ApplyMessagePlan();
+  // Save the first marker at [11, 13). The second occupies [15, 16).
+  loom_serve_text_chat_media_identity_t identity = {};
+  chat_.projections.count = 1;
+  IREE_ASSERT_OK(loom_serve_text_chat_media_identity_initialize(
+      &chat_, iree_allocator_system(), &identity));
+  chat_.projections.count = 2;
+  for (size_t offset : {11u, 12u, 13u, 15u, 16u}) {
+    EXPECT_EQ(loom_serve_text_chat_media_identity_matches_transcript(
+                  &identity, &chat_, offset),
+              offset >= 13 && offset <= 15);
+  }
   loom_serve_text_chat_media_identity_deinitialize(&identity);
 }
 
