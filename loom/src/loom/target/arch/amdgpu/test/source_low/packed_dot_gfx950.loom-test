@@ -1,7 +1,31 @@
-// RUN: pass target=amdgpu:gfx950 source-to-low
+// RUN: emit source-low target=amdgpu:gfx950 output=low
 
-func.def @dot8i4_u4s4(%lhs: vector<1xi32>, %rhs: vector<1xi32>, %acc: vector<1xi32>) -> (vector<1xi32>) {
-  // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="amdgpu.v_dot8_i32_iu4", constraint_key="amdgpu.dot8i4.mixed_descriptor"}
-  %dot = vector.dot8i4<u4s4> %lhs, %rhs, %acc : vector<1xi32>
-  func.return %dot : vector<1xi32>
+func.def @dot8i4_s4u4(%lhs: vector<2xi32>, %rhs: vector<2xi32>, %acc: vector<2xi32>) -> (vector<2xi32>) {
+  %dot = vector.dot8i4<s4u4> %lhs, %rhs, %acc : vector<2xi32>
+  func.return %dot : vector<2xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna4.core> abi(hal_kernel) @dot8i4_s4u4(%lhs: reg<amdgpu.vgpr x2>, %rhs: reg<amdgpu.vgpr x2>, %acc: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
+  %9 = copy %lhs : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr x2>
+  %10 = copy %rhs : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr x2>
+  %11 = copy %acc : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr x2>
+  %12 = v_mov_b32 2290649224
+  %13 = v_mov_b32 0
+  %14 = slice %10[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %15 = v_xor_b32 %14, %12
+  %16 = slice %9[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %17 = v_dot8_i32_i4 %16, %12, %13
+  %19 = slice %11[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %20 = v_dot8_i32_i4 %16, %15, %19
+  %21 = v_sub_u32 %20, %17
+  %22 = slice %10[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %23 = v_xor_b32 %22, %12
+  %24 = slice %9[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %25 = v_dot8_i32_i4 %24, %12, %13
+  %27 = slice %11[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %28 = v_dot8_i32_i4 %24, %23, %27
+  %29 = v_sub_u32 %28, %25
+  %dot = concat(%21, %29) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %dot
 }
