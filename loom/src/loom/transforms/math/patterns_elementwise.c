@@ -875,6 +875,9 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
       return loom_math_build_inverse_hyperbolic(context->query.math_op, source,
                                                 out_value);
+    case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:
+      return loom_math_build_fixed_turns(context->query.math_op, source,
+                                         out_value);
     case LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS:
       return loom_math_build_folded_turns(context->query.math_op, source,
                                           out_value);
@@ -1003,6 +1006,7 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
     case LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS:
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS:
     case LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32:
     case LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32:

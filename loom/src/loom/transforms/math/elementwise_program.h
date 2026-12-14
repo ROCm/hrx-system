@@ -32,6 +32,12 @@ iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
     loom_math_evaluation_value_t* out_value);
 
+// Evaluates binary32 periodic sine and cosine in integer lanes of the source
+// shape.
+iree_status_t loom_math_build_fixed_turns(
+    loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_value_t* out_value);
+
 // Optional target realization of a finite positive magnitude. The common
 // signed-power program still owns every endpoint, parity, and sign decision.
 typedef iree_status_t (*loom_math_finite_power_fn_t)(

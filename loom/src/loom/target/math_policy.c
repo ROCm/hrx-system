@@ -477,6 +477,7 @@ bool loom_target_math_policy_prefers_fma(
     "range-reduced-logarithm")                                                 \
   _(RANGE_REDUCED_EXPONENTIAL, recipe_range_reduced_exponential,               \
     "range-reduced-exponential")                                               \
+  _(FIXED_TURNS_F32, recipe_fixed_turns_f32, "fixed-turns-f32")                \
   _(FOLDED_TURNS, recipe_folded_turns, "folded-turns")                         \
   _(REDUCED_RADIANS, recipe_reduced_radians, "reduced-radians")
 

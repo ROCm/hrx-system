@@ -27,6 +27,28 @@ iree_py_binary(
     ],
 )
 
+iree_py_binary(
+    name = "elementwise_program",
+    srcs = ["elementwise_program.py"],
+    deps = [
+        "//loom/py/loom:core",
+        "//loom/py/loom/format:source",
+    ],
+)
+
+loom_generated_source(
+    name = "periodic_f32_program",
+    args = [
+        "$(rootpath periodic_f32.loom)",
+        "--entry",
+        "periodic_f32",
+    ],
+    generator = ":elementwise_program",
+    inputs = ["periodic_f32.loom"],
+    output = "periodic_f32.inl",
+    output_flag = "--output",
+)
+
 [
     loom_generated_source(
         name = source + "_bytecode",
