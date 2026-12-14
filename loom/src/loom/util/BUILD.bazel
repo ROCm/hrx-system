@@ -143,7 +143,10 @@ loom_cc_library(
     name = "digest",
     srcs = ["digest.c"],
     hdrs = ["digest.h"],
-    deps = ["//runtime/src/iree/base"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+    ],
 )
 
 loom_cc_test(
