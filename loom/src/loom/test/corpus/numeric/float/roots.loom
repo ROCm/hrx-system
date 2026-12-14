@@ -285,13 +285,21 @@ check.scenario @vector_root_f64_values {
   check.return
 }
 
-// One payload is interpreted in each format of the same storage width.
-// Cover the minimum subnormal, ordinary rounding, a large value, and -0.
-func.def @narrow_root_inputs(%ordinal: index) -> (i16, i8) {
-  %words = vector.constanti [1, 15361, 16384, 31743, -32768] : vector<5xi16>
-  %bytes = vector.constanti [1, 60, 64, 123, -128] : vector<5xi8>
-  %word = vector.extract %words[%ordinal] : vector<5xi16> -> i16
-  %byte = vector.extract %bytes[%ordinal] : vector<5xi8> -> i8
+// Each word and byte is reinterpreted in both formats of its storage width.
+// MPFR evaluates sqrt and its reciprocal at binary32 precision before a single
+// nearest-even conversion to the source format. Word 17 distinguishes rounding
+// the reciprocal from rounding its denominator to half or bfloat first.
+func.def @narrow_root_inputs(%ordinal: index, %expected: buffer) -> (i16, i8) {
+  %words = vector.constanti [1, 17, 3071, 15361, 16384, 31743, -32768] : vector<7xi16>
+  %bytes = vector.constanti [1, 2, 3, 60, 64, 123, -128] : vector<7xi8>
+  %encoded = vector.constanti [964689920, 1166016512, 506789888, 1622474752, 1026555904, 1102053376, 998244352, 1132462080, 981729280, 1148739584, 523960320, 1605369856, 1031798784, 1098907648, 1002438656, 1128267776, 1015013376, 1115684864, 632619008, 1496645632, 1033895936, 1095761920, 1004535808, 1126170624, 1065353216, 1065345024, 1035337728, 1093926912, 1067450368, 1062207488, 1065353216, 1065353216, 1068826624, 1060438016, 1068826624, 1060438016, 1068498944, 1060110336, 1069547520, 1061158912, 1132453888, 998244352, 1572143104, 557121536, 1099956224, 1029701632, 1130364928, 998244352, -2147483648, -8388608, -2147483648, -8388608, -2147483648, -1008730112, -2147483648, -8388608] : vector<7x8xi32>
+  %word = vector.extract %words[%ordinal] : vector<7xi16> -> i16
+  %byte = vector.extract %bytes[%ordinal] : vector<7xi8> -> i8
+  %row = vector.extract %encoded[%ordinal] : vector<7x8xi32> -> vector<8xi32>
+  %values = vector.bitcast %row : vector<8xi32> to vector<8xf32>
+  %origin = index.constant 0 : offset
+  %results = buffer.view %expected[%origin] : buffer -> view<8xf32>
+  vector.store %values, %results[0] : vector<8xf32>, view<8xf32>
   func.return %word, %byte : i16, i8
 }
 
@@ -324,11 +332,12 @@ func.def @narrow_root_observations(%word: i16, %byte: i8, %output: buffer) {
 }
 
 check.scenario @narrow_root_values {
-  check.trial[5](%trial: index, %entropy: check.entropy) {
-    %word, %byte = check.generate<@narrow_root_inputs>(%trial) : (index) -> (i16, i8)
-    %results = check.generate.fill value(0.0) : tensor<8xf32>
+  check.trial[7](%trial: index, %entropy: check.entropy) {
+    %expected = check.generate.fill value(0.0) : tensor<8xf32>
+    %word, %byte = check.generate<@narrow_root_inputs>(%trial, %expected) : (index, tensor<8xf32>) -> (i16, i8)
+    %results = check.generate.fill value(-1.0) : tensor<8xf32>
     check.compare<@narrow_root_observations>(%word, %byte, %results) : (i16, i8, tensor<8xf32>) -> () {
-      check.expect.bitwise actual(%results) expected(%results) : tensor<8xf32>
+      check.expect.bitwise actual(%results) expected(%expected) : tensor<8xf32>
     }
   }
   check.return
