@@ -213,3 +213,52 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @bounded_sum
   %bounded = vsel.32.y %lhs, %sum, %38
   return %bounded
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Only the observed final borrow must leave the carry register.
+func.def target(@core) @sum_then_subtract(%lhs: i64, %rhs: i64, %limit: i64) -> (i64, i1) {
+  %sum = scalar.addi %lhs, %rhs : i64
+  %delta, %borrow = scalar.subborrowui %sum, %limit : i64
+  func.return %delta, %borrow : i64, i1
+}
+
+// The signed byte defines the sign of both words. A single-bit result
+// observes just the low bit, even when the other 63 bits are set.
+func.def target(@core) @cast_words(%byte: i8, %wide: i64) -> (i64, i1) {
+  %signed = scalar.extsi %byte : i8 to i64
+  %bit = scalar.trunci %wide : i64 to i1
+  func.return %signed, %bit : i64, i1
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @sum_then_subtract(%lhs: reg<aie4.r x2>, %rhs: reg<aie4.r x2>, %limit: reg<aie4.r x2>) -> (reg<aie4.r x2>, reg<aie4.r>) asm {
+  %19 = slice %lhs[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %20 = slice %lhs[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %21 = slice %rhs[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %22 = slice %rhs[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %23, %24 = add.carry %19, %21
+  %25, %26 = adc %20, %22, %24
+  %30 = slice %limit[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %31 = slice %limit[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %32, %33 = sub.borrow %23, %30
+  %34, %35 = sbc %25, %31, %33
+  %delta = concat(%32, %34) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  %borrow = mov.carry %35
+  return %delta, %borrow
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @cast_words(%byte: reg<aie4.r>, %wide: reg<aie4.r x2>) -> (reg<aie4.r x2>, reg<aie4.r>) asm {
+  %42 = extend.s8 %byte
+  %43 = mov.r -31
+  %44 = ashl.r %42, %43
+  %signed = concat(%42, %44) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  %46 = slice %wide[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %47 = mov.r 1
+  %bit = and.r %46, %47
+  return %signed, %bit
+}

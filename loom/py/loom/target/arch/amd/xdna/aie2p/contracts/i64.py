@@ -42,7 +42,6 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I1 = Scalar("i1")
 _I64 = Scalar("i64")
 _F64 = Scalar("f64")
 _INDEX = Scalar("index")
@@ -163,68 +162,6 @@ def _pair_vector_xor_rule() -> DescriptorRule:
                 results={"d": ValueRef.result("result")},
                 form=DescriptorEmitForm.OP,
             ),
-        ),
-    )
-
-
-def _pair_add_sub_rule(
-    source_op: Op,
-    low_operation: str,
-    high_operation: str,
-    *,
-    value_result: str = "result",
-    flag_result: str | None = None,
-) -> DescriptorRule:
-    lhs_emits, lhs_low, lhs_high = word_pairs.split(ValueRef.operand("lhs"), "lhs")
-    rhs_emits, rhs_low, rhs_high = word_pairs.split(ValueRef.operand("rhs"), "rhs")
-    low_descriptor = _descriptor(f"amd.xdna.aie2p.{low_operation}")
-    high_descriptor = _descriptor(f"amd.xdna.aie2p.{high_operation}")
-    result_low = ValueRef.temporary("result_low")
-    result_high = ValueRef.temporary("result_high")
-    carry_low = ValueRef.temporary("carry_low")
-    carry_high = ValueRef.temporary("carry_high")
-    flag_guard: tuple[Guard, ...] = ()
-    flag_materialization: tuple[EmitDescriptorOp, ...] = ()
-    if flag_result is not None:
-        carry_to_scalar = _descriptor("amd.xdna.aie2p.move.carry-to-scalar")
-        flag_guard = (Guard.value_type(flag_result, _I1),)
-        flag_materialization = (
-            EmitDescriptorOp(
-                descriptor=carry_to_scalar,
-                results={"dst": ValueRef.result(flag_result)},
-                form=DescriptorEmitForm.OP,
-            ),
-        )
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=high_descriptor,
-        guards=(
-            *_typed_guards(("lhs", "rhs", value_result), _I64),
-            *flag_guard,
-        ),
-        emit=(
-            *lhs_emits,
-            *rhs_emits,
-            EmitDescriptorOp(
-                descriptor=low_descriptor,
-                operands={"s0": lhs_low, "s1": rhs_low},
-                results={"d0": result_low, "carry_out": carry_low},
-                result_types={
-                    "d0": DescriptorResultType(),
-                    "carry_out": DescriptorResultType(),
-                },
-            ),
-            EmitDescriptorOp(
-                descriptor=high_descriptor,
-                operands={"s0": lhs_high, "s1": rhs_high, "carry_in": carry_low},
-                results={"d0": result_high, "carry_out": carry_high},
-                result_types={
-                    "d0": DescriptorResultType(),
-                    "carry_out": DescriptorResultType(),
-                },
-            ),
-            _concat_pair(result_low, result_high, value_result),
-            *flag_materialization,
         ),
     )
 
@@ -778,17 +715,12 @@ AIE2P_I64_RULES = (
         for source_op in (scalar_bitwise.scalar_ori, scalar_bitwise.scalar_xori)
         for low, high in (("lhs", "rhs"), ("rhs", "lhs"))
     ),
-    _pair_add_sub_rule(
-        scalar_arithmetic.scalar_addi,
-        "add.carry_out.i32",
-        "add.carry.i32",
-    ),
-    _pair_add_sub_rule(
-        scalar_arithmetic.scalar_addcarryui,
-        "add.carry_out.i32",
-        "add.carry.i32",
-        value_result="sum",
-        flag_result="carry",
+    *word_pairs.carry_chains(
+        add=_descriptor("amd.xdna.aie2p.add.carry_out.i32"),
+        add_carry=_descriptor("amd.xdna.aie2p.add.carry.i32"),
+        subtract=_descriptor("amd.xdna.aie2p.sub.borrow_out.i32"),
+        subtract_borrow=_descriptor("amd.xdna.aie2p.sub.borrow.i32"),
+        read_flag=_descriptor("amd.xdna.aie2p.move.carry-to-scalar"),
     ),
     *(
         _pair_unsigned_division_by_word_rule(source_op, divisor_maximum=divisor_maximum)
@@ -817,18 +749,6 @@ AIE2P_I64_RULES = (
             (scalar_bitwise.scalar_shrsi, "ashl.i32"),
         )
         for count_range in ((1, 31), (0, 31), (32, 63), None)
-    ),
-    _pair_add_sub_rule(
-        scalar_arithmetic.scalar_subi,
-        "sub.borrow_out.i32",
-        "sub.borrow.i32",
-    ),
-    _pair_add_sub_rule(
-        scalar_arithmetic.scalar_subborrowui,
-        "sub.borrow_out.i32",
-        "sub.borrow.i32",
-        value_result="difference",
-        flag_result="borrow",
     ),
     # AIE2P exposes logical predicates as register pairs. Intermediate
     # word masks never leave a packet and fit in one scalar register.

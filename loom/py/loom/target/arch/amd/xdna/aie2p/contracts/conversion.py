@@ -39,11 +39,9 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I1 = Scalar("i1")
 _I8 = Scalar("i8")
 _I16 = Scalar("i16")
 _I32 = Scalar("i32")
-_I64 = Scalar("i64")
 _F8E4M3 = Scalar("f8E4M3")
 _F8E5M2 = Scalar("f8E5M2")
 _F16 = Scalar("f16")
@@ -1342,81 +1340,17 @@ AIE2P_WORD_CASTS = WordCasts(
     signed_halfword=_descriptor("amd.xdna.aie2p.extend.signed.i16"),
     unsigned_byte=_descriptor("amd.xdna.aie2p.extend.unsigned.i8"),
     unsigned_halfword=_descriptor("amd.xdna.aie2p.extend.unsigned.i16"),
+    arithmetic_shift=_descriptor("amd.xdna.aie2p.ashl.i32"),
 )
 
 _WORD_TO_FLOAT = WordToFloat(
     words=AIE2P_WORD_CASTS,
-    arithmetic_shift=_descriptor("amd.xdna.aie2p.ashl.i32"),
     logical_shift=_descriptor("amd.xdna.aie2p.lshl.i32"),
     bit_or=_descriptor("amd.xdna.aie2p.or.i32"),
     constant_scale=_descriptor("amd.xdna.aie2p.constant.i32.fx2flt-scale"),
     move_scale=_descriptor("amd.xdna.aie2p.move.fx2flt-scale"),
     convert=_descriptor("amd.xdna.aie2p.convert.signed.i32.to.f32"),
 )
-
-
-def _i64_to_predicate_rule() -> DescriptorRule:
-    low = ValueRef.temporary("low_word")
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_trunci,
-        descriptor=AIE2P_WORD_CASTS.bit_and,
-        guards=(Guard.value_type("input", _I64), Guard.value_type("result", _I1)),
-        emit=(
-            EmitRegisterSlice(
-                source=ValueRef.operand("input"), result=low, unit_count=1
-            ),
-            *AIE2P_WORD_CASTS.low_bit(low),
-        ),
-    )
-
-
-def _integer_to_i64_rule(
-    source_op: Op,
-    input_type: Scalar,
-    extend_operation: str | None,
-    *,
-    signed: bool,
-) -> DescriptorRule:
-    program = ScalarProgram()
-    low_word = ValueRef.operand("input")
-    if extend_operation is not None:
-        low_word = program.unary("low_word", extend_operation, low_word)
-    if signed:
-        sign_shift = program.constant("sign_shift", -31)
-        high_word = program.binary("high_word", "ashl.i32", low_word, sign_shift)
-    else:
-        high_word = program.constant("high_word", 0)
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=program.emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", input_type),
-            Guard.value_type("result", _I64),
-        ),
-        emit=(
-            *program.emits,
-            EmitRegisterConcat(
-                sources=(low_word, high_word),
-                result=ValueRef.result("result"),
-            ),
-        ),
-    )
-
-
-def _i64_truncate_rule(result_type: Scalar) -> DescriptorRule:
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_trunci,
-        guards=(
-            Guard.value_type("input", _I64),
-            Guard.value_type("result", result_type),
-        ),
-        emit=(
-            EmitRegisterSlice(
-                source=ValueRef.operand("input"),
-                result=ValueRef.result("result"),
-            ),
-        ),
-    )
 
 
 def _wide_bf16_narrow_rule() -> DescriptorRule:
@@ -1477,44 +1411,6 @@ AIE2P_CONVERSION_RULES = (
     _wide_bf16_narrow_rule(),
     *AIE2P_PACKET_CONVERSION_RULES,
     *AIE2P_WORD_CASTS.scalar_rules(),
-    _i64_to_predicate_rule(),
-    *(
-        _integer_to_i64_rule(
-            source_op,
-            input_type,
-            extend_operation,
-            signed=signed,
-        )
-        for source_op, input_type, extend_operation, signed in (
-            (
-                scalar_conversion.scalar_extsi,
-                _I8,
-                "extend.signed.i8",
-                True,
-            ),
-            (
-                scalar_conversion.scalar_extsi,
-                _I16,
-                "extend.signed.i16",
-                True,
-            ),
-            (scalar_conversion.scalar_extsi, _I32, None, True),
-            (
-                scalar_conversion.scalar_extui,
-                _I8,
-                "extend.unsigned.i8",
-                False,
-            ),
-            (
-                scalar_conversion.scalar_extui,
-                _I16,
-                "extend.unsigned.i16",
-                False,
-            ),
-            (scalar_conversion.scalar_extui, _I32, None, False),
-        )
-    ),
-    *(_i64_truncate_rule(result_type) for result_type in (_I8, _I16, _I32)),
     *_WORD_TO_FLOAT.rules(),
     _integer_to_f16_rule(
         scalar_conversion.scalar_sitofp,

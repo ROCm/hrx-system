@@ -16,6 +16,8 @@ from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.contracts import (
     DescriptorRule,
     EmitDescriptorOp,
+    EmitRegisterConcat,
+    EmitRegisterSlice,
     Guard,
     Scalar,
     ValueAliasRule,
@@ -23,7 +25,7 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I1, _I8, _I16, _I32 = (Scalar(t) for t in ("i1", "i8", "i16", "i32"))
+_I1, _I8, _I16, _I32, _I64 = (Scalar(t) for t in ("i1", "i8", "i16", "i32", "i64"))
 _INDEX, _OFFSET = Scalar("index"), Scalar("offset")
 _INPUT, _RESULT = ValueRef.operand("input"), ValueRef.result("result")
 
@@ -62,6 +64,8 @@ class WordCasts:
     unsigned_byte: Descriptor
     # Zero-extends the low halfword.
     unsigned_halfword: Descriptor
+    # Selects -1 or 0 from the most significant bit.
+    arithmetic_shift: Descriptor
 
     def low_bit(self, source: ValueRef) -> tuple[EmitDescriptorOp, ...]:
         mask = ValueRef.temporary("low_bit_mask")
@@ -95,6 +99,53 @@ class WordCasts:
         for source in (_I8, _I16, _I32):
             yield self._predicate(conversion.scalar_trunci, source)
 
+        # Only the low word survives a truncation. For a predicate, the
+        # whole destination register must still be either zero or one.
+        low = ValueRef.temporary("low_word")
+        yield DescriptorRule(
+            source_op=conversion.scalar_trunci,
+            descriptor=self.bit_and,
+            guards=(Guard.value_type("input", _I64), Guard.value_type("result", _I1)),
+            emit=(EmitRegisterSlice(_INPUT, low, unit_count=1), *self.low_bit(low)),
+        )
+        yield DescriptorRule(
+            source_op=conversion.scalar_trunci,
+            guards=(
+                Guard.value_type("input", _I64),
+                Guard.value_type("result", Scalar(("i8", "i16", "i32"))),
+            ),
+            emit=(EmitRegisterSlice(_INPUT, _RESULT),),
+        )
+        for source, signed, unsigned in (
+            (_I8, self.signed_byte, self.unsigned_byte),
+            (_I16, self.signed_halfword, self.unsigned_halfword),
+            (_I32, None, None),
+        ):
+            yield self._to_pair(conversion.scalar_extsi, source, signed)
+            yield self._to_pair(conversion.scalar_extui, source, unsigned)
+
+    def _to_pair(
+        self, op: Op, source: Scalar, extend: Descriptor | None = None
+    ) -> DescriptorRule:
+        low = ValueRef.temporary("low_word") if extend else _INPUT
+        high = ValueRef.temporary("high_word")
+        steps = [register_op(extend, low, _INPUT)] if extend else []
+        if op is conversion.scalar_extsi or source == _INDEX:
+            sign = ValueRef.temporary("sign_shift")
+            steps.append(constant(self.move, sign, -31))
+            steps.append(register_op(self.arithmetic_shift, high, low, sign))
+        else:
+            steps.append(constant(self.move, high, 0))
+        return DescriptorRule(
+            source_op=op,
+            descriptor=steps[-1].descriptor,
+            guards=(
+                Guard.value_type("input", source),
+                Guard.value_type("result", _I64),
+            ),
+            emit=(*steps, EmitRegisterConcat(sources=(low, high), result=_RESULT)),
+        )
+
     def address_rules(self) -> Iterator[DescriptorRule | ValueAliasRule]:
         # Both addresses treat predicates as 0 or 1. For an integer
         # payload, index preserves the sign and offset preserves the magnitude
@@ -110,6 +161,19 @@ class WordCasts:
             yield self._predicate(index.index_cast, address)
             for target in (_I8, _I16, _I32):
                 yield _alias(index.index_cast, address, target)
+            yield self._to_pair(index.index_cast, address)
+            # An unsigned byte offset must fit in the address word.
+            guards = (
+                Guard.value_type("input", _I64),
+                Guard.value_type("result", address),
+            )
+            if address == _OFFSET:
+                guards += (Guard.value_unsigned_bit_count("input", 32),)
+            yield DescriptorRule(
+                source_op=index.index_cast,
+                guards=guards,
+                emit=(EmitRegisterSlice(_INPUT, _RESULT),),
+            )
 
 
 @dataclass(frozen=True)
@@ -118,8 +182,6 @@ class WordToFloat:
 
     # Word extension, integer constants and bit masking.
     words: WordCasts
-    # Selects -1 or 0 from the most significant bit.
-    arithmetic_shift: Descriptor
     # Halves a word with the high bit set.
     logical_shift: Descriptor
     # Merges the low sticky bit after halving.
@@ -153,7 +215,7 @@ class WordToFloat:
         return (
             constant(self.words.move, down, -31),
             constant(self.words.move, one, 1),
-            register_op(self.arithmetic_shift, exponent, source, down),
+            register_op(self.words.arithmetic_shift, exponent, source, down),
             register_op(self.logical_shift, shifted, source, exponent),
             register_op(self.words.bit_and, sticky, source, one),
             register_op(self.bit_or, payload, shifted, sticky),

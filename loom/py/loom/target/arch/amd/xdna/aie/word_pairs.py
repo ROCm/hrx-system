@@ -9,11 +9,13 @@
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
-from loom.dialect.scalar import bitwise, comparison, conversion
+from loom.dialect.scalar import arithmetic, bitwise, comparison, conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.contracts import (
+    DescriptorEmitForm,
+    DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
     EmitRegisterConcat,
@@ -25,7 +27,7 @@ from loom.target.contracts import (
     ValueRef,
     Vector,
 )
-from loom.target.low_descriptors import Descriptor
+from loom.target.low_descriptors import Descriptor, OperandRole
 
 _I64 = Scalar("i64")
 _RESULT = ValueRef.result("result")
@@ -107,6 +109,83 @@ def select_words(
         select_word(high, left_high, right_high),
         _join(low, high, result),
     )
+
+
+def carry_chains(
+    *,
+    add: Descriptor,
+    add_carry: Descriptor,
+    subtract: Descriptor,
+    subtract_borrow: Descriptor,
+    read_flag: Descriptor,
+) -> Iterator[DescriptorRule]:
+    """Chain the low and high word through the one native carry register."""
+    left, left_low, left_high = split(ValueRef.operand("lhs"), "lhs")
+    right, right_low, right_high = split(ValueRef.operand("rhs"), "rhs")
+    low, high = ValueRef.temporary("result_low"), ValueRef.temporary("result_high")
+    carry_low = ValueRef.temporary("carry_low")
+    carry_high = ValueRef.temporary("carry_high")
+    results = {"d0": DescriptorResultType(), "carry_out": DescriptorResultType()}
+    for first, second, ordinary, flagged, value_name, flag_name in (
+        (
+            add,
+            add_carry,
+            arithmetic.scalar_addi,
+            arithmetic.scalar_addcarryui,
+            "sum",
+            "carry",
+        ),
+        (
+            subtract,
+            subtract_borrow,
+            arithmetic.scalar_subi,
+            arithmetic.scalar_subborrowui,
+            "difference",
+            "borrow",
+        ),
+    ):
+        chain = (
+            *left,
+            *right,
+            EmitDescriptorOp(
+                first,
+                operands={"s0": left_low, "s1": right_low},
+                results={"d0": low, "carry_out": carry_low},
+                result_types=results,
+                form=DescriptorEmitForm.OP,
+            ),
+            EmitDescriptorOp(
+                second,
+                operands={"s0": left_high, "s1": right_high, "carry_in": carry_low},
+                results={"d0": high, "carry_out": carry_high},
+                result_types=results,
+                form=DescriptorEmitForm.OP,
+            ),
+        )
+        guards = (Guard.value_type("lhs", _I64),)
+        yield DescriptorRule(
+            source_op=ordinary,
+            descriptor=second,
+            guards=guards,
+            emit=(*chain, _join(low, high, _RESULT)),
+        )
+        # AIE2P reads the status register implicitly. An explicit state
+        # operand carries the same dependency through the AIE4 register map.
+        flag_inputs = tuple(
+            carry_high
+            for field in read_flag.operands
+            if field.role is OperandRole.OPERAND
+        )
+        yield DescriptorRule(
+            source_op=flagged,
+            descriptor=second,
+            guards=guards,
+            emit=(
+                *chain,
+                _join(low, high, ValueRef.result(value_name)),
+                register_op(read_flag, ValueRef.result(flag_name), *flag_inputs),
+            ),
+        )
 
 
 def rules(

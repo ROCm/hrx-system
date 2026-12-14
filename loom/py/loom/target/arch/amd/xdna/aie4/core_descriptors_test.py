@@ -8,6 +8,27 @@ from loom.target import low_descriptors as d
 from loom.target.arch.amd.xdna.aie4.core_descriptors import AIE4_CORE_DESCRIPTOR_SET
 
 
+def test_word_subtraction_clobbers_the_wide_carry_chain() -> None:
+    descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
+    separation = {
+        (row.producer_event, row.consumer_event): row.minimum_issue_separation_cycles
+        for row in AIE4_CORE_DESCRIPTOR_SET.event_separations
+    }
+    clobber = descriptors["sub.r"].operands[-1]
+    assert clobber.role is d.OperandRole.IMPLICIT
+    assert d.OperandFlag.STATE_WRITE in clobber.flags
+    assert clobber.write_event == descriptors["sub.borrow"].operands[1].write_event
+    for name in ("add.carry", "sub.borrow", "adc", "sbc"):
+        result = descriptors[name].operands[1]
+        assert result.reg_alts == clobber.reg_alts
+        assert d.OperandFlag.STATE_WRITE in result.flags
+        for reader in ("adc", "sbc", "mov.carry"):
+            flag = descriptors[reader].operands[-1]
+            assert flag.reg_alts == result.reg_alts
+            assert d.OperandFlag.STATE_READ in flag.flags
+            assert separation[result.write_event, flag.read_event] > 0
+
+
 def test_byte_mask_forwarding_distinguishes_predicates_from_payloads() -> None:
     descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
     separation = {

@@ -303,6 +303,10 @@ static iree_status_t loom_aie4_issue_packet(
     registers[i] =
         (uint16_t)(domain.first + (assignment->location_base >> domain.shift));
   }
+  // Fixed architectural clobbers follow the allocated results and operands.
+  for (uint16_t i = count; i < packet->descriptor->operand_count; ++i) {
+    registers[i] = form->registers[i].first;
+  }
   uint64_t bits = 0;
   const loom_low_descriptor_layout_t* layout =
       loom_low_descriptor_layout(set, packet->descriptor);
