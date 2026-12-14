@@ -1274,16 +1274,16 @@ def test_packed_bf16_arithmetic_rules_publish_native_pk_ops() -> None:
 
 def test_native_reciprocal_root_rules_require_approximate_functions() -> None:
     compiled = _COMPILED_ARITHMETIC_RULES
-    expected_descriptors = {
-        scalar_math.scalar_rsqrtf: {
+    for source_op in (scalar_math.scalar_rsqrtf, vector.vector_rsqrtf):
+        rules = [
+            rule
+            for rule in _rules_for_source_op(compiled, source_op)
+            if not rule.flags & LOWER_RULE_FLAG_CONTRACT_ONLY
+        ]
+        assert {_rule_descriptor_keys(compiled, rule) for rule in rules} == {
             ("amdgpu.v_rsq_f32",),
             ("amdgpu.v_rsq_f64",),
-        },
-        vector.vector_rsqrtf: {("amdgpu.v_rsq_f32",)},
-    }
-    for source_op, expected in expected_descriptors.items():
-        rules = _rules_for_source_op(compiled, source_op)
-        assert {_rule_descriptor_keys(compiled, rule) for rule in rules} == expected
+        }
         for rule in rules:
             guards = compiled.guards[
                 rule.guard_start : rule.guard_start + rule.guard_count

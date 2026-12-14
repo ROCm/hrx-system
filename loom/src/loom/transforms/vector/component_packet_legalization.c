@@ -256,15 +256,15 @@ static bool loom_vector_component_describe(const loom_module_t* module,
         operand_lane_count != lane_count) {
       return false;
     }
-    if (bitcast &&
-        !loom_type_equal(
-            loom_vector_component_packet_type(operand_type, lane_count),
-            loom_vector_component_packet_type(result_type, lane_count))) {
-      return false;
+    if (bitcast) {
+      // Equal lane counts in a verified bitcast preserve each element's
+      // bits. A type-changing cast still needs a cast in each packet.
+      *out_shape_alias = loom_type_equal(
+          loom_vector_component_packet_type(operand_type, lane_count),
+          loom_vector_component_packet_type(result_type, lane_count));
     }
   }
   *out_lane_count = lane_count;
-  *out_shape_alias = bitcast;
   return true;
 }
 

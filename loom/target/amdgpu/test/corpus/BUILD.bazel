@@ -283,7 +283,6 @@ loom_corpus_test(
             "numeric/float/inverse_trigonometry.loom:@ordinary_inverse_trigonometry": "LOWERING/036",
             "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
             "numeric/float/roots.loom:@narrow_root_values": "LOWERING/036",
-            "numeric/float/roots.loom:@vector_root_f64_values": "LOWERING/036",
             "numeric/float/trigonometry.loom:@ordinary_trigonometry": "LOWERING/036",
             "numeric/float/trigonometry_f8e4m3.loom:@trigonometry_f8e4m3_cardinals": "LOWERING/036",
             "numeric/float/trigonometry_f8e4m3.loom:@trigonometry_f8e4m3_special": "LOWERING/036",

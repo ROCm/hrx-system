@@ -19,6 +19,7 @@ from loom.target.contracts import (
     EmitRegisterConcat,
     EmitRegisterSlice,
     Guard,
+    RecipeRule,
     Scalar,
     TypePattern,
     ValueRef,
@@ -259,33 +260,27 @@ def _sqrtf_exact_f64_rule(descriptor_set: DescriptorSet) -> DescriptorRule:
     return sequence.rule("v_rsq_f64", "exact_f64")
 
 
-def root_rules(descriptors: DescriptorSet) -> tuple[DescriptorRule, ...]:
+def root_rules(descriptors: DescriptorSet) -> tuple[DescriptorRule | RecipeRule, ...]:
     rules = []
+    f32_lanes = Vector(
+        "f32",
+        minimum_static_elements=1,
+        maximum_static_elements="LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES",
+    )
+    f64_lanes = Vector(
+        "f64",
+        minimum_static_elements=1,
+        maximum_static_elements="(LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES / 2u)",
+    )
     for source_op, type_pattern, width, reciprocal in (
         (scalar_math.scalar_sqrtf, Scalar("f32"), 32, False),
         (scalar_math.scalar_rsqrtf, Scalar("f32"), 32, True),
         (scalar_math.scalar_sqrtf, Scalar("f64"), 64, False),
         (scalar_math.scalar_rsqrtf, Scalar("f64"), 64, True),
-        (
-            vector.vector_sqrtf,
-            Vector(
-                "f32",
-                minimum_static_elements=1,
-                maximum_static_elements="LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES",
-            ),
-            32,
-            False,
-        ),
-        (
-            vector.vector_rsqrtf,
-            Vector(
-                "f32",
-                minimum_static_elements=1,
-                maximum_static_elements="LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES",
-            ),
-            32,
-            True,
-        ),
+        (vector.vector_sqrtf, f32_lanes, 32, False),
+        (vector.vector_rsqrtf, f32_lanes, 32, True),
+        (vector.vector_sqrtf, f64_lanes, 64, False),
+        (vector.vector_rsqrtf, f64_lanes, 64, True),
     ):
         descriptor = descriptor_by_key(
             descriptors, f"amdgpu.v_{'rsq' if reciprocal else 'sqrt'}_f{width}"
@@ -325,5 +320,18 @@ def root_rules(descriptors: DescriptorSet) -> tuple[DescriptorRule, ...]:
                 )
                 for scale in (False, True)
             )
+    # Project rounded roots to register-sized packets before expanding the
+    # scalar recipes. AFN packets use the native descriptor rows above.
+    rules.extend(
+        RecipeRule(
+            source_op=op,
+            guards=(
+                Guard.value_type("input", f64_lanes),
+                Guard.value_type("result", f64_lanes),
+                Guard.instance_flags_has_none("fastmath", "afn"),
+            ),
+        )
+        for op in (vector.vector_sqrtf, vector.vector_rsqrtf)
+    )
     rules.append(_sqrtf_exact_f64_rule(descriptors))
     return tuple(rules)

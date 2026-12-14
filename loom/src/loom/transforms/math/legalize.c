@@ -692,7 +692,7 @@ static iree_status_t loom_math_legalize_build_value(
   return iree_ok_status();
 }
 
-static iree_status_t loom_math_target_legalize_binary(
+static iree_status_t loom_math_target_legalize_arithmetic(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
@@ -1062,63 +1062,71 @@ static const loom_target_legalizer_rule_t kMathLegalizerRules[] = {
         .legalize = loom_math_target_legalize_float_sign,
     },
     {
+        // A target can expose scalar reciprocal roots while legalizing a
+        // vector. Apply the same rounding policy as for an authored scalar.
+        .root_kind = LOOM_OP_SCALAR_RSQRTF,
+        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_F64,
+        .legalize = loom_math_target_legalize_arithmetic,
+        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+    },
+    {
         .root_kind = LOOM_OP_SCALAR_ADDF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_SCALAR_SUBF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_SCALAR_MULF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_SCALAR_DIVF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_SCALAR_REMF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_VECTOR_ADDF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_VECTOR_SUBF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_VECTOR_MULF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_VECTOR_DIVF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
     {
         .root_kind = LOOM_OP_VECTOR_REMF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT,
-        .legalize = loom_math_target_legalize_binary,
+        .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
 };
