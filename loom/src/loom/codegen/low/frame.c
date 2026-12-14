@@ -1047,6 +1047,9 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     iree_arena_allocator_t* arena, loom_low_planning_statistics_t* statistics,
     loom_low_emission_frame_t* out_frame, bool* out_accepted) {
   *out_frame = (loom_low_emission_frame_t){0};
+  const bool resource_stall_requested =
+      frame_options->schedule_strategy ==
+      LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL;
   loom_low_emission_frame_options_t repair_options = *frame_options;
   frame_options = &repair_options;
   IREE_RETURN_IF_ERROR(loom_low_storage_layout_hoist_reservations(
@@ -1105,9 +1108,7 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     loom_low_emission_frame_t frame = {0};
     iree_bitmap_t source_order_blocks = {0};
     const bool compare_schedules =
-        initial_frame &&
-        frame_options->schedule_strategy ==
-            LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL &&
+        initial_frame && resource_stall_requested &&
         loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED;
     const loom_low_spill_schedule_policy_t schedule_policy =
         compare_schedules ? spill_free_options->schedule_policy
@@ -1207,17 +1208,24 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         loom_low_emission_frame_advance_repair_iteration(statistics);
         continue;
       }
-      const bool can_reschedule =
+      // Pressure priority is the last order tried for a resource-stall
+      // request. Never cycle back to source priority from that repair.
+      const bool can_reorder =
+          loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED &&
+          !(resource_stall_requested &&
+            repair_options.schedule_strategy ==
+                LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE);
+      const bool can_try_source_order =
+          can_reorder &&
           repair_options.schedule_strategy !=
               LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY &&
-          loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED &&
           failure->blocking_kind !=
               LOOM_LOW_ALLOCATION_FAILURE_BLOCKING_INTERVAL_EXCEEDS_BUDGET;
       // Spill helpers already sit at their uses. When one needs the entire
       // class, moving it away from its use can overlap another fixed owner.
       // Recover that placement before cloning producers of the blocked value.
       const bool reschedule_fixed_spill =
-          can_reschedule && failure->is_spill_traffic &&
+          can_try_source_order && failure->is_spill_traffic &&
           failure->required_unit_count == failure->budget_units;
       if (!reschedule_fixed_spill &&
           value_repair_iteration_count < value_repair_iteration_limit) {
@@ -1240,11 +1248,24 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
       }
       // Fragmented aliases can also prevent placement when class pressure
       // fits. Source priority still respects dependencies and issue limits.
-      if (can_reschedule &&
+      if (can_try_source_order &&
           (failure->is_spill_traffic ||
            failure->peak_live_units <= failure->budget_units)) {
         repair_options.schedule_strategy =
             LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY;
+        loom_low_emission_frame_advance_repair_iteration(statistics);
+        continue;
+      }
+      // A different ready order can retire an interfering value sooner,
+      // including one in an overlapping register class. Only try this after
+      // the ordinary repairs have exhausted their opportunities.
+      if (can_reorder && resource_stall_requested &&
+          !failure->is_spill_traffic &&
+          failure->blocking_kind ==
+              LOOM_LOW_ALLOCATION_FAILURE_BLOCKING_ACTIVE_ASSIGNMENT &&
+          !iree_any_bit_set(repair_options.schedule_flags,
+                            LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER)) {
+        repair_options.schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE;
         loom_low_emission_frame_advance_repair_iteration(statistics);
         continue;
       }
