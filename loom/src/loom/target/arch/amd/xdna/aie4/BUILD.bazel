@@ -231,6 +231,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_decode",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_scalarization",
+        "//loom/src/loom/transforms/math:legalize",
         "//loom/src/loom/transforms/scalar:multiply_add",
         "//loom/src/loom/transforms/vector:target_legalization",
         "//runtime/src/iree/base/internal",

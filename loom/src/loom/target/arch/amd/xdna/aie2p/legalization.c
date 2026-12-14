@@ -19,6 +19,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/legalization_float.h"
 #include "loom/target/arch/amd/xdna/aie2p/legalization_table.h"
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
+#include "loom/transforms/math/legalize.h"
 #include "loom/transforms/scalar/multiply_add.h"
 #include "loom/transforms/vector/cast_packet_legalization.h"
 #include "loom/transforms/vector/packet_insert_legalization.h"
@@ -514,6 +515,8 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .legalize = loom_aie2p_legalize_remainder},
     LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_I64),
+    LOOM_MATH_ENCODED_EXTREMA_RULES(
+        SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F64),
     {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
         .root_kind = LOOM_OP_SCALAR_MULI,

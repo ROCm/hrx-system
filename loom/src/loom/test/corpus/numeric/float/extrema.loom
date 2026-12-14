@@ -26,8 +26,9 @@ func.def @float_extrema_inputs(%input: buffer) {
 
 func.def @float_extrema_f32(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %operands = buffer.view %input[%base] : buffer -> view<16xf32>
-  %results = buffer.view %output[%base] : buffer -> view<16x4x16xi32>
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %operands = buffer.view %source[%base] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%base] : buffer -> view<16x4x16xi32>
   %begin = index.constant 0 : index
   %count = index.constant 16 : index
   %step = index.constant 1 : index
@@ -82,8 +83,9 @@ func.def inline @float_extrema_packed_bits(%value: vector<16xf32>) -> (vector<16
 // ordered, tied, and unordered lanes when the left operand is numeric.
 func.def @float_extrema_packed_f32(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %operands = buffer.view %input[%base] : buffer -> view<16xf32>
-  %results = buffer.view %output[%base] : buffer -> view<16x4x16xi32>
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %operands = buffer.view %source[%base] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%base] : buffer -> view<16x4x16xi32>
   %begin = index.constant 0 : index
   %count = index.constant 16 : index
   %step = index.constant 1 : index
@@ -114,6 +116,73 @@ check.scenario @float_extrema_packed_values {
     %output = check.generate.fill value(-99) : tensor<16x4x16xi32>
     check.compare<@float_extrema_packed_f32, @float_extrema_f32>(%input, %output) : (tensor<16xi32>, tensor<16x4x16xi32>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<16x4x16xi32>
+    }
+  }
+  check.return
+}
+
+// Use whole 32-byte vectors of independent, mixed-sign pairs.
+func.def @minimumf_f8e4m3_rows(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %left, %right, %result = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %left_view = buffer.view %left[%base] : buffer -> view<256xf8E4M3>
+  %right_view = buffer.view %right[%base] : buffer -> view<256xf8E4M3>
+  %result_view = buffer.view %result[%base] : buffer -> view<256xf8E4M3>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %width = index.constant 32 : index
+  scf.for %row = [%begin to %end step %width] {
+    %a = vector.load %left_view[%row] : view<256xf8E4M3> -> vector<32xf8E4M3>
+    %b = vector.load %right_view[%row] : view<256xf8E4M3> -> vector<32xf8E4M3>
+    %selected = vector.minimumf %a, %b : vector<32xf8E4M3>
+    vector.store %selected, %result_view[%row] : vector<32xf8E4M3>, view<256xf8E4M3>
+  }
+  func.return
+}
+
+check.scenario @minimumf_f8e4m3_rows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %left_seed = check.entropy.read %entropy[0] : check.entropy -> i64
+    %right_seed = check.entropy.read %entropy[1] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%left_seed) range(-448.0 to 448.0) : tensor<256xf8E4M3>
+    %rhs = check.generate.random.uniform seed(%right_seed) range(-448.0 to 448.0) : tensor<256xf8E4M3>
+    %output = check.generate.fill value(0.0) : tensor<256xf8E4M3>
+    check.compare<@minimumf_f8e4m3_rows>(%lhs, %rhs, %output) : (tensor<256xf8E4M3>, tensor<256xf8E4M3>, tensor<256xf8E4M3>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<256xf8E4M3>
+    }
+  }
+  check.return
+}
+
+// Two 512-bit packets per iteration. Both negative operands have the
+// same high word, so the low word must decide each comparison.
+func.def @maxnumf_f64_rows(%lhs: buffer, %rhs: buffer, %output: buffer) {
+  %left, %right, %result = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %left_view = buffer.view %left[%base] : buffer -> view<256xf64>
+  %right_view = buffer.view %right[%base] : buffer -> view<256xf64>
+  %result_view = buffer.view %result[%base] : buffer -> view<256xf64>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %width = index.constant 16 : index
+  scf.for %row = [%begin to %end step %width] {
+    %a = vector.load %left_view[%row] : view<256xf64> -> vector<16xf64>
+    %b = vector.load %right_view[%row] : view<256xf64> -> vector<16xf64>
+    %selected = vector.maxnumf %a, %b : vector<16xf64>
+    vector.store %selected, %result_view[%row] : vector<16xf64>, view<256xf64>
+  }
+  func.return
+}
+
+check.scenario @maxnumf_f64_rows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %left_seed = check.entropy.read %entropy[0] : check.entropy -> i64
+    %right_seed = check.entropy.read %entropy[1] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%left_seed) range(-1.0000008 to -1.0) : tensor<256xf64>
+    %rhs = check.generate.random.uniform seed(%right_seed) range(-1.0000008 to -1.0) : tensor<256xf64>
+    %output = check.generate.fill value(0.0) : tensor<256xf64>
+    check.compare<@maxnumf_f64_rows>(%lhs, %rhs, %output) : (tensor<256xf64>, tensor<256xf64>, tensor<256xf64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<256xf64>
     }
   }
   check.return

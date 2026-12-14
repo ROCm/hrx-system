@@ -12,6 +12,7 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/x86/records/target_records.h"
 #include "loom/target/arch/x86/vector_insert.h"
+#include "loom/transforms/math/legalize.h"
 #include "loom/transforms/vector/cast_packet_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/shape_legalization.h"
@@ -182,6 +183,8 @@ static iree_status_t loom_x86_legalize_vector_packets(
 }
 
 static const loom_target_legalizer_rule_t kX86LegalizerRules[] = {
+    LOOM_MATH_ENCODED_EXTREMA_RULES(SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16),
+    LOOM_MATH_ENCODED_EXTREMA_RULES(VECTOR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16),
     {
         .root_kind = LOOM_OP_VECTOR_BROADCAST,
         .legalize = loom_x86_legalize_vector_packets,

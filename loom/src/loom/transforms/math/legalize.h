@@ -24,6 +24,24 @@ extern "C" {
 const loom_target_legalizer_provider_t* loom_math_target_legalizer_provider(
     void);
 
+// Realizes exact numeric ordering with same-width integer lanes. Targets opt
+// in for element types that lack an efficient floating comparison. A legal
+// native extremum takes precedence over this composition.
+iree_status_t loom_math_legalize_encoded_extremum(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result);
+
+#define LOOM_MATH_ENCODED_EXTREMUM_RULE(op_, types_) \
+  {.root_kind = LOOM_OP_##op_,                       \
+   .first_operand_element_types = (types_),          \
+   .legalize = loom_math_legalize_encoded_extremum}
+#define LOOM_MATH_ENCODED_EXTREMA_RULES(shape_, types_)           \
+  LOOM_MATH_ENCODED_EXTREMUM_RULE(shape_##_MINIMUMF, types_),     \
+      LOOM_MATH_ENCODED_EXTREMUM_RULE(shape_##_MAXIMUMF, types_), \
+      LOOM_MATH_ENCODED_EXTREMUM_RULE(shape_##_MINNUMF, types_),  \
+      LOOM_MATH_ENCODED_EXTREMUM_RULE(shape_##_MAXNUMF, types_)
+
 // Returns the selected source function, its cache identity and result, or
 // NULL when the target realizes the source operation by another mechanism.
 const loom_target_math_source_function_t* loom_math_source_function_query(

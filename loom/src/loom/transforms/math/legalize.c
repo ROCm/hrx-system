@@ -26,6 +26,7 @@
 #include "loom/target/reporting/report.h"
 #include "loom/transforms/math/evaluation.h"
 #include "loom/transforms/math/exponent.h"
+#include "loom/transforms/math/narrow_arithmetic.h"
 #include "loom/transforms/math/patterns.h"
 #include "loom/util/numeric_format.h"
 
@@ -989,6 +990,28 @@ static iree_status_t loom_math_target_legalize_float_sign(
   IREE_RETURN_IF_ERROR(loom_math_build_conversion(
       builders.bitcast, builder, op->location, result_bits, integer_type,
       float_type, &replacement));
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
+  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_legalize_encoded_extremum(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  loom_rewriter_t* rewriter = context->rewriter;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_op_results(op)[0]);
+  loom_value_id_t replacement;
+  IREE_RETURN_IF_ERROR(
+      loom_math_build_encoded_extremum(builder, op, type, &replacement));
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &replacement, 1, checkpoint));
   IREE_RETURN_IF_ERROR(

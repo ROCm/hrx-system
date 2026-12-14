@@ -519,7 +519,7 @@ def test_extrema_cover_exact_and_native_fast_semantics() -> None:
         (source_op, carrier, priority)
         for source_op in _VECTOR_EXTREMA_OPS
         for carrier in (
-            Vector("f16", minimum_lanes=2, maximum_lanes=8),
+            Vector("f16", minimum_lanes=1, maximum_lanes=8),
             Vector("f16", lanes=16),
             Vector("f16", lanes=32),
         )

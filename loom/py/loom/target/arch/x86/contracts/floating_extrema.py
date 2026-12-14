@@ -234,7 +234,10 @@ def avx2_float_extrema_rules(
     return tuple(
         rule
         for element in FLOAT_ELEMENTS
-        for carrier in (None, *vector_carriers(element, AVX2_FLOAT_VECTOR_BIT_WIDTHS))
+        for carrier in (
+            None,
+            *vector_carriers(element, (32, *AVX2_FLOAT_VECTOR_BIT_WIDTHS)),
+        )
         for rule in _extrema_rules(descriptor_lookup, element, carrier)
     )
 
@@ -259,7 +262,7 @@ def avx512_fp16_float_extrema_rules(
         rule
         for carrier in (
             None,
-            *vector_carriers(FP16_ELEMENT, AVX512_FP16_VECTOR_BIT_WIDTHS),
+            *vector_carriers(FP16_ELEMENT, (16, *AVX512_FP16_VECTOR_BIT_WIDTHS)),
         )
         for rule in _extrema_rules(descriptor_lookup, FP16_ELEMENT, carrier)
     )

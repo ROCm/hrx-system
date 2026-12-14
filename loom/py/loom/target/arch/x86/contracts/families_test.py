@@ -1672,7 +1672,7 @@ def test_float_extrema_cover_every_semantic_and_width() -> None:
             X86_AVX2_CONTRACT_FRAGMENT,
             vector_ops,
             (
-                Vector("f32", minimum_lanes=2, maximum_lanes=4),
+                Vector("f32", minimum_lanes=1, maximum_lanes=4),
                 Vector("f64", minimum_lanes=1, maximum_lanes=2),
                 Vector("f32", lanes=8),
                 Vector("f64", lanes=4),
