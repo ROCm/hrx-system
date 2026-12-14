@@ -1143,6 +1143,8 @@ TEST_P(HttpRouterTest, DrainFinishesAdmittedQueueAndHoldsLaterModelBorrowers) {
   const int held = Send("POST", "/v1/test", R"({"model":"held"})");
   held_.WaitSubmitted();
   const int first = Send("POST", "/v1/test", R"({"model":"held","turn":1})");
+  // If turn 2 is admitted first, Read(first) blocks the release of turn 1.
+  held_.WaitAccepted(2);
   const int second = Send("POST", "/v1/test", R"({"model":"held","turn":2})");
   held_.WaitAccepted(3);
   const auto draining = Control("drain", "held");
