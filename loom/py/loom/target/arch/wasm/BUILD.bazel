@@ -59,6 +59,7 @@ iree_py_library(
         "vector_integer_arithmetic.py",
         "vector_integer_extension.py",
         "vector_shifts.py",
+        "vector_splats.py",
     ],
     deps = [
         ":descriptors",

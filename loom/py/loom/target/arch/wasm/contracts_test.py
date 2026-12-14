@@ -683,29 +683,31 @@ def _expected_partial_numeric_vector_ranges():
     }
 
 
-def test_numeric_constants_cover_every_native_and_partial_carrier() -> None:
-    actual = set()
+@pytest.mark.parametrize(
+    "source_ops", [(vector.vector_splati, vector.vector_splatf), (vector.vector_splat,)]
+)
+def test_numeric_splats_cover_every_packet_count(source_ops) -> None:
+    actual = []
     for rule in WASM_CORE_SIMD128_CONTRACT_FRAGMENT.cases:
-        if not isinstance(rule, DescriptorRule) or rule.source_op not in (
-            vector.vector_splati,
-            vector.vector_splatf,
-        ):
+        if not isinstance(rule, DescriptorRule) or rule.source_op not in source_ops:
             continue
-        actual.update(_numeric_vector_shapes(rule, "result"))
-        for element, minimum, maximum in _numeric_vector_ranges(rule, "result"):
-            actual.update((element, count) for count in range(minimum, maximum + 1))
-    assert actual == {
-        (element, count)
-        for element, maximum in _expected_numeric_vector_shapes()
-        for count in range(1, maximum + 1)
-    }
+        pattern = _type_guard(rule, "result")
+        actual.extend(
+            (element, pattern.minimum_static_elements, pattern.maximum_static_elements)
+            for element in pattern.elements
+            if element != "i1"
+        )
+    expected = [
+        (element, lower, upper)
+        for element, lanes in _expected_numeric_vector_shapes()
+        for lower, upper in ((1, lanes), (lanes + 1, 65535 // (16 // lanes)))
+    ]
+    assert sorted(actual) == sorted(expected)
 
 
 def test_full_numeric_carriers_have_complete_structural_rules() -> None:
     expected = _expected_numeric_vector_shapes()
     for source_ops, field in (
-        ((vector.vector_splati, vector.vector_splatf), "result"),
-        ((vector.vector_splat,), "result"),
         ((vector.vector_insert,), "dest"),
         ((vector.vector_shuffle,), "result"),
     ):
@@ -720,20 +722,12 @@ def test_full_numeric_carriers_have_complete_structural_rules() -> None:
 
 def test_partial_numeric_carriers_have_complete_direct_structural_rules() -> None:
     expected = _expected_partial_numeric_vector_ranges()
-    for source_ops, field, rules_per_shape in (
-        ((vector.vector_splati, vector.vector_splatf), "result", 1),
-        ((vector.vector_splat,), "result", 1),
-        ((vector.vector_insert,), "dest", 2),
-    ):
-        counts = {}
-        for rule in WASM_CORE_SIMD128_CONTRACT_FRAGMENT.cases:
-            if not isinstance(rule, DescriptorRule) or rule.source_op not in source_ops:
-                continue
-            for shape in _numeric_vector_ranges(rule, field):
+    counts = {}
+    for rule in WASM_CORE_SIMD128_CONTRACT_FRAGMENT.cases:
+        if isinstance(rule, DescriptorRule) and rule.source_op is vector.vector_insert:
+            for shape in _numeric_vector_ranges(rule, "dest"):
                 counts[shape] = counts.get(shape, 0) + 1
-        assert counts == {shape: rules_per_shape for shape in expected}, tuple(
-            source_op.name for source_op in source_ops
-        )
+    assert counts == {shape: 2 for shape in expected}
 
 
 @pytest.mark.parametrize(

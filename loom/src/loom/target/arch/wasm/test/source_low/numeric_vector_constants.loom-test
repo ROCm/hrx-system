@@ -110,3 +110,36 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @predicate_constant_ma
   %result = v128.bitselect %true_value, %false_value, %mask
   return %result
 }
+
+// ====
+
+// A bitcast can forward a tuple of SIMD registers. Both literal splats must
+// materialize every packet, including the final partial register.
+func.def @wide_literal_splats(%f32_output: buffer, %i64_output: buffer) {
+  %base = index.constant 0 : offset
+  %f32_dst = buffer.view %f32_output[%base] : buffer -> view<9xf32>
+  %i64_dst = buffer.view %i64_output[%base] : buffer -> view<5xi64>
+  %words = vector.splati 2143289344 : vector<9xi32>
+  %floats = vector.bitcast %words : vector<9xi32> to vector<9xf32>
+  vector.store %floats, %f32_dst[0] : vector<9xf32>, view<9xf32>
+  %sign_source = vector.splatf -0.0 : vector<5xf64>
+  %bits = vector.bitcast %sign_source : vector<5xf64> to vector<5xi64>
+  vector.store %bits, %i64_dst[0] : vector<5xi64>, view<5xi64>
+  func.return
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @wide_literal_splats(%f32_output: reg<wasm.i32>, %i64_output: reg<wasm.i32>) asm {
+  %24 = i32.const 2143289344
+  %25 = i32x4.splat %24
+  v128.store %f32_output, %25
+  v128.store %f32_output, %25 {offset = 16}
+  %30 = f32x4.extract_lane %25, 0
+  f32.store %f32_output, %30 {offset = 32}
+  %31 = v128.const -9223372036854775808, -9223372036854775808
+  v128.store %i64_output, %31
+  v128.store %i64_output, %31 {offset = 16}
+  %32 = i64.const -9223372036854775808
+  i64.store %i64_output, %32 {offset = 32}
+  return
+}

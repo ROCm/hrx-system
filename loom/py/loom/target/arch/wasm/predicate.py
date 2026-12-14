@@ -15,14 +15,13 @@ from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
 from loom.target.arch.wasm.descriptors import WASM_SIMD_COMPARE_INSTRUCTIONS
+from loom.target.arch.wasm.vector_splats import splat_result
 from loom.target.contracts import (
     AttrProject,
     ContractCase,
     DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
-    EmitRegisterConcat,
     Guard,
     Scalar,
     TypePattern,
@@ -253,7 +252,6 @@ def _predicate_constant_rule(
 ) -> DescriptorRule:
     descriptor = descriptor_lookup("wasm.v128.const")
     value = ValueProject.exact_i64_negate("result")
-    packet = ValueRef.temporary("packet") if packet_tuple else ValueRef.result("result")
     return DescriptorRule(
         source_op=vector.vector_splati,
         descriptor=descriptor,
@@ -264,26 +262,14 @@ def _predicate_constant_rule(
             ),
             Guard.value_exact_i64("result"),
         ),
-        emit=(
+        emit=splat_result(
             EmitDescriptorOp(
                 descriptor=descriptor,
-                results={"dst": packet},
-                result_types={"dst": DescriptorResultType()} if packet_tuple else None,
+                results={"dst": ValueRef.result("result")},
                 immediates={"lo64": value, "hi64": value},
                 form=DescriptorEmitForm.CONST,
             ),
-        )
-        + (
-            (
-                EmitRegisterConcat(
-                    sources=(packet,),
-                    result=ValueRef.result("result"),
-                    unit_count=1,
-                    form=DescriptorEmitForm.PER_LANE_SEQUENCE,
-                ),
-            )
-            if packet_tuple
-            else ()
+            packet_tuple,
         ),
     )
 
@@ -298,7 +284,6 @@ def _predicate_splat_rule(
     mask_emits, mask = _predicate_mask_emits(
         descriptor_lookup, ValueRef.operand("scalar"), 32
     )
-    packet = ValueRef.temporary("packet") if packet_tuple else ValueRef.result("result")
     return DescriptorRule(
         source_op=vector.vector_splat,
         descriptor=descriptor,
@@ -310,25 +295,15 @@ def _predicate_splat_rule(
         ),
         emit=(
             *mask_emits,
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={"value": mask},
-                results={"dst": packet},
-                result_types={"dst": DescriptorResultType()} if packet_tuple else None,
-                form=DescriptorEmitForm.OP,
-            ),
-        )
-        + (
-            (
-                EmitRegisterConcat(
-                    sources=(packet,),
-                    result=ValueRef.result("result"),
-                    unit_count=1,
-                    form=DescriptorEmitForm.PER_LANE_SEQUENCE,
+            *splat_result(
+                EmitDescriptorOp(
+                    descriptor=descriptor,
+                    operands={"value": mask},
+                    results={"dst": ValueRef.result("result")},
+                    form=DescriptorEmitForm.OP,
                 ),
-            )
-            if packet_tuple
-            else ()
+                packet_tuple,
+            ),
         ),
     )
 

@@ -139,14 +139,12 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @widened_product_c
   %14 = mova.i32 60
   %15 = vmul.bf16x32 %left, %right, %14
   %16 = slice %15[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
-  %17 = vmov.accumulator512.to.vector512 %16
-  %product = concat(%17) : (reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x2>
-  %19 = vmov.vector512.to.accumulator512 %product
-  %20 = concat(%19, %19, %19, %19) : (reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>) -> reg<aie2p.mbms x4>
-  %22 = vmac.bf16x32 %20, %left, %other, %14
-  %23 = slice %22[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
-  %24 = vmov.accumulator512.to.vector512 %23
-  %result = concat(%24) : (reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x2>
+  %product = vmov.accumulator512.to.vector512 %16
+  %18 = vmov.vector512.to.accumulator512 %product
+  %19 = concat(%18, %18, %18, %18) : (reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>) -> reg<aie2p.mbms x4>
+  %21 = vmac.bf16x32 %19, %left, %other, %14
+  %22 = slice %21[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %result = vmov.accumulator512.to.vector512 %22
   return %result
 }
 
@@ -268,28 +266,26 @@ low.func.def target<amd.xdna.aie2p.core>(@wide_target) abi(object_function) @pac
   %103 = vmul.bf16x32 %82, %88, %98
   %104 = slice %103[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
   %105 = vmov.accumulator512.to.vector512 %104
-  %106 = concat(%105) : (reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x2>
-  %107 = vmov.vector512.to.accumulator512 %106
-  %108 = concat(%107, %107, %107, %107) : (reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>) -> reg<aie2p.mbms x4>
-  %110 = vmac.bf16x32 %108, %82, %96, %98
-  %111 = slice %110[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
-  %112 = vmov.accumulator512.to.vector512 %111
-  %113 = concat(%112) : (reg<aie2p.vec256 x2>) -> reg<aie2p.vec256 x2>
-  %114 = slice %101[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %106 = vmov.vector512.to.accumulator512 %105
+  %107 = concat(%106, %106, %106, %106) : (reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>) -> reg<aie2p.mbms x4>
+  %109 = vmac.bf16x32 %107, %82, %96, %98
+  %110 = slice %109[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %111 = vmov.accumulator512.to.vector512 %110
+  %112 = slice %101[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %113 = vmov.accumulator512.to.vector512 %112
+  vst.512.f32x16 %113, %output_aligned, 0
+  %114 = slice %101[1] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
   %115 = vmov.accumulator512.to.vector512 %114
-  vst.512.f32x16 %115, %output_aligned, 0
-  %116 = slice %101[1] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  vst.512.f32x16 %115, %output_aligned, 64
+  %116 = slice %101[2] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
   %117 = vmov.accumulator512.to.vector512 %116
-  vst.512.f32x16 %117, %output_aligned, 64
-  %118 = slice %101[2] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  vst.512.f32x16 %117, %output_aligned, 128
+  %118 = slice %101[3] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
   %119 = vmov.accumulator512.to.vector512 %118
-  vst.512.f32x16 %119, %output_aligned, 128
-  %120 = slice %101[3] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
-  %121 = vmov.accumulator512.to.vector512 %120
-  vst.512.f32x16 %121, %output_aligned, 192
-  %122 = vextract.32.imm %113, 0
-  %123 = mov.static-address-index 256
-  st.i32.index %122, %output_aligned, %123
+  vst.512.f32x16 %119, %output_aligned, 192
+  %120 = vextract.32.imm %111, 0
+  %121 = mov.static-address-index 256
+  st.i32.index %120, %output_aligned, %121
   return
 }
 

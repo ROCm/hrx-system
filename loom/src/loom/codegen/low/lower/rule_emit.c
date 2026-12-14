@@ -605,6 +605,26 @@ static iree_status_t loom_low_lower_rule_emit_register_slice(
                                           emit, &low_result);
 }
 
+// A one-source concat can change the register type. When the types agree,
+// reuse the value directly, including in every lane of a repeated packet.
+static iree_status_t loom_low_lower_rule_concat_values(
+    loom_low_lower_context_t* context, const loom_value_id_t* operands,
+    uint16_t count, loom_type_t type, loom_location_id_t location,
+    loom_value_id_t* out_result) {
+  if (count == 1 &&
+      loom_type_equal(loom_module_value_type(context->module, operands[0]),
+                      type)) {
+    *out_result = operands[0];
+    return iree_ok_status();
+  }
+  loom_op_t* concat_op = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_low_concat_build(loom_low_lower_context_builder(context), operands,
+                            count, type, location, &concat_op));
+  *out_result = loom_low_concat_result(concat_op);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_low_lower_rule_emit_register_concat(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
@@ -622,12 +642,10 @@ static iree_status_t loom_low_lower_rule_emit_register_concat(
   IREE_RETURN_IF_ERROR(loom_low_lower_rule_build_result_types(
       context, resolved_emit, &result_types));
 
-  loom_op_t* concat_op = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_low_concat_build(loom_low_lower_context_builder(context),
-                            low_operands, emit->operand_ref_count,
-                            result_types[0], source_op->location, &concat_op));
-  const loom_value_id_t low_result = loom_low_concat_result(concat_op);
+  loom_value_id_t low_result = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_low_lower_rule_concat_values(
+      context, low_operands, emit->operand_ref_count, result_types[0],
+      source_op->location, &low_result));
   return loom_low_lower_rule_bind_results(context, rule_set, source_op, state,
                                           emit, &low_result);
 }
@@ -994,16 +1012,15 @@ static iree_status_t loom_low_lower_rule_emit_descriptor_op_per_lane_sequence(
       IREE_RETURN_IF_ERROR(loom_low_lower_rule_build_lane_operands(
           context, rule_set, source_op, state, resolved, lane_index,
           lane_operands));
-      loom_op_t* lane_op = NULL;
       if (emit->kind == LOOM_LOW_LOWER_EMIT_REGISTER_CONCAT_PER_LANE_SEQUENCE) {
-        IREE_RETURN_IF_ERROR(loom_low_concat_build(
-            loom_low_lower_context_builder(context), lane_operands,
-            emit->operand_ref_count, result_types[0], source_op->location,
-            &lane_op));
-        const loom_value_id_t result = loom_low_concat_result(lane_op);
+        loom_value_id_t result = LOOM_VALUE_ID_INVALID;
+        IREE_RETURN_IF_ERROR(loom_low_lower_rule_concat_values(
+            context, lane_operands, emit->operand_ref_count, result_types[0],
+            source_op->location, &result));
         loom_low_lower_rule_bind_per_lane_sequence_results(
             rule_set, state, emit, &result, lane_index, lane_results);
       } else {
+        loom_op_t* lane_op = NULL;
         IREE_RETURN_IF_ERROR(loom_low_build_resolved_descriptor_op(
             &context->builder, context->descriptor_set,
             resolved->descriptor.descriptor, resolved->access_flags,
