@@ -54,14 +54,19 @@ static bool loom_aie2p_vector_transfer_carrier(
     return false;
   }
   // An admitted carrier has a static extent of at most four X packets.
+  const uint32_t units_per_lane =
+      loom_scalar_type_bitwidth(element) == 64 ? 2u : 1u;
   const uint32_t scalar_unit_count =
-      (uint32_t)loom_type_dim_static_size_at(type, 0) *
-      (loom_scalar_type_bitwidth(element) == 64 ? 2u : 1u);
+      (uint32_t)loom_type_dim_static_size_at(type, 0) * units_per_lane;
   if (scalar_unit_count <= LOOM_AIE2P_VECTOR_TRANSFER_DISPLACEMENT_COUNT) {
     return false;
   }
+  // The scalar budget applies to the captured value, even when legalization
+  // is asking whether a single packet of a wider snapshot can be transferred.
   if (!out_carrier &&
-      scalar_unit_count <= LOOM_AIE2P_VECTOR_TRANSFER_SCALAR_BUDGET) {
+      scalar_unit_count <= LOOM_AIE2P_VECTOR_TRANSFER_SCALAR_BUDGET &&
+      projection.source_lane_count <=
+          LOOM_AIE2P_VECTOR_TRANSFER_SCALAR_BUDGET / units_per_lane) {
     // Stores and extracts can forward individual scalar lanes. An elementwise
     // consumer needs the whole packet, often alongside several others. Build
     // it as we load to avoid keeping a separate register live for each read.
