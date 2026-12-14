@@ -22,6 +22,10 @@ iree_status_t iree_hal_streaming_validate_prepacked_kernel_arguments(
         IREE_STATUS_INVALID_ARGUMENT,
         "pre-packed kernel arguments require storage when length is non-zero");
   }
+  if (params->buffer_size > UINTPTR_MAX - (uintptr_t)params->buffer) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "pre-packed kernel argument address range wraps");
+  }
 
   const hrx_executable_export_info_t* export_info = symbol->export_info;
   if (iree_all_bits_set(

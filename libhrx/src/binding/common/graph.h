@@ -91,10 +91,9 @@ typedef struct iree_hal_streaming_graph_kernel_node_attrs_t {
   void* hip_extra_storage[5];
   // Module retained to keep the executable and its metadata alive.
   iree_hal_streaming_module_t* module;
-  // Bytes reserved for constants in this node's trailing storage.
-  iree_host_size_t constants_capacity;
-  // Binding refs reserved in this node's trailing storage.
-  iree_host_size_t binding_capacity;
+  // Edited nodes own their argument storage separately. Initial and cloned
+  // nodes use trailing arena storage and leave this pointer NULL.
+  uint8_t* owned_arguments;
   // Base pointer for the HIP kernel-node access policy window attribute.
   void* access_policy_window_base_ptr;
   // Byte length for the HIP kernel-node access policy window attribute.
@@ -621,9 +620,18 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
     const iree_hal_streaming_dispatch_params_t* params,
     iree_hal_streaming_graph_node_t** out_node);
 
+// Captures the new parameters before modifying the node. On success the
+// previous module and arguments transfer to |out_previous|, if supplied, so
+// an executable edit can restore them when recompilation fails.
 iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
     iree_hal_streaming_graph_node_t* node, iree_hal_streaming_symbol_t* symbol,
-    const iree_hal_streaming_dispatch_params_t* params);
+    const iree_hal_streaming_dispatch_params_t* params,
+    iree_hal_streaming_graph_kernel_node_attrs_t* out_previous);
+
+// Releases either the superseded or the rejected kernel parameters.
+void iree_hal_streaming_graph_release_kernel_params(
+    iree_hal_streaming_graph_t* graph,
+    iree_hal_streaming_graph_kernel_node_attrs_t* attrs);
 
 iree_status_t iree_hal_streaming_graph_add_copy_ptr_node(
     iree_hal_streaming_graph_t* graph,

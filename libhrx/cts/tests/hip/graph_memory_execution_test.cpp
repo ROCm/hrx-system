@@ -183,6 +183,124 @@ TEST_F(HipGraphMemoryExecutionTest, OpaqueKernelArgumentsSurviveTrimAndReplay) {
   }
 }
 
+TEST_F(HipGraphMemoryExecutionTest,
+       KernelEditsAreIndependentOfArgumentHistory) {
+  RESOLVE(hipModuleGetFunction);
+  RESOLVE(hipStreamCreateWithFlags);
+  RESOLVE(hipStreamSynchronize);
+  RESOLVE(hipMalloc);
+  RESOLVE(hipMemsetAsync);
+  RESOLVE(hipMemcpyAsync);
+  RESOLVE(hipGraphCreate);
+  RESOLVE(hipGraphAddKernelNode);
+  RESOLVE(hipGraphKernelNodeGetParams);
+  RESOLVE(hipGraphKernelNodeSetParams);
+  RESOLVE(hipGraphNodeSetParams);
+  RESOLVE(hipGraphInstantiateWithFlags);
+  RESOLVE(hipGraphExecUpdate);
+  RESOLVE(hipGraphExecKernelNodeSetParams);
+  RESOLVE(hipGraphExecNodeSetParams);
+  RESOLVE(hipGraphLaunch);
+
+  hipFunction_t store = nullptr;
+  hipFunction_t report = nullptr;
+  hipFunction_t noop = nullptr;
+  ASSERT_EQ(hipSuccess,
+            hipModuleGetFunction(&store, module_, "hrx_store_output"));
+  ASSERT_EQ(hipSuccess,
+            hipModuleGetFunction(&report, module_, "hrx_report_dispatch_size"));
+  ASSERT_EQ(hipSuccess, hipModuleGetFunction(&noop, module_, "hrx_noop"));
+  ASSERT_EQ(hipSuccess,
+            hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking));
+  ASSERT_EQ(hipSuccess, hipMalloc(&buffer_, sizeof(output_)));
+  ASSERT_EQ(hipSuccess, hipGraphCreate(&graph_, 0));
+  uint32_t value = 37;
+  void* arguments[] = {&buffer_, &value};
+  const hipKernelNodeParams original = {
+      .blockDim = {1, 1, 1},
+      .func = store,
+      .gridDim = {1, 1, 1},
+      .kernelParams = arguments,
+  };
+  hipGraphNode_t node = nullptr;
+  ASSERT_EQ(hipSuccess,
+            hipGraphAddKernelNode(&node, graph_, nullptr, 0, &original));
+  hipKernelNodeParams packed = {};
+  ASSERT_EQ(hipSuccess, hipGraphKernelNodeGetParams(node, &packed));
+  ASSERT_NE(nullptr, packed.extra);
+  // The source aliases the current image, first in the arena, then owned by
+  // an edit. The queried tokens belong to this template throughout.
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_EQ(hipSuccess, hipGraphKernelNodeSetParams(node, &packed));
+  }
+  ASSERT_EQ(hipSuccess, hipGraphInstantiateWithFlags(&executable_, graph_, 0));
+  auto check = [&](uint32_t first, uint32_t second) {
+    ASSERT_EQ(hipSuccess, hipMemsetAsync(buffer_, 0, sizeof(output_), stream_));
+    ASSERT_EQ(hipSuccess, hipGraphLaunch(executable_, stream_));
+    ASSERT_EQ(hipSuccess,
+              hipMemcpyAsync(output_.data(), buffer_, sizeof(output_),
+                             hipMemcpyDeviceToHost, stream_));
+    ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream_));
+    EXPECT_EQ((std::array<uint32_t, 4>{first, second, 0, 0}), output_);
+  };
+  ASSERT_NO_FATAL_FAILURE(check(37, 0));
+
+  auto& replacement = templates_[hipGraphNodeTypeKernel];
+  ASSERT_EQ(hipSuccess, hipGraphCreate(&replacement, 0));
+  hipGraphNodeParams edit = {
+      .type = hipGraphNodeTypeKernel,
+      .kernel =
+          {
+              .blockDim = {1, 1, 1},
+              .func = noop,
+              .gridDim = {1, 1, 1},
+          },
+  };
+  hipGraphNode_t smaller = nullptr;
+  ASSERT_EQ(hipSuccess, hipGraphAddKernelNode(&smaller, replacement, nullptr, 0,
+                                              &edit.kernel));
+  ASSERT_EQ(hipSuccess, hipGraphKernelNodeGetParams(smaller, &edit.kernel));
+  ASSERT_EQ(nullptr, edit.kernel.extra);
+  ASSERT_EQ(nullptr, edit.kernel.kernelParams);
+  arguments[1] = nullptr;
+  for (bool empty : {true, false}) {
+    SCOPED_TRACE(empty);
+    if (!empty) {
+      edit.kernel = {
+          .blockDim = {16, 1, 1},
+          .func = report,
+          .gridDim = {2, 1, 1},
+          .kernelParams = arguments,
+          .sharedMemBytes = 128,
+      };
+    }
+    ASSERT_EQ(hipSuccess, hipGraphNodeSetParams(smaller, &edit));
+    for (bool whole : {true, false}) {
+      SCOPED_TRACE(whole);
+      if (whole) {
+        hipGraphNode_t error_node = nullptr;
+        hipGraphExecUpdateResult result = hipGraphExecUpdateError;
+        ASSERT_EQ(hipSuccess, hipGraphExecUpdate(executable_, replacement,
+                                                 &error_node, &result));
+        EXPECT_EQ(hipGraphExecUpdateSuccess, result);
+        EXPECT_EQ(nullptr, error_node);
+      } else {
+        ASSERT_EQ(hipSuccess,
+                  hipGraphExecNodeSetParams(executable_, node, &edit));
+      }
+      ASSERT_EQ(hipSuccess, hipGraphExecKernelNodeSetParams(executable_, node,
+                                                            &edit.kernel));
+      // A missing second argument must leave the smaller image installed.
+      EXPECT_EQ(hipErrorInvalidValue,
+                hipGraphExecKernelNodeSetParams(executable_, node, &original));
+      ASSERT_NO_FATAL_FAILURE(check(empty ? 0 : 32, empty ? 0 : 16));
+      ASSERT_EQ(hipSuccess,
+                hipGraphExecKernelNodeSetParams(executable_, node, &packed));
+      ASSERT_NO_FATAL_FAILURE(check(37, 0));
+    }
+  }
+}
+
 TEST_F(HipGraphMemoryExecutionTest, UpdateRespectsEveryPublicOperationKind) {
   RESOLVE(hipModuleGetFunction);
   RESOLVE(hipMalloc);

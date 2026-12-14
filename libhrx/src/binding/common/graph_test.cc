@@ -42,7 +42,11 @@ class GraphNodeStorage {
     node_->dependency_offset = node_size;
   }
 
-  ~GraphNodeStorage() { iree_allocator_free(iree_allocator_system(), node_); }
+  ~GraphNodeStorage() {
+    iree_hal_streaming_graph_release_kernel_params(
+        node_->graph, iree_hal_streaming_graph_node_kernel(node_));
+    iree_allocator_free(iree_allocator_system(), node_);
+  }
 
   GraphNodeStorage(const GraphNodeStorage&) = delete;
   GraphNodeStorage& operator=(const GraphNodeStorage&) = delete;
@@ -225,8 +229,6 @@ TEST(GraphTest, KernelParameterUpdateIsFailureAtomic) {
         ->command.dynamic_workgroup_local_memory = 19;
     iree_hal_streaming_graph_node_kernel(&node)->command.dispatch.constants =
         iree_make_const_byte_span(constants.data(), constants.size());
-    iree_hal_streaming_graph_node_kernel(&node)->constants_capacity =
-        constants.size();
     std::array<iree_hal_buffer_ref_t, 1> binding_storage = {
         iree_hal_make_indirect_buffer_ref(/*buffer_slot=*/23, /*offset=*/29,
                                           /*length=*/31),
@@ -235,8 +237,6 @@ TEST(GraphTest, KernelParameterUpdateIsFailureAtomic) {
         .count = binding_storage.size(),
         .values = binding_storage.data(),
     };
-    iree_hal_streaming_graph_node_kernel(&node)->binding_capacity =
-        binding_storage.size();
 
     std::array<uint32_t, kArgumentCount> values = {1, 2, 3};
     std::array<void*, kArgumentCount> arguments = {
@@ -255,7 +255,7 @@ TEST(GraphTest, KernelParameterUpdateIsFailureAtomic) {
     };
 
     EXPECT_THAT(Status(iree_hal_streaming_graph_set_kernel_node_params(
-                    &node, &symbol, &params)),
+                    &node, &symbol, &params, nullptr)),
                 StatusIs(StatusCode::kInvalidArgument));
     EXPECT_EQ(original_constants, constants);
     EXPECT_EQ(previous_ordinal, iree_hal_streaming_graph_node_kernel(&node)
@@ -311,15 +311,11 @@ TEST(GraphTest, KernelParameterUpdateRejectsShortPrepackedSpan) {
       ->command.dynamic_workgroup_local_memory = 19;
   iree_hal_streaming_graph_node_kernel(&node)->command.dispatch.constants =
       iree_make_const_byte_span(constants.data(), constants.size());
-  iree_hal_streaming_graph_node_kernel(&node)->constants_capacity =
-      constants.size();
   std::array<iree_hal_buffer_ref_t, 1> binding_storage = {};
   iree_hal_streaming_graph_node_kernel(&node)->command.dispatch.bindings = {
       .count = binding_storage.size(),
       .values = binding_storage.data(),
   };
-  iree_hal_streaming_graph_node_kernel(&node)->binding_capacity =
-      binding_storage.size();
 
   const hrx_executable_parameter_t parameter = {
       .size = sizeof(uint32_t),
@@ -348,9 +344,9 @@ TEST(GraphTest, KernelParameterUpdateRejectsShortPrepackedSpan) {
       .buffer_size = 0,
       .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED,
   };
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_hal_streaming_graph_set_kernel_node_params(&node, &symbol, &params));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_streaming_graph_set_kernel_node_params(
+                            &node, &symbol, &params, nullptr));
   EXPECT_EQ(original_constants, constants);
   EXPECT_EQ(previous_ordinal, iree_hal_streaming_graph_node_kernel(&node)
                                   ->command.dispatch.export_ordinal);
@@ -373,16 +369,11 @@ TEST(GraphTest, KernelParameterUpdateCapturesPrepackedArgumentSpans) {
       .host_allocator = iree_allocator_system(),
   };
 
-  std::array<uint8_t, 24> constants = {};
-  constants.fill(0xA5);
   GraphNodeStorage node_storage;
   iree_hal_streaming_graph_node_t& node = *node_storage.get();
   node.graph = &graph;
-  node.type = IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL;
-  iree_hal_streaming_graph_node_kernel(&node)->command.dispatch.constants =
-      iree_make_const_byte_span(constants.data(), constants.size());
-  iree_hal_streaming_graph_node_kernel(&node)->constants_capacity =
-      constants.size();
+  const auto& capture =
+      iree_hal_streaming_graph_node_kernel(&node)->command.dispatch;
 
   const hrx_executable_parameter_t parameter = {
       .size = sizeof(uint32_t),
@@ -417,20 +408,15 @@ TEST(GraphTest, KernelParameterUpdateCapturesPrepackedArgumentSpans) {
       .workitem_count = {},
       .binding_function = reinterpret_cast<void*>(uintptr_t{0x1234}),
   };
-  IREE_EXPECT_OK(iree_hal_streaming_graph_set_kernel_node_params(
-      &node, &symbol, &exact_params));
-  EXPECT_EQ(exact_arguments.size(),
-            iree_hal_streaming_graph_node_kernel(&node)
-                ->command.dispatch.constants.data_length);
+  IREE_ASSERT_OK(iree_hal_streaming_graph_set_kernel_node_params(
+      &node, &symbol, &exact_params, nullptr));
+  ASSERT_EQ(exact_arguments.size(), capture.constants.data_length);
   EXPECT_EQ(exact_params.binding_function,
             iree_hal_streaming_graph_node_kernel(&node)->hip_function);
-  EXPECT_EQ(0, memcmp(exact_arguments.data(), constants.data(),
+  EXPECT_EQ(0, memcmp(exact_arguments.data(), capture.constants.data,
                       exact_arguments.size()));
-  for (size_t i = exact_arguments.size(); i < constants.size(); ++i) {
-    EXPECT_EQ(0u, constants[i]);
-  }
   exact_arguments.fill(0xFF);
-  EXPECT_NE(0, memcmp(exact_arguments.data(), constants.data(),
+  EXPECT_NE(0, memcmp(exact_arguments.data(), capture.constants.data,
                       exact_arguments.size()));
 
   std::array<uint8_t, 24> padded_arguments = {};
@@ -445,15 +431,13 @@ TEST(GraphTest, KernelParameterUpdateCapturesPrepackedArgumentSpans) {
       .buffer_size = padded_arguments.size(),
       .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED,
   };
-  IREE_EXPECT_OK(iree_hal_streaming_graph_set_kernel_node_params(
-      &node, &symbol, &padded_params));
-  EXPECT_EQ(padded_arguments.size(),
-            iree_hal_streaming_graph_node_kernel(&node)
-                ->command.dispatch.constants.data_length);
-  EXPECT_EQ(0, memcmp(padded_arguments.data(), constants.data(),
+  IREE_ASSERT_OK(iree_hal_streaming_graph_set_kernel_node_params(
+      &node, &symbol, &padded_params, nullptr));
+  ASSERT_EQ(padded_arguments.size(), capture.constants.data_length);
+  EXPECT_EQ(0, memcmp(padded_arguments.data(), capture.constants.data,
                       padded_arguments.size()));
   padded_arguments.fill(0xFF);
-  EXPECT_NE(0, memcmp(padded_arguments.data(), constants.data(),
+  EXPECT_NE(0, memcmp(padded_arguments.data(), capture.constants.data,
                       padded_arguments.size()));
 
   const hrx_executable_export_info_t empty_export_info = {
@@ -472,10 +456,9 @@ TEST(GraphTest, KernelParameterUpdateCapturesPrepackedArgumentSpans) {
       .buffer_size = 0,
       .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED,
   };
-  IREE_EXPECT_OK(iree_hal_streaming_graph_set_kernel_node_params(
-      &node, &empty_symbol, &empty_params));
-  EXPECT_EQ(0u, iree_hal_streaming_graph_node_kernel(&node)
-                    ->command.dispatch.constants.data_length);
+  IREE_ASSERT_OK(iree_hal_streaming_graph_set_kernel_node_params(
+      &node, &empty_symbol, &empty_params, nullptr));
+  ASSERT_EQ(0u, capture.constants.data_length);
 }
 
 TEST(GraphTest, ArgsArrayPackingProducesCompleteNativeAbiImage) {
@@ -484,23 +467,11 @@ TEST(GraphTest, ArgsArrayPackingProducesCompleteNativeAbiImage) {
   };
 
   constexpr iree_host_size_t kNativeArgumentSize = 48;
-  std::array<uint8_t, kNativeArgumentSize> constants;
-  constants.fill(0xA5);
-  std::array<iree_hal_buffer_ref_t, 2> binding_storage = {};
   GraphNodeStorage node_storage;
   iree_hal_streaming_graph_node_t& node = *node_storage.get();
   node.graph = &graph;
-  node.type = IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL;
-  iree_hal_streaming_graph_node_kernel(&node)->command.dispatch.constants =
-      iree_make_const_byte_span(constants.data(), constants.size());
-  iree_hal_streaming_graph_node_kernel(&node)->constants_capacity =
-      constants.size();
-  iree_hal_streaming_graph_node_kernel(&node)->command.dispatch.bindings = {
-      .count = binding_storage.size(),
-      .values = binding_storage.data(),
-  };
-  iree_hal_streaming_graph_node_kernel(&node)->binding_capacity =
-      binding_storage.size();
+  const auto& capture =
+      iree_hal_streaming_graph_node_kernel(&node)->command.dispatch;
 
   const std::array<hrx_executable_parameter_t, 4> parameters = {{
       {
@@ -565,8 +536,8 @@ TEST(GraphTest, ArgsArrayPackingProducesCompleteNativeAbiImage) {
       .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY,
   };
 
-  IREE_ASSERT_OK(
-      iree_hal_streaming_graph_set_kernel_node_params(&node, &symbol, &params));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_set_kernel_node_params(
+      &node, &symbol, &params, nullptr));
   std::array<uint8_t, kNativeArgumentSize> expected = {};
   memcpy(expected.data() + 4, &scalar0, sizeof(scalar0));
   const iree_hal_streaming_deviceptr_t device_pointer1 =
@@ -579,14 +550,12 @@ TEST(GraphTest, ArgsArrayPackingProducesCompleteNativeAbiImage) {
           reinterpret_cast<uintptr_t>(pointer3));
   memcpy(expected.data() + 40, &device_pointer3, sizeof(device_pointer3));
 
-  EXPECT_EQ(expected.size(), iree_hal_streaming_graph_node_kernel(&node)
-                                 ->command.dispatch.constants.data_length);
-  EXPECT_EQ(expected, constants);
-  EXPECT_EQ(0u, iree_hal_streaming_graph_node_kernel(&node)
-                    ->command.dispatch.bindings.count);
+  ASSERT_EQ(expected.size(), capture.constants.data_length);
+  EXPECT_EQ(0,
+            memcmp(expected.data(), capture.constants.data, expected.size()));
+  EXPECT_EQ(0u, capture.bindings.count);
 
-  // Raw dispatch hides the reflected binding list but must preserve its
-  // backing address for a later parameter replacement on the same node.
+  // Switching to a supplied image must also keep all pointer slots intact.
   std::array<uint8_t, kNativeArgumentSize> replacement;
   replacement.fill(0x5A);
   const iree_hal_streaming_dispatch_params_t replacement_params = {
@@ -598,10 +567,11 @@ TEST(GraphTest, ArgsArrayPackingProducesCompleteNativeAbiImage) {
       .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED,
   };
   IREE_ASSERT_OK(iree_hal_streaming_graph_set_kernel_node_params(
-      &node, &symbol, &replacement_params));
-  EXPECT_EQ(replacement, constants);
-  EXPECT_EQ(0u, iree_hal_streaming_graph_node_kernel(&node)
-                    ->command.dispatch.bindings.count);
+      &node, &symbol, &replacement_params, nullptr));
+  ASSERT_EQ(replacement.size(), capture.constants.data_length);
+  EXPECT_EQ(0, memcmp(replacement.data(), capture.constants.data,
+                      replacement.size()));
+  EXPECT_EQ(0u, capture.bindings.count);
 }
 
 TEST(GraphTest, ArgsArrayPackingRejectsMissingSourceWithoutMutation) {
@@ -625,14 +595,10 @@ TEST(GraphTest, ArgsArrayPackingRejectsMissingSourceWithoutMutation) {
       previous_ordinal;
   iree_hal_streaming_graph_node_kernel(&node)->command.dispatch.constants =
       iree_make_const_byte_span(constants.data(), constants.size());
-  iree_hal_streaming_graph_node_kernel(&node)->constants_capacity =
-      constants.size();
   iree_hal_streaming_graph_node_kernel(&node)->command.dispatch.bindings = {
       .count = binding_storage.size(),
       .values = binding_storage.data(),
   };
-  iree_hal_streaming_graph_node_kernel(&node)->binding_capacity =
-      binding_storage.size();
 
   const std::array<hrx_executable_parameter_t, 2> parameters = {{
       {
@@ -675,9 +641,9 @@ TEST(GraphTest, ArgsArrayPackingRejectsMissingSourceWithoutMutation) {
       .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY,
   };
 
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_hal_streaming_graph_set_kernel_node_params(&node, &symbol, &params));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_streaming_graph_set_kernel_node_params(
+                            &node, &symbol, &params, nullptr));
   EXPECT_EQ(original_constants, constants);
   EXPECT_EQ(previous_ordinal, iree_hal_streaming_graph_node_kernel(&node)
                                   ->command.dispatch.export_ordinal);
@@ -928,7 +894,8 @@ iree_status_t RecordLinkedNodeThenFail(
 // public begin-capture entry point.
 class CaptureTransactionTestState {
  public:
-  CaptureTransactionTestState() {
+  explicit CaptureTransactionTestState(
+      iree_allocator_t graph_allocator = iree_allocator_system()) {
     hrx_runtime_t runtime = nullptr;
     IREE_CHECK_OK(HRX_CALL(
         hrx_runtime_create(nullptr, hrx_host_allocator_system(), &runtime)));
@@ -964,12 +931,12 @@ class CaptureTransactionTestState {
         /*priority=*/0, iree_allocator_system(), &waiter_));
 
     IREE_CHECK_OK(iree_hal_streaming_graph_create(
-        context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+        context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, graph_allocator,
         &graph_));
     IREE_CHECK_OK(
         iree_hal_streaming_graph_add_empty_node(graph_, nullptr, 0, &node_));
     IREE_CHECK_OK(iree_hal_streaming_graph_create(
-        context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+        context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, graph_allocator,
         &second_graph_));
 
     iree_slim_mutex_lock(&graph_->capture_mutex);
@@ -1046,6 +1013,79 @@ class CaptureTransactionTestState {
   iree_hal_streaming_graph_t* second_graph_ = nullptr;
   iree_hal_streaming_graph_node_t* node_ = nullptr;
 };
+
+TEST(GraphTest, KernelEditsOwnOnlyTheCurrentImage) {
+  ProbedHostAllocator allocator;
+  CaptureTransactionTestState state(allocator.AsAllocator());
+  const hrx_executable_export_info_t empty_info = {};
+  iree_hal_streaming_symbol_t empty = {
+      .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
+      .export_info = &empty_info,
+  };
+  const iree_hal_streaming_dispatch_params_t no_arguments = {};
+  iree_hal_streaming_graph_node_t* node = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_kernel_node(
+      state.second_graph(), nullptr, 0, &empty, &no_arguments, &node));
+
+  const hrx_executable_parameter_t parameters[] = {
+      {
+          .size = sizeof(uint32_t),
+          .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+      },
+      {
+          .size = sizeof(iree_hal_streaming_deviceptr_t),
+          .type = HRX_EXECUTABLE_PARAMETER_TYPE_BINDING,
+      },
+  };
+  const hrx_executable_export_info_t dense_info = {
+      .parameters = parameters,
+      .constant_byte_length = sizeof(uint32_t),
+      .binding_count = 1,
+      .parameter_count = 2,
+  };
+  iree_hal_streaming_symbol_t dense = {
+      .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
+      .export_info = &dense_info,
+  };
+  // One constant followed by a null pointer, with no source padding.
+  uint32_t data[] = {31, 0, 0};
+  const iree_hal_streaming_dispatch_params_t arguments = {
+      .buffer = data,
+      .buffer_size = sizeof(data),
+  };
+  allocator.ResetCounts();
+  auto set = [&]() {
+    return iree_hal_streaming_graph_set_kernel_node_params(node, &dense,
+                                                           &arguments, nullptr);
+  };
+  for (int i = 0; i < 3; ++i) {
+    IREE_ASSERT_OK(set());
+    EXPECT_EQ(1, allocator.successful_allocation_count - allocator.free_count);
+  }
+  iree_hal_streaming_graph_node_t* child = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_child_graph_node(
+      state.graph(), nullptr, 0, state.second_graph(), &child));
+  auto* clone = iree_hal_streaming_graph_node_child_graph(child)->graph;
+  auto check = [&](iree_hal_streaming_graph_node_t* kernel) {
+    const auto& dispatch =
+        iree_hal_streaming_graph_node_kernel(kernel)->command.dispatch;
+    ASSERT_EQ(sizeof(uint32_t), dispatch.constants.data_length);
+    EXPECT_EQ(31u, *reinterpret_cast<const uint32_t*>(dispatch.constants.data));
+    ASSERT_EQ(1u, dispatch.bindings.count);
+    EXPECT_EQ(nullptr, dispatch.bindings.values[0].buffer);
+  };
+  data[0] = 53;
+  allocator.ResetCounts();
+  allocator.fail_allocations = true;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, set());
+  ASSERT_NO_FATAL_FAILURE(check(node));
+  // Empty edits release storage and work even with an exhausted allocator.
+  IREE_ASSERT_OK(iree_hal_streaming_graph_set_kernel_node_params(
+      node, &empty, &no_arguments, nullptr));
+  EXPECT_EQ(1, allocator.allocation_attempt_count);
+  EXPECT_EQ(1, allocator.free_count);
+  ASSERT_NO_FATAL_FAILURE(check(clone->node_blocks->nodes[0]));
+}
 
 TEST(GraphTest, NodeCreationRejectsDuplicateDependenciesWithoutMutation) {
   CaptureTransactionTestState state;

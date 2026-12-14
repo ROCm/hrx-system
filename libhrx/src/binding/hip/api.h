@@ -2304,7 +2304,9 @@ HIPAPI hipError_t hipGraphExecChildGraphNodeSetParams(hipGraphExec_t graphExec,
                                                       hipGraph_t childGraph);
 HIPAPI hipError_t hipGraphExecNodeSetParams(hipGraphExec_t graphExec,
                                             hipGraphNode_t node,
-                                            const void* nodeParams);
+                                            hipGraphNodeParams* params);
+HIPAPI hipError_t hipGraphNodeSetParams(hipGraphNode_t node,
+                                        hipGraphNodeParams* params);
 HIPAPI hipError_t hipGraphAddKernelNode(hipGraphNode_t* pGraphNode,
                                         hipGraph_t graph,
                                         const hipGraphNode_t* pDependencies,

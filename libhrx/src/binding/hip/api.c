@@ -22014,6 +22014,41 @@ HIPAPI hipError_t hipGraphExecMemsetNodeSetParams(hipGraphExec_t graphExec,
   HIP_RETURN_ERROR(result);
 }
 
+// Expose the current packed image through node-local HIP launch tokens.
+static void** iree_hip_graph_kernel_extra(
+    iree_hal_streaming_graph_kernel_node_attrs_t* attrs) {
+  attrs->hip_argument_size = attrs->command.dispatch.constants.data_length;
+  attrs->hip_extra_storage[0] = HIP_LAUNCH_PARAM_BUFFER_POINTER;
+  attrs->hip_extra_storage[1] = (void*)attrs->command.dispatch.constants.data;
+  attrs->hip_extra_storage[2] = HIP_LAUNCH_PARAM_BUFFER_SIZE;
+  attrs->hip_extra_storage[3] = &attrs->hip_argument_size;
+  attrs->hip_extra_storage[4] = HIP_LAUNCH_PARAM_END;
+  return attrs->hip_argument_size ? attrs->hip_extra_storage : NULL;
+}
+
+static hipError_t iree_hip_graph_set_kernel_params(
+    iree_hal_streaming_graph_node_t* node, const hipKernelNodeParams* params,
+    iree_hal_streaming_graph_kernel_node_attrs_t* out_previous) {
+  iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
+      iree_hal_streaming_graph_node_kernel(node);
+  iree_hal_streaming_symbol_t* symbol = NULL;
+  iree_hal_streaming_module_t* module = NULL;
+  iree_hal_streaming_dispatch_params_t dispatch_params;
+  hipError_t result = iree_hip_prepare_graph_kernel(
+      node->graph->context, params, attrs, &symbol, &module, &dispatch_params);
+  if (result != hipSuccess) {
+    return result;
+  }
+  iree_status_t status = iree_hal_streaming_graph_set_kernel_node_params(
+      node, symbol, &dispatch_params, out_previous);
+  iree_hal_streaming_module_release(module);
+  if (iree_status_is_ok(status) && attrs->hip_extra_storage[0]) {
+    // A caller may still hold the array returned by the last query.
+    iree_hip_graph_kernel_extra(attrs);
+  }
+  return iree_status_to_hip_result(status);
+}
+
 HIPAPI hipError_t
 hipGraphExecKernelNodeSetParams(hipGraphExec_t graphExec, hipGraphNode_t node,
                                 const hipKernelNodeParams* pNodeParams) {
@@ -22036,85 +22071,21 @@ hipGraphExecKernelNodeSetParams(hipGraphExec_t graphExec, hipGraphNode_t node,
     iree_hal_streaming_graph_exec_release(exec);
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  iree_hal_streaming_graph_kernel_node_attrs_t old_attrs =
-      (*iree_hal_streaming_graph_node_kernel(stream_node));
-  // Hold the old module independently while the common setter transfers the
-  // node's ownership to the candidate module. On restore this retained
-  // reference becomes the node's ownership again.
-  iree_hal_streaming_module_retain(old_attrs.module);
-  iree_allocator_t host_allocator = stream_node->graph->host_allocator;
-  void* old_constants = NULL;
-  iree_hal_buffer_ref_t* old_bindings = NULL;
-  iree_host_size_t old_bindings_size = 0;
-  if (old_attrs.constants_capacity > 0 &&
-      old_attrs.command.dispatch.constants.data) {
-    iree_status_t status = iree_allocator_malloc(
-        host_allocator, old_attrs.constants_capacity, &old_constants);
-    if (!iree_status_is_ok(status)) {
-      iree_status_ignore(status);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    memcpy(old_constants, old_attrs.command.dispatch.constants.data,
-           old_attrs.constants_capacity);
-  }
-  if (old_attrs.binding_capacity > 0 &&
-      old_attrs.command.dispatch.bindings.values) {
-    if (IREE_UNLIKELY(!iree_host_size_checked_mul(
-            old_attrs.binding_capacity,
-            sizeof(*old_attrs.command.dispatch.bindings.values),
-            &old_bindings_size))) {
-      iree_allocator_free(host_allocator, old_constants);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    iree_status_t status = iree_allocator_malloc(
-        host_allocator, old_bindings_size, (void**)&old_bindings);
-    if (!iree_status_is_ok(status)) {
-      iree_status_ignore(status);
-      iree_allocator_free(host_allocator, old_constants);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    memcpy(old_bindings, old_attrs.command.dispatch.bindings.values,
-           old_bindings_size);
-  }
-
+  iree_hal_streaming_graph_kernel_node_attrs_t previous;
   result =
-      hipGraphKernelNodeSetParams((hipGraphNode_t)stream_node, pNodeParams);
-  if (result != hipSuccess) {
-    iree_allocator_free(host_allocator, old_bindings);
-    iree_allocator_free(host_allocator, old_constants);
-    iree_hal_streaming_module_release(old_attrs.module);
-    iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-    iree_hal_streaming_graph_exec_release(exec);
-    HIP_RETURN_ERROR(result);
-  }
-  result = iree_hip_graph_exec_rebuild(exec, &edit);
-  if (result != hipSuccess) {
-    iree_hal_streaming_module_t* replacement_module =
-        iree_hal_streaming_graph_node_kernel(stream_node)->module;
-    (*iree_hal_streaming_graph_node_kernel(stream_node)) = old_attrs;
-    if (old_constants) {
-      memcpy((void*)old_attrs.command.dispatch.constants.data, old_constants,
-             old_attrs.constants_capacity);
+      iree_hip_graph_set_kernel_params(stream_node, pNodeParams, &previous);
+  if (result == hipSuccess) {
+    result = iree_hip_graph_exec_rebuild(exec, &edit);
+    if (result == hipSuccess) {
+      iree_hal_streaming_graph_release_kernel_params(stream_node->graph,
+                                                     &previous);
+    } else {
+      iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
+          iree_hal_streaming_graph_node_kernel(stream_node);
+      iree_hal_streaming_graph_release_kernel_params(stream_node->graph, attrs);
+      *attrs = previous;
     }
-    if (old_bindings) {
-      memcpy((void*)old_attrs.command.dispatch.bindings.values, old_bindings,
-             old_bindings_size);
-    }
-    iree_hal_streaming_module_release(replacement_module);
-  } else {
-    iree_hal_streaming_module_release(old_attrs.module);
   }
-  iree_allocator_free(host_allocator, old_bindings);
-  iree_allocator_free(host_allocator, old_constants);
   iree_hal_streaming_graph_exec_end_edit(exec, &edit);
   iree_hal_streaming_graph_exec_release(exec);
   HIP_RETURN_ERROR(result);
@@ -22143,12 +22114,11 @@ HIPAPI hipError_t hipGraphExecChildGraphNodeSetParams(hipGraphExec_t graphExec,
 
 HIPAPI hipError_t hipGraphExecNodeSetParams(hipGraphExec_t graphExec,
                                             hipGraphNode_t node,
-                                            const void* nodeParams) {
+                                            hipGraphNodeParams* params) {
   HIP_API_BEGIN();
-  if (!graphExec || !node || !nodeParams) {
+  if (!graphExec || !node || !params) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  const hipGraphNodeParams* params = (const hipGraphNodeParams*)nodeParams;
   switch (params->type) {
     case hipGraphNodeTypeKernel:
       HIP_RETURN_ERROR(
@@ -22271,18 +22241,7 @@ HIPAPI hipError_t hipGraphKernelNodeGetParams(hipGraphNode_t node,
                             kernel_attrs->command.dispatch.workgroup_size[2]};
   params->sharedMemBytes = kernel_attrs->command.dynamic_workgroup_local_memory;
   params->kernelParams = NULL;
-  iree_hal_streaming_graph_kernel_node_attrs_t* attrs = kernel_attrs;
-  if (attrs->command.dispatch.constants.data_length > 0) {
-    attrs->hip_argument_size = attrs->command.dispatch.constants.data_length;
-    attrs->hip_extra_storage[0] = HIP_LAUNCH_PARAM_BUFFER_POINTER;
-    attrs->hip_extra_storage[1] = (void*)attrs->command.dispatch.constants.data;
-    attrs->hip_extra_storage[2] = HIP_LAUNCH_PARAM_BUFFER_SIZE;
-    attrs->hip_extra_storage[3] = &attrs->hip_argument_size;
-    attrs->hip_extra_storage[4] = HIP_LAUNCH_PARAM_END;
-    params->extra = attrs->hip_extra_storage;
-  } else {
-    params->extra = NULL;
-  }
+  params->extra = iree_hip_graph_kernel_extra(kernel_attrs);
   HIP_RETURN_ERROR(hipSuccess);
 }
 
@@ -22298,21 +22257,8 @@ HIPAPI hipError_t hipGraphKernelNodeSetParams(hipGraphNode_t node,
       stream_node->type != IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  iree_hal_streaming_symbol_t* symbol = NULL;
-  iree_hal_streaming_module_t* module = NULL;
-  iree_hal_streaming_dispatch_params_t dispatch_params;
-  hipError_t result = iree_hip_prepare_graph_kernel(
-      stream_node->graph->context, (const hipKernelNodeParams*)pNodeParams,
-      iree_hal_streaming_graph_node_kernel(stream_node), &symbol, &module,
-      &dispatch_params);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
-  }
-  iree_status_t set_status = iree_hal_streaming_graph_set_kernel_node_params(
-      stream_node, symbol, &dispatch_params);
-  iree_hal_streaming_module_release(module);
-  HIP_RETURN_STATUS(set_status, hipErrorInvalidValue);
-  HIP_RETURN_ERROR(hipSuccess);
+  HIP_RETURN_ERROR(iree_hip_graph_set_kernel_params(
+      stream_node, (const hipKernelNodeParams*)pNodeParams, NULL));
 }
 
 static bool iree_hip_access_property_is_valid(hipAccessProperty property) {
@@ -22693,12 +22639,11 @@ HIPAPI hipError_t hipGraphMemsetNodeSetParams(hipGraphNode_t node,
 }
 
 HIPAPI hipError_t hipGraphNodeSetParams(hipGraphNode_t node,
-                                        const void* nodeParams) {
+                                        hipGraphNodeParams* params) {
   HIP_API_BEGIN();
-  if (!node || !nodeParams) {
+  if (!node || !params) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  const hipGraphNodeParams* params = (const hipGraphNodeParams*)nodeParams;
   switch (params->type) {
     case hipGraphNodeTypeMemset:
       HIP_RETURN_ERROR(hipGraphMemsetNodeSetParams(node, &params->memset));
