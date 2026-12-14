@@ -153,6 +153,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/program:json",
         "//loom/src/loom/runtime/program:sources",
         "//loom/src/loom/serve/service/text:chat",
+        "//loom/src/loom/serve/service/text:sampling",
         "//loom/src/loom/serve/service/text:tool_xml",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer",

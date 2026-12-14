@@ -575,6 +575,32 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "sampling",
+    srcs = ["sampling.c"],
+    hdrs = ["sampling.h"],
+    deps = [
+        ":chat_fields",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_test(
+    name = "sampling_test",
+    srcs = ["sampling_test.cc"],
+    deps = [
+        ":sampling",
+        "//loom/src/loom/runtime/program",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
     name = "chat",
     srcs = [
         "chat.c",
@@ -848,6 +874,7 @@ loom_cc_library(
         ":capture",
         ":chat",
         ":epoch_upload",
+        ":sampling",
         ":storage",
         ":storage_bounds",
         ":tool_xml",

@@ -14,6 +14,7 @@
 #include "loom/runtime/program/input.h"
 #include "loom/runtime/program/json.h"
 #include "loom/serve/service/text/epoch_plan.h"
+#include "loom/serve/service/text/sampling.h"
 #include "loom/serve/service/text/tool_xml.h"
 
 iree_status_t loom_serve_text_control_initialize(
@@ -121,8 +122,8 @@ iree_status_t loom_serve_text_control_initialize(
   status = loom_runtime_module_create(&source->types, execution, options,
                                       host_allocator, &control->native_module);
   IREE_RETURN_IF_ERROR(status);
-  iree_vm_module_t* libraries[7] = {control->native_module};
-  iree_host_size_t library_count = 5;
+  iree_vm_module_t* libraries[8] = {control->native_module};
+  iree_host_size_t library_count = 6;
   status = loom_runtime_input_module_create(
       source->environment, loom_runtime_tokenizer_value(source->tokenizer),
       host_allocator, &libraries[1]);
@@ -140,6 +141,10 @@ iree_status_t loom_serve_text_control_initialize(
   if (iree_status_is_ok(status)) {
     status = iree_hal_vm_file_module_create(&source->types, transfer,
                                             host_allocator, &libraries[4]);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_sampling_module_create(
+        source->environment, host_allocator, &libraries[5]);
   }
   if (iree_status_is_ok(status) && generates) {
     status = loom_serve_text_tool_xml_module_create(

@@ -102,7 +102,9 @@ with `#`. Completed canonical text excludes that next delimiter. A retained
 append consumes the original pending token: if it was EOS, input preparation
 removes the duplicated leading delimiter from the suffix. Full replay and
 retained execution therefore consume identical histories. Tool and reasoning
-features are rejected.
+features are rejected. Request options validate `logit_bias` with the shared
+codec against the four-token vocabulary; the greedy fixture then accepts only
+an absent, null or empty map.
 
 The integration test uses fixed physical backing while exercising the actual
 logical pool and copy-on-write sharing. Live virtual remapping, offload,

@@ -58,6 +58,8 @@ func.decl import("json") @parse_i64(%source: buffer, %offset: i64, %length: i64)
 
 func.decl import("json") @parse_f64(%source: buffer, %offset: i64, %length: i64) -> (f64)
 
+func.decl import("sampling") @logit_bias(%request: buffer, %vocabulary: i64, %capacity: i64) -> (buffer, i64)
+
 func.def public @request_defaults(%options: buffer) -> (buffer) {
   %fields, %type, %count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
   %object = scalar.constant 2 : i32
@@ -125,6 +127,12 @@ func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i6
     %error = buffer.constant utf8("text fixture supports temperature=0, top_p=1, top_k=0 or 1 and integer seeds") : buffer
     func.call @require(%condition, %error) : (i32, buffer)
   }
+  %vocabulary = scalar.constant 4 : i64
+  %biases, %bias_count = func.call @logit_bias(%request, %vocabulary, %vocabulary) : (buffer, i64, i64) -> (buffer, i64)
+  %unbiased = scalar.cmpi eq, %bias_count, %zero64 : i64
+  %unbiased_condition = scalar.extui %unbiased : i1 to i32
+  %bias_error = buffer.constant utf8("text fixture is greedy and supports only an empty logit_bias") : buffer
+  func.call @require(%unbiased_condition, %bias_error) : (i32, buffer)
   func.return %defaults : buffer
 }
 

@@ -9,6 +9,7 @@
 #include "loom/model/card.h"
 #include "loom/runtime/program/input.h"
 #include "loom/runtime/program/json.h"
+#include "loom/serve/service/text/sampling.h"
 #include "loom/serve/service/text/tool_xml.h"
 #include "loomc/iree.h"
 #include "loomc/target/vm.h"
@@ -79,7 +80,7 @@ iree_status_t loom_serve_test_text_policy_allocate(
         host_allocator, &policy->tokenizer);
   }
   loomc_source_release(tokenizer_source);
-  iree_vm_module_t* libraries[3] = {0};
+  iree_vm_module_t* libraries[4] = {0};
   if (iree_status_is_ok(status)) {
     status = loom_runtime_input_module_create(
         policy->environment, policy->tokenizer, host_allocator, &libraries[0]);
@@ -91,6 +92,10 @@ iree_status_t loom_serve_test_text_policy_allocate(
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_tool_xml_module_create(
         policy->environment, host_allocator, &libraries[2]);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_sampling_module_create(
+        policy->environment, host_allocator, &libraries[3]);
   }
   const iree_string_view_t roots[] = {
       IREE_SVL("chat_reasoning"),    IREE_SVL("model_name"),
