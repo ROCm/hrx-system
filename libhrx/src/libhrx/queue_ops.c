@@ -552,11 +552,16 @@ hrx_status_t hrx_queue_dispatch(
   HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
 }
 
-hrx_status_t hrx_stream_dispatch_on_queue(
+// Shared by the stream-barrier and caller-barrier forms. With
+// |stream_barriers| the dispatch takes the stream's system-scope acquire /
+// release pair; otherwise it takes |caller_barriers| (NULL keeps the HAL's
+// conservative defaults, as hrx_queue_dispatch).
+static hrx_status_t hrx_stream_dispatch_on_queue_impl(
     hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
     uint32_t export_ordinal, const hrx_dispatch_config_t* config,
     const void* constants, size_t constants_size,
-    const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags) {
+    const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags,
+    const hrx_queue_barriers_t* caller_barriers, bool stream_barriers) {
   HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_dispatch_on_queue");
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, export_ordinal);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, binding_count);
@@ -574,6 +579,12 @@ hrx_status_t hrx_stream_dispatch_on_queue(
     status = hrx_dispatch_storage_initialize(
         queue, executable, export_ordinal, config, constants, constants_size,
         bindings, binding_count, flags, &dispatch_storage);
+  }
+  hrx_barrier_storage_t caller_storage;
+  bool caller_storage_initialized = false;
+  if (iree_status_is_ok(status) && caller_barriers) {
+    status = hrx_barrier_storage_initialize(caller_barriers, &caller_storage);
+    caller_storage_initialized = iree_status_is_ok(status);
   }
   if (iree_status_is_ok(status)) {
     status = hrx_status_to_iree(hrx_stream_flush(stream));
@@ -594,14 +605,94 @@ hrx_status_t hrx_stream_dispatch_on_queue(
     status = hrx_dispatch_storage_submit(
         queue->hal_queue, hrx_stream_submission_waits(&submission),
         hrx_stream_submission_signals(&submission), &dispatch_storage,
-        &barriers);
+        stream_barriers ? &barriers
+                        : (caller_barriers ? &caller_storage.barriers : NULL));
     if (iree_status_is_ok(status)) {
       status = hrx_stream_submission_publish_and_flush(stream, &submission);
     } else {
       hrx_stream_submission_reject(stream, &submission);
     }
   }
+  if (caller_storage_initialized) {
+    hrx_barrier_storage_deinitialize(&caller_storage);
+  }
   hrx_dispatch_storage_deinitialize(&dispatch_storage);
+  HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+}
+
+hrx_status_t hrx_stream_dispatch_on_queue(
+    hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
+    uint32_t export_ordinal, const hrx_dispatch_config_t* config,
+    const void* constants, size_t constants_size,
+    const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags) {
+  return hrx_stream_dispatch_on_queue_impl(
+      stream, queue, executable, export_ordinal, config, constants,
+      constants_size, bindings, binding_count, flags, NULL,
+      /*stream_barriers=*/true);
+}
+
+hrx_status_t hrx_stream_dispatch_on_queue_with_barriers(
+    hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
+    uint32_t export_ordinal, const hrx_dispatch_config_t* config,
+    const void* constants, size_t constants_size,
+    const hrx_buffer_ref_t* bindings, size_t binding_count,
+    const hrx_queue_barriers_t* barriers, uint32_t flags) {
+  return hrx_stream_dispatch_on_queue_impl(
+      stream, queue, executable, export_ordinal, config, constants,
+      constants_size, bindings, binding_count, flags, barriers,
+      /*stream_barriers=*/false);
+}
+
+hrx_status_t hrx_stream_copy_on_queue(hrx_stream_t stream, hrx_queue_t queue,
+                                      hrx_buffer_t src, size_t src_offset,
+                                      hrx_buffer_t dst, size_t dst_offset,
+                                      size_t size) {
+  HRX_TRACE_ZONE_BEGIN(z0, "hrx_stream_copy_on_queue");
+  HRX_TRACE_ZONE_APPEND_BYTES(z0, size);
+  if (!stream || !queue || !src || !dst) {
+    HRX_RETURN_AND_END_ZONE(
+        z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                            "invalid selected stream copy arguments"));
+  }
+  const hrx_transfer_region_t region = {
+      .row_length = size, .row_count = 1, .slice_count = 1};
+  const iree_hal_transfer_region_t hal_region =
+      hrx_transfer_region_to_hal(&region);
+  if (!iree_hal_transfer_range_fits(src_offset, region.row_length,
+                                    region.row_count, region.slice_count,
+                                    &hal_region.source_strides, src->size) ||
+      !iree_hal_transfer_range_fits(dst_offset, region.row_length,
+                                    region.row_count, region.slice_count,
+                                    &hal_region.target_strides, dst->size)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
+                                                "copy exceeds buffer size"));
+  }
+  iree_status_t status = hrx_queue_validate_stream_compatible(stream, queue);
+  if (iree_status_is_ok(status)) {
+    status = hrx_queue_validate_roles(queue,
+                                      IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_TRANSFER);
+  }
+  if (iree_status_is_ok(status)) {
+    status = hrx_status_to_iree(hrx_stream_flush(stream));
+  }
+  hrx_stream_submission_t submission;
+  if (iree_status_is_ok(status)) {
+    status = hrx_stream_submission_prepare_on_queue(stream, queue->hal_queue,
+                                                    &submission);
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_queue_copy(
+          queue->hal_queue, hrx_stream_submission_waits(&submission),
+          hrx_stream_submission_signals(&submission), src->hal_buffer,
+          (iree_device_size_t)src_offset, dst->hal_buffer,
+          (iree_device_size_t)dst_offset, &hal_region, /*barriers=*/NULL,
+          IREE_HAL_COPY_FLAG_NONE);
+      if (iree_status_is_ok(status)) {
+        status = hrx_stream_submission_publish_and_flush(stream, &submission);
+      } else {
+        hrx_stream_submission_reject(stream, &submission);
+      }
+    }
+  }
   HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
 }
 

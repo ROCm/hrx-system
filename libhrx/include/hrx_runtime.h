@@ -843,6 +843,27 @@ HRX_API hrx_status_t hrx_stream_dispatch_on_queue(
     const void* constants, size_t constants_size,
     const hrx_buffer_ref_t* bindings, size_t binding_count, uint32_t flags);
 
+// As hrx_stream_dispatch_on_queue, but the dispatch takes |barriers| (with
+// hrx_queue_dispatch's rules; NULL retains the conservative defaults) in place
+// of the stream's system-scope acquire / release pair. The dispatch is still
+// one submission ordered and published on the stream's canonical timeline.
+HRX_API hrx_status_t hrx_stream_dispatch_on_queue_with_barriers(
+    hrx_stream_t stream, hrx_queue_t queue, hrx_executable_t executable,
+    uint32_t export_ordinal, const hrx_dispatch_config_t* config,
+    const void* constants, size_t constants_size,
+    const hrx_buffer_ref_t* bindings, size_t binding_count,
+    const hrx_queue_barriers_t* barriers, uint32_t flags);
+
+// Immediately copies |size| bytes on a selected compatible transfer queue
+// while publishing the copy on |stream|'s canonical timeline, the transfer
+// counterpart of hrx_stream_dispatch_on_queue: pending stream work is submitted
+// first, then one queue copy waits on the stream's previous point and signals
+// its next. The copy takes the HAL's conservative system-scope visibility (no
+// barrier list). Rejection leaves the stream at its preceding point.
+HRX_API hrx_status_t hrx_stream_copy_on_queue(
+    hrx_stream_t stream, hrx_queue_t queue, hrx_buffer_t src, size_t src_offset,
+    hrx_buffer_t dst, size_t dst_offset, size_t size);
+
 // Host callback in queue execution order.
 typedef hrx_status_t (*hrx_host_call_fn_t)(void* user_data);
 

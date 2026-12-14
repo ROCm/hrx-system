@@ -224,6 +224,18 @@ struct ObservedDispatchQueue {
   size_t dispatch_count = 0;
   // Whether the observed dispatch carried canonical stream visibility.
   bool saw_stream_boundaries = false;
+  // Whether the last observed dispatch had no barrier wrapper.
+  bool dispatch_barriers_null = false;
+  // Record counts and first flags at the last observed dispatch's boundaries.
+  size_t dispatch_before_count = 0;
+  size_t dispatch_after_count = 0;
+  uint64_t dispatch_before_flags = 0;
+  // Number of transfer transactions observed by the wrapper.
+  size_t transfer_count = 0;
+  // Operation count of the last observed transfer transaction.
+  size_t transfer_operation_count = 0;
+  // Whether the last observed transfer had no barrier wrapper.
+  bool transfer_barriers_null = false;
 
   static ObservedDispatchQueue* Cast(iree_hal_queue_t* queue) {
     return reinterpret_cast<ObservedDispatchQueue*>(queue);
@@ -253,9 +265,31 @@ struct ObservedDispatchQueue {
         barriers->after && barriers->after->count == 1 &&
         iree_all_bits_set(barriers->after->values[0].flags,
                           IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE);
+    self->dispatch_barriers_null = barriers == nullptr;
+    self->dispatch_before_count =
+        barriers && barriers->before ? barriers->before->count : 0;
+    self->dispatch_after_count =
+        barriers && barriers->after ? barriers->after->count : 0;
+    self->dispatch_before_flags =
+        self->dispatch_before_count ? barriers->before->values[0].flags : 0;
     return iree_hal_queue_dispatch(
         self->target, wait_semaphores, signal_semaphores, executable, function,
         config, constants, bindings, barriers, flags);
+  }
+
+  static iree_status_t Transfer(
+      iree_hal_queue_t* queue, const iree_hal_semaphore_list_t wait_semaphores,
+      const iree_hal_semaphore_list_t signal_semaphores,
+      iree_host_size_t operation_count,
+      const iree_hal_transfer_operation_t* operations,
+      const iree_hal_queue_barriers_t* barriers) {
+    ObservedDispatchQueue* self = Cast(queue);
+    ++self->transfer_count;
+    self->transfer_operation_count = operation_count;
+    self->transfer_barriers_null = barriers == nullptr;
+    return iree_hal_queue_transfer(self->target, wait_semaphores,
+                                   signal_semaphores, operation_count,
+                                   operations, barriers);
   }
 
   static iree_status_t Flush(iree_hal_queue_t* queue) {
@@ -267,6 +301,7 @@ struct ObservedDispatchQueue {
         .destroy = Destroy,
         .dispatch = Dispatch,
         .flush = Flush,
+        .transfer = Transfer,
     };
     target = exact_queue;
     iree_hal_queue_retain(target);
@@ -625,6 +660,204 @@ TEST_P(GraphKernelTest, RejectedAlternateDispatchPreservesPendingBatch) {
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
   EXPECT_EQ(pipeline_results_[0], 19u);
+}
+
+TEST_P(GraphKernelTest, AlternateQueueDispatchTakesCallerBarriers) {
+  hrx::runtime::queue_ptr exact_queue;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_queue_acquire(device_, 0, nullptr, exact_queue.for_output())));
+  ObservedDispatchQueue observed_queue;
+  observed_queue.Initialize(exact_queue.get()->hal_queue);
+  hrx_queue_s alternate = {
+      .device = device_,
+      .hal_queue = &observed_queue.base,
+  };
+
+  pipeline_results_[0] = 0;
+  KernelArguments first_arguments = {&pipeline_results_[0], 5};
+  auto attrs = KernelAttrs(GetParam());
+  attrs.constants = &first_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_dispatch(stream_, attrs.executable, attrs.export_ordinal,
+                          &attrs.config, attrs.constants, attrs.constants_size,
+                          attrs.bindings, attrs.binding_count, attrs.flags)));
+
+  // NULL keeps the queue's conservative defaults rather than the stream pair.
+  pipeline_results_[1] = 0;
+  KernelArguments second_arguments = {&pipeline_results_[1], 7,
+                                      &pipeline_results_[0]};
+  attrs.constants = &second_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_dispatch_on_queue_with_barriers(
+      stream_, &alternate, attrs.executable, attrs.export_ordinal,
+      &attrs.config, attrs.constants, attrs.constants_size, attrs.bindings,
+      attrs.binding_count, /*barriers=*/nullptr, attrs.flags)));
+  EXPECT_EQ(observed_queue.dispatch_count, 1u);
+  EXPECT_TRUE(observed_queue.dispatch_barriers_null);
+  EXPECT_FALSE(observed_queue.saw_stream_boundaries);
+
+  // A caller list replaces the before boundary; an empty after list requests
+  // no extra payload barriers.
+  const hrx_memory_barrier_t memory = {
+      .source_scope = HRX_ACCESS_SCOPE_DISPATCH_WRITE,
+      .target_scope = HRX_ACCESS_SCOPE_DISPATCH_WRITE,
+  };
+  const hrx_barrier_t release = {
+      .source_stage_mask = HRX_EXECUTION_STAGE_DISPATCH,
+      .target_stage_mask = HRX_EXECUTION_STAGE_DISPATCH,
+      .flags = HRX_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+      .memory_barrier_count = 1,
+      .memory_barriers = &memory,
+  };
+  const hrx_barrier_list_t before = {.count = 1, .values = &release};
+  const hrx_barrier_list_t after = {.count = 0, .values = nullptr};
+  const hrx_queue_barriers_t barriers = {.before = &before, .after = &after};
+  pipeline_results_[2] = 0;
+  KernelArguments third_arguments = {&pipeline_results_[2], 11,
+                                     &pipeline_results_[1]};
+  attrs.constants = &third_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_dispatch_on_queue_with_barriers(
+      stream_, &alternate, attrs.executable, attrs.export_ordinal,
+      &attrs.config, attrs.constants, attrs.constants_size, attrs.bindings,
+      attrs.binding_count, &barriers, attrs.flags)));
+  EXPECT_EQ(observed_queue.dispatch_count, 2u);
+  EXPECT_FALSE(observed_queue.dispatch_barriers_null);
+  EXPECT_EQ(observed_queue.dispatch_before_count, 1u);
+  EXPECT_EQ(observed_queue.dispatch_after_count, 0u);
+  EXPECT_TRUE(iree_all_bits_set(observed_queue.dispatch_before_flags,
+                                IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE));
+
+  // Both dispatches published the stream timeline: a later stream dispatch
+  // observes their results.
+  pipeline_results_[3] = 0;
+  KernelArguments last_arguments = {&pipeline_results_[3], 13,
+                                    &pipeline_results_[2]};
+  attrs.constants = &last_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_dispatch(stream_, attrs.executable, attrs.export_ordinal,
+                          &attrs.config, attrs.constants, attrs.constants_size,
+                          attrs.bindings, attrs.binding_count, attrs.flags)));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(pipeline_results_[0], 5u);
+  EXPECT_EQ(pipeline_results_[1], 12u);
+  EXPECT_EQ(pipeline_results_[2], 23u);
+  EXPECT_EQ(pipeline_results_[3], 36u);
+}
+
+TEST_P(GraphKernelTest, AlternateQueueCopyPreservesCanonicalOrder) {
+  hrx::runtime::queue_ptr exact_queue;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_queue_acquire(device_, 0, nullptr, exact_queue.for_output())));
+  ObservedDispatchQueue observed_queue;
+  observed_queue.Initialize(exact_queue.get()->hal_queue);
+  hrx_queue_s alternate = {
+      .device = device_,
+      .hal_queue = &observed_queue.base,
+  };
+
+  const std::array<uint32_t, 4> source = {3, 5, 7, 11};
+  const size_t bytes = sizeof(source);
+  hrx::runtime::buffer_ptr src;
+  hrx::runtime::buffer_ptr dst;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(stream_, bytes, HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, src.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(stream_, bytes, HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, dst.for_output())));
+  const std::array<uint32_t, 4> zeros = {};
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_copy_h2d_linear(stream_, zeros.data(), dst.get(), 0, bytes)));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+
+  // Pending stream work (the upload) precedes the copy, and the download
+  // recorded after the copy observes it.
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_copy_h2d_linear(stream_, source.data(), src.get(), 0, bytes)));
+  const uint64_t before_copy = stream_->timepoint;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_copy_on_queue(
+      stream_, &alternate, src.get(), 0, dst.get(), 0, bytes)));
+  EXPECT_GT(stream_->timepoint, before_copy);
+  std::array<uint32_t, 4> result = {};
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_copy_d2h_linear(stream_, dst.get(), 0, result.data(), bytes)));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+
+  EXPECT_EQ(observed_queue.transfer_count, 1u);
+  EXPECT_EQ(observed_queue.transfer_operation_count, 1u);
+  EXPECT_TRUE(observed_queue.transfer_barriers_null);
+  EXPECT_EQ(result, source);
+}
+
+TEST_P(GraphKernelTest, RejectedAlternateCopyPreservesPendingBatch) {
+  hrx::runtime::queue_ptr exact_queue;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_queue_acquire(device_, 0, nullptr, exact_queue.for_output())));
+  ObservedDispatchQueue incompatible_queue;
+  incompatible_queue.Initialize(exact_queue.get()->hal_queue,
+                                /*change_priority=*/true);
+  hrx_queue_s incompatible = {
+      .device = device_,
+      .hal_queue = &incompatible_queue.base,
+  };
+  ObservedDispatchQueue observed_queue;
+  observed_queue.Initialize(exact_queue.get()->hal_queue);
+  hrx_queue_s alternate = {
+      .device = device_,
+      .hal_queue = &observed_queue.base,
+  };
+
+  const size_t bytes = 16;
+  hrx::runtime::buffer_ptr src;
+  hrx::runtime::buffer_ptr dst;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(stream_, bytes, HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, src.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(stream_, bytes, HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, dst.for_output())));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+
+  pipeline_results_[0] = 0;
+  KernelArguments pending_arguments = {&pipeline_results_[0], 29};
+  auto attrs = KernelAttrs(GetParam());
+  attrs.constants = &pending_arguments;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_dispatch(stream_, attrs.executable, attrs.export_ordinal,
+                          &attrs.config, attrs.constants, attrs.constants_size,
+                          attrs.bindings, attrs.binding_count, attrs.flags)));
+  iree_hal_command_buffer_t* pending_command_buffer = stream_->pending_cb;
+  ASSERT_NE(pending_command_buffer, nullptr);
+  const uint64_t pending_timepoint = stream_->timepoint;
+  const auto expect_pending_unchanged = [&] {
+    EXPECT_EQ(stream_->pending_cb, pending_command_buffer);
+    EXPECT_EQ(stream_->timepoint, pending_timepoint);
+  };
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      hrx_status_to_iree(hrx_stream_copy_on_queue(
+          stream_, &alternate, src.get(), 0, dst.get(), 1, bytes)));
+  expect_pending_unchanged();
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      hrx_status_to_iree(hrx_stream_copy_on_queue(stream_, &alternate, nullptr,
+                                                  0, dst.get(), 0, bytes)));
+  expect_pending_unchanged();
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      hrx_status_to_iree(hrx_stream_copy_on_queue(
+          stream_, &incompatible, src.get(), 0, dst.get(), 0, bytes)));
+  expect_pending_unchanged();
+  EXPECT_EQ(observed_queue.transfer_count, 0u);
+  EXPECT_EQ(incompatible_queue.transfer_count, 0u);
+
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(pipeline_results_[0], 29u);
 }
 
 TEST_P(GraphKernelTest, RejectedPrimaryDispatchPreservesPendingBatch) {
