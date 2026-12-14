@@ -12,6 +12,7 @@ iree_status_t hrx_graph_block_allocate(iree_arena_allocator_t* arena,
   IREE_RETURN_IF_ERROR(iree_arena_allocate(arena, sizeof(*block) + payload_size,
                                            (void**)&block));
   block->type = type;
+  block->stream_index = 0;
   block->dependencies = dependencies;
   *out_block = block;
   return iree_ok_status();
