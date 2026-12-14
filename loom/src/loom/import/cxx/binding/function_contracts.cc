@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "loom/import/cxx/binding/predicates.h"
+#include "loom/import/cxx/binding/view.h"
 #include "loom/import/cxx/source/attributes.h"
 #include "loom/import/cxx/source/error.h"
 #include "loom/import/cxx/source/expressions.h"
@@ -41,6 +42,7 @@ bool FunctionContracts::predicate_equal(const Predicate& left,
     if (left_value.root != right_value.root ||
         left_value.parameter_ordinal != right_value.parameter_ordinal ||
         left_value.members != right_value.members ||
+        left_value.view_dimension != right_value.view_dimension ||
         left_value.root_type != right_value.root_type ||
         left_value.source_type != right_value.source_type ||
         left_value.converted_type != right_value.converted_type) {
@@ -147,6 +149,7 @@ void FunctionContracts::declaration(
         auto& projected_value = projected.values[index];
         auto& value = predicate.values[index];
         value.members = std::move(projected_value.members);
+        value.view_dimension = projected_value.view_dimension;
         value.root_type = projected_value.root_type;
         value.source_type = projected_value.source->type;
         value.converted_type = projected_value.converted->type;
@@ -283,9 +286,24 @@ std::vector<loom_predicate_t> FunctionContracts::bind(
       member_offset += member.component_offset;
       partition = member.partition;
     }
-    if ((partition->kind != ValueKind::SSA &&
-         partition->kind != ValueKind::Address) ||
-        partition->component_count != 1) {
+    if (value.view_dimension) {
+      if (partition->kind != ValueKind::View) {
+        diagnostics_.reject(
+            unit_, value.source,
+            "view.dim requires a retained view parameter or result");
+      }
+      const auto dimension = ViewDimension::resolve(
+          unit_, diagnostics_, types, value.view_dimension,
+          static_cast<const ViewPartition&>(*partition), value.source);
+      if (dimension.extent >= 0) {
+        diagnostics_.reject(
+            unit_, value.source,
+            "static view extent has no callable predicate identity");
+      }
+      member_offset += dimension.component;
+    } else if ((partition->kind != ValueKind::SSA &&
+                partition->kind != ValueKind::Address) ||
+               partition->component_count != 1) {
       diagnostics_.reject(unit_, value.source,
                           "predicate values must select one scalar source "
                           "component");

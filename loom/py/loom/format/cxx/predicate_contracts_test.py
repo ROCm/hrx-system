@@ -163,9 +163,79 @@ Reading observe(Sample sample)
     )
 
 
+def test_view_extents(importer: str) -> None:
+    original = import_cxx(
+        importer,
+        """
+#include <loomcxx/predicate.h>
+#include <loomcxx/view.h>
+namespace lt = loom::type;
+using Grid = lt::view<lt::shape<lt::dynamic, 8, lt::dynamic>, float>;
+struct Inputs { unsigned tag; Grid grid; };
+struct Returned { Grid grid; unsigned tag; };
+Returned keep(Inputs inputs)
+    [[loom::where(loom::predicate::multiple_of(loom::view::dim<2>(inputs.grid), 4) &&
+                  loom::predicate::ge(loom::view::dim<0>(inputs.grid),
+                      loom::view::dim<2>(loom::predicate::result<Returned>().grid)))]] {
+  return {inputs.grid, inputs.tag};
+}
+""",
+    )
+    exported = render_module(original)
+    imported = import_cxx(importer, exported)
+    assert (
+        contracts(original)
+        == contracts(imported)
+        == {
+            ("func.def", "keep"): [
+                ("multiple_of", [("value", 2), ("const", 4)]),
+                ("ge", [("value", 1), ("value", 5)]),
+            ]
+        }
+    )
+    for module in (original, imported):
+        function = module.body.ops[0]
+        entry = function.regions[0].blocks[0]
+        assert len(entry.arg_ids) == 4 and len(function.results) == 4
+        assert [op.name for op in entry.ops] == ["func.return"]
+        assert entry.ops[0].operands == [*entry.arg_ids[1:], entry.arg_ids[0]]
+
+
+def test_staged_view_extents(importer: str) -> None:
+    original, imported = roundtrip(
+        importer,
+        """
+command.def public @submit(%schedule: i32, %rows: index, %cols: index) launch(%left: view<8x[%rows]xf32>, %right: view<[%cols]xi32>) where [ge(%rows, %cols)] {
+  command.return
+}
+pipeline.def<kernel> public @run(%rows: index) run(%grid: view<4x[%rows]xf32>) where [multiple_of(%rows, 4)] {}
+""",
+    )
+    assert contracts(original) == contracts(imported)
+
+
+def test_body_view_extents(importer: str) -> None:
+    source = """
+func.def public @rows(%n: index, %row: view<4x[%n]xf32>) -> (index) where [multiple_of(%n, 4)] {
+  %aligned = index.assume %n [ge(%n, 8)] : index
+  func.return %aligned : index
+}
+"""
+    original, imported = roundtrip(importer, source)
+    assert contracts(original) == contracts(imported)
+    for module in (original, imported):
+        entry = module.body.ops[0].regions[0].blocks[0]
+        assume, returned = entry.ops
+        assert assume.name == "index.assume" and assume.operands == [entry.arg_ids[0]]
+        assert returned.name == "func.return" and returned.operands == assume.results
+
+
 if __name__ == "__main__":
     test_integer_relations(sys.argv[1])
     test_integer_domains(sys.argv[1])
     test_callable_signatures(sys.argv[1])
     test_floating_results(sys.argv[1])
     test_record_components(sys.argv[1])
+    test_view_extents(sys.argv[1])
+    test_staged_view_extents(sys.argv[1])
+    test_body_view_extents(sys.argv[1])

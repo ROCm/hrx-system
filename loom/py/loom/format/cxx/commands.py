@@ -200,6 +200,11 @@ class CxxCommandRenderer(CxxExpressionRenderer):
 
         for dependency in parameter.dependencies:
             self.hidden_source_dependencies[dependency] = parameter.value_id
+        self.expressions.update(
+            self._view_extent_expressions(
+                parameter.value_id, self.names[parameter.value_id]
+            )
+        )
 
     def _staged_parameter_type(self, operation: Operation, value_id: int) -> str:
         value_type = self.module.values[value_id].type

@@ -447,6 +447,24 @@ std::optional<PredicateValue> predicate_value(
     cxx::ExpressionAST* expression,
     PredicateExpressionPolicy expression_policy) {
   auto* identity = unwrap_expression(expression);
+  PredicateValue value = {};
+  if (auto* call = cxx::ast_cast<cxx::CallExpressionAST>(identity);
+      call && expression_policy == PredicateExpressionPolicy::RetainedValues &&
+      has_op_binding(direct_callee(call), "view.dim")) {
+    if (!call->expressionList || call->expressionList->next) {
+      diagnostics.reject(unit, call, "view.dim requires one source view");
+    }
+    value.view_dimension = direct_callee(call);
+    identity = unwrap_expression(call->expressionList->value);
+    // The frontend copies a by-value view from a single source initializer.
+    if (auto* init = cxx::ast_cast<cxx::ParenInitializerAST>(identity)) {
+      auto* source = cxx::Initializer(init).singleExpression();
+      if (source && unit.typeTraits().remove_cv(source->type) ==
+                        unit.typeTraits().remove_cv(init->type)) {
+        identity = unwrap_expression(source);
+      }
+    }
+  }
   std::vector<cxx::Symbol*> members;
   while (auto* member = cxx::ast_cast<cxx::MemberExpressionAST>(identity)) {
     auto* field = cxx::symbol_cast<cxx::FieldSymbol>(member->symbol);
@@ -483,7 +501,6 @@ std::optional<PredicateValue> predicate_value(
   }
   std::reverse(members.begin(), members.end());
 
-  PredicateValue value = {};
   value.members = std::move(members);
   value.source = unwrap_expression(expression);
   value.converted = expression;
@@ -554,7 +571,8 @@ bool same_value(const PredicateValue& left, const PredicateValue& right) {
   if (left.origin == PredicateValueOrigin::Expression) {
     return left.source == right.source;
   }
-  return left.binding == right.binding && left.members == right.members;
+  return left.binding == right.binding && left.members == right.members &&
+         left.view_dimension == right.view_dimension;
 }
 
 bool is_relation_operator(cxx::TokenKind op) {

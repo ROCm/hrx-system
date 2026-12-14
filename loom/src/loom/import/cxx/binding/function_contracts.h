@@ -79,7 +79,9 @@ class FunctionContracts {
     RootKind root;
     // Parameter ordinal for Parameter; ignored for Result.
     size_t parameter_ordinal;
-    // Direct semantic member path from the root to one scalar component.
+    // Concrete view.dim specialization selecting a component of the leaf view.
+    cxx::FunctionSymbol* view_dimension;
+    // Direct semantic member path from the root to the selected component.
     std::vector<cxx::Symbol*> members;
     // Root source type used to validate typed result placeholders.
     const cxx::Type* root_type;

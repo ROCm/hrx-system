@@ -25,6 +25,7 @@ from loom.ir import (
     INDEX,
     OFFSET,
     BufferType,
+    DynamicDim,
     DynamicEncoding,
     EncodingInstance,
     Operation,
@@ -32,6 +33,7 @@ from loom.ir import (
     PredicateListAttr,
     ScalarType,
     ShapedType,
+    TypeKind,
 )
 
 _ENCODING_SCHEMA_FIELDS = {
@@ -748,6 +750,15 @@ class CxxExpressionRenderer(CxxRenderContext):
         self.uses_predicate_functions = True
         return f"loom::predicate::{predicate.kind}({', '.join(arguments)})"
 
+    def _view_extent_expressions(
+        self, value: int, expression: str
+    ) -> Iterable[tuple[int, str]]:
+        value_type = self.module.values[value].type
+        if isinstance(value_type, ShapedType) and value_type.type_kind == TypeKind.VIEW:
+            for axis, dimension in enumerate(value_type.dims):
+                if isinstance(dimension, DynamicDim) and dimension.value_id is not None:
+                    yield dimension.value_id, f"loom::view::dim<{axis}>({expression})"
+
     def _where_clause(
         self,
         operation: Operation,
@@ -773,6 +784,10 @@ class CxxExpressionRenderer(CxxRenderContext):
                     results, self.record_declarations[result_type], strict=True
                 ):
                     bindings[result] = f"{result_expression}.{field}"
+
+        for value, expression in tuple(bindings.items()):
+            for extent, selector in self._view_extent_expressions(value, expression):
+                bindings.setdefault(extent, selector)
 
         def signature_value(value: int) -> str:
             if (expression := bindings.get(value)) is not None:

@@ -78,7 +78,11 @@ tool never emits a partial approximation.
 Callable contracts appear in a trailing `[[loom::where(...)]]`. A predicate
 on a parameter names that parameter. A predicate on a return value uses
 `loom::predicate::result<T>()`, with a member selection for a multi-result
-record. The same named helpers appear in body assumptions. For example,
+record. A dynamic view dimension uses its source axis, for example
+`loom::predicate::multiple_of(loom::view::dim<1>(matrix), 4)` for a matrix
+whose column count must be divisible by four. The selector addresses the
+captured dimension on a parameter or returned view, including record fields.
+The same named helpers appear in body assumptions. For example,
 `loom::predicate::lt(left, right)` preserves signed ordering even when both
 `i32` parameters use C++ `unsigned` storage.
 

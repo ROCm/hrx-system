@@ -25,6 +25,21 @@ namespace loom::cxx_import {
 
 class Storage;
 
+// A static axis supplies its extent directly. A dynamic axis selects one of
+// the leading index components in the source view's transport partition.
+struct ViewDimension {
+  // Fixed extent, or -1 for an axis supplied by the caller.
+  int64_t extent = -1;
+  // Transport component when extent is dynamic.
+  uint8_t component = 0;
+
+  static ViewDimension resolve(cxx::TranslationUnit& unit,
+                               Diagnostics& diagnostics, Types& types,
+                               cxx::FunctionSymbol* function,
+                               const ViewPartition& view, cxx::AST* owner);
+  bool operator==(const ViewDimension&) const = default;
+};
+
 // One concrete specialization of a typed encoding or view operation. Template
 // declarations establish the public operation spelling; concrete source types
 // establish the exact rank, extent, element, and constness contract retained
@@ -120,10 +135,8 @@ class ViewIntrinsic {
   bool has_pool_ = false;
   // Admitted source view for subview, element, load, and store operations.
   const ViewPartition* source_view_ = nullptr;
-  // Static extent selected by view.dim, or -1 for a transported dimension.
-  int64_t dimension_extent_ = -1;
-  // Component supplying a dynamic view.dim result in the admitted source view.
-  uint8_t dimension_component_ = 0;
+  // Source selector for view.dim.
+  ViewDimension dimension_;
   // Admitted dependent result view for allocation, construction, and slicing.
   const ViewPartition* result_view_ = nullptr;
   // Source arguments whose fixed-width integer values are unsigned.

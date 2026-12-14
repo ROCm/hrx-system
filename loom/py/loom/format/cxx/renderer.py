@@ -1391,6 +1391,13 @@ class CxxRenderer(CxxFunctionRenderer):
         condition_forward_targets: Sequence[int | None] | None = None,
         launch_configuration: bool = False,
     ) -> None:
+        # A body assumption refines a C++ binding. Give a transported extent
+        # that binding in its declaring block so later uses see the refinement.
+        for argument in block.arg_ids:
+            if argument in self.hidden_source_dependencies and any(
+                user.name == "index.assume" for user in self.users[argument]
+            ):
+                self._declare(argument, self.expression(argument))
         direct_assignments = self._direct_terminator_assignments(
             block, "scf.yield", yield_targets
         )
