@@ -92,6 +92,16 @@ static iree_status_t loom_sanitizer_materialize_predicate_argument(
     *out_value = (loom_value_id_t)predicate->args[argument_index];
     return iree_ok_status();
   }
+  if (predicate->arg_tags[argument_index] == LOOM_PRED_ARG_F64) {
+    loom_op_t* constant_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+        materializer->builder,
+        loom_attr_f64(
+            loom_predicate_f64_value(predicate->args[argument_index])),
+        type, materializer->location, &constant_op));
+    *out_value = loom_scalar_constant_result(constant_op);
+    return iree_ok_status();
+  }
   IREE_ASSERT(predicate->arg_tags[argument_index] == LOOM_PRED_ARG_CONST);
   return loom_sanitizer_build_numeric_constant(
       materializer, type, predicate->args[argument_index], out_value);
@@ -335,18 +345,13 @@ static iree_status_t loom_sanitizer_materialize_numeric_relation(
   if (loom_scalar_type_is_float(scalar_type) &&
       (relation_kind == LOOM_PREDICATE_EQ ||
        relation_kind == LOOM_PREDICATE_NE) &&
-      predicate->arg_tags[rhs_argument_index] == LOOM_PRED_ARG_CONST) {
-    // Predicate integer literals denote mathematical integers. Rounding one
-    // to the subject type could make equality succeed for a different value.
-    const loom_scalar_type_set_t exact_types =
-        loom_value_facts_integer_exact_float_types(
-            LOOM_SCALAR_TYPE_I64, LOOM_FLOAT_INTEGER_CONVERSION_SIGNED,
-            loom_value_facts_exact_i64(predicate->args[rhs_argument_index]));
-    if (!loom_scalar_type_set_contains(exact_types, scalar_type)) {
-      return loom_sanitizer_build_numeric_constant(
-          materializer, loom_type_scalar(LOOM_SCALAR_TYPE_I1),
-          relation_kind == LOOM_PREDICATE_NE, out_condition);
-    }
+      loom_predicate_arg_is_literal(predicate->arg_tags[rhs_argument_index]) &&
+      !loom_float_predicate_literal_can_equal(
+          scalar_type, predicate->arg_tags[rhs_argument_index],
+          predicate->args[rhs_argument_index])) {
+    return loom_sanitizer_build_numeric_constant(
+        materializer, loom_type_scalar(LOOM_SCALAR_TYPE_I1),
+        relation_kind == LOOM_PREDICATE_NE, out_condition);
   }
   loom_value_id_t lhs = LOOM_VALUE_ID_INVALID;
   loom_value_id_t rhs = LOOM_VALUE_ID_INVALID;

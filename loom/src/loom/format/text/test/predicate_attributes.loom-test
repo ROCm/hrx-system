@@ -23,3 +23,11 @@ func.def retain @body_predicates(%width: index, %height: index, %input: f32) -> 
   %configured = test.attrs %input {metadata = {constraints = predicates[lt(%bounded, %height)], nested = {constraints = predicates[finite(%input)]}}} : f32
   func.return %configured : f32
 }
+
+// ====
+// RUN: roundtrip
+// Signature constants keep binary64 precision and the sign of zero across
+// text, bytecode, and selection of a single public root.
+func.def retain @fractional_contract(%a: f32, %b: f64) where [eq(%a, 0.5), ne(%a, 0.50000000000000011), ne(%a, -0.0), ne(%b, inf), ne(%b, -inf), ne(%b, nan)] {
+  func.return
+}

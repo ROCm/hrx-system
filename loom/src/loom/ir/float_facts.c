@@ -199,7 +199,7 @@ static loom_scalar_type_set_t loom_float_exact_value_destinations(
     // not weaken the representability of finite values at a later join.
     return LOOM_SCALAR_TYPE_SET_FLOAT;
   }
-  if (value == 0.0) {
+  if ((iree_math_f64_to_bits(value) & IREE_MATH_F64_MAGNITUDE_MASK) == 0) {
     return LOOM_SCALAR_TYPE_SET_FLOAT;
   }
   for (loom_scalar_type_t type = LOOM_SCALAR_TYPE_F8E4M3;
@@ -301,6 +301,34 @@ loom_value_facts_exact_float(loom_scalar_type_t scalar_type, double value) {
     facts.flags |= LOOM_VALUE_FACT_NOT_SUBNORMAL;
   }
   return facts;
+}
+
+loom_value_facts_t loom_value_facts_predicate_literal(
+    loom_predicate_arg_tag_t tag, int64_t payload) {
+  // A decision compares the literal at its declared precision. Only an
+  // executable assertion needs to check a destination format.
+  return tag == LOOM_PRED_ARG_F64 ? loom_value_facts_exact_rounded_float(
+                                        loom_predicate_f64_value(payload))
+                                  : loom_value_facts_exact_i64(payload);
+}
+
+bool loom_float_predicate_literal_can_equal(loom_scalar_type_t scalar_type,
+                                            loom_predicate_arg_tag_t tag,
+                                            int64_t payload) {
+  if (tag == LOOM_PRED_ARG_F64) {
+    const double value = loom_predicate_f64_value(payload);
+    // A host cast to f32 can flush a representable target subnormal.
+    if (isinf(value)) {
+      return scalar_type != LOOM_SCALAR_TYPE_F8E4M3;
+    }
+    return loom_float_value_is_exact_in_format(
+        value, loom_float_exact_format(scalar_type));
+  }
+  return loom_scalar_type_set_contains(
+      loom_value_facts_integer_exact_float_types(
+          LOOM_SCALAR_TYPE_I64, LOOM_FLOAT_INTEGER_CONVERSION_SIGNED,
+          loom_value_facts_exact_i64(payload)),
+      scalar_type);
 }
 
 loom_value_facts_t loom_value_facts_make_float_range(

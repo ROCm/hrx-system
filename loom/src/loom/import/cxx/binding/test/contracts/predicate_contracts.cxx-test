@@ -257,16 +257,42 @@ func.def public @base_count(%value_Left_Base_count: i32, %value_Right_Base_count
 }
 
 // ====
-// The ordinary operator converts its literal to double. A named predicate
-// compares the same double to the exact integer supplied by its caller.
+// The first integer between adjacent doubles has two source meanings.
+// Ordinary equality rounds the literal to the nearest double. The named
+// predicate preserves its integer argument.
 #include <loomcxx/predicate.h>
-double adjacent(double x)
-    [[loom::where(x == 9007199254740993ll &&
-                  loom::predicate::ne(x, 9007199254740993ll))]] {
-  return x;
+constexpr long long first_gap = (1ll << 53) + 1;
+double rounded_limit(double x) [[loom::where(x == first_gap)]] { return x; }
+double exact_limit(double x) [[loom::where(loom::predicate::ne(x, first_gap))]] { return x; }
+
+// ----
+func.def public @rounded_limit(%x: f64) -> (f64) where [eq(%x, 9007199254740992.0)] {
+  func.return %x : f64
+}
+
+func.def public @exact_limit(%x: f64) -> (f64) where [ne(%x, 9007199254740993)] {
+  func.return %x : f64
+}
+
+// ====
+// Integral-valued doubles above the signed integer domain keep their sign.
+double large_positive(double x) [[loom::where(x == 0x1p63)]] { return x; }
+
+// ----
+func.def public @large_positive(%x: f64) -> (f64) where [eq(%x, 9.2233720368547758e+18)] {
+  func.return %x : f64
+}
+
+// ====
+// The comparison widens its argument exactly. Both declarations constrain the
+// original half-precision parameter, and the literal keeps its double value.
+#include <stdfloat>
+std::float16_t midpoint(std::float16_t weight) [[loom::where(weight == 0.5f)]];
+std::float16_t midpoint(std::float16_t weight) [[loom::where(weight == 0.5)]] {
+  return weight;
 }
 
 // ----
-func.def public @adjacent(%x: f64) -> (f64) where [eq(%x, 9007199254740992), ne(%x, 9007199254740993)] {
-  func.return %x : f64
+func.def public @midpoint(%weight: f16) -> (f16) where [eq(%weight, 0.5)] {
+  func.return %weight : f16
 }

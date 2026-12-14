@@ -439,12 +439,11 @@ func.def public @unordered(%x$3: f32) -> (f32) {
 }
 
 func.def public @upper_boundary(%x$6: f64) -> (f64) {
-  %8 = scalar.constant 9.2233720368547758e+18 : f64
-  %x$9, %10 = scalar.assume %x$6, %8 [ne(%x$6, %8)] : f64, f64
-  func.return %x$9 : f64
+  %x$8 = scalar.assume %x$6 [ne(%x$6, 9.2233720368547758e+18)] : f64
+  func.return %x$8 : f64
 }
 
-func.def public @lower_boundary(%x$11: f64) -> (f64) {
-  %x$13 = scalar.assume %x$11 [eq(%x$11, -9223372036854775808)] : f64
-  func.return %x$13 : f64
+func.def public @lower_boundary(%x$9: f64) -> (f64) {
+  %x$11 = scalar.assume %x$9 [eq(%x$9, -9.2233720368547758e+18)] : f64
+  func.return %x$11 : f64
 }

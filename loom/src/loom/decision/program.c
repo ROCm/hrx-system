@@ -24,7 +24,8 @@ loom_decision_program_resolve_table_operand(
     const int64_t value =
         program->constants[loom_decision_program_operand_ordinal(ref)];
     *out_operand = (loom_decision_predicate_operand_t){
-        .facts = loom_value_facts_exact_i64(value),
+        .facts = loom_value_facts_predicate_literal(
+            loom_decision_program_literal_tag(ref), value),
         .identity = LOOM_DECISION_OPERAND_IDENTITY_NONE,
     };
     return;
@@ -50,7 +51,8 @@ loom_decision_program_resolve_indexed_operand(
     const int64_t value =
         program->constants[loom_decision_program_operand_ordinal(ref)];
     *out_operand = (loom_decision_predicate_operand_t){
-        .facts = loom_value_facts_exact_i64(value),
+        .facts = loom_value_facts_predicate_literal(
+            loom_decision_program_literal_tag(ref), value),
         .identity = LOOM_DECISION_OPERAND_IDENTITY_NONE,
     };
     return;

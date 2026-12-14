@@ -262,6 +262,12 @@ inlining and dead-code elimination then remove the selected boundary and every
 unreachable alternative. No per-invocation provider switch remains in the
 device program.
 
+Floating-point inputs can select a provider the same way. An interpolation
+provider with `where [eq(%weight, 0.5)]` can specialize for equal weights.
+A known weight of `0.5` selects it. A known `0.25`, NaN, or a weight loaded
+at runtime selects the unconstrained provider. In C++ the condition is
+`[[loom::where(weight == 0.5)]]`.
+
 Distinct providers tied at the best priority are ambiguous. File order,
 library order, and symbol spelling never become accidental tie breakers.
 

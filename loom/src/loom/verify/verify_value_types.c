@@ -818,6 +818,14 @@ static void loom_verify_predicate(
     if (tag <= LOOM_PRED_ARG_NONE || tag >= LOOM_PRED_ARG_COUNT_) {
       return;
     }
+    if (tag == LOOM_PRED_ARG_F64 &&
+        !loom_predicate_kind_accepts_value_type(
+            predicate->kind, loom_type_scalar(LOOM_SCALAR_TYPE_F64))) {
+      loom_verify_emit_predicate_type_constraint(
+          state, op, name, predicate_index, argument_index,
+          loom_type_scalar(LOOM_SCALAR_TYPE_F64), predicate->kind);
+      return;
+    }
   }
 
   loom_type_t anchor_semantic_type = {0};
@@ -890,16 +898,23 @@ static void loom_verify_predicate(
       !loom_type_is_scalar(anchor_semantic_type)) {
     return;
   }
+  const loom_scalar_type_t anchor_scalar_type =
+      loom_type_element_type(anchor_semantic_type);
   int64_t domain_minimum = 0;
   int64_t domain_maximum = 0;
-  if (!loom_scalar_type_integer_domain(
-          loom_type_element_type(anchor_semantic_type), &domain_minimum,
-          &domain_maximum)) {
-    return;
-  }
+  const bool integer_domain = loom_scalar_type_integer_domain(
+      anchor_scalar_type, &domain_minimum, &domain_maximum);
   for (uint8_t argument_index = 0; argument_index < predicate->arg_count;
        ++argument_index) {
-    if (predicate->arg_tags[argument_index] != LOOM_PRED_ARG_CONST) {
+    if (predicate->arg_tags[argument_index] == LOOM_PRED_ARG_F64 &&
+        !loom_scalar_type_is_float(anchor_scalar_type)) {
+      loom_verify_emit_predicate_type_mismatch(
+          state, op, name, predicate_index, anchor_argument_index,
+          anchor_carrier_type, argument_index,
+          loom_type_scalar(LOOM_SCALAR_TYPE_F64));
+    }
+    if (!integer_domain ||
+        predicate->arg_tags[argument_index] != LOOM_PRED_ARG_CONST) {
       continue;
     }
     const int64_t value = predicate->args[argument_index];

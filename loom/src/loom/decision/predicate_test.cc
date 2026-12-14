@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "iree/base/internal/fpu_state.h"
 #include "iree/testing/gtest.h"
 #include "loom/ir/float_facts.h"
 
@@ -258,6 +259,21 @@ TEST(PredicateTest, ExactFloatEqualityUsesRoundedValues) {
       }
     }
   }
+}
+
+TEST(PredicateTest, SubnormalLiteralDiffersFromFloatingAndIntegerZero) {
+  const iree_fpu_state_t saved =
+      iree_fpu_state_push(IREE_FPU_STATE_FLAG_FLUSH_DENORMALS_TO_ZERO |
+                          IREE_FPU_STATE_FLAG_MASK_EXCEPTIONS);
+  const auto tiny = loom_value_facts_predicate_literal(LOOM_PRED_ARG_F64, 1);
+  for (auto zero : {loom_value_facts_exact_i64(0),
+                    loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F64, -0.0)}) {
+    const loom_decision_predicate_operand_t operands[3] = {Operand(tiny),
+                                                           Operand(zero)};
+    EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_EQ, operands),
+              LOOM_DECISION_TRUTH_FALSE);
+  }
+  iree_fpu_state_pop(saved);
 }
 
 TEST(PredicateTest, FloatEqualityPreservesIntegerLiterals) {

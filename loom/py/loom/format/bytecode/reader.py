@@ -2712,6 +2712,11 @@ class BytecodeReader:
             case 2:  # CONST
                 value, offset = decode_signed_varint(data, offset)
                 return PredicateArg(tag="const", value=value), offset
+            case 3:  # F64
+                if offset + 8 > len(data):
+                    raise BytecodeError("truncated binary64 predicate literal")
+                bits = struct.unpack_from("<Q", data, offset)[0]
+                return PredicateArg("f64", bits), offset + 8
             case _:
                 raise BytecodeError(f"unknown predicate arg tag: {tag_byte}")
 

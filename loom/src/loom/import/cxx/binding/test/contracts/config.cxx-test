@@ -243,7 +243,7 @@ extern const float scale;
 // ----
 config.decl @tuning.tile : %0: i32 where [eq(%0, 64), ne(%0, 0), lt(%0, 128), le(%0, 64), gt(%0, 32), ge(%0, 64), multiple_of(%0, 16), power_of_two(%0), range(%0, 32, 128), ult(%0, 128), ule(%0, 64), ugt(%0, 32), uge(%0, 64)]
 
-config.decl @tuning.scale : %1: f32 where [eq(%1, 1), ne(%1, 2), not_nan(%1), not_inf(%1), finite(%1)]
+config.decl @tuning.scale : %1: f32 where [eq(%1, 1.0), ne(%1, 2.0), not_nan(%1), not_inf(%1), finite(%1)]
 
 // ====
 // Aliases contribute to one conjunction, and an exact definition is checked

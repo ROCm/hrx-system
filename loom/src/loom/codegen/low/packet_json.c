@@ -7,7 +7,6 @@
 #include "loom/codegen/low/packet_json.h"
 
 #include <inttypes.h>
-#include <math.h>
 
 #include "loom/codegen/low/function.h"
 #include "loom/codegen/low/packet.h"
@@ -252,18 +251,6 @@ static iree_status_t loom_low_packet_json_write_hazard_gaps(
   return loom_json_array_end(&array);
 }
 
-static iree_status_t loom_low_packet_json_write_f64(
-    double value, loom_output_stream_t* stream) {
-  if (!isfinite(value)) {
-    return loom_json_write_escaped_cstring(
-        stream, isnan(value) ? "nan" : (value < 0.0 ? "-inf" : "inf"));
-  }
-  char buffer[32];
-  int length = iree_snprintf(buffer, sizeof(buffer), "%.17g", value);
-  return loom_output_stream_write(stream,
-                                  iree_make_string_view(buffer, length));
-}
-
 static iree_status_t loom_low_packet_json_write_symbol_attr(
     const loom_module_t* module, loom_symbol_ref_t symbol_ref,
     loom_output_stream_t* stream) {
@@ -315,6 +302,9 @@ static iree_status_t loom_low_packet_json_write_predicate_arg(
     case LOOM_PRED_ARG_VALUE:
       kind_name = IREE_SV("value");
       break;
+    case LOOM_PRED_ARG_F64:
+      kind_name = IREE_SV("f64");
+      break;
     case LOOM_PRED_ARG_CONST:
       kind_name = IREE_SV("const");
       break;
@@ -328,6 +318,11 @@ static iree_status_t loom_low_packet_json_write_predicate_arg(
   if (predicate->arg_tags[arg_index] == LOOM_PRED_ARG_NONE) {
     IREE_RETURN_IF_ERROR(
         loom_json_object_write_null_field(&object, IREE_SV("value")));
+  } else if (predicate->arg_tags[arg_index] == LOOM_PRED_ARG_F64) {
+    IREE_RETURN_IF_ERROR(
+        loom_json_object_begin_field(&object, IREE_SV("value")));
+    IREE_RETURN_IF_ERROR(loom_json_write_f64(
+        stream, loom_predicate_f64_value(predicate->args[arg_index])));
   } else {
     IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
         &object, IREE_SV("value"), predicate->args[arg_index]));
@@ -409,14 +404,13 @@ static iree_status_t loom_low_packet_json_write_attr(
     case LOOM_ATTR_I64:
       return loom_output_stream_write_format(stream, "%" PRId64, attr->i64);
     case LOOM_ATTR_F64:
-      return loom_low_packet_json_write_f64(attr->f64, stream);
+      return loom_json_write_f64(stream, attr->f64);
     case LOOM_ATTR_F64_ARRAY: {
       loom_json_array_writer_t array;
       IREE_RETURN_IF_ERROR(loom_json_array_begin(stream, &array));
       for (uint16_t i = 0; i < attr->count; ++i) {
         IREE_RETURN_IF_ERROR(loom_json_array_begin_element(&array));
-        IREE_RETURN_IF_ERROR(
-            loom_low_packet_json_write_f64(attr->f64_array[i], stream));
+        IREE_RETURN_IF_ERROR(loom_json_write_f64(stream, attr->f64_array[i]));
       }
       return loom_json_array_end(&array);
     }

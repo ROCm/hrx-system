@@ -1239,6 +1239,14 @@ class CxxRenderContext:
         self.unsigned_upper_bounds[value_id] = upper
         return upper
 
+    @staticmethod
+    def _predicate_f64(value: float) -> str:
+        if math.isnan(value):
+            return '__builtin_nan("")'
+        if math.isinf(value):
+            return "-__builtin_inf()" if value < 0 else "__builtin_inf()"
+        return repr(value)
+
     def _predicate_constant(self, value: int, reference_id: int | None) -> str:
         if value == -(1 << 63):
             return cxx_i64_literal(value)

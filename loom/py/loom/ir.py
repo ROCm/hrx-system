@@ -1022,26 +1022,29 @@ PREDICATE_KINDS: dict[str, int] = {
 
 @dataclass(frozen=True, slots=True)
 class PredicateArg:
-    """A single argument to a predicate.
+    """An SSA reference or an exact numeric literal in a predicate."""
 
-    tag: "value" for SSA value references, "const" for integer constants.
-    value: For "value" tag, the resolved ID in the owning module's value table.
-           For "const" tag, the integer constant value. Names are presentation
-           metadata and never participate in predicate identity.
-    """
-
-    # Distinguishes an SSA reference from a literal integer.
+    # Selects the interpretation of the 64-bit payload.
     tag: str
-    # Module value ID or integer constant, as selected by tag.
+    # Module value ID, mathematical signed integer, or raw IEEE binary64 bits.
     value: int
 
     def __post_init__(self) -> None:
-        if self.tag not in ("value", "const"):
+        if self.tag not in ("value", "const", "f64"):
             raise ValueError(f"unknown predicate arg tag: {self.tag!r}")
         if type(self.value) is not int:
-            raise TypeError("predicate arguments require integer IDs or constants")
+            raise TypeError("predicate argument payloads must be integers")
         if self.tag == "value" and self.value < 0:
             raise ValueError("predicate value IDs must be nonnegative")
+        if self.tag == "f64" and not 0 <= self.value < (1 << 64):
+            raise ValueError("predicate binary64 bits must fit in 64 bits")
+
+    @classmethod
+    def from_f64(cls, value: float) -> PredicateArg:
+        return cls("f64", struct.unpack("<Q", struct.pack("<d", value))[0])
+
+    def as_f64(self) -> float:
+        return struct.unpack("<d", struct.pack("<Q", self.value))[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1100,6 +1103,8 @@ def _resolve_predicate_arg(
     match arg.tag:
         case "const":
             return arg.value
+        case "f64":
+            return arg.as_f64()
         case "value":
             return values.get(arg.value)
         case _:

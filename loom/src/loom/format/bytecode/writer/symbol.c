@@ -367,6 +367,11 @@ static iree_status_t loom_bytecode_write_func_metadata(
               loom_bytecode_page_writer_write_uvarint(writer, value_number));
           break;
         }
+        case LOOM_PRED_ARG_F64: {
+          IREE_RETURN_IF_ERROR(loom_bytecode_page_writer_write_u64_le(
+              writer, (uint64_t)predicate->args[arg_index]));
+          break;
+        }
         case LOOM_PRED_ARG_CONST: {
           IREE_RETURN_IF_ERROR(loom_bytecode_page_writer_write_svarint(
               writer, predicate->args[arg_index]));

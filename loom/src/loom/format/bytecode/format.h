@@ -692,9 +692,10 @@ typedef enum loom_bytecode_section_kind_e {
 //       [kind: byte]       loom_predicate_kind_t byte value
 //       [arg_count: byte]
 //       For each arg:
-//         [tag: byte]      (1=value, 2=const)
+//         [tag: byte]      (1=value, 2=const, 3=f64)
 //         (VALUE:   [value_ref: varint] signature-local value number)
 //         (CONST:   [value: signed_varint])
+//         (F64:     [value_bits: u64 little-endian] IEEE 754 binary64)
 //
 //     // Template-provider metadata. Present for template.def and
 //     // template.ukernel operations.
@@ -904,8 +905,10 @@ typedef enum loom_bytecode_section_kind_e {
 // 7=TYPE, 8=PREDICATE_LIST, 9=DICT, 10=ENCODING, 11=BYTES,
 // 12=SCOPED_ENUM, 13=ENUM_ARRAY, 14=PARAMETERIZED,
 // 15=PARAMETERIZED_ARRAY, 16=SIGNED_ENUM_SET, 17=SYMBOL_ARRAY,
-// 18=SYMBOL_SET, 19=STRING_ARRAY, 20=UTF8. ABSENT is never encoded as a payload
-// value. TYPE value_data follows the Scoped type uses contract above: a
+// 18=SYMBOL_SET, 19=STRING_ARRAY, 20=UTF8, 21=F64_ARRAY. PREDICATE_LIST uses
+// the function metadata predicate encoding above, with VALUE references in
+// the enclosing SSA scope. ABSENT is never encoded as a payload value.
+// TYPE value_data follows the Scoped type uses contract above: a
 // complete type use in SSA scopes, a completed child reference inside a scoped
 // record, or an untagged TYPES index in module-level metadata. ENUM value_data
 // is the raw uint8 case ordinal; bytecode readers preserve it without

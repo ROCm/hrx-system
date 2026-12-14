@@ -341,6 +341,11 @@ static iree_status_t loom_bytecode_write_attr_value_at_depth(
               }
               break;
             }
+            case LOOM_PRED_ARG_F64: {
+              IREE_RETURN_IF_ERROR(loom_bytecode_page_writer_write_u64_le(
+                  writer, (uint64_t)predicate->args[arg_index]));
+              break;
+            }
             case LOOM_PRED_ARG_CONST: {
               IREE_RETURN_IF_ERROR(loom_bytecode_page_writer_write_svarint(
                   writer, predicate->args[arg_index]));
@@ -721,6 +726,11 @@ static iree_status_t loom_bytecode_emit_attr_value_at_depth(
                 IREE_RETURN_IF_ERROR(
                     loom_bytecode_emit_uvarint(builder, string_writer_id));
               }
+              break;
+            }
+            case LOOM_PRED_ARG_F64: {
+              IREE_RETURN_IF_ERROR(loom_bytecode_emit_u64_le(
+                  builder, (uint64_t)predicate->args[arg_index]));
               break;
             }
             case LOOM_PRED_ARG_CONST: {

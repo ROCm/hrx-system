@@ -6,9 +6,21 @@
 
 #include "loom/util/json.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
+
+iree_status_t loom_json_write_f64(loom_output_stream_t* stream, double value) {
+  if (!isfinite(value)) {
+    return loom_json_write_escaped_cstring(
+        stream, isnan(value) ? "nan" : (value < 0.0 ? "-inf" : "inf"));
+  }
+  char buffer[32];
+  int length = iree_snprintf(buffer, sizeof(buffer), "%.17g", value);
+  return loom_output_stream_write(stream,
+                                  iree_make_string_view(buffer, length));
+}
 
 //===----------------------------------------------------------------------===//
 // JSON string escaping

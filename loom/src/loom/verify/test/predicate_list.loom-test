@@ -17,3 +17,18 @@ func.def @literal_range_bounds_must_be_ordered(%x: index) -> (index) {
   %result = test.assume %x [range(%x, 7, 3)] : index
   func.return %result : index
 }
+
+// ====
+// RUN: verify
+func.def @integer_subject(%x: index) -> (index) {
+  // ERROR@+1: TYPE/001 "predicates[0].arg[0]" "predicates[0].arg[1]"
+  %value = test.assume %x [eq(%x, 1.5)] : index
+  func.return %value : index
+}
+
+// ====
+func.def @integer_divisor(%x: index) -> (index) {
+  // ERROR@+1: TYPE/003 "predicates[0].arg[1]" "integer, index, or offset scalar"
+  %value = test.assume %x [multiple_of(%x, 1.5)] : index
+  func.return %value : index
+}

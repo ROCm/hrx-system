@@ -251,3 +251,39 @@ func.def public @classify_nan() -> (i32) {
   %21 = scalar.constant 2 : i32
   func.return %21 : i32
 }
+
+// ====
+// RUN: pass canonicalize,select-templates{mode=final,rewrite=inline},canonicalize,symbol-dce
+#include <loomcxx/template.h>
+LOOM_TEMPLATE_DECL("input.weight") int weight(float fraction);
+LOOM_TEMPLATE_DEF(weight) [[loom::priority(20)]]
+int above_half(float fraction) [[loom::where(fraction == 0.5000000000000001)]] { return 3; }
+LOOM_TEMPLATE_DEF(weight) [[loom::priority(10)]]
+int half_weight(float fraction) [[loom::where(fraction == 0.5)]] { return 1; }
+LOOM_TEMPLATE_DEF(weight) int any_weight(float fraction) { return 2; }
+
+int half() { return weight(0.5); }
+int quarter() { return weight(0.25); }
+int unknown(float fraction) { return weight(fraction); }
+int unordered() { return weight(__builtin_nanf("")); }
+
+// ----
+func.def public @half() -> (i32) {
+  %22 = scalar.constant 1 : i32
+  func.return %22 : i32
+}
+
+func.def public @quarter() -> (i32) {
+  %33 = scalar.constant 2 : i32
+  func.return %33 : i32
+}
+
+func.def public @unknown(%fraction: f32) -> (i32) {
+  %32 = scalar.constant 2 : i32
+  func.return %32 : i32
+}
+
+func.def public @unordered() -> (i32) {
+  %25 = scalar.constant 2 : i32
+  func.return %25 : i32
+}

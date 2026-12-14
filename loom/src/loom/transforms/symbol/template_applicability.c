@@ -156,8 +156,9 @@ static bool loom_template_applicability_resolve_contract_predicate_arg(
 
   switch ((loom_predicate_arg_tag_t)predicate->arg_tags[argument_index]) {
     case LOOM_PRED_ARG_CONST:
-      out_arg->facts =
-          loom_value_facts_exact_i64(predicate->args[argument_index]);
+    case LOOM_PRED_ARG_F64:
+      out_arg->facts = loom_value_facts_predicate_literal(
+          predicate->arg_tags[argument_index], predicate->args[argument_index]);
       return true;
     case LOOM_PRED_ARG_VALUE: {
       int64_t raw_value_id = predicate->args[argument_index];
@@ -192,8 +193,9 @@ static bool loom_template_applicability_resolve_application_predicate_arg(
 
   switch ((loom_predicate_arg_tag_t)predicate->arg_tags[argument_index]) {
     case LOOM_PRED_ARG_CONST:
-      out_arg->facts =
-          loom_value_facts_exact_i64(predicate->args[argument_index]);
+    case LOOM_PRED_ARG_F64:
+      out_arg->facts = loom_value_facts_predicate_literal(
+          predicate->arg_tags[argument_index], predicate->args[argument_index]);
       return true;
     case LOOM_PRED_ARG_VALUE: {
       const int64_t raw_value_id = predicate->args[argument_index];

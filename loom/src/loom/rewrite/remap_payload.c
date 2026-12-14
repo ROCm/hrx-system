@@ -146,6 +146,7 @@ static iree_status_t loom_ir_remap_predicate_list_into(
           (loom_predicate_arg_tag_t)target_predicates[i].arg_tags[arg_index]) {
         case LOOM_PRED_ARG_NONE:
         case LOOM_PRED_ARG_CONST:
+        case LOOM_PRED_ARG_F64:
           continue;
         case LOOM_PRED_ARG_VALUE:
           break;
