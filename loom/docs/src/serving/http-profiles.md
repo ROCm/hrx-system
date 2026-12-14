@@ -614,6 +614,10 @@ lifetimes. New branches and memory pressure can still reclaim entries. Reuse
 depends on exact token and media identity. Message labels do not select an
 entry. `cached_tokens` reports the prefix actually used.
 
+Fresh prefill and requests that restore a shared checkpoint can publish new
+entries. Requests that resume a completed row, detached session, or explicit
+pin skip shared checkpoint capture.
+
 Concurrent requests can share a prefix even on a cold cache. A request
 that matches an older active prefill for at least one prefill window and
 one KV page can stay queued until a useful checkpoint is ready. Each
