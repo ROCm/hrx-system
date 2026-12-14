@@ -651,63 +651,36 @@ typedef struct loom_math_legalize_widen_source_t {
   loom_math_legalize_cast_build_fn_t fptrunc_build;
 } loom_math_legalize_widen_source_t;
 
-static iree_status_t loom_math_legalize_build_cmpf(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    const loom_math_legalize_value_t* lhs,
-    const loom_math_legalize_value_t* rhs, loom_value_id_t* out_value) {
-  (void)builder;
-  return loom_math_evaluation_build_ordered_greater_equal(source, lhs, rhs,
-                                                          out_value);
-}
-
-static iree_status_t loom_math_legalize_build_select(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
-    loom_value_id_t condition, const loom_math_legalize_value_t* true_value,
-    const loom_math_legalize_value_t* false_value,
-    loom_math_legalize_value_t* out_value) {
-  (void)builder;
-  return loom_math_evaluation_build_select(source, condition, true_value,
-                                           false_value, out_value);
-}
-
+// Nearest-even and nearest-away differ only at ties rounded toward zero.
+// For finite x the residual x - nearest is exact. A residual of 0.5 with
+// the sign of x identifies those ties, where x + residual is the other
+// integer. All other lanes keep nearest, including signed zeros, infinities
+// and NaNs. No addition to a neighbor of a tie can change its rounding.
 static iree_status_t loom_math_legalize_build_round_away(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
+    loom_math_legalize_source_t* source,
     loom_math_legalize_value_t* out_value) {
+  loom_math_legalize_value_t nearest = loom_math_evaluation_value_invalid();
+  loom_math_legalize_value_t residual = loom_math_evaluation_value_invalid();
   loom_math_legalize_value_t half = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t one = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t truncated = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t remainder = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t magnitude = loom_math_evaluation_value_invalid();
-  loom_value_id_t needs_rounding = LOOM_VALUE_ID_INVALID;
-  loom_math_legalize_value_t increment = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t rounded = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_constant(builder, source, 0.5, &half));
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_constant(builder, source, 1.0, &one));
-  // For finite inputs, subtracting the integral part is exact. Adding 0.5 is
-  // not: the representable value immediately below 0.5 would round up to 1.
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_TRUNCF, &source->input,
-      &truncated));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_SUBF, &source->input,
-      &truncated, &remainder));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_ABSF, &remainder,
-      &magnitude));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_cmpf(
-      builder, source, &magnitude, &half, &needs_rounding));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_COPYSIGNF, &one,
-      &source->input, &increment));
-  // An integral value, infinity or NaN selects the truncation unchanged.
-  // This also preserves the sign of zero without a width-dependent cutoff.
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_ADDF, &truncated, &increment,
-      &rounded));
-  return loom_math_legalize_build_select(builder, source, needs_rounding,
-                                         &rounded, &truncated, out_value);
+  loom_math_legalize_value_t signed_half = loom_math_evaluation_value_invalid();
+  loom_value_id_t tie_toward_zero = LOOM_VALUE_ID_INVALID;
+  loom_math_legalize_value_t corrected = loom_math_evaluation_value_invalid();
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      source, LOOM_MATH_EVALUATION_UNARY_ROUNDEVENF, &source->input, &nearest));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      source, LOOM_MATH_EVALUATION_BINARY_SUBF, &source->input, &nearest,
+      &residual));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(source, 0.5, &half));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      source, LOOM_MATH_EVALUATION_BINARY_COPYSIGNF, &half, &source->input,
+      &signed_half));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_equal(
+      source, &residual, &signed_half, &tie_toward_zero));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      source, LOOM_MATH_EVALUATION_BINARY_ADDF, &source->input, &residual,
+      &corrected));
+  return loom_math_evaluation_build_select(source, tie_toward_zero, &corrected,
+                                           &nearest, out_value);
 }
 
 static void loom_math_legalize_widen_source_initialize(
@@ -926,8 +899,7 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
           context->decision.recipe == LOOM_TARGET_MATH_RECIPE_POW_LOG2_EXP2_F32,
           out_value);
     case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
-      return loom_math_legalize_build_round_away(&rewriter->builder, source,
-                                                 out_value);
+      return loom_math_legalize_build_round_away(source, out_value);
     case LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32:
       return loom_math_legalize_build_native_turns(
           source, context->query.math_op, LOOM_MATH_EVALUATION_UNARY_SINTURNSF,

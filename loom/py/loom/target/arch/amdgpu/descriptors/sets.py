@@ -337,10 +337,7 @@ def _rdna_scalar_domain_fma_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
 def _floating_arithmetic_support_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
     return (
         *floating_exponent_overlays(),
-        _v_ceil_f64_overlay(),
-        _v_floor_f64_overlay(),
-        _v_rndne_f64_overlay(),
-        _v_trunc_f64_overlay(),
+        *_v_integral_rounding_overlays(),
         _v_sub_f64_overlay(),
         _v_sqrt_f64_overlay(),
         _v_rsq_f64_overlay(),

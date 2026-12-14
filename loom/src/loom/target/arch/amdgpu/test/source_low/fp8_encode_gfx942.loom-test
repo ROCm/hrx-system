@@ -116,10 +116,10 @@ low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @vector_fptrunc_
   %10 = s_mov_b32 32896
   %11 = s_mov_b32 2155872256
   %12 = slice %input[0] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
-  %13 = v_lshlrev_b32_src0_inline %12, 16
+  %13 = v_lshlrev_b32_src0_16_low16 %12
   %15 = v_and_b32_lit %12, 4294901760
   %16 = slice %input[1] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
-  %17 = v_lshlrev_b32_src0_inline %16, 16
+  %17 = v_lshlrev_b32_src0_16_low16 %16
   %19 = v_and_b32_lit %16, 4294901760
   %20 = v_and_b32_lit %13, 2147483647
   %21 = v_min_u32 %5, %20
@@ -148,7 +148,7 @@ low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @vector_fptrunc_
   %44 = v_perm_b32 %17, %19, %9
   %45 = v_bfi_b32 %11, %44, %43
   %46 = slice %input[2] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
-  %47 = v_lshlrev_b32_src0_inline %46, 16
+  %47 = v_lshlrev_b32_src0_16_low16 %46
   %48 = v_and_b32_lit %47, 2147483647
   %49 = v_min_u32 %5, %48
   %50 = v_cmp_gt_u32 %48, %6

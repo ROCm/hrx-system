@@ -115,8 +115,6 @@ struct loom_math_evaluation_lane_ops_t {
   loom_math_evaluation_unary_build_fn_t logisticf;
   // Builds lane-wise hyperbolic tangent.
   loom_math_evaluation_unary_build_fn_t tanhf;
-  // Builds lane-wise truncation toward zero.
-  loom_math_evaluation_unary_build_fn_t truncf;
   // Builds a lane-wise floating-point square root.
   loom_math_evaluation_unary_build_fn_t sqrtf;
   // Builds a lane-wise floating-point reciprocal square root.
@@ -210,7 +208,6 @@ static const loom_math_evaluation_lane_ops_t kScalarLaneOps = {
     .costurnsf = loom_scalar_costurnsf_build,
     .logisticf = loom_scalar_logisticf_build,
     .tanhf = loom_scalar_tanhf_build,
-    .truncf = loom_scalar_truncf_build,
     .sqrtf = loom_scalar_sqrtf_build,
     .rsqrtf = loom_scalar_rsqrtf_build,
     .sinf = loom_scalar_sinf_build,
@@ -240,7 +237,6 @@ static const loom_math_evaluation_lane_ops_t kVectorLaneOps = {
     .costurnsf = loom_vector_costurnsf_build,
     .logisticf = loom_vector_logisticf_build,
     .tanhf = loom_vector_tanhf_build,
-    .truncf = loom_vector_truncf_build,
     .sqrtf = loom_vector_sqrtf_build,
     .rsqrtf = loom_vector_rsqrtf_build,
     .sinf = loom_vector_sinf_build,
@@ -696,9 +692,6 @@ iree_status_t loom_math_evaluation_build_unary(
       break;
     case LOOM_MATH_EVALUATION_UNARY_TANHF:
       build = evaluation->lane_ops->tanhf;
-      break;
-    case LOOM_MATH_EVALUATION_UNARY_TRUNCF:
-      build = evaluation->lane_ops->truncf;
       break;
     case LOOM_MATH_EVALUATION_UNARY_SQRTF:
       build = evaluation->lane_ops->sqrtf;

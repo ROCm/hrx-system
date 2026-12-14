@@ -8,20 +8,18 @@ func.def @f8e4m3_scalar_rounding(%input: f8E4M3) -> (f8E4M3, f8E4M3) {
 
 // ----
 func.def @f8e4m3_scalar_rounding(%input: f8E4M3) -> (f8E4M3, f8E4M3) {
-  %16 = scalar.extf %input : f8E4M3 to f32
-  %17 = scalar.ceilf %16 : f32
-  %ceil = scalar.fptrunc %17 : f32 to f8E4M3
+  %14 = scalar.extf %input : f8E4M3 to f32
+  %15 = scalar.ceilf %14 : f32
+  %ceil = scalar.fptrunc %15 : f32 to f8E4M3
   %5 = scalar.extf %input : f8E4M3 to f32
-  %6 = scalar.constant 0.5 : f32
-  %7 = scalar.constant 1.0 : f32
-  %8 = scalar.truncf %5 : f32
-  %9 = scalar.subf %5, %8 : f32
-  %10 = scalar.absf %9 : f32
-  %11 = scalar.cmpf oge, %10, %6 : f32
-  %12 = scalar.copysignf %7, %5 : f32
-  %13 = scalar.addf %8, %12 : f32
-  %14 = scf.select %11, %13, %8 : f32
-  %round = scalar.fptrunc %14 : f32 to f8E4M3
+  %6 = scalar.roundevenf %5 : f32
+  %7 = scalar.subf %5, %6 : f32
+  %8 = scalar.constant 0.5 : f32
+  %9 = scalar.copysignf %8, %5 : f32
+  %10 = scalar.cmpf oeq, %7, %9 : f32
+  %11 = scalar.addf %5, %7 : f32
+  %12 = scf.select %10, %11, %6 : f32
+  %round = scalar.fptrunc %12 : f32 to f8E4M3
   func.return %ceil, %round : f8E4M3, f8E4M3
 }
 
@@ -35,20 +33,18 @@ func.def @f8e5m2_vector_rounding(%input: vector<3xf8E5M2>) -> (vector<3xf8E5M2>,
 
 // ----
 func.def @f8e5m2_vector_rounding(%input: vector<3xf8E5M2>) -> (vector<3xf8E5M2>, vector<3xf8E5M2>) {
-  %16 = vector.extf %input : vector<3xf8E5M2> to vector<3xf32>
-  %17 = vector.floorf %16 : vector<3xf32>
-  %floor = vector.fptrunc %17 : vector<3xf32> to vector<3xf8E5M2>
+  %14 = vector.extf %input : vector<3xf8E5M2> to vector<3xf32>
+  %15 = vector.floorf %14 : vector<3xf32>
+  %floor = vector.fptrunc %15 : vector<3xf32> to vector<3xf8E5M2>
   %5 = vector.extf %input : vector<3xf8E5M2> to vector<3xf32>
-  %6 = vector.splatf 0.5 : vector<3xf32>
-  %7 = vector.splatf 1.0 : vector<3xf32>
-  %8 = vector.truncf %5 : vector<3xf32>
-  %9 = vector.subf %5, %8 : vector<3xf32>
-  %10 = vector.absf %9 : vector<3xf32>
-  %11 = vector.cmpf oge, %10, %6 : vector<3xf32> -> vector<3xi1>
-  %12 = vector.copysignf %7, %5 : vector<3xf32>
-  %13 = vector.addf %8, %12 : vector<3xf32>
-  %14 = vector.select %11, %13, %8 : vector<3xf32>
-  %round = vector.fptrunc %14 : vector<3xf32> to vector<3xf8E5M2>
+  %6 = vector.roundevenf %5 : vector<3xf32>
+  %7 = vector.subf %5, %6 : vector<3xf32>
+  %8 = vector.splatf 0.5 : vector<3xf32>
+  %9 = vector.copysignf %8, %5 : vector<3xf32>
+  %10 = vector.cmpf oeq, %7, %9 : vector<3xf32> -> vector<3xi1>
+  %11 = vector.addf %5, %7 : vector<3xf32>
+  %12 = vector.select %10, %11, %6 : vector<3xf32>
+  %round = vector.fptrunc %12 : vector<3xf32> to vector<3xf8E5M2>
   func.return %floor, %round : vector<3xf8E5M2>, vector<3xf8E5M2>
 }
 
@@ -91,15 +87,13 @@ func.def @f32_scalar_round(%input: f32) -> (f32) {
 
 // ----
 func.def @f32_scalar_round(%input: f32) -> (f32) {
-  %3 = scalar.constant 0.5 : f32
-  %4 = scalar.constant 1.0 : f32
-  %5 = scalar.truncf %input : f32
-  %6 = scalar.subf %input, %5 : f32
-  %7 = scalar.absf %6 : f32
-  %8 = scalar.cmpf oge, %7, %3 : f32
-  %9 = scalar.copysignf %4, %input : f32
-  %10 = scalar.addf %5, %9 : f32
-  %result = scf.select %8, %10, %5 : f32
+  %3 = scalar.roundevenf %input : f32
+  %4 = scalar.subf %input, %3 : f32
+  %5 = scalar.constant 0.5 : f32
+  %6 = scalar.copysignf %5, %input : f32
+  %7 = scalar.cmpf oeq, %4, %6 : f32
+  %8 = scalar.addf %input, %4 : f32
+  %result = scf.select %7, %8, %3 : f32
   func.return %result : f32
 }
 
@@ -112,14 +106,12 @@ func.def @f64_vector_round(%input: vector<2xf64>) -> (vector<2xf64>) {
 
 // ----
 func.def @f64_vector_round(%input: vector<2xf64>) -> (vector<2xf64>) {
-  %3 = vector.splatf 0.5 : vector<2xf64>
-  %4 = vector.splatf 1.0 : vector<2xf64>
-  %5 = vector.truncf %input : vector<2xf64>
-  %6 = vector.subf %input, %5 : vector<2xf64>
-  %7 = vector.absf %6 : vector<2xf64>
-  %8 = vector.cmpf oge, %7, %3 : vector<2xf64> -> vector<2xi1>
-  %9 = vector.copysignf %4, %input : vector<2xf64>
-  %10 = vector.addf %5, %9 : vector<2xf64>
-  %result = vector.select %8, %10, %5 : vector<2xf64>
+  %3 = vector.roundevenf %input : vector<2xf64>
+  %4 = vector.subf %input, %3 : vector<2xf64>
+  %5 = vector.splatf 0.5 : vector<2xf64>
+  %6 = vector.copysignf %5, %input : vector<2xf64>
+  %7 = vector.cmpf oeq, %4, %6 : vector<2xf64> -> vector<2xi1>
+  %8 = vector.addf %input, %4 : vector<2xf64>
+  %result = vector.select %7, %8, %3 : vector<2xf64>
   func.return %result : vector<2xf64>
 }
