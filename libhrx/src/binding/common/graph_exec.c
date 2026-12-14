@@ -98,6 +98,12 @@ typedef struct iree_hal_streaming_graph_exec_t {
   // Immutable instantiation policy.
   unsigned long long flags;
 
+  // Enables mutable indirect kernarg slab compilation once a graph executable
+  // receives a per-node kernel parameter update. Guarded by edit_mutex.
+  bool use_mutable_kernargs;
+  // Nonzero when private graph edits are pending a deferred recording rebuild.
+  iree_atomic_int32_t recording_dirty;
+
   // Serializes mutable private descriptions and replacement preparation.
   iree_slim_mutex_t edit_mutex;
   // Serializes launch and installation of completed recordings.
@@ -151,6 +157,7 @@ iree_hal_streaming_graph_exec_compile_params(
       .flags = exec->flags,
       .execution_owner = exec->execution_owner,
       .host_allocator = exec->host_allocator,
+      .enable_mutable_kernargs = exec->use_mutable_kernargs,
   };
 }
 
@@ -185,6 +192,8 @@ iree_status_t iree_hal_streaming_graph_exec_create(
   exec->terminal_status = iree_ok_status();
   exec->execution_owner = execution_owner ? execution_owner : exec;
   exec->flags = flags;
+  exec->use_mutable_kernargs = false;
+  iree_atomic_store(&exec->recording_dirty, 0, iree_memory_order_relaxed);
   iree_slim_mutex_initialize(&exec->edit_mutex);
   iree_slim_mutex_initialize(&exec->launch_mutex);
 
@@ -611,6 +620,7 @@ static iree_status_t iree_hal_streaming_graph_exec_rebuild_replacing_locked(
       iree_hal_streaming_graph_recording_t previous = exec->recording;
       exec->recording = edit->recording;
       edit->recording = previous;
+      iree_atomic_store(&exec->recording_dirty, 0, iree_memory_order_release);
     }
     iree_slim_mutex_unlock(&exec->launch_mutex);
   }
@@ -622,6 +632,55 @@ iree_status_t iree_hal_streaming_graph_exec_rebuild_locked(
     iree_hal_streaming_graph_exec_edit_t* edit) {
   return iree_hal_streaming_graph_exec_rebuild_replacing_locked(exec, edit,
                                                                 NULL, NULL);
+}
+
+iree_status_t iree_hal_streaming_graph_exec_update_kernel_node_locked(
+    iree_hal_streaming_graph_exec_t* exec,
+    iree_hal_streaming_graph_node_t* node,
+    const hrx_command_dispatch_t* old_dispatch,
+    iree_hal_dispatch_config_t old_config, bool old_cooperative) {
+  const iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
+      iree_hal_streaming_graph_node_kernel(node);
+  const hrx_command_dispatch_t* new_dispatch = &attrs->command.dispatch;
+  const iree_hal_dispatch_config_t new_config =
+      hrx_command_dispatch_config(new_dispatch);
+  const bool same_structure =
+      new_dispatch->executable == old_dispatch->executable &&
+      new_dispatch->export_ordinal == old_dispatch->export_ordinal &&
+      new_dispatch->flags == old_dispatch->flags &&
+      new_dispatch->bindings.count == 0 && old_dispatch->bindings.count == 0 &&
+      attrs->cooperative == old_cooperative && !attrs->cooperative &&
+      memcmp(&new_config, &old_config, sizeof(new_config)) == 0;
+
+  exec->use_mutable_kernargs = true;
+  iree_slim_mutex_lock(&exec->launch_mutex);
+  if (!iree_status_is_ok(exec->terminal_status)) {
+    iree_status_t status = iree_status_clone(exec->terminal_status);
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    return status;
+  }
+  iree_hal_streaming_graph_kernarg_slab_t* slab = &exec->recording.kernarg_slab;
+  if (same_structure &&
+      iree_atomic_load(&exec->recording_dirty, iree_memory_order_relaxed) ==
+          0 &&
+      node->node_index < slab->slot_count &&
+      slab->slots[node->node_index].byte_length > 0) {
+    const hrx_graph_kernarg_slot_t slot = slab->slots[node->node_index];
+    iree_status_t pack_status = iree_hal_executable_pack_indirect_arguments(
+        new_dispatch->executable->hal_executable,
+        iree_hal_executable_function_from_index(new_dispatch->export_ordinal),
+        new_config, new_dispatch->constants, new_dispatch->flags,
+        iree_make_byte_span(slab->host_data + slot.offset, slot.byte_length));
+    if (iree_status_is_ok(pack_status)) {
+      slab->dirty = true;
+      iree_slim_mutex_unlock(&exec->launch_mutex);
+      return iree_ok_status();
+    }
+    iree_status_ignore(pack_status);
+  }
+  iree_atomic_store(&exec->recording_dirty, 1, iree_memory_order_release);
+  iree_slim_mutex_unlock(&exec->launch_mutex);
+  return iree_ok_status();
 }
 
 iree_status_t iree_hal_streaming_graph_exec_set_event_node_event(
@@ -655,6 +714,16 @@ iree_status_t iree_hal_streaming_graph_exec_set_event_node_event(
           : IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_WAIT;
   iree_hal_streaming_graph_exec_edit_t edit;
   node = iree_hal_streaming_graph_exec_lock_node(exec, node, &edit);
+  if (node && iree_atomic_load(&exec->recording_dirty,
+                               iree_memory_order_relaxed) != 0) {
+    iree_status_t flush_status =
+        iree_hal_streaming_graph_exec_rebuild_locked(exec, &edit);
+    if (!iree_status_is_ok(flush_status)) {
+      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
+      IREE_TRACE_ZONE_END(z0);
+      return flush_status;
+    }
+  }
   hrx_graph_block_t* selected_block = NULL;
   if (node) {
     for (uint32_t i = 0; i < exec->recording.blocks.count; ++i) {
@@ -800,7 +869,8 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
     iree_hal_streaming_graph_exec_t* exec,
     const iree_hal_streaming_graph_launch_t* launch,
     iree_hal_semaphore_list_t external_wait_semaphores,
-    iree_hal_semaphore_list_t external_signal_semaphores);
+    iree_hal_semaphore_list_t external_signal_semaphores,
+    iree_hal_buffer_binding_table_t kernarg_binding_table);
 
 // Checks every cooperative dispatch in |exec| and its child executable tree
 // against the queue selected for |stream|. The caller holds the root
@@ -864,7 +934,8 @@ static iree_status_t iree_hal_streaming_graph_submit_block(
     // Every child entry carries this block's waits. Acceptance inside a child
     // is acceptance of the parent launch even when the child output rejects.
     iree_status_t status = iree_hal_streaming_graph_exec_submit_blocks_locked(
-        child_exec, launch, wait_semaphores, signal_semaphores);
+        child_exec, launch, wait_semaphores, signal_semaphores,
+        iree_hal_buffer_binding_table_empty());
     if (!iree_status_is_ok(status)) {
       exec->prefix.partial_child =
           iree_hal_streaming_graph_exec_has_prefix(child_exec);
@@ -993,7 +1064,8 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
     iree_hal_streaming_graph_exec_t* exec,
     const iree_hal_streaming_graph_launch_t* launch,
     iree_hal_semaphore_list_t external_wait_semaphores,
-    iree_hal_semaphore_list_t external_signal_semaphores) {
+    iree_hal_semaphore_list_t external_signal_semaphores,
+    iree_hal_buffer_binding_table_t kernarg_binding_table) {
   iree_hal_queue_t* queue = launch->submission->queue;
   const bool has_blocks = exec->recording.blocks.count != 0;
   // Every replay follows the prior launch's completion. Reserve values instead
@@ -1015,9 +1087,10 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
   iree_status_t status = iree_ok_status();
   uint32_t block_index = 0;
   do {
-    status = hrx_graph_blocks_submit(
+    status = hrx_graph_blocks_submit_with_bindings(
         &exec->recording.blocks, queue, values, external_wait_semaphores,
-        external_signal_semaphores, /*barriers=*/NULL, &block_index);
+        external_signal_semaphores, /*barriers=*/NULL, kernarg_binding_table,
+        &block_index);
     if (!iree_status_is_ok(status) ||
         block_index == exec->recording.blocks.count) {
       break;
@@ -1048,6 +1121,59 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
   return status;
 }
 
+static iree_status_t
+iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked(
+    iree_hal_streaming_graph_kernarg_slab_t* slab,
+    iree_hal_streaming_context_t* context,
+    iree_hal_buffer_binding_t* out_binding, uint32_t* out_slice_index,
+    bool* out_needs_staged_copy) {
+  *out_needs_staged_copy = false;
+  if (slab->dirty || slab->current_slice == UINT32_MAX) {
+    const uint32_t slice_index = slab->next_slice;
+    iree_hal_streaming_graph_kernarg_ring_slice_t* slice =
+        &slab->slices[slice_index];
+    if (slice->retire_semaphore) {
+      uint64_t current_value = 0;
+      IREE_RETURN_IF_ERROR(
+          iree_hal_semaphore_query(slice->retire_semaphore, &current_value));
+      if (current_value < slice->retire_value) {
+        IREE_RETURN_IF_ERROR(iree_hal_semaphore_wait(
+            slice->retire_semaphore, slice->retire_value,
+            iree_infinite_timeout(),
+            iree_hal_streaming_context_wait_flags(context)));
+      }
+      iree_hal_semaphore_release(slice->retire_semaphore);
+      slice->retire_semaphore = NULL;
+      slice->retire_value = 0;
+    }
+    const iree_host_size_t slice_offset =
+        (iree_host_size_t)slice_index * slab->slice_stride;
+    memcpy(slab->ring_mapping.contents.data + slice_offset, slab->host_data,
+           slab->byte_length);
+    iree_hal_buffer_t* mapped_buffer =
+        slab->staging_buffer ? slab->staging_buffer : slab->ring_buffer;
+    if (!iree_all_bits_set(iree_hal_buffer_memory_type(mapped_buffer),
+                           IREE_HAL_MEMORY_TYPE_HOST_COHERENT)) {
+      IREE_RETURN_IF_ERROR(iree_hal_buffer_mapping_flush_range(
+          &slab->ring_mapping, slice_offset, slab->byte_length));
+    }
+    slab->current_slice = slice_index;
+    slab->next_slice = (slice_index + 1) % slab->ring_capacity;
+    if (slab->staging_buffer != NULL) {
+      *out_needs_staged_copy = true;
+    } else {
+      slab->dirty = false;
+    }
+  }
+  *out_slice_index = slab->current_slice;
+  *out_binding = (iree_hal_buffer_binding_t){
+      .buffer = slab->ring_buffer,
+      .offset = (iree_device_size_t)slab->current_slice * slab->slice_stride,
+      .length = slab->byte_length,
+  };
+  return iree_ok_status();
+}
+
 iree_status_t iree_hal_streaming_graph_exec_launch(
     iree_hal_streaming_graph_exec_t* exec, iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_graph_exec_launch_result_t* out_result) {
@@ -1056,6 +1182,24 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
   IREE_ASSERT_ARGUMENT(out_result);
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR;
+
+  if (IREE_UNLIKELY(iree_atomic_load(&exec->recording_dirty,
+                                     iree_memory_order_acquire) != 0)) {
+    iree_hal_streaming_graph_exec_edit_t edit = {0};
+    iree_slim_mutex_lock(&exec->edit_mutex);
+    iree_status_t rebuild_status = iree_ok_status();
+    if (!exec->is_destroyed &&
+        iree_atomic_load(&exec->recording_dirty, iree_memory_order_relaxed) !=
+            0) {
+      rebuild_status =
+          iree_hal_streaming_graph_exec_rebuild_locked(exec, &edit);
+    }
+    iree_hal_streaming_graph_exec_end_edit(exec, &edit);
+    if (!iree_status_is_ok(rebuild_status)) {
+      IREE_TRACE_ZONE_END(z0);
+      return rebuild_status;
+    }
+  }
 
   // Frontend policy externally serializes one logical stream. The executable
   // lock nests beneath it and owns replay generation/publication only.
@@ -1153,6 +1297,29 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
     return status;
   }
 
+  iree_hal_buffer_binding_t kernarg_binding = {0};
+  iree_hal_buffer_binding_table_t kernarg_binding_table =
+      iree_hal_buffer_binding_table_empty();
+  uint32_t published_kernarg_slice = UINT32_MAX;
+  bool kernarg_needs_staged_copy = false;
+  if (exec->recording.kernarg_slab.byte_length > 0) {
+    iree_status_t slab_status =
+        iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked(
+            &exec->recording.kernarg_slab, exec->context, &kernarg_binding,
+            &published_kernarg_slice, &kernarg_needs_staged_copy);
+    if (!iree_status_is_ok(slab_status)) {
+      iree_slim_mutex_unlock(&exec->launch_mutex);
+      iree_slim_mutex_unlock(&stream->mutex);
+      iree_hal_streaming_dropped_graph_list_deinitialize(&dropped_graphs);
+      IREE_TRACE_ZONE_END(z0);
+      return slab_status;
+    }
+    kernarg_binding_table = (iree_hal_buffer_binding_table_t){
+        .count = 1,
+        .bindings = &kernarg_binding,
+    };
+  }
+
   const bool isolated = requires_independent_queue &&
                         iree_hal_streaming_stream_try_isolate_locked(stream);
   hrx_stream_submission_t submission;
@@ -1197,8 +1364,69 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
           iree_hal_streaming_queue_lease_is_isolated(&stream->queue_lease),
       .dropped_graphs = &dropped_graphs,
   };
-  status = iree_hal_streaming_graph_exec_submit_blocks_locked(
-      exec, &launch, wait_semaphores, signal_semaphores);
+  iree_hal_semaphore_list_t block_wait_semaphores = wait_semaphores;
+  iree_hal_semaphore_t* copy_signal_semaphore = NULL;
+  uint64_t copy_signal_value = 0;
+  bool copy_submitted = false;
+  if (kernarg_needs_staged_copy) {
+    iree_hal_streaming_graph_kernarg_slab_t* slab =
+        &exec->recording.kernarg_slab;
+    copy_signal_semaphore = slab->copy_semaphore;
+    copy_signal_value = ++slab->copy_value;
+    const iree_hal_semaphore_list_t copy_signals = {
+        .count = 1,
+        .semaphores = &copy_signal_semaphore,
+        .payload_values = &copy_signal_value,
+    };
+    const iree_hal_transfer_region_t copy_region = {
+        .row_length = kernarg_binding.length,
+        .row_count = 1,
+        .slice_count = 1,
+    };
+    const iree_hal_transfer_operation_t copy_op = {
+        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
+        .copy =
+            {
+                .source_buffer = slab->staging_buffer,
+                .source_offset = kernarg_binding.offset,
+                .target_buffer = slab->ring_buffer,
+                .target_offset = kernarg_binding.offset,
+                .region = &copy_region,
+                .flags = IREE_HAL_COPY_FLAG_NONE,
+            },
+    };
+    static const iree_hal_barrier_t copy_release = {
+        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
+        .flags = IREE_HAL_BARRIER_FLAG_NONE,
+    };
+    static const iree_hal_barrier_list_t copy_after = {
+        .count = 1,
+        .values = &copy_release,
+    };
+    static const iree_hal_queue_barriers_t copy_barriers = {
+        .after = &copy_after,
+    };
+    status = iree_hal_queue_transfer(submission.queue, wait_semaphores,
+                                     copy_signals, 1, &copy_op, &copy_barriers);
+    if (iree_status_is_ok(status)) {
+      copy_submitted = true;
+      slab->dirty = false;
+      block_wait_semaphores = copy_signals;
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_streaming_graph_exec_submit_blocks_locked(
+        exec, &launch, block_wait_semaphores, signal_semaphores,
+        kernarg_binding_table);
+    if (!iree_status_is_ok(status) && copy_submitted) {
+      iree_status_t flush_status = iree_hal_queue_flush(submission.queue);
+      iree_status_t wait_status = iree_hal_semaphore_wait(
+          copy_signal_semaphore, copy_signal_value, iree_infinite_timeout(),
+          IREE_ASYNC_WAIT_FLAG_NONE);
+      status =
+          iree_status_join(status, iree_status_join(flush_status, wait_status));
+    }
+  }
 
   uint64_t accepted_value = 0;
   iree_hal_semaphore_t* previous_semaphore = NULL;
@@ -1209,6 +1437,16 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
     previous_semaphore = hrx_graph_launch_point_record(
         &exec->last_launch, submission.timeline, submission.signal_value,
         launch.requires_independent_queue);
+    if (published_kernarg_slice != UINT32_MAX) {
+      iree_hal_streaming_graph_kernarg_ring_slice_t* slice =
+          &exec->recording.kernarg_slab.slices[published_kernarg_slice];
+      if (slice->retire_semaphore != submission.timeline) {
+        iree_hal_semaphore_retain(submission.timeline);
+        iree_hal_semaphore_release(slice->retire_semaphore);
+        slice->retire_semaphore = submission.timeline;
+      }
+      slice->retire_value = submission.signal_value;
+    }
     if (iree_status_is_ok(status)) {
       *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;
     } else {
@@ -1292,6 +1530,225 @@ iree_status_t iree_hal_streaming_graph_exec_set_child_graph(
   return status;
 }
 
+// Walks visible nodes in lockstep across two topology-verified graphs to detect
+// kernel-argument-only updates. Returns true when every node is an eligible
+// kernel or empty node and sets |*out_patched| when the installed mutable
+// kernarg slab was updated in place without cloning or rebuilding the graph.
+static bool iree_hal_streaming_graph_exec_try_patch_update_locked(
+    iree_hal_streaming_graph_exec_t* exec,
+    const iree_hal_streaming_graph_t* new_graph, bool* out_patched) {
+  *out_patched = false;
+  const iree_hal_streaming_graph_t* old_graph = exec->graph;
+  if (old_graph->copy_helper_count != 0 || new_graph->copy_helper_count != 0 ||
+      old_graph->has_graph_memory_nodes || new_graph->has_graph_memory_nodes ||
+      old_graph->user_object_refs != NULL ||
+      new_graph->user_object_refs != NULL || old_graph->node_count == 0 ||
+      old_graph->node_count != new_graph->node_count) {
+    return false;
+  }
+
+  // First pass: verify every node pair is compatible for in-place constant
+  // patching before mutating either exec->graph or the kernarg slab.
+  const iree_hal_streaming_node_block_t* old_block = old_graph->node_blocks;
+  const iree_hal_streaming_node_block_t* new_block = new_graph->node_blocks;
+  iree_host_size_t old_pos = 0;
+  iree_host_size_t new_pos = 0;
+  bool has_kernel_node = false;
+  bool any_constants_changed = false;
+  bool can_patch_installed_slab =
+      iree_atomic_load(&exec->recording_dirty, iree_memory_order_relaxed) ==
+          0 &&
+      exec->recording.kernarg_slab.byte_length > 0;
+  const iree_hal_streaming_graph_kernarg_slab_t* slab =
+      &exec->recording.kernarg_slab;
+
+  while (old_block && new_block) {
+    while (old_block && old_pos == old_block->count) {
+      old_block = old_block->next;
+      old_pos = 0;
+    }
+    while (new_block && new_pos == new_block->count) {
+      new_block = new_block->next;
+      new_pos = 0;
+    }
+    if (!old_block || !new_block) {
+      break;
+    }
+    const iree_hal_streaming_graph_node_t* old_node =
+        old_block->nodes[old_pos++];
+    const iree_hal_streaming_graph_node_t* new_node =
+        new_block->nodes[new_pos++];
+    if (old_node->type != new_node->type) {
+      return false;
+    }
+    if (old_node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EMPTY) {
+      continue;
+    }
+    if (old_node->type != IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL) {
+      return false;
+    }
+    has_kernel_node = true;
+    const iree_hal_streaming_graph_kernel_node_attrs_t* old_attrs =
+        iree_hal_streaming_graph_node_kernel(old_node);
+    const iree_hal_streaming_graph_kernel_node_attrs_t* new_attrs =
+        iree_hal_streaming_graph_node_kernel(new_node);
+    const hrx_command_dispatch_t* old_dispatch = &old_attrs->command.dispatch;
+    const hrx_command_dispatch_t* new_dispatch = &new_attrs->command.dispatch;
+    if (old_attrs->cooperative || new_attrs->cooperative ||
+        old_attrs->module != new_attrs->module ||
+        old_attrs->hip_function != new_attrs->hip_function ||
+        old_attrs->hip_argument_size != new_attrs->hip_argument_size ||
+        old_attrs->priority != new_attrs->priority ||
+        old_attrs->access_policy_window_base_ptr !=
+            new_attrs->access_policy_window_base_ptr ||
+        old_attrs->access_policy_window_num_bytes !=
+            new_attrs->access_policy_window_num_bytes ||
+        old_attrs->access_policy_window_hit_ratio !=
+            new_attrs->access_policy_window_hit_ratio ||
+        old_attrs->access_policy_window_hit_property !=
+            new_attrs->access_policy_window_hit_property ||
+        old_attrs->access_policy_window_miss_property !=
+            new_attrs->access_policy_window_miss_property ||
+        old_dispatch->executable != new_dispatch->executable ||
+        old_dispatch->export_ordinal != new_dispatch->export_ordinal ||
+        old_dispatch->flags != new_dispatch->flags ||
+        old_dispatch->bindings.count != 0 ||
+        new_dispatch->bindings.count != 0 ||
+        !iree_any_bit_set(old_dispatch->flags,
+                          IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS) ||
+        new_dispatch->constants.data_length !=
+            old_dispatch->constants.data_length) {
+      return false;
+    }
+    const iree_hal_dispatch_config_t old_config =
+        hrx_command_dispatch_config(old_dispatch);
+    const iree_hal_dispatch_config_t new_config =
+        hrx_command_dispatch_config(new_dispatch);
+    if (memcmp(&old_config, &new_config, sizeof(old_config)) != 0) {
+      return false;
+    }
+    if (old_dispatch->constants.data_length !=
+            new_dispatch->constants.data_length ||
+        (old_dispatch->constants.data_length > 0 &&
+         memcmp(old_dispatch->constants.data, new_dispatch->constants.data,
+                old_dispatch->constants.data_length) != 0)) {
+      any_constants_changed = true;
+    }
+    const bool disabled =
+        (old_node->flags & IREE_HAL_STREAMING_GRAPH_NODE_FLAG_DISABLED) != 0 ||
+        (exec->node_disabled_states &&
+         old_node->node_index < exec->node_disabled_state_count &&
+         exec->node_disabled_states[old_node->node_index] != 0);
+    if (can_patch_installed_slab && !disabled &&
+        (old_node->node_index >= slab->slot_count ||
+         slab->slots[old_node->node_index].byte_length == 0)) {
+      can_patch_installed_slab = false;
+    }
+  }
+  if (!has_kernel_node) {
+    return false;
+  }
+  if (!any_constants_changed) {
+    // Identical kernel arguments: preserve the existing immutable zero-fixup
+    // constants recording without rebuilding or switching to indirect kernargs,
+    // unless the executable is already in a terminal error state.
+    iree_slim_mutex_lock(&exec->launch_mutex);
+    const bool terminal = !iree_status_is_ok(exec->terminal_status);
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    if (terminal) {
+      return false;
+    }
+    *out_patched = true;
+    return true;
+  }
+  if (!can_patch_installed_slab) {
+    // Signal to the caller that enabling mutable kernargs on this rebuild will
+    // let subsequent kernel-argument-only updates patch in place.
+    return true;
+  }
+
+  // Second pass: update changed kernel argument bytes in exec->graph and the
+  // installed mutable kernarg slab under launch_mutex.
+  iree_slim_mutex_lock(&exec->launch_mutex);
+  if (!iree_status_is_ok(exec->terminal_status)) {
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    return false;
+  }
+  iree_hal_streaming_graph_kernarg_slab_t* mutable_slab =
+      &exec->recording.kernarg_slab;
+  old_block = old_graph->node_blocks;
+  new_block = new_graph->node_blocks;
+  old_pos = 0;
+  new_pos = 0;
+  bool any_failed = false;
+  while (old_block && new_block && !any_failed) {
+    while (old_block && old_pos == old_block->count) {
+      old_block = old_block->next;
+      old_pos = 0;
+    }
+    while (new_block && new_pos == new_block->count) {
+      new_block = new_block->next;
+      new_pos = 0;
+    }
+    if (!old_block || !new_block) {
+      break;
+    }
+    iree_hal_streaming_graph_node_t* old_node = old_block->nodes[old_pos++];
+    const iree_hal_streaming_graph_node_t* new_node =
+        new_block->nodes[new_pos++];
+    if (old_node->type != IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL) {
+      continue;
+    }
+    iree_hal_streaming_graph_kernel_node_attrs_t* old_attrs =
+        iree_hal_streaming_graph_node_kernel(old_node);
+    const iree_hal_streaming_graph_kernel_node_attrs_t* new_attrs =
+        iree_hal_streaming_graph_node_kernel(new_node);
+    const iree_const_byte_span_t old_constants =
+        old_attrs->command.dispatch.constants;
+    const iree_const_byte_span_t new_constants =
+        new_attrs->command.dispatch.constants;
+    if (old_constants.data_length == new_constants.data_length &&
+        (old_constants.data_length == 0 ||
+         memcmp(old_constants.data, new_constants.data,
+                old_constants.data_length) == 0)) {
+      continue;
+    }
+    if (new_constants.data_length > 0) {
+      memcpy((void*)old_constants.data, new_constants.data,
+             new_constants.data_length);
+    }
+    old_attrs->command.dispatch.constants = iree_make_const_byte_span(
+        old_constants.data, new_constants.data_length);
+
+    const bool disabled =
+        (old_node->flags & IREE_HAL_STREAMING_GRAPH_NODE_FLAG_DISABLED) != 0 ||
+        (exec->node_disabled_states &&
+         old_node->node_index < exec->node_disabled_state_count &&
+         exec->node_disabled_states[old_node->node_index] != 0);
+    if (!disabled) {
+      const hrx_graph_kernarg_slot_t slot =
+          mutable_slab->slots[old_node->node_index];
+      const hrx_command_dispatch_t* dispatch = &old_attrs->command.dispatch;
+      iree_status_t pack_status = iree_hal_executable_pack_indirect_arguments(
+          dispatch->executable->hal_executable,
+          iree_hal_executable_function_from_index(dispatch->export_ordinal),
+          hrx_command_dispatch_config(dispatch), dispatch->constants,
+          dispatch->flags,
+          iree_make_byte_span(mutable_slab->host_data + slot.offset,
+                              slot.byte_length));
+      if (iree_status_is_ok(pack_status)) {
+        mutable_slab->dirty = true;
+      } else {
+        iree_status_ignore(pack_status);
+        any_failed = true;
+      }
+    }
+  }
+  iree_slim_mutex_unlock(&exec->launch_mutex);
+  *out_patched = !any_failed;
+  return true;
+}
+
 iree_status_t iree_hal_streaming_graph_exec_update(
     iree_hal_streaming_graph_exec_t* exec, iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_node_t** out_error_node,
@@ -1325,6 +1782,21 @@ iree_status_t iree_hal_streaming_graph_exec_update(
     iree_arena_deinitialize(&scratch);
     IREE_TRACE_ZONE_END(z0);
     return status;
+  }
+
+  bool patched_in_place = false;
+  const bool kernel_constants_only =
+      iree_hal_streaming_graph_exec_try_patch_update_locked(exec, graph,
+                                                            &patched_in_place);
+  if (patched_in_place) {
+    iree_slim_mutex_unlock(&exec->edit_mutex);
+    iree_arena_deinitialize(&scratch);
+    *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_SUCCESS;
+    IREE_TRACE_ZONE_END(z0);
+    return iree_ok_status();
+  }
+  if (kernel_constants_only) {
+    exec->use_mutable_kernargs = true;
   }
 
   *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_ERROR;
