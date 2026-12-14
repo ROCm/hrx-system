@@ -152,6 +152,11 @@ static inline double loom_predicate_f64_value(int64_t payload) {
   return value;
 }
 
+// Unsigned ordering compares fixed-width bit patterns of equal width.
+static inline bool loom_predicate_kind_is_unsigned_ordering(uint8_t kind) {
+  return kind >= LOOM_PREDICATE_ULT && kind <= LOOM_PREDICATE_UGE;
+}
+
 // Exchanges the operands of a verified eq/ne/lt/le/gt/ge relation.
 static inline loom_predicate_kind_t loom_predicate_swap_relation(
     loom_predicate_kind_t kind) {

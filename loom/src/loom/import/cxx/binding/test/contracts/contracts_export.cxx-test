@@ -70,11 +70,11 @@ void scoped_bounds(bool first, bool second, unsigned coordinate, unsigned* outpu
 void scoped_bounds(bool first, bool second, unsigned coordinate, unsigned* output) {
   auto output_view = loom::buffer::view<16>(output, {}, loom::encoding::layout::dense<1>());
   if (first) {
-    loom::assume(coordinate <= 15u);
+    loom::assume(loom::predicate::range(coordinate, 0u, 15u));
     loom::view::store(1u, output_view, loom::index::cast(static_cast<int>(coordinate)));
   }
   if (second) {
-    loom::assume(coordinate <= 15u);
+    loom::assume(loom::predicate::range(coordinate, 0u, 15u));
     loom::view::store(2u, output_view, loom::index::cast(static_cast<int>(coordinate)));
   }
 }

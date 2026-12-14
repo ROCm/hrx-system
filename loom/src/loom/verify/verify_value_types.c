@@ -774,14 +774,8 @@ typedef enum loom_verify_predicate_value_policy_e {
 
 static bool loom_verify_predicate_requires_matching_types(
     uint8_t predicate_kind, loom_type_t first_type, loom_type_t next_type) {
-  switch ((loom_predicate_kind_t)predicate_kind) {
-    case LOOM_PREDICATE_ULT:
-    case LOOM_PREDICATE_ULE:
-    case LOOM_PREDICATE_UGT:
-    case LOOM_PREDICATE_UGE:
-      return true;
-    default:
-      break;
+  if (loom_predicate_kind_is_unsigned_ordering(predicate_kind)) {
+    return true;
   }
   return (loom_type_is_scalar(first_type) &&
           loom_scalar_type_is_float(loom_type_element_type(first_type))) ||

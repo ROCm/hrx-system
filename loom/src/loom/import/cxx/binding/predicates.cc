@@ -805,6 +805,34 @@ void check_config_argument_type(cxx::TranslationUnit& unit,
                                "declared source type");
 }
 
+// A named predicate retains the operands before C++ arithmetic conversions.
+bool compatible_helper_types(cxx::TranslationUnit& unit,
+                             loom_predicate_kind_t kind,
+                             const cxx::Type* subject, const cxx::Type* other) {
+  const auto traits = unit.typeTraits();
+  subject = traits.remove_cv(subject);
+  other = traits.remove_cv(other);
+  if (traits.is_same(subject, other)) {
+    return true;
+  }
+  if (!traits.is_integral(subject) || !traits.is_integral(other)) {
+    return false;
+  }
+
+  // Mathematical integer relations can cross widths. Unsigned ordering
+  // interprets the operands' bits at one common Loom width (bool is i1).
+  if (!loom_predicate_kind_is_unsigned_ordering(kind)) {
+    return true;
+  }
+  if (subject->kind() == cxx::TypeKind::kBool ||
+      other->kind() == cxx::TypeKind::kBool) {
+    return false;
+  }
+  const auto lhs = traits.integral_representation(subject);
+  const auto rhs = traits.integral_representation(other);
+  return lhs && rhs && lhs->bits == rhs->bits;
+}
+
 void append_helper_predicate(cxx::TranslationUnit& unit,
                              Diagnostics& diagnostics,
                              cxx::CallExpressionAST* call,
@@ -852,12 +880,11 @@ void append_helper_predicate(cxx::TranslationUnit& unit,
                                      carrier_type, expression_policy);
     if (auto* value = std::get_if<PredicateValue>(&operand)) {
       if (argument_index > 0 &&
-          !unit.typeTraits().is_same(
-              unit.typeTraits().remove_cv(value->source->type),
-              unit.typeTraits().remove_cv(carrier_type))) {
+          !compatible_helper_types(unit, kind, carrier_type,
+                                   value->source->type)) {
         diagnostics.reject(
             unit, value->source,
-            "retained predicate values must use the first operand's type");
+            "retained predicate values have incompatible scalar domains");
       }
       if (!predicate_accepts_source_type(unit, kind, value->source->type)) {
         diagnostics.reject(unit, value->source,
@@ -1043,7 +1070,7 @@ bool predicate_accepts_source_type(cxx::TranslationUnit& unit,
       return traits.is_floating_point(type);
     default: {
       if (is_address) {
-        return true;
+        return !loom_predicate_kind_is_unsigned_ordering(kind);
       }
       auto representation = traits.integral_representation(type);
       return representation && representation->bits > 0 &&

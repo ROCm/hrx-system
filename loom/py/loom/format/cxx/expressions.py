@@ -31,7 +31,6 @@ from loom.ir import (
     ScalarType,
     ShapedType,
 )
-from loom.scalar_type import ScalarTypeKind
 
 _ENCODING_SCHEMA_FIELDS = {
     "encoding.f4e2m1": (
@@ -724,61 +723,16 @@ class CxxExpressionRenderer(CxxRenderContext):
             arguments.append((argument.tag, value))
         return (predicate.kind, *arguments)
 
-    def _predicate(self, predicate: Predicate) -> str | None:
-        reference_id = next(
-            (argument.value for argument in predicate.args if argument.tag == "value"),
-            None,
-        )
-        arguments = [
-            self._predicate_arg(argument, reference_id=reference_id)
+    def _predicate(self, predicate: Predicate) -> str:
+        # Named predicates retain the IR relation even when C++ would promote
+        # narrow operands or infer a different ordering from their storage type.
+        subject = predicate.args[0].value
+        arguments = ", ".join(
+            self._predicate_arg(argument, reference_id=subject)
             for argument in predicate.args
-        ]
-        if reference_id is not None:
-            reference_type = self.module.values[reference_id].type
-            if isinstance(reference_type, ScalarType) and not (
-                ScalarTypeKind.I1 <= reference_type.kind <= ScalarTypeKind.I64
-            ):
-                # Floating and address helpers preserve the operand domains.
-                self.uses_predicate_functions = True
-                joined = ", ".join(arguments)
-                return f"loom::predicate::{predicate.kind}({joined})"
-        binary = {
-            "eq": "==",
-            "ne": "!=",
-            "lt": "<",
-            "le": "<=",
-            "gt": ">",
-            "ge": ">=",
-            "ult": "<",
-            "ule": "<=",
-            "ugt": ">",
-            "uge": ">=",
-        }
-        if predicate.kind in binary:
-            return f"({arguments[0]} {binary[predicate.kind]} {arguments[1]})"
-        if predicate.kind == "range":
-            subject = predicate.args[0]
-            lower = predicate.args[1]
-            if (
-                subject.tag == "value"
-                and lower.tag == "const"
-                and lower.value == 0
-                and self._is_unsigned_scalar(subject.value)
-            ):
-                if self._predicate_is_tautological(predicate):
-                    return None
-                return f"({arguments[0]} <= {arguments[2]})"
-            return (
-                f"({arguments[0]} >= {arguments[1]} && "
-                f"{arguments[0]} <= {arguments[2]})"
-            )
-        if predicate.kind == "multiple_of":
-            return f"({arguments[0]} % {arguments[1]} == 0)"
-        if predicate.kind == "power_of_two":
-            return (
-                f"({arguments[0]} > 0 && ({arguments[0]} & ({arguments[0]} - 1)) == 0)"
-            )
-        raise CxxRenderError(None, f"predicate {predicate.kind} has no C++ projection")
+        )
+        self.uses_predicate_functions = True
+        return f"loom::predicate::{predicate.kind}({arguments})"
 
     def _render_assume(self, operation: Operation) -> None:
         resolved = self._resolved(operation)
@@ -795,16 +749,15 @@ class CxxExpressionRenderer(CxxRenderContext):
         conditions: list[str] = []
         for predicate in predicates:
             key = self._predicate_key(predicate)
-            if key in rendered_assumptions:
+            if key in rendered_assumptions or self._predicate_is_tautological(
+                predicate
+            ):
                 continue
-            condition = self._predicate(predicate)
+            conditions.append(self._predicate(predicate))
             rendered_assumptions.add(key)
-            if condition is not None:
-                conditions.append(condition)
         if conditions:
             condition = " && ".join(conditions)
-            self.uses_predicate_functions = True
-            self.writer.line(f"loom::assume({_strip_outer_parentheses(condition)});")
+            self.writer.line(f"loom::assume({condition});")
         for source, result in zip(resolved.value_ids("values"), results, strict=True):
             self.expressions[result] = self.expression(source)
             self.expression_types[result] = self.expression_type(source)

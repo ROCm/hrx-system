@@ -283,11 +283,7 @@ class CxxCommandRenderer(CxxExpressionRenderer):
                 raise CxxRenderError(
                     operation, "command predicates are not predicate-list metadata"
                 )
-            conditions = [
-                condition
-                for predicate in predicates
-                if (condition := self._predicate(predicate)) is not None
-            ]
+            conditions = [self._predicate(predicate) for predicate in predicates]
             if conditions:
                 signature += " [[loom::where(" + " && ".join(conditions) + ")]]"
         return signature
@@ -354,11 +350,7 @@ class CxxCommandRenderer(CxxExpressionRenderer):
                 raise CxxRenderError(
                     operation, "pipeline predicates are not predicate-list metadata"
                 )
-            conditions = [
-                condition
-                for predicate in predicates
-                if (condition := self._predicate(predicate)) is not None
-            ]
+            conditions = [self._predicate(predicate) for predicate in predicates]
             if conditions:
                 signature += " [[loom::where(" + " && ".join(conditions) + ")]]"
         return signature

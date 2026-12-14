@@ -38,9 +38,10 @@ void decode_root(unsigned tokens, loomt::index layer, loomt::index rows, [[loom:
 // ----
 #include <loomcxx/command.h>
 #include <loomcxx/kernel.h>
+#include <loomcxx/predicate.h>
 
 [[loom::command_program, loom::symbol("decode.root")]]
-void decode_root(unsigned tokens, loom::type::index layer, loom::type::index rows, [[loom::launch]] loom::type::buffer<unsigned char> parameters, loom::type::buffer<unsigned char> output, loom::type::view<loom::type::shape<loom::type::dynamic, 4>, float, loom::type::encoding<loom::encoding::role::layout, 2>> tile) [[loom::where((tokens != 0u))]];
+void decode_root(unsigned tokens, loom::type::index layer, loom::type::index rows, [[loom::launch]] loom::type::buffer<unsigned char> parameters, loom::type::buffer<unsigned char> output, loom::type::view<loom::type::shape<loom::type::dynamic, 4>, float, loom::type::encoding<loom::encoding::role::layout, 2>> tile) [[loom::where(loom::predicate::ne(tokens, 0u))]];
 
 [[loom::command_program, loom::symbol("decode.leaf")]]
 void decode_leaf(unsigned v43, loom::type::index v44, [[loom::launch]] loom::type::buffer<unsigned char> v47, loom::type::buffer<unsigned char> v48, loom::type::view<loom::type::shape<loom::type::dynamic, 4>, float, loom::type::encoding<loom::encoding::role::layout, 2>> v49);
@@ -58,7 +59,7 @@ void copy(const float* input, float* output) {
 }
 
 [[loom::command_program, loom::symbol("decode.root")]]
-void decode_root(unsigned tokens, loom::type::index layer, loom::type::index rows, [[loom::launch]] loom::type::buffer<unsigned char> parameters, loom::type::buffer<unsigned char> output, loom::type::view<loom::type::shape<loom::type::dynamic, 4>, float, loom::type::encoding<loom::encoding::role::layout, 2>> tile) [[loom::where((tokens != 0u))]] {
+void decode_root(unsigned tokens, loom::type::index layer, loom::type::index rows, [[loom::launch]] loom::type::buffer<unsigned char> parameters, loom::type::buffer<unsigned char> output, loom::type::view<loom::type::shape<loom::type::dynamic, 4>, float, loom::type::encoding<loom::encoding::role::layout, 2>> tile) [[loom::where(loom::predicate::ne(tokens, 0u))]] {
   auto weight = loom::command::parameter<loom::type::shape<loom::type::dynamic, 4>, const float, loom::type::encoding<loom::encoding::role::layout, 2>>(parameters, rows, loom::encoding::layout::dense<2>(), "blk.{}.weight", layer);
   auto base = loom::command::base(weight);
   [[loom::serial]] {
@@ -93,9 +94,10 @@ void run(unsigned factor, float scale, [[loom::launch]] Tile tile, Output output
 #include <loomcxx/command.h>
 #include <loomcxx/kernel.h>
 #include <loomcxx/pipeline.h>
+#include <loomcxx/predicate.h>
 
 [[loom::pipeline("kernel"), loom::symbol("resident.tile")]]
-void resident_tile(unsigned v6, [[loom::launch]] loom::type::view<loom::type::shape<loom::type::dynamic, 4>, float, loom::type::encoding<loom::encoding::role::layout, 2>> v9, float v10, loom::type::buffer<unsigned char> v11) [[loom::where((v6 != 0u))]];
+void resident_tile(unsigned v6, [[loom::launch]] loom::type::view<loom::type::shape<loom::type::dynamic, 4>, float, loom::type::encoding<loom::encoding::role::layout, 2>> v9, float v10, loom::type::buffer<unsigned char> v11) [[loom::where(loom::predicate::ne(v6, 0u))]];
 
 [[loom::command_program, loom::symbol("run.tile")]]
 void run_tile(unsigned factor, float scale, [[loom::launch]] loom::type::view<loom::type::shape<loom::type::dynamic, 4>, float, loom::type::encoding<loom::encoding::role::layout, 2>> tile, loom::type::buffer<unsigned char> output);

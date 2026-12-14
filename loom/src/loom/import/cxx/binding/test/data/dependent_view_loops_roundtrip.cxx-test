@@ -38,9 +38,9 @@ void crop_while(const unsigned* input, unsigned* output, unsigned rows, unsigned
 
 [[loom::kernel, loom::workgroup_count(1, 1, 1), loom::workgroup_size(1, 1, 1)]]
 void crop_for(const unsigned* input, unsigned* output, unsigned rows, unsigned stride, unsigned iterations) {
-  loom::assume(rows >= 3u);
-  loom::assume(rows <= 8u);
-  loom::assume(iterations <= 2u);
+  loom::assume(loom::predicate::uge(rows, 3u));
+  loom::assume(loom::predicate::range(rows, 0u, 8u));
+  loom::assume(loom::predicate::range(iterations, 0u, 2u));
   auto selected_layout = loom::encoding::layout::strided(loom::index::cast(stride), loom::type::index{1});
   loom::type::index selected_dim0 = loom::index::cast(rows);
   auto selected = loom::buffer::view<loom::type::dynamic, 7>(input, loom::type::indices{selected_dim0}, selected_layout);
@@ -49,8 +49,8 @@ void crop_for(const unsigned* input, unsigned* output, unsigned rows, unsigned s
   for (unsigned i = 0u; i < iterations; ++i) {
     unsigned v40 = i;
     unsigned rows_3 = rows_1 - 1u;
-    loom::assume(rows_3 != 0u);
-    loom::assume(rows_3 <= 8u);
+    loom::assume(loom::predicate::ne(rows_3, 0u));
+    loom::assume(loom::predicate::range(rows_3, 0u, 8u));
     loom::type::index selected_dim0_3 = loom::index::cast(rows_3);
     selected = loom::view::subview<loom::type::dynamic, 7>(selected, loom::type::indices{loom::type::index{1}, loom::type::index{0}}, loom::type::indices{selected_dim0_3});
     rows_1 = rows_3;
@@ -61,11 +61,11 @@ void crop_for(const unsigned* input, unsigned* output, unsigned rows, unsigned s
 
 [[loom::kernel, loom::workgroup_count(1, 1, 1), loom::workgroup_size(1, 1, 1)]]
 void crop_while(const unsigned* input, unsigned* output, unsigned rows, unsigned columns, unsigned iterations) {
-  loom::assume(rows >= 3u);
-  loom::assume(rows <= 8u);
-  loom::assume(columns >= 3u);
-  loom::assume(columns <= 8u);
-  loom::assume(iterations <= 2u);
+  loom::assume(loom::predicate::uge(rows, 3u));
+  loom::assume(loom::predicate::range(rows, 0u, 8u));
+  loom::assume(loom::predicate::uge(columns, 3u));
+  loom::assume(loom::predicate::range(columns, 0u, 8u));
+  loom::assume(loom::predicate::range(iterations, 0u, 2u));
   loom::type::index selected_dim0 = loom::index::cast(rows);
   loom::type::index selected_dim1 = loom::index::cast(columns);
   auto selected = loom::buffer::view<loom::type::dynamic, loom::type::dynamic>(input, loom::type::indices{selected_dim0, selected_dim1}, loom::encoding::layout::dense<2>());
@@ -80,8 +80,8 @@ void crop_while(const unsigned* input, unsigned* output, unsigned rows, unsigned
     i_1 = i_3;
     if (loop_continues) {
       unsigned rows_4 = rows_1 - 1u;
-      loom::assume(rows_4 != 0u);
-      loom::assume(rows_4 <= 8u);
+      loom::assume(loom::predicate::ne(rows_4, 0u));
+      loom::assume(loom::predicate::range(rows_4, 0u, 8u));
       loom::type::index selected_dim0_4 = loom::index::cast(rows_4);
       loom::type::index selected_dim1_4 = loom::index::cast(columns);
       selected_1 = loom::view::subview<loom::type::dynamic, loom::type::dynamic>(selected_1, loom::type::indices{loom::type::index{1}, loom::type::index{0}}, loom::type::indices{selected_dim0_4, selected_dim1_4});
@@ -135,11 +135,11 @@ void crop_while_exported(const unsigned* input, unsigned* output, unsigned rows,
 
 [[loom::kernel, loom::workgroup_count(1, 1, 1), loom::workgroup_size(1, 1, 1)]]
 void crop_while_exported(const unsigned* input, unsigned* output, unsigned rows, unsigned columns, unsigned iterations) {
-  loom::assume(rows >= 3u);
-  loom::assume(rows <= 8u);
-  loom::assume(columns >= 3u);
-  loom::assume(columns <= 8u);
-  loom::assume(iterations <= 2u);
+  loom::assume(loom::predicate::uge(rows, 3u));
+  loom::assume(loom::predicate::range(rows, 0u, 8u));
+  loom::assume(loom::predicate::uge(columns, 3u));
+  loom::assume(loom::predicate::range(columns, 0u, 8u));
+  loom::assume(loom::predicate::range(iterations, 0u, 2u));
   loom::type::index selected_dim0 = loom::index::cast(rows);
   loom::type::index selected_dim1 = loom::index::cast(columns);
   auto selected = loom::buffer::view<loom::type::dynamic, loom::type::dynamic>(input, loom::type::indices{selected_dim0, selected_dim1}, loom::encoding::layout::dense<2>());
@@ -155,8 +155,8 @@ void crop_while_exported(const unsigned* input, unsigned* output, unsigned rows,
     unsigned selected_rows_2{};
     if (loop_continues_3) {
       unsigned next_rows = selected_rows - 1u;
-      loom::assume(next_rows != 0u);
-      loom::assume(next_rows <= 8u);
+      loom::assume(loom::predicate::ne(next_rows, 0u));
+      loom::assume(loom::predicate::range(next_rows, 0u, 8u));
       loom::type::index next_dim0 = loom::index::cast(next_rows);
       loom::type::index next_dim1 = loom::index::cast(columns);
       selected_view_2 = loom::view::subview<loom::type::dynamic, loom::type::dynamic>(selected_view, loom::type::indices{loom::type::index{1}, loom::type::index{0}}, loom::type::indices{next_dim0, next_dim1});

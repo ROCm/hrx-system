@@ -1263,7 +1263,10 @@ func.def public @bounded(%value: i64) -> (%result: i64) {
     result = render_module(load_module(source.encode()))
 
     assert "#include <loomcxx/predicate.h>" in result
-    assert "loom::assume(value <= 9223372036854775807ull);" in result
+    assert (
+        "loom::assume(loom::predicate::range(value, 0ull, 9223372036854775807ull));"
+        in result
+    )
 
 
 def test_projects_topology_coordinates_without_losing_index_identity() -> None:
