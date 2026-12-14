@@ -452,7 +452,8 @@ TEST_F(ResourcesTest, TrimReportsSelectedResourceWithoutModelOwnership) {
   EXPECT_EQ(target, UINT64_MAX);
   loom_output_stream_t stream;
   loom_output_stream_for_builder(&output_, &stream);
-  IREE_ASSERT_OK(loom_serve_resources_trim(&resources, index, target, &stream));
+  IREE_ASSERT_OK(
+      loom_serve_resources_write_pool_trim(&resources, index, target, &stream));
   auto value = iree_string_builder_view(&output_);
   EXPECT_EQ(
       std::string(value.data, value.size),
@@ -495,7 +496,7 @@ TEST_F(ResourcesTest, ProgramTrimRequiresOnlyAnExplicitDevice) {
   loom_output_stream_t stream;
   loom_output_stream_for_builder(&output_, &stream);
   IREE_ASSERT_OK(
-      loom_serve_resources_trim_programs(&resources, index, &stream));
+      loom_serve_resources_write_program_trim(&resources, index, &stream));
   const auto value = iree_string_builder_view(&output_);
   EXPECT_EQ(
       std::string(value.data, value.size),

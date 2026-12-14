@@ -162,8 +162,7 @@ static iree_status_t loom_serve_router_reply_json(
 }
 
 // Diagnoses and consumes a request-local failure without changing shared
-// service state. The claim or session owner has already retired its transport
-// ownership before returning a failure here.
+// service state. The caller remains responsible for any claim it owns.
 static void loom_serve_router_consume_request_status(
     loom_serve_router_t* router, iree_status_t status) {
   if (!iree_status_is_ok(status)) {
@@ -419,10 +418,6 @@ static iree_status_t loom_serve_router_read_model(
     iree_string_builder_t* scratch, iree_string_view_t* out_model) {
   *out_model = iree_string_view_empty();
   if (request->multipart) {
-    if (control) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "model control requires a JSON body");
-    }
     const loom_serve_http_part_list_t parts =
         loom_serve_http_multipart_parts(request->multipart);
     const loom_serve_http_part_t* model_part = NULL;
@@ -927,14 +922,20 @@ static iree_status_t loom_serve_router_register(
                                       /*include_status=*/true);
 }
 
+typedef enum loom_serve_router_trim_kind_e {
+  LOOM_SERVE_ROUTER_TRIM_POOL,
+  LOOM_SERVE_ROUTER_TRIM_PROGRAMS,
+} loom_serve_router_trim_kind_t;
+
 static iree_status_t loom_serve_router_trim(
     loom_serve_router_t* router, loom_serve_http_claim_t* claim,
-    const loom_serve_http_request_t* request, bool programs) {
+    const loom_serve_http_request_t* request,
+    loom_serve_router_trim_kind_t kind) {
   iree_host_size_t resource_index = 0;
   uint64_t target_bytes = 0;
   const iree_string_view_t body = loom_serve_http_request_body_text(request);
   iree_status_t status =
-      programs
+      kind == LOOM_SERVE_ROUTER_TRIM_PROGRAMS
           ? loom_serve_resources_parse_trim_programs(&router->resources, body,
                                                      router->host_allocator,
                                                      &resource_index)
@@ -942,31 +943,41 @@ static iree_status_t loom_serve_router_trim(
                                             router->host_allocator,
                                             &resource_index, &target_bytes);
   if (!iree_status_is_ok(status)) {
-    loom_serve_router_consume_request_status(
-        router, loom_serve_http_response_error(router->server, claim, status,
-                                               &router->output));
-    return iree_ok_status();
+    return loom_serve_http_response_error(router->server, claim, status,
+                                          &router->output);
   }
   iree_string_builder_reset(&router->output);
   loom_output_stream_t output;
   loom_output_stream_for_builder(&router->output, &output);
-  status = programs
-               ? loom_serve_resources_trim_programs(&router->resources,
-                                                    resource_index, &output)
-               : loom_serve_resources_trim(&router->resources, resource_index,
-                                           target_bytes, &output);
-  if (iree_status_is_ok(status)) {
-    iree_status_free(status);
-    loom_serve_router_consume_request_status(
-        router, loom_serve_router_reply_json(
-                    claim, LOOM_SERVE_HTTP_STATUS_OK, true,
-                    iree_string_builder_view(&router->output)));
-    return iree_ok_status();
+  loom_runtime_device_group_t* group = router->resources.device_group;
+  if (kind == LOOM_SERVE_ROUTER_TRIM_PROGRAMS) {
+    loom_runtime_device_trim_programs(
+        loom_runtime_device_group_at(group, resource_index));
+    status = loom_serve_resources_write_program_trim(&router->resources,
+                                                     resource_index, &output);
+  } else {
+    status = loom_runtime_pool_trim(
+        loom_runtime_device_group_pool_at(group, resource_index), target_bytes);
+    if (!iree_status_is_ok(status)) {
+      // A partial physical release can invalidate shared backing. Latch the
+      // failure at the operation so admission stops before the next claim.
+      router->driver.runtime.status = status;
+      loom_serve_http_claim_abort(claim);
+      return iree_ok_status();
+    }
+    status = loom_serve_resources_write_pool_trim(
+        &router->resources, resource_index, target_bytes, &output);
   }
-  // A partial physical release is terminal for shared backing, not just this
-  // request. Propagate to ordinary owner draining before admitting more work.
-  loom_serve_http_claim_abort(claim);
-  return status;
+  if (!iree_status_is_ok(status)) {
+    loom_serve_router_consume_request_status(router, status);
+    return loom_serve_http_response_reject(
+        claim, LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+        IREE_SV("trim accepted but resource accounting could not be reported"),
+        &router->output);
+  }
+  return loom_serve_router_reply_json(
+      claim, LOOM_SERVE_HTTP_STATUS_OK, true,
+      iree_string_builder_view(&router->output));
 }
 
 static iree_status_t loom_serve_router_inspect(
@@ -1190,6 +1201,8 @@ static iree_status_t loom_serve_router_forbidden(
       IREE_SV("operation is disabled on this listener"), &router->output);
 }
 
+// Consumes or transfers the claim. Returned failures belong to this request.
+// Operations on shared backing latch terminal failures in the driver.
 static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                              loom_serve_http_claim_t* claim) {
   iree_string_builder_t* output = &router->output;
@@ -1415,12 +1428,13 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
         IREE_SV("unknown service endpoint"), output);
   }
+  const bool remove_voice =
+      iree_string_view_equal(path, IREE_SV("/v1/audio/voices/remove"));
   const bool control =
       iree_string_view_starts_with(path, IREE_SV("/v1/models/")) ||
       iree_string_view_starts_with(path, IREE_SV("/v1/pools/")) ||
       iree_string_view_starts_with(path, IREE_SV("/v1/devices/")) ||
-      iree_string_view_equal(path, IREE_SV("/v1/audio/voices")) ||
-      iree_string_view_equal(path, IREE_SV("/v1/audio/voices/remove"));
+      iree_string_view_equal(path, IREE_SV("/v1/audio/voices")) || remove_voice;
   if (!(access & (control ? LOOM_SERVE_HTTP_ACCESS_MANAGE
                           : LOOM_SERVE_HTTP_ACCESS_INFER))) {
     return loom_serve_router_forbidden(router, claim);
@@ -1428,11 +1442,23 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
   if (post && iree_string_view_equal(path, IREE_SV("/v1/models/register"))) {
     return loom_serve_router_register(router, claim, request);
   }
-  if (post && iree_string_view_equal(path, IREE_SV("/v1/pools/trim"))) {
-    return loom_serve_router_trim(router, claim, request, false);
+  const bool trim_pool =
+      iree_string_view_equal(path, IREE_SV("/v1/pools/trim"));
+  const bool trim_programs =
+      iree_string_view_equal(path, IREE_SV("/v1/devices/trim"));
+  // Reject forms before borrowing contiguous JSON or holding a model claim.
+  if (request->multipart &&
+      (model_control || trim_pool || trim_programs || remove_voice ||
+       loom_serve_router_is_tokenization(path) ||
+       loom_serve_service_path_requires_json(path))) {
+    return loom_serve_http_response_reject(
+        claim, LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
+        IREE_SV("this operation requires a JSON body"), output);
   }
-  if (post && iree_string_view_equal(path, IREE_SV("/v1/devices/trim"))) {
-    return loom_serve_router_trim(router, claim, request, true);
+  if (trim_pool || trim_programs) {
+    return loom_serve_router_trim(router, claim, request,
+                                  trim_pool ? LOOM_SERVE_ROUTER_TRIM_POOL
+                                            : LOOM_SERVE_ROUTER_TRIM_PROGRAMS);
   }
   iree_string_view_t name;
   bool has_name;
@@ -1559,10 +1585,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
             claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
             IREE_SV("model has no HTTP inference endpoint"), output);
       }
-      const bool voice_removal =
-          state->service.kind == LOOM_SERVICE_KIND_SPEECH &&
-          iree_string_view_equal(path, IREE_SV("/v1/audio/voices/remove"));
-      if (voice_removal ||
+      if ((remove_voice && state->service.kind == LOOM_SERVICE_KIND_SPEECH) ||
           (checkpoint && !post &&
            (state->service.kind == LOOM_SERVICE_KIND_TEXT ||
             state->service.kind == LOOM_SERVICE_KIND_SEQUENCE))) {
@@ -1608,27 +1631,6 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                                   output);
 }
 
-// Request routing owns every response construction and delivery failure. Only
-// a shared backing mutation from the two trim routes may escape to terminate
-// the serving owner.
-static iree_status_t loom_serve_router_accept(loom_serve_router_t* router,
-                                              loom_serve_http_claim_t* claim) {
-  const loom_serve_http_request_t* request =
-      loom_serve_http_claim_request(claim);
-  const bool post = iree_string_view_equal(request->method, IREE_SV("POST"));
-  const bool shared_trim =
-      post &&
-      (loom_serve_http_claim_access(claim) & LOOM_SERVE_HTTP_ACCESS_MANAGE) &&
-      (iree_string_view_equal(request->path, IREE_SV("/v1/pools/trim")) ||
-       iree_string_view_equal(request->path, IREE_SV("/v1/devices/trim")));
-  iree_status_t status = loom_serve_router_route(router, claim);
-  if (shared_trim) {
-    return status;
-  }
-  loom_serve_router_consume_request_status(router, status);
-  return iree_ok_status();
-}
-
 static iree_status_t loom_serve_router_observe_model(void* self,
                                                      iree_host_size_t index,
                                                      bool stopping,
@@ -1665,7 +1667,8 @@ static void loom_serve_router_advance(
     if (!claim) {
       break;
     }
-    router->driver.runtime.status = loom_serve_router_accept(router, claim);
+    loom_serve_router_consume_request_status(
+        router, loom_serve_router_route(router, claim));
     router->driver.runtime.stopping =
         !iree_status_is_ok(router->driver.runtime.status) ||
         loom_serve_http_server_is_stopping(router->server);

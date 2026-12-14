@@ -538,6 +538,10 @@ iree_status_t loom_serve_http_variants_accept(
     status =
         loom_serve_http_package_parse(request, variants->host_allocator,
                                       scratch, &json, &input.sources.package);
+  } else if (request->multipart) {
+    return loom_serve_http_response_reject(
+        claim, LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
+        IREE_SV("variant selection and removal require a JSON body"), scratch);
   } else {
     json = loom_serve_http_request_body_text(request);
   }

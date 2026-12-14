@@ -82,18 +82,12 @@ iree_status_t loom_serve_resources_parse_trim(
     iree_allocator_t host_allocator, iree_host_size_t* out_pool_index,
     uint64_t* out_target_bytes);
 
-// Executes a validated trim request on the serialized serving owner and writes
-// {"target_bytes": ..., "pool": <resource object>} with current accounting.
-// Schedules release of eligible idle workspace and unpinned parameters without
-// waiting for live work, evicting mutable state, or changing the configured
-// budget. The target may remain unreachable. Output is copied and retains no
-// model borrow. A platform failure may leave partially released backing: the
-// caller must stop admission and drain accepted work, not retry inference
-// against that backing.
-iree_status_t loom_serve_resources_trim(const loom_serve_resources_t* resources,
-                                        iree_host_size_t pool_index,
-                                        uint64_t target_bytes,
-                                        loom_output_stream_t* output);
+// Writes {"target_bytes": ..., "pool": <resource object>} after a successful
+// pool trim. The accounting may still exceed the target. Output failure is
+// local to the response and leaves the scheduled trim intact.
+iree_status_t loom_serve_resources_write_pool_trim(
+    const loom_serve_resources_t* resources, iree_host_size_t pool_index,
+    uint64_t target_bytes, loom_output_stream_t* output);
 
 // Parses exactly {"device": <key>} and resolves the immutable device inventory.
 // Leaves the output unchanged on failure and performs no mutation.
@@ -101,12 +95,8 @@ iree_status_t loom_serve_resources_parse_trim_programs(
     const loom_serve_resources_t* resources, iree_string_view_t value,
     iree_allocator_t host_allocator, iree_host_size_t* out_device_index);
 
-// Prunes source generations with no active catalog on the selected device and
-// unused group-wide tokenizers, then writes {"device": <resource object>}.
-// Live model/load borrowers preserve their entries. Does not trim any pool or
-// wait for work. Runs on the serialized serving owner; only output failure can
-// propagate.
-iree_status_t loom_serve_resources_trim_programs(
+// Writes {"device": <resource object>} after pruning unused programs.
+iree_status_t loom_serve_resources_write_program_trim(
     const loom_serve_resources_t* resources, iree_host_size_t device_index,
     loom_output_stream_t* output);
 

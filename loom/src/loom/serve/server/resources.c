@@ -509,13 +509,9 @@ iree_status_t loom_serve_resources_parse_trim(
   return status;
 }
 
-iree_status_t loom_serve_resources_trim(const loom_serve_resources_t* resources,
-                                        iree_host_size_t pool_index,
-                                        uint64_t target_bytes,
-                                        loom_output_stream_t* output) {
-  IREE_RETURN_IF_ERROR(loom_runtime_pool_trim(
-      loom_runtime_device_group_pool_at(resources->device_group, pool_index),
-      target_bytes));
+iree_status_t loom_serve_resources_write_pool_trim(
+    const loom_serve_resources_t* resources, iree_host_size_t pool_index,
+    uint64_t target_bytes, loom_output_stream_t* output) {
   IREE_RETURN_IF_ERROR(loom_output_stream_write_format(
       output, "{\"target_bytes\":%" PRIu64 ",\"pool\":", target_bytes));
   IREE_RETURN_IF_ERROR(
@@ -583,11 +579,9 @@ iree_status_t loom_serve_resources_parse_trim_programs(
   return status;
 }
 
-iree_status_t loom_serve_resources_trim_programs(
+iree_status_t loom_serve_resources_write_program_trim(
     const loom_serve_resources_t* resources, iree_host_size_t device_index,
     loom_output_stream_t* output) {
-  loom_runtime_device_trim_programs(
-      loom_runtime_device_group_at(resources->device_group, device_index));
   IREE_RETURN_IF_ERROR(
       loom_output_stream_write_cstring(output, "{\"device\":"));
   IREE_RETURN_IF_ERROR(

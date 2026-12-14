@@ -8,6 +8,7 @@
 
 #include "iree/base/internal/base64.h"
 #include "iree/tokenizer/model.h"
+#include "loom/runtime/device/device.h"
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/dashboard/files.h"
 #include "loom/serve/server/router_test_fixture.h"
@@ -253,12 +254,6 @@ TEST_P(HttpRouterTest, MultipartRejectsMissingDuplicateOrFileModelSelectors) {
                   .find("HTTP/1.1 400"),
               0u);
   }
-  EXPECT_EQ(Read(Send("POST", "/v1/models/drain",
-                      "--x\r\nContent-Disposition: form-data; "
-                      "name=model\r\n\r\na\r\n--x--",
-                      "", "multipart/form-data; boundary=x"))
-                .find("HTTP/1.1 400"),
-            0u);
 }
 
 TEST_P(HttpRouterTest,
@@ -1254,6 +1249,78 @@ TEST_P(HttpRouterTest, ProgramTrimCannotSelectAnExternallyOwnedDevice) {
       std::string::npos);
 }
 
+class HttpRouterTrimTest : public HttpRouterTest {
+ protected:
+  void SetUp() override {
+    IREE_ASSERT_OK(loom_runtime_host_create(1, nullptr, nullptr,
+                                            iree_allocator_system(), &host_));
+    const loom_runtime_device_options_t device = {
+        .driver = loom_runtime_host_task_driver(host_),
+        .uri = IREE_SV("task"),
+        .name = IREE_SV("cpu"),
+    };
+    IREE_ASSERT_OK(loom_runtime_device_group_allocate(
+        host_, 1, &device, iree_allocator_system(), &device_group_));
+    const loom_runtime_pool_options_t options = {};
+    loom_runtime_pool_t* pool = nullptr;
+    IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+        device_group_, {IREE_SV("pool"), 1}, &options, &pool));
+    router_allocator_ = {this, ControlAllocation};
+    HttpRouterTest::SetUp();
+  }
+  void TearDown() override {
+    HttpRouterTest::TearDown();
+    IREE_EXPECT_OK(loom_runtime_device_group_free(device_group_));
+    loom_runtime_host_release(host_);
+  }
+  static iree_status_t ControlAllocation(void* self,
+                                         iree_allocator_command_t command,
+                                         const void* parameters,
+                                         void** inout_pointer) {
+    auto* fixture = static_cast<HttpRouterTrimTest*>(self);
+    if (command == IREE_ALLOCATOR_COMMAND_REALLOC &&
+        fixture->fail_growth_.exchange(false)) {
+      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    }
+    const auto allocator = iree_allocator_system();
+    return allocator.ctl(allocator.self, command, parameters, inout_pointer);
+  }
+  void CheckAccountingFailure(const char* path, const char* body) {
+    ASSERT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+    fail_growth_.store(true);
+    const auto response = Read(Send("POST", path, body));
+    ASSERT_EQ(response.find("HTTP/1.1 500"), 0u) << response;
+    EXPECT_NE(response.find("trim accepted"), std::string::npos);
+    EXPECT_EQ(Read(Send("POST", path, body)).find("HTTP/1.1 200"), 0u);
+  }
+
+  // CPU host backing the device and pool in the published inventory.
+  loom_runtime_host_t* host_ = nullptr;
+  // Reject one output growth, leaving error delivery and later requests live.
+  std::atomic<bool> fail_growth_{false};
+};
+
+TEST_P(HttpRouterTrimTest, PoolAccountingFailurePreservesAdmission) {
+  CheckAccountingFailure("/v1/pools/trim",
+                         R"({"pool":"pool","target_bytes":0})");
+}
+
+TEST_P(HttpRouterTrimTest, DeviceAccountingFailurePreservesAdmission) {
+  CheckAccountingFailure("/v1/devices/trim", R"({"device":"cpu"})");
+}
+
+TEST_P(HttpRouterTrimTest, FailedRejectionClosesOnlyTheOffendingClaim) {
+  ASSERT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+  fail_growth_.store(true);
+  EXPECT_TRUE(Read(Send("POST", "/v1/pools/trim", "--x--", "",
+                        "multipart/form-data; boundary=x"))
+                  .empty());
+  EXPECT_EQ(Read(Send("POST", "/v1/pools/trim",
+                      R"({"pool":"pool","target_bytes":0})"))
+                .find("HTTP/1.1 200"),
+            0u);
+}
+
 TEST_P(HttpRouterTest, DisconnectedHeldClaimReturnsItsAdmissionCredit) {
   EXPECT_NE(Control("drain", "a").find(R"("admission":"drained")"),
             std::string::npos);
@@ -1542,6 +1609,40 @@ class HttpRouterNoHoldingTest : public HttpRouterTest {
   }
 };
 
+TEST_P(HttpRouterNoHoldingTest, JsonRoutesRejectFormsBeforeModelAdmission) {
+  ASSERT_EQ(Control("drain", "a").find("HTTP/1.1 200"), 0u);
+  const std::string selector =
+      "--x\r\nContent-Disposition: form-data; name=model\r\n\r\na\r\n";
+  const std::string file =
+      "--x\r\nContent-Disposition: form-data; name=file; filename=a\r\n\r\n" +
+      std::string(64 * 1024, '\0') + "\r\n";
+  for (const auto& body : {selector + "--x--", file + selector + "--x--"}) {
+    SCOPED_TRACE(body.size());
+    for (const char* path :
+         {"/tokenize", "/detokenize", "/v1/models/undrain", "/v1/pools/trim",
+          "/v1/devices/trim", "/v1/models/variants/select",
+          "/v1/models/variants/remove", "/v1/audio/voices/remove",
+          "/v1/chat/completions", "/v1/completions",
+          "/v1/chat/completions/input_tokens", "/v1/sequences",
+          "/v1/images/generations", "/v1/embeddings", "/v1/systemone",
+          "/v1/audio/speech"}) {
+      SCOPED_TRACE(path);
+      const auto response =
+          Read(Send("POST", path, body, "", "multipart/form-data; boundary=x"));
+      EXPECT_EQ(response.find("HTTP/1.1 415"), 0u) << response;
+      EXPECT_NE(response.find("JSON body"), std::string::npos);
+    }
+  }
+  const auto json = R"({"model":"a","content":"ab"})";
+  EXPECT_EQ(Read(Send("POST", "/tokenize", json)).find("HTTP/1.1 429"), 0u);
+  ASSERT_EQ(Control("undrain", "a").find("HTTP/1.1 200"), 0u);
+  for (const char* type : {"", "application/json; charset=utf-8"}) {
+    EXPECT_NE(Read(Send("POST", "/tokenize", json, "", type))
+                  .find(R"({"tokens":[0,1]})"),
+              std::string::npos);
+  }
+}
+
 TEST_P(HttpRouterNoHoldingTest, ClosedAdmissionRejectsWithoutRetainingClaims) {
   EXPECT_EQ(Control("drain", "a").find("HTTP/1.1 200"), 0u);
   EXPECT_EQ(
@@ -1647,6 +1748,7 @@ TEST_P(HttpRouterCountersTest, LiveCountersPreservePrecisionOnTheWire) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTest, ::testing::Values(4));
+INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTrimTest, ::testing::Values(4));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterSingleWorkerSchedulingTest,
                          ::testing::Values(1));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTokenizationOwnershipTest,
