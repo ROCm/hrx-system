@@ -715,6 +715,15 @@ iree_status_t loom_low_lower_source_memory_observe(
       &record->diagnostic);
   if (record->available) {
     if (is_memory_access) {
+      // One participant observes one address per captured root. Private
+      // allocations can reuse stack bytes, so their source alias scopes
+      // cannot describe the storage seen by the instruction scheduler.
+      if (context->policy->single_memory_participant &&
+          record->access.memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) {
+        record->access.root_uniform_scope =
+            iree_max(record->access.root_uniform_scope,
+                     LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP);
+      }
       IREE_RETURN_IF_ERROR(loom_low_lower_memory_origin_plan(
           loom_low_lower_context_symbolic_expr_context(context),
           &record->access, context->function_arena, &record->origin));

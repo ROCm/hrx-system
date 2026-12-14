@@ -498,6 +498,7 @@ static const loom_low_lower_policy_t kCore = {
     .source_vector_carrier_supported = {.fn = loom_aie4_vector_supported},
     .map_type = {.fn = loom_aie4_map_type},
     .contract = LOOM_AIE4_CORE_CONTRACT,
+    .single_memory_participant = true,
     .query_op_contract = {.fn = loom_aie4_query_core_op,
                           .first_op_kind = LOOM_OP_VECTOR_INTERLEAVE,
                           .op_kind_count = LOOM_OP_VECTOR_STORE -

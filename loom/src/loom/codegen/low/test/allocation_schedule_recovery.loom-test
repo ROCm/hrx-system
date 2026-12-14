@@ -56,6 +56,36 @@ low.func.def schedule(locked) target<test.low.core>(@target) @locked_overlap(%in
 
 // ====
 
+// %narrow occupies one of the two legal pairs, r0:r2 or r1:r3. Both
+// resource-stall and source priority overlap the expansions. Pressure
+// priority can reuse the remaining pair without spilling %narrow.
+// RUN: emit low-allocation-query @interleaved_pairs strategy=resource-stall spill-free spill-count lifetimes=%narrow,%loaded_pair,%ready_pair
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @interleaved_pairs(%ready: reg<test.i32 x4>, %ptr: reg<test.ptr>, %seed: reg<test.explicit32>, %narrow: reg<test.packed.narrow>) -> (reg<test.i32>, reg<test.i32 x4>, reg<test.i32>) asm {
+  %loaded = test.load.v4i32 %ptr
+  %loaded_pair = test.explicit.expand.i32 %seed, %loaded
+  %ready_pair = test.explicit.expand.i32 %seed, %ready
+  %lower = slice %loaded_pair[0] : reg<test.explicit32 x2> -> reg<test.explicit32>
+  %upper = slice %ready_pair[1] : reg<test.explicit32 x2> -> reg<test.explicit32>
+  %saved = copy %narrow : reg<test.packed.narrow> -> reg<test.i32>
+  %vector = test.explicit.release.v4i32 %lower
+  %scalar = copy %upper : reg<test.explicit32> -> reg<test.i32>
+  return %saved, %vector, %scalar
+}
+
+// ----
+spills: 0
+materialized traffic: stores=0 reloads=0
+lifetime %narrow[0]: [0, 7)
+lifetime %loaded_pair[0]: [2, 3)
+lifetime %loaded_pair[1]: [2, 3)
+lifetime %ready_pair[0]: [5, 6)
+lifetime %ready_pair[1]: [5, 6)
+
+// ====
+
 // A single value wider than the entire class has no legal schedule.
 // RUN: emit low-allocation-query @oversized_value strategy=resource-stall spill-free
 
