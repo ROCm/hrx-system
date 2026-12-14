@@ -29,6 +29,27 @@ static uint8_t* loom_runtime_parameter_bank_alignments(
   return (uint8_t*)(loom_runtime_parameter_bank_plans(bank) + bank->count);
 }
 
+iree_status_t loom_runtime_parameter_allocate_roots(
+    loom_runtime_device_t* device, loom_runtime_pool_t* pool,
+    const loom_runtime_preparation_parameter_t* parameter,
+    iree_host_size_t shared_root_count, iree_host_size_t root_count,
+    const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
+    loom_runtime_weights_t** out_weights) {
+  iree_hal_queue_t* transfer = loom_runtime_device_transfer_queue(device);
+  iree_hal_queue_t* dispatch = loom_runtime_device_dispatch_queue(device);
+  loom_runtime_workspace_t* workspace = loom_runtime_pool_workspace(pool);
+  if (parameter->host_local) {
+    return loom_runtime_weights_allocate_host(
+        loom_runtime_device_group(device), transfer, dispatch, workspace,
+        shared_root_count, root_count, roots, host_allocator, out_weights);
+  }
+  return loom_runtime_weights_allocate(
+      loom_runtime_device_handle(device), transfer, dispatch,
+      loom_runtime_pool_storage(pool), loom_runtime_pool_memory(pool),
+      loom_runtime_pool_weight_geometry(pool), NULL, workspace,
+      shared_root_count, root_count, roots, host_allocator, out_weights);
+}
+
 static iree_status_t loom_runtime_parameter_bank_allocate_range(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_cmd_program_t* program, uint32_t first, uint32_t count,

@@ -9,6 +9,45 @@ namespace loom_runtime::testing {
 
 class WeightLayoutTest : public WeightsTest {};
 
+TEST_P(WeightLayoutTest, DeviceEvictionRetainsSharedHostParameters) {
+  IREE_ASSERT_OK(Compile(0, "layout_parts"));
+  IREE_ASSERT_OK(Compile(1, "layout_whole"));
+  const loom_runtime_weight_root_t shared[] = {Root(0, 0), Root(1, 0)};
+  auto** host_plan = &plans_[plan_count_++];
+  IREE_ASSERT_OK(loom_runtime_weights_allocate_host(
+      loom_runtime_device_group(device_owner_), transfer_, dispatch_,
+      loom_runtime_pool_workspace(storage_owner_), 0, 2, shared,
+      host_allocator_, host_plan));
+  IREE_ASSERT_OK(Prepare(*host_plan, {path_.path()}));
+  const auto device_root = Root(0, 1);
+  IREE_ASSERT_OK(CreateRoots(0, 1, &device_root, {path_.path()}));
+  IREE_ASSERT_OK(Register(0, 0, 2));
+  EXPECT_EQ(iree_hal_buffer_allocated_buffer(buffers_[0][0]),
+            iree_hal_buffer_allocated_buffer(buffers_[1][0]));
+  EXPECT_EQ(loom_runtime_residency_snapshot(residencies_[0]).host_bytes,
+            kSlabBytes);
+  ASSERT_NO_FATAL_FAILURE(RunPinned(0, 93));
+  if (pool_) {
+    // Device completion can precede retirement of the loader's captures.
+    IREE_ASSERT_OK(loom_runtime_residency_await(residencies_[0]));
+    bool complete = false;
+    IREE_ASSERT_OK(
+        loom_runtime_residency_deactivate(residencies_[0], &complete));
+    IREE_ASSERT_OK(loom_runtime_memory_pool_await(pool_));
+    IREE_ASSERT_OK(
+        loom_runtime_residency_deactivate(residencies_[0], &complete));
+    ASSERT_TRUE(complete);
+    auto state = loom_runtime_residency_snapshot(residencies_[0]);
+    EXPECT_FALSE(state.active);
+    EXPECT_EQ(state.host_bytes, kSlabBytes);
+    EXPECT_EQ(state.memory.committed_bytes, 0u);
+  }
+  ASSERT_NO_FATAL_FAILURE(RunPinned(0, 93));
+  EXPECT_EQ(loom_runtime_weights_activity(*host_plan).activations, 1u);
+  EXPECT_EQ(loom_runtime_weights_activity(plans_[1]).activations,
+            pool_ ? 2u : 1u);
+}
+
 TEST_P(WeightLayoutTest, ContainedRootBeforeWholeRootSharesPreparedStorage) {
   IREE_ASSERT_OK(Compile(0, "layout_parts"));
   IREE_ASSERT_OK(Compile(1, "layout_whole"));

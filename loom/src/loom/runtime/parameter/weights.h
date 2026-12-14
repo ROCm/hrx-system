@@ -81,6 +81,22 @@ iree_status_t loom_runtime_weights_allocate(
     const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
     loom_runtime_weights_t** out_weights);
 
+// Binds the same immutable checkpoint recipes in dispatch-visible host RAM.
+// The domain stays installed through device eviction. Registration release
+// retires the buffers and their host pool together. Partial results follow
+// the ownership rules of loom_runtime_weights_allocate.
+iree_status_t loom_runtime_weights_allocate_host(
+    iree_hal_device_group_t* group, iree_hal_queue_t* transfer,
+    iree_hal_queue_t* dispatch, loom_runtime_workspace_t* workspace,
+    iree_host_size_t shared_root_count, iree_host_size_t root_count,
+    const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
+    loom_runtime_weights_t** out_weights);
+
+// Total bytes of distinct fixed host roots, excluding subviews and slab
+// padding. Read once at registration. Elastic device usage is tracked
+// separately through loom_runtime_weights_statistics.
+uint64_t loom_runtime_weights_host_bytes(const loom_runtime_weights_t* weights);
+
 // Folds the missing backing of unique roots, excluding accepted commitments.
 // Shared root bindings contribute once; fixed backing has no elastic demand.
 loom_runtime_memory_demand_t loom_runtime_weights_missing_demand(
@@ -169,7 +185,8 @@ iree_hal_pool_reservation_request_t loom_runtime_weights_activation_workspace(
     const loom_runtime_weights_t* weights);
 
 // Priced reservation for a cold activation or the most recently collected
-// live staging allocation. Does not query device readiness.
+// live staging allocation. Host weights that remain installed across eviction
+// need no new staging. Does not query device readiness.
 uint64_t loom_runtime_weights_staging_bytes(
     const loom_runtime_weights_t* weights, bool cold);
 

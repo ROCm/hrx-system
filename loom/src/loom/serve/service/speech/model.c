@@ -16,6 +16,7 @@
 #include "loom/model/card.h"
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/execution/retirement.h"
+#include "loom/runtime/parameter/bank.h"
 #include "loom/runtime/parameter/module.h"
 #include "loom/runtime/parameter/sources.h"
 #include "loom/runtime/parameter/weights.h"
@@ -356,7 +357,8 @@ static iree_status_t loom_serve_speech_prepare(
     status = loom_runtime_preparation_allocate_cached(
         model->jit, model->control.environment, &options->sources,
         options->sources.prepare, IREE_SV("prepare"),
-        LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS,
+        LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS |
+            LOOM_RUNTIME_PREPARATION_FLAG_HOST_PARAMETERS,
         iree_vm_variant_span_from_array(arguments),
         (iree_vm_variant_span_t){results, capacity_count + 4},
         (iree_vm_module_span_t){modules, 2}, host_allocator,
@@ -772,15 +774,9 @@ static iree_status_t loom_serve_speech_bind_parameters(
         roots[count++] = bindings[i].root;
       }
     }
-    status = loom_runtime_weights_allocate(
-        loom_runtime_device_handle(model->owner),
-        loom_runtime_device_transfer_queue(model->owner),
-        loom_runtime_device_dispatch_queue(model->owner),
-        loom_runtime_pool_storage(model->pool),
-        loom_runtime_pool_memory(model->pool),
-        loom_runtime_pool_weight_geometry(model->pool), NULL,
-        loom_runtime_pool_workspace(model->pool), 0, count, roots,
-        host_allocator, &model->weights.plans[domain]);
+    status = loom_runtime_parameter_allocate_roots(
+        model->owner, model->pool, model->weights.sources[domain], 0, count,
+        roots, host_allocator, &model->weights.plans[domain]);
   }
   iree_allocator_free(host_allocator, roots);
   iree_allocator_free(host_allocator, bindings);

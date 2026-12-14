@@ -21,6 +21,16 @@ extern "C" {
 // exclusive source preparation of individual plans on the shared cold worker.
 typedef struct loom_runtime_parameter_bank_t loom_runtime_parameter_bank_t;
 
+// Resolves the roots belonging to one preparation domain in its declared
+// address space. The caller owns the returned plan and populated root slots,
+// including partial results (see loom_runtime_weights_allocate).
+iree_status_t loom_runtime_parameter_allocate_roots(
+    loom_runtime_device_t* device, loom_runtime_pool_t* pool,
+    const loom_runtime_preparation_parameter_t* parameter,
+    iree_host_size_t shared_root_count, iree_host_size_t root_count,
+    const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
+    loom_runtime_weights_t** out_weights);
+
 // Allocates roots from a checked command layout without loading checkpoint
 // payloads or compiling preparation policy. Parameter-free programs, including
 // NULL, return a NULL bank without allocating storage.

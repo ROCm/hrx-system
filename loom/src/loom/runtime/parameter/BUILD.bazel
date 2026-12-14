@@ -233,6 +233,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/program:json",
         "//loom/src/loom/runtime/program:preparation",
         "//loom/src/loom/runtime/program:sources",
+        "//loom/src/loom/runtime/storage:host_pool",
         "//loom/src/loom/runtime/storage:memory",
         "//runtime/src/iree/async",
         "//runtime/src/iree/base",

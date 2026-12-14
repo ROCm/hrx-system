@@ -9,45 +9,7 @@
 #include "iree/vm/reflection.h"
 #include "loom/runtime/device/pool.h"
 #include "loom/runtime/program/preparation.h"
-
-static iree_status_t loom_runtime_storage_create_host_pool(
-    iree_hal_device_group_t* group, loom_runtime_execution_t* execution,
-    iree_allocator_t host_allocator, iree_hal_pool_t** out_pool) {
-  const iree_hal_queue_family_t* dispatch =
-      loom_runtime_execution_dispatch_family(execution);
-  const iree_hal_queue_family_t* transfer =
-      loom_runtime_execution_transfer_family(execution);
-  const iree_hal_pool_family_access_t families[] = {
-      {.family = dispatch,
-       .usage = IREE_HAL_BUFFER_USAGE_STORAGE | IREE_HAL_BUFFER_USAGE_TRANSFER},
-      {.family = transfer, .usage = IREE_HAL_BUFFER_USAGE_TRANSFER},
-  };
-  const iree_hal_pool_scope_t scope = {
-      .family_count = dispatch == transfer ? 1 : 2,
-      .families = families,
-      .host = {.access =
-                   IREE_HAL_MEMORY_ACCESS_READ | IREE_HAL_MEMORY_ACCESS_WRITE,
-               .modes = IREE_HAL_MAPPING_MODE_SCOPED,
-               .properties = IREE_HAL_HOST_MEMORY_PROPERTY_READ_CACHED},
-  };
-  iree_hal_slab_pool_options_t options;
-  iree_hal_slab_pool_options_initialize(&options);
-  options.trace_name = IREE_SV("source host storage");
-  IREE_RETURN_IF_ERROR(iree_hal_slab_pool_create(group, scope, &options,
-                                                 host_allocator, out_pool));
-  iree_hal_pool_capabilities_t capabilities;
-  iree_hal_pool_query_capabilities(*out_pool, &capabilities);
-  if (!iree_all_bits_set(capabilities.memory_type,
-                         IREE_HAL_MEMORY_TYPE_HOST_LOCAL)) {
-    iree_hal_pool_release(*out_pool);
-    *out_pool = NULL;
-    return iree_make_status(
-        IREE_STATUS_UNAVAILABLE,
-        "source host storage requires cached host backing accessible by the "
-        "execution device");
-  }
-  return iree_ok_status();
-}
+#include "loom/runtime/storage/host_pool.h"
 
 // Append roots in declaration order while preserving their exported slots.
 // An empty source borrows the caller's batch directly.
@@ -172,7 +134,9 @@ iree_status_t loom_runtime_storage_allocate_host(
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(loom_runtime_storage_create_host_pool(
-      group, execution, host_allocator, &storage->host_pool));
+      group, loom_runtime_execution_dispatch_family(execution),
+      loom_runtime_execution_transfer_family(execution), host_allocator,
+      &storage->host_pool));
   loom_runtime_storage_batch_t batch = {0};
   uint8_t* scratch = NULL;
   IREE_RETURN_IF_ERROR(loom_runtime_storage_append_declarations(

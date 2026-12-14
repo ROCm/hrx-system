@@ -21,6 +21,15 @@ exports_files(
 )
 
 loom_cc_library(
+    name = "host_pool",
+    srcs = ["host_pool.c"],
+    hdrs = ["host_pool.h"],
+    deps = [
+        "//runtime/src/iree/hal",
+    ],
+)
+
+loom_cc_library(
     name = "virtual_pool",
     srcs = ["virtual_pool.c"],
     hdrs = ["virtual_pool.h"],

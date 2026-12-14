@@ -133,6 +133,7 @@ configuration and checkpoint domains. Shared preparation capabilities include:
 | `source_append(source, directory, path)` | Append a shard to that checkpoint's ordered index. |
 | `source_scope(scope)` | Select a model card's named, typed parameter files as one shared checkpoint source. |
 | `parameter(stage, binding, input, source, policy)` | Bind a checkpoint to one policy-local input of a reflected fixed parameter binding. |
+| `host_parameter(stage, binding, input, source, policy)` | Prepare the binding in device-visible host RAM in text, speech, or recognition programs. |
 
 A split checkpoint uses `source` for its first file and `source_append` for
 each additional shard. The files populate one index in declaration order.
@@ -148,9 +149,18 @@ before its parameter placement or activation.
 Each fixed binding declares its policy inputs once, densely from zero. A policy
 can combine independent checkpoints containing the same keys: its `weights`
 imports use those local input ordinals, not model-wide source ordinals. Stages
-naming the same ordered file lists and policy share a resident domain. The
-loader accepts explicit GGUF, safetensors, and other supported parameter files
-without inferring filenames.
+naming the same ordered file lists, policy, and placement share a resident
+domain. The loader accepts explicit GGUF, safetensors, and other supported
+parameter files without inferring filenames.
+
+Use separate command roots for frequently used weights and sparsely read
+tables when device memory is scarce. All inputs of a root use the same
+placement. A host root uses the ordinary weight policy and kernel views.
+Its backing requires host memory accessible to the execution device and
+stays allocated until the model is unregistered, including while device
+weights are evicted. A model's parameter status reports this footprint as
+`host_bytes` separately from the device pool budget. On discrete GPUs,
+reads can cross PCIe. On unified memory both placements consume physical RAM.
 
 Weight policies can combine checkpoint ranges with values computed during
 preparation. The import

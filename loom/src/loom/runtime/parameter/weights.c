@@ -18,6 +18,7 @@
 #include "loom/runtime/program/json.h"
 #include "loom/runtime/program/preparation.h"
 #include "loom/runtime/program/program.h"
+#include "loom/runtime/storage/host_pool.h"
 #include "loomc/iree.h"
 
 enum { WEIGHT_LANES = 4, WEIGHT_COMPLETIONS = 2 * WEIGHT_LANES };
@@ -40,8 +41,8 @@ struct loom_runtime_weights_t {
   iree_allocator_t host_allocator;
   // Borrowed device enclosing the complete plan lifetime.
   iree_hal_device_t* device;
-  // Borrowed native pool for fixed roots; outlives all resolved storage.
-  iree_hal_pool_t* storage_pool;
+  // Owned fixed storage for a device-visible host domain, or NULL.
+  iree_hal_pool_t* host_pool;
   // Borrowed host preparation queue, valid through final plan retirement.
   loomc_task_sink_t sink;
   // Borrowed exact file transfer queue.
@@ -1482,7 +1483,6 @@ iree_status_t loom_runtime_weights_allocate(
   weights->device = device;
   weights->transfer = transfer;
   weights->dispatch = dispatch;
-  weights->storage_pool = storage_pool;
   weights->pool = pool;
   weights->workspace = workspace;
   loom_runtime_retirement_initialize(&weights->retirement);
@@ -1664,7 +1664,9 @@ iree_hal_pool_reservation_request_t loom_runtime_weights_activation_workspace(
 
 uint64_t loom_runtime_weights_staging_bytes(
     const loom_runtime_weights_t* weights, bool cold) {
-  return cold || weights->activation.staging_live ? weights->staging_bytes : 0;
+  const bool reload = cold && !(weights->host_pool && weights->active);
+  return reload || weights->activation.staging_live ? weights->staging_bytes
+                                                    : 0;
 }
 
 bool loom_runtime_weights_query_activation_workspace(
@@ -1684,6 +1686,42 @@ bool loom_runtime_weights_query_activation_workspace(
   }
   *out_bytes = loom_runtime_weights_staging_bytes(weights, /*cold=*/false);
   return pending;
+}
+
+iree_status_t loom_runtime_weights_allocate_host(
+    iree_hal_device_group_t* group, iree_hal_queue_t* transfer,
+    iree_hal_queue_t* dispatch, loom_runtime_workspace_t* workspace,
+    iree_host_size_t shared_root_count, iree_host_size_t root_count,
+    const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
+    loom_runtime_weights_t** out_weights) {
+  *out_weights = NULL;
+  iree_hal_pool_t* host_pool = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_storage_create_host_pool(
+      group, iree_hal_queue_family(dispatch), iree_hal_queue_family(transfer),
+      host_allocator, &host_pool));
+  iree_status_t status = loom_runtime_weights_allocate(
+      iree_hal_queue_family_device(iree_hal_queue_family(dispatch)), transfer,
+      dispatch, host_pool, NULL, (loom_runtime_memory_geometry_t){0}, NULL,
+      workspace, shared_root_count, root_count, roots, host_allocator,
+      out_weights);
+  if (*out_weights) {
+    (*out_weights)->host_pool = host_pool;
+  } else {
+    iree_hal_pool_release(host_pool);
+  }
+  return status;
+}
+
+uint64_t loom_runtime_weights_host_bytes(
+    const loom_runtime_weights_t* weights) {
+  if (!weights->host_pool) {
+    return 0;
+  }
+  uint64_t bytes = 0;
+  for (iree_host_size_t i = 0; i < weights->storage_count; ++i) {
+    bytes += iree_hal_buffer_byte_length(weights->storages[i].buffer);
+  }
+  return bytes;
 }
 
 loom_runtime_memory_demand_t loom_runtime_weights_missing_demand(
@@ -1785,6 +1823,15 @@ iree_status_t loom_runtime_weights_await(loom_runtime_weights_t* weights) {
 
 iree_status_t loom_runtime_weights_deactivate(loom_runtime_weights_t* weights,
                                               bool* out_complete) {
+  // The device residency group evicts only device commitments. A new
+  // activation of that group imports the unchanged host domain's readiness.
+  if (weights->host_pool) {
+    uint64_t retained_bytes = 0;
+    *out_complete = loom_runtime_weights_collect_backing(weights) &&
+                    !loom_runtime_weights_query_activation_workspace(
+                        weights, &retained_bytes);
+    return iree_ok_status();
+  }
   *out_complete = false;
   if (!weights->pool) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
@@ -1962,6 +2009,7 @@ iree_status_t loom_runtime_weights_free(loom_runtime_weights_t* weights) {
       iree_hal_command_buffer_release(weights->spans[i].prepare);
     }
     loom_runtime_weight_inputs_free(weights->inputs);
+    iree_hal_pool_release(weights->host_pool);
     iree_status_ignore(weights->activation_status);
     iree_allocator_free(weights->host_allocator, weights->storages);
     iree_allocator_free(weights->host_allocator, weights->keys);
