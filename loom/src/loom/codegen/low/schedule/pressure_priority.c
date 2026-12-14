@@ -563,16 +563,6 @@ void loom_low_schedule_pressure_compute_node_priorities(
       state->pressure_resources != NULL ||
       iree_any_bit_set(state->options->flags,
                        LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT);
-  if (state->node_critical_path_cycles == NULL &&
-      state->node_dependency_latency_cycles == NULL &&
-      state->node_opened_completion_latency_cycles == NULL &&
-      state->node_pressure_demand_units == NULL &&
-      state->node_pressure_activation_units == NULL &&
-      state->node_constrained_activation_units == NULL &&
-      state->node_register_packing.activation_units == NULL &&
-      !track_source_pressure) {
-    return;
-  }
   uint32_t source_range_start = (uint32_t)node_count;
   uint32_t source_range_end = (uint32_t)node_count;
   for (iree_host_size_t i = node_count; i > 0; --i) {

@@ -36,6 +36,7 @@ loom_corpus_test(
             "numeric/float/decomposition.loom",
             "numeric/float/remainder_f16.loom",
             "numeric/float/remainder_fp8.loom",
+            "numeric/float/remainder_wide.loom",
             "numeric/integer/arithmetic.loom",
             "numeric/vector/integer_selection.loom",
         ],

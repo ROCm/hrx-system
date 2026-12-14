@@ -29,7 +29,7 @@ from loom.target.arch.spirv.ordinary_vector_bit_layout import (
     ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES,
 )
 from loom.target.arch.spirv.scalar_alu import (
-    FLOAT_BINARY_OPERATIONS,
+    DIRECT_FLOAT_BINARY_OPERATIONS,
     FLOAT_SCALAR_ALU_TYPES,
 )
 from loom.target.contracts import (
@@ -606,13 +606,21 @@ def test_vector_contract_contains_only_structural_and_bit_layout_rows() -> None:
     assert len(ORDINARY_VECTOR_COMPONENT_TYPES) == 10
 
 
+def test_inexact_frem_cannot_bypass_math_legalization() -> None:
+    for rule in SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT.cases:
+        if isinstance(rule, DescriptorRule):
+            assert rule.source_op not in (
+                scalar_arithmetic.scalar_remf,
+                vector.vector_remf,
+            )
+
+
 def test_shipping_float_arithmetic_covers_widths_lanes_and_capabilities() -> None:
     operations = {
         "vector.addf",
         "vector.subf",
         "vector.mulf",
         "vector.divf",
-        "vector.remf",
     }
     rules = [
         case
@@ -641,7 +649,7 @@ def test_shipping_float_arithmetic_covers_widths_lanes_and_capabilities() -> Non
         assert rule.emit[0].immediates == {
             "fastmath": SourceOpProject.instance_flags(mask=0x2E),
         }
-    assert len(rules) == 60
+    assert len(rules) == len(actual)
     assert actual == {
         (operation, element, lanes)
         for operation in operations
@@ -653,7 +661,7 @@ def test_shipping_float_arithmetic_covers_widths_lanes_and_capabilities() -> Non
 def test_scalar_float_arithmetic_projects_fastmath() -> None:
     source_ops = {
         getattr(scalar_arithmetic, f"scalar_{operation.source_op_key}")
-        for operation in FLOAT_BINARY_OPERATIONS
+        for operation in DIRECT_FLOAT_BINARY_OPERATIONS
     }
     rules = tuple(
         case
@@ -672,9 +680,9 @@ def test_scalar_float_arithmetic_projects_fastmath() -> None:
             "fastmath": SourceOpProject.instance_flags(mask=0x2E),
         }
 
-    assert len(rules) == 15
+    assert len(rules) == len(actual)
     assert actual == {
         (f"scalar.{operation.source_op_key}", scalar.source_type)
-        for operation in FLOAT_BINARY_OPERATIONS
+        for operation in DIRECT_FLOAT_BINARY_OPERATIONS
         for scalar in FLOAT_SCALAR_ALU_TYPES
     }

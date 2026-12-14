@@ -54,6 +54,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "float/remainder.loom",
         "float/remainder_f16.loom",
         "float/remainder_fp8.loom",
+        "float/remainder_wide.loom",
         "float/rounding.loom",
         "float/roots.loom",
         "float/scalar_f32.loom",

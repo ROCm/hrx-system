@@ -159,7 +159,7 @@ static const loom_string_ref_t
 static const loom_target_math_policy_direct_rule_t
     kX86MathDirectRules[LOOM_TARGET_MATH_OP_COUNT] = {
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_X86_MATH_DIRECT_RULE(
-            LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+            LOOM_SCALAR_TYPE_SET_FLOAT & ~LOOM_SCALAR_TYPE_SET_F16,
             LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
             LOOM_TARGET_MATH_RECIPE_REMAINDER_U32,
             LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,

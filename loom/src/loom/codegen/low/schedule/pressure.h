@@ -453,6 +453,7 @@ static inline bool loom_low_schedule_strategy_uses_pressure(
          strategy <= LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL;
 }
 
+// Initializes simulation scratch for a pressure-aware scheduling strategy.
 iree_status_t loom_low_schedule_pressure_initialize(
     loom_low_schedule_build_state_t* state, iree_host_size_t node_count,
     loom_low_schedule_pressure_state_t* out_pressure_state);
@@ -551,6 +552,8 @@ void loom_low_schedule_pressure_update_ready_consumers(
     loom_low_schedule_pressure_state_t* pressure_state,
     loom_low_schedule_ready_policy_t* ready_policy, uint32_t scheduled_node);
 
+// Computes pressure-aware priorities and the optional source-order baseline
+// using the scratch initialized for this scheduling strategy.
 void loom_low_schedule_pressure_compute_node_priorities(
     loom_low_schedule_build_state_t* state, iree_host_size_t node_count,
     const loom_low_schedule_dependency_detail_index_t* dependency_details,

@@ -615,6 +615,23 @@ TEST_F(LowEmissionFrameTest, LoopPlacementRestoresRejectedTrial) {
   EXPECT_EQ(candidate->next_op, original_anchor);
 }
 
+TEST_F(LowEmissionFrameTest, SourceFitRequiresPressureSimulation) {
+  ModulePtr module = ParseModule();
+  for (const auto strategy : {LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY,
+                              LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE,
+                              LOOM_LOW_SCHEDULE_STRATEGY_LATENCY_HIDING,
+                              LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL}) {
+    SCOPED_TRACE(strategy);
+    loom_low_emission_frame_t frame = {};
+    IREE_ASSERT_OK(BuildFrame(module.get(), {}, strategy,
+                              LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT,
+                              &frame));
+    ASSERT_EQ(frame.schedule.block_count, 1u);
+    EXPECT_EQ(frame.schedule.blocks[0].source_registers_fit,
+              strategy != LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY);
+  }
+}
+
 TEST_F(LowEmissionFrameTest, ResidencyQueryConsumesRetainedFunctionFacts) {
   ModulePtr module = ParseModule();
   static const loom_target_residency_model_t model = {.best_tier = 4};

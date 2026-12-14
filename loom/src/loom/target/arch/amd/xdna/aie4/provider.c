@@ -18,7 +18,7 @@
 enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
   LOOM_AIE4_MATH_RULE_REMAINDER_U32,
-  LOOM_AIE4_MATH_RULE_NARROW_VECTOR_REMAINDER,
+  LOOM_AIE4_MATH_RULE_VECTOR_REMAINDER,
 };
 static const loom_target_math_policy_rule_span_t
     kSpans[LOOM_TARGET_MATH_OP_COUNT] = {
@@ -49,15 +49,13 @@ static const loom_target_math_policy_rule_t kRules[] = {
          .shape_constraint = LOOM_AIE4_MATH_F32_PACKET,
          .permission_constraint = LOOM_AIE4_MATH_AFN},
     [LOOM_AIE4_MATH_RULE_REMAINDER_U32] =
-        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT |
-                                    LOOM_SCALAR_TYPE_SET_F16,
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_FLOAT,
                    .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_SCALAR,
                    .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY},
          .recipe = LOOM_TARGET_MATH_RECIPE_REMAINDER_U32,
          .decision_constraint = LOOM_AIE4_MATH_REMAINDER_U32},
-    [LOOM_AIE4_MATH_RULE_NARROW_VECTOR_REMAINDER] =
-        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT |
-                                    LOOM_SCALAR_TYPE_SET_F16,
+    [LOOM_AIE4_MATH_RULE_VECTOR_REMAINDER] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_FLOAT,
                    .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_VECTOR,
                    .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY}},
 };
