@@ -104,21 +104,38 @@ static bool loom_low_placement_capture_required(
   return false;
 }
 
-static bool loom_low_placement_capture_has_edge_uses(
-    const loom_low_placement_table_t* placement, loom_value_ordinal_t value) {
+// A concat that supplies a required payload already occupies its successor's
+// register. Read that register on its other edges too, so the parts need not
+// survive the concat. Otherwise each edge can use the saved or original parts.
+static bool loom_low_placement_select_decomposed_edges(
+    loom_low_placement_table_t* placement, loom_value_ordinal_t value) {
   const loom_low_placement_relation_range_t range =
       loom_low_placement_relation_range_for_source_value_ordinal(placement,
                                                                  value);
-  for (uint32_t i = 0; i < range.count; ++i) {
-    const loom_low_placement_relation_t* relation =
-        &placement->relations
-             [placement->relation_indices_by_source_ordinal[range.start + i]];
-    if (relation->source_ordinal == value &&
-        loom_low_placement_cause_is_edge(relation->cause)) {
-      return true;
+  if (iree_any_bit_set(placement->storage.flags,
+                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES)) {
+    for (uint32_t i = 0; i < range.count; ++i) {
+      const loom_low_placement_relation_t* relation =
+          &placement->relations
+               [placement->relation_indices_by_source_ordinal[range.start + i]];
+      if (loom_low_placement_cause_is_edge(relation->cause) &&
+          iree_any_bit_set(relation->flags,
+                           LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD)) {
+        return false;
+      }
     }
   }
-  return false;
+  bool decomposed = false;
+  for (uint32_t i = 0; i < range.count; ++i) {
+    loom_low_placement_relation_t* relation =
+        &placement->relations
+             [placement->relation_indices_by_source_ordinal[range.start + i]];
+    if (loom_low_placement_cause_is_edge(relation->cause)) {
+      relation->flags |= LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE;
+      decomposed = true;
+    }
+  }
+  return decomposed;
 }
 
 iree_status_t loom_low_placement_captures_build(
@@ -135,8 +152,8 @@ iree_status_t loom_low_placement_captures_build(
   uint32_t capture_count = 0;
   uint32_t* last_captures = NULL;
   loom_value_ordinal_t aggregate = LOOM_VALUE_ORDINAL_INVALID;
-  bool has_packet_uses = false;
-  bool has_edge_uses = false;
+  bool requires_register = false;
+  bool has_decomposed_edges = false;
   for (uint32_t i = 0; i < placement->relation_count; ++i) {
     loom_low_placement_relation_t* relation = &placement->relations[i];
     if (relation->cause != LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT) {
@@ -144,11 +161,11 @@ iree_status_t loom_low_placement_captures_build(
     }
     if (aggregate != relation->result_ordinal) {
       aggregate = relation->result_ordinal;
-      has_packet_uses = iree_any_bit_set(
+      requires_register = iree_any_bit_set(
           relation->flags, LOOM_LOW_PLACEMENT_RELATION_FLAG_MATERIALIZE_PART);
-      has_edge_uses =
-          loom_low_placement_capture_has_edge_uses(placement, aggregate);
-      if (has_edge_uses && writes.offsets == NULL &&
+      has_decomposed_edges =
+          loom_low_placement_select_decomposed_edges(placement, aggregate);
+      if (has_decomposed_edges && writes.offsets == NULL &&
           placement->storage.write_relation_count != 0) {
         IREE_RETURN_IF_ERROR(loom_low_placement_capture_writes_initialize(
             placement, scratch_arena, &writes));
@@ -164,7 +181,7 @@ iree_status_t loom_low_placement_captures_build(
         placement->storage.content_flags != NULL &&
         iree_any_bit_set(placement->storage.content_flags[origin],
                          LOOM_LOW_STORAGE_REBOUND);
-    if (!has_edge_uses ||
+    if (!has_decomposed_edges ||
         (!rebound && !loom_low_placement_capture_required(liveness, &writes,
                                                           aggregate, origin))) {
       continue;
@@ -178,7 +195,7 @@ iree_status_t loom_low_placement_captures_build(
     }
     uint32_t unit_offset = relation->result_unit_offset;
     const uint32_t previous = last_captures[origin];
-    if (!has_packet_uses && previous != UINT32_MAX &&
+    if (!requires_register && previous != UINT32_MAX &&
         placement->relations[captures[previous].relation_index]
                 .result_ordinal == aggregate) {
       unit_offset = captures[previous].unit_offset;

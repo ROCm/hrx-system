@@ -35,12 +35,7 @@ static loom_value_ordinal_t loom_low_allocation_edge_copy_value_ordinal(
 static const loom_low_placement_relation_t*
 loom_low_allocation_edge_copy_branch_relation(
     const loom_low_allocation_edge_copy_context_t* context,
-    loom_value_id_t payload_value_id, loom_value_id_t destination_value_id) {
-  const loom_value_ordinal_t payload_ordinal =
-      loom_low_allocation_edge_copy_value_ordinal(context, payload_value_id);
-  const loom_value_ordinal_t destination_ordinal =
-      loom_low_allocation_edge_copy_value_ordinal(context,
-                                                  destination_value_id);
+    const loom_op_t* branch, loom_value_ordinal_t destination_ordinal) {
   const loom_low_placement_relation_range_t range =
       loom_low_placement_relation_range_for_value_ordinal(context->placement,
                                                           destination_ordinal);
@@ -48,7 +43,7 @@ loom_low_allocation_edge_copy_branch_relation(
     const loom_low_placement_relation_t* relation =
         &context->placement->relations[range.start + i];
     if (relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH &&
-        relation->source_ordinal == payload_ordinal) {
+        relation->op == branch) {
       return relation;
     }
   }
@@ -67,24 +62,6 @@ loom_low_allocation_edge_copy_assignment(
                  "allocated edge-copy value must have an assignment");
   *out_assignment_index = assignment_index;
   return &map->assignments[assignment_index];
-}
-
-static bool loom_low_allocation_edge_copy_concat_relation_covers_branch_source(
-    const loom_low_placement_relation_t* concat_relation,
-    const loom_low_placement_relation_t* branch_relation) {
-  if (concat_relation->cause != LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT ||
-      concat_relation->result_ordinal != branch_relation->source_ordinal ||
-      concat_relation->result_unit_offset <
-          branch_relation->source_unit_offset) {
-    return false;
-  }
-  const uint64_t concat_source_end =
-      (uint64_t)concat_relation->result_unit_offset +
-      concat_relation->unit_count;
-  const uint64_t branch_source_end =
-      (uint64_t)branch_relation->source_unit_offset +
-      branch_relation->unit_count;
-  return concat_source_end <= branch_source_end;
 }
 
 static void loom_low_allocation_edge_copy_record_segment(
@@ -159,54 +136,45 @@ static void loom_low_allocation_edge_copy_record_segment(
       &builder->raw_move_count);
 }
 
-static void loom_low_allocation_edge_copy_record_branch_payload_segments(
-    loom_low_allocation_edge_copy_builder_t* builder, uint16_t payload_index,
-    loom_value_id_t payload_value_id, loom_value_id_t destination_value_id,
-    uint32_t end_point) {
-  const loom_low_allocation_edge_copy_context_t* context = builder->context;
-  const loom_value_ordinal_t destination_ordinal =
-      loom_low_allocation_edge_copy_value_ordinal(context,
-                                                  destination_value_id);
-  if (context->move_plan->context.assignment_map
-          .assignment_indices_by_value_ordinal[destination_ordinal] ==
-      UINT32_MAX) {
+static void loom_low_allocation_edge_copy_record_branch_payload(
+    loom_low_allocation_edge_copy_builder_t* builder,
+    const loom_low_placement_relation_t* payload, uint32_t end_point) {
+  if (!iree_any_bit_set(payload->flags,
+                        LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE)) {
+    loom_low_allocation_edge_copy_record_segment(
+        builder, payload->source_operand_index, payload->source_ordinal,
+        payload->result_ordinal, payload->source_unit_offset,
+        payload->result_unit_offset, payload->unit_count, end_point);
+    IREE_ASSERT(!iree_any_bit_set(payload->flags,
+                                  LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD) ||
+                    builder->plan.copies[builder->plan.copy_count - 1].kind ==
+                        LOOM_LOW_ALLOCATION_COPY_COALESCED,
+                "required branch payload must already occupy its destination");
     return;
   }
-  const loom_low_placement_relation_t* branch_relation =
-      loom_low_allocation_edge_copy_branch_relation(context, payload_value_id,
-                                                    destination_value_id);
+
+  // A direct branch carries the entire register. Its parts therefore
+  // project onto the same unit offsets in the successor argument.
+  IREE_ASSERT(
+      !iree_any_bit_set(payload->flags, LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD),
+      "required branch payload cannot be decomposed");
+  const loom_low_placement_table_t* placement = builder->context->placement;
   const loom_low_placement_relation_range_t range =
       loom_low_placement_relation_range_for_value_ordinal(
-          context->placement, branch_relation->source_ordinal);
-  uint64_t covered_unit_count = 0;
+          placement, payload->source_ordinal);
   for (uint32_t i = 0; i < range.count; ++i) {
-    const loom_low_placement_relation_t* relation =
-        &context->placement->relations[range.start + i];
-    if (!loom_low_allocation_edge_copy_concat_relation_covers_branch_source(
-            relation, branch_relation)) {
+    const loom_low_placement_relation_t* part =
+        &placement->relations[range.start + i];
+    if (part->cause != LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT) {
       continue;
     }
-    const uint32_t branch_source_delta =
-        relation->result_unit_offset - branch_relation->source_unit_offset;
     const loom_low_placement_concat_source_t source =
-        loom_low_placement_concat_source(context->placement, range.start + i);
+        loom_low_placement_concat_source(placement, range.start + i);
     loom_low_allocation_edge_copy_record_segment(
-        builder, payload_index, source.value_ordinal,
-        branch_relation->result_ordinal, source.unit_offset,
-        branch_relation->result_unit_offset + branch_source_delta,
-        relation->unit_count, end_point);
-    covered_unit_count += relation->unit_count;
+        builder, payload->source_operand_index, source.value_ordinal,
+        payload->result_ordinal, source.unit_offset, part->result_unit_offset,
+        part->unit_count, end_point);
   }
-  if (covered_unit_count != 0) {
-    IREE_ASSERT_EQ(covered_unit_count, branch_relation->unit_count,
-                   "concat placement must cover the full branch payload");
-    return;
-  }
-  loom_low_allocation_edge_copy_record_segment(
-      builder, payload_index, branch_relation->source_ordinal,
-      branch_relation->result_ordinal, branch_relation->source_unit_offset,
-      branch_relation->result_unit_offset, branch_relation->unit_count,
-      end_point);
 }
 
 static iree_status_t loom_low_allocation_edge_copy_record_group(
@@ -232,14 +200,22 @@ static iree_status_t loom_low_allocation_edge_copy_record_group(
 
   const iree_host_size_t copy_start = builder->plan.copy_count;
   builder->raw_move_count = 0;
+  const loom_low_allocation_edge_copy_context_t* context = builder->context;
   for (uint16_t i = 0; i < destination_block->arg_count; ++i) {
-    loom_low_allocation_edge_copy_record_branch_payload_segments(
-        builder, i, args.values[i], destination_block->arg_ids[i],
-        operation_point->end_point);
+    const loom_value_ordinal_t destination =
+        loom_low_allocation_edge_copy_value_ordinal(
+            context, destination_block->arg_ids[i]);
+    if (context->move_plan->context.assignment_map
+            .assignment_indices_by_value_ordinal[destination] == UINT32_MAX) {
+      continue;
+    }
+    const loom_low_placement_relation_t* payload =
+        loom_low_allocation_edge_copy_branch_relation(context, op, destination);
+    loom_low_allocation_edge_copy_record_branch_payload(
+        builder, payload, operation_point->end_point);
   }
   group->copy_count = builder->plan.copy_count - copy_start;
 
-  const loom_low_allocation_edge_copy_context_t* context = builder->context;
   return loom_low_allocation_move_plan_append_group(
       context->move_plan, operation_point->op, operation_point->start_point,
       operation_point->end_point, builder->raw_move_count, &group->move_group,

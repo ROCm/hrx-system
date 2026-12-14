@@ -739,35 +739,18 @@ loom_low_allocation_unit_liveness_note_contiguous_part_uses_at_point(
 
 enum loom_low_allocation_direct_use_flag_bits_e {
   LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_LOCAL = 1u << 0,
-  LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSABLE_EDGE = 1u << 1,
-  LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_NONDECOMPOSABLE_EDGE = 1u << 2,
+  LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSED_EDGE = 1u << 1,
+  LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_WHOLE_EDGE = 1u << 2,
 };
 typedef uint8_t loom_low_allocation_direct_use_flags_t;
-
-enum loom_low_allocation_concat_state_e {
-  LOOM_LOW_ALLOCATION_CONCAT_STATE_UNKNOWN = 0,
-  LOOM_LOW_ALLOCATION_CONCAT_STATE_ABSENT = 1,
-  LOOM_LOW_ALLOCATION_CONCAT_STATE_PRESENT = 2,
-};
-typedef uint8_t loom_low_allocation_concat_state_t;
-
-typedef struct loom_low_allocation_edge_use_value_state_t {
-  // Direct-use kinds observed on the current operation.
-  loom_low_allocation_direct_use_flags_t direct_use_flags;
-  // Memoized presence of the aggregate's complete low.concat relation family.
-  loom_low_allocation_concat_state_t concat_state;
-} loom_low_allocation_edge_use_value_state_t;
-
-static_assert(sizeof(loom_low_allocation_edge_use_value_state_t) == 2,
-              "edge-use scratch records must remain compact");
 
 typedef struct loom_low_allocation_edge_use_index_t {
   // Placement facts being consumed.
   const loom_low_placement_table_t* placement;
   // Resettable arena owning all index scratch.
   iree_arena_allocator_t* scratch_arena;
-  // Per-value direct-use and aggregate classification.
-  loom_low_allocation_edge_use_value_state_t* values;
+  // Direct-use kinds observed on the current operation, indexed by value.
+  loom_low_allocation_direct_use_flags_t* values;
   // Per-operand edge classification for the current operation.
   loom_low_allocation_direct_use_flags_t* operand_flags;
   // Allocated entries in |operand_flags|.
@@ -775,33 +758,6 @@ typedef struct loom_low_allocation_edge_use_index_t {
   // Next operation-ordered placement edge index to consume.
   uint32_t edge_cursor;
 } loom_low_allocation_edge_use_index_t;
-
-static bool loom_low_allocation_edge_use_index_value_is_decomposable(
-    loom_low_allocation_edge_use_index_t* index,
-    loom_value_ordinal_t value_ordinal) {
-  loom_low_allocation_edge_use_value_state_t* value_state =
-      &index->values[value_ordinal];
-  if (value_state->concat_state != LOOM_LOW_ALLOCATION_CONCAT_STATE_UNKNOWN) {
-    return value_state->concat_state ==
-           LOOM_LOW_ALLOCATION_CONCAT_STATE_PRESENT;
-  }
-  value_state->concat_state = LOOM_LOW_ALLOCATION_CONCAT_STATE_ABSENT;
-  const loom_low_placement_relation_range_t range =
-      loom_low_placement_relation_range_for_value_ordinal(index->placement,
-                                                          value_ordinal);
-  for (uint32_t i = 0; i < range.count; ++i) {
-    const loom_low_placement_relation_t* relation =
-        &index->placement->relations[range.start + i];
-    if (relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT &&
-        relation->kind == LOOM_LOW_PLACEMENT_RELATION_CONTIGUOUS_PART) {
-      // Verified placement emits the complete relation family for a live
-      // low.concat result, so one member establishes decomposability.
-      value_state->concat_state = LOOM_LOW_ALLOCATION_CONCAT_STATE_PRESENT;
-      return true;
-    }
-  }
-  return false;
-}
 
 static iree_status_t loom_low_allocation_edge_use_index_prepare_operands(
     loom_low_allocation_edge_use_index_t* index, uint16_t operand_count) {
@@ -854,7 +810,7 @@ loom_low_allocation_unit_liveness_note_operation_direct_unit_uses(
     const uint32_t use_index = operation_point->use_start + i;
     const loom_value_ordinal_t value_ordinal =
         loom_liveness_operation_use_ordinal(liveness, use_index);
-    edge_use_index->values[value_ordinal].direct_use_flags =
+    edge_use_index->values[value_ordinal] =
         loom_liveness_operation_use_has_type_reference(liveness, use_index)
             ? LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_LOCAL
             : 0;
@@ -870,10 +826,10 @@ loom_low_allocation_unit_liveness_note_operation_direct_unit_uses(
     }
     IREE_ASSERT_LT(relation->source_operand_index, op->operand_count);
     const loom_low_allocation_direct_use_flags_t edge_flag =
-        loom_low_allocation_edge_use_index_value_is_decomposable(
-            edge_use_index, relation->source_ordinal)
-            ? LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSABLE_EDGE
-            : LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_NONDECOMPOSABLE_EDGE;
+        iree_any_bit_set(relation->flags,
+                         LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE)
+            ? LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSED_EDGE
+            : LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_WHOLE_EDGE;
     edge_use_index->operand_flags[relation->source_operand_index] |= edge_flag;
     ++edge_use_index->edge_cursor;
   }
@@ -888,35 +844,33 @@ loom_low_allocation_unit_liveness_note_operation_direct_unit_uses(
     }
     const loom_value_ordinal_t value_ordinal =
         loom_local_value_domain_ordinal(value_domain, operands[operand_index]);
-    edge_use_index->values[value_ordinal].direct_use_flags |= operand_flags;
+    edge_use_index->values[value_ordinal] |= operand_flags;
   }
 
   for (uint32_t i = 0; i < operation_point->direct_use_count; ++i) {
     const loom_value_ordinal_t value_ordinal =
         loom_liveness_operation_use_ordinal(liveness,
                                             operation_point->use_start + i);
-    loom_low_allocation_edge_use_value_state_t* value_state =
-        &edge_use_index->values[value_ordinal];
-    IREE_ASSERT_NE(value_state->direct_use_flags, 0);
-    if (iree_any_bit_set(
-            value_state->direct_use_flags,
-            LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSABLE_EDGE)) {
+    const loom_low_allocation_direct_use_flags_t flags =
+        edge_use_index->values[value_ordinal];
+    IREE_ASSERT_NE(flags, 0);
+    if (iree_any_bit_set(flags,
+                         LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSED_EDGE)) {
       IREE_RETURN_IF_ERROR(
           loom_low_allocation_unit_liveness_note_contiguous_part_uses_at_point(
               unit_use_index, liveness, placement, value_ordinal,
               operation_index, operation_point->start_point, arena));
     }
-    if (iree_any_bit_set(
-            value_state->direct_use_flags,
-            LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_LOCAL |
-                LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_NONDECOMPOSABLE_EDGE)) {
+    if (iree_any_bit_set(flags,
+                         LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_LOCAL |
+                             LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_WHOLE_EDGE)) {
       IREE_RETURN_IF_ERROR(
           loom_low_allocation_unit_liveness_note_value_ordinal_use_at_point(
               unit_use_index, liveness, value_ordinal,
               operation_point->start_point));
     }
     if (!retain_direct_use_flags) {
-      value_state->direct_use_flags = 0;
+      edge_use_index->values[value_ordinal] = 0;
     }
   }
   return iree_ok_status();
@@ -1418,7 +1372,7 @@ static void loom_low_allocation_edge_use_index_clear_operation(
     const loom_value_ordinal_t value_ordinal =
         loom_liveness_operation_use_ordinal(liveness,
                                             operation_point->use_start + i);
-    index->values[value_ordinal].direct_use_flags = 0;
+    index->values[value_ordinal] = 0;
   }
 }
 
@@ -1442,15 +1396,12 @@ static iree_status_t loom_low_allocation_unit_liveness_note_block_live_out_uses(
       continue;
     }
     const loom_low_allocation_direct_use_flags_t direct_use_flags =
-        edge_use_index->values == NULL
-            ? 0
-            : edge_use_index->values[value_ordinal].direct_use_flags;
-    if (iree_any_bit_set(
-            direct_use_flags,
-            LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSABLE_EDGE) &&
-        !iree_any_bit_set(
-            direct_use_flags,
-            LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_NONDECOMPOSABLE_EDGE)) {
+        edge_use_index->values == NULL ? 0
+                                       : edge_use_index->values[value_ordinal];
+    if (iree_any_bit_set(direct_use_flags,
+                         LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSED_EDGE) &&
+        !iree_any_bit_set(direct_use_flags,
+                          LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_WHOLE_EDGE)) {
       continue;
     }
     IREE_RETURN_IF_ERROR(

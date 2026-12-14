@@ -818,12 +818,15 @@ static iree_status_t loom_low_placement_collect_preference(
   return iree_ok_status();
 }
 
-static bool loom_low_placement_concat_has_packet_uses(
+static bool loom_low_placement_concat_requires_register(
     const loom_low_placement_build_state_t* state, loom_value_id_t value_id) {
   const loom_value_t* result = loom_module_value(state->module, value_id);
   const loom_use_t* use = NULL;
   loom_value_for_each_use(result, use) {
-    if (!loom_direct_branch_isa(loom_use_user_op(*use))) {
+    // A required edge can execute under a different lane mask. Its
+    // destination must already hold the complete value at the branch.
+    if (!loom_direct_branch_isa(loom_use_user_op(*use)) ||
+        iree_any_bit_set(loom_use_flags(*use), LOOM_USE_FLAG_IDENTITY)) {
       return true;
     }
   }
@@ -977,7 +980,7 @@ static iree_status_t loom_low_placement_collect_op_relations(
     }
     if (placement_relation.cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT) {
       if (placement_relation.result_unit_offset == 0) {
-        materialize_concat = loom_low_placement_concat_has_packet_uses(
+        materialize_concat = loom_low_placement_concat_requires_register(
             state, storage_relation.destination_value_id);
       }
       if (materialize_concat) {

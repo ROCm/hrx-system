@@ -938,7 +938,8 @@ static iree_status_t loom_low_write_finalize_impl(
                           LOOM_LOW_PLACEMENT_RELATION_FLAG_MATERIALIZE_PART)) {
       continue;
     }
-    if (relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH) {
+    if (iree_any_bit_set(relation->flags,
+                         LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE)) {
       const loom_low_placement_relation_range_t range =
           loom_low_placement_relation_range_for_value_ordinal(
               placement, relation->source_ordinal);
@@ -966,10 +967,8 @@ static iree_status_t loom_low_write_finalize_impl(
             arena));
         covered += part->unit_count;
       }
-      if (covered != 0) {
-        IREE_ASSERT_EQ(covered, relation->unit_count);
-        continue;
-      }
+      IREE_ASSERT_EQ(covered, relation->unit_count);
+      continue;
     }
     IREE_RETURN_IF_ERROR(loom_low_write_events_append(
         &table->events, relation->write_point,

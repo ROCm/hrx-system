@@ -85,6 +85,9 @@ enum loom_low_placement_relation_flag_bits_e {
   // physical carrier, and this relation does not establish transitive content
   // identity. Nonoverlapping lifetimes may still coalesce.
   LOOM_LOW_PLACEMENT_RELATION_FLAG_INDEPENDENT_LIFETIMES = 1u << 7,
+  // This edge reads the retained sources of a concat's parts. All other
+  // edges read the payload's own assignment, including required identities.
+  LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE = 1u << 8,
 };
 
 // Bitset of loom_low_placement_relation_flag_bits_e values.
