@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from loom.format.cxx.context import (
@@ -21,12 +22,13 @@ from loom.format.cxx.types import KERNEL_COORDINATE_CPP_TYPE, uses_native_vector
 from loom.ir import (
     I1,
     I32,
+    INDEX,
+    OFFSET,
     BufferType,
     DynamicEncoding,
     EncodingInstance,
     Operation,
     Predicate,
-    PredicateArg,
     PredicateListAttr,
     ScalarType,
     ShapedType,
@@ -692,25 +694,17 @@ class CxxExpressionRenderer(CxxRenderContext):
             suffix="u",
         )
 
-    def _predicate_arg(
-        self, argument: PredicateArg, *, reference_id: int | None = None
-    ) -> str:
-        if argument.tag == "f64":
-            return self._predicate_f64(argument.as_f64())
-        if argument.tag == "const":
-            return self._predicate_constant(argument.value, reference_id)
-        value_type = self.module.values[argument.value].type
-        if isinstance(value_type, ScalarType) and repr(value_type) in {
-            "index",
-            "offset",
-        }:
-            if not self._retains_address_identity(argument.value):
-                raise CxxRenderError(
-                    None,
-                    "address predicate requires a retained index or offset binding",
-                )
-            return self.expression(argument.value)
-        return self.expression(argument.value)
+    def _body_predicate_value(self, value_id: int) -> str:
+        value_type = self.module.values[value_id].type
+        if (
+            isinstance(value_type, ScalarType)
+            and repr(value_type) in {"index", "offset"}
+            and not self._retains_address_identity(value_id)
+        ):
+            raise CxxRenderError(
+                None, "address predicate requires a retained index or offset binding"
+            )
+        return self.expression(value_id)
 
     def _predicate_key(self, predicate: Predicate) -> tuple[object, ...]:
         arguments: list[tuple[str, int]] = []
@@ -723,16 +717,76 @@ class CxxExpressionRenderer(CxxRenderContext):
             arguments.append((argument.tag, value))
         return (predicate.kind, *arguments)
 
-    def _predicate(self, predicate: Predicate) -> str:
+    def _predicate(
+        self,
+        operation: Operation,
+        predicate: Predicate,
+        resolve_value: Callable[[int], str],
+    ) -> str:
         # Named predicates retain the IR relation even when C++ would promote
         # narrow operands or infer a different ordering from their storage type.
         subject = predicate.args[0].value
-        arguments = ", ".join(
-            self._predicate_arg(argument, reference_id=subject)
-            for argument in predicate.args
-        )
+        subject_type = self.module.values[subject].type
+        arguments = []
+        for argument in predicate.args:
+            if argument.tag == "value":
+                value_type = self.module.values[argument.value].type
+                if value_type != subject_type and (
+                    value_type in (INDEX, OFFSET) or subject_type in (INDEX, OFFSET)
+                ):
+                    raise CxxRenderError(
+                        operation,
+                        "C++ address predicates require one domain "
+                        f"(got {subject_type!r} and {value_type!r})",
+                    )
+                expression = resolve_value(argument.value)
+            elif argument.tag == "f64":
+                expression = self._predicate_f64(argument.as_f64())
+            else:
+                expression = self._predicate_constant(argument.value, subject)
+            arguments.append(expression)
         self.uses_predicate_functions = True
-        return f"loom::predicate::{predicate.kind}({arguments})"
+        return f"loom::predicate::{predicate.kind}({', '.join(arguments)})"
+
+    def _where_clause(
+        self,
+        operation: Operation,
+        parameters: Iterable[int],
+        *,
+        results: tuple[int, ...] = (),
+        result_type: str = "void",
+    ) -> str:
+        predicates = self._resolved(operation).attr("predicates")
+        if predicates is None:
+            return ""
+        if not isinstance(predicates, PredicateListAttr):
+            raise CxxRenderError(operation, "expected a predicate list")
+        # Trailing attributes see the source parameters and the declared
+        # return type. Body expressions and configuration locals are out of scope.
+        bindings = {value: self.names[value] for value in parameters}
+        if results:
+            result_expression = f"loom::predicate::result<{result_type}>()"
+            if len(results) == 1:
+                bindings[results[0]] = result_expression
+            else:
+                for result, (field, _) in zip(
+                    results, self.record_declarations[result_type], strict=True
+                ):
+                    bindings[result] = f"{result_expression}.{field}"
+
+        def signature_value(value: int) -> str:
+            if (expression := bindings.get(value)) is not None:
+                return expression
+            name = self.module.values[value].name or str(value)
+            raise CxxRenderError(
+                operation,
+                f"predicate value %{name} has no independent C++ parameter or result",
+            )
+
+        conditions = " && ".join(
+            self._predicate(operation, p, signature_value) for p in predicates
+        )
+        return f" [[loom::where({conditions})]]" if conditions else ""
 
     def _render_assume(self, operation: Operation) -> None:
         resolved = self._resolved(operation)
@@ -753,7 +807,9 @@ class CxxExpressionRenderer(CxxRenderContext):
                 predicate
             ):
                 continue
-            conditions.append(self._predicate(predicate))
+            conditions.append(
+                self._predicate(operation, predicate, self._body_predicate_value)
+            )
             rendered_assumptions.add(key)
         if conditions:
             condition = " && ".join(conditions)

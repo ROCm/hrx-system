@@ -75,6 +75,13 @@ remain the lossless forms. An operation without a validated C++ spelling stops
 rendering with the operation name and the unsupported semantic boundary; the
 tool never emits a partial approximation.
 
+Callable contracts appear in a trailing `[[loom::where(...)]]`. A predicate
+on a parameter names that parameter. A predicate on a return value uses
+`loom::predicate::result<T>()`, with a member selection for a multi-result
+record. The same named helpers appear in body assumptions. For example,
+`loom::predicate::lt(left, right)` preserves signed ordering even when both
+`i32` parameters use C++ `unsigned` storage.
+
 External function declarations preserve their `loom::import` module and optional
 symbol names. A separate `loom::symbol` attribute preserves the Loom callable
 identity when its C++ identifier needs a different spelling. Reimport therefore

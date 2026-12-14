@@ -816,7 +816,9 @@ bool compatible_helper_types(cxx::TranslationUnit& unit,
     return true;
   }
   if (!traits.is_integral(subject) || !traits.is_integral(other)) {
-    return false;
+    // A kernel coordinate and type::index both retain a logical index.
+    const auto address = address_source_type(unit, subject);
+    return address && address == address_source_type(unit, other);
   }
 
   // Mathematical integer relations can cross widths. Unsigned ordering
