@@ -473,9 +473,8 @@ kernel.def target(@hal_target) @spirv_hal_resource_storage_buffer_f32() {
   %sum = scalar.addf %loaded, %loaded : f32
   %product = scalar.mulf %sum, %loaded : f32
   %quotient = scalar.divf %product, %loaded : f32
-  %remainder = scalar.remf %quotient, %loaded : f32
   %output_view = buffer.view %output_aligned[%byte_offset_aligned] : buffer -> view<1xf32>
-  view.store %remainder, %output_view[0] : f32, view<1xf32>
+  view.store %quotient, %output_view[0] : f32, view<1xf32>
   kernel.return
 }
 
@@ -483,14 +482,13 @@ kernel.def target(@hal_target) @spirv_hal_resource_storage_buffer_f32() {
 low.kernel.def target<spirv.logical.core>(@hal_target) abi_layout({signature = (buffer, buffer, offset) -> ()}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @spirv_hal_resource_storage_buffer_f32(%byte_offset_aligned: reg<spirv.offset64>) asm {
   %input_aligned = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output_aligned = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %17 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input_aligned, %byte_offset_aligned
-  %loaded = OpLoad.storage_buffer.f32 %17
+  %16 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input_aligned, %byte_offset_aligned
+  %loaded = OpLoad.storage_buffer.f32 %16
   %sum = OpFAdd.f32 %loaded, %loaded
   %product = OpFMul.f32 %sum, %loaded
   %quotient = OpFDiv.f32 %product, %loaded
-  %remainder = OpFRem.f32 %quotient, %loaded
-  %23 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.f32 %23, %remainder
+  %21 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %byte_offset_aligned
+  OpStore.storage_buffer.f32 %21, %quotient
   return
 }
 

@@ -152,7 +152,7 @@ from loom.target.arch.spirv.scalar_alu import (
     BOOLEAN_BINARY_OPERATIONS,
     BOOLEAN_CONSTANTS,
     BYTE_FLOAT_TYPES,
-    FLOAT_BINARY_OPERATIONS,
+    DIRECT_FLOAT_BINARY_OPERATIONS,
     FLOAT_COMPARE_PREDICATES,
     FLOAT_COMPARE_TYPES,
     FLOAT_SCALAR_ALU_TYPES,
@@ -1251,7 +1251,6 @@ _FLOAT_BINARY_SOURCE_OPS = {
     "subf": scalar_arithmetic.scalar_subf,
     "mulf": scalar_arithmetic.scalar_mulf,
     "divf": scalar_arithmetic.scalar_divf,
-    "remf": scalar_arithmetic.scalar_remf,
 }
 
 _CONVERSION_SOURCE_OPS = {
@@ -1312,7 +1311,7 @@ def _scalar_binary_rules() -> tuple[DescriptorRule, ...]:
             project_fastmath=True,
         )
         for scalar in FLOAT_SCALAR_ALU_TYPES
-        for operation in FLOAT_BINARY_OPERATIONS
+        for operation in DIRECT_FLOAT_BINARY_OPERATIONS
     )
     rules.extend(
         _binary_rule(
@@ -1336,7 +1335,7 @@ def _vector_float_binary_rules() -> tuple[DescriptorRule, ...]:
         )
         for scalar in FLOAT_SCALAR_ALU_TYPES
         for lane_count in (1, 2, 3, 4)
-        for operation in FLOAT_BINARY_OPERATIONS
+        for operation in DIRECT_FLOAT_BINARY_OPERATIONS
     )
 
 

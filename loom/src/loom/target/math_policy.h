@@ -185,7 +185,7 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 = 29,
   // Use only finite nonzero F32 operands and reconstruct FP8 special results.
   LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC = 30,
-  // Reduce FP8 or binary16 magnitudes using 32-bit unsigned remainders.
+  // Reduce exact significands using at most 32-bit unsigned division.
   LOOM_TARGET_MATH_RECIPE_REMAINDER_U32 = 31,
   LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS = 32,
   // Reduce exact counts of binary16 minimum subnormals in one 64-bit word.

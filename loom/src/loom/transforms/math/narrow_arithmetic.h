@@ -14,12 +14,12 @@
 extern "C" {
 #endif
 
-// Computes exact FP8 or binary16 remainder with the target's unsigned word
-// size.
-iree_status_t loom_math_build_narrow_remainder(
-    loom_builder_t* builder, const loom_op_t* op,
-    const loom_target_math_query_t* query, loom_target_math_recipe_t recipe,
-    loom_value_id_t* out_result);
+// Computes exact floating remainder on the source format's integer grid.
+iree_status_t loom_math_build_remainder(loom_builder_t* builder,
+                                        const loom_op_t* op,
+                                        const loom_target_math_query_t* query,
+                                        loom_target_math_recipe_t recipe,
+                                        loom_value_id_t* out_result);
 
 // Evaluates one binary operation on widened FP8 operands and rounds to the
 // source format. The finite recipe handles exceptional classes in integer

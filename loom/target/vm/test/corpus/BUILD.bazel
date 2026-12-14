@@ -215,6 +215,7 @@ loom_corpus_test(
             "numeric/float/remainder.loom",
             "numeric/float/remainder_f16.loom",
             "numeric/float/remainder_fp8.loom",
+            "numeric/float/remainder_wide.loom",
             "numeric/float/inverse_hyperbolic.loom",
             "numeric/float/inverse_hyperbolic_narrow.loom",
             "numeric/integer/arithmetic.loom",

@@ -12,8 +12,7 @@ func.def target(@target) @float_lanes_1(%lhs: f32, %rhs: f32, %count: index) -> 
     %sub = vector.subf %add, %divisor : vector<1xf32>
     %mul = vector.mulf %sub, %divisor : vector<1xf32>
     %div = vector.divf %mul, %divisor : vector<1xf32>
-    %rem = vector.remf %div, %divisor : vector<1xf32>
-    scf.yield %rem : vector<1xf32>
+    scf.yield %div : vector<1xf32>
   }
   %result = vector.extract %total[0] : vector<1xf32> -> f32
   func.return %result : f32
@@ -29,8 +28,7 @@ func.def target(@target) @float_lanes_2(%lhs: f32, %rhs: f32, %count: index) -> 
     %sub = vector.subf %add, %divisor : vector<2xf32>
     %mul = vector.mulf %sub, %divisor : vector<2xf32>
     %div = vector.divf %mul, %divisor : vector<2xf32>
-    %rem = vector.remf %div, %divisor : vector<2xf32>
-    scf.yield %rem : vector<2xf32>
+    scf.yield %div : vector<2xf32>
   }
   %result = vector.extract %total[1] : vector<2xf32> -> f32
   func.return %result : f32
@@ -46,8 +44,7 @@ func.def target(@target) @float_lanes_3(%lhs: f32, %rhs: f32, %count: index) -> 
     %sub = vector.subf %add, %divisor : vector<3xf32>
     %mul = vector.mulf %sub, %divisor : vector<3xf32>
     %div = vector.divf %mul, %divisor : vector<3xf32>
-    %rem = vector.remf %div, %divisor : vector<3xf32>
-    scf.yield %rem : vector<3xf32>
+    scf.yield %div : vector<3xf32>
   }
   %result = vector.extract %total[2] : vector<3xf32> -> f32
   func.return %result : f32
@@ -63,8 +60,7 @@ func.def target(@target) @float_lanes_4(%lhs: f32, %rhs: f32, %count: index) -> 
     %sub = vector.subf %add, %divisor : vector<4xf32>
     %mul = vector.mulf %sub, %divisor : vector<4xf32>
     %div = vector.divf %mul, %divisor : vector<4xf32>
-    %rem = vector.remf %div, %divisor : vector<4xf32>
-    scf.yield %rem : vector<4xf32>
+    scf.yield %div : vector<4xf32>
   }
   %result = vector.extract %total[3] : vector<4xf32> -> f32
   func.return %result : f32
@@ -79,8 +75,7 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @float_
     %sub = OpFSub.f32 %add, %divisor
     %mul = OpFMul.f32 %sub, %divisor
     %div = OpFDiv.f32 %mul, %divisor
-    %rem = OpFRem.f32 %div, %divisor
-    low.scf.yield %rem : reg<spirv.id : f32>
+    low.scf.yield %div : reg<spirv.id : f32>
   }
   return %result
 }
@@ -95,8 +90,7 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @float_
     %sub = OpFSub.v2f32 %add, %divisor
     %mul = OpVectorTimesScalar.v2f32 %sub, %rhs
     %div = OpFDiv.v2f32 %mul, %divisor
-    %rem = OpFRem.v2f32 %div, %divisor
-    low.scf.yield %rem : reg<spirv.id : vector<2xf32>>
+    low.scf.yield %div : reg<spirv.id : vector<2xf32>>
   }
   %result = OpCompositeExtract.v2f32.f32 %total, 1
   return %result
@@ -112,8 +106,7 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @float_
     %sub = OpFSub.v3f32 %add, %divisor
     %mul = OpVectorTimesScalar.v3f32 %sub, %rhs
     %div = OpFDiv.v3f32 %mul, %divisor
-    %rem = OpFRem.v3f32 %div, %divisor
-    low.scf.yield %rem : reg<spirv.id : vector<3xf32>>
+    low.scf.yield %div : reg<spirv.id : vector<3xf32>>
   }
   %result = OpCompositeExtract.v3f32.f32 %total, 2
   return %result
@@ -129,8 +122,7 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @float_
     %sub = OpFSub.v4f32 %add, %divisor
     %mul = OpVectorTimesScalar.v4f32 %sub, %rhs
     %div = OpFDiv.v4f32 %mul, %divisor
-    %rem = OpFRem.v4f32 %div, %divisor
-    low.scf.yield %rem : reg<spirv.id : vector<4xf32>>
+    low.scf.yield %div : reg<spirv.id : vector<4xf32>>
   }
   %result = OpCompositeExtract.v4f32.f32 %total, 3
   return %result

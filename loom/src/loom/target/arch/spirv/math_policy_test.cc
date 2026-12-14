@@ -263,20 +263,20 @@ TEST(MathPolicyTest, BinaryArithmeticFamily) {
         };
         loom_target_math_policy_decision_t decision = {};
         loom_target_math_policy_query(policy, &query, &decision);
-        const bool native = (type == LOOM_SCALAR_TYPE_F16 &&
-                             operation != LOOM_TARGET_MATH_OP_REMF) ||
-                            type == LOOM_SCALAR_TYPE_F32 ||
-                            type == LOOM_SCALAR_TYPE_F64;
+        const bool remainder = operation == LOOM_TARGET_MATH_OP_REMF;
+        const bool native = !remainder && (type == LOOM_SCALAR_TYPE_F16 ||
+                                           type == LOOM_SCALAR_TYPE_F32 ||
+                                           type == LOOM_SCALAR_TYPE_F64);
         EXPECT_EQ(decision.action,
                   native ? LOOM_TARGET_MATH_POLICY_ACTION_KEEP
                          : LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-        if (type == LOOM_SCALAR_TYPE_BF16) {
+        if (remainder) {
+          EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_REMAINDER_U32);
+        } else if (type == LOOM_SCALAR_TYPE_BF16) {
           EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
         } else if (!native) {
           EXPECT_EQ(decision.recipe,
-                    operation == LOOM_TARGET_MATH_OP_REMF
-                        ? LOOM_TARGET_MATH_RECIPE_REMAINDER_U32
-                        : LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC);
+                    LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC);
         }
         const auto supported_action = decision.action;
         query.target_bundle = &storage_only;

@@ -1,0 +1,181 @@
+// Signed remainders computed in integer multiples of the minimum subnormal.
+// Lane 0 divides the largest finite value by eleven such units. Lane 3
+// crosses into the subnormal range. With a divisor magnitude one ULP
+// above unity, lanes 4 and 5 straddle the largest exponent gap covered
+// by one reduction step. Lanes 6 and 8 straddle an exact multiple of 1.5.
+// Lanes 0 and 9 need long reductions beside shorter or inactive lanes.
+// Finite results include the sign of zero. Invalid pairs require a NaN
+// regardless of the payload.
+func.def @remainder_inputs_bf16(%input: buffer) {
+  %base = index.constant 0 : offset
+  %pairs = buffer.view %input[%base] : buffer -> view<2x16xbf16>
+  %dividends = vector.constantf [3.3895313892515355e+38, -6.0, -9.1835496157991212e-41, 1.1754943508222875e-38, 16711680.0, -33423360.0, 2.984375, -0.0, 3.015625, -3.3895313892515355e+38, 1.0, 1.0, 1.0, inf, nan, 1.0] : vector<16xbf16>
+  %divisors = vector.constantf [1.0101904577379033e-39, 3.0, inf, 1.1663108012064884e-38, 1.0078125, -1.0078125, 1.5, -1.0, 1.5, 1.1846779004380866e-38, -3.0, 0.0, -0.0, 1.0, 1.0, nan] : vector<16xbf16>
+  vector.store %dividends, %pairs[0, 0] : vector<16xbf16>, view<2x16xbf16>
+  vector.store %divisors, %pairs[1, 0] : vector<16xbf16>, view<2x16xbf16>
+  func.return
+}
+
+func.def @remainder_bits_bf16(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %pairs = buffer.view %source[%base] : buffer -> view<2x16xbf16>
+  %results = buffer.view %destination[%base] : buffer -> view<2x16xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %width = index.constant 4 : index
+  scf.for %i = [%begin to %end step %step] {
+    %x = view.load %pairs[0, %i] : view<2x16xbf16> -> bf16
+    %y = view.load %pairs[1, %i] : view<2x16xbf16> -> bf16
+    %r = scalar.remf %x, %y : bf16
+    view.store %r, %results[0, %i] : bf16, view<2x16xbf16>
+  }
+  scf.for %i = [%begin to %end step %width] {
+    %x = vector.load %pairs[0, %i] : view<2x16xbf16> -> vector<4xbf16>
+    %y = vector.load %pairs[1, %i] : view<2x16xbf16> -> vector<4xbf16>
+    %r = vector.remf %x, %y : vector<4xbf16>
+    vector.store %r, %results[1, %i] : vector<4xbf16>, view<2x16xbf16>
+  }
+  func.return
+}
+
+func.def @remainder_expected_bf16(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %results = buffer.view %output[%base] : buffer -> view<2x16xbf16>
+  %expected = vector.constantf [4.5917748078995606e-40, -0.0, -9.1835496157991212e-41, 9.1835496157991212e-41, 0.09375, -0.1875, 1.484375, -0.0, 0.015625, -1.1295766027432919e-38, 1.0, nan, nan, nan, nan, nan] : vector<16xbf16>
+  vector.store %expected, %results[0, 0] : vector<16xbf16>, view<2x16xbf16>
+  vector.store %expected, %results[1, 0] : vector<16xbf16>, view<2x16xbf16>
+  func.return
+}
+
+check.scenario @remainder_bits_bf16_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<2x16xbf16>
+    check.generate<@remainder_inputs_bf16>(%input) : (tensor<2x16xbf16>) -> ()
+    %out = check.generate.fill value(0.5) : tensor<2x16xbf16>
+    %scalar_finite = check.tensor.view %out offset(0) : tensor<2x16xbf16> -> tensor<11xbf16>
+    %vector_finite = check.tensor.view %out offset(32) : tensor<2x16xbf16> -> tensor<11xbf16>
+    check.compare<@remainder_bits_bf16, @remainder_expected_bf16>(%input, %out) : (tensor<2x16xbf16>, tensor<2x16xbf16>) -> () {
+      check.expect.bitwise actual(%scalar_finite) expected(%scalar_finite) : tensor<11xbf16>
+      check.expect.bitwise actual(%vector_finite) expected(%vector_finite) : tensor<11xbf16>
+      check.expect.approximate actual(%out) expected(%out) atol(0.0) rtol(0.0) nan(same) : tensor<2x16xbf16>, tensor<2x16xbf16>
+    }
+  }
+  check.return
+}
+
+func.def @remainder_inputs_f32(%input: buffer) {
+  %base = index.constant 0 : offset
+  %pairs = buffer.view %input[%base] : buffer -> view<2x16xf32>
+  %dividends = vector.constantf [3.4028234663852886e+38, -6.0, -1.4012984643248171e-45, 1.1754943508222875e-38, 16383.9990234375, -32767.998046875, 2.9999997615814209, -0.0, 3.0000002384185791, -3.4028234663852886e+38, 1.0, 1.0, 1.0, inf, nan, 1.0] : vector<16xf32>
+  %divisors = vector.constantf [1.5414283107572988e-44, 3.0, inf, 1.1754942106924411e-38, 1.0000001192092896, -1.0000001192092896, 1.5, -1.0, 1.5, 1.1754944909521339e-38, -3.0, 0.0, -0.0, 1.0, 1.0, nan] : vector<16xf32>
+  vector.store %dividends, %pairs[0, 0] : vector<16xf32>, view<2x16xf32>
+  vector.store %divisors, %pairs[1, 0] : vector<16xf32>, view<2x16xf32>
+  func.return
+}
+
+func.def @remainder_bits_f32(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %pairs = buffer.view %source[%base] : buffer -> view<2x16xf32>
+  %results = buffer.view %destination[%base] : buffer -> view<2x16xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %x = view.load %pairs[0, %i] : view<2x16xf32> -> f32
+    %y = view.load %pairs[1, %i] : view<2x16xf32> -> f32
+    %r = scalar.remf %x, %y : f32
+    view.store %r, %results[0, %i] : f32, view<2x16xf32>
+  }
+  %dividends = vector.load %pairs[0, 0] : view<2x16xf32> -> vector<16xf32>
+  %divisors = vector.load %pairs[1, 0] : view<2x16xf32> -> vector<16xf32>
+  %remainders = vector.remf %dividends, %divisors : vector<16xf32>
+  vector.store %remainders, %results[1, 0] : vector<16xf32>, view<2x16xf32>
+  func.return
+}
+
+func.def @remainder_expected_f32(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %results = buffer.view %output[%base] : buffer -> view<2x16xf32>
+  %expected = vector.constantf [1.4012984643248171e-44, -0.0, -1.4012984643248171e-45, 1.4012984643248171e-45, 0.99707043170928955, -0.99414074420928955, 1.4999997615814209, -0.0, 2.384185791015625e-07, -4.2038953929744512e-45, 1.0, nan, nan, nan, nan, nan] : vector<16xf32>
+  vector.store %expected, %results[0, 0] : vector<16xf32>, view<2x16xf32>
+  vector.store %expected, %results[1, 0] : vector<16xf32>, view<2x16xf32>
+  func.return
+}
+
+check.scenario @remainder_bits_f32_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<2x16xf32>
+    check.generate<@remainder_inputs_f32>(%input) : (tensor<2x16xf32>) -> ()
+    %out = check.generate.fill value(0.5) : tensor<2x16xf32>
+    %scalar_finite = check.tensor.view %out offset(0) : tensor<2x16xf32> -> tensor<11xf32>
+    %vector_finite = check.tensor.view %out offset(64) : tensor<2x16xf32> -> tensor<11xf32>
+    check.compare<@remainder_bits_f32, @remainder_expected_f32>(%input, %out) : (tensor<2x16xf32>, tensor<2x16xf32>) -> () {
+      check.expect.bitwise actual(%scalar_finite) expected(%scalar_finite) : tensor<11xf32>
+      check.expect.bitwise actual(%vector_finite) expected(%vector_finite) : tensor<11xf32>
+      check.expect.approximate actual(%out) expected(%out) atol(0.0) rtol(0.0) nan(same) : tensor<2x16xf32>, tensor<2x16xf32>
+    }
+  }
+  check.return
+}
+
+func.def @remainder_inputs_f64(%input: buffer) {
+  %base = index.constant 0 : offset
+  %pairs = buffer.view %input[%base] : buffer -> view<2x15xf64>
+  %dividends = vector.constantf [1.7976931348623157e+308, -6.0, -4.9406564584124654e-324, 2.2250738585072014e-308, 134217727.99999999, -268435455.99999997, 2.9999999999999996, -0.0, 3.0000000000000004, -1.7976931348623157e+308, 1.0, 1.0, inf, nan, 1.0] : vector<15xf64>
+  %divisors = vector.constantf [5.434722104253712e-323, 3.0, inf, 2.2250738585072009e-308, 1.0000000000000002, -1.0000000000000002, 1.5, -1.0, 1.5, 2.2250738585072019e-308, -3.0, -0.0, 1.0, 1.0, nan] : vector<15xf64>
+  vector.store %dividends, %pairs[0, 0] : vector<15xf64>, view<2x15xf64>
+  vector.store %divisors, %pairs[1, 0] : vector<15xf64>, view<2x15xf64>
+  func.return
+}
+
+func.def @remainder_bits_f64(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %pairs = buffer.view %source[%base] : buffer -> view<2x15xf64>
+  %results = buffer.view %destination[%base] : buffer -> view<2x15xf64>
+  %begin = index.constant 0 : index
+  %end = index.constant 15 : index
+  %step = index.constant 1 : index
+  %width = index.constant 5 : index
+  scf.for %i = [%begin to %end step %step] {
+    %x = view.load %pairs[0, %i] : view<2x15xf64> -> f64
+    %y = view.load %pairs[1, %i] : view<2x15xf64> -> f64
+    %r = scalar.remf %x, %y : f64
+    view.store %r, %results[0, %i] : f64, view<2x15xf64>
+  }
+  scf.for %i = [%begin to %end step %width] {
+    %x = vector.load %pairs[0, %i] : view<2x15xf64> -> vector<5xf64>
+    %y = vector.load %pairs[1, %i] : view<2x15xf64> -> vector<5xf64>
+    %r = vector.remf %x, %y : vector<5xf64>
+    vector.store %r, %results[1, %i] : vector<5xf64>, view<2x15xf64>
+  }
+  func.return
+}
+
+func.def @remainder_expected_f64(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %results = buffer.view %output[%base] : buffer -> view<2x15xf64>
+  %expected = vector.constantf [1.9762625833649862e-323, -0.0, -4.9406564584124654e-324, 4.9406564584124654e-324, 0.99999995529651664, -0.99999991059303306, 1.4999999999999996, -0.0, 4.4408920985006262e-16, -1.942745169951116e-318, 1.0, nan, nan, nan, nan] : vector<15xf64>
+  vector.store %expected, %results[0, 0] : vector<15xf64>, view<2x15xf64>
+  vector.store %expected, %results[1, 0] : vector<15xf64>, view<2x15xf64>
+  func.return
+}
+
+check.scenario @remainder_bits_f64_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<2x15xf64>
+    check.generate<@remainder_inputs_f64>(%input) : (tensor<2x15xf64>) -> ()
+    %out = check.generate.fill value(0.5) : tensor<2x15xf64>
+    %scalar_finite = check.tensor.view %out offset(0) : tensor<2x15xf64> -> tensor<11xf64>
+    %vector_finite = check.tensor.view %out offset(120) : tensor<2x15xf64> -> tensor<11xf64>
+    check.compare<@remainder_bits_f64, @remainder_expected_f64>(%input, %out) : (tensor<2x15xf64>, tensor<2x15xf64>) -> () {
+      check.expect.bitwise actual(%scalar_finite) expected(%scalar_finite) : tensor<11xf64>
+      check.expect.bitwise actual(%vector_finite) expected(%vector_finite) : tensor<11xf64>
+      check.expect.approximate actual(%out) expected(%out) atol(0.0) rtol(0.0) nan(same) : tensor<2x15xf64>, tensor<2x15xf64>
+    }
+  }
+  check.return
+}

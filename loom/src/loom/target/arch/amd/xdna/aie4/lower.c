@@ -434,16 +434,20 @@ static bool loom_aie4_match_vector_memory(
 }
 
 // Four FP8 lanes fit with one division per lane. Binary16 carries a partial
-// remainder into a second division, so only two lanes fit unrolled. Longer
-// vectors keep their packed inputs in X and reuse the R31 divider in a loop.
-static iree_status_t loom_aie4_legalize_narrow_remainder(
+// remainder into a second division, so only two lanes fit unrolled. Wider
+// exponent ranges need a loop per lane. Keep all other shapes packed in X
+// and share one reduction body, including the R31 divider.
+static iree_status_t loom_aie4_legalize_remainder(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
   const loom_type_t type =
       loom_module_value_type(context->module, loom_op_results(op)[0]);
-  const uint32_t max_unrolled_lanes =
-      loom_type_element_type(type) == LOOM_SCALAR_TYPE_F16 ? 2 : 4;
+  const loom_scalar_type_t element = loom_type_element_type(type);
+  const uint32_t max_unrolled_lanes = loom_scalar_type_bitwidth(element) == 8
+                                          ? 4
+                                      : element == LOOM_SCALAR_TYPE_F16 ? 2
+                                                                        : 1;
   return loom_vector_legalize_bounded_lanes(max_unrolled_lanes, context, op,
                                             out_result);
 }
@@ -452,9 +456,7 @@ static const loom_target_legalizer_rule_t kCoreRules[] = {
     {.root_kind = LOOM_OP_VECTOR_DECODE,
      .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
-     .first_operand_element_types =
-         LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
-     .legalize = loom_aie4_legalize_narrow_remainder},
+     .legalize = loom_aie4_legalize_remainder},
     LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD),
     {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
      .root_kind = LOOM_OP_SCALAR_MULI,

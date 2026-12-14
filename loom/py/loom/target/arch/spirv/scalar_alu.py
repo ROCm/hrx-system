@@ -293,11 +293,16 @@ UNSIGNED_INTEGER_BINARY_OPERATIONS = (
     ScalarBinaryOperation("remui", "umod", "OpUMod", "LOOM_SPIRV_OP_U_MOD"),
 )
 
-FLOAT_BINARY_OPERATIONS = (
+DIRECT_FLOAT_BINARY_OPERATIONS = (
     ScalarBinaryOperation("addf", "fadd", "OpFAdd", "LOOM_SPIRV_OP_F_ADD"),
     ScalarBinaryOperation("subf", "fsub", "OpFSub", "LOOM_SPIRV_OP_F_SUB"),
     ScalarBinaryOperation("mulf", "fmul", "OpFMul", "LOOM_SPIRV_OP_F_MUL"),
     ScalarBinaryOperation("divf", "fdiv", "OpFDiv", "LOOM_SPIRV_OP_F_DIV"),
+)
+# OpFRem may round the quotient past an integer boundary. It remains
+# available to low programs. Source remf requires exact math legalization.
+FLOAT_BINARY_OPERATIONS = (
+    *DIRECT_FLOAT_BINARY_OPERATIONS,
     ScalarBinaryOperation("remf", "frem", "OpFRem", "LOOM_SPIRV_OP_F_REM"),
 )
 

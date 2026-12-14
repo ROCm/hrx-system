@@ -499,22 +499,20 @@ static iree_status_t loom_aie2p_legalize_vector_reduce_axes(
   return iree_ok_status();
 }
 
-// The math policy expands short vectors directly. Wider packed remainders must
-// share a divider body to fit the core's instruction memory.
-static iree_status_t loom_aie2p_legalize_narrow_remainder(
+// Short FP8 and F16 vectors expand in the math policy. The other shapes
+// share one divider and, for wider exponent ranges, one reduction loop.
+static iree_status_t loom_aie2p_legalize_remainder(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
-  return loom_vector_legalize_bounded_lanes(0, context, op, out_result);
+  return loom_vector_legalize_bounded_lanes(1, context, op, out_result);
 }
 
 static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     {.root_kind = LOOM_OP_VECTOR_DECODE,
      .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
-     .first_operand_element_types =
-         LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
-     .legalize = loom_aie2p_legalize_narrow_remainder},
+     .legalize = loom_aie2p_legalize_remainder},
     LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_I64),
     {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,

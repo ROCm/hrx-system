@@ -268,8 +268,8 @@ static const loom_target_math_policy_rule_t
    LOOM_SCALAR_TYPE_SET_F64)
 
 #define LOOM_AMDGPU_MATH_DIRECT_RULES(_)                                       \
-  _(REMF, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16, NONE,    \
-    REMAINDER_U32, NONE, NONE, RECIPE_REMAINDER_U32, NONE)                     \
+  _(REMF, LOOM_SCALAR_TYPE_SET_FLOAT, NONE, REMAINDER_U32, NONE, NONE,         \
+    RECIPE_REMAINDER_U32, NONE)                                                \
   _(LOGISTICF, LOOM_SCALAR_TYPE_SET_F32, NONE, LOGISTIC_EXP2_F32, ARCP_AFN,    \
     NONE, RECIPE_LOGISTIC_EXP2_F32, NONE)                                      \
   _(SILUF, LOOM_SCALAR_TYPE_SET_F32, NONE, SILU_LOGISTIC_F32, NONE, NONE,      \
