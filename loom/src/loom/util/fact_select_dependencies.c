@@ -208,6 +208,17 @@ iree_status_t loom_value_fact_table_propagate_select_dependencies(
   return iree_ok_status();
 }
 
+iree_status_t loom_value_fact_table_set_bound_select_dependencies(
+    loom_value_fact_table_t* table, loom_value_id_t value,
+    loom_value_id_t lower_bound, loom_value_id_t upper_bound) {
+  loom_value_set_id_t root =
+      loom_value_fact_table_select_dependency_root(table, lower_bound);
+  IREE_RETURN_IF_ERROR(
+      loom_value_fact_table_union_select_dependency(table, upper_bound, &root));
+  return loom_value_fact_table_set_select_dependency_root(
+      table, value, root, /*inout_changed=*/NULL);
+}
+
 iree_status_t loom_value_fact_table_clone_select_dependencies(
     loom_value_fact_table_t* target, const loom_value_fact_table_t* source,
     loom_value_id_t value_id) {

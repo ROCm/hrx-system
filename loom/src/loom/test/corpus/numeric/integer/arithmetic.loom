@@ -722,3 +722,78 @@ check.scenario @native_index_order_values {
   }
   check.return
 }
+
+// The first and last positions omit one tap each. The independent position
+// and tap intervals allow counts from -1 through 32. Only the two selected
+// loop bounds prove the input access and every shift count legal.
+func.def @edge_taps(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<16xi32>
+  %results = buffer.view %output[%base] : buffer -> view<32x3xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %last = index.constant 31 : index
+  %length = index.constant 32 : index
+  scf.for %position = [%c0 to %length step %c1] {
+    %first_edge = index.cmp eq, %position, %c0 : index
+    %last_edge = index.cmp eq, %position, %last : index
+    %begin = scf.select %first_edge, %c1, %c0 : index
+    %end = scf.select %last_edge, %c2, %c3 : index
+    scf.for %tap = [%begin to %end step %c1] {
+      %next = index.add %position, %tap : index
+      %count = index.sub %next, %c1 : index
+      %row = index.div %count, %c2 : index
+      %word = view.load %inputs[%row] : view<16xi32> -> i32
+      %value = index.cast %word : i32 to index
+      %shifted = index.shrsi %value, %count : index
+      %result = index.cast %shifted : index to i32
+      view.store %result, %results[%position, %tap] : i32, view<32x3xi32>
+    }
+  }
+  func.return
+}
+
+// Scatter each fixed-width answer to its neighbors. The untouched corners
+// distinguish a clipped window from one with a repeated edge value.
+func.def @edge_taps_oracle(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<16xi32>
+  %results = buffer.view %output[%base] : buffer -> view<32x3xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %last = index.constant 31 : index
+  %length = index.constant 32 : index
+  scf.for %position = [%c0 to %length step %c1] {
+    %row = index.shrui %position, %c1 : index
+    %word = view.load %inputs[%row] : view<16xi32> -> i32
+    %count = index.cast %position : index to i32
+    %result = scalar.shrsi %word, %count : i32
+    view.store %result, %results[%position, 1] : i32, view<32x3xi32>
+    %has_previous = index.cmp sgt, %position, %c0 : index
+    scf.if %has_previous {
+      %previous = index.sub %position, %c1 : index
+      view.store %result, %results[%previous, 2] : i32, view<32x3xi32>
+    }
+    %has_next = index.cmp slt, %position, %last : index
+    scf.if %has_next {
+      %next = index.add %position, %c1 : index
+      view.store %result, %results[%next, 0] : i32, view<32x3xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @edge_tap_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<16xi32>
+    %output = check.generate.fill value(-123) : tensor<32x3xi32>
+    check.compare<@edge_taps, @edge_taps_oracle>(%input, %output) : (tensor<16xi32>, tensor<32x3xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<32x3xi32>
+    }
+  }
+  check.return
+}

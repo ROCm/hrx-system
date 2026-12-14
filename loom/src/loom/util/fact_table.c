@@ -913,6 +913,10 @@ iree_status_t loom_value_fact_table_set_counted_loop_domain(
       .domain = domain,
   };
   table->has_counted_loop_domains = true;
+  if (!table->replaying && table->select_dependencies.index) {
+    return loom_value_fact_table_set_bound_select_dependencies(
+        table, induction_value, domain.lower_bound, domain.upper_bound);
+  }
   return iree_ok_status();
 }
 
