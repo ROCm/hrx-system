@@ -191,15 +191,10 @@ static iree_status_t iree_hal_streaming_global_symbol_registry_grow_unsafe(
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "global symbol registry size overflow");
   }
-  iree_hal_streaming_module_registration_t** new_modules = NULL;
+  // The process registry has no table until the first registration.
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc(registry->host_allocator, allocation_size,
-                                (void**)&new_modules));
-  memcpy(new_modules, registry->modules,
-         registry->module_count * sizeof(new_modules[0]));
-  iree_allocator_free(registry->host_allocator, registry->modules);
-
-  registry->modules = new_modules;
+      z0, iree_allocator_realloc(registry->host_allocator, allocation_size,
+                                 (void**)&registry->modules));
   registry->module_capacity = new_capacity;
 
   IREE_TRACE_ZONE_END(z0);

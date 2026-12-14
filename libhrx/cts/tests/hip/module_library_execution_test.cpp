@@ -971,7 +971,10 @@ TEST_F(HipModuleLibraryExecutionTest,
                                    /*library_option_values=*/nullptr,
                                    /*library_option_count=*/0));
 
-  hipLibraryOption unknown_option = static_cast<hipLibraryOption>(UINT_MAX);
+  // Pass unrecognized option bytes to the C API without converting them to
+  // an out-of-range C++ enum value.
+  hipLibraryOption unknown_option;
+  std::memset(&unknown_option, 0xFF, sizeof(unknown_option));
   void* present_option_value = reinterpret_cast<void*>(uintptr_t{1});
   EXPECT_EQ(hipErrorInvalidValue,
             api_.library_load_data(
@@ -1600,12 +1603,14 @@ TEST_F(HipModuleLibraryExecutionTest, LinkerValidatesInputFormats) {
     ASSERT_EQ(hipSuccess,
               api_.link_add_data(state, format, input, sizeof(input),
                                  /*name=*/nullptr, 0, nullptr, nullptr));
+    // The gap before the HIP formats contains representable but unassigned
+    // enum values. Exercise an unknown input without an out-of-range cast.
     for (hipJitInputType unsupported :
          {hipJitInputCubin, hipJitInputPtx, hipJitInputFatBinary,
           hipJitInputObject, hipJitInputLibrary, hipJitInputNvvm,
           hipJitInputLLVMBundledBitcode,
           hipJitInputLLVMArchivesOfBundledBitcode,
-          static_cast<hipJitInputType>(-1)}) {
+          static_cast<hipJitInputType>(hipJitInputLLVMBitcode - 1)}) {
       ExpectPublishedError(
           api_, "unsupported linker input type", hipErrorInvalidValue, [&] {
             return api_.link_add_data(state, unsupported, input, sizeof(input),
