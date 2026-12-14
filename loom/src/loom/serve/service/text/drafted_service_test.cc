@@ -422,6 +422,23 @@ TEST_F(DraftedTextServiceTest, DeviceContinuationPreservesTargetSequence) {
   EXPECT_GT(paired, 0u);
   EXPECT_GT(accepted, 0u);
   EXPECT_GT(proposed, accepted);
+
+  // Both rows must retain every selected ID except the final prediction,
+  // including inputs accepted in the second verifier epoch.
+  for (const auto& seed : {prompt, std::string("a")}) {
+    const auto history = seed + Oracle::Complete(seed, 8);
+    const auto next = Queue(history + "b", 1);
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    const auto reply = Read(next.socket);
+    EXPECT_NE(reply.find("\"cached_tokens\":" +
+                         std::to_string(history.size() - 1) + "}"),
+              std::string::npos)
+        << reply;
+    EXPECT_NE(reply.find("\"content\":\"" + Oracle::Complete(history + "b", 1) +
+                         "\""),
+              std::string::npos)
+        << reply;
+  }
 }
 
 TEST_F(DraftedTextServiceTest, AdaptiveQuantumReducesContendedPublication) {

@@ -402,6 +402,60 @@ TEST_P(ManagedMediaServiceTest,
       0u);
 }
 
+TEST_P(ManagedMediaServiceTest, ANewProjectionCannotHideInsideSavedText) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM)) {
+    GTEST_SKIP() << "PAM image codec is disabled";
+  }
+  ASSERT_NO_FATAL_FAILURE(Register());
+  ASSERT_NO_FATAL_FAILURE(Activate());
+  ASSERT_NO_FATAL_FAILURE(Control("undrain"));
+  const std::string session = "X-Loom-Session: text\r\n";
+  const std::string pin = session + "X-Loom-Checkpoint: literal\r\n";
+  const auto literal = Message("user", "x");
+  ASSERT_EQ(Content(Read(Send(Request(literal, 1), session))), "x");
+  ASSERT_EQ(
+      Read(Send("", session, "/v1/checkpoints/literal")).find("HTTP/1.1 201"),
+      0u);
+
+  // The image renders as "x" and occupies the same token ID as literal "x".
+  // Only the image supplies features to the model at that position.
+  const auto image =
+      ImageMessage("", "image/x-portable-arbitrarymap", kPam, "low", "");
+  const auto reply = "," + Message("assistant", "x") + ",";
+  const auto edited = Request(image + reply + Message("user", "b"), 4);
+  const auto replay = Read(Send(edited, session));
+  EXPECT_NE(replay.find(R"("cached_tokens":0})"), std::string::npos) << replay;
+  const float feature = 513.0f;
+  int32_t bits;
+  std::memcpy(&bits, &feature, sizeof(bits));
+  Oracle changed;
+  changed.Consume(bits);
+  changed.Consume("x#b");
+  EXPECT_EQ(Content(replay), CompleteImage(changed, 4));
+
+  const auto rejected = Read(Send(edited, pin));
+  EXPECT_EQ(rejected.find("HTTP/1.1 400"), 0u) << rejected;
+  EXPECT_NE(rejected.find("does not extend the named checkpoint"),
+            std::string::npos);
+  const auto resumed = Read(Send(Request(literal + reply + image, 4), pin));
+  EXPECT_NE(resumed.find(R"("cached_tokens":1})"), std::string::npos)
+      << resumed;
+  Oracle appended;
+  appended.Consume("xx#");
+  appended.Consume(bits);
+  EXPECT_EQ(Content(resumed), CompleteImage(appended, 4));
+
+  // The image in the checkpoint suffix occupies absolute position 3.
+  // The resulting endpoint must match a full input with the same placement.
+  const auto history = literal + reply + image + "," +
+                       Message("assistant", Content(resumed)) + "," +
+                       Message("user", "a");
+  const auto next = Read(Send(Request(history, 4), session));
+  EXPECT_NE(next.find(R"("cached_tokens":7})"), std::string::npos) << next;
+  appended.Consume("#a");
+  EXPECT_EQ(Content(next), CompleteImage(appended, 4));
+}
+
 TEST_P(ManagedMediaServiceTest, IdleTrimReleasesResidentModelComponents) {
   ASSERT_NO_FATAL_FAILURE(Register());
   ASSERT_NO_FATAL_FAILURE(Activate());

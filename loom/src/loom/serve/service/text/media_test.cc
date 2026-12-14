@@ -124,7 +124,8 @@ TEST_F(TextMediaTest, CommitsExactSourceSemanticsToMediaIdentity) {
   loom_serve_text_chat_media_identity_t identity = {};
   IREE_ASSERT_OK(loom_serve_text_chat_media_identity_initialize(
       &chat_, iree_allocator_system(), &identity));
-  EXPECT_EQ(iree_vm_buffer_length(identity.storage), 2u * 32u);
+  EXPECT_EQ(iree_vm_buffer_length(identity.storage),
+            2u * sizeof(loom_serve_text_media_projection_identity_t));
   EXPECT_TRUE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
   std::array projections = {chat_.projections.values[0],
@@ -283,8 +284,49 @@ TEST_F(TextMediaTest, GroupsCoverInputsWithoutCrossingContentParts) {
   chat_.projections.count = 0;
   iree_string_builder_reset(&chat_.projections.metadata);
   ApplyMessagePlan();
+  EXPECT_FALSE(loom_serve_text_chat_media_identity_matches_transcript(
+      &identity, &chat_, 13));
+  loom_serve_text_chat_media_identity_deinitialize(&identity);
+}
+
+TEST_F(TextMediaTest, TranscriptCoversExactlyTheSavedProjections) {
+  ApplyMessagePlan();
+  // Save the first marker at [11, 13). The second occupies [15, 16).
+  loom_serve_text_chat_media_identity_t identity = {};
+  chat_.projections.count = 1;
+  IREE_ASSERT_OK(loom_serve_text_chat_media_identity_initialize(
+      &chat_, iree_allocator_system(), &identity));
+  chat_.projections.count = 2;
+  for (size_t offset : {11u, 12u, 13u, 15u, 16u}) {
+    EXPECT_EQ(loom_serve_text_chat_media_identity_matches_transcript(
+                  &identity, &chat_, offset),
+              offset >= 13 && offset <= 15);
+  }
+  loom_serve_text_chat_media_identity_deinitialize(&identity);
+}
+
+TEST_F(TextMediaTest, IdenticalMarkersCanOccupyDifferentTokenPositions) {
+  ApplyMessagePlan();
+  chat_.projections.values[0].identity.position = 1;
+  chat_.projections.values[1].identity.position = 7;
+  loom_serve_text_chat_media_identity_t identity = {};
+  IREE_ASSERT_OK(loom_serve_text_chat_media_identity_initialize(
+      &chat_, iree_allocator_system(), &identity));
+  std::array projections = {chat_.projections.values[0],
+                            chat_.projections.values[1]};
+  loom_serve_text_chat_t producer = {};
+  producer.projections.values = projections.data();
+  producer.projections.count = projections.size();
+  EXPECT_TRUE(
+      loom_serve_text_chat_media_identity_matches_input(&identity, &chat_, 11));
+  chat_.projections.values[1].identity.position = 5;
+  EXPECT_TRUE(loom_serve_text_chat_media_identity_matches_transcript(
+      &identity, &chat_, 16));
   EXPECT_FALSE(
-      loom_serve_text_chat_media_identity_is_prefix(&identity, &chat_));
+      loom_serve_text_chat_media_identity_matches_input(&identity, &chat_, 11));
+  EXPECT_FALSE(
+      loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
+  EXPECT_FALSE(loom_serve_text_chat_media_equal(&producer, &chat_));
   loom_serve_text_chat_media_identity_deinitialize(&identity);
 }
 

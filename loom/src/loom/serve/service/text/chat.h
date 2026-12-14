@@ -258,9 +258,9 @@ iree_status_t loom_serve_text_chat_output_next(
     iree_allocator_t scratch_allocator,
     loom_serve_text_chat_output_t* out_output);
 
-// Completed response metadata and its canonical retained-history checkpoint.
+// Completed response metadata and the identity of its retained model state.
 // The source environment outlives this value; request/body/response storage
-// need not. Original generated token IDs remain separately owned by the row.
+// need not. The final unconsumed prediction belongs to the native endpoint.
 typedef struct loom_serve_text_chat_completion_t {
   // Owned VM storage, including any backing aliased by the source result.
   iree_vm_buffer_t* storage;
@@ -269,6 +269,9 @@ typedef struct loom_serve_text_chat_completion_t {
   // Source authorization to reuse device state for this canonical transcript.
   // A truncated source construct can require replay despite valid wire output.
   bool reusable;
+  // Immutable native int32 IDs consumed from position zero. Attached by the
+  // session after successful generation, absent for policy-only completions.
+  iree_vm_buffer_t* consumed_tokens;
   // Exact ordered media identity contributing to this completed history.
   loom_serve_text_chat_media_identity_t media;
 } loom_serve_text_chat_completion_t;
@@ -278,7 +281,7 @@ void loom_serve_text_chat_completion_deinitialize(
     loom_serve_text_chat_completion_t* completion);
 
 // Copies a completed checkpoint reference. Source and target may be released
-// independently; transcript and media remain immutable.
+// independently; transcript, consumed IDs and media remain immutable.
 void loom_serve_text_chat_completion_retain(
     const loom_serve_text_chat_completion_t* source,
     loom_serve_text_chat_completion_t* out_completion);

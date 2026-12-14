@@ -74,7 +74,7 @@ iree_status_t loom_serve_text_pending_queue_select_request(
     }
   }
   const loom_serve_text_session_t* session =
-      loom_serve_text_session_select(row_count, sessions, name, NULL);
+      loom_serve_text_session_select(row_count, sessions, name);
   bool busy = session && session->request.consumer.self;
   for (iree_host_size_t i = 0; name.size && i < queue->count; ++i) {
     busy |= iree_string_view_equal(name, queue->values[i]->name);
@@ -144,6 +144,43 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
   return (loom_serve_text_input_prefix_t){0};
 }
 
+loom_serve_text_session_t* loom_serve_text_pending_queue_match(
+    loom_serve_text_pending_queue_t* queue, iree_host_size_t row_count,
+    loom_serve_text_session_t* const* sessions) {
+  loom_serve_text_pending_request_t* request = queue->prepared.request;
+  loom_serve_text_session_t* selected = queue->prepared.session;
+  if (request->protocol != LOOM_SERVE_TEXT_PROTOCOL_CHAT ||
+      request->checkpoint) {
+    return selected;
+  }
+  if (request->name.size) {
+    const loom_serve_text_input_prefix_t prefix =
+        loom_serve_text_pending_queue_prefix(queue, selected);
+    request->session_prefix_count = loom_serve_text_input_match(
+        &request->input, &request->chat, prefix.completion);
+    return selected;
+  }
+  // Only idle untagged rows compete for an anonymous full prompt. Rank
+  // matches by consumed positions, independently of the rendered history.
+  request->session_prefix_count = 0;
+  for (iree_host_size_t i = 0; i < row_count; ++i) {
+    loom_serve_text_session_t* session = sessions[i];
+    if (session->request.consumer.self || session->preparing ||
+        session->lifetime.name[0] ||
+        loom_serve_text_row_position(session->row) <=
+            request->session_prefix_count) {
+      continue;
+    }
+    const iree_host_size_t count = loom_serve_text_input_match(
+        &request->input, &request->chat, &session->completion);
+    if (count) {
+      selected = session;
+      request->session_prefix_count = count;
+    }
+  }
+  return selected;
+}
+
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
@@ -181,17 +218,16 @@ iree_status_t loom_serve_text_pending_queue_prepare(
     }
   }
   if (iree_status_is_ok(status)) {
-    loom_serve_text_session_t* session = loom_serve_text_session_select(
-        row_count, sessions, pending->name,
-        pending->checkpoint || encodes ||
-                pending->protocol != LOOM_SERVE_TEXT_PROTOCOL_CHAT
-            ? NULL
-            : &pending->chat);
-    queue->prepared.resolved_session = session;
+    const loom_serve_text_input_prefix_t prefix =
+        pending->checkpoint || encodes ? loom_serve_text_pending_queue_prefix(
+                                             queue, queue->prepared.session)
+                                       : (loom_serve_text_input_prefix_t){0};
     status = loom_serve_text_pending_request_prepare(
-        pending, queue->model,
-        loom_serve_text_pending_queue_prefix(queue, session), geometry,
-        queue->host_allocator);
+        pending, queue->model, prefix, geometry, queue->host_allocator);
+  }
+  if (iree_status_is_ok(status)) {
+    queue->prepared.resolved_session =
+        loom_serve_text_pending_queue_match(queue, row_count, sessions);
   }
   pending->prepare_duration += iree_time_now() - start;
   if (iree_status_is_invalid_argument(status) ||
@@ -212,7 +248,8 @@ iree_status_t loom_serve_text_pending_queue_admit(
   loom_serve_text_pending_request_t* pending = queue->prepared.request;
   loom_serve_text_session_t* session = queue->prepared.session;
   loom_serve_text_prefix_entry_t* prefix = queue->prepared.prefix;
-  const iree_host_size_t input_origin = prefix ? prefix->count : 0;
+  const iree_host_size_t input_origin =
+      loom_serve_text_pending_queue_input_origin(queue);
   const iree_host_size_t input_count = pending->input.count - input_origin;
   const iree_host_size_t retained_count =
       pending->input.retained_count + input_origin;
@@ -240,6 +277,11 @@ iree_status_t loom_serve_text_pending_queue_admit(
     loom_serve_text_session_cache_release(cache, cached, queue->telemetry);
   }
   session->request.input.storage = pending->input.token_storage;
+  if (pending->checkpoint) {
+    session->request.input.checkpoint_tokens =
+        pending->checkpoint->completion.consumed_tokens;
+    iree_vm_buffer_retain(session->request.input.checkpoint_tokens);
+  }
   pending->input.token_storage = NULL;
   loom_serve_text_input_deinitialize(&pending->input, queue->host_allocator);
   loom_serve_text_pending_queue_remove(queue, queue->admission.cursor);

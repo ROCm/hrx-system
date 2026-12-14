@@ -96,6 +96,25 @@ TEST_F(SourceTextServiceTest, CompletionAndChatProtocolsCoexistPerRequest) {
             Oracle::Complete("xxab", 3));
 }
 
+TEST_F(SourceTextServiceTest, GenerationRequiresAnInputAfterModelFraming) {
+  Start();
+  const auto chat = Read(Send(Request(Message("user", ""), 2)));
+  const auto raw =
+      Read(Send(CompletionRequest("", 2, false), "", "/v1/completions"));
+  for (const auto& response : {chat, raw}) {
+    EXPECT_EQ(response.find("HTTP/1.1 400"), 0u) << response;
+    EXPECT_NE(response.find("generation requires at least one input token"),
+              std::string::npos)
+        << response;
+  }
+
+  // All content is empty, but the model supplies an assistant delimiter.
+  const auto framed = Read(
+      Send(Request(Message("assistant", "") + "," + Message("user", ""), 2)));
+  EXPECT_NE(framed.find(R"("prompt_tokens":1,)"), std::string::npos);
+  EXPECT_EQ(Content(framed), Oracle::Complete("#", 2));
+}
+
 TEST_F(SourceTextServiceTest, IgnoreEosIsBoundedAndRequestLocal) {
   Start();
   const std::string prompt(11, 'a');

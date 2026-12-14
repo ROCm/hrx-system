@@ -108,6 +108,14 @@ typedef struct loom_serve_text_chat_image_t {
   uint32_t text_offset;
 } loom_serve_text_chat_image_t;
 
+// Identity of the features replacing a contiguous range of model inputs.
+typedef struct loom_serve_text_media_projection_identity_t {
+  // Digest of the frames, marker, feature count, and preprocessing metadata.
+  loom_serve_media_digest_t digest;
+  // Absolute first token position, established by input preparation.
+  uint32_t position;
+} loom_serve_text_media_projection_identity_t;
+
 // One checked source projection, independent of inspected input storage and
 // of the finite result that will eventually supply its device features.
 typedef struct loom_serve_text_media_projection_t {
@@ -126,8 +134,8 @@ typedef struct loom_serve_text_media_projection_t {
   uint32_t metadata_offset;
   // Byte length of source-private preprocessing metadata.
   uint32_t metadata_length;
-  // Immutable identity of every input, timestamp, placement, and source fact.
-  loom_serve_media_digest_t identity_digest;
+  // Source and placement identity retained with model state.
+  loom_serve_text_media_projection_identity_t identity;
 } loom_serve_text_media_projection_t;
 
 // One checked projection range in source-tokenized model input. Ranges are
@@ -142,10 +150,10 @@ typedef struct loom_serve_text_media_span_t {
 } loom_serve_text_media_span_t;
 
 // Immutable ordered image identity independent of request/body storage. The
-// compact reference-counted storage contains the checked projection digests.
+// compact reference-counted storage contains the checked projection identities.
 // An empty identity owns no storage.
 typedef struct loom_serve_text_chat_media_identity_t {
-  // Owned immutable packed identity storage.
+  // Owned immutable array of loom_serve_text_media_projection_identity_t.
   iree_vm_buffer_t* storage;
   // Number of ordered projections in storage.
   iree_host_size_t count;
@@ -207,10 +215,17 @@ bool loom_serve_text_chat_media_identity_equal_chat(
 bool loom_serve_text_chat_media_equal(const loom_serve_text_chat_t* lhs,
                                       const loom_serve_text_chat_t* rhs);
 
-// Whether the identity is an exact ordered prefix of the request images.
-bool loom_serve_text_chat_media_identity_is_prefix(
+// Matches exactly the ordered projections before the rendered byte offset.
+// A marker crossing the boundary or newly introduced before it cannot match.
+bool loom_serve_text_chat_media_identity_matches_transcript(
     const loom_serve_text_chat_media_identity_t* identity,
-    const loom_serve_text_chat_t* chat);
+    const loom_serve_text_chat_t* chat, iree_host_size_t prompt_offset);
+
+// Matches features and their exact model positions through a completed row.
+// Additional projections may begin at or after the first unconsumed position.
+bool loom_serve_text_chat_media_identity_matches_input(
+    const loom_serve_text_chat_media_identity_t* identity,
+    const loom_serve_text_chat_t* chat, iree_host_size_t position);
 
 #ifdef __cplusplus
 }  // extern "C"

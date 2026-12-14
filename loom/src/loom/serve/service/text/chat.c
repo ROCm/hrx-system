@@ -1584,6 +1584,7 @@ iree_status_t loom_serve_text_chat_output_next(
 void loom_serve_text_chat_completion_deinitialize(
     loom_serve_text_chat_completion_t* completion) {
   loom_serve_text_chat_media_identity_deinitialize(&completion->media);
+  iree_vm_buffer_release(completion->consumed_tokens);
   iree_vm_buffer_release(completion->storage);
   memset(completion, 0, sizeof(*completion));
 }
@@ -1593,6 +1594,7 @@ void loom_serve_text_chat_completion_retain(
     loom_serve_text_chat_completion_t* out_completion) {
   *out_completion = *source;
   iree_vm_buffer_retain(out_completion->storage);
+  iree_vm_buffer_retain(out_completion->consumed_tokens);
   loom_serve_text_chat_media_identity_retain(&source->media,
                                              &out_completion->media);
 }
@@ -1602,8 +1604,8 @@ bool loom_serve_text_chat_completion_is_prefix(
     const loom_serve_text_chat_t* chat) {
   return iree_string_view_starts_with(iree_string_builder_view(&chat->prompt),
                                       completion->transcript) &&
-         loom_serve_text_chat_media_identity_is_prefix(&completion->media,
-                                                       chat);
+         loom_serve_text_chat_media_identity_matches_transcript(
+             &completion->media, chat, completion->transcript.size);
 }
 
 // Returned buffers may alias any argument. Owned input clones make every such

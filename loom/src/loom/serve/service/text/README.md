@@ -165,8 +165,17 @@ limits; short sessions do not reserve their entire context ceiling.
 
 [Session cache](session_cache.h) entries retain completed named histories
 independently of execution rows. [Prefix cache](prefix_cache.h) entries share
-exact consumed-token frontiers between requests. Automatic entries can yield to
-admission pressure; explicit pins remain protected until released.
+intermediate prefill state. Both match the prepared input by token ID and
+ordered media placement. The queue keeps the full input through admission
+retries so eviction changes where prefill starts without another source call.
+Automatic entries can yield to admission pressure. Explicit pins remain
+protected until released.
+
+A reusable chat completion owns an immutable array of the input and generated
+IDs consumed by the model, shared on detach or pin. The last selected ID is
+still pending on the row. An automatic hit runs the remaining incoming IDs.
+Only an explicit checkpoint uses the canonical transcript to prepare a suffix
+and prepend that pending ID.
 
 The cold [retention forecast](retention.h) separates that policy from native
 ownership. The service marks only references its ordinary eviction path could

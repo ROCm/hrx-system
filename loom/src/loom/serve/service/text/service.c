@@ -123,7 +123,7 @@ static iree_status_t loom_serve_text_submit_checkpoint(
   if (service->control.request.action ==
       LOOM_SERVE_TEXT_CHECKPOINT_ACTION_PIN) {
     source.session = loom_serve_text_session_select(
-        service->row_count, service->sessions, session_name, NULL);
+        service->row_count, service->sessions, session_name);
     if (source.session &&
         !iree_string_view_equal(
             session_name,
@@ -754,9 +754,13 @@ static iree_status_t loom_serve_text_capture_prefix(
         service->sessions[service->epoch.spans[i].row_index];
     const iree_host_size_t count =
         session->request.input.origin + session->request.input.offset;
+    // Share state built from cold prefill or a shared prefill checkpoint.
+    // Even with all input IDs present, a completed row can carry decode state
+    // that differs numerically from prefill of the same IDs.
     if (!service->epoch.prefill[i] ||
         session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL ||
-        session->request.retained_count != session->request.input.origin ||
+        (session->request.retained_count &&
+         !session->request.prefix.restored.entry) ||
         count < service->pool.geometry.block_size ||
         !session->request.consumer.vtable->is_open(
             session->request.consumer.self)) {

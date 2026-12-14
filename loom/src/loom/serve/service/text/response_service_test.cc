@@ -349,7 +349,7 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   IREE_ASSERT_OK(status);
   loom_serve_text_input_t input = {};
   IREE_ASSERT_OK(loom_serve_text_input_prepare(
-      &session_.request.chat, {}, false,
+      &session_.request.chat, nullptr,
       loom_serve_text_model_context_capacity(model_), &input,
       input_allocator_.allocator()));
   session_.request.input.storage = input.token_storage;

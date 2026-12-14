@@ -276,7 +276,7 @@ TEST_F(PrefixServiceTest, SharesActiveSourceWithIndependentDivergentRequests) {
   EXPECT_NE(log.find(R"("event":"prefix_capture")"), std::string::npos) << log;
 }
 
-TEST_F(PrefixServiceTest, PreservesNamedCompletedHistoryAfterAutomaticReuse) {
+TEST_F(PrefixServiceTest, KeepsCompletedAndSharedPrefillStateSeparate) {
   Start(4);
   ExpectResponse(Read(Send(Request(Message("user", "abxabb"), 2))), "abxabb", 2,
                  0);
@@ -285,12 +285,17 @@ TEST_F(PrefixServiceTest, PreservesNamedCompletedHistoryAfterAutomaticReuse) {
       Send(Request(Message("user", prompt), 3), "X-Loom-Session: branch\r\n"));
   ExpectResponse(first, prompt, 3, 4);
   const std::string output = Content(first);
-  const auto next = Read(Send(
+  const auto next =
       Request(Message("user", prompt) + "," + Message("assistant", output) +
-                  "," + Message("user", "b"),
-              3),
-      "X-Loom-Session: branch\r\n"));
-  ExpectResponse(next, prompt + output + "#b", 3, prompt.size() + 2);
+                  "," + Message("user", "abxbb"),
+              3);
+  const std::string history = prompt + output + "#abxbb";
+  // The live row resumes at eight and crosses twelve with a spare cache slot.
+  ExpectResponse(Read(Send(next, "X-Loom-Session: branch\r\n")), history, 3, 8);
+  // Only the shared prefill at four is available to another conversation.
+  // Replaying from there can publish a shared checkpoint at twelve.
+  ExpectResponse(Read(Send(next)), history, 3, 4);
+  ExpectResponse(Read(Send(next)), history, 3, 12);
 }
 
 TEST_F(PrefixServiceTest, LruEvictionKeepsRecentlyUsedAncestor) {

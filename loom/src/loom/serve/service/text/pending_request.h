@@ -43,6 +43,9 @@ typedef struct loom_serve_text_pending_request_t {
   loom_serve_text_sequence_t sequence;
   // Compact prepared tokens independent of any reusable execution row.
   loom_serve_text_input_t input;
+  // Leading input IDs matched by the selected live or detached session.
+  // Recomputed on each admission attempt until a reservation owns the row.
+  iree_host_size_t session_prefix_count;
   // Owned projected image occurrences, transferred to the admitted session.
   loom_serve_text_media_request_t* media;
   // Exact consumer state protected before producing independent image output.
@@ -69,6 +72,13 @@ typedef struct loom_serve_text_pending_request_t {
   // Identity and time retained through rejection, cancellation or admission.
   loom_serve_text_receipt_t receipt;
 } loom_serve_text_pending_request_t;
+
+// Logical start of appended input at a completed endpoint. An explicit
+// append begins after inherited state. An automatic hit skips incoming IDs.
+static inline iree_host_size_t loom_serve_text_pending_session_position(
+    const loom_serve_text_pending_request_t* request) {
+  return request->input.retained_count + request->session_prefix_count;
+}
 
 // Tokenizes an already-rendered chat under an exclusive source invocation loan.
 // Model configuration and pool geometry are immutable, captured by the owner;

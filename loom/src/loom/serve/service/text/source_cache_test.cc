@@ -183,6 +183,33 @@ TEST_F(UntaggedTextServiceTest, NamedAndUntaggedHistoriesStayIndependent) {
   EXPECT_NE(continued.find(R"("cached_tokens":5})"), std::string::npos);
 }
 
+TEST_F(UntaggedTextServiceTest, RetryAndEditAfterEosUseTheIncomingIds) {
+  Start();
+  // EOS immediately, then EOS after one generated token. In either case
+  // the row has consumed eleven IDs and selected an unconsumed delimiter.
+  for (const auto& prompt : {std::string(11, 'a'), std::string(10, 'b')}) {
+    SCOPED_TRACE(prompt);
+    const auto seed = Read(Send(Request(Message("user", prompt), 3)));
+    const auto consumed = prompt + Content(seed);
+    ASSERT_EQ(consumed.size(), 11u);
+    ASSERT_NE(seed.find(R"("finish_reason":"stop")"), std::string::npos);
+
+    // An equal-length match would leave no input for a fresh selection.
+    const auto retry = Read(Send(Request(Message("user", consumed), 3)));
+    EXPECT_TRUE(Content(retry).empty());
+    EXPECT_NE(retry.find(R"("finish_reason":"stop")"), std::string::npos);
+    EXPECT_NE(retry.find(R"("cached_tokens":0})"), std::string::npos);
+
+    // Even a single user message can reuse the eleven consumed positions.
+    // The next input is 'x' instead of the previously selected EOS.
+    const auto edited = consumed + "x";
+    const auto next = Read(Send(Request(Message("user", edited), 3)));
+    EXPECT_EQ(Content(next), Oracle::Complete(edited, 3));
+    EXPECT_NE(next.find(R"("prompt_tokens":12,)"), std::string::npos);
+    EXPECT_NE(next.find(R"("cached_tokens":11})"), std::string::npos);
+  }
+}
+
 TEST_F(UntaggedTextServiceTest, ToolPermissionChangesPreserveRetainedHistory) {
   Start();
   const auto request = [](const std::string& messages, const char* choice) {
@@ -541,7 +568,36 @@ TEST_F(SourceTextServiceTest, CancelledRowExchangePreservesDetachedHistory) {
 class BpeHistoryServiceTest : public RegisteredSourceTextServiceTest,
                               public ::testing::WithParamInterface<bool> {};
 
-TEST_P(BpeHistoryServiceTest, RetainedHistoriesPreserveGeneratedIds) {
+TEST_F(RegisteredSourceTextServiceTest, BytePrefixCanHaveNoTokenInCommon) {
+  tokenizer_ = directory_ + "/tokenizer_merging.json";
+  StartManaged();
+  const auto declaration = Declaration(
+      "fixture-text", directory_, "open",
+      R"(,"max_sessions":1,"session_cache_capacity":0,"prefix_cache_capacity":0)");
+  ASSERT_EQ(
+      Read(Send(declaration, "", "/v1/models/register")).find("HTTP/1.1 202"),
+      0u);
+
+  // The only row has consumed [a] and selected [b]. Both endpoints must
+  // process "abb" as [ab, b], even when reusing that same physical row.
+  for (bool raw : {false, true}) {
+    ASSERT_EQ(Content(Read(Send(Request(Message("user", "a"), 1)))), "b");
+    const auto response =
+        raw ? Read(Send(
+                  R"({"model":"fixture-text","prompt":"abb","max_tokens":2})",
+                  "", "/v1/completions"))
+            : Read(Send(Request(Message("user", "abb"), 2)));
+    EXPECT_NE(response.find(R"("cached_tokens":0})"), std::string::npos);
+    EXPECT_NE(response.find(R"("prompt_tokens":2,)"), std::string::npos);
+    if (raw) {
+      EXPECT_NE(response.find(R"("text":"bab")"), std::string::npos);
+    } else {
+      EXPECT_EQ(Content(response), "bab");
+    }
+  }
+}
+
+TEST_P(BpeHistoryServiceTest, OnlyExplicitPinsPreserveNoncanonicalIds) {
   const bool end_on_eos = GetParam();
   const size_t output_limit = end_on_eos ? 16 : 5;
   tokenizer_ = directory_ + "/tokenizer_merging.json";
@@ -623,17 +679,15 @@ TEST_P(BpeHistoryServiceTest, RetainedHistoriesPreserveGeneratedIds) {
   ASSERT_EQ(pinned.find("HTTP/1.1 201"), 0u) << pinned;
   const auto history = Message("user", "a") + "," +
                        Message("assistant", reply) + "," + Message("user", "b");
-  const auto check_continuation = [&](const std::string& headers) {
+  const auto check_replay = [&](const std::string& headers) {
     const auto response = Read(Send(Request(history, 2), headers));
-    EXPECT_EQ(Content(response), continued);
-    // The prompt and all but the final prediction have been consumed. That
-    // exact pending ID must arrive once, whether ordinary text or EOS.
-    EXPECT_NE(response.find("\"cached_tokens\":" +
-                            std::to_string(generated.size()) + "}"),
-              std::string::npos)
-        << response;
+    EXPECT_EQ(Content(response), replayed);
+    EXPECT_NE(response.find("\"prompt_tokens\":" +
+                            std::to_string(replay_input.size()) + ","),
+              std::string::npos);
+    EXPECT_NE(response.find(R"("cached_tokens":0})"), std::string::npos);
   };
-  check_continuation("X-Loom-Session: hot\r\n");
+  check_replay("X-Loom-Session: hot\r\n");
 
   // Force row reuse through ordinary requests, then require inventory evidence
   // that the untouched conversation actually moved to the detached cache.
@@ -649,15 +703,20 @@ TEST_P(BpeHistoryServiceTest, RetainedHistoriesPreserveGeneratedIds) {
       inventory.find(R"("name":"cold","request":null,"storage":"cache",)"),
       std::string::npos)
       << inventory;
-  check_continuation("X-Loom-Session: cold\r\n");
-  // The immutable pin still names the original endpoint after its automatic
-  // owner has resumed and advanced, so this must fork the old raw history.
-  check_continuation("X-Loom-Checkpoint: original\r\n");
+  check_replay("X-Loom-Session: cold\r\n");
+  check_replay("X-Loom-Session: fresh\r\n");
 
-  const auto fresh =
-      Read(Send(Request(history, 2), "X-Loom-Session: fresh\r\n"));
-  EXPECT_EQ(Content(fresh), replayed);
-  EXPECT_NE(fresh.find(R"("cached_tokens":0})"), std::string::npos) << fresh;
+  // The pin still owns the original prompt and all but the final prediction.
+  // Deliver that exact pending ID once, whether ordinary text or EOS.
+  const auto fork =
+      Read(Send(Request(history, 2), "X-Loom-Checkpoint: original\r\n"));
+  EXPECT_EQ(Content(fork), continued);
+  EXPECT_NE(fork.find("\"prompt_tokens\":" +
+                      std::to_string(retained_input.size()) + ","),
+            std::string::npos);
+  EXPECT_NE(
+      fork.find("\"cached_tokens\":" + std::to_string(generated.size()) + "}"),
+      std::string::npos);
 }
 
 INSTANTIATE_TEST_SUITE_P(CompletionBoundaries, BpeHistoryServiceTest,

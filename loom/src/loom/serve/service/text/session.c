@@ -91,9 +91,8 @@ bool loom_serve_text_session_name_valid(iree_string_view_t name) {
 
 loom_serve_text_session_t* loom_serve_text_session_select(
     iree_host_size_t count, loom_serve_text_session_t* const* sessions,
-    iree_string_view_t name, const loom_serve_text_chat_t* chat) {
+    iree_string_view_t name) {
   loom_serve_text_session_t* oldest = NULL;
-  loom_serve_text_session_t* continuation = NULL;
   for (iree_host_size_t i = 0; i < count; ++i) {
     loom_serve_text_session_t* session = sessions[i];
     if (name.size &&
@@ -107,15 +106,8 @@ loom_serve_text_session_t* loom_serve_text_session_select(
     if (!oldest || session->lifetime.serial < oldest->lifetime.serial) {
       oldest = session;
     }
-    if (!name.size && chat && !session->lifetime.name[0] &&
-        session->completion.storage && session->completion.reusable &&
-        (!continuation || session->completion.transcript.size >
-                              continuation->completion.transcript.size) &&
-        loom_serve_text_chat_completion_is_prefix(&session->completion, chat)) {
-      continuation = session;
-    }
   }
-  return continuation ? continuation : oldest;
+  return oldest;
 }
 
 bool loom_serve_text_session_has_history(
@@ -154,6 +146,8 @@ void loom_serve_text_session_release_request(
   loom_serve_text_sequence_deinitialize(&session->request.sequence);
   iree_tokenizer_decode_state_deinitialize(session->decoder);
   session->decoder = NULL;
+  iree_allocator_free(session->host_allocator, session->request.output_tokens);
+  iree_vm_buffer_release(session->request.input.checkpoint_tokens);
   iree_vm_buffer_release(session->request.input.storage);
   memset(&session->request, 0, sizeof(session->request));
 }
@@ -314,6 +308,44 @@ static iree_status_t loom_serve_text_finalize_decoder(
   return status;
 }
 
+// Freeze the IDs represented by the completed row. Automatic hits already
+// have a full input buffer. Only an explicit fork has a separate prefix.
+// The final prediction is still pending and belongs to the native endpoint.
+static iree_status_t loom_serve_text_session_save_tokens(
+    loom_serve_text_session_t* session) {
+  const iree_vm_buffer_t* checkpoint = session->request.input.checkpoint_tokens;
+  iree_vm_buffer_t* input = session->request.input.storage;
+  const iree_host_size_t generated = session->request.output_count - 1;
+  const iree_host_size_t position = session->request.retained_count +
+                                    session->request.input.count + generated;
+  IREE_ASSERT(position == loom_serve_text_row_position(session->row));
+  if (!checkpoint && !generated) {
+    iree_vm_buffer_retain(input);
+    session->completion.consumed_tokens = input;
+    return iree_ok_status();
+  }
+  iree_host_size_t length = 0;
+  if (!iree_host_size_checked_mul(position, sizeof(int32_t), &length)) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "consumed chat IDs exceed host address space");
+  }
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_create(
+      length, iree_alignof(int32_t), session->host_allocator,
+      &session->completion.consumed_tokens));
+  uint8_t* bytes = iree_vm_buffer_data(session->completion.consumed_tokens);
+  if (checkpoint) {
+    memcpy(bytes, iree_vm_buffer_const_data(checkpoint),
+           iree_vm_buffer_length(checkpoint));
+    bytes += iree_vm_buffer_length(checkpoint);
+  }
+  memcpy(bytes, iree_vm_buffer_const_data(input), iree_vm_buffer_length(input));
+  if (generated) {
+    memcpy(bytes + iree_vm_buffer_length(input), session->request.output_tokens,
+           generated * sizeof(int32_t));
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_serve_text_complete_chat(
     loom_serve_text_session_t* session,
     const loom_serve_text_response_t* response, iree_string_builder_t* scratch,
@@ -337,6 +369,9 @@ static iree_status_t loom_serve_text_complete_chat(
     loom_serve_text_completion_failure_capture(&completion_failure,
                                                &session->request.diagnostic);
     return status;
+  }
+  if (session->completion.reusable) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_session_save_tokens(session));
   }
   const iree_host_size_t tool_count = tool_calls->count;
   session->request.finish_reason = truncated    ? "length"
@@ -494,6 +529,21 @@ static iree_status_t loom_serve_text_decode_chat_tokens(
     const bool complete =
         loom_serve_text_row_is_eos(session->row) ||
         session->request.output_count == session->request.chat.max_tokens;
+    // A verifier can publish several accepted predictions together. Every
+    // selected ID except the last one at completion becomes a model input.
+    const iree_host_size_t start = session->request.output_count - count;
+    const iree_host_size_t end =
+        session->request.output_count - (complete ? 1 : 0);
+    if (end > session->request.output_capacity) {
+      IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
+          session->host_allocator, end, sizeof(*tokens),
+          &session->request.output_capacity,
+          (void**)&session->request.output_tokens));
+    }
+    if (end > start) {
+      memcpy(session->request.output_tokens + start, tokens,
+             (end - start) * sizeof(*tokens));
+    }
     if (complete) {
       status =
           loom_serve_text_complete_chat(session, &response, scratch, tool_calls,
