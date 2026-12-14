@@ -35,12 +35,16 @@ def _descriptor(key: str) -> Descriptor:
 class PacketProgram:
     """Builds lane-wise descriptor programs over one X carrier."""
 
-    def __init__(self, element_bits: int, temporary_prefix: str = "") -> None:
+    def __init__(
+        self, element_bits: int, temporary_prefix: str = "", *, result: str = "result"
+    ) -> None:
         if element_bits not in (8, 16, 32):
             raise ValueError("packet program element width must be 8, 16, or 32")
         self.emits: list[ContractEmit] = []
         self.element_bits = element_bits
         self.temporary_prefix = temporary_prefix
+        # Source result bound by an operation without a temporary name.
+        self.result = result
         # Constants already materialized in the shift-register class.
         self.shift_values: dict[int, ValueRef] = {}
         # Last emitted value of each persistent instruction-state field.
@@ -84,7 +88,7 @@ class PacketProgram:
         copy_operands: tuple[str, ...] = (),
         **operands: ValueRef,
     ) -> ValueRef:
-        result = ValueRef.result("result") if name is None else self.temporary(name)
+        result = ValueRef.result(self.result) if name is None else self.temporary(name)
         self.emits.append(
             EmitDescriptorOp(
                 descriptor=_descriptor(f"amd.xdna.aie2p.{descriptor_key}"),

@@ -274,3 +274,37 @@ check.scenario @decompose_rows_values {
   }
   check.return
 }
+
+// An odd stride misaligns successive rows by different amounts in
+// the halfword and word outputs. The first row starts at negative zero
+// and includes subnormal inputs. Every result must be exact.
+func.def @decompose_half_rows(%input: buffer, %fraction: buffer, %exponent: buffer) {
+  %source, %fraction_out, %exponent_out = buffer.assume.noalias %input, %fraction, %exponent : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<380xf16>
+  %fractions = buffer.view %fraction_out[%origin] : buffer -> view<380xf16>
+  %exponents = buffer.view %exponent_out[%origin] : buffer -> view<380xi32>
+  %start = index.constant 0 : index
+  %end = index.constant 380 : index
+  %stride = index.constant 95 : index
+  scf.for %row = [%start to %end step %stride] {
+    %x = vector.load %values[%row] : view<380xf16> -> vector<95xf16>
+    %f, %e = vector.frexpf %x : vector<95xf16>, vector<95xi32>
+    vector.store %f, %fractions[%row] : vector<95xf16>, view<380xf16>
+    vector.store %e, %exponents[%row] : vector<95xi32>, view<380xi32>
+  }
+  func.return
+}
+
+check.scenario @decompose_half_rows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32768) step(83) : tensor<380xi16>
+    %fraction = check.generate.fill value(1.0) : tensor<380xf16>
+    %exponent = check.generate.fill value(255) : tensor<380xi32>
+    check.compare<@decompose_half_rows>(%input, %fraction, %exponent) : (tensor<380xi16>, tensor<380xf16>, tensor<380xi32>) -> () {
+      check.expect.bitwise actual(%fraction) expected(%fraction) : tensor<380xf16>
+      check.expect.bitwise actual(%exponent) expected(%exponent) : tensor<380xi32>
+    }
+  }
+  check.return
+}

@@ -365,3 +365,142 @@ low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @vector_f
   %difference = vsub.f32x64 %sum, %rhs, %10
   return %sum, %difference
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie2p.target<core> @target
+
+// Normalize subnormals using only normal operands and recover both
+// results from the same significand.
+func.def target(@target) @decompose_tile(%x: vector<2x8xf32>) -> (vector<2x8xf32>, vector<2x8xi32>) {
+  %fraction, %exponent = vector.frexpf %x : vector<2x8xf32>, vector<2x8xi32>
+  func.return %fraction, %exponent : vector<2x8xf32>, vector<2x8xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @decompose_tile(%x: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) asm {
+  %8 = mov.i32 2147483647
+  %9 = vbcst.32 %8
+  %10 = mov.i32 8388607
+  %11 = vbcst.32 %10
+  %12 = vband %x, %9
+  %13 = vsub.32 %x, %12
+  %14 = vge.u32x16.native %11, %12
+  %15 = veqz.32.native %12
+  %16 = copy %14 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %17 = copy %15 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %18 = xor %16, %17
+  %19 = vbor %12, %11
+  %20 = vge.u32x16.native %19, %9
+  %21 = copy %15 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %22 = copy %20 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %23 = or %21, %22
+  %24 = mov.i32 1056964608
+  %25 = vbcst.32 %24
+  %26 = vband %x, %11
+  %27 = vbor %26, %25
+  %28 = vmov.vector512.to.accumulator512.low %27
+  %29 = vmov.vector512.to.accumulator512.low %25
+  %30 = mova.i32 60
+  %31 = vsub.f32x16 %28, %29, %30
+  %32 = slice %31[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %33 = vmov.accumulator512.to.vector512 %32
+  %34 = mov.i32 1048576000
+  %35 = vbcst.32 %34
+  %36 = vsub.32 %33, %35
+  %37 = copy %18 : reg<aie2p.er> -> reg<aie2p.ers16>
+  %38 = vsel.32 %12, %36, %37
+  %39 = vband %38, %11
+  %40 = vbor %39, %25
+  %41 = copy %23 : reg<aie2p.er> -> reg<aie2p.ers16>
+  %42 = vsel.32 %40, %38, %41
+  %fraction = vbor %42, %13
+  %44 = vsub.32 %38, %42
+  set.saturation 0
+  set.ups-mode 1
+  set.srs-mode 1
+  set.rounding 12
+  %45 = mov.shift 0
+  %46 = vups.2x.x-to-c.signed %44, %45
+  %47 = mov.shift 23
+  %exponent = vsrs.2x.c-to-x.signed %46, %47
+  return %fraction, %exponent
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie2p.target<core> @target
+
+// Even a subnormal half widens to a normal F32. The second operation
+// can use the original significand without normalizing it again.
+func.def target(@target) @decompose_half(%x: vector<16xf16>) -> (vector<16xf32>, vector<16xi32>) {
+  %wide = vector.extf %x : vector<16xf16> to vector<16xf32>
+  %fraction, %exponent = vector.frexpf %wide : vector<16xf32>, vector<16xi32>
+  func.return %fraction, %exponent : vector<16xf32>, vector<16xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @decompose_half(%x: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) asm {
+  set.saturation 0
+  set.ups-mode 0
+  %9 = slice %x[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %10 = mov.shift 13
+  %11 = vups.2x.w-to-b.signed %9, %10
+  %12 = vmov.accumulator512.to.vector512 %11
+  %13 = mov.i32 -2147483648
+  %14 = vbcst.32 %13
+  %15 = mov.i32 268427264
+  %16 = vbcst.32 %15
+  %17 = mov.i32 8388608
+  %18 = vbcst.32 %17
+  %19 = mov.i32 260046848
+  %20 = vbcst.32 %19
+  %21 = mov.i32 939524096
+  %22 = vbcst.32 %21
+  %23 = mov.i32 1879048192
+  %24 = vbcst.32 %23
+  %25 = mov.i32 947912704
+  %26 = vbcst.32 %25
+  %27 = vband %12, %14
+  %28 = vband %12, %16
+  %29 = vadd.32 %28, %22
+  %30 = vadd.32 %28, %24
+  %31 = vlt.u32x16.native %28, %20
+  %32 = vsel.32 %30, %29, %31
+  %33 = vbor %28, %26
+  %34 = vmov.vector512.to.accumulator512.low %33
+  %35 = vmov.vector512.to.accumulator512.low %26
+  %36 = mova.i32 60
+  %37 = vsub.f32x16 %34, %35, %36
+  %38 = slice %37[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %39 = vmov.accumulator512.to.vector512 %38
+  %40 = vlt.u32x16.native %28, %18
+  %41 = vsel.32 %32, %39, %40
+  %wide = vbor %41, %27
+  %43 = mov.i32 2139095040
+  %44 = vbcst.32 %43
+  %45 = vband %wide, %44
+  %46 = veqz.32.native %45
+  %47 = vge.u32x16.native %45, %44
+  %48 = copy %46 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %49 = copy %47 : reg<aie2p.ers16> -> reg<aie2p.er>
+  %50 = or %48, %49
+  %51 = mov.i32 1056964608
+  %52 = vbcst.32 %51
+  %53 = copy %50 : reg<aie2p.er> -> reg<aie2p.ers16>
+  %54 = vsel.32 %52, %45, %53
+  %55 = vsub.32 %45, %54
+  %fraction = vsub.32 %wide, %55
+  set.ups-mode 1
+  set.srs-mode 1
+  set.rounding 12
+  %57 = mov.shift 0
+  %58 = vups.2x.x-to-c.signed %55, %57
+  %59 = mov.shift 23
+  %exponent = vsrs.2x.c-to-x.signed %58, %59
+  return %fraction, %exponent
+}

@@ -14,11 +14,13 @@ from typing import Literal
 from loom.dialect.scalar import arithmetic as scalar_arithmetic
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie.arithmetic import register_op
 from loom.target.arch.amd.xdna.aie2p.contracts.conversion import (
     emit_f16_to_f32,
     emit_f32_to_f16,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
+    BF16_CONVERSION_ROUNDING,
     F32_ACCUMULATOR_ADD_CONTROL,
     vector_data_path_control,
 )
@@ -29,6 +31,11 @@ from loom.target.arch.amd.xdna.aie2p.contracts.f32_accumulator import (
     emit_f32_full_accumulator_result,
     emit_f32_planned_accumulator_binary,
     emit_f32_scalar_accumulator_binary,
+    emit_f32_vector_accumulator_binary,
+)
+from loom.target.arch.amd.xdna.aie2p.contracts.packet_program import (
+    PacketProgram,
+    shift_integer_packet_fixed,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.scalar_program import ScalarProgram
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
@@ -1355,9 +1362,103 @@ def _float_scalar_accumulator_binary_rule(
     )
 
 
+def _packet_frexp_rule(*, normalize: bool) -> DescriptorRule:
+    """Decomposes a binary32 packet with a signed exponent-field delta."""
+    program = PacketProgram(32, result="exponent")
+
+    def op(name, key, *operands, copy=()):
+        result = program.temporary(name) if isinstance(name, str) else name
+        program.emits.append(
+            register_op(
+                _descriptor(f"amd.xdna.aie2p.{key}"),
+                result,
+                *operands,
+                copy_operands=copy,
+            )
+        )
+        return result
+
+    def select(name, regular, alternate, mask):
+        return op(name, "select.i32x16", regular, alternate, mask, copy=("sel",))
+
+    source = ValueRef.operand("input")
+    output = ValueRef.result("fraction")
+    if not normalize:
+        # With no subnormals, every finite nonzero fraction needs only
+        # the exponent of 0.5. Compute the delta first so an exponent-only
+        # consumer can discard the fraction, including its sign and digits.
+        mask = program.splat("mask", 0x7F800000)
+        exponent = op("exponent_field", "and.bits512", source, mask)
+        zero = op("zero", "cmp.eqz.i32x16.native", exponent)
+        special = op("special", "cmp.ge.unsigned.i32x16.native", exponent, mask)
+        bypass = op("bypass", "or.i32", zero, special, copy=("s0", "s1"))
+        half = program.splat("half", 0x3F000000)
+        chosen = select("chosen_exponent", half, exponent, bypass)
+        delta = op("delta", "sub.i32x16", exponent, chosen)
+        op(output, "sub.i32x16", source, delta)
+    else:
+        positive = program.splat("positive", 0x7FFFFFFF)
+        mantissa = program.splat("mantissa", 0x007FFFFF)
+        magnitude = op("magnitude", "and.bits512", source, positive)
+        sign = op("sign", "sub.i32x16", source, magnitude)
+        tiny = op("tiny", "cmp.ge.unsigned.i32x16.native", mantissa, magnitude)
+        zero = op("zero", "cmp.eqz.i32x16.native", magnitude)
+        subnormal = op("subnormal", "xor.i32", tiny, zero, copy=("s0", "s1"))
+        # Filling the low bits makes every infinity or NaN 0x7FFFFFFF.
+        filled = op("filled", "or.bits512", magnitude, mantissa)
+        special = op("special", "cmp.ge.unsigned.i32x16.native", filled, positive)
+        bypass = op("bypass", "or.i32", zero, special, copy=("s0", "s1"))
+
+        # With M in the fraction field, the word for 0.5 represents
+        # 0.5 + M * 2^-24. Both operands and every nonzero difference
+        # are normal, so flushing cannot lose bits.
+        half = program.splat("half", 0x3F000000)
+        field = op("field", "and.bits512", source, mantissa)
+        biased = op("biased", "or.bits512", field, half)
+        difference = program.temporary("difference")
+        program.emits.extend(
+            emit_f32_vector_accumulator_binary(
+                biased,
+                half,
+                difference,
+                "amd.xdna.aie2p.sub.f32x16.configured",
+                extract_scalar_result=False,
+            )
+        )
+        # The input unit is 2^-149. Remove the 2^125 scale in the
+        # integer exponent field before selecting the normalized word.
+        offset = program.splat("offset", 125 << 23)
+        corrected = op("corrected", "sub.i32x16", difference, offset)
+        original = select("normalized", magnitude, corrected, subnormal)
+        digits = op("digits", "and.bits512", original, mantissa)
+        payload = op("payload", "or.bits512", digits, half)
+        adjusted = select("final_payload", payload, original, bypass)
+        op(output, "or.bits512", adjusted, sign)
+        delta = op("delta", "sub.i32x16", original, adjusted)
+    # Subtraction cancels the digits, leaving an exact signed multiple
+    # of 2^23. Reuse the rounding mode of surrounding precision casts.
+    shift_integer_packet_fixed(
+        program,
+        None,
+        delta,
+        -23,
+        rounding_mode=BF16_CONVERSION_ROUNDING,
+        signedness="signed",
+    )
+    return DescriptorRule(
+        source_op=vector.vector_frexpf,
+        descriptor=program.emits[-1].descriptor,
+        guards=(Guard.value_type("input", _F32_VECTOR),)
+        + (() if normalize else (Guard.value_not_subnormal("input"),)),
+        emit=tuple(program.emits),
+    )
+
+
 AIE2P_BF16_MATRIX_RULES = (_matrix_multiply_bf16bf16_m8n8k1_rule(),)
 
 AIE2P_FLOATING_RULES = (
+    _packet_frexp_rule(normalize=False),
+    _packet_frexp_rule(normalize=True),
     _scalar_multiply_f16_rule(),
     _vector_multiply_bf16_origin_scale_rule(),
     _vector_multiply_bf16_origins_to_bf16_rule(16),
