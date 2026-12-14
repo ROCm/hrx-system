@@ -244,3 +244,40 @@ value %current1: test.i32 -> target_id[9:4]
 value %temporary: test.i32 -> target_id[12:4]
 value %next0: test.i32 -> target_id[0:4]
 value %next1: test.i32 -> target_id[9:4]
+
+// ====
+
+// The arms require different result positions. Their defining blocks are
+// disjoint, but both results occupy distinct registers at the join.
+// RUN: emit low-allocation-query @crossed_identity edge-moves values=%left0,%left1,%right0,%right1,%first,%second lifetimes=%left0,%right1,%first,%second
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @crossed_identity(%condition: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  %left0 = test.const.i32 17
+  %left1 = test.const.i32 31
+  low.br.identity(0, 1) ^join(%left0: reg<test.i32>, %left1: reg<test.i32>)
+^right:
+  %right1 = test.const.i32 53
+  %right0 = test.const.i32 43
+  low.br.identity(1, 1) ^join(%right0: reg<test.i32>, %right1: reg<test.i32>)
+^join(%first: reg<test.i32>, %second: reg<test.i32>):
+  return %first, %second
+}
+
+// ----
+payload edges: 2
+edge left -> join: moves=0
+edge right -> join: moves=0
+value %left0: test.i32 -> target_id[0:1]
+value %left1: test.i32 -> target_id[1:1]
+value %right0: test.i32 -> target_id[0:1]
+value %right1: test.i32 -> target_id[1:1]
+value %first: test.i32 -> target_id[0:1]
+value %second: test.i32 -> target_id[1:1]
+lifetime %left0[0]: [3, 11)
+lifetime %right1[0]: [7, 11)
+lifetime %first[0]: [10, 11)
+lifetime %second[0]: [10, 11)

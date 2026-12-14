@@ -179,7 +179,7 @@ loom_low_allocation_unit_liveness_storage_segment_range_for_value_ordinal(
 
 // Returns true when any unit in |unit_offset, unit_count| of |value_ordinal|'s
 // required tied component retains concrete storage across |program_point|.
-// The retained component origin owns the complete per-unit ends and sparse
+// The retained component origin owns the complete per-unit bounds and sparse
 // physical segments after retain_storage, making the query independent of
 // tied-chain depth.
 bool loom_low_allocation_unit_liveness_storage_component_live_at_point(

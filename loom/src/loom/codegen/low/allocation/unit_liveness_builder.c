@@ -20,18 +20,6 @@
 #include "loom/target/registers.h"
 #include "loom/util/cfg_graph.h"
 
-static void
-loom_low_allocation_unit_liveness_mark_independent_storage_extension(
-    loom_low_allocation_unit_liveness_t* unit_liveness,
-    loom_value_ordinal_t value_ordinal) {
-  iree_bitmap_set(unit_liveness->values_with_incomplete_storage_segments,
-                  value_ordinal);
-  if (unit_liveness->values_with_independent_storage_extensions.words != NULL) {
-    iree_bitmap_set(unit_liveness->values_with_independent_storage_extensions,
-                    value_ordinal);
-  }
-}
-
 // Starts distinguishing decomposed observations from every incomplete storage
 // fact accumulated so far. Later independent extensions update both bitmaps.
 static iree_status_t
@@ -1742,37 +1730,8 @@ iree_status_t loom_low_allocation_unit_liveness_retain_storage(
             unit_liveness, placement, decision_arena));
   }
 
-  IREE_RETURN_IF_ERROR(loom_low_allocation_storage_reservations_build(
-      unit_liveness, liveness, placement, result_arena, decision_arena));
-  if (placement->tied_storage_origins_by_value_ordinal != NULL) {
-    for (loom_value_ordinal_t i = 0; i < liveness->value_count; ++i) {
-      const loom_value_ordinal_t origin =
-          placement->tied_storage_origins_by_value_ordinal[i];
-      if (origin != i) {
-        loom_low_allocation_unit_liveness_mark_independent_storage_extension(
-            unit_liveness, origin);
-      }
-    }
-  }
-  for (iree_host_size_t i = 0; i < placement->relation_count; ++i) {
-    const loom_low_placement_relation_t* relation = &placement->relations[i];
-    if (relation->cause == LOOM_LOW_PLACEMENT_CAUSE_TIED_RESULT) {
-      loom_low_allocation_unit_liveness_mark_independent_storage_extension(
-          unit_liveness, relation->source_ordinal);
-    } else if (loom_low_placement_cause_is_edge(relation->cause) &&
-               relation->kind == LOOM_LOW_PLACEMENT_RELATION_SAME_STORAGE &&
-               iree_all_bits_set(
-                   relation->flags,
-                   LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD |
-                       LOOM_LOW_PLACEMENT_RELATION_FLAG_CAN_ALIAS_STORAGE)) {
-      const loom_value_ordinal_t origin =
-          placement
-              ->tied_storage_origins_by_value_ordinal[relation->source_ordinal];
-      loom_low_allocation_unit_liveness_mark_independent_storage_extension(
-          unit_liveness, origin);
-    }
-  }
-  return iree_ok_status();
+  return loom_low_allocation_storage_reservations_build(
+      unit_liveness, liveness, placement, result_arena, decision_arena);
 }
 
 void loom_low_allocation_unit_liveness_propagate_storage_relations(
