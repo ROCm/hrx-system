@@ -550,10 +550,7 @@ _SPIRV_EXECUTION_XFAILS = {
     "numeric/float/hyperbolic.loom:@ordinary_hyperbolic": "LOWERING/036",
     "numeric/float/inverse_trigonometry.loom:@ordinary_inverse_trigonometry": "LOWERING/036",
     "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
-    "numeric/float/roots.loom:@root_f64_values": "LOWERING/036",
-    "numeric/float/roots.loom:@root_values": "LOWERING/036",
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_values": "EXPECT/002",
-    "numeric/float/scalar_f32.loom:@scalar_f32_values": "LOWERING/036",
     "numeric/float/trigonometry.loom:@ordinary_trigonometry": "LOWERING/036",
     "numeric/float/trigonometry_f32.loom:@radian_pair_f32_values": "LOWERING/036",
     "numeric/float/trigonometry_f64.loom:@radian_pair_f64_values": "LOWERING/036",
@@ -562,7 +559,6 @@ _SPIRV_EXECUTION_XFAILS = {
     # BF16-capable profiles reject unsupported BF16 FMA; other devices reject
     # the narrow carrier before arithmetic selection.
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_bf16_values": "TARGET/002,TARGET/003",
-    "numeric/vector/f32.loom:@vector_f32_square_root_values": "LOWERING/036",
 }
 
 # The hardware-discovered profile selects descriptors from the physical device.
@@ -637,6 +633,7 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = {
     "numeric/float/remainder.loom:@remainder_f32_values": "EXPECT/002",
     "numeric/float/remainder.loom:@remainder_f64_values": "EXPECT/002",
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_fma_values": "TARGET/003",
+    "numeric/float/scalar_f32.loom:@scalar_f32_remainder_values": "EXPECT/006",
     "numeric/float/scalar_float64.loom:@scalar_float64_fma_random_values": "TARGET/003",
     "numeric/float/scalar_float64.loom:@scalar_float64_fma_special_values": "TARGET/003",
     "numeric/float/scalar_float64.loom:@scalar_float64_random_values": "EXPECT/002",

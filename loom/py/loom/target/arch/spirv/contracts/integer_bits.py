@@ -30,7 +30,9 @@ def _suffix(width: int, lanes: int) -> str:
     return f"i{width}" if lanes == 1 else f"v{lanes}i{width}"
 
 
-def _leading_zeros(recipe: IntegerRecipe, value: ValueRef) -> None:
+def leading_zeros(
+    recipe: IntegerRecipe, value: ValueRef, *, result: ValueRef | None = None
+) -> ValueRef:
     width = recipe.integer_width
     suffix = recipe.integer_suffix
     word_suffix = _suffix(32, recipe.lanes)
@@ -73,17 +75,16 @@ def _leading_zeros(recipe: IntegerRecipe, value: ValueRef) -> None:
     )
     # FindUMsb(0) is -1, giving exactly the input width for an all-zero value.
     # Keep the count arithmetic in I32, even when the source carrier is I64.
-    result = ValueRef.result("result")
-    count = result if width == 32 else ValueRef.temporary("word_count")
-    recipe.emit(
+    count = recipe.emit(
         f"isub.{word_suffix}",
         {"lhs": last_bit, "rhs": highest_bit},
-        result=count,
+        result=result if width == 32 else None,
     )
-    if width != 32:
-        recipe.emit(
-            f"s_convert.{word_suffix}.{suffix}", {"input": count}, result=result
-        )
+    if width == 32:
+        return count
+    return recipe.emit(
+        f"s_convert.{word_suffix}.{suffix}", {"input": count}, result=result
+    )
 
 
 def bit_count_rule(
@@ -93,7 +94,7 @@ def bit_count_rule(
     recipe = IntegerRecipe(width, lanes)
     value = ValueRef.operand("input")
     if source_op.name.endswith("ctlzi"):
-        _leading_zeros(recipe, value)
+        leading_zeros(recipe, value, result=ValueRef.result("result"))
     else:
         if source_op.name.endswith("cttzi"):
             negated = recipe.binary("isub", recipe.constant(0), value)

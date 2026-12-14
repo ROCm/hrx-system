@@ -139,6 +139,7 @@ from loom.target.arch.spirv.contracts.private_storage import (
 from loom.target.arch.spirv.contracts.reference_fallback import (
     SPIRV_REFERENCE_FALLBACK_CONTRACT_CASES,
 )
+from loom.target.arch.spirv.contracts.roots import root_rules
 from loom.target.arch.spirv.contracts.rounding import rounding_rules
 from loom.target.arch.spirv.contracts.subgroup import SPIRV_SUBGROUP_CONTRACT_CASES
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
@@ -1488,6 +1489,7 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *SPIRV_EXTENDED_MATH_CONTRACT_CASES,
         *fused_multiply_add_rules(),
         *extrema_rules(),
+        *root_rules(),
         *rounding_rules(),
         *bit_count_rules(),
         *rotation_rules(),

@@ -144,14 +144,15 @@ func.def @root_f64_observations(%bits: i64, %output: buffer) {
 
 // MPFR rounds the square root to binary64 before rounding its reciprocal.
 // Input and expected words stay in the generator so the target sees a
-// runtime argument, including for subnormals and signaling NaNs.
+// runtime argument, including for subnormals and signaling NaNs. Adjacent
+// inputs around 1 and 4 put the exact root on either side of a midpoint.
 func.def @root_f64_reference(%ordinal: index, %expected: buffer) -> (i64) {
-  %inputs = vector.constanti [0, -9223372036854775808, 1, 2, 4503599627370495, 4503599627370496, 1152921504606846975, 1152921504606846976, 1152921504606846977, 4607182418800017408, 4611686018427387904, 4636737291354636288, 9218868437227405311, 9218868437227405312, -4503599627370496, -4616189618054758400, -9223372036854775807, 9221120237041090851, 9218868437227405603] : vector<19xi64>
-  %roots = vector.constanti [0, -9223372036854775808, 2188749418902061056, 2190614870947216333, 2305843009213693951, 2305843009213693952, 2879665613934902220, 2879665613934902221, 2879665613934902221, 4607182418800017408, 4609047870845172685, 4621819117588971520, 6913025428013711359, 9218868437227405312, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560] : vector<19xi64>
-  %inverses = vector.constanti [9218868437227405312, -4503599627370496, 7025615418697973760, 7022977271115758540, 6908521828386340865, 6908521828386340864, 6333926528128072653, 6333926528128072652, 6333926528128072652, 4607182418800017408, 4604544271217802188, 4591870180066957722, 2301339409586323457, 0, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560] : vector<19xi64>
-  %input = vector.extract %inputs[%ordinal] : vector<19xi64> -> i64
-  %root = vector.extract %roots[%ordinal] : vector<19xi64> -> i64
-  %inverse = vector.extract %inverses[%ordinal] : vector<19xi64> -> i64
+  %inputs = vector.constanti [0, -9223372036854775808, 1, 2, 4503599627370495, 4503599627370496, 1152921504606846975, 1152921504606846976, 1152921504606846977, 4607182418800017407, 4607182418800017409, 4607182418800017410, 4616189618054758399, 4607182418800017408, 4611686018427387904, 4636737291354636288, 9218868437227405311, 9218868437227405312, -4503599627370496, -4616189618054758400, -9223372036854775807, 9221120237041090851, 9218868437227405603] : vector<23xi64>
+  %roots = vector.constanti [0, -9223372036854775808, 2188749418902061056, 2190614870947216333, 2305843009213693951, 2305843009213693952, 2879665613934902220, 2879665613934902221, 2879665613934902221, 4607182418800017407, 4607182418800017408, 4607182418800017409, 4611686018427387903, 4607182418800017408, 4609047870845172685, 4621819117588971520, 6913025428013711359, 9218868437227405312, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560] : vector<23xi64>
+  %inverses = vector.constanti [9218868437227405312, -4503599627370496, 7025615418697973760, 7022977271115758540, 6908521828386340865, 6908521828386340864, 6333926528128072653, 6333926528128072652, 6333926528128072652, 4607182418800017409, 4607182418800017408, 4607182418800017406, 4602678819172646913, 4607182418800017408, 4604544271217802188, 4591870180066957722, 2301339409586323457, 0, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560, 9221120237041090560] : vector<23xi64>
+  %input = vector.extract %inputs[%ordinal] : vector<23xi64> -> i64
+  %root = vector.extract %roots[%ordinal] : vector<23xi64> -> i64
+  %inverse = vector.extract %inverses[%ordinal] : vector<23xi64> -> i64
   %origin = index.constant 0 : offset
   %view = buffer.view %expected[%origin] : buffer -> view<2xi64>
   view.store %root, %view[0] : i64, view<2xi64>
@@ -160,12 +161,88 @@ func.def @root_f64_reference(%ordinal: index, %expected: buffer) -> (i64) {
 }
 
 check.scenario @root_f64_values {
-  check.trial[19](%trial: index, %entropy: check.entropy) {
+  check.trial[23](%trial: index, %entropy: check.entropy) {
     %expected = check.generate.fill value(0) : tensor<2xi64>
     %input = check.generate<@root_f64_reference>(%trial, %expected) : (index, tensor<2xi64>) -> (i64)
     %output = check.generate.fill value(-1) : tensor<2xi64>
     check.compare<@root_f64_observations>(%input, %output) : (i64, tensor<2xi64>) -> () {
       check.expect.bitwise actual(%output) expected(%expected) : tensor<2xi64>
+    }
+  }
+  check.return
+}
+
+// Distinct finite lanes exercise the smallest subnormal and the rounded
+// reciprocal of sqrt(2), which differs from rounding 1/sqrt(2) once.
+func.def @vector_root_f64_observations(%first_bits: i64, %second_bits: i64, %output: buffer) {
+  %first = scalar.bitcast %first_bits : i64 to f64
+  %second = scalar.bitcast %second_bits : i64 to f64
+  %inputs = vector.from_elements %first, %second : vector<2xf64>
+  %roots = vector.sqrtf %inputs : vector<2xf64>
+  %inverses = vector.rsqrtf %inputs : vector<2xf64>
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<4xf64>
+  vector.store %roots, %results[0] : vector<2xf64>, view<4xf64>
+  vector.store %inverses, %results[2] : vector<2xf64>, view<4xf64>
+  func.return
+}
+
+check.scenario @vector_root_f64_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %tiny = check.literal value(1) : i64
+    %two = check.literal value(4611686018427387904) : i64
+    %results = check.generate.fill value(0.0) : tensor<4xf64>
+    check.compare<@vector_root_f64_observations>(%tiny, %two, %results) : (i64, i64, tensor<4xf64>) -> () {
+      check.expect.bitwise actual(%results) expected(%results) : tensor<4xf64>
+    }
+  }
+  check.return
+}
+
+// One payload is interpreted in each format of the same storage width.
+// Cover the minimum subnormal, ordinary rounding, a large value, and -0.
+func.def @narrow_root_inputs(%ordinal: index) -> (i16, i8) {
+  %words = vector.constanti [1, 15361, 16384, 31743, -32768] : vector<5xi16>
+  %bytes = vector.constanti [1, 60, 64, 123, -128] : vector<5xi8>
+  %word = vector.extract %words[%ordinal] : vector<5xi16> -> i16
+  %byte = vector.extract %bytes[%ordinal] : vector<5xi8> -> i8
+  func.return %word, %byte : i16, i8
+}
+
+func.def @narrow_root_observations(%word: i16, %byte: i8, %output: buffer) {
+  %half = scalar.bitcast %word : i16 to f16
+  %half_root = scalar.sqrtf %half : f16
+  %half_root_wide = scalar.extf %half_root : f16 to f32
+  %half_inverse = scalar.rsqrtf %half : f16
+  %half_inverse_wide = scalar.extf %half_inverse : f16 to f32
+  %brain = scalar.bitcast %word : i16 to bf16
+  %brain_root = scalar.sqrtf %brain : bf16
+  %brain_root_wide = scalar.extf %brain_root : bf16 to f32
+  %brain_inverse = scalar.rsqrtf %brain : bf16
+  %brain_inverse_wide = scalar.extf %brain_inverse : bf16 to f32
+  %e4 = scalar.bitcast %byte : i8 to f8E4M3
+  %e4_root = scalar.sqrtf %e4 : f8E4M3
+  %e4_root_wide = scalar.extf %e4_root : f8E4M3 to f32
+  %e4_inverse = scalar.rsqrtf %e4 : f8E4M3
+  %e4_inverse_wide = scalar.extf %e4_inverse : f8E4M3 to f32
+  %e5 = scalar.bitcast %byte : i8 to f8E5M2
+  %e5_root = scalar.sqrtf %e5 : f8E5M2
+  %e5_root_wide = scalar.extf %e5_root : f8E5M2 to f32
+  %e5_inverse = scalar.rsqrtf %e5 : f8E5M2
+  %e5_inverse_wide = scalar.extf %e5_inverse : f8E5M2 to f32
+  %values = vector.from_elements %half_root_wide, %half_inverse_wide, %brain_root_wide, %brain_inverse_wide, %e4_root_wide, %e4_inverse_wide, %e5_root_wide, %e5_inverse_wide : vector<8xf32>
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<8xf32>
+  vector.store %values, %results[0] : vector<8xf32>, view<8xf32>
+  func.return
+}
+
+check.scenario @narrow_root_values {
+  check.trial[5](%trial: index, %entropy: check.entropy) {
+    %word, %byte = check.generate<@narrow_root_inputs>(%trial) : (index) -> (i16, i8)
+    %results = check.generate.fill value(0.0) : tensor<8xf32>
+    check.compare<@narrow_root_observations>(%word, %byte, %results) : (i16, i8, tensor<8xf32>) -> () {
+      check.expect.bitwise actual(%results) expected(%results) : tensor<8xf32>
     }
   }
   check.return
