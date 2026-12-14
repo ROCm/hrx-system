@@ -127,7 +127,8 @@ class KfdSvmRegistrationTest : public ::testing::Test {
 };
 
 TEST_F(KfdSvmRegistrationTest,
-       FineGrainedReadOnlyRegistrationMapsEachUniqueDevice) {
+       RestartedReadOnlyRegistrationMapsEachUniqueDevice) {
+  native_.errors = {EAGAIN, EINTR, EAGAIN, 0};
   amdf_gpu_umd_device_t peer = device_;
   peer.topology.gpu_id = 73;
   amdf_gpu_umd_device_t duplicate_owner = device_;
@@ -139,7 +140,7 @@ TEST_F(KfdSvmRegistrationTest,
 
   ASSERT_EQ(amdf_gpu_kfd_svm_register_host_memory(&device_, &info),
             AMDF_STATUS_OK);
-  ASSERT_EQ(native_.call_count, 1u);
+  ASSERT_EQ(native_.call_count, 4u);
   const auto& call = native_.call;
   EXPECT_EQ(call.descriptor, 59);
   EXPECT_EQ(call.start_address, UINT64_C(0x400000));
@@ -182,20 +183,21 @@ TEST_F(KfdSvmRegistrationTest,
                                      KFD_IOCTL_SVM_FLAG_GPU_RO);
 }
 
-TEST_F(KfdSvmRegistrationTest, InterruptedTransactionRetriesUnderNativeLock) {
-  native_.errors = {EINTR, 0};
+TEST_F(KfdSvmRegistrationTest, PersistentInvalidationReturnsToCaller) {
+  native_.errors.assign(64, EAGAIN);
   auto info = MakeInfo();
   EXPECT_EQ(amdf_gpu_kfd_svm_register_host_memory(&device_, &info),
-            AMDF_STATUS_OK);
-  EXPECT_EQ(native_.call_count, 2u);
+            amdf_linux_error(EAGAIN));
+  EXPECT_GT(native_.call_count, 1u);
+  EXPECT_LE(native_.call_count, native_.errors.size());
 }
 
 TEST_F(KfdSvmRegistrationTest, TerminalNativeFailureRetainsExactStatus) {
-  native_.errors = {EACCES};
+  native_.errors = {EAGAIN, EACCES};
   auto info = MakeInfo();
   EXPECT_EQ(amdf_gpu_kfd_svm_register_host_memory(&device_, &info),
             amdf_linux_error(EACCES));
-  EXPECT_EQ(native_.call_count, 1u);
+  EXPECT_EQ(native_.call_count, 2u);
 }
 
 TEST_F(KfdSvmRegistrationTest, RejectsAnUnencodableDeviceSet) {
