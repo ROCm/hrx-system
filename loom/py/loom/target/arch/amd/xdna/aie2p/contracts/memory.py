@@ -104,42 +104,29 @@ _ZERO_X_SPLAT_BY_ELEMENT_BYTE_COUNT = {
     4: "amd.xdna.aie2p.splat.i32x16",
     8: "amd.xdna.aie2p.splat.i32x16",
 }
+_VECTOR_MEMORY_OPERATIONS = (
+    (SourceMemoryOperation.LOAD, vector.vector_load, "load.a"),
+    (SourceMemoryOperation.STORE, vector.vector_store, "store"),
+)
+# Group source types that select the same memory descriptor.
 _VECTOR_MEMORY_ELEMENT_TYPES = (
-    ("i8", "i8", 8),
-    ("f8E4M3", "i8", 8),
-    ("f8E5M2", "i8", 8),
-    ("i16", "i16", 16),
-    ("f16", "i16", 16),
-    ("bf16", "bf16", 16),
-    ("i32", "i32", 32),
-    ("f32", "f32", 32),
-    ("i64", "i64", 64),
-    ("f64", "f64", 64),
+    (("i8", "f8E4M3", "f8E5M2"), "i8", 8),
+    (("i16", "f16"), "i16", 16),
+    (("bf16",), "bf16", 16),
+    (("i32",), "i32", 32),
+    (("f32",), "f32", 32),
+    (("i64",), "i64", 64),
+    (("f64",), "f64", 64),
 )
-_VECTOR_MEMORY_SHAPES = tuple(
-    (
-        width_bits,
-        element_type,
-        descriptor_element_type,
-        element_bits // 8,
-        width_bits // element_bits,
-        Vector(element_type, lanes=width_bits // element_bits),
+_RAW_VECTOR_ELEMENT_TYPES = {
+    size: tuple(
+        element
+        for elements, _, bits in _VECTOR_MEMORY_ELEMENT_TYPES
+        if bits == size * 8
+        for element in elements
     )
-    for width_bits in (128, 256, 512)
-    for element_type, descriptor_element_type, element_bits in (
-        _VECTOR_MEMORY_ELEMENT_TYPES
-    )
-)
-
-# Source types grouped by the physical byte shape of a 256-bit value. The
-# alignment fallback below performs raw 128-bit moves, so all types with the
-# same element width share one recipe and one physical memory descriptor.
-_SPLIT_256BIT_VECTOR_LOAD_SHAPES = (
-    (1, 32, Vector(("i8", "f8E4M3", "f8E5M2"), lanes=32)),
-    (2, 16, Vector(("i16", "f16", "bf16"), lanes=16)),
-    (4, 8, Vector(("i32", "f32"), lanes=8)),
-    (8, 4, Vector(("i64", "f64"), lanes=4)),
-)
+    for size in (1, 2, 4, 8)
+}
 
 _I32_MIN = -(2**31)
 _I32_MAX = (2**31) - 1
@@ -567,13 +554,16 @@ def _memory_access_emits(
     result_type: ResultTypeBinding | None = None,
     additional_static_byte_offset: int = 0,
     temporary_suffix: str = "",
+    rebased_pointer: ValueRef | None = None,
     access_preamble: tuple[ContractEmit, ...] = (),
     shift: ValueRef | None = None,
     copy_operands: tuple[str, ...] = (),
 ) -> tuple[ContractEmit, ...]:
     """Materializes the address before establishing packet conversion state."""
     address_emits = ()
-    if address_form is _MemoryAddressForm.IMMEDIATE:
+    if rebased_pointer is not None:
+        displacement = additional_static_byte_offset
+    elif address_form is _MemoryAddressForm.IMMEDIATE:
         displacement = static_displacement(additional_static_byte_offset)
     else:
         address_emits, displacement = _register_address_emits(
@@ -583,7 +573,12 @@ def _memory_access_emits(
             temporary_suffix=temporary_suffix,
         )
     access = indexed_access(
-        descriptor, memory, value, displacement, result_type=result_type
+        descriptor,
+        memory,
+        value,
+        displacement,
+        pointer=rebased_pointer or ValueRef.source_memory_root(),
+        result_type=result_type,
     )
     if shift is not None:
         access = replace(access, operands={"su": shift, **access.operands})
@@ -692,6 +687,86 @@ def _memory_rule(
     )
 
 
+def _quarter_transfer(
+    descriptor: Descriptor,
+    memory: SourceMemoryConstraint,
+    address_form: _MemoryAddressForm,
+    part_count: int,
+    rebased_pointer: ValueRef | None,
+) -> tuple[ContractEmit, ...]:
+    """Gathers or scatters two or four 128-bit parts of an X register."""
+    load = memory.operation is SourceMemoryOperation.LOAD
+    parts = tuple(ValueRef.temporary(f"chunk_{i}") for i in range(part_count))
+    emits: list[ContractEmit] = []
+    # A 128-bit store reads the low half of a W. For an X containing
+    # [a b c d], the two W slices expose a and c. One shift exposes b and d.
+    source = ValueRef.operand("value")
+    shifted = ValueRef.temporary("shifted")
+    if not load:
+        shift = ValueRef.temporary("quarter_bytes")
+        emits.extend(
+            (
+                constant(_descriptor("amd.xdna.aie2p.constant.i32.mova"), shift, 16),
+                register_op(
+                    _descriptor("amd.xdna.aie2p.shift.bytes.x.configured"),
+                    shifted,
+                    source,
+                    source,
+                    shift,
+                ),
+            )
+        )
+    for index, part in enumerate(parts):
+        if not load:
+            emits.append(
+                EmitRegisterSlice(
+                    source=shifted if index % 2 else source,
+                    result=part,
+                    unit_offset=index // 2,
+                    unit_count=1,
+                )
+            )
+        emits.extend(
+            _memory_access_emits(
+                address_form,
+                descriptor,
+                memory,
+                part,
+                result_type=DescriptorResultType() if load else None,
+                additional_static_byte_offset=16 * index,
+                temporary_suffix=f"_{index}",
+                rebased_pointer=rebased_pointer,
+            )
+        )
+    if load:
+        # Each load fills the low half of a W. T128_4x2_lo gathers
+        # quarters 0, 2, 4, 6 from two X registers into [a b c d].
+        low = ValueRef.temporary("low")
+        emits.append(EmitRegisterConcat(sources=parts[:2], result=low, unit_count=2))
+        if part_count == 4:
+            high = ValueRef.temporary("high")
+            emits.append(
+                EmitRegisterConcat(sources=parts[2:], result=high, unit_count=2)
+            )
+        else:
+            high = ValueRef.temporary("vector_zero")
+            emits.extend(_zero_x_emits(4))
+        gather = ValueRef.temporary("even_quarters")
+        emits.extend(
+            (
+                constant(_descriptor("amd.xdna.aie2p.constant.i32.mova"), gather, 8),
+                register_op(
+                    _descriptor("amd.xdna.aie2p.shuffle.x.configured"),
+                    ValueRef.result("result"),
+                    low,
+                    high,
+                    gather,
+                ),
+            )
+        )
+    return tuple(emits)
+
+
 def _chunked_memory_rule(
     operation: SourceMemoryOperation,
     address_form: _MemoryAddressForm,
@@ -724,7 +799,6 @@ def _chunked_memory_rule(
 
     emits: list[ContractEmit] = []
     pointer = None
-    modifiers = ()
     if rebase_pointer:
         pointer = ValueRef.temporary("chunk_base")
         emits.extend(
@@ -739,25 +813,33 @@ def _chunked_memory_rule(
                 pointer_type=ValueRef.operand("view"),
             )
         )
-    elif not immediate_memory:
-        modifiers = tuple(
-            _register_address_emits(
-                source_memory,
-                address_form,
-                additional_static_byte_offset=i * transfer_bytes(memory_descriptor),
-                temporary_suffix=f"_{i}",
+    if transfer_bytes(memory_descriptor) == 16:
+        emits.extend(
+            _quarter_transfer(
+                memory_descriptor, source_memory, address_form, chunk_count, pointer
             )
-            for i in range(chunk_count)
         )
-    emits.extend(
-        indexed_transfer(
-            memory_descriptor,
-            source_memory,
-            chunk_count,
-            rebased_pointer=pointer,
-            modifiers=modifiers,
+    else:
+        modifiers = ()
+        if not immediate_memory and not rebase_pointer:
+            modifiers = tuple(
+                _register_address_emits(
+                    source_memory,
+                    address_form,
+                    additional_static_byte_offset=i * transfer_bytes(memory_descriptor),
+                    temporary_suffix=f"_{i}",
+                )
+                for i in range(chunk_count)
+            )
+        emits.extend(
+            indexed_transfer(
+                memory_descriptor,
+                source_memory,
+                chunk_count,
+                rebased_pointer=pointer,
+                modifiers=modifiers,
+            )
         )
-    )
     return DescriptorRule(
         source_op=source_op,
         descriptor=memory_descriptor,
@@ -1120,110 +1202,43 @@ def _vector_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
         _memory_rule(
             operation,
             address_form,
-            source_op=(
-                vector.vector_load
-                if operation is SourceMemoryOperation.LOAD
-                else vector.vector_store
+            source_op=source_op,
+            value_type=Vector(element_types, lanes=vector_lane_count),
+            descriptor_prefix=(
+                f"amd.xdna.aie2p.{family}.{descriptor_type}x{vector_lane_count}.indexed"
             ),
-            value_type=vector_type,
-            descriptor_prefix=f"amd.xdna.aie2p.{descriptor_family}.{shape}.indexed",
-            element_byte_count=element_byte_count,
+            element_byte_count=element_bits // 8,
             vector_lane_count=vector_lane_count,
             volatile=volatile,
             expand_to_x_carrier=width_bits < 512,
         )
-        for (
-            width_bits,
-            element_type,
-            descriptor_element_type,
-            element_byte_count,
-            vector_lane_count,
-            vector_type,
-        ) in _VECTOR_MEMORY_SHAPES
-        for shape in (f"{descriptor_element_type}x{vector_lane_count}",)
-        for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
-        for descriptor_family in (
-            "load.a" if operation is SourceMemoryOperation.LOAD else "store",
-        )
+        for width_bits in (128, 256, 512)
+        for element_types, descriptor_type, element_bits in _VECTOR_MEMORY_ELEMENT_TYPES
+        for vector_lane_count in (width_bits // element_bits,)
+        for operation, source_op, family in _VECTOR_MEMORY_OPERATIONS
         for address_form in _MemoryAddressForm
     )
 
 
-def _split_256bit_vector_load_rule(
-    address_form: _MemoryAddressForm,
-    *,
-    element_byte_count: int,
-    vector_lane_count: int,
-    value_type: TypePattern,
-    volatile: bool,
-) -> DescriptorRule:
-    """Builds a 16-byte-aligned 256-bit load from native 128-bit moves."""
-
-    memory_descriptor, source_memory = _indexed_memory(
-        SourceMemoryOperation.LOAD,
-        address_form,
-        "amd.xdna.aie2p.load.a.i8x16.indexed",
-        element_byte_count=element_byte_count,
-        vector_lane_count=vector_lane_count,
-        volatile=volatile,
-        part_count=2,
-    )
-
-    # Each 128-bit load writes the low half of a W. Pair those registers
-    # and gather the even 128-bit quarters from them and a zero X. The result
-    # contains both reads in order followed by two zero quarters.
-    chunks = (ValueRef.temporary("lower"), ValueRef.temporary("upper"))
-    emits: list[ContractEmit] = []
-    for index, chunk in enumerate(chunks):
-        emits.extend(
-            _memory_access_emits(
-                address_form,
-                memory_descriptor,
-                source_memory,
-                chunk,
-                result_type=DescriptorResultType(),
-                additional_static_byte_offset=index * transfer_bytes(memory_descriptor),
-                temporary_suffix=f"_{index}",
-            )
-        )
-    pair = ValueRef.temporary("pair")
-    even_quarters = ValueRef.temporary("even_quarters")
-    emits.extend(
-        (
-            EmitRegisterConcat(sources=chunks, result=pair, unit_count=2),
-            *_zero_x_emits(4),
-            # T128_4x2_lo selects quarters 0, 2, 4, 6.
-            constant(_descriptor("amd.xdna.aie2p.constant.i32.mova"), even_quarters, 8),
-            register_op(
-                _descriptor("amd.xdna.aie2p.shuffle.x.configured"),
-                ValueRef.result("result"),
-                pair,
-                ValueRef.temporary("vector_zero"),
-                even_quarters,
-            ),
-        )
-    )
-
-    return DescriptorRule(
-        source_op=vector.vector_load,
-        descriptor=memory_descriptor,
-        guards=access_guards(source_memory, value_type, volatile=volatile),
-        emit=tuple(emits),
-    )
-
-
-def _split_256bit_vector_load_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
+def _split_vector_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
+    """Covers a whole W or X with the widest aligned moves available."""
+    # Native transfers have priority. Split moves copy raw bytes, so each
+    # source element width needs just one guard across its physical aliases.
     return tuple(
-        _split_256bit_vector_load_rule(
+        _chunked_memory_rule(
+            operation,
             address_form,
-            element_byte_count=element_byte_count,
-            vector_lane_count=vector_lane_count,
-            value_type=value_type,
+            source_op=source_op,
+            element_byte_count=element_bytes,
+            vector_lane_count=value_bytes // element_bytes,
+            value_type=Vector(element_types, lanes=value_bytes // element_bytes),
+            descriptor_prefix=f"amd.xdna.aie2p.{family}.i8x{part_bytes}.indexed",
+            chunk_count=value_bytes // part_bytes,
             volatile=volatile,
         )
-        for element_byte_count, vector_lane_count, value_type in (
-            _SPLIT_256BIT_VECTOR_LOAD_SHAPES
-        )
+        for value_bytes, part_bytes in ((32, 16), (64, 32), (64, 16))
+        for element_bytes, element_types in _RAW_VECTOR_ELEMENT_TYPES.items()
+        for operation, source_op, family in _VECTOR_MEMORY_OPERATIONS
         for address_form in _MemoryAddressForm
     )
 
@@ -1233,11 +1248,7 @@ def _accumulator_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
         _chunked_memory_rule(
             operation,
             address_form,
-            source_op=(
-                vector.vector_load
-                if operation is SourceMemoryOperation.LOAD
-                else vector.vector_store
-            ),
+            source_op=source_op,
             element_byte_count=element_byte_count,
             vector_lane_count=vector_lane_count,
             value_type=value_type,
@@ -1250,7 +1261,7 @@ def _accumulator_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
         for element_byte_count, vector_lane_count, value_type in (
             _ACCUMULATOR_VECTOR_SHAPES
         )
-        for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
+        for operation, source_op, _ in _VECTOR_MEMORY_OPERATIONS
         for address_form in _MemoryAddressForm
     )
 
@@ -1263,29 +1274,20 @@ def _wide_vector_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
         _chunked_memory_rule(
             operation,
             address_form,
-            source_op=(
-                vector.vector_load
-                if operation is SourceMemoryOperation.LOAD
-                else vector.vector_store
-            ),
+            source_op=source_op,
             element_byte_count=element_bits // 8,
             vector_lane_count=1024 // element_bits,
-            value_type=Vector(element_type, lanes=1024 // element_bits),
+            value_type=Vector(element_types, lanes=1024 // element_bits),
             descriptor_prefix=(
-                f"amd.xdna.aie2p.{descriptor_family}."
-                f"{descriptor_element_type}x{512 // element_bits}.indexed"
+                f"amd.xdna.aie2p.{family}."
+                f"{descriptor_type}x{512 // element_bits}.indexed"
             ),
             chunk_count=2,
             volatile=volatile,
         )
-        for element_type, descriptor_element_type, element_bits in (
-            _VECTOR_MEMORY_ELEMENT_TYPES
-        )
-        if element_type != "f32"
-        for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
-        for descriptor_family in (
-            "load.a" if operation is SourceMemoryOperation.LOAD else "store",
-        )
+        for element_types, descriptor_type, element_bits in _VECTOR_MEMORY_ELEMENT_TYPES
+        if descriptor_type != "f32"
+        for operation, source_op, family in _VECTOR_MEMORY_OPERATIONS
         for address_form in _MemoryAddressForm
     )
 
@@ -1421,7 +1423,7 @@ AIE2P_MEMORY_RULES: tuple[DescriptorRule, ...] = (
     *_bytewise_scalar_memory_rules(volatile=True),
     *_two_lane_16bit_load_rules(volatile=True),
     *_vector_memory_rules(volatile=True),
-    *_split_256bit_vector_load_rules(volatile=True),
+    *_split_vector_memory_rules(volatile=True),
     *_accumulator_memory_rules(volatile=True),
     *_wide_vector_memory_rules(volatile=True),
     *_scalar_memory_rules(volatile=False),
@@ -1429,7 +1431,7 @@ AIE2P_MEMORY_RULES: tuple[DescriptorRule, ...] = (
     *_bytewise_scalar_memory_rules(volatile=False),
     *_two_lane_16bit_load_rules(volatile=False),
     *_vector_memory_rules(volatile=False),
-    *_split_256bit_vector_load_rules(volatile=False),
+    *_split_vector_memory_rules(volatile=False),
     *_accumulator_memory_rules(volatile=False),
     *_wide_vector_memory_rules(volatile=False),
 )

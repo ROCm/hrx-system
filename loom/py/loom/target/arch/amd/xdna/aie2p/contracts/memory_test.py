@@ -82,7 +82,7 @@ def _rules_for(
     bytewise_scalar: bool | None = None,
     volatile: bool = False,
     scalarized_vector_load: bool | None = None,
-    split_vector_load: bool | None = None,
+    split_vector: bool | None = None,
     wide_vector: bool | None = None,
     pair_scalar: bool | None = None,
 ):
@@ -111,12 +111,12 @@ def _rules_for(
             is scalarized_vector_load
         )
         and (
-            split_vector_load is None
+            split_vector is None
             or (
-                rule.source_op is vector.vector_load
-                and _primary_descriptor_emit_count(rule) == 2
+                rule.source_op in (vector.vector_load, vector.vector_store)
+                and _primary_descriptor_emit_count(rule) > 1
             )
-            is split_vector_load
+            is split_vector
         )
         and (
             wide_vector is None
@@ -903,29 +903,31 @@ def test_volatile_memory_rules_mirror_every_ordinary_rule() -> None:
                     )
 
 
+# Equal-width payloads can share an address recipe when they use the same
+# physical transfer descriptor.
+_VECTOR_SHAPES = (
+    (("i8", "f8E4M3", "f8E5M2"), "i8", 1),
+    (("i16", "f16"), "i16", 2),
+    (("bf16",), "bf16", 2),
+    (("i32",), "i32", 4),
+    (("f32",), "f32", 4),
+    (("i64",), "i64", 8),
+    (("f64",), "f64", 8),
+)
+
+
 def test_vector_memory_rules_cover_every_native_width_and_address_form() -> None:
     expected_families = tuple(
         (
             width_bits,
-            element_type,
+            element_types,
             descriptor_element_type,
             element_byte_count,
             width_bits // (element_byte_count * 8),
             operation,
         )
         for width_bits in (128, 256, 512)
-        for element_type, descriptor_element_type, element_byte_count in (
-            ("i8", "i8", 1),
-            ("f8E4M3", "i8", 1),
-            ("f8E5M2", "i8", 1),
-            ("i16", "i16", 2),
-            ("f16", "i16", 2),
-            ("bf16", "bf16", 2),
-            ("i32", "i32", 4),
-            ("f32", "f32", 4),
-            ("i64", "i64", 8),
-            ("f64", "f64", 8),
-        )
+        for element_types, descriptor_element_type, element_byte_count in _VECTOR_SHAPES
         for operation in (
             SourceMemoryOperation.LOAD,
             SourceMemoryOperation.STORE,
@@ -937,34 +939,13 @@ def test_vector_memory_rules_cover_every_native_width_and_address_form() -> None
             vector.vector_load,
             vector.vector_store,
             scalarized_vector_load=False,
-            split_vector_load=False,
+            split_vector=False,
             wide_vector=False,
         )
-        expected_descriptor_keys = []
-        for (
-            _,
-            _,
-            descriptor_element_type,
-            _,
-            vector_lane_count,
-            operation,
-        ) in expected_families:
-            shape = f"{descriptor_element_type}x{vector_lane_count}"
-            descriptor_prefix = (
-                f"amd.xdna.aie2p.load.a.{shape}.indexed"
-                if operation is SourceMemoryOperation.LOAD
-                else f"amd.xdna.aie2p.store.{shape}.indexed"
-            )
-            expected_descriptor_keys.extend(
-                [
-                    f"{descriptor_prefix}.immediate",
-                    *(f"{descriptor_prefix}.register",) * 6,
-                ]
-            )
-        assert [rule.descriptor.key for rule in rules] == expected_descriptor_keys
+        assert len(rules) == len(expected_families) * 7
         for family_index, (
             width_bits,
-            element_type,
+            element_types,
             descriptor_element_type,
             element_byte_count,
             vector_lane_count,
@@ -987,7 +968,7 @@ def test_vector_memory_rules_cover_every_native_width_and_address_form() -> None
                 immediate_maximum=width_bits - width_bits // 8,
             )
             for rule in operation_rules:
-                assert rule.guards[-1].type_pattern.elements == (element_type,)
+                assert rule.guards[-1].type_pattern.elements == element_types
                 assert rule.guards[-1].type_pattern.lanes == vector_lane_count
                 expands_logical_carrier = width_bits < 512
                 slices = [
@@ -1025,117 +1006,91 @@ def test_vector_memory_rules_cover_every_native_width_and_address_form() -> None
                 assert constraint.minimum_alignment == width_bits // 8
 
 
-def test_256bit_vector_loads_split_at_16_byte_alignment() -> None:
-    expected_shapes = (
-        (("i8", "f8E4M3", "f8E5M2"), 1, 32),
-        (("i16", "f16", "bf16"), 2, 16),
-        (("i32", "f32"), 4, 8),
-        (("i64", "f64"), 8, 4),
-    )
-    expected_static_ranges = (
-        (-128, 96, 0, 0, False),
-        (_I32_MIN, _I32_MAX - 16, 0, 0, False),
-        (0, 0, None, 1, True),
-        (-64, 63, None, 1, True),
-        (-128, 127, 1, 0, False),
-        (_I32_MIN, _I32_MAX - 16, 1, 0, False),
-        (_I32_MIN, _I32_MAX - 16, None, 1, True),
-    )
-
-    for root_kind, memory_spaces in _MEMORY_ROOTS:
+def test_split_vector_moves_cover_exactly_the_payload_in_order() -> None:
+    element_widths = {
+        name: width for types, _, width in _VECTOR_SHAPES for name in types
+    }
+    for root_kind, spaces in _MEMORY_ROOTS:
+        # Include native rules to check priority when two or three transfer
+        # sizes satisfy the alignment. Other address forms have the same
+        # stepped offsets, checked by the address-materializer test.
         rules = _rules_for(
             root_kind,
             vector.vector_load,
+            vector.vector_store,
             scalarized_vector_load=False,
-            split_vector_load=True,
             wide_vector=False,
         )
-        assert len(rules) == len(expected_shapes) * 7
-        for shape_index, (
-            element_types,
-            element_byte_count,
-            vector_lane_count,
-        ) in enumerate(expected_shapes):
-            shape_rules = rules[shape_index * 7 : shape_index * 7 + 7]
-            assert [rule.descriptor.key for rule in shape_rules] == [
-                "amd.xdna.aie2p.load.a.i8x16.indexed.immediate",
-                *("amd.xdna.aie2p.load.a.i8x16.indexed.register",) * 6,
+        alignments = {}
+        for rule in rules:
+            accesses = [
+                emit
+                for emit in rule.emit
+                if isinstance(emit, EmitDescriptorOp)
+                and emit.descriptor == rule.descriptor
             ]
-            for address_index, rule in enumerate(shape_rules):
-                assert rule.guards[-1].type_pattern.elements == element_types
-                assert rule.guards[-1].type_pattern.lanes == vector_lane_count
-                constraint = _source_memory_emit(rule).source_memory
-                assert constraint is not None
-                assert constraint.operation is SourceMemoryOperation.LOAD
-                assert constraint.root_kind is root_kind
-                assert constraint.memory_spaces == _expected_memory_spaces(
-                    constraint.operation, memory_spaces
-                )
-                assert constraint.element_byte_count == element_byte_count
-                assert constraint.vector_lane_count == vector_lane_count
-                assert constraint.vector_lane_byte_stride == element_byte_count
-                assert constraint.minimum_alignment == 16
-                assert (
-                    constraint.static_byte_offset_minimum,
-                    constraint.static_byte_offset_maximum,
-                    constraint.dynamic_term_count,
-                    constraint.dynamic_term_count_minimum,
-                    constraint.allow_dynamic_stride_values,
-                ) == expected_static_ranges[address_index]
-
-                memory_emits = [
-                    emit
-                    for emit in rule.emit
-                    if isinstance(emit, EmitDescriptorOp)
-                    and emit.descriptor == rule.descriptor
+            constraint = accesses[0].source_memory
+            assert constraint.memory_spaces == _expected_memory_spaces(
+                constraint.operation, spaces
+            )
+            payload = rule.guards[-1].type_pattern
+            value_bytes = constraint.element_byte_count * constraint.vector_lane_count
+            part_bytes = rule.descriptor.effects[0].width_bits // 8
+            assert constraint.minimum_alignment == part_bytes
+            assert value_bytes == part_bytes * len(accesses)
+            assert payload.lanes == constraint.vector_lane_count
+            for element in payload.elements:
+                assert element_widths[element] == constraint.vector_lane_byte_stride
+            if isinstance(accesses[0].immediates.get("imm"), SourceMemoryProject):
+                for element in payload.elements:
+                    key = (constraint.operation, element, value_bytes)
+                    alignments.setdefault(key, []).append(part_bytes)
+                assert [access.immediates["imm"] for access in accesses] == [
+                    SourceMemoryProject.static_byte_offset(),
+                    *(
+                        SourceMemoryProject.static_byte_offset_plus(offset)
+                        for offset in range(part_bytes, value_bytes, part_bytes)
+                    ),
                 ]
-                assert len(memory_emits) == 2
-                assert all(not emit.copy_operands for emit in memory_emits)
-                assert all("storage" not in emit.operands for emit in memory_emits)
+                (immediate,) = rule.descriptor.immediates
+                assert constraint.static_byte_offset_minimum == immediate.signed_min
+                assert (
+                    constraint.static_byte_offset_maximum + value_bytes - part_bytes
+                    == immediate.unsigned_max
+                )
+            # The two quarters of a short load occupy the low W. The high W
+            # must be zero even though each hardware load filled just 16 bytes.
+            if (constraint.operation, value_bytes, part_bytes) == (
+                SourceMemoryOperation.LOAD,
+                32,
+                16,
+            ):
                 pair, zero, padding, mode, shuffle = rule.emit[-5:]
-                assert isinstance(pair, EmitRegisterConcat)
                 assert pair.sources == tuple(
-                    value for read in memory_emits for value in read.results.values()
+                    value for read in accesses for value in read.results.values()
                 )
                 assert zero.immediates["i"] == 0
                 assert padding.operands["src"] == zero.results["dst"]
-                # T128_4x2_lo keeps the two loaded quarters and two zero quarters.
                 assert mode.immediates["i"] == 8
-                assert shuffle.descriptor.key == "amd.xdna.aie2p.shuffle.x.configured"
                 assert shuffle.operands == {
                     "s1": pair.result,
                     "s2": padding.results["dst"],
                     "mod": mode.results["dst"],
                 }
                 assert shuffle.results["dst"] == ValueRef.result("result")
-
-            immediate_projects = [
-                emit.immediates["imm"]
-                for emit in shape_rules[0].emit
-                if isinstance(emit, EmitDescriptorOp)
-                and emit.descriptor == shape_rules[0].descriptor
-            ]
-            assert tuple(project.kind for project in immediate_projects) == (
-                SourceMemoryProjectKind.STATIC_BYTE_OFFSET,
-                SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL,
-            )
-            assert tuple(project.literal_i64 for project in immediate_projects) == (
-                0,
-                16,
-            )
+        assert alignments == {
+            (operation, element, width): priority
+            for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
+            for element in element_widths
+            for width, priority in ((16, [16]), (32, [32, 16]), (64, [64, 32, 16]))
+        }
 
 
 def test_wide_vector_memory_rules_preserve_two_native_chunks() -> None:
-    expected_shapes = (
-        ("i8", "i8", 1, 128),
-        ("f8E4M3", "i8", 1, 128),
-        ("f8E5M2", "i8", 1, 128),
-        ("i16", "i16", 2, 64),
-        ("f16", "i16", 2, 64),
-        ("bf16", "bf16", 2, 64),
-        ("i32", "i32", 4, 32),
-        ("i64", "i64", 8, 16),
-        ("f64", "f64", 8, 16),
+    expected_shapes = tuple(
+        (types, descriptor, size, 128 // size)
+        for types, descriptor, size in _VECTOR_SHAPES
+        if descriptor != "f32"
     )
     expected_static_ranges = (
         (-512, 384, 0, 0, False),
@@ -1152,7 +1107,7 @@ def test_wide_vector_memory_rules_preserve_two_native_chunks() -> None:
         )
         assert len(rules) == len(expected_shapes) * 2 * 7
         for shape_index, (
-            element_type,
+            element_types,
             descriptor_type,
             element_byte_count,
             vector_lane_count,
@@ -1174,7 +1129,7 @@ def test_wide_vector_memory_rules_preserve_two_native_chunks() -> None:
                     *(f"{prefix}.register",) * 6,
                 ]
                 for address_index, rule in enumerate(operation_rules):
-                    assert rule.guards[-1].type_pattern.elements == (element_type,)
+                    assert rule.guards[-1].type_pattern.elements == element_types
                     assert rule.guards[-1].type_pattern.lanes == vector_lane_count
                     constraint = _source_memory_emit(rule).source_memory
                     assert constraint.operation is operation
