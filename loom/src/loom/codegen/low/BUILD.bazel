@@ -1143,6 +1143,7 @@ loom_cc_test(
         ":packet",
         ":text_asm",
         "//loom/src/loom/codegen/low/schedule",
+        "//loom/src/loom/codegen/low/testing:allocation_checker",
         "//loom/src/loom/error:error_defs",
         "//loom/src/loom/format/text:parser",
         "//loom/src/loom/ir",

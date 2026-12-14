@@ -11,8 +11,10 @@
 #include "loom/codegen/low/allocation/assignment.h"
 #include "loom/codegen/low/allocation/live_range.h"
 #include "loom/codegen/low/allocation/storage.h"
+#include "loom/codegen/low/allocation/unit_location.h"
 #include "loom/codegen/low/placement.h"
 #include "loom/codegen/low/storage_lease.h"
+#include "loom/ops/low/ops.h"
 #include "loom/target/registers.h"
 
 typedef struct loom_low_allocation_check_storage_t {
@@ -122,6 +124,8 @@ iree_string_view_t loom_low_allocation_check_violation_kind_name(
       return IREE_SV("early-clobber");
     case LOOM_LOW_ALLOCATION_CHECK_VIOLATION_STORAGE_LEASE:
       return IREE_SV("storage-lease");
+    case LOOM_LOW_ALLOCATION_CHECK_VIOLATION_BRANCH_STORAGE:
+      return IREE_SV("branch-storage");
     default:
       return IREE_SV("unknown");
   }
@@ -432,6 +436,147 @@ loom_low_allocation_checker_assignment_for_ordinal(
   }
   *out_assignment_index = assignment_index;
   return &checker->allocation->assignments[assignment_index];
+}
+
+// Emitted moves already refer to physical register IDs. Resolve assignment
+// units before comparing them, including overlapping views from other classes.
+static bool loom_low_allocation_checker_branch_write_overlaps(
+    const loom_low_descriptor_set_t* descriptor_set,
+    const loom_low_allocation_assignment_t* argument,
+    const loom_low_move_location_t* write) {
+  if (argument->location_kind != write->location_kind ||
+      loom_low_reg_class_storage_key(descriptor_set,
+                                     argument->descriptor_reg_class_id) !=
+          loom_low_reg_class_storage_key(descriptor_set,
+                                         write->descriptor_reg_class_id)) {
+    return false;
+  }
+  if (!loom_low_allocation_storage_assignment_uses_explicit_physical_register(
+          descriptor_set, argument)) {
+    return write->location >= argument->location_base &&
+           write->location - argument->location_base < argument->location_count;
+  }
+  for (uint32_t i = 0; i < argument->location_count; ++i) {
+    const loom_low_move_location_t unit =
+        loom_low_allocation_assignment_unit_location(descriptor_set, argument,
+                                                     i);
+    if (loom_low_physical_registers_overlap(descriptor_set, unit.location,
+                                            write->location)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool loom_low_allocation_checker_branch_payload_preserved(
+    const loom_low_allocation_checker_t* checker,
+    const loom_low_allocation_edge_copy_group_t* group, uint16_t payload_index,
+    loom_value_id_t source_id, loom_value_id_t destination_id) {
+  const loom_low_allocation_table_t* allocation = checker->allocation;
+  const loom_low_allocation_edge_copy_t* copy = NULL;
+  for (iree_host_size_t i = 0; i < group->copy_count; ++i) {
+    const loom_low_allocation_edge_copy_t* candidate =
+        &allocation->edge_copies[group->copy_start + i];
+    if (candidate->payload_index == payload_index) {
+      if (copy) {
+        return false;
+      }
+      copy = candidate;
+    }
+  }
+  if (!copy) {
+    // Only an unassigned argument can omit its edge observation.
+    for (iree_host_size_t i = 0; i < allocation->assignment_count; ++i) {
+      if (allocation->assignments[i].value_id == destination_id) {
+        return false;
+      }
+    }
+    return true;
+  }
+  uint32_t assignment_index = UINT32_MAX;
+  const loom_low_allocation_assignment_t* source =
+      loom_low_allocation_checker_assignment_for_ordinal(
+          checker, copy->source_ordinal, &assignment_index);
+  const loom_low_allocation_assignment_t* argument =
+      loom_low_allocation_checker_assignment_for_ordinal(
+          checker, copy->destination_ordinal, &assignment_index);
+  if (!source || !argument || source->value_id != source_id ||
+      argument->value_id != destination_id ||
+      assignment_index != copy->destination_assignment_index ||
+      copy->kind != LOOM_LOW_ALLOCATION_COPY_COALESCED ||
+      copy->source_unit_offset != 0 || copy->destination_unit_offset != 0 ||
+      copy->unit_count != argument->unit_count ||
+      copy->unit_count != source->unit_count ||
+      !loom_low_allocation_storage_assignment_locations_correspond(
+          checker->descriptor_set, source, argument)) {
+    return false;
+  }
+
+  const loom_low_move_range_t moves = group->move_group.moves;
+  for (iree_host_size_t i = 0; i < moves.count; ++i) {
+    const loom_low_move_t* move = &allocation->moves[moves.start + i];
+    for (uint32_t j = 0; j < loom_low_move_access_count(move); ++j) {
+      if (loom_low_allocation_checker_branch_write_overlaps(
+              checker->descriptor_set, argument,
+              loom_low_move_write(move, j))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+void loom_low_allocation_check_branch_storage(
+    const loom_low_emission_frame_t* frame,
+    loom_low_allocation_check_result_t* result) {
+  const loom_low_allocation_table_t* allocation = &frame->allocation;
+  if (allocation->spill_plan_count != 0) {
+    return;
+  }
+  loom_low_allocation_checker_t checker = {
+      .allocation = allocation,
+      .descriptor_set = frame->target.descriptor_set,
+      .result = result,
+  };
+  // Read the required range directly from each terminator. A placement
+  // relation omitted or weakened during allocation cannot hide the obligation.
+  iree_host_size_t group_index = 0;
+  for (uint32_t i = 0; i < frame->schedule.node_count; ++i) {
+    const loom_op_t* op = frame->schedule.nodes[i].op;
+    if (!loom_low_br_identity_isa(op)) {
+      continue;
+    }
+    while (group_index < allocation->edge_copy_group_count &&
+           allocation->edge_copy_groups[group_index].source_ordinal < i) {
+      ++group_index;
+    }
+    const loom_low_allocation_edge_copy_group_t* group =
+        group_index < allocation->edge_copy_group_count
+            ? &allocation->edge_copy_groups[group_index]
+            : NULL;
+    const bool valid_group =
+        group && group->terminator_op == op && group->source_ordinal == i &&
+        (group_index + 1 == allocation->edge_copy_group_count ||
+         group[1].source_ordinal > i) &&
+        group->copy_start <= allocation->edge_copy_count &&
+        group->copy_count <= allocation->edge_copy_count - group->copy_start &&
+        group->move_group.moves.start <= allocation->move_count &&
+        group->move_group.moves.count <=
+            allocation->move_count - group->move_group.moves.start;
+    const loom_value_slice_t args = loom_low_br_identity_args(op);
+    const loom_block_t* destination = loom_low_br_identity_dest(op);
+    const uint16_t start = (uint16_t)loom_low_br_identity_start(op);
+    const uint16_t end = start + (uint16_t)loom_low_br_identity_count(op);
+    for (uint16_t j = start; j < end; ++j) {
+      if (!valid_group ||
+          !loom_low_allocation_checker_branch_payload_preserved(
+              &checker, group, j, args.values[j], destination->arg_ids[j])) {
+        loom_low_allocation_checker_record(
+            &checker, LOOM_LOW_ALLOCATION_CHECK_VIOLATION_BRANCH_STORAGE, i, j,
+            args.values[j], destination->arg_ids[j], UINT32_MAX);
+      }
+    }
+  }
 }
 
 static bool loom_low_allocation_checker_relation_range_fits(
@@ -1177,6 +1322,7 @@ iree_status_t loom_low_allocation_check_frame(
         .root = i, .clobber_point = UINT32_MAX};
   }
   loom_low_allocation_checker_constraints(&checker);
+  loom_low_allocation_check_branch_storage(frame, out_result);
   if (out_result->violation_count != 0) {
     return iree_ok_status();
   }

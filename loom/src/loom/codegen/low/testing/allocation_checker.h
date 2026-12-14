@@ -42,6 +42,8 @@ typedef enum loom_low_allocation_check_violation_kind_e {
   LOOM_LOW_ALLOCATION_CHECK_VIOLATION_EARLY_CLOBBER = 10,
   // A storage lease or its release action disagrees with its assignment.
   LOOM_LOW_ALLOCATION_CHECK_VIOLATION_STORAGE_LEASE = 11,
+  // A branch loses, moves, or overwrites required argument storage.
+  LOOM_LOW_ALLOCATION_CHECK_VIOLATION_BRANCH_STORAGE = 12,
 } loom_low_allocation_check_violation_kind_t;
 
 // Compact witness for one allocation-plan violation.
@@ -71,6 +73,13 @@ typedef struct loom_low_allocation_check_result_t {
 // Returns the stable spelling for |kind|.
 iree_string_view_t loom_low_allocation_check_violation_kind_name(
     loom_low_allocation_check_violation_kind_t kind);
+
+// Checks authored branch identities against the final assignments and emitted
+// moves in an accepted frame. Appends violations to |result| using the branch
+// node and payload indices. Pending spill plans have no final edge transport.
+void loom_low_allocation_check_branch_storage(
+    const loom_low_emission_frame_t* frame,
+    loom_low_allocation_check_result_t* result);
 
 // Independently validates the accepted schedule and allocation sidecars in
 // |frame|. Plan violations are returned through |out_result|; status is

@@ -6,12 +6,16 @@
 
 #include "loom/codegen/low/frame.h"
 
+#include <utility>
+#include <vector>
+
 #include "iree/base/internal/arena.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/codegen/low/guarded_motion.h"
 #include "loom/codegen/low/packet.h"
 #include "loom/codegen/low/schedule/diagnostics.h"
+#include "loom/codegen/low/testing/allocation_checker.h"
 #include "loom/codegen/low/text_asm.h"
 #include "loom/error/error_catalog.h"
 #include "loom/format/text/parser.h"
@@ -141,6 +145,82 @@ low.func.def target<test.low.core> @structural_model() -> (reg<test.i32 x4>) asm
   loom_target_facts_t target_facts_ = {};
   iree_arena_allocator_t arena_ = {};
 };
+
+TEST_F(LowEmissionFrameTest, RequiredBranchStorageSurvivesParallelMoves) {
+  ModulePtr module = ParseModule(R"(
+low.func.def schedule(locked) target<test.low.core> @snapshot(%pair: reg<test.explicit32 x2>) -> (reg<test.explicit32 x2>, reg<test.explicit32 x2>) asm {
+  %high = slice %pair[1] : reg<test.explicit32 x2> -> reg<test.explicit32>
+  %splat = concat(%high, %high) : (reg<test.explicit32>, reg<test.explicit32>) -> reg<test.explicit32 x2>
+  low.br.identity(1, 1) ^join(%splat: reg<test.explicit32 x2>, %pair: reg<test.explicit32 x2>)
+^join(%other: reg<test.explicit32 x2>, %kept: reg<test.explicit32 x2>):
+  return %other, %kept
+}
+)");
+  loom_low_emission_frame_t frame = {};
+  IREE_ASSERT_OK(BuildFrame(module.get(), {}, &frame));
+  auto& allocation = frame.allocation;
+  ASSERT_EQ(allocation.spill_plan_count, 0u);
+  ASSERT_EQ(allocation.edge_copy_group_count, 1u);
+  auto group = allocation.edge_copy_groups[0];
+  ASSERT_EQ(group.copy_count, 3u);
+  ASSERT_EQ(group.move_group.moves.count, 2u);
+  loom_low_allocation_check_result_t result = {};
+  IREE_ASSERT_OK(loom_low_allocation_check_frame(&frame, &arena_, &result));
+  ASSERT_EQ(result.violation_count, 0u);
+
+  // Damage only the final plan, leaving the branch and placement intact.
+  std::vector<loom_low_allocation_edge_copy_t> copies(
+      allocation.edge_copies,
+      allocation.edge_copies + allocation.edge_copy_count);
+  std::vector<loom_low_move_t> moves(allocation.moves,
+                                     allocation.moves + allocation.move_count);
+  allocation.edge_copy_groups = &group;
+  allocation.edge_copies = copies.data();
+  allocation.moves = moves.data();
+  auto expect_violation = [&]() {
+    loom_low_allocation_check_result_t checked = {};
+    IREE_ASSERT_OK(loom_low_allocation_check_frame(&frame, &arena_, &checked));
+    EXPECT_EQ(checked.violation_count, 1u);
+    EXPECT_EQ(checked.first_violation.kind,
+              LOOM_LOW_ALLOCATION_CHECK_VIOLATION_BRANCH_STORAGE);
+    EXPECT_EQ(checked.first_violation.primary_index, group.source_ordinal);
+    EXPECT_EQ(checked.first_violation.secondary_index, 1u);
+    EXPECT_EQ(checked.first_violation.value_id,
+              loom_low_br_identity_args(group.terminator_op).values[1]);
+    EXPECT_EQ(checked.first_violation.related_value_id,
+              loom_low_br_identity_dest(group.terminator_op)->arg_ids[1]);
+  };
+
+  allocation.edge_copy_group_count = 0;
+  expect_violation();
+  allocation.edge_copy_group_count = 1;
+  --group.copy_count;
+  expect_violation();
+  ++group.copy_count;
+  auto& identity = copies[group.copy_start + 2];
+  const auto original = identity;
+  identity.source_ordinal = copies[group.copy_start].source_ordinal;
+  expect_violation();
+  identity = original;
+  identity.unit_count = 1;
+  expect_violation();
+  identity = original;
+  copies[group.copy_start].payload_index = 1;
+  expect_violation();
+  copies[group.copy_start].payload_index = 0;
+
+  // These copies read the upper word of a nonconsecutive register pair.
+  // Neither an explicit write nor a destructive read may touch that word.
+  auto& move = moves[group.move_group.moves.start];
+  ASSERT_EQ(move.kind, LOOM_LOW_MOVE_KIND_COPY);
+  move.kind = LOOM_LOW_MOVE_KIND_EXCHANGE;
+  expect_violation();
+  move.kind = LOOM_LOW_MOVE_KIND_TRANSFER;
+  expect_violation();
+  move.kind = LOOM_LOW_MOVE_KIND_COPY;
+  std::swap(move.source, move.destination);
+  expect_violation();
+}
 
 TEST_F(LowEmissionFrameTest, SourceOrderAvoidsMaterializingALocalSpill) {
   for (uint32_t limit : {4u, 5u, 6u}) {

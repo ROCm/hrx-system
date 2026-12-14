@@ -9,6 +9,7 @@
 #include "loom/analysis/symbol_facts.h"
 #include "loom/codegen/low/function.h"
 #include "loom/codegen/low/operand_ties.h"
+#include "loom/codegen/low/testing/allocation_checker.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
@@ -316,11 +317,29 @@ iree_status_t loom_check_low_emit_packetize_function(
       frame_options.resolved_target->descriptor_set, request->case_arena));
   *out_frame = (loom_low_emission_frame_t){0};
   if (spill_free_options != NULL) {
-    return loom_low_emission_frame_build_spill_free(
+    IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_spill_free(
         native_module->module, low_function, &frame_options, spill_free_options,
-        request->case_arena, out_frame, out_accepted);
+        request->case_arena, out_frame, out_accepted));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_low_emission_frame_build(
+        native_module->module, low_function, &frame_options,
+        request->case_arena, out_frame, out_accepted));
   }
-  return loom_low_emission_frame_build(native_module->module, low_function,
-                                       &frame_options, request->case_arena,
-                                       out_frame, out_accepted);
+  if (!*out_accepted) {
+    return iree_ok_status();
+  }
+
+  // Enforce the storage contract independently of the expected output, even
+  // when regenerating an allocation or assembly golden.
+  loom_low_allocation_check_result_t result = {0};
+  loom_low_allocation_check_branch_storage(out_frame, &result);
+  if (result.violation_count != 0) {
+    return iree_make_status(
+        IREE_STATUS_INTERNAL,
+        "@%.*s lost required branch storage at node %u, payload %u",
+        (int)function_symbol_name.size, function_symbol_name.data,
+        (unsigned)result.first_violation.primary_index,
+        (unsigned)result.first_violation.secondary_index);
+  }
+  return iree_ok_status();
 }

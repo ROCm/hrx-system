@@ -21,6 +21,10 @@ loom_cc_library(
     testonly = True,
     srcs = ["allocation_checker.c"],
     hdrs = ["allocation_checker.h"],
+    visibility = [
+        "//loom/src/loom/codegen/low:__pkg__",
+        "//loom/src/loom/tools/loom-check/test/low:__pkg__",
+    ],
     deps = [
         "//loom/src/loom/analysis:liveness",
         "//loom/src/loom/codegen/low:frame",
@@ -29,6 +33,8 @@ loom_cc_library(
         "//loom/src/loom/codegen/low/allocation:assignment",
         "//loom/src/loom/codegen/low/allocation:live_range",
         "//loom/src/loom/codegen/low/allocation:storage",
+        "//loom/src/loom/codegen/low/allocation:unit_location",
+        "//loom/src/loom/ops/low:op_defs",
         "//loom/src/loom/target:registers",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
