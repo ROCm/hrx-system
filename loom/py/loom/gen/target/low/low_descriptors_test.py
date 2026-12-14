@@ -3135,6 +3135,14 @@ def test_generator_accepts_native_cond_branch() -> None:
     assert ".op_kind = LOOM_LOW_DESCRIPTOR_OP_KIND_COND_BR," in generated.source
 
 
+def test_terminator_cannot_carry_a_positive_outgoing_effect_delay() -> None:
+    branch = TEST_LOW_NATIVE_COND_BR_I32_DESCRIPTOR
+    effect = replace(branch.effects[0], producer_event="test.memory.write", consumer_event="test.memory.read")
+    spec = replace(TEST_LOW_CORE_DESCRIPTOR_SET, descriptors=(replace(branch, effects=(effect,)),))
+    with pytest.raises(ValueError, match=r"cannot delay a successor with effect event 'test\.memory\.write'"):
+        compiler.compile_descriptor_set(spec)
+
+
 @pytest.mark.parametrize(
     ("descriptor", "message"),
     [

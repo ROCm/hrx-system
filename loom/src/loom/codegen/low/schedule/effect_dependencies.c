@@ -173,7 +173,9 @@ static iree_host_size_t loom_low_schedule_effect_frontier_retire_completed(
   iree_host_size_t retained_count = 0;
   for (iree_host_size_t i = 0; i < count; ++i) {
     if (entries[i].node_index < predecessor_node &&
-        loom_low_memory_access_summaries_equal(summary, entries[i].summary)) {
+        loom_low_memory_access_summaries_equal(
+            summary, entries[i].summary,
+            LOOM_LOW_MEMORY_COMPARISON_SAME_EVALUATION)) {
       continue;
     }
     entries[retained_count] = entries[i];
@@ -456,100 +458,111 @@ static iree_status_t loom_low_schedule_note_structural_effects(
   return iree_ok_status();
 }
 
-static iree_status_t loom_low_schedule_add_boundary_event_requirement(
-    loom_low_schedule_build_state_t* state, uint32_t producer_node,
-    loom_low_schedule_dependency_endpoint_t producer_endpoint,
-    uint32_t terminator_node, uint16_t consumer_event_id) {
-  const loom_low_event_separation_t* separation =
-      loom_low_schedule_model_lookup_event_separation(
-          state->target.schedule_model, producer_endpoint.timing_event_id,
-          consumer_event_id);
-  if (separation == NULL || separation->minimum_issue_separation_cycles <= 0) {
+// All future consumers constrain one virtual issue point, the source
+// terminator. Only aliasing and the consumer event distinguish their demands.
+typedef struct loom_low_boundary_consumer_t {
+  // Independent memory footprint, or NULL for an ordered effect.
+  const loom_low_memory_access_summary_t* summary;
+  // Consumer timing event in the selected schedule model.
+  uint16_t event_id;
+  // A read can only constrain a write or an ordered effect.
+  bool read_only;
+} loom_low_boundary_consumer_t;
+
+typedef struct loom_low_boundary_consumers_t {
+  // Consumers reachable before an ordered effect on each CFG path.
+  loom_low_boundary_consumer_t* values;
+  // Number of distinct runs of consumers for this terminator.
+  iree_host_size_t count;
+  // Scratch capacity reused across all blocks of the function.
+  iree_host_size_t capacity;
+} loom_low_boundary_consumers_t;
+
+static iree_status_t loom_low_schedule_note_boundary_consumer(
+    loom_low_schedule_build_state_t* state, const loom_low_effect_t* effect,
+    const loom_low_memory_access_summary_t* summary,
+    loom_low_boundary_consumers_t* consumers) {
+  if (effect->consumer_event_id == LOOM_LOW_TIMING_EVENT_NONE) {
     return iree_ok_status();
   }
-  if (producer_node == terminator_node) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "cannot preserve a positive timing-event separation across a CFG "
-        "edge when the producer is the source terminator");
+  const bool read_only = summary && effect->kind == LOOM_LOW_EFFECT_KIND_READ;
+  // A run of packet loads can have distinct relative intervals within the
+  // current iteration and still impose the same requirement on a backedge.
+  if (consumers->count != 0) {
+    const loom_low_boundary_consumer_t* previous =
+        &consumers->values[consumers->count - 1];
+    if (previous->event_id == effect->consumer_event_id &&
+        previous->read_only == read_only &&
+        (previous->summary == summary ||
+         (previous->summary && summary &&
+          loom_low_memory_access_summaries_equal(
+              previous->summary, summary,
+              LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT)))) {
+      return iree_ok_status();
+    }
   }
-  // The virtual consumer endpoint carries the future block's timing event
-  // without pretending that its descriptor attachment belongs to the source
-  // terminator.
+  if (consumers->count == consumers->capacity) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        state->scratch_arena, consumers->count, consumers->count + 1,
+        sizeof(*consumers->values), &consumers->capacity,
+        (void**)&consumers->values));
+  }
+  consumers->values[consumers->count++] = (loom_low_boundary_consumer_t){
+      .summary = summary,
+      .event_id = effect->consumer_event_id,
+      .read_only = read_only,
+  };
+  return iree_ok_status();
+}
+
+static iree_status_t loom_low_schedule_add_boundary_requirement(
+    loom_low_schedule_build_state_t* state, uint32_t producer_node,
+    loom_low_schedule_dependency_endpoint_t producer_endpoint,
+    const loom_low_memory_access_summary_t* summary, bool read_only,
+    uint32_t terminator_node, const loom_low_boundary_consumers_t* consumers) {
+  const uint16_t event_id = producer_endpoint.timing_event_id;
+  if (event_id == LOOM_LOW_TIMING_EVENT_NONE) {
+    return iree_ok_status();
+  }
+  const loom_low_schedule_model_t* model = state->target.schedule_model;
+  const uint32_t maximum =
+      model->timing_events[event_id].maximum_issue_separation_cycles;
+  int32_t required_cycles = 0;
+  uint16_t consumer_event_id = LOOM_LOW_TIMING_EVENT_NONE;
+  for (iree_host_size_t i = 0;
+       i < consumers->count && (uint32_t)required_cycles < maximum; ++i) {
+    const loom_low_boundary_consumer_t* consumer = &consumers->values[i];
+    if (read_only && consumer->read_only) {
+      continue;
+    }
+    const loom_low_event_separation_t* separation =
+        loom_low_schedule_model_lookup_event_separation(model, event_id,
+                                                        consumer->event_id);
+    if (!separation ||
+        separation->minimum_issue_separation_cycles <= required_cycles ||
+        (summary && consumer->summary &&
+         !loom_low_memory_access_summaries_may_alias(
+             summary, consumer->summary,
+             LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT))) {
+      continue;
+    }
+    required_cycles = separation->minimum_issue_separation_cycles;
+    consumer_event_id = consumer->event_id;
+  }
+  if (!required_cycles) {
+    return iree_ok_status();
+  }
+  // Keep the event that imposed the bound. Its descriptor attachment belongs
+  // to the future instruction, so only the producer carries an attachment.
   return loom_low_schedule_add_dependency(
       state, producer_node, terminator_node,
       LOOM_LOW_SCHEDULE_DEPENDENCY_EFFECT, LOOM_LOW_ID_NONE, producer_endpoint,
       loom_low_schedule_boundary_event_endpoint(consumer_event_id));
 }
 
-static iree_status_t loom_low_schedule_add_boundary_entry_requirement(
-    loom_low_schedule_build_state_t* state,
-    const loom_low_schedule_effect_frontier_entry_t* entry,
-    uint32_t terminator_node, uint16_t consumer_event_id) {
-  return loom_low_schedule_add_boundary_event_requirement(
-      state, entry->node_index,
-      loom_low_schedule_effect_frontier_entry_endpoint(entry), terminator_node,
-      consumer_event_id);
-}
-
-static iree_status_t loom_low_schedule_add_boundary_ordered_requirement(
-    loom_low_schedule_build_state_t* state,
-    const loom_low_schedule_effect_frontier_t* frontier,
-    uint32_t terminator_node, uint16_t consumer_event_id) {
-  if (frontier->ordered_node != LOOM_LOW_SCHEDULE_NODE_NONE) {
-    IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_event_requirement(
-        state, frontier->ordered_node, frontier->ordered_endpoint,
-        terminator_node, consumer_event_id));
-  }
-  for (iree_host_size_t i = 0; i < frontier->write_count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_entry_requirement(
-        state, &frontier->writes[i], terminator_node, consumer_event_id));
-  }
-  for (iree_host_size_t i = 0; i < frontier->read_count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_entry_requirement(
-        state, &frontier->reads[i], terminator_node, consumer_event_id));
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t loom_low_schedule_add_boundary_memory_requirement(
-    loom_low_schedule_build_state_t* state,
-    const loom_low_schedule_effect_frontier_t* frontier,
-    uint32_t terminator_node, const loom_low_memory_access_summary_t* summary,
-    loom_low_effect_kind_t consumer_kind, uint16_t consumer_event_id) {
-  if (frontier->ordered_node != LOOM_LOW_SCHEDULE_NODE_NONE) {
-    IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_event_requirement(
-        state, frontier->ordered_node, frontier->ordered_endpoint,
-        terminator_node, consumer_event_id));
-  }
-  for (iree_host_size_t i = 0; i < frontier->write_count; ++i) {
-    const loom_low_schedule_effect_frontier_entry_t* write =
-        &frontier->writes[i];
-    if (loom_low_memory_access_summaries_may_alias(
-            summary, write->summary, LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT)) {
-      IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_entry_requirement(
-          state, write, terminator_node, consumer_event_id));
-    }
-  }
-  if (consumer_kind == LOOM_LOW_EFFECT_KIND_WRITE) {
-    for (iree_host_size_t i = 0; i < frontier->read_count; ++i) {
-      const loom_low_schedule_effect_frontier_entry_t* read =
-          &frontier->reads[i];
-      if (loom_low_memory_access_summaries_may_alias(
-              summary, read->summary, LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT)) {
-        IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_entry_requirement(
-            state, read, terminator_node, consumer_event_id));
-      }
-    }
-  }
-  return iree_ok_status();
-}
-
 static iree_status_t loom_low_schedule_scan_boundary_consumer_block(
-    loom_low_schedule_build_state_t* state,
-    const loom_low_schedule_effect_frontier_t* frontier,
-    uint32_t terminator_node, uint16_t block_index,
-    bool* out_frontier_consumed) {
+    loom_low_schedule_build_state_t* state, uint16_t block_index,
+    loom_low_boundary_consumers_t* consumers, bool* out_frontier_consumed) {
   *out_frontier_consumed = false;
   const loom_low_schedule_block_t* block = &state->blocks[block_index];
   const uint32_t node_end = block->node_start + block->node_count;
@@ -578,8 +591,8 @@ static iree_status_t loom_low_schedule_scan_boundary_consumer_block(
                                                   node->op->instance_flags)) {
         continue;
       }
-      IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_ordered_requirement(
-          state, frontier, terminator_node, effect->consumer_event_id));
+      IREE_RETURN_IF_ERROR(loom_low_schedule_note_boundary_consumer(
+          state, effect, NULL, consumers));
       *out_frontier_consumed = true;
       return iree_ok_status();
     }
@@ -598,9 +611,8 @@ static iree_status_t loom_low_schedule_scan_boundary_consumer_block(
         summary =
             loom_low_memory_access_summary_for_space(effect->memory_space);
       }
-      IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_memory_requirement(
-          state, frontier, terminator_node, summary, effect->kind,
-          effect->consumer_event_id));
+      IREE_RETURN_IF_ERROR(loom_low_schedule_note_boundary_consumer(
+          state, effect, summary, consumers));
     }
   }
   return iree_ok_status();
@@ -609,7 +621,8 @@ static iree_status_t loom_low_schedule_scan_boundary_consumer_block(
 static iree_status_t loom_low_schedule_add_cfg_boundary_dependencies(
     loom_low_schedule_build_state_t* state, uint16_t source_block_index,
     const loom_low_schedule_effect_frontier_t* frontier,
-    uint16_t* traversal_stack, uint32_t* visit_epochs, uint32_t visit_epoch) {
+    uint16_t* traversal_stack, uint32_t* visit_epochs, uint32_t visit_epoch,
+    loom_low_boundary_consumers_t* consumers) {
   if (frontier->ordered_node == LOOM_LOW_SCHEDULE_NODE_NONE &&
       frontier->read_count == 0 && frontier->write_count == 0) {
     return iree_ok_status();
@@ -642,11 +655,12 @@ static iree_status_t loom_low_schedule_add_cfg_boundary_dependencies(
     visit_epochs[successor] = visit_epoch;
     traversal_stack[stack_count++] = successor;
   }
+  consumers->count = 0;
   while (stack_count != 0) {
     const uint16_t block_index = traversal_stack[--stack_count];
     bool frontier_consumed = false;
     IREE_RETURN_IF_ERROR(loom_low_schedule_scan_boundary_consumer_block(
-        state, frontier, terminator_node, block_index, &frontier_consumed));
+        state, block_index, consumers, &frontier_consumed));
     if (frontier_consumed) {
       continue;
     }
@@ -660,6 +674,29 @@ static iree_status_t loom_low_schedule_add_cfg_boundary_dependencies(
       visit_epochs[successor] = visit_epoch;
       traversal_stack[stack_count++] = successor;
     }
+  }
+  if (consumers->count == 0) {
+    return iree_ok_status();
+  }
+  if (frontier->ordered_node != LOOM_LOW_SCHEDULE_NODE_NONE) {
+    IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_requirement(
+        state, frontier->ordered_node, frontier->ordered_endpoint, NULL, false,
+        terminator_node, consumers));
+  }
+  for (iree_host_size_t i = 0; i < frontier->write_count; ++i) {
+    const loom_low_schedule_effect_frontier_entry_t* write =
+        &frontier->writes[i];
+    IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_requirement(
+        state, write->node_index,
+        loom_low_schedule_effect_frontier_entry_endpoint(write), write->summary,
+        false, terminator_node, consumers));
+  }
+  for (iree_host_size_t i = 0; i < frontier->read_count; ++i) {
+    const loom_low_schedule_effect_frontier_entry_t* read = &frontier->reads[i];
+    IREE_RETURN_IF_ERROR(loom_low_schedule_add_boundary_requirement(
+        state, read->node_index,
+        loom_low_schedule_effect_frontier_entry_endpoint(read), read->summary,
+        true, terminator_node, consumers));
   }
   return iree_ok_status();
 }
@@ -685,6 +722,7 @@ iree_status_t loom_low_schedule_build_effect_dependencies(
     memset(visit_epochs, 0, state->body->block_count * sizeof(*visit_epochs));
   }
 
+  loom_low_boundary_consumers_t consumers = {0};
   uint32_t visit_epoch = 0;
   for (uint16_t block_index = 0; block_index < state->body->block_count;
        ++block_index) {
@@ -713,7 +751,7 @@ iree_status_t loom_low_schedule_build_effect_dependencies(
       }
       IREE_RETURN_IF_ERROR(loom_low_schedule_add_cfg_boundary_dependencies(
           state, block_index, &frontier, traversal_stack, visit_epochs,
-          visit_epoch));
+          visit_epoch, &consumers));
     }
   }
   return iree_ok_status();

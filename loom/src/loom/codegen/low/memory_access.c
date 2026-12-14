@@ -195,11 +195,13 @@ bool loom_low_memory_access_summaries_may_alias(
 
 bool loom_low_memory_access_summaries_equal(
     const loom_low_memory_access_summary_t* left,
-    const loom_low_memory_access_summary_t* right) {
+    const loom_low_memory_access_summary_t* right,
+    loom_low_memory_comparison_t comparison) {
   if (left == right) {
     return true;
   }
-  if (left->relative_interval != right->relative_interval) {
+  if (comparison != LOOM_LOW_MEMORY_COMPARISON_INDEPENDENT &&
+      left->relative_interval != right->relative_interval) {
     return false;
   }
   if (left->memory_space != right->memory_space ||

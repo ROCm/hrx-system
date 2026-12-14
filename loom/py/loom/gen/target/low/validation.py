@@ -878,6 +878,10 @@ def validate_schedule_model(descriptor_set: DescriptorSet) -> tuple[frozenset[st
         validate_u16(minimum_issue_cycles, f"{description} minimum issue cycles")
         minimum_issue_cycles_by_class[schedule_class.name] = minimum_issue_cycles
 
+    # Upcoming blocks can start at cycle zero. A producer in this block
+    # can delay its terminator, but a terminator cannot delay itself.
+    consumer_events = {effect.consumer_event for descriptor in descriptor_set.descriptors for effect in descriptor.effects}
+    delaying_events = {row.producer_event for row in descriptor_set.event_separations if row.minimum_issue_separation_cycles > 0 and row.consumer_event in consumer_events}
     for descriptor in descriptor_set.descriptors:
         for operand in descriptor.operands:
             for access_name, timing_event_name in (
@@ -887,6 +891,8 @@ def validate_schedule_model(descriptor_set: DescriptorSet) -> tuple[frozenset[st
                 if timing_event_name is not None and timing_event_name not in timing_event_names:
                     raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' {access_name} references unknown timing event '{timing_event_name}'")
         for effect_index, effect in enumerate(descriptor.effects):
+            if descriptor.op_kind is DescriptorOpKind.COND_BR and effect.kind is EffectKind.CONTROL and effect.producer_event in delaying_events:
+                raise ValueError(f"terminator '{descriptor.key}' cannot delay a successor with effect event '{effect.producer_event}'")
             for endpoint_name, timing_event_name in (
                 ("producer", effect.producer_event),
                 ("consumer", effect.consumer_event),
