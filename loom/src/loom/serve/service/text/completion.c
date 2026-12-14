@@ -115,19 +115,21 @@ static iree_status_t loom_serve_text_completion_parse(
     }
     request->flags |= LOOM_SERVE_TEXT_REQUEST_FLAG_IGNORE_EOS;
   }
-  request->tool_schemas = IREE_SV("[]");
   return loom_serve_text_completion_decode(&request->prompt, fields[1].value);
 }
 
 iree_status_t loom_serve_text_completion_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
-    iree_string_view_t body, uint64_t request_id,
+    iree_vm_buffer_t* body, uint64_t request_id,
     iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
     loom_serve_text_chat_t* out_request) {
   loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
                                           host_allocator, out_request);
+  const iree_string_view_t json =
+      iree_make_string_view((const char*)iree_vm_buffer_const_data(body),
+                            iree_vm_buffer_length(body));
   iree_status_t status =
-      loom_serve_text_completion_parse(model_name, body, out_request);
+      loom_serve_text_completion_parse(model_name, json, out_request);
   if (iree_status_is_ok(status)) {
     status =
         loom_serve_text_chat_resolve_options(out_request, body, request_id);

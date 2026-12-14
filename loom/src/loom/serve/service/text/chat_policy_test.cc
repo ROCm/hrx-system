@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "iree/base/internal/arena.h"
@@ -65,6 +67,17 @@ class SourceChatPolicyTest : public ::testing::Test {
   }
 
   void TearDown() override { iree_arena_block_pool_deinitialize(&pool_); }
+
+  // The VM input's caller reference retires at the end of the initializer.
+  static auto Body(std::string_view json) {
+    iree_vm_buffer_t* body = nullptr;
+    IREE_CHECK_OK(iree_vm_buffer_clone(
+        IREE_VM_BUFFER_ACCESS_FLAG_READ,
+        iree_make_const_byte_span(json.data(), json.size()), 1,
+        iree_allocator_system(), &body));
+    return std::unique_ptr<iree_vm_buffer_t, decltype(&iree_vm_buffer_release)>(
+        body, iree_vm_buffer_release);
+  }
 
   static std::string Message(const std::string& role,
                              const std::string& content) {
@@ -138,7 +151,7 @@ TEST_F(SourceChatPolicyTest,
   EXPECT_EQ(policy->reasoning.default_effort, 0);
 }
 
-TEST_F(SourceChatPolicyTest, RenderContextBelongsToOneRequest) {
+TEST_F(SourceChatPolicyTest, RenderContextAndAliasedOptionsBelongToOneRequest) {
   const loom_runtime_sources_t sources = {
       .control = IREE_SV("portable_chat.loom"),
       .package = package_,
@@ -152,12 +165,36 @@ TEST_F(SourceChatPolicyTest, RenderContextBelongsToOneRequest) {
   constexpr char messages[] =
       R"({"model":"portable-chat","messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}])";
   const auto render = [&](const std::string& body, const char* expected) {
+    iree::vm::testing::CountingAllocator storage;
+    iree_string_builder_t json;
+    iree_string_builder_initialize(storage.allocator(), &json);
+    IREE_ASSERT_OK(iree_string_builder_append_cstring(&json, body.c_str()));
+    auto span = iree_make_byte_span(iree_string_builder_take_storage(&json),
+                                    body.size());
+    const auto* original = span.data;
+    iree_byte_sequence_t* sequence = nullptr;
+    IREE_ASSERT_OK(iree_byte_sequence_create_from_span_move(
+        &span, storage.allocator(), &sequence));
+    iree_vm_buffer_t* document = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_request_take_body(&sequence, host_allocator_,
+                                                     &document));
+    EXPECT_EQ(sequence, nullptr);
     loom_serve_text_chat_t chat = {};
     iree_status_t status = loom_serve_text_chat_initialize(
-        policy, IREE_SV("portable-chat"), iree_make_cstring_view(body.c_str()),
-        1, 32, host_allocator_, &chat);
+        policy, IREE_SV("portable-chat"), document, 1, 0, 32, host_allocator_,
+        &chat);
+    iree_vm_buffer_release(document);
     if (expected) {
-      IREE_EXPECT_OK(status);
+      IREE_ASSERT_OK(status);
+      // This source returns the request itself as its opaque options.
+      EXPECT_EQ(storage.free_count(), 0u);
+      EXPECT_EQ(iree_vm_buffer_const_data(chat.options), original);
+      EXPECT_EQ(iree_vm_buffer_access(chat.options),
+                IREE_VM_BUFFER_ACCESS_FLAG_READ);
+      EXPECT_EQ(std::string_view(static_cast<const char*>(
+                                     iree_vm_buffer_const_data(chat.options)),
+                                 iree_vm_buffer_length(chat.options)),
+                body);
       auto text = iree_string_builder_view(&chat.prompt);
       EXPECT_EQ(std::string(text.size ? text.data : "", text.size), expected);
     } else {
@@ -165,6 +202,7 @@ TEST_F(SourceChatPolicyTest, RenderContextBelongsToOneRequest) {
       iree_status_ignore(status);
     }
     loom_serve_text_chat_deinitialize(&chat);
+    EXPECT_EQ(storage.free_count(), storage.allocation_count());
   };
   render(std::string(messages) + "}", "user> a\nassistant> b\nassistant> ");
   render(R"({"model":"portable-chat","messages":[{"content":"missing role"}]})",
@@ -186,20 +224,19 @@ TEST_F(SourceChatPolicyTest, OutputBudgetsUseSignedTokenCoordinates) {
     for (uint32_t capacity : {16385u, 1048576u, uint32_t{INT32_MAX}}) {
       const std::string body = prefix + std::to_string(capacity) + "}";
       loom_serve_text_chat_t chat = {};
-      IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-          policy, policy->name, iree_make_cstring_view(body.c_str()), 1, 32,
-          host_allocator_, &chat));
+      IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                     Body(body).get(), 1, 0, 32,
+                                                     host_allocator_, &chat));
       EXPECT_EQ(chat.max_tokens, capacity);
       loom_serve_text_chat_deinitialize(&chat);
     }
     for (const char* value : {"0", "-1", "2147483648", "4294967296", "1.5"}) {
       const std::string body = prefix + value + "}";
       loom_serve_text_chat_t chat = {};
-      IREE_EXPECT_STATUS_IS(
-          IREE_STATUS_INVALID_ARGUMENT,
-          loom_serve_text_chat_initialize(policy, policy->name,
-                                          iree_make_cstring_view(body.c_str()),
-                                          1, 32, host_allocator_, &chat));
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                            loom_serve_text_chat_initialize(
+                                policy, policy->name, Body(body).get(), 1, 0,
+                                32, host_allocator_, &chat));
     }
   }
 }
@@ -226,9 +263,9 @@ TEST_F(SourceChatPolicyTest, NullableLimitsUseDefaultsAndCompletionPrecedence) {
         R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],)" +
         std::string(entry.fields) + "}";
     loom_serve_text_chat_t chat = {};
-    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-        policy, policy->name, iree_make_cstring_view(body.c_str()), 1, 32,
-        host_allocator_, &chat));
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                   Body(body).get(), 1, 0, 32,
+                                                   host_allocator_, &chat));
     EXPECT_EQ(chat.max_tokens, entry.expected);
     loom_serve_text_chat_deinitialize(&chat);
   }
@@ -250,9 +287,8 @@ TEST_F(SourceChatPolicyTest, NullableRequestFieldsStillRejectDuplicates) {
     loom_serve_text_chat_t chat = {};
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_INVALID_ARGUMENT,
-        loom_serve_text_chat_initialize(policy, policy->name,
-                                        iree_make_cstring_view(body.c_str()), 1,
-                                        32, host_allocator_, &chat));
+        loom_serve_text_chat_initialize(policy, policy->name, Body(body).get(),
+                                        1, 0, 32, host_allocator_, &chat));
   }
 }
 
@@ -262,7 +298,8 @@ TEST_F(SourceChatPolicyTest, RawCompletionPreservesExactPromptAndOptions) {
       R"({"model":"fixture-text","prompt":"ab\nx","stream":true,"stream_options":{"include_usage":true},"max_tokens":7,"ignore_eos":true,"temperature":0,"seed":42})";
   loom_serve_text_chat_t request = {};
   IREE_ASSERT_OK(loom_serve_text_completion_initialize(
-      policy, policy->name, IREE_SV(body), 9, 32, host_allocator_, &request));
+      policy, policy->name, Body(body).get(), 9, 32, host_allocator_,
+      &request));
   EXPECT_TRUE(iree_string_view_equal(iree_string_builder_view(&request.prompt),
                                      IREE_SV("ab\nx")));
   EXPECT_EQ(request.max_tokens, 7u);
@@ -287,11 +324,10 @@ TEST_F(SourceChatPolicyTest, RawCompletionRejectsAmbiguousInputContracts) {
        }) {
     SCOPED_TRACE(body);
     loom_serve_text_chat_t request = {};
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_INVALID_ARGUMENT,
-        loom_serve_text_completion_initialize(policy, policy->name,
-                                              iree_make_cstring_view(body), 9,
-                                              32, host_allocator_, &request));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          loom_serve_text_completion_initialize(
+                              policy, policy->name, Body(body).get(), 9, 32,
+                              host_allocator_, &request));
   }
 }
 
@@ -302,8 +338,8 @@ TEST_F(SourceChatPolicyTest, StreamingBatchesReuseScratchWithoutHeapChurn) {
   loom_serve_text_chat_t chats[8] = {};
   for (auto& chat : chats) {
     IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-        policy, policy->name, iree_make_cstring_view(body.c_str()), 1, 32,
-        allocator.allocator(), &chat));
+        policy, policy->name, Body(body).get(), 1, 0, 32, allocator.allocator(),
+        &chat));
     IREE_ASSERT_OK(iree_string_builder_reserve(&chat.output.content, 128));
   }
   const auto allocation_count = allocator.allocation_count();
@@ -341,8 +377,7 @@ TEST_F(SourceChatPolicyTest, CompletionAliasSurvivesBatchAndRequestRetirement) {
   const std::string body = Request(Message("user", "abx"), 4);
   loom_serve_text_chat_t chat = {};
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(body.c_str()), 1, 4,
-      host_allocator_, &chat));
+      policy, policy->name, Body(body).get(), 1, 0, 4, host_allocator_, &chat));
   iree_arena_allocator_t arena;
   iree_arena_initialize(&pool_, &arena);
   loom_serve_text_tool_calls_t tools;
@@ -374,8 +409,7 @@ TEST_F(SourceChatPolicyTest, OutputScratchFailureLeavesParserUnadvanced) {
   const std::string body = Request(Message("user", "a"), 4);
   loom_serve_text_chat_t chat = {};
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(body.c_str()), 1, 4,
-      host_allocator_, &chat));
+      policy, policy->name, Body(body).get(), 1, 0, 4, host_allocator_, &chat));
   iree::vm::testing::CountingAllocator allocator(1);
   iree_arena_block_pool_t pool;
   iree_arena_block_pool_initialize(64 * 1024, allocator.allocator(), &pool);
@@ -414,9 +448,9 @@ TEST_F(SourceChatPolicyTest, CompletionFormattingReusesCapacityAcrossRows) {
   iree_host_size_t warm_allocations = 0;
   for (size_t row = 0; row < 8; ++row) {
     loom_serve_text_chat_t chat = {};
-    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-        policy, policy->name, iree_make_cstring_view(body.c_str()), row + 1, 4,
-        host_allocator_, &chat));
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                   Body(body).get(), row + 1, 0,
+                                                   4, host_allocator_, &chat));
     // Prior-row formatting must not leak into the next row, even when its
     // source parser returns no calls and never touches these builders itself.
     IREE_ASSERT_OK(iree_string_builder_append_cstring(&scratch.arguments,
@@ -459,12 +493,12 @@ TEST_F(SourceChatPolicyTest,
                   Message("user", "x"),
               4);
   loom_serve_text_chat_t first = {}, next = {};
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(first_body.c_str()), 1, 4,
-      host_allocator_, &first));
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(next_body.c_str()), 2, 4,
-      host_allocator_, &next));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                 Body(first_body).get(), 1, 0,
+                                                 4, host_allocator_, &first));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                 Body(next_body).get(), 2, 0, 4,
+                                                 host_allocator_, &next));
   loom_serve_text_tool_calls_t tools;
   loom_serve_text_tool_calls_initialize(host_allocator_, &tools);
   loom_serve_text_chat_scratch_t completion_scratch;
@@ -553,15 +587,14 @@ TEST_F(SourceChatPolicyTest, OrderedImagesReachSourceDefinedInputSpans) {
   if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM)) {
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_UNIMPLEMENTED,
-        loom_serve_text_chat_initialize(policy, policy->name,
-                                        iree_make_cstring_view(body.c_str()),
-                                        10, 4, host_allocator_, &chat));
+        loom_serve_text_chat_initialize(policy, policy->name, Body(body).get(),
+                                        10, 0, 4, host_allocator_, &chat));
     EXPECT_EQ(chat.images.count, 0u);
     return;
   }
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(body.c_str()), 10, 4,
-      host_allocator_, &chat));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                 Body(body).get(), 10, 0, 4,
+                                                 host_allocator_, &chat));
   EXPECT_TRUE(iree_string_view_equal(iree_string_builder_view(&chat.prompt),
                                      IREE_SV("axbx")));
   loom_serve_text_input_t input = {};
@@ -604,21 +637,35 @@ TEST_F(SourceChatPolicyTest, MediaRequestExtensionsPreserveImageInput) {
     GTEST_SKIP() << "image input is disabled in this build";
   }
   const auto* policy = loom_serve_test_text_policy_chat(policy_owner_);
+  constexpr char tools[] =
+      R"([{"type":"function","function":{"name":"find","parameters":{"type":"object"}}}])";
   const std::string body =
-      R"({"model":"fixture-text","messages":[{"role":"user","content":[)"
+      R"({"model":"fixture-text","tools":)" + std::string(tools) +
+      R"(,"messages":[{"role":"user","content":[)"
       R"({"type":"image_url","cache_control":{"type":"ephemeral"},"image_url":{)"
       R"("detail":null,"extension":true,"url":"data:image/x-portable-arbitrarymap;base64,)" +
       std::string(kPam) +
       R"("}}]}],"media_io_kwargs":{"image":{"extension":1},"video":{"fps":null,"frames_indices":null,"total_num_frames":null,"duration":null,"num_frames":null,"do_sample_frames":null,"extension":1}}})";
   loom_serve_text_chat_t chat = {};
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(body.c_str()), 1, 4,
-      host_allocator_, &chat));
+      policy, policy->name, Body(body).get(), 1, 0, 4, host_allocator_, &chat));
   ASSERT_EQ(chat.images.count, 1u);
   EXPECT_EQ(chat.images.values[0].detail,
             LOOM_SERVE_TEXT_CHAT_IMAGE_DETAIL_AUTO);
-  EXPECT_EQ(chat.images.values[0].info.width, 2u);
-  EXPECT_EQ(chat.images.values[0].info.height, 2u);
+  EXPECT_EQ(chat.images.values[0].input.info.width, 2u);
+  EXPECT_EQ(chat.images.values[0].input.info.height, 2u);
+  EXPECT_NE(chat.images.values[0].input.compressed_data, nullptr);
+  EXPECT_TRUE(iree_string_view_equal(chat.tool_schemas, IREE_SV(tools)));
+  const auto identity = chat.projections.values[0].identity_digest;
+  loom_serve_text_chat_deinitialize(&chat);
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+      policy, policy->name, Body(body).get(), 1,
+      LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, 4, host_allocator_, &chat));
+  ASSERT_EQ(chat.images.count, 1u);
+  EXPECT_EQ(chat.images.values[0].input.compressed_data, nullptr);
+  EXPECT_EQ(chat.tool_schemas.data, nullptr);
+  EXPECT_TRUE(loom_serve_media_digest_equal(
+      &identity, &chat.projections.values[0].identity_digest));
   loom_serve_text_chat_deinitialize(&chat);
 }
 
@@ -634,9 +681,9 @@ TEST_F(SourceChatPolicyTest, TimestampedFramesReachSourceAsOneOrderedPart) {
       image + "," + video,
       R"({"fps":8,"frames_indices":[1,14],"total_num_frames":16,"duration":2,"num_frames":-1,"do_sample_frames":false})");
   loom_serve_text_chat_t chat = {};
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(body.c_str()), 10, 4,
-      host_allocator_, &chat));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                 Body(body).get(), 10, 0, 4,
+                                                 host_allocator_, &chat));
   ASSERT_EQ(chat.images.count, 3u);
   ASSERT_EQ(chat.projections.count, 2u);
   EXPECT_EQ(chat.projections.values[1].image_begin, 1u);
@@ -652,10 +699,7 @@ TEST_F(SourceChatPolicyTest, TimestampedFramesReachSourceAsOneOrderedPart) {
   EXPECT_EQ(iree_unaligned_load_le_u32(metadata + 4), 2u);
   EXPECT_DOUBLE_EQ(iree_unaligned_load_le_f64(metadata + 8), 0.125);
   EXPECT_DOUBLE_EQ(iree_unaligned_load_le_f64(metadata + 24), 1.75);
-  loom_serve_media_image_input_t decoded = {};
-  IREE_ASSERT_OK(loom_serve_media_image_input_initialize(
-      chat.images.values[1].source, &policy->images.limits, host_allocator_,
-      &decoded));
+  const auto& decoded = chat.images.values[1].input;
   EXPECT_EQ(decoded.info.format, LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG);
   EXPECT_EQ(decoded.info.width, 2u);
   std::vector<uint8_t> pixels(decoded.info.pixel_length);
@@ -668,7 +712,6 @@ TEST_F(SourceChatPolicyTest, TimestampedFramesReachSourceAsOneOrderedPart) {
   EXPECT_GE(pixels[0], 250u);
   EXPECT_LE(pixels[1], 5u);
   EXPECT_LE(pixels[2], 5u);
-  loom_serve_media_image_input_deinitialize(&decoded);
   loom_serve_text_input_t input = {};
   IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, {}, false, 16, &input,
                                                host_allocator_));
@@ -686,9 +729,9 @@ TEST_F(SourceChatPolicyTest, TimestampedFramesReachSourceAsOneOrderedPart) {
   // equal.
   const std::string changed =
       VideoRequest(image + "," + video, R"({"fps":8,"frames_indices":[1,1]})");
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(changed.c_str()), 11, 4,
-      host_allocator_, &chat));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                 Body(changed).get(), 11, 0, 4,
+                                                 host_allocator_, &chat));
   EXPECT_FALSE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat));
   loom_serve_text_chat_media_identity_deinitialize(&identity);
@@ -714,9 +757,9 @@ TEST_F(SourceChatPolicyTest, JpegSequencesUseDefaultTimingAndJsonEscapes) {
   }
   const std::string body = Request(video, 4);
   loom_serve_text_chat_t chat = {};
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(body.c_str()), 10, 4,
-      host_allocator_, &chat));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                 Body(body).get(), 10, 0, 4,
+                                                 host_allocator_, &chat));
   ASSERT_EQ(chat.images.count, 2u);
   EXPECT_DOUBLE_EQ(chat.images.values[0].timestamp, 0.0);
   EXPECT_DOUBLE_EQ(chat.images.values[1].timestamp, 1.0);
@@ -765,9 +808,8 @@ TEST_F(SourceChatPolicyTest, RejectsInvalidVideoTransportAndTiming) {
     loom_serve_text_chat_t chat = {};
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_INVALID_ARGUMENT,
-        loom_serve_text_chat_initialize(policy, policy->name,
-                                        iree_make_cstring_view(body.c_str()),
-                                        10, 4, host_allocator_, &chat));
+        loom_serve_text_chat_initialize(policy, policy->name, Body(body).get(),
+                                        10, 0, 4, host_allocator_, &chat));
     EXPECT_EQ(chat.images.count, 0u);
     EXPECT_EQ(chat.projections.count, 0u);
     loom_serve_text_chat_deinitialize(&chat);
@@ -786,9 +828,9 @@ TEST_F(SourceChatPolicyTest, ExplicitAllFramesDoesNotTruncateAtDefaultLimit) {
   }
   std::string body = Request(VideoMessage(frames), 4);
   loom_serve_text_chat_t chat = {};
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      &policy, policy.name, iree_make_cstring_view(body.c_str()), 10, 4,
-      host_allocator_, &chat));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(&policy, policy.name,
+                                                 Body(body).get(), 10, 0, 4,
+                                                 host_allocator_, &chat));
   EXPECT_EQ(chat.images.count, 32u);
   loom_serve_text_chat_deinitialize(&chat);
 
@@ -796,14 +838,13 @@ TEST_F(SourceChatPolicyTest, ExplicitAllFramesDoesNotTruncateAtDefaultLimit) {
   body = Request(VideoMessage(frames), 4);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_text_chat_initialize(&policy, policy.name,
-                                      iree_make_cstring_view(body.c_str()), 10,
-                                      4, host_allocator_, &chat));
+      loom_serve_text_chat_initialize(&policy, policy.name, Body(body).get(),
+                                      10, 0, 4, host_allocator_, &chat));
   EXPECT_EQ(chat.images.count, 0u);
   body = VideoRequest(VideoMessage(frames), R"({"num_frames":-1})");
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      &policy, policy.name, iree_make_cstring_view(body.c_str()), 10, 4,
-      host_allocator_, &chat));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(&policy, policy.name,
+                                                 Body(body).get(), 10, 0, 4,
+                                                 host_allocator_, &chat));
   EXPECT_EQ(chat.images.count, 33u);
   EXPECT_DOUBLE_EQ(chat.images.values[32].timestamp, 32.0);
   loom_serve_text_chat_deinitialize(&chat);
@@ -828,40 +869,38 @@ TEST_F(SourceChatPolicyTest, RetainedHistoryRequiresExactOrderedMedia) {
   loom_serve_text_chat_t different_detail = {};
   loom_serve_text_chat_t different_placement = {};
   if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM)) {
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_UNIMPLEMENTED,
-        loom_serve_text_chat_initialize(
-            policy, policy->name, iree_make_cstring_view(first_body.c_str()),
-            10, 4, host_allocator_, &first));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
+                          loom_serve_text_chat_initialize(
+                              policy, policy->name, Body(first_body).get(), 10,
+                              0, 4, host_allocator_, &first));
     return;
   }
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(first_body.c_str()), 10, 4,
-      host_allocator_, &first));
+  IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
+                                                 Body(first_body).get(), 10, 0,
+                                                 4, host_allocator_, &first));
   const std::string matching_body =
       continuation("x", "image/x-portable-arbitrarymap", kPam, "low", "");
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name, iree_make_cstring_view(matching_body.c_str()), 11,
-      4, host_allocator_, &matching));
+      policy, policy->name, Body(matching_body).get(), 11, 0, 4,
+      host_allocator_, &matching));
   const std::string different_image_body =
       continuation("x", "image/x-portable-arbitrarymap", kAlphaPam, "low", "");
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name,
-      iree_make_cstring_view(different_image_body.c_str()), 12, 4,
+      policy, policy->name, Body(different_image_body).get(), 12, 0, 4,
       host_allocator_, &different_image));
   const std::string different_detail_body =
       continuation("x", "image/x-portable-arbitrarymap", kPam, "high", "");
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name,
-      iree_make_cstring_view(different_detail_body.c_str()), 13, 4,
+      policy, policy->name, Body(different_detail_body).get(), 13, 0, 4,
       host_allocator_, &different_detail));
   const std::string different_placement_body =
       continuation("", "image/x-portable-arbitrarymap", kPam, "low", "x");
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      policy, policy->name,
-      iree_make_cstring_view(different_placement_body.c_str()), 14, 4,
+      policy, policy->name, Body(different_placement_body).get(), 14, 0, 4,
       host_allocator_, &different_placement));
 
+  loom_serve_text_chat_release_images(&first);
+  EXPECT_EQ(first.images.values, nullptr);
   loom_serve_text_tool_calls_t tools;
   loom_serve_text_tool_calls_initialize(host_allocator_, &tools);
   loom_serve_text_chat_scratch_t completion_scratch;

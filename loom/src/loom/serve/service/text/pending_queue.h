@@ -86,9 +86,10 @@ iree_status_t loom_serve_text_pending_queue_select_request(
 // establishes capacity and owns publication/scheduling; this only transfers
 // input ownership and accounts the resolved checkpoint's pending reference.
 void loom_serve_text_pending_queue_push(
-    loom_serve_text_pending_queue_t* queue, loom_serve_text_consumer_t consumer,
-    loom_serve_text_protocol_t protocol, iree_string_view_t body,
-    iree_string_view_t name, loom_serve_text_checkpoint_entry_t* checkpoint,
+    loom_serve_text_pending_queue_t* queue,
+    loom_serve_text_submission_t submission,
+    loom_serve_text_protocol_t protocol,
+    loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
     loom_serve_text_receipt_t receipt);
 

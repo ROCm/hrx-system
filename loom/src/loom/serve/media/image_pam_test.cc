@@ -17,11 +17,11 @@ namespace {
 class PamTest : public ::testing::Test {
  protected:
   void TearDown() override {
-    loom_serve_media_image_input_deinitialize(&input_);
+    loom_serve_media_image_input_release_data(&input_);
   }
 
   iree_status_t Open(const std::string& bytes) {
-    loom_serve_media_image_input_deinitialize(&input_);
+    loom_serve_media_image_input_release_data(&input_);
     std::string encoded(iree_base64_encoded_size(bytes.size()), '\0');
     size_t written = 0;
     IREE_RETURN_IF_ERROR(iree_base64_encode(
@@ -177,7 +177,7 @@ TEST_F(PamTest, RejectsMalformedAndNonvisualHeadersBeforeRealization) {
   for (const auto& bytes : malformed) {
     SCOPED_TRACE(bytes);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Open(bytes));
-    EXPECT_EQ(input_.allocation, nullptr);
+    EXPECT_EQ(input_.compressed_data, nullptr);
     EXPECT_EQ(input_.info.width, 0u);
   }
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Open(""));
@@ -188,7 +188,7 @@ TEST_F(PamTest, AppliesFacadeGeometryBoundsBeforeAllocatingPixels) {
     std::string bytes = Header("RGB", 3, 255);
     bytes.replace(bytes.find("WIDTH 2"), 7, std::string("WIDTH ") + width);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Open(bytes));
-    EXPECT_EQ(input_.allocation, nullptr);
+    EXPECT_EQ(input_.compressed_data, nullptr);
   }
 }
 
@@ -200,7 +200,7 @@ TEST_F(PamTest, RejectsEveryTruncationAtItsOwningBoundary) {
     if (length < header.size()) {
       IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                             Open(bytes.substr(0, length)));
-      EXPECT_EQ(input_.allocation, nullptr);
+      EXPECT_EQ(input_.compressed_data, nullptr);
     } else {
       IREE_ASSERT_OK(Open(bytes.substr(0, length)));
       std::vector<uint8_t> output(input_.info.pixel_length);

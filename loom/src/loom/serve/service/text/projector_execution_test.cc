@@ -50,7 +50,7 @@ class PixelProjectorExecutionTest : public SourceTextServiceTest,
     for (size_t i = 0; i < inputs_.size(); ++i) {
       iree_vm_buffer_release(prepared_[i].bytes);
       iree_vm_buffer_release(packets_[i]);
-      loom_serve_media_image_input_deinitialize(&inputs_[i]);
+      loom_serve_media_image_input_release_data(&inputs_[i]);
     }
   }
 
@@ -129,16 +129,16 @@ TEST_P(PixelProjectorExecutionTest, RgbAndRgbaCohortConditionsRetainedText) {
   }
   const uint8_t metadata[] = {9, 8, 7};
   const loom_serve_media_image_request_t requests[] = {
-      {GetParam() ? 2u : 1u, &inputs_[0], {}, 3},
-      {1, &inputs_[1], iree_make_const_byte_span(metadata, sizeof(metadata)),
-       2},
+      {GetParam() ? 2u : 1u, &inputs_[0], sizeof(inputs_[0]), {}, 3},
+      {1, &inputs_[1], sizeof(inputs_[0]),
+       iree_make_const_byte_span(metadata, sizeof(metadata)), 2},
   };
   iree_status_t statuses[2];
   IREE_ASSERT_OK(loom_serve_media_image_request_create_batch(
       2, requests, host_allocator_, packets_.data(), statuses));
   for (size_t i = 0; i < inputs_.size(); ++i) {
     IREE_ASSERT_OK(statuses[i]);
-    loom_serve_media_image_input_deinitialize(&inputs_[i]);
+    loom_serve_media_image_input_release_data(&inputs_[i]);
     iree_status_t rejection = iree_ok_status();
     IREE_ASSERT_OK(loom_service_finite_model_prepare_request(
         projector_, packets_[i], &prepared_[i], &rejection));

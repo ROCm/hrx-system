@@ -163,6 +163,11 @@ static iree_status_t loom_serve_text_request_check_report(
   return status;
 }
 
+static void loom_serve_text_request_release_file(void* user_data,
+                                                 iree_byte_span_t storage) {
+  iree_io_file_contents_free((iree_io_file_contents_t*)user_data);
+}
+
 static iree_status_t loom_serve_text_request_check_run(
     iree_allocator_t host_allocator) {
   loom_runtime_compilation_report_t compilation = {0};
@@ -191,14 +196,31 @@ static iree_status_t loom_serve_text_request_check_run(
     status = iree_io_file_contents_read(iree_make_cstring_view(FLAG_request),
                                         host_allocator, &request);
   }
+  iree_vm_buffer_t* body = NULL;
+  if (iree_status_is_ok(status)) {
+    const iree_vm_buffer_release_callback_t release = {
+        .function = loom_serve_text_request_release_file,
+        .user_data = request,
+    };
+    status =
+        iree_vm_buffer_wrap(IREE_VM_BUFFER_ACCESS_FLAG_READ, request->buffer,
+                            release, host_allocator, &body);
+    if (!iree_status_is_ok(status)) {
+      iree_io_file_contents_free(request);
+    }
+  }
   loom_serve_text_chat_t chat = {0};
   bool chat_initialized = false;
   if (iree_status_is_ok(status)) {
     const loom_serve_text_chat_policy_t* policy =
         loom_serve_test_text_policy_chat(policy_owner);
     status = loom_serve_text_chat_initialize(
-        policy, policy->name, loom_serve_text_request_check_file_text(request),
-        1, 128, host_allocator, &chat);
+        policy, policy->name, body, 1,
+        FLAG_count_only && !FLAG_response[0]
+            ? LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT
+            : 0,
+        128, host_allocator, &chat);
+    iree_vm_buffer_release(body);
     chat_initialized = iree_status_is_ok(status);
   }
   iree_vm_buffer_t* tokens = NULL;
@@ -276,7 +298,6 @@ static iree_status_t loom_serve_text_request_check_run(
   if (chat_initialized) {
     loom_serve_text_chat_deinitialize(&chat);
   }
-  iree_io_file_contents_free(request);
   loom_serve_test_text_policy_free(policy_owner);
   loom_output_stream_t output;
   loom_output_stream_for_file(stderr, &output);

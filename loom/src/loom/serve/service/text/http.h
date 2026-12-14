@@ -15,8 +15,8 @@
 extern "C" {
 #endif
 
-// Takes the request claim only on success. The receipt preserves input
-// storage while queued, then allocates a staging packet on row admission.
+// Takes the claim only on success. The owner moves its body into the queue.
+// The receipt preserves the headers and stages output after row admission.
 // Telemetry outlives the receipt and is touched only by its owner.
 iree_status_t loom_serve_text_http_consumer_allocate(
     loom_serve_http_claim_t* claim, loom_serve_text_telemetry_t* telemetry,

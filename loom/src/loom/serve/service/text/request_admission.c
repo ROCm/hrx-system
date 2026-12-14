@@ -939,13 +939,13 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
 }
 
 void loom_serve_text_pending_push(
-    loom_serve_text_service_t* service, loom_serve_text_consumer_t consumer,
-    loom_serve_text_protocol_t protocol, iree_string_view_t body,
-    iree_string_view_t name, loom_serve_text_checkpoint_entry_t* checkpoint,
+    loom_serve_text_service_t* service, loom_serve_text_submission_t submission,
+    loom_serve_text_protocol_t protocol,
+    loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
     loom_serve_text_receipt_t receipt) {
-  loom_serve_text_pending_queue_push(&service->pending, consumer, protocol,
-                                     body, name, checkpoint, sequence, receipt);
+  loom_serve_text_pending_queue_push(&service->pending, submission, protocol,
+                                     checkpoint, sequence, receipt);
   loom_serve_text_pending_observe(service);
 }
 

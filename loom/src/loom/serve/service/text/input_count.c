@@ -29,6 +29,7 @@ void loom_serve_text_input_count_deinitialize(
 
 static void loom_serve_text_input_count_remove(
     loom_serve_text_input_count_t* queue, iree_host_size_t index) {
+  iree_byte_sequence_release(queue->requests[index].body);
   --queue->count;
   memmove(queue->requests + index, queue->requests + index + 1,
           (queue->count - index) * sizeof(*queue->requests));
@@ -62,7 +63,7 @@ void loom_serve_text_input_count_enqueue(
   }
   queue->requests[queue->count++] = (loom_serve_text_input_count_request_t){
       .claim = claim,
-      .body = loom_serve_http_request_body_text(request),
+      .body = loom_serve_http_claim_take_body(claim),
       .receipt = receipt};
 }
 
@@ -74,13 +75,23 @@ iree_status_t loom_serve_text_input_count_run(
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_rejection = iree_ok_status();
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
-  const loom_serve_text_input_count_request_t request = queue->requests[0];
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, request.receipt.serial);
+  loom_serve_text_input_count_request_t* request = &queue->requests[0];
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, request->receipt.serial);
   queue->input_tokens = 0;
   loom_serve_text_chat_t chat = {0};
-  iree_status_t status = loom_serve_text_chat_initialize(
-      policy, name, request.body, request.receipt.serial, default_max_tokens,
-      queue->host_allocator, &chat);
+  iree_vm_buffer_t* body = NULL;
+  iree_status_t status = loom_serve_text_request_take_body(
+      &request->body, queue->host_allocator, &body);
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_chat_initialize(
+        policy, name, body, request->receipt.serial,
+        LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, default_max_tokens,
+        queue->host_allocator, &chat);
+    // Counting validates options but never binds them to a row.
+    iree_vm_buffer_release(chat.options);
+    chat.options = NULL;
+    iree_vm_buffer_release(body);
+  }
   loom_serve_text_media_span_t* media_spans = NULL;
   iree_host_size_t media_span_count = 0;
   if (iree_status_is_ok(status)) {

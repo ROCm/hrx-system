@@ -102,9 +102,8 @@ loom_serve_text_mode_t loom_serve_text_model_mode(
 // options reference. Source may retain body or tokens but cannot mutate
 // retained row state during request preparation.
 iree_status_t loom_serve_text_model_prepare_request(
-    loom_serve_text_model_t* model, iree_string_view_t body,
-    uint64_t request_id, iree_vm_buffer_t* tokens,
-    iree_vm_buffer_t** out_options);
+    loom_serve_text_model_t* model, iree_vm_buffer_t* body, uint64_t request_id,
+    iree_vm_buffer_t* tokens, iree_vm_buffer_t** out_options);
 
 typedef struct loom_serve_text_options_t {
   // Source root contract and request semantics, fixed for this residency.

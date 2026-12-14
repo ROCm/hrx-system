@@ -80,11 +80,11 @@ iree_status_t loom_serve_text_service_allocate(
     loom_serve_text_service_t** out_service);
 
 // Enqueues native chat on the same serialized owner and bounded arrival queue
-// as HTTP. Success with a stream moves request and copies its selectors; NULL
-// success is queue pressure. Pressure and failure leave request untouched and
-// do not count a receipt. Acceptance starts no source work; the caller advances
-// the service to start validation on a shared CPU task and subsequent model
-// execution. The caller owns the handle until close.
+// as HTTP. Success with a stream moves request and resolves its selectors.
+// A full queue returns OK with no stream. Pressure and failure leave request
+// untouched and do not count a receipt. The caller advances the service to
+// start validation on a shared CPU task and subsequent model execution.
+// The caller owns the handle until close.
 iree_status_t loom_serve_text_service_try_open(
     loom_serve_text_service_t* service, loom_serve_text_request_t* request,
     loom_serve_text_stream_t** out_stream);

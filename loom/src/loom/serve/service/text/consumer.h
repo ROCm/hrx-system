@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-// Operations for one request's input lifetime and bounded output delivery.
+// Operations for one request's bounded output delivery.
 // CPU encoding may overlap owner interest queries and therefore never reads
 // interest or delivery-slot fields. No operation waits or submits model work.
 typedef struct loom_serve_text_consumer_vtable_t {
@@ -81,11 +81,21 @@ typedef struct loom_serve_text_consumer_vtable_t {
 // self. The service retains it through every accepted CPU/device borrow and
 // consumes it exactly once by reject or end.
 typedef struct loom_serve_text_consumer_t {
-  // Owned receipt keeping borrowed request body/name/tool/image views alive.
+  // Owned receipt keeping the session name and delivery state alive.
   void* self;
   // Process-lifetime operations; nonnull exactly when self is nonnull.
   const loom_serve_text_consumer_vtable_t* vtable;
 } loom_serve_text_consumer_t;
+
+// Ownership transferred from either transport into the pending queue.
+typedef struct loom_serve_text_submission_t {
+  // Owned independently of the input through the final output publication.
+  loom_serve_text_consumer_t consumer;
+  // Owned immutable contiguous JSON, consumed during preparation.
+  iree_byte_sequence_t* body;
+  // Optional session name borrowing the consumer's header or selector storage.
+  iree_string_view_t name;
+} loom_serve_text_submission_t;
 
 #ifdef __cplusplus
 }  // extern "C"

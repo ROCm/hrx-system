@@ -54,7 +54,7 @@ typedef struct loom_serve_http_request_t {
   iree_string_view_t media_type;
   // Body after Content-Length or chunked framing, empty without either.
   // Chunk extensions and trailers are discarded, never merged into headers.
-  // The parser owns this reference; callers may retain it.
+  // Owned by the parser until explicitly taken, after which it is NULL.
   iree_byte_sequence_t* body;
   // Parsed ordered form fields borrowing this request; NULL for other media.
   const loom_serve_http_multipart_t* multipart;
@@ -82,7 +82,8 @@ void loom_serve_http_request_parser_free(
 // Appends arbitrary request-stream bytes.
 //
 // |out_request| is NULL until the complete framed request is present. Once
-// returned, it and all nested views are borrowed until parser destruction.
+// returned, it and all nested views are borrowed until parser destruction
+// unless the caller takes the body.
 // When supplied, |out_send_continue| is true only for the feed that accepts
 // Expect: 100-continue headers while the peer still owes the entire body.
 // Trailing bytes are rejected because this parser owns one request per
@@ -145,6 +146,11 @@ iree_status_t loom_serve_http_request_parser_consume_receive(
 iree_status_t loom_serve_http_request_parser_finalize(
     loom_serve_http_request_parser_t* parser,
     const loom_serve_http_request_t** out_request);
+
+// Transfers the completed request's body reference and clears request.body.
+// Header views and any independently retained multipart slices remain valid.
+iree_byte_sequence_t* loom_serve_http_request_parser_take_body(
+    loom_serve_http_request_parser_t* parser);
 
 // Returns the response class for a terminal client-authored parse failure.
 // Active and completed parsers, infrastructure failures, and API misuse return

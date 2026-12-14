@@ -31,21 +31,16 @@ loom_serve_media_image_source_from_data_url(iree_string_view_t value) {
   return source;
 }
 
-// Immutable inspected compressed input. The owner can collect a cohort before
-// decoding and release each compressed payload immediately after realization.
-// No cache is created here; callers account these bytes in their request
-// budget.
+// One inspected input. The codec consumes the same bytes that established the
+// geometry and digest. The facts can outlive those bytes for planning.
 typedef struct loom_serve_media_image_input_t {
   // Validated geometry, pixel layout, and identity of encoded bytes.
   loom_serve_media_image_info_t info;
-  // Immutable compressed payload, borrowed from allocation.
-  iree_const_byte_span_t encoded;
-  // Allocator owning allocation.
+  // Allocator owning the compressed bytes.
   iree_allocator_t host_allocator;
-  // Owned transport-decoding storage.
-  uint8_t* allocation;
-  // Retained allocation size, including transport decoding slack, for budgets.
-  iree_host_size_t allocation_size;
+  // Owned immutable file of exactly info.compressed_length bytes, or NULL
+  // after the last codec use.
+  uint8_t* compressed_data;
 } loom_serve_media_image_input_t;
 
 // Opens one transport input without realizing pixels. Failure zeros out_input.
@@ -54,8 +49,9 @@ iree_status_t loom_serve_media_image_input_initialize(
     const loom_serve_media_image_limits_t* limits,
     iree_allocator_t host_allocator, loom_serve_media_image_input_t* out_input);
 
-// Releases compressed storage; zero-initialized inputs are accepted.
-void loom_serve_media_image_input_deinitialize(
+// Releases the payload and preserves the inspected facts. Safe on empty or
+// already consumed inputs.
+void loom_serve_media_image_input_release_data(
     loom_serve_media_image_input_t* input);
 
 // Decodes an immutable input cohort, grouping work by its selected provider.

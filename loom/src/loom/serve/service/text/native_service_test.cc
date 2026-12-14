@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/base/tooling/flags.h"
+#include "iree/vm/test_allocator.h"
 #include "loom/runtime/device/device.h"
 #include "loom/serve/service/text/checkpoint_control.h"
 #include "loom/serve/service/text/service_test_fixture.h"
@@ -191,13 +192,15 @@ class NativeTextRegistryTest : public RegisteredSourceTextServiceTest {
            !service.snapshot(service.runtime.self).queued_requests;
   }
 
-  iree_status_t Open(const std::string& body, const char* session,
-                     NativeStream* stream, const char* checkpoint = "") {
+  iree_status_t Open(
+      const std::string& body, const char* session, NativeStream* stream,
+      const char* checkpoint = "",
+      iree_allocator_t input_allocator = iree_allocator_system()) {
     loom_serve_text_request_t request = {
         .session = iree_make_cstring_view(session),
         .checkpoint = iree_make_cstring_view(checkpoint),
     };
-    iree_string_builder_initialize(host_allocator_, &request.body);
+    iree_string_builder_initialize(input_allocator, &request.body);
     auto status = iree_string_builder_append_string(
         &request.body, iree_make_string_view(body.data(), body.size()));
     const char* input = iree_string_builder_buffer(&request.body);
@@ -398,6 +401,8 @@ class NativeTextRegistryTest : public RegisteredSourceTextServiceTest {
   std::string name_;
   // Complete supported request, reused across native and HTTP representations.
   std::string body_;
+  // Tracks one input independently of the stream and survives model teardown.
+  iree::vm::testing::CountingAllocator input_allocator_;
   // Outer socket reader, independent of the serialized serving owner.
   std::thread reader_;
   // Reader output, inspected only after joining the reader.
@@ -412,9 +417,13 @@ TEST_F(NativeTextRegistryTest, StalledNativeAndHttpPeerRetainDetachedResult) {
   EXPECT_EQ(stream, nullptr);
   EXPECT_EQ(Model()->phase, LOOM_SERVE_REGISTRATION_DECLARED);
   ASSERT_NO_FATAL_FAILURE(Prepare());
-  IREE_ASSERT_OK(Open(body_, "native", &stream));
+  IREE_ASSERT_OK(
+      Open(body_, "native", &stream, "", input_allocator_.allocator()));
   ASSERT_NE(stream, nullptr);
   ASSERT_NO_FATAL_FAILURE(AwaitBlock(stream));
+  // The request has produced output, but cannot retire until we consume it.
+  EXPECT_GT(input_allocator_.allocation_count(), 0u);
+  EXPECT_EQ(input_allocator_.free_count(), input_allocator_.allocation_count());
   const auto* block = loom_serve_text_stream_peek(stream.get());
   ASSERT_GT(loom_serve_text_stream_block_count(block), 0u);
   const auto held = loom_serve_text_stream_block_at(block, 0);
@@ -516,6 +525,14 @@ TEST_F(NativeTextRegistryTest,
                         Open(body_, "invalid/session", &rejected));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
                         Open(body_, "", &rejected, "missing"));
+  // The builder allocation succeeds. Failure to move its backing into the
+  // queue preserves the caller's input and consumes no receipt.
+  iree::vm::testing::CountingAllocator fail_move(2);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      Open(body_, "move", &rejected, "", fail_move.allocator()));
+  EXPECT_EQ(rejected, nullptr);
+  EXPECT_EQ(fail_move.free_count(), 1u);
   EXPECT_EQ(Model()->service.telemetry.counters->requests, 0u);
   std::vector<NativeStream> waiting;
   const auto capacity = Model()->configuration.pending_requests;

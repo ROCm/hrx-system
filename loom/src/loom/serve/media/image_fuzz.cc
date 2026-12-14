@@ -43,8 +43,9 @@ static void Exercise(iree_string_view_t input) {
       // distinct metadata alignment and projection extents in one cohort.
       const uint8_t metadata[] = {1, 2, 3};
       const loom_serve_media_image_request_t requests[] = {
-          {1, &image, {}, 1},
-          {1, &image, iree_make_const_byte_span(metadata, sizeof(metadata)), 3},
+          {1, &image, sizeof(image), {}, 1},
+          {1, &image, sizeof(image),
+           iree_make_const_byte_span(metadata, sizeof(metadata)), 3},
       };
       iree_vm_buffer_t* packets[2];
       status = loom_serve_media_image_request_create_batch(
@@ -55,7 +56,7 @@ static void Exercise(iree_string_view_t input) {
       }
     }
   }
-  loom_serve_media_image_input_deinitialize(&image);
+  loom_serve_media_image_input_release_data(&image);
   // Malformed input is the expected result of mutation at this API boundary.
   iree_status_free(status);
 }

@@ -29,15 +29,14 @@ typedef enum loom_serve_text_pending_prefix_mode_e {
 } loom_serve_text_pending_prefix_mode_t;
 
 // A queued request may own a logical continuation while media is produced, but
-// no text parameter pin or submitted text work. Body/name/tool views borrow
-// its consumer-owned immutable input storage.
+// no text parameter pin or submitted text work.
 typedef struct loom_serve_text_pending_request_t {
-  // Input lifetime and output delivery, moved at admission or consumed on end.
+  // Output delivery, moved at admission or consumed on end.
   loom_serve_text_consumer_t consumer;
   // Immutable request protocol selected by native or HTTP admission.
   loom_serve_text_protocol_t protocol;
-  // Raw JSON retained until source rendering completes.
-  iree_string_view_t body;
+  // Contiguous JSON moved to the source VM during the first preparation.
+  iree_byte_sequence_t* body;
   // Canonical prompt/tool descriptors; null policy means not yet rendered.
   loom_serve_text_chat_t chat;
   // Known-input identity and source policy, exclusive of chat.
@@ -63,7 +62,7 @@ typedef struct loom_serve_text_pending_request_t {
   iree_host_size_t reservation;
   // Cumulative CPU preparation time, excluding unchanged admission retries.
   iree_duration_t prepare_duration;
-  // Validated local session key borrowing immutable consumer input.
+  // Session key borrowing the consumer's name or the sequence handle.
   iree_string_view_t name;
   // Borrowed explicit endpoint through admission or queue cancellation.
   loom_serve_text_checkpoint_entry_t* checkpoint;

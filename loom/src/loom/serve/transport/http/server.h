@@ -230,12 +230,17 @@ bool loom_serve_http_server_try_accept(loom_serve_http_server_t* server,
 loom_serve_http_claim_t* loom_serve_http_server_take_request(
     loom_serve_http_server_t* server);
 
-// Complete immutable request and browser-origin policy borrowed through claim
+// Complete request and browser-origin policy borrowed through claim
 // consumption. Retained body or multipart sequences have independent lifetime.
 const loom_serve_http_request_t* loom_serve_http_claim_request(
     const loom_serve_http_claim_t* claim);
 loom_serve_http_origin_policy_t loom_serve_http_claim_origin_policy(
     const loom_serve_http_claim_t* claim);
+
+// The claim owner may move the body into a request processor once routing is
+// complete. This clears request.body without affecting headers or the reply.
+iree_byte_sequence_t* loom_serve_http_claim_take_body(
+    loom_serve_http_claim_t* claim);
 
 // Returns the immutable grant ceiling copied when the carrier was admitted.
 loom_serve_http_access_t loom_serve_http_claim_access(

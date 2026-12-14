@@ -332,15 +332,21 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   iree_string_builder_initialize(host_allocator_, &request.body);
   IREE_ASSERT_OK(iree_string_builder_append_cstring(
       &request.body, Request(Message("user", "b"), 9).c_str()));
-  auto status = loom_serve_text_stream_allocate(
-      IREE_SV("fixture-text"), &request, host_allocator_, &stream_,
-      &session_.request.consumer);
+  loom_serve_text_submission_t submission;
+  auto status =
+      loom_serve_text_stream_allocate(IREE_SV("fixture-text"), &request,
+                                      host_allocator_, &stream_, &submission);
   iree_string_builder_deinitialize(&request.body);
   IREE_ASSERT_OK(status);
-  IREE_ASSERT_OK(loom_serve_text_chat_initialize(
-      loom_serve_text_model_chat_policy(model_), IREE_SV("fixture-text"),
-      iree_string_builder_view(&loom_serve_text_stream_request(stream_)->body),
-      1, 9, host_allocator_, &session_.request.chat));
+  session_.request.consumer = submission.consumer;
+  iree_vm_buffer_t* body = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_request_take_body(&submission.body,
+                                                   host_allocator_, &body));
+  status = loom_serve_text_chat_initialize(
+      loom_serve_text_model_chat_policy(model_), IREE_SV("fixture-text"), body,
+      1, 0, 9, host_allocator_, &session_.request.chat);
+  iree_vm_buffer_release(body);
+  IREE_ASSERT_OK(status);
   loom_serve_text_input_t input = {};
   IREE_ASSERT_OK(loom_serve_text_input_prepare(
       &session_.request.chat, {}, false,

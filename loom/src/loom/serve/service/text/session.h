@@ -76,13 +76,13 @@ typedef struct loom_serve_text_session_t {
   iree_tokenizer_decode_state_t* decoder;
   // Accumulated decoded response, preserving the original model text.
   iree_string_builder_t response;
-  // Active request and its input/output receipt. A null consumer means idle.
+  // Active request and its response receipt. A null consumer means idle.
   struct {
-    // Input lifetime and output delivery, consumed after request borrowers.
+    // Output delivery, consumed after request borrowers retire.
     loom_serve_text_consumer_t consumer;
     // Immutable request protocol selected before queue admission.
     loom_serve_text_protocol_t protocol;
-    // Validated chat or raw completion borrowing the request body.
+    // Validated chat or raw completion owning its rendered input and tools.
     loom_serve_text_chat_t chat;
     // Headless known-input policy, exclusive of chat and transferred at admit.
     loom_serve_text_sequence_t sequence;

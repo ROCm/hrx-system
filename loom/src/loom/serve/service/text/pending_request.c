@@ -17,9 +17,16 @@ iree_status_t loom_serve_text_pending_request_prepare(
   const iree_host_size_t capacity =
       loom_serve_text_model_context_capacity(model);
   if (loom_serve_text_model_mode(model) == LOOM_SERVE_TEXT_MODE_ENCODE) {
-    IREE_RETURN_IF_ERROR(loom_serve_text_sequence_prepare(
-        &request->sequence, model, request->body, request->receipt.serial,
-        prefix, request->checkpoint != NULL, host_allocator, &request->input));
+    iree_vm_buffer_t* body = NULL;
+    if (request->body) {
+      IREE_RETURN_IF_ERROR(loom_serve_text_request_take_body(
+          &request->body, host_allocator, &body));
+    }
+    iree_status_t status = loom_serve_text_sequence_prepare(
+        &request->sequence, model, body, request->receipt.serial, prefix,
+        request->checkpoint != NULL, host_allocator, &request->input);
+    iree_vm_buffer_release(body);
+    IREE_RETURN_IF_ERROR(status);
     const iree_host_size_t extent =
         request->input.retained_count + request->input.count;
     const iree_host_size_t reservation =
@@ -62,6 +69,8 @@ static iree_status_t loom_serve_text_pending_request_release(
   request->media = NULL;
   loom_serve_text_chat_deinitialize(&request->chat);
   loom_serve_text_sequence_deinitialize(&request->sequence);
+  iree_byte_sequence_release(request->body);
+  request->body = NULL;
   loom_serve_text_input_deinitialize(&request->input, host_allocator);
   return status;
 }

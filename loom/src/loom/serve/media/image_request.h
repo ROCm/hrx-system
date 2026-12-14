@@ -60,22 +60,20 @@ enum {
 typedef struct loom_serve_media_image_request_t {
   // Number of distinct inputs in this group.
   iree_host_size_t image_count;
-  // Borrowed contiguous immutable inputs inspected by the codec facade.
+  // First inspected input, which may be embedded in an array of records.
   const loom_serve_media_image_input_t* images;
+  // Byte stride between successive inputs.
+  iree_host_size_t image_stride;
   // Borrowed checked preprocessing metadata, copied into the source packet.
   iree_const_byte_span_t metadata;
   // Positive source-declared row count, checked at finite batch preparation.
   uint32_t output_rows;
 } loom_serve_media_image_request_t;
 
-// Exact checked packet extent, available before transport or pixel allocation.
-// Admission uses the same layout calculation as packet realization.
-// infos names image_count inspected records separated by info_stride bytes;
-// this borrows facts embedded in either transport inputs or chat descriptors
-// without allocating a second array. Groups are nonempty.
+// Exact checked packet extent. Sizing and forecasting use only the inspected
+// facts and can run after the compressed payloads have been released.
 iree_status_t loom_serve_media_image_request_size(
-    iree_host_size_t image_count, const loom_serve_media_image_info_t* infos,
-    iree_host_size_t info_stride, iree_host_size_t metadata_length,
+    const loom_serve_media_image_request_t* request,
     iree_host_size_t* out_length);
 
 // Creates only the header and source metadata for memory forecasting, without
@@ -85,10 +83,8 @@ iree_status_t loom_serve_media_image_request_size(
 // not an execution input. The inspected info and metadata are borrowed only
 // through this call. Success transfers one VM buffer.
 iree_status_t loom_serve_media_image_request_describe(
-    iree_host_size_t image_count, const loom_serve_media_image_info_t* infos,
-    iree_host_size_t info_stride, iree_const_byte_span_t metadata,
-    uint32_t output_rows, iree_allocator_t host_allocator,
-    iree_vm_buffer_t** out_descriptor);
+    const loom_serve_media_image_request_t* request,
+    iree_allocator_t host_allocator, iree_vm_buffer_t** out_descriptor);
 
 // Realizes a cohort directly into exact source packets, with no intermediate
 // pixel planes. Inputs/metadata remain borrowed through return. Each successful

@@ -324,7 +324,16 @@ TEST(HttpRequestTest, ReceivesContentLengthBodyIntoSequenceStorage) {
   ASSERT_TRUE(
       iree_byte_sequence_try_get_contiguous_span(request->body, &body_span));
   EXPECT_EQ(body_span.data, body_storage);
-  EXPECT_EQ(CopyString(request->body), "hello");
+  auto* body = loom_serve_http_request_parser_take_body(parser);
+  EXPECT_EQ(request->body, nullptr);
+  EXPECT_EQ(loom_serve_http_request_parser_take_body(parser), nullptr);
+  iree_string_view_t host;
+  EXPECT_TRUE(
+      loom_serve_http_request_lookup_header(request, IREE_SV("Host"), &host));
+  EXPECT_TRUE(iree_string_view_equal(host, IREE_SV("local")));
+  parser_owner.reset();
+  EXPECT_EQ(CopyString(body), "hello");
+  iree_byte_sequence_release(body);
 }
 
 TEST(HttpRequestTest,

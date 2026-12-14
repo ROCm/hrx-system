@@ -81,7 +81,7 @@ class ImageInput {
   ImageInput() = default;
   ImageInput(const ImageInput&) = delete;
   ImageInput& operator=(const ImageInput&) = delete;
-  ~ImageInput() { loom_serve_media_image_input_deinitialize(&input_); }
+  ~ImageInput() { loom_serve_media_image_input_release_data(&input_); }
 
   iree_status_t Initialize(const std::string& url) {
     return Initialize(loom_serve_media_image_source_from_data_url(View(url)));
@@ -360,8 +360,7 @@ TEST(ImageTest, MixedBatchPreservesOrdinalsAndIsolatesDestinationErrors) {
         iree_allocator_system(), &storage[i]));
     const auto& info = storage[i].info;
     EXPECT_EQ(info.pixel_length, info.width * info.height * info.pixel_format);
-    EXPECT_EQ(storage[i].allocation_size, url.size());
-    EXPECT_LT(storage[i].encoded.data_length, storage[i].allocation_size);
+    EXPECT_LT(info.compressed_length, url.size());
     for (size_t repeat = 0; repeat < 3; ++repeat) {
       inputs.push_back(&storage[i]);
       buffers.emplace_back(info.pixel_length, 0x5a);
@@ -397,9 +396,8 @@ TEST(ImageTest, MixedBatchPreservesOrdinalsAndIsolatesDestinationErrors) {
     }
   }
   for (auto& input : storage) {
-    loom_serve_media_image_input_deinitialize(&input);
-    EXPECT_EQ(input.allocation, nullptr);
-    EXPECT_EQ(input.encoded.data_length, 0u);
+    loom_serve_media_image_input_release_data(&input);
+    EXPECT_EQ(input.compressed_data, nullptr);
   }
 }
 
@@ -422,7 +420,7 @@ TEST(ImageTest, BatchAllocationFailureDoesNotStartAnyImage) {
                                           iree_allocator_null(), &status));
   IREE_EXPECT_OK(status);
   EXPECT_EQ(pixels, std::vector<uint8_t>(12, 0x5a));
-  loom_serve_media_image_input_deinitialize(&input);
+  loom_serve_media_image_input_release_data(&input);
 }
 
 TEST(ImageTest, PreservesOrientationForDeviceSampling) {
@@ -544,6 +542,24 @@ TEST(ImageTest, AcceptsEscapedJsonStringContent) {
       iree_allocator_system(), &info));
   EXPECT_EQ(info.width, 2u);
   EXPECT_EQ(info.height, 2u);
+}
+
+TEST(ImageTest, OrdinaryTransportNeedsOnlyTheCompressedExtent) {
+  const auto url = DataUrl("image/x-portable-arbitrarymap", kPam);
+  if (!Available(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM, url)) {
+    return;
+  }
+  IREE_ALLOCATOR_INLINE_STORAGE(storage, sizeof(kPam));
+  storage.header.capacity = iree_base64_decoded_size(IREE_SV(kPam));
+  loom_serve_media_image_input_t input;
+  IREE_ASSERT_OK(loom_serve_media_image_input_initialize(
+      loom_serve_media_image_source_from_data_url(View(url)), &kLimits,
+      iree_allocator_inline_arena(&storage.header), &input));
+  EXPECT_EQ(storage.header.length, storage.header.capacity);
+  EXPECT_EQ(input.info.compressed_length, storage.header.length);
+  loom_serve_media_image_input_release_data(&input);
+  EXPECT_EQ(storage.header.length, 0u);
+  EXPECT_EQ(input.info.pixel_length, 12u);
 }
 
 TEST(ImageTest, RejectsAnimationsBeforePixelAllocation) {

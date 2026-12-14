@@ -124,12 +124,22 @@ completion storage. The projector batches compatible images from one or several
 queued requests without waiting for hypothetical arrivals or changing admission
 priority.
 
-One bounded preparation window realizes compressed inputs directly into
+Chat rendering decodes each data URL, inspects the image header, and hashes
+the compressed file once. Input counting discards the file immediately.
+Generation keeps each file until the codec consumes it or admission confirms
+that retained language state covers it. A provisional prefix match can still
+fall back to replay. When a client resends history, the service inspects the
+submitted images again to verify their identities and placement. Covered
+images skip pixel decoding and vision execution.
+
+One bounded preparation window decodes the inspected files directly into
 [RGB/RGBA source packets](../../media/image_request.h). Source programs own
 orientation, compositing, resize, normalization, projected row counts, and
 position geometry. The finite source's work-unit limit bounds a cohort; its
 upload capacity is the decoded-window byte target, with one larger checked
-image permitted alone. A window drains before another begins decoding.
+image permitted alone. The projector releases each native pixel packet after
+source preparation. An aliased result retains its backing. A window drains
+before another begins decoding.
 
 Live requests own [device results](../finite/result.h), not host feature
 copies or persistent projection-cache entries. The result retains pooled output
@@ -140,8 +150,8 @@ cross from the host; projected features never return to it. Consumed results
 are released after consumer readiness, while queue captures protect actual
 device use on failure.
 
-Cancellation waits for an accepted codec job's request-body borrow before freeing
-the request. Later cancellation detaches the request without renumbering images
+Cancellation preserves inspected files until an accepted codec job returns.
+Later cancellation detaches the request without renumbering images
 in a shared cohort or canceling peers. Stable pending-request storage preserves
 those asynchronous borrows as the admission queue changes.
 
@@ -189,15 +199,17 @@ and completed suspension request asynchronous pool trim.
 [Chat policy](chat.h) calls the model's source VM to render input, classify output
 and retain canonical conversation state. [Session output](session.h) owns
 incremental decoding and source classification. A request's [consumer
-receipt](consumer.h) preserves input storage and owns bounded output delivery
-independently of the model row. The [HTTP adapter](http.h) encodes JSON/SSE in
-the existing CPU output task, then publishes its staged packet on the serving
-owner. An empty stage permits another epoch while the previous copied send is
-in flight; a full stage behind a stalled reader pauses only that row.
+receipt](consumer.h) owns bounded output delivery independently of the model
+row. The [HTTP adapter](http.h) encodes JSON/SSE in the existing CPU output
+task, then publishes its staged packet on the serving owner. An empty stage
+permits another epoch while the previous copied send is in flight. A full
+stage behind a stalled reader pauses only that row.
 
-Pending requests move their receipt into the admitted row without changing
-input storage. Rejection, cancellation, and completion release it only after
-accepted CPU/device borrowers and request-local views retire. HTTP rejection
+The pending queue takes ownership of the JSON body independently of the
+receipt. Preparation lends the original bytes to the source VM and releases
+the body after rendering and option validation. Only nonempty tool declarations
+are copied for output parsing. The receipt moves to the admitted row. Rejection,
+cancellation, and completion release it after all borrowers retire. HTTP rejection
 uses independent scratch and can overlap another row's output task. Translation
 failure discards the incomplete staged response, invalidates canonical reuse,
 and publishes the terminal protocol error.
@@ -215,8 +227,9 @@ set, and retained session/checkpoint histories do not keep this output table.
 An in-process serving owner uses `loom_serve_registry_try_open_text` with a
 deployment name and a [native request](stream.h). The request contains the same
 supported chat JSON document as HTTP, in an owning string builder, plus optional
-session and checkpoint selectors. Acceptance moves the builder and copies the
-selectors; pressure or immediate failure leaves all caller ownership intact.
+session and checkpoint selectors. Acceptance moves the builder's storage,
+copies the session name, and resolves the checkpoint. Pressure or immediate
+failure leaves all caller ownership intact.
 Source validation, image preparation, canonical history, and packed model
 execution use the existing pending queue and shared workers. Constructing a
 large conversation or image payload can happen before entering the owner turn;
@@ -295,10 +308,11 @@ Suspension requires elastic retained storage; fixed backing returns
 
 Source `request_defaults(options)` validates deployment policy once. Each
 `request_options(defaults, request, nonce)` call validates overrides and returns
-an owned opaque buffer retained by the chat through completion. Both inputs
-have owned backing, so source may return or retain them without borrowing HTTP
-storage. The receipt serial supplies a distinct nonce when source needs an
-implicit seed. Native code does not decode the packet or implement sampling.
+an owned opaque buffer retained through row binding. Both inputs have owned
+backing. If source returns the request or a subspan of it, the original
+allocation lives until the last VM reference retires. The receipt serial
+supplies a distinct nonce when source needs an implicit seed. Native code
+does not decode the packet or implement sampling.
 
 Known-input sequences use `prepare_request(defaults, request, nonce, tokens)`
 instead of the chat-only `request_options` role. Its immutable parsed token

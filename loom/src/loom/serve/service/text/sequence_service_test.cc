@@ -112,14 +112,23 @@ TEST_F(SourceSequencePreparationTest, OwnsActualInputAcrossCapacityRetries) {
       body += char('0' + expected[i]);
     }
     body += "]}";
-    const auto request = iree_make_string_view(body.data(), body.size());
+    iree_vm_buffer_t* request = nullptr;
+    IREE_ASSERT_OK(iree_vm_buffer_clone(
+        IREE_VM_BUFFER_ACCESS_FLAG_READ,
+        iree_make_const_byte_span(body.data(), body.size()), 1, host_allocator_,
+        &request));
     loom_serve_text_sequence_t sequence = {};
-    IREE_ASSERT_OK(loom_serve_text_sequence_parse(request, &sequence));
+    IREE_ASSERT_OK(loom_serve_text_sequence_parse(
+        iree_make_string_view(
+            static_cast<const char*>(iree_vm_buffer_const_data(request)),
+            body.size()),
+        &sequence));
     loom_runtime::testing::NativeAllocator allocator;
     loom_serve_text_input_t input = {};
     auto status =
         loom_serve_text_sequence_prepare(&sequence, model_, request, 1, {},
                                          false, allocator.allocator(), &input);
+    iree_vm_buffer_release(request);
     const auto metrics = allocator.allocation_metrics();
     const std::string prefix = std::to_string(count) + "_tokens_";
     RecordProperty(prefix + "allocations", metrics.request_count);
@@ -135,7 +144,8 @@ TEST_F(SourceSequencePreparationTest, OwnsActualInputAcrossCapacityRetries) {
         EXPECT_TRUE(std::equal(expected.begin(), expected.end(), input.tokens));
       }
       auto* owned = input.token_storage;
-      status = loom_serve_text_sequence_prepare(&sequence, model_, request, 1,
+      EXPECT_EQ(sequence.token_ids.data, nullptr);
+      status = loom_serve_text_sequence_prepare(&sequence, model_, nullptr, 1,
                                                 {}, false,
                                                 allocator.allocator(), &input);
       EXPECT_EQ(input.token_storage, owned);
@@ -157,7 +167,7 @@ TEST_F(SourceSequenceServiceTest, PreparationFailureLeavesInputUnpublished) {
     body += char('0' + i % 4);
   }
   body += "]}";
-  const auto request = iree_make_string_view(body.data(), body.size());
+  const auto json = iree_make_string_view(body.data(), body.size());
   size_t allocations = 0;
   for (size_t ordinal = 0; ordinal <= allocations; ++ordinal) {
     SCOPED_TRACE(ordinal);
@@ -166,11 +176,17 @@ TEST_F(SourceSequenceServiceTest, PreparationFailureLeavesInputUnpublished) {
     // all released storage before the injected allocator leaves scope.
     loom_runtime::testing::NativeAllocator allocator(failures.allocator());
     loom_serve_text_sequence_t sequence = {};
-    IREE_ASSERT_OK(loom_serve_text_sequence_parse(request, &sequence));
+    IREE_ASSERT_OK(loom_serve_text_sequence_parse(json, &sequence));
     loom_serve_text_input_t input = {};
+    iree_vm_buffer_t* request = nullptr;
+    IREE_ASSERT_OK(iree_vm_buffer_clone(
+        IREE_VM_BUFFER_ACCESS_FLAG_READ,
+        iree_make_const_byte_span(body.data(), body.size()), 1, host_allocator_,
+        &request));
     auto status =
         loom_serve_text_sequence_prepare(&sequence, model_, request, 1, {},
                                          false, allocator.allocator(), &input);
+    iree_vm_buffer_release(request);
     if (!ordinal) {
       allocations = failures.allocation_count();
       EXPECT_EQ(input.count, 65u);
