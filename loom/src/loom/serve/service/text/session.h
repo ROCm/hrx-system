@@ -102,7 +102,7 @@ typedef struct loom_serve_text_session_t {
       // Appended input tokens already consumed by prefill.
       iree_host_size_t offset;
     } input;
-    // Unowned cache provenance used only at serialized capture boundaries.
+    // Unowned cache provenance for serialized admission and capture decisions.
     loom_serve_text_prefix_request_t prefix;
     // Retained device tokens preceding this request's appended input.
     iree_host_size_t retained_count;
@@ -115,7 +115,7 @@ typedef struct loom_serve_text_session_t {
     iree_time_t start_time;
     // Wall-clock Unix seconds at response creation, fixed across every chunk.
     int64_t created_unix_seconds;
-    // Time spent awaiting row and completion capacity before admission.
+    // Elapsed time from arrival through preparation and admission.
     iree_duration_t queue_duration;
     // Page-rounded maximum extent; admission charges only remaining growth.
     iree_host_size_t reserved_tokens;

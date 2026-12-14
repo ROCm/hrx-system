@@ -70,15 +70,20 @@ class StalledHttpClient {
                    },
                    this}));
     IREE_ASSERT_OK(iree_net_carrier_activate(carrier_));
-    const std::string request =
+    // Deliver headers and body separately so the server can issue a real
+    // 100 Continue before the unpolled client returns its one send credit.
+    const std::string head =
         std::string(method) + " " + target +
         " HTTP/1.1\r\nHost: local\r\n"
         "Content-Type: application/json\r\n" +
-        headers + "Content-Length: " + std::to_string(body.size()) +
-        "\r\n\r\n" + body;
+        headers + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n";
+    request_body_ = body;
+    iree_async_span_t payload =
+        iree_async_span_from_ptr(request_body_.data(), request_body_.size());
     const iree_net_send_params_t params = {
         .generated_prefix = iree_net_send_prefix_from_bytes(
-            iree_make_const_byte_span(request.data(), request.size())),
+            iree_make_const_byte_span(head.data(), head.size())),
+        .data = iree_async_span_list_make(&payload, 1),
         .completion_callback = {
             [](void* user_data, iree_status_t status,
                iree_host_size_t bytes_sent) {
@@ -151,6 +156,8 @@ class StalledHttpClient {
   iree_net_carrier_t* carrier_ = nullptr;
   // Retained server half for querying actual carrier credit, not model state.
   iree_net_carrier_t* peer_ = nullptr;
+  // Payload borrowed until the outbound request retires.
+  std::string request_body_;
   // Bytes delivered while this client is explicitly polled.
   std::string response_;
   // The complete request has crossed the real loopback carrier.

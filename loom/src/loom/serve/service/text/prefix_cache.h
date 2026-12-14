@@ -101,6 +101,10 @@ void loom_serve_text_prefix_request_initialize(
     const loom_serve_text_prefix_entry_t* restored_entry,
     loom_serve_text_prefix_request_t* out_request);
 
+// Whether this exact endpoint is still present and has not since been shared.
+bool loom_serve_text_prefix_reference_unchanged(
+    const loom_serve_text_prefix_reference_t* reference);
+
 // Captures a natural intermediate prefill frontier after count reaches the
 // stable semantic capture_start. A matching ancestor may extend once count
 // reaches extension_start, unless that ancestor already reaches it. Both

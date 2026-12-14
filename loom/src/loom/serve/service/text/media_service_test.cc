@@ -188,6 +188,53 @@ class CapacityMediaServiceTest : public MediaServiceTest {
   }
 };
 
+class PrefixMediaServiceTest : public MediaServiceTest {
+ protected:
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = MediaServiceTest::ServiceOptions();
+    options.prefix_cache_capacity = 1;
+    options.chunk_size = 2;
+    return options;
+  }
+};
+
+TEST_F(PrefixMediaServiceTest, PublishedPrefixElidesSiblingProjection) {
+  if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM)) {
+    GTEST_SKIP() << "PAM codec is disabled";
+  }
+  const auto body = [&](const char* suffix) {
+    return Request(ImageMessage("ab", "image/x-portable-arbitrarymap", kPam,
+                                "low", std::string("xabbx") + suffix),
+                   4);
+  };
+  loom_serve_http_claim_t* connection = nullptr;
+  const int first = Send(body("a"));
+  ASSERT_NO_FATAL_FAILURE(Accept(first, interface_, &connection));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    return std::string(interface_.snapshot(interface_.runtime.self).phase) ==
+           "execute";
+  }));
+  // Only the producer has reserved media. Its first epoch is shorter than
+  // one KV page, so the sibling arrives before there is any eligible capture.
+  const auto commands = loom_service_finite_component_report(image_)->commands;
+  const int second = Send(body("b"));
+  ASSERT_NO_FATAL_FAILURE(Accept(second, interface_, &connection));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  EXPECT_EQ(loom_service_finite_component_report(image_)->commands, commands);
+  EXPECT_EQ(Sample(interface_).at("text").at("prefill_tokens"), 10u);
+  Oracle prefix;
+  prefix.Consume("ab");
+  prefix.Consume(Feature(511));
+  prefix.Consume("xabbx");
+  Oracle branch = prefix;
+  prefix.Consume("a");
+  branch.Consume("b");
+  EXPECT_EQ(Content(Read(first)), Complete(prefix, 4));
+  const std::string response = Read(second);
+  EXPECT_NE(response.find(R"("cached_tokens":8})"), std::string::npos);
+  EXPECT_EQ(Content(response), Complete(branch, 4));
+}
+
 class CachedMediaServiceTest : public MediaServiceTest {
  protected:
   loom_serve_text_service_options_t ServiceOptions() const override {

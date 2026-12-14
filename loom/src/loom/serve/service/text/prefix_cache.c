@@ -97,9 +97,9 @@ static bool loom_serve_text_prefix_reference_matches(
          reference->incarnation == entry->incarnation;
 }
 
-static bool loom_serve_text_prefix_reference_unchanged(
-    const loom_serve_text_prefix_reference_t* reference,
-    const loom_serve_text_prefix_entry_t* entry) {
+bool loom_serve_text_prefix_reference_unchanged(
+    const loom_serve_text_prefix_reference_t* reference) {
+  const loom_serve_text_prefix_entry_t* entry = reference->entry;
   return loom_serve_text_prefix_reference_matches(reference, entry) &&
          reference->serial == entry->serial;
 }
@@ -197,13 +197,14 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     }
   }
   if (!entry) {
-    const bool created = ancestor && loom_serve_text_prefix_reference_unchanged(
-                                         &request->created, ancestor);
+    const bool created =
+        request->created.entry == ancestor &&
+        loom_serve_text_prefix_reference_unchanged(&request->created);
     const bool restored = ancestor && loom_serve_text_prefix_reference_matches(
                                           &request->restored, ancestor);
     const bool unchanged_restored =
-        restored && loom_serve_text_prefix_reference_unchanged(
-                        &request->restored, ancestor);
+        restored &&
+        loom_serve_text_prefix_reference_unchanged(&request->restored);
     if (created || (predecessor && unchanged_restored)) {
       // Advance only the exact unchanged request-associated frontier. A
       // restored descendant additionally leaves its predecessor in place.

@@ -206,6 +206,10 @@ bool loom_serve_text_chat_media_identity_equal_chat(
     const loom_serve_text_chat_media_identity_t* identity,
     const loom_serve_text_chat_t* chat);
 
+// Compares complete ordered projection identities of two live requests.
+bool loom_serve_text_chat_media_equal(const loom_serve_text_chat_t* lhs,
+                                      const loom_serve_text_chat_t* rhs);
+
 // Whether the identity is an exact ordered prefix of the request images.
 bool loom_serve_text_chat_media_identity_is_prefix(
     const loom_serve_text_chat_media_identity_t* identity,

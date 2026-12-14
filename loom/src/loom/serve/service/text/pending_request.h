@@ -19,6 +19,15 @@
 extern "C" {
 #endif
 
+typedef enum loom_serve_text_pending_prefix_mode_e {
+  // A cache miss can follow one older prefill before reserving a row.
+  LOOM_SERVE_TEXT_PENDING_PREFIX_AUTO = 0,
+  // Resolve only published checkpoints on subsequent admission attempts.
+  LOOM_SERVE_TEXT_PENDING_PREFIX_LOOKUP,
+  // A shared reservation was declined. Replay the original full input.
+  LOOM_SERVE_TEXT_PENDING_PREFIX_REPLAY,
+} loom_serve_text_pending_prefix_mode_t;
+
 // A queued request may own a logical continuation while media is produced, but
 // no text parameter pin or submitted text work. Body/name/tool views borrow
 // its consumer-owned immutable input storage.
@@ -39,8 +48,17 @@ typedef struct loom_serve_text_pending_request_t {
   loom_serve_text_media_request_t* media;
   // Exact consumer state protected before producing independent image output.
   loom_serve_text_pending_continuation_t continuation;
-  // Optional prefix sharing was declined; retain the original replay input.
-  bool replay_prefix;
+  // Following an active prefill borrows no endpoint or execution row.
+  struct {
+    // Remaining choices after any producer observation ends.
+    loom_serve_text_pending_prefix_mode_t mode;
+    // Unowned stable session record, null unless following active prefill.
+    const loom_serve_text_session_t* producer;
+    // Admitted receipt identity distinguishing reuse of the same session.
+    uint64_t serial;
+    // Strict token prefix compared once against that producer's full input.
+    iree_host_size_t matched_count;
+  } prefix;
   // Page-rounded completion requirement for the prepared history.
   iree_host_size_t reservation;
   // Cumulative CPU preparation time, excluding unchanged admission retries.

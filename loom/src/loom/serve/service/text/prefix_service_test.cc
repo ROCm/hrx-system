@@ -52,6 +52,199 @@ class PrefixCaptureRetirementTest
     : public PrefixServiceTest,
       public ::testing::WithParamInterface<iree_host_size_t> {};
 
+class ColdPrefixServiceTest : public PrefixServiceTest {
+ protected:
+  void Allocate(iree_host_size_t overtakes, iree_host_size_t entries) {
+    auto options = ServiceOptions();
+    options.chunk_size = 4;
+    options.admission_overtakes = overtakes;
+    options.prefix_cache_capacity = entries;
+    IREE_ASSERT_OK(loom_serve_text_service_allocate(
+        model_, &options, nullptr, host_allocator_, &service_));
+    interface_ = loom_serve_text_service_interface(service_);
+    Observe(interface_);
+  }
+
+  void TearDown() override {
+    if (service_) {
+      AdvanceUntil(
+          interface_, [&] { return Idle(); },
+          LOOM_RUNTIME_SERVICE_FLAG_STOPPING);
+      interface_.runtime.vtable->set_observer(interface_.runtime.self, {});
+      loom_serve_text_service_free(service_, IREE_STATUS_OK);
+    }
+    PrefixServiceTest::TearDown();
+  }
+
+  bool Idle() const {
+    return !interface_.runtime.vtable->is_pending(interface_.runtime.self) &&
+           !interface_.runtime.vtable->is_active(interface_.runtime.self) &&
+           !interface_.snapshot(interface_.runtime.self).queued_requests;
+  }
+
+  // Accept in FIFO order without advancing the model between arrivals.
+  int Enqueue(const std::string& prompt, size_t limit) {
+    const int client = Send(Request(Message("user", prompt), limit));
+    loom_serve_http_claim_t* connection = nullptr;
+    Accept(client, interface_, &connection);
+    return client;
+  }
+
+  void ExpectAdmissionOrder(const std::vector<uint64_t>& expected) {
+    std::vector<uint64_t> admitted;
+    auto* stream = interface_.telemetry.stream;
+    const uint64_t end = loom_runtime_telemetry_stream_head(stream);
+    uint64_t cursor = 0;
+    while (cursor < end) {
+      loom_runtime_telemetry_record_t record;
+      ASSERT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
+                LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+      if (record.event == &LOOM_SERVICE_TEXT_ADMIT) {
+        admitted.push_back(record.request);
+      }
+    }
+    EXPECT_EQ(admitted, expected);
+  }
+
+  // Sole owner of the manually advanced service for this fixture.
+  loom_serve_text_service_t* service_ = nullptr;
+  // Borrowed HTTP, telemetry and execution interfaces.
+  loom_serve_service_t interface_ = {};
+};
+
+TEST_F(ColdPrefixServiceTest, ForksConcurrentRequestsBeforeFirstSelection) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(/*overtakes=*/4, /*entries=*/2));
+  const std::string common = "abxabbxaxabb";
+  const std::vector<std::string> prompts = {common + "ab", common + "ax",
+                                            common + "ba", common + "xx"};
+  std::vector<int> clients;
+  for (const auto& prompt : prompts) {
+    clients.push_back(Enqueue(prompt, 6));
+  }
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    return !interface_.snapshot(interface_.runtime.self).queued_requests;
+  }));
+  EXPECT_EQ(interface_.telemetry.counters->input_tokens, common.size());
+  EXPECT_EQ(interface_.telemetry.counters->output_tokens, 0u);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  EXPECT_EQ(Sample(interface_).at("text").at("prefill_tokens"),
+            common.size() + 4 * 2);
+  for (size_t i = 0; i < clients.size(); ++i) {
+    ExpectResponse(Read(clients[i]), prompts[i], 6, i ? common.size() : 0);
+  }
+}
+
+TEST_F(ColdPrefixServiceTest, TakesEarlyHitWhenLateCaptureWouldCrossBranch) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(/*overtakes=*/1, /*entries=*/1));
+  // The late threshold is ten, but the solo producer would replace its
+  // four-token checkpoint at twelve, inside the divergent suffix.
+  const std::string common = "abxabbxaxa";
+  const int first = Enqueue(common + "xxba", 3);
+  const int sibling = Enqueue(common + "baba", 5);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  ExpectResponse(Read(first), common + "xxba", 3, 0);
+  ExpectResponse(Read(sibling), common + "baba", 5, 4);
+  EXPECT_EQ(Sample(interface_).at("text").at("prefill_tokens"), 24u);
+}
+
+class ColdPrefixBackfillTest
+    : public ColdPrefixServiceTest,
+      public ::testing::WithParamInterface<iree_host_size_t> {};
+
+TEST_P(ColdPrefixBackfillTest, VoluntaryDelayYieldsAtOvertakeLimit) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(GetParam(), /*entries=*/2));
+  const std::vector<std::string> prompts = {"abxabbxaxabbax", "abxabbxaxabbbx",
+                                            "b", "x"};
+  std::vector<int> clients;
+  for (const auto& prompt : prompts) {
+    clients.push_back(Enqueue(prompt, 3));
+  }
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  // With one credit the first short request passes. The head then replays
+  // so a second unrelated request need not wait on the producer's prefill.
+  ExpectAdmissionOrder(GetParam() ? std::vector<uint64_t>{1, 3, 2, 4}
+                                  : std::vector<uint64_t>{1, 2, 3, 4});
+  for (size_t i = 0; i < clients.size(); ++i) {
+    ExpectResponse(Read(clients[i]), prompts[i], 3, 0);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Overtakes, ColdPrefixBackfillTest,
+                         ::testing::Values(0, 1));
+
+TEST_F(ColdPrefixServiceTest, ClosedProducerLeavesItsAcceptedCaptureUsable) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(/*overtakes=*/1, /*entries=*/2));
+  loom_serve_text_request_t request = {};
+  iree_string_builder_initialize(host_allocator_, &request.body);
+  IREE_ASSERT_OK(iree_string_builder_append_cstring(
+      &request.body, Request(Message("user", "abxabbxaxabbax"), 3).c_str()));
+  loom_serve_text_stream_t* producer = nullptr;
+  IREE_ASSERT_OK(
+      loom_serve_text_service_try_open(service_, &request, &producer));
+  ASSERT_NE(producer, nullptr);
+  const std::string prompt = "abxabbxaxabbbx";
+  const int sibling = Enqueue(prompt, 3);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    return std::string(interface_.snapshot(interface_.runtime.self).phase) ==
+           "prefix_capture";
+  }));
+  EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 1u);
+  loom_serve_text_stream_close(producer);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 1u);
+  EXPECT_EQ(Sample(interface_).at("text").at("prefill_tokens"), prompt.size());
+  ExpectResponse(Read(sibling), prompt, 3, 4);
+}
+
+TEST_F(ColdPrefixServiceTest, BlockedStreamDoesNotHoldMatchingInput) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(/*overtakes=*/1, /*entries=*/2));
+  loom_serve::testing::StalledHttpClient stalled;
+  stalled.Send(server_, "/v1/chat/completions",
+               Request(Message("user", "abxabbxaxabbax"), 3), "POST",
+               "Expect: 100-continue\r\n");
+  loom_serve_http_claim_t* connection = nullptr;
+  ASSERT_NO_FATAL_FAILURE(AcceptLoopback(interface_, &connection));
+  // The interim response occupies the only slot. The initial streaming
+  // response cannot publish and this row cannot start its first epoch.
+  ASSERT_FALSE(stalled.HasSendCredit());
+  const std::string prompt = "abxabbxaxabbbx";
+  const int sibling = Enqueue(prompt, 3);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    return interface_.telemetry.counters->completed == 1;
+  }));
+  EXPECT_EQ(Sample(interface_).at("text").at("prefill_tokens"), prompt.size());
+  ExpectResponse(Read(sibling), prompt, 3, 0);
+  stalled.Close();
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 1u);
+}
+
+class BoundedColdPrefixTest : public ColdPrefixServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = PrefixServiceTest::ModelOptions();
+    options.pool_capacity = 32;
+    return options;
+  }
+};
+
+TEST_F(BoundedColdPrefixTest, ReusesPublishedPrefixAheadOfBlockedTail) {
+  ASSERT_NO_FATAL_FAILURE(Allocate(/*overtakes=*/1, /*entries=*/1));
+  // The tail fits only after both branches retire. A failed probe of that
+  // request must not keep the sibling from taking the first shared page.
+  const std::string producer = "abxabbxaxaba";
+  const std::string sibling = "abxaxxabxaba";
+  const std::string tail(30, 'b');
+  const int first = Enqueue(producer, 3);
+  const int second = Enqueue(sibling, 3);
+  const int third = Enqueue(tail, 3);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  ExpectAdmissionOrder({1, 2, 3});
+  ExpectResponse(Read(first), producer, 3, 0);
+  ExpectResponse(Read(second), sibling, 3, 4);
+  ExpectResponse(Read(third), tail, 3, 0);
+}
+
 TEST_F(PrefixServiceTest, SharesActiveSourceWithIndependentDivergentRequests) {
   Start(4);
   StalledClient source;

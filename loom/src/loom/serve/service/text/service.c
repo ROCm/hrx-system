@@ -765,8 +765,8 @@ static iree_status_t loom_serve_text_capture_prefix(
     }
     // Stable semantic thresholds choose naturally retired frontiers without
     // making cache policy depend on the physical scheduling cut.
-    const iree_host_size_t window = service->scheduling.chunk_size *
-                                    service->scheduling.continuation_epochs;
+    const iree_host_size_t window =
+        loom_serve_text_prefill_window(&service->scheduling);
     const iree_host_size_t input_count =
         session->request.input.origin + session->request.input.count;
     const iree_host_size_t capture_start =

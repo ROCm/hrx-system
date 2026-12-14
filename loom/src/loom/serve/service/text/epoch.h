@@ -38,6 +38,12 @@ typedef struct loom_serve_text_epoch_options_t {
   iree_host_size_t span_capacity;
 } loom_serve_text_epoch_options_t;
 
+// Maximum prefill advance of one row between host publications.
+static inline iree_host_size_t loom_serve_text_prefill_window(
+    const loom_serve_text_epoch_options_t* options) {
+  return options->chunk_size * options->continuation_epochs;
+}
+
 // Snapshot of a credited participant at a completed model boundary. Snapshots
 // are in packed partition order, not indexed by resident identity. Zero
 // input_count identifies decode; a nonzero count is remaining prefill,
