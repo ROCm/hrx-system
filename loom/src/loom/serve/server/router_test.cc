@@ -8,6 +8,7 @@
 
 #include "iree/base/internal/base64.h"
 #include "iree/tokenizer/model.h"
+#include "loom/runtime/device/device.h"
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/dashboard/files.h"
 #include "loom/serve/server/router_test_fixture.h"
@@ -1254,6 +1255,66 @@ TEST_P(HttpRouterTest, ProgramTrimCannotSelectAnExternallyOwnedDevice) {
       std::string::npos);
 }
 
+class HttpRouterTrimTest : public HttpRouterTest {
+ protected:
+  void SetUp() override {
+    IREE_ASSERT_OK(loom_runtime_host_create(1, nullptr, nullptr,
+                                            iree_allocator_system(), &host_));
+    const loom_runtime_device_options_t device = {
+        .driver = loom_runtime_host_task_driver(host_),
+        .uri = IREE_SV("task"),
+        .name = IREE_SV("cpu"),
+    };
+    IREE_ASSERT_OK(loom_runtime_device_group_allocate(
+        host_, 1, &device, iree_allocator_system(), &device_group_));
+    const loom_runtime_pool_options_t options = {};
+    loom_runtime_pool_t* pool = nullptr;
+    IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+        device_group_, {IREE_SV("pool"), 1}, &options, &pool));
+    router_allocator_ = {this, ControlAllocation};
+    HttpRouterTest::SetUp();
+  }
+  void TearDown() override {
+    HttpRouterTest::TearDown();
+    IREE_EXPECT_OK(loom_runtime_device_group_free(device_group_));
+    loom_runtime_host_release(host_);
+  }
+  static iree_status_t ControlAllocation(void* self,
+                                         iree_allocator_command_t command,
+                                         const void* parameters,
+                                         void** inout_pointer) {
+    auto* fixture = static_cast<HttpRouterTrimTest*>(self);
+    if (command == IREE_ALLOCATOR_COMMAND_REALLOC &&
+        fixture->fail_growth_.exchange(false)) {
+      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    }
+    const auto allocator = iree_allocator_system();
+    return allocator.ctl(allocator.self, command, parameters, inout_pointer);
+  }
+  void CheckAccountingFailure(const char* path, const char* body) {
+    ASSERT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
+    fail_growth_.store(true);
+    const auto response = Read(Send("POST", path, body));
+    ASSERT_EQ(response.find("HTTP/1.1 500"), 0u) << response;
+    EXPECT_NE(response.find("trim accepted"), std::string::npos);
+    EXPECT_EQ(Read(Send("POST", path, body)).find("HTTP/1.1 200"), 0u);
+  }
+
+  // CPU host backing the device and pool in the published inventory.
+  loom_runtime_host_t* host_ = nullptr;
+  // Reject one output growth, leaving error delivery and later requests live.
+  std::atomic<bool> fail_growth_{false};
+};
+
+TEST_P(HttpRouterTrimTest, PoolAccountingFailurePreservesAdmission) {
+  CheckAccountingFailure("/v1/pools/trim",
+                         R"({"pool":"pool","target_bytes":0})");
+}
+
+TEST_P(HttpRouterTrimTest, DeviceAccountingFailurePreservesAdmission) {
+  CheckAccountingFailure("/v1/devices/trim", R"({"device":"cpu"})");
+}
+
 TEST_P(HttpRouterTest, DisconnectedHeldClaimReturnsItsAdmissionCredit) {
   EXPECT_NE(Control("drain", "a").find(R"("admission":"drained")"),
             std::string::npos);
@@ -1647,6 +1708,7 @@ TEST_P(HttpRouterCountersTest, LiveCountersPreservePrecisionOnTheWire) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTest, ::testing::Values(4));
+INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTrimTest, ::testing::Values(4));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterSingleWorkerSchedulingTest,
                          ::testing::Values(1));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTokenizationOwnershipTest,

@@ -520,12 +520,18 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
       IREE_ASSERT_OK(loom_serve_registry_allocate(
           IREE_ARRAYSIZE(services), services, managed_capacity_, factory_,
           iree_allocator_system(), &registry));
-      status_ = loom_serve_router_run(
-          executor_, server_, registry,
-          {.request_quota = request_quota_,
-           .holding_capacity = holding_capacity_,
-           .resources = {.listener_count = 1, .listeners = &listener_}},
-          iree_allocator_system());
+      const loom_serve_router_options_t options = {
+          .request_quota = request_quota_,
+          .holding_capacity = holding_capacity_,
+          .resources =
+              {
+                  .device_group = device_group_,
+                  .listener_count = 1,
+                  .listeners = &listener_,
+              },
+      };
+      status_ = loom_serve_router_run(executor_, server_, registry, options,
+                                      router_allocator_);
       IREE_ASSERT_OK(loom_serve_registry_free(registry));
       returned_.store(true);
     });
@@ -612,6 +618,10 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
   iree_host_size_t holding_capacity_ = 2;
   // Managed slots supplied only by registration-lifecycle cases.
   iree_host_size_t managed_capacity_ = 0;
+  // Optional resource inventory borrowed until the serving owner joins.
+  loom_runtime_device_group_t* device_group_ = nullptr;
+  // Owns router scratch independently of the registry and HTTP transport.
+  iree_allocator_t router_allocator_ = iree_allocator_system();
   // Additional browser origins, borrowed until the HTTP owner retires.
   iree_string_view_list_t allowed_origins_ = {};
   // Model dependency construction, never a replacement for registry behavior.

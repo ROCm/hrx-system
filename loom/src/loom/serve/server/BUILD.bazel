@@ -264,6 +264,7 @@ ROUTER_TEST_DEPS = [
     ":registry",
     ":router",
     "//loom/src/loom/runtime:wake",
+    "//loom/src/loom/runtime/device",
     "//loom/src/loom/runtime/program:variant_pool",
     "//loom/src/loom/runtime/telemetry:sample",
     "//loom/src/loom/runtime/telemetry:stream",
