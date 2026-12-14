@@ -348,18 +348,8 @@ iree_status_t loom_amdgpu_source_value_analysis_for_context(
 iree_status_t loom_amdgpu_source_value_analysis_for_target_low_legality(
     loom_target_low_legality_context_t* context,
     loom_amdgpu_source_value_analysis_t** out_analysis) {
-  *out_analysis = NULL;
-  loom_amdgpu_source_value_analysis_t* analysis = NULL;
-  IREE_RETURN_IF_ERROR(loom_target_low_legality_get_or_allocate_target_state(
-      context, &loom_amdgpu_source_value_analysis_state_key, sizeof(*analysis),
-      (void**)&analysis));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_source_value_analysis_prepare(
-      loom_target_low_legality_fact_table(context),
-      loom_target_low_legality_value_domain(context),
-      loom_target_low_legality_descriptor_set(context), NULL,
-      loom_target_low_legality_scratch_arena(context), analysis));
-  *out_analysis = analysis;
-  return iree_ok_status();
+  return loom_amdgpu_source_value_analysis_for_contract_query(
+      loom_target_low_legality_environment(context), out_analysis);
 }
 
 iree_status_t loom_amdgpu_source_value_analysis_for_contract_query(

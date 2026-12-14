@@ -273,6 +273,32 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @nonnega
 
 amdgpu.target<gfx11-generic> @target
 
+// A cast from an unbounded i64 establishes the width even when none of the
+// numeric intervals distinguish the upper words.
+func.def target(@target) @full_domain_index_operations(%first: i64, %second: i64, %amount: index) -> (i1, index, index, index) {
+  %lhs = index.cast %first : i64 to index
+  %rhs = index.cast %second : i64 to index
+  %count = index.assume %amount [range(%amount, 0, 63)] : index
+  %less = index.cmp slt, %lhs, %rhs : index
+  %signed = index.shrsi %lhs, %count : index
+  %logical = index.shrui %rhs, %count : index
+  %rounded = index.shli %signed, %count : index
+  func.return %less, %signed, %logical, %rounded : i1, index, index, index
+}
+
+// ----
+low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @full_domain_index_operations(%lhs: reg<amdgpu.vgpr x2>, %rhs: reg<amdgpu.vgpr x2>, %count: reg<amdgpu.vgpr>) -> (reg<amdgpu.sgpr x2>, reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
+  %less = v_cmp_lt_i64 %lhs, %rhs
+  %signed = v_ashrrev_i64 %count, %lhs
+  %logical = v_lshrrev_b64 %count, %rhs
+  %rounded = v_lshlrev_b64 %count, %signed
+  return %less, %signed, %logical, %rounded
+}
+
+// ====
+
+amdgpu.target<gfx11-generic> @target
+
 func.def target(@target) @wide_index_right_shifts(%value: i64, %count: index) -> (index, index, index) {
   %bounded = scalar.assume %value [range(%value, -8589934595, -8589934589)] : i64
   %coordinate = index.cast %bounded : i64 to index

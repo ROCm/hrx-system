@@ -506,7 +506,7 @@ check.scenario @wide_index_bitwise_values {
 
 // Complete caller domains cross retained calls, including full-width loads,
 // arithmetic on either side of a call, returned values, and narrow arguments to
-// a helper shared with wide callers. No input range annotations supply a width.
+// a helper shared with wide callers. No range annotation supplies a data width.
 func.def noinline @index_call_advance(%position: index, %distance: index) -> (index) {
   %result = index.add %position, %distance : index
   func.return %result : index
@@ -519,10 +519,11 @@ func.def noinline @index_call_scale(%position: index, %distance: index) -> (inde
   func.return %result : index
 }
 
-func.def @wide_index_calls(%input: buffer, %output: buffer) {
+func.def @wide_index_calls(%input_storage: buffer, %output_storage: buffer, %shifts_storage: buffer) {
+  %input, %output, %shifts = buffer.assume.noalias %input_storage, %output_storage, %shifts_storage : buffer, buffer, buffer
   %origin = index.constant 0 : offset
   %inputs = buffer.view %input[%origin] : buffer -> view<2xi64>
-  %results = buffer.view %output[%origin] : buffer -> view<7xi64>
+  %results = buffer.view %output[%origin] : buffer -> view<19xi64>
   %position_bits = view.load %inputs[0] : view<2xi64> -> i64
   %distance_bits = view.load %inputs[1] : view<2xi64> -> i64
   %word_bits = scalar.trunci %position_bits : i64 to i32
@@ -546,20 +547,77 @@ func.def @wide_index_calls(%input: buffer, %output: buffer) {
   %mixed_bits = index.cast %mixed : index to i64
   %returned_bits = index.cast %returned : index to i64
   %biased_bits = index.cast %biased : index to i64
-  view.store %direct_bits, %results[0] : i64, view<7xi64>
-  view.store %callee_scaled_bits, %results[1] : i64, view<7xi64>
-  view.store %caller_scaled_bits, %results[2] : i64, view<7xi64>
-  view.store %mixed_bits, %results[3] : i64, view<7xi64>
-  view.store %returned_bits, %results[4] : i64, view<7xi64>
-  view.store %biased_bits, %results[5] : i64, view<7xi64>
-  view.store %after_return_bits, %results[6] : i64, view<7xi64>
+  view.store %direct_bits, %results[0] : i64, view<19xi64>
+  view.store %callee_scaled_bits, %results[1] : i64, view<19xi64>
+  view.store %caller_scaled_bits, %results[2] : i64, view<19xi64>
+  view.store %mixed_bits, %results[3] : i64, view<19xi64>
+  view.store %returned_bits, %results[4] : i64, view<19xi64>
+  view.store %biased_bits, %results[5] : i64, view<19xi64>
+  view.store %after_return_bits, %results[6] : i64, view<19xi64>
+  %minimum = index.min %direct, %word : index
+  %maximum = index.max %word, %direct : index
+  %minimum_bits = index.cast %minimum : index to i64
+  %maximum_bits = index.cast %maximum : index to i64
+  view.store %minimum_bits, %results[7] : i64, view<19xi64>
+  view.store %maximum_bits, %results[8] : i64, view<19xi64>
+
+  // Compare the returned index with the original load. Even with equal
+  // low words, signed and unsigned comparisons can order them oppositely.
+  %eq = index.cmp eq, %direct, %position : index
+  %eq_bit = scalar.extui %eq : i1 to i64
+  view.store %eq_bit, %results[9] : i64, view<19xi64>
+  %ne = index.cmp ne, %direct, %position : index
+  %ne_bit = scalar.extui %ne : i1 to i64
+  view.store %ne_bit, %results[10] : i64, view<19xi64>
+  %slt = index.cmp slt, %direct, %position : index
+  %slt_bit = scalar.extui %slt : i1 to i64
+  view.store %slt_bit, %results[11] : i64, view<19xi64>
+  %sle = index.cmp sle, %direct, %position : index
+  %sle_bit = scalar.extui %sle : i1 to i64
+  view.store %sle_bit, %results[12] : i64, view<19xi64>
+  %sgt = index.cmp sgt, %direct, %position : index
+  %sgt_bit = scalar.extui %sgt : i1 to i64
+  view.store %sgt_bit, %results[13] : i64, view<19xi64>
+  %sge = index.cmp sge, %direct, %position : index
+  %sge_bit = scalar.extui %sge : i1 to i64
+  view.store %sge_bit, %results[14] : i64, view<19xi64>
+  %ult = index.cmp ult, %direct, %position : index
+  %ult_bit = scalar.extui %ult : i1 to i64
+  view.store %ult_bit, %results[15] : i64, view<19xi64>
+  %ule = index.cmp ule, %direct, %position : index
+  %ule_bit = scalar.extui %ule : i1 to i64
+  view.store %ule_bit, %results[16] : i64, view<19xi64>
+  %ugt = index.cmp ugt, %direct, %position : index
+  %ugt_bit = scalar.extui %ugt : i1 to i64
+  view.store %ugt_bit, %results[17] : i64, view<19xi64>
+  %uge = index.cmp uge, %direct, %position : index
+  %uge_bit = scalar.extui %uge : i1 to i64
+  view.store %uge_bit, %results[18] : i64, view<19xi64>
+
+  // Shift loaded and returned values by every valid count. The arithmetic
+  // shift makes the following left shift representable even at count 63.
+  %directions = buffer.view %shifts[%origin] : buffer -> view<64x3xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  scf.for %count = [%begin to %end step %step] {
+    %signed = index.shrsi %position, %count : index
+    %logical = index.shrui %direct, %count : index
+    %rounded = index.shli %signed, %count : index
+    %signed_bits = index.cast %signed : index to i64
+    %logical_bits = index.cast %logical : index to i64
+    %rounded_bits = index.cast %rounded : index to i64
+    view.store %signed_bits, %directions[%count, 0] : i64, view<64x3xi64>
+    view.store %logical_bits, %directions[%count, 1] : i64, view<64x3xi64>
+    view.store %rounded_bits, %directions[%count, 2] : i64, view<64x3xi64>
+  }
   func.return
 }
 
-func.def @wide_index_calls_oracle(%input: buffer, %output: buffer) {
+func.def @wide_index_calls_oracle(%input: buffer, %output: buffer, %shifts: buffer) {
   %origin = index.constant 0 : offset
   %inputs = buffer.view %input[%origin] : buffer -> view<2xi64>
-  %results = buffer.view %output[%origin] : buffer -> view<7xi64>
+  %results = buffer.view %output[%origin] : buffer -> view<19xi64>
   %position = view.load %inputs[0] : view<2xi64> -> i64
   %distance = view.load %inputs[1] : view<2xi64> -> i64
   %word_bits = scalar.trunci %position : i64 to i32
@@ -573,30 +631,102 @@ func.def @wide_index_calls_oracle(%input: buffer, %output: buffer) {
   %returned = scalar.addi %direct, %distance : i64
   %biased = scalar.addi %position, %wide_bias : i64
   %after_return = scalar.muli %direct, %scale : i64
-  view.store %direct, %results[0] : i64, view<7xi64>
-  view.store %advanced, %results[1] : i64, view<7xi64>
-  view.store %advanced, %results[2] : i64, view<7xi64>
-  view.store %mixed, %results[3] : i64, view<7xi64>
-  view.store %returned, %results[4] : i64, view<7xi64>
-  view.store %biased, %results[5] : i64, view<7xi64>
-  view.store %after_return, %results[6] : i64, view<7xi64>
+  view.store %direct, %results[0] : i64, view<19xi64>
+  view.store %advanced, %results[1] : i64, view<19xi64>
+  view.store %advanced, %results[2] : i64, view<19xi64>
+  view.store %mixed, %results[3] : i64, view<19xi64>
+  view.store %returned, %results[4] : i64, view<19xi64>
+  view.store %biased, %results[5] : i64, view<19xi64>
+  view.store %after_return, %results[6] : i64, view<19xi64>
+  %minimum = scalar.minsi %direct, %word : i64
+  %maximum = scalar.maxsi %word, %direct : i64
+  view.store %minimum, %results[7] : i64, view<19xi64>
+  view.store %maximum, %results[8] : i64, view<19xi64>
+
+  %eq = scalar.cmpi eq, %direct, %position : i64
+  %eq_bit = scalar.extui %eq : i1 to i64
+  view.store %eq_bit, %results[9] : i64, view<19xi64>
+  %ne = scalar.cmpi ne, %direct, %position : i64
+  %ne_bit = scalar.extui %ne : i1 to i64
+  view.store %ne_bit, %results[10] : i64, view<19xi64>
+  %slt = scalar.cmpi slt, %direct, %position : i64
+  %slt_bit = scalar.extui %slt : i1 to i64
+  view.store %slt_bit, %results[11] : i64, view<19xi64>
+  %sle = scalar.cmpi sle, %direct, %position : i64
+  %sle_bit = scalar.extui %sle : i1 to i64
+  view.store %sle_bit, %results[12] : i64, view<19xi64>
+  %sgt = scalar.cmpi sgt, %direct, %position : i64
+  %sgt_bit = scalar.extui %sgt : i1 to i64
+  view.store %sgt_bit, %results[13] : i64, view<19xi64>
+  %sge = scalar.cmpi sge, %direct, %position : i64
+  %sge_bit = scalar.extui %sge : i1 to i64
+  view.store %sge_bit, %results[14] : i64, view<19xi64>
+  %ult = scalar.cmpi ult, %direct, %position : i64
+  %ult_bit = scalar.extui %ult : i1 to i64
+  view.store %ult_bit, %results[15] : i64, view<19xi64>
+  %ule = scalar.cmpi ule, %direct, %position : i64
+  %ule_bit = scalar.extui %ule : i1 to i64
+  view.store %ule_bit, %results[16] : i64, view<19xi64>
+  %ugt = scalar.cmpi ugt, %direct, %position : i64
+  %ugt_bit = scalar.extui %ugt : i1 to i64
+  view.store %ugt_bit, %results[17] : i64, view<19xi64>
+  %uge = scalar.cmpi uge, %direct, %position : i64
+  %uge_bit = scalar.extui %uge : i1 to i64
+  view.store %uge_bit, %results[18] : i64, view<19xi64>
+
+  %directions = buffer.view %shifts[%origin] : buffer -> view<64x3xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  scf.for %row = [%begin to %end step %step] {
+    %count = index.cast %row : index to i64
+    %signed = scalar.shrsi %position, %count : i64
+    %logical = scalar.shrui %direct, %count : i64
+    %rounded = scalar.shli %signed, %count : i64
+    view.store %signed, %directions[%row, 0] : i64, view<64x3xi64>
+    view.store %logical, %directions[%row, 1] : i64, view<64x3xi64>
+    view.store %rounded, %directions[%row, 2] : i64, view<64x3xi64>
+  }
   func.return
 }
 
 check.scenario @wide_index_call_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(4294967295) step(-4294967295) : tensor<2xi64>
+    %output = check.generate.fill value(-123) : tensor<19xi64>
+    %shifts = check.generate.fill value(-123) : tensor<64x3xi64>
+    check.compare<@wide_index_calls, @wide_index_calls_oracle>(%input, %output, %shifts) : (tensor<2xi64>, tensor<19xi64>, tensor<64x3xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<19xi64>
+      check.expect.bitwise actual(%shifts) expected(%shifts) : tensor<64x3xi64>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-1099511627777) step(2199023255552) : tensor<2xi64>
-    %output = check.generate.fill value(-123) : tensor<7xi64>
-    check.compare<@wide_index_calls, @wide_index_calls_oracle>(%input, %output) : (tensor<2xi64>, tensor<7xi64>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<7xi64>
+    %output = check.generate.fill value(-123) : tensor<19xi64>
+    %shifts = check.generate.fill value(-123) : tensor<64x3xi64>
+    check.compare<@wide_index_calls, @wide_index_calls_oracle>(%input, %output, %shifts) : (tensor<2xi64>, tensor<19xi64>, tensor<64x3xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<19xi64>
+      check.expect.bitwise actual(%shifts) expected(%shifts) : tensor<64x3xi64>
+    }
+  }
+  // -1 and -1 + 2^32 have equal low words and opposite signs.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-1) step(4294967297) : tensor<2xi64>
+    %output = check.generate.fill value(-123) : tensor<19xi64>
+    %shifts = check.generate.fill value(-123) : tensor<64x3xi64>
+    check.compare<@wide_index_calls, @wide_index_calls_oracle>(%input, %output, %shifts) : (tensor<2xi64>, tensor<19xi64>, tensor<64x3xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<19xi64>
+      check.expect.bitwise actual(%shifts) expected(%shifts) : tensor<64x3xi64>
     }
   }
   check.trial[16](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-1099511627776 to 1099511627776) : tensor<2xi64>
-    %output = check.generate.fill value(-123) : tensor<7xi64>
-    check.compare<@wide_index_calls, @wide_index_calls_oracle>(%input, %output) : (tensor<2xi64>, tensor<7xi64>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<7xi64>
+    %output = check.generate.fill value(-123) : tensor<19xi64>
+    %shifts = check.generate.fill value(-123) : tensor<64x3xi64>
+    check.compare<@wide_index_calls, @wide_index_calls_oracle>(%input, %output, %shifts) : (tensor<2xi64>, tensor<19xi64>, tensor<64x3xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<19xi64>
+      check.expect.bitwise actual(%shifts) expected(%shifts) : tensor<64x3xi64>
     }
   }
   check.return

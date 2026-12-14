@@ -269,9 +269,15 @@ iree_status_t loom_amdgpu_low_legality_verify_wide_division(
   const loom_scalar_type_t source_element_type =
       loom_type_element_type(source_type);
   const bool is_index = source_element_type == LOOM_SCALAR_TYPE_INDEX;
-  if (source_element_type != LOOM_SCALAR_TYPE_I64 &&
-      (!is_index || !loom_amdgpu_source_address_value_needs_64bit(
-                        module, fact_table, source, source_type))) {
+  if (is_index) {
+    loom_low_lower_rule_mapped_value_t mapped;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_map_contract_value(
+        NULL, loom_target_low_legality_environment(context), op, source,
+        &mapped));
+    if (mapped.register_unit_count != 2) {
+      return iree_ok_status();
+    }
+  } else if (source_element_type != LOOM_SCALAR_TYPE_I64) {
     return iree_ok_status();
   }
   *out_handled = true;

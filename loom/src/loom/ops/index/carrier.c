@@ -7,8 +7,20 @@
 #include "loom/ops/index/carrier.h"
 
 #include "loom/ir/module.h"
+#include "loom/ops/index/ops.h"
 #include "loom/target/facts.h"
 #include "loom/util/fact_table.h"
+
+uint16_t loom_index_carrier_operand_count(const loom_op_t* op) {
+  switch (op->kind) {
+    case LOOM_OP_INDEX_SHLI:
+    case LOOM_OP_INDEX_SHRSI:
+    case LOOM_OP_INDEX_SHRUI:
+      return 1;
+    default:
+      return op->operand_count;
+  }
+}
 
 int32_t loom_index_target_carrier_bitwidth(const loom_fact_context_t* context,
                                            loom_scalar_type_t scalar_type) {

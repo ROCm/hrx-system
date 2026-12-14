@@ -26,9 +26,8 @@ loom_amdgpu_integer_operand_form_t loom_amdgpu_select_integer_operand_form(
 // to preserve their numeric values. Positive word magnitudes can compare their
 // low words for equality or unsigned order, but signed order or a potentially
 // negative peer requires their zero-extended high words.
-bool loom_amdgpu_address_comparison_needs_pair(
-    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
-    const loom_op_t* source_op);
+bool loom_amdgpu_context_address_comparison_needs_pair(
+    loom_low_lower_context_t* context, const loom_op_t* source_op);
 
 // Materializes the selected integer operand in |register_class_id| (SGPR or
 // VGPR). Pair forms preserve a complete existing pair or extend a single word;

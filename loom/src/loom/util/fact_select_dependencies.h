@@ -37,13 +37,19 @@ loom_value_set_id_t loom_value_fact_table_select_dependencies_begin(
 // Publishes the transitive select-condition summary for each result of |op|.
 // Operand summaries, scalar Boolean selector roles, and predicate-list value
 // references on fact identities contribute to the canonical result set.
-// Loop/CFG block arguments are expression leaves, so numeric feedback does not
-// change these structural summaries during an immutable solve.
-// Summary changes set |inout_changed| when non-NULL without clearing an
+// Loop-carried and CFG block arguments are expression leaves, so numeric
+// feedback does not change these structural summaries during an immutable
+// solve. Summary changes set |inout_changed| when non-NULL without clearing an
 // existing change.
 iree_status_t loom_value_fact_table_propagate_select_dependencies(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_op_t* op, const loom_op_vtable_t* vtable, bool* inout_changed);
+
+// A counted loop's induction value is bounded by two enclosing expressions.
+// Retain their selectors so a proof can specialize both bounds in the body.
+iree_status_t loom_value_fact_table_set_bound_select_dependencies(
+    loom_value_fact_table_t* table, loom_value_id_t value,
+    loom_value_id_t lower_bound, loom_value_id_t upper_bound);
 
 // Clones one value's complete selector set into the target's populated scope.
 // Value IDs name the same module in both tables. The target owns its canonical

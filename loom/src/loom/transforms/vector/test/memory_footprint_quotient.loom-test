@@ -1,5 +1,48 @@
 // RUN: pass vector-memory-footprint
 
+// At either edge a different endpoint clips the tap range. The position and
+// tap intervals alone would allow the numerator to range from -1 to 1024.
+func.def @selected_tap_bounds(%input: buffer, %position_input: index) {
+  %position = index.assume %position_input [range(%position_input, 0, 1023)] : index
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<512xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %last = index.constant 1023 : index
+  %left = index.cmp eq, %position, %c0 : index
+  %right = index.cmp eq, %position, %last : index
+  %begin = scf.select %left, %c1, %c0 : index
+  %end = scf.select %right, %c2, %c3 : index
+  scf.for %tap = [%begin to %end step %c1] {
+    %next = index.add %position, %tap : index
+    %coordinate = index.sub %next, %c1 : index
+    %row = index.div %coordinate, %c2 : index
+    %word = view.load %inputs[%row] : view<512xi32> -> i32
+    test.use %word : i32
+  }
+  scf.for %tap = [%c0 to %end step %c1] {
+    %next = index.add %position, %tap : index
+    %coordinate = index.sub %next, %c1 : index
+    %row = index.div %coordinate, %c2 : index
+    // ERROR@+1: SUBRANGE/023 {op_name="view.load", view_axis="0"}
+    %word = view.load %inputs[%row] : view<512xi32> -> i32
+    test.use %word : i32
+  }
+  scf.for %tap = [%begin to %c3 step %c1] {
+    %next = index.add %position, %tap : index
+    %coordinate = index.sub %next, %c1 : index
+    %row = index.div %coordinate, %c2 : index
+    // ERROR@+1: SUBRANGE/024 {op_name="view.load", view_axis="0"}
+    %word = view.load %inputs[%row] : view<512xi32> -> i32
+    test.use %word : i32
+  }
+  func.return
+}
+
+// ====
+
 // A flattened coordinate guarded by its complete product extent proves the
 // quotient is inside the dynamic row extent without an authored alias.
 func.def @guarded_product_quotient_proves_dynamic_axis_bound(%payload: buffer, %base: offset, %linear0: index, %row_count0: index, %column_count0: index, %value: i32) {

@@ -42,7 +42,6 @@ typedef enum loom_amdgpu_matrix_representation_action_e {
   LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_LOOP = 11,
   LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_CAST = 12,
   LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_ARITHMETIC = 13,
-  LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_SHIFT = 14,
 } loom_amdgpu_matrix_representation_action_t;
 static_assert(
     (uint8_t)LOOM_AMDGPU_SOURCE_INTEGER_REPRESENTATION_ACTION_FLEXIBLE_RESULT >
@@ -278,7 +277,6 @@ static bool loom_amdgpu_address_representation_fits_word(
 
 static void loom_amdgpu_address_representation_observe_arithmetic(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
-    uint16_t operand_count,
     loom_low_lower_representation_recorder_t* recorder) {
   const loom_module_t* module = loom_low_lower_context_module(context);
   const loom_value_fact_table_t* facts =
@@ -286,7 +284,7 @@ static void loom_amdgpu_address_representation_observe_arithmetic(
   // An unknown result range cannot discard an explicitly wide input. Join
   // only unresolved/wide carriers: proven word-sized operands can extend at
   // the consumer, and a bounded result starts an independent component.
-  // Shift counts do not participate in the shifted payload's representation.
+  const uint16_t operand_count = loom_index_carrier_operand_count(source_op);
   const loom_value_id_t* operands = loom_op_const_operands(source_op);
   const loom_value_id_t* results = loom_op_const_results(source_op);
   for (uint16_t r = 0; r < source_op->result_count; ++r) {
@@ -662,12 +660,8 @@ static void loom_amdgpu_source_representation_observe_boundary(
   }
   switch ((loom_amdgpu_matrix_representation_action_t)action) {
     case LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_ARITHMETIC:
-      loom_amdgpu_address_representation_observe_arithmetic(
-          context, source_op, source_op->operand_count, recorder);
-      return;
-    case LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_SHIFT:
       loom_amdgpu_address_representation_observe_arithmetic(context, source_op,
-                                                            1, recorder);
+                                                            recorder);
       return;
     case LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_CAST:
       loom_amdgpu_address_representation_observe_cast(context, source_op,
@@ -718,7 +712,7 @@ static void loom_amdgpu_source_representation_observe_boundary(
               loom_module_value_type(loom_low_lower_context_module(context),
                                      loom_op_const_results(source_op)[0]))) {
         loom_amdgpu_address_representation_observe_arithmetic(
-            context, source_op, source_op->operand_count, recorder);
+            context, source_op, recorder);
         return;
       }
       // Both select forms have condition/payload/payload operands. A splatted
@@ -916,13 +910,13 @@ static const loom_low_lower_representation_boundary_t
          LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_ARITHMETIC,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
         {LOOM_OP_INDEX_SHLI,
-         LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_SHIFT,
+         LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_ARITHMETIC,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
         {LOOM_OP_INDEX_SHRSI,
-         LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_SHIFT,
+         LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_ARITHMETIC,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
         {LOOM_OP_INDEX_SHRUI,
-         LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_SHIFT,
+         LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_ARITHMETIC,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_ALL},
         {LOOM_OP_KERNEL_SUBGROUP_SHUFFLE,
          LOOM_AMDGPU_SOURCE_INTEGER_REPRESENTATION_ACTION_TRANSPORT_PAYLOAD,

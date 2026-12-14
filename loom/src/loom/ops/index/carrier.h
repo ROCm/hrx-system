@@ -20,6 +20,11 @@
 extern "C" {
 #endif
 
+// Number of leading operands to consider when joining index carriers in
+// arithmetic and selects. A shift count has its own range and never widens
+// the shifted value.
+uint16_t loom_index_carrier_operand_count(const loom_op_t* op);
+
 // Returns the selected target carrier width for |scalar_type|. Zero indicates
 // a targetless fact context and -1 indicates an invalid target carrier.
 int32_t loom_index_target_carrier_bitwidth(const loom_fact_context_t* context,

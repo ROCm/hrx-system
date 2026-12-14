@@ -9,6 +9,9 @@
 #include <stdint.h>
 
 #include "loom/ir/context.h"
+#include "loom/ir/local_value_domain.h"
+#include "loom/ops/index/carrier.h"
+#include "loom/ops/index/compare.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/target/arch/amdgpu/error_catalog.h"
@@ -17,6 +20,7 @@
 #include "loom/target/arch/amdgpu/lower/legality.h"
 #include "loom/target/arch/amdgpu/lower/materializers.h"
 #include "loom/target/arch/amdgpu/lower/source_integer_representation.h"
+#include "loom/target/arch/amdgpu/lower/source_representation.h"
 #include "loom/target/arch/amdgpu/lower/types.h"
 
 typedef struct loom_amdgpu_descriptor_requirement_span_t {
@@ -457,58 +461,67 @@ static const loom_amdgpu_descriptor_ref_t
 
 #undef LOOM_AMDGPU_DESCRIPTOR_REQUIREMENT_SPAN
 
-static uint32_t loom_amdgpu_target_index_bitwidth(
-    loom_low_lower_context_t* context) {
-  const loom_target_bundle_t* bundle = loom_low_lower_context_bundle(context);
-  IREE_ASSERT(bundle != NULL && bundle->snapshot != NULL);
-  return bundle != NULL && bundle->snapshot != NULL
-             ? bundle->snapshot->index_bitwidth
-             : 0;
-}
-
-bool loom_amdgpu_address_comparison_needs_pair(
+// Chooses the semantic compare width independently of each operand's
+// transport. A high bit in a packed positive word needs zero extension
+// beside a negative index or in signed order. A wide transport can also
+// carry a value proven to fit one word.
+static bool loom_amdgpu_address_comparison_needs_pair(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
+    const loom_local_value_domain_t* value_domain,
+    const loom_low_representation_plan_t* representations,
     const loom_op_t* source_op) {
   const loom_value_id_t lhs = loom_index_cmp_lhs(source_op);
   const loom_value_id_t rhs = loom_index_cmp_rhs(source_op);
-  const loom_type_t type = loom_module_value_type(module, lhs);
-  if (loom_amdgpu_source_address_value_needs_64bit(module, fact_table, lhs,
-                                                   type) ||
-      loom_amdgpu_source_address_value_needs_64bit(module, fact_table, rhs,
-                                                   type)) {
-    return true;
-  }
-  if (loom_type_element_type(type) != LOOM_SCALAR_TYPE_INDEX) {
-    return false;
-  }
+  const loom_scalar_type_t type =
+      loom_type_element_type(loom_module_value_type(module, lhs));
   const loom_value_facts_t lhs_facts =
       loom_value_fact_table_lookup(fact_table, lhs);
   const loom_value_facts_t rhs_facts =
       loom_value_fact_table_lookup(fact_table, rhs);
-  const bool positive_high_bit =
-      (lhs_facts.range_lo >= INT32_MIN && lhs_facts.range_hi > INT32_MAX) ||
-      (rhs_facts.range_lo >= INT32_MIN && rhs_facts.range_hi > INT32_MAX);
-  const loom_index_cmp_predicate_t predicate =
-      loom_index_cmp_predicate(source_op);
-  const bool signed_order = predicate >= LOOM_INDEX_CMP_PREDICATE_SLT &&
-                            predicate <= LOOM_INDEX_CMP_PREDICATE_SGE;
-  // Equality and unsigned order of nonnegative word magnitudes need only the
-  // low words. A signed comparison or a possibly negative peer needs the high
-  // words to distinguish positive magnitudes from sign-extended coordinates.
-  return positive_high_bit &&
-         (signed_order || lhs_facts.range_lo < 0 || rhs_facts.range_lo < 0);
+  if (type == LOOM_SCALAR_TYPE_OFFSET) {
+    // Compact offsets compare as unsigned magnitudes, even for signed order.
+    return !loom_value_facts_fit_unsigned_bit_count(lhs_facts, 32) ||
+           !loom_value_facts_fit_unsigned_bit_count(rhs_facts, 32);
+  }
+  if (loom_index_cmp_facts_fit_carrier(32, loom_index_cmp_predicate(source_op),
+                                       &lhs_facts, &rhs_facts)) {
+    return false;
+  }
+  const loom_value_id_t operands[] = {lhs, rhs};
+  const loom_value_facts_t* facts[] = {&lhs_facts, &rhs_facts};
+  for (uint32_t i = 0; i < IREE_ARRAYSIZE(operands); ++i) {
+    if (loom_value_facts_fit_signed_bit_count(*facts[i], 32)) {
+      continue;
+    }
+    const int32_t width = loom_index_value_fact_carrier_bitwidth(
+        fact_table ? &fact_table->context : NULL, module, operands[i], type,
+        *facts[i]);
+    if (width == 64) {
+      return true;
+    }
+    // A full interval has no width of its own. The representation selected
+    // for the producer survives arithmetic and control-flow joins.
+    if (width == 0 && representations != NULL) {
+      loom_low_representation_id_t representation;
+      loom_low_representation_plan_lookup(
+          representations,
+          loom_local_value_domain_ordinal(value_domain, operands[i]),
+          &representation);
+      if (representation == LOOM_AMDGPU_ADDRESS_REPRESENTATION_WIDE) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
-static iree_status_t loom_amdgpu_mapped_address_value_is_wide(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t value_id, bool* out_is_wide) {
-  *out_is_wide = false;
-  loom_type_t low_type = loom_type_none();
-  IREE_RETURN_IF_ERROR(
-      loom_low_lower_map_value(context, source_op, value_id, &low_type));
-  *out_is_wide = loom_low_type_is_register(low_type) &&
-                 loom_low_register_type_unit_count(low_type) == 2;
-  return iree_ok_status();
+bool loom_amdgpu_context_address_comparison_needs_pair(
+    loom_low_lower_context_t* context, const loom_op_t* source_op) {
+  return loom_amdgpu_address_comparison_needs_pair(
+      loom_low_lower_context_module(context),
+      loom_low_lower_context_fact_table(context),
+      loom_low_lower_context_value_domain(context),
+      loom_low_lower_representation_plan_if_ready(context), source_op);
 }
 
 static bool loom_amdgpu_scalar_cmpi_has_i64_operands(
@@ -607,9 +620,14 @@ iree_status_t loom_amdgpu_low_legality_verify_address_compare(
     bool* out_handled) {
   (void)provider;
 
-  const loom_module_t* module = loom_target_low_legality_module(context);
+  const loom_target_contract_query_environment_t* environment =
+      loom_target_low_legality_environment(context);
+  loom_low_representation_plan_t* representations = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_low_lower_representation_query_plan(environment, &representations));
   if (!loom_amdgpu_address_comparison_needs_pair(
-          module, loom_target_low_legality_fact_table(context), op)) {
+          environment->module, environment->fact_table,
+          environment->value_domain, representations, op)) {
     return iree_ok_status();
   }
 
@@ -1106,9 +1124,7 @@ iree_status_t loom_amdgpu_select_index_cmp_i64_plan(
     loom_amdgpu_i64_compare_plan_t* out_plan, bool* out_selected) {
   *out_plan = (loom_amdgpu_i64_compare_plan_t){0};
   *out_selected = false;
-  if (!loom_amdgpu_address_comparison_needs_pair(
-          loom_low_lower_context_module(context),
-          loom_low_lower_context_fact_table(context), source_op)) {
+  if (!loom_amdgpu_context_address_comparison_needs_pair(context, source_op)) {
     return iree_ok_status();
   }
 
@@ -1362,19 +1378,15 @@ static bool loom_amdgpu_address_i64_alu_op(
   return true;
 }
 
-static bool loom_amdgpu_address_i64_alu_result_needs_wide(
-    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
-    loom_value_id_t result) {
-  if (result >= module->values.count) {
-    return false;
+static loom_amdgpu_address_i64_alu_kind_t loom_amdgpu_address_i64_alu_kind(
+    loom_amdgpu_address_i64_alu_kind_t operation_kind, uint32_t class_id,
+    uint32_t unit_count) {
+  if (unit_count != 2) {
+    return LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE;
   }
-  const loom_type_t result_type = loom_module_value_type(module, result);
-  return loom_amdgpu_source_address_value_needs_64bit(module, fact_table,
-                                                      result, result_type);
-}
-
-static loom_amdgpu_address_i64_alu_kind_t loom_amdgpu_address_i64_alu_sgpr_kind(
-    loom_amdgpu_address_i64_alu_kind_t operation_kind) {
+  if (class_id == LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
+    return operation_kind;
+  }
   switch (operation_kind) {
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_ADD:
       return LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_ADD;
@@ -1389,30 +1401,6 @@ static loom_amdgpu_address_i64_alu_kind_t loom_amdgpu_address_i64_alu_sgpr_kind(
     default:
       return LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE;
   }
-}
-
-static iree_status_t loom_amdgpu_select_address_i64_alu_kind(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_amdgpu_address_i64_alu_kind_t operation_kind, loom_value_id_t result,
-    loom_amdgpu_address_i64_alu_kind_t* out_kind) {
-  *out_kind = LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE;
-  loom_type_t result_low_type = loom_type_none();
-  IREE_RETURN_IF_ERROR(loom_amdgpu_low_result_type(context, source_op, result,
-                                                   &result_low_type));
-
-  const bool result_is_vgpr64 = loom_amdgpu_low_type_is_register_class_count(
-      context, result_low_type, LOOM_AMDGPU_REG_CLASS_ID_VGPR, 2);
-  if (result_is_vgpr64) {
-    *out_kind = operation_kind;
-    return iree_ok_status();
-  }
-
-  const bool result_is_sgpr64 = loom_amdgpu_low_type_is_register_class_count(
-      context, result_low_type, LOOM_AMDGPU_REG_CLASS_ID_SGPR, 2);
-  if (result_is_sgpr64) {
-    *out_kind = loom_amdgpu_address_i64_alu_sgpr_kind(operation_kind);
-  }
-  return iree_ok_status();
 }
 
 static iree_status_t loom_amdgpu_address_i64_operand_can_materialize(
@@ -1453,17 +1441,13 @@ iree_status_t loom_amdgpu_select_address_i64_alu_plan(
     return iree_ok_status();
   }
 
-  bool result_needs_wide = false;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_mapped_address_value_is_wide(
-      context, source_op, result, &result_needs_wide));
-  if (!result_needs_wide) {
-    return iree_ok_status();
-  }
-
-  loom_amdgpu_address_i64_alu_kind_t kind =
-      LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_select_address_i64_alu_kind(
-      context, source_op, operation_kind, result, &kind));
+  loom_type_t result_type = loom_type_none();
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_low_result_type(context, source_op, result, &result_type));
+  const loom_amdgpu_address_i64_alu_kind_t kind =
+      loom_amdgpu_address_i64_alu_kind(
+          operation_kind, loom_low_register_type_class_id(result_type),
+          loom_low_register_type_unit_count(result_type));
   if (kind == LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE) {
     return iree_ok_status();
   }
@@ -1521,12 +1505,6 @@ iree_status_t loom_amdgpu_select_address_i64_alu_plan(
           },
   };
   *out_selected = true;
-  const loom_type_t result_type = loom_low_register_type(
-      loom_low_lower_context_descriptor_set(context)->stable_id,
-      loom_amdgpu_address_i64_alu_kind_uses_vgpr(kind)
-          ? LOOM_AMDGPU_REG_CLASS_ID_VGPR
-          : LOOM_AMDGPU_REG_CLASS_ID_SGPR,
-      2);
   return loom_low_lower_plan_value_type(context, result, result_type);
 }
 
@@ -1546,24 +1524,18 @@ iree_status_t loom_amdgpu_low_legality_verify_address_i64_alu(
     return iree_ok_status();
   }
 
-  const loom_module_t* module = loom_target_low_legality_module(context);
-  if (!loom_amdgpu_address_i64_alu_result_needs_wide(
-          module, loom_target_low_legality_fact_table(context), result)) {
+  loom_low_lower_rule_mapped_value_t mapped;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_map_contract_value(
+      NULL, loom_target_low_legality_environment(context), op, result,
+      &mapped));
+  const loom_amdgpu_address_i64_alu_kind_t kind =
+      loom_amdgpu_address_i64_alu_kind(operation_kind,
+                                       mapped.descriptor_register_class_id,
+                                       mapped.register_unit_count);
+  if (kind == LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE) {
     return iree_ok_status();
   }
   *out_handled = true;
-
-  bool result_prefers_vgpr = false;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_target_low_legality_value_prefers_vgpr(
-      context, result, &result_prefers_vgpr));
-  loom_amdgpu_address_i64_alu_kind_t kind = operation_kind;
-  if (!result_prefers_vgpr) {
-    kind = loom_amdgpu_address_i64_alu_sgpr_kind(operation_kind);
-    if (kind == LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE) {
-      return loom_amdgpu_low_legality_reject(context, op,
-                                             IREE_SV("result.vgpr64"));
-    }
-  }
 
   iree_string_view_t constraint_key = iree_string_view_empty();
   if (loom_amdgpu_address_i64_alu_descriptors_supported(

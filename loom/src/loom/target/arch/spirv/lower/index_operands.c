@@ -167,22 +167,21 @@ static bool loom_spirv_index_arithmetic_is_native(
   const loom_value_fact_table_t* facts =
       loom_low_lower_context_fact_table(context);
   const loom_module_t* module = loom_low_lower_context_module(context);
-  for (uint16_t i = 0; i < source_op->operand_count + source_op->result_count;
-       ++i) {
+  const uint16_t operand_count = loom_index_carrier_operand_count(source_op);
+  for (uint16_t i = 0; i < operand_count + source_op->result_count; ++i) {
     const loom_value_id_t value =
-        i < source_op->operand_count
-            ? loom_op_const_operands(source_op)[i]
-            : loom_op_const_results(source_op)[i - source_op->operand_count];
+        i < operand_count ? loom_op_const_operands(source_op)[i]
+                          : loom_op_const_results(source_op)[i - operand_count];
     if (!loom_type_equal(loom_module_value_type(module, value),
                          loom_type_scalar(LOOM_SCALAR_TYPE_INDEX))) {
       continue;
     }
-    const loom_value_facts_t value_facts =
-        loom_value_fact_table_lookup(facts, value);
-    if (loom_index_facts_carrier_bitwidth(value_facts, 32, 64) == 64) {
+    const int32_t width = loom_index_facts_carrier_bitwidth(
+        loom_value_fact_table_lookup(facts, value), 32, 64);
+    if (width == 64) {
       return false;
     }
-    if (!loom_value_facts_fit_signed_bit_count(value_facts, 32)) {
+    if (width == 0) {
       loom_low_representation_id_t representation =
           LOOM_LOW_REPRESENTATION_ID_NONE;
       loom_low_lower_representation_lookup_if_ready(context, value,

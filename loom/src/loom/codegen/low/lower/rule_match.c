@@ -487,62 +487,48 @@ static bool loom_low_lower_rule_value_integer_element_range_facts(
       match_context->module, match_context->fact_table, value_id, out_facts);
 }
 
-static iree_status_t loom_low_lower_rule_value_symbolically_fits_bit_count(
+// Numeric intervals settle the common case. A structured induction bound or
+// another retained relation can tighten an overlapping interval. Ask the
+// symbolic prover only for the endpoints the interval could not establish.
+static iree_status_t loom_low_lower_rule_value_fits_integer_range(
     const loom_low_lower_rule_match_context_t* match_context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
-    uint16_t value_ref_index, uint8_t bit_count, bool is_signed_domain,
-    bool* out_matches) {
-  *out_matches = false;
-  if (bit_count == 0 || bit_count > 64) {
+    uint16_t value_ref_index, const loom_value_facts_t* facts, int64_t minimum,
+    int64_t maximum, bool* out_matches) {
+  *out_matches = facts->range_lo >= minimum && facts->range_hi <= maximum;
+  if (*out_matches || facts->range_hi < minimum || facts->range_lo > maximum) {
     return iree_ok_status();
   }
-  loom_symbolic_expr_context_t* expression_context =
+  loom_symbolic_expr_context_t* expressions =
       match_context->symbolic_expr_context;
-  if (expression_context == NULL) {
-    return iree_ok_status();
-  }
-
-  const loom_value_id_t value_id = loom_low_lower_rule_source_value(
+  const loom_value_id_t value = loom_low_lower_rule_source_value(
       match_context->module, rule_set, source_op, value_ref_index);
-  loom_symbolic_expr_t value_expression = {0};
-  IREE_RETURN_IF_ERROR(loom_symbolic_expr_from_value(
-      expression_context, value_id, &value_expression));
-
-  loom_symbolic_expr_t minimum_expression = {0};
-  loom_symbolic_expr_constant(0, &minimum_expression);
-  loom_symbolic_proof_result_t minimum_proof = LOOM_SYMBOLIC_PROOF_UNKNOWN;
-  if (is_signed_domain) {
-    int64_t minimum_value =
-        bit_count >= 64 ? INT64_MIN : -(INT64_C(1) << (bit_count - 1));
-    loom_symbolic_expr_constant(minimum_value, &minimum_expression);
+  if (!expressions || !loom_type_is_scalar(loom_module_value_type(
+                          match_context->module, value))) {
+    return iree_ok_status();
   }
+  loom_symbolic_expr_t expression;
   IREE_RETURN_IF_ERROR(
-      loom_symbolic_expr_prove_le(expression_context, &minimum_expression,
-                                  &value_expression, &minimum_proof));
-  if (minimum_proof != LOOM_SYMBOLIC_PROOF_TRUE) {
-    return iree_ok_status();
+      loom_symbolic_expr_from_value(expressions, value, &expression));
+  loom_symbolic_expr_t bound;
+  loom_symbolic_proof_result_t proof;
+  if (facts->range_lo < minimum) {
+    loom_symbolic_expr_constant(minimum, &bound);
+    IREE_RETURN_IF_ERROR(
+        loom_symbolic_expr_prove_le(expressions, &bound, &expression, &proof));
+    if (proof != LOOM_SYMBOLIC_PROOF_TRUE) {
+      return iree_ok_status();
+    }
   }
-
-  if (!is_signed_domain && bit_count >= 63) {
-    *out_matches = true;
-    return iree_ok_status();
+  if (facts->range_hi > maximum) {
+    loom_symbolic_expr_constant(maximum, &bound);
+    IREE_RETURN_IF_ERROR(
+        loom_symbolic_expr_prove_le(expressions, &expression, &bound, &proof));
+    if (proof != LOOM_SYMBOLIC_PROOF_TRUE) {
+      return iree_ok_status();
+    }
   }
-  if (is_signed_domain && bit_count >= 64) {
-    *out_matches = true;
-    return iree_ok_status();
-  }
-
-  uint64_t unsigned_maximum =
-      bit_count == 64 ? UINT64_MAX : (UINT64_C(1) << bit_count) - 1;
-  int64_t maximum_value = is_signed_domain ? (INT64_C(1) << (bit_count - 1)) - 1
-                                           : (int64_t)unsigned_maximum;
-  loom_symbolic_expr_t maximum_expression = {0};
-  loom_symbolic_expr_constant(maximum_value, &maximum_expression);
-  loom_symbolic_proof_result_t maximum_proof = LOOM_SYMBOLIC_PROOF_UNKNOWN;
-  IREE_RETURN_IF_ERROR(
-      loom_symbolic_expr_prove_le(expression_context, &value_expression,
-                                  &maximum_expression, &maximum_proof));
-  *out_matches = maximum_proof == LOOM_SYMBOLIC_PROOF_TRUE;
+  *out_matches = true;
   return iree_ok_status();
 }
 
@@ -552,27 +538,18 @@ static iree_status_t loom_low_lower_rule_value_facts_fit_bit_count(
     uint16_t value_ref_index, uint64_t bit_count, bool is_signed_domain,
     bool* out_matches) {
   *out_matches = false;
-  if (bit_count > UINT8_MAX) {
-    return iree_ok_status();
-  }
-  loom_value_facts_t facts = loom_value_facts_unknown();
+  loom_value_facts_t facts;
   if (!loom_low_lower_rule_value_integer_element_range_facts(
           match_context, rule_set, source_op, value_ref_index, &facts)) {
     return iree_ok_status();
   }
-  if (is_signed_domain) {
-    *out_matches =
-        loom_value_facts_fit_signed_bit_count(facts, (uint8_t)bit_count);
-  } else {
-    *out_matches =
-        loom_value_facts_fit_unsigned_bit_count(facts, (uint8_t)bit_count);
-  }
-  if (*out_matches) {
-    return iree_ok_status();
-  }
-  return loom_low_lower_rule_value_symbolically_fits_bit_count(
-      match_context, rule_set, source_op, value_ref_index, (uint8_t)bit_count,
-      is_signed_domain, out_matches);
+  const uint64_t magnitude_bits = bit_count - is_signed_domain;
+  const int64_t maximum =
+      magnitude_bits >= 63 ? INT64_MAX : (INT64_C(1) << magnitude_bits) - 1;
+  const int64_t minimum = is_signed_domain ? -maximum - 1 : 0;
+  return loom_low_lower_rule_value_fits_integer_range(
+      match_context, rule_set, source_op, value_ref_index, &facts, minimum,
+      maximum, out_matches);
 }
 
 static bool loom_low_lower_rule_value_facts_exact_i64(
@@ -701,18 +678,22 @@ static bool loom_low_lower_rule_value_facts_float_equals(
          facts.range_lo == expected_facts.range_lo;
 }
 
-static bool loom_low_lower_rule_value_facts_i64_range(
+static iree_status_t loom_low_lower_rule_value_facts_i64_range(
     const loom_low_lower_rule_match_context_t* match_context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
-    uint16_t value_ref_index, int64_t minimum_i64, int64_t maximum_i64) {
-  const loom_value_id_t value_id = loom_low_lower_rule_source_value(
+    uint16_t value_ref_index, int64_t minimum, int64_t maximum,
+    bool* out_matches) {
+  *out_matches = false;
+  const loom_value_id_t value = loom_low_lower_rule_source_value(
       match_context->module, rule_set, source_op, value_ref_index);
-  loom_value_facts_t facts = loom_value_facts_unknown();
+  loom_value_facts_t facts;
   if (!loom_low_lower_rule_integer_element_range_facts(
-          match_context->module, match_context->fact_table, value_id, &facts)) {
-    return false;
+          match_context->module, match_context->fact_table, value, &facts)) {
+    return iree_ok_status();
   }
-  return facts.range_lo >= minimum_i64 && facts.range_hi <= maximum_i64;
+  return loom_low_lower_rule_value_fits_integer_range(
+      match_context, rule_set, source_op, value_ref_index, &facts, minimum,
+      maximum, out_matches);
 }
 
 static bool loom_low_lower_rule_value_facts_i64_range_le(
@@ -1366,11 +1347,10 @@ static iree_status_t loom_low_lower_rule_guard_matches(
     case LOOM_LOW_LOWER_GUARD_VALUE_I64_RANGE: {
       const loom_low_lower_guard_payload_t* payload =
           loom_low_lower_rule_set_guard_payload(rule_set, guard);
-      *out_matches = loom_low_lower_rule_value_facts_i64_range(
+      return loom_low_lower_rule_value_facts_i64_range(
           match_context, rule_set, source_op,
           guard->selector.value.value_ref_index, payload->i64_range.minimum,
-          payload->i64_range.maximum);
-      return iree_ok_status();
+          payload->i64_range.maximum, out_matches);
     }
     case LOOM_LOW_LOWER_GUARD_VALUE_I64_RANGE_LE:
       *out_matches = loom_low_lower_rule_value_facts_i64_range_le(
@@ -1387,12 +1367,14 @@ static iree_status_t loom_low_lower_rule_guard_matches(
     case LOOM_LOW_LOWER_GUARD_VALUE_I64_EQUALS_TARGET_SUBGROUP_SIZE: {
       const uint32_t subgroup_size =
           match_context->bundle->snapshot->subgroup_size;
-      *out_matches = subgroup_size != 0 &&
-                     loom_low_lower_rule_value_facts_i64_range(
-                         match_context, rule_set, source_op,
-                         guard->selector.value.value_ref_index,
-                         (int64_t)subgroup_size, (int64_t)subgroup_size);
-      return iree_ok_status();
+      if (subgroup_size == 0) {
+        *out_matches = false;
+        return iree_ok_status();
+      }
+      return loom_low_lower_rule_value_facts_i64_range(
+          match_context, rule_set, source_op,
+          guard->selector.value.value_ref_index, (int64_t)subgroup_size,
+          (int64_t)subgroup_size, out_matches);
     }
     case LOOM_LOW_LOWER_GUARD_VALUE_FLOAT_EQUALS:
       *out_matches = loom_low_lower_rule_value_facts_float_equals(

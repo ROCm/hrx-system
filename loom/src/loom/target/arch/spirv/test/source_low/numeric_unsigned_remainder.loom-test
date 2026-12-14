@@ -1,4 +1,4 @@
-// RUN: with-checks emit source-low target=spirv:vulkan1.3+bda output=low control-flow=structured-low
+// RUN: emit source-low target=spirv:vulkan1.3+bda output=low control-flow=structured-low
 
 func.def @unsigned_remainder_i32(%value: i32, %divisor: i32) -> (i32) {
   %remainder = scalar.remui %value, %divisor : i32
@@ -6,8 +6,13 @@ func.def @unsigned_remainder_i32(%value: i32, %divisor: i32) -> (i32) {
 }
 
 // ----
-CHECK: %* = OpUMod.u32 *
-CHECK: return %remainder
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @unsigned_remainder_i32(%value: reg<spirv.id : i32>, %divisor: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %7 = OpBitcast.i32.u32 %value
+  %8 = OpBitcast.i32.u32 %divisor
+  %9 = OpUMod.u32 %7, %8
+  %remainder = OpBitcast.u32.i32 %9
+  return %remainder
+}
 
 // ====
 
@@ -17,12 +22,17 @@ func.def @unsigned_remainder_i64(%value: i64, %divisor: i64) -> (i64) {
 }
 
 // ----
-CHECK: %* = OpUMod.u64 *
-CHECK: return %remainder
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @unsigned_remainder_i64(%value: reg<spirv.id : i64>, %divisor: reg<spirv.id : i64>) -> (reg<spirv.id : i64>) asm {
+  %7 = OpBitcast.i64.u64 %value
+  %8 = OpBitcast.i64.u64 %divisor
+  %9 = OpUMod.u64 %7, %8
+  %remainder = OpBitcast.u64.i64 %9
+  return %remainder
+}
 
 // ====
 
-func.def @unsigned_remainder_index(%value: index, %divisor: index) -> (index) {
+func.def @native_index_remainder(%value: index, %divisor: index) -> (index) {
   %bounded_value = index.assume %value [range(%value, 0, 4294967295)] : index
   %bounded_divisor = index.assume %divisor [range(%divisor, 1, 4294967295)] : index
   %remainder = index.rem %bounded_value, %bounded_divisor : index
@@ -30,5 +40,70 @@ func.def @unsigned_remainder_index(%value: index, %divisor: index) -> (index) {
 }
 
 // ----
-CHECK: %* = OpUMod.u32 *
-CHECK: return %remainder
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @native_index_remainder(%bounded_value: reg<spirv.id : index>, %bounded_divisor: reg<spirv.id : index>) -> (reg<spirv.id : index>) asm {
+  %9 = OpBitcast.i32.u32 %bounded_value
+  %10 = OpBitcast.i32.u32 %bounded_divisor
+  %11 = OpUMod.u32 %9, %10
+  %remainder = OpBitcast.u32.i32 %11 : reg<spirv.id : index>
+  return %remainder
+}
+
+// ====
+
+func.def @wide_index_remainder(%numerator: i64, %denominator: i64) -> (index) {
+  %value = index.cast %numerator : i64 to index
+  %divisor = index.cast %denominator : i64 to index
+  %bounded_value = index.assume %value [range(%value, 0, 9223372036854775807)] : index
+  %bounded_divisor = index.assume %divisor [range(%divisor, 1, 9223372036854775807)] : index
+  %remainder = index.rem %bounded_value, %bounded_divisor : index
+  func.return %remainder : index
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @wide_index_remainder(%bounded_value: reg<spirv.id : i64>, %bounded_divisor: reg<spirv.id : i64>) -> (reg<spirv.id : i64>) asm {
+  %11 = OpBitcast.i64.u64 %bounded_value
+  %12 = OpBitcast.i64.u64 %bounded_divisor
+  %13 = OpUMod.u64 %11, %12
+  %remainder = OpBitcast.u64.i64 %13
+  return %remainder
+}
+
+// ====
+
+func.def @power_of_two_tiles(%position: index) -> (index, index) {
+  %bounded = index.assume %position [range(%position, 0, 1023)] : index
+  %tile_width = index.constant 8 : index
+  %tile, %lane = index.divrem %bounded, %tile_width : index
+  func.return %tile, %lane : index, index
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @power_of_two_tiles(%bounded: reg<spirv.id : index>) -> (reg<spirv.id : index>, reg<spirv.id : index>) asm {
+  %16 = OpConstant.i32 3 : reg<spirv.id : index>
+  %tile = OpShiftRightLogical %bounded, %16 : reg<spirv.id : index>
+  %18 = OpConstant.i32 7 : reg<spirv.id : index>
+  %lane = OpBitwiseAnd %bounded, %18 : reg<spirv.id : index>
+  return %tile, %lane
+}
+
+// ====
+
+func.def @odd_width_tiles(%position: index) -> (index, index) {
+  %bounded = index.assume %position [range(%position, 0, 1023)] : index
+  %tile_width = index.constant 7 : index
+  %tile = index.div %bounded, %tile_width : index
+  %lane = index.rem %bounded, %tile_width : index
+  func.return %tile, %lane : index, index
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @odd_width_tiles(%bounded: reg<spirv.id : index>) -> (reg<spirv.id : index>, reg<spirv.id : index>) asm {
+  %tile_width = OpConstant.i32 7 : reg<spirv.id : index>
+  %11 = OpBitcast.i32.u32 %bounded
+  %12 = OpBitcast.i32.u32 %tile_width
+  %13 = OpUDiv.u32 %11, %12
+  %tile = OpBitcast.u32.i32 %13 : reg<spirv.id : index>
+  %17 = OpUMod.u32 %11, %12
+  %lane = OpBitcast.u32.i32 %17 : reg<spirv.id : index>
+  return %tile, %lane
+}

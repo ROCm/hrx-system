@@ -560,11 +560,9 @@ iree_status_t loom_amdgpu_value_can_materialize_as_sgpr_address_compare(
     loom_value_id_t value_id, bool* out_can_materialize) {
   IREE_RETURN_IF_ERROR(loom_amdgpu_value_can_materialize_as_sgpr_address(
       context, source_op, value_id, out_can_materialize));
-  const loom_module_t* module = loom_low_lower_context_module(context);
   *out_can_materialize =
       *out_can_materialize &&
-      !loom_amdgpu_address_comparison_needs_pair(
-          module, loom_low_lower_context_fact_table(context), source_op);
+      !loom_amdgpu_context_address_comparison_needs_pair(context, source_op);
   return iree_ok_status();
 }
 

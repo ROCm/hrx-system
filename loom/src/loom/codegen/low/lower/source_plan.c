@@ -134,15 +134,18 @@ typedef struct loom_low_lower_source_candidate_root_t {
   const loom_low_lower_source_memory_record_t* memory_record;
 } loom_low_lower_source_candidate_root_t;
 
+typedef struct loom_low_lower_source_contracts_t {
+  // Shared snapshot used to verify legality and select executable recipes.
+  const loom_target_contract_query_environment_t* environment;
+  // Query options shared by single-operation and source-graph candidates.
+  loom_low_lower_contract_query_options_t options;
+} loom_low_lower_source_contracts_t;
+
 typedef struct loom_low_lower_source_candidate_plan_t {
   // Mutable lowering context owning candidate facts and retained plan storage.
   loom_low_lower_context_t* context;
   // Scratch storage retained only until source-graph selection completes.
   iree_arena_allocator_t arena;
-  // Query environment initialized on the first indexed contract operation.
-  loom_target_contract_query_environment_t query_environment;
-  // Composed contract tables and target descriptor-matrix projection.
-  loom_low_lower_contract_query_options_t query_options;
   // Shared exact-graph resolver.
   loom_low_lower_source_graph_plan_t* graph_plan;
   // Possible graph roots recorded by the owning source traversal.
@@ -273,25 +276,6 @@ static iree_status_t loom_low_lower_source_candidate_plan_initialize(
   loom_low_lower_source_graph_node_index_initialize(
       &context->lowering->value_domain, &out_plan->arena,
       &out_plan->node_index);
-  return iree_ok_status();
-}
-
-static iree_status_t
-loom_low_lower_source_candidate_plan_prepare_query_environment(
-    loom_low_lower_source_candidate_plan_t* candidate_plan) {
-  if (candidate_plan->query_environment.module != NULL) {
-    return iree_ok_status();
-  }
-  loom_low_lower_context_t* context = candidate_plan->context;
-  const loom_target_contract_index_t* index = context->policy->contract.index;
-  IREE_ASSERT(index != NULL);
-  IREE_RETURN_IF_ERROR(loom_low_lower_source_query_environment_initialize(
-      context, context->descriptor_set, &candidate_plan->query_environment));
-  candidate_plan->query_options = (loom_low_lower_contract_query_options_t){
-      .contract_index = index,
-      .rule_sets = context->policy->contract.rule_sets,
-      .descriptor_matrix = context->policy->descriptor_matrix,
-  };
   return iree_ok_status();
 }
 
@@ -483,6 +467,7 @@ static iree_status_t loom_low_lower_visit_region_plan_ops(
 
 static iree_status_t loom_low_lower_prepare_plan(
     loom_low_lower_context_t* context, loom_region_t* source_body,
+    const loom_target_low_legality_options_t* legality_options,
     loom_low_lower_source_candidate_plan_t* candidate_plan) {
   const loom_low_lower_source_plan_observer_t* observer =
       context->policy->source_plan_observer;
@@ -510,10 +495,20 @@ static iree_status_t loom_low_lower_prepare_plan(
       &context->lowering->source_plan.read_visibility_scope));
   if (observer != NULL) {
     IREE_RETURN_IF_ERROR(observer->end(observer_state, context));
+    // A rejection can survive into selection. Query contracts only after
+    // observation resolves carrier widths that have no numeric range proof.
+    if (context->result->error_count == 0) {
+      loom_target_low_legality_result_t result;
+      IREE_RETURN_IF_ERROR(loom_target_low_verify_function_legality(
+          legality_options, LOOM_TARGET_LOW_LEGALITY_BODY, &result));
+      context->result->error_count += result.error_count;
+      context->result->remark_count += result.remark_count;
+    }
   }
-  if (!loom_low_lower_context_diagnostic_limit_reached(context)) {
-    IREE_RETURN_IF_ERROR(loom_low_lower_source_memory_prepare(context));
+  if (context->result->error_count != 0) {
+    return iree_ok_status();
   }
+  IREE_RETURN_IF_ERROR(loom_low_lower_source_memory_prepare(context));
   if (context->result->error_count == 0) {
     IREE_RETURN_IF_ERROR(loom_low_lower_function_boundary_finalize(context));
   }
@@ -1461,17 +1456,12 @@ static iree_status_t loom_low_lower_plan_op_from_contract_index(
     return iree_ok_status();
   }
 
-  loom_target_contract_query_environment_t environment = {0};
-  IREE_RETURN_IF_ERROR(loom_low_lower_source_query_environment_initialize(
-      context, context->descriptor_set, &environment));
-  const loom_low_lower_contract_query_options_t query_options = {
-      .contract_index = index,
-      .rule_sets = context->policy->contract.rule_sets,
-      .descriptor_matrix = context->policy->descriptor_matrix,
-  };
+  const loom_low_lower_source_contracts_t* contracts =
+      context->source_contracts;
   loom_low_lower_rule_match_context_t match_context;
   loom_low_lower_rule_match_context_initialize_from_lowering(
-      context, environment.view_regions, source_memory_state, &match_context);
+      context, contracts->environment->view_regions, source_memory_state,
+      &match_context);
   // The lowering policy owns this rule-set list and its paired descriptor set.
   // Generated primary feature classes can therefore bypass descriptor lookup.
   match_context.flags |=
@@ -1503,9 +1493,9 @@ static iree_status_t loom_low_lower_plan_op_from_contract_index(
   };
   bool used_candidate_index = false;
   IREE_RETURN_IF_ERROR(loom_low_lower_visit_lowering_contract_cases(
-      &environment, &query_options, source_op, state.iteration_mode,
-      LOOM_LOW_LOWER_CONTRACT_CASE_SCOPE_SINGLETON, &match_context, callback,
-      &used_candidate_index));
+      contracts->environment, &contracts->options, source_op,
+      state.iteration_mode, LOOM_LOW_LOWER_CONTRACT_CASE_SCOPE_SINGLETON,
+      &match_context, callback, &used_candidate_index));
   if (!state.selected && state.fallback_rule_set != NULL) {
     bool recorded = false;
     IREE_RETURN_IF_ERROR(loom_low_lower_record_selected_rule_plan(
@@ -1520,8 +1510,9 @@ static iree_status_t loom_low_lower_plan_op_from_contract_index(
     state.rejection.rule_failure = initial_rule_failure;
     state.iteration_mode = LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_ALL;
     IREE_RETURN_IF_ERROR(loom_low_lower_visit_lowering_contract_cases(
-        &environment, &query_options, source_op, state.iteration_mode,
-        LOOM_LOW_LOWER_CONTRACT_CASE_SCOPE_SINGLETON, &match_context, callback,
+        contracts->environment, &contracts->options, source_op,
+        state.iteration_mode, LOOM_LOW_LOWER_CONTRACT_CASE_SCOPE_SINGLETON,
+        &match_context, callback,
         /*out_used_candidate_index=*/NULL));
   }
   *inout_failed_rule_set = state.rejection.failed_rule_set;
@@ -1559,9 +1550,8 @@ static iree_status_t loom_low_lower_source_candidate_collect_contract(
   if (loom_target_contract_op_entry_is_empty(op_entry)) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(
-      loom_low_lower_source_candidate_plan_prepare_query_environment(
-          candidate_plan));
+  const loom_low_lower_source_contracts_t* contracts =
+      context->source_contracts;
 
   loom_low_source_memory_access_plan_t source_memory_access;
   loom_low_lower_rule_source_memory_state_t source_memory_state;
@@ -1579,8 +1569,8 @@ static iree_status_t loom_low_lower_source_candidate_collect_contract(
   }
   loom_low_lower_rule_match_context_t match_context;
   loom_low_lower_rule_match_context_initialize_from_lowering(
-      context, candidate_plan->query_environment.view_regions,
-      &source_memory_state, &match_context);
+      context, contracts->environment->view_regions, &source_memory_state,
+      &match_context);
   match_context.flags |=
       LOOM_LOW_LOWER_RULE_MATCH_FLAG_PRIMARY_DESCRIPTORS_BOUND;
   match_context.consumption_query = consumption_query;
@@ -1599,8 +1589,8 @@ static iree_status_t loom_low_lower_source_candidate_collect_contract(
   };
   bool used_candidate_index = false;
   IREE_RETURN_IF_ERROR(loom_low_lower_visit_lowering_contract_cases(
-      &candidate_plan->query_environment, &candidate_plan->query_options,
-      source_op, LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_CANDIDATES,
+      contracts->environment, &contracts->options, source_op,
+      LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_CANDIDATES,
       LOOM_LOW_LOWER_CONTRACT_CASE_SCOPE_SINGLETON, &match_context, callback,
       &used_candidate_index));
   if (collect_state.matched || !used_candidate_index) {
@@ -1609,8 +1599,8 @@ static iree_status_t loom_low_lower_source_candidate_collect_contract(
 
   collect_state.iteration_mode = LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_ALL;
   IREE_RETURN_IF_ERROR(loom_low_lower_visit_lowering_contract_cases(
-      &candidate_plan->query_environment, &candidate_plan->query_options,
-      source_op, LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_ALL,
+      contracts->environment, &contracts->options, source_op,
+      LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_ALL,
       LOOM_LOW_LOWER_CONTRACT_CASE_SCOPE_SINGLETON, &match_context, callback,
       /*out_used_candidate_index=*/NULL));
   if (collect_state.rejection.failed_rule_set != NULL ||
@@ -1635,9 +1625,8 @@ static iree_status_t loom_low_lower_source_graph_discover_root(
   const loom_target_contract_index_t* index = context->policy->contract.index;
   IREE_ASSERT(loom_target_contract_index_has_source_graph_root_op_kind(
       index, source_op->kind));
-  IREE_RETURN_IF_ERROR(
-      loom_low_lower_source_candidate_plan_prepare_query_environment(
-          candidate_plan));
+  const loom_low_lower_source_contracts_t* contracts =
+      context->source_contracts;
 
   loom_low_source_memory_access_plan_t source_memory_access;
   loom_low_lower_rule_source_memory_state_t source_memory_state;
@@ -1655,8 +1644,8 @@ static iree_status_t loom_low_lower_source_graph_discover_root(
   }
   loom_low_lower_rule_match_context_t match_context;
   loom_low_lower_rule_match_context_initialize_from_lowering(
-      context, candidate_plan->query_environment.view_regions,
-      &source_memory_state, &match_context);
+      context, contracts->environment->view_regions, &source_memory_state,
+      &match_context);
   match_context.flags |=
       LOOM_LOW_LOWER_RULE_MATCH_FLAG_PRIMARY_DESCRIPTORS_BOUND;
   match_context.consumption_query = consumption_query;
@@ -1674,8 +1663,8 @@ static iree_status_t loom_low_lower_source_graph_discover_root(
       .iteration_mode = LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_CANDIDATES,
   };
   return loom_low_lower_visit_lowering_contract_cases(
-      &candidate_plan->query_environment, &candidate_plan->query_options,
-      source_op, LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_CANDIDATES,
+      contracts->environment, &contracts->options, source_op,
+      LOOM_LOW_LOWER_CONTRACT_CASE_ITERATION_CANDIDATES,
       LOOM_LOW_LOWER_CONTRACT_CASE_SCOPE_SOURCE_GRAPH, &match_context,
       (loom_low_lower_contract_case_callback_t){
           .fn = loom_low_lower_source_candidate_visit_contract_case,
@@ -2057,17 +2046,18 @@ loom_low_lower_source_candidate_query(
 }
 
 static iree_status_t loom_low_lower_source_candidate_resolve(
-    loom_low_lower_source_candidate_plan_t* candidate_plan,
-    bool* out_complete) {
+    loom_low_lower_source_candidate_plan_t* candidate_plan) {
   loom_low_lower_context_t* context = candidate_plan->context;
   while (true) {
+    // Demand analysis decides whether an unresolved node must materialize.
+    bool complete = false;
     IREE_RETURN_IF_ERROR(loom_low_lower_source_graph_plan_resolve(
         candidate_plan->graph_plan,
         (loom_low_lower_source_graph_alternative_query_callback_t){
             .fn = loom_low_lower_source_candidate_query,
             .user_data = candidate_plan,
         },
-        out_complete));
+        &complete));
     bool retry = false;
     for (uint32_t node_index = 0; node_index < candidate_plan->node_count;
          ++node_index) {
@@ -2471,8 +2461,27 @@ loom_low_lower_source_plan_prepare_primary_descriptor_queries(
   return iree_ok_status();
 }
 
+static iree_status_t loom_low_lower_source_graph_prepare(
+    loom_low_lower_context_t* context, loom_region_t* source_body,
+    loom_low_lower_source_candidate_plan_t* candidate_plan) {
+  IREE_RETURN_IF_ERROR(
+      loom_low_lower_source_graph_discover(context, candidate_plan));
+  IREE_RETURN_IF_ERROR(
+      loom_low_lower_source_candidate_plan_finalize_nodes(candidate_plan));
+  if (candidate_plan->node_count == 0) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_low_lower_source_graph_collect(context, source_body,
+                                                           candidate_plan));
+  if (context->result->error_count != 0) {
+    return iree_ok_status();
+  }
+  return loom_low_lower_source_candidate_resolve(candidate_plan);
+}
+
 iree_status_t loom_low_lower_source_plan_build(
-    loom_low_lower_context_t* context, loom_region_t* source_body) {
+    loom_low_lower_context_t* context, loom_region_t* source_body,
+    const loom_target_low_legality_options_t* legality_options) {
   loom_low_lower_source_plan_t* source_plan = &context->lowering->source_plan;
   IREE_ASSERT(context->lowering->source_callable_exit_kind !=
               LOOM_OP_KIND_UNKNOWN);
@@ -2542,33 +2551,28 @@ iree_status_t loom_low_lower_source_plan_build(
     }
   }
   if (iree_status_is_ok(status)) {
-    status = loom_low_lower_prepare_plan(context, source_body,
+    status = loom_low_lower_prepare_plan(context, source_body, legality_options,
                                          active_candidate_plan);
   }
-  if (iree_status_is_ok(status) && active_candidate_plan != NULL) {
-    status =
-        loom_low_lower_source_graph_discover(context, active_candidate_plan);
-  }
-  if (iree_status_is_ok(status) && active_candidate_plan != NULL) {
-    status = loom_low_lower_source_candidate_plan_finalize_nodes(
-        active_candidate_plan);
+  const loom_low_lower_source_contracts_t contracts = {
+      .environment = legality_options->environment,
+      .options =
+          {
+              .contract_index = context->policy->contract.index,
+              .rule_sets = context->policy->contract.rule_sets,
+              .descriptor_matrix = context->policy->descriptor_matrix,
+          },
+  };
+  context->source_contracts = &contracts;
+  if (iree_status_is_ok(status) && context->result->error_count == 0 &&
+      active_candidate_plan != NULL) {
+    status = loom_low_lower_source_graph_prepare(context, source_body,
+                                                 active_candidate_plan);
     if (iree_status_is_ok(status) && active_candidate_plan->node_count == 0) {
       active_candidate_plan = NULL;
     }
   }
-  if (iree_status_is_ok(status) && active_candidate_plan != NULL) {
-    status = loom_low_lower_source_graph_collect(context, source_body,
-                                                 active_candidate_plan);
-  }
-  if (iree_status_is_ok(status) && active_candidate_plan != NULL &&
-      !loom_low_lower_context_diagnostic_limit_reached(context)) {
-    bool complete = false;
-    status = loom_low_lower_source_candidate_resolve(active_candidate_plan,
-                                                     &complete);
-    (void)complete;
-  }
-  if (iree_status_is_ok(status) &&
-      !loom_low_lower_context_diagnostic_limit_reached(context)) {
+  if (iree_status_is_ok(status) && context->result->error_count == 0) {
     status = loom_low_lower_plan_region(
         context, source_body, context->source_function.op,
         /*skip_entry_block_args=*/true, /*plan_structural=*/true,
@@ -2591,9 +2595,7 @@ iree_status_t loom_low_lower_source_plan_build(
       loom_low_lower_source_value_storage_prepare_refinement(context);
       iree_host_size_t previous_plan_index = 0;
       if (active_candidate_plan != NULL) {
-        bool complete = false;
-        status = loom_low_lower_source_candidate_resolve(active_candidate_plan,
-                                                         &complete);
+        status = loom_low_lower_source_candidate_resolve(active_candidate_plan);
         if (iree_status_is_ok(status)) {
           status = loom_low_lower_plan_region(
               context, source_body, context->source_function.op,
@@ -2601,7 +2603,6 @@ iree_status_t loom_low_lower_source_plan_build(
               active_candidate_plan);
         }
         previous_plan_index = previous_plan_count;
-        (void)complete;
       } else {
         status = loom_low_lower_refine_plan_region(
             context, source_body, previous_plan_count, &previous_plan_index);
@@ -2614,6 +2615,7 @@ iree_status_t loom_low_lower_source_plan_build(
       loom_low_lower_source_value_storage_analyze(context);
     }
   }
+  context->source_contracts = NULL;
   if (candidate_plan_initialized) {
     iree_arena_deinitialize(&candidate_plan.arena);
   }

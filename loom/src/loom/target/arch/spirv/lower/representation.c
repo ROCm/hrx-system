@@ -23,8 +23,7 @@ typedef enum loom_spirv_index_boundary_action_e {
   LOOM_SPIRV_INDEX_BOUNDARY_RESULT = 0,
   LOOM_SPIRV_INDEX_BOUNDARY_LOOP = 1,
   LOOM_SPIRV_INDEX_BOUNDARY_ARITHMETIC = 2,
-  LOOM_SPIRV_INDEX_BOUNDARY_SHIFT = 3,
-  LOOM_SPIRV_INDEX_BOUNDARY_CAST = 4,
+  LOOM_SPIRV_INDEX_BOUNDARY_CAST = 3,
 } loom_spirv_index_boundary_action_t;
 
 static bool loom_spirv_is_index(loom_low_lower_context_t* context,
@@ -198,9 +197,7 @@ static void loom_spirv_representation_observe_boundary(
     // A loss of interval precision cannot narrow an established wide carrier.
     // Proven native values terminate propagation; shift counts have their own
     // domain and never establish the width of the shifted data.
-    const uint16_t operand_count = action == LOOM_SPIRV_INDEX_BOUNDARY_SHIFT
-                                       ? 1
-                                       : source_op->operand_count;
+    const uint16_t operand_count = loom_index_carrier_operand_count(source_op);
     for (uint16_t i = 0; i < operand_count; ++i) {
       if (loom_spirv_is_index(context, operands[i]) &&
           !loom_value_facts_fit_signed_bit_count(
@@ -279,11 +276,11 @@ static const loom_low_lower_representation_boundary_t
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
         {LOOM_OP_INDEX_XORI, LOOM_SPIRV_INDEX_BOUNDARY_ARITHMETIC,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
-        {LOOM_OP_INDEX_SHLI, LOOM_SPIRV_INDEX_BOUNDARY_SHIFT,
+        {LOOM_OP_INDEX_SHLI, LOOM_SPIRV_INDEX_BOUNDARY_ARITHMETIC,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
-        {LOOM_OP_INDEX_SHRSI, LOOM_SPIRV_INDEX_BOUNDARY_SHIFT,
+        {LOOM_OP_INDEX_SHRSI, LOOM_SPIRV_INDEX_BOUNDARY_ARITHMETIC,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
-        {LOOM_OP_INDEX_SHRUI, LOOM_SPIRV_INDEX_BOUNDARY_SHIFT,
+        {LOOM_OP_INDEX_SHRUI, LOOM_SPIRV_INDEX_BOUNDARY_ARITHMETIC,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
         {LOOM_OP_INDEX_ROTLI, LOOM_SPIRV_INDEX_BOUNDARY_RESULT,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
