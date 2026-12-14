@@ -70,13 +70,11 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @copy_chunks(%row:
   %column_bytes = mul %column, %column_stride
   %row_base = add.nc %row_bytes, %column_stride
   %base = add.nc %row_base, %column_bytes
-  %33 = add.address-index.immediate %base, 32
-  %34 = vlda.256.i32x8.index %source, %33
-  %39 = mov.static-byte-offset 64
-  %40 = add.nc %base, %39
-  %41 = mov.address-index %40
-  %42 = vlda.256.i32x8.index %source, %41
-  vst.256.i32x8.index %34, %destination, %33
-  vst.256.i32x8.index %42, %destination, %41
+  %28 = add.address-index.immediate %base, 32
+  %29 = vlda.256.i8x32.index %source, %28
+  %30 = add.address-index.immediate %base, 64
+  %31 = vlda.256.i8x32.index %source, %30
+  vst.256.i8x32.index %29, %destination, %28
+  vst.256.i8x32.index %31, %destination, %30
   return
 }

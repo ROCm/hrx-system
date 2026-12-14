@@ -404,6 +404,47 @@ check.scenario @conditional_entry_snapshot_values {
   check.return
 }
 
+// Both stores observe the same captured row. Its odd stride puts successive
+// rows at different alignments. The middle and the final word stay intact.
+kernel.def @swap_row_packets() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %storage[%origin] : buffer -> view<4x65xi32>
+  %begin = index.constant 0 : index
+  %rows = index.constant 4 : index
+  %step = index.constant 1 : index
+  scf.for %row = [%begin to %rows step %step] {
+    %saved = vector.load %words[%row, 0] : view<4x65xi32> -> vector<65xi32>
+    %first = vector.slice %saved[0] : vector<65xi32> -> vector<16xi32>
+    %last = vector.slice %saved[48] : vector<65xi32> -> vector<16xi32>
+    vector.store %last, %words[%row, 0] : vector<16xi32>, view<4x65xi32>
+    vector.store %first, %words[%row, 48] : vector<16xi32>, view<4x65xi32>
+  }
+  kernel.return
+}
+
+func.def @swap_row_packets_reference(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %storage[%origin] : buffer -> view<4x65xi32>
+  %begin = index.constant 0 : index
+  %rows = index.constant 4 : index
+  %count = index.constant 16 : index
+  %unit = index.constant 1 : index
+  %displacement = index.constant 48 : index
+  scf.for %row = [%begin to %rows step %unit] {
+    scf.for %i = [%begin to %count step %unit] {
+      %j = index.add %i, %displacement : index
+      %a = view.load %words[%row, %i] : view<4x65xi32> -> i32
+      %b = view.load %words[%row, %j] : view<4x65xi32> -> i32
+      view.store %b, %words[%row, %i] : i32, view<4x65xi32>
+      view.store %a, %words[%row, %j] : i32, view<4x65xi32>
+    }
+  }
+  func.return
+}
+
 // Shift rows right in place. A forward scalar copy would repeatedly read the
 // lane it just overwrote. Tight rows have a trailing guard, while padded rows
 // combine an aligned prefix with a partial final vector.
@@ -619,6 +660,12 @@ check.scenario @overlapping_row_values {
     check.compare<@shift_rows_right, @shift_rows_reference>(%tight, %padded) : (tensor<44xi16>, tensor<256xi16>) -> () {
       check.expect.bitwise actual(%tight) expected(%tight) : tensor<44xi16>
       check.expect.bitwise actual(%padded) expected(%padded) : tensor<256xi16>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(-211) step(9447) : tensor<260xi32>
+    check.compare<@swap_row_packets, @swap_row_packets_reference>(%storage) : (tensor<260xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<260xi32>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {

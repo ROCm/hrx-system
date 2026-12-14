@@ -16,49 +16,41 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @vector_extf_f8e4m
   %input = vpush.lo.8 %first, %18
   %20 = vsub.8 %input, %input
   %21 = mova.i32 20
-  %22 = vshuffle %input, %20, %21
-  %23 = vshuffle %20, %input, %21
-  %24 = mov.i32 32895
-  %25 = vbcst.16 %24
-  %26 = vband %22, %25
-  %27 = vband %23, %25
-  %28 = vadd.16 %26, %26
-  %29 = vadd.16 %28, %28
-  %30 = vadd.16 %29, %29
-  %31 = vadd.16 %30, %30
-  %32 = vadd.16 %31, %31
-  %33 = vadd.16 %32, %32
+  %22 = vshuffle %20, %input, %21
+  %23 = mov.i32 32767
+  %24 = vbcst.16 %23
+  %25 = vband %22, %24
+  %26 = mov.i32 32256
+  %27 = vbcst.16 %26
+  %28 = vlt.u16x32.native %27, %25
+  %29 = vsub.16 %22, %25
+  set.saturation 0
+  set.ups-mode 0
+  set.srs-mode 0
+  set.rounding 12
+  %30 = mov.shift 0
+  %31 = vups.2x.x-to-c.unsigned %25, %30
+  %32 = mov.shift 4
+  %33 = vsrs.2x.c-to-x.unsigned %31, %32
   %34 = mov.short 128
   %35 = vbcst.16 %34
-  %36 = mov.i32 15360
+  %36 = mov.i32 14976
   %37 = vbcst.16 %36
-  %38 = vadd.16 %31, %37
-  %39 = vsub.16 %37, %35
-  %40 = vsub.16 %39, %35
-  %41 = veqz.16.el.low32 %26
-  %42 = predicate.complete.zero.high32 %41, 0
-  %43 = vsel.16.mask64 %40, %20, %42
-  %44 = vadd.16 %33, %40
-  %45 = vlt.u16x32.el.low32 %33, %35
-  %46 = predicate.complete.zero.high32 %45, 0
-  %47 = vsel.16.mask64 %44, %43, %46
-  %48 = vadd.16 %40, %35
-  %49 = vadd.16 %32, %48
-  %50 = vlt.u16x32.el.low32 %32, %35
-  %51 = predicate.complete.zero.high32 %50, 0
-  %52 = vsel.16.mask64 %49, %47, %51
-  %53 = vlt.u16x32.el.low32 %31, %35
-  %54 = predicate.complete.zero.high32 %53, 0
-  %55 = vsel.16.mask64 %38, %52, %54
-  %56 = vbor %55, %27
-  %57 = mov.i32 32704
-  %58 = vbcst.16 %57
-  %59 = mov.short 127
-  %60 = vbcst.16 %59
-  %61 = vsub.16 %26, %60
-  %62 = veqz.16.el.low32 %61
-  %63 = predicate.complete.zero.high32 %62, 0
-  %converted = vsel.16.mask64 %56, %58, %63
+  %38 = vadd.16 %33, %37
+  %39 = min.u16x32 %33, %35
+  %40 = vadd.16 %38, %39
+  %41 = vadd.16 %33, %33
+  %42 = min.u16x32 %41, %35
+  %43 = vadd.16 %40, %42
+  %44 = vadd.16 %41, %41
+  %45 = min.u16x32 %44, %35
+  %46 = vadd.16 %43, %45
+  %47 = veqz.16.native %25
+  %48 = vsel.16.native %46, %20, %47
+  %49 = vbor %48, %29
+  %50 = mov.i32 32704
+  %51 = vbcst.16 %50
+  %converted = vsel.16.native %49, %51, %28
   %first_result = vextract.16.imm %converted, 0
   %second_result = vextract.16.imm %converted, 1
   %third_result = vextract.16.imm %converted, 2
@@ -78,15 +70,25 @@ func.def @vector_extf_f8e5m2x3_to_f16x3(%first: f8E5M2, %second: f8E5M2, %third:
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @vector_extf_f8e5m2x3_to_f16x3(%first: reg<aie2p.er>, %second: reg<aie2p.er>, %third: reg<aie2p.er>) -> (reg<aie2p.er>, reg<aie2p.er>, reg<aie2p.er>) asm {
-  %24 = mov.short 255
-  %25 = and %first, %24
-  %26 = mov.short 8
-  %27 = lshl %25, %26
-  %29 = and %second, %24
-  %31 = lshl %29, %26
-  %33 = and %third, %24
-  %35 = lshl %33, %26
-  return %27, %31, %35
+  %17 = vbcst.8 %third
+  %18 = vpush.lo.8 %second, %17
+  %input = vpush.lo.8 %first, %18
+  %20 = vsub.8 %input, %input
+  %21 = mova.i32 20
+  %22 = vshuffle %20, %input, %21
+  %23 = mov.i32 32767
+  %24 = vbcst.16 %23
+  %25 = vband %22, %24
+  %26 = mov.i32 31744
+  %27 = vbcst.16 %26
+  %28 = vlt.u16x32.native %27, %25
+  %29 = mov.i32 32256
+  %30 = vbcst.16 %29
+  %converted = vsel.16.native %22, %30, %28
+  %first_result = vextract.16.imm %converted, 0
+  %second_result = vextract.16.imm %converted, 1
+  %third_result = vextract.16.imm %converted, 2
+  return %first_result, %second_result, %third_result
 }
 
 // ====
@@ -105,92 +107,52 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @vector_fptrunc_f3
   %17 = vbcst.32 %third
   %18 = vpush.lo.32 %second, %17
   %input = vpush.lo.32 %first, %18
-  set.saturation 1
+  set.saturation 0
   set.rounding 12
   set.srs-mode 0
-  set.pack-size 1
-  %20 = mov.i32 2147483647
-  %21 = vbcst.32 %20
-  %22 = mov.i32 -2147483648
+  %20 = mov.short 128
+  %21 = vbcst.16 %20
+  %22 = mov.i32 2147483647
   %23 = vbcst.32 %22
-  %24 = mov.i32 2139095040
+  %24 = mov.i32 1006632960
   %25 = vbcst.32 %24
-  %26 = mov.short 126
-  %27 = vbcst.16 %26
-  %28 = mov.short 1
-  %29 = vbcst.16 %28
-  %30 = vsub.16 %29, %29
-  %31 = mov.i32 8388607
-  %32 = vbcst.32 %31
-  %33 = mov.i32 8388608
-  %34 = vbcst.32 %33
-  %35 = mov.i32 1006632960
-  %36 = vbcst.32 %35
-  %37 = mov.i32 981467136
-  %38 = vbcst.32 %37
-  %39 = mov.i32 989855744
-  %40 = vbcst.32 %39
-  %41 = mov.i32 998244352
-  %42 = vbcst.32 %41
-  %45 = vband %input, %21
-  %46 = vband %input, %23
-  %47 = slice %46[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %48 = vmov.vector512.to.accumulator512 %46
-  %49 = mov.shift 24
-  %50 = vsrs.2x.b-to-w.signed %48, %49
-  %51 = concat(%50, %47) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %52 = vsub.32 %45, %36
-  %53 = slice %52[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %54 = vmov.vector512.to.accumulator512 %52
-  %55 = mov.shift 20
-  %56 = vsrs.2x.b-to-w.signed %54, %55
-  %57 = concat(%56, %53) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %58 = max.s16x32 %57, %30
-  %59 = vband %45, %32
-  %60 = vbor %59, %34
-  %61 = slice %60[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %62 = vmov.vector512.to.accumulator512 %60
-  %63 = vsrs.2x.b-to-w.unsigned %62, %49
-  %64 = concat(%63, %61) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %65 = vge.u32x16.el.low32 %45, %38
-  %66 = predicate.complete.zero.high32 %65, 0
-  %67 = vsel.16.mask64 %30, %64, %66
-  %68 = mov.shift 23
-  %69 = vsrs.2x.b-to-w.unsigned %62, %68
-  %70 = concat(%69, %61) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %71 = vge.u32x16.el.low32 %45, %40
-  %72 = predicate.complete.zero.high32 %71, 0
-  %73 = vsel.16.mask64 %67, %70, %72
-  %74 = mov.shift 22
-  %75 = vsrs.2x.b-to-w.unsigned %62, %74
-  %76 = concat(%75, %61) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %77 = vge.u32x16.el.low32 %45, %42
-  %78 = predicate.complete.zero.high32 %77, 0
-  %79 = vsel.16.mask64 %73, %76, %78
-  %80 = mov.shift 21
-  %81 = vsrs.2x.b-to-w.unsigned %62, %80
-  %82 = concat(%81, %61) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %83 = vge.u32x16.el.low32 %45, %36
-  %84 = predicate.complete.zero.high32 %83, 0
-  %85 = vsel.16.mask64 %79, %82, %84
-  %86 = max.u16x32 %58, %85
-  %87 = min.u16x32 %86, %27
-  %88 = vsub.32 %45, %25
-  %89 = slice %88[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %90 = vmov.vector512.to.accumulator512 %88
-  %91 = mov.shift 0
-  %92 = vsrs.2x.b-to-w.signed %90, %91
-  %93 = concat(%92, %89) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %94 = max.s16x32 %93, %30
-  %95 = min.u16x32 %94, %29
-  %96 = vadd.16 %87, %95
-  %97 = vbor %96, %51
-  %98 = slice %97[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %99 = slice %97[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %100 = concat(%98, %99) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  set.saturation 0
-  %101 = vpack.w.trunc %100
-  %converted = concat(%101, %99) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  %26 = mov.i32 1015021568
+  %27 = vbcst.32 %26
+  %28 = mov.i32 1138753536
+  %29 = vbcst.32 %28
+  %30 = mov.i32 2139095040
+  %31 = vbcst.32 %30
+  %32 = mov.i32 133169152
+  %33 = vbcst.32 %32
+  %34 = mov.i32 1182793728
+  %35 = vbcst.32 %34
+  %36 = vband %input, %23
+  %37 = vlt.u32x16.native %23, %input
+  %38 = min.u32x16 %36, %29
+  %39 = vsub.32 %38, %25
+  %40 = vlt.u32x16.native %31, %36
+  %41 = vsel.32 %39, %33, %40
+  %42 = slice %41[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %43 = vmov.vector512.to.accumulator512 %41
+  %44 = mov.shift 20
+  %45 = vsrs.2x.b-to-w.unsigned %43, %44
+  %46 = concat(%45, %42) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  %47 = vmov.vector512.to.accumulator512.low %38
+  %48 = vmov.vector512.to.accumulator512.low %35
+  %49 = mova.i32 60
+  %50 = vadd.f32x16 %47, %48, %49
+  %51 = slice %50[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %52 = mov.shift 0
+  %53 = vsrs.2x.b-to-w.unsigned %51, %52
+  %54 = concat(%53, %42) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  %55 = vlt.u32x16.native %36, %27
+  %56 = vsel.16.native %46, %54, %55
+  %57 = vbor %56, %21
+  %58 = vsel.16.native %56, %57, %37
+  set.pack-size 1
+  %59 = vpack.w.trunc %58
+  %60 = slice %58[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %converted = concat(%59, %60) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
   %first_result = vextract.8.imm %converted, 0
   %second_result = vextract.8.imm %converted, 1
   %third_result = vextract.8.imm %converted, 2
@@ -213,55 +175,37 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @vector_fptrunc_f1
   %17 = vbcst.16 %third
   %18 = vpush.lo.16 %second, %17
   %input = vpush.lo.16 %first, %18
-  set.saturation 1
+  set.saturation 0
   set.ups-mode 0
-  set.rounding 12
-  set.srs-mode 0
-  set.pack-size 1
   %20 = slice %input[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
   %21 = mov.shift 0
-  %22 = vups.2x.w-to-b.unsigned %20, %21
+  %22 = vups.2x.w-to-b.signed %20, %21
   %23 = vmov.accumulator512.to.vector512 %22
-  %24 = mov.i32 32767
-  %25 = vbcst.32 %24
-  %26 = mov.i32 32768
+  set.rounding 12
+  set.srs-mode 0
+  %24 = mov.short 128
+  %25 = vbcst.16 %24
+  %26 = mov.i32 32767
   %27 = vbcst.32 %26
   %28 = mov.i32 31744
   %29 = vbcst.32 %28
-  %30 = mov.short 124
-  %31 = vbcst.16 %30
-  %32 = mov.short 1
-  %33 = vbcst.16 %32
-  %34 = vsub.16 %33, %33
-  %35 = vband %23, %25
-  %36 = vband %23, %27
-  %37 = slice %36[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %38 = vmov.vector512.to.accumulator512 %36
-  %39 = mov.shift 8
-  %40 = vsrs.2x.b-to-w.unsigned %38, %39
-  %41 = concat(%40, %37) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %42 = slice %35[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %43 = vmov.vector512.to.accumulator512 %35
-  %44 = vsrs.2x.b-to-w.unsigned %43, %39
-  %45 = concat(%44, %42) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %46 = min.u16x32 %45, %31
-  %47 = vsub.32 %35, %29
-  %48 = slice %47[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %49 = vmov.vector512.to.accumulator512 %47
-  %50 = vsrs.2x.b-to-w.signed %49, %21
-  %51 = concat(%50, %48) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %52 = max.s16x32 %51, %34
-  %53 = min.u16x32 %52, %33
-  %54 = vadd.16 %46, %53
-  %55 = vadd.16 %54, %53
-  %56 = vadd.16 %55, %53
-  %57 = vbor %56, %41
-  %58 = slice %57[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %59 = slice %57[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %60 = concat(%58, %59) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  set.saturation 0
-  %61 = vpack.w.trunc %60
-  %converted = concat(%61, %59) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  %30 = mov.i32 32512
+  %31 = vbcst.32 %30
+  %32 = vband %23, %27
+  %33 = vlt.u32x16.native %27, %23
+  %34 = vlt.u32x16.native %29, %32
+  %35 = vsel.32 %32, %31, %34
+  %36 = slice %35[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %37 = vmov.vector512.to.accumulator512 %35
+  %38 = mov.shift 8
+  %39 = vsrs.2x.b-to-w.unsigned %37, %38
+  %40 = concat(%39, %36) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  %41 = vbor %40, %25
+  %42 = vsel.16.native %40, %41, %33
+  set.pack-size 1
+  %43 = vpack.w.trunc %42
+  %44 = slice %42[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %converted = concat(%43, %44) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
   %first_result = vextract.8.imm %converted, 0
   %second_result = vextract.8.imm %converted, 1
   %third_result = vextract.8.imm %converted, 2

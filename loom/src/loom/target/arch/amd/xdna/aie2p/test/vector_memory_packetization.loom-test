@@ -27,8 +27,8 @@ func.def @unaligned_gelu(%input: buffer, %output: buffer) {
 
 // RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize
 
-// Sixteen-byte alignment admits four i32 lanes per store packet. The final
-// scalar tail retains the exact authored extent.
+// Sixteen-byte alignment admits a full packet through four exact transfers.
+// Only the seventeenth lane needs a scalar store.
 func.def @store_i32x17_aligned16(%value: vector<17xi32>, %output: buffer) {
   %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
   %origin = index.constant 0 : offset
@@ -42,16 +42,10 @@ func.def @store_i32x17_aligned16(%value: vector<17xi32>, %output: buffer) {
   %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
   %origin = index.constant 0 : offset
   %output_view = buffer.view %aligned[%origin] : buffer -> view<17xi32>
-  %5 = vector.slice %value[0] : vector<17xi32> -> vector<4xi32>
-  vector.store %5, %output_view[0] : vector<4xi32>, view<17xi32>
-  %6 = vector.slice %value[4] : vector<17xi32> -> vector<4xi32>
-  vector.store %6, %output_view[4] : vector<4xi32>, view<17xi32>
-  %7 = vector.slice %value[8] : vector<17xi32> -> vector<4xi32>
-  vector.store %7, %output_view[8] : vector<4xi32>, view<17xi32>
-  %8 = vector.slice %value[12] : vector<17xi32> -> vector<4xi32>
-  vector.store %8, %output_view[12] : vector<4xi32>, view<17xi32>
-  %11 = vector.extract %value[16] : vector<17xi32> -> i32
-  view.store %11, %output_view[16] : i32, view<17xi32>
+  %5 = vector.slice %value[0] : vector<17xi32> -> vector<16xi32>
+  vector.store %5, %output_view[0] : vector<16xi32>, view<17xi32>
+  %8 = vector.extract %value[16] : vector<17xi32> -> i32
+  view.store %8, %output_view[16] : i32, view<17xi32>
   func.return
 }
 
@@ -59,7 +53,7 @@ func.def @store_i32x17_aligned16(%value: vector<17xi32>, %output: buffer) {
 
 // RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize
 
-// Thirty-two-byte alignment admits eight i32 lanes per store packet.
+// At 32-byte alignment the same packet needs only two transfers.
 func.def @store_i32x17_aligned32(%value: vector<17xi32>, %output: buffer) {
   %aligned = buffer.assume.alignment %output {minimum_alignment = 32} : buffer
   %origin = index.constant 0 : offset
@@ -73,12 +67,10 @@ func.def @store_i32x17_aligned32(%value: vector<17xi32>, %output: buffer) {
   %aligned = buffer.assume.alignment %output {minimum_alignment = 32} : buffer
   %origin = index.constant 0 : offset
   %output_view = buffer.view %aligned[%origin] : buffer -> view<17xi32>
-  %5 = vector.slice %value[0] : vector<17xi32> -> vector<8xi32>
-  vector.store %5, %output_view[0] : vector<8xi32>, view<17xi32>
-  %6 = vector.slice %value[8] : vector<17xi32> -> vector<8xi32>
-  vector.store %6, %output_view[8] : vector<8xi32>, view<17xi32>
-  %9 = vector.extract %value[16] : vector<17xi32> -> i32
-  view.store %9, %output_view[16] : i32, view<17xi32>
+  %5 = vector.slice %value[0] : vector<17xi32> -> vector<16xi32>
+  vector.store %5, %output_view[0] : vector<16xi32>, view<17xi32>
+  %8 = vector.extract %value[16] : vector<17xi32> -> i32
+  view.store %8, %output_view[16] : i32, view<17xi32>
   func.return
 }
 
@@ -86,7 +78,7 @@ func.def @store_i32x17_aligned32(%value: vector<17xi32>, %output: buffer) {
 
 // RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize
 
-// Sixty-four-byte alignment admits sixteen i32 lanes per store packet.
+// At 64-byte alignment the packet fits a single transfer.
 func.def @store_i32x17_aligned64(%value: vector<17xi32>, %output: buffer) {
   %aligned = buffer.assume.alignment %output {minimum_alignment = 64} : buffer
   %origin = index.constant 0 : offset
@@ -111,8 +103,8 @@ func.def @store_i32x17_aligned64(%value: vector<17xi32>, %output: buffer) {
 
 // RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize
 
-// A producer load constrains the common packet shape to the widest width
-// admitted by its own alignment, even when the destination admits wider stores.
+// Source and destination share a packet width even when each load takes
+// four transfers and the store takes just one.
 func.def @copy_i32x17_source_aligned16(%input: buffer, %output: buffer) {
   %input_aligned = buffer.assume.alignment %input {minimum_alignment = 16} : buffer
   %output_aligned = buffer.assume.alignment %output {minimum_alignment = 64} : buffer
@@ -131,12 +123,10 @@ func.def @copy_i32x17_source_aligned16(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %input_view = buffer.view %input_aligned[%origin] : buffer -> view<17xi32>
   %output_view = buffer.view %output_aligned[%origin] : buffer -> view<17xi32>
-  %8 = vector.load %input_view[0] : view<17xi32> -> vector<8xi32>
-  %9 = vector.load %input_view[8] : view<17xi32> -> vector<8xi32>
-  %10 = view.load %input_view[16] : view<17xi32> -> i32
-  vector.store %8, %output_view[0] : vector<8xi32>, view<17xi32>
-  vector.store %9, %output_view[8] : vector<8xi32>, view<17xi32>
-  view.store %10, %output_view[16] : i32, view<17xi32>
+  %8 = vector.load %input_view[0] : view<17xi32> -> vector<16xi32>
+  %9 = view.load %input_view[16] : view<17xi32> -> i32
+  vector.store %8, %output_view[0] : vector<16xi32>, view<17xi32>
+  view.store %9, %output_view[16] : i32, view<17xi32>
   func.return
 }
 
@@ -144,9 +134,8 @@ func.def @copy_i32x17_source_aligned16(%input: buffer, %output: buffer) {
 
 // RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize
 
-// Generated packet loops retain the induction facts needed to prove native
-// stores through dynamic outer coordinates. The cases span every physical
-// element width and all native packet carrier widths.
+// Generated loops step by a full packet across all element widths.
+// The outer coordinates preserve the alignment needed for each transfer.
 func.def @generated_constant_store_packets(%i8_output: buffer, %bf16_output: buffer, %i32_output: buffer, %i64_output: buffer, %row: index, %column: index) {
   %i8_aligned = buffer.assume.alignment %i8_output {minimum_alignment = 16} : buffer
   %bf16_aligned = buffer.assume.alignment %bf16_output {minimum_alignment = 32} : buffer
@@ -181,17 +170,17 @@ func.def @generated_constant_store_packets(%i8_output: buffer, %bf16_output: buf
   %i64_view = buffer.view %i64_aligned[%origin] : buffer -> view<3x2x16xi64>
   %34 = index.constant 0 : index
   %35 = index.constant 128 : index
-  %36 = index.constant 16 : index
+  %36 = index.constant 64 : index
   scf.for %37 = [%34 to %35 step %36] {
-    %38 = vector.splati 0 : vector<16xi8>
-    vector.store %38, %i8_view[%row, %column, %37] : vector<16xi8>, view<3x2x128xi8>
+    %38 = vector.splati 0 : vector<64xi8>
+    vector.store %38, %i8_view[%row, %column, %37] : vector<64xi8>, view<3x2x128xi8>
   }
   %29 = index.constant 0 : index
   %30 = index.constant 64 : index
-  %31 = index.constant 16 : index
+  %31 = index.constant 32 : index
   scf.for %32 = [%29 to %30 step %31] {
-    %33 = vector.splatf 0.0 : vector<16xbf16>
-    vector.store %33, %bf16_view[%row, %column, %32] : vector<16xbf16>, view<3x2x64xbf16>
+    %33 = vector.splatf 0.0 : vector<32xbf16>
+    vector.store %33, %bf16_view[%row, %column, %32] : vector<32xbf16>, view<3x2x64xbf16>
   }
   %24 = index.constant 0 : index
   %25 = index.constant 32 : index

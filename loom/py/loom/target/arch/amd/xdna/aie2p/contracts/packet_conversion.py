@@ -23,6 +23,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.f32_accumulator import (
     F32AccumulatorProgram,
+    emit_f32_vector_accumulator_binary,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.packet_program import (
     IntegerSignedness,
@@ -303,18 +304,6 @@ class Float8PacketFormat:
     has_infinity: bool
 
     @property
-    def normal_shift(self) -> int:
-        """Left shift positioning a normal payload as BF16 bits."""
-
-        return 7 - self.mantissa_bits
-
-    @property
-    def normal_base(self) -> int:
-        """BF16 exponent contribution independent of the source payload."""
-
-        return (127 - self.exponent_bias) << 7
-
-    @property
     def special_payload(self) -> int:
         """First unsigned payload carrying the maximum source exponent."""
 
@@ -334,12 +323,6 @@ class Float8PacketFormat:
         return 1 - self.exponent_bias
 
     @property
-    def minimum_rounding_exponent(self) -> int:
-        """Smallest source exponent that can round to a nonzero value."""
-
-        return self.minimum_normal_exponent - self.mantissa_bits - 1
-
-    @property
     def nan_payload(self) -> int:
         """Canonical destination NaN magnitude."""
 
@@ -353,21 +336,19 @@ class Float8PacketFormat:
 
 
 @dataclass(frozen=True, slots=True)
-class _Float8WidenProgram:
-    """Reusable values emitted while widening one FP8 packet."""
+class _Float8Codes:
+    """One FP8 code in the high byte of each halfword."""
 
-    # Widened BF16 packet, or None when a consumer uses the components directly.
-    result: ValueRef | None
-    # Unsigned finite BF16 payload magnitude.
-    finite_magnitude: ValueRef
-    # BF16 sign bits for the source payload.
-    sign: ValueRef
-    # Canonical BF16 NaN packet.
-    canonical_nan: ValueRef
-    # E4M3FN NaN predicate, or None for formats with infinity encodings.
-    is_nan: ValueRef | None
-    # Ordered descriptor program defining the reusable values.
-    emits: tuple[ContractEmit, ...]
+    # Signed payload with its sign already in bit 15.
+    bits: ValueRef
+    # Unsigned payload in the same position.
+    magnitude: ValueRef
+    # Last non-NaN magnitude, including infinity if the format has one.
+    ceiling: ValueRef
+    # One bit per halfword lane containing a NaN.
+    nan_mask: ValueRef
+    # Zero bytes interleaved with the payload.
+    zero: ValueRef
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,22 +417,10 @@ class FloatPacketFormat:
         return ((1 << self.exponent_bits) - 1) << self.mantissa_bits
 
     @property
-    def maximum_exponent(self) -> int:
-        """Largest finite unbiased exponent."""
-
-        return (1 << self.exponent_bits) - 2 - self.exponent_bias
-
-    @property
     def minimum_normal_exponent(self) -> int:
         """Smallest normal unbiased exponent."""
 
         return 1 - self.exponent_bias
-
-    @property
-    def minimum_rounding_exponent(self) -> int:
-        """Smallest exponent that can round to a nonzero value."""
-
-        return self.minimum_normal_exponent - self.mantissa_bits - 1
 
     def exponent_bits_for(self, unbiased_exponent: int) -> int:
         """Returns the normal encoding for an unbiased exponent."""
@@ -856,13 +825,6 @@ FLOAT_PACKET_FORMATS = (
     _F32_PACKET_FORMAT,
 )
 
-# Exact IEEE-like 16-bit conversions use the generic integer packet programs
-# below. Native rows remain ahead of these fallbacks so policy-compatible or
-# proven inputs keep the shortest available sequence.
-_EXACT_FLOAT16_PACKET_FORMATS = (_F16_PACKET_FORMAT,)
-
-_FP8_PAYLOAD_AND_SIGN_MASK = 0x807F
-_FP8_SUBNORMAL_THRESHOLD = 0x0080
 _CANONICAL_BF16_NAN = 0x7FC0
 
 
@@ -1682,58 +1644,49 @@ def _bf16_to_f32_vector_rule(
     )
 
 
+def _select_when_word_less(
+    program: PacketProgram,
+    name: str,
+    lhs: ValueRef,
+    rhs: ValueRef,
+    if_less: ValueRef,
+    otherwise: ValueRef,
+    *,
+    halfwords: bool = False,
+) -> ValueRef:
+    """Selects sixteen word or low-halfword lanes with one mask register."""
+
+    mask = program.operation(
+        f"{name}_mask", "cmp.lt.unsigned.i32x16.native", "cmp", s1=lhs, s2=rhs
+    )
+    return program.operation(
+        name,
+        "select.i16x32.native" if halfwords else "select.i32x16",
+        "d",
+        s1=otherwise,
+        s2=if_less,
+        sel=mask,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _Float16WideningState:
-    """Shared constants for widening one IEEE-like 16-bit packet."""
+    """Shared constants for widening one binary16 packet."""
 
-    # Source format defining exponent and significand geometry.
-    source_format: FloatPacketFormat
-    # Mask selecting the source sign bit.
+    # Mask selecting the extended sign at bit 31.
     sign_mask: ValueRef
-    # Mask selecting the unsigned source payload.
+    # Mask selecting the aligned source exponent and fraction.
     nonsign_mask: ValueRef
     # Smallest normal unsigned source payload.
     minimum_normal: ValueRef
     # Unsigned source infinity payload.
     infinity: ValueRef
-    # Encoded exponent delta from finite source values to binary32.
+    # Encoded exponent delta from normal source values to binary32.
     normal_bias: ValueRef
     # Encoded exponent delta from source special values to binary32.
     special_bias: ValueRef
-    # Zero binary32 payload.
-    zero: ValueRef
-
-
-@dataclass(frozen=True, slots=True)
-class _Float16NarrowingState:
-    """Shared constants for narrowing binary32 to one IEEE-like 16-bit packet."""
-
-    # Destination format defining exponent and significand geometry.
-    result_format: FloatPacketFormat
-    # Mask selecting the binary32 sign bit.
-    sign_mask: ValueRef
-    # Mask selecting the unsigned binary32 payload.
-    nonsign_mask: ValueRef
-    # Mask selecting the explicit binary32 significand bits.
-    fraction_mask: ValueRef
-    # Implicit leading bit of a normal binary32 significand.
-    hidden_bit: ValueRef
-    # Encoded exponent delta from binary32 to normal destination values.
-    normal_bias: ValueRef
-    # Smallest binary32 payload that maps to a normal destination value.
-    minimum_normal: ValueRef
-    # First binary32 exponent whose values all overflow the destination.
-    overflow_exponent: ValueRef
-    # Unsigned binary32 infinity payload.
-    source_infinity: ValueRef
-    # Unsigned destination infinity payload.
-    result_infinity: ValueRef
-    # Destination quiet-NaN payload bit.
-    quiet_nan_bit: ValueRef
-    # Zero destination payload.
-    zero: ValueRef
-    # One binary32 integer lane.
-    one: ValueRef
+    # Smallest binary16 normal represented as a binary32 word.
+    base: ValueRef
 
 
 def _float16_chunk_to_f32(
@@ -1744,82 +1697,45 @@ def _float16_chunk_to_f32(
     result_name: str | None,
     state: _Float16WideningState,
 ) -> ValueRef:
-    """Widens one sixteen-lane IEEE-like bit packet to binary32 bits."""
+    """Widens sixteen aligned binary16 lanes to binary32 bits."""
 
-    source_format = state.source_format
-    position_shift = _F32_PACKET_FORMAT.mantissa_bits - source_format.mantissa_bits
     prefix = f"chunk_{chunk_index}"
     sign = program.binary(f"{prefix}_sign", "and.bits512", source, state.sign_mask)
-    sign = shift_integer_packet_fixed(
-        program,
-        f"{prefix}_positioned_sign",
-        sign,
-        _F32_PACKET_FORMAT.bit_width - source_format.bit_width,
-    )
     payload = program.binary(
         f"{prefix}_payload", "and.bits512", source, state.nonsign_mask
     )
-
-    positioned_payload = shift_integer_packet_fixed(
-        program, f"{prefix}_positioned_payload", payload, position_shift
-    )
     normal = program.binary(
-        f"{prefix}_normal", "add.i32x16", positioned_payload, state.normal_bias
+        f"{prefix}_normal", "add.i32x16", payload, state.normal_bias
     )
     special = program.binary(
-        f"{prefix}_special", "add.i32x16", positioned_payload, state.special_bias
+        f"{prefix}_special", "add.i32x16", payload, state.special_bias
     )
-    is_special = program.compare_unsigned_greater_equal(
-        f"{prefix}_is_special", payload, state.infinity
-    )
-    normal_or_special = program.select(
-        f"{prefix}_normal_or_special", special, normal, is_special
+    normal_or_special = _select_when_word_less(
+        program, f"{prefix}_normal_or_special", payload, state.infinity, normal, special
     )
 
-    subnormal = state.zero
-    for normalization_shift in range(source_format.mantissa_bits, 0, -1):
-        threshold = program.splat(
-            f"{prefix}_subnormal_{normalization_shift}_threshold",
-            1 << (source_format.mantissa_bits - normalization_shift),
-        )
-        active = program.compare_unsigned_greater_equal(
-            f"{prefix}_subnormal_{normalization_shift}_active",
-            payload,
-            threshold,
-        )
-        positioned = shift_integer_packet_fixed(
-            program,
-            f"{prefix}_subnormal_{normalization_shift}_positioned",
-            payload,
-            position_shift + normalization_shift,
-        )
-        bias = program.splat(
-            f"{prefix}_subnormal_{normalization_shift}_bias",
-            (
-                _F32_PACKET_FORMAT.exponent_bias
-                - source_format.exponent_bias
-                - normalization_shift
-            )
-            << _F32_PACKET_FORMAT.mantissa_bits,
-        )
-        candidate = program.binary(
-            f"{prefix}_subnormal_{normalization_shift}",
-            "add.i32x16",
-            positioned,
-            bias,
-        )
-        subnormal = program.select(
-            f"{prefix}_subnormal_through_{normalization_shift}",
-            candidate,
+    # For a zero or subnormal fraction M, placing M << 13 in the
+    # significand of 2^-14 and subtracting 2^-14 gives M * 2^-24
+    # exactly. Even discarded candidates use finite normal operands.
+    biased = program.binary(f"{prefix}_biased", "or.bits512", payload, state.base)
+    subnormal = program.temporary(f"{prefix}_subnormal")
+    program.emits.extend(
+        emit_f32_vector_accumulator_binary(
+            biased,
+            state.base,
             subnormal,
-            active,
+            "amd.xdna.aie2p.sub.f32x16.configured",
+            extract_scalar_result=False,
+            temporary_prefix=f"{prefix}_subtract_",
         )
-
-    is_normal = program.compare_unsigned_greater_equal(
-        f"{prefix}_is_normal", payload, state.minimum_normal
     )
-    magnitude = program.select(
-        f"{prefix}_magnitude", normal_or_special, subnormal, is_normal
+    magnitude = _select_when_word_less(
+        program,
+        f"{prefix}_magnitude",
+        payload,
+        state.minimum_normal,
+        subnormal,
+        normal_or_special,
     )
     return program.operation(
         result_name,
@@ -1830,25 +1746,21 @@ def _float16_chunk_to_f32(
     )
 
 
-def _float16_to_f32_emits(
-    source_format: FloatPacketFormat,
-    rule_shape: FloatPacketRuleShape,
-) -> tuple[ContractEmit, ...]:
-    """Widens one source-visible IEEE-like 16-bit packet to binary32."""
+def _float16_to_f32_emits(rule_shape: FloatPacketRuleShape) -> tuple[ContractEmit, ...]:
+    """Widens one source-visible binary16 packet to binary32."""
 
-    if source_format.bit_width != 16:
-        raise ValueError("software float widening requires a 16-bit source")
-    program = PacketProgram(32, f"{source_format.element}_widen_")
-    program.state("saturation", 1)
-    program.state("ups-mode", 0)
-    chunks = _float_source_i32_chunks(program, source_format, rule_shape)
+    source_format = _F16_PACKET_FORMAT
+    shift = _F32_PACKET_FORMAT.mantissa_bits - source_format.mantissa_bits
+    program = PacketProgram(32, "f16_widen_")
+    chunks = _float_source_i32_chunks(program, source_format, rule_shape, shift=shift)
 
     state = _Float16WideningState(
-        source_format=source_format,
-        sign_mask=program.splat("sign_mask", source_format.sign_bit),
-        nonsign_mask=program.splat("nonsign_mask", source_format.nonsign_mask),
-        minimum_normal=program.splat("minimum_normal", source_format.hidden_bit),
-        infinity=program.splat("infinity", source_format.infinity_bits),
+        sign_mask=program.splat("sign_mask", -_F32_PACKET_FORMAT.sign_bit),
+        nonsign_mask=program.splat("nonsign_mask", source_format.nonsign_mask << shift),
+        minimum_normal=program.splat(
+            "minimum_normal", source_format.hidden_bit << shift
+        ),
+        infinity=program.splat("infinity", source_format.infinity_bits << shift),
         normal_bias=program.splat(
             "normal_bias",
             (_F32_PACKET_FORMAT.exponent_bias - source_format.exponent_bias)
@@ -1862,7 +1774,10 @@ def _float16_to_f32_emits(
             )
             << _F32_PACKET_FORMAT.mantissa_bits,
         ),
-        zero=program.splat("zero", 0),
+        base=program.splat(
+            "base",
+            _F32_PACKET_FORMAT.exponent_bits_for(source_format.minimum_normal_exponent),
+        ),
     )
 
     direct_result = len(chunks) == 1
@@ -1903,263 +1818,173 @@ def _float16_to_f32_emits(
     return tuple(program.emits)
 
 
-def _float16_to_f32_vector_rule(
-    source_format: FloatPacketFormat,
-    rule_shape: FloatPacketRuleShape,
-) -> DescriptorRule:
+def _float16_to_f32_vector_rule(rule_shape: FloatPacketRuleShape) -> DescriptorRule:
     return DescriptorRule(
         source_op=vector.vector_extf,
-        descriptor=_descriptor("amd.xdna.aie2p.narrow.2x.c-to-x.unsigned.configured"),
+        descriptor=_descriptor("amd.xdna.aie2p.sub.f32x16.configured"),
         guards=(
-            Guard.value_type("input", rule_shape.vector_type(source_format.element)),
+            Guard.value_type("input", rule_shape.vector_type("f16")),
             Guard.value_type("result", rule_shape.vector_type("f32")),
         ),
-        emit=_float16_to_f32_emits(source_format, rule_shape),
-        report_key=f"exact_{source_format.report_name}_to_binary32_packet",
+        emit=_float16_to_f32_emits(rule_shape),
+        report_key="exact_binary16_to_binary32_packet",
     )
 
 
-def _narrow_sign(
+def _round_float_subnormals(
     program: PacketProgram,
     prefix: str,
-    source: ValueRef,
-    mask: ValueRef,
-    source_bits: int,
-    result_bits: int,
+    magnitude: ValueRef,
+    base: ValueRef,
+    filler: ValueRef,
 ) -> ValueRef:
-    # VSRS reads signed accumulator lanes. Bit 31 represents INT32_MIN,
-    # so unsigned saturation would clamp the shifted sign to zero. For
-    # FP8 the final pack discards the sign extension above bit 7.
-    name = f"{prefix}_sign"
-    bits = program.binary(f"{name}_bits", "and.bits512", source, mask)
-    accumulator, filler = _i32_packet_accumulator(program, name, bits)
-    return _round_i32_packet_to_i16(
-        program,
-        name,
-        accumulator,
-        filler,
-        source_bits - result_bits,
-        signed=source_bits == 32,
+    """Rounds a magnitude to the nearest multiple of one binary32 ULP at base."""
+
+    addition = F32AccumulatorProgram(temporary_prefix=f"{prefix}_round_")
+    biased = addition.binary(
+        "biased",
+        addition.vector_to_accumulator("magnitude", magnitude),
+        addition.vector_to_accumulator("base", base),
+        "amd.xdna.aie2p.add.f32x16.configured",
     )
+    program.emits.extend(addition.emits)
+    # Base is a power of two. Its low halfword is zero, so VSRS with
+    # saturation disabled reads the rounded number of units directly.
+    units = program.temporary(f"{prefix}_units")
+    program.emits.append(EmitRegisterSlice(source=biased, result=units, unit_count=1))
+    return _round_i32_packet_to_i16(program, f"{prefix}_subnormal", units, filler, 0)
 
 
-def _f32_chunk_to_float16(
+def _narrow_float_packet(
     program: PacketProgram,
-    source: ValueRef,
-    chunk_index: int,
-    *,
-    result_name: str | None,
-    state: _Float16NarrowingState,
-) -> ValueRef:
-    """Narrows one sixteen-lane binary32 bit packet to a 16-bit format."""
-
-    result_format = state.result_format
-    mantissa_shift = _F32_PACKET_FORMAT.mantissa_bits - result_format.mantissa_bits
-    prefix = f"chunk_{chunk_index}"
-    sign = _narrow_sign(
-        program,
-        prefix,
-        source,
-        state.sign_mask,
-        _F32_PACKET_FORMAT.bit_width,
-        result_format.bit_width,
-    )
-
-    absolute = program.binary(
-        f"{prefix}_absolute", "and.bits512", source, state.nonsign_mask
-    )
-    normal_adjusted = program.binary(
-        f"{prefix}_normal_adjusted", "sub.i32x16", absolute, state.normal_bias
-    )
-    normal_accumulator, normal_filler = _i32_packet_accumulator(
-        program, f"{prefix}_normal", normal_adjusted
-    )
-    normal = _round_i32_packet_to_i16(
-        program,
-        f"{prefix}_normal",
-        normal_accumulator,
-        normal_filler,
-        mantissa_shift,
-    )
-
-    fraction = program.binary(
-        f"{prefix}_fraction", "and.bits512", absolute, state.fraction_mask
-    )
-    significand = program.binary(
-        f"{prefix}_significand", "or.bits512", fraction, state.hidden_bit
-    )
-    significand_accumulator, significand_filler = _i32_packet_accumulator(
-        program, f"{prefix}_significand", significand
-    )
-    subnormal = state.zero
-    for unbiased_exponent in range(
-        result_format.minimum_rounding_exponent,
-        result_format.minimum_normal_exponent,
-    ):
-        source_exponent = unbiased_exponent + _F32_PACKET_FORMAT.exponent_bias
-        candidate = _round_i32_packet_to_i16(
-            program,
-            f"{prefix}_subnormal_{source_exponent}",
-            significand_accumulator,
-            significand_filler,
-            (
-                _F32_PACKET_FORMAT.mantissa_bits
-                + 1
-                - result_format.exponent_bias
-                - result_format.mantissa_bits
-                - unbiased_exponent
-            ),
-        )
-        threshold = program.splat(
-            f"{prefix}_exponent_{source_exponent}_threshold",
-            _F32_PACKET_FORMAT.exponent_bits_for(unbiased_exponent),
-        )
-        active = program.compare_unsigned_greater_equal(
-            f"{prefix}_at_exponent_{source_exponent}", absolute, threshold
-        )
-        subnormal = program.select(
-            f"{prefix}_subnormal_through_{source_exponent}",
-            candidate,
-            subnormal,
-            active,
-            element_bits=result_format.bit_width,
-        )
-
-    has_normal_exponent = program.compare_unsigned_greater_equal(
-        f"{prefix}_has_normal_exponent", absolute, state.minimum_normal
-    )
-    finite = program.select(
-        f"{prefix}_finite",
-        normal,
-        subnormal,
-        has_normal_exponent,
-        element_bits=result_format.bit_width,
-    )
-    overflows = program.compare_unsigned_greater_equal(
-        f"{prefix}_overflows", absolute, state.overflow_exponent
-    )
-    finite = program.select(
-        f"{prefix}_finite_or_infinity",
-        state.result_infinity,
-        finite,
-        overflows,
-        element_bits=result_format.bit_width,
-    )
-
-    shifted_nan_payload = shift_integer_packet_fixed(
-        program, f"{prefix}_nan_payload_shifted", fraction, -mantissa_shift
-    )
-    program.state("saturation", 1)
-    program.state("rounding", BF16_CONVERSION_ROUNDING)
-    program.state("srs-mode", 0)
-    nan_accumulator, nan_filler = _i32_packet_accumulator(
-        program, f"{prefix}_nan", shifted_nan_payload
-    )
-    nan_payload = _round_i32_packet_to_i16(
-        program, f"{prefix}_nan_payload", nan_accumulator, nan_filler, 0
-    )
-    nan_payload = program.binary(
-        f"{prefix}_quiet_nan_payload",
-        "or.bits512",
-        nan_payload,
-        state.quiet_nan_bit,
-    )
-    nan = program.binary(
-        f"{prefix}_nan", "or.bits512", nan_payload, state.result_infinity
-    )
-    is_nan = program.compare_unsigned_greater_equal(
-        f"{prefix}_is_nan", fraction, state.one
-    )
-    special = program.select(
-        f"{prefix}_special",
-        nan,
-        state.result_infinity,
-        is_nan,
-        element_bits=result_format.bit_width,
-    )
-    is_special = program.compare_unsigned_greater_equal(
-        f"{prefix}_is_special", absolute, state.source_infinity
-    )
-    magnitude = program.select(
-        f"{prefix}_magnitude",
-        special,
-        finite,
-        is_special,
-        element_bits=result_format.bit_width,
-    )
-    return program.operation(
-        result_name,
-        "or.bits512",
-        "d",
-        s1=magnitude,
-        s2=sign,
-    )
-
-
-def _f32_to_float16_emits(
-    result_format: FloatPacketFormat,
+    source_format: FloatPacketFormat,
+    result_format: FloatPacketFormat | Float8PacketFormat,
     rule_shape: FloatPacketRuleShape,
-) -> tuple[ContractEmit, ...]:
-    """Narrows one source-visible binary32 packet to a 16-bit format."""
+) -> ValueRef:
+    """Rounds binary16 or FP8 codes into one packet of halfwords."""
 
-    if result_format.bit_width != 16:
-        raise ValueError("software float narrowing requires a 16-bit result")
-    program = PacketProgram(32, f"{result_format.element}_narrow_")
-    chunks = _float_source_i32_chunks(program, _F32_PACKET_FORMAT, rule_shape)
-    program.state("saturation", 1)
+    if isinstance(result_format, Float8PacketFormat):
+        result_bits = 8
+        limit = result_format.finite_clamp
+        nan_code = result_format.nan_payload
+        payload_mask = 0
+    else:
+        result_bits = result_format.bit_width
+        limit = result_format.infinity_bits
+        nan_code = limit | (1 << (result_format.mantissa_bits - 1))
+        payload_mask = result_format.fraction_mask
+    bias_delta = source_format.exponent_bias - result_format.exponent_bias
+    # F16 and E5M2 already have the same exponent field, even for
+    # subnormals. Otherwise align the source field with the F32 exponent
+    # during the signed widening instruction, without changing its bias.
+    source_shift = (
+        _F32_PACKET_FORMAT.mantissa_bits - source_format.mantissa_bits
+        if bias_delta
+        else 0
+    )
+    shift = source_format.mantissa_bits + source_shift - result_format.mantissa_bits
+    chunks = _float_source_i32_chunks(
+        program, source_format, rule_shape, shift=source_shift
+    )
+    program.state("saturation", 0)
     program.state("rounding", BF16_CONVERSION_ROUNDING)
     program.state("srs-mode", 0)
 
-    state = _Float16NarrowingState(
-        result_format=result_format,
-        sign_mask=program.splat("sign_mask", -_F32_PACKET_FORMAT.sign_bit),
-        nonsign_mask=program.splat("nonsign_mask", _F32_PACKET_FORMAT.nonsign_mask),
-        fraction_mask=program.splat("fraction_mask", _F32_PACKET_FORMAT.fraction_mask),
-        hidden_bit=program.splat("hidden_bit", _F32_PACKET_FORMAT.hidden_bit),
-        normal_bias=program.splat(
-            "normal_bias",
-            (_F32_PACKET_FORMAT.exponent_bias - result_format.exponent_bias)
-            << _F32_PACKET_FORMAT.mantissa_bits,
-        ),
-        minimum_normal=program.splat(
+    sign_bit = program.splat("sign_bit", 1 << (result_bits - 1), element_bits=16)
+    nonsign_mask = program.splat(
+        "nonsign_mask", source_format.nonsign_mask << source_shift
+    )
+    if bias_delta:
+        bias = bias_delta << _F32_PACKET_FORMAT.mantissa_bits
+        normal_bias = program.splat("normal_bias", bias)
+        minimum_normal = program.splat(
             "minimum_normal",
-            _F32_PACKET_FORMAT.exponent_bits_for(result_format.minimum_normal_exponent),
-        ),
-        overflow_exponent=program.splat(
-            "overflow_exponent",
-            _F32_PACKET_FORMAT.exponent_bits_for(result_format.maximum_exponent + 1),
-        ),
-        source_infinity=program.splat(
-            "source_infinity", _F32_PACKET_FORMAT.infinity_bits
-        ),
-        result_infinity=program.splat(
-            "result_infinity",
-            result_format.infinity_bits,
-            element_bits=result_format.bit_width,
-        ),
-        quiet_nan_bit=program.splat(
-            "quiet_nan_bit",
-            1 << (result_format.mantissa_bits - 1),
-            element_bits=result_format.bit_width,
-        ),
-        zero=program.splat("zero", 0, element_bits=result_format.bit_width),
-        one=program.splat("one", 1),
-    )
-
-    direct_result = len(chunks) == 1
-    results = tuple(
-        _f32_chunk_to_float16(
-            program,
-            chunk,
-            index,
-            result_name=None if direct_result else f"chunk_{index}_result",
-            state=state,
+            source_format.exponent_bits_for(result_format.minimum_normal_exponent)
+            << source_shift,
         )
-        for index, chunk in enumerate(chunks)
-    )
-    if direct_result:
-        return tuple(program.emits)
+        ceiling = program.splat("ceiling", bias + (limit << shift))
+    infinity = program.splat("infinity", source_format.infinity_bits << source_shift)
+    if payload_mask:
+        nan_payload_mask = program.splat("nan_payload_mask", payload_mask << shift)
+    quiet_nan = program.splat("quiet_nan", nan_code << shift)
+    if bias_delta:
+        # One F32 ULP at this power of two equals a destination subnormal
+        # unit. For F32 to F16 the base is 0.5. For F16 to E4M3 both
+        # operands are scaled by 2^-112. Any input the F32 add can flush
+        # in these encodings would round to zero in the destination.
+        base_exponent = result_format.minimum_normal_exponent + shift
+        base = program.splat(
+            "base", source_format.exponent_bits_for(base_exponent) << source_shift
+        )
 
+    results = []
+    for index, source in enumerate(chunks):
+        prefix = f"chunk_{index}"
+        absolute = program.binary(
+            f"{prefix}_absolute", "and.bits512", source, nonsign_mask
+        )
+        # All positive encodings fit in nonsign_mask. A source with a
+        # sign bit compares above it, including negative zero and NaNs.
+        negative = program.operation(
+            f"{prefix}_negative",
+            "cmp.lt.unsigned.i32x16.native",
+            "cmp",
+            s1=nonsign_mask,
+            s2=source,
+        )
+        rebased = absolute
+        if bias_delta:
+            # The ceiling rebases to 448 for E4M3 and infinity for E5M2
+            # and F16. Clipping keeps the last rounding carry and gives
+            # the F32 add finite inputs even for signaling NaNs.
+            clipped = program.binary(
+                f"{prefix}_clipped", "min.unsigned.i32x16", absolute, ceiling
+            )
+            rebased = program.binary(
+                f"{prefix}_rebased", "sub.i32x16", clipped, normal_bias
+            )
+        nan = quiet_nan
+        if payload_mask:
+            # Clear discarded payload bits before the rounded shift. NaN
+            # payloads truncate even when the low bits exceed half an ULP.
+            payload = program.binary(
+                f"{prefix}_nan_payload", "and.bits512", absolute, nan_payload_mask
+            )
+            nan = program.binary(f"{prefix}_nan", "or.bits512", payload, quiet_nan)
+        word = _select_when_word_less(
+            program, f"{prefix}_word", infinity, absolute, nan, rebased
+        )
+        accumulator, filler = _i32_packet_accumulator(program, f"{prefix}_word", word)
+        magnitude = _round_i32_packet_to_i16(
+            program, f"{prefix}_normal", accumulator, filler, shift
+        )
+        if bias_delta:
+            subnormal = _round_float_subnormals(program, prefix, clipped, base, filler)
+            magnitude = _select_when_word_less(
+                program,
+                f"{prefix}_magnitude",
+                absolute,
+                minimum_normal,
+                subnormal,
+                magnitude,
+                halfwords=True,
+            )
+        name = None if result_bits == 16 and len(chunks) == 1 else f"{prefix}_result"
+        signed = program.binary(f"{prefix}_signed", "or.bits512", magnitude, sign_bit)
+        results.append(
+            program.operation(
+                name,
+                "select.i16x32.native",
+                "d",
+                s1=magnitude,
+                s2=signed,
+                sel=negative,
+            )
+        )
+    if len(results) == 1:
+        return results[0]
+
+    # Each rounded packet holds sixteen codes in its low half.
     result_words = []
     for index, result in enumerate(results):
         result_word = program.temporary(f"chunk_{index}_result_w")
@@ -2167,182 +1992,110 @@ def _f32_to_float16_emits(
             EmitRegisterSlice(source=result, result=result_word, unit_count=1)
         )
         result_words.append(result_word)
+    packet = (
+        ValueRef.result("result")
+        if result_bits == 16
+        else program.temporary("packed_source")
+    )
     program.emits.append(
         EmitRegisterConcat(
-            sources=tuple(result_words), result=ValueRef.result("result")
+            sources=tuple(result_words),
+            result=packet,
+            result_type=None if result_bits == 16 else _exact_vector("i16", 32),
         )
     )
-    return tuple(program.emits)
+    return packet
 
 
-def _f32_to_float16_vector_rule(
-    result_format: FloatPacketFormat,
-    rule_shape: FloatPacketRuleShape,
-) -> DescriptorRule:
+def _f32_to_float16_vector_rule(rule_shape: FloatPacketRuleShape) -> DescriptorRule:
+    program = PacketProgram(32, "f16_narrow_")
+    _narrow_float_packet(program, _F32_PACKET_FORMAT, _F16_PACKET_FORMAT, rule_shape)
     return DescriptorRule(
         source_op=vector.vector_fptrunc,
         descriptor=_descriptor("amd.xdna.aie2p.narrow.2x.b-to-w.unsigned.configured"),
         guards=(
             Guard.value_type("input", rule_shape.vector_type("f32")),
-            Guard.value_type("result", rule_shape.vector_type(result_format.element)),
+            Guard.value_type("result", rule_shape.vector_type("f16")),
         ),
-        emit=_f32_to_float16_emits(result_format, rule_shape),
-        report_key=f"exact_binary32_to_{result_format.report_name}_packet",
+        emit=tuple(program.emits),
+        report_key="exact_binary32_to_binary16_packet",
     )
 
 
-def _fp8_to_bf16_emits(
-    fp8_format: Float8PacketFormat,
-    *,
-    result_name: str | None,
-    source: ValueRef | None = None,
-    materialize_result: bool = True,
-    temporary_prefix: str = "fp8_",
-) -> _Float8WidenProgram:
-    """Widens up to thirty-two FP8 lanes into exact BF16 bit patterns."""
-
-    program = PacketProgram(16, temporary_prefix)
-    if source is None:
-        source = ValueRef.operand("input")
+def _fp8_codes(
+    program: PacketProgram, source: ValueRef, fp8_format: Float8PacketFormat
+) -> _Float8Codes:
+    """Expands the low thirty-two codes without extracting scalar lanes."""
     zero = program.operation("zero", "sub.i8x64", "d", s1=source, s2=source)
-    interleave_control = program.constant(
+    control = program.constant(
         "interleave_control",
         I8_INTERLEAVE_CONTROL,
         descriptor_key="amd.xdna.aie2p.constant.i32.mova",
     )
-    low_bytes = program.operation(
-        "low_bytes",
-        "shuffle.x.configured",
-        "dst",
-        s1=source,
-        s2=zero,
-        mod=interleave_control,
+    bits = program.operation(
+        "codes", "shuffle.x.configured", "dst", s1=zero, s2=source, mod=control
     )
-    high_bytes = program.operation(
-        "high_bytes",
-        "shuffle.x.configured",
-        "dst",
-        s1=zero,
-        s2=source,
-        mod=interleave_control,
+    nonsign = program.splat("nonsign_mask", 0x7FFF)
+    magnitude = program.binary("magnitude", "and.bits512", bits, nonsign)
+    ceiling = program.splat("ceiling", fp8_format.finite_clamp << 8)
+    nan_mask = program.operation(
+        "is_nan", "cmp.lt.unsigned.i16x32.native", "cmp", s1=ceiling, s2=magnitude
     )
-    payload_and_sign_mask = program.splat(
-        "payload_and_sign_mask", _FP8_PAYLOAD_AND_SIGN_MASK
-    )
-    payload = program.binary("payload", "and.bits512", low_bytes, payload_and_sign_mask)
-    sign = program.binary("sign", "and.bits512", high_bytes, payload_and_sign_mask)
+    return _Float8Codes(bits, magnitude, ceiling, nan_mask, zero)
 
-    scaled_payloads = [payload]
-    for shift in range(1, 7):
-        scaled_payloads.append(
-            program.binary(
-                f"payload_x{1 << shift}",
-                "add.i16x32",
-                scaled_payloads[-1],
-                scaled_payloads[-1],
-            )
-        )
 
-    threshold = program.splat("subnormal_threshold", _FP8_SUBNORMAL_THRESHOLD)
-    normal_base = program.splat("normal_base", fp8_format.normal_base)
-    normal = program.binary(
-        "normal",
-        "add.i16x32",
-        scaled_payloads[fp8_format.normal_shift],
-        normal_base,
+def _fp8_rebias(
+    program: PacketProgram,
+    codes: _Float8Codes,
+    fp8_format: Float8PacketFormat,
+    result_format: FloatPacketFormat,
+) -> tuple[ValueRef, ValueRef]:
+    """Returns a rebased magnitude and separate sign for halfword lanes."""
+    sign = program.binary("sign", "sub.i16x32", codes.bits, codes.magnitude)
+    shift = result_format.mantissa_bits - fp8_format.mantissa_bits
+    positioned = shift_integer_packet_fixed(
+        program,
+        "positioned",
+        codes.magnitude,
+        shift - 8,
+        rounding_mode=BF16_CONVERSION_ROUNDING,
     )
+    unit = program.splat("unit", 1 << result_format.mantissa_bits)
+    bias = result_format.exponent_bias - fp8_format.exponent_bias
+    base = program.splat(
+        "base", (bias - fp8_format.mantissa_bits) << result_format.mantissa_bits
+    )
+    value = program.binary("initial", "add.i16x32", positioned, base)
+    # For normal inputs each term adds one exponent unit back to the
+    # base. For a subnormal, each leading zero replaces a full unit
+    # with the next doubling of the significand. The largest uncapped
+    # term is 0xFE00 (E4M3 to F16), so unsigned halfwords suffice.
+    scaled = positioned
+    for index in range(fp8_format.mantissa_bits):
+        if index:
+            scaled = program.binary(f"scaled_{index}", "add.i16x32", scaled, scaled)
+        term = program.binary(f"term_{index}", "min.unsigned.i16x32", scaled, unit)
+        value = program.binary(f"rebased_{index}", "add.i16x32", value, term)
 
-    # Each source-subnormal range with the same leading one is affine. The
-    # range base advances by one BF16 exponent bit (0x80), while its payload
-    # shift decreases by one. Build the few ranges from smallest to largest.
-    single_base = normal_base
-    for index in range(fp8_format.mantissa_bits - 1):
-        single_base = program.binary(
-            f"single_base_{index}",
-            "sub.i16x32",
-            single_base,
-            threshold,
-        )
-    is_zero = program.compare_zero("is_zero", payload)
-    subnormal = program.select("subnormal_1", zero, single_base, is_zero)
-    range_base = single_base
-    for leading_bit in range(1, fp8_format.mantissa_bits):
-        payload_shift = 7 - leading_bit
-        candidate = program.binary(
-            f"subnormal_{1 << leading_bit}",
-            "add.i16x32",
-            scaled_payloads[payload_shift],
-            range_base,
-        )
-        below_range = program.compare_unsigned_less_than(
-            f"below_{1 << leading_bit}",
-            scaled_payloads[payload_shift],
-            threshold,
-        )
-        subnormal = program.select(
-            f"subnormal_through_{(1 << (leading_bit + 1)) - 1}",
-            subnormal,
-            candidate,
-            below_range,
-        )
-        if leading_bit + 1 < fp8_format.mantissa_bits:
-            range_base = program.binary(
-                f"range_base_{leading_bit + 1}",
-                "add.i16x32",
-                range_base,
-                threshold,
-            )
-
-    exponent_is_zero = program.compare_unsigned_less_than(
-        "exponent_is_zero",
-        scaled_payloads[fp8_format.normal_shift],
-        threshold,
+    is_zero = program.operation(
+        "is_zero", "cmp.eqz.i16x32.native", "cmp", s2=codes.magnitude
     )
-    finite_unsigned = program.select(
-        "finite_unsigned", subnormal, normal, exponent_is_zero
+    magnitude = program.operation(
+        "nonzero", "select.i16x32.native", "d", s1=value, s2=codes.zero, sel=is_zero
     )
-    finite = (
-        program.binary("finite", "or.bits512", finite_unsigned, sign)
-        if materialize_result
-        else None
-    )
-    canonical_nan = program.splat("canonical_nan", _CANONICAL_BF16_NAN)
-
-    is_nan = None
     if fp8_format.has_infinity:
-        if finite is None:
-            raise ValueError("component-only FP8 widening requires a finite format")
-        special_payload = program.splat("special_payload", fp8_format.special_payload)
-        is_finite = program.compare_unsigned_less_than(
-            "is_finite", payload, special_payload
+        infinity = program.splat("infinity", result_format.infinity_bits)
+        finite = program.operation(
+            "finite",
+            "cmp.lt.unsigned.i16x32.native",
+            "cmp",
+            s1=codes.magnitude,
+            s2=codes.ceiling,
         )
-        special_delta = program.binary(
-            "special_delta", "sub.i16x32", payload, special_payload
+        magnitude = program.operation(
+            "number", "select.i16x32.native", "d", s1=infinity, s2=magnitude, sel=finite
         )
-        is_infinity = program.compare_zero("is_infinity", special_delta)
-        infinity_unsigned = program.binary(
-            "infinity_unsigned", "add.i16x32", normal, normal_base
-        )
-        infinity = program.binary("infinity", "or.bits512", infinity_unsigned, sign)
-        special = program.select("special", infinity, canonical_nan, is_infinity)
-        result = program.select(result_name, finite, special, is_finite)
-    else:
-        nan_payload = program.splat("nan_payload", 0x7F)
-        nan_delta = program.binary("nan_delta", "sub.i16x32", payload, nan_payload)
-        is_nan = program.compare_zero("is_nan", nan_delta)
-        if finite is not None:
-            result = program.select(result_name, canonical_nan, finite, is_nan)
-        else:
-            result = None
-
-    return _Float8WidenProgram(
-        result=result,
-        finite_magnitude=finite_unsigned,
-        sign=sign,
-        canonical_nan=canonical_nan,
-        is_nan=is_nan,
-        emits=tuple(program.emits),
-    )
+    return magnitude, sign
 
 
 def _e8m0_scale_bf16_group_emits(
@@ -2678,11 +2431,13 @@ def _e8m0_scale_bf16_group_emits(
     )
     payload_fixed_result = zero_fixed_result
     if payload_is_nan is not None:
-        payload_fixed_result = program.select(
+        payload_fixed_result = program.operation(
             "payload_fixed_result",
-            canonical_nan,
-            zero_fixed_result,
-            payload_is_nan,
+            "select.i16x32.native",
+            "d",
+            s1=zero_fixed_result,
+            s2=canonical_nan,
+            sel=payload_is_nan,
         )
     scale_is_nan = program.operation(
         "scale_is_nan", "cmp.eq.i32", "d0", s0=scale_byte, s1=byte_mask
@@ -2728,22 +2483,19 @@ def _mxfp8_e4m3fn_e8m0_to_bf16_rule(
                     ),
                 )
             )
-        payload_program = _fp8_to_bf16_emits(
-            _F8E4M3_PACKET_FORMAT,
-            result_name=None,
-            source=payload_source,
-            materialize_result=False,
-            temporary_prefix=f"mxfp8_g{group_ordinal}_payload_",
+        program = PacketProgram(16, f"mxfp8_g{group_ordinal}_payload_")
+        codes = _fp8_codes(program, payload_source, _F8E4M3_PACKET_FORMAT)
+        magnitude, sign = _fp8_rebias(
+            program, codes, _F8E4M3_PACKET_FORMAT, _BF16_PACKET_FORMAT
         )
-        if payload_program.is_nan is None:
-            raise ValueError("MXFP8 E4M3FN widening must produce a NaN predicate")
-        emits.extend(payload_program.emits)
+        canonical_nan = program.splat("canonical_nan", _CANONICAL_BF16_NAN)
+        emits.extend(program.emits)
         group_result_name = None if group_count == 1 else "result"
         group_result, group_emits = _e8m0_scale_bf16_group_emits(
-            finite_magnitude=payload_program.finite_magnitude,
-            sign=payload_program.sign,
-            canonical_nan=payload_program.canonical_nan,
-            payload_is_nan=payload_program.is_nan,
+            finite_magnitude=magnitude,
+            sign=sign,
+            canonical_nan=canonical_nan,
+            payload_is_nan=codes.nan_mask,
             scale=ValueRef.operand("auxiliary", element=0),
             scale_byte_ordinal=group_ordinal,
             result_name=group_result_name,
@@ -2933,76 +2685,54 @@ def _mxfp4_e2m1_e8m0_to_bf16_rule(
     )
 
 
-def _fp8_to_bf16_vector_rule(
+def _fp8_widen_vector_rule(
     fp8_format: Float8PacketFormat,
+    result_format: FloatPacketFormat,
     rule_shape: FloatPacketRuleShape,
 ) -> DescriptorRule:
-    program = _fp8_to_bf16_emits(fp8_format, result_name=None)
-    return DescriptorRule(
-        source_op=vector.vector_extf,
-        descriptor=program.emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", rule_shape.vector_type(fp8_format.element)),
-            Guard.value_type("result", rule_shape.vector_type("bf16")),
-        ),
-        emit=program.emits,
-        report_key=(
-            f"native_{fp8_format.report_name}x{rule_shape.report_lane_range}_to_"
-            f"bfloat16x{rule_shape.report_lane_range}"
-        ),
+    widen_to_f32 = result_format == _F32_PACKET_FORMAT
+    halfword = _BF16_PACKET_FORMAT if widen_to_f32 else result_format
+    program = PacketProgram(16, "fp8_")
+    codes = _fp8_codes(program, ValueRef.operand("input"), fp8_format)
+    # E5M2 is the high byte of binary16, even for signed zeros,
+    # subnormals and infinities. Only its NaNs need correction.
+    number = codes.bits
+    if fp8_format.exponent_bias != halfword.exponent_bias:
+        magnitude, sign = _fp8_rebias(program, codes, fp8_format, halfword)
+        number = program.binary("signed", "or.bits512", magnitude, sign)
+    quiet = program.splat(
+        "quiet", halfword.infinity_bits | (1 << (halfword.mantissa_bits - 1))
     )
-
-
-def _fp8_to_f32_vector_rule(
-    fp8_format: Float8PacketFormat,
-    rule_shape: FloatPacketRuleShape,
-) -> DescriptorRule:
-    program = _fp8_to_bf16_emits(fp8_format, result_name="decoded_bf16")
-    if program.result is None:
-        raise ValueError("FP8-to-F32 widening requires a materialized BF16 packet")
-    convert_emits = _bf16_to_f32_emits(
-        rule_shape, program.result, temporary_prefix="fp8_widen_"
+    value = program.operation(
+        "decoded_bf16" if widen_to_f32 else None,
+        "select.i16x32.native",
+        "d",
+        s1=number,
+        s2=quiet,
+        sel=codes.nan_mask,
     )
-    return DescriptorRule(
-        source_op=vector.vector_extf,
-        descriptor=_descriptor(
+    descriptor = program.emits[-1].descriptor
+    if widen_to_f32:
+        # Every finite FP8 number is exactly representable in BF16.
+        program.emits.extend(
+            _bf16_to_f32_emits(rule_shape, value, temporary_prefix="fp8_widen_")
+        )
+        descriptor = _descriptor(
             f"amd.xdna.aie2p.convert.bf16x{rule_shape.native_lane_count}.to."
             f"f32x{rule_shape.native_lane_count}"
-        ),
+        )
+    return DescriptorRule(
+        source_op=vector.vector_extf,
+        descriptor=descriptor,
         guards=(
             Guard.value_type("input", rule_shape.vector_type(fp8_format.element)),
-            Guard.value_type("result", rule_shape.vector_type("f32")),
+            Guard.value_type("result", rule_shape.vector_type(result_format.element)),
         ),
-        emit=(*program.emits, *convert_emits),
+        emit=tuple(program.emits),
         report_key=(
             f"native_{fp8_format.report_name}x{rule_shape.report_lane_range}_to_"
-            f"binary32x{rule_shape.report_lane_range}"
+            f"{result_format.report_name}x{rule_shape.report_lane_range}"
         ),
-    )
-
-
-def _fp8_narrow_state_emits(
-    source_format: FloatPacketFormat,
-) -> tuple[ContractEmit, ...]:
-    """Builds the shared packet-conversion state for one narrowing rule."""
-
-    state_values = [("saturation", 1)]
-    if source_format.bit_width == 16:
-        state_values.append(("ups-mode", 0))
-    state_values.extend(
-        (
-            ("rounding", BF16_CONVERSION_ROUNDING),
-            ("srs-mode", 0),
-            ("pack-size", 1),
-        )
-    )
-    return tuple(
-        EmitDescriptorOp(
-            descriptor=_descriptor(f"amd.xdna.aie2p.state.{name}.immediate"),
-            immediates={"i": value},
-            form=DescriptorEmitForm.OP,
-        )
-        for name, value in state_values
     )
 
 
@@ -3012,12 +2742,15 @@ def _float_source_i32_chunks(
     rule_shape: FloatPacketRuleShape,
     *,
     source: ValueRef | None = None,
+    shift: int = 0,
 ) -> tuple[ValueRef, ...]:
-    """Returns native X carriers containing sixteen source bit patterns each."""
+    """Splits into word packets and aligns signed halfwords while widening."""
 
     if source is None:
         source = ValueRef.operand("input")
     if source_format.bit_width == 16:
+        program.state("saturation", 0)
+        program.state("ups-mode", 0)
         instruction = (
             _I16_TO_I32_W if rule_shape.native_lane_count == 16 else _I16_TO_I32_X
         )
@@ -3033,10 +2766,10 @@ def _float_source_i32_chunks(
             )
         wide = program.operation(
             "source_i32_accumulator",
-            f"widen.{instruction.physical_shape}.unsigned.configured",
+            f"widen.{instruction.physical_shape}.signed.configured",
             "dst",
             src=native_source,
-            su=program.shift(0),
+            su=program.shift(shift),
         )
         chunks = []
         for index in range(instruction.accumulator_unit_count):
@@ -3436,169 +3169,6 @@ def _f32_to_bf16_vector_rule(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _DirectFloat8Narrowing:
-    """Finite conversion for source and destination encodings with equal bias."""
-
-    # Number of low source bits removed by rounding.
-    shift: int
-
-
-@dataclass(frozen=True, slots=True)
-class _RebiasedFloat8Narrowing:
-    """Finite conversion that reconstructs destination normal and subnormal bits."""
-
-    # Mask selecting the explicit source significand.
-    fraction_mask: ValueRef
-    # Source significand bit implicit in normal encodings.
-    hidden_bit: ValueRef
-    # Encoded exponent delta between the source and destination formats.
-    normal_bias: ValueRef
-    # Source encodings where each destination subnormal candidate becomes active.
-    exponent_thresholds: tuple[tuple[int, ValueRef], ...]
-
-
-type _Float8NarrowingStrategy = _DirectFloat8Narrowing | _RebiasedFloat8Narrowing
-
-
-def _float_chunk_to_fp8_i16(
-    program: PacketProgram,
-    source: ValueRef,
-    source_format: FloatPacketFormat,
-    fp8_format: Float8PacketFormat,
-    chunk_index: int,
-    *,
-    nonsign_mask: ValueRef,
-    sign_mask: ValueRef,
-    infinity: ValueRef,
-    clamp: ValueRef,
-    one: ValueRef,
-    zero: ValueRef,
-    strategy: _Float8NarrowingStrategy,
-) -> ValueRef:
-    """Narrows one sixteen-lane i32 source carrier to packed i16 codes."""
-
-    prefix = f"chunk_{chunk_index}"
-    absolute = program.binary(f"{prefix}_absolute", "and.bits512", source, nonsign_mask)
-    result_sign = _narrow_sign(
-        program, prefix, source, sign_mask, source_format.bit_width, 8
-    )
-
-    if isinstance(strategy, _DirectFloat8Narrowing):
-        absolute_accumulator, filler = _i32_packet_accumulator(
-            program, f"{prefix}_absolute", absolute
-        )
-        finite = _round_i32_packet_to_i16(
-            program,
-            f"{prefix}_finite",
-            absolute_accumulator,
-            filler,
-            strategy.shift,
-        )
-    else:
-        adjusted = program.binary(
-            f"{prefix}_normal_adjusted",
-            "sub.i32x16",
-            absolute,
-            strategy.normal_bias,
-        )
-        normal_accumulator, normal_filler = _i32_packet_accumulator(
-            program, f"{prefix}_normal", adjusted
-        )
-        normal = _round_i32_packet_to_i16(
-            program,
-            f"{prefix}_normal",
-            normal_accumulator,
-            normal_filler,
-            source_format.mantissa_bits - fp8_format.mantissa_bits,
-            signed=True,
-        )
-        normal = program.binary(
-            f"{prefix}_normal_nonnegative",
-            "max.signed.i16x32",
-            normal,
-            zero,
-        )
-
-        fraction = program.binary(
-            f"{prefix}_fraction", "and.bits512", absolute, strategy.fraction_mask
-        )
-        significand = program.binary(
-            f"{prefix}_significand", "or.bits512", fraction, strategy.hidden_bit
-        )
-        significand_accumulator, significand_filler = _i32_packet_accumulator(
-            program, f"{prefix}_significand", significand
-        )
-        subnormal = zero
-        for unbiased_exponent, threshold in strategy.exponent_thresholds:
-            shift = (
-                source_format.mantissa_bits
-                + 1
-                - fp8_format.exponent_bias
-                - fp8_format.mantissa_bits
-                - unbiased_exponent
-            )
-            candidate = _round_i32_packet_to_i16(
-                program,
-                f"{prefix}_subnormal_{unbiased_exponent}",
-                significand_accumulator,
-                significand_filler,
-                shift,
-            )
-            in_range = program.compare_unsigned_greater_equal(
-                f"{prefix}_at_exponent_{unbiased_exponent}",
-                absolute,
-                threshold,
-            )
-            subnormal = program.select(
-                f"{prefix}_subnormal_through_{unbiased_exponent}",
-                candidate,
-                subnormal,
-                in_range,
-                element_bits=16,
-            )
-        finite = program.binary(
-            f"{prefix}_finite",
-            "max.unsigned.i16x32",
-            normal,
-            subnormal,
-        )
-
-    finite = program.binary(f"{prefix}_clamped", "min.unsigned.i16x32", finite, clamp)
-    special_delta = program.binary(
-        f"{prefix}_special_delta", "sub.i32x16", absolute, infinity
-    )
-    special_accumulator, special_filler = _i32_packet_accumulator(
-        program, f"{prefix}_special", special_delta
-    )
-    special = _round_i32_packet_to_i16(
-        program,
-        f"{prefix}_special",
-        special_accumulator,
-        special_filler,
-        0,
-        signed=True,
-    )
-    special = program.binary(
-        f"{prefix}_special_nonnegative",
-        "max.signed.i16x32",
-        special,
-        zero,
-    )
-    special = program.binary(
-        f"{prefix}_special_flag", "min.unsigned.i16x32", special, one
-    )
-    magnitude = finite
-    for increment in range(fp8_format.nan_payload - fp8_format.finite_clamp):
-        magnitude = program.binary(
-            f"{prefix}_magnitude_{increment + 1}",
-            "add.i16x32",
-            magnitude,
-            special,
-        )
-    return program.binary(f"{prefix}_result", "or.bits512", magnitude, result_sign)
-
-
 def _float_to_fp8_emits(
     source_format: FloatPacketFormat,
     fp8_format: Float8PacketFormat,
@@ -3607,103 +3177,8 @@ def _float_to_fp8_emits(
     """Narrows up to thirty-two floating lanes into exact FP8 packets."""
 
     program = PacketProgram(32, "fp8_narrow_")
-    program.emits.extend(_fp8_narrow_state_emits(source_format))
-    chunks = _float_source_i32_chunks(program, source_format, rule_shape)
-
-    nonsign_mask = program.splat("nonsign_mask", source_format.nonsign_mask)
-    sign_mask_value = source_format.sign_bit
-    if sign_mask_value == 1 << 31:
-        sign_mask_value = -(1 << 31)
-    sign_mask = program.splat("sign_mask", sign_mask_value)
-    infinity = program.splat("infinity", source_format.infinity_bits)
-    clamp = program.splat("clamp", fp8_format.finite_clamp, element_bits=16)
-    one = program.splat("one", 1, element_bits=16)
-    zero = program.binary("zero", "sub.i16x32", one, one)
-
-    if source_format.element == "f16" and fp8_format.element == "f8E5M2":
-        strategy: _Float8NarrowingStrategy = _DirectFloat8Narrowing(
-            shift=source_format.mantissa_bits - fp8_format.mantissa_bits
-        )
-    else:
-        strategy = _RebiasedFloat8Narrowing(
-            fraction_mask=program.splat("fraction_mask", source_format.fraction_mask),
-            hidden_bit=program.splat("hidden_bit", source_format.hidden_bit),
-            normal_bias=program.splat(
-                "normal_bias",
-                (source_format.exponent_bias - fp8_format.exponent_bias)
-                << source_format.mantissa_bits,
-            ),
-            exponent_thresholds=tuple(
-                (
-                    unbiased_exponent,
-                    program.splat(
-                        f"exponent_{unbiased_exponent}_threshold",
-                        source_format.exponent_bits_for(unbiased_exponent),
-                    ),
-                )
-                for unbiased_exponent in range(
-                    fp8_format.minimum_rounding_exponent,
-                    fp8_format.minimum_normal_exponent,
-                )
-            ),
-        )
-
-    narrowed_chunks = tuple(
-        _float_chunk_to_fp8_i16(
-            program,
-            chunk,
-            source_format,
-            fp8_format,
-            index,
-            nonsign_mask=nonsign_mask,
-            sign_mask=sign_mask,
-            infinity=infinity,
-            clamp=clamp,
-            one=one,
-            zero=zero,
-            strategy=strategy,
-        )
-        for index, chunk in enumerate(chunks)
-    )
-
-    code_words = []
-    for index, narrowed in enumerate(narrowed_chunks):
-        code_word = program.temporary(f"code_word_{index}")
-        program.emits.append(
-            EmitRegisterSlice(
-                source=narrowed,
-                result=code_word,
-                unit_count=1,
-            )
-        )
-        code_words.append(code_word)
-    if len(code_words) == 1:
-        unused_word = program.temporary("unused_code_word")
-        program.emits.append(
-            EmitRegisterSlice(
-                source=narrowed_chunks[0],
-                result=unused_word,
-                unit_offset=1,
-                unit_count=1,
-            )
-        )
-        code_words.append(unused_word)
-
-    packed_source = program.temporary("packed_source")
-    program.emits.append(
-        EmitRegisterConcat(
-            sources=tuple(code_words),
-            result=packed_source,
-            result_type=_exact_vector("i16", 32),
-        )
-    )
-    program.emits.append(
-        EmitDescriptorOp(
-            descriptor=_descriptor("amd.xdna.aie2p.state.saturation.immediate"),
-            immediates={"i": 0},
-            form=DescriptorEmitForm.OP,
-        )
-    )
+    packed_source = _narrow_float_packet(program, source_format, fp8_format, rule_shape)
+    program.state("pack-size", 1)
     packed_word = program.operation(
         "packed_w",
         "pack.w.trunc.configured",
@@ -4066,13 +3541,10 @@ AIE2P_PACKET_CONVERSION_RULES = (
         )
     ),
     *(
-        rule
+        _fp8_widen_vector_rule(fp8_format, result_format, rule_shape)
         for fp8_format in FLOAT8_PACKET_FORMATS
         for rule_shape in FLOAT_PACKET_RULE_SHAPES
-        for rule in (
-            _fp8_to_bf16_vector_rule(fp8_format, rule_shape),
-            _fp8_to_f32_vector_rule(fp8_format, rule_shape),
-        )
+        for result_format in FLOAT_PACKET_FORMATS
     ),
     *(
         _f32_to_bf16_vector_rule(
@@ -4106,11 +3578,10 @@ AIE2P_PACKET_CONVERSION_RULES = (
     *AIE2P_BFLOAT_WIDENING_RULES,
     *(
         rule
-        for float16_format in _EXACT_FLOAT16_PACKET_FORMATS
         for rule_shape in _EXACT_FLOAT_PACKET_RULE_SHAPES
         for rule in (
-            _float16_to_f32_vector_rule(float16_format, rule_shape),
-            _f32_to_float16_vector_rule(float16_format, rule_shape),
+            _float16_to_f32_vector_rule(rule_shape),
+            _f32_to_float16_vector_rule(rule_shape),
         )
     ),
 )
