@@ -2253,9 +2253,20 @@ bool loom_low_operand_reads_after_write(
     const loom_low_operand_t* operand, uint16_t reg_class_id,
     uint32_t subgroup_size);
 
-// Looks up a descriptor-set-local register class by stable register-class name.
-// |out_descriptor_register_class| may be NULL when only the dense descriptor ID
-// is needed. Returns false when the name is not present.
+// Resolves an external register class ID in this view. A reserved slot or a
+// class available only in another view has no row here.
+static inline const loom_low_reg_class_t*
+loom_low_descriptor_set_register_class_at(
+    const loom_low_descriptor_set_t* descriptor_set, uint16_t reg_class_id) {
+  if (reg_class_id >= descriptor_set->reg_class_count) {
+    return NULL;
+  }
+  const loom_low_reg_class_t* row = &descriptor_set->reg_classes[reg_class_id];
+  return row->name_string_ref != LOOM_STRING_REF_NONE ? row : NULL;
+}
+
+// Looks up a descriptor-set-local register class by name.
+// |out_descriptor_register_class| may be NULL when only the ID is needed.
 bool loom_low_descriptor_set_lookup_register_class(
     const loom_low_descriptor_set_t* descriptor_set,
     iree_string_view_t register_class_name,

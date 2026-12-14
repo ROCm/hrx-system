@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-// Diagnostic state shared by bounded bytecode cursors in one public read.
+// Input and diagnostic state shared by bounded cursors in one public read.
 //
 // The decoder borrows all input, storage, and result state. Private readers
 // return boolean completion; false stops decoding after a diagnostic or an
@@ -29,6 +29,11 @@ typedef struct loom_bytecode_reader_decoder_t {
   loom_bytecode_reader_diagnostic_context_t diagnostic_context;
   // Caller-owned number of emitted error diagnostics.
   uint32_t* error_count;
+  // Borrowed for complete module or selected symbol reads. Indexing and
+  // signature comparison retain opaque register identities.
+  const struct loom_low_repr_environment_t* low_repr_environment;
+  // Last register descriptor set resolved in that environment.
+  const struct loom_low_repr_descriptor_set_t* register_descriptor_set;
   // Owned allocation or sink failure, transferred by consume_status.
   iree_status_t status;
 } loom_bytecode_reader_decoder_t;
@@ -44,6 +49,8 @@ static inline void loom_bytecode_reader_decoder_initialize(
           /*.filename=*/filename,
       },
       /*.error_count=*/error_count,
+      /*.low_repr_environment=*/NULL,
+      /*.register_descriptor_set=*/NULL,
       /*.status=*/iree_ok_status(),
   };
 }

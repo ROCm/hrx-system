@@ -6,11 +6,14 @@
 
 #include "loom/format/bytecode/reader/type.h"
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "loom/error/error_catalog.h"
 #include "loom/format/bytecode/reader/attribute.h"
 #include "loom/format/bytecode/reader/module_view.h"
+#include "loom/format/low_repr.h"
 #include "loom/ops/type_registry.h"
 
 bool loom_bytecode_type_bind_reference_element(
@@ -92,6 +95,23 @@ bool loom_bytecode_type_decode_kind(loom_bytecode_reader_decoder_t* decoder,
   }
 }
 
+static IREE_ATTRIBUTE_COLD bool loom_bytecode_reject_register_class(
+    loom_bytecode_reader_decoder_t* decoder, uint64_t offset, uint64_t set_id,
+    uint16_t class_id, iree_string_view_t set_key) {
+  char id_string[sizeof("0x0123456789abcdef")];
+  if (iree_string_view_is_empty(set_key)) {
+    snprintf(id_string, sizeof(id_string), "0x%016" PRIx64, set_id);
+    set_key = iree_make_cstring_view(id_string);
+  }
+  const loom_diagnostic_param_t params[] = {
+      loom_param_u64(class_id),
+      loom_param_string(set_key),
+      loom_param_u64(offset),
+  };
+  return loom_bytecode_reader_emit_error(decoder, LOOM_ERR_BYTECODE_018, params,
+                                         IREE_ARRAYSIZE(params), offset, 1);
+}
+
 bool loom_bytecode_type_read_register_carrier(
     loom_bytecode_reader_decoder_t* decoder,
     loom_bytecode_reader_cursor_t* cursor, uint64_t type_index,
@@ -121,6 +141,18 @@ bool loom_bytecode_type_read_register_carrier(
         decoder, cursor->range_name, IREE_SV("type"), type_index,
         IREE_SV("register_payload1"), payload1_offset,
         IREE_SV("register_payload_reserved_bits_must_be_zero"));
+  }
+  const loom_low_repr_environment_t* environment =
+      decoder->low_repr_environment;
+  if (environment && environment->vtable) {
+    const uint16_t class_id = (uint16_t)out_payload[1];
+    iree_string_view_t set_key;
+    if (!environment->vtable->has_register_class(
+            environment->state, out_payload[0], class_id,
+            &decoder->register_descriptor_set, &set_key)) {
+      return loom_bytecode_reject_register_class(
+          decoder, payload1_offset, out_payload[0], class_id, set_key);
+    }
   }
   return true;
 }

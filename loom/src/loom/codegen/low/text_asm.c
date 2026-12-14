@@ -923,12 +923,12 @@ static iree_status_t loom_low_descriptor_text_asm_describe_register_type(
           descriptor_set->stable_id) {
     return iree_ok_status();
   }
-  const uint16_t register_class_id = loom_low_register_type_class_id(type);
-  if (register_class_id >= descriptor_set->reg_class_count) {
+  const loom_low_reg_class_t* register_class =
+      loom_low_descriptor_set_register_class_at(
+          descriptor_set, loom_low_register_type_class_id(type));
+  if (!register_class) {
     return iree_ok_status();
   }
-  const loom_low_reg_class_t* register_class =
-      &descriptor_set->reg_classes[register_class_id];
   *out_register_class_name = loom_low_descriptor_set_string(
       descriptor_set, register_class->name_string_ref);
   *out_unit_count = loom_low_register_type_unit_count(type);

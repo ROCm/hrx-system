@@ -22,6 +22,7 @@
 #include "loom/codegen/low/text_asm.h"
 #include "loom/error/diagnostic.h"
 #include "loom/format/bytecode/reader.h"
+#include "loom/format/bytecode/selected_reader.h"
 #include "loom/format/bytecode/writer.h"
 #include "loom/format/testdata/golden_text_corpus.h"
 #include "loom/format/text/parser.h"
@@ -107,20 +108,6 @@ static iree_string_view_t ReorderedEnumValueToken(
     const loom_low_repr_descriptor_set_t*, uint16_t, int64_t) {
   return iree_string_view_empty();
 }
-
-static const loom_low_repr_environment_vtable_t kReorderedEnvironmentVtable = {
-    .lookup_descriptor_set = ReorderedLookupDescriptorSet,
-    .resolve_descriptor = ReorderedResolveDescriptor,
-    .descriptor_key = ReorderedDescriptorKey,
-    .resolve_packet_attributes = ReorderedResolvePacketAttributes,
-    .enum_value_token = ReorderedEnumValueToken,
-};
-
-static const loom_low_repr_environment_t kReorderedEnvironment = {
-    .vtable = &kReorderedEnvironmentVtable,
-    // This codec has no state beyond its function table.
-    .state = nullptr,
-};
 
 class ReaderCorpusTest : public ::testing::Test {
  protected:
@@ -418,6 +405,66 @@ TEST_F(ReaderCorpusTest, TextCorpusBytecodeRoundTripsCanonically) {
   EXPECT_GT(supported_count, 0u);
 }
 
+TEST_F(ReaderCorpusTest, OnlyReachedRegisterClassesMustBeAvailable) {
+  const char source[] = R"(
+low.func.decl target<test.low.core> @available(%v: reg<test.i32>)
+low.func.decl target<test.low.core> @retired(%v: reg<test.i8 : i8>)
+low.func.decl target<test.low.core> @future(%width: reg<test.i32 : index>, %v: reg<test.f32 : vector<[%width]xf32>>)
+)";
+  loom_module_t* module =
+      Parse(iree_make_cstring_view(source), IREE_SV("r.loom"));
+  ASSERT_NE(module, nullptr);
+  std::vector<uint8_t> bytes;
+  IREE_ASSERT_OK(WriteModule(module, low_repr_environment_, 0, &bytes));
+  loom_module_free(module);
+
+  // The reader knows class 0, has retired class 1, and predates class 2.
+  auto set = *loom_target_core_test_low_descriptor_set_lookup(
+      IREE_SV("test.low.core"));
+  const loom_low_reg_class_t classes[] = {
+      set.reg_classes[0], {.name_string_ref = LOOM_STRING_REF_NONE}};
+  set.reg_classes = classes;
+  set.reg_class_count = IREE_ARRAYSIZE(classes);
+  const loom_low_descriptor_set_t* sets[] = {&set};
+  const loom_low_descriptor_registry_t registry = {
+      .descriptor_sets = sets,
+      .descriptor_set_count = IREE_ARRAYSIZE(sets),
+  };
+  loom_bytecode_read_options_t options = {};
+  loom_low_repr_environment_initialize(&registry,
+                                       &options.low_repr_environment);
+
+  std::vector<std::string> errors;
+  auto result =
+      ReadModule(bytes, options.low_repr_environment, &errors, &module);
+  EXPECT_EQ(result.error_count, 1u);
+  EXPECT_EQ(errors, std::vector<std::string>{"ERR_BYTECODE_018"});
+  EXPECT_EQ(module, nullptr);
+
+  iree_const_byte_span_t input =
+      iree_make_const_byte_span(bytes.data(), bytes.size());
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&block_pool_, &arena);
+  loom_bytecode_file_metadata_t file = {};
+  IREE_ASSERT_OK(loom_bytecode_read_index(input, IREE_SV("r.loombc"), &context_,
+                                          &block_pool_, &arena, nullptr,
+                                          &result, &file));
+  ASSERT_EQ(result.error_count, 0u);
+  ASSERT_EQ(file.modules[0].symbol_count, 3u);
+  for (iree_host_size_t i = 0; i < file.modules[0].symbol_count; ++i) {
+    const bool available = iree_string_view_equal(
+        file.modules[0].symbols[i].name, IREE_SV("available"));
+    IREE_ASSERT_OK(loom_bytecode_materialize_module_symbols(
+        input, IREE_SV("r.loombc"), &context_, &block_pool_, &file,
+        /*module_ordinal=*/0, {1, &i}, &options, iree_allocator_system(),
+        &result, &module));
+    EXPECT_EQ(result.error_count, available ? 0u : 1u);
+    EXPECT_EQ(module != nullptr, available);
+    loom_module_free(module);
+  }
+  iree_arena_deinitialize(&arena);
+}
+
 TEST_F(ReaderCorpusTest, MissingLowCodecIsDiagnosedWithoutPublishingModule) {
   const char source[] = R"(
 test.target<low_core> @target
@@ -490,10 +537,21 @@ low.func.def target<test.low.core>(@test_target) @add(
       WriteModule(module, low_repr_environment_, /*flags=*/0, &first));
   loom_module_free(module);
 
+  // Packet ordinals changed independently of the register classes.
+  auto reordered_vtable = *low_repr_environment_.vtable;
+  reordered_vtable.lookup_descriptor_set = ReorderedLookupDescriptorSet;
+  reordered_vtable.resolve_descriptor = ReorderedResolveDescriptor;
+  reordered_vtable.descriptor_key = ReorderedDescriptorKey;
+  reordered_vtable.resolve_packet_attributes = ReorderedResolvePacketAttributes;
+  reordered_vtable.enum_value_token = ReorderedEnumValueToken;
+  const loom_low_repr_environment_t reordered_environment = {
+      .vtable = &reordered_vtable,
+      .state = low_repr_environment_.state,
+  };
   loom_module_t* reordered_module = nullptr;
   std::vector<std::string> error_ids;
   loom_bytecode_read_result_t result =
-      ReadModule(first, kReorderedEnvironment, &error_ids, &reordered_module);
+      ReadModule(first, reordered_environment, &error_ids, &reordered_module);
   ASSERT_EQ(result.error_count, 0u)
       << (error_ids.empty() ? "" : error_ids.front());
   ASSERT_TRUE(error_ids.empty())
@@ -507,7 +565,7 @@ low.func.def target<test.low.core>(@test_target) @add(
   EXPECT_EQ(reordered_packet.op->traits, LOOM_TRAIT_PURE);
 
   std::vector<uint8_t> second;
-  IREE_ASSERT_OK(WriteModule(reordered_module, kReorderedEnvironment,
+  IREE_ASSERT_OK(WriteModule(reordered_module, reordered_environment,
                              /*flags=*/0, &second));
   EXPECT_EQ(second, first);
   loom_module_free(reordered_module);

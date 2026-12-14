@@ -28,6 +28,25 @@ loom_low_repr_lookup_descriptor_set_impl(
       loom_low_descriptor_registry_lookup(loom_low_repr_registry(state), key);
 }
 
+static bool loom_low_repr_has_register_class_impl(
+    const loom_low_repr_environment_state_t* state, uint64_t set_id,
+    uint16_t class_id, const loom_low_repr_descriptor_set_t** inout_set,
+    iree_string_view_t* out_set_key) {
+  const loom_low_descriptor_set_t* set =
+      loom_low_repr_descriptor_set(*inout_set);
+  if (!set || set->stable_id != set_id) {
+    set = loom_low_descriptor_registry_lookup_by_id(
+        loom_low_repr_registry(state), set_id);
+    *inout_set = (const loom_low_repr_descriptor_set_t*)set;
+  }
+  if (set && loom_low_descriptor_set_register_class_at(set, class_id)) {
+    return true;
+  }
+  *out_set_key = set ? loom_low_descriptor_set_string(set, set->key_string_ref)
+                     : iree_string_view_empty();
+  return false;
+}
+
 static bool loom_low_repr_resolve_descriptor_impl(
     const loom_low_repr_environment_state_t* state,
     const loom_low_repr_descriptor_set_t* descriptor_set_handle,
@@ -141,6 +160,7 @@ static iree_string_view_t loom_low_repr_enum_value_token_impl(
 
 static const loom_low_repr_environment_vtable_t kLowReprEnvironmentVtable = {
     .lookup_descriptor_set = loom_low_repr_lookup_descriptor_set_impl,
+    .has_register_class = loom_low_repr_has_register_class_impl,
     .resolve_descriptor = loom_low_repr_resolve_descriptor_impl,
     .descriptor_key = loom_low_repr_descriptor_key_impl,
     .resolve_packet_attributes = loom_low_repr_resolve_packet_attributes_impl,

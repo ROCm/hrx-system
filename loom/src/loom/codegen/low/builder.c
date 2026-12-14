@@ -22,9 +22,8 @@ static iree_status_t loom_low_validate_register_type_parts(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "register type unit count must be non-zero");
   }
-  if (reg_class_id >= descriptor_set->reg_class_count ||
-      descriptor_set->reg_classes[reg_class_id].name_string_ref ==
-          LOOM_STRING_REF_NONE) {
+  if (!loom_low_descriptor_set_register_class_at(descriptor_set,
+                                                 reg_class_id)) {
     return iree_make_status(IREE_STATUS_NOT_FOUND,
                             "target-low register class ID %" PRIu16
                             " is not present in the selected descriptor set",
