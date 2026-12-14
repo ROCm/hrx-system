@@ -52,7 +52,7 @@ test.target<low_core> @target
 // predicate verifier.
 low.kernel.def target<test.low.core>(@target) @assume_typed_domain(%value: reg<test.i32 : f32>) asm {
   // ERROR@+1: TYPE/003 {operand_name="predicates[0].arg[0]", actual_type="reg<test.i32 : f32>", expected_constraint="integer, index, or offset scalar"}
-  %bounded = low.assume %value [range(%value, 0, 16)] : reg<test.i32 : f32>
+  %bounded = low.assume %value [multiple_of(%value, 4)] : reg<test.i32 : f32>
   return
 }
 

@@ -77,16 +77,6 @@ static iree_status_t loom_config_value_facts(loom_fact_context_t* context,
   return iree_ok_status();
 }
 
-static bool loom_config_predicate_facts_support_type(loom_type_t type) {
-  if (!loom_type_is_scalar(type)) {
-    return false;
-  }
-  loom_scalar_type_t scalar_type = loom_type_element_type(type);
-  return scalar_type == LOOM_SCALAR_TYPE_INDEX ||
-         scalar_type == LOOM_SCALAR_TYPE_OFFSET ||
-         loom_scalar_type_is_integer(scalar_type);
-}
-
 static void loom_config_get_apply_decl_predicates(
     const loom_module_t* module, const loom_op_t* op,
     const loom_op_t* definition_op, loom_value_facts_t* result_facts) {
@@ -104,7 +94,7 @@ static void loom_config_get_apply_decl_predicates(
   }
 
   loom_type_t result_type = loom_module_value_type(module, result_value);
-  if (!loom_config_predicate_facts_support_type(result_type)) {
+  if (!loom_type_is_scalar(result_type)) {
     return;
   }
 
@@ -116,7 +106,8 @@ static void loom_config_get_apply_decl_predicates(
         (loom_value_id_t)predicate->args[0] != definition_value) {
       continue;
     }
-    loom_value_facts_apply_predicate(result_facts, predicate);
+    loom_value_facts_apply_predicate(loom_type_element_type(result_type),
+                                     result_facts, predicate);
   }
 }
 

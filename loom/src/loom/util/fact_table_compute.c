@@ -271,16 +271,6 @@ loom_value_fact_table_seeded_region_descriptor(const loom_module_t* module,
   return NULL;
 }
 
-static bool loom_value_fact_table_block_contains_arg(const loom_block_t* block,
-                                                     loom_value_id_t value_id) {
-  for (uint16_t i = 0; i < block->arg_count; ++i) {
-    if (loom_block_arg_id(block, i) == value_id) {
-      return true;
-    }
-  }
-  return false;
-}
-
 static iree_status_t loom_value_fact_table_apply_func_predicates(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_block_t* block, loom_op_t* parent_op) {
@@ -301,18 +291,19 @@ static iree_status_t loom_value_fact_table_apply_func_predicates(
     if (predicate->arg_tags[0] != LOOM_PRED_ARG_VALUE) {
       continue;
     }
-    int64_t raw_value_id = predicate->args[0];
-    if (raw_value_id < 0 || raw_value_id > UINT32_MAX) {
+    const loom_value_id_t value_id = (loom_value_id_t)predicate->args[0];
+    const loom_value_t* value = loom_module_value(module, value_id);
+    if (!loom_value_is_block_arg(value) ||
+        loom_value_def_block(value) != block) {
       continue;
     }
-    loom_value_id_t value_id = (loom_value_id_t)raw_value_id;
-    if (!loom_value_fact_table_block_contains_arg(block, value_id)) {
-      continue;
-    }
+    const loom_type_t* semantic_type =
+        loom_type_semantic_value_type(&value->type);
+    const loom_type_t type = semantic_type ? *semantic_type : loom_type_none();
     loom_value_facts_t facts = loom_value_fact_table_clamp_scalar_type_domain(
-        loom_module_value_type(module, value_id),
-        loom_value_fact_table_lookup(table, value_id));
-    loom_value_facts_apply_predicate(&facts, predicate);
+        type, loom_value_fact_table_lookup(table, value_id));
+    loom_value_facts_apply_predicate(loom_type_element_type(type), &facts,
+                                     predicate);
     IREE_RETURN_IF_ERROR(loom_value_fact_table_define(table, value_id, facts));
   }
   return iree_ok_status();

@@ -806,7 +806,7 @@ bool loom_condition_integer_relation_apply_to_value_facts(
     return false;
   }
   if (predicate.arg_tags[1] == LOOM_PRED_ARG_CONST) {
-    loom_value_facts_apply_predicate(inout_facts, &predicate);
+    loom_value_facts_apply_integer_predicate(inout_facts, &predicate);
     return true;
   }
   return loom_value_facts_refine_relation(

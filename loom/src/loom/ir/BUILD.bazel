@@ -108,11 +108,13 @@ loom_cc_library(
         "facts_extrema.c",
         "facts_modular.c",
         "float_facts.c",
+        "float_format.c",
         "integer_cast.c",
     ],
     hdrs = [
         "facts.h",
         "float_facts.h",
+        "float_format.h",
         "integer_cast.h",
     ],
     deps = [
@@ -148,6 +150,7 @@ loom_cc_test(
         "facts_test.cc",
         "float_extrema_test.cc",
         "float_facts_test.cc",
+        "float_format_test.cc",
     ],
     deps = [
         ":facts",

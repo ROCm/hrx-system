@@ -92,8 +92,8 @@ iree_status_t loom_low_assume_facts(loom_fact_context_t* context,
   const loom_attribute_t predicates = loom_low_assume_predicates(op);
   const loom_value_slice_t values = loom_low_assume_values(op);
   return loom_value_fact_table_apply_alias_predicates(
-      context->table, values.values, values.count, predicates.predicate_list,
-      predicates.count, result_facts);
+      module, context->table, values.values, values.count,
+      predicates.predicate_list, predicates.count, result_facts);
 }
 
 iree_status_t loom_low_const_facts(loom_fact_context_t* context,

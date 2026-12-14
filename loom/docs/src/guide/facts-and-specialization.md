@@ -268,6 +268,13 @@ A known weight of `0.5` selects it. A known `0.25`, NaN, or a weight loaded
 at runtime selects the unconstrained provider. In C++ the condition is
 `[[loom::where(weight == 0.5)]]`.
 
+A provider can also cover an interval. For example, a caller with normalized
+weights can write `loom::assume(weight >= 0.0f && weight <= 1.0f)`. That
+promise proves `[[loom::where(loom::predicate::range(weight, 0, 1))]]`
+without adding a runtime comparison. Both zeros and both endpoints satisfy
+the range. NaN fails every ordered comparison. Checking the assumption at
+runtime also preserves the distinction between zero and a subnormal value.
+
 Distinct providers tied at the best priority are ambiguous. File order,
 library order, and symbol spelling never become accidental tie breakers.
 

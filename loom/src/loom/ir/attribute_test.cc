@@ -64,14 +64,13 @@ TEST(AttributeTest, PredicateMetadataCoversEveryKind) {
 
 TEST(AttributeTest, PredicateValueTypeContracts) {
   static constexpr loom_predicate_kind_t kIntegerPredicateKinds[] = {
-      LOOM_PREDICATE_LT,          LOOM_PREDICATE_LE,
-      LOOM_PREDICATE_GT,          LOOM_PREDICATE_GE,
-      LOOM_PREDICATE_MULTIPLE_OF, LOOM_PREDICATE_POWER_OF_TWO,
-      LOOM_PREDICATE_RANGE,
+      LOOM_PREDICATE_MULTIPLE_OF,
+      LOOM_PREDICATE_POWER_OF_TWO,
   };
-  static constexpr loom_predicate_kind_t kEqualityPredicateKinds[] = {
-      LOOM_PREDICATE_EQ,
-      LOOM_PREDICATE_NE,
+  static constexpr loom_predicate_kind_t kNumericPredicateKinds[] = {
+      LOOM_PREDICATE_EQ,    LOOM_PREDICATE_NE, LOOM_PREDICATE_LT,
+      LOOM_PREDICATE_LE,    LOOM_PREDICATE_GT, LOOM_PREDICATE_GE,
+      LOOM_PREDICATE_RANGE,
   };
   static constexpr loom_predicate_kind_t kFloatPredicateKinds[] = {
       LOOM_PREDICATE_NOT_NAN,
@@ -97,7 +96,7 @@ TEST(AttributeTest, PredicateValueTypeContracts) {
     EXPECT_FALSE(loom_predicate_kind_accepts_value_type(kind, f32));
     EXPECT_FALSE(loom_predicate_kind_accepts_value_type(kind, buffer));
   }
-  for (loom_predicate_kind_t kind : kEqualityPredicateKinds) {
+  for (loom_predicate_kind_t kind : kNumericPredicateKinds) {
     EXPECT_TRUE(loom_predicate_kind_accepts_value_type(kind, i32));
     EXPECT_TRUE(loom_predicate_kind_accepts_value_type(kind, index));
     EXPECT_TRUE(loom_predicate_kind_accepts_value_type(kind, offset));

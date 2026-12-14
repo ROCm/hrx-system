@@ -140,6 +140,11 @@ static bool loom_template_applicability_resolve_application_value_arg(
         application_facts->path, application_facts->values, value_id,
         &out_arg->facts);
   }
+  const loom_type_t type = loom_module_value_type(application_module, value_id);
+  if (loom_type_is_scalar(type) &&
+      loom_scalar_type_is_float(loom_type_element_type(type))) {
+    out_arg->facts.flags |= LOOM_VALUE_FACT_FLOAT;
+  }
   return true;
 }
 
@@ -245,6 +250,9 @@ static bool loom_template_predicate_arg_as_condition_operand(
     const loom_decision_predicate_operand_t* arg,
     loom_condition_integer_operand_t* out_operand) {
   *out_operand = (loom_condition_integer_operand_t){0};
+  if (loom_value_facts_is_float(arg->facts)) {
+    return false;
+  }
   if (arg->identity != LOOM_DECISION_OPERAND_IDENTITY_NONE) {
     out_operand->kind = LOOM_CONDITION_INTEGER_OPERAND_VALUE;
     out_operand->value_id = arg->identity;

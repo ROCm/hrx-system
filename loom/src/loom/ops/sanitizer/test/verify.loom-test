@@ -162,7 +162,7 @@ func.def @predicate_value_must_be_assert_operand(%x: index, %y: index) -> (index
 
 func.def @integer_predicate_rejects_float(%x: f32) -> (f32) {
   // ERROR@+1: TYPE/003 "predicates[0].arg[0]" "f32" "integer, index, or offset scalar"
-  %checked = sanitizer.assert.value %x [ge(%x, 0)] : f32
+  %checked = sanitizer.assert.value %x [multiple_of(%x, 4)] : f32
   func.return %checked : f32
 }
 
@@ -263,7 +263,7 @@ func.def @op_predicate_value_must_be_assert_operand(%x: index, %y: index) {
 
 func.def @op_integer_predicate_rejects_float(%x: f32) {
   // ERROR@+1: TYPE/003 "predicates[0].arg[0]" "f32" "integer, index, or offset scalar"
-  sanitizer.assert.op %x [ge(%x, 0)] : f32
+  sanitizer.assert.op %x [multiple_of(%x, 4)] : f32
   func.return
 }
 

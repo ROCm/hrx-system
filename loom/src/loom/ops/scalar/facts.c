@@ -1354,6 +1354,6 @@ iree_status_t loom_scalar_assume_facts(loom_fact_context_t* context,
   uint16_t predicate_count = pred_attr.count;
   loom_value_slice_t values = loom_scalar_assume_values(op);
   return loom_value_fact_table_apply_alias_predicates(
-      context->table, values.values, fact_count, predicates, predicate_count,
-      result_facts);
+      module, context->table, values.values, fact_count, predicates,
+      predicate_count, result_facts);
 }

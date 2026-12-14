@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 #include "iree/base/internal/fpu_state.h"
 #include "iree/testing/gtest.h"
@@ -311,6 +312,47 @@ TEST(PredicateTest, FloatEqualityPreservesIntegerLiterals) {
                 test_case.equal ? LOOM_DECISION_TRUTH_FALSE
                                 : LOOM_DECISION_TRUTH_TRUE);
     }
+  }
+}
+
+TEST(PredicateTest, OrderedFloatingIntervalsRespectNaNAndSignedZero) {
+  auto bounded =
+      loom_value_facts_make_float_range(LOOM_SCALAR_TYPE_F32, -0.0, 1.0);
+  loom_decision_predicate_operand_t operands[] = {
+      Operand(bounded, 1), Operand(loom_value_facts_exact_i64(0)),
+      Operand(loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 1.0))};
+  EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_RANGE, operands),
+            LOOM_DECISION_TRUTH_TRUE);
+  EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_GT, operands),
+            LOOM_DECISION_TRUTH_UNKNOWN);
+  operands[0].facts.flags &=
+      ~(LOOM_VALUE_FACT_NOT_NAN | LOOM_VALUE_FACT_FINITE);
+  EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_RANGE, operands),
+            LOOM_DECISION_TRUTH_UNKNOWN);
+  EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_LT, operands),
+            LOOM_DECISION_TRUTH_FALSE);
+  operands[1] = operands[0];
+  EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_LE, operands),
+            LOOM_DECISION_TRUTH_UNKNOWN);
+  EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_LT, operands),
+            LOOM_DECISION_TRUTH_FALSE);
+}
+
+TEST(PredicateTest, OrderedIntegerThresholdBetweenAdjacentDoubles) {
+  constexpr int64_t threshold = (INT64_C(1) << 53) + 1;
+  for (int delta : {-1, 1}) {
+    loom_decision_predicate_operand_t operands[] = {
+        Operand(loom_value_facts_exact_float(
+            LOOM_SCALAR_TYPE_F64, static_cast<double>(threshold + delta))),
+        Operand(loom_value_facts_exact_i64(threshold)),
+        {}};
+    EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_LT, operands),
+              TruthFromPossibilities(delta > 0, delta < 0));
+    EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_GE, operands),
+              TruthFromPossibilities(delta < 0, delta > 0));
+    std::swap(operands[0], operands[1]);
+    EXPECT_EQ(loom_decision_predicate_evaluate(LOOM_PREDICATE_LT, operands),
+              TruthFromPossibilities(delta < 0, delta > 0));
   }
 }
 

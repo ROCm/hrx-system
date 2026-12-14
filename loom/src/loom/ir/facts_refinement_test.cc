@@ -149,6 +149,20 @@ TEST(FactsPredicateConflict, NotNanRejectsExactNan) {
             LOOM_VALUE_FACT_PREDICATE_CONFLICT_FLOAT_CLASS_NAN);
 }
 
+TEST(FactsPredicateConflict, OrderedRelationsRejectKnownNaN) {
+  const auto nan = loom_value_facts_known_nan();
+  for (const auto kind :
+       {LOOM_PREDICATE_EQ, LOOM_PREDICATE_NE, LOOM_PREDICATE_LT,
+        LOOM_PREDICATE_LE, LOOM_PREDICATE_GT, LOOM_PREDICATE_GE,
+        LOOM_PREDICATE_RANGE}) {
+    const auto predicate = kind == LOOM_PREDICATE_RANGE
+                               ? make_predicate_range(0, 1)
+                               : make_predicate_1(kind, 0);
+    EXPECT_EQ(loom_value_facts_predicate_conflict(nan, &predicate, nullptr),
+              kind != LOOM_PREDICATE_NE);
+  }
+}
+
 TEST(FactsPredicateConflict, NotInfRejectsExactInfinity) {
   loom_value_facts_t f = loom_value_facts_exact_float(
       LOOM_SCALAR_TYPE_F64, std::numeric_limits<double>::infinity());
@@ -193,30 +207,30 @@ TEST(FactsPredicateConflict, FiniteAcceptsExactFiniteFloat) {
 TEST(FactsApplyPredicate, Eq) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_1(LOOM_PREDICATE_EQ, 42);
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_integer_predicate(&f, &pred);
   EXPECT_TRUE(loom_value_facts_is_exact(f));
   EXPECT_EQ(f.range_lo, 42);
   EXPECT_EQ(f.range_hi, 42);
 }
 
-TEST(FactsApplyPredicate, FloatEqPreservesAConservativeFloatDomain) {
+TEST(FactsApplyPredicate, FloatEqualityWithZeroPreservesBothSigns) {
   loom_value_facts_t facts = loom_value_facts_unknown();
   facts.flags |= LOOM_VALUE_FACT_FLOAT;
   loom_predicate_t predicate = make_predicate_1(LOOM_PREDICATE_EQ, 0);
-  loom_value_facts_apply_predicate(&facts, &predicate);
+  loom_value_facts_apply_predicate(LOOM_SCALAR_TYPE_F32, &facts, &predicate);
 
   EXPECT_TRUE(loom_value_facts_is_float(facts));
   EXPECT_TRUE(loom_value_facts_is_finite(facts));
   EXPECT_FALSE(loom_value_facts_is_exact(facts));
   EXPECT_EQ(facts.range_lo, INT64_MIN);
-  EXPECT_EQ(facts.range_hi, INT64_MAX);
+  EXPECT_EQ(facts.range_hi, 0);
 }
 
 TEST(FactsApplyPredicate, FloatNeZeroRetainsFloatAndNonzeroFacts) {
   loom_value_facts_t facts = loom_value_facts_unknown();
   facts.flags |= LOOM_VALUE_FACT_FLOAT;
   loom_predicate_t predicate = make_predicate_1(LOOM_PREDICATE_NE, 0);
-  loom_value_facts_apply_predicate(&facts, &predicate);
+  loom_value_facts_apply_predicate(LOOM_SCALAR_TYPE_F32, &facts, &predicate);
 
   EXPECT_TRUE(loom_value_facts_is_float(facts));
   EXPECT_TRUE(loom_value_facts_is_non_zero(facts));
@@ -230,7 +244,7 @@ TEST(FactsApplyPredicate, ValueBoundDoesNotCorruptRange) {
   loom_predicate_t pred = make_predicate_1(LOOM_PREDICATE_LT, 42);
   pred.arg_tags[1] = LOOM_PRED_ARG_VALUE;
   pred.args[1] = 7;
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_integer_predicate(&f, &pred);
   EXPECT_TRUE(loom_value_facts_is_unknown(f));
 }
 
@@ -240,7 +254,7 @@ TEST(FactsApplyPredicate, RangeRetainsEachLiteralEndpoint) {
   predicate.arg_tags[2] = LOOM_PRED_ARG_VALUE;
   predicate.args[2] = 7;
   loom_value_facts_t literal_lower = loom_value_facts_unknown();
-  loom_value_facts_apply_predicate(&literal_lower, &predicate);
+  loom_value_facts_apply_integer_predicate(&literal_lower, &predicate);
   EXPECT_EQ(literal_lower.range_lo, 10);
   EXPECT_EQ(literal_lower.range_hi, INT64_MAX);
 
@@ -249,21 +263,21 @@ TEST(FactsApplyPredicate, RangeRetainsEachLiteralEndpoint) {
   predicate.arg_tags[2] = LOOM_PRED_ARG_CONST;
   predicate.args[2] = 100;
   loom_value_facts_t literal_upper = loom_value_facts_unknown();
-  loom_value_facts_apply_predicate(&literal_upper, &predicate);
+  loom_value_facts_apply_integer_predicate(&literal_upper, &predicate);
   EXPECT_EQ(literal_upper.range_lo, INT64_MIN);
   EXPECT_EQ(literal_upper.range_hi, 100);
 
   predicate.arg_tags[2] = LOOM_PRED_ARG_VALUE;
   predicate.args[2] = 9;
   loom_value_facts_t dynamic_endpoints = loom_value_facts_unknown();
-  loom_value_facts_apply_predicate(&dynamic_endpoints, &predicate);
+  loom_value_facts_apply_integer_predicate(&dynamic_endpoints, &predicate);
   EXPECT_TRUE(loom_value_facts_is_unknown(dynamic_endpoints));
 }
 
 TEST(FactsApplyPredicate, NeIsRepresentedButDoesNotTightenInterval) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_1(LOOM_PREDICATE_NE, 42);
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_integer_predicate(&f, &pred);
   EXPECT_TRUE(loom_value_facts_is_unknown(f));
 }
 
@@ -271,20 +285,20 @@ TEST(FactsApplyPredicate, NeTightensExcludedIntervalEdge) {
   loom_predicate_t ne_pred = make_predicate_1(LOOM_PREDICATE_NE, 0);
 
   loom_value_facts_t lower_edge = loom_value_facts_make(0, 1024, 1);
-  loom_value_facts_apply_predicate(&lower_edge, &ne_pred);
+  loom_value_facts_apply_integer_predicate(&lower_edge, &ne_pred);
   EXPECT_EQ(lower_edge.range_lo, 1);
   EXPECT_EQ(lower_edge.range_hi, 1024);
   EXPECT_TRUE(loom_value_facts_is_positive(lower_edge));
 
   ne_pred.args[1] = 1024;
   loom_value_facts_t upper_edge = loom_value_facts_make(0, 1024, 1);
-  loom_value_facts_apply_predicate(&upper_edge, &ne_pred);
+  loom_value_facts_apply_integer_predicate(&upper_edge, &ne_pred);
   EXPECT_EQ(upper_edge.range_lo, 0);
   EXPECT_EQ(upper_edge.range_hi, 1023);
 
   ne_pred.args[1] = 512;
   loom_value_facts_t interior = loom_value_facts_make(0, 1024, 1);
-  loom_value_facts_apply_predicate(&interior, &ne_pred);
+  loom_value_facts_apply_integer_predicate(&interior, &ne_pred);
   EXPECT_EQ(interior.range_lo, 0);
   EXPECT_EQ(interior.range_hi, 1024);
 }
@@ -292,7 +306,7 @@ TEST(FactsApplyPredicate, NeTightensExcludedIntervalEdge) {
 TEST(FactsApplyPredicate, NeZeroSetsNonzeroWithoutTighteningInterval) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t ne_pred = make_predicate_1(LOOM_PREDICATE_NE, 0);
-  loom_value_facts_apply_predicate(&f, &ne_pred);
+  loom_value_facts_apply_integer_predicate(&f, &ne_pred);
   EXPECT_EQ(f.range_lo, INT64_MIN);
   EXPECT_EQ(f.range_hi, INT64_MAX);
   EXPECT_TRUE(loom_value_facts_is_non_zero(f));
@@ -300,7 +314,7 @@ TEST(FactsApplyPredicate, NeZeroSetsNonzeroWithoutTighteningInterval) {
 
   loom_predicate_t upper_bound_predicate =
       make_predicate_1(LOOM_PREDICATE_LE, 1024);
-  loom_value_facts_apply_predicate(&f, &upper_bound_predicate);
+  loom_value_facts_apply_integer_predicate(&f, &upper_bound_predicate);
   EXPECT_EQ(f.range_lo, INT64_MIN);
   EXPECT_EQ(f.range_hi, 1024);
   EXPECT_TRUE(loom_value_facts_is_non_zero(f));
@@ -310,7 +324,7 @@ TEST(FactsApplyPredicate, NeZeroSetsNonzeroWithoutTighteningInterval) {
 TEST(FactsApplyPredicate, Ge) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_1(LOOM_PREDICATE_GE, 10);
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_integer_predicate(&f, &pred);
   EXPECT_EQ(f.range_lo, 10);
   EXPECT_EQ(f.range_hi, INT64_MAX);
   EXPECT_TRUE(loom_value_facts_is_non_negative(f));
@@ -320,7 +334,7 @@ TEST(FactsApplyPredicate, Ge) {
 TEST(FactsApplyPredicate, Le) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_1(LOOM_PREDICATE_LE, 100);
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_integer_predicate(&f, &pred);
   EXPECT_EQ(f.range_lo, INT64_MIN);
   EXPECT_EQ(f.range_hi, 100);
 }
@@ -328,12 +342,12 @@ TEST(FactsApplyPredicate, Le) {
 TEST(FactsApplyPredicate, UnsignedRelationRefinesOneSignPartition) {
   loom_value_facts_t negative = loom_value_facts_make(-10, -1, 1);
   loom_predicate_t pred = make_predicate_1(LOOM_PREDICATE_ULT, -5);
-  loom_value_facts_apply_predicate(&negative, &pred);
+  loom_value_facts_apply_integer_predicate(&negative, &pred);
   EXPECT_EQ(negative.range_lo, -10);
   EXPECT_EQ(negative.range_hi, -6);
 
   loom_value_facts_t split = loom_value_facts_make(-10, 10, 1);
-  loom_value_facts_apply_predicate(&split, &pred);
+  loom_value_facts_apply_integer_predicate(&split, &pred);
   EXPECT_EQ(split.range_lo, -10);
   EXPECT_EQ(split.range_hi, 10);
 }
@@ -341,7 +355,7 @@ TEST(FactsApplyPredicate, UnsignedRelationRefinesOneSignPartition) {
 TEST(FactsApplyPredicate, MultipleOf) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_1(LOOM_PREDICATE_MULTIPLE_OF, 16);
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_integer_predicate(&f, &pred);
   EXPECT_EQ(f.known_divisor, 16);
   EXPECT_TRUE(loom_value_facts_divisible_by(f, 16));
   EXPECT_TRUE(loom_value_facts_divisible_by(f, 8));
@@ -353,25 +367,43 @@ TEST(FactsApplyPredicate, MultipleOfComposition) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred1 = make_predicate_1(LOOM_PREDICATE_MULTIPLE_OF, 16);
   loom_predicate_t pred2 = make_predicate_1(LOOM_PREDICATE_MULTIPLE_OF, 24);
-  loom_value_facts_apply_predicate(&f, &pred1);
-  loom_value_facts_apply_predicate(&f, &pred2);
+  loom_value_facts_apply_integer_predicate(&f, &pred1);
+  loom_value_facts_apply_integer_predicate(&f, &pred2);
   EXPECT_EQ(f.known_divisor, 48);
 }
 
 TEST(FactsApplyPredicate, PowerOfTwo) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_power_of_two();
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_integer_predicate(&f, &pred);
   EXPECT_TRUE(loom_value_facts_is_power_of_two(f));
   EXPECT_TRUE(loom_value_facts_is_positive(f));
   EXPECT_TRUE(loom_value_facts_is_non_zero(f));
   EXPECT_EQ(f.range_lo, 1);
 }
 
+TEST(FactsApplyPredicate, OrderedDynamicFloatExcludesNaN) {
+  for (auto kind : {LOOM_PREDICATE_EQ, LOOM_PREDICATE_NE, LOOM_PREDICATE_LT,
+                    LOOM_PREDICATE_LE, LOOM_PREDICATE_GT, LOOM_PREDICATE_GE,
+                    LOOM_PREDICATE_RANGE}) {
+    loom_predicate_t predicate = {};
+    predicate.kind = kind;
+    predicate.arg_count = loom_predicate_kind_argument_count(kind);
+    for (uint8_t i = 0; i < predicate.arg_count; ++i) {
+      predicate.arg_tags[i] = LOOM_PRED_ARG_VALUE;
+      predicate.args[i] = i;
+    }
+    auto facts = loom_value_facts_unknown();
+    loom_value_facts_apply_predicate(LOOM_SCALAR_TYPE_F32, &facts, &predicate);
+    EXPECT_EQ(loom_value_facts_is_not_nan(facts), kind != LOOM_PREDICATE_NE);
+    EXPECT_FALSE(loom_value_facts_is_finite(facts));
+  }
+}
+
 TEST(FactsApplyPredicate, NotNan) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_not_nan();
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_predicate(LOOM_SCALAR_TYPE_F32, &f, &pred);
   EXPECT_TRUE(loom_value_facts_is_float(f));
   EXPECT_TRUE(loom_value_facts_is_not_nan(f));
   EXPECT_FALSE(loom_value_facts_is_finite(f));
@@ -380,7 +412,7 @@ TEST(FactsApplyPredicate, NotNan) {
 TEST(FactsApplyPredicate, NotInf) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_not_inf();
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_predicate(LOOM_SCALAR_TYPE_F32, &f, &pred);
   EXPECT_TRUE(loom_value_facts_is_float(f));
   EXPECT_TRUE(loom_value_facts_is_not_inf(f));
   EXPECT_FALSE(loom_value_facts_is_finite(f));
@@ -389,7 +421,7 @@ TEST(FactsApplyPredicate, NotInf) {
 TEST(FactsApplyPredicate, Finite) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_finite();
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_predicate(LOOM_SCALAR_TYPE_F32, &f, &pred);
   EXPECT_TRUE(loom_value_facts_is_float(f));
   EXPECT_TRUE(loom_value_facts_is_not_nan(f));
   EXPECT_TRUE(loom_value_facts_is_not_inf(f));
@@ -399,7 +431,7 @@ TEST(FactsApplyPredicate, Finite) {
 TEST(FactsApplyPredicate, Range) {
   loom_value_facts_t f = loom_value_facts_unknown();
   loom_predicate_t pred = make_predicate_range(10, 100);
-  loom_value_facts_apply_predicate(&f, &pred);
+  loom_value_facts_apply_integer_predicate(&f, &pred);
   EXPECT_EQ(f.range_lo, 10);
   EXPECT_EQ(f.range_hi, 100);
   EXPECT_TRUE(loom_value_facts_is_positive(f));
@@ -412,8 +444,8 @@ TEST(FactsApplyPredicate, ComposedTilePredicate) {
       make_predicate_1(LOOM_PREDICATE_MULTIPLE_OF, 64);
   loom_predicate_t lower_bound_predicate =
       make_predicate_1(LOOM_PREDICATE_GE, 64);
-  loom_value_facts_apply_predicate(&f, &multiple_predicate);
-  loom_value_facts_apply_predicate(&f, &lower_bound_predicate);
+  loom_value_facts_apply_integer_predicate(&f, &multiple_predicate);
+  loom_value_facts_apply_integer_predicate(&f, &lower_bound_predicate);
   EXPECT_EQ(f.range_lo, 64);
   EXPECT_EQ(f.range_hi, INT64_MAX);
   EXPECT_EQ(f.known_divisor, 64);
@@ -448,7 +480,7 @@ TEST(FactsApplyPredicate, BoundsRetainDivisibility) {
     loom_value_facts_mark_workgroup_uniform(&facts);
     const loom_predicate_t predicate =
         make_predicate_1(test_case.kind, test_case.constant);
-    loom_value_facts_apply_predicate(&facts, &predicate);
+    loom_value_facts_apply_integer_predicate(&facts, &predicate);
     EXPECT_EQ(facts.range_lo, test_case.lower);
     EXPECT_EQ(facts.range_hi, test_case.upper);
     EXPECT_EQ(facts.known_divisor, 4);
@@ -468,7 +500,7 @@ TEST(FactsApplyPredicate, SingletonRangeDivisibility) {
     SCOPED_TRACE(value);
     loom_value_facts_t facts = loom_value_facts_unknown();
     const loom_predicate_t range = make_predicate_range(value, value);
-    loom_value_facts_apply_predicate(&facts, &range);
+    loom_value_facts_apply_integer_predicate(&facts, &range);
     ASSERT_TRUE(loom_value_facts_is_exact(facts));
     EXPECT_EQ(facts.known_divisor, 1);
     for (int64_t divisor : {INT64_C(1), INT64_C(2), INT64_C(3), INT64_C(7),
@@ -485,11 +517,11 @@ TEST(FactsApplyPredicate, DivisorAndRangeOrderAgree) {
   const loom_predicate_t multiple =
       make_predicate_1(LOOM_PREDICATE_MULTIPLE_OF, 6);
   loom_value_facts_t range_first = loom_value_facts_unknown();
-  loom_value_facts_apply_predicate(&range_first, &range);
-  loom_value_facts_apply_predicate(&range_first, &multiple);
+  loom_value_facts_apply_integer_predicate(&range_first, &range);
+  loom_value_facts_apply_integer_predicate(&range_first, &multiple);
   loom_value_facts_t divisor_first = loom_value_facts_unknown();
-  loom_value_facts_apply_predicate(&divisor_first, &multiple);
-  loom_value_facts_apply_predicate(&divisor_first, &range);
+  loom_value_facts_apply_integer_predicate(&divisor_first, &multiple);
+  loom_value_facts_apply_integer_predicate(&divisor_first, &range);
   EXPECT_TRUE(loom_value_facts_equal(range_first, divisor_first));
   EXPECT_EQ(range_first.range_lo, -6);
   EXPECT_EQ(range_first.range_hi, 18);
@@ -500,8 +532,8 @@ TEST(FactsApplyPredicate, NotEqualPreservesEarlierNonzeroConstraint) {
   loom_value_facts_t facts = loom_value_facts_make(-8, 8, 4);
   const loom_predicate_t nonzero = make_predicate_1(LOOM_PREDICATE_NE, 0);
   const loom_predicate_t exclude_upper = make_predicate_1(LOOM_PREDICATE_NE, 8);
-  loom_value_facts_apply_predicate(&facts, &nonzero);
-  loom_value_facts_apply_predicate(&facts, &exclude_upper);
+  loom_value_facts_apply_integer_predicate(&facts, &nonzero);
+  loom_value_facts_apply_integer_predicate(&facts, &exclude_upper);
   EXPECT_EQ(facts.range_lo, -8);
   EXPECT_EQ(facts.range_hi, 4);
   EXPECT_TRUE(loom_value_facts_is_non_zero(facts));
@@ -531,7 +563,7 @@ TEST(FactsApplyPredicate, DivisibleRangesMatchEnumeratedIntegers) {
         }
         loom_value_facts_t facts = loom_value_facts_make(-32, 32, divisor);
         const loom_predicate_t predicate = make_predicate_range(lower, upper);
-        loom_value_facts_apply_predicate(&facts, &predicate);
+        loom_value_facts_apply_integer_predicate(&facts, &predicate);
         EXPECT_EQ(facts.range_lo, expected_lower);
         EXPECT_EQ(facts.range_hi, expected_upper);
         loom_value_facts_t direct =
@@ -585,7 +617,7 @@ TEST(FactsApplyPredicate, DivisibleBoundsPreserveUnboundedAndOverflowDomains) {
     EXPECT_EQ(direct.range_hi, test_case.expected_upper);
     const loom_predicate_t predicate =
         make_predicate_range(test_case.lower, test_case.upper);
-    loom_value_facts_apply_predicate(&facts, &predicate);
+    loom_value_facts_apply_integer_predicate(&facts, &predicate);
     EXPECT_EQ(facts.range_lo, test_case.expected_lower);
     EXPECT_EQ(facts.range_hi, test_case.expected_upper);
     EXPECT_EQ(facts.known_divisor, test_case.divisor);
@@ -738,7 +770,7 @@ TEST(FactsRefinePredicateRange, PreservesExactExtrema) {
     EXPECT_TRUE(loom_value_facts_equal(facts, original));
     facts = loom_value_facts_unknown();
     const auto predicate = make_predicate_range(value, value);
-    loom_value_facts_apply_predicate(&facts, &predicate);
+    loom_value_facts_apply_integer_predicate(&facts, &predicate);
     EXPECT_EQ(facts.range_lo, value);
     EXPECT_EQ(facts.range_hi, value);
     EXPECT_TRUE(loom_value_facts_is_exact(facts));
@@ -781,7 +813,8 @@ TEST(FactsApplyPredicate, IntegerIntersectionsAreIndependentOfPredicateOrder) {
                          << " order=" << order[0] << order[1] << order[2]);
             auto facts = loom_value_facts_unknown();
             for (unsigned index : order) {
-              loom_value_facts_apply_predicate(&facts, &predicates[index]);
+              loom_value_facts_apply_integer_predicate(&facts,
+                                                       &predicates[index]);
             }
             EXPECT_EQ(facts.range_lo, expected_lower);
             EXPECT_EQ(facts.range_hi, expected_upper);
@@ -1052,7 +1085,7 @@ static void expect_unsigned_refinement(loom_predicate_kind_t kind,
     // Literal predicates reach the same transfer through apply_predicate.
     const auto predicate = make_predicate_1(kind, rhs.range_lo);
     auto literal_lhs = lhs;
-    loom_value_facts_apply_predicate(&literal_lhs, &predicate);
+    loom_value_facts_apply_integer_predicate(&literal_lhs, &predicate);
     EXPECT_EQ(literal_lhs.range_lo, expected_lhs.range_lo);
     EXPECT_EQ(literal_lhs.range_hi, expected_lhs.range_hi);
   }
@@ -1155,7 +1188,7 @@ TEST(FactsApplyPredicate, UnsignedBoundsRetainIndependentFactsAndDivisibility) {
   loom_value_facts_mark_workgroup_uniform(&facts);
   facts.extension_id = 7;
   const auto predicate = make_predicate_1(LOOM_PREDICATE_ULT, 6);
-  loom_value_facts_apply_predicate(&facts, &predicate);
+  loom_value_facts_apply_integer_predicate(&facts, &predicate);
   EXPECT_EQ(facts.range_lo, 4);
   EXPECT_EQ(facts.range_hi, 4);
   EXPECT_EQ(facts.known_divisor, 4);
@@ -1172,8 +1205,8 @@ TEST(ElementCountFacts, DynamicShapeUsesPredicateRefinedFacts) {
   loom_predicate_t range_pred = make_predicate_range(16, 128);
   loom_predicate_t multiple_pred =
       make_predicate_1(LOOM_PREDICATE_MULTIPLE_OF, 16);
-  loom_value_facts_apply_predicate(&facts[2], &range_pred);
-  loom_value_facts_apply_predicate(&facts[2], &multiple_pred);
+  loom_value_facts_apply_integer_predicate(&facts[2], &range_pred);
+  loom_value_facts_apply_integer_predicate(&facts[2], &multiple_pred);
   loom_type_t type =
       loom_type_shaped_2d(LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I8,
                           loom_dim_pack_static(3), loom_dim_pack_dynamic(2), 0);

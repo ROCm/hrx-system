@@ -113,15 +113,6 @@ void entry(unsigned value, unsigned amount) {
 
 // ====
 // RUN: verify
-// Mixed floating and integer ordering has no predicate contract.
-[[loom::assume]] void assume(bool);
-void entry(unsigned value, unsigned other) {
-  // ERROR@+1: LOWERING/059 "floating predicate comparisons support only == and !=; use classification helpers for other facts"
-  assume(other < 32u && value < 16.5f);
-}
-
-// ====
-// RUN: verify
 // A value-changing cast does not constrain the original binding.
 [[loom::assume]] void assume(bool);
 void entry(unsigned value, unsigned other) {

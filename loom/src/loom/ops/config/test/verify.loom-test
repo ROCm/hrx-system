@@ -96,7 +96,7 @@ func.def @get_from_decl() -> (index) {
 // Declaration predicates use the same retained numeric domain as assumptions
 // and function contracts.
 // ERROR@+1: TYPE/003 "predicates[0].arg[0]" "f32" "integer, index, or offset scalar"
-config.decl @bad_float_predicate : %value: f32 where [range(%value, 0, 4)]
+config.decl @bad_float_predicate : %value: f32 where [multiple_of(%value, 4)]
 
 // ====
 
@@ -123,7 +123,7 @@ config.def @constant_only_predicate = 4 : %value: index where [eq(4, 4)]
 // ====
 
 // ERROR@+1: TYPE/003 "predicates[0].arg[0]" "f32" "integer, index, or offset scalar"
-config.def @bad_float_predicate = 1.0 : %value: f32 where [range(%value, 0, 4)]
+config.def @bad_float_predicate = 1.0 : %value: f32 where [multiple_of(%value, 4)]
 
 // ====
 

@@ -246,3 +246,27 @@ low.kernel.def target<test.low.core>(@target) @low_storage_select_different_back
   test.use %is, %offset_lo : i1, i64
   return
 }
+
+// ====
+
+test.target<low_core> @target
+
+// Signature and identity predicates both use the register's semantic type.
+low.func.def target<test.low.core>(@target) @float_bounds(%weight: reg<test.i32 : f32>, %raw: reg<test.i32>) where [ge(%weight, 0.25)] asm {
+  %unit = low.assume %weight [le(%weight, 1.0)] : reg<test.i32 : f32>
+  %finite = test.fact_finite %unit : reg<test.i32 : f32> -> i1
+  %count = low.assume %raw [eq(%raw, 7)] : reg<test.i32>
+  %lo = test.fact_range_lo %count : reg<test.i32> -> i64
+  test.use %finite, %lo : i1, i64
+  return
+}
+
+// ----
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @float_bounds(%weight: reg<test.i32 : f32>, %raw: reg<test.i32>) where [ge(%weight, 0.25)] asm {
+  %finite = scalar.constant true : i1
+  %lo = scalar.constant 7 : i64
+  test.use %finite, %lo : i1, i64
+  return
+}

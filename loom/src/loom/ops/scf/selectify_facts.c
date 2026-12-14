@@ -304,7 +304,8 @@ static iree_status_t loom_scf_if_preview_selectification_impl(
               results[i], joined_facts, source_facts, predicates,
               IREE_ARRAYSIZE(predicates));
       for (uint16_t j = 0; j < predicate_count; ++j) {
-        loom_value_facts_apply_predicate(&representable_facts, &predicates[j]);
+        loom_value_facts_apply_integer_predicate(&representable_facts,
+                                                 &predicates[j]);
       }
     }
     loom_value_facts_t preserved_facts = loom_value_facts_unknown();

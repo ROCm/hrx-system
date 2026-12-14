@@ -614,14 +614,14 @@ void append_projected_predicate(cxx::TranslationUnit& unit,
                                 ProjectedPredicate&& projected,
                                 std::vector<ProjectedPredicate>& output) {
   auto& predicate = projected.predicate;
-  if (projected.value_count == 2 &&
-      (predicate.kind == LOOM_PREDICATE_EQ ||
-       predicate.kind == LOOM_PREDICATE_NE) &&
+  if (projected.value_count == 2 && (predicate.kind <= LOOM_PREDICATE_GE) &&
       same_value(projected.values[0], projected.values[1]) &&
       unit.typeTraits().is_floating_point(projected.values[0].source->type)) {
     projected.value_count = 1;
     predicate.args[1] = 0;
-    if (predicate.kind == LOOM_PREDICATE_EQ) {
+    if (predicate.kind == LOOM_PREDICATE_EQ ||
+        predicate.kind == LOOM_PREDICATE_LE ||
+        predicate.kind == LOOM_PREDICATE_GE) {
       predicate = {
           .kind = LOOM_PREDICATE_NOT_NAN,
           .arg_count = 1,
@@ -674,21 +674,6 @@ loom_predicate_kind_t relation_kind(cxx::TranslationUnit& unit,
           unit, comparison,
           "predicate expressions require comparisons, predicate helpers, "
           "or conjunctions joined by &&");
-  }
-}
-
-loom_predicate_kind_t swap_relation(loom_predicate_kind_t kind) {
-  switch (kind) {
-    case LOOM_PREDICATE_LT:
-      return LOOM_PREDICATE_GT;
-    case LOOM_PREDICATE_LE:
-      return LOOM_PREDICATE_GE;
-    case LOOM_PREDICATE_GT:
-      return LOOM_PREDICATE_LT;
-    case LOOM_PREDICATE_GE:
-      return LOOM_PREDICATE_LE;
-    default:
-      return kind;
   }
 }
 
@@ -973,15 +958,10 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
   auto kind = relation_kind(unit, diagnostics, condition);
   const bool floating =
       traits.is_floating_point(condition->leftExpression->type);
-  if (floating) {
-    if (!traits.is_floating_point(condition->rightExpression->type) ||
-        (kind != LOOM_PREDICATE_EQ && kind != LOOM_PREDICATE_NE)) {
-      diagnostics.reject(unit, condition,
-                         "floating predicate comparisons support only == and "
-                         "!=; use classification helpers for other facts");
-    }
-  } else if (!traits.is_integral(condition->leftExpression->type) ||
-             !traits.is_integral(condition->rightExpression->type)) {
+  if (!(floating &&
+        traits.is_floating_point(condition->rightExpression->type)) &&
+      !(traits.is_integral(condition->leftExpression->type) &&
+        traits.is_integral(condition->rightExpression->type))) {
     diagnostics.reject(unit, condition,
                        "predicate comparisons require numeric scalar "
                        "operands");
@@ -1002,7 +982,7 @@ void collect_predicates(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
   if (std::holds_alternative<PredicateConstant>(left) &&
       std::holds_alternative<PredicateValue>(right)) {
     std::swap(left, right);
-    kind = swap_relation(kind);
+    kind = loom_predicate_swap_relation(kind);
   }
   auto* left_value = std::get_if<PredicateValue>(&left);
   auto* right_value = std::get_if<PredicateValue>(&right);
@@ -1049,6 +1029,11 @@ bool predicate_accepts_source_type(cxx::TranslationUnit& unit,
   const auto traits = unit.typeTraits();
   const bool is_address = address_source_type(unit, type).has_value();
   switch (kind) {
+    case LOOM_PREDICATE_LT:
+    case LOOM_PREDICATE_LE:
+    case LOOM_PREDICATE_GT:
+    case LOOM_PREDICATE_GE:
+    case LOOM_PREDICATE_RANGE:
     case LOOM_PREDICATE_EQ:
     case LOOM_PREDICATE_NE:
       return is_address || traits.is_arithmetic(type) || traits.is_enum(type);

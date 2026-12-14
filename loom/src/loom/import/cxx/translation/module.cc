@@ -8492,6 +8492,22 @@ class Translator final : private Initialization::Evaluation,
             if (source_value.origin == PredicateValueOrigin::Expression) {
               continue;
             }
+            // Only the converted SSA value satisfies the predicate. Replacing
+            // the original binding requires a bit-preserving inverse. Integer
+            // extension can be truncated back; a rounded float cannot recover
+            // the original integer, subnormal, or NaN payload.
+            const loom_type_t source_type =
+                types_.get(source_value.source->type, ast);
+            if (!loom_type_equal(source_type, value_types[i])) {
+              const auto from = loom_type_element_type(source_type);
+              const auto to = loom_type_element_type(value_types[i]);
+              if (!loom_scalar_type_is_integer(from) ||
+                  !loom_scalar_type_is_integer(to) ||
+                  loom_scalar_type_bitwidth(from) >
+                      loom_scalar_type_bitwidth(to)) {
+                continue;
+              }
+            }
             auto result = loom_op_results(op)[i];
             auto refined =
                 index_domain

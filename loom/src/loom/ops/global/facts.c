@@ -118,16 +118,6 @@ static bool loom_global_scalar_initializer_facts(
   return false;
 }
 
-static bool loom_global_predicate_facts_support_type(loom_type_t type) {
-  if (!loom_type_is_scalar(type)) {
-    return false;
-  }
-  loom_scalar_type_t scalar_type = loom_type_element_type(type);
-  return scalar_type == LOOM_SCALAR_TYPE_INDEX ||
-         scalar_type == LOOM_SCALAR_TYPE_OFFSET ||
-         loom_scalar_type_is_integer(scalar_type);
-}
-
 static bool loom_global_map_definition_type_value(
     loom_type_t definition_type, loom_type_t load_type,
     loom_value_id_t definition_value, loom_value_id_t* out_load_value) {
@@ -239,10 +229,11 @@ static void loom_global_load_apply_definition_predicates(
     }
     loom_type_t result_type =
         loom_module_value_type(module, results.values[result_index]);
-    if (!loom_global_predicate_facts_support_type(result_type)) {
+    if (!loom_type_is_scalar(result_type)) {
       continue;
     }
-    loom_value_facts_apply_predicate(&result_facts[result_index], predicate);
+    loom_value_facts_apply_predicate(loom_type_element_type(result_type),
+                                     &result_facts[result_index], predicate);
   }
 }
 

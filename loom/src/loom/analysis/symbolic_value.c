@@ -472,7 +472,7 @@ static bool loom_symbolic_value_refine_relation(
         .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST},
         .args = {refine->value, expression.facts.range_lo},
     };
-    loom_value_facts_apply_predicate(refine->facts, &predicate);
+    loom_value_facts_apply_integer_predicate(refine->facts, &predicate);
   } else {
     (void)loom_value_facts_refine_relation(kind, *refine->facts,
                                            expression.facts, refine->facts,

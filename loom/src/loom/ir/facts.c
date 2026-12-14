@@ -1001,6 +1001,12 @@ static bool loom_value_facts_predicate_float_conflict(
   loom_value_fact_predicate_conflict_float_class_t float_class =
       LOOM_VALUE_FACT_PREDICATE_CONFLICT_FLOAT_CLASS_NONE;
   switch ((loom_predicate_kind_t)predicate->kind) {
+    case LOOM_PREDICATE_EQ:
+    case LOOM_PREDICATE_LT:
+    case LOOM_PREDICATE_LE:
+    case LOOM_PREDICATE_GT:
+    case LOOM_PREDICATE_GE:
+    case LOOM_PREDICATE_RANGE:
     case LOOM_PREDICATE_NOT_NAN:
       if (loom_value_facts_is_nan(facts)) {
         float_class = LOOM_VALUE_FACT_PREDICATE_CONFLICT_FLOAT_CLASS_NAN;
@@ -1055,51 +1061,63 @@ bool loom_value_facts_predicate_conflict(
                                                        out_conflict);
 }
 
-void loom_value_facts_apply_predicate(loom_value_facts_t* facts,
+void loom_value_facts_apply_predicate(loom_scalar_type_t type,
+                                      loom_value_facts_t* facts,
                                       const loom_predicate_t* predicate) {
-  if (loom_value_facts_is_float(*facts)) {
-    switch ((loom_predicate_kind_t)predicate->kind) {
-      case LOOM_PREDICATE_EQ:
-      case LOOM_PREDICATE_NE: {
-        if (predicate->arg_count != 2 ||
-            !loom_predicate_arg_is_literal(predicate->arg_tags[1])) {
-          return;
-        }
-        // Zero and finiteness do not depend on rounding a mathematical i64.
-        const double value = predicate->arg_tags[1] == LOOM_PRED_ARG_F64
-                                 ? loom_predicate_f64_value(predicate->args[1])
-                                 : (double)predicate->args[1];
-        if (predicate->kind == LOOM_PREDICATE_EQ && !isnan(value)) {
-          facts->flags |= LOOM_VALUE_FACT_NOT_NAN;
-          if (isfinite(value)) {
-            facts->flags |= LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE;
-          }
-        } else if (predicate->kind == LOOM_PREDICATE_NE) {
-          const int64_t mask =
-              predicate->arg_tags[1] == LOOM_PRED_ARG_F64 ? INT64_MAX : -1;
-          if ((predicate->args[1] & mask) == 0) {
-            facts->flags |= LOOM_VALUE_FACT_NON_ZERO;
-          }
-        }
-        return;
-      }
-      case LOOM_PREDICATE_NOT_NAN:
-      case LOOM_PREDICATE_NOT_INF:
-      case LOOM_PREDICATE_FINITE:
-        break;
-      default:
-        return;
-    }
+  const loom_predicate_kind_t kind = predicate->kind;
+  if (kind == LOOM_PREDICATE_NOT_NAN || kind == LOOM_PREDICATE_NOT_INF ||
+      kind == LOOM_PREDICATE_FINITE) {
+    loom_value_facts_assume_float_class(facts, kind != LOOM_PREDICATE_NOT_INF,
+                                        kind != LOOM_PREDICATE_NOT_NAN);
+    return;
   }
+  if (!loom_scalar_type_is_float(type)) {
+    // A carrier with floating facts and no semantic type has no known
+    // precision in which to project a numeric endpoint.
+    if (!loom_value_facts_is_float(*facts)) {
+      loom_value_facts_apply_integer_predicate(facts, predicate);
+    }
+    return;
+  }
+  facts->flags |= LOOM_VALUE_FACT_FLOAT;
+  switch (kind) {
+    case LOOM_PREDICATE_RANGE:
+      loom_value_facts_assume_float_class(facts, /*not_nan=*/true,
+                                          /*not_inf=*/false);
+      for (uint8_t i = 1; i < predicate->arg_count; ++i) {
+        if (loom_predicate_arg_is_literal(predicate->arg_tags[i])) {
+          loom_value_facts_refine_float_bound(
+              type, i == 1 ? LOOM_PREDICATE_GE : LOOM_PREDICATE_LE,
+              predicate->arg_tags[i], predicate->args[i], facts);
+        }
+      }
+      return;
+    case LOOM_PREDICATE_EQ:
+    case LOOM_PREDICATE_NE:
+    case LOOM_PREDICATE_LT:
+    case LOOM_PREDICATE_LE:
+    case LOOM_PREDICATE_GT:
+    case LOOM_PREDICATE_GE:
+      if (loom_predicate_arg_is_literal(predicate->arg_tags[1])) {
+        loom_value_facts_refine_float_bound(type, kind, predicate->arg_tags[1],
+                                            predicate->args[1], facts);
+      } else if (kind != LOOM_PREDICATE_NE) {
+        loom_value_facts_assume_float_class(facts, /*not_nan=*/true,
+                                            /*not_inf=*/false);
+      }
+      return;
+    default:
+      return;
+  }
+}
 
+void loom_value_facts_apply_integer_predicate(
+    loom_value_facts_t* facts, const loom_predicate_t* predicate) {
   // This scalar fact lattice consumes literal bounds. RANGE retains either
   // literal endpoint independently; higher-level relation analysis supplies
   // facts for value endpoints. Treating a value ID as an integer literal here
   // would corrupt range facts.
-  if (predicate->kind == LOOM_PREDICATE_POWER_OF_TWO ||
-      predicate->kind == LOOM_PREDICATE_NOT_NAN ||
-      predicate->kind == LOOM_PREDICATE_NOT_INF ||
-      predicate->kind == LOOM_PREDICATE_FINITE) {
+  if (predicate->kind == LOOM_PREDICATE_POWER_OF_TWO) {
     if (predicate->arg_count < 1 ||
         predicate->arg_tags[0] != LOOM_PRED_ARG_VALUE) {
       return;
@@ -1188,25 +1206,6 @@ void loom_value_facts_apply_predicate(loom_value_facts_t* facts,
       facts->range_lo = iree_max(facts->range_lo, INT64_C(1));
       facts->flags |= LOOM_VALUE_FACT_POWER_OF_TWO;
       break;
-
-    case LOOM_PREDICATE_NOT_NAN:
-      facts->flags |= LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_NOT_NAN;
-      if (loom_value_facts_is_not_inf(*facts)) {
-        facts->flags |= LOOM_VALUE_FACT_FINITE;
-      }
-      return;
-
-    case LOOM_PREDICATE_NOT_INF:
-      facts->flags |= LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_NOT_INF;
-      if (loom_value_facts_is_not_nan(*facts)) {
-        facts->flags |= LOOM_VALUE_FACT_FINITE;
-      }
-      return;
-
-    case LOOM_PREDICATE_FINITE:
-      facts->flags |= LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_NOT_NAN |
-                      LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE;
-      return;
 
     case LOOM_PREDICATE_RANGE: {
       // A dynamic endpoint does not invalidate a literal endpoint on the

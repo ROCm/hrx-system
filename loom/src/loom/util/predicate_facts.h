@@ -79,9 +79,10 @@ bool loom_value_fact_table_carrier_implies_predicate(
 // released with the table's transient scope. Returns an error only when growing
 // that table-owned scratch map fails.
 iree_status_t loom_value_fact_table_apply_alias_predicates(
-    loom_value_fact_table_t* table, const loom_value_id_t* values,
-    uint16_t value_count, const loom_predicate_t* predicates,
-    uint16_t predicate_count, loom_value_facts_t* inout_facts);
+    const loom_module_t* module, loom_value_fact_table_t* table,
+    const loom_value_id_t* values, uint16_t value_count,
+    const loom_predicate_t* predicates, uint16_t predicate_count,
+    loom_value_facts_t* inout_facts);
 
 #ifdef __cplusplus
 }  // extern "C"

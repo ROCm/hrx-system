@@ -11,6 +11,7 @@
 #include "iree/base/internal/math.h"
 #include "loom/analysis/integer_relation.h"
 #include "loom/ir/context.h"
+#include "loom/ir/float_facts.h"
 #include "loom/util/fact_ordinal_map.h"
 #include "loom/util/fact_relation.h"
 
@@ -547,8 +548,15 @@ static void loom_value_fact_alias_map_resolve(
   loom_value_fact_table_lookup_inference_value(table, value_id, out_facts);
 }
 
+static loom_scalar_type_t loom_value_fact_predicate_scalar_type(
+    const loom_module_t* module, loom_value_id_t value) {
+  const loom_type_t* type =
+      loom_type_semantic_value_type(&loom_module_value(module, value)->type);
+  return type ? loom_type_element_type(*type) : LOOM_SCALAR_TYPE_NONE;
+}
+
 static void loom_value_fact_alias_map_refine_relation(
-    const loom_value_fact_table_t* table,
+    const loom_module_t* module, const loom_value_fact_table_t* table,
     const loom_value_fact_ordinal_map_t* alias_map, uint8_t predicate_kind,
     loom_value_id_t lhs, loom_value_id_t rhs, loom_value_facts_t* inout_facts) {
   bool lhs_is_alias = false;
@@ -561,8 +569,25 @@ static void loom_value_fact_alias_map_refine_relation(
                                     &lhs_is_alias, &lhs_ordinal, &lhs_facts);
   loom_value_fact_alias_map_resolve(table, alias_map, inout_facts, rhs,
                                     &rhs_is_alias, &rhs_ordinal, &rhs_facts);
-  if ((!lhs_is_alias && !rhs_is_alias) ||
-      loom_value_facts_is_float(lhs_facts) ||
+  if (!lhs_is_alias && !rhs_is_alias) {
+    return;
+  }
+  const loom_scalar_type_t type =
+      loom_value_fact_predicate_scalar_type(module, lhs);
+  if (loom_scalar_type_is_float(type)) {
+    if (lhs_is_alias) {
+      loom_value_facts_refine_float_relation(type, predicate_kind, &rhs_facts,
+                                             &inout_facts[lhs_ordinal]);
+    }
+    if (rhs_is_alias) {
+      loom_value_facts_refine_float_relation(
+          type, loom_predicate_swap_relation(predicate_kind), &lhs_facts,
+          &inout_facts[rhs_ordinal]);
+    }
+    return;
+  }
+
+  if (loom_value_facts_is_float(lhs_facts) ||
       loom_value_facts_is_float(rhs_facts)) {
     return;
   }
@@ -576,7 +601,7 @@ static void loom_value_fact_alias_map_refine_relation(
 }
 
 static void loom_value_fact_table_apply_alias_predicates_with_map(
-    const loom_value_fact_table_t* table,
+    const loom_module_t* module, const loom_value_fact_table_t* table,
     const loom_value_fact_ordinal_map_t* alias_map,
     const loom_predicate_t* predicates, uint16_t predicate_count,
     loom_value_facts_t* inout_facts) {
@@ -615,8 +640,10 @@ static void loom_value_fact_table_apply_alias_predicates_with_map(
       resolved_predicate.arg_tags[argument_index] = LOOM_PRED_ARG_CONST;
       resolved_predicate.args[argument_index] = exact_value;
     }
-    loom_value_facts_apply_predicate(&inout_facts[target_ordinal],
-                                     &resolved_predicate);
+    loom_value_facts_apply_predicate(
+        loom_value_fact_predicate_scalar_type(
+            module, (loom_value_id_t)predicate->args[0]),
+        &inout_facts[target_ordinal], &resolved_predicate);
   }
 
   // Relational predicates constrain aliases from the known interval of their
@@ -634,14 +661,14 @@ static void loom_value_fact_table_apply_alias_predicates_with_map(
         if (predicate->arg_tags[1] == LOOM_PRED_ARG_VALUE &&
             predicate->args[1] >= 0) {
           loom_value_fact_alias_map_refine_relation(
-              table, alias_map, LOOM_PREDICATE_LE,
+              module, table, alias_map, LOOM_PREDICATE_LE,
               (loom_value_id_t)predicate->args[1],
               (loom_value_id_t)predicate->args[0], inout_facts);
         }
         if (predicate->arg_tags[2] == LOOM_PRED_ARG_VALUE &&
             predicate->args[2] >= 0) {
           loom_value_fact_alias_map_refine_relation(
-              table, alias_map, LOOM_PREDICATE_LE,
+              module, table, alias_map, LOOM_PREDICATE_LE,
               (loom_value_id_t)predicate->args[0],
               (loom_value_id_t)predicate->args[2], inout_facts);
         }
@@ -655,15 +682,17 @@ static void loom_value_fact_table_apply_alias_predicates_with_map(
       continue;
     }
     loom_value_fact_alias_map_refine_relation(
-        table, alias_map, predicate->kind, (loom_value_id_t)predicate->args[0],
+        module, table, alias_map, predicate->kind,
+        (loom_value_id_t)predicate->args[0],
         (loom_value_id_t)predicate->args[1], inout_facts);
   }
 }
 
 iree_status_t loom_value_fact_table_apply_alias_predicates(
-    loom_value_fact_table_t* table, const loom_value_id_t* values,
-    uint16_t value_count, const loom_predicate_t* predicates,
-    uint16_t predicate_count, loom_value_facts_t* inout_facts) {
+    const loom_module_t* module, loom_value_fact_table_t* table,
+    const loom_value_id_t* values, uint16_t value_count,
+    const loom_predicate_t* predicates, uint16_t predicate_count,
+    loom_value_facts_t* inout_facts) {
   const bool use_index =
       value_count > LOOM_VALUE_FACT_ALIAS_LINEAR_SCAN_LIMIT &&
       predicate_count > LOOM_VALUE_FACT_PREDICATE_LINEAR_SCAN_LIMIT;
@@ -672,7 +701,7 @@ iree_status_t loom_value_fact_table_apply_alias_predicates(
       table, values, value_count, use_index, &alias_map));
 
   loom_value_fact_table_apply_alias_predicates_with_map(
-      table, &alias_map, predicates, predicate_count, inout_facts);
+      module, table, &alias_map, predicates, predicate_count, inout_facts);
   loom_value_fact_ordinal_map_reset(&alias_map);
   return iree_ok_status();
 }

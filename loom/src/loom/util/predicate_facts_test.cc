@@ -12,6 +12,8 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/ir/context.h"
+#include "loom/ir/module.h"
 
 namespace loom {
 namespace {
@@ -22,13 +24,49 @@ class PredicateFactsTest : public ::testing::Test {
     iree_arena_block_pool_initialize(4096, iree_allocator_system(),
                                      &block_pool_);
     iree_arena_initialize(&block_pool_, &arena_);
+    loom_context_initialize(iree_allocator_system(), &context_);
+    IREE_ASSERT_OK(loom_context_finalize(&context_));
+    IREE_ASSERT_OK(loom_module_allocate(&context_, IREE_SV("predicate_facts"),
+                                        &block_pool_, nullptr,
+                                        iree_allocator_system(), &module_));
   }
 
   void TearDown() override {
+    loom_module_free(module_);
+    loom_context_deinitialize(&context_);
     iree_arena_deinitialize(&arena_);
     iree_arena_block_pool_deinitialize(&block_pool_);
   }
 
+  // Preserve the sparse SSA numbering used by the ordinal-map tests. Only
+  // predicate operands need a scalar type; the gaps are ordinary module IDs.
+  iree_status_t ApplyAliases(loom_value_fact_table_t* table,
+                             const loom_value_id_t* values, uint16_t count,
+                             const loom_predicate_t* predicates,
+                             uint16_t predicate_count,
+                             loom_value_facts_t* facts,
+                             loom_scalar_type_t type = LOOM_SCALAR_TYPE_I32) {
+    for (uint16_t i = 0; i < predicate_count; ++i) {
+      for (uint8_t j = 0; j < predicates[i].arg_count; ++j) {
+        if (predicates[i].arg_tags[j] != LOOM_PRED_ARG_VALUE) {
+          continue;
+        }
+        const auto id = static_cast<loom_value_id_t>(predicates[i].args[j]);
+        if (id >= module_->values.count) {
+          loom_value_id_t base;
+          IREE_RETURN_IF_ERROR(loom_module_define_untyped_values(
+              module_, id + 1 - module_->values.count, &base));
+        }
+        IREE_RETURN_IF_ERROR(
+            loom_module_set_value_type(module_, id, loom_type_scalar(type)));
+      }
+    }
+    return loom_value_fact_table_apply_alias_predicates(
+        module_, table, values, count, predicates, predicate_count, facts);
+  }
+
+  loom_context_t context_;
+  loom_module_t* module_ = nullptr;
   iree_arena_block_pool_t block_pool_;
   iree_arena_allocator_t arena_;
 };
@@ -126,7 +164,7 @@ TEST(PredicateFactsExportTest, ExactInferredValuesImplyDivisibility) {
     range.args[1] = value;
     range.args[2] = value;
     loom_value_facts_t refined = loom_value_facts_unknown();
-    loom_value_facts_apply_predicate(&refined, &range);
+    loom_value_facts_apply_predicate(LOOM_SCALAR_TYPE_I64, &refined, &range);
     ASSERT_TRUE(loom_value_facts_is_exact(refined));
     ASSERT_EQ(refined.known_divisor, 1);
     const loom_value_facts_t inferred[] = {loom_value_facts_exact_i64(value),
@@ -183,8 +221,7 @@ TEST_F(PredicateFactsTest, SmallListStaysAllocationFree) {
   predicate.args[1] = 0;
   predicate.args[2] = 255;
 
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, &value, 1, &predicate, 1, &facts));
+  IREE_ASSERT_OK(ApplyAliases(&table, &value, 1, &predicate, 1, &facts));
 
   EXPECT_EQ(facts.range_lo, 0);
   EXPECT_EQ(facts.range_hi, 255);
@@ -215,8 +252,8 @@ TEST_F(PredicateFactsTest, RangeUsesLiteralAndExternalEndpointFacts) {
   predicate.args[1] = 0;
   predicate.args[2] = kUpper;
 
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, &kTarget, 1, &predicate, 1, &target_facts));
+  IREE_ASSERT_OK(
+      ApplyAliases(&table, &kTarget, 1, &predicate, 1, &target_facts));
 
   EXPECT_EQ(target_facts.range_lo, 0);
   EXPECT_EQ(target_facts.range_hi, 709);
@@ -229,8 +266,8 @@ TEST_F(PredicateFactsTest, RangeUsesLiteralAndExternalEndpointFacts) {
   predicate.arg_tags[1] = LOOM_PRED_ARG_VALUE;
   predicate.args[1] = kExactLower;
   predicate.args[2] = kExactUpper;
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, &kTarget, 1, &predicate, 1, &target_facts));
+  IREE_ASSERT_OK(
+      ApplyAliases(&table, &kTarget, 1, &predicate, 1, &target_facts));
   EXPECT_EQ(target_facts.range_lo, -4);
   EXPECT_EQ(target_facts.range_hi, 17);
 }
@@ -255,8 +292,8 @@ TEST_F(PredicateFactsTest, RangeUsesBothExternalEndpointIntervals) {
   predicate.args[1] = kLower;
   predicate.args[2] = kUpper;
 
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, &kTarget, 1, &predicate, 1, &target_facts));
+  IREE_ASSERT_OK(
+      ApplyAliases(&table, &kTarget, 1, &predicate, 1, &target_facts));
 
   EXPECT_EQ(target_facts.range_lo, -128);
   EXPECT_EQ(target_facts.range_hi, 4096);
@@ -284,8 +321,8 @@ TEST_F(PredicateFactsTest, RangeRefinesAliasEndpointsReciprocally) {
   predicate.args[1] = kLower;
   predicate.args[2] = kUpper;
 
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, values, IREE_ARRAYSIZE(values), &predicate, 1, facts));
+  IREE_ASSERT_OK(ApplyAliases(&table, values, IREE_ARRAYSIZE(values),
+                              &predicate, 1, facts));
 
   EXPECT_EQ(facts[0].range_lo, 0);
   EXPECT_EQ(facts[0].range_hi, 100);
@@ -313,8 +350,8 @@ TEST_F(PredicateFactsTest, RangeRejectsFloatEndpointIntervals) {
   predicate.args[1] = 0;
   predicate.args[2] = kUpper;
 
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, &kTarget, 1, &predicate, 1, &target_facts));
+  IREE_ASSERT_OK(
+      ApplyAliases(&table, &kTarget, 1, &predicate, 1, &target_facts));
 
   EXPECT_EQ(target_facts.range_lo, 0);
   EXPECT_EQ(target_facts.range_hi, INT64_MAX);
@@ -355,9 +392,8 @@ TEST_F(PredicateFactsTest, LargeDisorderedListUsesReusableOrdinalIndex) {
     }
   }
 
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, values.data(), kAliasCount, predicates,
-      IREE_ARRAYSIZE(predicates), facts.data()));
+  IREE_ASSERT_OK(ApplyAliases(&table, values.data(), kAliasCount, predicates,
+                              IREE_ARRAYSIZE(predicates), facts.data()));
 
   for (uint16_t i = 0; i < IREE_ARRAYSIZE(predicates); ++i) {
     EXPECT_EQ(facts[kTargetOrdinal - i].range_lo, i == 0 ? 0 : INT64_MIN);
@@ -370,9 +406,8 @@ TEST_F(PredicateFactsTest, LargeDisorderedListUsesReusableOrdinalIndex) {
 
   const iree_host_size_t used_size = arena_.used_allocation_size;
   std::fill(facts.begin(), facts.end(), loom_value_facts_unknown());
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, values.data(), kAliasCount, predicates,
-      IREE_ARRAYSIZE(predicates), facts.data()));
+  IREE_ASSERT_OK(ApplyAliases(&table, values.data(), kAliasCount, predicates,
+                              IREE_ARRAYSIZE(predicates), facts.data()));
   EXPECT_EQ(arena_.used_allocation_size, used_size);
   for (uint16_t i = 0; i < IREE_ARRAYSIZE(predicates); ++i) {
     EXPECT_EQ(facts[kTargetOrdinal - i].range_hi, 65535);
@@ -403,9 +438,8 @@ TEST_F(PredicateFactsTest, SparseAliasBatchesReusePopulationSizedStorage) {
       predicates[i].args[2] = batch + i + 1;
     }
     const iree_host_size_t previous_size = arena_.used_allocation_size;
-    IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-        &table, values.data(), alias_count, predicates.data(), alias_count,
-        facts.data()));
+    IREE_ASSERT_OK(ApplyAliases(&table, values.data(), alias_count,
+                                predicates.data(), alias_count, facts.data()));
     for (uint16_t i = 0; i < alias_count; ++i) {
       EXPECT_EQ(facts[i].range_lo, batch + i);
       EXPECT_EQ(facts[i].range_hi, batch + i + 1);
@@ -443,9 +477,8 @@ TEST_F(PredicateFactsTest, DuplicateAliasKeepsFirstOrdinalSemantics) {
     predicate.args[2] = 8;
   }
 
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, values, kAliasCount, predicates, IREE_ARRAYSIZE(predicates),
-      facts));
+  IREE_ASSERT_OK(ApplyAliases(&table, values, kAliasCount, predicates,
+                              IREE_ARRAYSIZE(predicates), facts));
 
   EXPECT_EQ(facts[0].range_lo, 4);
   EXPECT_EQ(facts[0].range_hi, 8);
@@ -466,8 +499,8 @@ TEST_F(PredicateFactsTest, FloatRelationsDoNotUseIntegerIntervals) {
   predicate.args[0] = values[0];
   predicate.args[1] = values[1];
 
-  IREE_ASSERT_OK(loom_value_fact_table_apply_alias_predicates(
-      &table, values, IREE_ARRAYSIZE(values), &predicate, 1, facts));
+  IREE_ASSERT_OK(ApplyAliases(&table, values, IREE_ARRAYSIZE(values),
+                              &predicate, 1, facts, LOOM_SCALAR_TYPE_F32));
 
   EXPECT_TRUE(loom_value_facts_is_float(facts[0]));
   EXPECT_TRUE(loom_value_facts_is_float(facts[1]));

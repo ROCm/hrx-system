@@ -1511,7 +1511,7 @@ func.def @async_tensor_load_rejects_rank_mismatch(%buffer: buffer, %offset: offs
 // Kernel declarations expose the same function-like predicate contract as
 // ordinary source functions.
 // ERROR@+1: TYPE/003 "predicates[0].arg[0]" "f32" "integer, index, or offset scalar"
-kernel.decl @bad_predicate_domain() launch(%value: f32) where [range(%value, 0, 4)]
+kernel.decl @bad_predicate_domain() launch(%value: f32) where [multiple_of(%value, 4)]
 
 // ====
 

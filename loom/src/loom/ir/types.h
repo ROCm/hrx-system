@@ -1021,6 +1021,14 @@ static inline const loom_type_t* loom_type_register_value_type(
   return data ? &data->value_type : NULL;
 }
 
+// Returns the semantic type of a value. A typed register exposes its payload;
+// a carrier-only register has no target-independent value type.
+static inline const loom_type_t* loom_type_semantic_value_type(
+    const loom_type_t* type) {
+  return loom_type_is_register(*type) ? loom_type_register_value_type(*type)
+                                      : type;
+}
+
 // Returns true if |type| may embed SSA value references. A false result proves
 // the type is reference-free. Compound types return true conservatively so
 // callers that need exact references can walk their nested payloads.

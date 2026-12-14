@@ -707,6 +707,7 @@ loom_cc_test(
     srcs = ["predicate_facts_test.cc"],
     deps = [
         ":predicate_facts",
+        "//loom/src/loom/ir",
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

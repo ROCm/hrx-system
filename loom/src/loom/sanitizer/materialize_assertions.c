@@ -10,7 +10,7 @@
 #include "loom/error/parameter.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/context.h"
-#include "loom/ir/float_facts.h"
+#include "loom/ir/float_format.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/index/ops.h"
@@ -18,10 +18,12 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/sanitizer/ops.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/fact_propagation.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/util/numeric_format.h"
 
 static const loom_pass_info_t
     loom_sanitizer_materialize_assertions_pass_info_storage = {
@@ -90,16 +92,6 @@ static iree_status_t loom_sanitizer_materialize_predicate_argument(
     loom_value_id_t* out_value) {
   if (predicate->arg_tags[argument_index] == LOOM_PRED_ARG_VALUE) {
     *out_value = (loom_value_id_t)predicate->args[argument_index];
-    return iree_ok_status();
-  }
-  if (predicate->arg_tags[argument_index] == LOOM_PRED_ARG_F64) {
-    loom_op_t* constant_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
-        materializer->builder,
-        loom_attr_f64(
-            loom_predicate_f64_value(predicate->args[argument_index])),
-        type, materializer->location, &constant_op));
-    *out_value = loom_scalar_constant_result(constant_op);
     return iree_ok_status();
   }
   IREE_ASSERT(predicate->arg_tags[argument_index] == LOOM_PRED_ARG_CONST);
@@ -279,37 +271,6 @@ static iree_status_t loom_sanitizer_convert_mathematical_integer(
   return iree_ok_status();
 }
 
-static iree_status_t loom_sanitizer_build_numeric_comparison(
-    loom_sanitizer_predicate_materializer_t* materializer, loom_type_t type,
-    loom_predicate_kind_t kind, loom_value_id_t lhs, loom_value_id_t rhs,
-    loom_value_id_t* out_condition) {
-  if (!loom_scalar_type_is_float(loom_type_element_type(type))) {
-    const loom_type_t lhs_type =
-        loom_module_value_type(materializer->module, lhs);
-    const loom_type_t rhs_type =
-        loom_module_value_type(materializer->module, rhs);
-    if (!loom_type_equal(lhs_type, rhs_type)) {
-      type = loom_sanitizer_mathematical_integer_comparison_type(materializer,
-                                                                 lhs, rhs);
-      IREE_RETURN_IF_ERROR(loom_sanitizer_convert_mathematical_integer(
-          materializer, lhs, type, &lhs));
-      IREE_RETURN_IF_ERROR(loom_sanitizer_convert_mathematical_integer(
-          materializer, rhs, type, &rhs));
-    }
-    return loom_sanitizer_build_integer_comparison(materializer, type, kind,
-                                                   lhs, rhs, out_condition);
-  }
-  IREE_ASSERT(kind == LOOM_PREDICATE_EQ || kind == LOOM_PREDICATE_NE);
-  loom_op_t* comparison_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_scalar_cmpf_build(
-      materializer->builder, /*instance_flags=*/0,
-      kind == LOOM_PREDICATE_EQ ? LOOM_SCALAR_CMPF_PREDICATE_OEQ
-                                : LOOM_SCALAR_CMPF_PREDICATE_UNE,
-      lhs, rhs, materializer->location, &comparison_op));
-  *out_condition = loom_scalar_cmpf_result(comparison_op);
-  return iree_ok_status();
-}
-
 static iree_status_t loom_sanitizer_build_conjunction(
     loom_sanitizer_predicate_materializer_t* materializer, loom_value_id_t lhs,
     loom_value_id_t rhs, loom_value_id_t* out_condition) {
@@ -336,30 +297,152 @@ static iree_status_t loom_sanitizer_build_negation(
   return iree_ok_status();
 }
 
+// Signed ranks increase in mathematical order and give both zeros rank zero.
+// Integer operations preserve each subnormal even on a flushing target.
+static iree_status_t loom_sanitizer_build_float_rank(
+    loom_sanitizer_predicate_materializer_t* materializer, loom_type_t type,
+    loom_type_t integer_type, loom_value_id_t value, loom_value_id_t zero,
+    loom_value_id_t sign_bit, loom_value_id_t* out_rank) {
+  loom_builder_t* builder = materializer->builder;
+  const loom_location_id_t location = materializer->location;
+  loom_op_t* bits_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_bitcast_build(
+      builder, value, type, integer_type, location, &bits_op));
+  const loom_value_id_t bits = loom_scalar_bitcast_result(bits_op);
+  loom_op_t* sign_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_cmpi_build(
+      builder, LOOM_SCALAR_CMPI_PREDICATE_SLT, bits, zero, location, &sign_op));
+  loom_op_t* negative_rank_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_subi_build(
+      builder, 0, sign_bit, bits, integer_type, location, &negative_rank_op));
+  loom_op_t* rank_op = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_scf_select_build(builder, loom_scalar_cmpi_result(sign_op),
+                            loom_scalar_subi_result(negative_rank_op), bits,
+                            integer_type, location, &rank_op));
+  *out_rank = loom_scf_select_result(rank_op);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_sanitizer_materialize_float_relation(
+    loom_sanitizer_predicate_materializer_t* materializer, loom_type_t type,
+    loom_predicate_kind_t kind, loom_value_id_t lhs,
+    loom_predicate_arg_tag_t rhs_tag, int64_t rhs_payload,
+    loom_value_id_t* out_condition) {
+  const loom_scalar_type_t scalar_type = loom_type_element_type(type);
+  loom_numeric_float_encoding_t encoding;
+  loom_numeric_float_encoding(scalar_type, &encoding);
+  const uint64_t sign_bit = encoding.magnitude_mask + 1;
+  const loom_type_t integer_type = loom_type_scalar(encoding.integer_type);
+  const bool literal = loom_predicate_arg_is_literal(rhs_tag);
+  loom_value_id_t rhs = (loom_value_id_t)rhs_payload;
+  uint64_t bound = 0;
+  if (literal) {
+    if (!loom_float_predicate_literal_bound(scalar_type, kind, rhs_tag,
+                                            rhs_payload, &bound)) {
+      return loom_sanitizer_build_numeric_constant(
+          materializer, loom_type_scalar(LOOM_SCALAR_TYPE_I1),
+          kind == LOOM_PREDICATE_NE, out_condition);
+    }
+    // The projected endpoint includes exactly the values satisfying a strict
+    // or inclusive comparison against the original literal.
+    if (kind == LOOM_PREDICATE_LT) {
+      kind = LOOM_PREDICATE_LE;
+    }
+    if (kind == LOOM_PREDICATE_GT) {
+      kind = LOOM_PREDICATE_GE;
+    }
+    if ((bound & encoding.magnitude_mask) >=
+        (UINT64_C(1) << encoding.mantissa_bit_count)) {
+      // Flushing either input cannot cross a nonzero normal endpoint.
+      loom_op_t* literal_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+          materializer->builder,
+          loom_attr_f64(loom_float_format_decode(scalar_type, bound)), type,
+          materializer->location, &literal_op));
+      static const loom_scalar_cmpf_predicate_t comparisons[] = {
+          [LOOM_PREDICATE_EQ] = LOOM_SCALAR_CMPF_PREDICATE_OEQ,
+          [LOOM_PREDICATE_NE] = LOOM_SCALAR_CMPF_PREDICATE_UNE,
+          [LOOM_PREDICATE_LE] = LOOM_SCALAR_CMPF_PREDICATE_OLE,
+          [LOOM_PREDICATE_GE] = LOOM_SCALAR_CMPF_PREDICATE_OGE,
+      };
+      loom_op_t* comparison = NULL;
+      IREE_RETURN_IF_ERROR(
+          loom_scalar_cmpf_build(materializer->builder, 0, comparisons[kind],
+                                 lhs, loom_scalar_constant_result(literal_op),
+                                 materializer->location, &comparison));
+      *out_condition = loom_scalar_cmpf_result(comparison);
+      return iree_ok_status();
+    }
+  }
+
+  loom_value_id_t zero, sign, left_rank, right_rank;
+  IREE_RETURN_IF_ERROR(loom_sanitizer_build_numeric_constant(
+      materializer, integer_type, 0, &zero));
+  IREE_RETURN_IF_ERROR(loom_sanitizer_build_numeric_constant(
+      materializer, integer_type, -(int64_t)(sign_bit - 1) - 1, &sign));
+  IREE_RETURN_IF_ERROR(loom_sanitizer_build_float_rank(
+      materializer, type, integer_type, lhs, zero, sign, &left_rank));
+  if (literal) {
+    const int64_t magnitude = (int64_t)(bound & encoding.magnitude_mask);
+    IREE_RETURN_IF_ERROR(loom_sanitizer_build_numeric_constant(
+        materializer, integer_type, (bound & sign_bit) ? -magnitude : magnitude,
+        &right_rank));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_sanitizer_build_float_rank(
+        materializer, type, integer_type, rhs, zero, sign, &right_rank));
+  }
+  // Unequal includes unordered pairs. For a literal, NaN ranks already
+  // differ from the numeric endpoint, so equality needs no classification.
+  const bool equality = kind == LOOM_PREDICATE_EQ || kind == LOOM_PREDICATE_NE;
+  const bool negate = !literal && kind == LOOM_PREDICATE_NE;
+  loom_value_id_t matches;
+  IREE_RETURN_IF_ERROR(loom_sanitizer_build_integer_comparison(
+      materializer, integer_type, negate ? LOOM_PREDICATE_EQ : kind, left_rank,
+      right_rank, &matches));
+  if (!literal || !equality) {
+    loom_op_t* ordered = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_cmpf_build(
+        materializer->builder, 0, LOOM_SCALAR_CMPF_PREDICATE_ORD, lhs,
+        literal ? lhs : rhs, materializer->location, &ordered));
+    IREE_RETURN_IF_ERROR(loom_sanitizer_build_conjunction(
+        materializer, loom_scalar_cmpf_result(ordered), matches, &matches));
+  }
+  if (negate) {
+    return loom_sanitizer_build_negation(materializer, matches, out_condition);
+  }
+  *out_condition = matches;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_sanitizer_materialize_numeric_relation(
     loom_sanitizer_predicate_materializer_t* materializer,
     const loom_predicate_t* predicate, loom_type_t type,
-    loom_predicate_kind_t relation_kind, uint8_t lhs_argument_index,
-    uint8_t rhs_argument_index, loom_value_id_t* out_condition) {
-  const loom_scalar_type_t scalar_type = loom_type_element_type(type);
-  if (loom_scalar_type_is_float(scalar_type) &&
-      (relation_kind == LOOM_PREDICATE_EQ ||
-       relation_kind == LOOM_PREDICATE_NE) &&
-      loom_predicate_arg_is_literal(predicate->arg_tags[rhs_argument_index]) &&
-      !loom_float_predicate_literal_can_equal(
-          scalar_type, predicate->arg_tags[rhs_argument_index],
-          predicate->args[rhs_argument_index])) {
-    return loom_sanitizer_build_numeric_constant(
-        materializer, loom_type_scalar(LOOM_SCALAR_TYPE_I1),
-        relation_kind == LOOM_PREDICATE_NE, out_condition);
-  }
-  loom_value_id_t lhs = LOOM_VALUE_ID_INVALID;
+    loom_predicate_kind_t relation_kind, uint8_t rhs_argument_index,
+    loom_value_id_t* out_condition) {
+  loom_value_id_t lhs = (loom_value_id_t)predicate->args[0];
   loom_value_id_t rhs = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_sanitizer_materialize_predicate_argument(
-      materializer, predicate, lhs_argument_index, type, &lhs));
+  if (loom_scalar_type_is_float(loom_type_element_type(type))) {
+    return loom_sanitizer_materialize_float_relation(
+        materializer, type, relation_kind, lhs,
+        predicate->arg_tags[rhs_argument_index],
+        predicate->args[rhs_argument_index], out_condition);
+  }
   IREE_RETURN_IF_ERROR(loom_sanitizer_materialize_predicate_argument(
       materializer, predicate, rhs_argument_index, type, &rhs));
-  return loom_sanitizer_build_numeric_comparison(
+  const loom_type_t lhs_type =
+      loom_module_value_type(materializer->module, lhs);
+  const loom_type_t rhs_type =
+      loom_module_value_type(materializer->module, rhs);
+  if (!loom_type_equal(lhs_type, rhs_type)) {
+    type = loom_sanitizer_mathematical_integer_comparison_type(materializer,
+                                                               lhs, rhs);
+    IREE_RETURN_IF_ERROR(loom_sanitizer_convert_mathematical_integer(
+        materializer, lhs, type, &lhs));
+    IREE_RETURN_IF_ERROR(loom_sanitizer_convert_mathematical_integer(
+        materializer, rhs, type, &rhs));
+  }
+  return loom_sanitizer_build_integer_comparison(
       materializer, type, relation_kind, lhs, rhs, out_condition);
 }
 
@@ -515,7 +598,7 @@ static iree_status_t loom_sanitizer_materialize_predicate(
     case LOOM_PREDICATE_UGE:
       return loom_sanitizer_materialize_numeric_relation(
           materializer, predicate, type, (loom_predicate_kind_t)predicate->kind,
-          0, 1, out_condition);
+          1, out_condition);
     case LOOM_PREDICATE_MULTIPLE_OF:
       return loom_sanitizer_materialize_multiple_predicate(
           materializer, predicate, type, out_condition);
@@ -526,11 +609,9 @@ static iree_status_t loom_sanitizer_materialize_predicate(
       loom_value_id_t lower_bound = LOOM_VALUE_ID_INVALID;
       loom_value_id_t upper_bound = LOOM_VALUE_ID_INVALID;
       IREE_RETURN_IF_ERROR(loom_sanitizer_materialize_numeric_relation(
-          materializer, predicate, type, LOOM_PREDICATE_GE, 0, 1,
-          &lower_bound));
+          materializer, predicate, type, LOOM_PREDICATE_GE, 1, &lower_bound));
       IREE_RETURN_IF_ERROR(loom_sanitizer_materialize_numeric_relation(
-          materializer, predicate, type, LOOM_PREDICATE_LE, 0, 2,
-          &upper_bound));
+          materializer, predicate, type, LOOM_PREDICATE_LE, 2, &upper_bound));
       return loom_sanitizer_build_conjunction(materializer, lower_bound,
                                               upper_bound, out_condition);
     }

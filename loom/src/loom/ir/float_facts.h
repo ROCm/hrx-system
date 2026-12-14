@@ -65,11 +65,30 @@ typedef struct loom_float_conversion_policy_t {
 loom_value_facts_t loom_value_facts_exact_float(loom_scalar_type_t scalar_type,
                                                 double value);
 
-// Returns whether any value in |scalar_type| can equal this numeric literal.
-// NaNs have no equal value, and finite-only formats have no infinity.
-bool loom_float_predicate_literal_can_equal(loom_scalar_type_t scalar_type,
-                                            loom_predicate_arg_tag_t tag,
-                                            int64_t payload);
+typedef struct loom_float_interval_t {
+  // Inclusive lower binary64 encoding among numeric alternatives.
+  int64_t lower;
+  // Inclusive upper binary64 encoding among numeric alternatives.
+  int64_t upper;
+} loom_float_interval_t;
+
+// Returns the inclusive binary64 endpoints of the numeric alternatives, even
+// when NaN is also possible. Floating classification identifies the NaN case.
+loom_float_interval_t loom_value_facts_float_interval(
+    loom_scalar_type_t type, const loom_value_facts_t* facts);
+
+// Intersects a floating alias with a numeric literal in its source precision.
+void loom_value_facts_refine_float_bound(loom_scalar_type_t type,
+                                         loom_predicate_kind_t relation,
+                                         loom_predicate_arg_tag_t tag,
+                                         int64_t literal,
+                                         loom_value_facts_t* facts);
+
+// Intersects a floating alias with the possible numeric values of its peer.
+void loom_value_facts_refine_float_relation(loom_scalar_type_t type,
+                                            loom_predicate_kind_t relation,
+                                            const loom_value_facts_t* other,
+                                            loom_value_facts_t* facts);
 
 // Returns facts bounding every result obtained by rounding a finite interval
 // to |scalar_type|. Rounded endpoints are retained in the compact fact

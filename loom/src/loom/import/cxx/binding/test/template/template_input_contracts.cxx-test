@@ -287,3 +287,41 @@ func.def public @unordered() -> (i32) {
   %25 = scalar.constant 2 : i32
   func.return %25 : i32
 }
+
+// ====
+// RUN: pass canonicalize,select-templates{mode=final,rewrite=inline},canonicalize,cse,dce,symbol-dce
+#include <loomcxx/kernel.h>
+#include <loomcxx/predicate.h>
+LOOM_TEMPLATE_DECL("weights.unit") int choose(float weight);
+LOOM_TEMPLATE_DEF(choose) [[loom::priority(2)]]
+int unit(float weight) [[loom::where(loom::predicate::range(weight, 0.0f, 1.0f))]] { return 1; }
+LOOM_TEMPLATE_DEF(choose) int general(float weight) { return 2; }
+
+int promised(float weight) {
+  loom::assume(weight >= 0.125f && weight < 1.0f);
+  return choose(weight);
+}
+int unknown(float weight) { return choose(weight); }
+int zero() { return choose(-0.0f); }
+int unordered() { return choose(__builtin_nanf("")); }
+
+// ----
+func.def public @promised(%weight: f32) -> (i32) {
+  %30 = scalar.constant 1 : i32
+  func.return %30 : i32
+}
+
+func.def public @unknown(%weight: f32) -> (i32) {
+  %29 = scalar.constant 2 : i32
+  func.return %29 : i32
+}
+
+func.def public @zero() -> (i32) {
+  %20 = scalar.constant 1 : i32
+  func.return %20 : i32
+}
+
+func.def public @unordered() -> (i32) {
+  %23 = scalar.constant 2 : i32
+  func.return %23 : i32
+}
