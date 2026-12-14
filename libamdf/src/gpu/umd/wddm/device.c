@@ -7,6 +7,7 @@
 #include "libamdf/src/gpu/umd/device.h"
 
 #include <stddef.h>
+#include <stdio.h>
 
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/wddm/device.h"
@@ -15,6 +16,14 @@
 #include "libamdf/src/gpu/umd/wddm/provider/api.h"
 #include "libamdf/src/platform/windows/endpoint.h"
 #include "libamdf/src/platform/windows/endpoint_properties.h"
+
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+#define AMDF_TRACE_ACTIVATION(phase)                                   \
+  fprintf(stderr, "DeviceActivation phase=%s offset_ms=%llu\n", phase, \
+          GetTickCount64() - activation_start)
+#else
+#define AMDF_TRACE_ACTIVATION(phase) ((void)0)
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
 
 static amdf_status_t amdf_gpu_wddm_device_release_native(
     amdf_gpu_umd_device_t* device) {
@@ -63,6 +72,9 @@ amdf_status_t amdf_gpu_umd_device_create(
     amdf_allocator_t host_allocator, amdf_native_lifetime_t native_lifetime,
     amdf_gpu_umd_device_t** out_device,
     amdf_gpu_umd_device_result_t* out_result) {
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  const ULONGLONG activation_start = GetTickCount64();
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
   // Shared KMT state belongs to the platform instance. Execution objects are
   // explicitly reclaimable under either lifetime policy.
   (void)instance;
@@ -71,6 +83,7 @@ amdf_status_t amdf_gpu_umd_device_create(
     return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
   }
   amdf_gpu_dxg_memory_capabilities_t memory_capabilities = {0};
+  AMDF_TRACE_ACTIVATION("memory-capabilities");
   const amdf_status_t capabilities_status =
       amdf_gpu_wddm_query_memory_capabilities(endpoint, &memory_capabilities);
   if (!amdf_status_is_ok(capabilities_status)) {
@@ -111,6 +124,7 @@ amdf_status_t amdf_gpu_umd_device_create(
               .context = &provider_native_api,
           },
   };
+  AMDF_TRACE_ACTIVATION("adapter-initialize");
   status = amdf_gpu_dxg_adapter_initialize(
       amdf_gpu_wddm_default_api(), &open_info, host_allocator,
       &device->provider_adapter, &device->properties);
@@ -127,7 +141,9 @@ amdf_status_t amdf_gpu_umd_device_create(
   D3DKMT_CREATEDEVICE create_device = {0};
   create_device.hAdapter = endpoint->adapter;
   if (amdf_status_is_ok(status)) {
+    AMDF_TRACE_ACTIVATION("CreateDevice");
     status = amdf_kmt_make_status(device->kmt->create_device(&create_device));
+    AMDF_TRACE_ACTIVATION("CreateDevice-return");
   }
   if (amdf_status_is_ok(status)) {
     device->device = create_device.hDevice;
@@ -141,8 +157,10 @@ amdf_status_t amdf_gpu_umd_device_create(
     create_paging_queue.hDevice = device->device;
     create_paging_queue.Priority = D3DDDI_PAGINGQUEUE_PRIORITY_NORMAL;
     create_paging_queue.PhysicalAdapterIndex = endpoint->physical_adapter_index;
+    AMDF_TRACE_ACTIVATION("CreatePagingQueue");
     status = amdf_kmt_make_status(
         device->kmt->create_paging_queue(&create_paging_queue));
+    AMDF_TRACE_ACTIVATION("CreatePagingQueue-return");
   }
   if (amdf_status_is_ok(status)) {
     device->paging_queue = create_paging_queue.hPagingQueue;
@@ -194,6 +212,7 @@ amdf_status_t amdf_gpu_umd_device_create(
     // Construction has submitted no work borrowing this host bookkeeping.
     amdf_free(host_allocator, device);
   }
+  AMDF_TRACE_ACTIVATION("done");
   return status;
 }
 

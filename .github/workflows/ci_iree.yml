@@ -980,9 +980,9 @@ jobs:
             $targetArgs += @('--amdgpu-target', '${{ matrix.target_selector }}')
           }
           if ('${{ inputs.observe }}' -eq 'true') {
-            'test --per_file_copt=(vm|user_queue|device|code_queue|kernel_queue|device_status)[.]cc?$@-DAMDF_OBSERVE_NATIVE_STARTUP' |
+            'test --per_file_copt=(vm|user_queue|device|code_queue|kernel_queue|kernel_queue_test|device_status)[.]cc?$@-DAMDF_OBSERVE_NATIVE_STARTUP' |
               Out-File -FilePath .bazelrc.local -Encoding ascii -Append
-            'test --host_per_file_copt=(vm|user_queue|device|code_queue|kernel_queue|device_status)[.]cc?$@-DAMDF_OBSERVE_NATIVE_STARTUP' |
+            'test --host_per_file_copt=(vm|user_queue|device|code_queue|kernel_queue|kernel_queue_test|device_status)[.]cc?$@-DAMDF_OBSERVE_NATIVE_STARTUP' |
               Out-File -FilePath .bazelrc.local -Encoding ascii -Append
             $targetArgs += @('--target', '//loom/target/amdgpu/test/corpus:memory_buffer_masked_memory_test_execute_amd_gpu_hardware_test')
           }

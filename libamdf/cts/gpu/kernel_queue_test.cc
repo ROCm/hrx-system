@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <utility>
@@ -75,7 +77,29 @@ class GpuKernelQueueTest : public GpuDeviceFixture {
   explicit GpuKernelQueueTest(amdf_queue_command_type_t command_type)
       : command_type_(command_type) {}
 
+#if defined(AMDF_OBSERVE_NATIVE_STARTUP)
+  // One monotonic timeline includes fixture setup and assertion reporting.
+  const std::chrono::steady_clock::time_point start_ =
+      std::chrono::steady_clock::now();
+
+  void Trace(const char* phase) const {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - start_);
+    std::fprintf(stderr, "QueueFixture phase=%s offset_us=%lld\n", phase,
+                 static_cast<long long>(elapsed.count()));
+  }
+
+  void SetUp() override {
+    Trace("setup");
+    GpuDeviceFixture::SetUp();
+    Trace("ready");
+  }
+#else
+  void Trace(const char*) const {}
+#endif  // AMDF_OBSERVE_NATIVE_STARTUP
+
   void TearDown() override {
+    Trace("teardown");
     if (mapping_ != nullptr && !indirect_memory_may_be_in_use_) {
       EXPECT_TRUE(amdf_status_is_ok(api_->host_mapping_destroy(mapping_)));
     }
@@ -94,6 +118,7 @@ class GpuKernelQueueTest : public GpuDeviceFixture {
       EXPECT_TRUE(amdf_status_is_ok(api_->memory_destroy(memory_, nullptr)));
     }
     GpuDeviceFixture::TearDown();
+    Trace("done");
   }
 
   amdf_status_t DestroyQueue() {
@@ -106,6 +131,7 @@ class GpuKernelQueueTest : public GpuDeviceFixture {
 
   amdf_status_t MatchGpuEndpoint(amdf_endpoint_t* endpoint,
                                  bool* out_matches) override {
+    Trace("match");
     amdf_endpoint_info_t endpoint_info = {
         .type = AMDF_STRUCTURE_TYPE_ENDPOINT_INFO,
         .structure_size = sizeof(endpoint_info),
@@ -150,8 +176,10 @@ class GpuKernelQueueTest : public GpuDeviceFixture {
         .queue_family_ordinal = family_.ordinal,
         .maximum_pending_submission_count = pending_capacity,
     };
+    Trace("create");
     const amdf_status_t status =
         gpu_api_->kernel_queue_create(device_, &create_info, out_queue);
+    Trace("create-return");
     if (!amdf_status_is_ok(status)) {
       return ::testing::AssertionFailure()
              << "kernel_queue_create failed for family="
