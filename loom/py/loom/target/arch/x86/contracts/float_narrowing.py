@@ -202,6 +202,7 @@ def _packed_f32_to_bf16_rule(
         descriptor=narrowing,
         guards=(
             Guard.value_type("input", carrier.value_type),
+            Guard.low_value_register_class("input", carrier.register_class),
             Guard.value_type(
                 "result", replace(carrier.value_type, element=None, elements=("bf16",))
             ),

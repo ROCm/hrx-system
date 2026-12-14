@@ -343,6 +343,42 @@ check.scenario @narrow_root_values {
   check.return
 }
 
+// The bfloat16 encodings of 4^i, its square root, and its reciprocal
+// square root each form an integer progression. The three- and four-lane
+// packets share an input buffer and have distinct values in every lane.
+func.def @bfloat_root_packets(%input: buffer, %roots: buffer, %inverses: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<7xbf16>
+  %dst = buffer.view %roots[%origin] : buffer -> view<7xbf16>
+  %inv = buffer.view %inverses[%origin] : buffer -> view<7xbf16>
+  %head = vector.load %src[0] : view<7xbf16> -> vector<3xbf16>
+  %tail = vector.load %src[3] : view<7xbf16> -> vector<4xbf16>
+  %head_root = vector.sqrtf %head : vector<3xbf16>
+  %head_inverse = vector.rsqrtf<afn> %head : vector<3xbf16>
+  %tail_root = vector.sqrtf<afn> %tail : vector<4xbf16>
+  %tail_inverse = vector.rsqrtf %tail : vector<4xbf16>
+  vector.store %head_root, %dst[0] : vector<3xbf16>, view<7xbf16>
+  vector.store %tail_root, %dst[3] : vector<4xbf16>, view<7xbf16>
+  vector.store %head_inverse, %inv[0] : vector<3xbf16>, view<7xbf16>
+  vector.store %tail_inverse, %inv[3] : vector<4xbf16>, view<7xbf16>
+  func.return
+}
+
+check.scenario @bfloat_root_packet_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(16256) step(256) : tensor<7xi16>
+    %expected_roots = check.generate.iota offset(16256) step(128) : tensor<7xi16>
+    %expected_inverses = check.generate.iota offset(16256) step(-128) : tensor<7xi16>
+    %roots = check.generate.fill value(-1) : tensor<7xi16>
+    %inverses = check.generate.fill value(-1) : tensor<7xi16>
+    check.compare<@bfloat_root_packets>(%input, %roots, %inverses) : (tensor<7xi16>, tensor<7xi16>, tensor<7xi16>) -> () {
+      check.expect.bitwise actual(%roots) expected(%expected_roots) : tensor<7xi16>
+      check.expect.bitwise actual(%inverses) expected(%expected_inverses) : tensor<7xi16>
+    }
+  }
+  check.return
+}
+
 // Integer cubes from -8 through 8 are exactly representable in every source
 // format. The independent oracle supplies their roots without evaluating cbrt.
 // Opposite vector lanes also retain both signs of zero through narrow widening.
