@@ -117,6 +117,12 @@ iree_status_t iree_hal_streaming_context_create(
   iree_slim_mutex_initialize(&context->event_record_mutex);
   context->transfer_queue_lease = IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY;
   iree_slim_mutex_initialize(&context->transfer_queue_mutex);
+  for (uint32_t i = 0; i < IREE_ARRAYSIZE(context->graph_workstream_leases);
+       ++i) {
+    context->graph_workstream_leases[i] = IREE_HAL_STREAMING_QUEUE_LEASE_EMPTY;
+  }
+  context->graph_workstream_lease_count = 0;
+  iree_slim_mutex_initialize(&context->graph_workstream_queue_mutex);
 
   // Initialize default limits.
   // These are typical defaults matching CUDA/HIP behavior.
@@ -311,6 +317,13 @@ static void iree_hal_streaming_context_destroy(
   hrx_stream_release(context->event_coordination_stream);
   context->event_coordination_stream = NULL;
   iree_slim_mutex_deinitialize(&context->event_record_mutex);
+
+  for (uint32_t i = 0; i < context->graph_workstream_lease_count; ++i) {
+    iree_hal_streaming_queue_lease_release(
+        &context->graph_workstream_leases[i]);
+  }
+  context->graph_workstream_lease_count = 0;
+  iree_slim_mutex_deinitialize(&context->graph_workstream_queue_mutex);
 
   iree_hal_streaming_capture_admission_deinitialize(
       &context->capture_admission);
