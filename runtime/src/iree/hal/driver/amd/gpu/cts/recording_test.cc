@@ -1798,6 +1798,7 @@ TEST_P(GpuNativePacketTest, ShaderObservesCompleteInvocationOwnedPacket) {
     EXPECT_NE(address(16), 0u);
     EXPECT_EQ(address(16) & 63u, 0u);
     EXPECT_NE(address(22), 0u);
+    EXPECT_EQ(address(22) & 15u, 0u);
     EXPECT_EQ(address(10), address(22));
     EXPECT_NE(address(10), address(16));
     if (indirect_arguments) {

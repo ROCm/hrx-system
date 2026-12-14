@@ -99,7 +99,9 @@ static iree_status_t iree_hal_amd_gpu_kernarg_analyze(
                             "offset or count capacity");
   }
   layout->byte_length = kernel->kernarg_segment_size;
-  layout->alignment = kernel->kernarg_segment_alignment;
+  // AMDHSA requires a 16-byte-aligned segment base even when all individual
+  // arguments have weaker alignment.
+  layout->alignment = iree_max(16u, kernel->kernarg_segment_alignment);
   uint32_t constant_end = UINT32_MAX;
   uint32_t runtime_source_end = UINT32_MAX;
   uint32_t runtime_target_end = UINT32_MAX;
