@@ -639,9 +639,16 @@ static iree_status_t iree_hal_streaming_device_group_create(
   for (size_t i = 0; i < selected_count && iree_status_is_ok(status); ++i) {
     iree_string_builder_initialize(allocator, &uris[i]);
     ++uri_count;
+    const bool is_amd_gpu = strcmp(driver_name, "amdgpu") == 0 ||
+                            strcmp(driver_name, "rdna") == 0 ||
+                            strcmp(driver_name, "cdna") == 0;
+    const bool has_query =
+        memchr(infos[i].path.data, '?', infos[i].path.size) != NULL;
     status = iree_string_builder_append_format(
-        &uris[i], "%s://%.*s", driver_name, (int)infos[i].path.size,
-        infos[i].path.data);
+        &uris[i],
+        (is_amd_gpu && !has_query) ? "%s://%.*s?maximum_queue_count=8"
+                                   : "%s://%.*s",
+        driver_name, (int)infos[i].path.size, infos[i].path.data);
     params[i].uri = iree_string_builder_buffer(&uris[i]);
     params[i].completion_wait_flags = HRX_WAIT_FLAG_YIELD;
   }
