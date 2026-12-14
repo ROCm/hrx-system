@@ -38,9 +38,9 @@ static const loom_target_math_policy_feature_bits_t
     "math.inverse_hyperbolic.afn")                                           \
   _(INVERSE_HYPERBOLIC_F32_EVALUATION, inverse_hyperbolic_f32_evaluation,    \
     "math.inverse_hyperbolic.f32_evaluation")                                \
-  _(OP_NATIVE_APPROX_F32, op_native_approx_f32, "math.op.native_approx_f32") \
   _(OP_NATIVE_F32, op_native_f32, "math.op.native_f32")                      \
-  _(OP_NATIVE_F64, op_native_f64, "math.op.native_f64")                      \
+  _(OP_NATIVE_ROUNDING, op_native_rounding, "math.op.native_rounding")       \
+  _(OP_NATIVE_ROUND_AFN, op_native_round_afn, "math.op.native_round_afn")    \
   _(OP_NATIVE_PACKED_BF16, op_native_packed_bf16, "math.op.native_pk_bf16")  \
   _(OP_NATIVE_RSQRT_AFN, op_native_rsqrt_afn, "math.op.native_rsqrt_afn")    \
   _(OP_NATIVE_SQRT, op_native_sqrt, "math.op.native_sqrt")                   \
@@ -197,10 +197,6 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
     RSQRT_SQRT_DIV, NONE, AFN, NONE, RECIPE_RSQRT_SQRT_DIV, NONE)              \
   _(RSQRT_REWRITE_SCALAR_F64, LOOM_SCALAR_TYPE_SET_F64, SCALAR, ANY, 0, 0,     \
     NONE, NONE, RSQRT_SQRT_DIV, NONE, AFN, NONE, RECIPE_RSQRT_SQRT_DIV, NONE)  \
-  _(ROUNDING_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE, NONE,        \
-    UNKNOWN, NONE, NONE, NONE, OP_NATIVE_F64, NONE)                            \
-  _(ROUND_REWRITE, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, NONE,       \
-    ROUND_AWAY, NONE, AFN, NONE, RECIPE_ROUND_AWAY, NONE)                      \
   _(EXTENDED_POWER, LOOM_SCALAR_TYPE_SET_FLOAT, ALL, ANY, 0, 0, NONE, NONE,    \
     EXTENDED_POWER, NONE, NONE, NONE, RECIPE_EXTENDED_POWER, NONE)             \
   _(GRADUAL_EXP2_F32, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, NONE,    \
@@ -208,8 +204,11 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
   _(EXPONENTIAL, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, ALL,     \
     ANY, 0, 0, NONE, NONE, RANGE_REDUCED_EXPONENTIAL, NONE, NONE, NONE,        \
     RECIPE_RANGE_REDUCED_EXPONENTIAL, NONE)                                    \
-  _(EXPONENTIAL_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE, \
+  _(ROUNDING_NARROW, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE,    \
     NONE, WIDEN_F32_ROUND, NONE, NONE, NONE, RECIPE_WIDEN_F32_ROUND, NONE)     \
+  _(ROUND_REWRITE, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, ALL,   \
+    ANY, 0, 0, NONE, NONE, ROUND_AWAY, NONE, AFN, NONE, RECIPE_ROUND_AWAY,     \
+    NONE)                                                                      \
   _(INVERSE_HYPERBOLIC_WIDENED_F32, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, \
     0, 0, AFN, NONE, INVERSE_HYPERBOLIC_F32, NONE, NONE, WIDENED_F32,          \
     RECIPE_INVERSE_HYPERBOLIC_F32, INVERSE_HYPERBOLIC_AFN)
@@ -261,6 +260,13 @@ static const loom_target_math_policy_rule_t
 
 #undef LOOM_AMDGPU_MATH_RULES
 
+// The four hardware directions are exact. Only AFN permits ties-away to
+// use nearest-even directly. Strict ties-away uses the shared correction in
+// F32 or F64. Every narrower input and its rounded integer fit exactly in F32.
+#define LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK               \
+  (LOOM_SCALAR_TYPE_SET_F16 | LOOM_SCALAR_TYPE_SET_F32 | \
+   LOOM_SCALAR_TYPE_SET_F64)
+
 #define LOOM_AMDGPU_MATH_DIRECT_RULES(_)                                       \
   _(REMF, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16, NONE,    \
     REMAINDER_U32, NONE, NONE, RECIPE_REMAINDER_U32, NONE)                     \
@@ -310,16 +316,16 @@ static const loom_target_math_policy_rule_t
     RECIPE_TANH_LOGISTIC_F32, TANH_EXACT_F32)                                  \
   _(POWF, LOOM_SCALAR_TYPE_SET_F32, AFN, POW_LOG2_EXP2_F32, NONE, NONE,        \
     RECIPE_POW_LOG2_EXP2_F32, NONE)                                            \
-  _(CEILF, LOOM_SCALAR_TYPE_SET_F32, NONE, UNKNOWN, NONE, NONE, OP_NATIVE_F32, \
-    NONE)                                                                      \
-  _(FLOORF, LOOM_SCALAR_TYPE_SET_F32, NONE, UNKNOWN, NONE, NONE,               \
-    OP_NATIVE_F32, NONE)                                                       \
-  _(ROUNDF, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE,                \
-    OP_NATIVE_APPROX_F32, NONE)                                                \
-  _(ROUNDEVENF, LOOM_SCALAR_TYPE_SET_F32, NONE, UNKNOWN, NONE, NONE,           \
-    OP_NATIVE_F32, NONE)                                                       \
-  _(TRUNCF, LOOM_SCALAR_TYPE_SET_F32, NONE, UNKNOWN, NONE, NONE,               \
-    OP_NATIVE_F32, NONE)                                                       \
+  _(CEILF, LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK, NONE, UNKNOWN, NONE, NONE,      \
+    OP_NATIVE_ROUNDING, NONE)                                                  \
+  _(FLOORF, LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK, NONE, UNKNOWN, NONE, NONE,     \
+    OP_NATIVE_ROUNDING, NONE)                                                  \
+  _(ROUNDF, LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK, AFN, UNKNOWN, NONE, NONE,      \
+    OP_NATIVE_ROUND_AFN, NONE)                                                 \
+  _(ROUNDEVENF, LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK, NONE, UNKNOWN, NONE, NONE, \
+    OP_NATIVE_ROUNDING, NONE)                                                  \
+  _(TRUNCF, LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK, NONE, UNKNOWN, NONE, NONE,     \
+    OP_NATIVE_ROUNDING, NONE)                                                  \
   _(SUBF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, NONE, UNKNOWN,  \
     NONE, NONE, BASIC_KEEP, NONE)                                              \
   _(SQRTF, LOOM_SCALAR_TYPE_SET_F32, NONE, UNKNOWN, NONE, NONE,                \
@@ -354,6 +360,7 @@ static const loom_target_math_policy_direct_rule_t
 };
 
 #undef LOOM_AMDGPU_MATH_DIRECT_RULES
+#undef LOOM_AMDGPU_NATIVE_ROUND_TYPE_MASK
 #undef LOOM_AMDGPU_MATH_FASTMATH_ARCP_AFN
 #undef LOOM_AMDGPU_MATH_FASTMATH_AFN
 #undef LOOM_AMDGPU_MATH_FASTMATH_ARCP
@@ -383,11 +390,11 @@ static const loom_target_math_policy_direct_rule_t
   _(COSPIF, LOOM_AMDGPU_MATH_RULE_WIDEN_NARROW, 2, OP_SUPPORTED)             \
   _(TANHF, 0, 0, ELEMENT_F32)                                                \
   _(POWF, LOOM_AMDGPU_MATH_RULE_EXTENDED_POWER, 1, OP_SUPPORTED)             \
-  _(CEILF, LOOM_AMDGPU_MATH_RULE_ROUNDING_F64, 1, ELEMENT_F32)               \
-  _(FLOORF, LOOM_AMDGPU_MATH_RULE_ROUNDING_F64, 1, ELEMENT_F32)              \
-  _(ROUNDF, LOOM_AMDGPU_MATH_RULE_ROUND_REWRITE, 1, ELEMENT_F32)             \
-  _(ROUNDEVENF, LOOM_AMDGPU_MATH_RULE_ROUNDING_F64, 1, ELEMENT_F32)          \
-  _(TRUNCF, LOOM_AMDGPU_MATH_RULE_ROUNDING_F64, 1, ELEMENT_F32)              \
+  _(CEILF, LOOM_AMDGPU_MATH_RULE_ROUNDING_NARROW, 1, OP_SUPPORTED)           \
+  _(FLOORF, LOOM_AMDGPU_MATH_RULE_ROUNDING_NARROW, 1, OP_SUPPORTED)          \
+  _(ROUNDF, LOOM_AMDGPU_MATH_RULE_ROUNDING_NARROW, 2, OP_SUPPORTED)          \
+  _(ROUNDEVENF, LOOM_AMDGPU_MATH_RULE_ROUNDING_NARROW, 1, OP_SUPPORTED)      \
+  _(TRUNCF, LOOM_AMDGPU_MATH_RULE_ROUNDING_NARROW, 1, OP_SUPPORTED)          \
   _(SUBF, LOOM_AMDGPU_MATH_RULE_SUB_NATIVE_BF16, 5, BASIC_KEEP)              \
   _(SQRTF, LOOM_AMDGPU_MATH_RULE_SQRT_SCALAR_F64, 1, ROOT_F32_OR_SCALAR_F64) \
   _(RSQRTF, LOOM_AMDGPU_MATH_RULE_RSQRT_NATIVE_SCALAR_F64, 3,                \

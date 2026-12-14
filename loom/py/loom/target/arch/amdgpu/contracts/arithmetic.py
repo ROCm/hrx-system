@@ -84,19 +84,11 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.s_mul_f16",
     "amdgpu.s_min_f16",
     "amdgpu.s_max_f16",
-    "amdgpu.s_ceil_f16",
-    "amdgpu.s_floor_f16",
-    "amdgpu.s_rndne_f16",
-    "amdgpu.s_trunc_f16",
     "amdgpu.s_add_f32",
     "amdgpu.s_sub_f32",
     "amdgpu.s_mul_f32",
     "amdgpu.s_min_f32",
     "amdgpu.s_max_f32",
-    "amdgpu.s_ceil_f32",
-    "amdgpu.s_floor_f32",
-    "amdgpu.s_rndne_f32",
-    "amdgpu.s_trunc_f32",
     "amdgpu.s_cvt_f32_i32",
     "amdgpu.s_cvt_f32_u32",
     "amdgpu.s_cvt_i32_f32",
@@ -157,14 +149,12 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_sin_f32",
     "amdgpu.v_cmp_oeq_f32.src0_inline",
     "amdgpu.v_cos_f32",
-    "amdgpu.v_floor_f32",
-    "amdgpu.v_floor_f64",
-    "amdgpu.v_ceil_f32",
-    "amdgpu.v_ceil_f64",
-    "amdgpu.v_rndne_f32",
-    "amdgpu.v_rndne_f64",
-    "amdgpu.v_trunc_f32",
-    "amdgpu.v_trunc_f64",
+    *(
+        f"amdgpu.{bank}_{name}_f{width}"
+        for bank, widths in (("s", (16, 32)), ("v", (16, 32, 64)))
+        for width in widths
+        for name in ("ceil", "floor", "rndne", "trunc")
+    ),
     "amdgpu.v_sqrt_f32",
     "amdgpu.v_sqrt_f64",
     "amdgpu.v_rsq_f64",
@@ -765,19 +755,52 @@ def _scalar_float_binary_rule(
     )
 
 
-def _scalar_float_unary_rule(
-    source_op: Op, type_pattern: TypePattern, descriptor_key: str
-) -> DescriptorRule:
-    return _unary_rule(
-        source_op,
-        type_pattern,
-        descriptor_key,
-        extra_guards=(
-            Guard.low_value_register_class("input", "amdgpu.sgpr"),
-            Guard.low_value_register_class("result", "amdgpu.sgpr"),
-        ),
-        report_key=_report_key(source_op, "scalar"),
-    )
+def _integral_rounding_rules() -> tuple[DescriptorRule, ...]:
+    rules = []
+    for scalar_op, vector_op, instruction, strategy in (
+        (scalar_math.scalar_ceilf, vector.vector_ceilf, "ceil", ""),
+        (scalar_math.scalar_floorf, vector.vector_floorf, "floor", ""),
+        (scalar_math.scalar_truncf, vector.vector_truncf, "trunc", ""),
+        (scalar_math.scalar_roundevenf, vector.vector_roundevenf, "rndne", "rndne"),
+        (scalar_math.scalar_roundf, vector.vector_roundf, "rndne", "afn_rndne"),
+    ):
+        permission = (
+            (Guard.instance_flags_has_all("fastmath", "afn"),)
+            if scalar_op is scalar_math.scalar_roundf
+            else ()
+        )
+        for width, pattern in ((16, _F16), (32, _F32)):
+            rules.append(
+                _unary_rule(
+                    scalar_op,
+                    pattern,
+                    f"amdgpu.s_{instruction}_f{width}",
+                    extra_guards=(
+                        *permission,
+                        Guard.low_value_register_class("input", "amdgpu.sgpr"),
+                        Guard.low_value_register_class("result", "amdgpu.sgpr"),
+                    ),
+                    report_key=_report_key(scalar_op, "scalar"),
+                )
+            )
+        # F32 has one VGPR per element. Vector legalization exposes the
+        # scalar lanes of packed F16 and two-register F64 values.
+        for op, width, pattern in (
+            (scalar_op, 16, _F16),
+            (scalar_op, 32, _F32),
+            (scalar_op, 64, _F64),
+            (vector_op, 32, _VEC_F32_STATIC),
+        ):
+            rules.append(
+                _unary_rule(
+                    op,
+                    pattern,
+                    f"amdgpu.v_{instruction}_f{width}",
+                    extra_guards=permission,
+                    report_key=_report_key(op, strategy) if strategy else "",
+                )
+            )
+    return tuple(rules)
 
 
 def _f32_neg_rule(
@@ -4543,19 +4566,7 @@ def _rules() -> tuple[ContractCase, ...]:
                     f"amdgpu.s_{instruction}_{type_suffix}",
                 )
             )
-        for source_op, instruction in (
-            (scalar_math.scalar_ceilf, "ceil"),
-            (scalar_math.scalar_floorf, "floor"),
-            (scalar_math.scalar_roundevenf, "rndne"),
-            (scalar_math.scalar_truncf, "trunc"),
-        ):
-            rules.append(
-                _scalar_float_unary_rule(
-                    source_op,
-                    type_pattern,
-                    f"amdgpu.s_{instruction}_{type_suffix}",
-                )
-            )
+    rules.extend(_integral_rounding_rules())
     rules.extend(
         (
             _scalar_float_cast_rule(
@@ -4807,22 +4818,6 @@ def _rules() -> tuple[ContractCase, ...]:
             ),
             _unary_rule(vector.vector_sinturnsf, _VEC_F32_STATIC, "amdgpu.v_sin_f32"),
             _unary_rule(vector.vector_costurnsf, _VEC_F32_STATIC, "amdgpu.v_cos_f32"),
-            _unary_rule(vector.vector_floorf, _VEC_F32_STATIC, "amdgpu.v_floor_f32"),
-            _unary_rule(vector.vector_ceilf, _VEC_F32_STATIC, "amdgpu.v_ceil_f32"),
-            _unary_rule(
-                vector.vector_roundf,
-                _VEC_F32_STATIC,
-                "amdgpu.v_rndne_f32",
-                extra_guards=(Guard.instance_flags_has_all("fastmath", "afn"),),
-                report_key=_report_key(vector.vector_roundf, "afn_rndne"),
-            ),
-            _unary_rule(
-                vector.vector_roundevenf,
-                _VEC_F32_STATIC,
-                "amdgpu.v_rndne_f32",
-                report_key=_report_key(vector.vector_roundevenf, "rndne"),
-            ),
-            _unary_rule(vector.vector_truncf, _VEC_F32_STATIC, "amdgpu.v_trunc_f32"),
         )
     )
     for source_op, descriptor_key in (
@@ -5135,31 +5130,6 @@ def _rules() -> tuple[ContractCase, ...]:
             ),
             _unary_rule(scalar_math.scalar_sinturnsf, _F32, "amdgpu.v_sin_f32"),
             _unary_rule(scalar_math.scalar_costurnsf, _F32, "amdgpu.v_cos_f32"),
-            _unary_rule(scalar_math.scalar_floorf, _F32, "amdgpu.v_floor_f32"),
-            _unary_rule(scalar_math.scalar_floorf, _F64, "amdgpu.v_floor_f64"),
-            _unary_rule(scalar_math.scalar_ceilf, _F32, "amdgpu.v_ceil_f32"),
-            _unary_rule(scalar_math.scalar_ceilf, _F64, "amdgpu.v_ceil_f64"),
-            _unary_rule(
-                scalar_math.scalar_roundf,
-                _F32,
-                "amdgpu.v_rndne_f32",
-                extra_guards=(Guard.instance_flags_has_all("fastmath", "afn"),),
-                report_key=_report_key(scalar_math.scalar_roundf, "afn_rndne"),
-            ),
-            _unary_rule(
-                scalar_math.scalar_roundevenf,
-                _F32,
-                "amdgpu.v_rndne_f32",
-                report_key=_report_key(scalar_math.scalar_roundevenf, "rndne"),
-            ),
-            _unary_rule(
-                scalar_math.scalar_roundevenf,
-                _F64,
-                "amdgpu.v_rndne_f64",
-                report_key=_report_key(scalar_math.scalar_roundevenf, "rndne"),
-            ),
-            _unary_rule(scalar_math.scalar_truncf, _F32, "amdgpu.v_trunc_f32"),
-            _unary_rule(scalar_math.scalar_truncf, _F64, "amdgpu.v_trunc_f64"),
             *root_rules(_DESCRIPTOR_SET),
             _cast_rule(
                 scalar_conversion.scalar_extf,

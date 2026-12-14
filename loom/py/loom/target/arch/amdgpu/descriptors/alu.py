@@ -4439,20 +4439,20 @@ def _f16_sgpr_vgpr_operand(field_name: str) -> Operand:
     )
 
 
-def _v_float_vop3_result(element_bit_width: int) -> Operand:
+def _v_float_result(element_bit_width: int) -> Operand:
     if element_bit_width == 16:
         return _f16_vgpr_result()
     if element_bit_width in (32, 64):
         return _vgpr_result(units=element_bit_width // 32)
-    raise ValueError(f"unsupported VOP3 float width {element_bit_width}")
+    raise ValueError(f"unsupported vector ALU float width {element_bit_width}")
 
 
-def _v_float_vop3_operand(field_name: str, element_bit_width: int) -> Operand:
+def _v_float_operand(field_name: str, element_bit_width: int) -> Operand:
     if element_bit_width == 16:
         return _f16_sgpr_vgpr_operand(field_name)
     if element_bit_width in (32, 64):
         return _sgpr_vgpr_operand(field_name, units=element_bit_width // 32)
-    raise ValueError(f"unsupported VOP3 float width {element_bit_width}")
+    raise ValueError(f"unsupported vector ALU float width {element_bit_width}")
 
 
 def _v_binary_vop3_float_overlay(
@@ -4472,13 +4472,9 @@ def _v_binary_vop3_float_overlay(
         semantic_tag=semantic_tag,
         schedule_class=_SCHEDULE_VALU,
         operands=(
-            AmdgpuOperandOverlay("VDST", _v_float_vop3_result(element_bit_width)),
-            AmdgpuOperandOverlay(
-                "SRC0", _v_float_vop3_operand("lhs", element_bit_width)
-            ),
-            AmdgpuOperandOverlay(
-                "SRC1", _v_float_vop3_operand("rhs", element_bit_width)
-            ),
+            AmdgpuOperandOverlay("VDST", _v_float_result(element_bit_width)),
+            AmdgpuOperandOverlay("SRC0", _v_float_operand("lhs", element_bit_width)),
+            AmdgpuOperandOverlay("SRC1", _v_float_operand("rhs", element_bit_width)),
         ),
         constraints=constraints,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
@@ -4540,10 +4536,10 @@ def _v_ternary_float_overlay(
         semantic_tag=semantic_tag,
         schedule_class=_SCHEDULE_VALU,
         operands=(
-            AmdgpuOperandOverlay("VDST", _v_float_vop3_result(element_bit_width)),
-            AmdgpuOperandOverlay("SRC0", _v_float_vop3_operand("a", element_bit_width)),
-            AmdgpuOperandOverlay("SRC1", _v_float_vop3_operand("b", element_bit_width)),
-            AmdgpuOperandOverlay("SRC2", _v_float_vop3_operand("c", element_bit_width)),
+            AmdgpuOperandOverlay("VDST", _v_float_result(element_bit_width)),
+            AmdgpuOperandOverlay("SRC0", _v_float_operand("a", element_bit_width)),
+            AmdgpuOperandOverlay("SRC1", _v_float_operand("b", element_bit_width)),
+            AmdgpuOperandOverlay("SRC2", _v_float_operand("c", element_bit_width)),
         ),
         constraints=constraints,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
@@ -5582,7 +5578,6 @@ def _v_unary_float_overlay(
     element_bit_width: int,
     schedule_class: str = _SCHEDULE_VALU,
 ) -> AmdgpuDescriptorOverlay:
-    units = element_bit_width // 32
     return AmdgpuDescriptorOverlay(
         descriptor_key=descriptor_key,
         instruction_name=instruction_name,
@@ -5591,44 +5586,10 @@ def _v_unary_float_overlay(
         semantic_tag=semantic_tag,
         schedule_class=schedule_class,
         operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result(units=units)),
-            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("input", units=units)),
+            AmdgpuOperandOverlay("VDST", _v_float_result(element_bit_width)),
+            AmdgpuOperandOverlay("SRC0", _v_float_operand("input", element_bit_width)),
         ),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
-
-
-def _v_unary_f32_overlay(
-    *,
-    descriptor_key: str,
-    instruction_name: str,
-    mnemonic: str,
-    semantic_tag: str,
-    schedule_class: str = _SCHEDULE_VALU,
-) -> AmdgpuDescriptorOverlay:
-    return _v_unary_float_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name=instruction_name,
-        mnemonic=mnemonic,
-        semantic_tag=semantic_tag,
-        element_bit_width=32,
-        schedule_class=schedule_class,
-    )
-
-
-def _v_unary_f64_overlay(
-    *,
-    descriptor_key: str,
-    instruction_name: str,
-    mnemonic: str,
-    semantic_tag: str,
-) -> AmdgpuDescriptorOverlay:
-    return _v_unary_float_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name=instruction_name,
-        mnemonic=mnemonic,
-        semantic_tag=semantic_tag,
-        element_bit_width=64,
     )
 
 
@@ -5639,11 +5600,12 @@ def _v_trans_unary_f32_overlay(
     mnemonic: str,
     semantic_tag: str,
 ) -> AmdgpuDescriptorOverlay:
-    return _v_unary_f32_overlay(
+    return _v_unary_float_overlay(
         descriptor_key=descriptor_key,
         instruction_name=instruction_name,
         mnemonic=mnemonic,
         semantic_tag=semantic_tag,
+        element_bit_width=32,
         schedule_class=_amdgpu_trans_schedule_class_name(descriptor_key),
     )
 
@@ -5684,75 +5646,22 @@ def _v_cos_f32_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-def _v_floor_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return _v_unary_f32_overlay(
-        descriptor_key="amdgpu.v_floor_f32",
-        instruction_name="V_FLOOR_F32",
-        mnemonic="v_floor_f32",
-        semantic_tag="float.floor.f32",
-    )
-
-
-def _v_floor_f64_overlay() -> AmdgpuDescriptorOverlay:
-    return _v_unary_f64_overlay(
-        descriptor_key="amdgpu.v_floor_f64",
-        instruction_name="V_FLOOR_F64",
-        mnemonic="v_floor_f64",
-        semantic_tag="float.floor.f64",
-    )
-
-
-def _v_ceil_f64_overlay() -> AmdgpuDescriptorOverlay:
-    return _v_unary_f64_overlay(
-        descriptor_key="amdgpu.v_ceil_f64",
-        instruction_name="V_CEIL_F64",
-        mnemonic="v_ceil_f64",
-        semantic_tag="float.ceil.f64",
-    )
-
-
-def _v_ceil_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return _v_unary_f32_overlay(
-        descriptor_key="amdgpu.v_ceil_f32",
-        instruction_name="V_CEIL_F32",
-        mnemonic="v_ceil_f32",
-        semantic_tag="float.ceil.f32",
-    )
-
-
-def _v_rndne_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return _v_unary_f32_overlay(
-        descriptor_key="amdgpu.v_rndne_f32",
-        instruction_name="V_RNDNE_F32",
-        mnemonic="v_rndne_f32",
-        semantic_tag="float.round_even.f32",
-    )
-
-
-def _v_rndne_f64_overlay() -> AmdgpuDescriptorOverlay:
-    return _v_unary_f64_overlay(
-        descriptor_key="amdgpu.v_rndne_f64",
-        instruction_name="V_RNDNE_F64",
-        mnemonic="v_rndne_f64",
-        semantic_tag="float.roundeven.f64",
-    )
-
-
-def _v_trunc_f32_overlay() -> AmdgpuDescriptorOverlay:
-    return _v_unary_f32_overlay(
-        descriptor_key="amdgpu.v_trunc_f32",
-        instruction_name="V_TRUNC_F32",
-        mnemonic="v_trunc_f32",
-        semantic_tag="float.trunc.f32",
-    )
-
-
-def _v_trunc_f64_overlay() -> AmdgpuDescriptorOverlay:
-    return _v_unary_f64_overlay(
-        descriptor_key="amdgpu.v_trunc_f64",
-        instruction_name="V_TRUNC_F64",
-        mnemonic="v_trunc_f64",
-        semantic_tag="float.trunc.f64",
+def _v_integral_rounding_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return tuple(
+        _v_unary_float_overlay(
+            descriptor_key=f"amdgpu.v_{name}_f{width}",
+            instruction_name=f"V_{name.upper()}_F{width}",
+            mnemonic=f"v_{name}_f{width}",
+            semantic_tag=f"float.{semantic}.f{width}",
+            element_bit_width=width,
+        )
+        for width in (16, 32, 64)
+        for name, semantic in (
+            ("ceil", "ceil"),
+            ("floor", "floor"),
+            ("rndne", "round_even"),
+            ("trunc", "trunc"),
+        )
     )
 
 
@@ -5762,10 +5671,6 @@ def _v_native_f32_math_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         _v_log_f32_overlay(),
         _v_sin_f32_overlay(),
         _v_cos_f32_overlay(),
-        _v_floor_f32_overlay(),
-        _v_ceil_f32_overlay(),
-        _v_rndne_f32_overlay(),
-        _v_trunc_f32_overlay(),
     )
 
 
@@ -8511,7 +8416,6 @@ __all__ = (
     "_v_cvt_scalef32_pk_packed8_overlays",
     "_v_cvt_u32_f32_overlay",
     "_v_pack_b32_f16_overlay",
-    "_v_ceil_f32_overlay",
     "_v_div_fixup_f32_overlay",
     "_v_div_fmas_f32_overlay",
     "_v_div_scale_f32_overlay",
@@ -8519,10 +8423,8 @@ __all__ = (
     "_v_div_fmas_f64_overlay",
     "_v_div_fixup_f64_overlay",
     "_v_cos_f32_overlay",
-    "_v_ceil_f64_overlay",
     "_v_exp_f32_overlay",
-    "_v_floor_f32_overlay",
-    "_v_floor_f64_overlay",
+    "_v_integral_rounding_overlays",
     "_s_fmaak_f32_overlay",
     "_s_fmac_f16_overlay",
     "_s_fmac_f32_overlay",
@@ -8647,20 +8549,16 @@ __all__ = (
     "_v_or_b32_src0_inline_overlay",
     "_v_rcp_f32_overlay",
     "_v_rcp_f64_overlay",
-    "_v_rndne_f64_overlay",
     "_v_readfirstlane_b32_overlay",
     "_v_permlane64_b32_overlay",
     "_v_readlane_b32_src1_inline_overlay",
     "_v_readlane_b32_src1_sgpr_overlay",
-    "_v_rndne_f32_overlay",
     "_v_rsq_f32_overlay",
     "_v_sad_u8_overlays",
     "_v_sin_f32_overlay",
     "_v_sqrt_f32_overlay",
     "_v_sqrt_f64_overlay",
     "_v_rsq_f64_overlay",
-    "_v_trunc_f32_overlay",
-    "_v_trunc_f64_overlay",
     "_v_sub_f16_overlay",
     "_v_sub_f32_literal_overlay",
     "_v_sub_f32_overlay",
@@ -8675,7 +8573,6 @@ __all__ = (
     "_v_sub_u32_overlay",
     "_v_sub_u32_src0_inline_overlay",
     "_v_ternary_float_overlay",
-    "_v_unary_f32_overlay",
     "_v_xor_b32_literal_overlay",
     "_v_xor_b32_overlay",
     "_v_xor_b32_src0_inline_overlay",

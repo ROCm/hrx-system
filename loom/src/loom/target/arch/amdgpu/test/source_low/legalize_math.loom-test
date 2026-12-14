@@ -53,6 +53,60 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_
 
 amdgpu.target<gfx11-generic> @target
 
+// All four fixed directions have native half-precision instructions.
+func.def target(@target) @half_rounding(%value: f16) -> (f16, f16, f16, f16) {
+  %up = scalar.ceilf %value : f16
+  %down = scalar.floorf %value : f16
+  %even = scalar.roundevenf %value : f16
+  %toward_zero = scalar.truncf %value : f16
+  func.return %up, %down, %even, %toward_zero : f16, f16, f16, f16
+}
+
+// ----
+low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @half_rounding(%value: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %up = v_ceil_f16 %value
+  %down = v_floor_f16 %value
+  %even = v_rndne_f16 %value
+  %toward_zero = v_trunc_f16 %value
+  %18 = v_bfe_u32_offset_0_width_inline_low16 %up
+  %19 = v_bfe_u32_offset_0_width_inline_low16 %down
+  %20 = v_bfe_u32_offset_0_width_inline_low16 %even
+  %21 = v_bfe_u32_offset_0_width_inline_low16 %toward_zero
+  return %18, %19, %20, %21
+}
+
+// ====
+
+amdgpu.target<gfx11-generic> @target
+
+// Only the approximate operation may use nearest-even for ties-away.
+func.def target(@target) @approximate_rounding(%half: vector<3xf16>, %wide: f64) -> (vector<3xf16>, f64) {
+  %narrow = vector.roundf<afn> %half : vector<3xf16>
+  %double = scalar.roundf<afn> %wide : f64
+  func.return %narrow, %double : vector<3xf16>, f64
+}
+
+// ----
+low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @approximate_rounding(%half: reg<amdgpu.vgpr x2>, %wide: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
+  %17 = slice %half[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %18 = v_rndne_f16 %17
+  %20 = v_lshrrev_b32_src0_inline %17, 16
+  %21 = v_rndne_f16 %20
+  %22 = slice %half[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %23 = v_rndne_f16 %22
+  %24 = v_bfe_u32_offset_0_width_inline_low16 %18
+  %25 = v_lshlrev_b32_src0_16_low16 %21
+  %26 = v_or_b32 %24, %25
+  %27 = v_bfe_u32_offset_0_width_inline_low16 %23
+  %narrow = concat(%26, %27) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %double = v_rndne_f64 %wide
+  return %narrow, %double
+}
+
+// ====
+
+amdgpu.target<gfx11-generic> @target
+
 func.def target(@target) @scalar_rounding_native(%input: f32, %sign: f32) -> (f32) {
   %ceiled = scalar.ceilf %input : f32
   %floored = scalar.floorf %sign : f32

@@ -108,7 +108,8 @@ amdgpu.target<gfx1151> @target
 func.def noinline target(@target) @scalar_half_return(%input: i32) -> (f16) {
   %value = scalar.bitcast %input : i32 to f32
   %half = scalar.fptrunc %value : f32 to f16
-  func.return %half : f16
+  %rounded = scalar.roundf<afn> %half : f16
+  func.return %rounded : f16
 }
 
 kernel.def target(@target) @capture_scalar_half_return() {
@@ -127,17 +128,18 @@ kernel.def target(@target) @capture_scalar_half_return() {
 // ----
 low.func.def noinline target<amdgpu.rdna3_5.core>(@target) @scalar_half_return(%value: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
   %half = s_cvt_f16_f32 %value
-  %15 = s_bfe_u32_lit_low16 %half
-  return %15
+  %rounded = s_rndne_f16 %half
+  %17 = s_bfe_u32_lit_low16 %rounded
+  return %17
 }
 
 low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count = 1, direct_arg_count = 1, direct_arg_names = {arg0 = "input"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [4], parameter_count = 2, resource_count = 1, resource_offsets = [8], resource_parameter_indices = [1], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @capture_scalar_half_return(%input: reg<amdgpu.sgpr>) asm {
   %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %view = resource<hal_binding> {extent = 128, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %half = low.func.call pure @scalar_half_return(%input) : (reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>)
-  %20 = v_mov_b32_copy %half
-  %21 = v_lshlrev_b32_src0_inline %lane, 1
-  global_store_short_saddr %21, %20, %view
+  %22 = v_mov_b32_copy %half
+  %23 = v_lshlrev_b32_src0_inline %lane, 1
+  global_store_short_saddr %23, %22, %view
   return
 }
 
