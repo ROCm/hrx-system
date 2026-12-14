@@ -668,3 +668,37 @@ check.scenario @order_adjacent_lanes_values {
   }
   check.return
 }
+
+// Signed high words and unsigned low words both decide lanes. The mask
+// selects from two unrelated payloads across a short final packet.
+func.def @select_word_pairs(%lhs: buffer, %rhs: buffer, %on: buffer, %off: buffer, %out: buffer) {
+  %a, %b, %yes, %no, %destination = buffer.assume.noalias %lhs, %rhs, %on, %off, %out : buffer, buffer, buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %left = buffer.view %a[%origin] : buffer -> view<31xi64>
+  %right = buffer.view %b[%origin] : buffer -> view<31xi64>
+  %selected = buffer.view %yes[%origin] : buffer -> view<31xi64>
+  %otherwise = buffer.view %no[%origin] : buffer -> view<31xi64>
+  %result = buffer.view %destination[%origin] : buffer -> view<31xi64>
+  %x = vector.load %left[0] : view<31xi64> -> vector<31xi64>
+  %y = vector.load %right[0] : view<31xi64> -> vector<31xi64>
+  %true_values = vector.load %selected[0] : view<31xi64> -> vector<31xi64>
+  %false_values = vector.load %otherwise[0] : view<31xi64> -> vector<31xi64>
+  %mask = vector.cmpi slt, %x, %y : vector<31xi64> -> vector<31xi1>
+  %values = vector.select %mask, %true_values, %false_values : vector<31xi64>
+  vector.store %values, %result[0] : vector<31xi64>, view<31xi64>
+  func.return
+}
+
+check.scenario @select_word_pair_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-4294967297) step(2147483648) period(5) : tensor<31xi64>
+    %rhs = check.generate.iota offset(4294967295) step(-2147483647) period(6) : tensor<31xi64>
+    %on = check.generate.iota offset(1) step(4294967297) : tensor<31xi64>
+    %off = check.generate.iota offset(-1) step(-4294967297) : tensor<31xi64>
+    %out = check.generate.fill value(0) : tensor<31xi64>
+    check.compare<@select_word_pairs>(%lhs, %rhs, %on, %off, %out) : (tensor<31xi64>, tensor<31xi64>, tensor<31xi64>, tensor<31xi64>, tensor<31xi64>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<31xi64>
+    }
+  }
+  check.return
+}

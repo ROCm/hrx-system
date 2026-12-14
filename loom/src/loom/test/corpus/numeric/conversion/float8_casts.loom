@@ -303,3 +303,33 @@ check.scenario @float8_to_half_rows {
   }
   check.return
 }
+
+// The 52-lane rows advance by 208 bytes at the input and only 52
+// bytes at the output. The input samples [1, 2) in steps of 1/64,
+// including each E4M3 rounding midpoint in that interval.
+func.def @narrow_word_rows(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<208xf32>
+  %codes = buffer.view %destination[%origin] : buffer -> view<208xf8E4M3>
+  %begin = index.constant 0 : index
+  %end = index.constant 208 : index
+  %width = index.constant 52 : index
+  scf.for %i = [%begin to %end step %width] {
+    %row = vector.load %values[%i] : view<208xf32> -> vector<52xf32>
+    %narrow = vector.fptrunc %row : vector<52xf32> to vector<52xf8E4M3>
+    vector.store %narrow, %codes[%i] : vector<52xf8E4M3>, view<208xf8E4M3>
+  }
+  func.return
+}
+
+check.scenario @round_word_rows {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(1065353216) step(131072) period(64) : tensor<208xi32>
+    %output = check.generate.fill value(0) : tensor<208xi8>
+    check.compare<@narrow_word_rows>(%input, %output) : (tensor<208xi32>, tensor<208xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<208xi8>
+    }
+  }
+  check.return
+}
