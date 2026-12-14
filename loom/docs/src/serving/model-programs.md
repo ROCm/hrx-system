@@ -578,7 +578,10 @@ a tool-choice or template-option vocabulary. Source policy consumes the fields
 needed for its own prompt, sampling, and output representation.
 `render_tool` must preserve the call data when formatting the next turn, and
 `complete_text` can authorize retained state reuse only when its canonical
-bytes match the generated history.
+bytes match the generated history. For automatic reuse the service also
+compares the consumed IDs and media placements with the full input returned
+by `prepare_input`. An explicit checkpoint uses the canonical transcript
+to locate the suffix and preserves the original generated IDs.
 Opacity begins after `parse_tools` returns a record. It does not require a
 source parser to accept every malformed spelling, nor can the host turn a
 source parse failure into a record. A source that returns malformed argument

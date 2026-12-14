@@ -28,7 +28,7 @@ typedef struct loom_serve_text_input_prefix_t {
 } loom_serve_text_input_prefix_t;
 
 // Compact host input owned independently of device rows or reservations.
-// A parked input retains host history identity, not native cache ownership.
+// Optional cache lookups always see the same complete prepared prompt.
 typedef struct loom_serve_text_input_t {
   // Owned immutable token storage, null until successfully prepared.
   iree_vm_buffer_t* token_storage;
@@ -40,34 +40,31 @@ typedef struct loom_serve_text_input_t {
   loom_serve_text_media_span_t* media_spans;
   // Number of populated media spans.
   iree_host_size_t media_span_count;
-  // Owned immutable history identity; null for full replay.
-  iree_vm_buffer_t* history;
-  // Consumed native positions preceding tokens.
+  // Positions preceding tokens for an explicit checkpoint or sequence append.
   iree_host_size_t retained_count;
   // Output budget for this exact history, shared by reservation and decoding.
   iree_host_size_t max_tokens;
 } loom_serve_text_input_t;
 
-// Releases compact tokens, media spans and the host history reference; accepts
-// zero state.
+// Releases compact tokens and media spans. Accepts zero state.
 void loom_serve_text_input_deinitialize(loom_serve_text_input_t* input,
                                         iree_allocator_t host_allocator);
 
-// Tests whether preparation still names the available immutable frontier.
-// The chat and optional required-prefix check were validated by prepare.
-bool loom_serve_text_input_is_current(const loom_serve_text_input_t* input,
-                                      const loom_serve_text_chat_t* chat,
-                                      loom_serve_text_input_prefix_t prefix);
+// Number of saved positions reusable by a complete prepared prompt, or zero.
+// At least one incoming ID must remain for this request's own selection.
+iree_host_size_t loom_serve_text_input_match(
+    const loom_serve_text_input_t* input, const loom_serve_text_chat_t* chat,
+    const loom_serve_text_chat_completion_t* completion);
 
-// Prepares once per actual history identity. Capacity retries with the same
-// history reuse tokens; eviction prepares full replay instead of using stale
-// suffix tokens. Required prefixes reject mismatching canonical histories or
-// ordered media semantics.
-// Input remains unchanged on failure; new storage uses host_allocator.
+// Prepares the full request once, before optional history selection. Only an
+// explicit checkpoint prepares a suffix with the original pending ID. The
+// queue protects that checkpoint through admission. On success, records each
+// projection's absolute token position. Input remains unchanged on failure.
 iree_status_t loom_serve_text_input_prepare(
-    const loom_serve_text_chat_t* chat, loom_serve_text_input_prefix_t prefix,
-    bool require_prefix, iree_host_size_t context_capacity,
-    loom_serve_text_input_t* input, iree_allocator_t host_allocator);
+    loom_serve_text_chat_t* chat,
+    const loom_serve_text_input_prefix_t* checkpoint,
+    iree_host_size_t context_capacity, loom_serve_text_input_t* input,
+    iree_allocator_t host_allocator);
 
 #ifdef __cplusplus
 }  // extern "C"

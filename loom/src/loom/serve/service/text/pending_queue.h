@@ -99,6 +99,20 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
     const loom_serve_text_pending_queue_t* queue,
     const loom_serve_text_session_t* session);
 
+// Matches a full chat against eligible consumed positions. Sets the number
+// of leading prepared IDs to skip and returns the destination row. Runs on
+// first preparation and on retries after the previous row loan has ended.
+loom_serve_text_session_t* loom_serve_text_pending_queue_match(
+    loom_serve_text_pending_queue_t* queue, iree_host_size_t row_count,
+    loom_serve_text_session_t* const* sessions);
+
+// First prepared ID still needed by the model and its media projector.
+static inline iree_host_size_t loom_serve_text_pending_queue_input_origin(
+    const loom_serve_text_pending_queue_t* queue) {
+  return queue->prepared.prefix ? queue->prepared.prefix->count
+                                : queue->prepared.request->session_prefix_count;
+}
+
 // Finite CPU preparation under the scheduler's exclusive source invocation
 // loan. Renders once and publishes the selected idle row only after release.
 // The supplied rows and logical geometry remain immutable during this loan;

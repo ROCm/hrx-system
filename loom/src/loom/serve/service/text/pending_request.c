@@ -40,7 +40,7 @@ iree_status_t loom_serve_text_pending_request_prepare(
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(loom_serve_text_input_prepare(
-      &request->chat, prefix, request->checkpoint != NULL, capacity,
+      &request->chat, request->checkpoint ? &prefix : NULL, capacity,
       &request->input, host_allocator));
   const iree_host_size_t reservation = loom_serve_text_request_reservation(
       capacity, request->input.retained_count + request->input.count,

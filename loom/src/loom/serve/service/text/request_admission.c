@@ -347,8 +347,7 @@ static bool loom_serve_text_begin_preparation_at(
     return true;
   }
   loom_serve_text_session_t* session = loom_serve_text_session_select(
-      service->row_count, service->sessions, pending->name,
-      pending->chat.policy && !pending->checkpoint ? &pending->chat : NULL);
+      service->row_count, service->sessions, pending->name);
   if (!session) {
     return loom_serve_text_service_capacity_begin(service);
   }
@@ -360,17 +359,18 @@ static bool loom_serve_text_begin_preparation_at(
   service->pending.prepared.session = session;
   service->pending.prepared.cached =
       loom_serve_text_session_cache_find(&service->cache, pending->name);
-  const loom_serve_text_input_prefix_t prefix =
-      loom_serve_text_pending_queue_prefix(&service->pending, session);
-  const bool current =
-      session->mode == LOOM_SERVE_TEXT_MODE_ENCODE
-          ? pending->input.token_storage &&
-                ((!pending->sequence.append && !pending->checkpoint) ||
-                 (prefix.completion &&
-                  prefix.position == pending->sequence.position))
-          : loom_serve_text_input_is_current(&pending->input, &pending->chat,
-                                             prefix);
+  // Full prompts are independent of row eviction. Pins stay borrowed while
+  // queued. Only a sequence append needs to revalidate its live position.
+  bool current = pending->input.token_storage != NULL;
+  if (current && pending->sequence.append && !pending->checkpoint) {
+    const loom_serve_text_input_prefix_t prefix =
+        loom_serve_text_pending_queue_prefix(&service->pending, session);
+    current =
+        prefix.completion && prefix.position == pending->sequence.position;
+  }
   if (current) {
+    service->pending.prepared.session = loom_serve_text_pending_queue_match(
+        &service->pending, service->row_count, service->sessions);
     return true;
   }
   if (service->completion.work == TEXT_WORK_NONE) {
@@ -524,7 +524,8 @@ static bool loom_serve_text_defer_for_prefix(
       service->pending.prepared.request;
   if (!service->prefixes.capacity || pending->continuation.session ||
       pending->prefix.mode == LOOM_SERVE_TEXT_PENDING_PREFIX_REPLAY ||
-      pending->input.retained_count || pending->checkpoint) {
+      loom_serve_text_pending_session_position(pending) ||
+      pending->checkpoint) {
     return false;
   }
   service->pending.prepared.prefix = loom_serve_text_prefix_cache_find(
@@ -551,8 +552,7 @@ static iree_status_t loom_serve_text_prepare_media(
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   const iree_host_size_t consumed =
-      service->pending.prepared.prefix ? service->pending.prepared.prefix->count
-                                       : 0;
+      loom_serve_text_pending_queue_input_origin(&service->pending);
   if (!pending->media) {
     bool needed = false;
     for (iree_host_size_t i = 0; i < pending->input.media_span_count; ++i) {
@@ -605,7 +605,7 @@ static iree_status_t loom_serve_text_prepare_media(
         service->pending.prepared.session, service->pending.prepared.cached,
         service->pending.prepared.prefix,
         pending->checkpoint ? pending->checkpoint->state : NULL,
-        pending->input.retained_count, pending->reservation,
+        loom_serve_text_pending_session_position(pending), pending->reservation,
         &pending->continuation));
     if (!pending->continuation.session) {
       *out_state_capacity = true;
@@ -692,8 +692,8 @@ iree_status_t loom_serve_text_complete_preparation(
     const loom_service_text_admission_record_t value = {
         .row =
             loom_serve_text_row_index(service->pending.prepared.session->row),
-        .retained_tokens = pending->input.retained_count,
-        .appended_tokens = pending->input.count,
+        .retained_tokens = loom_serve_text_pending_session_position(pending),
+        .appended_tokens = pending->input.count - pending->session_prefix_count,
         .reservation_tokens = pending->reservation,
         .max_tokens = pending->input.max_tokens,
         .prepare_ns = pending->prepare_duration};
@@ -800,7 +800,8 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
       continue;
     }
     loom_serve_text_session_t* session = service->pending.prepared.session;
-    const iree_host_size_t retained_count = pending->input.retained_count;
+    const iree_host_size_t retained_count =
+        loom_serve_text_pending_session_position(pending);
     const iree_host_size_t reservation = pending->reservation;
     bool media_ready = true;
     bool state_capacity = false;

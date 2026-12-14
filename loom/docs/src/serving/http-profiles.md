@@ -582,24 +582,28 @@ uses the JPEG codec and requires no video-container decoder.
 
 ### Retained conversations
 
-Untagged requests can reuse a matching completed conversation still resident
-in an idle execution row. The server selects the longest reusable canonical
-history, including exact ordered image identity, and processes only the new
-suffix. This works without configuring extra cache or checkpoint capacity.
-Active requests and named sessions are not candidates for this automatic row
-selection. Reuse does not assign a persistent session identity to the client.
+Send the full conversation with each chat request. The model prepares the
+incoming token IDs and media placements. A completed row can supply state
+when the IDs it consumed match the beginning of this input, with the same
+media at the same positions. At least one incoming token must remain to
+select a new response under the current request's sampling options.
 
-`X-Loom-Session: SESSION` requests best-effort reuse of a named history. Requests
-still supply full history. On an ordinary cache miss the server can replay that
-history; a session name is not a durable chat database. Streaming and JSON turns
-can alternate without changing the continuation contract.
+Untagged requests use the longest eligible prefix among idle, untagged rows.
+This works without extra cache or checkpoint capacity.
+`X-Loom-Session: SESSION` applies the same test to that session's live or
+cached state. A miss processes the supplied history normally. Streaming and
+JSON turns can alternate.
 
-Usage reports reused tokens in `prompt_tokens_details.cached_tokens`. Edited
-history, source-ineligible completions, and evicted state replay normally.
-An idle row advances in place; retaining an older branch point requires an
-explicit checkpoint. `session_cache_capacity` retains additional named
-histories beyond execution rows, while `prefix_cache_capacity` captures shared
-intermediate input prefixes. Both remain separately configured limits.
+Two sequences of IDs can decode to the same text. For example, a model can
+generate separate tokens for `a` and `b` where the incoming prompt encodes
+`ab` as one token. Even with a session name, the incoming IDs determine
+what the model consumes. [Pin a checkpoint](#named-checkpoints) to preserve
+the original generated IDs or return to an earlier branch point.
+
+Usage reports reused tokens in `prompt_tokens_details.cached_tokens`.
+`session_cache_capacity` retains additional named histories beyond execution
+rows. `prefix_cache_capacity` separately limits shared intermediate input
+prefixes.
 
 Prefix caching retains exact state at natural prefill boundaries after a
 request advances one configured prefill window beyond its restored origin. A
@@ -664,11 +668,13 @@ when inference requests are waiting. It uses the normal bounded checkpoint
 control slot. An unprepared registration returns 404 without preparing the
 model. Pinning and suspension wait for inference admission to reopen.
 
-Pin completion publishes an immutable consumed frontier and the exact pending
-token. The next completion still sends full history extending the endpoint's
-canonical transcript. Another destination session forks that endpoint; the
-same destination rewinds it. This supports keeping a tool-output summary while
-discarding the verbose tool text from subsequent context.
+A pin preserves the consumed IDs and the last sampled token, which the model
+has yet to consume. Send the full history extending the pin's canonical
+transcript, with every media marker in that transcript unchanged. The server
+prepares only the new suffix and feeds the pending token exactly once before
+it. Another destination session forks the pin. The same destination rewinds
+to it. This supports keeping a tool-output summary while discarding the
+verbose tool text from subsequent context.
 
 Suspension moves the endpoint's placement without resetting live branches.
 Its host image is process-local, not a file or durable disk cache. Resuming

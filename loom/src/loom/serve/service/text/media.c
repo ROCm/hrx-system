@@ -65,7 +65,8 @@ static void loom_serve_text_media_projection_identify(
                                   sizeof(image->input.info.digest.bytes)));
   }
   loom_sha256_update(&hash, metadata);
-  loom_sha256_finalize(&hash, &projection->identity_digest);
+  loom_sha256_finalize(&hash, &projection->identity.digest);
+  projection->identity.position = 0;
 }
 
 iree_status_t loom_serve_text_media_apply_message_plan(
@@ -350,18 +351,16 @@ iree_status_t loom_serve_text_chat_media_identity_initialize(
   if (!chat->projections.count) {
     return iree_ok_status();
   }
-  const iree_host_size_t length =
-      chat->projections.count * sizeof(loom_serve_media_digest_t);
   iree_vm_buffer_t* storage = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_vm_buffer_create(length, 1, host_allocator, &storage));
-  uint8_t* bytes = iree_vm_buffer_data(storage);
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_create(
+      chat->projections.count *
+          sizeof(loom_serve_text_media_projection_identity_t),
+      iree_alignof(loom_serve_text_media_projection_identity_t), host_allocator,
+      &storage));
+  loom_serve_text_media_projection_identity_t* identities =
+      iree_vm_buffer_data(storage);
   for (iree_host_size_t i = 0; i < chat->projections.count; ++i) {
-    const loom_serve_text_media_projection_t* projection =
-        &chat->projections.values[i];
-    memcpy(bytes + i * sizeof(projection->identity_digest),
-           projection->identity_digest.bytes,
-           sizeof(projection->identity_digest));
+    identities[i] = chat->projections.values[i].identity;
   }
   *out_identity = (loom_serve_text_chat_media_identity_t){
       .storage = storage, .count = chat->projections.count};
@@ -385,17 +384,17 @@ void loom_serve_text_chat_media_identity_deinitialize(
 // projections. Any remaining projections lie outside the matched extent.
 static bool loom_serve_text_chat_media_identity_matches(
     const loom_serve_text_chat_media_identity_t* identity,
-    const loom_serve_text_chat_t* chat) {
+    const loom_serve_text_chat_t* chat, bool match_positions) {
   if (!identity->count) {
     return true;
   }
-  const uint8_t* bytes = iree_vm_buffer_const_data(identity->storage);
+  const loom_serve_text_media_projection_identity_t* saved =
+      iree_vm_buffer_const_data(identity->storage);
   for (iree_host_size_t i = 0; i < identity->count; ++i) {
-    const loom_serve_text_media_projection_t* projection =
-        &chat->projections.values[i];
-    if (memcmp(bytes + i * sizeof(projection->identity_digest),
-               projection->identity_digest.bytes,
-               sizeof(projection->identity_digest)) != 0) {
+    const loom_serve_text_media_projection_identity_t* current =
+        &chat->projections.values[i].identity;
+    if ((match_positions && saved[i].position != current->position) ||
+        !loom_serve_media_digest_equal(&saved[i].digest, &current->digest)) {
       return false;
     }
   }
@@ -423,14 +422,26 @@ bool loom_serve_text_chat_media_identity_matches_transcript(
       projections[count].marker_offset < prompt_offset) {
     return false;
   }
-  return loom_serve_text_chat_media_identity_matches(identity, chat);
+  return loom_serve_text_chat_media_identity_matches(identity, chat, false);
+}
+
+bool loom_serve_text_chat_media_identity_matches_input(
+    const loom_serve_text_chat_media_identity_t* identity,
+    const loom_serve_text_chat_t* chat, iree_host_size_t position) {
+  const iree_host_size_t count = identity->count;
+  // Every saved projection was completely consumed. Its digest includes
+  // the feature count, so matching its first position also matches its end.
+  return count <= chat->projections.count &&
+         (count == chat->projections.count ||
+          chat->projections.values[count].identity.position >= position) &&
+         loom_serve_text_chat_media_identity_matches(identity, chat, true);
 }
 
 bool loom_serve_text_chat_media_identity_equal_chat(
     const loom_serve_text_chat_media_identity_t* identity,
     const loom_serve_text_chat_t* chat) {
   return identity->count == chat->projections.count &&
-         loom_serve_text_chat_media_identity_matches(identity, chat);
+         loom_serve_text_chat_media_identity_matches(identity, chat, true);
 }
 
 bool loom_serve_text_chat_media_equal(const loom_serve_text_chat_t* lhs,
@@ -439,9 +450,12 @@ bool loom_serve_text_chat_media_equal(const loom_serve_text_chat_t* lhs,
     return false;
   }
   for (iree_host_size_t i = 0; i < lhs->projections.count; ++i) {
-    if (!loom_serve_media_digest_equal(
-            &lhs->projections.values[i].identity_digest,
-            &rhs->projections.values[i].identity_digest)) {
+    const loom_serve_text_media_projection_identity_t* a =
+        &lhs->projections.values[i].identity;
+    const loom_serve_text_media_projection_identity_t* b =
+        &rhs->projections.values[i].identity;
+    if (a->position != b->position ||
+        !loom_serve_media_digest_equal(&a->digest, &b->digest)) {
       return false;
     }
   }

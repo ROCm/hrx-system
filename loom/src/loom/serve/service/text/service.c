@@ -123,7 +123,7 @@ static iree_status_t loom_serve_text_submit_checkpoint(
   if (service->control.request.action ==
       LOOM_SERVE_TEXT_CHECKPOINT_ACTION_PIN) {
     source.session = loom_serve_text_session_select(
-        service->row_count, service->sessions, session_name, NULL);
+        service->row_count, service->sessions, session_name);
     if (source.session &&
         !iree_string_view_equal(
             session_name,

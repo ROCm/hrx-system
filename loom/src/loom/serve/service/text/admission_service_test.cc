@@ -162,6 +162,12 @@ class AdmissionServiceTest : public SourceTextServiceTest {
                 LOOM_RUNTIME_TELEMETRY_READ_RECORD);
       if (std::string(record.event->name) == "prepared" &&
           record.request == head_id) {
+        loom_service_text_admission_record_t preparation;
+        memcpy(&preparation, record.data.words, sizeof(preparation));
+        EXPECT_EQ(preparation.retained_tokens,
+                  history == History::kFresh ? 0u : 4u);
+        EXPECT_EQ(preparation.retained_tokens + preparation.appended_tokens,
+                  head_prompt.size());
         ++prepared_head;
       }
       if (std::string(record.event->name) == "admit" &&
@@ -174,7 +180,7 @@ class AdmissionServiceTest : public SourceTextServiceTest {
         EXPECT_EQ(admission.overtake_budget, budget);
       }
     }
-    EXPECT_EQ(prepared_head, history == History::kRetained ? 2u : 1u);
+    EXPECT_EQ(prepared_head, 1u);
     EXPECT_EQ(bypasses, budget);
 
     if (action == OverlapAction::kStop) {
@@ -376,7 +382,7 @@ TEST_F(AdmissionServiceTest, StopRetiresParkedInputsAndActiveReservations) {
   CheckBackfill(2, OverlapAction::kStop);
 }
 
-TEST_F(AdmissionServiceTest, RowReuseRepreparesEvictedHistoryExactlyOnce) {
+TEST_F(AdmissionServiceTest, RowEvictionReplaysTheAlreadyPreparedInput) {
   CheckBackfill(2, OverlapAction::kComplete, History::kRetained);
 }
 

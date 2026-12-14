@@ -68,7 +68,7 @@ typedef struct loom_serve_text_session_t {
   loom_serve_text_session_lifetime_t lifetime;
   // A queued media request owns this idle row's prepared continuation.
   bool preparing;
-  // Canonical completed client history validating the retained raw state.
+  // Consumed model inputs and canonical checkpoint transcript of an idle row.
   loom_serve_text_chat_completion_t completion;
   // Preallocated streaming decoder storage reused between requests.
   iree_byte_span_t decoder_storage;
@@ -94,6 +94,9 @@ typedef struct loom_serve_text_session_t {
     struct {
       // Owned immutable native IDs, moved from preparation at admission.
       iree_vm_buffer_t* storage;
+      // An explicit chat branch inherits these consumed IDs before storage.
+      // Its own reference survives deletion of the named checkpoint.
+      iree_vm_buffer_t* checkpoint_tokens;
       // Number of appended input tokens after any exact-prefix reuse.
       iree_host_size_t count;
       // Token-array origin after exact-prefix reuse. Earlier replay IDs remain
@@ -108,6 +111,10 @@ typedef struct loom_serve_text_session_t {
     iree_host_size_t retained_count;
     // Selected output tokens, including EOS.
     iree_host_size_t output_count;
+    // Original chat output IDs in emission order, excluding the final sample.
+    int32_t* output_tokens;
+    // Allocated IDs in output_tokens, growing with actual generation.
+    iree_host_size_t output_capacity;
     // Terminal reason: stop, length, tool_calls, or error. NULL until
     // translation establishes a terminal result.
     const char* finish_reason;
@@ -157,14 +164,12 @@ typedef struct loom_serve_text_session_t {
 } loom_serve_text_session_t;
 
 // Selects the named row (including an active row so the caller can report a
-// conflict), or the oldest idle row. For an untagged rendered chat, prefers the
-// longest reusable canonical completion in an idle untagged row. A null chat
-// performs identity/LRU selection only. Completion storage stays immutable
-// through selection and the caller's preparation/admission borrow. Returns
-// null when there is neither a named match nor an idle row.
+// conflict), or the oldest idle row. Input preparation can then choose a
+// better idle row using the actual model tokens. Returns null when there is
+// neither a named match nor an idle row.
 loom_serve_text_session_t* loom_serve_text_session_select(
     iree_host_size_t count, loom_serve_text_session_t* const* sessions,
-    iree_string_view_t name, const loom_serve_text_chat_t* chat);
+    iree_string_view_t name);
 
 // Whether this idle row has a complete continuation under its source contract.
 bool loom_serve_text_session_has_history(

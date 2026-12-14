@@ -499,6 +499,9 @@ TEST_F(SourceChatPolicyTest,
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(policy, policy->name,
                                                  Body(next_body).get(), 2, 0, 4,
                                                  host_allocator_, &next));
+  loom_serve_text_input_t first_input = {};
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&first, nullptr, 96,
+                                               &first_input, host_allocator_));
   loom_serve_text_tool_calls_t tools;
   loom_serve_text_tool_calls_initialize(host_allocator_, &tools);
   loom_serve_text_chat_scratch_t completion_scratch;
@@ -508,6 +511,11 @@ TEST_F(SourceChatPolicyTest,
   IREE_ASSERT_OK(loom_serve_text_chat_complete(
       &first, IREE_SV("b"), false, 1, &tools, &completion_scratch,
       host_allocator_, &completion, &failure));
+  // The only prediction is pending. The first prompt accounts for every
+  // consumed ID in this completion.
+  completion.consumed_tokens = first_input.token_storage;
+  first_input.token_storage = nullptr;
+  loom_serve_text_input_deinitialize(&first_input, host_allocator_);
   const loom_serve_text_input_prefix_t prefix = {
       .completion = &completion,
       .position = 1,
@@ -517,24 +525,18 @@ TEST_F(SourceChatPolicyTest,
   loom_serve_text_input_t input = {};
   constexpr iree_host_size_t kContextCapacity = 1024 * 1024;
   iree::vm::testing::CountingAllocator allocator;
-  IREE_ASSERT_OK(loom_serve_text_input_prepare(
-      &next, prefix, true, kContextCapacity, &input, allocator.allocator()));
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&next, &prefix, kContextCapacity,
+                                               &input, allocator.allocator()));
   EXPECT_EQ(input.retained_count, 1u);
   EXPECT_EQ(std::vector<int32_t>(input.tokens, input.tokens + input.count),
             (std::vector<int32_t>{1, 3, 2}));
   EXPECT_EQ(iree_vm_buffer_length(input.token_storage), 3 * sizeof(int32_t));
-  const int32_t* prepared = input.tokens;
-  const auto allocation_count = allocator.allocation_count();
-  IREE_ASSERT_OK(loom_serve_text_input_prepare(
-      &next, prefix, true, kContextCapacity, &input, allocator.allocator()));
-  EXPECT_EQ(input.tokens, prepared);
-  EXPECT_EQ(allocator.allocation_count(), allocation_count);
   // The same full prompt exceeds this smaller context with or without reuse.
   // Diagnostics count retained input too, not merely the newly encoded suffix.
-  for (const auto limited_prefix : {prefix, loom_serve_text_input_prefix_t{}}) {
+  for (bool pinned : {true, false}) {
     loom_serve_text_input_t limited = {};
-    auto failure = loom_serve_text_input_prepare(&next, limited_prefix, false,
-                                                 6, &limited, host_allocator_);
+    auto failure = loom_serve_text_input_prepare(
+        &next, pinned ? &prefix : nullptr, 6, &limited, host_allocator_);
     EXPECT_EQ(iree_status_code(failure), IREE_STATUS_OUT_OF_RANGE);
     const auto message = iree_status_message(failure);
     EXPECT_EQ(std::string(message.data, message.size),
@@ -543,29 +545,26 @@ TEST_F(SourceChatPolicyTest,
               "compact history or lower max_tokens");
     iree_status_free(failure);
     EXPECT_EQ(limited.tokens, nullptr);
-    EXPECT_EQ(limited.history, nullptr);
     loom_serve_text_input_deinitialize(&limited, host_allocator_);
   }
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_text_input_prepare(&next, {}, true, kContextCapacity, &input,
-                                    allocator.allocator()));
-  EXPECT_EQ(input.tokens, prepared);
+  const int32_t* suffix = input.tokens;
   completion.reusable = false;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_text_input_prepare(&next, prefix, true, kContextCapacity,
-                                    &input, allocator.allocator()));
-  EXPECT_FALSE(loom_serve_text_input_is_current(&input, &next, prefix));
+      loom_serve_text_input_prepare(&next, &prefix, kContextCapacity, &input,
+                                    allocator.allocator()));
+  EXPECT_EQ(input.tokens, suffix);
   completion.reusable = true;
+
+  // Optional lookup must leave the new input intact after eviction.
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&next, nullptr, kContextCapacity,
+                                               &input, allocator.allocator()));
+  const auto allocation_count = allocator.allocation_count();
+  EXPECT_EQ(loom_serve_text_input_match(&input, &next, &completion), 1u);
   loom_serve_text_chat_completion_deinitialize(&completion);
-  // Eviction releases native history independently. The prepared input's host
-  // identity remains valid, but its suffix cannot be replayed as a fresh row.
-  EXPECT_NE(input.history, nullptr);
-  IREE_ASSERT_OK(loom_serve_text_input_prepare(
-      &next, {}, false, kContextCapacity, &input, allocator.allocator()));
+  EXPECT_EQ(loom_serve_text_input_match(&input, &next, &completion), 0u);
+  EXPECT_EQ(allocator.allocation_count(), allocation_count);
   EXPECT_EQ(input.retained_count, 0u);
-  EXPECT_EQ(input.history, nullptr);
   EXPECT_EQ(std::vector<int32_t>(input.tokens, input.tokens + input.count),
             (std::vector<int32_t>{0, 1, 3, 2}));
   EXPECT_EQ(iree_vm_buffer_length(input.token_storage), 4 * sizeof(int32_t));
@@ -599,7 +598,7 @@ TEST_F(SourceChatPolicyTest, OrderedImagesReachSourceDefinedInputSpans) {
                                      IREE_SV("axbx")));
   loom_serve_text_input_t input = {};
   iree::vm::testing::CountingAllocator allocator;
-  IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, {}, false, 96, &input,
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, nullptr, 96, &input,
                                                allocator.allocator()));
   EXPECT_EQ(std::vector<int32_t>(input.tokens, input.tokens + input.count),
             (std::vector<int32_t>{0, 2, 1, 2}));
@@ -610,6 +609,8 @@ TEST_F(SourceChatPolicyTest, OrderedImagesReachSourceDefinedInputSpans) {
   EXPECT_EQ(input.media_spans[1].projection_index, 1u);
   EXPECT_EQ(input.media_spans[1].input_offset, 3u);
   EXPECT_EQ(input.media_spans[1].input_count, 1u);
+  EXPECT_EQ(chat.projections.values[0].identity.position, 1u);
+  EXPECT_EQ(chat.projections.values[1].identity.position, 3u);
   EXPECT_EQ(iree_vm_buffer_length(input.token_storage), 4 * sizeof(int32_t));
   const auto allocation_count = allocator.allocation_count();
   loom_serve_text_input_deinitialize(&input, allocator.allocator());
@@ -618,10 +619,9 @@ TEST_F(SourceChatPolicyTest, OrderedImagesReachSourceDefinedInputSpans) {
   for (iree_host_size_t ordinal = 1; ordinal <= allocation_count; ++ordinal) {
     SCOPED_TRACE(ordinal);
     iree::vm::testing::CountingAllocator failing(ordinal);
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_RESOURCE_EXHAUSTED,
-        loom_serve_text_input_prepare(&chat, {}, false, 96, &input,
-                                      failing.allocator()));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          loom_serve_text_input_prepare(
+                              &chat, nullptr, 96, &input, failing.allocator()));
     EXPECT_EQ(input.token_storage, nullptr);
     EXPECT_EQ(input.tokens, nullptr);
     EXPECT_EQ(input.count, 0u);
@@ -656,7 +656,7 @@ TEST_F(SourceChatPolicyTest, MediaRequestExtensionsPreserveImageInput) {
   EXPECT_EQ(chat.images.values[0].input.info.height, 2u);
   EXPECT_NE(chat.images.values[0].input.compressed_data, nullptr);
   EXPECT_TRUE(iree_string_view_equal(chat.tool_schemas, IREE_SV(tools)));
-  const auto identity = chat.projections.values[0].identity_digest;
+  const auto digest = chat.projections.values[0].identity.digest;
   loom_serve_text_chat_deinitialize(&chat);
   IREE_ASSERT_OK(loom_serve_text_chat_initialize(
       policy, policy->name, Body(body).get(), 1,
@@ -665,7 +665,7 @@ TEST_F(SourceChatPolicyTest, MediaRequestExtensionsPreserveImageInput) {
   EXPECT_EQ(chat.images.values[0].input.compressed_data, nullptr);
   EXPECT_EQ(chat.tool_schemas.data, nullptr);
   EXPECT_TRUE(loom_serve_media_digest_equal(
-      &identity, &chat.projections.values[0].identity_digest));
+      &digest, &chat.projections.values[0].identity.digest));
   loom_serve_text_chat_deinitialize(&chat);
 }
 
@@ -713,7 +713,7 @@ TEST_F(SourceChatPolicyTest, TimestampedFramesReachSourceAsOneOrderedPart) {
   EXPECT_LE(pixels[1], 5u);
   EXPECT_LE(pixels[2], 5u);
   loom_serve_text_input_t input = {};
-  IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, {}, false, 16, &input,
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&chat, nullptr, 16, &input,
                                                host_allocator_));
   ASSERT_EQ(input.media_span_count, 2u);
   EXPECT_EQ(input.media_spans[1].projection_index, 1u);
@@ -899,6 +899,9 @@ TEST_F(SourceChatPolicyTest, RetainedHistoryRequiresExactOrderedMedia) {
       policy, policy->name, Body(different_placement_body).get(), 14, 0, 4,
       host_allocator_, &different_placement));
 
+  loom_serve_text_input_t input = {};
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&first, nullptr, 96, &input,
+                                               host_allocator_));
   loom_serve_text_chat_release_images(&first);
   EXPECT_EQ(first.images.values, nullptr);
   loom_serve_text_tool_calls_t tools;
@@ -915,26 +918,27 @@ TEST_F(SourceChatPolicyTest, RetainedHistoryRequiresExactOrderedMedia) {
   loom_serve_text_chat_completion_deinitialize(&completion);
   const loom_serve_text_input_prefix_t prefix = {
       .completion = &retained,
-      .position = 1,
+      .position = input.count,
       .token = 1,
       .boundary = LOOM_SERVE_TEXT_CHAT_BOUNDARY_OPEN,
   };
-  loom_serve_text_input_t input = {};
-  IREE_ASSERT_OK(loom_serve_text_input_prepare(&matching, prefix, true, 96,
-                                               &input, host_allocator_));
-  EXPECT_EQ(input.retained_count, 1u);
+  IREE_ASSERT_OK(loom_serve_text_input_prepare(&matching, &prefix, 96, &input,
+                                               host_allocator_));
+  EXPECT_EQ(input.retained_count, 2u);
+  EXPECT_EQ(input.media_span_count, 0u);
+  EXPECT_EQ(matching.projections.values[0].identity.position, 1u);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_text_input_prepare(&different_image, prefix, true, 96, &input,
+      loom_serve_text_input_prepare(&different_image, &prefix, 96, &input,
                                     host_allocator_));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_text_input_prepare(&different_detail, prefix, true, 96, &input,
+      loom_serve_text_input_prepare(&different_detail, &prefix, 96, &input,
                                     host_allocator_));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_text_input_prepare(&different_placement, prefix, true, 96,
-                                    &input, host_allocator_));
+      loom_serve_text_input_prepare(&different_placement, &prefix, 96, &input,
+                                    host_allocator_));
 
   loom_serve_text_input_deinitialize(&input, host_allocator_);
   loom_serve_text_chat_completion_deinitialize(&retained);

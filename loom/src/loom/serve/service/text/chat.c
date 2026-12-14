@@ -1584,6 +1584,7 @@ iree_status_t loom_serve_text_chat_output_next(
 void loom_serve_text_chat_completion_deinitialize(
     loom_serve_text_chat_completion_t* completion) {
   loom_serve_text_chat_media_identity_deinitialize(&completion->media);
+  iree_vm_buffer_release(completion->consumed_tokens);
   iree_vm_buffer_release(completion->storage);
   memset(completion, 0, sizeof(*completion));
 }
@@ -1593,6 +1594,7 @@ void loom_serve_text_chat_completion_retain(
     loom_serve_text_chat_completion_t* out_completion) {
   *out_completion = *source;
   iree_vm_buffer_retain(out_completion->storage);
+  iree_vm_buffer_retain(out_completion->consumed_tokens);
   loom_serve_text_chat_media_identity_retain(&source->media,
                                              &out_completion->media);
 }

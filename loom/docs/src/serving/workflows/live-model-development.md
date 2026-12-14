@@ -134,9 +134,10 @@ continuing whatever a previous trial wrote. The pin stays protected until
 explicitly released. Its state cost depends on the model, including recurrent
 state; it is not necessarily just a small KV reference.
 
-The next request's chat template must preserve that pinned token prefix.
-Removing earlier reasoning or rewriting prior messages can break this contract;
-a strict checkpoint request rejects a mismatch instead of silently replaying.
+The next request's chat template must reproduce the pin's canonical transcript
+and media markers before the new suffix. The server keeps the original token
+IDs for that history. Removing earlier reasoning or rewriting prior messages
+can make the request fail with a checkpoint mismatch.
 
 ## Check and measure a candidate before uploading
 

@@ -444,6 +444,16 @@ TEST_P(ManagedMediaServiceTest, ANewProjectionCannotHideInsideSavedText) {
   appended.Consume("xx#");
   appended.Consume(bits);
   EXPECT_EQ(Content(resumed), CompleteImage(appended, 4));
+
+  // The image in the checkpoint suffix occupies absolute position 3.
+  // The resulting endpoint must match a full input with the same placement.
+  const auto history = literal + reply + image + "," +
+                       Message("assistant", Content(resumed)) + "," +
+                       Message("user", "a");
+  const auto next = Read(Send(Request(history, 4), session));
+  EXPECT_NE(next.find(R"("cached_tokens":7})"), std::string::npos) << next;
+  appended.Consume("#a");
+  EXPECT_EQ(Content(next), CompleteImage(appended, 4));
 }
 
 TEST_P(ManagedMediaServiceTest, IdleTrimReleasesResidentModelComponents) {
