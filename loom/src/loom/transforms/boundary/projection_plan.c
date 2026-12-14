@@ -1082,6 +1082,9 @@ static iree_status_t loom_boundary_projection_collect_function(
   loom_block_t* block = NULL;
   loom_region_for_each_block(body, block) {
     for (uint16_t i = 0; i < block->arg_count; ++i) {
+      if (loom_block_arg_has_identity(block, i)) {
+        continue;
+      }
       may_have_block_slot |=
           entry_uses_function_argument_schemas && block == entry_block
               ? loom_boundary_projection_schema_is_projected(
@@ -1110,6 +1113,11 @@ static iree_status_t loom_boundary_projection_collect_function(
   if (may_have_block_slot) {
     loom_region_for_each_block(body, block) {
       for (uint16_t i = 0; i < block->arg_count; ++i) {
+        // All predecessors share this signature. If even one requires the
+        // original register, projecting it would change that edge's storage.
+        if (loom_block_arg_has_identity(block, i)) {
+          continue;
+        }
         const loom_boundary_projection_schema_t* required_schema = NULL;
         if (entry_uses_function_argument_schemas && block == entry_block) {
           required_schema = &function->argument_schemas[i];
