@@ -396,11 +396,6 @@ _VEC_I16_PACKED_STORAGE = Vector(
     minimum_lanes=1,
     maximum_lanes="LOOM_AMDGPU_MAX_PACKED_I16_LANES",
 )
-_VEC_I16_PACKED = Vector(
-    "i16",
-    minimum_lanes=2,
-    maximum_lanes="LOOM_AMDGPU_MAX_PACKED_I16_LANES",
-)
 _VEC_I8_ANY_STATIC_LANES = Vector(
     "i8",
     minimum_lanes=1,
@@ -443,11 +438,6 @@ _VEC_BF16_PACKED_EVEN_LANES_DIAGNOSTIC = GuardDiagnostic(
     subject_role="lane-count",
     subject_name="vector<bf16>",
     constraint_key="amdgpu.arithmetic.vector_bf16_packed_even_lanes",
-)
-_VEC_I16_PACKED_EVEN_LANES_DIAGNOSTIC = GuardDiagnostic(
-    subject_role="lane-count",
-    subject_name="vector<i16>",
-    constraint_key="amdgpu.arithmetic.vector_i16_packed_even_lanes",
 )
 _VEC_F32_PACKED_EVEN_LANES_DIAGNOSTIC = GuardDiagnostic(
     subject_role="lane-count",
@@ -2112,8 +2102,6 @@ def _ternary_rule(
     source_op: Op,
     type_pattern: TypePattern,
     descriptor_key: str,
-    *,
-    f32_operands: bool = False,
 ) -> DescriptorRule:
     descriptor = _descriptor(descriptor_key)
     return DescriptorRule(
@@ -2126,17 +2114,7 @@ def _ternary_rule(
         emit=(
             EmitDescriptorOp(
                 descriptor=descriptor,
-                operands={
-                    "a": _f32_vgpr_operand("a")
-                    if f32_operands
-                    else ValueRef.operand("a"),
-                    "b": _f32_vgpr_operand("b")
-                    if f32_operands
-                    else ValueRef.operand("b"),
-                    "c": _f32_vgpr_operand("c")
-                    if f32_operands
-                    else ValueRef.operand("c"),
-                },
+                operands={name: ValueRef.operand(name) for name in ("a", "b", "c")},
                 results={"dst": ValueRef.result("result")},
                 form=_emit_form(type_pattern),
             ),
@@ -4087,42 +4065,6 @@ def _packed_float_binary_rules(
     return _packed_binary_broadcast_rules(rule, Scalar(type_pattern.elements))
 
 
-def _packed_i16_vector_fmai_rule(descriptor_key: str) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=vector.vector_fmai,
-        descriptor=descriptor,
-        guards=(
-            *_typed_guards(("a", "b", "c", "result"), _VEC_I16_PACKED),
-            Guard.value_static_dim0_multiple(
-                "result",
-                2,
-                diagnostic=_VEC_I16_PACKED_EVEN_LANES_DIAGNOSTIC,
-            ),
-            Guard.descriptor_available(descriptor),
-        ),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={
-                    "a": ValueRef.operand("a"),
-                    "b": ValueRef.operand("b"),
-                    "c": ValueRef.operand("c"),
-                },
-                results={"dst": ValueRef.result("result")},
-                form=DescriptorEmitForm.OP,
-            ),
-        ),
-    )
-
-
-def _packed_i16_vector_fmai_rules() -> tuple[DescriptorRule, ...]:
-    return (
-        _packed_i16_vector_fmai_rule("amdgpu.v_pk_mad_i16"),
-        _packed_i16_vector_fmai_rule("amdgpu.v_pk_mad_u16"),
-    )
-
-
 def _packed_f32_vector_fma_rule() -> DescriptorRule:
     descriptor = _descriptor("amdgpu.v_pk_fma_f32")
     return DescriptorRule(
@@ -4787,7 +4729,12 @@ def _rules() -> tuple[ContractCase, ...]:
             _packed_f32_vector_fma_rule(),
             *_packed_f16_vector_fma_rules(),
             _packed_bf16_vector_fma_rule(),
-            *_packed_i16_vector_fmai_rules(),
+            _ternary_rule(
+                vector.vector_fmai, _VEC_I16_PACKED_STORAGE, "amdgpu.v_pk_mad_i16"
+            ),
+            _ternary_rule(
+                vector.vector_fmai, _VEC_I16_PACKED_STORAGE, "amdgpu.v_pk_mad_u16"
+            ),
             *_vector_extract_recipe_rules(),
             *_vector_integer_conversion_recipe_rules(),
             *_vector_16bit_float_conversion_recipe_rules(),

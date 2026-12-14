@@ -349,9 +349,9 @@ loom_cc_library(
         "bitwise_legalization.h",
         "coordinate_legalization.c",
         "grouped_packet_legalization.c",
+        "integer_arithmetic_legalization.c",
+        "integer_arithmetic_legalization.h",
         "memory_legalization.c",
-        "signed_unary_legalization.c",
-        "signed_unary_legalization.h",
         "target_legalization.c",
     ],
     hdrs = [

@@ -9,11 +9,11 @@
 #include "loom/ops/low/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
-#include "loom/target/arch/amd/xdna/aie/integer_lanes.h"
 #include "loom/target/arch/amd/xdna/aie/interleave.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie/register_op.h"
 #include "loom/target/arch/amd/xdna/aie/vector_memory.h"
+#include "loom/target/arch/amd/xdna/aie/vector_scalarization.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
@@ -448,11 +448,11 @@ static iree_status_t loom_aie4_legalize_narrow_remainder(
 }
 
 static const loom_target_legalizer_rule_t kCoreRules[] = {
-    LOOM_AIE_WIDE_LANE_RULES,
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .first_operand_element_types =
          LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
      .legalize = loom_aie4_legalize_narrow_remainder},
+    LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD),
     {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
      .root_kind = LOOM_OP_SCALAR_MULI,
      .first_operand_element_types = LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,

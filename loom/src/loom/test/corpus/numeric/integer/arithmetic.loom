@@ -155,6 +155,41 @@ check.scenario @integer_arithmetic_i64_values {
   check.return
 }
 
+// Modular products of payloads and packed predicates share the same source
+// operation. Independent inputs and a guard after each store exercise the
+// final halfword of an odd-width packet.
+func.def @multiply_add_lanes(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %src[%base] : buffer -> view<24xi16>
+  %results = buffer.view %dst[%base] : buffer -> view<16xi16>
+  %lhs = vector.load %inputs[0] : view<24xi16> -> vector<7xi16>
+  %rhs = vector.load %inputs[8] : view<24xi16> -> vector<7xi16>
+  %bias = vector.load %inputs[16] : view<24xi16> -> vector<7xi16>
+  %accumulated = vector.fmai %lhs, %rhs, %bias : vector<7xi16>
+  vector.store %accumulated, %results[0] : vector<7xi16>, view<16xi16>
+  %sign_boundary = vector.splati 0 : vector<7xi16>
+  %negative_lhs = vector.cmpi slt, %lhs, %sign_boundary : vector<7xi16> -> vector<7xi1>
+  %negative_rhs = vector.cmpi slt, %rhs, %sign_boundary : vector<7xi16> -> vector<7xi1>
+  %negative_bias = vector.cmpi slt, %bias, %sign_boundary : vector<7xi16> -> vector<7xi1>
+  %mask = vector.fmai %negative_lhs, %negative_rhs, %negative_bias : vector<7xi1>
+  %selected = vector.select %mask, %lhs, %bias : vector<7xi16>
+  vector.store %selected, %results[8] : vector<7xi16>, view<16xi16>
+  func.return
+}
+
+check.scenario @multiply_add_lane_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<24xi16>
+    %output = check.generate.fill value(-1) : tensor<16xi16>
+    check.compare<@multiply_add_lanes>(%input, %output) : (tensor<24xi16>, tensor<16xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16xi16>
+    }
+  }
+  check.return
+}
+
 // Runtime shift counts cross the word boundary, and a full-width divisor
 // can require a corrected quotient. Observe both the quotient and remainder.
 func.def @wide_arithmetic_lanes(%input: buffer, %output: buffer) {
@@ -173,8 +208,8 @@ func.def @wide_arithmetic_lanes(%input: buffer, %output: buffer) {
   vector.store %quotient, %results[0] : vector<8xi64>, view<32xi64>
   vector.store %remainder, %results[8] : vector<8xi64>, view<32xi64>
   vector.store %shifted, %results[16] : vector<8xi64>, view<32xi64>
-  %product = vector.muli %dividend, %divisor : vector<8xi64>
-  vector.store %product, %results[24] : vector<8xi64>, view<32xi64>
+  %accumulated = vector.fmai %dividend, %divisor, %remainder : vector<8xi64>
+  vector.store %accumulated, %results[24] : vector<8xi64>, view<32xi64>
   func.return
 }
 
