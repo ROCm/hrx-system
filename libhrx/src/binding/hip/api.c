@@ -10757,6 +10757,49 @@ static hipError_t iree_hip_variable_symbol_lookup(
   return hipSuccess;
 }
 
+typedef struct iree_hip_symbol_copy_t {
+  // First byte of the validated symbol range.
+  void* address;
+  // Direction used by the resulting linear copy.
+  hipMemcpyKind kind;
+  // Retained until the copy has acquired its buffer reference.
+  iree_hal_streaming_module_t* module;
+} iree_hip_symbol_copy_t;
+
+static hipError_t iree_hip_prepare_symbol_copy(
+    const void* symbol, size_t count, size_t offset, hipMemcpyKind kind,
+    hipMemcpyKind host_direction, iree_hip_symbol_copy_t* out_copy) {
+  if (!symbol) {
+    return hipErrorInvalidSymbol;
+  }
+  if (kind == hipMemcpyDefault) {
+    kind = host_direction;
+  }
+  if (kind != host_direction && kind != hipMemcpyDeviceToDevice &&
+      kind != hipMemcpyDeviceToDeviceNoCU) {
+    return hipErrorInvalidMemcpyDirection;
+  }
+  iree_hal_streaming_deviceptr_t address = 0;
+  iree_device_size_t size = 0;
+  iree_hal_streaming_module_t* module = NULL;
+  hipError_t result =
+      iree_hip_variable_symbol_lookup(symbol, &address, &size, &module);
+  if (result != hipSuccess) {
+    return result;
+  }
+  if (address > UINTPTR_MAX || size > UINTPTR_MAX - address || offset > size ||
+      count > size - offset) {
+    iree_hal_streaming_module_release(module);
+    return hipErrorInvalidValue;
+  }
+  *out_copy = (iree_hip_symbol_copy_t){
+      .address = (uint8_t*)(uintptr_t)address + offset,
+      .kind = kind,
+      .module = module,
+  };
+  return hipSuccess;
+}
+
 // Gets the device address of a symbol (device variable).
 //
 // Parameters:
@@ -10878,23 +10921,13 @@ HIPAPI hipError_t hipMemcpyToSymbolAsync(const void* symbol, const void* src,
     HIP_RETURN_ERROR(hipErrorInvalidMemcpyDirection);
   }
 
-  iree_hal_streaming_deviceptr_t device_address = 0;
-  iree_device_size_t symbol_size = 0;
-  iree_hal_streaming_module_t* module = NULL;
-  hipError_t result = iree_hip_variable_symbol_lookup(symbol, &device_address,
-                                                      &symbol_size, &module);
-  if (result == hipSuccess &&
-      (device_address > UINTPTR_MAX || symbol_size > SIZE_MAX ||
-       offset > (size_t)symbol_size ||
-       sizeBytes > (size_t)symbol_size - offset)) {
-    result = hipErrorInvalidValue;
-  }
+  iree_hip_symbol_copy_t copy;
+  hipError_t result = iree_hip_prepare_symbol_copy(
+      symbol, sizeBytes, offset, kind, hipMemcpyHostToDevice, &copy);
   if (result == hipSuccess) {
-    result = hipMemcpyAsync((uint8_t*)(uintptr_t)device_address + offset, src,
-                            sizeBytes, hipMemcpyHostToDevice, stream);
+    result = hipMemcpyAsync(copy.address, src, sizeBytes, copy.kind, stream);
+    iree_hal_streaming_module_release(copy.module);
   }
-  iree_hal_streaming_module_release(module);
-
   IREE_TRACE_ZONE_END(z0);
   HIP_RETURN_ERROR(result);
 }
@@ -10969,24 +11002,13 @@ HIPAPI hipError_t hipMemcpyFromSymbolAsync(void* dst, const void* symbol,
     HIP_RETURN_ERROR(hipErrorInvalidMemcpyDirection);
   }
 
-  iree_hal_streaming_deviceptr_t device_address = 0;
-  iree_device_size_t symbol_size = 0;
-  iree_hal_streaming_module_t* module = NULL;
-  hipError_t result = iree_hip_variable_symbol_lookup(symbol, &device_address,
-                                                      &symbol_size, &module);
-  if (result == hipSuccess &&
-      (device_address > UINTPTR_MAX || symbol_size > SIZE_MAX ||
-       offset > (size_t)symbol_size ||
-       sizeBytes > (size_t)symbol_size - offset)) {
-    result = hipErrorInvalidValue;
-  }
+  iree_hip_symbol_copy_t copy;
+  hipError_t result = iree_hip_prepare_symbol_copy(
+      symbol, sizeBytes, offset, kind, hipMemcpyDeviceToHost, &copy);
   if (result == hipSuccess) {
-    result =
-        hipMemcpyAsync(dst, (const uint8_t*)(uintptr_t)device_address + offset,
-                       sizeBytes, hipMemcpyDeviceToHost, stream);
+    result = hipMemcpyAsync(dst, copy.address, sizeBytes, copy.kind, stream);
+    iree_hal_streaming_module_release(copy.module);
   }
-  iree_hal_streaming_module_release(module);
-
   IREE_TRACE_ZONE_END(z0);
   HIP_RETURN_ERROR(result);
 }
@@ -20603,36 +20625,6 @@ HIPAPI hipError_t hipGraphAddChildGraphNode(hipGraphNode_t* pGraphNode,
   HIP_RETURN_ERROR(hipSuccess);
 }
 
-static hipError_t iree_hip_resolve_symbol_copy_range(const void* symbol,
-                                                     size_t count,
-                                                     size_t offset,
-                                                     void** out_symbol_ptr) {
-  *out_symbol_ptr = NULL;
-  if (!symbol) {
-    return hipErrorInvalidSymbol;
-  }
-  if (count == 0 || offset > SIZE_MAX - count) {
-    return hipErrorInvalidValue;
-  }
-
-  size_t symbol_size = 0;
-  hipError_t result = hipGetSymbolSize(&symbol_size, symbol);
-  if (result != hipSuccess) {
-    return result;
-  }
-  if (count > symbol_size || offset > symbol_size - count) {
-    return hipErrorInvalidValue;
-  }
-
-  void* symbol_ptr = NULL;
-  result = hipGetSymbolAddress(&symbol_ptr, symbol);
-  if (result != hipSuccess) {
-    return result;
-  }
-  *out_symbol_ptr = (uint8_t*)symbol_ptr + offset;
-  return hipSuccess;
-}
-
 HIPAPI hipError_t hipGraphAddMemcpyNodeFromSymbol(
     hipGraphNode_t* pGraphNode, hipGraph_t graph,
     const hipGraphNode_t* pDependencies, size_t numDependencies, void* dst,
@@ -20643,18 +20635,16 @@ HIPAPI hipError_t hipGraphAddMemcpyNodeFromSymbol(
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
 
-  void* symbol_ptr = NULL;
-  hipError_t result =
-      iree_hip_resolve_symbol_copy_range(symbol, count, offset, &symbol_ptr);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
+  iree_hip_symbol_copy_t copy;
+  hipError_t result = iree_hip_prepare_symbol_copy(
+      symbol, count, offset, kind, hipMemcpyDeviceToHost, &copy);
+  if (result == hipSuccess) {
+    result = hipGraphAddMemcpyNode1D(pGraphNode, graph, pDependencies,
+                                     numDependencies, dst, copy.address, count,
+                                     copy.kind);
+    iree_hal_streaming_module_release(copy.module);
   }
-
-  hipMemcpyKind copy_kind =
-      kind == hipMemcpyDefault ? hipMemcpyDeviceToHost : kind;
-  HIP_RETURN_ERROR(hipGraphAddMemcpyNode1D(pGraphNode, graph, pDependencies,
-                                           numDependencies, dst, symbol_ptr,
-                                           count, copy_kind));
+  HIP_RETURN_ERROR(result);
 }
 
 HIPAPI hipError_t hipGraphAddMemcpyNodeToSymbol(
@@ -20668,18 +20658,16 @@ HIPAPI hipError_t hipGraphAddMemcpyNodeToSymbol(
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
 
-  void* symbol_ptr = NULL;
-  hipError_t result =
-      iree_hip_resolve_symbol_copy_range(symbol, count, offset, &symbol_ptr);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
+  iree_hip_symbol_copy_t copy;
+  hipError_t result = iree_hip_prepare_symbol_copy(
+      symbol, count, offset, kind, hipMemcpyHostToDevice, &copy);
+  if (result == hipSuccess) {
+    result = hipGraphAddMemcpyNode1D(pGraphNode, graph, pDependencies,
+                                     numDependencies, copy.address, src, count,
+                                     copy.kind);
+    iree_hal_streaming_module_release(copy.module);
   }
-
-  hipMemcpyKind copy_kind =
-      kind == hipMemcpyDefault ? hipMemcpyHostToDevice : kind;
-  HIP_RETURN_ERROR(hipGraphAddMemcpyNode1D(pGraphNode, graph, pDependencies,
-                                           numDependencies, symbol_ptr, src,
-                                           count, copy_kind));
+  HIP_RETURN_ERROR(result);
 }
 
 HIPAPI hipError_t hipGraphAddMemAllocNode(hipGraphNode_t* pGraphNode,
@@ -21960,14 +21948,15 @@ HIPAPI hipError_t hipGraphExecMemcpyNodeSetParamsFromSymbol(
   if (!graphExec || !node || !dst || count == 0) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  void* symbol_ptr = NULL;
-  hipError_t result =
-      iree_hip_resolve_symbol_copy_range(symbol, count, offset, &symbol_ptr);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
+  iree_hip_symbol_copy_t copy;
+  hipError_t result = iree_hip_prepare_symbol_copy(
+      symbol, count, offset, kind, hipMemcpyDeviceToHost, &copy);
+  if (result == hipSuccess) {
+    result = hipGraphExecMemcpyNodeSetParams1D(graphExec, node, dst,
+                                               copy.address, count, copy.kind);
+    iree_hal_streaming_module_release(copy.module);
   }
-  HIP_RETURN_ERROR(hipGraphExecMemcpyNodeSetParams1D(graphExec, node, dst,
-                                                     symbol_ptr, count, kind));
+  HIP_RETURN_ERROR(result);
 }
 
 HIPAPI hipError_t hipGraphExecMemcpyNodeSetParamsToSymbol(
@@ -21977,14 +21966,15 @@ HIPAPI hipError_t hipGraphExecMemcpyNodeSetParamsToSymbol(
   if (!graphExec || !node || !src || count == 0) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  void* symbol_ptr = NULL;
-  hipError_t result =
-      iree_hip_resolve_symbol_copy_range(symbol, count, offset, &symbol_ptr);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
+  iree_hip_symbol_copy_t copy;
+  hipError_t result = iree_hip_prepare_symbol_copy(
+      symbol, count, offset, kind, hipMemcpyHostToDevice, &copy);
+  if (result == hipSuccess) {
+    result = hipGraphExecMemcpyNodeSetParams1D(graphExec, node, copy.address,
+                                               src, count, copy.kind);
+    iree_hal_streaming_module_release(copy.module);
   }
-  HIP_RETURN_ERROR(hipGraphExecMemcpyNodeSetParams1D(
-      graphExec, node, symbol_ptr, src, count, kind));
+  HIP_RETURN_ERROR(result);
 }
 
 HIPAPI hipError_t hipGraphExecMemsetNodeSetParams(hipGraphExec_t graphExec,
@@ -22663,14 +22653,15 @@ HIPAPI hipError_t hipGraphMemcpyNodeSetParamsFromSymbol(
   if (!node || !dst || count == 0) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  void* symbol_ptr = NULL;
-  hipError_t result =
-      iree_hip_resolve_symbol_copy_range(symbol, count, offset, &symbol_ptr);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
+  iree_hip_symbol_copy_t copy;
+  hipError_t result = iree_hip_prepare_symbol_copy(
+      symbol, count, offset, kind, hipMemcpyDeviceToHost, &copy);
+  if (result == hipSuccess) {
+    result = hipGraphMemcpyNodeSetParams1D(node, dst, copy.address, count,
+                                           copy.kind);
+    iree_hal_streaming_module_release(copy.module);
   }
-  HIP_RETURN_ERROR(
-      hipGraphMemcpyNodeSetParams1D(node, dst, symbol_ptr, count, kind));
+  HIP_RETURN_ERROR(result);
 }
 
 HIPAPI hipError_t hipGraphMemcpyNodeSetParamsToSymbol(
@@ -22680,14 +22671,15 @@ HIPAPI hipError_t hipGraphMemcpyNodeSetParamsToSymbol(
   if (!node || !src || count == 0) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  void* symbol_ptr = NULL;
-  hipError_t result =
-      iree_hip_resolve_symbol_copy_range(symbol, count, offset, &symbol_ptr);
-  if (result != hipSuccess) {
-    HIP_RETURN_ERROR(result);
+  iree_hip_symbol_copy_t copy;
+  hipError_t result = iree_hip_prepare_symbol_copy(
+      symbol, count, offset, kind, hipMemcpyHostToDevice, &copy);
+  if (result == hipSuccess) {
+    result = hipGraphMemcpyNodeSetParams1D(node, copy.address, src, count,
+                                           copy.kind);
+    iree_hal_streaming_module_release(copy.module);
   }
-  HIP_RETURN_ERROR(
-      hipGraphMemcpyNodeSetParams1D(node, symbol_ptr, src, count, kind));
+  HIP_RETURN_ERROR(result);
 }
 
 HIPAPI hipError_t hipGraphMemsetNodeGetParams(hipGraphNode_t node,
