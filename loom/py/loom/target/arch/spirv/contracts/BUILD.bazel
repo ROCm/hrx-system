@@ -37,6 +37,7 @@ iree_py_library(
         "predicate.py",
         "private_storage.py",
         "reference_fallback.py",
+        "roots.py",
         "rounding.py",
         "subgroup.py",
     ],

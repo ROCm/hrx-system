@@ -170,20 +170,41 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @approximate_roo
 
 // ====
 
-spirv.target<vulkan1_3> @target
+// RUN: with-checks emit source-low target=spirv:vulkan1.3+bda output=low
 
-func.def target(@target) @exact_root(%input: f32) -> (f32) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.sqrtf", phase_name="legalize-math", policy_name="spirv-math", math_op="sqrtf", lane_domain="scalar", element_type="f32", constraint_key="math.root.afn"}
+// A known normal input still needs rounding, but has no subnormal to normalize.
+func.def @bounded_root(%input: f32) -> (f32) where [range(%input, 0.25, 4.0)] {
   %result = scalar.sqrtf %input : f32
   func.return %result : f32
 }
 
+// ----
+CHECK: *OpExtInst.GLSL.std.450.InverseSqrt.f32*
+CHECK-NOT: *FindUMsb*
+
+// ====
+// RUN: emit source-low output=low control-flow=structured-low
+
+// Shader and Float64, without the integer word used to round a binary64 root.
+spirv.target<vulkan1_3> @shader {contract_feature_bits = 18}
+
+func.def target(@shader) @ordinary_double_root(%input: f64) -> (f64) {
+  // ERROR@+1: LOWERING/036 {op_name="scalar.sqrtf", phase_name="legalize-math", policy_name="spirv-math", math_op="sqrtf", lane_domain="scalar", element_type="f64", constraint_key="math.root.requires_float64_int64"}
+  %result = scalar.sqrtf %input : f64
+  func.return %result : f64
+}
+
 // ====
 
-spirv.target<vulkan1_3> @target
+spirv.target<vulkan1_3> @shader {contract_feature_bits = 18}
 
-func.def target(@target) @unsupported_root_format(%input: bf16) -> (bf16) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.rsqrtf", phase_name="legalize-math", policy_name="spirv-math", math_op="rsqrtf", lane_domain="scalar", element_type="bf16", constraint_key="math.root.f16_f32_f64"}
-  %result = scalar.rsqrtf<afn> %input : bf16
-  func.return %result : bf16
+func.def target(@shader) @approximate_double_root(%input: f64) -> (f64) {
+  %result = scalar.sqrtf<afn> %input : f64
+  func.return %result : f64
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@shader) abi(shader_entry_point) @approximate_double_root(%input: reg<spirv.id : f64>) -> (reg<spirv.id : f64>) asm {
+  %result = OpExtInst.GLSL.std.450.Sqrt.f64 %input
+  return %result
 }
