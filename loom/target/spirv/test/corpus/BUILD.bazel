@@ -330,6 +330,7 @@ _EXTENDED_TYPES_XFAILS = {
 
 _NO_EXTENDED_TYPES_XFAILS = {
     "control/branch/guards.loom:@guarded_packets": "TARGET/003",
+    "control/loop/carried_lane_liveness.loom:@loop_carried_extrema": "TARGET/003",
     "kernel/subgroup/reduce.loom:@subgroup_packet_reductions": "TARGET/003",
     "kernel/workgroup/reduce_tree.loom:@workgroup_tree_bfloat_vector": "TARGET/003",
     "kernel/workgroup/reduce_tree.loom:@workgroup_tree_extrema_types": "TARGET/003",
@@ -573,6 +574,7 @@ _PERIODIC_FLOAT64_XFAILS = {
 # These records are valid when the device supports them; unsupported devices must
 # still reject them with the exact target diagnostic.
 _SPIRV_EXECUTION_ALLOWED_FAILURES = _PERIODIC_FLOAT64_XFAILS | {
+    "control/loop/carried_lane_liveness.loom:@loop_carried_extrema_values": "TARGET/003",
     "control/loop/carried_lane_liveness.loom:@loop_carried_lane_liveness_values": "TARGET/003",
     "control/loop/vector_recurrence.loom:@wide_conditional_accumulation_values": "TARGET/003",
     "memory/address/dynamic_record_fields.loom:@atomic_record_field_values": "TARGET/003",
