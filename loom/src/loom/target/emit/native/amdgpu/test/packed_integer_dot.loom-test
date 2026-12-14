@@ -1,0 +1,68 @@
+// The IU mnemonic needs neg_lo to distinguish its two mixed input orders.
+// RUN: emit amdgpu-assembly @signs
+amdgpu.target<gfx1100> @target
+
+low.func.def target<amdgpu.rdna3.core>(@target) @signs(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %acc: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %s8s8 = v_dot4_i32_i8 %lhs, %rhs, %acc
+  %s8u8 = v_dot4_i32_iu8_s8u8 %lhs, %rhs, %s8s8
+  %u8s8 = v_dot4_i32_iu8_u8s8 %lhs, %rhs, %s8u8
+  %u8u8 = v_dot4_u32_u8 %lhs, %rhs, %u8s8
+  %s4s4 = v_dot8_i32_i4 %lhs, %rhs, %u8u8
+  %s4u4 = v_dot8_i32_iu4_s4u4 %lhs, %rhs, %s4s4
+  %u4s4 = v_dot8_i32_iu4_u4s4 %lhs, %rhs, %s4u4
+  %u4u4 = v_dot8_u32_u4 %lhs, %rhs, %u4s4
+  return %u4u4
+}
+// ----
+  v_dot4_i32_i8 v0, v1, v2, v0
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_dot4_i32_iu8 v0, v1, v2, v0 neg_lo:[1,0,0]
+  v_dot4_i32_iu8 v0, v1, v2, v0 neg_lo:[0,1,0]
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_dot4_u32_u8 v0, v1, v2, v0
+  v_dot8_i32_i4 v0, v1, v2, v0
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_dot8_i32_iu4 v0, v1, v2, v0 neg_lo:[1,0,0]
+  v_dot8_i32_iu4 v0, v1, v2, v0 neg_lo:[0,1,0]
+  s_delay_alu instid0(VALU_DEP_1)
+  v_dot8_u32_u4 v0, v1, v2, v0
+  s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-native-words @signs
+amdgpu.target<gfx1100> @target
+
+low.func.def target<amdgpu.rdna3.core>(@target) @signs(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %acc: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %s8s8 = v_dot4_i32_i8 %lhs, %rhs, %acc
+  %s8u8 = v_dot4_i32_iu8_s8u8 %lhs, %rhs, %s8s8
+  %u8s8 = v_dot4_i32_iu8_u8s8 %lhs, %rhs, %s8u8
+  %u8u8 = v_dot4_u32_u8 %lhs, %rhs, %u8s8
+  %s4s4 = v_dot8_i32_i4 %lhs, %rhs, %u8u8
+  %s4u4 = v_dot8_i32_iu4_s4u4 %lhs, %rhs, %s4s4
+  %u4s4 = v_dot8_i32_iu4_u4s4 %lhs, %rhs, %s4u4
+  %u4u4 = v_dot8_u32_u4 %lhs, %rhs, %u4s4
+  return %u4u4
+}
+// ----
+0xCC164000
+0x7C020501
+0xBF870091
+0xCC164000
+0x3C020501
+0xCC164000
+0x5C020501
+0xBF870091
+0xCC174000
+0x1C020501
+0xCC184000
+0x7C020501
+0xBF870091
+0xCC184000
+0x3C020501
+0xCC184000
+0x5C020501
+0xBF870001
+0xCC194000
+0x1C020501
+0xBFB00000

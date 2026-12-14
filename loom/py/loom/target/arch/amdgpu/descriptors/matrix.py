@@ -1686,87 +1686,76 @@ def _v_dot2_f32_bf16_overlay(
     )
 
 
-def _v_dot4_i32_i8_overlay(
-    *, op_sel_hi_field: str = "OP_SEL_HI", signedness_modifiers: bool
-) -> AmdgpuDescriptorOverlay:
-    instruction_name = "V_DOT4_I32_IU8" if signedness_modifiers else "V_DOT4_I32_I8"
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_dot4_i32_i8",
-        instruction_name=instruction_name,
-        mnemonic="v_dot4_i32_i8",
-        encoding_name="ENC_VOP3P",
-        semantic_tag="dot.s8s8.i32x1",
-        schedule_class=_SCHEDULE_PACKED_DOT,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
-            AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
-            AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
-        ),
-        fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
-            op_sel_hi_field=op_sel_hi_field,
-            lhs_signed=signedness_modifiers,
-            rhs_signed=signedness_modifiers,
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
-
-
-def _v_dot4_i32_iu8_overlay(
-    *, op_sel_hi_field: str = "OP_SEL_HI", lhs_signed: bool, rhs_signed: bool
-) -> AmdgpuDescriptorOverlay:
-    lhs_tag = "s8" if lhs_signed else "u8"
-    rhs_tag = "s8" if rhs_signed else "u8"
-    return AmdgpuDescriptorOverlay(
-        descriptor_key=f"amdgpu.v_dot4_i32_iu8.{lhs_tag}{rhs_tag}",
-        instruction_name="V_DOT4_I32_IU8",
-        mnemonic="v_dot4_i32_iu8",
-        encoding_name="ENC_VOP3P",
-        semantic_tag=f"dot.{lhs_tag}{rhs_tag}.i32x1",
-        schedule_class=_SCHEDULE_PACKED_DOT,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
-            AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
-            AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
-        ),
-        fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
-            op_sel_hi_field=op_sel_hi_field,
-            lhs_signed=lhs_signed,
-            rhs_signed=rhs_signed,
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-        asm_forms=_asm(
-            mnemonic=f"v_dot4_i32_iu8_{lhs_tag}{rhs_tag}",
-            native_assembly_mnemonic="v_dot4_i32_iu8",
-            results=("dst",),
-            operands=("lhs", "rhs", "acc"),
-        ),
-    )
-
-
-def _v_dot4_u32_u8_overlay(
-    *,
-    op_sel_hi_field: str = "OP_SEL_HI",
-) -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_dot4_u32_u8",
-        instruction_name="V_DOT4_U32_U8",
-        mnemonic="v_dot4_u32_u8",
-        encoding_name="ENC_VOP3P",
-        semantic_tag="dot.u8u8.i32x1",
-        schedule_class=_SCHEDULE_PACKED_DOT,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
-            AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
-            AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
-        ),
-        fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
-            op_sel_hi_field=op_sel_hi_field
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
+def _v_integer_dot_overlays(
+    *, signedness_modifiers: bool, op_sel_hi_field: str = "OP_SEL_HI"
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    # CDNA uses distinct signed and unsigned opcodes. RDNA uses the IU
+    # opcode for signed and mixed products. Its signed mnemonic implies both
+    # NEG bits, but the mixed mnemonic needs explicit neg_lo selectors.
+    overlays = []
+    for bits in (8, 4):
+        prefix = f"v_dot{32 // bits}"
+        mixed_mnemonic = f"{prefix}_i32_iu{bits}"
+        for lhs_signed, rhs_signed in (
+            (True, True),
+            (True, False),
+            (False, True),
+            (False, False),
+        ):
+            mixed = lhs_signed != rhs_signed
+            if mixed and not signedness_modifiers:
+                continue
+            lhs_tag = f"{'s' if lhs_signed else 'u'}{bits}"
+            rhs_tag = f"{'s' if rhs_signed else 'u'}{bits}"
+            kind = lhs_tag + rhs_tag
+            asm_forms = None
+            if mixed:
+                mnemonic = mixed_mnemonic
+                asm_forms = _asm(
+                    mnemonic=f"{mnemonic}_{kind}",
+                    native_assembly_mnemonic=mnemonic,
+                    results=("dst",),
+                    operands=("lhs", "rhs", "acc"),
+                    native_assembly_values=(
+                        _native_result("dst"),
+                        _native_operand("lhs"),
+                        _native_operand("rhs"),
+                        _native_operand("acc"),
+                        _native_modifier_literal(
+                            f"neg_lo:[{int(lhs_signed)},{int(rhs_signed)},0]"
+                        ),
+                    ),
+                )
+            elif lhs_signed:
+                mnemonic = f"{prefix}_i32_i{bits}"
+            else:
+                mnemonic = f"{prefix}_u32_u{bits}"
+            uses_iu = signedness_modifiers and (lhs_signed or rhs_signed)
+            instruction = mixed_mnemonic if uses_iu else mnemonic
+            overlays.append(
+                AmdgpuDescriptorOverlay(
+                    descriptor_key=f"amdgpu.{mnemonic}" + (f".{kind}" if mixed else ""),
+                    instruction_name=instruction.upper(),
+                    mnemonic=mnemonic,
+                    encoding_name="ENC_VOP3P",
+                    semantic_tag=f"dot.{kind}.i32x1",
+                    schedule_class=_SCHEDULE_PACKED_DOT,
+                    operands=(
+                        AmdgpuOperandOverlay("VDST", _vgpr_result()),
+                        AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
+                        AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
+                        AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
+                    ),
+                    fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
+                        op_sel_hi_field=op_sel_hi_field,
+                        lhs_signed=signedness_modifiers and lhs_signed,
+                        rhs_signed=signedness_modifiers and rhs_signed,
+                    ),
+                    flags=(DescriptorFlag.DEAD_REMOVABLE,),
+                    asm_forms=asm_forms,
+                )
+            )
+    return tuple(overlays)
 
 
 def _v_dot4_f32_packed8_overlay(
@@ -1797,89 +1786,6 @@ def _v_dot4_f32_packed8_overlay(
     )
 
 
-def _v_dot8_i32_i4_overlay(
-    *, op_sel_hi_field: str = "OP_SEL_HI", signedness_modifiers: bool
-) -> AmdgpuDescriptorOverlay:
-    instruction_name = "V_DOT8_I32_IU4" if signedness_modifiers else "V_DOT8_I32_I4"
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_dot8_i32_i4",
-        instruction_name=instruction_name,
-        mnemonic="v_dot8_i32_i4",
-        encoding_name="ENC_VOP3P",
-        semantic_tag="dot.s4s4.i32x1",
-        schedule_class=_SCHEDULE_PACKED_DOT,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
-            AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
-            AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
-        ),
-        fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
-            op_sel_hi_field=op_sel_hi_field,
-            lhs_signed=signedness_modifiers,
-            rhs_signed=signedness_modifiers,
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
-
-
-def _v_dot8_i32_iu4_overlay(
-    *, op_sel_hi_field: str = "OP_SEL_HI", lhs_signed: bool, rhs_signed: bool
-) -> AmdgpuDescriptorOverlay:
-    lhs_tag = "s4" if lhs_signed else "u4"
-    rhs_tag = "s4" if rhs_signed else "u4"
-    return AmdgpuDescriptorOverlay(
-        descriptor_key=f"amdgpu.v_dot8_i32_iu4.{lhs_tag}{rhs_tag}",
-        instruction_name="V_DOT8_I32_IU4",
-        mnemonic="v_dot8_i32_iu4",
-        encoding_name="ENC_VOP3P",
-        semantic_tag=f"dot.{lhs_tag}{rhs_tag}.i32x1",
-        schedule_class=_SCHEDULE_PACKED_DOT,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
-            AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
-            AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
-        ),
-        fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
-            op_sel_hi_field=op_sel_hi_field,
-            lhs_signed=lhs_signed,
-            rhs_signed=rhs_signed,
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-        asm_forms=_asm(
-            mnemonic=f"v_dot8_i32_iu4_{lhs_tag}{rhs_tag}",
-            native_assembly_mnemonic="v_dot8_i32_iu4",
-            results=("dst",),
-            operands=("lhs", "rhs", "acc"),
-        ),
-    )
-
-
-def _v_dot8_u32_u4_overlay(
-    *,
-    op_sel_hi_field: str = "OP_SEL_HI",
-) -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
-        descriptor_key="amdgpu.v_dot8_u32_u4",
-        instruction_name="V_DOT8_U32_U4",
-        mnemonic="v_dot8_u32_u4",
-        encoding_name="ENC_VOP3P",
-        semantic_tag="dot.u4u4.i32x1",
-        schedule_class=_SCHEDULE_PACKED_DOT,
-        operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_result()),
-            AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
-            AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
-            AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
-        ),
-        fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
-            op_sel_hi_field=op_sel_hi_field
-        ),
-        flags=(DescriptorFlag.DEAD_REMOVABLE,),
-    )
-
-
 __all__ = (
     "_cdna2_matrix_rows",
     "_GFX12_WAVE64_MATRIX_OPERAND_SIZE_REASON",
@@ -1893,12 +1799,7 @@ __all__ = (
     "_v_dot2_f32_f16_overlay",
     "_v_dot2_f32_packed_float_overlay",
     "_v_dot4_f32_packed8_overlay",
-    "_v_dot4_i32_i8_overlay",
-    "_v_dot4_i32_iu8_overlay",
-    "_v_dot4_u32_u8_overlay",
-    "_v_dot8_i32_i4_overlay",
-    "_v_dot8_i32_iu4_overlay",
-    "_v_dot8_u32_u4_overlay",
+    "_v_integer_dot_overlays",
     "_v_mfma_f32_16x16x16_bf16_overlay",
     "_v_mfma_f32_16x16x16_f16_overlay",
     "_v_mfma_f32_16x16x4_f32_overlay",
