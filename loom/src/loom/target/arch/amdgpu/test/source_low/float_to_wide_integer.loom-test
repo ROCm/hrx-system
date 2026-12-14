@@ -65,7 +65,7 @@ low.func.def target<amdgpu.rdna3_5.core> abi(hal_kernel) @convert_bfloat16_to_wi
   %61 = v_cvt_u32_f32 %60
   %62 = v_cvt_u32_f32 %59
   %unsigned = concat(%61, %62) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %64 = v_lshlrev_b32_src0_inline %values, 16
+  %64 = v_lshlrev_b32_src0_16_low16 %values
   %65 = v_and_b32_lit %values, 4294901760
   %70 = v_ashrrev_i32_src0_inline %64, 31
   %71 = v_and_b32_lit %64, 2147483647

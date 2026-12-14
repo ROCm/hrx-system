@@ -682,15 +682,15 @@ func.def target(@target) @vector_bf16_add_widen_round(%lhs: vector<3xbf16>, %rhs
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_bf16_add_widen_round(%lhs: reg<amdgpu.vgpr x2>, %rhs: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
   %11 = slice %lhs[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %12 = v_lshlrev_b32_src0_inline %11, 16
+  %12 = v_lshlrev_b32_src0_16_low16 %11
   %14 = v_and_b32_lit %11, 4294901760
   %15 = slice %lhs[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %16 = v_lshlrev_b32_src0_inline %15, 16
+  %16 = v_lshlrev_b32_src0_16_low16 %15
   %18 = slice %rhs[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %19 = v_lshlrev_b32_src0_inline %18, 16
+  %19 = v_lshlrev_b32_src0_16_low16 %18
   %21 = v_and_b32_lit %18, 4294901760
   %22 = slice %rhs[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %23 = v_lshlrev_b32_src0_inline %22, 16
+  %23 = v_lshlrev_b32_src0_16_low16 %22
   %27 = v_add_f32 %12, %19
   %30 = v_add_f32 %14, %21
   %33 = v_add_f32 %16, %23
@@ -768,15 +768,15 @@ func.def target(@target) @vector_bf16_mul_widen_round(%lhs: vector<3xbf16>, %rhs
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_bf16_mul_widen_round(%lhs: reg<amdgpu.vgpr x2>, %rhs: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
   %11 = slice %lhs[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %12 = v_lshlrev_b32_src0_inline %11, 16
+  %12 = v_lshlrev_b32_src0_16_low16 %11
   %14 = v_and_b32_lit %11, 4294901760
   %15 = slice %lhs[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %16 = v_lshlrev_b32_src0_inline %15, 16
+  %16 = v_lshlrev_b32_src0_16_low16 %15
   %18 = slice %rhs[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %19 = v_lshlrev_b32_src0_inline %18, 16
+  %19 = v_lshlrev_b32_src0_16_low16 %18
   %21 = v_and_b32_lit %18, 4294901760
   %22 = slice %rhs[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %23 = v_lshlrev_b32_src0_inline %22, 16
+  %23 = v_lshlrev_b32_src0_16_low16 %22
   %27 = v_mul_f32 %12, %19
   %30 = v_mul_f32 %14, %21
   %33 = v_mul_f32 %16, %23
@@ -1032,9 +1032,9 @@ func.def target(@target) @vector_bf16_mul_widen_round_source_low(%lhs: vector<2x
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_bf16_mul_widen_round_source_low(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %11 = v_lshlrev_b32_src0_inline %lhs, 16
+  %11 = v_lshlrev_b32_src0_16_low16 %lhs
   %12 = v_and_b32_lit %lhs, 4294901760
-  %14 = v_lshlrev_b32_src0_inline %rhs, 16
+  %14 = v_lshlrev_b32_src0_16_low16 %rhs
   %15 = v_and_b32_lit %rhs, 4294901760
   %19 = v_mul_f32 %11, %14
   %22 = v_mul_f32 %12, %15

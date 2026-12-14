@@ -496,9 +496,12 @@ iree_status_t loom_amdgpu_extract_bf16_register_lane_as_f32_bits(
   IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
       context, source_op, source_register, &source_register));
   if (register_lane == 0) {
-    return loom_amdgpu_emit_vgpr_shift(
-        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHLREV_B32_LIT, 16,
-        source_register, result_lane_type, out_lane);
+    // A lone BF16 load defines only the low half. The shift discards the
+    // upper half even when two lanes share the source register.
+    return loom_amdgpu_emit_vgpr_unary(
+        context, source_op,
+        LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHLREV_B32_SRC0_16_LOW16, source_register,
+        result_lane_type, out_lane);
   }
   return loom_amdgpu_emit_vgpr_binary_immediate(
       context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_LIT,

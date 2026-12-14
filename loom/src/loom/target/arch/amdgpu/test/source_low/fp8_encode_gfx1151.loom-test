@@ -58,10 +58,10 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) abi(hal_kernel) @vector_fptrun
   %7 = v_mov_b32 1015021568
   %8 = v_mov_b32 127
   %9 = slice %input[0] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
-  %10 = v_lshlrev_b32_src0_inline %9, 16
+  %10 = v_lshlrev_b32_src0_16_low16 %9
   %12 = v_and_b32_lit %9, 4294901760
   %13 = slice %input[1] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
-  %14 = v_lshlrev_b32_src0_inline %13, 16
+  %14 = v_lshlrev_b32_src0_16_low16 %13
   %16 = v_and_b32_lit %13, 4294901760
   %17 = v_perm_b32_src2_lit %10, %12, 775
   %18 = v_perm_b32_src2_lit %14, %16, 50790400
@@ -119,7 +119,7 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) abi(hal_kernel) @vector_fptrun
   %70 = v_bfi_b32_src0_lit %17, %69, 32896
   %71 = v_bfi_b32_src0_lit %18, %70, 2155872256
   %72 = slice %input[2] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
-  %73 = v_lshlrev_b32_src0_inline %72, 16
+  %73 = v_lshlrev_b32_src0_16_low16 %72
   %74 = v_and_b32_lit %73, 2147483647
   %75 = v_min_u32 %5, %74
   %76 = v_bfe_u32_offset_width_inline %75 {offset = 20, width = 1}

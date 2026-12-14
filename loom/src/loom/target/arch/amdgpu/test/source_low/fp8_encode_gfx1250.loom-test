@@ -120,10 +120,10 @@ func.def target(@target) @vector_fptrunc_bf16x4_to_bf8(%input: vector<4xbf16>) -
 // ----
 low.func.def target<amdgpu.rdna4.gfx125x.core>(@target) abi(hal_kernel) @vector_fptrunc_bf16x4_to_bf8(%input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
   %5 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %6 = v_lshlrev_b32_src0_inline %5, 16
+  %6 = v_lshlrev_b32_src0_16_low16 %5
   %8 = v_and_b32_lit %5, 4294901760
   %9 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %10 = v_lshlrev_b32_src0_inline %9, 16
+  %10 = v_lshlrev_b32_src0_16_low16 %9
   %12 = v_and_b32_lit %9, 4294901760
   %13 = v_cvt_pk_bf8_f32_low %6, %8
   %converted = v_cvt_pk_bf8_f32_high %13, %10, %12

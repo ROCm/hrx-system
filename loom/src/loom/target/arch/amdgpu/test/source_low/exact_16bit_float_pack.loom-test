@@ -1,5 +1,34 @@
 // RUN: emit source-low output=low
 
+// A one-element vector load has no second lane to define the upper half.
+amdgpu.target<gfx1100> @target
+
+kernel.def target(@target) @widen_one_bf16() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %in = buffer.view %input[%origin] : buffer -> view<1xbf16>
+  %out = buffer.view %output[%origin] : buffer -> view<1xf32>
+  %x = vector.load %in[0] : view<1xbf16> -> vector<1xbf16>
+  %y = vector.extf %x : vector<1xbf16> to vector<1xf32>
+  vector.store %y, %out[0] : vector<1xf32>, view<1xf32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @widen_one_bf16() asm {
+  %in = resource<hal_binding> {extent = 2, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %out = resource<hal_binding> {extent = 4, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %10 = v_mov_b32 0
+  %x = global_load_d16_b16_saddr %10, %in
+  %y = v_lshlrev_b32_src0_16_low16 %x
+  global_store_b32_saddr %10, %y, %out
+  return
+}
+
+// ====
+
 amdgpu.target<gfx1100> @target
 
 func.def target(@target) @exact_i8_to_bf16(%input: vector<3xi8>) -> (vector<3xbf16>) {
