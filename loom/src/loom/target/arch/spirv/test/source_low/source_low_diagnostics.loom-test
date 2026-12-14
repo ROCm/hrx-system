@@ -393,6 +393,58 @@ func.def target(@target) @index_shift_requires_bounded_amount(%input: index, %am
 
 spirv.target<vulkan1_3> @target
 
+// Only the data operand and result establish the shift width.
+func.def target(@target) @wide_count_on_native_index(%input: index, %count: i64) -> (index) {
+  %amount = index.cast %count : i64 to index
+  // ERROR@+1: SPIRV/027 {op_name="index.shrui", field_name="rhs", required_range_lo="0", required_range_hi="31", constraint_key="spirv.index.shift_amount.u5"}
+  %logical = index.shrui %input, %amount : index
+  func.return %logical : index
+}
+
+// ====
+
+spirv.target<vulkan1_3> @target
+
+func.def target(@target) @wide_index_shift_limits(%input: i64, %count: index) -> (index, index, index) {
+  %value = index.cast %input : i64 to index
+  %amount = index.assume %count [range(%count, 64, 127)] : index
+  // ERROR@+1: SPIRV/027 {op_name="index.shli", field_name="rhs", required_range_lo="0", required_range_hi="63", constraint_key="spirv.index.shift_amount.u6"}
+  %left = index.shli %value, %amount : index
+  // ERROR@+1: SPIRV/027 {op_name="index.shrui", field_name="rhs", required_range_lo="0", required_range_hi="63", constraint_key="spirv.index.shift_amount.u6"}
+  %logical = index.shrui %value, %amount : index
+  // ERROR@+1: SPIRV/027 {op_name="index.shrsi", field_name="rhs", required_range_lo="0", required_range_hi="63", constraint_key="spirv.index.shift_amount.u6"}
+  %signed = index.shrsi %value, %amount : index
+  func.return %left, %logical, %signed : index, index, index
+}
+
+// ====
+
+spirv.target<vulkan1_3> @target {contract_feature_bits = 2}
+
+func.def target(@target) @wide_index_shift_requires_feature(%input: i64, %count: index) -> (index) {
+  %value = index.cast %input : i64 to index
+  %amount = index.assume %count [range(%count, 0, 63)] : index
+  // ERROR@+1: TARGET/003 {op_name="index.shrui", subject_name="spirv.op_shift_right_logical.i64", constraint_key="descriptor_available"}
+  %logical = index.shrui %value, %amount : index
+  func.return %logical : index
+}
+
+// ====
+
+spirv.target<vulkan1_3> @target
+
+func.def target(@target) @wide_index_dividend_requires_nonnegative_value(%input: i64, %divisor: index) -> (index) {
+  %value = index.cast %input : i64 to index
+  %positive = index.assume %divisor [range(%divisor, 1, 31)] : index
+  // ERROR@+1: SPIRV/027 {op_name="index.div", field_name="lhs", required_range_lo="0", required_range_hi="9223372036854775807", constraint_key="spirv.index.dividend.u64"}
+  %quotient = index.div %value, %positive : index
+  func.return %quotient : index
+}
+
+// ====
+
+spirv.target<vulkan1_3> @target
+
 // ERROR@+1: SPIRV/016 {function_name="ordinary_vector_rejects_wide_return", actual_value_type="v4s32"}
 func.def target(@target) @ordinary_vector_rejects_wide_return() -> (vector<5xi32>) {
   %value = vector.splati 0 : vector<5xi32>

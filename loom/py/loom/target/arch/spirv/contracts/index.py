@@ -1153,8 +1153,13 @@ def _index_carrier_rules(
     }
     guards = rule.guards
     if not native_bits:
-        guards += (
-            Guard.value_materializable(sorted(operand_fields)[0], materializer.name),
+        # Match source types and predicates first. Only the applicable carrier
+        # can diagnose its operand ranges or required target features.
+        shape = (GuardKind.VALUE_TYPE, GuardKind.ENUM_ATTR_EQUALS)
+        guards = (
+            *(guard for guard in guards if guard.kind in shape),
+            Guard.value_materializable(min(operand_fields), materializer.name),
+            *(guard for guard in guards if guard.kind not in shape),
         )
     rule = replace(
         rule,
