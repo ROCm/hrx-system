@@ -292,6 +292,8 @@ enum loom_low_placement_storage_flag_bits_e {
   LOOM_LOW_PLACEMENT_STORAGE_FLAG_IDENTITY_ALIASES = 1u << 1,
   // Concat components need packet-versus-edge transport planning.
   LOOM_LOW_PLACEMENT_STORAGE_FLAG_CONCAT = 1u << 2,
+  // A branch requires a payload and its argument to share storage.
+  LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES = 1u << 3,
 };
 typedef uint8_t loom_low_placement_storage_flags_t;
 

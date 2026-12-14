@@ -54,11 +54,6 @@ typedef struct loom_low_materialized_value_facts_t {
   loom_low_materialized_value_list_builder_t expanded_execution_values;
 } loom_low_materialized_value_facts_t;
 
-typedef struct loom_low_materialized_action_state_t {
-  // Reload result or a replacement source for a later store action.
-  loom_value_id_t value_id;
-} loom_low_materialized_action_state_t;
-
 static iree_status_t loom_low_allocation_append_materialized_value(
     loom_value_id_t value_id, iree_arena_allocator_t* arena,
     loom_low_materialized_value_list_builder_t* list) {
@@ -508,96 +503,51 @@ static iree_status_t loom_low_allocation_insert_storage_reserves(
   return status;
 }
 
-static iree_status_t loom_low_allocation_rebuild_direct_br_without_arg(
-    loom_module_t* module, loom_op_t* branch_op, uint16_t arg_index,
-    iree_arena_allocator_t* arena) {
-  const uint16_t old_count = branch_op->operand_count;
-  const uint16_t new_count = (uint16_t)(old_count - 1);
-  loom_value_id_t* new_args = NULL;
-  if (new_count > 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        arena, new_count, sizeof(*new_args), (void**)&new_args));
-    const loom_value_id_t* old_args = loom_op_const_operands(branch_op);
-    uint16_t new_index = 0;
-    for (uint16_t i = 0; i < old_count; ++i) {
-      if (i == arg_index) {
-        continue;
+// Project incoming payloads and their required range using the same original
+// positions. The destination signature is compacted once all users are gone.
+static iree_status_t loom_low_allocation_rebuild_spilled_branch(
+    loom_module_t* module, loom_op_t* branch, const bool* removed,
+    iree_bitmap_t per_user_placement_values, iree_arena_allocator_t* arena) {
+  const bool has_identity = loom_low_br_identity_isa(branch);
+  const uint16_t start =
+      has_identity ? (uint16_t)loom_low_br_identity_start(branch) : 0;
+  const uint16_t end =
+      has_identity ? start + (uint16_t)loom_low_br_identity_count(branch) : 0;
+  uint16_t new_start = 0;
+  uint16_t new_count = 0;
+  uint16_t argument_count = 0;
+  loom_value_id_t* arguments = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, branch->operand_count, sizeof(*arguments), (void**)&arguments));
+  for (uint16_t i = 0; i < branch->operand_count; ++i) {
+    const loom_value_id_t payload = loom_op_const_operands(branch)[i];
+    if (removed[i]) {
+      if (payload < per_user_placement_values.bit_count) {
+        iree_bitmap_reset(per_user_placement_values, payload);
       }
-      new_args[new_index++] = old_args[i];
+      continue;
     }
+    arguments[argument_count++] = payload;
+    new_start += i < start;
+    new_count += i >= start && i < end;
   }
 
   loom_builder_t builder;
-  loom_builder_initialize(module, &module->arena, branch_op->parent_block,
+  loom_builder_initialize(module, &module->arena, branch->parent_block,
                           &builder);
-  loom_builder_set_before(&builder, branch_op);
-  loom_op_t* replacement_op = NULL;
-  loom_block_t* destination = loom_direct_branch_dest(branch_op);
-  if (loom_low_br_identity_isa(branch_op)) {
-    uint16_t identity_start = (uint16_t)loom_low_br_identity_start(branch_op);
-    uint16_t identity_count = (uint16_t)loom_low_br_identity_count(branch_op);
-    if (arg_index < identity_start) {
-      --identity_start;
-    } else if (arg_index < identity_start + identity_count) {
-      --identity_count;
-    }
-    if (identity_count != 0) {
-      IREE_RETURN_IF_ERROR(loom_low_br_identity_build(
-          &builder, identity_start, identity_count, destination, new_args,
-          new_count, branch_op->location, &replacement_op));
-    } else {
-      IREE_RETURN_IF_ERROR(loom_low_br_build(&builder, destination, new_args,
-                                             new_count, branch_op->location,
-                                             &replacement_op));
-    }
+  loom_builder_set_before(&builder, branch);
+  loom_op_t* replacement = NULL;
+  loom_block_t* destination = loom_direct_branch_dest(branch);
+  if (new_count) {
+    IREE_RETURN_IF_ERROR(loom_low_br_identity_build(
+        &builder, new_start, new_count, destination, arguments, argument_count,
+        branch->location, &replacement));
   } else {
-    IREE_RETURN_IF_ERROR(loom_low_br_build(&builder, destination, new_args,
-                                           new_count, branch_op->location,
-                                           &replacement_op));
+    IREE_RETURN_IF_ERROR(loom_low_br_build(&builder, destination, arguments,
+                                           argument_count, branch->location,
+                                           &replacement));
   }
-  return loom_op_erase(module, branch_op);
-}
-
-static loom_value_id_t loom_low_allocation_materialization_resolve_value(
-    loom_low_spill_materialization_value_ref_t value,
-    const loom_low_materialized_action_state_t* action_states,
-    iree_host_size_t action_count) {
-  if (value.action_index == UINT32_MAX) {
-    IREE_ASSERT_NE(value.value_id, LOOM_VALUE_ID_INVALID);
-    return value.value_id;
-  }
-  IREE_ASSERT_LT(value.action_index, action_count);
-  const loom_value_id_t value_id = action_states[value.action_index].value_id;
-  IREE_ASSERT_NE(value_id, LOOM_VALUE_ID_INVALID);
-  return value_id;
-}
-
-static loom_op_t* loom_low_allocation_materialization_target_op(
-    loom_module_t* module,
-    const loom_low_spill_materialization_target_t* target,
-    uint16_t* out_operand_index) {
-  switch (target->kind) {
-    case LOOM_LOW_SPILL_MATERIALIZATION_TARGET_OPERATION_OPERAND:
-      *out_operand_index = target->operand_index;
-      return target->owner.operation;
-    case LOOM_LOW_SPILL_MATERIALIZATION_TARGET_BRANCH_ARGUMENT: {
-      const loom_value_t* block_argument =
-          loom_module_value(module, target->block_argument_value_id);
-      IREE_ASSERT(loom_value_is_block_arg(block_argument));
-      loom_block_t* destination_block = loom_value_def_block(block_argument);
-      *out_operand_index = loom_value_def_index(block_argument);
-      loom_op_t* branch_op =
-          (loom_op_t*)loom_block_const_last_op(target->owner.predecessor_block);
-      IREE_ASSERT(loom_direct_branch_isa(branch_op));
-      IREE_ASSERT_EQ(loom_direct_branch_dest(branch_op), destination_block);
-      return branch_op;
-    }
-    case LOOM_LOW_SPILL_MATERIALIZATION_TARGET_ACTION_SOURCE:
-      IREE_ASSERT_UNREACHABLE("action targets have no emitted operation yet");
-      return NULL;
-  }
-  IREE_ASSERT_UNREACHABLE("unknown spill materialization target kind");
-  return NULL;
+  return loom_op_erase(module, branch);
 }
 
 typedef struct loom_low_materialization_insertion_t {
@@ -614,7 +564,6 @@ typedef struct loom_low_materialization_insertion_t {
 static loom_low_materialization_insertion_t
 loom_low_allocation_materialization_insertion(
     loom_module_t* module, const loom_low_allocation_table_t* table,
-    const loom_low_allocation_spill_plan_t* spill_plans,
     const loom_low_spill_materialization_action_t* action,
     const loom_low_spill_materialization_instruction_t* instruction) {
   const loom_liveness_operation_point_t* operation = loom_liveness_operation_at(
@@ -626,10 +575,8 @@ loom_low_allocation_materialization_insertion(
   };
   switch (action->kind) {
     case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_DEFINITION_STORE: {
-      const loom_low_allocation_spill_plan_t* spill_plan =
-          &spill_plans[action->spill_plan_index];
       const loom_value_t* value =
-          loom_module_value(module, spill_plan->value_id);
+          loom_module_value(module, action->value.definition_store);
       const bool extends_entry_prefix =
           loom_value_is_block_arg(value)
               ? loom_value_def_block(value) ==
@@ -656,8 +603,7 @@ loom_low_allocation_materialization_insertion(
     case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD:
     case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD:
       break;
-    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BRANCH_ARGUMENT:
-    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BLOCK_ARGUMENT:
+    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS:
       IREE_ASSERT_UNREACHABLE("structural action has no traffic insertion");
       break;
   }
@@ -766,25 +712,6 @@ static iree_status_t loom_low_allocation_emit_spill_traffic(
   return iree_ok_status();
 }
 
-static iree_status_t loom_low_allocation_remove_branch_argument(
-    loom_module_t* module,
-    const loom_low_spill_materialization_action_t* action,
-    iree_bitmap_t per_user_placement_values, iree_arena_allocator_t* arena) {
-  const loom_value_t* block_argument = loom_module_value(
-      module, action->value.remove_branch_argument.block_argument_value_id);
-  IREE_ASSERT(loom_value_is_block_arg(block_argument));
-  const uint16_t argument_index = loom_value_def_index(block_argument);
-  loom_op_t* branch_op = (loom_op_t*)loom_block_const_last_op(
-      action->value.remove_branch_argument.predecessor_block);
-  const loom_value_id_t payload =
-      loom_op_const_operands(branch_op)[argument_index];
-  if (payload < per_user_placement_values.bit_count) {
-    iree_bitmap_reset(per_user_placement_values, payload);
-  }
-  return loom_low_allocation_rebuild_direct_br_without_arg(
-      module, branch_op, argument_index, arena);
-}
-
 static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
     loom_module_t* module, const loom_low_allocation_table_t* table,
     const loom_low_allocation_spill_plan_t* spill_plans,
@@ -795,15 +722,10 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
     iree_bitmap_t per_user_placement_values,
     iree_arena_allocator_t* traffic_arena, iree_arena_allocator_t* arena,
     loom_low_materialized_value_facts_t* facts) {
-  loom_low_materialized_action_state_t* action_states = NULL;
-  if (materialization_plan->action_count != 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        arena, materialization_plan->action_count, sizeof(*action_states),
-        (void**)&action_states));
-    for (iree_host_size_t i = 0; i < materialization_plan->action_count; ++i) {
-      action_states[i].value_id = LOOM_VALUE_ID_INVALID;
-    }
-  }
+  loom_value_id_t* reload_results = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, materialization_plan->action_count, sizeof(*reload_results),
+      (void**)&reload_results));
 
   loom_op_t* after_source_anchor = NULL;
   loom_op_t* after_insertion_anchor = NULL;
@@ -823,8 +745,8 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
     const loom_value_id_t storage_value_id =
         slots[action->spill_plan_index].storage_value_id;
     const loom_low_materialization_insertion_t insertion =
-        loom_low_allocation_materialization_insertion(
-            module, table, spill_plans, action, instruction);
+        loom_low_allocation_materialization_insertion(module, table, action,
+                                                      instruction);
     loom_builder_t builder = {0};
     loom_low_allocation_materialization_set_insertion_point(
         module, &builder, storage_prefix, &insertion, &after_source_anchor,
@@ -841,18 +763,15 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
         IREE_ASSERT(has_traffic);
         IREE_RETURN_IF_ERROR(loom_low_allocation_emit_spill_traffic(
             traffic_plan, i, &traffic, spill_plan->byte_size, &builder,
-            storage_value_id, spill_plan->value_id, insertion.location,
-            traffic_arena, &last_traffic_op, &materialized_action));
+            storage_value_id, action->value.definition_store,
+            insertion.location, traffic_arena, &last_traffic_op,
+            &materialized_action));
         break;
       }
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_EDGE_STORE: {
         IREE_ASSERT(has_traffic);
         const loom_value_id_t source_value_id =
-            action_states[action_index].value_id != LOOM_VALUE_ID_INVALID
-                ? action_states[action_index].value_id
-                : loom_low_allocation_materialization_resolve_value(
-                      action->value.edge_store.source, action_states,
-                      materialization_plan->action_count);
+            loom_low_spill_materialization_edge_source(action);
         IREE_RETURN_IF_ERROR(loom_low_allocation_emit_spill_traffic(
             traffic_plan, i, &traffic, spill_plan->byte_size, &builder,
             storage_value_id, source_value_id, insertion.location,
@@ -866,23 +785,11 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
             storage_value_id, LOOM_VALUE_ID_INVALID, insertion.location,
             traffic_arena, &last_traffic_op, &materialized_action));
         const loom_value_id_t reload_value_id = materialized_action.value_id;
-        action_states[action_index].value_id = reload_value_id;
-        const loom_low_spill_materialization_target_t* target =
-            &action->value.operand_reload.target;
-        if (target->kind ==
-            LOOM_LOW_SPILL_MATERIALIZATION_TARGET_ACTION_SOURCE) {
-          IREE_ASSERT_LT(target->owner.action_index,
-                         materialization_plan->action_count);
-          IREE_ASSERT_EQ(action_states[target->owner.action_index].value_id,
-                         LOOM_VALUE_ID_INVALID);
-          action_states[target->owner.action_index].value_id = reload_value_id;
-        } else {
-          uint16_t operand_index = 0;
-          loom_op_t* user_op = loom_low_allocation_materialization_target_op(
-              module, target, &operand_index);
-          IREE_RETURN_IF_ERROR(loom_op_set_operand(
-              module, user_op, operand_index, reload_value_id));
-        }
+        reload_results[action_index] = reload_value_id;
+        const loom_use_t target = action->value.operand_reload;
+        IREE_RETURN_IF_ERROR(loom_op_set_operand(
+            module, loom_use_user_op(target), loom_use_operand_index(target),
+            reload_value_id));
         break;
       }
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD: {
@@ -894,7 +801,7 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
             storage_value_id, LOOM_VALUE_ID_INVALID, insertion.location,
             traffic_arena, &last_traffic_op, &materialized_action));
         const loom_value_id_t reload_value_id = materialized_action.value_id;
-        action_states[action_index].value_id = reload_value_id;
+        reload_results[action_index] = reload_value_id;
         IREE_RETURN_IF_ERROR(loom_value_replace_all_uses_with(
             module, slice_result, reload_value_id));
         IREE_RETURN_IF_ERROR(loom_op_erase(module, slice_op));
@@ -907,7 +814,7 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
             storage_value_id, LOOM_VALUE_ID_INVALID, insertion.location,
             traffic_arena, &last_traffic_op, &materialized_action));
         const loom_value_id_t reload_value_id = materialized_action.value_id;
-        action_states[action_index].value_id = reload_value_id;
+        reload_results[action_index] = reload_value_id;
         const uint32_t target_start =
             action->value.shared_slice_reload.target_start;
         const uint32_t target_count =
@@ -915,17 +822,15 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
         IREE_ASSERT_LE((iree_host_size_t)target_start + target_count,
                        materialization_plan->target_count);
         for (uint32_t j = 0; j < target_count; ++j) {
-          uint16_t operand_index = 0;
-          loom_op_t* slice_op = loom_low_allocation_materialization_target_op(
-              module, &materialization_plan->targets[target_start + j],
-              &operand_index);
+          const loom_use_t target =
+              materialization_plan->targets[target_start + j];
           IREE_RETURN_IF_ERROR(loom_op_set_operand(
-              module, slice_op, operand_index, reload_value_id));
+              module, loom_use_user_op(target), loom_use_operand_index(target),
+              reload_value_id));
         }
         break;
       }
-      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BRANCH_ARGUMENT:
-      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BLOCK_ARGUMENT:
+      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS:
         IREE_ASSERT_UNREACHABLE("structural action entered traffic stream");
         break;
     }
@@ -944,7 +849,7 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
   }
 
   // Value facts retain transformation order and observe the complete emitted
-  // use graph. In particular, an action-target reload has its store use now.
+  // use graph, including the store users of predecessor reloads.
   for (uint32_t action_index = 0;
        action_index < materialization_plan->action_count; ++action_index) {
     const loom_low_spill_materialization_action_t* action =
@@ -954,7 +859,7 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
         case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD:
         case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD:
         case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_SHARED_SLICE_RELOAD: {
-          const loom_value_id_t value_id = action_states[action_index].value_id;
+          const loom_value_id_t value_id = reload_results[action_index];
           if (loom_low_allocation_materialized_value_has_private_consumer(
                   module, value_id)) {
             IREE_RETURN_IF_ERROR(loom_low_allocation_append_materialized_value(
@@ -971,16 +876,12 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_DEFINITION_STORE: {
         IREE_RETURN_IF_ERROR(
             loom_low_allocation_record_materialized_required_register_value(
-                spill_plans[action->spill_plan_index].value_id, arena, facts));
+                action->value.definition_store, arena, facts));
         break;
       }
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_EDGE_STORE: {
         const loom_value_id_t source_value_id =
-            action_states[action_index].value_id != LOOM_VALUE_ID_INVALID
-                ? action_states[action_index].value_id
-                : loom_low_allocation_materialization_resolve_value(
-                      action->value.edge_store.source, action_states,
-                      materialization_plan->action_count);
+            loom_low_spill_materialization_edge_source(action);
         IREE_RETURN_IF_ERROR(
             loom_low_allocation_record_materialized_required_register_value(
                 source_value_id, arena, facts));
@@ -990,13 +891,13 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD: {
         IREE_RETURN_IF_ERROR(
             loom_low_allocation_record_materialized_reload_value(
-                module, action_states[action_index].value_id, arena, facts));
+                module, reload_results[action_index], arena, facts));
         break;
       }
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_SHARED_SLICE_RELOAD: {
         IREE_RETURN_IF_ERROR(
             loom_low_allocation_record_materialized_required_register_value(
-                action_states[action_index].value_id, arena, facts));
+                reload_results[action_index], arena, facts));
         break;
       }
       default:
@@ -1004,30 +905,37 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
     }
   }
 
-  // CFG signature mutation remains in transformation order after every
-  // traffic action has consumed its original anchor and logical payload.
+  // Drop all incoming edges before retiring any definitions: an argument
+  // may itself be the unchanged payload of another edge, including a cycle.
   for (iree_host_size_t i = 0; i < materialization_plan->action_count; ++i) {
     const loom_low_spill_materialization_action_t* action =
         &materialization_plan->actions[i];
-    switch (action->kind) {
-      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BRANCH_ARGUMENT: {
-        IREE_RETURN_IF_ERROR(loom_low_allocation_remove_branch_argument(
-            module, action, per_user_placement_values, arena));
-        break;
-      }
-      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BLOCK_ARGUMENT: {
-        loom_value_t* block_argument = loom_module_value(
-            module, action->value.remove_block_argument.value_id);
-        IREE_ASSERT(loom_value_is_block_arg(block_argument));
-        loom_block_t* block = loom_value_def_block(block_argument);
-        const uint16_t argument_index = loom_value_def_index(block_argument);
-        IREE_RETURN_IF_ERROR(
-            loom_block_remove_arg(module, block, argument_index));
-        break;
-      }
-      default:
-        break;
+    if (action->kind !=
+        LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS) {
+      continue;
     }
+    const loom_cfg_block_index_span_t predecessors =
+        loom_cfg_graph_predecessors(
+            &table->cfg_graph,
+            loom_block_region_index(action->value.remove_arguments.block));
+    for (iree_host_size_t p = 0; p < predecessors.count; ++p) {
+      loom_op_t* branch = (loom_op_t*)loom_block_const_last_op(
+          table->cfg_graph.blocks[predecessors.values[p]].block);
+      IREE_RETURN_IF_ERROR(loom_low_allocation_rebuild_spilled_branch(
+          module, branch, action->value.remove_arguments.slots,
+          per_user_placement_values, arena));
+    }
+  }
+  for (iree_host_size_t i = 0; i < materialization_plan->action_count; ++i) {
+    const loom_low_spill_materialization_action_t* action =
+        &materialization_plan->actions[i];
+    if (action->kind !=
+        LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS) {
+      continue;
+    }
+    loom_block_t* block = action->value.remove_arguments.block;
+    loom_block_remove_args(module, block, action->value.remove_arguments.slots,
+                           block->arg_count);
   }
   return iree_ok_status();
 }

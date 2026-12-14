@@ -15,6 +15,7 @@
 #include "loom/codegen/low/register_parts.h"
 #include "loom/codegen/low/rematerialization_facts.h"
 #include "loom/ir/module.h"
+#include "loom/ops/low/capture.h"
 #include "loom/ops/low/ops.h"
 #include "loom/target/registers.h"
 #include "loom/util/adaptive_sort.h"
@@ -134,36 +135,6 @@ bool loom_low_allocation_spill_plan_use_full_slice_reload(
               LOOM_LOW_ALLOCATION_DENSE_SLICE_RELOAD_MIN_SLICE_COUNT);
 }
 
-typedef struct loom_low_spill_materialization_logical_use_t {
-  // Operand occurrence represented by this logical use.
-  loom_low_spill_materialization_target_t target;
-  // Branch payload cell index, or UINT32_MAX for other occurrences.
-  uint32_t branch_payload_index;
-} loom_low_spill_materialization_logical_use_t;
-
-typedef struct loom_low_spill_materialization_generated_use_t {
-  // Action whose source operand uses the selected original value.
-  uint32_t action_index;
-  // Next use record index plus one, or zero at the end of the list.
-  uint32_t next_index_plus_one;
-} loom_low_spill_materialization_generated_use_t;
-
-typedef struct loom_low_spill_materialization_generated_use_list_t {
-  // First generated-use record index plus one, or zero for an empty list.
-  uint32_t head_index_plus_one;
-  // Last generated-use record index plus one, or zero for an empty list.
-  uint32_t tail_index_plus_one;
-} loom_low_spill_materialization_generated_use_list_t;
-
-typedef struct loom_low_spill_materialization_branch_payload_t {
-  // Current logical value forwarded by this original payload position.
-  loom_low_spill_materialization_value_ref_t current_value;
-  // Original destination block argument identifying this payload position.
-  loom_value_id_t block_argument_value_id;
-  // True until an earlier action removes this original payload position.
-  bool present;
-} loom_low_spill_materialization_branch_payload_t;
-
 typedef struct loom_low_spill_materialization_slice_group_t {
   // Earliest slice operation in source program order.
   loom_op_t* first_slice_op;
@@ -199,7 +170,7 @@ typedef struct loom_low_spill_materialization_plan_builder_t {
   // Allocated record capacity in |actions|.
   iree_host_size_t action_capacity;
   // Shared-slice operand target vector under construction.
-  loom_low_spill_materialization_target_t* targets;
+  loom_use_t* targets;
   // Number of initialized records in |targets|.
   uint32_t target_count;
   // Allocated record capacity in |targets|.
@@ -209,49 +180,16 @@ typedef struct loom_low_spill_materialization_plan_builder_t {
   // Earliest traffic-producing plan sharing each reservation, or NULL when
   // active plans have independent slots.
   uint32_t* slot_representatives;
-  // Generated-use list heads indexed by selected spill-plan ordinal.
-  loom_low_spill_materialization_generated_use_list_t* generated_use_lists;
-  // Generated action operands absent from the immutable source use lists.
-  loom_low_spill_materialization_generated_use_t* generated_uses;
-  // Number of initialized records in |generated_uses|.
-  uint32_t generated_use_count;
-  // Module-owned value scratch encoding plan states and replacement actions.
+  // Selected spill plan for each value, including required storage members.
   loom_value_u32_scratch_t* value_index;
-  // First branch-payload cell indexed by dense source-body block.
-  uint32_t* branch_payload_starts;
-  // Logical state for every original top-level Low direct-branch payload.
-  loom_low_spill_materialization_branch_payload_t* branch_payloads;
-  // Number of records in |branch_payloads|.
-  uint32_t branch_payload_count;
+  // Union of occupied blocks for each plan carrying a required component.
+  // Absent on the independent-value path. An empty entry has no plan.
+  loom_low_spill_storage_interval_t* required_intervals;
   // Reused group index plus one indexed by block/call scope.
   uint32_t* slice_group_indices_plus_one_by_scope;
   // Reused slice groups bounded by selected-value uses and reload scopes.
   loom_low_spill_materialization_slice_group_t* slice_groups;
 } loom_low_spill_materialization_plan_builder_t;
-
-static loom_type_t loom_low_spill_materialization_action_result_type(
-    const loom_module_t* module,
-    const loom_low_allocation_spill_plan_t* spill_plans,
-    const loom_low_spill_materialization_plan_t* plan, uint32_t action_index) {
-  IREE_ASSERT_LT(action_index, plan->action_count);
-  const loom_low_spill_materialization_action_t* action =
-      &plan->actions[action_index];
-  const loom_low_allocation_spill_plan_t* spill_plan =
-      &spill_plans[action->spill_plan_index];
-  switch (action->kind) {
-    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD:
-    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_SHARED_SLICE_RELOAD:
-      return loom_module_value_type(module, spill_plan->value_id);
-    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD:
-      return loom_module_value_type(
-          module,
-          loom_low_slice_result(action->value.narrow_slice_reload.slice_op));
-    default:
-      IREE_ASSERT_UNREACHABLE(
-          "spill materialization action does not produce a value");
-      IREE_BUILTIN_UNREACHABLE();
-  }
-}
 
 bool loom_low_spill_materialization_plan_query_traffic(
     const loom_module_t* module,
@@ -276,30 +214,23 @@ bool loom_low_spill_materialization_plan_query_traffic(
     case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_DEFINITION_STORE:
       out_traffic->kind = LOOM_LOW_SPILL_MATERIALIZATION_TRAFFIC_STORE;
       return true;
-    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_EDGE_STORE: {
+    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_EDGE_STORE:
       out_traffic->kind = LOOM_LOW_SPILL_MATERIALIZATION_TRAFFIC_STORE;
-      const loom_low_spill_materialization_value_ref_t source =
-          action->value.edge_store.source;
-      out_traffic->value_type =
-          source.action_index == UINT32_MAX
-              ? loom_module_value_type(module, source.value_id)
-              : loom_low_spill_materialization_action_result_type(
-                    module, spill_plans, plan, source.action_index);
+      out_traffic->value_type = loom_module_value_type(
+          module, loom_low_spill_materialization_edge_source(action));
       return true;
-    }
     case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD:
     case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_SHARED_SLICE_RELOAD:
       out_traffic->kind = LOOM_LOW_SPILL_MATERIALIZATION_TRAFFIC_RELOAD;
       return true;
     case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD:
       out_traffic->kind = LOOM_LOW_SPILL_MATERIALIZATION_TRAFFIC_RELOAD;
-      out_traffic->value_type =
-          loom_low_spill_materialization_action_result_type(
-              module, spill_plans, plan, (uint32_t)action_index);
+      out_traffic->value_type = loom_module_value_type(
+          module,
+          loom_low_slice_result(action->value.narrow_slice_reload.slice_op));
       out_traffic->unit_offset = action->value.narrow_slice_reload.unit_offset;
       return true;
-    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BRANCH_ARGUMENT:
-    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BLOCK_ARGUMENT:
+    case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS:
       return false;
   }
   IREE_ASSERT_UNREACHABLE("unknown spill materialization action kind");
@@ -310,12 +241,10 @@ typedef struct loom_low_spill_materialization_instruction_sort_t {
   // Retained instruction projection copied after sorting.
   loom_low_spill_materialization_instruction_t instruction;
   // Insertion class and order for instructions sharing one anchor.
-  uint32_t root_order;
-  // Order before the root instruction, or UINT32_MAX for the root itself.
-  uint32_t local_order;
+  uint32_t insertion_order;
 } loom_low_spill_materialization_instruction_sort_t;
 
-#define LOOM_LOW_SPILL_MATERIALIZATION_ORDINARY_ROOT_BIT (UINT32_C(1) << 31)
+#define LOOM_LOW_SPILL_MATERIALIZATION_ORDINARY_ORDER_BIT (UINT32_C(1) << 31)
 
 static uint32_t loom_low_spill_materialization_instruction_point(
     const loom_liveness_analysis_t* liveness,
@@ -347,10 +276,7 @@ static bool loom_low_spill_materialization_instruction_less(
   if (lhs_after != rhs_after) {
     return !lhs_after;
   }
-  if (lhs->root_order != rhs->root_order) {
-    return lhs->root_order < rhs->root_order;
-  }
-  return lhs->local_order < rhs->local_order;
+  return lhs->insertion_order < rhs->insertion_order;
 }
 
 LOOM_DEFINE_ADAPTIVE_SORT_WITH_CONTEXT_OUTLINED_HEAP(
@@ -359,191 +285,39 @@ LOOM_DEFINE_ADAPTIVE_SORT_WITH_CONTEXT_OUTLINED_HEAP(
     const loom_liveness_analysis_t*,
     loom_low_spill_materialization_instruction_less)
 
-static loom_low_spill_materialization_value_ref_t
-loom_low_spill_materialization_original_value(loom_value_id_t value_id) {
-  return (loom_low_spill_materialization_value_ref_t){
-      .value_id = value_id,
-      .action_index = UINT32_MAX,
-  };
-}
-
-static loom_low_spill_materialization_value_ref_t
-loom_low_spill_materialization_action_value(uint32_t action_index) {
-  return (loom_low_spill_materialization_value_ref_t){
-      .value_id = LOOM_VALUE_ID_INVALID,
-      .action_index = action_index,
-  };
-}
-
-#define LOOM_LOW_SPILL_MATERIALIZATION_REPLACEMENT_BIT (UINT32_C(1) << 31)
-
-static bool loom_low_spill_materialization_try_spill_plan_index(
-    const loom_low_spill_materialization_plan_builder_t* builder,
-    loom_value_id_t value_id, uint32_t* out_spill_plan_index) {
-  const uint32_t value_index =
-      loom_value_u32_scratch_load(builder->value_index, value_id);
-  if (value_index == LOOM_VALUE_ORDINAL_INVALID ||
-      iree_any_bit_set(value_index,
-                       LOOM_LOW_SPILL_MATERIALIZATION_REPLACEMENT_BIT)) {
-    return false;
-  }
-  *out_spill_plan_index = value_index;
-  return true;
-}
-
-static bool loom_low_spill_materialization_try_replacement(
-    const loom_low_spill_materialization_plan_builder_t* builder,
-    loom_value_id_t value_id, uint32_t* out_action_index) {
-  const uint32_t value_index =
-      loom_value_u32_scratch_load(builder->value_index, value_id);
-  if (value_index == LOOM_VALUE_ORDINAL_INVALID ||
-      !iree_any_bit_set(value_index,
-                        LOOM_LOW_SPILL_MATERIALIZATION_REPLACEMENT_BIT)) {
-    return false;
-  }
-  *out_action_index =
-      value_index & ~LOOM_LOW_SPILL_MATERIALIZATION_REPLACEMENT_BIT;
-  return true;
-}
-
-static loom_low_spill_materialization_value_ref_t
-loom_low_spill_materialization_resolve_value(
-    const loom_low_spill_materialization_plan_builder_t* builder,
-    loom_low_spill_materialization_value_ref_t value) {
-  if (value.action_index != UINT32_MAX) {
-    return value;
-  }
-  uint32_t replacement_action_index = 0;
-  if (loom_low_spill_materialization_try_replacement(
-          builder, value.value_id, &replacement_action_index)) {
-    return loom_low_spill_materialization_action_value(
-        replacement_action_index);
-  }
-  return value;
-}
-
-static uint32_t loom_low_spill_materialization_append_action(
+static void loom_low_spill_materialization_append_action(
     loom_low_spill_materialization_plan_builder_t* builder,
     loom_low_spill_materialization_action_t action) {
   IREE_ASSERT_LT(builder->action_count, builder->action_capacity);
-  const uint32_t action_index = builder->action_count++;
-  builder->actions[action_index] = action;
-  return action_index;
+  builder->actions[builder->action_count++] = action;
 }
 
-static void loom_low_spill_materialization_record_action_use(
-    loom_low_spill_materialization_plan_builder_t* builder,
-    loom_low_spill_materialization_value_ref_t source, uint32_t action_index) {
-  source = loom_low_spill_materialization_resolve_value(builder, source);
-  if (source.action_index != UINT32_MAX) {
-    return;
-  }
-  uint32_t spill_plan_index = 0;
-  if (!loom_low_spill_materialization_try_spill_plan_index(
-          builder, source.value_id, &spill_plan_index)) {
-    return;
-  }
-  const uint32_t use_index = builder->generated_use_count++;
-  builder->generated_uses[use_index] =
-      (loom_low_spill_materialization_generated_use_t){
-          .action_index = action_index,
-      };
-  loom_low_spill_materialization_generated_use_list_t* list =
-      &builder->generated_use_lists[spill_plan_index];
-  if (list->tail_index_plus_one == 0) {
-    list->head_index_plus_one = use_index + 1;
-  } else {
-    builder->generated_uses[list->tail_index_plus_one - 1].next_index_plus_one =
-        use_index + 1;
-  }
-  list->tail_index_plus_one = use_index + 1;
-}
-
-static iree_status_t loom_low_spill_materialization_initialize_branches(
-    loom_low_spill_materialization_plan_builder_t* builder) {
-  const iree_host_size_t block_count = builder->body->block_count;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate_array(&builder->scratch_arena, block_count + 1,
-                                sizeof(*builder->branch_payload_starts),
-                                (void**)&builder->branch_payload_starts));
-  uint64_t payload_count = 0;
-  for (iree_host_size_t i = 0; i < block_count; ++i) {
-    builder->branch_payload_starts[i] = (uint32_t)payload_count;
-    const loom_op_t* terminator =
-        loom_block_const_last_op(builder->body->blocks[i]);
-    if (terminator && loom_direct_branch_isa(terminator)) {
-      payload_count += terminator->operand_count;
-    }
-    if (payload_count > UINT32_MAX) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "spill branch payload count overflow");
-    }
-  }
-  builder->branch_payload_starts[block_count] = (uint32_t)payload_count;
-  builder->branch_payload_count = (uint32_t)payload_count;
-  if (payload_count == 0) {
-    return iree_ok_status();
-  }
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      &builder->scratch_arena, (iree_host_size_t)payload_count,
-      sizeof(*builder->branch_payloads), (void**)&builder->branch_payloads));
-  for (iree_host_size_t i = 0; i < block_count; ++i) {
-    const loom_op_t* terminator =
-        loom_block_const_last_op(builder->body->blocks[i]);
-    if (!terminator || !loom_direct_branch_isa(terminator)) {
-      continue;
-    }
-    loom_block_t* destination = loom_direct_branch_dest(terminator);
-    const loom_value_id_t* operands = loom_op_const_operands(terminator);
-    for (uint16_t j = 0; j < terminator->operand_count; ++j) {
-      IREE_ASSERT_LT(j, destination->arg_count);
-      const uint32_t payload_index = builder->branch_payload_starts[i] + j;
-      builder->branch_payloads[payload_index] =
-          (loom_low_spill_materialization_branch_payload_t){
-              .current_value =
-                  loom_low_spill_materialization_original_value(operands[j]),
-              .block_argument_value_id = destination->arg_ids[j],
-              .present = true,
-          };
-    }
-  }
-  return iree_ok_status();
-}
-
-static bool loom_low_spill_materialization_try_branch_payload_index(
+static bool loom_low_spill_materialization_has_required_storage(
     const loom_low_spill_materialization_plan_builder_t* builder,
-    loom_use_t use, uint32_t* out_payload_index) {
-  loom_op_t* user_op = loom_use_user_op(use);
-  loom_block_t* source_block = user_op->parent_block;
-  if (!loom_direct_branch_isa(user_op) ||
-      source_block->parent_region != builder->body ||
-      loom_block_const_last_op(source_block) != user_op) {
-    return false;
-  }
-  const uint16_t block_index = loom_block_region_index(source_block);
-  const uint16_t operand_index = loom_use_operand_index(use);
-  const uint32_t payload_start = builder->branch_payload_starts[block_index];
-  const uint32_t payload_end = builder->branch_payload_starts[block_index + 1];
-  IREE_ASSERT_LT(payload_start + operand_index, payload_end);
-  *out_payload_index = payload_start + operand_index;
-  return true;
+    uint32_t plan_index) {
+  return builder->required_intervals &&
+         builder->required_intervals[plan_index].plan != NULL;
 }
 
 static iree_status_t loom_low_spill_materialization_initialize_values(
     loom_low_spill_materialization_plan_builder_t* builder) {
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      &builder->scratch_arena, builder->spill_plan_count,
-      sizeof(*builder->generated_use_lists),
-      (void**)&builder->generated_use_lists));
-  memset(builder->generated_use_lists, 0,
-         (iree_host_size_t)builder->spill_plan_count *
-             sizeof(*builder->generated_use_lists));
   uint64_t initial_use_count = 0;
   uint64_t predecessor_count = 0;
   uint32_t maximum_initial_use_count = 0;
-  for (uint32_t i = 0; i < builder->spill_plan_count; ++i) {
-    const loom_value_id_t value_id = builder->spill_plans[i].value_id;
-    loom_module_value_ordinal_scratch_set(builder->table->module, value_id, i);
+  const loom_liveness_analysis_t* liveness = &builder->table->liveness;
+  const uint32_t candidate_count = builder->required_intervals
+                                       ? liveness->value_count
+                                       : builder->spill_plan_count;
+  uint32_t value_count = 0;
+  for (uint32_t i = 0; i < candidate_count; ++i) {
+    const loom_value_id_t value_id = builder->required_intervals
+                                         ? liveness->value_ids[i]
+                                         : builder->spill_plans[i].value_id;
+    if (loom_value_u32_scratch_load(builder->value_index, value_id) ==
+        LOOM_VALUE_ORDINAL_INVALID) {
+      continue;
+    }
+    ++value_count;
     const loom_value_t* value =
         loom_module_value(builder->table->module, value_id);
     initial_use_count += value->use_count;
@@ -560,17 +334,11 @@ static iree_status_t loom_low_spill_materialization_initialize_values(
     }
   }
 
-  // Let U be the original selected-value uses, P the selected spill plans,
-  // and B the predecessor incidences of selected non-entry block arguments.
-  // An original use adds at most one reload action. A spill plan adds at most
-  // one definition store and one block-argument removal. Each predecessor adds
-  // at most one edge store, one branch-argument removal, and one generated use
-  // of the edge-store source that may require a later reload. Therefore
-  // U + 2P + 3B is an upper bound for the complete ordered action sequence.
-  const uint64_t action_capacity = initial_use_count +
-                                   (uint64_t)builder->spill_plan_count * 2u +
-                                   predecessor_count * 3u;
-  if (action_capacity > LOOM_LOW_SPILL_MATERIALIZATION_REPLACEMENT_BIT) {
+  // At most one reload per original use, one store or signature edit per
+  // value, and one incoming store per predecessor of each removed argument.
+  const uint64_t action_capacity =
+      initial_use_count + value_count + predecessor_count;
+  if (action_capacity > LOOM_LOW_SPILL_MATERIALIZATION_INSTRUCTION_AFTER_BIT) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "spill materialization action count overflow");
   }
@@ -584,11 +352,6 @@ static iree_status_t loom_low_spill_materialization_initialize_values(
         &builder->scratch_arena, builder->target_capacity,
         sizeof(*builder->targets), (void**)&builder->targets));
   }
-  if (predecessor_count != 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        &builder->scratch_arena, (iree_host_size_t)predecessor_count,
-        sizeof(*builder->generated_uses), (void**)&builder->generated_uses));
-  }
   const iree_host_size_t slice_group_capacity = iree_min(
       (iree_host_size_t)maximum_initial_use_count,
       builder->body->block_count + builder->table->call_boundaries.count);
@@ -600,47 +363,28 @@ static iree_status_t loom_low_spill_materialization_initialize_values(
   return iree_ok_status();
 }
 
-static bool loom_low_spill_materialization_try_source_use(
+// An incoming value already in the successor slot needs no edge transfer.
+// This includes unchanged self edges as well as required storage members.
+static bool loom_low_spill_materialization_retains_slot(
     const loom_low_spill_materialization_plan_builder_t* builder,
-    loom_value_id_t value_id, bool remove_argument_payload,
-    loom_use_t source_use,
-    loom_low_spill_materialization_logical_use_t* out_use) {
-  *out_use = (loom_low_spill_materialization_logical_use_t){
-      .target =
-          {
-              .kind = LOOM_LOW_SPILL_MATERIALIZATION_TARGET_OPERATION_OPERAND,
-              .operand_index = loom_use_operand_index(source_use),
-              .owner.operation = loom_use_user_op(source_use),
-          },
-      .branch_payload_index = UINT32_MAX,
-  };
-  uint32_t payload_index = 0;
-  if (!loom_low_spill_materialization_try_branch_payload_index(
-          builder, source_use, &payload_index)) {
-    return true;
+    uint32_t plan_index, loom_use_t use) {
+  const loom_op_t* user = loom_use_user_op(use);
+  if (!loom_direct_branch_isa(user)) {
+    // A nonwriting alias can keep its operand as long as the definition
+    // survives. The alias needs no store of its own.
+    return iree_any_bit_set(loom_use_flags(use), LOOM_USE_FLAG_IDENTITY) &&
+           loom_low_spill_materialization_has_required_storage(builder,
+                                                               plan_index) &&
+           !loom_low_allocation_spill_plan_removes_argument(
+               builder->table->module, builder->body,
+               loom_op_const_operands(user)[loom_use_operand_index(use)]);
   }
-
-  const loom_low_spill_materialization_branch_payload_t* payload =
-      &builder->branch_payloads[payload_index];
-  if (!payload->present) {
-    return false;
-  }
-  const loom_low_spill_materialization_value_ref_t current_value =
-      loom_low_spill_materialization_resolve_value(builder,
-                                                   payload->current_value);
-  if (current_value.action_index != UINT32_MAX ||
-      current_value.value_id != value_id ||
-      (remove_argument_payload &&
-       payload->block_argument_value_id == value_id)) {
-    return false;
-  }
-  out_use->target = (loom_low_spill_materialization_target_t){
-      .kind = LOOM_LOW_SPILL_MATERIALIZATION_TARGET_BRANCH_ARGUMENT,
-      .block_argument_value_id = payload->block_argument_value_id,
-      .owner.predecessor_block = loom_use_user_op(source_use)->parent_block,
-  };
-  out_use->branch_payload_index = payload_index;
-  return true;
+  const loom_value_id_t argument =
+      loom_direct_branch_dest(user)->arg_ids[loom_use_operand_index(use)];
+  return loom_value_u32_scratch_load(builder->value_index, argument) ==
+             plan_index &&
+         loom_low_allocation_spill_plan_removes_argument(
+             builder->table->module, builder->body, argument);
 }
 
 static bool loom_low_spill_materialization_try_slice_use(
@@ -657,6 +401,13 @@ static bool loom_low_spill_materialization_try_slice_use(
                                    NULL)) {
     return false;
   }
+  // Keep the definition that initializes all lanes of a required slot.
+  const uint32_t index = loom_value_u32_scratch_load(
+      builder->value_index, loom_low_slice_result(slice_op));
+  if (index != LOOM_VALUE_ORDINAL_INVALID &&
+      loom_low_spill_materialization_has_required_storage(builder, index)) {
+    return false;
+  }
   *out_slice_op = slice_op;
   *out_scope_index =
       loom_low_call_boundary_scope(&builder->table->call_boundaries, slice_op);
@@ -665,7 +416,8 @@ static bool loom_low_spill_materialization_try_slice_use(
 
 static void loom_low_spill_materialization_prepare_slice_groups(
     loom_low_spill_materialization_plan_builder_t* builder,
-    uint32_t spill_plan_index, uint32_t* out_group_count) {
+    uint32_t spill_plan_index, loom_value_id_t value_id,
+    uint32_t* out_group_count) {
   *out_group_count = 0;
   const loom_low_allocation_spill_plan_t* spill_plan =
       &builder->spill_plans[spill_plan_index];
@@ -676,7 +428,6 @@ static void loom_low_spill_materialization_prepare_slice_groups(
     return;
   }
 
-  const loom_value_id_t value_id = spill_plan->value_id;
   const loom_value_t* value =
       loom_module_value(builder->table->module, value_id);
   const loom_use_t* source_uses = loom_value_uses(value);
@@ -721,33 +472,13 @@ static void loom_low_spill_materialization_prepare_slice_groups(
   }
 }
 
-static void loom_low_spill_materialization_append_operand_reload(
-    loom_low_spill_materialization_plan_builder_t* builder,
-    uint32_t spill_plan_index, loom_low_spill_materialization_logical_use_t use,
-    loom_low_spill_materialization_record_t* record) {
-  const loom_low_allocation_spill_plan_t* spill_plan =
-      &builder->spill_plans[spill_plan_index];
-  const uint32_t action_index = loom_low_spill_materialization_append_action(
-      builder, (loom_low_spill_materialization_action_t){
-                   .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD,
-                   .spill_plan_index = spill_plan_index,
-                   .value.operand_reload = {.target = use.target},
-               });
-  if (use.branch_payload_index != UINT32_MAX) {
-    builder->branch_payloads[use.branch_payload_index].current_value =
-        loom_low_spill_materialization_action_value(action_index);
-  }
-  ++record->reload_count;
-  record->reload_bytes += spill_plan->byte_size;
-}
-
 #if IREE_HAVE_ATTRIBUTE(minsize)
 __attribute__((minsize))
 #endif
 static void loom_low_spill_materialization_append_reloads(
     loom_low_spill_materialization_plan_builder_t* builder,
-    uint32_t spill_plan_index, bool remove_argument_payload,
-    uint32_t group_count, loom_low_spill_materialization_record_t* record) {
+    uint32_t spill_plan_index, loom_value_id_t value_id, uint32_t group_count,
+    loom_low_spill_materialization_record_t* record) {
   const loom_low_allocation_spill_plan_t* spill_plan =
       &builder->spill_plans[spill_plan_index];
   const loom_low_allocation_assignment_t* assignment =
@@ -782,14 +513,13 @@ static void loom_low_spill_materialization_append_reloads(
     }
   }
 
-  const loom_value_id_t value_id = spill_plan->value_id;
   const loom_value_t* value =
       loom_module_value(builder->table->module, value_id);
   const loom_use_t* source_uses = loom_value_uses(value);
   for (uint32_t i = 0; i < value->use_count; ++i) {
-    loom_low_spill_materialization_logical_use_t use;
-    if (!loom_low_spill_materialization_try_source_use(
-            builder, value_id, remove_argument_payload, source_uses[i], &use)) {
+    const loom_use_t use = source_uses[i];
+    if (loom_low_spill_materialization_retains_slot(builder, spill_plan_index,
+                                                    use)) {
       continue;
     }
     loom_op_t* slice_op = NULL;
@@ -809,60 +539,37 @@ static void loom_low_spill_materialization_append_reloads(
           &groups[group_index];
       IREE_ASSERT_LT(group->target_cursor,
                      group->target_start + group->slice_count);
-      builder->targets[group->target_cursor++] = use.target;
+      builder->targets[group->target_cursor++] = use;
       continue;
     }
 
     if (group_index != UINT32_MAX) {
-      const uint32_t action_index =
-          loom_low_spill_materialization_append_action(
-              builder,
-              (loom_low_spill_materialization_action_t){
-                  .kind =
-                      LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD,
-                  .spill_plan_index = spill_plan_index,
-                  .value.narrow_slice_reload =
-                      {
-                          .slice_op = slice_op,
-                          .unit_offset =
-                              (uint32_t)loom_low_slice_offset(slice_op),
-                      },
-              });
-      const loom_value_id_t slice_result = loom_low_slice_result(slice_op);
-      IREE_ASSERT_LT(action_index,
-                     LOOM_LOW_SPILL_MATERIALIZATION_REPLACEMENT_BIT);
-      loom_value_u32_scratch_store(
-          builder->value_index, slice_result,
-          LOOM_LOW_SPILL_MATERIALIZATION_REPLACEMENT_BIT | action_index);
+      loom_low_spill_materialization_append_action(
+          builder,
+          (loom_low_spill_materialization_action_t){
+              .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD,
+              .spill_plan_index = spill_plan_index,
+              .value.narrow_slice_reload =
+                  {
+                      .slice_op = slice_op,
+                      .unit_offset = (uint32_t)loom_low_slice_offset(slice_op),
+                  },
+          });
+      // A narrow reload replaces the original slice and all its uses.
+      // Any independent spill plan for the retired SSA result is stale.
+      loom_module_value_ordinal_scratch_clear(builder->table->module,
+                                              loom_low_slice_result(slice_op));
       ++record->reload_count;
       record->reload_bytes += reload_byte_size;
       continue;
     }
 
-    loom_low_spill_materialization_append_operand_reload(
-        builder, spill_plan_index, use, record);
-  }
-
-  uint32_t generated_use_index_plus_one =
-      builder->generated_use_lists[spill_plan_index].head_index_plus_one;
-  while (generated_use_index_plus_one != 0) {
-    const loom_low_spill_materialization_generated_use_t* generated_use =
-        &builder->generated_uses[generated_use_index_plus_one - 1];
-    generated_use_index_plus_one = generated_use->next_index_plus_one;
     loom_low_spill_materialization_append_action(
         builder,
         (loom_low_spill_materialization_action_t){
             .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD,
             .spill_plan_index = spill_plan_index,
-            .value.operand_reload =
-                {
-                    .target =
-                        {
-                            .kind =
-                                LOOM_LOW_SPILL_MATERIALIZATION_TARGET_ACTION_SOURCE,
-                            .owner.action_index = generated_use->action_index,
-                        },
-                },
+            .value.operand_reload = use,
         });
     ++record->reload_count;
     record->reload_bytes += spill_plan->byte_size;
@@ -880,151 +587,131 @@ static void loom_low_spill_materialization_append_reloads(
 
 static void loom_low_spill_materialization_plan_one(
     loom_low_spill_materialization_plan_builder_t* builder,
-    uint32_t spill_plan_index) {
-  const loom_low_allocation_spill_plan_t* spill_plan =
-      &builder->spill_plans[spill_plan_index];
-  loom_low_spill_materialization_record_t* record =
-      &builder->records[spill_plan_index];
-
-  const loom_value_t* value =
-      loom_module_value(builder->table->module, spill_plan->value_id);
-  const bool is_block_argument = loom_value_is_block_arg(value);
-  record->value_is_block_argument = is_block_argument;
-  loom_block_t* argument_block =
-      is_block_argument ? loom_value_def_block(value) : NULL;
-  const bool remove_argument_payload =
-      loom_low_allocation_spill_plan_removes_argument(
-          builder->table->module, builder->body, spill_plan->value_id);
-
-  const loom_low_spill_materialization_value_ref_t current_value =
-      loom_low_spill_materialization_resolve_value(
-          builder,
-          loom_low_spill_materialization_original_value(spill_plan->value_id));
-  if (current_value.action_index != UINT32_MAX) {
+    loom_value_id_t value_id) {
+  const uint32_t index =
+      loom_value_u32_scratch_load(builder->value_index, value_id);
+  if (index == LOOM_VALUE_ORDINAL_INVALID) {
     return;
   }
-
+  loom_low_spill_materialization_record_t* record = &builder->records[index];
+  const bool shared_storage =
+      loom_low_spill_materialization_has_required_storage(builder, index);
+  const loom_value_t* value =
+      loom_module_value(builder->table->module, value_id);
+  const bool store_definition =
+      !(shared_storage &&
+        loom_low_capture_identity_source(value) != LOOM_VALUE_ID_INVALID) &&
+      !loom_low_allocation_spill_plan_removes_argument(builder->table->module,
+                                                       builder->body, value_id);
   uint32_t slice_group_count = 0;
-  loom_low_spill_materialization_prepare_slice_groups(builder, spill_plan_index,
+  loom_low_spill_materialization_prepare_slice_groups(builder, index, value_id,
                                                       &slice_group_count);
 
-  // Reserve the store before streaming reloads to preserve action order. A
-  // value with no surviving use emits no reload and releases the reservation.
-  const uint32_t definition_store_action_index = builder->action_count;
-  if (!remove_argument_payload) {
+  // A required slot may be read exclusively through other names.
+  if (store_definition) {
     loom_low_spill_materialization_append_action(
         builder,
         (loom_low_spill_materialization_action_t){
             .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_DEFINITION_STORE,
-            .spill_plan_index = spill_plan_index,
+            .spill_plan_index = index,
+            .value.definition_store = value_id,
         });
   }
-
-  loom_low_spill_materialization_append_reloads(builder, spill_plan_index,
-                                                remove_argument_payload,
+  loom_low_spill_materialization_append_reloads(builder, index, value_id,
                                                 slice_group_count, record);
-  if (!remove_argument_payload) {
-    if (record->reload_count == 0) {
-      IREE_ASSERT_EQ(builder->action_count, definition_store_action_index + 1);
-      builder->action_count = definition_store_action_index;
+  if (store_definition) {
+    if (record->reload_count == 0 && !shared_storage) {
+      --builder->action_count;
     } else {
       ++record->store_count;
-      record->store_bytes += spill_plan->byte_size;
+      record->store_bytes += builder->spill_plans[index].byte_size;
     }
   }
+}
 
-  if (remove_argument_payload) {
-    const uint16_t original_argument_index = loom_value_def_index(value);
+// Schedule inter-slot edge writes only after every original operand reload.
+// A loop can permute slots, so none of its writes may clobber an unread
+// source. All branch operands remain addressable until traffic is applied.
+static iree_status_t loom_low_spill_materialization_plan_arguments(
+    loom_low_spill_materialization_plan_builder_t* builder,
+    iree_arena_allocator_t* arena) {
+  const loom_low_allocation_table_t* table = builder->table;
+  for (iree_host_size_t b = 1; b < builder->body->block_count; ++b) {
+    loom_block_t* block = builder->body->blocks[b];
+    bool* removed = NULL;
     const loom_cfg_block_index_span_t predecessors =
-        loom_cfg_graph_predecessors(&builder->table->cfg_graph,
-                                    loom_block_region_index(argument_block));
-    for (iree_host_size_t i = 0; i < predecessors.count; ++i) {
-      const uint16_t predecessor_index = predecessors.values[i];
-      loom_block_t* predecessor_block =
-          (loom_block_t*)builder->table->cfg_graph.blocks[predecessor_index]
-              .block;
-      const uint32_t payload_index =
-          builder->branch_payload_starts[predecessor_index] +
-          original_argument_index;
-      IREE_ASSERT_LT(payload_index, builder->branch_payload_count);
-      loom_low_spill_materialization_branch_payload_t* payload =
-          &builder->branch_payloads[payload_index];
-      IREE_ASSERT(payload->present);
-      const loom_low_spill_materialization_value_ref_t payload_value =
-          loom_low_spill_materialization_resolve_value(builder,
-                                                       payload->current_value);
-      if (record->reload_count != 0 &&
-          (payload_value.action_index != UINT32_MAX ||
-           payload_value.value_id != spill_plan->value_id)) {
-        const uint32_t store_action_index =
-            loom_low_spill_materialization_append_action(
-                builder,
-                (loom_low_spill_materialization_action_t){
-                    .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_EDGE_STORE,
-                    .spill_plan_index = spill_plan_index,
-                    .value.edge_store =
-                        {
-                            .source = payload_value,
-                            .predecessor_block = predecessor_block,
-                        },
-                });
-        loom_low_spill_materialization_record_action_use(builder, payload_value,
-                                                         store_action_index);
-        ++record->store_count;
-        record->store_bytes += spill_plan->byte_size;
+        loom_cfg_graph_predecessors(&table->cfg_graph, (uint16_t)b);
+    for (uint16_t a = 0; a < block->arg_count; ++a) {
+      const loom_value_id_t argument = block->arg_ids[a];
+      const uint32_t index =
+          loom_value_u32_scratch_load(builder->value_index, argument);
+      if (index == LOOM_VALUE_ORDINAL_INVALID ||
+          !loom_low_allocation_spill_plan_removes_argument(
+              table->module, builder->body, argument)) {
+        continue;
       }
-
-      loom_low_spill_materialization_append_action(
-          builder,
-          (loom_low_spill_materialization_action_t){
-              .kind =
-                  LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BRANCH_ARGUMENT,
-              .spill_plan_index = spill_plan_index,
-              .value.remove_branch_argument =
-                  {
-                      .predecessor_block = predecessor_block,
-                      .block_argument_value_id = spill_plan->value_id,
-                  },
-          });
-      payload->present = false;
+      if (!removed) {
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            arena, block->arg_count, sizeof(*removed), (void**)&removed));
+        memset(removed, 0, block->arg_count * sizeof(*removed));
+        loom_low_spill_materialization_append_action(
+            builder,
+            (loom_low_spill_materialization_action_t){
+                .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS,
+                .spill_plan_index = index,
+                .value.remove_arguments = {.block = block, .slots = removed},
+            });
+      }
+      removed[a] = true;
+      loom_low_spill_materialization_record_t* record =
+          &builder->records[index];
+      if (!record->reload_count) {
+        continue;
+      }
+      for (iree_host_size_t p = 0; p < predecessors.count; ++p) {
+        loom_op_t* branch = (loom_op_t*)loom_block_const_last_op(
+            table->cfg_graph.blocks[predecessors.values[p]].block);
+        const loom_value_id_t source = loom_op_const_operands(branch)[a];
+        if (loom_value_u32_scratch_load(builder->value_index, source) ==
+            index) {
+          continue;
+        }
+        loom_low_spill_materialization_append_action(
+            builder,
+            (loom_low_spill_materialization_action_t){
+                .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_EDGE_STORE,
+                .spill_plan_index = index,
+                .value.edge_store = loom_use_make(branch, a, 0),
+            });
+        ++record->store_count;
+        record->store_bytes += builder->spill_plans[index].byte_size;
+      }
     }
-    loom_low_spill_materialization_append_action(
-        builder,
-        (loom_low_spill_materialization_action_t){
-            .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BLOCK_ARGUMENT,
-            .spill_plan_index = spill_plan_index,
-            .value.remove_block_argument =
-                {
-                    .value_id = spill_plan->value_id,
-                },
-        });
   }
+  return iree_ok_status();
 }
 
 static void loom_low_spill_materialization_plan_all(
     loom_low_spill_materialization_plan_builder_t* builder) {
   const loom_low_placement_table_t* placement = &builder->table->placement;
-  if (placement->storage_value_order_count == 0) {
-    for (uint32_t i = 0; i < builder->spill_plan_count; ++i) {
-      loom_low_spill_materialization_plan_one(builder, i);
-    }
-    return;
-  }
-
-  // Placement retains structural SSA storage topology in users-before-sources
-  // order. Visit it in reverse so a source plan can replace slice results
-  // before their now-stale plans observe the immutable source IR.
   const loom_liveness_analysis_t* liveness = &builder->table->liveness;
-  IREE_ASSERT_EQ(placement->storage_value_order_count, liveness->value_count);
-  for (loom_value_ordinal_t cursor = placement->storage_value_order_count;
-       cursor > 0; --cursor) {
-    const loom_value_ordinal_t value_ordinal =
-        placement->storage_value_order[cursor - 1];
-    IREE_ASSERT_LT(value_ordinal, liveness->value_count);
-    uint32_t spill_plan_index = 0;
-    if (loom_low_spill_materialization_try_spill_plan_index(
-            builder, liveness->value_ids[value_ordinal], &spill_plan_index)) {
-      loom_low_spill_materialization_plan_one(builder, spill_plan_index);
+  if (placement->storage_value_order_count != 0) {
+    // Structural users follow their sources so a narrow reload can retire
+    // a stale slice plan before the latter materializes any traffic.
+    for (loom_value_ordinal_t cursor = placement->storage_value_order_count;
+         cursor > 0; --cursor) {
+      loom_low_spill_materialization_plan_one(
+          builder,
+          liveness->value_ids[placement->storage_value_order[cursor - 1]]);
+    }
+  } else if (builder->required_intervals) {
+    for (loom_value_ordinal_t i = 0; i < liveness->value_count; ++i) {
+      loom_low_spill_materialization_plan_one(builder, liveness->value_ids[i]);
+    }
+  } else {
+    for (uint32_t i = 0; i < builder->spill_plan_count; ++i) {
+      loom_low_spill_materialization_plan_one(builder,
+                                              builder->spill_plans[i].value_id);
     }
   }
 }
@@ -1036,20 +723,6 @@ static uint32_t loom_low_spill_materialization_operation_index(
       loom_liveness_operation_index_for_op(&builder->table->liveness, op);
   IREE_ASSERT_NE(operation_index, UINT32_MAX);
   return operation_index;
-}
-
-static const loom_op_t* loom_low_spill_materialization_target_source_op(
-    const loom_low_spill_materialization_target_t* target) {
-  switch (target->kind) {
-    case LOOM_LOW_SPILL_MATERIALIZATION_TARGET_OPERATION_OPERAND:
-      return target->owner.operation;
-    case LOOM_LOW_SPILL_MATERIALIZATION_TARGET_BRANCH_ARGUMENT:
-      return loom_block_const_last_op(target->owner.predecessor_block);
-    case LOOM_LOW_SPILL_MATERIALIZATION_TARGET_ACTION_SOURCE:
-      return NULL;
-  }
-  IREE_ASSERT_UNREACHABLE("unknown spill materialization target kind");
-  return NULL;
 }
 
 static bool loom_low_spill_materialization_definition_is_entry_traffic(
@@ -1080,25 +753,21 @@ static iree_status_t loom_low_spill_materialization_project_instructions(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       &builder->scratch_arena, builder->action_count, sizeof(*action_anchors),
       (void**)&action_anchors));
-  for (uint32_t i = 0; i < builder->action_count; ++i) {
-    action_anchors[i].instruction.operation_index = UINT32_MAX;
-  }
+  uint32_t instruction_count = 0;
   for (uint32_t i = 0; i < builder->action_count; ++i) {
     const loom_low_spill_materialization_action_t* action =
         &builder->actions[i];
     uint32_t operation_index = UINT32_MAX;
-    uint32_t root_order = LOOM_LOW_SPILL_MATERIALIZATION_ORDINARY_ROOT_BIT | i;
-    uint32_t local_order = UINT32_MAX;
+    uint32_t insertion_order =
+        LOOM_LOW_SPILL_MATERIALIZATION_ORDINARY_ORDER_BIT | i;
     bool executes_after = false;
     switch (action->kind) {
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_DEFINITION_STORE: {
-        const loom_low_allocation_spill_plan_t* spill_plan =
-            &builder->spill_plans[action->spill_plan_index];
-        const loom_value_t* value =
-            loom_module_value(builder->table->module, spill_plan->value_id);
+        const loom_value_t* value = loom_module_value(
+            builder->table->module, action->value.definition_store);
         if (loom_low_spill_materialization_definition_is_entry_traffic(builder,
                                                                        value)) {
-          root_order = i;
+          insertion_order = i;
           if (builder->table->entry_traffic_end != NULL) {
             operation_index = loom_low_spill_materialization_operation_index(
                 builder, builder->table->entry_traffic_end);
@@ -1119,38 +788,19 @@ static iree_status_t loom_low_spill_materialization_project_instructions(
           executes_after = true;
           // Repeated fixed-anchor insertions execute in reverse
           // transformation order.
-          root_order = LOOM_LOW_SPILL_MATERIALIZATION_ORDINARY_ROOT_BIT |
-                       (INT32_MAX - i);
+          insertion_order = LOOM_LOW_SPILL_MATERIALIZATION_ORDINARY_ORDER_BIT |
+                            (INT32_MAX - i);
         }
         break;
       }
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_EDGE_STORE:
         operation_index = loom_low_spill_materialization_operation_index(
-            builder, loom_block_const_last_op(
-                         action->value.edge_store.predecessor_block));
+            builder, loom_use_user_op(action->value.edge_store));
         break;
-      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD: {
-        const loom_low_spill_materialization_target_t* target =
-            &action->value.operand_reload.target;
-        if (target->kind ==
-            LOOM_LOW_SPILL_MATERIALIZATION_TARGET_ACTION_SOURCE) {
-          const uint32_t target_action_index = target->owner.action_index;
-          IREE_ASSERT_LT(target_action_index, i);
-          const loom_low_spill_materialization_instruction_sort_t*
-              target_anchor = &action_anchors[target_action_index];
-          IREE_ASSERT_NE(target_anchor->instruction.operation_index,
-                         UINT32_MAX);
-          operation_index = target_anchor->instruction.operation_index;
-          executes_after = loom_low_spill_materialization_instruction_is_after(
-              &target_anchor->instruction);
-          root_order = target_anchor->root_order;
-          local_order = i;
-        } else {
-          operation_index = loom_low_spill_materialization_operation_index(
-              builder, loom_low_spill_materialization_target_source_op(target));
-        }
+      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD:
+        operation_index = loom_low_spill_materialization_operation_index(
+            builder, loom_use_user_op(action->value.operand_reload));
         break;
-      }
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD:
         operation_index = loom_low_spill_materialization_operation_index(
             builder, action->value.narrow_slice_reload.slice_op);
@@ -1166,8 +816,7 @@ static iree_status_t loom_low_spill_materialization_project_instructions(
         uint32_t earliest_point = UINT32_MAX;
         for (uint32_t j = 0; j < target_count; ++j) {
           const loom_op_t* target_op =
-              loom_low_spill_materialization_target_source_op(
-                  &builder->targets[target_start + j]);
+              loom_use_user_op(builder->targets[target_start + j]);
           IREE_ASSERT_ARGUMENT(target_op);
           const uint32_t target_operation_index =
               loom_low_spill_materialization_operation_index(builder,
@@ -1182,32 +831,25 @@ static iree_status_t loom_low_spill_materialization_project_instructions(
         }
         break;
       }
-      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BRANCH_ARGUMENT:
-      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BLOCK_ARGUMENT:
+      case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS:
         continue;
     }
     IREE_ASSERT_NE(operation_index, UINT32_MAX);
-    action_anchors[i] = (loom_low_spill_materialization_instruction_sort_t){
-        .instruction =
-            {
-                .operation_index = operation_index,
-                .action_index_and_after =
-                    i |
-                    (executes_after
-                         ? LOOM_LOW_SPILL_MATERIALIZATION_INSTRUCTION_AFTER_BIT
-                         : 0),
-            },
-        .root_order = root_order,
-        .local_order = local_order,
-    };
+    action_anchors[instruction_count++] =
+        (loom_low_spill_materialization_instruction_sort_t){
+            .instruction =
+                {
+                    .operation_index = operation_index,
+                    .action_index_and_after =
+                        i |
+                        (executes_after
+                             ? LOOM_LOW_SPILL_MATERIALIZATION_INSTRUCTION_AFTER_BIT
+                             : 0),
+                },
+            .insertion_order = insertion_order,
+        };
   }
 
-  uint32_t instruction_count = 0;
-  for (uint32_t i = 0; i < builder->action_count; ++i) {
-    if (action_anchors[i].instruction.operation_index != UINT32_MAX) {
-      action_anchors[instruction_count++] = action_anchors[i];
-    }
-  }
   uint64_t expected_instruction_count = 0;
   for (uint32_t i = 0; i < builder->spill_plan_count; ++i) {
     expected_instruction_count += builder->records[i].store_count;
@@ -1263,9 +905,7 @@ static iree_status_t loom_low_spill_materialization_plan_transfers(
         LOOM_LOW_SPILL_MATERIALIZATION_ACTION_DEFINITION_STORE) {
       action->moves_source = true;
     } else if (action->kind ==
-                   LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD &&
-               action->value.operand_reload.target.kind !=
-                   LOOM_LOW_SPILL_MATERIALIZATION_TARGET_ACTION_SOURCE) {
+               LOOM_LOW_SPILL_MATERIALIZATION_ACTION_OPERAND_RELOAD) {
       if (!last_operation) {
         IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
             &builder->scratch_arena, builder->spill_plan_count,
@@ -1305,7 +945,7 @@ static iree_status_t loom_low_spill_materialization_plan_copy(
     memcpy(actions, builder->actions,
            (iree_host_size_t)builder->action_count * sizeof(*actions));
   }
-  loom_low_spill_materialization_target_t* targets = NULL;
+  loom_use_t* targets = NULL;
   if (builder->target_count != 0) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         arena, builder->target_count, sizeof(*targets), (void**)&targets));
@@ -1328,9 +968,8 @@ static iree_status_t loom_low_spill_materialization_plan_copy(
 static loom_low_spill_storage_interval_t
 loom_low_spill_materialization_storage_interval(
     const loom_low_allocation_table_t* table,
-    const loom_low_allocation_spill_plan_t* plan, uint32_t plan_index) {
-  const loom_low_allocation_assignment_t* assignment =
-      &table->assignments[plan->assignment_index];
+    const loom_low_allocation_spill_plan_t* plan, uint32_t plan_index,
+    const loom_low_allocation_assignment_t* assignment) {
   loom_low_spill_storage_interval_t interval = {
       .plan = plan,
       .plan_index = plan_index,
@@ -1339,7 +978,8 @@ loom_low_spill_materialization_storage_interval(
       .last_block = loom_liveness_block_index_at_point(
           &table->liveness, assignment->end_point - 1u),
   };
-  const loom_value_t* value = loom_module_value(table->module, plan->value_id);
+  const loom_value_t* value =
+      loom_module_value(table->module, assignment->value_id);
   if (loom_value_is_block_arg(value)) {
     const uint16_t block_index =
         loom_block_region_index(loom_value_def_block(value));
@@ -1365,6 +1005,112 @@ loom_low_spill_materialization_storage_interval(
   return interval;
 }
 
+typedef struct loom_low_spill_storage_member_t {
+  // Earliest selected spill plan for this storage origin, or UINT32_MAX.
+  uint32_t plan_index;
+  // Whether the origin carries a required branch value.
+  bool required;
+  // Whether this name is an endpoint or nonwriting alias of whole registers.
+  bool transports_storage;
+} loom_low_spill_storage_member_t;
+
+// A required edge can execute with fewer active lanes than its source or
+// successor. Save the component at its actual writers. Reloading or copying
+// on the edge would lose the lanes that resume in the successor.
+static iree_status_t loom_low_spill_materialization_index_storage(
+    loom_low_spill_materialization_plan_builder_t* builder) {
+  const loom_low_allocation_table_t* table = builder->table;
+  for (uint32_t i = 0; i < builder->spill_plan_count; ++i) {
+    const loom_value_id_t value_id = builder->spill_plans[i].value_id;
+    loom_module_value_ordinal_scratch_set(table->module, value_id, i);
+    builder->records[i].value_is_block_argument =
+        loom_value_is_block_arg(loom_module_value(table->module, value_id));
+  }
+  const loom_low_placement_table_t* placement = &table->placement;
+  if (!iree_any_bit_set(placement->storage.flags,
+                        LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES)) {
+    return iree_ok_status();
+  }
+
+  const loom_liveness_analysis_t* liveness = &table->liveness;
+  const loom_value_ordinal_t* origins =
+      placement->tied_storage_origins_by_value_ordinal;
+  loom_low_spill_storage_member_t* members = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate_array(&builder->scratch_arena, liveness->value_count,
+                                sizeof(*members), (void**)&members));
+  for (loom_value_ordinal_t i = 0; i < liveness->value_count; ++i) {
+    members[i] = (loom_low_spill_storage_member_t){.plan_index = UINT32_MAX};
+  }
+  // Structural edges and nonwriting aliases observe a complete register.
+  // Destructive ties may instead start with only some defined parts. Their
+  // instruction-local operands keep their own spill plans.
+  for (uint32_t i = 0; i < placement->relation_count; ++i) {
+    const loom_low_placement_relation_t* relation = &placement->relations[i];
+    if (relation->kind != LOOM_LOW_PLACEMENT_RELATION_SAME_STORAGE ||
+        !iree_any_bit_set(relation->flags,
+                          LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD) ||
+        iree_any_bit_set(relation->flags,
+                         LOOM_LOW_PLACEMENT_RELATION_FLAG_WRITES_STORAGE)) {
+      continue;
+    }
+    const loom_value_ordinal_t source = relation->source_ordinal;
+    const loom_value_ordinal_t result = relation->result_ordinal;
+    members[source].transports_storage = true;
+    members[result].transports_storage = true;
+    loom_low_spill_storage_member_t* origin = &members[origins[result]];
+    origin->required |= relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH;
+    const uint32_t source_index = loom_value_u32_scratch_load(
+        builder->value_index, liveness->value_ids[source]);
+    const uint32_t result_index = loom_value_u32_scratch_load(
+        builder->value_index, liveness->value_ids[result]);
+    origin->plan_index =
+        iree_min(origin->plan_index, iree_min(source_index, result_index));
+  }
+
+  for (loom_value_ordinal_t i = 0; i < liveness->value_count; ++i) {
+    const loom_low_spill_storage_member_t* origin = &members[origins[i]];
+    const uint32_t index = origin->plan_index;
+    if (!origin->required || index == UINT32_MAX ||
+        !members[i].transports_storage) {
+      continue;
+    }
+    const loom_low_allocation_assignment_t* assignment =
+        loom_low_allocation_assignment_for_value_ordinal(table, i, NULL);
+    if (!assignment ||
+        iree_any_bit_set(table->target.descriptor_set
+                             ->reg_classes[assignment->descriptor_reg_class_id]
+                             .flags,
+                         LOOM_LOW_REG_CLASS_FLAG_REFERENCE)) {
+      // Managed registers need independent ownership transfer at each use.
+      continue;
+    }
+    if (!builder->required_intervals) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          &builder->scratch_arena, builder->spill_plan_count,
+          sizeof(*builder->required_intervals),
+          (void**)&builder->required_intervals));
+      memset(builder->required_intervals, 0,
+             builder->spill_plan_count * sizeof(*builder->required_intervals));
+    }
+    loom_value_u32_scratch_store(builder->value_index, assignment->value_id,
+                                 index);
+    const loom_low_spill_storage_interval_t member =
+        loom_low_spill_materialization_storage_interval(
+            table, &builder->spill_plans[index], index, assignment);
+    loom_low_spill_storage_interval_t* interval =
+        &builder->required_intervals[index];
+    if (!interval->plan) {
+      *interval = member;
+    } else {
+      interval->first_block =
+          iree_min(interval->first_block, member.first_block);
+      interval->last_block = iree_max(interval->last_block, member.last_block);
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_low_spill_materialization_plan_storage(
     loom_low_spill_materialization_plan_builder_t* builder,
     iree_arena_allocator_t* arena) {
@@ -1385,9 +1131,13 @@ static iree_status_t loom_low_spill_materialization_plan_storage(
   for (uint32_t i = 0; i < builder->spill_plan_count; ++i) {
     if (loom_low_spill_materialization_record_has_traffic(
             &builder->records[i])) {
+      const loom_low_allocation_spill_plan_t* plan = &builder->spill_plans[i];
       intervals[interval_count++] =
-          loom_low_spill_materialization_storage_interval(
-              builder->table, &builder->spill_plans[i], i);
+          loom_low_spill_materialization_has_required_storage(builder, i)
+              ? builder->required_intervals[i]
+              : loom_low_spill_materialization_storage_interval(
+                    builder->table, plan, i,
+                    &builder->table->assignments[plan->assignment_index]);
     }
   }
 
@@ -1419,11 +1169,6 @@ IREE_ATTRIBUTE_NOINLINE iree_status_t loom_low_spill_materialization_plan_build(
   if (spill_plan_count == 0) {
     return iree_ok_status();
   }
-  if (spill_plan_count >= LOOM_LOW_SPILL_MATERIALIZATION_REPLACEMENT_BIT) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "spill materialization plan count overflow");
-  }
-
   loom_low_spill_materialization_plan_builder_t builder = {
       .table = table,
       .spill_plans = spill_plans,
@@ -1439,8 +1184,10 @@ IREE_ATTRIBUTE_NOINLINE iree_status_t loom_low_spill_materialization_plan_build(
                                                    (void**)&builder.records);
   if (iree_status_is_ok(status)) {
     memset(builder.records, 0, spill_plan_count * sizeof(*builder.records));
-    status = loom_low_spill_materialization_initialize_branches(&builder);
+    status = loom_low_spill_materialization_index_storage(&builder);
   }
+  const iree_arena_checkpoint_t checkpoint =
+      iree_arena_checkpoint_save(&builder.scratch_arena);
   if (iree_status_is_ok(status)) {
     status = loom_low_spill_materialization_initialize_values(&builder);
   }
@@ -1459,26 +1206,25 @@ IREE_ATTRIBUTE_NOINLINE iree_status_t loom_low_spill_materialization_plan_build(
   }
   if (iree_status_is_ok(status)) {
     loom_low_spill_materialization_plan_all(&builder);
+    status = loom_low_spill_materialization_plan_arguments(&builder, arena);
   }
   if (iree_status_is_ok(status)) {
     status = loom_low_spill_materialization_plan_copy(&builder, arena, &plan);
   }
-  for (uint32_t i = 0; i < builder.spill_plan_count; ++i) {
-    loom_module_value_ordinal_scratch_clear(table->module,
-                                            spill_plans[i].value_id);
-  }
-  for (uint32_t i = 0; i < builder.action_count; ++i) {
-    const loom_low_spill_materialization_action_t* action = &builder.actions[i];
-    if (action->kind ==
-        LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD) {
-      loom_module_value_ordinal_scratch_clear(
-          table->module,
-          loom_low_slice_result(action->value.narrow_slice_reload.slice_op));
+  if (builder.required_intervals) {
+    for (loom_value_ordinal_t i = 0; i < table->liveness.value_count; ++i) {
+      loom_module_value_ordinal_scratch_clear(table->module,
+                                              table->liveness.value_ids[i]);
+    }
+  } else {
+    for (uint32_t i = 0; i < builder.spill_plan_count; ++i) {
+      loom_module_value_ordinal_scratch_clear(table->module,
+                                              spill_plans[i].value_id);
     }
   }
   loom_module_value_ordinal_scratch_release(table->module);
   if (iree_status_is_ok(status)) {
-    iree_arena_reset(&builder.scratch_arena);
+    iree_arena_checkpoint_restore(&checkpoint);
     status = loom_low_spill_materialization_plan_storage(&builder, arena);
   }
   if (iree_status_is_ok(status)) {

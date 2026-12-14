@@ -109,8 +109,6 @@ typedef struct loom_low_placement_build_state_t {
     uint32_t appended_write_relation_count;
     // Alias families present before optional storage refinement.
     loom_low_placement_storage_flags_t flags;
-    // Whether a branch requires a payload and argument to share storage.
-    bool has_required_edges;
   } storage;
   // Relation ranges indexed by result ordinal or hard-location storage owner.
   // Before prefixing, start marks a reserved defining-transfer first slot.
@@ -258,8 +256,10 @@ static iree_status_t loom_low_placement_collect_relation(
   if (loom_low_placement_relation_is_edge_payload(relation)) {
     IREE_ASSERT_LT(state->edge_relation_count, UINT32_MAX);
     ++state->edge_relation_count;
-    state->storage.has_required_edges |= iree_any_bit_set(
-        relation->flags, LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD);
+    if (iree_any_bit_set(relation->flags,
+                         LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD)) {
+      state->storage.flags |= LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES;
+    }
     if (relation->source_ordinal == relation->result_ordinal &&
         relation->source_unit_offset == relation->result_unit_offset) {
       collected_relation->flags |=
@@ -1396,9 +1396,9 @@ static iree_status_t loom_low_placement_select_copy_sources(
     return iree_ok_status();
   }
   const loom_value_ordinal_t value_count = state->value_domain->value_count;
-  if (state->storage.has_required_edges &&
-      iree_any_bit_set(state->storage.flags,
-                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES)) {
+  if (iree_all_bits_set(state->storage.flags,
+                        LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES |
+                            LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES)) {
     IREE_RETURN_IF_ERROR(loom_low_storage_contents_classify(
         state->loop_nest->graph, state->liveness->value_ids, value_count,
         state->tied_storage_origins_by_value_ordinal, state->arena,

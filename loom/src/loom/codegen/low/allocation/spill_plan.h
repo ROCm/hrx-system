@@ -55,46 +55,6 @@ typedef struct loom_low_allocation_spill_traffic_table_t {
   struct loom_low_allocation_spill_plan_slice_group_t* slice_groups_by_scope;
 } loom_low_allocation_spill_traffic_table_t;
 
-// Reference to an original SSA value or a value produced by an earlier spill
-// materialization action. Exactly one field is valid.
-typedef struct loom_low_spill_materialization_value_ref_t {
-  // Original SSA value, or LOOM_VALUE_ID_INVALID for an action result.
-  loom_value_id_t value_id;
-  // Producing action index, or UINT32_MAX for an original SSA value.
-  uint32_t action_index;
-} loom_low_spill_materialization_value_ref_t;
-
-typedef enum loom_low_spill_materialization_target_kind_e {
-  // Operand on an operation retained from the source function.
-  LOOM_LOW_SPILL_MATERIALIZATION_TARGET_OPERATION_OPERAND = 0,
-  // Payload for an original destination block argument on the current branch.
-  LOOM_LOW_SPILL_MATERIALIZATION_TARGET_BRANCH_ARGUMENT = 1,
-  // Logical source consumed by an earlier materialization action.
-  LOOM_LOW_SPILL_MATERIALIZATION_TARGET_ACTION_SOURCE = 2,
-} loom_low_spill_materialization_target_kind_t;
-
-// Mutable logical source targeted by a spill reload. Branch targets name the
-// destination argument instead of a positional operand so earlier argument
-// removal cannot invalidate the target. Action sources are resolved before the
-// consuming traffic action is emitted.
-typedef struct loom_low_spill_materialization_target_t {
-  // Target kind selecting the active union member.
-  uint8_t kind;
-  // Operand index for operation targets.
-  uint16_t operand_index;
-  // Original destination block argument for branch targets.
-  loom_value_id_t block_argument_value_id;
-  // Owner of the targeted operand occurrence.
-  union {
-    // Source operation owning an original operand.
-    loom_op_t* operation;
-    // Predecessor block whose current terminator owns a branch payload.
-    loom_block_t* predecessor_block;
-    // Earlier action consuming the logical source.
-    uint32_t action_index;
-  } owner;
-} loom_low_spill_materialization_target_t;
-
 typedef enum loom_low_spill_materialization_action_kind_e {
   // Store a spilled value at its definition or function entry.
   LOOM_LOW_SPILL_MATERIALIZATION_ACTION_DEFINITION_STORE = 0,
@@ -106,15 +66,12 @@ typedef enum loom_low_spill_materialization_action_kind_e {
   LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD = 3,
   // Reload a complete spilled value shared by a call-free slice group.
   LOOM_LOW_SPILL_MATERIALIZATION_ACTION_SHARED_SLICE_RELOAD = 4,
-  // Remove one current predecessor payload from its branch.
-  LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BRANCH_ARGUMENT = 5,
-  // Remove a spilled non-entry block argument from its block.
-  LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_BLOCK_ARGUMENT = 6,
+  // Remove the selected arguments and their incoming payloads together.
+  LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS = 5,
 } loom_low_spill_materialization_action_kind_t;
 
-// One ordered spill materialization action. The action sequence models the
-// semantic operand and CFG effects that application performs, so later actions
-// target stable occurrences instead of rediscovering uses from rewritten IR.
+// A traffic or signature edit. Operand positions remain stable until all
+// traffic has executed and every incoming edge has consumed its payloads.
 typedef struct loom_low_spill_materialization_action_t {
   // Action kind selecting the active union member.
   uint8_t kind;
@@ -123,16 +80,12 @@ typedef struct loom_low_spill_materialization_action_t {
   // Index of the spill plan whose storage this action reads or writes.
   uint32_t spill_plan_index;
   union {
-    struct {
-      // Current payload stored on the predecessor edge.
-      loom_low_spill_materialization_value_ref_t source;
-      // Predecessor block receiving the store before its current terminator.
-      loom_block_t* predecessor_block;
-    } edge_store;
-    struct {
-      // Operand occurrence replaced by the reload result.
-      loom_low_spill_materialization_target_t target;
-    } operand_reload;
+    // Value saved at its definition, possibly another name of the same slot.
+    loom_value_id_t definition_store;
+    // Incoming payload stored immediately before its original branch.
+    loom_use_t edge_store;
+    // Operand replaced by a reload before its user.
+    loom_use_t operand_reload;
     struct {
       // Slice operation replaced and erased by this reload.
       loom_op_t* slice_op;
@@ -148,17 +101,22 @@ typedef struct loom_low_spill_materialization_action_t {
       uint32_t target_count;
     } shared_slice_reload;
     struct {
-      // Predecessor block whose current branch loses one payload.
-      loom_block_t* predecessor_block;
-      // Original destination argument identifying the current payload index.
-      loom_value_id_t block_argument_value_id;
-    } remove_branch_argument;
-    struct {
-      // Original block argument removed from its current signature position.
-      loom_value_id_t value_id;
-    } remove_block_argument;
+      // Successor whose signature and incoming payloads are compacted.
+      loom_block_t* block;
+      // One entry per original successor argument.
+      const bool* slots;
+    } remove_arguments;
   } value;
 } loom_low_spill_materialization_action_t;
+
+// Reads the current payload at an original edge position. An earlier
+// instruction may have replaced this operand with a reload.
+static inline loom_value_id_t loom_low_spill_materialization_edge_source(
+    const loom_low_spill_materialization_action_t* action) {
+  const loom_use_t use = action->value.edge_store;
+  return loom_op_const_operands(
+      loom_use_user_op(use))[loom_use_operand_index(use)];
+}
 
 enum {
   // The instruction executes after its original liveness point instead of
@@ -221,7 +179,7 @@ typedef struct loom_low_spill_materialization_plan_t {
   // Number of records in |instructions|.
   iree_host_size_t instruction_count;
   // Shared-slice operand targets referenced by action spans.
-  const loom_low_spill_materialization_target_t* targets;
+  const loom_use_t* targets;
   // Number of records in |targets|.
   iree_host_size_t target_count;
   // Exact action and traffic records indexed by input spill plan.
@@ -307,7 +265,7 @@ bool loom_low_spill_materialization_plan_query_traffic(
 
 // Builds the exact ordered actions for the selected spill batch. The source IR
 // and allocation snapshot remain immutable. All retained arrays are owned by
-// |arena|; branch and generated-use scratch is released before return.
+// |arena|. Temporary value and storage indices are released before return.
 iree_status_t loom_low_spill_materialization_plan_build(
     const loom_low_allocation_table_t* table,
     const loom_low_allocation_spill_plan_t* spill_plans,

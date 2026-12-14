@@ -672,3 +672,89 @@ low.func.def target<amdgpu.rdna3.core>(@target) @reconstruct_pair_after_half(%wi
   %pair_remat = concat(%a_remat, %b_remat) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %wide, %pair_remat, %rounded
 }
+
+// ====
+
+// The branch runs with fewer active lanes than the product or the final sum.
+// Every lane must save its product before EXEC changes. The fact alias after
+// the mask change observes the same bits and cannot initialize the slot.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=amdgpu.vgpr=2}
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_spill(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %outer = s_mov_b64_exec_read
+  %local = v_mul_lo_u32 %left, %right
+  s_mov_b64_exec %mask
+  %alias = low.assume %local [range(%local, 0, 4096)] : reg<amdgpu.vgpr>
+  low.br.identity(0, 1) ^join(%alias: reg<amdgpu.vgpr>)
+^join(%state: reg<amdgpu.vgpr>):
+  s_mov_b64_exec %outer
+  %pair = v_add_u32 %left, %right
+  %sum = v_add_u32 %pair, %state
+  return %sum
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_spill(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %masked_spill_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %masked_spill_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  low.spill %left, %masked_spill_spill_storage_0 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %outer = s_mov_b64_exec_read
+  %11 = low.reload %masked_spill_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %local = v_mul_lo_u32 %11, %right
+  low.spill %local, %masked_spill_spill_storage_1 : reg<amdgpu.vgpr>, low.storage<scratch>
+  s_mov_b64_exec %mask
+  %alias = low.assume %local [range(%local, 0, 4096)] : reg<amdgpu.vgpr>
+  low.br ^join
+^join:
+  s_mov_b64_exec %outer
+  %12 = low.reload %masked_spill_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %pair = v_add_u32 %12, %right
+  %14 = low.reload %masked_spill_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %sum = v_add_u32 %pair, %14
+  return %sum
+}
+
+// ====
+
+// Even a cheap constant cannot be replayed at a required branch. Lanes
+// outside its EXEC mask still need the original seed after reconvergence.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=amdgpu.vgpr=2}
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_seed(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %outer = s_mov_b64_exec_read
+  %local = v_mov_b32 17
+  s_mov_b64_exec %mask
+  low.br.identity(0, 1) ^join(%local: reg<amdgpu.vgpr>)
+^join(%state: reg<amdgpu.vgpr>):
+  s_mov_b64_exec %outer
+  %pair = v_add_u32 %left, %right
+  %sum = v_add_u32 %pair, %state
+  return %sum
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_seed(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %masked_seed_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %masked_seed_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  low.spill %left, %masked_seed_spill_storage_0 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %outer = s_mov_b64_exec_read
+  %local = v_mov_b32 17
+  low.spill %local, %masked_seed_spill_storage_1 : reg<amdgpu.vgpr>, low.storage<scratch>
+  s_mov_b64_exec %mask
+  low.br ^join
+^join:
+  s_mov_b64_exec %outer
+  %10 = low.reload %masked_seed_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %pair = v_add_u32 %10, %right
+  %12 = low.reload %masked_seed_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %sum = v_add_u32 %pair, %12
+  return %sum
+}
