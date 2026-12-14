@@ -448,3 +448,31 @@ func.def public @construct_bound(%value: i32, %rows_dim0: index, %rows: view<[%r
   %counts_value = scalar.assume %value [ge(%value, 0)] : i32
   func.return %counts_value, %rows_dim0, %rows : i32, index, view<[%rows_dim0]xi32>
 }
+
+// ====
+// RUN: roundtrip
+// A count of 16,777,217 satisfies either comparison after conversion to f32.
+// Returning the source count must preserve its low bit.
+#include <loomcxx/predicate.h>
+struct Counter { unsigned value; };
+unsigned retain(unsigned count) {
+  loom::assume(count != 0.0f);
+  return count;
+}
+unsigned retain_member(Counter counter) {
+  loom::assume(counter.value == 16777216.0f);
+  return counter.value;
+}
+
+// ----
+func.def public @retain(%count: i32) -> (i32) {
+  %2 = scalar.uitofp %count : i32 to f32
+  %3 = scalar.assume %2 [ne(%2, 0.0)] : f32
+  func.return %count : i32
+}
+
+func.def public @retain_member(%counter_value: i32) -> (i32) {
+  %6 = scalar.uitofp %counter_value : i32 to f32
+  %7 = scalar.assume %6 [eq(%6, 16777216.0)] : f32
+  func.return %counter_value : i32
+}
