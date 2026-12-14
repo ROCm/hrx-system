@@ -361,6 +361,9 @@ typedef struct loom_low_schedule_build_state_t {
   uint16_t* node_dependency_latency_cycles;
   // Longest same-block latency path starting at each node.
   uint32_t* node_critical_path_cycles;
+  // Pressure-order (last load, store) keys within a source range. UINT64_MAX
+  // marks nodes outside every such transfer. NULL for all other strategies.
+  uint64_t* node_transfer_keys;
   // Downstream visible register demand reached through structural nodes.
   uint32_t* node_pressure_demand_units;
   // Maximum downstream register width needed to advance each node's value.

@@ -382,3 +382,50 @@ low.func.def schedule(locked) target<test.low.core>(@target) @locked_memory_barr
 block 0 order: 0, 1, 2, 3
 node 1 <- 0
 node 3 <- 0, 1
+
+// ====
+
+// Two in-place streams use related biases. Doubling the bias before
+// the first store keeps both variants live across the first load.
+// Delaying that setup until the second transfer saves one vector.
+// RUN: emit low-schedule-query @streamed_packets strategy=pressure order=* scheduled-pressure=test.i32
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @streamed_packets(%left: reg<test.ptr>, %right: reg<test.ptr>, %bias: reg<test.i32 x4>) asm {
+  %double_bias = test.add.v4i32 %bias, %bias
+  %first = test.load.v4i32 %left
+  %left_sum = test.add.v4i32 %first, %bias
+  test.store.v4i32 %left, %left_sum
+  %second = test.load.v4i32 %right
+  %right_sum = test.add.v4i32 %second, %double_bias
+  test.store.v4i32 %right, %right_sum
+  return
+}
+
+// ----
+block 0 order: 1, 2, 3, 0, 4, 5, 6, 7
+scheduled pressure test.i32: peak-live-units=8 peak-live-values=2
+
+// ====
+
+// Both stores must wait for both loads, even though only the sum uses
+// the second input. Finishing the scaled value early would need three
+// live vectors when the complete snapshot and both stores fit in two.
+// RUN: emit low-schedule-query @joined_packets strategy=pressure order=* scheduled-pressure=test.i32
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @joined_packets(%left: reg<test.ptr>, %right: reg<test.ptr>) asm {
+  %first = test.load.v4i32 %left
+  %second = test.load.v4i32 %right
+  %sum = test.add.v4i32 %first, %second
+  %scaled = test.add.v4i32 %first, %first
+  test.store.v4i32 %right, %sum
+  test.store.v4i32 %left, %scaled
+  return
+}
+
+// ----
+block 0 order: 0, 1, 2, 4, 3, 5, 6
+scheduled pressure test.i32: peak-live-units=8 peak-live-values=2

@@ -1035,6 +1035,16 @@ void loom_low_schedule_candidate_policy_select(
     (void)loom_low_schedule_ready_frontier_copy_best(
         &ready_policy->frontier, LOOM_LOW_SCHEDULE_READY_VIEW_SOURCE,
         /*capacity=*/1, &out_selection->chosen_node);
+  } else if (state->node_transfer_keys) {
+    uint32_t first;
+    (void)loom_low_schedule_ready_frontier_copy_best(
+        &ready_policy->frontier, LOOM_LOW_SCHEDULE_READY_VIEW_SCHEDULE,
+        /*capacity=*/1, &first);
+    if (state->node_transfer_keys[first] != UINT64_MAX) {
+      out_selection->chosen_node = first;
+    }
+  }
+  if (out_selection->chosen_node != LOOM_LOW_SCHEDULE_NODE_NONE) {
     if (policy->nominee_capacity != 0) {
       loom_low_schedule_pressure_score_candidate(
           state, pressure_state, ready_policy, indegrees,

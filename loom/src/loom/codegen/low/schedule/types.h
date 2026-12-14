@@ -211,7 +211,7 @@ typedef uint32_t loom_low_schedule_flags_t;
 typedef enum loom_low_schedule_strategy_e {
   // Chooses the first ready node in source order.
   LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY = 0,
-  // Chooses ready nodes using a target-independent register-pressure score.
+  // Retires stores by input order and otherwise scores register pressure.
   LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE = 1,
   // Chooses ready nodes using latency hiding before register-pressure ties.
   LOOM_LOW_SCHEDULE_STRATEGY_LATENCY_HIDING = 2,

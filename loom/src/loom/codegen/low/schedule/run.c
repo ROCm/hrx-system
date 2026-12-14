@@ -219,6 +219,11 @@ static iree_status_t loom_low_schedule_initialize_storage(
                                   (void**)&state->node_ready_issue_cycles));
     memset(state->node_ready_issue_cycles, 0,
            node_count * sizeof(*state->node_ready_issue_cycles));
+    if (state->options->strategy == LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          state->scratch_arena, node_count, sizeof(*state->node_transfer_keys),
+          (void**)&state->node_transfer_keys));
+    }
     if (state->options->strategy == LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL) {
       if (loom_low_schedule_model_has_completion_wait(
               state->target.schedule_model)) {
