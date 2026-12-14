@@ -470,6 +470,32 @@ typedef struct hip_Memcpy2D {
   size_t Height;
 } hip_Memcpy2D;
 
+typedef struct HIP_MEMCPY3D {
+  size_t srcXInBytes;           // Source column in bytes.
+  size_t srcY;                  // Source row.
+  size_t srcZ;                  // Source slice.
+  size_t srcLOD;                // Source level of detail.
+  hipMemoryType srcMemoryType;  // Source address class.
+  const void* srcHost;          // Source host address.
+  hipDeviceptr_t srcDevice;     // Source device address.
+  hipArray_t srcArray;          // Source array handle.
+  size_t srcPitch;              // Source row pitch in bytes.
+  size_t srcHeight;    // Source rows per slice, or zero for the copy height.
+  size_t dstXInBytes;  // Destination column in bytes.
+  size_t dstY;         // Destination row.
+  size_t dstZ;         // Destination slice.
+  size_t dstLOD;       // Destination level of detail.
+  hipMemoryType dstMemoryType;  // Destination address class.
+  void* dstHost;                // Destination host address.
+  hipDeviceptr_t dstDevice;     // Destination device address.
+  hipArray_t dstArray;          // Destination array handle.
+  size_t dstPitch;              // Destination row pitch in bytes.
+  size_t dstHeight;  // Destination rows per slice, or zero for the copy height.
+  size_t WidthInBytes;  // Useful bytes per row.
+  size_t Height;        // Copied rows per slice.
+  size_t Depth;         // Copied slices.
+} HIP_MEMCPY3D;
+
 typedef enum hipStreamFlags {
   hipStreamDefault = 0x00,
   hipStreamNonBlocking = 0x01
@@ -2284,6 +2310,19 @@ HIPAPI hipError_t hipGraphAddKernelNode(hipGraphNode_t* pGraphNode,
                                         const hipGraphNode_t* pDependencies,
                                         size_t numDependencies,
                                         const void* pNodeParams);
+HIPAPI hipError_t hipDrvGraphAddMemcpyNode(hipGraphNode_t* pGraphNode,
+                                           hipGraph_t graph,
+                                           const hipGraphNode_t* pDependencies,
+                                           size_t numDependencies,
+                                           const HIP_MEMCPY3D* pCopyParams,
+                                           hipCtx_t ctx);
+HIPAPI hipError_t hipDrvGraphMemcpyNodeGetParams(hipGraphNode_t hNode,
+                                                 HIP_MEMCPY3D* nodeParams);
+HIPAPI hipError_t hipDrvGraphMemcpyNodeSetParams(
+    hipGraphNode_t hNode, const HIP_MEMCPY3D* nodeParams);
+HIPAPI hipError_t hipDrvGraphExecMemcpyNodeSetParams(
+    hipGraphExec_t graphExec, hipGraphNode_t node,
+    const HIP_MEMCPY3D* pNodeParams, hipCtx_t ctx);
 HIPAPI hipError_t hipGraphAddMemcpyNode(hipGraphNode_t* pGraphNode,
                                         hipGraph_t graph,
                                         const hipGraphNode_t* pDependencies,
@@ -2309,6 +2348,17 @@ HIPAPI hipError_t hipGraphAddMemsetNode(hipGraphNode_t* pGraphNode,
                                         const hipGraphNode_t* pDependencies,
                                         size_t numDependencies,
                                         const void* pMemsetParams);
+HIPAPI hipError_t hipGraphAddBatchMemOpNode(
+    hipGraphNode_t* pGraphNode, hipGraph_t graph,
+    const hipGraphNode_t* pDependencies, size_t numDependencies,
+    const hipBatchMemOpNodeParams* params);
+HIPAPI hipError_t hipGraphBatchMemOpNodeGetParams(
+    hipGraphNode_t node, hipBatchMemOpNodeParams* params);
+HIPAPI hipError_t hipGraphBatchMemOpNodeSetParams(
+    hipGraphNode_t node, hipBatchMemOpNodeParams* params);
+HIPAPI hipError_t hipGraphExecBatchMemOpNodeSetParams(
+    hipGraphExec_t graphExec, hipGraphNode_t node,
+    const hipBatchMemOpNodeParams* params);
 HIPAPI hipError_t hipGraphAddMemAllocNode(hipGraphNode_t* pGraphNode,
                                           hipGraph_t graph,
                                           const hipGraphNode_t* pDependencies,

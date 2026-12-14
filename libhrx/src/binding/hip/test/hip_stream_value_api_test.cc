@@ -100,15 +100,13 @@ using HipGraphGetNodesFn = hipError_t (*)(hipGraph_t graph,
                                           size_t* node_count);
 using HipGraphNodeGetTypeFn = hipError_t (*)(hipGraphNode_t node,
                                              hipGraphNodeType* type);
-using HipGraphAddBatchMemOpNodeFn = hipError_t (*)(
-    hipGraphNode_t* node, hipGraph_t graph, const hipGraphNode_t* dependencies,
-    size_t dependency_count, const void* params);
-using HipGraphBatchMemOpNodeGetParamsFn = hipError_t (*)(hipGraphNode_t node,
-                                                         void* params);
-using HipGraphBatchMemOpNodeSetParamsFn = hipError_t (*)(hipGraphNode_t node,
-                                                         const void* params);
-using HipGraphExecBatchMemOpNodeSetParamsFn = hipError_t (*)(
-    hipGraphExec_t executable, hipGraphNode_t node, const void* params);
+using HipGraphAddBatchMemOpNodeFn = decltype(&hipGraphAddBatchMemOpNode);
+using HipGraphBatchMemOpNodeGetParamsFn =
+    decltype(&hipGraphBatchMemOpNodeGetParams);
+using HipGraphBatchMemOpNodeSetParamsFn =
+    decltype(&hipGraphBatchMemOpNodeSetParams);
+using HipGraphExecBatchMemOpNodeSetParamsFn =
+    decltype(&hipGraphExecBatchMemOpNodeSetParams);
 
 struct HipRuntimeApi {
   // Initializes the runtime.

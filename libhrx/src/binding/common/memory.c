@@ -263,8 +263,8 @@ static iree_status_t iree_hal_streaming_capture_build_host_to_device(
         capture->size, out_terminal_node));
     iree_hal_streaming_graph_memcpy_node_attrs_t* attrs =
         iree_hal_streaming_graph_node_memcpy(*out_terminal_node);
-    attrs->hip_dst = (void*)capture->dst;
-    attrs->hip_src = (const void*)capture->src;
+    attrs->description.hip_dst = (void*)capture->dst;
+    attrs->description.hip_src = (const void*)capture->src;
     return iree_ok_status();
   }
   if (capture->size == 0) {
@@ -347,8 +347,8 @@ static iree_status_t iree_hal_streaming_capture_build_device_to_host(
         capture->size, out_terminal_node));
     iree_hal_streaming_graph_memcpy_node_attrs_t* attrs =
         iree_hal_streaming_graph_node_memcpy(*out_terminal_node);
-    attrs->hip_dst = (void*)capture->dst;
-    attrs->hip_src = (const void*)capture->src;
+    attrs->description.hip_dst = (void*)capture->dst;
+    attrs->description.hip_src = (const void*)capture->src;
     return iree_ok_status();
   }
   if (capture->size == 0) {

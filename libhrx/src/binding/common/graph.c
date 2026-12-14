@@ -1546,24 +1546,25 @@ static iree_status_t iree_hal_streaming_graph_add_copy_buffer_node_resolved(
       .source_slice_stride = size,
       .target_slice_stride = size,
   };
-  attrs->hip_dst = hip_dst;
-  attrs->hip_src = hip_src;
-  attrs->hip_dst_position_x = 0;
-  attrs->hip_dst_position_y = 0;
-  attrs->hip_dst_position_z = 0;
-  attrs->hip_src_position_x = 0;
-  attrs->hip_src_position_y = 0;
-  attrs->hip_src_position_z = 0;
-  attrs->hip_dst_pitch = size;
-  attrs->hip_src_pitch = size;
-  attrs->hip_dst_xsize = size;
-  attrs->hip_src_xsize = size;
-  attrs->hip_dst_ysize = 1;
-  attrs->hip_src_ysize = 1;
-  attrs->hip_extent_width = size;
-  attrs->hip_extent_height = 1;
-  attrs->hip_extent_depth = 1;
-  attrs->hip_kind = 3;
+  attrs->description = (iree_hal_streaming_graph_copy_description_t){
+      .region = {.row_length = size,
+                 .row_count = 1,
+                 .slice_count = 1,
+                 .source_strides = {size, size},
+                 .target_strides = {size, size}},
+      .source_context = src_ref.buffer ? graph->context : NULL,
+      .target_context = dst_ref.buffer ? graph->context : NULL,
+      .hip_dst = hip_dst,
+      .hip_src = hip_src,
+      .hip_dst_pitch = size,
+      .hip_src_pitch = size,
+      .hip_dst_xsize = size,
+      .hip_src_xsize = size,
+      .hip_dst_ysize = 1,
+      .hip_src_ysize = 1,
+      .hip_extent_width = size,
+      .hip_kind = 3,  // hipMemcpyDeviceToDevice
+  };
 
   iree_status_t status = iree_hal_streaming_graph_add_node(graph, node);
   if (iree_status_is_ok(status) && out_node) {

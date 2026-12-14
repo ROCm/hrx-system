@@ -200,16 +200,20 @@ static iree_status_t iree_hal_streaming_graph_allocate_host_call_block(
                                          &attrs->resource));
   }
   if (source_node &&
-      iree_hal_streaming_graph_node_host(source_node)->user_data_size > 0 &&
-      user_data) {
+      (source_node->flags & IREE_HAL_STREAMING_GRAPH_NODE_FLAG_HOST_COPY)) {
+    // The recipe owns the public copy description. A pending callback needs
+    // only the execution parameters following it.
+    user_data = (uint8_t*)user_data +
+                sizeof(iree_hal_streaming_graph_copy_description_t);
+    attrs->user_data_size -=
+        sizeof(iree_hal_streaming_graph_copy_description_t);
+  }
+  if (attrs->user_data_size) {
     void* copied_data = NULL;
     IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_arena_allocate(
-                &compiler->recording->arena_allocator,
-                iree_hal_streaming_graph_node_host(source_node)->user_data_size,
-                (void**)&copied_data));
-    memcpy(copied_data, user_data,
-           iree_hal_streaming_graph_node_host(source_node)->user_data_size);
+        z0, iree_arena_allocate(&compiler->recording->arena_allocator,
+                                attrs->user_data_size, &copied_data));
+    memcpy(copied_data, user_data, attrs->user_data_size);
     attrs->user_data = copied_data;
   }
   attrs->flags = flags;

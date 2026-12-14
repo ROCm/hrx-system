@@ -44,8 +44,9 @@ TEST_F(HipGraphMemoryApiTest, PendingCopiesCanSwitchPinnedAndPageableBuffers) {
 
   // Switch both sides while the previous recording is still in use. Switching
   // back a second time also exercises reactivation of the staging helpers.
-  for (bool registered : {true, false, true, false}) {
-    SCOPED_TRACE(registered);
+  for (int edit = 0; edit < 6; ++edit) {
+    SCOPED_TRACE(edit);
+    const bool registered = edit % 2 == 0;
     const auto& input = registered ? source_ : replacement_;
     auto* output = static_cast<uint8_t*>(download.dstPtr.ptr);
     std::memset(output, 0xCD, source_.size());
@@ -55,10 +56,25 @@ TEST_F(HipGraphMemoryApiTest, PendingCopiesCanSwitchPinnedAndPageableBuffers) {
 
     upload.srcPtr.ptr = registered ? replacement_.data() : host_buffers_[0];
     download.dstPtr.ptr = registered ? destination_.data() : host_buffers_[1];
-    ASSERT_EQ(hipSuccess,
-              api_.set_executable_copy_3d(executable_, upload_node, &upload));
-    ASSERT_EQ(hipSuccess, api_.set_executable_copy_3d(
-                              executable_, download_node, &download));
+    if (edit < 4) {
+      ASSERT_EQ(hipSuccess,
+                api_.set_executable_copy_3d(executable_, upload_node, &upload));
+      ASSERT_EQ(hipSuccess, api_.set_executable_copy_3d(
+                                executable_, download_node, &download));
+    } else {
+      // The compact staging pitch changes on both sides. The public
+      // transfer, including both original slice pitches, stays the same.
+      ASSERT_EQ(hipSuccess, api_.graph_create(&clone_, 0));
+      hipGraphNode_t new_upload = nullptr;
+      hipGraphNode_t new_download = nullptr;
+      ASSERT_EQ(hipSuccess,
+                api_.add_copy(&new_upload, clone_, nullptr, 0, &upload));
+      ASSERT_EQ(hipSuccess, api_.add_copy(&new_download, clone_, &new_upload, 1,
+                                          &download));
+      ASSERT_NO_FATAL_FAILURE(CheckUpdate(executable_, clone_));
+      ASSERT_EQ(hipSuccess, api_.graph_destroy(clone_));
+      clone_ = nullptr;
+    }
     hipMemcpy3DParms invalid = upload;
     invalid.dstPtr.pitch = 1;
     EXPECT_EQ(hipErrorInvalidValue,

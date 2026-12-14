@@ -34,10 +34,11 @@ typedef struct iree_hal_streaming_symbol_t iree_hal_streaming_symbol_t;
 // Graph types
 //===----------------------------------------------------------------------===//
 
-// Graph node types.
+// Bit indicating the physical node is recordable in command buffers.
+#define IREE_HAL_STREAMING_GRAPH_NODE_TYPE_RECORDABLE (1u << 7)
+
+// Physical node types. Public operation kinds use the same vocabulary.
 enum iree_hal_streaming_graph_node_type_e {
-  // Bit indicating the node type is recordable in command buffers.
-  IREE_HAL_STREAMING_GRAPH_NODE_TYPE_RECORDABLE = 1u << 7,
   IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EMPTY = 0,
   IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL =
       1 | IREE_HAL_STREAMING_GRAPH_NODE_TYPE_RECORDABLE,
@@ -65,6 +66,9 @@ typedef enum iree_hal_streaming_graph_node_flag_bits_e {
   IREE_HAL_STREAMING_GRAPH_NODE_FLAG_VALIDATING_DEPENDENCY = 1u << 2,
   // Added dependencies are reached through a lazily allocated membership index.
   IREE_HAL_STREAMING_GRAPH_NODE_FLAG_INDEXED_DEPENDENCIES = 1u << 3,
+  // A visible copy executed by a host call. Its owned data begins with
+  // the copy description followed by the callback's execution parameters.
+  IREE_HAL_STREAMING_GRAPH_NODE_FLAG_HOST_COPY = 1u << 4,
 } iree_hal_streaming_graph_node_flag_bits_t;
 
 // Returns true if the node type can be recorded into a command buffer.
@@ -107,17 +111,11 @@ typedef struct iree_hal_streaming_graph_kernel_node_attrs_t {
   int priority;
 } iree_hal_streaming_graph_kernel_node_attrs_t;
 
+// Driver fields that differ from the runtime description. Origins, pitches,
+// and extents are identical and both validated LODs are zero.
 typedef struct iree_hal_streaming_graph_memcpy_driver_node_attrs_t {
   // True when these fields contain caller-visible HIP_MEMCPY3D metadata.
   bool valid;
-  // HIP_MEMCPY3D::srcXInBytes value.
-  iree_device_size_t src_x_in_bytes;
-  // HIP_MEMCPY3D::srcY value.
-  iree_device_size_t src_y;
-  // HIP_MEMCPY3D::srcZ value.
-  iree_device_size_t src_z;
-  // HIP_MEMCPY3D::srcLOD value.
-  iree_device_size_t src_lod;
   // HIP_MEMCPY3D source memory type value.
   int src_memory_type;
   // HIP_MEMCPY3D destination memory type value.
@@ -128,34 +126,16 @@ typedef struct iree_hal_streaming_graph_memcpy_driver_node_attrs_t {
   iree_hal_streaming_deviceptr_t src_device;
   // HIP_MEMCPY3D source array handle.
   const void* src_array;
-  // HIP_MEMCPY3D::srcPitch value.
-  iree_device_size_t src_pitch;
   // HIP_MEMCPY3D::srcHeight value.
   iree_device_size_t src_height;
-  // HIP_MEMCPY3D::dstXInBytes value.
-  iree_device_size_t dst_x_in_bytes;
-  // HIP_MEMCPY3D::dstY value.
-  iree_device_size_t dst_y;
-  // HIP_MEMCPY3D::dstZ value.
-  iree_device_size_t dst_z;
-  // HIP_MEMCPY3D::dstLOD value.
-  iree_device_size_t dst_lod;
   // HIP_MEMCPY3D destination host pointer.
   void* dst_host;
   // HIP_MEMCPY3D destination device pointer.
   iree_hal_streaming_deviceptr_t dst_device;
   // HIP_MEMCPY3D destination array handle.
   void* dst_array;
-  // HIP_MEMCPY3D::dstPitch value.
-  iree_device_size_t dst_pitch;
   // HIP_MEMCPY3D::dstHeight value.
   iree_device_size_t dst_height;
-  // HIP_MEMCPY3D::WidthInBytes value.
-  iree_device_size_t width_in_bytes;
-  // HIP_MEMCPY3D::Height value.
-  iree_device_size_t height;
-  // HIP_MEMCPY3D::Depth value.
-  iree_device_size_t depth;
 } iree_hal_streaming_graph_memcpy_driver_node_attrs_t;
 
 typedef enum iree_hal_streaming_graph_staging_direction_e {
@@ -164,21 +144,15 @@ typedef enum iree_hal_streaming_graph_staging_direction_e {
   IREE_HAL_STREAMING_GRAPH_STAGING_DOWNLOAD,
 } iree_hal_streaming_graph_staging_direction_t;
 
-typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
-  // Resolved endpoints and geometry in this node's fixed payload.
-  hrx_command_copy_strided_t command;
-  // Borrowed preparation node, possibly disabled after changing copy endpoints.
-  iree_hal_streaming_graph_node_t* pre_callback;
-  // Borrowed completion node, possibly disabled after changing copy endpoints.
-  iree_hal_streaming_graph_node_t* post_callback;
-  // Staging requirements recorded by templates and materialized by executable
-  // snapshots. The staged HAL endpoint is null in a template.
-  struct {
-    // Upload stages the source; download stages the destination.
-    iree_hal_streaming_graph_staging_direction_t direction;
-    // Byte offset of the staging pointer within its helper's parameter data.
-    iree_host_size_t parameter_offset;
-  } staging;
+// Describes a public transfer before either endpoint is replaced by compact
+// staging. Device identities are borrowed from the graph or its peer owners.
+typedef struct iree_hal_streaming_graph_copy_description_t {
+  // Useful bytes and effective strides for the original operands.
+  iree_hal_transfer_region_t region;
+  // Device reading the source, or NULL for pageable and pinned host sources.
+  const iree_hal_streaming_context_t* source_context;
+  // Device writing the target, or NULL for pageable and pinned host targets.
+  const iree_hal_streaming_context_t* target_context;
   // HIP destination pointer used for parameter query APIs.
   void* hip_dst;
   // HIP source pointer used for parameter query APIs.
@@ -187,13 +161,13 @@ typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
   void* hip_dst_array;
   // HIP source array handle used for parameter query APIs.
   const void* hip_src_array;
-  // HIP destination x position in bytes.
+  // HIP destination x position in elements for arrays and bytes for pointers.
   iree_device_size_t hip_dst_position_x;
   // HIP destination y position in rows.
   iree_device_size_t hip_dst_position_y;
   // HIP destination z position in slices.
   iree_device_size_t hip_dst_position_z;
-  // HIP source x position in bytes.
+  // HIP source x position in elements for arrays and bytes for pointers.
   iree_device_size_t hip_src_position_x;
   // HIP source y position in rows.
   iree_device_size_t hip_src_position_y;
@@ -211,16 +185,31 @@ typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
   iree_device_size_t hip_dst_ysize;
   // HIP source y size in rows.
   iree_device_size_t hip_src_ysize;
-  // HIP extent width in bytes.
+  // HIP extent width in elements for arrays and bytes for pointers.
   iree_device_size_t hip_extent_width;
-  // HIP extent height in rows.
-  iree_device_size_t hip_extent_height;
-  // HIP extent depth in planes.
-  iree_device_size_t hip_extent_depth;
-  // HIP memcpy kind value.
+  // Requested HIP direction, including Default when inferred at admission.
   int hip_kind;
   // HIP driver API metadata used for HIP_MEMCPY3D round-tripping.
   iree_hal_streaming_graph_memcpy_driver_node_attrs_t hip_driver;
+} iree_hal_streaming_graph_copy_description_t;
+
+typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
+  // Resolved endpoints and geometry in this node's fixed payload.
+  hrx_command_copy_strided_t command;
+  // Borrowed preparation node, possibly disabled after changing copy endpoints.
+  iree_hal_streaming_graph_node_t* pre_callback;
+  // Borrowed completion node, possibly disabled after changing copy endpoints.
+  iree_hal_streaming_graph_node_t* post_callback;
+  // Staging requirements recorded by templates and materialized by executable
+  // snapshots. The staged HAL endpoint is null in a template.
+  struct {
+    // Upload stages the source; download stages the destination.
+    iree_hal_streaming_graph_staging_direction_t direction;
+    // Byte offset of the staging pointer within its helper's parameter data.
+    iree_host_size_t parameter_offset;
+  } staging;
+  // Public operation retained independently of command lowering and staging.
+  iree_hal_streaming_graph_copy_description_t description;
 } iree_hal_streaming_graph_memcpy_node_attrs_t;
 
 typedef struct iree_hal_streaming_graph_memset_node_attrs_t {
@@ -418,6 +407,26 @@ static inline iree_hal_streaming_graph_host_call_node_attrs_t*
 iree_hal_streaming_graph_node_host(
     const iree_hal_streaming_graph_node_t* node) {
   return (iree_hal_streaming_graph_host_call_node_attrs_t*)node->data;
+}
+
+// Reports the requested operation even if it executes entirely on the host.
+static inline enum iree_hal_streaming_graph_node_type_e
+iree_hal_streaming_graph_node_kind(
+    const iree_hal_streaming_graph_node_t* node) {
+  return node->flags & IREE_HAL_STREAMING_GRAPH_NODE_FLAG_HOST_COPY
+             ? IREE_HAL_STREAMING_GRAPH_NODE_TYPE_MEMCPY
+             : (enum iree_hal_streaming_graph_node_type_e)node->type;
+}
+
+// The caller has established that the public operation is a copy.
+static inline iree_hal_streaming_graph_copy_description_t*
+iree_hal_streaming_graph_node_copy_description(
+    const iree_hal_streaming_graph_node_t* node) {
+  return node->flags & IREE_HAL_STREAMING_GRAPH_NODE_FLAG_HOST_COPY
+             ? (iree_hal_streaming_graph_copy_description_t*)
+                   iree_hal_streaming_graph_node_host(node)
+                       ->user_data
+             : &iree_hal_streaming_graph_node_memcpy(node)->description;
 }
 
 static inline iree_hal_streaming_graph_child_graph_node_attrs_t*

@@ -11,6 +11,10 @@
 
 namespace {
 
+#define RESOLVE(name)                                           \
+  const auto name = library_.Resolve<decltype(&::name)>(#name); \
+  ASSERT_NE(nullptr, name)
+
 class HipGraphMemoryExecutionTest : public testing::Test {
  protected:
   static void SetUpTestSuite() {
@@ -30,6 +34,20 @@ class HipGraphMemoryExecutionTest : public testing::Test {
     }
   }
 
+  void SetUp() override {
+    RESOLVE(hipGetDevice);
+    RESOLVE(hipGetDevicePropertiesR0600);
+    RESOLVE(hipModuleLoadData);
+    ASSERT_EQ(hipSuccess, hipGetDevice(&device_));
+    hipDeviceProp_t properties = {};
+    ASSERT_EQ(hipSuccess, hipGetDevicePropertiesR0600(&properties, device_));
+    const auto image =
+        hrx_cts::FindAmdgpuExecutableTestImage(properties.gcnArchName);
+    ASSERT_NE(nullptr, image.file)
+        << "no embedded HSACO for " << properties.gcnArchName;
+    ASSERT_EQ(hipSuccess, hipModuleLoadData(&module_, image.file->data));
+  }
+
   void TearDown() override {
     if (stream_) {
       EXPECT_EQ(hipSuccess, library_.Resolve<decltype(&hipStreamSynchronize)>(
@@ -43,6 +61,20 @@ class HipGraphMemoryExecutionTest : public testing::Test {
       EXPECT_EQ(hipSuccess, library_.Resolve<decltype(&hipGraphDestroy)>(
                                 "hipGraphDestroy")(graph_));
     }
+    for (auto graph : templates_) {
+      if (graph) {
+        EXPECT_EQ(hipSuccess, library_.Resolve<decltype(&hipGraphDestroy)>(
+                                  "hipGraphDestroy")(graph));
+      }
+    }
+    if (event_) {
+      EXPECT_EQ(hipSuccess, library_.Resolve<decltype(&hipEventDestroy)>(
+                                "hipEventDestroy")(event_));
+    }
+    if (buffer_) {
+      EXPECT_EQ(hipSuccess,
+                library_.Resolve<decltype(&hipFree)>("hipFree")(buffer_));
+    }
     if (module_) {
       EXPECT_EQ(hipSuccess, library_.Resolve<decltype(&hipModuleUnload)>(
                                 "hipModuleUnload")(module_));
@@ -55,6 +87,14 @@ class HipGraphMemoryExecutionTest : public testing::Test {
 
   // One public HIP runtime shared through synchronous suite teardown.
   static inline hrx::hip::testing::HipDso library_;
+  // Device selected for the loaded executable and graph allocations.
+  int device_ = -1;
+  // Event referenced by record and wait nodes.
+  hipEvent_t event_ = nullptr;
+  // Device operand owned through all executable and template destruction.
+  hipDeviceptr_t buffer_ = nullptr;
+  // One independently owned description per public operation.
+  std::array<hipGraph_t, hipGraphNodeTypeCount> templates_ = {};
   // Stream joined before any graph, module, or host storage is released.
   hipStream_t stream_ = nullptr;
   // Template retaining the stable virtual address.
@@ -70,12 +110,6 @@ class HipGraphMemoryExecutionTest : public testing::Test {
 };
 
 TEST_F(HipGraphMemoryExecutionTest, OpaqueKernelArgumentsSurviveTrimAndReplay) {
-#define RESOLVE(name)                                           \
-  const auto name = library_.Resolve<decltype(&::name)>(#name); \
-  ASSERT_NE(nullptr, name)
-  RESOLVE(hipGetDevice);
-  RESOLVE(hipGetDevicePropertiesR0600);
-  RESOLVE(hipModuleLoadData);
   RESOLVE(hipModuleGetFunction);
   RESOLVE(hipStreamCreateWithFlags);
   RESOLVE(hipStreamSynchronize);
@@ -87,17 +121,7 @@ TEST_F(HipGraphMemoryExecutionTest, OpaqueKernelArgumentsSurviveTrimAndReplay) {
   RESOLVE(hipGraphInstantiateWithFlags);
   RESOLVE(hipGraphLaunch);
   RESOLVE(hipDeviceGraphMemTrim);
-#undef RESOLVE
 
-  int device = -1;
-  ASSERT_EQ(hipSuccess, hipGetDevice(&device));
-  hipDeviceProp_t properties = {};
-  ASSERT_EQ(hipSuccess, hipGetDevicePropertiesR0600(&properties, device));
-  const auto image =
-      hrx_cts::FindAmdgpuExecutableTestImage(properties.gcnArchName);
-  ASSERT_NE(nullptr, image.file)
-      << "no embedded HSACO for " << properties.gcnArchName;
-  ASSERT_EQ(hipSuccess, hipModuleLoadData(&module_, image.file->data));
   hipFunction_t function = nullptr;
   ASSERT_EQ(hipSuccess, hipModuleGetFunction(&function, module_,
                                              "hrx_transform_nested_pointers"));
@@ -108,7 +132,7 @@ TEST_F(HipGraphMemoryExecutionTest, OpaqueKernelArgumentsSurviveTrimAndReplay) {
   hipMemAllocNodeParams allocation = {};
   allocation.poolProps.allocType = hipMemAllocationTypePinned;
   allocation.poolProps.location.type = hipMemLocationTypeDevice;
-  allocation.poolProps.location.id = device;
+  allocation.poolProps.location.id = device_;
   allocation.bytesize = sizeof(input_) + sizeof(output_);
   hipGraphNode_t allocation_node = nullptr;
   ASSERT_EQ(hipSuccess, hipGraphAddMemAllocNode(&allocation_node, graph_,
@@ -155,8 +179,127 @@ TEST_F(HipGraphMemoryExecutionTest, OpaqueKernelArgumentsSurviveTrimAndReplay) {
     }
     // Return the actual backing while the recorded kernel keeps the same
     // opaque pointers. The next launch must remap before executing it.
-    ASSERT_EQ(hipSuccess, hipDeviceGraphMemTrim(device));
+    ASSERT_EQ(hipSuccess, hipDeviceGraphMemTrim(device_));
   }
 }
+
+TEST_F(HipGraphMemoryExecutionTest, UpdateRespectsEveryPublicOperationKind) {
+  RESOLVE(hipModuleGetFunction);
+  RESOLVE(hipMalloc);
+  RESOLVE(hipCtxGetCurrent);
+  RESOLVE(hipEventCreateWithFlags);
+  RESOLVE(hipGraphCreate);
+  RESOLVE(hipGraphAddMemAllocNode);
+  RESOLVE(hipGraphAddMemFreeNode);
+  RESOLVE(hipGraphAddKernelNode);
+  RESOLVE(hipGraphAddMemcpyNode1D);
+  RESOLVE(hipGraphAddMemsetNode);
+  RESOLVE(hipGraphAddHostNode);
+  RESOLVE(hipGraphAddEmptyNode);
+  RESOLVE(hipGraphAddChildGraphNode);
+  RESOLVE(hipGraphAddEventRecordNode);
+  RESOLVE(hipGraphAddEventWaitNode);
+  RESOLVE(hipGraphAddBatchMemOpNode);
+  RESOLVE(hipGraphNodeGetType);
+  RESOLVE(hipGraphInstantiateWithFlags);
+  RESOLVE(hipGraphExecUpdate);
+  RESOLVE(hipGraphExecDestroy);
+
+  std::array<hipGraphNode_t, hipGraphNodeTypeCount> nodes = {};
+  auto add = [&](hipGraphNodeType kind, auto constructor, auto... args) {
+    ASSERT_EQ(hipSuccess, hipGraphCreate(&templates_[kind], 0));
+    ASSERT_EQ(hipSuccess,
+              constructor(&nodes[kind], templates_[kind], nullptr, 0, args...));
+    hipGraphNodeType reported = hipGraphNodeTypeCount;
+    ASSERT_EQ(hipSuccess, hipGraphNodeGetType(nodes[kind], &reported));
+    EXPECT_EQ(kind, reported);
+  };
+  ASSERT_EQ(hipSuccess, hipMalloc(&buffer_, sizeof(input_)));
+  hipFunction_t function = nullptr;
+  ASSERT_EQ(hipSuccess, hipModuleGetFunction(&function, module_, "hrx_noop"));
+  const hipKernelNodeParams kernel = {
+      .blockDim = {1, 1, 1},
+      .func = function,
+      .gridDim = {1, 1, 1},
+  };
+  ASSERT_NO_FATAL_FAILURE(
+      add(hipGraphNodeTypeKernel, hipGraphAddKernelNode, &kernel));
+  const hipMemsetParams fill = {
+      .dst = buffer_,
+      .elementSize = 4,
+      .height = 1,
+      .value = 47,
+      .width = 1,
+  };
+  ASSERT_NO_FATAL_FAILURE(
+      add(hipGraphNodeTypeMemset, hipGraphAddMemsetNode, &fill));
+  // The host copy and application function use the same execution path.
+  ASSERT_NO_FATAL_FAILURE(add(hipGraphNodeTypeMemcpy, hipGraphAddMemcpyNode1D,
+                              output_.data(), input_.data(), sizeof(input_),
+                              hipMemcpyHostToHost));
+  const hipHostNodeParams host = {.fn = +[](void*) {}};
+  ASSERT_NO_FATAL_FAILURE(
+      add(hipGraphNodeTypeHost, hipGraphAddHostNode, &host));
+  ASSERT_NO_FATAL_FAILURE(add(hipGraphNodeTypeEmpty, hipGraphAddEmptyNode));
+  ASSERT_NO_FATAL_FAILURE(add(hipGraphNodeTypeGraph, hipGraphAddChildGraphNode,
+                              templates_[hipGraphNodeTypeEmpty]));
+  ASSERT_EQ(hipSuccess,
+            hipEventCreateWithFlags(&event_, hipEventDisableTiming));
+  ASSERT_NO_FATAL_FAILURE(
+      add(hipGraphNodeTypeWaitEvent, hipGraphAddEventWaitNode, event_));
+  ASSERT_NO_FATAL_FAILURE(
+      add(hipGraphNodeTypeEventRecord, hipGraphAddEventRecordNode, event_));
+
+  hipMemAllocNodeParams allocation = {};
+  allocation.poolProps.allocType = hipMemAllocationTypePinned;
+  allocation.poolProps.location.type = hipMemLocationTypeDevice;
+  allocation.poolProps.location.id = device_;
+  allocation.bytesize = sizeof(input_);
+  ASSERT_NO_FATAL_FAILURE(
+      add(hipGraphNodeTypeMemAlloc, hipGraphAddMemAllocNode, &allocation));
+  ASSERT_NO_FATAL_FAILURE(
+      add(hipGraphNodeTypeMemFree, hipGraphAddMemFreeNode, allocation.dptr));
+  hipStreamBatchMemOpParams write = {};
+  write.writeValue.operation = hipStreamMemOpWriteValue32;
+  write.writeValue.address = buffer_;
+  hipBatchMemOpNodeParams batch = {.count = 1, .paramArray = &write};
+  ASSERT_EQ(hipSuccess, hipCtxGetCurrent(&batch.ctx));
+  ASSERT_NO_FATAL_FAILURE(
+      add(hipGraphNodeTypeBatchMemOp, hipGraphAddBatchMemOpNode, &batch));
+
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    SCOPED_TRACE(i);
+    // Symbol copies report Memcpy. External semaphore construction is
+    // unsupported. Every other enum member needs a real node above.
+    if (i == hipGraphNodeTypeMemcpyFromSymbol ||
+        i == hipGraphNodeTypeMemcpyToSymbol ||
+        i == hipGraphNodeTypeExtSemasSignal ||
+        i == hipGraphNodeTypeExtSemasWait) {
+      continue;
+    }
+    ASSERT_NE(nullptr, nodes[i]);
+    ASSERT_EQ(hipSuccess,
+              hipGraphInstantiateWithFlags(&executable_, templates_[i], 0));
+    for (size_t j = 0; j < nodes.size(); ++j) {
+      if (!nodes[j]) {
+        continue;
+      }
+      SCOPED_TRACE(j);
+      hipGraphNode_t error_node = nullptr;
+      hipGraphExecUpdateResult result = hipGraphExecUpdateError;
+      EXPECT_EQ(
+          i == j ? hipSuccess : hipErrorGraphExecUpdateFailure,
+          hipGraphExecUpdate(executable_, templates_[j], &error_node, &result));
+      EXPECT_EQ(i == j ? hipGraphExecUpdateSuccess
+                       : hipGraphExecUpdateErrorNodeTypeChanged,
+                result);
+      EXPECT_EQ(i == j ? nullptr : nodes[j], error_node);
+    }
+    ASSERT_EQ(hipSuccess, hipGraphExecDestroy(executable_));
+    executable_ = nullptr;
+  }
+}
+
+#undef RESOLVE
 
 }  // namespace

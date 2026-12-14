@@ -10,6 +10,19 @@
 extern "C" {
 #endif
 
+// Executable edits preserve the requested direction and each device operand's
+// context. A host operand can switch between pinned and pageable storage.
+// Whole-graph updates also preserve the operand forms and active dimensions.
+bool iree_hal_streaming_graph_copy_domains_match(
+    const iree_hal_streaming_graph_copy_description_t* original,
+    const iree_hal_streaming_graph_copy_description_t* replacement);
+
+// Single-row fills can resize or use another supported pattern. Multi-row
+// fills retain their effective geometry and element size in either edit API.
+bool iree_hal_streaming_graph_memset_update_is_compatible(
+    const iree_hal_streaming_graph_memset_node_attrs_t* original,
+    const iree_hal_streaming_graph_memset_node_attrs_t* replacement);
+
 // Compares validated graph descriptions in visible node creation order. Hidden
 // copy helpers do not participate in topology or node correspondence.
 // Dependency insertion order may differ; node types and copy shapes must remain

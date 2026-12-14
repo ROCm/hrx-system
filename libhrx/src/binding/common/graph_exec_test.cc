@@ -1361,7 +1361,9 @@ TEST_F(GraphExecTest, FailedUpdatePreservesThePreviousExecutable) {
             return system.ctl(system.self, command, parameters, pointer);
           },
   };
-  std::array<int, 3> calls = {};
+  std::array<int, 2> calls = {};
+  constexpr size_t kCapacity = 64;
+  iree_hal_streaming_buffer_t* storage = nullptr;
   iree_hal_streaming_graph_t* graph = nullptr;
   iree_hal_streaming_graph_t* replacement = nullptr;
   iree_hal_streaming_graph_exec_t* executable = nullptr;
@@ -1370,20 +1372,46 @@ TEST_F(GraphExecTest, FailedUpdatePreservesThePreviousExecutable) {
     iree_hal_streaming_graph_exec_release(executable);
     iree_hal_streaming_graph_release(replacement);
     iree_hal_streaming_graph_release(graph);
+    iree_hal_streaming_memory_release_wrapped_buffer(storage);
   });
-  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
-      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, allocator, &graph));
-  const auto increment = +[](void* pointer) { ++*static_cast<int*>(pointer); };
-  IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
-      graph, nullptr, 0, increment, &calls[0], nullptr));
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host_staging(
+      context_, 2 * kCapacity, &storage));
+  auto build = [&](size_t length, uint8_t pattern, int* count,
+                   iree_hal_streaming_graph_t** out_graph) {
+    IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+        context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, allocator, out_graph));
+    const auto fill = iree_hal_streaming_graph_make_fill(
+        storage->device_ptr, {storage, 0}, pattern, 1, length, 1, 0);
+    iree_hal_streaming_graph_node_t* fill_node = nullptr;
+    IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_node(
+        *out_graph, nullptr, 0, &fill, &fill_node));
+    iree_hal_streaming_graph_node_t* copy_node = nullptr;
+    IREE_ASSERT_OK(iree_hal_streaming_graph_add_copy_ptr_node(
+        *out_graph, &fill_node, 1, storage->device_ptr + kCapacity,
+        storage->device_ptr, length, &copy_node));
+    IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
+        *out_graph, &copy_node, 1, [](void* p) { ++*static_cast<int*>(p); },
+        count, nullptr));
+  };
+  ASSERT_NO_FATAL_FAILURE(build(16, 0x33, &calls[0], &graph));
+  ASSERT_NO_FATAL_FAILURE(build(48, 0x77, &calls[1], &replacement));
   IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
       graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &executable));
-  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
-      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, allocator, &replacement));
-  iree_hal_streaming_graph_node_t* replacement_node = nullptr;
-  IREE_ASSERT_OK(iree_hal_streaming_graph_add_host_call_node(
-      replacement, nullptr, 0, increment, &calls[1], &replacement_node));
+  auto check = [&](size_t length, uint8_t pattern) {
+    auto* bytes = static_cast<uint8_t*>(storage->host_ptr);
+    memset(bytes, 0, 2 * kCapacity);
+    iree_hal_streaming_graph_exec_launch_result_t launch_result;
+    IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
+                                                        &launch_result));
+    IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
+    for (size_t i = 0; i < kCapacity; ++i) {
+      EXPECT_EQ(bytes[i], i < length ? pattern : 0);
+      EXPECT_EQ(bytes[i + kCapacity], i < length ? pattern : 0);
+    }
+  };
 
+  // Count the allocations of a successful growth. Fail each allocation in
+  // the reverse edit and observe both device operations and the host call.
   allocation_control.allocation_count = 0;
   iree_hal_streaming_graph_node_t* error_node = nullptr;
   iree_hal_streaming_graph_exec_update_result_t update_result;
@@ -1391,32 +1419,26 @@ TEST_F(GraphExecTest, FailedUpdatePreservesThePreviousExecutable) {
       executable, replacement, &error_node, &update_result));
   const size_t allocation_count = allocation_control.allocation_count;
   ASSERT_GT(allocation_count, 0u);
-  iree_hal_streaming_graph_node_host(replacement_node)->user_data = &calls[2];
   for (size_t failure_index = 0; failure_index < allocation_count;
        ++failure_index) {
     SCOPED_TRACE(failure_index);
     allocation_control.allocation_count = 0;
     allocation_control.fail_index = failure_index;
     iree_status_t status = iree_hal_streaming_graph_exec_update(
-        executable, replacement, &error_node, &update_result);
+        executable, graph, &error_node, &update_result);
     allocation_control.fail_index = SIZE_MAX;
     IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
     EXPECT_EQ(update_result, IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_ERROR);
-    iree_hal_streaming_graph_exec_launch_result_t launch_result;
-    IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
-                                                        &launch_result));
-    IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
+    ASSERT_NO_FATAL_FAILURE(check(48, 0x77));
     EXPECT_EQ(calls[0], 0);
     EXPECT_EQ(calls[1], static_cast<int>(failure_index + 1));
-    EXPECT_EQ(calls[2], 0);
   }
+  allocation_control.allocation_count = 0;
   IREE_ASSERT_OK(iree_hal_streaming_graph_exec_update(
-      executable, replacement, &error_node, &update_result));
-  iree_hal_streaming_graph_exec_launch_result_t launch_result;
-  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
-                                                      &launch_result));
-  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
-  EXPECT_EQ(calls[2], 1);
+      executable, graph, &error_node, &update_result));
+  EXPECT_EQ(allocation_count, allocation_control.allocation_count);
+  ASSERT_NO_FATAL_FAILURE(check(16, 0x33));
+  EXPECT_EQ(calls[0], 1);
 }
 
 TEST_F(GraphExecTest, BatchMemoryNodePreservesWriteSemantics) {
