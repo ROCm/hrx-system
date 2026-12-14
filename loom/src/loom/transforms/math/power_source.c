@@ -297,6 +297,7 @@ static iree_status_t loom_math_materialize_power(
       loom_value_facts_float_sign_clear(base) ||
       loom_value_facts_is_finite(base) ||
       loom_value_facts_is_finite(exponent) ||
+      loom_value_facts_float_integral_when_finite(exponent) ||
       (loom_value_facts_is_not_nan(base) &&
        loom_value_facts_is_not_nan(exponent)) ||
       (permissions & LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN);

@@ -297,6 +297,43 @@ check.scenario @runtime_power_near_one {
   check.return
 }
 
+// The first two odd degrees are representable in f64. The last two round
+// to even values at the binary64 precision boundary, in either direction.
+func.def @wide_integer_degree(%trial: index) -> (i64) {
+  %degrees = vector.constanti [16777217, -9007199254740991, 9007199254740993, -9007199254740993] : vector<4xi64>
+  %degree = vector.extract %degrees[%trial] : vector<4xi64> -> i64
+  func.return %degree : i64
+}
+
+func.def @wide_integer_power(%degree: i64) -> (f64) {
+  %base = scalar.constant -1.0 : f64
+  %exponent = scalar.sitofp %degree : i64 to f64
+  %power = scalar.powf %base, %exponent : f64
+  func.return %power : f64
+}
+
+func.def @wide_integer_power_oracle(%degree: i64) -> (f64) {
+  %limit = scalar.constant 9007199254740992 : i64
+  %magnitude = scalar.absi %degree : i64
+  %exact = scalar.cmpi ult, %magnitude, %limit : i64
+  %low_bit = scalar.trunci %degree : i64 to i1
+  %odd = scalar.andi %exact, %low_bit : i1
+  %odd_result = scalar.constant -1.0 : f64
+  %even_result = scalar.constant 1.0 : f64
+  %power = scf.select %odd, %odd_result, %even_result : f64
+  func.return %power : f64
+}
+
+check.scenario @rounded_binary64_degree {
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %degree = check.generate<@wide_integer_degree>(%trial) : (index) -> (i64)
+    check.compare<@wide_integer_power, @wide_integer_power_oracle>(%degree) : (i64) -> [actual(%actual: f64), expected(%expected: f64)] {
+      check.expect.bitwise actual(%actual) expected(%expected) : f64
+    }
+  }
+  check.return
+}
+
 // Finite inputs can overflow the logarithmic product in either direction.
 func.def @saturating_power_exponent(%trial: index) -> (f64) {
   %degrees = vector.constantf [1.7976931348623157e+308, -1.7976931348623157e+308] : vector<2xf64>

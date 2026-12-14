@@ -284,7 +284,8 @@ static bool loom_unsigned_integer_to_rounded_float(
 }
 
 // Constructs exact facts for a value already rounded to its declared type.
-static loom_value_facts_t loom_value_facts_exact_rounded_float(double value) {
+static IREE_ATTRIBUTE_NOINLINE loom_value_facts_t
+loom_value_facts_exact_rounded_float(double value) {
   loom_value_facts_t facts = {0};
   memcpy(&facts.range_lo, &value, sizeof(value));
   facts.range_hi = facts.range_lo;
@@ -302,6 +303,12 @@ static loom_value_facts_t loom_value_facts_exact_rounded_float(double value) {
     } else {
       facts.flags |= LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE;
     }
+  }
+  // Compare encodings so a subnormal stays fractional even when the
+  // host flushes floating comparison operands to zero.
+  if (!isfinite(value) || iree_math_f64_to_bits(iree_math_trunc_f64(value)) ==
+                              (uint64_t)facts.range_lo) {
+    facts.flags |= LOOM_VALUE_FACT_FLOAT_INTEGRAL;
   }
   loom_value_facts_mark_cluster_uniform(&facts);
   return facts;
@@ -397,7 +404,8 @@ loom_value_facts_t loom_value_facts_make_float_range(
 loom_value_facts_t loom_value_facts_known_nan(void) {
   loom_value_facts_t facts = loom_value_facts_unknown();
   facts.flags = LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_NAN |
-                LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_NOT_SUBNORMAL;
+                LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_NOT_SUBNORMAL |
+                LOOM_VALUE_FACT_FLOAT_INTEGRAL;
   loom_value_facts_set_exact_float_types(&facts, LOOM_SCALAR_TYPE_SET_FLOAT);
   return facts;
 }
@@ -498,6 +506,12 @@ void loom_value_facts_eval_float_conversion(
     if (loom_value_facts_float_sign_clear(*input_facts) &&
         loom_value_facts_is_not_nan(*input_facts)) {
       out_result_facts->flags |= LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
+    }
+    // Rounding an integer to a coarser binary format can change its parity
+    // or overflow, but cannot give a finite result a fractional part.
+    if (loom_value_facts_float_integral_when_finite(*input_facts)) {
+      out_result_facts->flags |=
+          LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_FLOAT_INTEGRAL;
     }
     if (loom_value_facts_is_inf(*input_facts)) {
       out_result_facts->flags |=
@@ -616,6 +630,7 @@ void loom_value_facts_project_float_elements(const loom_value_facts_t* elements,
   }
   if (loom_value_facts_is_float(common)) {
     aggregate->flags |= common.flags & (LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK |
+                                        LOOM_VALUE_FACT_FLOAT_INTEGRAL |
                                         LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR |
                                         LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK);
     if (!loom_value_facts_is_nan(common)) {
@@ -633,13 +648,14 @@ void loom_value_facts_meet_float(const loom_value_facts_t* a,
   const loom_value_facts_t rhs = *b;
   *out = loom_value_facts_unknown();
   if (loom_value_facts_is_float(lhs) && loom_value_facts_is_float(rhs)) {
-    out->flags = LOOM_VALUE_FACT_FLOAT |
-                 (lhs.flags & rhs.flags &
-                  (LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR | LOOM_VALUE_FACT_NAN |
-                   LOOM_VALUE_FACT_INF | LOOM_VALUE_FACT_NOT_NAN |
-                   LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE |
-                   LOOM_VALUE_FACT_NOT_SUBNORMAL |
-                   LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK));
+    out->flags =
+        LOOM_VALUE_FACT_FLOAT |
+        (lhs.flags & rhs.flags &
+         (LOOM_VALUE_FACT_FLOAT_INTEGRAL | LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR |
+          LOOM_VALUE_FACT_NAN | LOOM_VALUE_FACT_INF | LOOM_VALUE_FACT_NOT_NAN |
+          LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE |
+          LOOM_VALUE_FACT_NOT_SUBNORMAL |
+          LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK));
 
     if (!loom_value_facts_is_nan(*out)) {
       loom_value_facts_t range = lhs;
@@ -697,6 +713,10 @@ loom_value_facts_t loom_value_facts_narrow_float(loom_scalar_type_t type,
   }
   result.flags |=
       (previous.flags | next.flags) & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
+  if (loom_value_facts_float_integral_when_finite(previous) ||
+      loom_value_facts_float_integral_when_finite(next)) {
+    result.flags |= LOOM_VALUE_FACT_FLOAT_INTEGRAL;
+  }
   if (loom_value_facts_float_sign_clear(previous) ||
       loom_value_facts_float_sign_clear(next)) {
     result.flags |= LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
@@ -1068,6 +1088,9 @@ void loom_value_facts_eval_float_turns(loom_scalar_type_t scalar_type,
 static void loom_value_facts_preserve_float_magnitude_properties(
     loom_value_facts_t magnitude, loom_value_facts_t* out_facts) {
   out_facts->flags |= magnitude.flags & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
+  if (loom_value_facts_float_integral_when_finite(magnitude)) {
+    out_facts->flags |= LOOM_VALUE_FACT_FLOAT_INTEGRAL;
+  }
   loom_value_facts_add_exact_float_types(
       out_facts, loom_value_facts_exact_float_types(magnitude));
 }
@@ -1245,6 +1268,10 @@ static loom_value_facts_t loom_float_extremum(loom_scalar_type_t type,
   facts.flags |= lhs->flags & rhs->flags &
                  (LOOM_VALUE_FACT_INF | LOOM_VALUE_FACT_NOT_SUBNORMAL |
                   LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR);
+  if (loom_value_facts_float_integral_when_finite(*lhs) &&
+      loom_value_facts_float_integral_when_finite(*rhs)) {
+    facts.flags |= LOOM_VALUE_FACT_FLOAT_INTEGRAL;
+  }
   if (not_nan && lower >= 0) {
     facts.flags |= LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
   }
@@ -1572,8 +1599,9 @@ void loom_value_facts_eval_integer_to_float(
     out_result_facts->flags |= LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
   }
   // Integer values are zero or have magnitude at least one, so their rounded
-  // floating-point conversions cannot be subnormal.
-  out_result_facts->flags |= LOOM_VALUE_FACT_NOT_SUBNORMAL;
+  // floating-point conversions cannot be subnormal or fractional.
+  out_result_facts->flags |=
+      LOOM_VALUE_FACT_NOT_SUBNORMAL | LOOM_VALUE_FACT_FLOAT_INTEGRAL;
   loom_value_facts_propagate_unary_distribution(*source_facts,
                                                 out_result_facts);
 }

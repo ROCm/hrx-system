@@ -4434,6 +4434,9 @@ static iree_status_t loom_vector_conversion_summary_facts(
   envelope.flags |=
       result_facts[0].flags & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
   if (loom_value_facts_is_float(envelope)) {
+    if (loom_value_facts_float_integral_when_finite(result_facts[0])) {
+      envelope.flags |= LOOM_VALUE_FACT_FLOAT_INTEGRAL;
+    }
     loom_value_facts_set_exact_float_types(
         &envelope, loom_value_facts_exact_float_types(envelope) |
                        loom_value_facts_exact_float_types(result_facts[0]));

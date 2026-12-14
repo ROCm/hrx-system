@@ -598,16 +598,19 @@ TEST(FloatFacts, PreservesExactFormatsThroughSelectionAndSignOperations) {
   loom_value_facts_t result = loom_value_facts_unknown();
   loom_value_facts_eval_float_negate(LOOM_SCALAR_TYPE_F32, &byte, &result);
   EXPECT_TRUE(loom_value_facts_is_finite(result));
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(result));
   ExpectExactFloatTypes(result, kExactByteTypes);
 
   loom_value_facts_eval_float_abs(LOOM_SCALAR_TYPE_F32, &byte, &result);
   EXPECT_TRUE(loom_value_facts_is_finite(result));
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(result));
   ExpectExactFloatTypes(result, kExactByteTypes);
 
   const loom_value_facts_t unknown_sign = loom_value_facts_unknown();
   loom_value_facts_eval_float_copysign(LOOM_SCALAR_TYPE_F32, &byte,
                                        &unknown_sign, &result);
   EXPECT_TRUE(loom_value_facts_is_finite(result));
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(result));
   ExpectExactFloatTypes(result, kExactByteTypes);
 
   const loom_value_facts_t word = EvaluateIntegerToFloat(
@@ -616,6 +619,7 @@ TEST(FloatFacts, PreservesExactFormatsThroughSelectionAndSignOperations) {
   loom_value_facts_eval_float_minmax(
       LOOM_SCALAR_TYPE_F32, LOOM_FLOAT_MINMAX_MINIMUM, &byte, &word, &result);
   EXPECT_TRUE(loom_value_facts_is_finite(result));
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(result));
   ExpectExactFloatTypes(result, kWideTypes);
 
   const loom_value_facts_t lower =
@@ -626,12 +630,14 @@ TEST(FloatFacts, PreservesExactFormatsThroughSelectionAndSignOperations) {
                                     LOOM_FLOAT_CLAMP_ORDERED, &byte, &lower,
                                     &upper, &result);
   EXPECT_TRUE(loom_value_facts_is_finite(result));
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(result));
   ExpectExactFloatTypes(result, kExactByteTypes);
 
   const loom_float_conversion_policy_t strict = {0};
   loom_value_facts_eval_float_conversion(
       LOOM_SCALAR_TYPE_F32, LOOM_SCALAR_TYPE_BF16, strict, &byte, &result);
   EXPECT_TRUE(loom_value_facts_is_finite(result));
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(result));
   ExpectExactFloatTypes(result, kExactByteTypes);
 }
 
@@ -1115,6 +1121,57 @@ TEST(FloatFacts, IntegerToFloatRetainsDeclaredTypeDomains) {
       LOOM_FLOAT_INTEGER_CONVERSION_UNSIGNED, loom_value_facts_unknown());
   ExpectFloatRange(LOOM_SCALAR_TYPE_F64, unsigned_i64, 0.0,
                    static_cast<double>(UINT64_MAX));
+}
+
+TEST(FloatFacts, ConvertedIntegersStayWholeAfterRounding) {
+  for (loom_scalar_type_t type = LOOM_SCALAR_TYPE_F8E4M3;
+       type <= LOOM_SCALAR_TYPE_F64; ++type) {
+    loom_value_facts_t subnormal = loom_value_facts_unknown();
+    ASSERT_TRUE(loom_value_facts_from_float_bits(type, 1, &subnormal));
+    EXPECT_FALSE(loom_value_facts_float_integral_when_finite(subnormal));
+    for (const auto kind : {LOOM_FLOAT_INTEGER_CONVERSION_SIGNED,
+                            LOOM_FLOAT_INTEGER_CONVERSION_UNSIGNED}) {
+      for (const auto width :
+           {LOOM_SCALAR_TYPE_I1, LOOM_SCALAR_TYPE_I8, LOOM_SCALAR_TYPE_I16,
+            LOOM_SCALAR_TYPE_I32, LOOM_SCALAR_TYPE_I64}) {
+        const auto converted = EvaluateIntegerToFloat(
+            width, type, kind, loom_value_facts_unknown());
+        EXPECT_TRUE(loom_value_facts_float_integral_when_finite(converted));
+        EXPECT_EQ(loom_value_facts_topology_domain(converted), nullptr);
+      }
+    }
+  }
+
+  // A nonfinite alternative does not invalidate a proof about finite values.
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(
+      loom_value_facts_known_nan()));
+  const auto word = EvaluateIntegerToFloat(
+      LOOM_SCALAR_TYPE_I32, LOOM_SCALAR_TYPE_F32,
+      LOOM_FLOAT_INTEGER_CONVERSION_SIGNED, loom_value_facts_unknown());
+  const auto whole = loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, -3.0);
+  const auto fraction = loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 0.5);
+  auto merged = loom_value_facts_unknown();
+  loom_value_facts_meet(&word, &whole, &merged);
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(merged));
+  loom_value_facts_meet(&merged, &fraction, &merged);
+  EXPECT_FALSE(loom_value_facts_float_integral_when_finite(merged));
+
+  // A continuous interval with integral endpoints still admits fractions.
+  const auto interval =
+      loom_value_facts_make_float_range(LOOM_SCALAR_TYPE_F32, -3, 3);
+  EXPECT_FALSE(loom_value_facts_float_integral_when_finite(interval));
+  EXPECT_TRUE(loom_value_facts_float_integral_when_finite(
+      loom_value_facts_narrow(LOOM_SCALAR_TYPE_F32, interval, word)));
+  loom_value_facts_t fraction_part, exponent;
+  loom_value_facts_eval_float_frexp(LOOM_SCALAR_TYPE_F32, &word, &fraction_part,
+                                    &exponent);
+  EXPECT_FALSE(loom_value_facts_float_integral_when_finite(fraction_part));
+
+  auto cluster = loom_value_facts_unknown();
+  ASSERT_TRUE(loom_value_facts_mark_topology_domain(
+      &cluster, LOOM_VALUE_FACT_TOPOLOGY_VALUE_CLUSTER_ID,
+      LOOM_VALUE_FACT_TOPOLOGY_AXIS_X));
+  EXPECT_FALSE(loom_value_facts_float_integral_when_finite(cluster));
 }
 
 TEST(FloatFacts, IntegerToFloatProvesCompleteExactDomains) {
