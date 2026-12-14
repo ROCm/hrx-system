@@ -132,8 +132,14 @@ _BANKS = {
     "carry": (32, _candidates("mSRCarry")),
 }
 
-# Restricted mask operands share their underlying scalar and vector storage.
-_ALIASED_BANKS = {*_SCALAR_BANKS, "x", "x0"}
+# A state class names one physical register. R31 is also an ordinary
+# scalar candidate. Other state registers occupy disjoint named units.
+_STATE_BANKS = {"za", "zb", "rdiv", "carry", *_CONTROL_REGISTERS}
+
+# Restricted operands and fixed state share the explicit unit namespace.
+# Giving a singleton its own linear bank would reserve storage a second
+# time and consume one scheduler resource for every mode or status bit.
+_EXPLICIT_BANKS = {*_SCALAR_BANKS, "x", "x0", *_STATE_BANKS}
 
 
 @dataclass(frozen=True)
@@ -968,10 +974,7 @@ def _descriptors():
             bypass = schedule.bypass_class(timing, index) or "none"
             event = f"{'w' if result else 'r'}{stage}_{bypass.lower()}"
             events[event] = RegisterEvent("write" if result else "read", timing, index)
-            state = (
-                reg.bank in ("za", "zb", "rdiv", "carry")
-                or reg.bank in _CONTROL_REGISTERS
-            )
+            state = reg.bank in _STATE_BANKS
             kind = d.OperandFlag.STATE_WRITE if result else d.OperandFlag.STATE_READ
             role = d.OperandRole.RESULT if result else d.OperandRole.OPERAND
             flags = (kind,) if state else ()
@@ -1124,7 +1127,7 @@ def _descriptors():
     if len(set(units)) != len(units):
         raise ValueError("overlapping AIE4 classes need shared allocation units")
     ids = {name: i for i, name in enumerate(names)}
-    for bank in _ALIASED_BANKS:
+    for bank in _EXPLICIT_BANKS:
         _, candidates = _BANKS[bank]
         first = ids[candidates[0]]
         if any(ids[n] != first + i for i, n in enumerate(candidates)):
@@ -1167,14 +1170,14 @@ def _descriptors():
                             d.RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
                             d.RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,
                         )
-                        if bank in _ALIASED_BANKS
+                        if bank in _EXPLICIT_BANKS
                         else ()
                     ),
                     *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank in _HALVES else ()),
                 ),
                 target_bank_id=i + 1,
-                allocatable_count=0 if bank in _ALIASED_BANKS else len(candidates),
-                physical_registers=candidates if bank in _ALIASED_BANKS else (),
+                allocatable_count=0 if bank in _EXPLICIT_BANKS else len(candidates),
+                physical_registers=candidates if bank in _EXPLICIT_BANKS else (),
             )
             for i, (bank, (width, candidates)) in enumerate(_BANKS.items())
         ),
