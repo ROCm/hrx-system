@@ -146,6 +146,7 @@ loom_cc_test(
         "facts_modular_test.cc",
         "facts_refinement_test.cc",
         "facts_test.cc",
+        "float_extrema_test.cc",
         "float_facts_test.cc",
     ],
     deps = [

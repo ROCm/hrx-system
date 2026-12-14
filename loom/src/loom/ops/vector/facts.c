@@ -175,14 +175,13 @@ static bool loom_vector_facts_query_lane(const loom_fact_context_t* context,
   return true;
 }
 
-// Merging independent vectors preserves known lanes even when another source
-// has no lane facts. Absence of a fact applies only to the selected lane.
-static loom_value_facts_t loom_vector_facts_lane_or_unknown(
+// A selected lane inherits common numeric bounds when it lacks finer facts.
+static loom_value_facts_t loom_vector_lane_facts(
     const loom_fact_context_t* context, loom_value_facts_t facts,
     iree_host_size_t lane) {
   loom_value_facts_t element = loom_value_facts_unknown();
   if (!loom_vector_facts_query_lane(context, facts, lane, &element)) {
-    return loom_value_facts_unknown();
+    return loom_vector_numeric_element_facts(facts);
   }
   return element;
 }
@@ -2413,8 +2412,7 @@ iree_status_t loom_vector_insert_facts(loom_fact_context_t* context,
                          result_indices[axis] == static_indices.i64_array[axis];
     }
     if (!lane_is_inserted) {
-      lanes[lane] =
-          loom_vector_facts_lane_or_unknown(context, operand_facts[1], lane);
+      lanes[lane] = loom_vector_lane_facts(context, operand_facts[1], lane);
       continue;
     }
 
@@ -2432,8 +2430,7 @@ iree_status_t loom_vector_insert_facts(loom_fact_context_t* context,
                                                  &value_lane)) {
       return loom_vector_make_unknown_facts(result_facts);
     }
-    lanes[lane] = loom_vector_facts_lane_or_unknown(context, operand_facts[0],
-                                                    value_lane);
+    lanes[lane] = loom_vector_lane_facts(context, operand_facts[0], value_lane);
   }
   return loom_vector_make_small_static_lane_facts(
       context, lanes, result_lane_count, &result_facts[0]);
@@ -3044,7 +3041,7 @@ iree_status_t loom_vector_concat_facts(loom_fact_context_t* context,
                                                      &input_lane)) {
           return loom_vector_make_unknown_facts(result_facts);
         }
-        lanes[lane] = loom_vector_facts_lane_or_unknown(
+        lanes[lane] = loom_vector_lane_facts(
             context, operand_facts[operand_index], input_lane);
         found_input = true;
         break;
@@ -3139,8 +3136,8 @@ iree_status_t loom_vector_interleave_facts(
                                                  &source_lane)) {
       return loom_vector_make_unknown_facts(result_facts);
     }
-    lanes[lane] = loom_vector_facts_lane_or_unknown(
-        context, operand_facts[operand_index], source_lane);
+    lanes[lane] = loom_vector_lane_facts(context, operand_facts[operand_index],
+                                         source_lane);
   }
   return loom_vector_make_small_static_lane_facts(
       context, lanes, result_lane_count, &result_facts[0]);
@@ -3426,14 +3423,12 @@ static iree_status_t loom_vector_float_unary_summary_facts(
   bool fragment_handled = false;
   IREE_RETURN_IF_ERROR(loom_vector_try_preserve_lanewise_fragment_facts(
       context, 0, operand_facts, 1, result_facts, &fragment_handled));
-  if (fragment_handled) {
-    loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
-    return iree_ok_status();
-  }
-
+  const loom_value_fact_extension_id_t layout =
+      fragment_handled ? result_facts[0].extension_id
+                       : LOOM_VALUE_FACT_EXTENSION_ID_NONE;
   loom_value_facts_t input = {0};
-  if (loom_vector_facts_query_uniform_element(context, operand_facts[0],
-                                              &input)) {
+  if (!fragment_handled && loom_vector_facts_query_uniform_element(
+                               context, operand_facts[0], &input)) {
     loom_value_facts_t element = loom_value_facts_unknown();
     transfer_fn(scalar_type, &input, user_data, &element);
     loom_vector_assume_fast_math_facts(fast_math_flags, &element);
@@ -3442,12 +3437,14 @@ static iree_status_t loom_vector_float_unary_summary_facts(
   }
 
   loom_value_fact_small_static_lanes_t input_lanes = {0};
-  if (!loom_vector_facts_query_small_lanes(context, operand_facts[0],
-                                           &input_lanes)) {
+  if (fragment_handled || !loom_vector_facts_query_small_lanes(
+                              context, operand_facts[0], &input_lanes)) {
     // The operation can establish facts even on arbitrary lanes, such as
     // the sign of abs or the range of an integer-to-float conversion.
-    const loom_value_facts_t unknown = loom_value_facts_unknown();
-    transfer_fn(scalar_type, &unknown, user_data, &result_facts[0]);
+    const loom_value_facts_t common =
+        loom_vector_numeric_element_facts(operand_facts[0]);
+    transfer_fn(scalar_type, &common, user_data, &result_facts[0]);
+    result_facts[0].extension_id = layout;
     loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
     return iree_ok_status();
   }
@@ -3551,17 +3548,16 @@ static iree_status_t loom_vector_float_binary_summary_facts(
   bool fragment_handled = false;
   IREE_RETURN_IF_ERROR(loom_vector_try_preserve_lanewise_fragment_facts(
       context, 0, operand_facts, 2, result_facts, &fragment_handled));
-  if (fragment_handled) {
-    loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
-    return iree_ok_status();
-  }
-
-  loom_value_facts_t lhs = {0};
-  loom_value_facts_t rhs = {0};
-  if (loom_vector_facts_query_uniform_element(context, operand_facts[0],
-                                              &lhs) &&
-      loom_vector_facts_query_uniform_element(context, operand_facts[1],
-                                              &rhs)) {
+  const loom_value_fact_extension_id_t layout =
+      fragment_handled ? result_facts[0].extension_id
+                       : LOOM_VALUE_FACT_EXTENSION_ID_NONE;
+  loom_value_facts_t lhs = loom_vector_numeric_element_facts(operand_facts[0]);
+  const bool uniform_lhs =
+      loom_vector_facts_query_uniform_element(context, operand_facts[0], &lhs);
+  loom_value_facts_t rhs = loom_vector_numeric_element_facts(operand_facts[1]);
+  const bool uniform_rhs =
+      loom_vector_facts_query_uniform_element(context, operand_facts[1], &rhs);
+  if (!fragment_handled && uniform_lhs && uniform_rhs) {
     loom_value_facts_t element = loom_value_facts_unknown();
     transfer_fn(scalar_type, &lhs, &rhs, user_data, &element);
     loom_vector_assume_fast_math_facts(fast_math_flags, &element);
@@ -3570,20 +3566,20 @@ static iree_status_t loom_vector_float_binary_summary_facts(
   }
 
   iree_host_size_t lane_count = 0;
-  if (!loom_vector_facts_query_binary_lane_count(
+  if (fragment_handled ||
+      !loom_vector_facts_query_binary_lane_count(
           context, operand_facts[0], operand_facts[1], &lane_count)) {
-    result_facts[0] = loom_value_facts_unknown();
+    // Numeric bounds apply to every lane, including native fragments. A
+    // structural extension describes the layout independently of those bounds.
+    transfer_fn(scalar_type, &lhs, &rhs, user_data, &result_facts[0]);
+    result_facts[0].extension_id = layout;
     loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
     return iree_ok_status();
   }
   loom_value_facts_t lanes[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT] = {{0}};
   for (iree_host_size_t i = 0; i < lane_count; ++i) {
-    if (!loom_vector_facts_query_lane(context, operand_facts[0], i, &lhs) ||
-        !loom_vector_facts_query_lane(context, operand_facts[1], i, &rhs)) {
-      result_facts[0] = loom_value_facts_unknown();
-      loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
-      return iree_ok_status();
-    }
+    lhs = loom_vector_lane_facts(context, operand_facts[0], i);
+    rhs = loom_vector_lane_facts(context, operand_facts[1], i);
     transfer_fn(scalar_type, &lhs, &rhs, user_data, &lanes[i]);
     loom_vector_assume_fast_math_facts(fast_math_flags, &lanes[i]);
   }
@@ -3754,21 +3750,19 @@ static iree_status_t loom_vector_float_ternary_summary_facts(
   bool fragment_handled = false;
   IREE_RETURN_IF_ERROR(loom_vector_try_preserve_lanewise_fragment_facts(
       context, 0, operand_facts, 3, result_facts, &fragment_handled));
-  if (fragment_handled) {
-    loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
-    return iree_ok_status();
-  }
-
+  const loom_value_fact_extension_id_t layout =
+      fragment_handled ? result_facts[0].extension_id
+                       : LOOM_VALUE_FACT_EXTENSION_ID_NONE;
   loom_value_facts_t a = loom_vector_numeric_element_facts(operand_facts[0]);
-  loom_value_facts_t b = loom_vector_numeric_element_facts(operand_facts[1]);
-  loom_value_facts_t c = loom_vector_numeric_element_facts(operand_facts[2]);
   const bool uniform_a =
       loom_vector_facts_query_uniform_element(context, operand_facts[0], &a);
+  loom_value_facts_t b = loom_vector_numeric_element_facts(operand_facts[1]);
   const bool uniform_b =
       loom_vector_facts_query_uniform_element(context, operand_facts[1], &b);
+  loom_value_facts_t c = loom_vector_numeric_element_facts(operand_facts[2]);
   const bool uniform_c =
       loom_vector_facts_query_uniform_element(context, operand_facts[2], &c);
-  if (uniform_a && uniform_b && uniform_c) {
+  if (!fragment_handled && uniform_a && uniform_b && uniform_c) {
     loom_value_facts_t element = loom_value_facts_unknown();
     transfer_fn(scalar_type, &a, &b, &c, user_data, &element);
     loom_vector_assume_fast_math_facts(fast_math_flags, &element);
@@ -3777,24 +3771,21 @@ static iree_status_t loom_vector_float_ternary_summary_facts(
   }
 
   iree_host_size_t lane_count = 0;
-  if (!loom_vector_facts_query_ternary_lane_count(
-          context, operand_facts[0], operand_facts[1], operand_facts[2],
-          &lane_count)) {
-    // Even an unrestricted vector lies within uniform number-clamp bounds.
-    // Transfer its common lane properties without claiming all lanes are equal.
+  if (fragment_handled || !loom_vector_facts_query_ternary_lane_count(
+                              context, operand_facts[0], operand_facts[1],
+                              operand_facts[2], &lane_count)) {
+    // Numeric bounds apply to every lane, including native fragments. A
+    // structural extension describes the layout independently of those bounds.
     transfer_fn(scalar_type, &a, &b, &c, user_data, &result_facts[0]);
+    result_facts[0].extension_id = layout;
     loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
     return iree_ok_status();
   }
   loom_value_facts_t lanes[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT] = {{0}};
   for (iree_host_size_t i = 0; i < lane_count; ++i) {
-    if (!loom_vector_facts_query_lane(context, operand_facts[0], i, &a) ||
-        !loom_vector_facts_query_lane(context, operand_facts[1], i, &b) ||
-        !loom_vector_facts_query_lane(context, operand_facts[2], i, &c)) {
-      result_facts[0] = loom_value_facts_unknown();
-      loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
-      return iree_ok_status();
-    }
+    a = loom_vector_lane_facts(context, operand_facts[0], i);
+    b = loom_vector_lane_facts(context, operand_facts[1], i);
+    c = loom_vector_lane_facts(context, operand_facts[2], i);
     transfer_fn(scalar_type, &a, &b, &c, user_data, &lanes[i]);
     loom_vector_assume_fast_math_facts(fast_math_flags, &lanes[i]);
   }

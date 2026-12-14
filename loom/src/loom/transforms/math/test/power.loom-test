@@ -47,3 +47,34 @@ func.def @bounded_five_halves(%raw: i32) -> (f64) {
   %result = scalar.sqrtf %11 : f64
   func.return %result : f64
 }
+
+// ====
+
+// Both arguments come from memory in a typical kernel. Bounding them with
+// numeric extrema suffices for the straight-line logarithm and exponential.
+func.def @bounded_power(%x: f32, %y: f32) -> (f32) {
+  %lower = scalar.constant 2.0 : f32
+  %max_degree = scalar.constant 3.0 : f32
+  %max_base = scalar.constant 8.0 : f32
+  %base_lo = scalar.maxnumf %x, %lower : f32
+  %base = scalar.minnumf %base_lo, %max_base : f32
+  %degree_hi = scalar.minnumf %y, %max_degree : f32
+  %degree = scalar.maxnumf %degree_hi, %lower : f32
+  %result = scalar.powf<afn> %base, %degree : f32
+  func.return %result : f32
+}
+
+// ----
+func.def @bounded_power(%x: f32, %y: f32) -> (f32) {
+  %lower = scalar.constant 2.0 : f32
+  %max_degree = scalar.constant 3.0 : f32
+  %max_base = scalar.constant 8.0 : f32
+  %base_lo = scalar.maxnumf %x, %lower : f32
+  %base = scalar.minnumf %base_lo, %max_base : f32
+  %degree_hi = scalar.minnumf %y, %max_degree : f32
+  %degree = scalar.maxnumf %degree_hi, %lower : f32
+  %11 = scalar.log2f<afn> %base : f32
+  %12 = scalar.mulf<afn> %degree, %11 : f32
+  %result = scalar.exp2f<afn> %12 : f32
+  func.return %result : f32
+}

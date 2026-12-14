@@ -7,7 +7,7 @@
 // Value facts: per-value dataflow analysis properties.
 //
 // A loom_value_facts_t is a 32-byte summary of what is known about an
-// SSA value: integer or finite floating-point interval [lo, hi], largest known
+// SSA value: integer or floating-point interval [lo, hi], largest known
 // integer divisor, and cached predicate flags (non-negative, non-zero,
 // power-of-two, floating-point classes, etc.).
 //
@@ -79,9 +79,10 @@ enum loom_value_fact_flag_bits_e {
   LOOM_VALUE_FACT_EXACT = 1u << 4,
   // The range is [0, 1]. Typical for i1 comparison results.
   LOOM_VALUE_FACT_BOOLEAN = 1u << 5,
-  // The value has a floating-point type. When FINITE and a retained interval
-  // are also present, range_lo/range_hi contain host doubles carrying inclusive
-  // bounds rounded to the declared scalar type (via memcpy), not integers.
+  // The value has a floating-point type. A retained interval bounds its non-NaN
+  // alternatives, including infinities. range_lo/range_hi encode binary64
+  // endpoints rounded to the declared type. NOT_NAN rules out a separate NaN
+  // alternative. An exact NaN uses both slots for its canonical payload.
   // EXACT identifies a single retained bit pattern. The declared type is
   // external to this compact summary and must accompany payload access. Float
   // class facts may exist without a retained interval.
@@ -255,7 +256,7 @@ typedef struct loom_value_fact_topology_domain_t {
 // Per-value analysis facts. 32 bytes, cache-friendly for dense arrays.
 typedef struct loom_value_facts_t {
   // Signed integer range [lo, hi], inclusive. Default (unknown):
-  // [INT64_MIN, INT64_MAX]. For float types with a retained finite interval,
+  // [INT64_MIN, INT64_MAX]. For float types with a retained interval,
   // this contains the encoded host-double lower endpoint. The sentinel pair
   // [INT64_MIN, INT64_MAX] means no retained float interval. The declared type
   // is stored in the IR.
@@ -313,11 +314,10 @@ loom_value_facts_t loom_value_facts_make(int64_t lo, int64_t hi,
 // Narrows two sound overapproximations of the same value with finite descending
 // height. Each integer endpoint may leave its type-domain extreme and cross
 // each sign boundary once. Finite endpoints within the same sign class and
-// nontrivial divisors are retained. Floating intervals are admitted once. An
-// exact value may replace a bounded interval; this is a terminal refinement.
-// Independent predicates and uniformity may strengthen.
-// Extension payloads are handled by the owning fact table, not this scalar
-// transfer.
+// nontrivial divisors are retained. Each floating endpoint can leave its open
+// bound once. An exact value may replace a bounded interval; this is a terminal
+// refinement. Independent predicates and uniformity may strengthen. Extension
+// payloads are handled by the owning fact table, not this scalar transfer.
 loom_value_facts_t loom_value_facts_narrow(loom_scalar_type_t scalar_type,
                                            loom_value_facts_t previous,
                                            loom_value_facts_t next);

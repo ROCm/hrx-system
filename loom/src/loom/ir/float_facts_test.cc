@@ -2165,7 +2165,9 @@ TEST(FloatFacts, ExtremaSelectBothIntervalEndpoints) {
       EXPECT_EQ(
           loom_value_facts_is_not_nan(result),
           kind == LOOM_FLOAT_MINMAX_MINNUM || kind == LOOM_FLOAT_MINMAX_MAXNUM);
-      EXPECT_FALSE(loom_value_facts_is_finite(result));
+      EXPECT_EQ(loom_value_facts_is_finite(result),
+                type == LOOM_SCALAR_TYPE_F8E4M3 &&
+                    loom_value_facts_is_not_nan(result));
     }
   }
 }
