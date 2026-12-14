@@ -516,6 +516,102 @@ func.def @shift_packed_field_reference(%storage: buffer) {
   func.return
 }
 
+// Move three adjacent F32 rows by four words in each direction. When
+// shifting right the last store of each row changes the next row's source.
+// The two views on each buffer overlap, but most underlying packets do not.
+kernel.def @shift_adjacent_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%right: buffer, %left: buffer) {
+  %forward, %backward = buffer.assume.noalias %right, %left : buffer, buffer
+  %prefix = index.constant 16 : offset
+  %shifted = index.constant 32 : offset
+  %right_source = buffer.view %forward[%prefix] : buffer -> view<108xf32>
+  %right_destination = buffer.view %forward[%shifted] : buffer -> view<108xf32>
+  %left_source = buffer.view %backward[%shifted] : buffer -> view<108xf32>
+  %left_destination = buffer.view %backward[%prefix] : buffer -> view<108xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 108 : index
+  %width = index.constant 36 : index
+  scf.for %row = [%begin to %end step %width] {
+    %next = vector.load %right_source[%row] : view<108xf32> -> vector<36xf32>
+    vector.store %next, %right_destination[%row] : vector<36xf32>, view<108xf32>
+    %previous = vector.load %left_source[%row] : view<108xf32> -> vector<36xf32>
+    vector.store %previous, %left_destination[%row] : vector<36xf32>, view<108xf32>
+  }
+  kernel.return
+}
+
+// Traverse bytes in a safe order independently of the F32 packet boundaries.
+func.def @shift_adjacent_rows_reference(%right: buffer, %left: buffer) {
+  %shift = index.constant 16 : offset
+  %row_bytes = index.constant 144 : offset
+  %end = index.constant 448 : offset
+  %step = index.constant 1 : offset
+  scf.for %row = [%shift to %end step %row_bytes] {
+    func.call @shift_field_bytes_backwards(%right, %row, %row_bytes, %shift) : (buffer, offset, offset, offset)
+  }
+  scf.for %destination = [%shift to %end step %step] {
+    %source = index.add %destination, %shift : offset
+    %byte = buffer.load.i8.u %left[%source]
+    buffer.store.i8 %byte, %left[%destination]
+  }
+  func.return
+}
+
+// Successive private snapshots can reuse the same stack slot. A dependent
+// index delays the first read while both row stores are ready to issue.
+kernel.def @read_successive_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %extent = index.constant 64 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<32xi32>
+  %outputs = buffer.view %output[%base] : buffer -> view<2xi32>
+  %lane = func.call @lookup_row_lane(%inputs) : (view<32xi32>) -> (index)
+  %earlier = buffer.alloca<private> align(64) %extent : buffer
+  %first = buffer.view %earlier[%base] : buffer -> view<16xi32>
+  %words = vector.load %inputs[0] : view<32xi32> -> vector<16xi32>
+  vector.store<type_disjoint> %words, %first[0] : vector<16xi32>, view<16xi32>
+  %saved = view.load<type_disjoint> %first[%lane] : view<16xi32> -> i32
+  %later = buffer.alloca<private> align(64) %extent : buffer
+  %second = buffer.view %later[%base] : buffer -> view<16xf32>
+  %bits = vector.load %inputs[16] : view<32xi32> -> vector<16xi32>
+  %floats = vector.bitcast %bits : vector<16xi32> to vector<16xf32>
+  vector.store<type_disjoint> %floats, %second[0] : vector<16xf32>, view<16xf32>
+  %observed = view.load<type_disjoint> %second[%lane] : view<16xf32> -> f32
+  %observed_bits = scalar.bitcast %observed : f32 to i32
+  view.store %saved, %outputs[0] : i32, view<2xi32>
+  view.store %observed_bits, %outputs[1] : i32, view<2xi32>
+  kernel.return
+}
+
+func.def device inline @lookup_row_lane(%inputs: view<32xi32>) -> (index) {
+  %lane_mask = scalar.constant 15 : i32
+  %entry = view.load %inputs[1] : view<32xi32> -> i32
+  %masked = scalar.andi %entry, %lane_mask : i32
+  %index = index.cast %masked : i32 to index
+  %word = view.load %inputs[%index] : view<32xi32> -> i32
+  %selected = scalar.andi %word, %lane_mask : i32
+  %lane = index.cast %selected : i32 to index
+  func.return %lane : index
+}
+
+func.def @read_successive_rows_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<32xi32>
+  %outputs = buffer.view %output[%base] : buffer -> view<2xi32>
+  %lane = func.call @lookup_row_lane(%inputs) : (view<32xi32>) -> (index)
+  %row_length = index.constant 16 : index
+  %next = index.add %lane, %row_length : index
+  %first = view.load %inputs[%lane] : view<32xi32> -> i32
+  %second = view.load %inputs[%next] : view<32xi32> -> i32
+  view.store %first, %outputs[0] : i32, view<2xi32>
+  view.store %second, %outputs[1] : i32, view<2xi32>
+  func.return
+}
+
 check.scenario @overlapping_row_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %tight = check.generate.iota offset(-1234) step(37) : tensor<44xi16>
@@ -529,6 +625,21 @@ check.scenario @overlapping_row_values {
     %record = check.generate.iota offset(-128) step(1) : tensor<256xi8>
     check.compare<@shift_packed_field, @shift_packed_field_reference>(%record) : (tensor<256xi8>) -> () {
       check.expect.bitwise actual(%record) expected(%record) : tensor<256xi8>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %right = check.generate.iota offset(97) step(1234567) : tensor<120xi32>
+    %left = check.generate.iota offset(-131) step(-765431) : tensor<120xi32>
+    check.compare<@shift_adjacent_rows, @shift_adjacent_rows_reference>(%right, %left) : (tensor<120xi32>, tensor<120xi32>) -> () {
+      check.expect.bitwise actual(%right) expected(%right) : tensor<120xi32>
+      check.expect.bitwise actual(%left) expected(%left) : tensor<120xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(3) step(5) : tensor<32xi32>
+    %output = check.generate.fill value(-1) : tensor<2xi32>
+    check.compare<@read_successive_rows, @read_successive_rows_reference>(%input, %output) : (tensor<32xi32>, tensor<2xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2xi32>
     }
   }
   check.return

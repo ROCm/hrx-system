@@ -557,6 +557,7 @@ static const loom_low_lower_policy_t kAie2pCoreLowLowerPolicy = {
             .user_data = (void*)&kMatrix,
         },
     .source_plan_observer = &loom_aie2p_f32_representation_observer,
+    .single_memory_participant = true,
     .prepare_source_memory =
         {
             .fn = loom_aie2p_prepare_vector_transfer_plan,
