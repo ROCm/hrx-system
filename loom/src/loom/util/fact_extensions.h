@@ -557,8 +557,9 @@ iree_status_t loom_value_fact_table_narrow_for_type(
 //===----------------------------------------------------------------------===//
 
 // Creates facts for a vector whose every lane has |element| facts. Float
-// predicates and exact destination formats common to every lane are also
-// available directly on the vector. Execution distribution remains separate.
+// bounds, predicates, and exact destination formats common to every lane are
+// also available directly on the vector. Execution distribution remains
+// separate.
 iree_status_t loom_value_facts_make_uniform_element(
     loom_fact_context_t* context, loom_value_facts_t element,
     loom_value_facts_t* out);

@@ -9,18 +9,7 @@
 #include <math.h>
 
 #include "iree/base/internal/math.h"
-
-// Float type ordinals 8 through 13 are encoded in fact flag bits 14 through
-// 19. Integer facts use the same physical bits for mutually exclusive topology
-// domains; LOOM_VALUE_FACT_FLOAT selects the interpretation.
-#define LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_SHIFT 6
-#define LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK          \
-  ((loom_value_fact_flags_t)LOOM_SCALAR_TYPE_SET_FLOAT \
-   << LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_SHIFT)
-
-static_assert((LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK &
-               ~LOOM_VALUE_FACT_TOPOLOGY_DOMAIN_MASK) == 0,
-              "exact float type set must share topology-only flag bits");
+#include "loom/ir/float_facts.h"
 
 // Computes flags from integer range facts. Does not set floating-point, float
 // predicate, or execution distribution flags; those are preserved by the caller
@@ -60,15 +49,7 @@ loom_value_facts_t loom_value_facts_narrow(loom_scalar_type_t scalar_type,
                                            loom_value_facts_t next) {
   loom_value_facts_t result;
   if (loom_value_facts_is_float(previous) || loom_value_facts_is_float(next)) {
-    const bool keep_interval = loom_value_facts_has_float_endpoints(previous) &&
-                               !loom_value_facts_is_exact(next);
-    result = keep_interval ? previous : next;
-    result.flags |=
-        (previous.flags | next.flags) & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
-    if (loom_value_facts_float_sign_clear(previous) ||
-        loom_value_facts_float_sign_clear(next)) {
-      result.flags |= LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
-    }
+    result = loom_value_facts_narrow_float(scalar_type, previous, next);
   } else {
     int64_t lower = INT64_MIN;
     int64_t upper = INT64_MAX;
@@ -164,60 +145,6 @@ void loom_value_facts_propagate_ternary_distribution(loom_value_facts_t a,
         iree_min(loom_value_facts_uniform_scope(a),
                  iree_min(loom_value_facts_uniform_scope(b),
                           loom_value_facts_uniform_scope(c)));
-    loom_value_facts_mark_uniform_at_scope(out, uniform_scope);
-  }
-}
-
-// Finite binary64 endpoints order by magnitude within each sign, reversed for
-// negatives. Ordering the encodings keeps -0 below +0 and distinguishes
-// subnormals regardless of the host's floating-point mode.
-static bool loom_float_endpoint_less(int64_t lhs, int64_t rhs) {
-  return lhs < 0 && rhs < 0 ? lhs > rhs : lhs < rhs;
-}
-
-void loom_value_facts_meet_float(const loom_value_facts_t* a,
-                                 const loom_value_facts_t* b,
-                                 loom_value_facts_t* out) {
-  // Preserve inputs before writing because meet permits an aliased output.
-  const loom_value_facts_t lhs = *a;
-  const loom_value_facts_t rhs = *b;
-  *out = loom_value_facts_unknown();
-  if (loom_value_facts_is_float(lhs) && loom_value_facts_is_float(rhs)) {
-    out->flags = LOOM_VALUE_FACT_FLOAT |
-                 (lhs.flags & rhs.flags &
-                  (LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR | LOOM_VALUE_FACT_NAN |
-                   LOOM_VALUE_FACT_INF | LOOM_VALUE_FACT_NOT_NAN |
-                   LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE |
-                   LOOM_VALUE_FACT_NOT_SUBNORMAL |
-                   LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK));
-
-    if (loom_value_facts_is_finite(*out) &&
-        loom_value_facts_has_float_endpoints(lhs) &&
-        loom_value_facts_has_float_endpoints(rhs)) {
-      out->range_lo = loom_float_endpoint_less(lhs.range_lo, rhs.range_lo)
-                          ? lhs.range_lo
-                          : rhs.range_lo;
-      out->range_hi = loom_float_endpoint_less(lhs.range_hi, rhs.range_hi)
-                          ? rhs.range_hi
-                          : lhs.range_hi;
-    }
-    if (loom_value_facts_is_exact(lhs) && loom_value_facts_is_exact(rhs) &&
-        lhs.range_lo == rhs.range_lo && lhs.range_hi == rhs.range_hi) {
-      out->range_lo = lhs.range_lo;
-      out->range_hi = lhs.range_hi;
-      out->flags |= LOOM_VALUE_FACT_EXACT;
-    }
-  }
-
-  if (loom_value_facts_is_exact(*out)) {
-    loom_value_facts_mark_cluster_uniform(out);
-  } else if (loom_value_facts_is_lane_varying(lhs) ||
-             loom_value_facts_is_lane_varying(rhs)) {
-    loom_value_facts_mark_lane_varying(out);
-  } else {
-    const loom_value_fact_uniform_scope_t uniform_scope =
-        iree_min(loom_value_facts_uniform_scope(lhs),
-                 loom_value_facts_uniform_scope(rhs));
     loom_value_facts_mark_uniform_at_scope(out, uniform_scope);
   }
 }
@@ -407,26 +334,6 @@ bool loom_value_facts_mark_topology_domain(
   facts->flags &= ~LOOM_VALUE_FACT_TOPOLOGY_DOMAIN_MASK;
   facts->flags |= domain->fact_flag;
   return true;
-}
-
-loom_scalar_type_set_t loom_value_facts_exact_float_types(
-    loom_value_facts_t facts) {
-  if (!loom_value_facts_is_float(facts)) {
-    return LOOM_SCALAR_TYPE_SET_NONE;
-  }
-  return (loom_scalar_type_set_t)((facts.flags &
-                                   LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK) >>
-                                  LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_SHIFT);
-}
-
-void loom_value_facts_set_exact_float_types(loom_value_facts_t* facts,
-                                            loom_scalar_type_set_t types) {
-  IREE_ASSERT_ARGUMENT(facts);
-  IREE_ASSERT(loom_value_facts_is_float(*facts),
-              "exact float types require a floating-point fact");
-  facts->flags &= ~LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK;
-  facts->flags |= ((loom_value_fact_flags_t)(types & LOOM_SCALAR_TYPE_SET_FLOAT)
-                   << LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_SHIFT);
 }
 
 loom_value_facts_t loom_value_facts_clamp_domain(loom_value_facts_t facts,

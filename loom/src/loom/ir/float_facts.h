@@ -72,9 +72,9 @@ bool loom_float_predicate_literal_can_equal(loom_scalar_type_t scalar_type,
                                             int64_t payload);
 
 // Returns facts bounding every result obtained by rounding a finite interval
-// to |scalar_type|. Finite rounded endpoints are retained in the compact fact
-// payload. A destination overflow keeps the guaranteed non-NaN class but drops
-// the interval because its result may be infinite.
+// to |scalar_type|. Rounded endpoints are retained in the compact fact
+// payload. An overflow in a format with infinities retains an infinite
+// endpoint.
 loom_value_facts_t loom_value_facts_make_float_range(
     loom_scalar_type_t scalar_type, double lo, double hi);
 
@@ -145,7 +145,19 @@ bool loom_value_facts_float_range_within(loom_scalar_type_t scalar_type,
                                          double minimum_value,
                                          double maximum_value);
 
-// Drops a retained finite interval while preserving float-class and execution
+// Projects the common numeric bounds and classes of floating elements onto an
+// aggregate. The layout and execution distribution remain aggregate properties.
+void loom_value_facts_project_float_elements(const loom_value_facts_t* elements,
+                                             iree_host_size_t count,
+                                             loom_value_facts_t* aggregate);
+
+// Floating-point arm of the descending value-fact solver. Each open endpoint
+// can become bounded once before an exact result terminates refinement.
+loom_value_facts_t loom_value_facts_narrow_float(loom_scalar_type_t type,
+                                                 loom_value_facts_t previous,
+                                                 loom_value_facts_t next);
+
+// Drops a retained numeric interval while preserving float-class and execution
 // distribution facts. Used by widening when bounds continue to grow.
 void loom_value_facts_drop_float_range(loom_value_facts_t* facts);
 
