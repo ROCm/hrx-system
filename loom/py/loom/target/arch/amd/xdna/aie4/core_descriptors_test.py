@@ -8,6 +8,28 @@ from loom.target import low_descriptors as d
 from loom.target.arch.amd.xdna.aie4.core_descriptors import AIE4_CORE_DESCRIPTOR_SET
 
 
+def test_fixed_state_uses_disjoint_physical_registers() -> None:
+    spec = AIE4_CORE_DESCRIPTOR_SET
+    state_classes = {
+        alternative.reg_class
+        for op in spec.descriptors
+        for operand in op.operands
+        if d.OperandFlag.STATE_READ in operand.flags
+        or d.OperandFlag.STATE_WRITE in operand.flags
+        for alternative in operand.reg_alts
+    }
+    registers = {reg.name: reg.atomic_units for reg in spec.physical_registers}
+    occupied: set[int] = set()
+    for storage in spec.reg_classes:
+        if storage.name not in state_classes:
+            continue
+        (register,) = storage.physical_registers
+        (unit,) = registers[register]
+        assert unit not in occupied
+        occupied.add(unit)
+    assert len(occupied) == len(state_classes)
+
+
 def test_word_subtraction_clobbers_the_wide_carry_chain() -> None:
     descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
     separation = {
