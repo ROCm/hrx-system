@@ -235,6 +235,72 @@ TEST_P(TextHttpTest, SemanticChannelsAndCallsReachTheSameClaim) {
   EXPECT_EQ(response.find("data: [DONE]\n\n") != std::string::npos, GetParam());
 }
 
+TEST_F(TextHttpFixture, StreamedToolDeltasAvoidDuplicateFinalCalls) {
+  ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
+  response_.flags = LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM;
+  IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+
+  const loom_serve_text_tool_delta_t open_call0 = {
+      .index = 0,
+      .id = IREE_SV("call_7_0"),
+      .name = IREE_SV("write"),
+  };
+  const loom_serve_text_tool_delta_t arg_part0 = {
+      .index = 0,
+      .arguments = IREE_SV(R"({"path":"a.txt","content":"hel)"),
+  };
+  const loom_serve_text_tool_delta_t arg_part1 = {
+      .index = 0,
+      .arguments = IREE_SV(R"(lo"})"),
+  };
+  IREE_ASSERT_OK(consumer_.vtable->append_tool_delta(consumer_.self, &response_,
+                                                     &open_call0, &scratch_));
+  IREE_ASSERT_OK(consumer_.vtable->append_tool_delta(consumer_.self, &response_,
+                                                     &arg_part0, &scratch_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  IREE_ASSERT_OK(consumer_.vtable->append_tool_delta(consumer_.self, &response_,
+                                                     &arg_part1, &scratch_));
+
+  // Call 0 was fully streamed; call 1 was not streamed and arrives whole in
+  // complete() at index 1.
+  IREE_ASSERT_OK(loom_serve_text_tool_calls_append(
+      &calls_, 7, IREE_SV("write"),
+      IREE_SV(R"({"path":"a.txt","content":"hello"})")));
+  IREE_ASSERT_OK(loom_serve_text_tool_calls_append(
+      &calls_, 7, IREE_SV("read"), IREE_SV(R"({"path":"b.txt"})")));
+  IREE_ASSERT_OK(consumer_.vtable->complete(consumer_.self, &response_,
+                                            &content_, &reasoning_, &calls_,
+                                            IREE_SV("tool_calls"), &scratch_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  const auto response = Finish();
+  EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u) << response;
+  const std::string call0_open =
+      R"("delta":{"tool_calls":[{"index":0,"id":"call_7_0","type":"function","function":{"name":"write","arguments":""}}]})";
+  const size_t first_pos = response.find(call0_open);
+  ASSERT_NE(first_pos, std::string::npos) << response;
+  EXPECT_EQ(response.find(call0_open, first_pos + 1), std::string::npos)
+      << response;
+  EXPECT_NE(
+      response.find(
+          R"("delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a.txt\",\"content\":\"hel"}}]})"),
+      std::string::npos)
+      << response;
+  EXPECT_NE(
+      response.find(
+          R"("delta":{"tool_calls":[{"index":0,"function":{"arguments":"lo\"}"}}]})"),
+      std::string::npos)
+      << response;
+  EXPECT_NE(
+      response.find(
+          R"("delta":{"tool_calls":[{"index":1,"id":"call_7_1","type":"function","function":{"name":"read","arguments":"{\"path\":\"b.txt\"}"}}]})"),
+      std::string::npos)
+      << response;
+  EXPECT_NE(response.find(R"("finish_reason":"tool_calls")"), std::string::npos)
+      << response;
+  EXPECT_NE(response.find("data: [DONE]\n\n"), std::string::npos) << response;
+}
+
 TEST_P(TextHttpTest, TranslationFailureDiscardsUnpublishedOutput) {
   ASSERT_NO_FATAL_FAILURE(
       Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, IREE_SV("unpublished")));
@@ -310,6 +376,48 @@ TEST_P(TextHttpTest, LargeEscapedCallsSurvivePacketAndTransportGrowth) {
       << actual_calls.substr(matching, 100) << " expected suffix "
       << expected_calls.substr(matching, 100);
   EXPECT_EQ(response.find("data: [DONE]\n\n") != std::string::npos, GetParam());
+}
+
+TEST_F(TextHttpFixture, TruncatedStreamedToolCallEndsWithLength) {
+  ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
+  response_.flags = LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM;
+  IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+
+  const loom_serve_text_tool_delta_t open_call0 = {
+      .index = 0,
+      .id = IREE_SV("call_7_0"),
+      .name = IREE_SV("write"),
+  };
+  const loom_serve_text_tool_delta_t partial = {
+      .index = 0,
+      .arguments = IREE_SV(R"({"path":"a.txt","content":"cut)"),
+  };
+  IREE_ASSERT_OK(consumer_.vtable->append_tool_delta(consumer_.self, &response_,
+                                                     &open_call0, &scratch_));
+  IREE_ASSERT_OK(consumer_.vtable->append_tool_delta(consumer_.self, &response_,
+                                                     &partial, &scratch_));
+  // parse_tools(..., truncated=1) omitted the unfinished call, leaving calls_
+  // empty and finish_reason="length".
+  IREE_ASSERT_OK(consumer_.vtable->complete(consumer_.self, &response_,
+                                            &content_, &reasoning_, &calls_,
+                                            IREE_SV("length"), &scratch_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  const auto response = Finish();
+  EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u) << response;
+  EXPECT_NE(
+      response.find(
+          R"("delta":{"tool_calls":[{"index":0,"id":"call_7_0","type":"function","function":{"name":"write","arguments":""}}]})"),
+      std::string::npos)
+      << response;
+  EXPECT_NE(
+      response.find(
+          R"("delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a.txt\",\"content\":\"cut"}}]})"),
+      std::string::npos)
+      << response;
+  EXPECT_NE(response.find(R"("finish_reason":"length")"), std::string::npos)
+      << response;
+  EXPECT_NE(response.find("data: [DONE]\n\n"), std::string::npos) << response;
 }
 
 INSTANTIATE_TEST_SUITE_P(Delivery, TextHttpTest, ::testing::Bool());

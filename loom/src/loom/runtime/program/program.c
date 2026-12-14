@@ -538,3 +538,34 @@ iree_vm_invocation_t* loom_runtime_program_invocation(
     loom_runtime_program_t* program) {
   return program->invocation;
 }
+
+bool loom_runtime_program_imports(const loom_runtime_program_t* program,
+                                  iree_string_view_t module_name,
+                                  iree_string_view_t export_name) {
+  const iree_vm_module_descriptor_t* descriptor = program->module->descriptor;
+  for (iree_host_size_t i = 0; i < descriptor->counts.import_group_count; ++i) {
+    iree_vm_module_import_group_t group = {0};
+    iree_status_t status =
+        iree_vm_module_query_import_group(program->module, i, &group);
+    if (!iree_status_is_ok(status)) {
+      iree_status_ignore(status);
+      continue;
+    }
+    if (!iree_string_view_equal(group.target_module_name, module_name)) {
+      continue;
+    }
+    for (iree_host_size_t j = 0; j < group.import_count; ++j) {
+      iree_vm_module_import_declaration_t declaration = {0};
+      status = iree_vm_module_query_import(
+          program->module, group.first_import_ordinal + j, &declaration);
+      if (!iree_status_is_ok(status)) {
+        iree_status_ignore(status);
+        continue;
+      }
+      if (iree_string_view_equal(declaration.target_export_name, export_name)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}

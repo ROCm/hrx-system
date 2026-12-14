@@ -167,6 +167,11 @@ iree_vm_process_t* loom_runtime_program_process(
 iree_vm_invocation_t* loom_runtime_program_invocation(
     loom_runtime_program_t* program);
 
+// Whether the compiled model module declares an import of module.export.
+bool loom_runtime_program_imports(const loom_runtime_program_t* program,
+                                  iree_string_view_t module_name,
+                                  iree_string_view_t export_name);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

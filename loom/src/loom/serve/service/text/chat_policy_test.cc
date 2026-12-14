@@ -908,4 +908,64 @@ TEST_F(SourceChatPolicyTest, RetainedHistoryRequiresExactOrderedMedia) {
   loom_serve_text_chat_deinitialize(&first);
 }
 
+TEST_F(SourceChatPolicyTest, StreamsXmlToolsFollowsParseXmlImport) {
+  const auto* base_policy = loom_serve_test_text_policy_chat(policy_owner_);
+  EXPECT_FALSE(base_policy->streams_xml_tools);
+
+  const iree_file_toc_t* entries = loom_chat_policy_data_create();
+  std::vector<loom_runtime_package_file_t> files;
+  std::string patched_control;
+  for (size_t i = 0; i < loom_chat_policy_data_size(); ++i) {
+    if (std::string(entries[i].name) == "control.loom") {
+      patched_control.assign(entries[i].data, entries[i].size);
+      const std::string target =
+          "func.def public @parse_tools(%schemas: buffer, %response: buffer, "
+          "%truncated: i64) -> (buffer) {\n"
+          "  %empty = buffer.constant utf8(\"[]\") : buffer\n"
+          "  func.return %empty : buffer\n"
+          "}";
+      const size_t pos = patched_control.find(target);
+      ASSERT_NE(pos, std::string::npos);
+      patched_control.replace(
+          pos, target.size(),
+          "func.decl import(\"tools\") @parse_xml(%schemas: buffer, "
+          "%response: buffer, %truncated: i64) -> (buffer)\n"
+          "func.def public @parse_tools(%schemas: buffer, %response: buffer, "
+          "%truncated: i64) -> (buffer) {\n"
+          "  %calls = func.call @parse_xml(%schemas, %response, %truncated) : "
+          "(buffer, buffer, i64) -> (buffer)\n"
+          "  func.return %calls : buffer\n"
+          "}");
+      files.push_back({
+          .path = iree_make_cstring_view(entries[i].name),
+          .contents = iree_make_const_byte_span(patched_control.data(),
+                                                patched_control.size()),
+      });
+    } else {
+      files.push_back({
+          .path = iree_make_cstring_view(entries[i].name),
+          .contents =
+              iree_make_const_byte_span(entries[i].data, entries[i].size),
+      });
+    }
+  }
+  loom_runtime_package_t* xml_package = nullptr;
+  IREE_ASSERT_OK(loom_runtime_package_create(
+      IREE_SV("model.json"), files.size(), files.data(),
+      iree_allocator_system(), &xml_package));
+  const loom_runtime_sources_t sources = {
+      .control = IREE_SV("control.loom"),
+      .package = xml_package,
+  };
+  loom_runtime_compilation_report_t report = {};
+  loom_serve_test_text_policy_t* xml_policy_owner = nullptr;
+  IREE_ASSERT_OK(loom_serve_test_text_policy_allocate(
+      &sources, IREE_SV("tokenizer.json"), IREE_SV("{}"), &report,
+      iree_allocator_system(), &xml_policy_owner));
+  EXPECT_TRUE(
+      loom_serve_test_text_policy_chat(xml_policy_owner)->streams_xml_tools);
+  loom_serve_test_text_policy_free(xml_policy_owner);
+  loom_runtime_package_release(xml_package);
+}
+
 }  // namespace
