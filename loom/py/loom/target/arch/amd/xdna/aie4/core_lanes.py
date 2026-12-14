@@ -17,6 +17,7 @@ from loom.target.arch.amd.xdna.aie.lanes import (
     PairLaneInsert,
     WordMaskInsert,
     extract_immediate,
+    nibble_unpack_guards,
     pair_extracts,
     view_extracts,
     view_inserts,
@@ -273,6 +274,44 @@ class _LaneProgram:
         move = "mov.r" if fits else "mov.r.long"
         word = self.literal(f"{name}_word", move, bits)
         return self.op(name, f"vbroadcast.{width}.{bank}", word)
+
+
+def _nibble_unpacks(descriptor):
+    # VUNPACK.4x and .8x consume sub-nibble fields. With four-bit
+    # input, widen to bytes first and then extend the low X as needed.
+    for source_op, sign in (
+        (vector.vector_bitunpacku, "unsigned"),
+        (vector.vector_bitunpacks, "signed"),
+    ):
+        unpack = f"vunpack.2x.{sign}"
+        for width, pair in product((8, 16, 32), (False, True)):
+            program = _LaneProgram(descriptor)
+            result = _RESULT if pair else ValueRef.temporary("wide")
+            mode = program.literal("bytes_mode", "mov.unpack", 0)
+            packed = program.op(
+                result if width == 8 else "bytes",
+                unpack,
+                ValueRef.operand("source"),
+                mode,
+            )
+            if width != 8:
+                low = ValueRef.temporary("low")
+                program.emits.append(EmitRegisterSlice(packed, low, unit_count=1))
+                if width == 16:
+                    mode = program.literal("halfwords_mode", "mov.unpack", 1)
+                    program.op(result, unpack, low, mode)
+                else:
+                    mode = program.literal("words_mode", "mov.ups", 0)
+                    shift = program.literal("shift", "mov.s", 0)
+                    program.op(result, f"vups.4x.{sign}", low, shift, mode)
+            if not pair:
+                program.emits.append(EmitRegisterSlice(result, _RESULT))
+            yield DescriptorRule(
+                source_op=source_op,
+                descriptor=descriptor(unpack),
+                guards=nibble_unpack_guards(width, pair),
+                emit=tuple(program.emits),
+            )
 
 
 def _encode_e4m3(program, source, result, element, bank, *, may_be_infinite):
@@ -785,6 +824,7 @@ def lane_rules(descriptor, payloads):
         PairPrefix(descriptor("vmov.y.low"), descriptor("vshift.y.low")),
     )
     yield from _packed_bitcasts(descriptor, payloads)
+    yield from _nibble_unpacks(descriptor)
     for size, elements in payloads:
         width = 8 * size
         lanes = 512 // width

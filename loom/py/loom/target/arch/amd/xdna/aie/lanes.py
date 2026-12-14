@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Read and update scalar lanes in native vector views."""
+"""Lane access and packed fields in native vector views."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -23,12 +23,39 @@ from loom.target.contracts import (
     Scalar,
     TypePattern,
     ValueRef,
+    Vector,
 )
 from loom.target.low_descriptors import Descriptor
 
 _RESULT = ValueRef.result("result")
 _SOURCE = ValueRef.operand("source")
 _INDEX = ValueRef.operand("indices")
+
+
+def nibble_unpack_guards(width: int, pair: bool) -> tuple[Guard, ...]:
+    """Selects the X or Y result of unpacking the same stream of nibbles."""
+    lanes = 512 // width
+    # The verifier equates the storage bit count to four times the result
+    # lane count. Storage words can therefore use any ordinary integer width.
+    return (
+        Guard.i64_range("width", 4, 4),
+        Guard.value_type(
+            "source",
+            Vector(
+                ("i8", "i16", "i32", "i64"),
+                minimum_static_elements=1,
+                maximum_static_elements=64,
+            ),
+        ),
+        Guard.value_type(
+            "result",
+            Vector(
+                f"i{width}",
+                minimum_static_elements=lanes + 1 if pair else 1,
+                maximum_static_elements=2 * lanes if pair else lanes,
+            ),
+        ),
+    )
 
 
 def extract_immediate(

@@ -115,6 +115,7 @@ _CONTROL_REGISTERS = {
     "fpconv": "crFPConvSat",
     "vecsat": "crVecSat",
     "intmode": "crIntMMode",
+    "unpack": "crUnpackSize",
 }
 
 _BANKS = {
@@ -602,6 +603,15 @@ _OPERATIONS = (
             (Register("src", "x"), Register("base", "s"), Register("crUPSMode", "ups")),
         )
         for factor, source in ((2, "x"), (4, "w"))
+        for bit, sign in enumerate(("unsigned", "signed"))
+    ),
+    *(
+        Operation(
+            f"vunpack.2x.{sign}",
+            f"VUNPACK_2x_ldb_or1_mv_unpack_x_unpackSign{bit}",
+            (Register("dst", "y"),),
+            (Register("src", "x"), Register("crUnpackSize", "unpack")),
+        )
         for bit, sign in enumerate(("unsigned", "signed"))
     ),
     Operation(

@@ -1,5 +1,23 @@
 // RUN: emit source-low target=amd.xdna.aie2p:core output=low
 
+// Only the low W supplies the short packet. The 72-byte packet reads X.
+func.def @nibble_views(%short: vector<4xi32>, %wide: vector<18xi16>) -> (vector<32xi8>, vector<72xi8>) {
+  %signed = vector.bitunpacks<4> %short : vector<4xi32> -> vector<32xi8>
+  %unsigned = vector.bitunpacku<4> %wide : vector<18xi16> -> vector<72xi8>
+  func.return %signed, %unsigned : vector<32xi8>, vector<72xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @nibble_views(%short: reg<aie2p.vec256 x2>, %wide: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x4>) asm {
+  %10 = slice %short[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  set.unpack-size 0
+  %signed = vunpack.s4.to.s8x64 %10
+  %unsigned = vunpack.u4.to.u8x128 %wide
+  return %signed, %unsigned
+}
+
+// ====
+
 func.def @i32x4_to_i8x4_bitpack(%codes: vector<4xi32>) -> (vector<4xi8>) {
   %packed = vector.bitpack<8> %codes : vector<4xi32> -> vector<4xi8>
   func.return %packed : vector<4xi8>
