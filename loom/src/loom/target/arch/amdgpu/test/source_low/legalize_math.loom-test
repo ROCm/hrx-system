@@ -9,14 +9,13 @@ func.def target(@target) @scalar_roundf_round_away(%input: f32) -> (f32) {
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_roundf_round_away(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %14 = v_mov_b32 1065353216
-  %15 = v_trunc_f32 %input
-  %16 = v_sub_f32 %input, %15
-  %17 = v_and_b32_lit %16, 2147483647
-  %18 = v_cmp_ge_f32_src1_inline %17 {rhs = "f32_0_5"}
-  %19 = v_bfi_b32_src0_lit %14, %input, 2147483647
-  %20 = v_add_f32 %15, %19
-  %result = v_cndmask_b32 %15, %20, %18
+  %12 = v_rndne_f32 %input
+  %13 = v_sub_f32 %input, %12
+  %14 = v_mov_b32 1056964608
+  %15 = v_bfi_b32_src0_lit %14, %input, 2147483647
+  %16 = v_cmp_eq_f32 %13, %15
+  %17 = v_add_f32 %input, %13
+  %result = v_cndmask_b32 %12, %17, %16
   return %result
 }
 
@@ -31,24 +30,22 @@ func.def target(@target) @vector_roundf_round_away(%input: vector<2xf32>) -> (ve
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_roundf_round_away(%input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
-  %17 = v_mov_b32 1065353216
-  %20 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %21 = v_trunc_f32 %20
-  %22 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %23 = v_trunc_f32 %22
-  %27 = v_sub_f32 %20, %21
-  %30 = v_sub_f32 %22, %23
-  %33 = v_and_b32_lit %27, 2147483647
-  %35 = v_and_b32_lit %30, 2147483647
-  %38 = v_cmp_ge_f32_src1_inline %33 {rhs = "f32_0_5"}
-  %40 = v_cmp_ge_f32_src1_inline %35 {rhs = "f32_0_5"}
-  %44 = v_bfi_b32_src0_lit %17, %20, 2147483647
-  %47 = v_bfi_b32_src0_lit %17, %22, 2147483647
-  %51 = v_add_f32 %21, %44
-  %54 = v_add_f32 %23, %47
-  %59 = v_cndmask_b32 %21, %51, %38
-  %63 = v_cndmask_b32 %23, %54, %40
-  %result = concat(%59, %63) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %12 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %13 = v_rndne_f32 %12
+  %14 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %15 = v_rndne_f32 %14
+  %19 = v_sub_f32 %12, %13
+  %22 = v_sub_f32 %14, %15
+  %24 = v_mov_b32 1056964608
+  %29 = v_bfi_b32_src0_lit %24, %12, 2147483647
+  %32 = v_bfi_b32_src0_lit %24, %14, 2147483647
+  %36 = v_cmp_eq_f32 %19, %29
+  %39 = v_cmp_eq_f32 %22, %32
+  %43 = v_add_f32 %12, %19
+  %46 = v_add_f32 %14, %22
+  %51 = v_cndmask_b32 %13, %43, %36
+  %55 = v_cndmask_b32 %15, %46, %39
+  %result = concat(%51, %55) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %result
 }
 

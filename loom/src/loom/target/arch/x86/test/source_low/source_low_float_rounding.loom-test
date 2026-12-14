@@ -113,8 +113,7 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) @wit
 
 // ====
 
-// Ties-away composes truncation and the exact fractional remainder, avoiding
-// the extra rounding introduced by adding one half before truncation.
+// Only a tie rounded toward zero by nearest-even needs a correction.
 x86.target<avx2> @target
 
 func.def target(@target) @ties_away(%value: f64) -> (f64) {
@@ -124,26 +123,19 @@ func.def target(@target) @ties_away(%value: f64) -> (f64) {
 
 // ----
 low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (f64) -> (f64)}) @ties_away(%value: reg<x86.xmm>) -> (reg<x86.xmm>) asm {
-  %27 = mov.imm64 4602678819172646912
-  %28 = vmovq.xmm.gpr64 %27
-  %29 = vroundsd.xmm %value, %value, 11
-  %30 = vsubsd.xmm %value, %29
-  %31 = vmovq.gpr64.xmm %30
-  %32 = mov.imm64 9223372036854775807
-  %33 = copy %31 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %34 = and.gpr64 %33, %32
-  %35 = vmovq.xmm.gpr64 %34
-  %36 = vmovq.gpr64.xmm %value
-  %37 = mov.imm64 4607182418800017408
-  %38 = mov.imm64 -9223372036854775808
-  %39 = copy %36 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %40 = and.gpr64 %39, %38
-  %41 = copy %37 : reg<x86.gpr64> -> reg<x86.gpr64>
-  %42 = or.gpr64 %41, %40
-  %43 = vmovq.xmm.gpr64 %42
-  %44 = vaddsd.xmm %29, %43
-  %45 = avx2.vcmppd.xmm %35, %28, 29
-  %rounded = vpblendvb.xmm %29, %44, %45
+  %21 = vroundsd.xmm %value, %value, 8
+  %22 = vsubsd.xmm %value, %21
+  %23 = vmovq.gpr64.xmm %value
+  %24 = mov.imm64 4602678819172646912
+  %25 = mov.imm64 -9223372036854775808
+  %26 = copy %23 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %27 = and.gpr64 %26, %25
+  %28 = copy %24 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %29 = or.gpr64 %28, %27
+  %30 = vmovq.xmm.gpr64 %29
+  %31 = vaddsd.xmm %value, %22
+  %32 = avx2.vcmppd.xmm %22, %30, 0
+  %rounded = vpblendvb.xmm %21, %31, %32
   return %rounded
 }
 
