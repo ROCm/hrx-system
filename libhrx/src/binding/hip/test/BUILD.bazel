@@ -95,6 +95,7 @@ hrx_cc_test(
         "hip_graph_memory_api_test.cc",
         "hip_graph_memory_test.cc",
         "hip_graph_memory_test.h",
+        "hip_graph_update_api_test.cc",
     ],
     data = _HIP_RUNTIME_DATA,
     env = _HIP_AMDGPU_RUNTIME_ENV,

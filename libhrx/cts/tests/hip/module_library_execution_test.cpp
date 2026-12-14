@@ -971,7 +971,10 @@ TEST_F(HipModuleLibraryExecutionTest,
                                    /*library_option_values=*/nullptr,
                                    /*library_option_count=*/0));
 
-  hipLibraryOption unknown_option = static_cast<hipLibraryOption>(UINT_MAX);
+  // Pass unrecognized option bytes to the C API without converting them to
+  // an out-of-range C++ enum value.
+  hipLibraryOption unknown_option;
+  std::memset(&unknown_option, 0xFF, sizeof(unknown_option));
   void* present_option_value = reinterpret_cast<void*>(uintptr_t{1});
   EXPECT_EQ(hipErrorInvalidValue,
             api_.library_load_data(
@@ -1357,6 +1360,87 @@ TEST_F(HipModuleLibraryExecutionTest,
   EXPECT_EQ(hipSuccess, api_.library_unload(library));
 }
 
+TEST_F(HipModuleLibraryExecutionTest, SymbolEditsPreserveDirectionAndBounds) {
+  const auto create =
+      ResolveHipSymbol<decltype(&hipGraphCreate)>(library_, "hipGraphCreate");
+  const auto add_to =
+      ResolveHipSymbol<decltype(&hipGraphAddMemcpyNodeToSymbol)>(
+          library_, "hipGraphAddMemcpyNodeToSymbol");
+  const auto add_from =
+      ResolveHipSymbol<decltype(&hipGraphAddMemcpyNodeFromSymbol)>(
+          library_, "hipGraphAddMemcpyNodeFromSymbol");
+  const auto set_to =
+      ResolveHipSymbol<decltype(&hipGraphMemcpyNodeSetParamsToSymbol)>(
+          library_, "hipGraphMemcpyNodeSetParamsToSymbol");
+  const auto set_from =
+      ResolveHipSymbol<decltype(&hipGraphMemcpyNodeSetParamsFromSymbol)>(
+          library_, "hipGraphMemcpyNodeSetParamsFromSymbol");
+  const auto edit_to =
+      ResolveHipSymbol<decltype(&hipGraphExecMemcpyNodeSetParamsToSymbol)>(
+          library_, "hipGraphExecMemcpyNodeSetParamsToSymbol");
+  const auto edit_from =
+      ResolveHipSymbol<decltype(&hipGraphExecMemcpyNodeSetParamsFromSymbol)>(
+          library_, "hipGraphExecMemcpyNodeSetParamsFromSymbol");
+  const auto query = ResolveHipSymbol<decltype(&hipGraphMemcpyNodeGetParams)>(
+      library_, "hipGraphMemcpyNodeGetParams");
+  ASSERT_TRUE(create && add_to && add_from && set_to && set_from && edit_to &&
+              edit_from && query);
+  void** registration = api_.register_fat_binary(hip_image_.file->data);
+  ASSERT_NE(nullptr, registration);
+  uint32_t initial = 0;
+  void* symbol = &initial;
+  api_.register_managed_variable(registration, &symbol, &initial,
+                                 "hrx_managed_value", sizeof(initial),
+                                 alignof(uint32_t));
+  ASSERT_NE(&initial, symbol);
+
+  // An unchanged edit with hipMemcpyDefault must use the same directions
+  // as the original upload and download, including on the private copy.
+  hipGraph_t graph = nullptr;
+  ASSERT_EQ(hipSuccess, create(&graph, 0));
+  const std::array<uint8_t, 4> source = {11, 22, 33, 44};
+  std::array<uint8_t, 4> target = {};
+  hipGraphNode_t upload = nullptr;
+  hipGraphNode_t download = nullptr;
+  ASSERT_EQ(hipSuccess, add_to(&upload, graph, nullptr, 0, symbol,
+                               source.data(), 1, 1, hipMemcpyDefault));
+  ASSERT_EQ(hipSuccess, add_from(&download, graph, &upload, 1, target.data(),
+                                 symbol, 1, 1, hipMemcpyDefault));
+  hipGraphExec_t exec = nullptr;
+  ASSERT_EQ(hipSuccess,
+            api_.graph_instantiate(&exec, graph, nullptr, nullptr, 0));
+  EXPECT_EQ(hipSuccess,
+            set_to(upload, symbol, source.data(), 1, 1, hipMemcpyDefault));
+  EXPECT_EQ(hipSuccess,
+            set_from(download, target.data(), symbol, 1, 1, hipMemcpyDefault));
+  hipMemcpy3DParms params = {};
+  ASSERT_EQ(hipSuccess, query(upload, &params));
+  EXPECT_EQ(params.kind, hipMemcpyHostToDevice);
+  ASSERT_EQ(hipSuccess, query(download, &params));
+  EXPECT_EQ(params.kind, hipMemcpyDeviceToHost);
+  for (size_t count : {1u, 3u}) {
+    ASSERT_EQ(hipSuccess, edit_to(exec, upload, symbol, source.data(), count, 1,
+                                  hipMemcpyDefault));
+    ASSERT_EQ(hipSuccess, edit_from(exec, download, target.data(), symbol,
+                                    count, 1, hipMemcpyDefault));
+    EXPECT_EQ(hipErrorInvalidValue, edit_to(exec, upload, symbol, source.data(),
+                                            4, 1, hipMemcpyDefault));
+    EXPECT_EQ(hipErrorInvalidValue,
+              edit_from(exec, download, target.data(), symbol, 1, SIZE_MAX,
+                        hipMemcpyDefault));
+    target.fill(0);
+    ASSERT_EQ(hipSuccess, api_.graph_launch(exec, nullptr));
+    ASSERT_EQ(hipSuccess, api_.device_synchronize());
+    EXPECT_EQ(0, static_cast<uint8_t*>(symbol)[0]);
+    for (size_t i = 0; i < target.size(); ++i) {
+      EXPECT_EQ(target[i], i < count ? source[i] : 0);
+    }
+  }
+  EXPECT_EQ(hipSuccess, api_.graph_exec_destroy(exec));
+  EXPECT_EQ(hipSuccess, api_.graph_destroy(graph));
+  api_.unregister_fat_binary(registration);
+}
+
 TEST_F(HipModuleLibraryExecutionTest,
        ManagedRegistrationPublishesSharedStorageAndReleasesEachImage) {
   for (int iteration = 0; iteration < 3; ++iteration) {
@@ -1519,12 +1603,14 @@ TEST_F(HipModuleLibraryExecutionTest, LinkerValidatesInputFormats) {
     ASSERT_EQ(hipSuccess,
               api_.link_add_data(state, format, input, sizeof(input),
                                  /*name=*/nullptr, 0, nullptr, nullptr));
+    // The gap before the HIP formats contains representable but unassigned
+    // enum values. Exercise an unknown input without an out-of-range cast.
     for (hipJitInputType unsupported :
          {hipJitInputCubin, hipJitInputPtx, hipJitInputFatBinary,
           hipJitInputObject, hipJitInputLibrary, hipJitInputNvvm,
           hipJitInputLLVMBundledBitcode,
           hipJitInputLLVMArchivesOfBundledBitcode,
-          static_cast<hipJitInputType>(-1)}) {
+          static_cast<hipJitInputType>(hipJitInputLLVMBitcode - 1)}) {
       ExpectPublishedError(
           api_, "unsupported linker input type", hipErrorInvalidValue, [&] {
             return api_.link_add_data(state, unsupported, input, sizeof(input),

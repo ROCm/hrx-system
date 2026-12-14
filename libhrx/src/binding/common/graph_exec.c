@@ -425,6 +425,7 @@ void iree_hal_streaming_graph_exec_end_edit(
     iree_hal_streaming_graph_exec_edit_t* edit) {
   iree_slim_mutex_unlock(&exec->edit_mutex);
   iree_hal_streaming_graph_recording_deinitialize(&edit->recording);
+  iree_hal_resource_release(edit->retired_objects);
 }
 
 bool iree_hal_streaming_graph_exec_node_is_enabled(
@@ -464,25 +465,163 @@ iree_status_t iree_hal_streaming_graph_exec_set_node_enabled(
   return status;
 }
 
-iree_status_t iree_hal_streaming_graph_exec_rebuild_locked(
+// Only graph-level references lack a submission owner. Detach those from a
+// replaced snapshot, leaving command resources and exclusive allocation
+// admission to follow their own lifetimes.
+typedef struct iree_hal_streaming_graph_retired_object_t {
+  // Frontend user object whose graph association is being transferred.
+  void* object;
+  // Reference multiplicity of that association.
+  uint64_t count;
+  // Ends the association and releases all its references.
+  iree_hal_streaming_graph_user_object_release_fn_t release;
+} iree_hal_streaming_graph_retired_object_t;
+
+typedef struct iree_hal_streaming_graph_retired_objects_t {
+  // Shared by the editor and the launch completion.
+  iree_hal_resource_t resource;
+  // Allocator of this independent host capture.
+  iree_allocator_t host_allocator;
+  // Zero until the completion notification has been accepted.
+  iree_host_size_t count;
+  // Immutable releases, independent of both the graph and its recording.
+  iree_hal_streaming_graph_retired_object_t objects[];
+} iree_hal_streaming_graph_retired_objects_t;
+
+static void iree_hal_streaming_graph_retired_objects_destroy(
+    iree_hal_resource_t* resource) {
+  iree_hal_streaming_graph_retired_objects_t* retired = (void*)resource;
+  for (iree_host_size_t i = 0; i < retired->count; ++i) {
+    const iree_hal_streaming_graph_retired_object_t* object =
+        &retired->objects[i];
+    object->release(object->object, object->count);
+  }
+  iree_allocator_free(retired->host_allocator, retired);
+}
+
+static const iree_hal_resource_vtable_t
+    iree_hal_streaming_graph_retired_objects_vtable = {
+        .destroy = iree_hal_streaming_graph_retired_objects_destroy,
+};
+
+// Counts associations, or transfers them when |objects| is non-NULL. A
+// subtree installed after the last launch cannot be in use by that launch.
+static iree_host_size_t iree_hal_streaming_graph_collect_retired_objects(
+    iree_hal_streaming_graph_t* graph, uint64_t generation,
+    iree_hal_streaming_graph_retired_object_t* objects) {
+  if (graph->installed_after_launch == generation) {
+    return 0;
+  }
+  iree_host_size_t count = 0;
+  for (iree_hal_streaming_graph_user_object_ref_t* ref =
+           graph->user_object_refs;
+       ref; ref = ref->next) {
+    if (objects) {
+      objects[count] = (iree_hal_streaming_graph_retired_object_t){
+          .object = ref->object, .count = ref->count, .release = ref->release};
+    }
+    ++count;
+  }
+  if (objects) {
+    graph->user_object_refs = NULL;
+  }
+  if (graph->child_graph_node_count) {
+    for (iree_hal_streaming_node_block_t* block = graph->node_blocks; block;
+         block = block->next) {
+      for (iree_host_size_t i = 0; i < block->count; ++i) {
+        iree_hal_streaming_graph_node_t* node = block->nodes[i];
+        if (node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH) {
+          count += iree_hal_streaming_graph_collect_retired_objects(
+              iree_hal_streaming_graph_node_child_graph(node)->graph,
+              generation, objects ? objects + count : NULL);
+        }
+      }
+    }
+  }
+  return count;
+}
+
+// A root signal joins every child and all earlier launches on other streams.
+// Register before publication so even failure to allocate a timepoint leaves
+// the old snapshot intact. The editor holds a reference through unlock in
+// case completion races registration.
+static iree_status_t iree_hal_streaming_graph_exec_retire_objects(
     iree_hal_streaming_graph_exec_t* exec,
+    iree_hal_streaming_graph_t* old_graph,
     iree_hal_streaming_graph_exec_edit_t* edit) {
+  if (!exec->last_launch.semaphore) {
+    return iree_ok_status();
+  }
+  const iree_host_size_t count =
+      iree_hal_streaming_graph_collect_retired_objects(
+          old_graph, exec->launch_generation, NULL);
+  if (!count) {
+    return iree_ok_status();
+  }
+  uint64_t completed = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_hal_semaphore_query(exec->last_launch.semaphore, &completed));
+  if (completed >= exec->last_launch.value) {
+    return iree_ok_status();
+  }
+
+  iree_hal_streaming_graph_retired_objects_t* retired = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+      exec->host_allocator,
+      sizeof(*retired) + count * sizeof(*retired->objects), (void**)&retired));
+  iree_hal_resource_initialize(&iree_hal_streaming_graph_retired_objects_vtable,
+                               &retired->resource);
+  retired->host_allocator = exec->host_allocator;
+  edit->retired_objects = &retired->resource;
+  IREE_RETURN_IF_ERROR(iree_hal_streaming_host_callback_release_after(
+      exec->context->device_entry->host_callbacks, exec->last_launch.semaphore,
+      exec->last_launch.value, &retired->resource));
+  retired->count = iree_hal_streaming_graph_collect_retired_objects(
+      old_graph, exec->launch_generation, retired->objects);
+  return iree_ok_status();
+}
+
+static iree_status_t iree_hal_streaming_graph_exec_rebuild_replacing_locked(
+    iree_hal_streaming_graph_exec_t* exec,
+    iree_hal_streaming_graph_exec_edit_t* edit,
+    iree_hal_streaming_graph_t* old_graph,
+    iree_hal_streaming_graph_t* new_graph) {
   const iree_hal_streaming_graph_compile_params_t params =
       iree_hal_streaming_graph_exec_compile_params(exec);
   iree_status_t status =
       iree_hal_streaming_graph_recording_initialize(&params, &edit->recording);
   if (iree_status_is_ok(status)) {
     iree_slim_mutex_lock(&exec->launch_mutex);
-    if (iree_status_is_ok(exec->terminal_status)) {
+    if (!iree_status_is_ok(exec->terminal_status)) {
+      status = iree_status_clone(exec->terminal_status);
+    } else if (old_graph) {
+      // A child can only have run if its containing root has run. During
+      // whole replacement the candidate is already installed as exec->graph.
+      const bool replacing_root = new_graph == exec->graph;
+      if (replacing_root ||
+          exec->graph->installed_after_launch != exec->launch_generation) {
+        status =
+            iree_hal_streaming_graph_exec_retire_objects(exec, old_graph, edit);
+      }
+    }
+    if (iree_status_is_ok(status)) {
+      if (new_graph) {
+        new_graph->installed_after_launch = exec->launch_generation;
+      }
       iree_hal_streaming_graph_recording_t previous = exec->recording;
       exec->recording = edit->recording;
       edit->recording = previous;
-    } else {
-      status = iree_status_clone(exec->terminal_status);
     }
     iree_slim_mutex_unlock(&exec->launch_mutex);
   }
   return status;
+}
+
+iree_status_t iree_hal_streaming_graph_exec_rebuild_locked(
+    iree_hal_streaming_graph_exec_t* exec,
+    iree_hal_streaming_graph_exec_edit_t* edit) {
+  return iree_hal_streaming_graph_exec_rebuild_replacing_locked(exec, edit,
+                                                                NULL, NULL);
 }
 
 iree_status_t iree_hal_streaming_graph_exec_set_event_node_event(
@@ -1140,7 +1279,8 @@ iree_status_t iree_hal_streaming_graph_exec_set_child_graph(
   }
   if (iree_status_is_ok(status)) {
     iree_hal_streaming_graph_node_child_graph(node)->graph = replacement;
-    status = iree_hal_streaming_graph_exec_rebuild_locked(exec, &edit);
+    status = iree_hal_streaming_graph_exec_rebuild_replacing_locked(
+        exec, &edit, old_child_graph, replacement);
     if (!iree_status_is_ok(status)) {
       iree_hal_streaming_graph_node_child_graph(node)->graph = old_child_graph;
     }
@@ -1226,7 +1366,8 @@ iree_status_t iree_hal_streaming_graph_exec_update(
     exec->graph = replacement;
     exec->node_disabled_states = replacement_disabled_states;
     exec->node_disabled_state_count = replacement->node_count;
-    status = iree_hal_streaming_graph_exec_rebuild_locked(exec, &edit);
+    status = iree_hal_streaming_graph_exec_rebuild_replacing_locked(
+        exec, &edit, old_graph, replacement);
     if (!iree_status_is_ok(status)) {
       exec->graph = old_graph;
       exec->node_disabled_states = old_disabled_states;

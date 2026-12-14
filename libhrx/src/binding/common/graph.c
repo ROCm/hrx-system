@@ -30,11 +30,8 @@ static void iree_hal_streaming_graph_node_deinitialize(
   iree_hal_streaming_graph_release_dependency_index(node);
   switch (node->type) {
     case IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL:
-      iree_hal_streaming_module_release(
-          iree_hal_streaming_graph_node_kernel(node)->module);
-      iree_hal_streaming_graph_node_kernel(node)->module = NULL;
-      iree_hal_streaming_graph_node_kernel(node)->command.dispatch.executable =
-          NULL;
+      iree_hal_streaming_graph_release_kernel_params(
+          node->graph, iree_hal_streaming_graph_node_kernel(node));
       break;
     case IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH:
       iree_hal_streaming_graph_release(
@@ -183,6 +180,7 @@ iree_status_t iree_hal_streaming_graph_create(
   graph->is_executable_snapshot = false;
   graph->copy_helper_count = 0;
   graph->user_object_refs = NULL;
+  graph->installed_after_launch = 0;
   graph->destroy_callback = NULL;
   graph->has_graph_memory_nodes = false;
   graph->memory_admission.executable = NULL;
@@ -195,6 +193,38 @@ iree_status_t iree_hal_streaming_graph_create(
   *out_graph = graph;
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();
+}
+
+static void iree_hal_streaming_graph_release_user_objects(
+    iree_hal_streaming_graph_t* graph) {
+  iree_hal_streaming_graph_user_object_ref_t* ref = graph->user_object_refs;
+  graph->user_object_refs = NULL;
+  for (; ref; ref = ref->next) {
+    ref->release(ref->object, ref->count);
+  }
+}
+
+void iree_hal_streaming_graph_retire_template(
+    iree_hal_streaming_graph_t* graph) {
+  if (graph->destroy_callback) {
+    graph->destroy_callback(graph);
+    graph->destroy_callback = NULL;
+  }
+  // Child descriptions are independent copies. Never follow template_graph
+  // back to the original allocation owner or another live public graph.
+  if (graph->child_graph_node_count) {
+    for (iree_hal_streaming_node_block_t* block = graph->node_blocks; block;
+         block = block->next) {
+      for (iree_host_size_t i = 0; i < block->count; ++i) {
+        iree_hal_streaming_graph_node_t* node = block->nodes[i];
+        if (node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH) {
+          iree_hal_streaming_graph_retire_template(
+              iree_hal_streaming_graph_node_child_graph(node)->graph);
+        }
+      }
+    }
+  }
+  iree_hal_streaming_graph_release_user_objects(graph);
 }
 
 static void iree_hal_streaming_graph_destroy(
@@ -212,13 +242,7 @@ static void iree_hal_streaming_graph_destroy(
     }
   }
 
-  for (iree_hal_streaming_graph_user_object_ref_t* user_ref =
-           graph->user_object_refs;
-       user_ref; user_ref = user_ref->next) {
-    if (user_ref->count > 0) {
-      user_ref->release(user_ref->object, user_ref->count);
-    }
-  }
+  iree_hal_streaming_graph_release_user_objects(graph);
 
   // Reset the arena - this frees all nodes and arrays at once.
   // The arena returns all blocks to the device's block pool for reuse.
@@ -245,12 +269,15 @@ typedef struct iree_hal_streaming_graph_staging_t {
   iree_allocator_t host_allocator;
   // Owned wrapper, including its host mapping and native allocation reference.
   iree_hal_streaming_buffer_t* buffer;
+  // Optional peer operands captured by the frontend's host operation.
+  iree_hal_resource_t* operands;
 } iree_hal_streaming_graph_staging_t;
 
 static void iree_hal_streaming_graph_staging_destroy(
     iree_hal_resource_t* base_resource) {
   iree_hal_streaming_graph_staging_t* staging = (void*)base_resource;
   iree_hal_streaming_memory_release_wrapped_buffer(staging->buffer);
+  iree_hal_resource_release(staging->operands);
   iree_allocator_free(staging->host_allocator, staging);
 }
 
@@ -262,8 +289,7 @@ static const iree_hal_resource_vtable_t
 iree_status_t iree_hal_streaming_graph_prepare_copy_staging(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_memcpy_node_attrs_t* attrs,
-    void* callback_parameters, iree_hal_resource_t** out_resource) {
-  *out_resource = NULL;
+    void* callback_parameters, iree_hal_resource_t** inout_resource) {
   if (attrs->staging.direction == IREE_HAL_STREAMING_GRAPH_STAGING_NONE) {
     return iree_ok_status();
   }
@@ -297,7 +323,8 @@ iree_status_t iree_hal_streaming_graph_prepare_copy_staging(
       if (iree_status_is_ok(status)) {
         *buffer = staging->buffer->buffer;
         host_pointer = staging->buffer->host_ptr;
-        *out_resource = &staging->resource;
+        staging->operands = *inout_resource;
+        *inout_resource = &staging->resource;
       } else {
         iree_hal_resource_release(&staging->resource);
       }
@@ -686,30 +713,17 @@ iree_status_t iree_hal_streaming_graph_clone(
        iree_status_is_ok(status) && block; block = block->next) {
     for (iree_host_size_t i = 0; i < block->count; ++i) {
       iree_hal_streaming_graph_node_t* source_node = block->nodes[i];
-      iree_host_size_t constants_size = 0;
       iree_host_size_t bindings_size = 0;
       iree_host_size_t extra_data_size = 0;
       iree_hal_streaming_graph_batch_mem_op_layout_t batch_mem_op_layout = {0};
       if (source_node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL) {
         const iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
             iree_hal_streaming_graph_node_kernel(source_node);
-        iree_host_size_t bindings_byte_size = 0;
-        if (IREE_UNLIKELY(
-                !iree_host_size_checked_align(attrs->constants_capacity,
-                                              iree_max_align_t,
-                                              &constants_size) ||
-                !iree_host_size_checked_mul(
-                    attrs->binding_capacity,
-                    sizeof(*attrs->command.dispatch.bindings.values),
-                    &bindings_byte_size) ||
-                !iree_host_size_checked_align(
-                    bindings_byte_size, iree_max_align_t, &bindings_size) ||
-                !iree_host_size_checked_add(constants_size, bindings_size,
-                                            &extra_data_size))) {
-          status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                    "graph clone node data size overflow");
-          break;
-        }
+        // The source capture already admitted the full argument extent.
+        bindings_size = attrs->command.dispatch.bindings.count *
+                        sizeof(iree_hal_buffer_ref_t);
+        extra_data_size =
+            bindings_size + attrs->command.dispatch.constants.data_length;
       } else if (source_node->type ==
                  IREE_HAL_STREAMING_GRAPH_NODE_TYPE_BATCH_MEM_OP) {
         status = iree_hal_streaming_graph_batch_mem_op_layout_calculate(
@@ -752,23 +766,20 @@ iree_status_t iree_hal_streaming_graph_clone(
         iree_hal_streaming_graph_kernel_node_attrs_t* clone_attrs =
             iree_hal_streaming_graph_node_kernel(clone_node);
         iree_hal_streaming_module_retain(source_attrs->module);
-        void* constants = extra_data_size ? extra_data : NULL;
-        if (source_attrs->command.dispatch.constants.data_length > 0) {
-          memcpy(constants, source_attrs->command.dispatch.constants.data,
-                 source_attrs->command.dispatch.constants.data_length);
+        clone_attrs->owned_arguments = NULL;
+        hrx_command_dispatch_t* dispatch = &clone_attrs->command.dispatch;
+        if (bindings_size) {
+          memcpy(extra_data, dispatch->bindings.values, bindings_size);
+          dispatch->bindings.values = (iree_hal_buffer_ref_t*)extra_data;
         }
-        clone_attrs->command.dispatch.constants = iree_make_const_byte_span(
-            constants, source_attrs->command.dispatch.constants.data_length);
-        iree_hal_buffer_ref_t* bindings =
-            extra_data_size
-                ? (iree_hal_buffer_ref_t*)(extra_data + constants_size)
-                : NULL;
-        clone_attrs->command.dispatch.bindings.values = bindings;
-        if (source_attrs->command.dispatch.bindings.count > 0) {
-          memcpy(bindings, source_attrs->command.dispatch.bindings.values,
-                 source_attrs->command.dispatch.bindings.count *
-                     sizeof(*source_attrs->command.dispatch.bindings.values));
+        if (dispatch->constants.data_length) {
+          memcpy(extra_data + bindings_size, dispatch->constants.data,
+                 dispatch->constants.data_length);
+          dispatch->constants.data = extra_data + bindings_size;
         }
+        // Query tokens belong to the node that returned them.
+        memset(clone_attrs->hip_extra_storage, 0,
+               sizeof(clone_attrs->hip_extra_storage));
       } else if (source_node->type ==
                      IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH &&
                  iree_hal_streaming_graph_node_child_graph(source_node)
@@ -951,15 +962,10 @@ iree_status_t iree_hal_streaming_graph_clone(
                       IREE_HAL_STREAMING_GRAPH_STAGING_UPLOAD
                   ? clone_attrs->pre_callback
                   : clone_attrs->post_callback;
-          iree_hal_resource_t* resource = NULL;
+          iree_hal_streaming_graph_host_call_node_attrs_t* host =
+              iree_hal_streaming_graph_node_host(helper);
           status = iree_hal_streaming_graph_prepare_copy_staging(
-              clone_graph, clone_attrs,
-              iree_hal_streaming_graph_node_host(helper)->user_data, &resource);
-          if (iree_status_is_ok(status)) {
-            iree_hal_resource_release(
-                iree_hal_streaming_graph_node_host(helper)->resource);
-            iree_hal_streaming_graph_node_host(helper)->resource = resource;
-          }
+              clone_graph, clone_attrs, host->user_data, &host->resource);
         }
       }
     }
@@ -979,9 +985,7 @@ iree_status_t iree_hal_streaming_graph_clone(
     clone_ref->retain = source_ref->retain;
     clone_ref->release = source_ref->release;
     clone_ref->next = NULL;
-    if (clone_ref->count > 0) {
-      status = clone_ref->retain(clone_ref->object, clone_ref->count);
-    }
+    status = clone_ref->retain(clone_ref->object, clone_ref->count);
     if (iree_status_is_ok(status)) {
       clone_ref->next = clone_graph->user_object_refs;
       clone_graph->user_object_refs = clone_ref;
@@ -1083,29 +1087,16 @@ iree_status_t iree_hal_streaming_graph_add_mem_free_node(
   return iree_ok_status();
 }
 
-// Copies a caller-owned native kernarg byte image into graph-owned storage.
-// The declared byte length is authoritative: zero is a valid empty span and
-// must never be replaced with reflected metadata before copying or dispatch.
-static iree_status_t iree_hal_streaming_graph_copy_prepacked_arguments(
-    const iree_hal_streaming_dispatch_params_t* params,
-    iree_host_size_t destination_capacity, void* destination,
-    iree_const_byte_span_t* out_arguments) {
-  IREE_ASSERT_ARGUMENT(params);
-  IREE_ASSERT_ARGUMENT(out_arguments);
-  if (params->buffer_size > destination_capacity) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "pre-packed kernel arguments exceed graph storage");
+void iree_hal_streaming_graph_release_kernel_params(
+    iree_hal_streaming_graph_t* graph,
+    iree_hal_streaming_graph_kernel_node_attrs_t* attrs) {
+  if (attrs->owned_arguments) {
+    iree_allocator_free(graph->host_allocator, attrs->owned_arguments);
+    attrs->owned_arguments = NULL;
   }
-  if (params->buffer_size > 0 && !params->buffer) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "pre-packed kernel arguments require storage when length is non-zero");
-  }
-  if (params->buffer_size > 0) {
-    memcpy(destination, params->buffer, params->buffer_size);
-  }
-  *out_arguments = iree_make_const_byte_span(destination, params->buffer_size);
-  return iree_ok_status();
+  iree_hal_streaming_module_release(attrs->module);
+  attrs->module = NULL;
+  attrs->command.dispatch.executable = NULL;
 }
 
 static void iree_hal_streaming_graph_resolve_dispatch_flags(
@@ -1121,88 +1112,71 @@ static void iree_hal_streaming_graph_resolve_dispatch_flags(
   }
 }
 
-static iree_status_t iree_hal_streaming_graph_kernel_storage_requirements(
+// Native images need only their bytes. Dense arguments place the binding
+// array first so its alignment is independent of the constant byte count.
+static iree_status_t iree_hal_streaming_graph_kernel_storage_size(
     const iree_hal_streaming_symbol_t* symbol,
     const iree_hal_streaming_dispatch_params_t* params,
-    iree_host_size_t* out_constants_capacity,
-    iree_host_size_t* out_binding_capacity) {
-  const bool is_pre_packed = iree_any_bit_set(
-      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED);
-  const bool is_args_array = iree_any_bit_set(
-      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY);
+    iree_host_size_t* out_size) {
   const hrx_executable_export_info_t* export_info = symbol->export_info;
-
-  if (is_pre_packed) {
+  if (iree_any_bit_set(params->flags,
+                       IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED)) {
     IREE_RETURN_IF_ERROR(
         iree_hal_streaming_validate_prepacked_kernel_arguments(symbol, params));
+    *out_size = params->buffer_size;
+  } else if (!export_info->parameter_count) {
+    *out_size = 0;
+  } else if (iree_any_bit_set(params->flags,
+                              IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY)) {
+    if (!(export_info->parameter_layout_flags &
+          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE)) {
+      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "graph kernel argument offsets are unavailable");
+    }
+    *out_size = symbol->native_argument_byte_length;
+  } else if (IREE_UNLIKELY(!iree_host_size_checked_mul_add(
+                 export_info->constant_byte_length, export_info->binding_count,
+                 sizeof(iree_hal_buffer_ref_t), out_size))) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "graph kernel argument size overflow");
   }
-  if (is_args_array && export_info->parameter_count > 0 &&
-      (!export_info->parameters ||
-       !(export_info->parameter_layout_flags &
-         HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE))) {
-    return iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "non-empty args-array graph kernel launch requires native parameter "
-        "offsets");
-  }
-  if (!is_pre_packed && !is_args_array && export_info->parameter_count > 0 &&
-      !export_info->parameters) {
-    return iree_make_status(
-        IREE_STATUS_UNAVAILABLE,
-        "non-empty graph kernel launch requires parameter metadata or an "
-        "explicit native argument image");
-  }
-
-  iree_host_size_t constants_capacity = export_info->constant_byte_length;
-  constants_capacity = iree_max(constants_capacity, params->buffer_size);
-  if (is_args_array && export_info->parameter_count > 0) {
-    constants_capacity =
-        iree_max(constants_capacity, symbol->native_argument_byte_length);
-  }
-  *out_constants_capacity = constants_capacity;
-  *out_binding_capacity = export_info->binding_count;
   return iree_ok_status();
 }
 
-static iree_status_t iree_hal_streaming_graph_prepare_kernel_arguments(
+// Captures into independent storage before touching |attrs|. Arguments can
+// alias the current capture, including a previously queried packed image.
+static iree_status_t iree_hal_streaming_graph_capture_kernel(
     iree_hal_streaming_context_t* context,
     const iree_hal_streaming_symbol_t* symbol,
-    const iree_hal_streaming_dispatch_params_t* params,
-    iree_host_size_t constants_capacity, void* constants,
-    iree_hal_buffer_ref_list_t bindings, iree_const_byte_span_t* out_constants,
-    iree_hal_buffer_ref_list_t* out_bindings, bool* out_use_raw_arguments) {
-  const bool is_pre_packed = iree_any_bit_set(
-      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED);
-  const bool is_args_array = iree_any_bit_set(
-      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY);
+    const iree_hal_streaming_dispatch_params_t* params, uint8_t* storage,
+    iree_hal_streaming_graph_kernel_node_attrs_t* attrs) {
   const hrx_executable_export_info_t* export_info = symbol->export_info;
-
-  *out_constants =
-      iree_make_const_byte_span(constants, export_info->constant_byte_length);
-  *out_bindings = bindings;
-  *out_use_raw_arguments = false;
-  if (is_pre_packed) {
-    IREE_RETURN_IF_ERROR(iree_hal_streaming_graph_copy_prepacked_arguments(
-        params, constants_capacity, constants, out_constants));
-    out_bindings->count = 0;
-    *out_use_raw_arguments = true;
-  } else if (is_args_array && export_info->parameter_count == 0) {
-    // HIP host stubs may pass a {NULL} args array for no-argument kernels.
-    *out_constants = iree_make_const_byte_span(constants, 0);
-    out_bindings->count = 0;
-    *out_use_raw_arguments = true;
-  } else if (is_args_array) {
+  iree_const_byte_span_t constants = iree_const_byte_span_empty();
+  iree_hal_buffer_ref_list_t bindings = iree_hal_buffer_ref_list_empty();
+  bool use_raw_arguments = true;
+  if (iree_any_bit_set(params->flags,
+                       IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED)) {
+    if (params->buffer_size) {
+      memcpy(storage, params->buffer, params->buffer_size);
+    }
+    constants = iree_make_const_byte_span(storage, params->buffer_size);
+  } else if (iree_any_bit_set(params->flags,
+                              IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY)) {
     iree_host_size_t captured_size = 0;
     IREE_RETURN_IF_ERROR(iree_hal_streaming_pack_raw_argument_list(
-        symbol, (void**)params->buffer, constants, &captured_size));
-    *out_constants = iree_make_const_byte_span(constants, captured_size);
-    out_bindings->count = 0;
-    *out_use_raw_arguments = true;
-  } else if (export_info->parameter_count == 0) {
-    *out_constants = iree_make_const_byte_span(constants, 0);
-    out_bindings->count = 0;
-    *out_use_raw_arguments = true;
-  } else {
+        symbol, (void**)params->buffer, storage, &captured_size));
+    constants = iree_make_const_byte_span(storage, captured_size);
+  } else if (export_info->parameter_count) {
+    use_raw_arguments = false;
+    bindings.count = export_info->binding_count;
+    iree_hal_buffer_ref_t* values =
+        bindings.count ? (iree_hal_buffer_ref_t*)storage : NULL;
+    bindings.values = values;
+    void* constant_data = export_info->constant_byte_length
+                              ? storage + bindings.count * sizeof(*values)
+                              : NULL;
+    constants = iree_make_const_byte_span(constant_data,
+                                          export_info->constant_byte_length);
     enum { IREE_HAL_STREAMING_INLINE_GRAPH_BINDING_COUNT = 16 };
     hrx_buffer_ref_t
         inline_bindings[IREE_HAL_STREAMING_INLINE_GRAPH_BINDING_COUNT];
@@ -1218,14 +1192,12 @@ static iree_status_t iree_hal_streaming_graph_prepare_kernel_arguments(
           context->host_allocator, storage_size, (void**)&hrx_bindings));
     }
     iree_status_t status = iree_hal_streaming_unpack_parameters(
-        context, symbol, params->buffer, bindings.count, constants,
+        context, symbol, params->buffer, bindings.count, constant_data,
         hrx_bindings);
     if (iree_status_is_ok(status)) {
-      iree_hal_buffer_ref_t* output_bindings =
-          (iree_hal_buffer_ref_t*)out_bindings->values;
       for (iree_host_size_t i = 0; i < bindings.count; ++i) {
         const hrx_buffer_ref_t binding = hrx_bindings[i];
-        output_bindings[i] = iree_hal_make_buffer_ref(
+        values[i] = iree_hal_make_buffer_ref(
             binding.buffer ? binding.buffer->hal_buffer : NULL, binding.offset,
             binding.length);
       }
@@ -1235,6 +1207,27 @@ static iree_status_t iree_hal_streaming_graph_prepare_kernel_arguments(
     }
     IREE_RETURN_IF_ERROR(status);
   }
+
+  iree_hal_streaming_module_retain(symbol->module);
+  attrs->hip_function = params->binding_function;
+  attrs->command.dispatch.command.kind = HRX_COMMAND_DISPATCH;
+  attrs->command.dispatch.extended_geometry = true;
+  attrs->command.dispatch.executable = symbol->executable;
+  attrs->command.dispatch.export_ordinal = symbol->export_ordinal;
+  attrs->module = symbol->module;
+  memcpy(attrs->command.dispatch.workgroup_count, params->grid_dim,
+         sizeof(params->grid_dim));
+  memcpy(attrs->command.dispatch.workgroup_size, params->block_dim,
+         sizeof(params->block_dim));
+  memcpy(attrs->command.workitem_count, params->workitem_count,
+         sizeof(params->workitem_count));
+  attrs->command.dynamic_workgroup_local_memory = params->shared_memory_bytes;
+  attrs->cooperative = iree_any_bit_set(
+      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE);
+
+  attrs->command.dispatch.constants = constants;
+  attrs->command.dispatch.bindings = bindings;
+  iree_hal_streaming_graph_resolve_dispatch_flags(attrs, use_raw_arguments);
   return iree_ok_status();
 }
 
@@ -1259,32 +1252,12 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
                             "symbol is not a function (type=%d)", symbol->type);
   }
 
-  iree_host_size_t constants_capacity = 0;
-  iree_host_size_t binding_capacity = 0;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_hal_streaming_graph_kernel_storage_requirements(
-              symbol, params, &constants_capacity, &binding_capacity));
-
-  // Allocate node with dependencies and params storage in a single allocation.
-  iree_hal_streaming_graph_node_t* node = NULL;
-  iree_host_size_t constants_size = 0;
-  iree_host_size_t bindings_byte_size = 0;
-  iree_host_size_t bindings_size = 0;
   iree_host_size_t extra_data_size = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_align(constants_capacity,
-                                                  iree_max_align_t,
-                                                  &constants_size) ||
-                    !iree_host_size_checked_mul(binding_capacity,
-                                                sizeof(iree_hal_buffer_ref_t),
-                                                &bindings_byte_size) ||
-                    !iree_host_size_checked_align(
-                        bindings_byte_size, iree_max_align_t, &bindings_size) ||
-                    !iree_host_size_checked_add(constants_size, bindings_size,
-                                                &extra_data_size))) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "graph kernel node data size overflow");
-  }
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_hal_streaming_graph_kernel_storage_size(symbol, params,
+                                                       &extra_data_size));
+
+  iree_hal_streaming_graph_node_t* node = NULL;
   uint8_t* extra_data = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_streaming_graph_allocate_node(
@@ -1297,56 +1270,14 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
            dependency_count * sizeof(*dependencies));
   }
 
-  // Copy kernel dispatch parameters.
   iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
       iree_hal_streaming_graph_node_kernel(node);
-  attrs->hip_function = params->binding_function;
-  attrs->command.dispatch.command.kind = HRX_COMMAND_DISPATCH;
-  attrs->command.dispatch.extended_geometry = true;
-  attrs->command.dispatch.executable = symbol->executable;
-  attrs->command.dispatch.export_ordinal = symbol->export_ordinal;
-  attrs->module = symbol->module;
-  memcpy(attrs->command.dispatch.workgroup_count, params->grid_dim,
-         sizeof(params->grid_dim));
-  memcpy(attrs->command.dispatch.workgroup_size, params->block_dim,
-         sizeof(params->block_dim));
-  memcpy(attrs->command.workitem_count, params->workitem_count,
-         sizeof(params->workitem_count));
-  attrs->command.dynamic_workgroup_local_memory = params->shared_memory_bytes;
-  attrs->cooperative = iree_any_bit_set(
-      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE);
-
-  // Capture native kernarg bytes. HIP pointers can be stored anywhere in the
-  // argument payload, so graph nodes keep the byte image instead of retaining a
-  // HAL binding list for only the reflected pointer slots.
-  void* constants = extra_data;
-  attrs->command.dispatch.constants = iree_make_const_byte_span(
-      constants, symbol->export_info->constant_byte_length);
-  attrs->constants_capacity = constants_capacity;
-  attrs->command.dispatch.bindings.count = binding_capacity;
-  attrs->command.dispatch.bindings.values =
-      binding_capacity ? (iree_hal_buffer_ref_t*)(extra_data + constants_size)
-                       : NULL;
-  attrs->binding_capacity = binding_capacity;
-  bool use_raw_arguments = false;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_hal_streaming_graph_prepare_kernel_arguments(
-          graph->context, symbol, params, constants_capacity, constants,
-          attrs->command.dispatch.bindings, &attrs->command.dispatch.constants,
-          &attrs->command.dispatch.bindings, &use_raw_arguments));
-
-  iree_hal_streaming_graph_resolve_dispatch_flags(attrs, use_raw_arguments);
-
-  // The node does not own the module until all argument processing succeeds.
-  // This keeps arena-allocated but unlinked nodes from leaking module
-  // ownership on malformed argument lists.
-  iree_hal_streaming_module_retain(attrs->module);
+      z0, iree_hal_streaming_graph_capture_kernel(graph->context, symbol,
+                                                  params, extra_data, attrs));
   iree_status_t status = iree_hal_streaming_graph_add_node(graph, node);
   if (!iree_status_is_ok(status)) {
-    iree_hal_streaming_module_release(attrs->module);
-    attrs->module = NULL;
-    attrs->command.dispatch.executable = NULL;
+    iree_hal_streaming_graph_release_kernel_params(graph, attrs);
   }
   if (iree_status_is_ok(status) && out_node) {
     *out_node = node;
@@ -1357,119 +1288,34 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
 
 iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
     iree_hal_streaming_graph_node_t* node, iree_hal_streaming_symbol_t* symbol,
-    const iree_hal_streaming_dispatch_params_t* params) {
-  IREE_ASSERT_ARGUMENT(node);
-  IREE_ASSERT_ARGUMENT(symbol);
-  IREE_ASSERT_ARGUMENT(params);
-  if (!node->graph || node->type != IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL ||
-      symbol->type != IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
-  }
-
-  iree_host_size_t constants_capacity = 0;
-  iree_host_size_t binding_capacity = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_graph_kernel_storage_requirements(
-      symbol, params, &constants_capacity, &binding_capacity));
-  if (constants_capacity >
-          iree_hal_streaming_graph_node_kernel(node)->constants_capacity ||
-      binding_capacity >
-          iree_hal_streaming_graph_node_kernel(node)->binding_capacity) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
+    const iree_hal_streaming_dispatch_params_t* params,
+    iree_hal_streaming_graph_kernel_node_attrs_t* out_previous) {
+  iree_hal_streaming_graph_t* graph = node->graph;
+  iree_host_size_t storage_size = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_streaming_graph_kernel_storage_size(
+      symbol, params, &storage_size));
+  uint8_t* storage = NULL;
+  if (storage_size) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(graph->host_allocator,
+                                               storage_size, (void**)&storage));
   }
 
   iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
       iree_hal_streaming_graph_node_kernel(node);
-  const iree_host_size_t constants_storage_capacity = attrs->constants_capacity;
-  iree_hal_buffer_ref_t* binding_storage =
-      (iree_hal_buffer_ref_t*)attrs->command.dispatch.bindings.values;
-  iree_host_size_t temporary_constants_size = 0;
-  iree_host_size_t temporary_bindings_size = 0;
-  iree_host_size_t temporary_storage_size = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_align(constants_storage_capacity,
-                                                  iree_max_align_t,
-                                                  &temporary_constants_size) ||
-                    !iree_host_size_checked_mul(attrs->binding_capacity,
-                                                sizeof(iree_hal_buffer_ref_t),
-                                                &temporary_bindings_size) ||
-                    !iree_host_size_checked_add(temporary_constants_size,
-                                                temporary_bindings_size,
-                                                &temporary_storage_size))) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "graph kernel parameter storage overflow");
+  iree_hal_streaming_graph_kernel_node_attrs_t previous = *attrs;
+  iree_status_t status = iree_hal_streaming_graph_capture_kernel(
+      graph->context, symbol, params, storage, attrs);
+  if (iree_status_is_ok(status)) {
+    attrs->owned_arguments = storage;
+    if (out_previous) {
+      *out_previous = previous;
+    } else {
+      iree_hal_streaming_graph_release_kernel_params(graph, &previous);
+    }
+  } else {
+    iree_allocator_free(graph->host_allocator, storage);
   }
-
-  // Graph parameter updates are cold operations. Keep the replacement image in
-  // temporary host storage so a failed update cannot partially change the node
-  // or consume unbounded stack space for a large reflected binding list.
-  uint8_t* temporary_storage = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(node->graph->host_allocator,
-                                             temporary_storage_size,
-                                             (void**)&temporary_storage));
-  uint8_t* temporary_constants = temporary_storage;
-  iree_hal_buffer_ref_t* temporary_binding_values =
-      attrs->binding_capacity
-          ? (iree_hal_buffer_ref_t*)(temporary_storage +
-                                     temporary_constants_size)
-          : NULL;
-  if (temporary_storage_size > 0) {
-    memset(temporary_storage, 0, temporary_storage_size);
-  }
-  iree_hal_buffer_ref_list_t bindings = {
-      .count = binding_capacity,
-      .values = temporary_binding_values,
-  };
-
-  iree_const_byte_span_t constants_span = iree_make_const_byte_span(
-      temporary_constants, symbol->export_info->constant_byte_length);
-  bool use_raw_arguments = false;
-  iree_status_t unpack_status =
-      iree_hal_streaming_graph_prepare_kernel_arguments(
-          node->graph->context, symbol, params, constants_storage_capacity,
-          temporary_constants, bindings, &constants_span, &bindings,
-          &use_raw_arguments);
-  if (!iree_status_is_ok(unpack_status)) {
-    iree_allocator_free(node->graph->host_allocator, temporary_storage);
-    return unpack_status;
-  }
-
-  // Commit only after every source pointer, argument range, and binding has
-  // been validated. Failed graph updates must leave the existing node byte
-  // image and binding list unchanged.
-  if (constants_storage_capacity > 0) {
-    memcpy((void*)attrs->command.dispatch.constants.data, temporary_constants,
-           constants_storage_capacity);
-  }
-  if (attrs->binding_capacity > 0) {
-    memcpy(binding_storage, temporary_binding_values,
-           attrs->binding_capacity * sizeof(*temporary_binding_values));
-  }
-  iree_hal_streaming_module_t* previous_module = attrs->module;
-  attrs->hip_function = params->binding_function;
-  attrs->command.dispatch.command.kind = HRX_COMMAND_DISPATCH;
-  attrs->command.dispatch.extended_geometry = true;
-  attrs->command.dispatch.executable = symbol->executable;
-  attrs->command.dispatch.export_ordinal = symbol->export_ordinal;
-  attrs->module = symbol->module;
-  iree_hal_streaming_module_retain(attrs->module);
-  memcpy(attrs->command.dispatch.workgroup_count, params->grid_dim,
-         sizeof(params->grid_dim));
-  memcpy(attrs->command.dispatch.workgroup_size, params->block_dim,
-         sizeof(params->block_dim));
-  memcpy(attrs->command.workitem_count, params->workitem_count,
-         sizeof(params->workitem_count));
-  attrs->command.dynamic_workgroup_local_memory = params->shared_memory_bytes;
-  attrs->cooperative = iree_any_bit_set(
-      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE);
-  attrs->command.dispatch.constants = iree_make_const_byte_span(
-      attrs->command.dispatch.constants.data, constants_span.data_length);
-  attrs->command.dispatch.bindings = (iree_hal_buffer_ref_list_t){
-      .count = bindings.count,
-      .values = binding_storage,
-  };
-  iree_hal_streaming_graph_resolve_dispatch_flags(attrs, use_raw_arguments);
-  iree_hal_streaming_module_release(previous_module);
-  iree_allocator_free(node->graph->host_allocator, temporary_storage);
-  return iree_ok_status();
+  return status;
 }
 
 static iree_status_t iree_hal_streaming_graph_add_copy_buffer_node_resolved(
@@ -1523,24 +1369,25 @@ static iree_status_t iree_hal_streaming_graph_add_copy_buffer_node_resolved(
       .source_slice_stride = size,
       .target_slice_stride = size,
   };
-  attrs->hip_dst = hip_dst;
-  attrs->hip_src = hip_src;
-  attrs->hip_dst_position_x = 0;
-  attrs->hip_dst_position_y = 0;
-  attrs->hip_dst_position_z = 0;
-  attrs->hip_src_position_x = 0;
-  attrs->hip_src_position_y = 0;
-  attrs->hip_src_position_z = 0;
-  attrs->hip_dst_pitch = size;
-  attrs->hip_src_pitch = size;
-  attrs->hip_dst_xsize = size;
-  attrs->hip_src_xsize = size;
-  attrs->hip_dst_ysize = 1;
-  attrs->hip_src_ysize = 1;
-  attrs->hip_extent_width = size;
-  attrs->hip_extent_height = 1;
-  attrs->hip_extent_depth = 1;
-  attrs->hip_kind = 3;
+  attrs->description = (iree_hal_streaming_graph_copy_description_t){
+      .region = {.row_length = size,
+                 .row_count = 1,
+                 .slice_count = 1,
+                 .source_strides = {size, size},
+                 .target_strides = {size, size}},
+      .source_context = src_ref.buffer ? graph->context : NULL,
+      .target_context = dst_ref.buffer ? graph->context : NULL,
+      .hip_dst = hip_dst,
+      .hip_src = hip_src,
+      .hip_dst_pitch = size,
+      .hip_src_pitch = size,
+      .hip_dst_xsize = size,
+      .hip_src_xsize = size,
+      .hip_dst_ysize = 1,
+      .hip_src_ysize = 1,
+      .hip_extent_width = size,
+      .hip_kind = 3,  // hipMemcpyDeviceToDevice
+  };
 
   iree_status_t status = iree_hal_streaming_graph_add_node(graph, node);
   if (iree_status_is_ok(status) && out_node) {
@@ -1637,39 +1484,41 @@ iree_status_t iree_hal_streaming_graph_add_staged_copy_node(
   return iree_ok_status();
 }
 
-iree_status_t iree_hal_streaming_graph_add_fill_ptr_node(
+iree_hal_streaming_graph_memset_node_attrs_t iree_hal_streaming_graph_make_fill(
+    iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t target,
+    uint32_t pattern, uint8_t pattern_size, iree_device_size_t row_length,
+    iree_device_size_t row_count, iree_device_size_t pitch) {
+  return (iree_hal_streaming_graph_memset_node_attrs_t){
+      .command =
+          {
+              .fill =
+                  {
+                      .command.kind = HRX_COMMAND_FILL,
+                      .target = iree_hal_streaming_convert_range_buffer_ref(
+                          target, row_length),
+                      .pattern = pattern,
+                      .pattern_size = pattern_size,
+                      .stride_count = row_count > 1 ? 1 : 0,
+                  },
+              .row_count = row_count,
+              .target_row_stride = pitch ? pitch : row_length,
+          },
+      .hip_dst = (void*)dst,
+      .hip_pitch = pitch,
+  };
+}
+
+iree_status_t iree_hal_streaming_graph_add_fill_node(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_node_t** dependencies,
-    iree_host_size_t dependency_count, iree_hal_streaming_deviceptr_t dst,
-    uint32_t pattern, iree_device_size_t pattern_size, iree_device_size_t count,
+    iree_host_size_t dependency_count,
+    const iree_hal_streaming_graph_memset_node_attrs_t* fill,
     iree_hal_streaming_graph_node_t** out_node) {
   IREE_ASSERT_ARGUMENT(graph);
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_streaming_graph_validate_dependencies(graph, dependencies,
                                                          dependency_count));
-
-  iree_device_size_t total_size = 0;
-  if (IREE_UNLIKELY(
-          !iree_device_size_checked_mul(pattern_size, count, &total_size))) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "memset size overflows device size");
-  }
-
-  iree_hal_streaming_buffer_ref_t dst_ref;
-  if (total_size > 0) {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0,
-        iree_hal_streaming_memory_lookup_range(graph->context, dst, total_size,
-                                               &dst_ref),
-        "resolving `dst` buffer ref %p with size %" PRIdsz, (void*)dst,
-        total_size);
-  } else {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_hal_streaming_memory_lookup(graph->context, dst, &dst_ref),
-        "resolving `dst` buffer ref %p", (void*)dst);
-  }
 
   // Allocate node with dependencies in a single allocation.
   iree_hal_streaming_graph_node_t* node = NULL;
@@ -1684,23 +1533,7 @@ iree_status_t iree_hal_streaming_graph_add_fill_ptr_node(
            dependency_count * sizeof(*dependencies));
   }
 
-  // Copy memset data.
-  iree_hal_streaming_graph_memset_node_attrs_t* attrs =
-      iree_hal_streaming_graph_node_memset(node);
-  attrs->command = (hrx_command_fill_rows_t){
-      .fill =
-          {
-              .command.kind = HRX_COMMAND_FILL,
-              .target = iree_hal_streaming_convert_range_buffer_ref(dst_ref,
-                                                                    total_size),
-              .pattern = pattern,
-              .pattern_size = (uint8_t)pattern_size,
-          },
-      .row_count = 1,
-  };
-  attrs->hip_dst = (void*)dst;
-  attrs->hip_pitch = 0;
-
+  *iree_hal_streaming_graph_node_memset(node) = *fill;
   iree_status_t status = iree_hal_streaming_graph_add_node(graph, node);
   if (iree_status_is_ok(status) && out_node) {
     *out_node = node;
@@ -2034,6 +1867,8 @@ static void iree_hal_streaming_graph_erase_node(
   iree_hal_streaming_graph_remove_from_blocks(graph->node_blocks, node);
   --graph->node_count;
   if (node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH) {
+    iree_hal_streaming_graph_retire_template(
+        iree_hal_streaming_graph_node_child_graph(node)->graph);
     --graph->child_graph_node_count;
   } else if (node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_HOST_CALL &&
              iree_hal_streaming_graph_node_host(node)->copy_node) {

@@ -82,6 +82,7 @@ hrx_cc_library(
     hdrs = ["host_callback.h"],
     includes = [".."],
     deps = [
+        "//runtime/src/iree/async",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/base/threading:thread",

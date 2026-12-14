@@ -45,6 +45,10 @@ struct HipGraphApi {
   decltype(&hipLaunchHostFunc) launch_host = nullptr;
   // Allocates a device buffer for graph transfers.
   decltype(&hipMalloc) allocate = nullptr;
+  // Allocates managed storage with device and host visibility.
+  decltype(&hipMallocManaged) allocate_managed = nullptr;
+  // Queries the application-visible extent of a registered address.
+  decltype(&hipMemGetAddressRange) address_range = nullptr;
   // Releases the allocation after graph completion.
   decltype(&hipFree) free = nullptr;
   // Records a graph allocation while a stream is being captured.
@@ -57,12 +61,18 @@ struct HipGraphApi {
   decltype(&hipDeviceGraphMemTrim) graph_memory_trim = nullptr;
   // Allocates host storage with a direct device mapping.
   decltype(&hipHostAlloc) allocate_host = nullptr;
+  // Queries the device address of a mapped host allocation.
+  decltype(&hipHostGetDevicePointer) host_device_pointer = nullptr;
   // Releases host storage after all graph users are joined.
   decltype(&hipFreeHost) free_host = nullptr;
   // Creates an empty graph template.
   decltype(&hipGraphCreate) graph_create = nullptr;
   // Releases a graph template.
   decltype(&hipGraphDestroy) graph_destroy = nullptr;
+  // Creates a counted object with an application destructor.
+  decltype(&hipUserObjectCreate) create_object = nullptr;
+  // Gives a template references to an application object.
+  decltype(&hipGraphRetainUserObject) retain_object = nullptr;
   // Clones a template and its owned copy payloads.
   decltype(&hipGraphClone) graph_clone = nullptr;
   // Finds a clone's node before the original template is destroyed.
@@ -87,8 +97,12 @@ struct HipGraphApi {
   decltype(&hipGraphMemsetNodeGetParams) get_fill = nullptr;
   // Replaces a template's fill geometry and pattern.
   decltype(&hipGraphMemsetNodeSetParams) set_fill = nullptr;
-  // Replaces the pattern of a compiled fill with the same geometry.
+  // Replaces a compiled fill's geometry and pattern.
   decltype(&hipGraphExecMemsetNodeSetParams) set_executable_fill = nullptr;
+  // Records or submits a contiguous byte fill.
+  decltype(&hipMemsetAsync) fill_async = nullptr;
+  // Records or submits a contiguous word fill.
+  decltype(&hipMemsetD32Async) fill_word_async = nullptr;
   // Records or submits a pitched byte fill.
   decltype(&hipMemset2DAsync) fill_2d_async = nullptr;
   // Records or submits a byte fill with independent row and slice strides.
@@ -143,6 +157,20 @@ struct HipGraphApi {
   decltype(&hipGraphExecNodeSetParams) set_executable_node = nullptr;
   // Reports a template copy's public parameters.
   decltype(&hipGraphMemcpyNodeGetParams) get_copy = nullptr;
+  // Allocates typed array storage.
+  decltype(&hipMallocArray) allocate_array = nullptr;
+  // Releases the array after all its graph users.
+  decltype(&hipFreeArray) free_array = nullptr;
+  // Initializes a typed array from host bytes.
+  decltype(&hipMemcpyToArray) upload_array = nullptr;
+  // Records an explicit driver copy description.
+  decltype(&hipDrvGraphAddMemcpyNode) add_driver_copy = nullptr;
+  // Queries a copy using byte coordinates.
+  decltype(&hipDrvGraphMemcpyNodeGetParams) get_driver_copy = nullptr;
+  // Replaces a template's driver parameters.
+  decltype(&hipDrvGraphMemcpyNodeSetParams) set_driver_copy = nullptr;
+  // Replaces a private recording's driver parameters.
+  decltype(&hipDrvGraphExecMemcpyNodeSetParams) edit_driver_copy = nullptr;
   // Adds an application function after a copy.
   decltype(&hipGraphAddHostNode) add_host = nullptr;
   // Reports an application callback's public function and argument.
@@ -165,6 +193,11 @@ class HipGraphMemoryApiTest : public ::testing::Test {
 
   void Replay(hipGraphExec_t executable = nullptr);
 
+  void CheckUpdate(
+      hipGraphExec_t executable, hipGraph_t replacement,
+      hipGraphExecUpdateResult expected = hipGraphExecUpdateSuccess,
+      hipGraphNode_t expected_node = nullptr);
+
   void BuildAllocationGraph(unsigned long long flags, void** out_pointer);
 
   void HoldStreamAtGate(hipStream_t stream = nullptr);
@@ -172,6 +205,11 @@ class HipGraphMemoryApiTest : public ::testing::Test {
   void ReleaseStreamGate();
 
   void CheckPendingStagedCopyUpdates(bool pitched);
+
+  enum class Replacement { kRoot, kNested, kChildSetter };
+  void CheckPendingUserObject(Replacement replacement);
+
+  void CheckThreeByteAllocation(void* address);
 
   static void Increment(void* user_data);
 
@@ -199,6 +237,8 @@ class HipGraphMemoryApiTest : public ::testing::Test {
     // True while teardown must release the gate before joining streams.
     bool pending = false;
   } gate_;
+  // Publishes the number of completed uses seen by the object's destructor.
+  std::binary_semaphore object_destroyed_{0};
   // Original template, or null after explicit destruction.
   hipGraph_t graph_ = nullptr;
   // Clone whose payload lifetime is independent of the original template.
@@ -209,6 +249,8 @@ class HipGraphMemoryApiTest : public ::testing::Test {
   hipGraphExec_t sibling_ = nullptr;
   // Device endpoint retained through all graph launches.
   hipDeviceptr_t device_ = nullptr;
+  // Array operand held until all templates and executables are destroyed.
+  hipArray_t array_ = nullptr;
   // Borrowed primary context owning the graph and launch stream.
   hipCtx_t primary_context_ = nullptr;
   // Secondary compatibility context sharing the suite's native GPU device.

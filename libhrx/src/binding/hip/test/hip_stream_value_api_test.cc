@@ -100,15 +100,13 @@ using HipGraphGetNodesFn = hipError_t (*)(hipGraph_t graph,
                                           size_t* node_count);
 using HipGraphNodeGetTypeFn = hipError_t (*)(hipGraphNode_t node,
                                              hipGraphNodeType* type);
-using HipGraphAddBatchMemOpNodeFn = hipError_t (*)(
-    hipGraphNode_t* node, hipGraph_t graph, const hipGraphNode_t* dependencies,
-    size_t dependency_count, const void* params);
-using HipGraphBatchMemOpNodeGetParamsFn = hipError_t (*)(hipGraphNode_t node,
-                                                         void* params);
-using HipGraphBatchMemOpNodeSetParamsFn = hipError_t (*)(hipGraphNode_t node,
-                                                         const void* params);
-using HipGraphExecBatchMemOpNodeSetParamsFn = hipError_t (*)(
-    hipGraphExec_t executable, hipGraphNode_t node, const void* params);
+using HipGraphAddBatchMemOpNodeFn = decltype(&hipGraphAddBatchMemOpNode);
+using HipGraphBatchMemOpNodeGetParamsFn =
+    decltype(&hipGraphBatchMemOpNodeGetParams);
+using HipGraphBatchMemOpNodeSetParamsFn =
+    decltype(&hipGraphBatchMemOpNodeSetParams);
+using HipGraphExecBatchMemOpNodeSetParamsFn =
+    decltype(&hipGraphExecBatchMemOpNodeSetParams);
 
 struct HipRuntimeApi {
   // Initializes the runtime.
@@ -1583,6 +1581,49 @@ TEST_F(HipStreamValueApiTest, CapturedWriteBatchReplaysAsOneNode) {
                                       hipMemcpyDeviceToHost));
     EXPECT_EQ(13u, observed);
   }
+}
+
+TEST_F(HipStreamValueApiTest, EachAtomicOperandRespectsTheRequestedSize) {
+  hipStream_t stream = CreateStream();
+  void* word = Allocate(sizeof(uint32_t));
+  ASSERT_NE(nullptr, word);
+  EXPECT_EQ(hipErrorInvalidValue, api_.write_value_64(stream, word, 1, 0));
+  hipStreamBatchMemOpParams operations[2] = {};
+  operations[0].writeValue.operation = hipStreamMemOpWriteValue32;
+  operations[0].writeValue.address = word;
+  operations[0].writeValue.value = 17;
+  operations[1] = operations[0];
+  operations[1].writeValue.operation = hipStreamMemOpWriteValue64;
+
+  // The two operands share one preparation lease. Only the first fits.
+  ASSERT_EQ(hipSuccess,
+            api_.stream_begin_capture(stream, hipStreamCaptureModeGlobal));
+  EXPECT_EQ(hipErrorInvalidValue, api_.batch_mem_op(stream, 2, operations, 0));
+  EXPECT_EQ(hipSuccess, api_.batch_mem_op(stream, 1, operations, 0));
+  hipGraph_t graph = nullptr;
+  ASSERT_EQ(hipSuccess, api_.stream_end_capture(stream, &graph));
+  graphs_.push_back(graph);
+  hipGraphNode_t node = nullptr;
+  size_t count = 1;
+  ASSERT_EQ(hipSuccess, api_.graph_get_nodes(graph, &node, &count));
+  ASSERT_EQ(1u, count);
+  hipGraphExec_t executable = nullptr;
+  ASSERT_EQ(hipSuccess,
+            api_.graph_instantiate(&executable, graph, nullptr, nullptr, 0));
+  graph_executables_.push_back(executable);
+  hipBatchMemOpNodeParams params = {.count = 2, .paramArray = operations};
+  ASSERT_EQ(hipSuccess, api_.ctx_get_current(&params.ctx));
+  operations[0].writeValue.value = 31;
+  EXPECT_EQ(hipErrorInvalidValue,
+            api_.graph_batch_mem_op_node_set_params(node, &params));
+  EXPECT_EQ(hipErrorInvalidValue, api_.graph_exec_batch_mem_op_node_set_params(
+                                      executable, node, &params));
+  ASSERT_EQ(hipSuccess, api_.graph_launch(executable, stream));
+  ASSERT_EQ(hipSuccess, api_.stream_synchronize(stream));
+  uint32_t observed = 0;
+  ASSERT_EQ(hipSuccess, api_.memcpy(&observed, word, sizeof(observed),
+                                    hipMemcpyDeviceToHost));
+  EXPECT_EQ(17u, observed);
 }
 
 TEST_F(HipStreamValueApiTest, DirectBatchNodeSupportsTemplateAndExecUpdates) {

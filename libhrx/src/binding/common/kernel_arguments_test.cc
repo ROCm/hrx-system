@@ -185,6 +185,10 @@ TEST(KernelArgumentsTest, PrepackedValidationKeepsCallerDeclaredExtent) {
   params.buffer_size = 1;
   IREE_EXPECT_OK(iree_hal_streaming_validate_prepacked_kernel_arguments(
       &opaque_symbol, &params));
+  params.buffer_size = SIZE_MAX;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_streaming_validate_prepacked_kernel_arguments(
+                            &opaque_symbol, &params));
 }
 
 TEST(KernelArgumentsTest, UnpacksDenseLayoutInSourceOrder) {

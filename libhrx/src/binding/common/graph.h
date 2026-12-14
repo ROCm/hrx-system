@@ -34,10 +34,11 @@ typedef struct iree_hal_streaming_symbol_t iree_hal_streaming_symbol_t;
 // Graph types
 //===----------------------------------------------------------------------===//
 
-// Graph node types.
+// Bit indicating the physical node is recordable in command buffers.
+#define IREE_HAL_STREAMING_GRAPH_NODE_TYPE_RECORDABLE (1u << 7)
+
+// Physical node types. Public operation kinds use the same vocabulary.
 enum iree_hal_streaming_graph_node_type_e {
-  // Bit indicating the node type is recordable in command buffers.
-  IREE_HAL_STREAMING_GRAPH_NODE_TYPE_RECORDABLE = 1u << 7,
   IREE_HAL_STREAMING_GRAPH_NODE_TYPE_EMPTY = 0,
   IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL =
       1 | IREE_HAL_STREAMING_GRAPH_NODE_TYPE_RECORDABLE,
@@ -65,6 +66,9 @@ typedef enum iree_hal_streaming_graph_node_flag_bits_e {
   IREE_HAL_STREAMING_GRAPH_NODE_FLAG_VALIDATING_DEPENDENCY = 1u << 2,
   // Added dependencies are reached through a lazily allocated membership index.
   IREE_HAL_STREAMING_GRAPH_NODE_FLAG_INDEXED_DEPENDENCIES = 1u << 3,
+  // A visible copy executed by a host call. Its owned data begins with
+  // the copy description followed by the callback's execution parameters.
+  IREE_HAL_STREAMING_GRAPH_NODE_FLAG_HOST_COPY = 1u << 4,
 } iree_hal_streaming_graph_node_flag_bits_t;
 
 // Returns true if the node type can be recorded into a command buffer.
@@ -87,10 +91,9 @@ typedef struct iree_hal_streaming_graph_kernel_node_attrs_t {
   void* hip_extra_storage[5];
   // Module retained to keep the executable and its metadata alive.
   iree_hal_streaming_module_t* module;
-  // Bytes reserved for constants in this node's trailing storage.
-  iree_host_size_t constants_capacity;
-  // Binding refs reserved in this node's trailing storage.
-  iree_host_size_t binding_capacity;
+  // Edited nodes own their argument storage separately. Initial and cloned
+  // nodes use trailing arena storage and leave this pointer NULL.
+  uint8_t* owned_arguments;
   // Base pointer for the HIP kernel-node access policy window attribute.
   void* access_policy_window_base_ptr;
   // Byte length for the HIP kernel-node access policy window attribute.
@@ -107,17 +110,11 @@ typedef struct iree_hal_streaming_graph_kernel_node_attrs_t {
   int priority;
 } iree_hal_streaming_graph_kernel_node_attrs_t;
 
+// Driver fields that differ from the runtime description. Origins, pitches,
+// and extents are identical and both validated LODs are zero.
 typedef struct iree_hal_streaming_graph_memcpy_driver_node_attrs_t {
   // True when these fields contain caller-visible HIP_MEMCPY3D metadata.
   bool valid;
-  // HIP_MEMCPY3D::srcXInBytes value.
-  iree_device_size_t src_x_in_bytes;
-  // HIP_MEMCPY3D::srcY value.
-  iree_device_size_t src_y;
-  // HIP_MEMCPY3D::srcZ value.
-  iree_device_size_t src_z;
-  // HIP_MEMCPY3D::srcLOD value.
-  iree_device_size_t src_lod;
   // HIP_MEMCPY3D source memory type value.
   int src_memory_type;
   // HIP_MEMCPY3D destination memory type value.
@@ -128,34 +125,16 @@ typedef struct iree_hal_streaming_graph_memcpy_driver_node_attrs_t {
   iree_hal_streaming_deviceptr_t src_device;
   // HIP_MEMCPY3D source array handle.
   const void* src_array;
-  // HIP_MEMCPY3D::srcPitch value.
-  iree_device_size_t src_pitch;
   // HIP_MEMCPY3D::srcHeight value.
   iree_device_size_t src_height;
-  // HIP_MEMCPY3D::dstXInBytes value.
-  iree_device_size_t dst_x_in_bytes;
-  // HIP_MEMCPY3D::dstY value.
-  iree_device_size_t dst_y;
-  // HIP_MEMCPY3D::dstZ value.
-  iree_device_size_t dst_z;
-  // HIP_MEMCPY3D::dstLOD value.
-  iree_device_size_t dst_lod;
   // HIP_MEMCPY3D destination host pointer.
   void* dst_host;
   // HIP_MEMCPY3D destination device pointer.
   iree_hal_streaming_deviceptr_t dst_device;
   // HIP_MEMCPY3D destination array handle.
   void* dst_array;
-  // HIP_MEMCPY3D::dstPitch value.
-  iree_device_size_t dst_pitch;
   // HIP_MEMCPY3D::dstHeight value.
   iree_device_size_t dst_height;
-  // HIP_MEMCPY3D::WidthInBytes value.
-  iree_device_size_t width_in_bytes;
-  // HIP_MEMCPY3D::Height value.
-  iree_device_size_t height;
-  // HIP_MEMCPY3D::Depth value.
-  iree_device_size_t depth;
 } iree_hal_streaming_graph_memcpy_driver_node_attrs_t;
 
 typedef enum iree_hal_streaming_graph_staging_direction_e {
@@ -164,21 +143,15 @@ typedef enum iree_hal_streaming_graph_staging_direction_e {
   IREE_HAL_STREAMING_GRAPH_STAGING_DOWNLOAD,
 } iree_hal_streaming_graph_staging_direction_t;
 
-typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
-  // Resolved endpoints and geometry in this node's fixed payload.
-  hrx_command_copy_strided_t command;
-  // Borrowed preparation node, possibly disabled after changing copy endpoints.
-  iree_hal_streaming_graph_node_t* pre_callback;
-  // Borrowed completion node, possibly disabled after changing copy endpoints.
-  iree_hal_streaming_graph_node_t* post_callback;
-  // Staging requirements recorded by templates and materialized by executable
-  // snapshots. The staged HAL endpoint is null in a template.
-  struct {
-    // Upload stages the source; download stages the destination.
-    iree_hal_streaming_graph_staging_direction_t direction;
-    // Byte offset of the staging pointer within its helper's parameter data.
-    iree_host_size_t parameter_offset;
-  } staging;
+// Describes a public transfer before either endpoint is replaced by compact
+// staging. Device identities are borrowed from the graph or its peer owners.
+typedef struct iree_hal_streaming_graph_copy_description_t {
+  // Useful bytes and effective strides for the original operands.
+  iree_hal_transfer_region_t region;
+  // Device reading the source, or NULL for pageable and pinned host sources.
+  const iree_hal_streaming_context_t* source_context;
+  // Device writing the target, or NULL for pageable and pinned host targets.
+  const iree_hal_streaming_context_t* target_context;
   // HIP destination pointer used for parameter query APIs.
   void* hip_dst;
   // HIP source pointer used for parameter query APIs.
@@ -187,13 +160,13 @@ typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
   void* hip_dst_array;
   // HIP source array handle used for parameter query APIs.
   const void* hip_src_array;
-  // HIP destination x position in bytes.
+  // HIP destination x position in elements for arrays and bytes for pointers.
   iree_device_size_t hip_dst_position_x;
   // HIP destination y position in rows.
   iree_device_size_t hip_dst_position_y;
   // HIP destination z position in slices.
   iree_device_size_t hip_dst_position_z;
-  // HIP source x position in bytes.
+  // HIP source x position in elements for arrays and bytes for pointers.
   iree_device_size_t hip_src_position_x;
   // HIP source y position in rows.
   iree_device_size_t hip_src_position_y;
@@ -211,16 +184,31 @@ typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
   iree_device_size_t hip_dst_ysize;
   // HIP source y size in rows.
   iree_device_size_t hip_src_ysize;
-  // HIP extent width in bytes.
+  // HIP extent width in elements for arrays and bytes for pointers.
   iree_device_size_t hip_extent_width;
-  // HIP extent height in rows.
-  iree_device_size_t hip_extent_height;
-  // HIP extent depth in planes.
-  iree_device_size_t hip_extent_depth;
-  // HIP memcpy kind value.
+  // Requested HIP direction, including Default when inferred at admission.
   int hip_kind;
   // HIP driver API metadata used for HIP_MEMCPY3D round-tripping.
   iree_hal_streaming_graph_memcpy_driver_node_attrs_t hip_driver;
+} iree_hal_streaming_graph_copy_description_t;
+
+typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
+  // Resolved endpoints and geometry in this node's fixed payload.
+  hrx_command_copy_strided_t command;
+  // Borrowed preparation node, possibly disabled after changing copy endpoints.
+  iree_hal_streaming_graph_node_t* pre_callback;
+  // Borrowed completion node, possibly disabled after changing copy endpoints.
+  iree_hal_streaming_graph_node_t* post_callback;
+  // Staging requirements recorded by templates and materialized by executable
+  // snapshots. The staged HAL endpoint is null in a template.
+  struct {
+    // Upload stages the source; download stages the destination.
+    iree_hal_streaming_graph_staging_direction_t direction;
+    // Byte offset of the staging pointer within its helper's parameter data.
+    iree_host_size_t parameter_offset;
+  } staging;
+  // Public operation retained independently of command lowering and staging.
+  iree_hal_streaming_graph_copy_description_t description;
 } iree_hal_streaming_graph_memcpy_node_attrs_t;
 
 typedef struct iree_hal_streaming_graph_memset_node_attrs_t {
@@ -420,6 +408,26 @@ iree_hal_streaming_graph_node_host(
   return (iree_hal_streaming_graph_host_call_node_attrs_t*)node->data;
 }
 
+// Reports the requested operation even if it executes entirely on the host.
+static inline enum iree_hal_streaming_graph_node_type_e
+iree_hal_streaming_graph_node_kind(
+    const iree_hal_streaming_graph_node_t* node) {
+  return node->flags & IREE_HAL_STREAMING_GRAPH_NODE_FLAG_HOST_COPY
+             ? IREE_HAL_STREAMING_GRAPH_NODE_TYPE_MEMCPY
+             : (enum iree_hal_streaming_graph_node_type_e)node->type;
+}
+
+// The caller has established that the public operation is a copy.
+static inline iree_hal_streaming_graph_copy_description_t*
+iree_hal_streaming_graph_node_copy_description(
+    const iree_hal_streaming_graph_node_t* node) {
+  return node->flags & IREE_HAL_STREAMING_GRAPH_NODE_FLAG_HOST_COPY
+             ? (iree_hal_streaming_graph_copy_description_t*)
+                   iree_hal_streaming_graph_node_host(node)
+                       ->user_data
+             : &iree_hal_streaming_graph_node_memcpy(node)->description;
+}
+
 static inline iree_hal_streaming_graph_child_graph_node_attrs_t*
 iree_hal_streaming_graph_node_child_graph(
     const iree_hal_streaming_graph_node_t* node) {
@@ -569,6 +577,11 @@ void iree_hal_streaming_graph_attach_copy_callback(
 void iree_hal_streaming_graph_retain(iree_hal_streaming_graph_t* graph);
 void iree_hal_streaming_graph_release(iree_hal_streaming_graph_t* graph);
 
+// Ends the public template's ownership, including its embedded child copies.
+// Executables may still be retaining the template for original node identities.
+void iree_hal_streaming_graph_retire_template(
+    iree_hal_streaming_graph_t* graph);
+
 iree_host_size_t iree_hal_streaming_graph_size(
     iree_hal_streaming_graph_t* graph);
 
@@ -607,9 +620,18 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
     const iree_hal_streaming_dispatch_params_t* params,
     iree_hal_streaming_graph_node_t** out_node);
 
+// Captures the new parameters before modifying the node. On success the
+// previous module and arguments transfer to |out_previous|, if supplied, so
+// an executable edit can restore them when recompilation fails.
 iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
     iree_hal_streaming_graph_node_t* node, iree_hal_streaming_symbol_t* symbol,
-    const iree_hal_streaming_dispatch_params_t* params);
+    const iree_hal_streaming_dispatch_params_t* params,
+    iree_hal_streaming_graph_kernel_node_attrs_t* out_previous);
+
+// Releases either the superseded or the rejected kernel parameters.
+void iree_hal_streaming_graph_release_kernel_params(
+    iree_hal_streaming_graph_t* graph,
+    iree_hal_streaming_graph_kernel_node_attrs_t* attrs);
 
 iree_status_t iree_hal_streaming_graph_add_copy_ptr_node(
     iree_hal_streaming_graph_t* graph,
@@ -638,11 +660,18 @@ iree_status_t iree_hal_streaming_graph_add_staged_copy_node(
     iree_host_size_t parameter_offset,
     iree_hal_streaming_graph_node_t** out_node);
 
-iree_status_t iree_hal_streaming_graph_add_fill_ptr_node(
+// Builds a row fill from an already validated target and byte geometry.
+// Preserve the original address and pitch for frontend parameter queries.
+iree_hal_streaming_graph_memset_node_attrs_t iree_hal_streaming_graph_make_fill(
+    iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t target,
+    uint32_t pattern, uint8_t pattern_size, iree_device_size_t row_length,
+    iree_device_size_t row_count, iree_device_size_t pitch);
+
+iree_status_t iree_hal_streaming_graph_add_fill_node(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_node_t** dependencies,
-    iree_host_size_t dependency_count, iree_hal_streaming_deviceptr_t dst,
-    uint32_t pattern, iree_host_size_t pattern_size, iree_device_size_t count,
+    iree_host_size_t dependency_count,
+    const iree_hal_streaming_graph_memset_node_attrs_t* fill,
     iree_hal_streaming_graph_node_t** out_node);
 
 iree_status_t iree_hal_streaming_graph_add_host_call_node(
@@ -812,7 +841,7 @@ typedef struct iree_hal_streaming_graph_user_object_ref_t {
   struct iree_hal_streaming_graph_user_object_ref_t* next;
   // Opaque API object retained by this graph template.
   void* object;
-  // Number of references currently held by this graph template.
+  // Positive reference count. Releasing the last reference unlinks the entry.
   uint64_t count;
   // Callback used when cloning this graph template.
   iree_hal_streaming_graph_user_object_retain_fn_t retain;
@@ -879,10 +908,13 @@ typedef struct iree_hal_streaming_graph_t {
   bool is_executable_snapshot;
   // Number of host helpers attached to public copy operations.
   iree_host_size_t copy_helper_count;
-  // Opaque user objects retained by this graph template.
+  // Independent host objects retained by this graph. Operations own their
+  // device resources separately so these releases can outlive native teardown.
   iree_hal_streaming_graph_user_object_ref_t* user_object_refs;
-  // Optional frontend notification before final destruction. Not inherited by
-  // clones; lets a frontend invalidate borrowed handles without retaining us.
+  // Last root launch preceding installation of this private snapshot.
+  uint64_t installed_after_launch;
+  // Optional frontend notification when the public handle expires. Clones
+  // have independent handles.
   void (*destroy_callback)(iree_hal_streaming_graph_t* graph);
 
   // True when the graph directly contains memory allocation or free nodes.
@@ -968,11 +1000,12 @@ const iree_hal_streaming_graph_recording_t*
 iree_hal_streaming_graph_exec_recording(
     const iree_hal_streaming_graph_exec_t* exec);
 
-// Stack scratch for one serialized edit. No replay or ownership object is
-// allocated: this holds a rejected candidate or detached recording for cleanup.
+// Stack scratch for one serialized edit.
 typedef struct iree_hal_streaming_graph_exec_edit_t {
   // Released after end_edit unlocks, so destruction can reenter the executable.
   iree_hal_streaming_graph_recording_t recording;
+  // Editor reference to objects transferred to a pending launch, if any.
+  iree_hal_resource_t* retired_objects;
 } iree_hal_streaming_graph_exec_edit_t;
 
 // Locks private descriptions without excluding launches of the installed
@@ -1035,16 +1068,17 @@ iree_status_t iree_hal_streaming_graph_add_dependencies(
     iree_hal_streaming_graph_node_t** to_nodes, iree_host_size_t count);
 
 // Prepares the staging endpoint and its helper parameter pointer. Templates
-// retain only the recipe; executable snapshots allocate one backing. The caller
-// transfers the returned resource to the helper on successful publication.
+// retain the recipe and any frontend operands in |inout_resource|. Executable
+// staging takes ownership of those operands on success, so one helper
+// reference covers both the mapping and the operands through completion.
 iree_status_t iree_hal_streaming_graph_prepare_copy_staging(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_memcpy_node_attrs_t* attrs,
-    void* callback_parameters, iree_hal_resource_t** out_resource);
+    void* callback_parameters, iree_hal_resource_t** inout_resource);
 
 // Rollback boundary for one append-only staged copy construction. Construction
 // may append copy/host nodes, but cannot edit existing nodes or add
-// additional edges. The frontend balances any external context references.
+// additional edges.
 typedef struct iree_hal_streaming_graph_copy_checkpoint_t {
   // Number of nodes preceding the copy and its helpers.
   iree_host_size_t node_count;

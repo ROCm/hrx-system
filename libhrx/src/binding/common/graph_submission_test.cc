@@ -677,9 +677,11 @@ TEST_P(GraphSubmissionTest,
       [&](iree_hal_streaming_graph_t* graph,
           iree_hal_streaming_graph_node_t* tail) {
         if (reject_recorded_block) {
-          return iree_hal_streaming_graph_add_fill_ptr_node(
-              graph, &tail, 1, storage->device_ptr, 34, sizeof(uint32_t), 1,
-              nullptr);
+          auto fill = iree_hal_streaming_graph_make_fill(
+              storage->device_ptr, {storage, 0}, 34, sizeof(uint32_t),
+              sizeof(uint32_t), 1, 0);
+          return iree_hal_streaming_graph_add_fill_node(graph, &tail, 1, &fill,
+                                                        nullptr);
         }
         return iree_hal_streaming_graph_add_host_call_node(
             graph, &tail, 1, &SetFlag, &stream_marker_ran_, nullptr);
@@ -714,9 +716,11 @@ TEST_P(GraphSubmissionTest,
   // A real recorded transfer separates the parent's frontend operation from
   // the child, so the accepted prefix spans both queue execution forms.
   iree_hal_streaming_graph_node_t* recorded_prefix = nullptr;
-  IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
-      parent_graph, &parent_prefix, 1, storage->device_ptr, 17,
-      sizeof(uint32_t), 1, &recorded_prefix));
+  auto fill = iree_hal_streaming_graph_make_fill(
+      storage->device_ptr, {storage, 0}, 17, sizeof(uint32_t), sizeof(uint32_t),
+      1, 0);
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_node(
+      parent_graph, &parent_prefix, 1, &fill, &recorded_prefix));
   iree_hal_streaming_graph_node_t* child_node = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_child_graph_node(
       parent_graph, &recorded_prefix, 1, child_graph, &child_node));

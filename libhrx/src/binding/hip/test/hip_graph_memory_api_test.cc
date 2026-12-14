@@ -366,6 +366,11 @@ TEST_F(HipGraphMemoryApiTest, BorrowedChildHandleFollowsItsOwnerLifetime) {
   EXPECT_EQ(hipErrorInvalidValue, api_.graph_destroy(embedded));
   ASSERT_EQ(hipSuccess, api_.instantiate(&executable_, embedded, 0));
   ASSERT_EQ(hipSuccess, api_.destroy_node(child_node));
+  // The executable retains the child storage after the public handle expires.
+  hipGraphNode_t error_node = nullptr;
+  hipGraphExecUpdateResult result;
+  EXPECT_EQ(hipErrorInvalidValue, api_.update_executable(executable_, embedded,
+                                                         &error_node, &result));
   Replay();
   ASSERT_FALSE(HasFatalFailure());
   EXPECT_EQ(callbacks_[0], 1);
@@ -1843,8 +1848,22 @@ TEST_F(HipGraphMemoryApiTest, PeerCopiesCompleteAcrossCompatibilityContexts) {
                 api_.copy(destination, destination_.data(), destination_.size(),
                           hipMemcpyHostToDevice));
       ASSERT_EQ(hipSuccess, api_.set_context(primary_context_));
+      // Only the edited executable owns this transfer. Replace it again
+      // before its helper starts, then replay into a disjoint region.
+      HoldStreamAtGate();
+      ASSERT_FALSE(HasFatalFailure());
+      ASSERT_EQ(hipSuccess, api_.launch(executable_, stream_));
+      ASSERT_EQ(hipSuccess,
+                api_.set_executable_copy(
+                    executable_, node, destination,
+                    static_cast<const uint8_t*>(source) + 48, 16, kind));
+      EXPECT_EQ(hipErrorNotReady, api_.stream_query(stream_));
+      ReleaseStreamGate();
       Replay();
       ASSERT_FALSE(HasFatalFailure());
+      for (size_t i = 0; i < 16; ++i) {
+        expected[i] = source_[48 + i];
+      }
       ASSERT_EQ(hipSuccess, api_.set_context(placement == 1 ? primary_context_
                                                             : remote_context_));
       ASSERT_EQ(hipSuccess,

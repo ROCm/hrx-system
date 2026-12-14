@@ -1419,9 +1419,9 @@ TEST_F(CpuStreamingMemoryTest, CapturedDirectNoOpsPreservePointerMetadata) {
       const auto* attrs = iree_hal_streaming_graph_node_memcpy(block->nodes[i]);
       const bool upload = node_count++ == 0;
       EXPECT_EQ(upload ? (void*)device_pointer_ : registered_storage_.data(),
-                attrs->hip_dst);
+                attrs->description.hip_dst);
       EXPECT_EQ(upload ? registered_storage_.data() : (void*)device_pointer_,
-                attrs->hip_src);
+                attrs->description.hip_src);
       EXPECT_EQ(0u, attrs->command.copy.length);
     }
   }

@@ -93,6 +93,20 @@ class HostCallbackTest : public ::testing::Test {
     return semaphore;
   }
 
+  void WaitForStop() {
+    iree_notification_await(
+        &queue_.notification,
+        +[](void* user_data) {
+          auto* queue =
+              static_cast<iree_hal_streaming_host_callback_queue_t*>(user_data);
+          iree_slim_mutex_lock(&queue->mutex);
+          const bool stopping = queue->stopping;
+          iree_slim_mutex_unlock(&queue->mutex);
+          return stopping;
+        },
+        &queue_, iree_infinite_timeout());
+  }
+
   static void Increment(void* user_data) { ++*static_cast<int*>(user_data); }
 
   static iree_status_t Ready(
@@ -114,6 +128,66 @@ class HostCallbackTest : public ::testing::Test {
 TEST_F(HostCallbackTest, UnusedQueueStartsNoThreadAndAllocatesNothing) {
   EXPECT_EQ(queue_.thread, nullptr);
   EXPECT_EQ(allocator_.allocations, 0);
+}
+
+TEST_F(HostCallbackTest, RejectedRetirementLeavesCallerOwnershipIntact) {
+  CapturedState captured;
+  auto* semaphore = MakeSemaphore();
+  allocator_.reject_allocations = true;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_hal_streaming_host_callback_release_after(
+                            &queue_, semaphore, 1, &captured.resource));
+  allocator_.reject_allocations = false;
+  EXPECT_EQ(0, captured.destroyed);
+  iree_hal_resource_release(&captured.resource);
+  EXPECT_EQ(1, captured.destroyed);
+  iree_hal_semaphore_release(semaphore);
+}
+
+TEST_F(HostCallbackTest, FailedPointPreservesHostOwnershipUntilNativeTeardown) {
+  CapturedState captured;
+  auto* semaphore = MakeSemaphore();
+  IREE_ASSERT_OK(iree_hal_streaming_host_callback_release_after(
+      &queue_, semaphore, 1, &captured.resource));
+  iree_hal_resource_release(&captured.resource);
+  iree_hal_semaphore_fail(semaphore,
+                          iree_status_from_code(IREE_STATUS_ABORTED));
+  iree_hal_semaphore_release(semaphore);
+  iree_hal_streaming_host_callback_queue_stop(&queue_);
+  EXPECT_EQ(0, captured.destroyed);
+  iree_hal_streaming_host_callback_queue_deinitialize(&queue_);
+  EXPECT_EQ(1, captured.destroyed);
+  iree_hal_streaming_host_callback_queue_initialize(allocator_.value(),
+                                                    &queue_);
+}
+
+TEST_F(HostCallbackTest, ShutdownDrainsAnAcceptedRetirement) {
+  CapturedState captured;
+  auto* semaphore = MakeSemaphore();
+  IREE_ASSERT_OK(iree_hal_streaming_host_callback_release_after(
+      &queue_, semaphore, 1, &captured.resource));
+  iree_hal_resource_release(&captured.resource);
+  std::thread shutdown(
+      [&] { iree_hal_streaming_host_callback_queue_stop(&queue_); });
+  WaitForStop();
+  EXPECT_EQ(0, captured.destroyed);
+  IREE_EXPECT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
+  iree_hal_semaphore_release(semaphore);
+  shutdown.join();
+  EXPECT_EQ(1, captured.destroyed);
+}
+
+TEST_F(HostCallbackTest, AlreadyCompletedPointLeavesEditorReferenceIntact) {
+  CapturedState captured;
+  auto* semaphore = MakeSemaphore();
+  IREE_ASSERT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
+  IREE_ASSERT_OK(iree_hal_streaming_host_callback_release_after(
+      &queue_, semaphore, 1, &captured.resource));
+  iree_hal_semaphore_release(semaphore);
+  iree_hal_streaming_host_callback_queue_stop(&queue_);
+  EXPECT_EQ(0, captured.destroyed);
+  iree_hal_resource_release(&captured.resource);
+  EXPECT_EQ(1, captured.destroyed);
 }
 
 TEST_F(HostCallbackTest, CancelledInvocationReleasesPayloadWithoutCallingIt) {
@@ -216,17 +290,7 @@ TEST_F(HostCallbackTest, ShutdownJoinsNativeCaptureBeforeReleasingItsOwners) {
     iree_hal_streaming_host_callback_queue_stop(&queue_);
     stopped.store(true, std::memory_order_release);
   });
-  iree_notification_await(
-      &queue_.notification,
-      +[](void* user_data) {
-        auto* queue =
-            static_cast<iree_hal_streaming_host_callback_queue_t*>(user_data);
-        iree_slim_mutex_lock(&queue->mutex);
-        const bool stopping = queue->stopping;
-        iree_slim_mutex_unlock(&queue->mutex);
-        return stopping;
-      },
-      &queue_, iree_infinite_timeout());
+  WaitForStop();
   EXPECT_FALSE(stopped.load(std::memory_order_acquire));
   EXPECT_EQ(captured.destroyed, 0);
   // The native dependency retains the prepared call until invocation or
@@ -327,17 +391,7 @@ TEST_F(HostCallbackTest, StopJoinsCpuTailAfterCompletionIsAlreadyVisible) {
     iree_hal_streaming_host_callback_queue_stop(&queue_);
     stopped.store(true, std::memory_order_release);
   });
-  iree_notification_await(
-      &queue_.notification,
-      +[](void* user_data) {
-        auto* queue =
-            static_cast<iree_hal_streaming_host_callback_queue_t*>(user_data);
-        iree_slim_mutex_lock(&queue->mutex);
-        const bool stopping = queue->stopping;
-        iree_slim_mutex_unlock(&queue->mutex);
-        return stopping;
-      },
-      &queue_, iree_infinite_timeout());
+  WaitForStop();
   EXPECT_FALSE(stopped.load(std::memory_order_acquire));
   allocator_.free_release.release();
   shutdown.join();

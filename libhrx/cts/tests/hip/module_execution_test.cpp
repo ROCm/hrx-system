@@ -841,14 +841,12 @@ TEST_F(HipModuleExecutionTest, OwnsLoadAndGraphInputsAcrossReloads) {
   ASSERT_NE(nullptr, update);
 
   // Leave the original pointer-array launch pending while replacing its
-  // arguments with the byte image from the direct module launch. The graph
-  // reserved space for the reflected arguments without caller padding.
+  // arguments with a larger packed image, including the caller's padding.
   HostGate gate;
   ASSERT_EQ(hipSuccess, launch_host(nullptr, HostGate::Callback, &gate));
   gate.Arm();
   gate.WaitUntilEntered();
   ASSERT_EQ(hipSuccess, graph_launch(graph_executable, /*stream=*/nullptr));
-  native_arguments_size = offsetof(NativeArguments, trailing_padding);
   hipKernelNodeParams replacement = {
       .blockDim = {1, 1, 1},
       .extra = extra,

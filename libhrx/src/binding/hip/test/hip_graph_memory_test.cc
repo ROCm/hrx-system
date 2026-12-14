@@ -34,15 +34,20 @@ void HipGraphMemoryApiTest::SetUpTestSuite() {
   RESOLVE(stream_query, "hipStreamQuery");
   RESOLVE(launch_host, "hipLaunchHostFunc");
   RESOLVE(allocate, "hipMalloc");
+  RESOLVE(allocate_managed, "hipMallocManaged");
+  RESOLVE(address_range, "hipMemGetAddressRange");
   RESOLVE(free, "hipFree");
   RESOLVE(allocate_async, "hipMallocAsync");
   RESOLVE(free_async, "hipFreeAsync");
   RESOLVE(graph_memory_attribute, "hipDeviceGetGraphMemAttribute");
   RESOLVE(graph_memory_trim, "hipDeviceGraphMemTrim");
   RESOLVE(allocate_host, "hipHostAlloc");
+  RESOLVE(host_device_pointer, "hipHostGetDevicePointer");
   RESOLVE(free_host, "hipFreeHost");
   RESOLVE(graph_create, "hipGraphCreate");
   RESOLVE(graph_destroy, "hipGraphDestroy");
+  RESOLVE(create_object, "hipUserObjectCreate");
+  RESOLVE(retain_object, "hipGraphRetainUserObject");
   RESOLVE(graph_clone, "hipGraphClone");
   RESOLVE(find_clone_node, "hipGraphNodeFindInClone");
   RESOLVE(instantiate, "hipGraphInstantiateWithFlags");
@@ -56,6 +61,8 @@ void HipGraphMemoryApiTest::SetUpTestSuite() {
   RESOLVE(get_fill, "hipGraphMemsetNodeGetParams");
   RESOLVE(set_fill, "hipGraphMemsetNodeSetParams");
   RESOLVE(set_executable_fill, "hipGraphExecMemsetNodeSetParams");
+  RESOLVE(fill_async, "hipMemsetAsync");
+  RESOLVE(fill_word_async, "hipMemsetD32Async");
   RESOLVE(fill_2d_async, "hipMemset2DAsync");
   RESOLVE(fill_3d_async, "hipMemset3DAsync");
   RESOLVE(add_empty, "hipGraphAddEmptyNode");
@@ -83,6 +90,13 @@ void HipGraphMemoryApiTest::SetUpTestSuite() {
   RESOLVE(get_child, "hipGraphChildGraphNodeGetGraph");
   RESOLVE(set_executable_node, "hipGraphExecNodeSetParams");
   RESOLVE(get_copy, "hipGraphMemcpyNodeGetParams");
+  RESOLVE(allocate_array, "hipMallocArray");
+  RESOLVE(free_array, "hipFreeArray");
+  RESOLVE(upload_array, "hipMemcpyToArray");
+  RESOLVE(add_driver_copy, "hipDrvGraphAddMemcpyNode");
+  RESOLVE(get_driver_copy, "hipDrvGraphMemcpyNodeGetParams");
+  RESOLVE(set_driver_copy, "hipDrvGraphMemcpyNodeSetParams");
+  RESOLVE(edit_driver_copy, "hipDrvGraphExecMemcpyNodeSetParams");
   RESOLVE(add_host, "hipGraphAddHostNode");
   RESOLVE(get_host, "hipGraphHostNodeGetParams");
   RESOLVE(set_host, "hipGraphHostNodeSetParams");
@@ -139,6 +153,9 @@ void HipGraphMemoryApiTest::TearDown() {
   }
   if (other_stream_) {
     EXPECT_EQ(hipSuccess, api_.stream_destroy(other_stream_));
+  }
+  if (array_) {
+    EXPECT_EQ(hipSuccess, api_.free_array(array_));
   }
   if (device_) {
     EXPECT_EQ(hipSuccess, api_.free(device_));
