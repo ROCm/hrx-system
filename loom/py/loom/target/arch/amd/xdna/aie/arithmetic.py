@@ -210,6 +210,43 @@ def binary(
     )
 
 
+def increment(
+    descriptor: Descriptor, result: ValueRef, value: ValueRef, delta: int
+) -> EmitDescriptorOp:
+    """Add an encodable literal to an intermediate word without writing carry."""
+    return EmitDescriptorOp(
+        descriptor=descriptor,
+        operands={"s0": value},
+        results={"dst": result},
+        result_types={"dst": DescriptorResultType()},
+        immediates={"imm": delta},
+        form=DescriptorEmitForm.OP,
+    )
+
+
+def trailing_zero_steps(
+    value: ValueRef,
+    result: ValueRef,
+    move: Descriptor,
+    add_immediate: Descriptor,
+    bit_xor: Descriptor,
+    bit_and: Descriptor,
+    popcount: Descriptor,
+) -> tuple[EmitDescriptorOp, ...]:
+    """(~x & (x - 1)) has one bit per trailing zero, including all 32 at zero."""
+    ones, inverted, previous, mask = (
+        ValueRef.temporary(name)
+        for name in ("all_ones", "inverted", "previous", "mask")
+    )
+    return (
+        constant(move, ones, -1),
+        register_op(bit_xor, inverted, value, ones),
+        increment(add_immediate, previous, value, -1),
+        register_op(bit_and, mask, inverted, previous),
+        register_op(popcount, result, mask),
+    )
+
+
 def trailing_zeros(
     op: Op,
     element: TypePattern,
@@ -219,32 +256,18 @@ def trailing_zeros(
     bit_and: Descriptor,
     popcount: Descriptor,
 ) -> DescriptorRule:
-    """(~x & (x - 1)) has one bit per trailing zero, including all 32 at zero."""
-    value = ValueRef.operand("input")
-    ones, inverted, previous, mask = (
-        ValueRef.temporary(name)
-        for name in ("all_ones", "inverted", "previous", "mask")
-    )
     return DescriptorRule(
         source_op=op,
         descriptor=popcount,
-        guards=(
-            Guard.value_type("input", element),
-            Guard.value_type("result", element),
-        ),
-        emit=(
-            constant(move, ones, -1),
-            register_op(bit_xor, inverted, value, ones),
-            EmitDescriptorOp(
-                descriptor=add_immediate,
-                operands={"s0": value},
-                results={"dst": previous},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"imm": -1},
-                form=DescriptorEmitForm.OP,
-            ),
-            register_op(bit_and, mask, inverted, previous),
-            register_op(popcount, ValueRef.result("result"), mask),
+        guards=(Guard.value_type("result", element),),
+        emit=trailing_zero_steps(
+            ValueRef.operand("input"),
+            ValueRef.result("result"),
+            move,
+            add_immediate,
+            bit_xor,
+            bit_and,
+            popcount,
         ),
     )
 

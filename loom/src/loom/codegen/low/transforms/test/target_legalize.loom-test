@@ -17,6 +17,27 @@ func.def target(@test_target) @leaves_legal_source_op(%lhs: i32, %rhs: i32) -> (
 
 // ====
 
+// RUN: pass target-legalize{mode=final},dce,canonicalize
+
+test.target<low_core> @test_target
+
+// The fused result can fit even if the intermediate product overflows.
+func.def target(@test_target) @wrapping_vector_product(%lhs: vector<4xi32>, %rhs: vector<4xi32>, %bias: vector<4xi32>) -> (vector<4xi32>) {
+  %result = vector.fmai<nsw> %lhs, %rhs, %bias : vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ----
+test.target<low_core> @test_target
+
+func.def target(@test_target) @wrapping_vector_product(%lhs: vector<4xi32>, %rhs: vector<4xi32>, %bias: vector<4xi32>) -> (vector<4xi32>) {
+  %5 = vector.muli %lhs, %rhs : vector<4xi32>
+  %result = vector.addi %bias, %5 : vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ====
+
 // RUN: pass target-legalize{mode=final},scf-to-cfg,dce,canonicalize
 
 test.target<low_core> @test_target

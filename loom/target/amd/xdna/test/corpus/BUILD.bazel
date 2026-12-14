@@ -36,6 +36,7 @@ loom_corpus_test(
             "numeric/float/decomposition.loom",
             "numeric/float/remainder_f16.loom",
             "numeric/float/remainder_fp8.loom",
+            "numeric/integer/arithmetic.loom",
             "numeric/vector/integer_selection.loom",
         ],
         XDNA_HARDWARE_PROFILE.name: [
@@ -57,7 +58,6 @@ loom_corpus_test(
             "numeric/float/trigonometry_f32.loom",
             "numeric/float/power_f32.loom",
             "numeric/float/trigonometry_f64.loom",
-            "numeric/integer/arithmetic.loom",
             "numeric/integer/bit_count.loom",
             "numeric/integer/division.loom",
             "numeric/integer/index_carriers.loom",

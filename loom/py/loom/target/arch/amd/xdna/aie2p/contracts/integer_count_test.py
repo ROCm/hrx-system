@@ -220,8 +220,8 @@ def _evaluate_scalar_i64_rule(rule: DescriptorRule, input_value: int) -> int:
             result = operands["s0"] + operands["s1"]
         elif key in ("add.i32.immediate", "add.no-carry.i32.immediate"):
             result = operands["s0"] + emit.immediates["imm"]
-        elif key == "select.zero.i32":
-            result = operands["s0"] if operands["s2"] == 0 else operands["s1"]
+        elif key == "select.nonzero.i32":
+            result = operands["s0"] if operands["s2"] else operands["s1"]
         else:
             raise AssertionError(f"unmodeled scalar integer-count descriptor {key}")
         assert len(emit.results) == 1

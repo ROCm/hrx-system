@@ -12,7 +12,6 @@ from collections.abc import Sequence
 from enum import Enum
 
 from loom.dialect.scalar import arithmetic as scalar_arithmetic
-from loom.dialect.scalar import bitwise as scalar_bitwise
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
 from loom.target.arch.amd.xdna.aie import word_pairs
@@ -42,7 +41,6 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I1 = Scalar("i1")
 _I64 = Scalar("i64")
 _F64 = Scalar("f64")
 _INDEX = Scalar("index")
@@ -67,42 +65,6 @@ def _typed_guards(
     fields: Sequence[str], type_pattern: TypePattern
 ) -> tuple[Guard, ...]:
     return tuple(Guard.value_type(field, type_pattern) for field in fields)
-
-
-def _concat_pair(
-    low: ValueRef, high: ValueRef, result_name: str = "result"
-) -> EmitRegisterConcat:
-    return EmitRegisterConcat(
-        sources=(low, high),
-        result=ValueRef.result(result_name),
-    )
-
-
-def _pair_word_join_rule(source_op: Op, low: str, high: str) -> DescriptorRule:
-    """Disjoint bitwise word fields need only register composition."""
-    low_word = ValueRef.temporary("low_word")
-    high_word = ValueRef.temporary("high_word")
-    return DescriptorRule(
-        source_op=source_op,
-        priority=1,
-        guards=(
-            *_typed_guards(("lhs", "rhs", "result"), _I64),
-            Guard.value_i64_range(low, 0, 2**32 - 1),
-            Guard.value_divisible_by(high, 2**32),
-        ),
-        emit=(
-            EmitRegisterSlice(
-                source=ValueRef.operand(low), result=low_word, unit_count=1
-            ),
-            EmitRegisterSlice(
-                source=ValueRef.operand(high),
-                result=high_word,
-                unit_offset=1,
-                unit_count=1,
-            ),
-            _concat_pair(low_word, high_word),
-        ),
-    )
 
 
 def _pair_vector_binary_rule(source_op: Op, descriptor_key: str) -> DescriptorRule:
@@ -163,68 +125,6 @@ def _pair_vector_xor_rule() -> DescriptorRule:
                 results={"d": ValueRef.result("result")},
                 form=DescriptorEmitForm.OP,
             ),
-        ),
-    )
-
-
-def _pair_add_sub_rule(
-    source_op: Op,
-    low_operation: str,
-    high_operation: str,
-    *,
-    value_result: str = "result",
-    flag_result: str | None = None,
-) -> DescriptorRule:
-    lhs_emits, lhs_low, lhs_high = word_pairs.split(ValueRef.operand("lhs"), "lhs")
-    rhs_emits, rhs_low, rhs_high = word_pairs.split(ValueRef.operand("rhs"), "rhs")
-    low_descriptor = _descriptor(f"amd.xdna.aie2p.{low_operation}")
-    high_descriptor = _descriptor(f"amd.xdna.aie2p.{high_operation}")
-    result_low = ValueRef.temporary("result_low")
-    result_high = ValueRef.temporary("result_high")
-    carry_low = ValueRef.temporary("carry_low")
-    carry_high = ValueRef.temporary("carry_high")
-    flag_guard: tuple[Guard, ...] = ()
-    flag_materialization: tuple[EmitDescriptorOp, ...] = ()
-    if flag_result is not None:
-        carry_to_scalar = _descriptor("amd.xdna.aie2p.move.carry-to-scalar")
-        flag_guard = (Guard.value_type(flag_result, _I1),)
-        flag_materialization = (
-            EmitDescriptorOp(
-                descriptor=carry_to_scalar,
-                results={"dst": ValueRef.result(flag_result)},
-                form=DescriptorEmitForm.OP,
-            ),
-        )
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=high_descriptor,
-        guards=(
-            *_typed_guards(("lhs", "rhs", value_result), _I64),
-            *flag_guard,
-        ),
-        emit=(
-            *lhs_emits,
-            *rhs_emits,
-            EmitDescriptorOp(
-                descriptor=low_descriptor,
-                operands={"s0": lhs_low, "s1": rhs_low},
-                results={"d0": result_low, "carry_out": carry_low},
-                result_types={
-                    "d0": DescriptorResultType(),
-                    "carry_out": DescriptorResultType(),
-                },
-            ),
-            EmitDescriptorOp(
-                descriptor=high_descriptor,
-                operands={"s0": lhs_high, "s1": rhs_high, "carry_in": carry_low},
-                results={"d0": result_high, "carry_out": carry_high},
-                result_types={
-                    "d0": DescriptorResultType(),
-                    "carry_out": DescriptorResultType(),
-                },
-            ),
-            _concat_pair(result_low, result_high, value_result),
-            *flag_materialization,
         ),
     )
 
@@ -329,56 +229,6 @@ def _pair_vector_constant_rules() -> tuple[DescriptorRule, ...]:
     return tuple(rules)
 
 
-def _pair_multiply_rule() -> DescriptorRule:
-    lhs_emits, lhs_low, lhs_high = word_pairs.split(ValueRef.operand("lhs"), "lhs")
-    rhs_emits, rhs_low, rhs_high = word_pairs.split(ValueRef.operand("rhs"), "rhs")
-    program = ScalarProgram()
-    mask16 = program.constant("mask16", 0xFFFF)
-    shift_right_16 = program.constant("shift_right_16", -16)
-
-    lhs_low16 = program.binary("lhs_low16", "and.i32", lhs_low, mask16)
-    lhs_high16 = program.binary("lhs_high16", "lshl.i32", lhs_low, shift_right_16)
-    rhs_low16 = program.binary("rhs_low16", "and.i32", rhs_low, mask16)
-    rhs_high16 = program.binary("rhs_high16", "lshl.i32", rhs_low, shift_right_16)
-
-    low_product = program.binary("result_low", "mul.i32", lhs_low, rhs_low)
-    word_zero = program.binary("word_zero", "mul.i32", lhs_low16, rhs_low16)
-    word_zero_high = program.binary(
-        "word_zero_high", "lshl.i32", word_zero, shift_right_16
-    )
-    middle = program.multiply_add("middle", word_zero_high, lhs_high16, rhs_low16)
-    middle_low = program.binary("middle_low", "and.i32", middle, mask16)
-    next_word = program.multiply_add("next_word", middle_low, lhs_low16, rhs_high16)
-    middle_high = program.binary("middle_high", "lshl.i32", middle, shift_right_16)
-    high_product = program.multiply_add(
-        "high_product", middle_high, lhs_high16, rhs_high16
-    )
-    next_word_high = program.binary(
-        "next_word_high", "lshl.i32", next_word, shift_right_16
-    )
-    high_with_carry = program.binary(
-        "high_with_carry", "add.i32", high_product, next_word_high
-    )
-    high_with_lhs_cross = program.multiply_add(
-        "high_with_lhs_cross", high_with_carry, lhs_low, rhs_high
-    )
-    result_high = program.multiply_add(
-        "result_high", high_with_lhs_cross, lhs_high, rhs_low
-    )
-
-    return DescriptorRule(
-        source_op=scalar_arithmetic.scalar_muli,
-        descriptor=_descriptor("amd.xdna.aie2p.madd.i32"),
-        guards=_typed_guards(("lhs", "rhs", "result"), _I64),
-        emit=(
-            *lhs_emits,
-            *rhs_emits,
-            *program.emits,
-            _concat_pair(low_product, result_high),
-        ),
-    )
-
-
 def _pair_unsigned_division_by_word_rule(
     source_op: Op, *, divisor_maximum: int
 ) -> DescriptorRule:
@@ -473,183 +323,6 @@ def _pair_unsigned_division_by_word_rule(
             Guard.value_i64_range("rhs", 1, divisor_maximum),
         ),
         emit=tuple(emits),
-    )
-
-
-def _pair_word_shift_rule(source_op: Op) -> DescriptorRule:
-    """A whole-word shift selects one word and supplies only its fill."""
-    is_left = source_op is scalar_bitwise.scalar_shli
-    word = ValueRef.temporary("word")
-    program = ScalarProgram()
-    if source_op is scalar_bitwise.scalar_shrsi:
-        sign_count = program.constant("sign_count", -31)
-        fill = program.binary("sign_fill", "ashl.i32", word, sign_count)
-    else:
-        fill = program.constant("zero", 0)
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=program.emits[-1].descriptor,
-        priority=3,
-        guards=(
-            *_typed_guards(("lhs", "rhs", "result"), _I64),
-            Guard.value_i64_range("rhs", 32, 32),
-        ),
-        emit=(
-            EmitRegisterSlice(
-                source=ValueRef.operand("lhs"),
-                result=word,
-                unit_offset=0 if is_left else 1,
-                unit_count=1,
-            ),
-            *program.emits,
-            _concat_pair(fill, word) if is_left else _concat_pair(word, fill),
-        ),
-    )
-
-
-def _pair_bounded_left_shift_rule(word_index: int) -> DescriptorRule:
-    """Uses retained count ranges to select one split-word shift regime."""
-    lhs_emits, lhs_low, lhs_high = word_pairs.split(ValueRef.operand("lhs"), "lhs")
-    shift_count = ValueRef.temporary("shift_count")
-    shift_count_emit = EmitRegisterSlice(
-        source=ValueRef.operand("rhs"),
-        result=shift_count,
-        unit_count=1,
-    )
-    program = ScalarProgram()
-    cross_count = program.add_immediate("cross_count", shift_count, -32)
-    if word_index == 0:
-        result_low = program.binary("result_low", "lshl.i32", lhs_low, shift_count)
-        high_base = program.binary("high_base", "lshl.i32", lhs_high, shift_count)
-        # This regime excludes zero: LSHL by -32 wraps to a zero-bit shift.
-        low_cross = program.binary("low_cross", "lshl.i32", lhs_low, cross_count)
-        result_high = program.binary("result_high", "or.i32", high_base, low_cross)
-    else:
-        result_low = program.constant("result_low", 0)
-        result_high = program.binary("result_high", "lshl.i32", lhs_low, cross_count)
-    return DescriptorRule(
-        source_op=scalar_bitwise.scalar_shli,
-        descriptor=_descriptor("amd.xdna.aie2p.lshl.i32"),
-        priority=1,
-        guards=(
-            *_typed_guards(("lhs", "rhs", "result"), _I64),
-            Guard.value_i64_range("rhs", max(1, word_index * 32), word_index * 32 + 31),
-        ),
-        emit=(
-            *lhs_emits,
-            shift_count_emit,
-            *program.emits,
-            _concat_pair(result_low, result_high),
-        ),
-    )
-
-
-def _pair_left_shift_rule() -> DescriptorRule:
-    lhs_emits, lhs_low, lhs_high = word_pairs.split(ValueRef.operand("lhs"), "lhs")
-    shift_count = ValueRef.temporary("shift_count")
-    shift_count_emit = EmitRegisterSlice(
-        source=ValueRef.operand("rhs"),
-        result=shift_count,
-        unit_count=1,
-    )
-    program = ScalarProgram()
-    zero = program.constant("zero", 0)
-    mask31 = program.constant("mask31", 31)
-    word_bits = program.constant("word_bits", 32)
-    masked_count = program.binary("masked_count", "and.i32", shift_count, mask31)
-    # A right shift by 32 cannot be represented by one LSHL: its magnitude
-    # wraps to zero. Splitting the carry shift into 1 + (31 - count) preserves
-    # a zero carry for count zero without a predicate or fixed select register.
-    right_one = program.constant("right_one", -1)
-    low_upper = program.binary("low_upper", "lshl.i32", lhs_low, right_one)
-    cross_count = program.add_immediate("cross_count", masked_count, -31)
-    low_if_small = program.binary("low_if_small", "lshl.i32", lhs_low, masked_count)
-    high_base = program.binary("high_base", "lshl.i32", lhs_high, masked_count)
-    low_cross = program.binary("low_cross", "lshl.i32", low_upper, cross_count)
-    high_if_small = program.binary("high_if_small", "or.i32", high_base, low_cross)
-    high_if_large = program.binary("high_if_large", "lshl.i32", lhs_low, masked_count)
-    is_small = program.binary("is_small", "cmp.ult.i32", shift_count, word_bits)
-    result_low = program.select("result_low", low_if_small, zero, is_small)
-    result_high = program.select("result_high", high_if_small, high_if_large, is_small)
-    return DescriptorRule(
-        source_op=scalar_bitwise.scalar_shli,
-        descriptor=_descriptor("amd.xdna.aie2p.lshl.i32"),
-        guards=_typed_guards(("lhs", "rhs", "result"), _I64),
-        emit=(
-            *lhs_emits,
-            shift_count_emit,
-            *program.emits,
-            _concat_pair(result_low, result_high),
-        ),
-    )
-
-
-def _pair_right_shift_rule(
-    source_op: Op, high_shift: str, count_range: tuple[int, int] | None
-) -> DescriptorRule:
-    program = ScalarProgram()
-    lhs_emits, lhs_low, lhs_high = word_pairs.split(ValueRef.operand("lhs"), "lhs")
-    shift_count = program.temporary("shift_count")
-    if count_range == (32, 63):
-        word_bits = program.constant("word_bits", 32)
-        right_count = program.binary("right_count", "sub.i32", word_bits, shift_count)
-    else:
-        zero = program.constant("zero", 0)
-        within_word_count = shift_count
-        if count_range is None:
-            mask31 = program.constant("mask31", 31)
-            within_word_count = program.binary(
-                "within_word_count", "and.i32", shift_count, mask31
-            )
-        right_count = program.binary("right_count", "sub.i32", zero, within_word_count)
-    shifted_high = program.binary("shifted_high", high_shift, lhs_high, right_count)
-    if count_range == (32, 63):
-        result_low = shifted_high
-    else:
-        if count_range == (1, 31):
-            cross_source = lhs_high
-            cross_count = program.add_immediate("cross_count", right_count, 32)
-        else:
-            # A single left shift by 32 wraps to zero bits. Splitting the
-            # carry into 1 + (31-count) makes count zero preserve the low word.
-            one = program.constant("one", 1)
-            cross_source = program.binary("high_lower", "lshl.i32", lhs_high, one)
-            cross_count = program.add_immediate("cross_count", right_count, 31)
-        high_cross = program.binary("high_cross", "lshl.i32", cross_source, cross_count)
-        low_base = program.binary("low_base", "lshl.i32", lhs_low, right_count)
-        result_low = program.binary("low_if_small", "or.i32", low_base, high_cross)
-    result_high = shifted_high
-    if count_range is None or count_range == (32, 63):
-        if source_op is scalar_bitwise.scalar_shrsi:
-            sign_count = program.constant("sign_count", -31)
-            fill = program.binary("sign_fill", "ashl.i32", lhs_high, sign_count)
-        else:
-            fill = program.constant("zero", 0) if count_range == (32, 63) else zero
-        if count_range == (32, 63):
-            result_high = fill
-        else:
-            word_bits = program.constant("word_bits", 32)
-            is_small = program.binary("is_small", "cmp.ult.i32", shift_count, word_bits)
-            result_low = program.select(
-                "result_low", result_low, shifted_high, is_small
-            )
-            result_high = program.select("result_high", shifted_high, fill, is_small)
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=_descriptor(f"amd.xdna.aie2p.{high_shift}"),
-        guards=(
-            *_typed_guards(("lhs", "rhs", "result"), _I64),
-            *((Guard.value_i64_range("rhs", *count_range),) if count_range else ()),
-        ),
-        priority=2 if count_range == (1, 31) else 1 if count_range else 0,
-        emit=(
-            *lhs_emits,
-            EmitRegisterSlice(
-                source=ValueRef.operand("rhs"), result=shift_count, unit_count=1
-            ),
-            *program.emits,
-            _concat_pair(result_low, result_high),
-        ),
     )
 
 
@@ -773,22 +446,12 @@ AIE2P_I64_RULES = (
     _pair_vector_binary_rule(vector.vector_andi, "amd.xdna.aie2p.and.bits512"),
     _pair_vector_binary_rule(vector.vector_ori, "amd.xdna.aie2p.or.bits512"),
     _pair_vector_xor_rule(),
-    *(
-        _pair_word_join_rule(source_op, low, high)
-        for source_op in (scalar_bitwise.scalar_ori, scalar_bitwise.scalar_xori)
-        for low, high in (("lhs", "rhs"), ("rhs", "lhs"))
-    ),
-    _pair_add_sub_rule(
-        scalar_arithmetic.scalar_addi,
-        "add.carry_out.i32",
-        "add.carry.i32",
-    ),
-    _pair_add_sub_rule(
-        scalar_arithmetic.scalar_addcarryui,
-        "add.carry_out.i32",
-        "add.carry.i32",
-        value_result="sum",
-        flag_result="carry",
+    *word_pairs.carry_chains(
+        add=_descriptor("amd.xdna.aie2p.add.carry_out.i32"),
+        add_carry=_descriptor("amd.xdna.aie2p.add.carry.i32"),
+        subtract=_descriptor("amd.xdna.aie2p.sub.borrow_out.i32"),
+        subtract_borrow=_descriptor("amd.xdna.aie2p.sub.borrow.i32"),
+        read_flag=_descriptor("amd.xdna.aie2p.move.carry-to-scalar"),
     ),
     *(
         _pair_unsigned_division_by_word_rule(source_op, divisor_maximum=divisor_maximum)
@@ -799,36 +462,24 @@ AIE2P_I64_RULES = (
         )
         for divisor_maximum in (2**31, 2**32 - 1)
     ),
-    _pair_multiply_rule(),
-    *(
-        _pair_word_shift_rule(source_op)
-        for source_op in (
-            scalar_bitwise.scalar_shli,
-            scalar_bitwise.scalar_shrui,
-            scalar_bitwise.scalar_shrsi,
-        )
+    word_pairs.multiply(
+        move=_descriptor("amd.xdna.aie2p.constant.i32.short"),
+        halfword=_descriptor("amd.xdna.aie2p.extend.unsigned.i16"),
+        shift=_descriptor("amd.xdna.aie2p.lshl.i32"),
+        product=_descriptor("amd.xdna.aie2p.mul.i32"),
+        accumulate=_descriptor("amd.xdna.aie2p.madd.i32"),
+        add=_descriptor("amd.xdna.aie2p.add.no-carry.i32"),
     ),
-    *(_pair_bounded_left_shift_rule(word_index) for word_index in range(2)),
-    _pair_left_shift_rule(),
-    *(
-        _pair_right_shift_rule(source_op, high_shift, count_range)
-        for source_op, high_shift in (
-            (scalar_bitwise.scalar_shrui, "lshl.i32"),
-            (scalar_bitwise.scalar_shrsi, "ashl.i32"),
-        )
-        for count_range in ((1, 31), (0, 31), (32, 63), None)
-    ),
-    _pair_add_sub_rule(
-        scalar_arithmetic.scalar_subi,
-        "sub.borrow_out.i32",
-        "sub.borrow.i32",
-    ),
-    _pair_add_sub_rule(
-        scalar_arithmetic.scalar_subborrowui,
-        "sub.borrow_out.i32",
-        "sub.borrow.i32",
-        value_result="difference",
-        flag_result="borrow",
+    *word_pairs.shifts(
+        move=_descriptor("amd.xdna.aie2p.constant.i32.short"),
+        logical=_descriptor("amd.xdna.aie2p.lshl.i32"),
+        signed=_descriptor("amd.xdna.aie2p.ashl.i32"),
+        subtract=_descriptor("amd.xdna.aie2p.sub.i32"),
+        add_immediate=_descriptor("amd.xdna.aie2p.add.no-carry.i32.immediate"),
+        bit_and=_descriptor("amd.xdna.aie2p.and.i32"),
+        bit_or=_descriptor("amd.xdna.aie2p.or.i32"),
+        less_than=_descriptor("amd.xdna.aie2p.cmp.ult.i32"),
+        select=_descriptor("amd.xdna.aie2p.select.nonzero.i32"),
     ),
     # AIE2P exposes logical predicates as register pairs. Intermediate
     # word masks never leave a packet and fit in one scalar register.

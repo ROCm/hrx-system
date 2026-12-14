@@ -179,6 +179,7 @@ _WORD_CASTS = WordCasts(
     signed_halfword=_descriptor("extend.s16"),
     unsigned_byte=_descriptor("extend.u8"),
     unsigned_halfword=_descriptor("extend.u16"),
+    arithmetic_shift=_descriptor("ashl.r"),
 )
 
 # Low retains the affine byte offset and carries constant increments
@@ -536,7 +537,6 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_WORD_CASTS.scalar_rules(),
         *WordToFloat(
             words=_WORD_CASTS,
-            arithmetic_shift=_descriptor("ashl.r"),
             logical_shift=_descriptor("lshl.r"),
             bit_or=_descriptor("or.r"),
             constant_scale=_descriptor("mov.s2"),
@@ -554,6 +554,42 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             bit_or=_descriptor("or.r"),
             bit_xor=_descriptor("xor.r"),
             compare=lambda mode: _descriptor(f"cmp.{mode}"),
+            select=_descriptor("sel.nez"),
+        ),
+        *word_pairs.carry_chains(
+            add=_descriptor("add.carry"),
+            add_carry=_descriptor("adc"),
+            subtract=_descriptor("sub.borrow"),
+            subtract_borrow=_descriptor("sbc"),
+            read_flag=_descriptor("mov.carry"),
+        ),
+        word_pairs.multiply(
+            move=_descriptor("mov.r"),
+            halfword=_descriptor("extend.u16"),
+            shift=_descriptor("lshl.r"),
+            product=_descriptor("mul.r"),
+            accumulate=_descriptor("mac.r"),
+            add=_descriptor("add.r"),
+        ),
+        *word_pairs.shifts(
+            move=_descriptor("mov.r"),
+            logical=_descriptor("lshl.r"),
+            signed=_descriptor("ashl.r"),
+            subtract=_descriptor("sub.r"),
+            add_immediate=_descriptor("add.r.imm"),
+            bit_and=_descriptor("and.r"),
+            bit_or=_descriptor("or.r"),
+            less_than=_descriptor("cmp.ult"),
+            select=_descriptor("sel.nez"),
+        ),
+        *word_pairs.counts(
+            move=_descriptor("mov.r"),
+            leading=_descriptor("clz.r"),
+            population=_descriptor("popcount.r"),
+            add=_descriptor("add.r"),
+            add_immediate=_descriptor("add.r.imm"),
+            bit_xor=_descriptor("xor.r"),
+            bit_and=_descriptor("and.r"),
             select=_descriptor("sel.nez"),
         ),
         *_floating_arithmetic(),

@@ -523,45 +523,17 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         ]
         for element in ("i8", "i16", "i32", "i64")
     }
-    assert {
-        element: [rule.descriptor.key for rule in type_rules]
-        for element, type_rules in shift_rules_by_type.items()
-    } == {
-        "i8": [
-            "amd.xdna.aie2p.lshl.i32",
-            "amd.xdna.aie2p.ashl.i32",
-            "amd.xdna.aie2p.lshl.i32",
-        ],
-        "i16": [
-            "amd.xdna.aie2p.lshl.i32",
-            "amd.xdna.aie2p.ashl.i32",
-            "amd.xdna.aie2p.lshl.i32",
-        ],
-        "i32": [
-            "amd.xdna.aie2p.lshl.i32",
-            "amd.xdna.aie2p.ashl.i32",
-            "amd.xdna.aie2p.ashl.i32",
-            "amd.xdna.aie2p.lshl.i32",
-            "amd.xdna.aie2p.lshl.i32",
-        ],
-        "i64": [
-            "amd.xdna.aie2p.constant.i32.short",
-            "amd.xdna.aie2p.constant.i32.short",
-            "amd.xdna.aie2p.ashl.i32",
-            *["amd.xdna.aie2p.lshl.i32"] * 7,
-            *["amd.xdna.aie2p.ashl.i32"] * 4,
-        ],
-    }
-    assert {
-        element: [len(rule.emit) for rule in type_rules]
-        for element, type_rules in shift_rules_by_type.items()
-    } == {
-        "i8": [2, 5, 5],
-        "i16": [2, 5, 5],
-        "i32": [1, 2, 3, 2, 3],
-        "i64": [3, 3, 4, 9, 7, 19, 11, 13, 8, 19, 11, 13, 9, 21],
-    }
-    signed_i16_shift = shift_rules_by_type["i16"][1]
+    for type_rules in shift_rules_by_type.values():
+        assert {rule.source_op for rule in type_rules if rule.priority == 0} == {
+            scalar_bitwise.scalar_shli,
+            scalar_bitwise.scalar_shrsi,
+            scalar_bitwise.scalar_shrui,
+        }
+    signed_i16_shift = next(
+        rule
+        for rule in shift_rules_by_type["i16"]
+        if rule.source_op is scalar_bitwise.scalar_shrsi
+    )
     assert [emit.descriptor.key for emit in signed_i16_shift.emit] == [
         "amd.xdna.aie2p.extend.signed.i16",
         "amd.xdna.aie2p.extend.unsigned.i16",

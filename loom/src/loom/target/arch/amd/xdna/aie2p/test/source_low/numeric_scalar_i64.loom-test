@@ -89,21 +89,21 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @scalar_i64_shli_v
   %13 = slice %shift[0] : reg<aie2p.er x2> -> reg<aie2p.er>
   %14 = mov.short 0
   %15 = mov.short 31
-  %16 = mov.short 32
-  %17 = and %13, %15
-  %18 = mov.short -1
-  %19 = lshl %11, %18
-  %20 = add.nc.immediate %17, -31
-  %21 = lshl %11, %17
-  %22 = lshl %12, %17
-  %23 = lshl %19, %20
-  %24 = or %22, %23
-  %26 = ltu %13, %16
-  %27 = copy %26 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %28 = sel.nez %21, %14, %27
-  %29 = copy %26 : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %30 = sel.nez %24, %21, %29
-  %shifted = concat(%28, %30) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
+  %16 = and %13, %15
+  %17 = lshl %11, %16
+  %18 = lshl %12, %16
+  %19 = mov.short -1
+  %20 = lshl %11, %19
+  %21 = add.nc.immediate %16, -31
+  %22 = lshl %20, %21
+  %23 = or %18, %22
+  %24 = mov.short 32
+  %25 = ltu %13, %24
+  %26 = copy %25 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %27 = sel.nez %17, %14, %26
+  %28 = copy %25 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %29 = sel.nez %23, %17, %28
+  %shifted = concat(%27, %29) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
   return %shifted
 }
 
@@ -127,29 +127,28 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @scalar_i64_muli_b
   %17 = slice %lhs[1] : reg<aie2p.er x2> -> reg<aie2p.er>
   %18 = slice %rhs[0] : reg<aie2p.er x2> -> reg<aie2p.er>
   %19 = slice %rhs[1] : reg<aie2p.er x2> -> reg<aie2p.er>
-  %20 = mov.i32 65535
-  %21 = mov.short -16
-  %22 = and %16, %20
-  %23 = lshl %16, %21
-  %24 = and %18, %20
-  %25 = lshl %18, %21
-  %26 = mul %16, %18
-  %27 = mul %22, %24
-  %28 = lshl %27, %21
-  %29 = mac %28, %23, %24
-  %30 = and %29, %20
-  %31 = mac %30, %22, %25
-  %32 = lshl %29, %21
-  %33 = mac %32, %23, %25
-  %34 = lshl %31, %21
-  %35 = add.nc %33, %34
-  %36 = mac %35, %16, %19
-  %37 = mac %36, %17, %18
-  %41 = slice %mask[0] : reg<aie2p.er x2> -> reg<aie2p.er>
-  %42 = slice %mask[1] : reg<aie2p.er x2> -> reg<aie2p.er>
-  %43 = xor %26, %41
-  %44 = xor %37, %42
-  %mixed = concat(%43, %44) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
+  %20 = mov.short -16
+  %21 = extend.u16 %16
+  %22 = lshl %16, %20
+  %23 = extend.u16 %18
+  %24 = lshl %18, %20
+  %25 = mul %16, %18
+  %26 = mul %21, %23
+  %27 = lshl %26, %20
+  %28 = mac %27, %22, %23
+  %29 = extend.u16 %28
+  %30 = mac %29, %21, %24
+  %31 = lshl %28, %20
+  %32 = mac %31, %22, %24
+  %33 = mac %32, %16, %19
+  %34 = mac %33, %17, %18
+  %35 = lshl %30, %20
+  %36 = add.nc %34, %35
+  %40 = slice %mask[0] : reg<aie2p.er x2> -> reg<aie2p.er>
+  %41 = slice %mask[1] : reg<aie2p.er x2> -> reg<aie2p.er>
+  %42 = xor %25, %40
+  %43 = xor %36, %41
+  %mixed = concat(%42, %43) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
   return %mixed
 }
 
@@ -429,11 +428,11 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @scalar_i64_right_
   %43 = sub %34, %21
   %44 = ashl %24, %43
   %signed_sign = concat(%44, %29) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
+  %50 = copy %condition : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %51 = sel.nez %24, %24, %50
   %52 = copy %condition : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %53 = sel.nez %24, %24, %52
-  %54 = copy %condition : reg<aie2p.er> -> reg<aie2p.mr27_select>
-  %55 = sel.nez %25, %29, %54
-  %selected = concat(%53, %55) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
+  %53 = sel.nez %25, %29, %52
+  %selected = concat(%51, %53) : (reg<aie2p.er>, reg<aie2p.er>) -> reg<aie2p.er x2>
   return %logical_word, %signed_word, %logical_sign, %signed_sign, %selected
 }
 

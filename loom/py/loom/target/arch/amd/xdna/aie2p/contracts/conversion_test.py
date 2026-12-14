@@ -1178,14 +1178,14 @@ def _integer_conversion_case(
         if case.source_op is not source_op:
             continue
         guarded_types = {
-            guard.field: guard.type_pattern.element
+            guard.field: guard.type_pattern.elements
             for guard in case.guards
             if guard.type_pattern is not None
         }
-        if guarded_types == {
-            "input": input_element,
-            "result": result_element,
-        }:
+        if (
+            input_element in guarded_types["input"]
+            and result_element in guarded_types["result"]
+        ):
             candidates.append(case)
     assert len(candidates) == 1
     return candidates[0]

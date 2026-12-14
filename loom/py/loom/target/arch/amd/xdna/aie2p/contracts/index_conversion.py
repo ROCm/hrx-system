@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-from loom.dialect.index import defs as index
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie2p.contracts.conversion import AIE2P_WORD_CASTS
 from loom.target.arch.amd.xdna.aie2p.contracts.core import (
@@ -31,10 +30,7 @@ from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
-    EmitRegisterConcat,
-    EmitRegisterSlice,
     Guard,
-    Scalar,
     TypePattern,
     ValueAliasRule,
     ValueRef,
@@ -43,10 +39,6 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I64 = Scalar("i64")
-_INDEX = Scalar("index")
-_OFFSET = Scalar("offset")
-
 _I32_MAX = (2**31) - 1
 
 
@@ -54,103 +46,7 @@ def _descriptor(key: str) -> Descriptor:
     return descriptor_by_key(AIE2P_CORE_DESCRIPTOR_SET, key)
 
 
-def _typed_guards(
-    input_type: TypePattern,
-    result_type: TypePattern,
-) -> tuple[Guard, ...]:
-    return (
-        Guard.value_type("input", input_type),
-        Guard.value_type("result", result_type),
-    )
-
-
-def _i64_to_address_rule(
-    result_type: TypePattern,
-    *,
-    extra_guards: tuple[Guard, ...] = (),
-) -> DescriptorRule:
-    return DescriptorRule(
-        source_op=index.index_cast,
-        guards=(*_typed_guards(_I64, result_type), *extra_guards),
-        emit=(
-            EmitRegisterSlice(
-                source=ValueRef.operand("input"),
-                result=ValueRef.result("result"),
-            ),
-        ),
-    )
-
-
-def _index_to_i64_rule() -> DescriptorRule:
-    constant = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    arithmetic_shift = _descriptor("amd.xdna.aie2p.ashl.i32")
-    return DescriptorRule(
-        source_op=index.index_cast,
-        descriptor=arithmetic_shift,
-        guards=_typed_guards(_INDEX, _I64),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=constant,
-                results={"dst": ValueRef.temporary("sign_shift")},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"i": -31},
-                form=DescriptorEmitForm.CONST,
-            ),
-            EmitDescriptorOp(
-                descriptor=arithmetic_shift,
-                operands={
-                    "s0": ValueRef.operand("input"),
-                    "s1": ValueRef.temporary("sign_shift"),
-                },
-                results={"d0": ValueRef.temporary("high_word")},
-                result_types={"d0": DescriptorResultType()},
-                form=DescriptorEmitForm.OP,
-            ),
-            EmitRegisterConcat(
-                sources=(
-                    ValueRef.operand("input"),
-                    ValueRef.temporary("high_word"),
-                ),
-                result=ValueRef.result("result"),
-            ),
-        ),
-    )
-
-
-def _offset_to_i64_rule() -> DescriptorRule:
-    constant = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    return DescriptorRule(
-        source_op=index.index_cast,
-        descriptor=constant,
-        guards=_typed_guards(_OFFSET, _I64),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=constant,
-                results={"dst": ValueRef.temporary("high_word")},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"i": 0},
-                form=DescriptorEmitForm.CONST,
-            ),
-            EmitRegisterConcat(
-                sources=(
-                    ValueRef.operand("input"),
-                    ValueRef.temporary("high_word"),
-                ),
-                result=ValueRef.result("result"),
-            ),
-        ),
-    )
-
-
-AIE2P_INDEX_CONVERSION_RULES: tuple[DescriptorRule | ValueAliasRule, ...] = (
-    *AIE2P_WORD_CASTS.address_rules(),
-    _i64_to_address_rule(_INDEX),
-    _i64_to_address_rule(
-        _OFFSET, extra_guards=(Guard.value_unsigned_bit_count("input", 32),)
-    ),
-    _index_to_i64_rule(),
-    _offset_to_i64_rule(),
-)
+AIE2P_INDEX_CONVERSION_RULES = tuple(AIE2P_WORD_CASTS.address_rules())
 
 
 def _vector_type(

@@ -155,6 +155,76 @@ check.scenario @integer_arithmetic_i64_values {
   check.return
 }
 
+// Modular products of payloads and packed predicates share the same source
+// operation. Independent inputs and a guard after each store exercise the
+// final halfword of an odd-width packet.
+func.def @multiply_add_lanes(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %src[%base] : buffer -> view<24xi16>
+  %results = buffer.view %dst[%base] : buffer -> view<16xi16>
+  %lhs = vector.load %inputs[0] : view<24xi16> -> vector<7xi16>
+  %rhs = vector.load %inputs[8] : view<24xi16> -> vector<7xi16>
+  %bias = vector.load %inputs[16] : view<24xi16> -> vector<7xi16>
+  %accumulated = vector.fmai %lhs, %rhs, %bias : vector<7xi16>
+  vector.store %accumulated, %results[0] : vector<7xi16>, view<16xi16>
+  %sign_boundary = vector.splati 0 : vector<7xi16>
+  %negative_lhs = vector.cmpi slt, %lhs, %sign_boundary : vector<7xi16> -> vector<7xi1>
+  %negative_rhs = vector.cmpi slt, %rhs, %sign_boundary : vector<7xi16> -> vector<7xi1>
+  %negative_bias = vector.cmpi slt, %bias, %sign_boundary : vector<7xi16> -> vector<7xi1>
+  %mask = vector.fmai %negative_lhs, %negative_rhs, %negative_bias : vector<7xi1>
+  %selected = vector.select %mask, %lhs, %bias : vector<7xi16>
+  vector.store %selected, %results[8] : vector<7xi16>, view<16xi16>
+  func.return
+}
+
+check.scenario @multiply_add_lane_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<24xi16>
+    %output = check.generate.fill value(-1) : tensor<16xi16>
+    check.compare<@multiply_add_lanes>(%input, %output) : (tensor<24xi16>, tensor<16xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16xi16>
+    }
+  }
+  check.return
+}
+
+// Runtime shift counts cross the word boundary, and a full-width divisor
+// can require a corrected quotient. Observe both the quotient and remainder.
+func.def @wide_arithmetic_lanes(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %src[%base] : buffer -> view<16xi64>
+  %results = buffer.view %dst[%base] : buffer -> view<32xi64>
+  %dividend = vector.load %inputs[0] : view<16xi64> -> vector<8xi64>
+  %bits = vector.load %inputs[8] : view<16xi64> -> vector<8xi64>
+  %divisor_low_bit = vector.splati 1 : vector<8xi64>
+  %divisor = vector.ori %bits, %divisor_low_bit : vector<8xi64>
+  %quotient, %remainder = vector.divremui %dividend, %divisor : vector<8xi64>
+  %shift_mask = vector.splati 63 : vector<8xi64>
+  %shift_amount = vector.andi %bits, %shift_mask : vector<8xi64>
+  %shifted = vector.shrsi %dividend, %shift_amount : vector<8xi64>
+  vector.store %quotient, %results[0] : vector<8xi64>, view<32xi64>
+  vector.store %remainder, %results[8] : vector<8xi64>, view<32xi64>
+  vector.store %shifted, %results[16] : vector<8xi64>, view<32xi64>
+  %accumulated = vector.fmai %dividend, %divisor, %remainder : vector<8xi64>
+  vector.store %accumulated, %results[24] : vector<8xi64>, view<32xi64>
+  func.return
+}
+
+check.scenario @wide_arithmetic_lane_values {
+  check.trial[16](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-9223372036854775808 to 9223372036854775807) : tensor<16xi64>
+    %output = check.generate.fill value(-1) : tensor<32xi64>
+    check.compare<@wide_arithmetic_lanes>(%input, %output) : (tensor<16xi64>, tensor<32xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<32xi64>
+    }
+  }
+  check.return
+}
+
 // Exercises every multiprecision builtin width through one runtime input
 // triple and retains direct i1 carry/borrow coverage. The third operand
 // is deliberately full-width rather than restricted to zero or one, matching
@@ -413,7 +483,8 @@ check.scenario @unsigned_carry_borrow_values {
 // Arithmetic wraps at each narrow result before its signed or unsigned
 // consumer. Truncating full runtime words also exercises carriers whose bits
 // above the logical byte/halfword are not already normalized.
-func.def @narrow_binary_observations(%left: buffer, %right: buffer, %output: buffer) {
+func.def @narrow_binary_observations(%left_storage: buffer, %right_storage: buffer, %result_storage: buffer) {
+  %left, %right, %output = buffer.assume.noalias %left_storage, %right_storage, %result_storage : buffer, buffer, buffer
   %base = index.constant 0 : offset
   %left_values = buffer.view %left[%base] : buffer -> view<256xi32>
   %right_values = buffer.view %right[%base] : buffer -> view<256xi32>

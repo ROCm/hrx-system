@@ -129,6 +129,7 @@ _BANKS = {
     "dj": (AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
     "i": (32, _candidates("eI")),
     **{bank: (32, (name,)) for bank, name in _CONTROL_REGISTERS.items()},
+    "carry": (32, _candidates("mSRCarry")),
 }
 
 # Restricted mask operands share their underlying scalar and vector storage.
@@ -312,6 +313,8 @@ _MMAC = "MMAC_i_mmac_i_X_Z_mDM_imm"
 _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
 _R_SOURCES = (Register("s0", "r"), Register("s1", "r"))
+_CARRY_OUT = Register("carry_out", "carry")
+_CARRY_IN = Register("carry_in", "carry")
 _R_RESULT = (Register("d0", "r"),)
 
 
@@ -425,6 +428,28 @@ _OPERATIONS = (
         "DIVS",
         (*_R_RESULT, Register("r31_out", "rdiv")),
         (Register("r31", "rdiv"), *_R_SOURCES),
+    ),
+    Operation(
+        "mov.carry",
+        "MOV_alu_mv_mv_mv_r_sc",
+        (Register("dst", "r"),),
+        (Register("src", "carry"),),
+    ),
+    *(
+        Operation(
+            name,
+            form,
+            (*_R_RESULT, _CARRY_OUT),
+            (*_R_SOURCES, _CARRY_IN)
+            if "srCarry" in _FORMS[form].implicit_uses
+            else _R_SOURCES,
+        )
+        for name, form in (
+            ("add.carry", "ADD_alu_r_rr"),
+            ("adc", "ADC"),
+            ("sub.borrow", "SUB"),
+            ("sbc", "SBC"),
+        )
     ),
     Operation("sel.nez", "SEL_NEZ", _R_RESULT, (*_R_SOURCES, Register("r27", "rsel"))),
     *(
@@ -794,7 +819,19 @@ def _project(op: Operation):
     """Factor the native schedule index over the encoded register fields."""
     form = _FORMS[op.form]
     operands = form.outputs + form.inputs
-    order = (*[arg.name for arg in operands], *form.implicit_defs, *form.implicit_uses)
+    # ADC and SBC both read and write srCarry. Preserve the distinct
+    # itinerary indices of its incoming and outgoing values.
+    order = (
+        *(arg.name for arg in operands),
+        *(
+            _CARRY_OUT.field if name == "srCarry" else name
+            for name in form.implicit_defs
+        ),
+        *(
+            _CARRY_IN.field if name == "srCarry" else name
+            for name in form.implicit_uses
+        ),
+    )
     registers = op.results + op.sources
     owners = {r.field: i for i, r in enumerate(registers)}
     for field, source in op.mirrors:
@@ -917,24 +954,39 @@ def _descriptors():
                 timing, bypasses=("MV_Scalar_Bypass", *timing.bypasses[1:])
             )
         operands = []
-        for ordinal, reg in enumerate(op.results + op.sources):
-            result = ordinal < len(op.results)
+        registers = op.results + op.sources
+        explicit_count = len(registers)
+        # An ordinary word SUB still overwrites carry. Record the clobber
+        # after the explicit operands so no Low value is needed for it.
+        if _CARRY_OUT.field in order and _CARRY_OUT not in op.results:
+            registers += (_CARRY_OUT,)
+        for ordinal, reg in enumerate(registers):
+            implicit = ordinal >= explicit_count
+            result = implicit or ordinal < len(op.results)
             index = order.index(reg.field)
             stage = timing.operand_cycles[index]
             bypass = schedule.bypass_class(timing, index) or "none"
             event = f"{'w' if result else 'r'}{stage}_{bypass.lower()}"
             events[event] = RegisterEvent("write" if result else "read", timing, index)
-            state = reg.bank in ("za", "zb", "rdiv") or reg.bank in _CONTROL_REGISTERS
+            state = (
+                reg.bank in ("za", "zb", "rdiv", "carry")
+                or reg.bank in _CONTROL_REGISTERS
+            )
             kind = d.OperandFlag.STATE_WRITE if result else d.OperandFlag.STATE_READ
+            role = d.OperandRole.RESULT if result else d.OperandRole.OPERAND
+            flags = (kind,) if state else ()
+            if implicit:
+                role = d.OperandRole.IMPLICIT
+                flags += (d.OperandFlag.IMPLICIT,)
             pair = reg.bank in _PAIRS
             bank = _PAIRS[reg.bank][0] if pair else reg.bank
             operands.append(
                 d.Operand(
                     reg.field,
-                    d.OperandRole.RESULT if result else d.OperandRole.OPERAND,
+                    role,
                     (d.RegClassAlt(f"aie4.{bank}"),),
                     unit_count=2 if pair or reg.part is not None else 1,
-                    flags=(kind,) if state else (),
+                    flags=flags,
                     ready_stage=stage if result else 0,
                     read_stage=0 if result else stage,
                     write_event=event if result else None,
@@ -983,7 +1035,7 @@ def _descriptors():
                 op.form,
                 tuple(
                     (r.candidates[r.part or 0], int(r.bank in _PAIRS))
-                    for r in op.results + op.sources
+                    for r in registers
                 ),
                 fields,
                 tuple(
