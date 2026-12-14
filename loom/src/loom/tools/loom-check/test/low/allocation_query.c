@@ -28,6 +28,7 @@ enum loom_check_test_low_allocation_option_flag_bits_e {
   LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_EDGE_MOVES = 1u << 6,
   LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_MATERIALIZE_SPILLS = 1u << 7,
   LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_SPILL_FREE = 1u << 8,
+  LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_REPAIR_COUNTS = 1u << 9,
 };
 typedef uint32_t loom_check_test_low_allocation_option_flags_t;
 
@@ -44,6 +45,8 @@ typedef struct loom_check_test_low_allocation_options_t {
   iree_string_view_t spill_plan_selectors;
   // Candidate selection strategy used by Low schedule construction.
   loom_low_schedule_strategy_t schedule_strategy;
+  // Optional comparison before committing to a spill-free repair.
+  loom_low_spill_schedule_policy_t spill_schedule_policy;
   // Structured allocator diagnostics requested by the RUN line.
   loom_low_allocation_diagnostic_flags_t allocation_diagnostic_flags;
   // Presence of unique options and requested aggregate observations.
@@ -171,7 +174,20 @@ static iree_status_t loom_check_test_low_allocation_parse_option(
     options->flags |= LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_MATERIALIZE_SPILLS;
     return iree_ok_status();
   }
-  if (iree_string_view_equal(token, IREE_SV("spill-free"))) {
+  if (iree_string_view_equal(token, IREE_SV("repair-counts"))) {
+    if (iree_any_bit_set(
+            options->flags,
+            LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_REPAIR_COUNTS)) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "duplicate low-allocation-query option 'repair-counts'");
+    }
+    options->flags |= LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_REPAIR_COUNTS;
+    return iree_ok_status();
+  }
+  const bool compare_traffic =
+      iree_string_view_equal(token, IREE_SV("spill-free=compare-traffic"));
+  if (compare_traffic || iree_string_view_equal(token, IREE_SV("spill-free"))) {
     if (iree_any_bit_set(options->flags,
                          LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_SPILL_FREE)) {
       return iree_make_status(
@@ -179,6 +195,9 @@ static iree_status_t loom_check_test_low_allocation_parse_option(
           "duplicate low-allocation-query option 'spill-free'");
     }
     options->flags |= LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_SPILL_FREE;
+    if (compare_traffic) {
+      options->spill_schedule_policy = LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC;
+    }
     return iree_ok_status();
   }
 
@@ -621,15 +640,21 @@ static iree_status_t loom_check_test_low_allocation_execute(
   const loom_low_storage_lease_provider_t storage_lease_provider = {
       .query = loom_low_storage_lease_query_descriptor_rows,
   };
+  const bool repair_counts = iree_any_bit_set(
+      options.flags, LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_REPAIR_COUNTS);
+  loom_low_planning_statistics_t statistics = {0};
   const loom_low_emission_frame_options_t frame_options = {
       .schedule_strategy = options.schedule_strategy,
       .allocation_diagnostic_flags = options.allocation_diagnostic_flags,
       .storage_lease_provider = &storage_lease_provider,
+      .statistics = repair_counts ? &statistics : NULL,
   };
   loom_low_emission_frame_t frame = {0};
   const bool spill_free = iree_any_bit_set(
       options.flags, LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_SPILL_FREE);
-  const loom_low_emission_frame_spill_free_options_t spill_free_options = {0};
+  const loom_low_emission_frame_spill_free_options_t spill_free_options = {
+      .schedule_policy = options.spill_schedule_policy,
+  };
   bool accepted = false;
   IREE_RETURN_IF_ERROR(loom_check_low_emit_packetize_function(
       request, native_module, options.function_symbol_name, &frame_options,
@@ -651,6 +676,13 @@ static iree_status_t loom_check_test_low_allocation_execute(
   if (failure_requested) {
     IREE_RETURN_IF_ERROR(
         loom_check_test_low_allocation_append_failure(allocation, output));
+  }
+  if (repair_counts) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        output,
+        "repair: frames=%" PRIu64 " rematerialized_operands=%" PRIu64 "\n",
+        statistics.frame_build_count,
+        statistics.repair.rematerialized_operand_count));
   }
   if (iree_any_bit_set(
           options.flags,

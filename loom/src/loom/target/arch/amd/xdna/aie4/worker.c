@@ -953,9 +953,10 @@ iree_status_t loom_aie4_worker_image(
         .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
         .schedule_flags = LOOM_LOW_SCHEDULE_FLAG_RETAIN_DEPENDENCY_INDEX,
     };
-    // Allow shared pressure repair to recreate literals near their uses.
-    // Core workers reserve no memory for spill traffic.
+    // Core workers reserve no memory for spills. Compare a pressure order
+    // before cloning shared producers across their consumers.
     const loom_low_emission_frame_spill_free_options_t repair = {
+        .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
         .materialization_options = {.has_supported_storage_spaces = true},
     };
     loom_low_emission_frame_t frame;
