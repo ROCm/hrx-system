@@ -61,11 +61,12 @@ iree_status_t loom_serve_text_input_prepare(
       &count, &media_spans, &media_span_count));
   count += prefix_count;
   const iree_host_size_t prompt_count = retained_count + count;
-  // The final selected output token does not need a stored KV position.
+  // The first prediction needs an input to run. The final prediction does
+  // not need a stored KV position.
   const iree_host_size_t available =
-      prompt_count > context_capacity
-          ? 0
-          : context_capacity - iree_max(prompt_count, 1) + 1;
+      prompt_count && prompt_count <= context_capacity
+          ? context_capacity - prompt_count + 1
+          : 0;
   const iree_host_size_t max_tokens =
       iree_any_bit_set(chat->flags,
                        LOOM_SERVE_TEXT_REQUEST_FLAG_EXPLICIT_MAX_TOKENS)
@@ -74,6 +75,11 @@ iree_status_t loom_serve_text_input_prepare(
   if (!available || max_tokens > available) {
     iree_vm_buffer_release(tokens);
     iree_allocator_free(host_allocator, media_spans);
+    if (!prompt_count) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "generation requires at least one input token "
+                              "after model input preparation");
+    }
     if (!available) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "%zu input tokens exceed the available context "

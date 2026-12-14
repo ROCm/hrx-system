@@ -299,6 +299,10 @@ context returns HTTP 400. The combined-budget diagnostic reports input tokens,
 token does not need another stored position. A source input check may reject
 earlier, before the full input count is available.
 
+Chat and raw completions return HTTP 400 if the model prepares zero input
+tokens. Empty chat content can still be valid when the model's template
+supplies a token.
+
 ### Raw text completions
 
 Every generative text deployment also accepts `POST /v1/completions`. The route
