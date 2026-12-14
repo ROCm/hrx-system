@@ -848,6 +848,19 @@ static iree_status_t loom_low_allocation_apply_spill_materialization_plan(
     }
   }
 
+  // All operands still have their original positions. Repeat the selected
+  // input after traffic rewrites it so a second allocation sees one value.
+  for (uint32_t i = 0; i < materialization_plan->shared_input_count; ++i) {
+    const loom_low_spill_shared_input_t* input =
+        &materialization_plan->shared_inputs[i];
+    loom_op_t* branch = (loom_op_t*)loom_liveness_operation_at(
+                            &table->liveness, input->operation_index)
+                            ->op;
+    IREE_RETURN_IF_ERROR(loom_op_set_operand(
+        module, branch, input->operand_index,
+        loom_op_const_operands(branch)[input->source_operand_index]));
+  }
+
   // Value facts retain transformation order and observe the complete emitted
   // use graph, including the store users of predecessor reloads.
   for (uint32_t action_index = 0;

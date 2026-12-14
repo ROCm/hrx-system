@@ -58,12 +58,14 @@ typedef uint8_t loom_low_storage_content_flags_t;
 
 // Refines required physical identities into versions of register contents.
 // The caller holds the module's ordinal map for |value_ids|. Returns NULL
-// without shared storage. Otherwise only the flags indexed by original
-// value ordinal survive construction. Independent registers have zero flags.
+// without shared storage. Otherwise optional caller storage |versions|
+// receives each shared value's content origin. Independent registers have
+// zero flags and LOOM_VALUE_ORDINAL_INVALID versions.
 iree_status_t loom_low_storage_contents_classify(
     const loom_cfg_graph_t* graph, const loom_value_id_t* value_ids,
     loom_value_ordinal_t value_count,
-    const loom_value_ordinal_t* storage_origins, iree_arena_allocator_t* arena,
+    const loom_value_ordinal_t* storage_origins, loom_value_ordinal_t* versions,
+    iree_arena_allocator_t* arena,
     const loom_low_storage_content_flags_t** out_flags);
 
 #ifdef __cplusplus

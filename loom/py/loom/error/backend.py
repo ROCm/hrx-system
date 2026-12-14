@@ -1398,6 +1398,31 @@ ERR_BACKEND_063 = ErrorDef(
 )
 
 
+ERR_BACKEND_064 = ErrorDef(
+    domain=ErrorDomain.BACKEND,
+    code=64,
+    severity=Severity.ERROR,
+    summary="Overlapping inputs disagree on required branch storage.",
+    message=(
+        "branch storage requirements in '@{function_name}' place "
+        "'%{first_value_name}' (value {first_value_id}) and "
+        "'%{second_value_name}' (value {second_value_id}) in the same register "
+        "while both values are needed"
+    ),
+    params=(
+        ErrorParam("function_name", ParamKind.STRING),
+        ErrorParam("first_value_name", ParamKind.STRING),
+        ErrorParam("first_value_id", ParamKind.U32),
+        ErrorParam("second_value_name", ParamKind.STRING),
+        ErrorParam("second_value_id", ParamKind.U32),
+    ),
+    fix_hint=(
+        "Use one input, separate the live ranges, or remove the conflicting "
+        "storage requirement"
+    ),
+)
+
+
 ALL_BACKEND_ERRORS: tuple[ErrorDef, ...] = (
     ERR_BACKEND_003,
     ERR_BACKEND_005,
@@ -1453,4 +1478,5 @@ ALL_BACKEND_ERRORS: tuple[ErrorDef, ...] = (
     ERR_BACKEND_061,
     ERR_BACKEND_062,
     ERR_BACKEND_063,
+    ERR_BACKEND_064,
 )

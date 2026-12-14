@@ -481,22 +481,31 @@ static iree_status_t loom_low_move_sequence_prepare(
     loom_low_move_sequence_location_entry_t* destination_entry =
         loom_low_move_sequence_insert_location(state,
                                                &scratch->moves[i].destination);
-    IREE_ASSERT_EQ(destination_entry->destination_move_index,
-                   LOOM_LOW_MOVE_SEQUENCE_INDEX_NONE,
-                   "allocation move destinations must be unique");
-    destination_entry->destination_move_index = i;
     loom_low_move_sequence_location_entry_t* source_entry =
         loom_low_move_sequence_insert_location(state,
                                                &scratch->moves[i].source);
-    if (!loom_low_move_locations_share_target_storage(
-            state->options->descriptor_set, &scratch->moves[i].destination,
-            &scratch->moves[i].source)) {
-      scratch->nodes[i].flags = LOOM_LOW_MOVE_SEQUENCE_NODE_FLAG_ACTIVE;
-      ++source_entry->source_use_count;
+    const bool identity = destination_entry == source_entry;
+    const iree_host_size_t previous = destination_entry->destination_move_index;
+    if (previous == LOOM_LOW_MOVE_SEQUENCE_INDEX_NONE) {
+      destination_entry->destination_move_index = i;
+      if (!identity) {
+        scratch->nodes[i].flags = LOOM_LOW_MOVE_SEQUENCE_NODE_FLAG_ACTIVE;
+        ++source_entry->source_use_count;
+      }
     } else {
-      source_entry->flags |= LOOM_LOW_MOVE_SEQUENCE_LOCATION_FLAG_PRESERVED;
+      // Multiple SSA names can observe one physical destination. The
+      // producer selects one input for it. Count only one read and write,
+      // but retain ownership and scratch exclusions from every observation.
+      IREE_ASSERT(
+          loom_low_move_locations_share_target_storage(
+              state->options->descriptor_set, &scratch->moves[previous].source,
+              &scratch->moves[i].source),
+          "a shared move destination must have one source");
+      if (!identity) {
+        --state->active_count;
+      }
     }
-    if (scratch->moves[i].kind != LOOM_LOW_MOVE_KIND_TRANSFER) {
+    if (identity || scratch->moves[i].kind != LOOM_LOW_MOVE_KIND_TRANSFER) {
       source_entry->flags |= LOOM_LOW_MOVE_SEQUENCE_LOCATION_FLAG_PRESERVED;
     }
     IREE_RETURN_IF_ERROR(loom_low_move_sequence_mark_explicit_location(

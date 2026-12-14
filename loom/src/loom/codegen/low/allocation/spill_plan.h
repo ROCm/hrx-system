@@ -168,6 +168,16 @@ static inline bool loom_low_spill_materialization_record_has_traffic(
   return record->store_count != 0 || record->reload_count != 0;
 }
 
+// One branch operand which observes a sibling's input even after reloads.
+typedef struct loom_low_spill_shared_input_t {
+  // Branch in the accepted liveness order.
+  uint32_t operation_index;
+  // Original successor argument position.
+  uint16_t operand_index;
+  // Operand selected by placement for the shared destination.
+  uint16_t source_operand_index;
+} loom_low_spill_shared_input_t;
+
 // Immutable ordered realization of one selected spill-plan batch.
 typedef struct loom_low_spill_materialization_plan_t {
   // Actions in transformation order.
@@ -182,6 +192,10 @@ typedef struct loom_low_spill_materialization_plan_t {
   const loom_use_t* targets;
   // Number of records in |targets|.
   iree_host_size_t target_count;
+  // Aliased branch operands, in operation and then operand order.
+  const loom_low_spill_shared_input_t* shared_inputs;
+  // Number of records in |shared_inputs|.
+  uint32_t shared_input_count;
   // Exact action and traffic records indexed by input spill plan.
   const loom_low_spill_materialization_record_t* records;
   // Number of records in |records|.

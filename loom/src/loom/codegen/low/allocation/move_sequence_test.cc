@@ -301,6 +301,18 @@ TEST(LowMoveSequenceTest, TransfersOnlyAfterTheFinalRead) {
               ::testing::ElementsAre("0:4<-0", "0:5<-!0"));
 }
 
+TEST(LowMoveSequenceTest, RepeatedTransferHasOneFinalRead) {
+  const loom_low_move_t moves[] = {Transfer(4, 0), Transfer(5, 0),
+                                   Transfer(5, 0)};
+  EXPECT_THAT(ResolveMoves(moves, IREE_ARRAYSIZE(moves), nullptr, 0,
+                           ReferenceDescriptorSet()),
+              ::testing::ElementsAre("0:4<-0", "0:5<-!0"));
+  const loom_low_move_t observed[] = {Transfer(4, 0), Move(4, 0)};
+  EXPECT_THAT(ResolveMoves(observed, IREE_ARRAYSIZE(observed), nullptr, 0,
+                           ReferenceDescriptorSet()),
+              ::testing::ElementsAre("0:4<-0"));
+}
+
 TEST(LowMoveSequenceTest, PreservesLiveSourcesAndIdentityDestinations) {
   const loom_low_move_t live[] = {Move(4, 0), Transfer(5, 0)};
   EXPECT_THAT(ResolveMoves(live, IREE_ARRAYSIZE(live), nullptr, 0,
@@ -714,6 +726,8 @@ TEST(LowMoveSequenceTest, IdentityDestinationCannotBecomeCycleScratch) {
   for (const auto* descriptor_set : descriptor_sets) {
     const loom_low_move_t moves[] = {
         Move(2, 2, descriptor_set == AliasDescriptorSet() ? 1 : 0),
+        Move(2, 2),
+        Move(0, 1),
         Move(0, 1),
         Move(1, 0),
     };

@@ -237,8 +237,8 @@ static iree_status_t loom_low_rematerialization_facts_initialize(
   if (iree_status_is_ok(status) && facts->content_flags == NULL) {
     status = loom_low_storage_contents_classify(
         facts->cfg_graph, facts->value_ids,
-        (loom_value_ordinal_t)facts->value_count, facts->storage_origins, arena,
-        &facts->content_flags);
+        (loom_value_ordinal_t)facts->value_count, facts->storage_origins,
+        /*versions=*/NULL, arena, &facts->content_flags);
   }
   if (!iree_status_is_ok(status)) {
     loom_low_rematerialization_facts_release(facts);

@@ -137,12 +137,12 @@ static void loom_low_allocation_edge_copy_record_segment(
 }
 
 static void loom_low_allocation_edge_copy_record_branch_payload(
-    loom_low_allocation_edge_copy_builder_t* builder,
+    loom_low_allocation_edge_copy_builder_t* builder, uint16_t payload_index,
     const loom_low_placement_relation_t* payload, uint32_t end_point) {
   if (!iree_any_bit_set(payload->flags,
                         LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE)) {
     loom_low_allocation_edge_copy_record_segment(
-        builder, payload->source_operand_index, payload->source_ordinal,
+        builder, payload_index, payload->source_ordinal,
         payload->result_ordinal, payload->source_unit_offset,
         payload->result_unit_offset, payload->unit_count, end_point);
     IREE_ASSERT(!iree_any_bit_set(payload->flags,
@@ -171,9 +171,9 @@ static void loom_low_allocation_edge_copy_record_branch_payload(
     const loom_low_placement_concat_source_t source =
         loom_low_placement_concat_source(placement, range.start + i);
     loom_low_allocation_edge_copy_record_segment(
-        builder, payload->source_operand_index, source.value_ordinal,
-        payload->result_ordinal, source.unit_offset, part->result_unit_offset,
-        part->unit_count, end_point);
+        builder, payload_index, source.value_ordinal, payload->result_ordinal,
+        source.unit_offset, part->result_unit_offset, part->unit_count,
+        end_point);
   }
 }
 
@@ -212,7 +212,7 @@ static iree_status_t loom_low_allocation_edge_copy_record_group(
     const loom_low_placement_relation_t* payload =
         loom_low_allocation_edge_copy_branch_relation(context, op, destination);
     loom_low_allocation_edge_copy_record_branch_payload(
-        builder, payload, operation_point->end_point);
+        builder, i, payload, operation_point->end_point);
   }
   group->copy_count = builder->plan.copy_count - copy_start;
 

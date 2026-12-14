@@ -741,6 +741,8 @@ enum loom_low_allocation_direct_use_flag_bits_e {
   LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_LOCAL = 1u << 0,
   LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSED_EDGE = 1u << 1,
   LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_WHOLE_EDGE = 1u << 2,
+  // A sibling payload performs this read through its selected operand.
+  LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_SHARED_EDGE = 1u << 3,
 };
 typedef uint8_t loom_low_allocation_direct_use_flags_t;
 
@@ -831,6 +833,13 @@ loom_low_allocation_unit_liveness_note_operation_direct_unit_uses(
             ? LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_DECOMPOSED_EDGE
             : LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_WHOLE_EDGE;
     edge_use_index->operand_flags[relation->source_operand_index] |= edge_flag;
+    if (iree_any_bit_set(relation->flags,
+                         LOOM_LOW_PLACEMENT_RELATION_FLAG_SHARED_INPUT)) {
+      const uint16_t payload = loom_value_def_index(loom_module_value(
+          placement->module, placement->value_ids[relation->result_ordinal]));
+      edge_use_index->operand_flags[payload] |=
+          LOOM_LOW_ALLOCATION_DIRECT_USE_FLAG_SHARED_EDGE;
+    }
     ++edge_use_index->edge_cursor;
   }
 

@@ -99,7 +99,11 @@ loom_cc_test(
 
 loom_cc_library(
     name = "placement",
-    srcs = ["placement.c"],
+    srcs = [
+        "branch_inputs.c",
+        "branch_inputs.h",
+        "placement.c",
+    ],
     hdrs = ["placement.h"],
     deps = [
         ":edge_affinity",
@@ -114,6 +118,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low:storage_relation",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/low",
+        "//loom/src/loom/util:adaptive_sort",
         "//loom/src/loom/util:cfg_loop_nest",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
