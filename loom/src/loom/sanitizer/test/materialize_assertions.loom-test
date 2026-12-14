@@ -368,11 +368,29 @@ kernel.def @float_equality_predicates() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
 } launch(%lhs: f32, %rhs: f32) {
-  %5 = scalar.cmpf oeq, %lhs, %rhs : f32
-  %6 = scalar.constant 0.0 : f32
-  %7 = scalar.cmpf une, %lhs, %6 : f32
-  %8 = scalar.andi %5, %7 : i1
-  kernel.assert %8 : i1
+  %5 = scalar.constant 0 : i32
+  %6 = scalar.constant -2147483648 : i32
+  %7 = scalar.bitcast %lhs : f32 to i32
+  %8 = scalar.cmpi slt, %7, %5 : i32
+  %9 = scalar.subi %6, %7 : i32
+  %10 = scf.select %8, %9, %7 : i32
+  %11 = scalar.bitcast %rhs : f32 to i32
+  %12 = scalar.cmpi slt, %11, %5 : i32
+  %13 = scalar.subi %6, %11 : i32
+  %14 = scf.select %12, %13, %11 : i32
+  %15 = scalar.cmpi eq, %10, %14 : i32
+  %16 = scalar.cmpf ord, %lhs, %rhs : f32
+  %17 = scalar.andi %16, %15 : i1
+  %18 = scalar.constant 0 : i32
+  %19 = scalar.constant -2147483648 : i32
+  %20 = scalar.bitcast %lhs : f32 to i32
+  %21 = scalar.cmpi slt, %20, %18 : i32
+  %22 = scalar.subi %19, %20 : i32
+  %23 = scf.select %21, %22, %20 : i32
+  %24 = scalar.constant 0 : i32
+  %25 = scalar.cmpi ne, %23, %24 : i32
+  %26 = scalar.andi %17, %25 : i1
+  kernel.assert %26 : i1
   %lhs_checked, %rhs_checked = scalar.assume %lhs, %rhs [eq(%lhs, %rhs), ne(%lhs, 0)] : f32, f32
   kernel.return
 }

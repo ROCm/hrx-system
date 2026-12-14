@@ -15,6 +15,7 @@
 #include "iree/math/rounding.h"
 #include "iree/math/scaling.h"
 #include "iree/math/trigonometry.h"
+#include "loom/ir/float_format.h"
 
 // Float type ordinals 8 through 13 are encoded in fact flag bits 14 through
 // 19. Integer facts use the same physical bits for mutually exclusive topology
@@ -164,40 +165,14 @@ static double loom_float_round_to_type(loom_scalar_type_t scalar_type,
   }
 }
 
-typedef struct loom_float_exact_format_t {
-  // Number of significand bits, including the implicit leading bit.
-  uint8_t precision;
-  // Unbiased exponent of the format's smallest normal value.
-  int16_t minimum_normal_exponent;
-  // Largest finite magnitude represented by the format.
-  double maximum_finite_value;
-} loom_float_exact_format_t;
-
-// Floating type ordinals are in increasing order of maximum finite magnitude.
-static const loom_float_exact_format_t* loom_float_exact_format(
-    loom_scalar_type_t scalar_type) {
-  static const loom_float_exact_format_t formats[] = {
-      /*f8E4M3=*/{4, -6, 0x1.Cp8},
-      /*f8E5M2=*/{3, -14, 0x1.Cp15},
-      /*f16=*/{11, -14, 0x1.FFCp15},
-      /*bf16=*/{8, -126, 0x1.FEp127},
-      /*f32=*/{24, -126, 0x1.FFFFFEp127},
-      /*f64=*/{53, -1022, 0x1.FFFFFFFFFFFFFp1023},
-  };
-  static_assert(IREE_ARRAYSIZE(formats) ==
-                    LOOM_SCALAR_TYPE_F64 - LOOM_SCALAR_TYPE_F8E4M3 + 1,
-                "each floating type needs a format");
-  return &formats[scalar_type - LOOM_SCALAR_TYPE_F8E4M3];
-}
-
 uint8_t loom_value_facts_float_precision(loom_scalar_type_t type,
                                          loom_value_facts_t facts) {
-  uint8_t precision = loom_float_exact_format(type)->precision;
+  uint8_t precision = loom_float_format(type)->precision;
   uint32_t formats = loom_value_facts_exact_float_types(facts);
   while (formats) {
     const loom_scalar_type_t exact =
         (loom_scalar_type_t)iree_math_count_trailing_zeros_u32(formats);
-    precision = iree_min(precision, loom_float_exact_format(exact)->precision);
+    precision = iree_min(precision, loom_float_format(exact)->precision);
     formats &= formats - 1;
   }
   return precision;
@@ -209,7 +184,7 @@ uint8_t loom_value_facts_float_precision(loom_scalar_type_t type,
 // retained binary64 payload avoids performing six narrowing conversions for
 // every constant encountered by fact analysis.
 static bool loom_float_value_is_exact_in_format(
-    double value, const loom_float_exact_format_t* format) {
+    double value, const loom_float_format_t* format) {
   uint64_t bits = 0;
   memcpy(&bits, &value, sizeof(bits));
   const uint64_t magnitude_bits = bits & UINT64_C(0x7FFFFFFFFFFFFFFF);
@@ -258,8 +233,7 @@ static loom_scalar_type_set_t loom_float_exact_value_destinations(
     if (loom_scalar_type_set_contains(result, type)) {
       continue;
     }
-    if (loom_float_value_is_exact_in_format(value,
-                                            loom_float_exact_format(type))) {
+    if (loom_float_value_is_exact_in_format(value, loom_float_format(type))) {
       result |= (loom_scalar_type_set_t)(1u << type);
     }
   }
@@ -366,25 +340,6 @@ loom_value_facts_t loom_value_facts_predicate_literal(
   return tag == LOOM_PRED_ARG_F64 ? loom_value_facts_exact_rounded_float(
                                         loom_predicate_f64_value(payload))
                                   : loom_value_facts_exact_i64(payload);
-}
-
-bool loom_float_predicate_literal_can_equal(loom_scalar_type_t scalar_type,
-                                            loom_predicate_arg_tag_t tag,
-                                            int64_t payload) {
-  if (tag == LOOM_PRED_ARG_F64) {
-    const double value = loom_predicate_f64_value(payload);
-    // A host cast to f32 can flush a representable target subnormal.
-    if (isinf(value)) {
-      return scalar_type != LOOM_SCALAR_TYPE_F8E4M3;
-    }
-    return loom_float_value_is_exact_in_format(
-        value, loom_float_exact_format(scalar_type));
-  }
-  return loom_scalar_type_set_contains(
-      loom_value_facts_integer_exact_float_types(
-          LOOM_SCALAR_TYPE_I64, LOOM_FLOAT_INTEGER_CONVERSION_SIGNED,
-          loom_value_facts_exact_i64(payload)),
-      scalar_type);
 }
 
 // The endpoints are already representable in the declared type. A singleton
@@ -524,10 +479,8 @@ void loom_value_facts_eval_float_conversion(
 
   if (loom_float_type_is_supported(source_type) &&
       loom_float_type_is_supported(result_type)) {
-    const loom_float_exact_format_t* source_format =
-        loom_float_exact_format(source_type);
-    const loom_float_exact_format_t* result_format =
-        loom_float_exact_format(result_type);
+    const loom_float_format_t* source_format = loom_float_format(source_type);
+    const loom_float_format_t* result_format = loom_float_format(result_type);
     // Rounding cannot create a NaN. Finite values can overflow only when the
     // destination has a smaller range and does not saturate to a finite value.
     const bool finite_destination = result_type == LOOM_SCALAR_TYPE_F8E4M3;
@@ -612,13 +565,6 @@ bool loom_value_facts_as_exact_power_of_two_float(
   return true;
 }
 
-typedef struct loom_float_interval_t {
-  // Inclusive lower binary64 encoding among numeric alternatives.
-  int64_t lower;
-  // Inclusive upper binary64 encoding among numeric alternatives.
-  int64_t upper;
-} loom_float_interval_t;
-
 // Exact destination types bound finite magnitudes only. An f32 input may
 // fit f16 whenever finite and still admit either infinity.
 static double loom_float_maximum_finite(loom_scalar_type_t type,
@@ -627,7 +573,7 @@ static double loom_float_maximum_finite(loom_scalar_type_t type,
       (1u << type) | loom_value_facts_exact_float_types(facts);
   const loom_scalar_type_t tightest =
       (loom_scalar_type_t)iree_math_count_trailing_zeros_u32(formats);
-  return loom_float_exact_format(tightest)->maximum_finite_value;
+  return loom_float_format(tightest)->maximum_finite_value;
 }
 
 // A NaN alternative contributes no numeric bound. A missing interval on a
@@ -764,7 +710,7 @@ loom_value_facts_t loom_value_facts_narrow_float(loom_scalar_type_t type,
 
 // Projects the numeric alternatives of a value. NaN has no position in the
 // interval. Callers account for its presence according to the operation.
-static loom_float_interval_t loom_float_numeric_interval(
+loom_float_interval_t loom_value_facts_float_interval(
     loom_scalar_type_t scalar_type, const loom_value_facts_t* facts) {
   loom_float_interval_t range = {LOOM_FLOAT_ENDPOINT_NEGATIVE_INFINITY,
                                  LOOM_FLOAT_ENDPOINT_POSITIVE_INFINITY};
@@ -790,6 +736,80 @@ static loom_float_interval_t loom_float_numeric_interval(
   return range;
 }
 
+// Applies a literal to a floating alias. Its interval bounds numeric values;
+// NaN is a separate alternative and both encodings of numeric zero survive.
+void loom_value_facts_refine_float_bound(loom_scalar_type_t type,
+                                         loom_predicate_kind_t kind,
+                                         loom_predicate_arg_tag_t tag,
+                                         int64_t literal,
+                                         loom_value_facts_t* facts) {
+  uint64_t bits;
+  if (!loom_float_predicate_literal_bound(type, kind, tag, literal, &bits) ||
+      loom_value_facts_is_nan(*facts)) {
+    return;
+  }
+  const int64_t endpoint =
+      (int64_t)iree_math_f64_to_bits(loom_float_format_decode(type, bits));
+  const bool zero = (endpoint & INT64_MAX) == 0;
+  if (kind == LOOM_PREDICATE_NE) {
+    if (zero) {
+      facts->flags |= LOOM_VALUE_FACT_NON_ZERO;
+    }
+    return;
+  }
+  loom_float_interval_t range = loom_value_facts_float_interval(type, facts);
+  if (kind == LOOM_PREDICATE_EQ || kind == LOOM_PREDICATE_GE ||
+      kind == LOOM_PREDICATE_GT) {
+    range.lower =
+        loom_float_endpoint_max(range.lower, zero ? INT64_MIN : endpoint);
+  }
+  if (kind == LOOM_PREDICATE_EQ || kind == LOOM_PREDICATE_LE ||
+      kind == LOOM_PREDICATE_LT) {
+    range.upper = loom_float_endpoint_min(range.upper, zero ? 0 : endpoint);
+  }
+  if (loom_float_endpoint_less(range.upper, range.lower)) {
+    return;
+  }
+  loom_value_facts_t refined =
+      loom_float_range_facts(type, range.lower, range.upper, true);
+  facts->range_lo = refined.range_lo;
+  facts->range_hi = refined.range_hi;
+  facts->flags |= refined.flags;
+  if (loom_value_facts_is_exact(refined)) {
+    loom_value_facts_mark_cluster_uniform(facts);
+  }
+  if (range.lower >= 0) {
+    facts->flags |= LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
+  }
+  if (range.lower > 0 || (range.upper < 0 && range.upper != INT64_MIN)) {
+    facts->flags |= LOOM_VALUE_FACT_NON_ZERO;
+  }
+}
+
+// Each writable alias receives only what its counterpart's numeric alternatives
+// prove. A successful ordered comparison excludes NaN on both sides.
+void loom_value_facts_refine_float_relation(loom_scalar_type_t type,
+                                            loom_predicate_kind_t kind,
+                                            const loom_value_facts_t* other,
+                                            loom_value_facts_t* facts) {
+  if (kind == LOOM_PREDICATE_NE || loom_value_facts_is_nan(*other)) {
+    return;
+  }
+  const loom_float_interval_t bounds =
+      loom_value_facts_float_interval(type, other);
+  if (kind == LOOM_PREDICATE_EQ) {
+    loom_value_facts_refine_float_bound(type, LOOM_PREDICATE_GE,
+                                        LOOM_PRED_ARG_F64, bounds.lower, facts);
+    loom_value_facts_refine_float_bound(type, LOOM_PREDICATE_LE,
+                                        LOOM_PRED_ARG_F64, bounds.upper, facts);
+  } else {
+    const bool lower = kind == LOOM_PREDICATE_GE || kind == LOOM_PREDICATE_GT;
+    loom_value_facts_refine_float_bound(type, kind, LOOM_PRED_ARG_F64,
+                                        lower ? bounds.lower : bounds.upper,
+                                        facts);
+  }
+}
+
 IREE_ATTRIBUTE_NOINLINE bool loom_value_facts_as_float_range(
     loom_scalar_type_t scalar_type, const loom_value_facts_t* facts,
     double* out_lo, double* out_hi) {
@@ -801,7 +821,7 @@ IREE_ATTRIBUTE_NOINLINE bool loom_value_facts_as_float_range(
     return false;
   }
   const loom_float_interval_t range =
-      loom_float_numeric_interval(scalar_type, facts);
+      loom_value_facts_float_interval(scalar_type, facts);
   *out_lo = iree_math_f64_from_bits(range.lower);
   *out_hi = iree_math_f64_from_bits(range.upper);
   return true;
@@ -1147,7 +1167,7 @@ void loom_value_facts_eval_float_copysign(loom_scalar_type_t scalar_type,
 // includes either encoding unless the input proves the sign or the exact bits.
 static loom_float_interval_t loom_float_selection_interval(
     loom_scalar_type_t type, const loom_value_facts_t* facts) {
-  loom_float_interval_t range = loom_float_numeric_interval(type, facts);
+  loom_float_interval_t range = loom_value_facts_float_interval(type, facts);
   if (!loom_value_facts_is_exact(*facts)) {
     if (range.lower == 0 && !loom_value_facts_float_sign_clear(*facts)) {
       range.lower = INT64_MIN;  // -0.0
@@ -1632,38 +1652,9 @@ bool loom_value_facts_from_float_bits(loom_scalar_type_t scalar_type,
     *out_facts = loom_value_facts_known_nan();
     return true;
   }
-  switch (scalar_type) {
-    case LOOM_SCALAR_TYPE_F8E4M3:
-      *out_facts = loom_value_facts_exact_rounded_float(
-          iree_math_f8e4m3fn_to_f64((uint8_t)bits));
-      return true;
-    case LOOM_SCALAR_TYPE_F8E5M2:
-      *out_facts = loom_value_facts_exact_rounded_float(
-          iree_math_f8e5m2_to_f64((uint8_t)bits));
-      return true;
-    case LOOM_SCALAR_TYPE_F16:
-      *out_facts = loom_value_facts_exact_rounded_float(
-          iree_math_f16_to_f64((uint16_t)bits));
-      return true;
-    case LOOM_SCALAR_TYPE_BF16:
-      *out_facts = loom_value_facts_exact_rounded_float(
-          iree_math_bf16_to_f64((uint16_t)bits));
-      return true;
-    case LOOM_SCALAR_TYPE_F32: {
-      uint32_t f32_bits = (uint32_t)bits;
-      *out_facts = loom_value_facts_exact_rounded_float(
-          iree_math_make_f64_from_f32_bits(f32_bits));
-      return true;
-    }
-    case LOOM_SCALAR_TYPE_F64: {
-      double value = 0.0;
-      memcpy(&value, &bits, sizeof(value));
-      *out_facts = loom_value_facts_exact_rounded_float(value);
-      return true;
-    }
-    default:
-      return false;
-  }
+  *out_facts = loom_value_facts_exact_rounded_float(
+      loom_float_format_decode(scalar_type, bits));
+  return true;
 }
 
 // Within either signed half, successive IEEE encodings visit floating values

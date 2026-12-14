@@ -152,6 +152,16 @@ static inline double loom_predicate_f64_value(int64_t payload) {
   return value;
 }
 
+// Exchanges the operands of a verified eq/ne/lt/le/gt/ge relation.
+static inline loom_predicate_kind_t loom_predicate_swap_relation(
+    loom_predicate_kind_t kind) {
+  static const loom_predicate_kind_t swapped[] = {
+      LOOM_PREDICATE_EQ, LOOM_PREDICATE_NE, LOOM_PREDICATE_GT,
+      LOOM_PREDICATE_GE, LOOM_PREDICATE_LT, LOOM_PREDICATE_LE,
+  };
+  return swapped[kind];
+}
+
 // Returns the canonical text spelling for |kind| or NULL if |kind| is outside
 // the predicate vocabulary.
 const char* loom_predicate_kind_name(uint8_t kind);

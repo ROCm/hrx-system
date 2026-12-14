@@ -1063,6 +1063,20 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
       builder, IREE_SV("source"),
       loom_target_pipeline_build_post_expansion_private_storage_promotion, NULL,
       &for_op));
+  if (loom_target_pipeline_sanitizer_has_checks(
+          context, LOOM_SANITIZER_CHECK_ACCESS | LOOM_SANITIZER_CHECK_VALUE |
+                       LOOM_SANITIZER_CHECK_OPERATION)) {
+    IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
+        builder, IREE_SV("source"),
+        loom_target_pipeline_build_sanitizer_assertion_selection, user_data,
+        &for_op));
+  }
+  // Both authored and inserted checks produce ordinary scalar arithmetic.
+  // Legalize those expressions along with the program they check.
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
+      builder, IREE_SV("source"),
+      loom_target_pipeline_build_sanitizer_assertion_materialization, user_data,
+      &for_op));
   // Finish reference rewrites after source expansion exposes static lanes and
   // before CFG finalization. Source-to-low owns the final legality check.
   IREE_RETURN_IF_ERROR(
@@ -1086,21 +1100,6 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
     IREE_RETURN_IF_ERROR(
         loom_target_pipeline_build_resumed_source_inlining(builder, user_data));
   }
-  if (loom_target_pipeline_sanitizer_has_checks(
-          context, LOOM_SANITIZER_CHECK_ACCESS | LOOM_SANITIZER_CHECK_VALUE |
-                       LOOM_SANITIZER_CHECK_OPERATION)) {
-    IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
-        builder, IREE_SV("source"),
-        loom_target_pipeline_build_sanitizer_assertion_selection, user_data,
-        &for_op));
-  }
-  // Authored semantic assertions are executable independently of insertion
-  // policy. Collapse both authored and inserted forms to kernel.assert before
-  // source-to-low asks the selected target to execute or reject the boundary.
-  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
-      builder, IREE_SV("source"),
-      loom_target_pipeline_build_sanitizer_assertion_materialization, user_data,
-      &for_op));
   if (loom_target_pipeline_sanitizer_has_checks(context,
                                                 LOOM_SANITIZER_CHECK_RACE)) {
     IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(

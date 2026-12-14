@@ -551,10 +551,8 @@ TEST_F(TargetPipelineTest, ZeroChecksStillMaterializesAuthoredAssertions) {
   EXPECT_EQ(counts.sanitizer_insert_assertions, 0);
   EXPECT_EQ(counts.sanitizer_insert_race_observations, 0);
   EXPECT_EQ(counts.sanitizer_materialize_assertions, 1);
-  EXPECT_LT(counts.first_scf_to_cfg_ordinal,
-            counts.sanitizer_materialize_assertions_ordinal);
   EXPECT_LT(counts.sanitizer_materialize_assertions_ordinal,
-            counts.boundary_projection_ordinal);
+            counts.first_complete_target_legalization_ordinal);
   EXPECT_EQ(counts.other_sanitizer_runs, 0);
 }
 

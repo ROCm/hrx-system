@@ -447,3 +447,34 @@ func.def public @lower_boundary(%x$9: f64) -> (f64) {
   %x$11 = scalar.assume %x$9 [eq(%x$9, -9.2233720368547758e+18)] : f64
   func.return %x$11 : f64
 }
+
+// ====
+// The caller promises the inputs lie in the interval used for interpolation.
+#include <loomcxx/predicate.h>
+float weight(float x) {
+  loom::assume(0.0f < x && x <= 1.0f);
+  return x;
+}
+
+// ----
+func.def public @weight(%x$0: f32) -> (f32) {
+  %x$2 = scalar.assume %x$0 [gt(%x$0, 0.0)] : f32
+  %x$3 = scalar.assume %x$2 [le(%x$2, 1.0)] : f32
+  func.return %x$3 : f32
+}
+
+// ====
+// A mixed comparison constrains the converted float. The original integer
+// remains available at its full source precision.
+#include <loomcxx/predicate.h>
+unsigned count(unsigned value) {
+  loom::assume(value < 16.5f);
+  return value;
+}
+
+// ----
+func.def public @count(%value: i32) -> (i32) {
+  %2 = scalar.uitofp %value : i32 to f32
+  %3 = scalar.assume %2 [lt(%2, 16.5)] : f32
+  func.return %value : i32
+}

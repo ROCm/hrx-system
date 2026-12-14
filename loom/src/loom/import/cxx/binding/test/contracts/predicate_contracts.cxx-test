@@ -296,3 +296,15 @@ std::float16_t midpoint(std::float16_t weight) [[loom::where(weight == 0.5)]] {
 func.def public @midpoint(%weight: f16) -> (f16) where [eq(%weight, 0.5)] {
   func.return %weight : f16
 }
+
+// ====
+#include <loomcxx/predicate.h>
+float inside(float x, float ceiling)
+    [[loom::where(loom::predicate::range(x, 0.125, ceiling))]] {
+  return x;
+}
+
+// ----
+func.def public @inside(%x: f32, %ceiling: f32) -> (f32) where [range(%x, 0.125, %ceiling)] {
+  func.return %x : f32
+}

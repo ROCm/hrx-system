@@ -927,12 +927,15 @@ bool loom_value_facts_predicate_conflict(
     loom_value_facts_t facts, const loom_predicate_t* predicate,
     loom_value_fact_predicate_conflict_t* out_conflict);
 
-// Tightens facts using a single predicate constraint, combining integer bounds
-// with the known divisor and independent nonzero/power-of-two predicates.
-// Modifies the facts in place and recomputes flags afterward. The caller is
-// responsible for enforcing that the predicate is legal for the value type.
-void loom_value_facts_apply_predicate(loom_value_facts_t* facts,
+// Refines a scalar using a verified predicate. A floating literal endpoint
+// is projected into the subject's representable domain before intersection.
+void loom_value_facts_apply_predicate(loom_scalar_type_t type,
+                                      loom_value_facts_t* facts,
                                       const loom_predicate_t* predicate);
+
+// Refines integer bounds, divisibility, and flags from an integer predicate.
+void loom_value_facts_apply_integer_predicate(
+    loom_value_facts_t* facts, const loom_predicate_t* predicate);
 
 // Refines either side of an integer equality or ordered relation. Equality
 // combines bounds, divisibility, and numeric predicates; ordered relations

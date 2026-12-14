@@ -43,6 +43,23 @@ kernel.def @assert_semantic_value_nonzero() {
   kernel.return
 }
 
+// Bit pattern 1 is positive in both widths. The checks exercise narrow
+// integer legalization and native floating modes that flush subnormals.
+kernel.def @assert_positive_float() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%bits: i32, %output: buffer) {
+  %value = scalar.bitcast %bits : i32 to f32
+  %half_bits = scalar.trunci %bits : i32 to i16
+  %half = scalar.bitcast %half_bits : i16 to f16
+  sanitizer.assert.op %value, %half [gt(%value, 0), gt(%half, 0)] : f32, f16
+  %base = index.constant 0 : offset
+  %global = buffer.assume.memory_space<global> %output : buffer
+  %view = buffer.view %global[%base] : buffer -> view<1xi32>
+  view.store %bits, %view[0] : i32, view<1xi32>
+  kernel.return
+}
+
 kernel.def @assert_semantic_operation_nonzero() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
@@ -143,6 +160,25 @@ check.scenario @semantic_value_assertion_scenario {
     %value = check.literal value(0) : i32
     %output = check.generate.fill value(11) : tensor<1xi32>
     check.compare<@assert_semantic_value_nonzero, @assert_nonzero_oracle>(%value, %output) : (i32, tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1xi32>
+      check.expect.event<device> {count = 1, operation = "kernel.assert", severity = "error", type = "ubsan_report", ubsan = {check = "assertion", operand0 = 0, operand1 = 0}}
+    }
+  }
+  check.return
+}
+
+check.scenario @strict_positive_subnormal {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %least_positive = check.literal value(1) : i32
+    %output = check.generate.fill value(0) : tensor<1xi32>
+    check.compare<@assert_positive_float, @assert_nonzero_oracle>(%least_positive, %output) : (i32, tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %zero = check.literal value(0) : i32
+    %output = check.generate.fill value(11) : tensor<1xi32>
+    check.compare<@assert_positive_float, @assert_nonzero_oracle>(%zero, %output) : (i32, tensor<1xi32>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<1xi32>
       check.expect.event<device> {count = 1, operation = "kernel.assert", severity = "error", type = "ubsan_report", ubsan = {check = "assertion", operand0 = 0, operand1 = 0}}
     }

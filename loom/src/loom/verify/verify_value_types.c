@@ -324,23 +324,6 @@ static loom_diagnostic_param_t loom_verify_dimension_field_param(
                                                 buffer_size);
 }
 
-// Target-low registers may retain the exact source value type they carry.
-// Untyped registers expose only their physical carrier and have no semantic
-// type suitable for source-level constraints.
-static bool loom_verify_semantic_value_type(loom_type_t carrier_type,
-                                            loom_type_t* out_type) {
-  if (!loom_type_is_register(carrier_type)) {
-    *out_type = carrier_type;
-    return true;
-  }
-  const loom_type_t* value_type = loom_type_register_value_type(carrier_type);
-  if (value_type == NULL) {
-    return false;
-  }
-  *out_type = *value_type;
-  return true;
-}
-
 IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
 loom_verify_emit_dimension_ref_out_of_range(loom_verify_state_t* state,
                                             const loom_op_t* op,
@@ -391,10 +374,10 @@ static void loom_verify_dimension_dependencies(
     } else {
       const loom_type_t carrier_type =
           loom_module_value_type(state->module, provider);
-      loom_type_t semantic_type = {0};
-      if (!loom_verify_semantic_value_type(carrier_type, &semantic_type) ||
-          !loom_type_is_scalar(semantic_type) ||
-          loom_type_element_type(semantic_type) != LOOM_SCALAR_TYPE_INDEX) {
+      const loom_type_t* semantic_type =
+          loom_type_semantic_value_type(&carrier_type);
+      if (!semantic_type || !loom_type_is_scalar(*semantic_type) ||
+          loom_type_element_type(*semantic_type) != LOOM_SCALAR_TYPE_INDEX) {
         loom_verify_emit_dimension_ref_wrong_type(state, op, field, provider,
                                                   carrier_type);
       }
@@ -675,6 +658,11 @@ void loom_verify_attribute_value_refs(loom_verify_state_t* state,
 
 static iree_string_view_t loom_verify_predicate_expected_type(uint8_t kind) {
   switch ((loom_predicate_kind_t)kind) {
+    case LOOM_PREDICATE_LT:
+    case LOOM_PREDICATE_LE:
+    case LOOM_PREDICATE_GT:
+    case LOOM_PREDICATE_GE:
+    case LOOM_PREDICATE_RANGE:
     case LOOM_PREDICATE_EQ:
     case LOOM_PREDICATE_NE:
       return IREE_SV("numeric scalar");
@@ -866,8 +854,9 @@ static void loom_verify_predicate(
 
     const loom_type_t carrier_type =
         loom_module_value_type(state->module, value_id);
-    loom_type_t semantic_type = {0};
-    if (!loom_verify_semantic_value_type(carrier_type, &semantic_type)) {
+    const loom_type_t* semantic_type =
+        loom_type_semantic_value_type(&carrier_type);
+    if (!semantic_type) {
       continue;
     }
     if (!loom_predicate_kind_accepts_value_type(predicate->kind,
@@ -877,13 +866,13 @@ static void loom_verify_predicate(
           predicate->kind);
     }
     if (!has_type_anchor) {
-      anchor_semantic_type = semantic_type;
+      anchor_semantic_type = *semantic_type;
       anchor_carrier_type = carrier_type;
       anchor_argument_index = argument_index;
       has_type_anchor = true;
-    } else if (!loom_type_equal(anchor_semantic_type, semantic_type) &&
+    } else if (!loom_type_equal(anchor_semantic_type, *semantic_type) &&
                loom_verify_predicate_requires_matching_types(
-                   predicate->kind, anchor_semantic_type, semantic_type)) {
+                   predicate->kind, anchor_semantic_type, *semantic_type)) {
       loom_verify_emit_predicate_type_mismatch(
           state, op, name, predicate_index, anchor_argument_index,
           anchor_carrier_type, argument_index, carrier_type);

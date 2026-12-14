@@ -7,6 +7,7 @@
 #include "loom/decision/predicate.h"
 
 #include "loom/ir/float_facts.h"
+#include "loom/ir/float_format.h"
 
 static loom_decision_truth_t loom_decision_truth_from_bool(bool value) {
   return value ? LOOM_DECISION_TRUTH_TRUE : LOOM_DECISION_TRUTH_FALSE;
@@ -106,77 +107,11 @@ static loom_decision_truth_t loom_decision_predicate_evaluate_unsigned_relation(
   }
 }
 
-static loom_decision_truth_t loom_decision_predicate_float_equal(
-    const loom_decision_predicate_operand_t* lhs,
-    const loom_decision_predicate_operand_t* rhs) {
-  if (loom_value_facts_is_nan(lhs->facts) ||
-      loom_value_facts_is_nan(rhs->facts)) {
-    return LOOM_DECISION_TRUTH_FALSE;
-  }
-  if (loom_decision_operands_have_same_identity(lhs, rhs) &&
-      (loom_value_facts_is_not_nan(lhs->facts) ||
-       loom_value_facts_is_not_nan(rhs->facts))) {
-    return LOOM_DECISION_TRUTH_TRUE;
-  }
-  const bool lhs_is_float = loom_value_facts_is_float(lhs->facts);
-  const bool rhs_is_float = loom_value_facts_is_float(rhs->facts);
-  if (lhs_is_float && rhs_is_float) {
-    if (!loom_value_facts_is_exact(lhs->facts) ||
-        !loom_value_facts_is_exact(rhs->facts)) {
-      return LOOM_DECISION_TRUTH_UNKNOWN;
-    }
-    // IEEE equality merges the two zero encodings. Compare retained bits so
-    // host denormal flushing cannot merge a subnormal with zero.
-    const int64_t lhs_bits = lhs->facts.range_lo;
-    const int64_t rhs_bits = rhs->facts.range_lo;
-    return loom_decision_truth_from_bool(
-        lhs_bits == rhs_bits || ((lhs_bits | rhs_bits) & INT64_MAX) == 0);
-  }
-
-  // Integer literals retain their exact value. Converting them to double could
-  // falsely prove equality after rounding an integer larger than 2^53.
-  const loom_value_facts_t float_facts = lhs_is_float ? lhs->facts : rhs->facts;
-  const loom_value_facts_t integer_facts =
-      lhs_is_float ? rhs->facts : lhs->facts;
-  double float_value = 0.0;
-  int64_t integer_value = 0;
-  if (!loom_value_facts_as_exact_float(LOOM_SCALAR_TYPE_F64, float_facts,
-                                       &float_value) ||
-      !loom_value_facts_as_exact_i64(integer_facts, &integer_value)) {
-    return LOOM_DECISION_TRUTH_UNKNOWN;
-  }
-  if (integer_value == 0) {
-    return loom_decision_truth_from_bool((float_facts.range_lo & INT64_MAX) ==
-                                         0);
-  }
-  if (float_value < -0x1p63 || float_value >= 0x1p63) {
-    return LOOM_DECISION_TRUTH_FALSE;
-  }
-  const int64_t truncated_value = (int64_t)float_value;
-  return loom_decision_truth_from_bool(float_value == (double)truncated_value &&
-                                       truncated_value == integer_value);
-}
-
 static IREE_ATTRIBUTE_ALWAYS_INLINE loom_decision_truth_t
-loom_decision_predicate_evaluate_relation(
+loom_decision_predicate_evaluate_integer_relation(
     loom_predicate_kind_t predicate_kind,
     const loom_decision_predicate_operand_t* lhs,
     const loom_decision_predicate_operand_t* rhs) {
-  if (loom_value_facts_is_float(lhs->facts) ||
-      loom_value_facts_is_float(rhs->facts)) {
-    if (predicate_kind == LOOM_PREDICATE_EQ ||
-        predicate_kind == LOOM_PREDICATE_NE) {
-      const loom_decision_truth_t equal =
-          loom_decision_predicate_float_equal(lhs, rhs);
-      if (equal == LOOM_DECISION_TRUTH_UNKNOWN ||
-          predicate_kind == LOOM_PREDICATE_EQ) {
-        return equal;
-      }
-      return loom_decision_truth_from_bool(equal == LOOM_DECISION_TRUTH_FALSE);
-    }
-    return LOOM_DECISION_TRUTH_UNKNOWN;
-  }
-
   if (loom_decision_operands_have_same_identity(lhs, rhs)) {
     switch (predicate_kind) {
       case LOOM_PREDICATE_EQ:
@@ -266,6 +201,91 @@ loom_decision_predicate_evaluate_relation(
   }
 }
 
+// Signed ranks collapse both zeros and compare subnormals independently of
+// the host floating-point mode. Numeric intervals can then use the same
+// relation evaluator as integer predicates.
+static int64_t loom_decision_float_rank(int64_t bits) {
+  return bits < 0 ? INT64_MIN - bits : bits;
+}
+
+static loom_decision_predicate_operand_t loom_decision_float_ranks(
+    const loom_decision_predicate_operand_t* operand) {
+  const loom_float_interval_t interval =
+      loom_value_facts_float_interval(LOOM_SCALAR_TYPE_F64, &operand->facts);
+  loom_decision_predicate_operand_t ranks = {
+      .facts =
+          loom_value_facts_make(loom_decision_float_rank(interval.lower),
+                                loom_decision_float_rank(interval.upper), 1),
+      .identity = operand->identity,
+  };
+  ranks.facts.flags |= operand->facts.flags & LOOM_VALUE_FACT_NON_ZERO;
+  return ranks;
+}
+
+static loom_decision_truth_t loom_decision_predicate_evaluate_float_relation(
+    loom_predicate_kind_t kind, const loom_decision_predicate_operand_t* lhs,
+    const loom_decision_predicate_operand_t* rhs) {
+  const loom_decision_truth_t unordered =
+      loom_decision_truth_from_bool(kind == LOOM_PREDICATE_NE);
+  if (loom_value_facts_is_nan(lhs->facts) ||
+      loom_value_facts_is_nan(rhs->facts)) {
+    return unordered;
+  }
+  if (!loom_value_facts_is_float(lhs->facts)) {
+    const loom_decision_predicate_operand_t* tmp = lhs;
+    lhs = rhs;
+    rhs = tmp;
+    kind = loom_predicate_swap_relation(kind);
+  }
+  const loom_decision_predicate_operand_t left_ranks =
+      loom_decision_float_ranks(lhs);
+  loom_decision_predicate_operand_t right_ranks;
+  bool may_be_unordered = !loom_value_facts_is_not_nan(lhs->facts);
+  if (loom_value_facts_is_float(rhs->facts)) {
+    right_ranks = loom_decision_float_ranks(rhs);
+    const bool rhs_may_be_nan = !loom_value_facts_is_not_nan(rhs->facts);
+    may_be_unordered = loom_decision_operands_have_same_identity(lhs, rhs)
+                           ? may_be_unordered && rhs_may_be_nan
+                           : may_be_unordered || rhs_may_be_nan;
+  } else {
+    int64_t literal;
+    if (!loom_value_facts_as_exact_i64(rhs->facts, &literal)) {
+      return LOOM_DECISION_TRUTH_UNKNOWN;
+    }
+    uint64_t bound;
+    if (!loom_float_predicate_literal_bound(
+            LOOM_SCALAR_TYPE_F64, kind, LOOM_PRED_ARG_CONST, literal, &bound)) {
+      return unordered;
+    }
+    if (kind == LOOM_PREDICATE_LT) {
+      kind = LOOM_PREDICATE_LE;
+    }
+    if (kind == LOOM_PREDICATE_GT) {
+      kind = LOOM_PREDICATE_GE;
+    }
+    right_ranks = (loom_decision_predicate_operand_t){
+        .facts = loom_value_facts_exact_i64(
+            loom_decision_float_rank((int64_t)bound)),
+        .identity = LOOM_DECISION_OPERAND_IDENTITY_NONE,
+    };
+  }
+  const loom_decision_truth_t numeric =
+      loom_decision_predicate_evaluate_integer_relation(kind, &left_ranks,
+                                                        &right_ranks);
+  return may_be_unordered && numeric != unordered ? LOOM_DECISION_TRUTH_UNKNOWN
+                                                  : numeric;
+}
+
+static loom_decision_truth_t loom_decision_predicate_evaluate_relation(
+    loom_predicate_kind_t kind, const loom_decision_predicate_operand_t* lhs,
+    const loom_decision_predicate_operand_t* rhs) {
+  return (loom_value_facts_is_float(lhs->facts) ||
+          loom_value_facts_is_float(rhs->facts))
+             ? loom_decision_predicate_evaluate_float_relation(kind, lhs, rhs)
+             : loom_decision_predicate_evaluate_integer_relation(kind, lhs,
+                                                                 rhs);
+}
+
 static loom_decision_truth_t loom_decision_predicate_evaluate_multiple(
     const loom_decision_predicate_operand_t* value,
     const loom_decision_predicate_operand_t* divisor) {
@@ -308,10 +328,23 @@ static loom_decision_truth_t loom_decision_predicate_evaluate_range(
     const loom_decision_predicate_operand_t* value,
     const loom_decision_predicate_operand_t* lower,
     const loom_decision_predicate_operand_t* upper) {
+  if (loom_value_facts_is_float(value->facts)) {
+    const loom_decision_truth_t low =
+        loom_decision_predicate_evaluate_float_relation(LOOM_PREDICATE_GE,
+                                                        value, lower);
+    const loom_decision_truth_t high =
+        loom_decision_predicate_evaluate_float_relation(LOOM_PREDICATE_LE,
+                                                        value, upper);
+    if (low == LOOM_DECISION_TRUTH_FALSE || high == LOOM_DECISION_TRUTH_FALSE) {
+      return LOOM_DECISION_TRUTH_FALSE;
+    }
+    return low == LOOM_DECISION_TRUTH_TRUE && high == LOOM_DECISION_TRUTH_TRUE
+               ? LOOM_DECISION_TRUTH_TRUE
+               : LOOM_DECISION_TRUTH_UNKNOWN;
+  }
   int64_t lower_bound = 0;
   int64_t upper_bound = 0;
-  if (loom_value_facts_is_float(value->facts) ||
-      !loom_value_facts_as_exact_i64(lower->facts, &lower_bound) ||
+  if (!loom_value_facts_as_exact_i64(lower->facts, &lower_bound) ||
       !loom_value_facts_as_exact_i64(upper->facts, &upper_bound)) {
     return LOOM_DECISION_TRUTH_UNKNOWN;
   }
