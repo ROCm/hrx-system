@@ -26,7 +26,7 @@ typedef struct loom_serve_text_admission_t {
   iree_host_size_t cursor;
 } loom_serve_text_admission_t;
 
-// Reports capacity denial for cursor. Returns true with the next position if
+// Reports that cursor cannot proceed. Returns true with the next position if
 // the budget permits another probe in this pass. Otherwise restarts at zero
 // for the next capacity/arrival observation and returns false. Denied probes
 // do not spend budget. Count is the current nonempty FIFO size.

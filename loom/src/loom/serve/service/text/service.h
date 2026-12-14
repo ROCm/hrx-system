@@ -150,9 +150,10 @@ iree_status_t loom_serve_text_service_try_open_checkpoint(
 // Lookup leaves at least one known input to establish selection normally.
 // Automatic prefixes yield before idle histories under admission pressure,
 // including replaying a selected prefix if keeping it prevents admission.
-// This policy preserves the submitted packet and imposes no wait for peers.
-// Peer cancellation discards its live row, not independently pinned endpoints,
-// at a completed stage boundary. Capacities match the created model.
+// On a cold miss, a queued request can follow an older runnable prefill to a
+// matching natural frontier. Active rows continue under ordinary scheduling.
+// Peer cancellation preserves independently pinned endpoints. Capacities match
+// the created model.
 //
 // HTTP and native acceptance queue demand without starting source work. The
 // owner advances the service to start preparation, counting, and checkpoint

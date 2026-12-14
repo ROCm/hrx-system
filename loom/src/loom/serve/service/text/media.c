@@ -409,3 +409,18 @@ bool loom_serve_text_chat_media_identity_equal_chat(
   return identity->count == chat->projections.count &&
          loom_serve_text_chat_media_identity_is_prefix(identity, chat);
 }
+
+bool loom_serve_text_chat_media_equal(const loom_serve_text_chat_t* lhs,
+                                      const loom_serve_text_chat_t* rhs) {
+  if (lhs->projections.count != rhs->projections.count) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < lhs->projections.count; ++i) {
+    if (!loom_serve_media_digest_equal(
+            &lhs->projections.values[i].identity_digest,
+            &rhs->projections.values[i].identity_digest)) {
+      return false;
+    }
+  }
+  return true;
+}

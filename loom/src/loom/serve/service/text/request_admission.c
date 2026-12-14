@@ -328,6 +328,10 @@ static bool loom_serve_text_begin_preparation_at(
     return false;
   }
   loom_serve_text_pending_request_t* pending = service->pending.values[index];
+  if (pending->prefix.producer) {
+    // Reconsider after device retirement, before borrowing an idle row.
+    return false;
+  }
   if (loom_serve_text_media_projector_borrows(service->projector,
                                               pending->media)) {
     return false;
@@ -426,8 +430,116 @@ void loom_serve_text_complete_retention(loom_serve_text_service_t* service) {
   service->pool.trim.pending = true;
 }
 
-// Resolves prefix elision before starting the independent image component.
-// Image preparation holds logical consumer capacity, not language parameters.
+// A voluntary delay never prevents probing later arrivals at the FIFO limit.
+static bool loom_serve_text_can_defer_prefix(
+    const loom_serve_text_pending_queue_t* queue) {
+  return queue->count == 1 ||
+         queue->admission.overtakes < queue->admission.budget;
+}
+
+static bool loom_serve_text_prefill_is_runnable(
+    const loom_serve_text_session_t* session) {
+  const loom_serve_text_consumer_t consumer = session->request.consumer;
+  return consumer.self &&
+         session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL &&
+         !session->request.publication.diagnostic.code &&
+         consumer.vtable->is_open(consumer.self) &&
+         !consumer.vtable->is_blocked(consumer.self);
+}
+
+// A cold miss may follow one older prefill. Verify enough common input for
+// the first eligible capture, then try the last whole window at which the
+// producer would still have private input for selection. These comparisons
+// bound the delay. Only a retired cache entry establishes actual reuse.
+static bool loom_serve_text_follow_prefill(
+    const loom_serve_text_service_t* service,
+    loom_serve_text_pending_request_t* pending) {
+  const iree_host_size_t window =
+      loom_serve_text_prefill_window(&service->scheduling);
+  const iree_host_size_t first =
+      iree_max(window, service->pool.geometry.block_size);
+  if (!window || pending->input.count <= first ||
+      !loom_serve_text_can_defer_prefix(&service->pending)) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    const loom_serve_text_session_t* producer = service->sessions[i];
+    const iree_host_size_t count = producer->request.input.count;
+    if (producer->lifetime.serial >= pending->receipt.serial ||
+        producer->request.retained_count || count <= first ||
+        producer->request.input.offset >= first ||
+        !loom_serve_text_prefill_is_runnable(producer) ||
+        !loom_serve_text_chat_media_equal(&producer->request.chat,
+                                          &pending->chat)) {
+      continue;
+    }
+    const int32_t* tokens =
+        iree_vm_buffer_const_data(producer->request.input.storage);
+    if (memcmp(tokens, pending->input.tokens, first * sizeof(*tokens))) {
+      continue;
+    }
+    const iree_host_size_t late = (count - 1) / window * window;
+    pending->prefix.producer = producer;
+    pending->prefix.serial = producer->lifetime.serial;
+    pending->prefix.matched_count = first;
+    if (late > first && late < pending->input.count &&
+        !memcmp(tokens + first, pending->input.tokens + first,
+                (late - first) * sizeof(*tokens))) {
+      pending->prefix.matched_count = late;
+    }
+    return true;
+  }
+  return false;
+}
+
+// Packed peers can shift either cut. After the first opportunity, keep
+// following only while the original capture still exists and a full next
+// window cannot overrun the verified match and replace a useful endpoint.
+static bool loom_serve_text_prefix_pending(
+    const loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending) {
+  const loom_serve_text_session_t* producer = pending->prefix.producer;
+  if (producer->lifetime.serial != pending->prefix.serial ||
+      !loom_serve_text_prefill_is_runnable(producer) ||
+      !loom_serve_text_can_defer_prefix(&service->pending)) {
+    return false;
+  }
+  const iree_host_size_t window =
+      loom_serve_text_prefill_window(&service->scheduling);
+  const iree_host_size_t offset = producer->request.input.offset;
+  if (offset < iree_max(window, service->pool.geometry.block_size)) {
+    return true;
+  }
+  return offset <= pending->prefix.matched_count - window &&
+         loom_serve_text_prefix_reference_unchanged(
+             &producer->request.prefix.created);
+}
+
+// Resolves automatic sharing before reserving state or projecting any media.
+// A continuation already owns its selected endpoint. Other retries search
+// again because the cache can change between attempts.
+static bool loom_serve_text_defer_for_prefix(
+    loom_serve_text_service_t* service) {
+  loom_serve_text_pending_request_t* pending =
+      service->pending.prepared.request;
+  if (!service->prefixes.capacity || pending->continuation.session ||
+      pending->prefix.mode == LOOM_SERVE_TEXT_PENDING_PREFIX_REPLAY ||
+      pending->input.retained_count || pending->checkpoint) {
+    return false;
+  }
+  service->pending.prepared.prefix = loom_serve_text_prefix_cache_find(
+      &service->prefixes, &pending->chat, pending->input.count,
+      pending->input.tokens);
+  if (pending->prefix.mode != LOOM_SERVE_TEXT_PENDING_PREFIX_AUTO ||
+      service->pending.prepared.index != service->pending.admission.cursor) {
+    return false;
+  }
+  pending->prefix.mode = LOOM_SERVE_TEXT_PENDING_PREFIX_LOOKUP;
+  return !service->pending.prepared.prefix &&
+         loom_serve_text_follow_prefill(service, pending);
+}
+
+// Prepare only the media that remains after prefix elision.
 static iree_status_t loom_serve_text_prepare_media(
     loom_serve_text_service_t* service, bool* out_ready,
     bool* out_state_capacity) {
@@ -438,12 +550,6 @@ static iree_status_t loom_serve_text_prepare_media(
   }
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
-  if (!pending->continuation.session && !pending->replay_prefix &&
-      !pending->input.retained_count && !pending->checkpoint) {
-    service->pending.prepared.prefix = loom_serve_text_prefix_cache_find(
-        &service->prefixes, &pending->chat, pending->input.count,
-        pending->input.tokens);
-  }
   const iree_host_size_t consumed =
       service->pending.prepared.prefix ? service->pending.prepared.prefix->count
                                        : 0;
@@ -629,6 +735,20 @@ iree_status_t loom_serve_text_complete_reservation(
 iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
                                             bool allow_preparation) {
+  // A tail can hold an unsubmitted residency turn across several publications.
+  // Restore FIFO priority when an earlier follower can revisit the cache.
+  for (iree_host_size_t i = 0; i < service->pending.admission.cursor; ++i) {
+    loom_serve_text_pending_request_t* earlier = service->pending.values[i];
+    if (earlier->prefix.producer &&
+        !loom_serve_text_prefix_pending(service, earlier)) {
+      earlier->prefix.producer = NULL;
+      loom_runtime_residency_cancel_admission(
+          loom_serve_text_model_residency(service->model));
+      memset(&service->pending.prepared, 0, sizeof(service->pending.prepared));
+      service->pending.admission.cursor = 0;
+      break;
+    }
+  }
   // Cancellation can leave a completed full-cache exchange without its
   // incoming admission. Settle that excess here, never in terminal teardown's
   // host-only pending removal while device ownership may remain unresolved.
@@ -653,6 +773,18 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
   iree_status_t status = iree_ok_status();
   while (service->pending.count && iree_status_is_ok(status)) {
     if (!service->pending.prepared.session) {
+      loom_serve_text_pending_request_t* selected =
+          service->pending.values[service->pending.admission.cursor];
+      if (selected->prefix.producer) {
+        if (loom_serve_text_prefix_pending(service, selected)) {
+          if (loom_serve_text_admission_blocked(&service->pending.admission,
+                                                service->pending.count)) {
+            continue;
+          }
+          break;
+        }
+        selected->prefix.producer = NULL;
+      }
       if (allow_preparation) {
         loom_serve_text_begin_preparation(service);
       }
@@ -663,6 +795,10 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
     }
     loom_serve_text_pending_request_t* pending =
         service->pending.prepared.request;
+    if (loom_serve_text_defer_for_prefix(service)) {
+      memset(&service->pending.prepared, 0, sizeof(service->pending.prepared));
+      continue;
+    }
     loom_serve_text_session_t* session = service->pending.prepared.session;
     const iree_host_size_t retained_count = pending->input.retained_count;
     const iree_host_size_t reservation = pending->reservation;
@@ -745,7 +881,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
               &service->prefixes, service->pending.prepared.prefix);
         }
         service->pending.prepared.prefix = NULL;
-        pending->replay_prefix = true;
+        pending->prefix.mode = LOOM_SERVE_TEXT_PENDING_PREFIX_REPLAY;
         service->pool.trim.pending = true;
         continue;
       }

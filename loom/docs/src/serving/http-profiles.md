@@ -614,6 +614,24 @@ lifetimes. New branches and memory pressure can still reclaim entries. Reuse
 depends on exact token and media identity. Message labels do not select an
 entry. `cached_tokens` reports the prefix actually used.
 
+Concurrent requests can share a prefix even on a cold cache. A request
+that matches an older active prefill for at least one prefill window and
+one KV page can stay queued until a useful checkpoint is ready. Each
+request still processes its own remaining input and selects its own output.
+For example, with `prefill_capacity` set to 4,096 and `continuation_epochs`
+set to 1, four 11,805-token prompts sharing the first 11,785 tokens can
+reuse a checkpoint at 8,192. The first request processes all 11,805 tokens.
+Each of the other three processes 3,613.
+
+This reuse is opportunistic. Other active rows can shift the checkpoint,
+and a prompt that fits in one window has no intermediate checkpoint. If
+the producer stalls or disconnects, the queued request can use an existing
+checkpoint or replay its input. Later admissions obey `admission_overtakes`.
+Time spent queued is included in `timings.queue_ms`. Setting
+`prefix_cache_capacity` to zero disables both automatic prefix capture
+and queuing for a matching prefill. As with a warm cache hit, a change
+in batch shape can affect token selection even with greedy decoding.
+
 `X-Loom-Checkpoint: NAME` requests an explicit immutable endpoint for the
 destination session. It is not best effort: an unknown name returns 404 and a
 history mismatch returns 400 before replacing the destination continuation.

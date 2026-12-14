@@ -127,6 +127,12 @@ TEST_F(TextMediaTest, CommitsExactSourceSemanticsToMediaIdentity) {
   EXPECT_EQ(iree_vm_buffer_length(identity.storage), 2u * 32u);
   EXPECT_TRUE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
+  std::array projections = {chat_.projections.values[0],
+                            chat_.projections.values[1]};
+  loom_serve_text_chat_t producer = {};
+  EXPECT_FALSE(loom_serve_text_chat_media_equal(&producer, &chat_));
+  producer.projections.values = projections.data();
+  producer.projections.count = projections.size();
   // Re-render new request facts through the plan boundary. Checked projections
   // are immutable; retention never reconstructs identity from mutated inputs.
   const auto apply = [&](const std::vector<uint8_t>& plan) {
@@ -145,14 +151,17 @@ TEST_F(TextMediaTest, CommitsExactSourceSemanticsToMediaIdentity) {
   plan = MessagePlan();
   plan.back() ^= 1;
   apply(plan);
+  EXPECT_FALSE(loom_serve_text_chat_media_equal(&producer, &chat_));
   EXPECT_FALSE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
   std::swap(images_[0].info.digest, images_[1].info.digest);
   apply(MessagePlan());
+  EXPECT_FALSE(loom_serve_text_chat_media_equal(&producer, &chat_));
   EXPECT_FALSE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
   std::swap(images_[0].info.digest, images_[1].info.digest);
   apply(MessagePlan());
+  EXPECT_TRUE(loom_serve_text_chat_media_equal(&producer, &chat_));
   loom_serve_text_chat_media_identity_t retained = {};
   loom_serve_text_chat_media_identity_retain(&identity, &retained);
   loom_serve_text_chat_media_identity_deinitialize(&identity);
