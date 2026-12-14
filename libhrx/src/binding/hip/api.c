@@ -22075,11 +22075,17 @@ hipGraphExecKernelNodeSetParams(hipGraphExec_t graphExec, hipGraphNode_t node,
   result =
       iree_hip_graph_set_kernel_params(stream_node, pNodeParams, &previous);
   if (result == hipSuccess) {
-    result = iree_hip_graph_exec_rebuild(exec, &edit);
-    if (result == hipSuccess) {
+    iree_status_t update_status =
+        iree_hal_streaming_graph_exec_update_kernel_node_locked(
+            exec, stream_node, &previous.command.dispatch,
+            hrx_command_dispatch_config(&previous.command.dispatch),
+            previous.cooperative != 0);
+    if (iree_status_is_ok(update_status)) {
       iree_hal_streaming_graph_release_kernel_params(stream_node->graph,
                                                      &previous);
     } else {
+      result =
+          iree_status_to_fixed_hip_result(update_status, hipErrorInvalidValue);
       iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
           iree_hal_streaming_graph_node_kernel(stream_node);
       iree_hal_streaming_graph_release_kernel_params(stream_node->graph, attrs);
