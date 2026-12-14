@@ -119,3 +119,21 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_
   %zmm_fast_rsqrt = vrsqrtph %zmm_value
   return %scalar_sqrt, %scalar_fast_rsqrt, %scalar_exact_rsqrt, %low_sqrt, %xmm_fast_rsqrt, %ymm_exact_rsqrt, %zmm_fast_rsqrt
 }
+
+// ====
+
+// Odd-width packets leave one live element in the low XMM lane.
+x86.target<avx2> @target
+
+func.def target(@target) @root_tail(%x: vector<1xf32>) -> (vector<1xf32>, vector<1xf32>) {
+  %root = vector.sqrtf %x : vector<1xf32>
+  %estimate = vector.rsqrtf<arcp|afn> %x : vector<1xf32>
+  func.return %root, %estimate : vector<1xf32>, vector<1xf32>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<1xf32>) -> (vector<1xf32>, vector<1xf32>)}) @root_tail(%x: reg<x86.xmm>) -> (reg<x86.xmm>, reg<x86.xmm>) asm {
+  %root = vsqrtss.xmm %x, %x
+  %estimate = vrsqrtss.xmm %x, %x
+  return %root, %estimate
+}

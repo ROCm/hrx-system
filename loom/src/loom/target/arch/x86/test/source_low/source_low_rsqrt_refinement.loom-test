@@ -56,7 +56,7 @@ low.func.def target<x86.avx512.core>(@target) abi(object_function) abi_layout({s
   %34 = mov.imm64 4609434218613702656
   %35 = vmovq.xmm.gpr64 %34
   %36 = avx2.vpbroadcastq.xmm %35
-  %37 = vrsqrt14pd.xmm %value
+  %37 = vrsqrt14sd.xmm %value, %value
   %38 = vmulpd.xmm %value, %37
   %39 = vmulpd.xmm %38, %37
   %40 = vmulpd.xmm %33, %39
