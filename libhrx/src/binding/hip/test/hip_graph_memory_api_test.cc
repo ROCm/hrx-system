@@ -366,6 +366,11 @@ TEST_F(HipGraphMemoryApiTest, BorrowedChildHandleFollowsItsOwnerLifetime) {
   EXPECT_EQ(hipErrorInvalidValue, api_.graph_destroy(embedded));
   ASSERT_EQ(hipSuccess, api_.instantiate(&executable_, embedded, 0));
   ASSERT_EQ(hipSuccess, api_.destroy_node(child_node));
+  // The executable retains the child storage after the public handle expires.
+  hipGraphNode_t error_node = nullptr;
+  hipGraphExecUpdateResult result;
+  EXPECT_EQ(hipErrorInvalidValue, api_.update_executable(executable_, embedded,
+                                                         &error_node, &result));
   Replay();
   ASSERT_FALSE(HasFatalFailure());
   EXPECT_EQ(callbacks_[0], 1);

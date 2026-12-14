@@ -18652,6 +18652,7 @@ HIPAPI hipError_t hipGraphDestroy(hipGraph_t graph) {
   }
 
   iree_hal_streaming_graph_t* stream_graph = (iree_hal_streaming_graph_t*)graph;
+  iree_hal_streaming_graph_retire_template(stream_graph);
   iree_hal_streaming_graph_release(stream_graph);
 
   IREE_TRACE_ZONE_END(z0);
@@ -19047,7 +19048,8 @@ hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
                    hipGraphExecUpdateResult* updateResult_out) {
   HIP_API_BEGIN();
   IREE_TRACE_ZONE_BEGIN(z0);
-  if (!hGraphExec || !hGraph || !hErrorNode_out || !updateResult_out) {
+  if (!hGraphExec || !hErrorNode_out || !updateResult_out ||
+      !iree_hip_graph_handle_is_live(hGraph)) {
     IREE_TRACE_ZONE_END(z0);
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
@@ -21489,7 +21491,7 @@ HIPAPI hipError_t hipGraphChildGraphNodeGetGraph(hipGraphNode_t node,
   *pGraph = NULL;
   iree_hal_streaming_graph_node_t* stream_node =
       (iree_hal_streaming_graph_node_t*)node;
-  if (!stream_node->graph ||
+  if (!iree_hip_graph_handle_is_live((hipGraph_t)stream_node->graph) ||
       stream_node->type != IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH ||
       !iree_hal_streaming_graph_node_child_graph(stream_node)->graph) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);

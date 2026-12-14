@@ -61,7 +61,8 @@ iree_hal_streaming_make_host_operation(iree_status_t (*operation)(void*)) {
 
 // Frontend-owned FIFO of ready compatibility callouts. Native queues retain
 // responsibility for dependency waiting and GPU visibility. Only application
-// host functions and bulk compatibility CPU copies use this execution owner.
+// host functions, object destructors, and compatibility CPU copies use this
+// execution owner.
 typedef struct iree_hal_streaming_host_callback_queue_t {
   // Allocator owning callback captures and the lazily started worker.
   iree_allocator_t host_allocator;
@@ -76,6 +77,8 @@ typedef struct iree_hal_streaming_host_callback_queue_t {
   iree_hal_streaming_host_callback_job_t* head;
   // Last ready callback, or NULL when the FIFO is empty.
   iree_hal_streaming_host_callback_job_t* tail;
+  // Host ownership whose failed timeline requires native teardown for release.
+  iree_hal_streaming_host_callback_job_t* failed_releases;
   // Live prepared captures, including native callbacks not yet ready/cancelled.
   // Shutdown joins these references before releasing frontend device owners.
   iree_host_size_t capture_count;
@@ -116,6 +119,16 @@ iree_status_t iree_hal_streaming_host_callback_prepare(
     iree_hal_streaming_host_callback_t callback, void* user_data,
     iree_host_size_t user_data_size, iree_hal_resource_t* resource,
     iree_hal_host_call_t* out_call);
+
+// Retains |resource| through an accepted completion point. The existing
+// callback worker drops the reference on success. Failure of a timeline does
+// not prove retirement, so in that case the reference survives queue stop and
+// is dropped at deinitialization after native teardown. The resource must
+// contain only independent host ownership. Rejection acquires no references.
+iree_status_t iree_hal_streaming_host_callback_release_after(
+    iree_hal_streaming_host_callback_queue_t* queue,
+    iree_hal_semaphore_t* semaphore, uint64_t value,
+    iree_hal_resource_t* resource);
 
 #ifdef __cplusplus
 }  // extern "C"

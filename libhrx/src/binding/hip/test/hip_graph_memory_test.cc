@@ -43,6 +43,8 @@ void HipGraphMemoryApiTest::SetUpTestSuite() {
   RESOLVE(free_host, "hipFreeHost");
   RESOLVE(graph_create, "hipGraphCreate");
   RESOLVE(graph_destroy, "hipGraphDestroy");
+  RESOLVE(create_object, "hipUserObjectCreate");
+  RESOLVE(retain_object, "hipGraphRetainUserObject");
   RESOLVE(graph_clone, "hipGraphClone");
   RESOLVE(find_clone_node, "hipGraphNodeFindInClone");
   RESOLVE(instantiate, "hipGraphInstantiateWithFlags");

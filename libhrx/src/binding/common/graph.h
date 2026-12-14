@@ -569,6 +569,11 @@ void iree_hal_streaming_graph_attach_copy_callback(
 void iree_hal_streaming_graph_retain(iree_hal_streaming_graph_t* graph);
 void iree_hal_streaming_graph_release(iree_hal_streaming_graph_t* graph);
 
+// Ends the public template's ownership, including its embedded child copies.
+// Executables may still be retaining the template for original node identities.
+void iree_hal_streaming_graph_retire_template(
+    iree_hal_streaming_graph_t* graph);
+
 iree_host_size_t iree_hal_streaming_graph_size(
     iree_hal_streaming_graph_t* graph);
 
@@ -812,7 +817,7 @@ typedef struct iree_hal_streaming_graph_user_object_ref_t {
   struct iree_hal_streaming_graph_user_object_ref_t* next;
   // Opaque API object retained by this graph template.
   void* object;
-  // Number of references currently held by this graph template.
+  // Positive reference count. Releasing the last reference unlinks the entry.
   uint64_t count;
   // Callback used when cloning this graph template.
   iree_hal_streaming_graph_user_object_retain_fn_t retain;
@@ -879,10 +884,13 @@ typedef struct iree_hal_streaming_graph_t {
   bool is_executable_snapshot;
   // Number of host helpers attached to public copy operations.
   iree_host_size_t copy_helper_count;
-  // Opaque user objects retained by this graph template.
+  // Independent host objects retained by this graph. Operations own their
+  // device resources separately so these releases can outlive native teardown.
   iree_hal_streaming_graph_user_object_ref_t* user_object_refs;
-  // Optional frontend notification before final destruction. Not inherited by
-  // clones; lets a frontend invalidate borrowed handles without retaining us.
+  // Last root launch preceding installation of this private snapshot.
+  uint64_t installed_after_launch;
+  // Optional frontend notification when the public handle expires. Clones
+  // have independent handles.
   void (*destroy_callback)(iree_hal_streaming_graph_t* graph);
 
   // True when the graph directly contains memory allocation or free nodes.
@@ -968,11 +976,12 @@ const iree_hal_streaming_graph_recording_t*
 iree_hal_streaming_graph_exec_recording(
     const iree_hal_streaming_graph_exec_t* exec);
 
-// Stack scratch for one serialized edit. No replay or ownership object is
-// allocated: this holds a rejected candidate or detached recording for cleanup.
+// Stack scratch for one serialized edit.
 typedef struct iree_hal_streaming_graph_exec_edit_t {
   // Released after end_edit unlocks, so destruction can reenter the executable.
   iree_hal_streaming_graph_recording_t recording;
+  // Editor reference to objects transferred to a pending launch, if any.
+  iree_hal_resource_t* retired_objects;
 } iree_hal_streaming_graph_exec_edit_t;
 
 // Locks private descriptions without excluding launches of the installed

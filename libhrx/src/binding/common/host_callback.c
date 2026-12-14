@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "iree/async/semaphore.h"
 #include "iree/hal/semaphore.h"
 
 struct iree_hal_streaming_host_callback_job_t {
@@ -15,7 +16,8 @@ struct iree_hal_streaming_host_callback_job_t {
   iree_hal_resource_t resource;
   // Allocator copied from the owning frontend for terminal cleanup.
   iree_allocator_t host_allocator;
-  // Borrowed registry owner, live through synchronous native device teardown.
+  // Borrowed registry owner until the capture ends. Failed releases detach
+  // from the queue's live captures while awaiting native teardown.
   iree_hal_streaming_host_callback_queue_t* queue;
   // Next ready callback, linked only while queued under the owner's mutex.
   iree_hal_streaming_host_callback_job_t* next;
@@ -39,10 +41,12 @@ static void iree_hal_streaming_host_callback_destroy(
   // semaphore becomes observable. Keep frontend device owners until every
   // native capture has actually released its payload and completion list.
   iree_hal_streaming_host_callback_queue_t* queue = callback->queue;
-  iree_slim_mutex_lock(&queue->mutex);
-  --queue->capture_count;
-  iree_notification_post(&queue->notification, IREE_ALL_WAITERS);
-  iree_slim_mutex_unlock(&queue->mutex);
+  if (queue) {
+    iree_slim_mutex_lock(&queue->mutex);
+    --queue->capture_count;
+    iree_notification_post(&queue->notification, IREE_ALL_WAITERS);
+    iree_slim_mutex_unlock(&queue->mutex);
+  }
   iree_allocator_free(callback->host_allocator, callback);
 }
 
@@ -88,7 +92,7 @@ static int iree_hal_streaming_host_callback_queue_main(void* user_data) {
         queue->tail = NULL;
       }
     }
-    const bool stopping = queue->stopping;
+    const bool stopping = queue->stopping && queue->capture_count == 0;
     iree_slim_mutex_unlock(&queue->mutex);
     if (callback || stopping) {
       iree_notification_cancel_wait(&queue->notification);
@@ -139,8 +143,28 @@ void iree_hal_streaming_host_callback_queue_stop(
 void iree_hal_streaming_host_callback_queue_deinitialize(
     iree_hal_streaming_host_callback_queue_t* queue) {
   iree_hal_streaming_host_callback_queue_stop(queue);
+  while (queue->failed_releases) {
+    iree_hal_streaming_host_callback_job_t* callback = queue->failed_releases;
+    queue->failed_releases = callback->next;
+    iree_hal_resource_release(&callback->resource);
+  }
   iree_notification_deinitialize(&queue->notification);
   iree_slim_mutex_deinitialize(&queue->mutex);
+}
+
+// Transfers one job reference to the worker.
+static void iree_hal_streaming_host_callback_enqueue_locked(
+    iree_hal_streaming_host_callback_queue_t* queue,
+    iree_hal_streaming_host_callback_job_t* callback) {
+  if (queue->tail) {
+    queue->tail->next = callback;
+  } else {
+    queue->head = callback;
+  }
+  queue->tail = callback;
+  // Shutdown can be waiting for the same notification as the worker.
+  iree_notification_post(&queue->notification,
+                         queue->stopping ? IREE_ALL_WAITERS : 1);
 }
 
 static iree_status_t iree_hal_streaming_host_callback_ready(
@@ -155,13 +179,7 @@ static iree_status_t iree_hal_streaming_host_callback_ready(
   const bool stopping = queue->stopping;
   if (!stopping) {
     iree_hal_resource_retain(&callback->resource);
-    if (queue->tail) {
-      queue->tail->next = callback;
-    } else {
-      queue->head = callback;
-    }
-    queue->tail = callback;
-    iree_notification_post(&queue->notification, 1);
+    iree_hal_streaming_host_callback_enqueue_locked(queue, callback);
   }
   iree_slim_mutex_unlock(&queue->mutex);
   return iree_status_from_code(stopping ? IREE_STATUS_CANCELLED
@@ -208,6 +226,65 @@ iree_status_t iree_hal_streaming_host_callback_prepare(
         iree_hal_streaming_host_callback_ready, callback, &callback->resource);
   } else {
     iree_hal_resource_release(&callback->resource);
+  }
+  return status;
+}
+
+// The worker also drops the captured resource after this callout.
+static void iree_hal_streaming_host_callback_release_point(void* user_data) {
+  iree_async_semaphore_timepoint_t* point = user_data;
+  iree_hal_semaphore_release(iree_hal_semaphore_cast(point->semaphore));
+}
+
+static void iree_hal_streaming_host_callback_retire(
+    void* user_data, iree_async_semaphore_timepoint_t* point,
+    iree_status_t status) {
+  iree_hal_streaming_host_callback_job_t* job = user_data;
+  iree_hal_streaming_host_callback_queue_t* queue = job->queue;
+  if (iree_status_is_ok(status)) {
+    // Timepoint notifications may run inside admission or native progress.
+    // Never invoke application code on that stack.
+    iree_slim_mutex_lock(&queue->mutex);
+    iree_hal_streaming_host_callback_enqueue_locked(queue, job);
+    iree_slim_mutex_unlock(&queue->mutex);
+  } else {
+    // The failure remains sticky on the stream. Keep only host ownership,
+    // without holding a semaphore or blocking native teardown.
+    iree_status_free(status);
+    iree_hal_streaming_host_callback_release_point(point);
+    iree_slim_mutex_lock(&queue->mutex);
+    job->queue = NULL;
+    job->next = queue->failed_releases;
+    queue->failed_releases = job;
+    --queue->capture_count;
+    iree_notification_post(&queue->notification, IREE_ALL_WAITERS);
+    iree_slim_mutex_unlock(&queue->mutex);
+  }
+}
+
+iree_status_t iree_hal_streaming_host_callback_release_after(
+    iree_hal_streaming_host_callback_queue_t* queue,
+    iree_hal_semaphore_t* semaphore, uint64_t value,
+    iree_hal_resource_t* resource) {
+  iree_async_semaphore_timepoint_t point = {
+      .callback = iree_hal_streaming_host_callback_retire};
+  iree_hal_host_call_t call;
+  IREE_RETURN_IF_ERROR(iree_hal_streaming_host_callback_prepare(
+      queue,
+      iree_hal_streaming_make_host_function(
+          iree_hal_streaming_host_callback_release_point),
+      &point, sizeof(point), resource, &call));
+  iree_hal_streaming_host_callback_job_t* job = call.user_data;
+  iree_async_semaphore_timepoint_t* owned_point = job->user_data;
+  owned_point->user_data = job;
+  iree_hal_semaphore_retain(semaphore);
+  // Successful registration transfers the preparation reference even if the
+  // notification fires inline. On rejection the original owner is unchanged.
+  iree_status_t status = iree_async_semaphore_acquire_timepoint(
+      (iree_async_semaphore_t*)semaphore, value, owned_point);
+  if (!iree_status_is_ok(status)) {
+    iree_hal_semaphore_release(semaphore);
+    iree_hal_resource_release(call.resource);
   }
   return status;
 }

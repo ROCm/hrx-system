@@ -183,6 +183,7 @@ iree_status_t iree_hal_streaming_graph_create(
   graph->is_executable_snapshot = false;
   graph->copy_helper_count = 0;
   graph->user_object_refs = NULL;
+  graph->installed_after_launch = 0;
   graph->destroy_callback = NULL;
   graph->has_graph_memory_nodes = false;
   graph->memory_admission.executable = NULL;
@@ -195,6 +196,38 @@ iree_status_t iree_hal_streaming_graph_create(
   *out_graph = graph;
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();
+}
+
+static void iree_hal_streaming_graph_release_user_objects(
+    iree_hal_streaming_graph_t* graph) {
+  iree_hal_streaming_graph_user_object_ref_t* ref = graph->user_object_refs;
+  graph->user_object_refs = NULL;
+  for (; ref; ref = ref->next) {
+    ref->release(ref->object, ref->count);
+  }
+}
+
+void iree_hal_streaming_graph_retire_template(
+    iree_hal_streaming_graph_t* graph) {
+  if (graph->destroy_callback) {
+    graph->destroy_callback(graph);
+    graph->destroy_callback = NULL;
+  }
+  // Child descriptions are independent copies. Never follow template_graph
+  // back to the original allocation owner or another live public graph.
+  if (graph->child_graph_node_count) {
+    for (iree_hal_streaming_node_block_t* block = graph->node_blocks; block;
+         block = block->next) {
+      for (iree_host_size_t i = 0; i < block->count; ++i) {
+        iree_hal_streaming_graph_node_t* node = block->nodes[i];
+        if (node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH) {
+          iree_hal_streaming_graph_retire_template(
+              iree_hal_streaming_graph_node_child_graph(node)->graph);
+        }
+      }
+    }
+  }
+  iree_hal_streaming_graph_release_user_objects(graph);
 }
 
 static void iree_hal_streaming_graph_destroy(
@@ -212,13 +245,7 @@ static void iree_hal_streaming_graph_destroy(
     }
   }
 
-  for (iree_hal_streaming_graph_user_object_ref_t* user_ref =
-           graph->user_object_refs;
-       user_ref; user_ref = user_ref->next) {
-    if (user_ref->count > 0) {
-      user_ref->release(user_ref->object, user_ref->count);
-    }
-  }
+  iree_hal_streaming_graph_release_user_objects(graph);
 
   // Reset the arena - this frees all nodes and arrays at once.
   // The arena returns all blocks to the device's block pool for reuse.
@@ -977,9 +1004,7 @@ iree_status_t iree_hal_streaming_graph_clone(
     clone_ref->retain = source_ref->retain;
     clone_ref->release = source_ref->release;
     clone_ref->next = NULL;
-    if (clone_ref->count > 0) {
-      status = clone_ref->retain(clone_ref->object, clone_ref->count);
-    }
+    status = clone_ref->retain(clone_ref->object, clone_ref->count);
     if (iree_status_is_ok(status)) {
       clone_ref->next = clone_graph->user_object_refs;
       clone_graph->user_object_refs = clone_ref;
@@ -2032,6 +2057,8 @@ static void iree_hal_streaming_graph_erase_node(
   iree_hal_streaming_graph_remove_from_blocks(graph->node_blocks, node);
   --graph->node_count;
   if (node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH) {
+    iree_hal_streaming_graph_retire_template(
+        iree_hal_streaming_graph_node_child_graph(node)->graph);
     --graph->child_graph_node_count;
   } else if (node->type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_HOST_CALL &&
              iree_hal_streaming_graph_node_host(node)->copy_node) {

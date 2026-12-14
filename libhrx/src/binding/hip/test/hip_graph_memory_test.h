@@ -63,6 +63,10 @@ struct HipGraphApi {
   decltype(&hipGraphCreate) graph_create = nullptr;
   // Releases a graph template.
   decltype(&hipGraphDestroy) graph_destroy = nullptr;
+  // Creates a counted object with an application destructor.
+  decltype(&hipUserObjectCreate) create_object = nullptr;
+  // Gives a template references to an application object.
+  decltype(&hipGraphRetainUserObject) retain_object = nullptr;
   // Clones a template and its owned copy payloads.
   decltype(&hipGraphClone) graph_clone = nullptr;
   // Finds a clone's node before the original template is destroyed.
@@ -173,6 +177,9 @@ class HipGraphMemoryApiTest : public ::testing::Test {
 
   void CheckPendingStagedCopyUpdates(bool pitched);
 
+  enum class Replacement { kRoot, kNested, kChildSetter };
+  void CheckPendingUserObject(Replacement replacement);
+
   static void Increment(void* user_data);
 
   static void ObserveDestination(void* user_data);
@@ -199,6 +206,8 @@ class HipGraphMemoryApiTest : public ::testing::Test {
     // True while teardown must release the gate before joining streams.
     bool pending = false;
   } gate_;
+  // Publishes the number of completed uses seen by the object's destructor.
+  std::binary_semaphore object_destroyed_{0};
   // Original template, or null after explicit destruction.
   hipGraph_t graph_ = nullptr;
   // Clone whose payload lifetime is independent of the original template.
