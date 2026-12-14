@@ -1524,6 +1524,7 @@ static iree_status_t loom_low_lower_function_plan_build(
         options->descriptor_registry,
         loom_target_facts_bundle(options->target_facts), &binding);
     if (iree_status_is_ok(status)) {
+      out_result->descriptor_set = binding.descriptor_set;
       context->descriptor_set = binding.descriptor_set;
       context->schedule_model = binding.schedule_model;
     }
@@ -1532,9 +1533,9 @@ static iree_status_t loom_low_lower_function_plan_build(
     status = loom_low_lower_source_query_environment_initialize(
         context, context->descriptor_set, &legality_environment);
   }
-  loom_target_low_legality_result_t legality_result = {};
+  loom_target_low_legality_options_t legality_options;
   if (iree_status_is_ok(status)) {
-    loom_target_low_legality_options_t legality_options = {
+    legality_options = (loom_target_low_legality_options_t){
         .environment = &legality_environment,
         .error_catalog = options->policy->error_catalog,
         .provider_list = options->legality_provider_list,
@@ -1557,14 +1558,15 @@ static iree_status_t loom_low_lower_function_plan_build(
         .emitter = context->diagnostic_emitter,
         .max_errors = options->max_errors,
     };
+    loom_target_low_legality_result_t legality_result;
     status = loom_target_low_verify_function_legality(
-        module, source_function, &legality_options, &legality_result);
-  }
-  if (iree_status_is_ok(status)) {
-    out_result->error_count = legality_result.error_count;
-    out_result->remark_count = legality_result.remark_count;
-    out_result->descriptor_set = legality_result.descriptor_set;
-    context->descriptor_set = legality_result.descriptor_set;
+        &legality_options,
+        context->policy->source_plan_observer != NULL
+            ? LOOM_TARGET_LOW_LEGALITY_BOUNDARY
+            : LOOM_TARGET_LOW_LEGALITY_FUNCTION,
+        &legality_result);
+    out_result->error_count += legality_result.error_count;
+    out_result->remark_count += legality_result.remark_count;
   }
   if (iree_status_is_ok(status) && out_result->error_count != 0) {
     return iree_ok_status();
@@ -1588,7 +1590,8 @@ static iree_status_t loom_low_lower_function_plan_build(
   }
   if (iree_status_is_ok(status) &&
       !loom_low_lower_context_diagnostic_limit_reached(context)) {
-    status = loom_low_lower_source_plan_build(context, source_body);
+    status = loom_low_lower_source_plan_build(context, source_body,
+                                              &legality_options);
   }
   if (iree_status_is_ok(status) && context->result->error_count == 0) {
     status = loom_low_lower_control_plan_build(context);

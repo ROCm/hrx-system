@@ -137,7 +137,7 @@ struct loom_low_lower_context_t {
   iree_diagnostic_emitter_t diagnostic_emitter;
   // Target-low lowering policy selected by the caller.
   const loom_low_lower_policy_t* policy;
-  // Descriptor set selected by source legality.
+  // Descriptor set selected by the target binding.
   const loom_low_descriptor_set_t* descriptor_set;
   // Machine schedule model selected with |descriptor_set|.
   const loom_low_schedule_model_t* schedule_model;
@@ -155,6 +155,8 @@ struct loom_low_lower_context_t {
   loom_condition_query_t condition_query;
   // Stable function analyses advanced monotonically on demand.
   loom_low_lower_function_analysis_t function_analysis;
+  // Contract environment and rules borrowed while selecting source plans.
+  const struct loom_low_lower_source_contracts_t* source_contracts;
   // Source-graph coverage for the primary fact table, owned by analysis_arena.
   loom_low_lower_source_query_coverage_t* source_query_coverage;
   // Sparse deferred capability diagnostics owned by analysis_arena.

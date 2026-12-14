@@ -91,6 +91,7 @@ loom_corpus_test(
             "numeric/integer/rotation.loom",
             "numeric/integer/scalar_observations.loom",
             "numeric/integer/signed_unary.loom",
+            "numeric/integer/wide/address_comparison.loom",
             "numeric/integer/widening.loom",
             "numeric/predicate/bitstream.loom",
             "numeric/predicate/vector_logic.loom",

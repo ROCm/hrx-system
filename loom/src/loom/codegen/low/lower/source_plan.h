@@ -6,9 +6,9 @@
 
 // Retained source-to-Low lowering plans.
 //
-// Source planning runs after target legality and before target-Low IR
-// construction. It selects a rule, shared structural plan, descriptor-matrix
-// row, or target callback for each planned source op in traversal order.
+// Source planning resolves representations and checks executable legality
+// before selecting a rule, shared structural plan, descriptor-matrix row,
+// or target callback for each planned source op in traversal order.
 // A backward demand walk marks every source value needed by emission and elides
 // pure plans whose results have no materialized use. The retained plan is
 // immutable during emission except for its monotonic consumption cursor.
@@ -19,6 +19,7 @@
 #include "loom/codegen/low/lower/rules.h"
 #include "loom/codegen/low/lower/source_memory.h"
 #include "loom/codegen/low/lower/structural_plan.h"
+#include "loom/target/low_legality.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -337,7 +338,8 @@ typedef struct loom_low_lower_source_plan_t {
 // plan is solved. The function owns its planning scratch arena lifetime and
 // retains plan data in the lowering context's function arena.
 iree_status_t loom_low_lower_source_plan_build(
-    loom_low_lower_context_t* context, loom_region_t* source_body);
+    loom_low_lower_context_t* context, loom_region_t* source_body,
+    const loom_target_low_legality_options_t* legality_options);
 
 // Returns true when structured Low control flow is selected.
 bool loom_low_lower_source_plan_uses_structured_control_flow(

@@ -28,14 +28,18 @@ kernel.def export("blit") @blit(%groups_x: index, %groups_y: index, %groups_z: i
   %copy = scalar.cmpi eq, %fill, %zero : i32
   %stride = index.constant 262144 : offset
   %sixteen = index.constant 16 : offset
+  // The host limits each chunk to INT32_MAX - 255 rows and slices and each
+  // step to 256. Even the first inactive coordinate fits a signed word.
   %terminal_z = scf.while(%z = %slice_begin : index) -> (index) {
-    %active_z = index.cmp ult, %z, %slice_count : index
+    %slice = index.assume %z [range(%z, 0, 2147483647)] : index
+    %active_z = index.cmp ult, %slice, %slice_count : index
     scf.condition %active_z, %z : i1, index
   } do(%z: index) {
     %source_slice_offset = index.scale %z, %source_slice_stride : index, offset -> offset
     %target_slice_offset = index.scale %z, %target_slice_stride : index, offset -> offset
     %terminal_y = scf.while(%y = %row_begin : index) -> (index) {
-      %active_y = index.cmp ult, %y, %row_count : index
+      %row = index.assume %y [range(%y, 0, 2147483647)] : index
+      %active_y = index.cmp ult, %row, %row_count : index
       scf.condition %active_y, %y : i1, index
     } do(%y: index) {
       %source_row_offset = index.scale %y, %source_row_stride : index, offset -> offset

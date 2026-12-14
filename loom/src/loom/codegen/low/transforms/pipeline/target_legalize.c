@@ -1709,7 +1709,7 @@ static void loom_low_target_legalize_changed(
 }
 
 static iree_status_t loom_low_target_legalize_verify_final(
-    loom_module_t* module, loom_low_target_legalize_function_state_t* state,
+    loom_low_target_legalize_function_state_t* state,
     const loom_low_target_legalize_pass_state_t* pass_state,
     const loom_value_fact_table_t* fact_table, uint32_t* out_error_count) {
   *out_error_count = 0;
@@ -1741,7 +1741,7 @@ static iree_status_t loom_low_target_legalize_verify_final(
   };
   state->use_final_rejections = true;
   iree_status_t status = loom_target_low_verify_function_legality(
-      module, state->selection->func, &legality_options, &result);
+      &legality_options, LOOM_TARGET_LOW_LEGALITY_FUNCTION, &result);
   state->use_final_rejections = false;
   *out_error_count = result.error_count;
   return status;
@@ -1937,7 +1937,7 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
                                            &fact_table);
     if (iree_status_is_ok(status)) {
       status = loom_low_target_legalize_verify_final(
-          module, &state, pass_state, fact_table, &final_error_count);
+          &state, pass_state, fact_table, &final_error_count);
     }
   }
   loom_low_lower_source_query_scope_deinitialize(state.query_scope);

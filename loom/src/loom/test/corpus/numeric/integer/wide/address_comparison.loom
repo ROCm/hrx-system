@@ -238,6 +238,103 @@ check.scenario @mixed_width_index_comparison_values {
   check.return
 }
 
+// Neither runtime i64 has a range annotation. Compare both launch arguments
+// and loaded values in all four combinations, then mix a complete value with
+// each interpretation of a single word. Equal low words need not be equal
+// indices, and their order can disagree with the order of the complete values.
+kernel.def @full_domain_index_comparisons() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%lhs: i64, %rhs: i64, %input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<2xi64>
+  %first = view.load %inputs[0] : view<2xi64> -> i64
+  %second = view.load %inputs[1] : view<2xi64> -> i64
+  %a = index.cast %lhs : i64 to index
+  %b = index.cast %rhs : i64 to index
+  %x = index.cast %first : i64 to index
+  %y = index.cast %second : i64 to index
+  %word = scalar.trunci %lhs : i64 to i32
+  %signed = index.cast %word : i32 to index
+  %magnitude = scalar.extui %word : i32 to i64
+  %unsigned = index.cast %magnitude : i64 to index
+  %r0 = index.constant 0 : index
+  %r1 = index.constant 1 : index
+  %r2 = index.constant 2 : index
+  %r3 = index.constant 3 : index
+  %r4 = index.constant 4 : index
+  %r5 = index.constant 5 : index
+  %r6 = index.constant 6 : index
+  %r7 = index.constant 7 : index
+  func.call @record_index_comparisons(%a, %b, %output, %r0) : (index, index, buffer, index)
+  func.call @record_index_comparisons(%a, %y, %output, %r1) : (index, index, buffer, index)
+  func.call @record_index_comparisons(%x, %b, %output, %r2) : (index, index, buffer, index)
+  func.call @record_index_comparisons(%x, %y, %output, %r3) : (index, index, buffer, index)
+  func.call @record_index_comparisons(%signed, %b, %output, %r4) : (index, index, buffer, index)
+  func.call @record_index_comparisons(%b, %unsigned, %output, %r5) : (index, index, buffer, index)
+  func.call @record_index_comparisons(%x, %signed, %output, %r6) : (index, index, buffer, index)
+  func.call @record_index_comparisons(%unsigned, %y, %output, %r7) : (index, index, buffer, index)
+  kernel.return
+}
+
+func.def @full_domain_index_comparisons_oracle(%a: i64, %b: i64, %input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<2xi64>
+  %x = view.load %inputs[0] : view<2xi64> -> i64
+  %y = view.load %inputs[1] : view<2xi64> -> i64
+  %word = scalar.trunci %a : i64 to i32
+  %signed = scalar.extsi %word : i32 to i64
+  %unsigned = scalar.extui %word : i32 to i64
+  %r0 = index.constant 0 : index
+  %r1 = index.constant 1 : index
+  %r2 = index.constant 2 : index
+  %r3 = index.constant 3 : index
+  %r4 = index.constant 4 : index
+  %r5 = index.constant 5 : index
+  %r6 = index.constant 6 : index
+  %r7 = index.constant 7 : index
+  func.call @record_scalar_comparisons(%a, %b, %output, %r0) : (i64, i64, buffer, index)
+  func.call @record_scalar_comparisons(%a, %y, %output, %r1) : (i64, i64, buffer, index)
+  func.call @record_scalar_comparisons(%x, %b, %output, %r2) : (i64, i64, buffer, index)
+  func.call @record_scalar_comparisons(%x, %y, %output, %r3) : (i64, i64, buffer, index)
+  func.call @record_scalar_comparisons(%signed, %b, %output, %r4) : (i64, i64, buffer, index)
+  func.call @record_scalar_comparisons(%b, %unsigned, %output, %r5) : (i64, i64, buffer, index)
+  func.call @record_scalar_comparisons(%x, %signed, %output, %r6) : (i64, i64, buffer, index)
+  func.call @record_scalar_comparisons(%unsigned, %y, %output, %r7) : (i64, i64, buffer, index)
+  func.return
+}
+
+check.scenario @full_domain_index_comparison_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.literal value(4294967296) : i64
+    %rhs = check.literal value(0) : i64
+    %input = check.generate.iota offset(4294967296) step(-4294967296) : tensor<2xi64>
+    %output = check.generate.fill value(-1) : tensor<8x10xi32>
+    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<8x10xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.literal value(9223372036854775807) : i64
+    %rhs = check.literal value(-9223372036854775808) : i64
+    %input = check.generate.iota offset(-1) step(4294967296) : tensor<2xi64>
+    %output = check.generate.fill value(-1) : tensor<8x10xi32>
+    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<8x10xi32>
+    }
+  }
+  check.trial[32](%trial: index, %entropy: check.entropy) {
+    %lhs = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %rhs = check.literal value(4294967297) : i64
+    %input = check.generate.random.uniform seed(%lhs) range(-9223372036854775808 to 9223372036854775807) : tensor<2xi64>
+    %output = check.generate.fill value(-1) : tensor<8x10xi32>
+    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<8x10xi32>
+    }
+  }
+  check.return
+}
+
 // Narrow physical offsets retain their positive magnitude across bit 31.
 kernel.def @compact_offset_comparisons() {
   %unit = index.constant 1 : index

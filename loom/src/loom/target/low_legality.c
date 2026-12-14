@@ -46,7 +46,7 @@ struct loom_target_low_legality_context_t {
   const loom_low_descriptor_set_t* descriptor_set;
   // Declared direct exit kind for the source function body.
   loom_op_kind_t callable_exit_kind;
-  // Result object receiving counters and selected descriptor set.
+  // Diagnostic counts for the current phase.
   loom_target_low_legality_result_t* result;
   // True when the current operation produced a terminal contract rejection.
   bool terminal_rejection;
@@ -308,6 +308,12 @@ iree_status_t loom_target_low_legality_record_memory_prefetch(
   };
   return loom_target_low_legality_emit(context, op, LOOM_ERR_BACKEND_041,
                                        params, IREE_ARRAYSIZE(params));
+}
+
+const loom_target_contract_query_environment_t*
+loom_target_low_legality_environment(
+    const loom_target_low_legality_context_t* context) {
+  return context->options->environment;
 }
 
 const loom_module_t* loom_target_low_legality_module(
@@ -881,10 +887,9 @@ static iree_status_t loom_target_low_legality_verify_op_class(
 
 static iree_status_t loom_target_low_legality_verify_op(
     loom_target_low_legality_context_t* context, const loom_op_t* op) {
-  // Address-domain preconditions apply before target representation selection,
-  // including casts that a target implements as a storage alias. Narrow fixed
-  // integers enter offset by zero extension; i64 and index retain their numeric
-  // value and must already be nonnegative at the source boundary.
+  // Address-domain preconditions apply to the source even when the target
+  // can implement the cast as a storage alias. Narrow integers zero-extend.
+  // An i64 or index must already be nonnegative on entry to offset.
   if (loom_index_cast_isa(op)) {
     const loom_value_id_t input = loom_index_cast_input(op);
     const loom_scalar_type_t input_type =
@@ -991,56 +996,53 @@ static iree_status_t loom_target_low_legality_verify_function_signature(
 }
 
 iree_status_t loom_target_low_verify_function_legality(
-    const loom_module_t* module, loom_func_like_t function,
     const loom_target_low_legality_options_t* options,
+    loom_target_low_legality_scope_t scope,
     loom_target_low_legality_result_t* out_result) {
   *out_result = (loom_target_low_legality_result_t){0};
-  IREE_RETURN_IF_ERROR(loom_target_low_legality_validate_options(options));
   const loom_low_descriptor_set_t* descriptor_set =
       options->environment->descriptor_set;
-  out_result->descriptor_set = descriptor_set;
-  loom_region_t* body = loom_func_like_body(function);
-  const loom_region_descriptor_t* body_descriptor =
-      loom_func_like_body_region_descriptor(module, function);
-
   loom_target_low_legality_context_t context = {
-      .module = module,
-      .function = function,
+      .module = options->environment->module,
+      .function = options->environment->function,
       .options = options,
       .descriptor_set = descriptor_set,
-      .callable_exit_kind = body_descriptor != NULL
-                                ? body_descriptor->terminator
-                                : LOOM_OP_KIND_UNKNOWN,
       .result = out_result,
   };
-  if (body &&
-      (body->block_count != 1 ||
-       iree_any_bit_set(body->flags, LOOM_REGION_INSTANCE_FLAG_CFG)) &&
-      !iree_any_bit_set(context.options->structural_legality_flags,
-                        LOOM_TARGET_LOW_STRUCTURAL_LEGALITY_ALLOW_SOURCE_CFG) &&
-      iree_any_bit_set(
-          descriptor_set->flags,
-          LOOM_LOW_DESCRIPTOR_SET_FLAG_REQUIRES_STRUCTURED_CONTROL_FLOW)) {
-    const loom_diagnostic_param_t params[] = {
-        loom_param_string(loom_low_descriptor_set_string(
-            descriptor_set, descriptor_set->key_string_ref)),
-        loom_param_string(loom_target_low_legality_function_name(&context)),
-        loom_param_string(loom_op_name(module, function.op)),
-    };
-    return loom_target_low_legality_emit(&context, function.op,
-                                         LOOM_ERR_TARGET_089, params,
-                                         IREE_ARRAYSIZE(params));
+  loom_region_t* body = loom_func_like_body(context.function);
+  if (scope != LOOM_TARGET_LOW_LEGALITY_BODY) {
+    IREE_RETURN_IF_ERROR(loom_target_low_legality_validate_options(options));
+    const loom_op_t* op = context.function.op;
+    if (body &&
+        (body->block_count != 1 ||
+         iree_any_bit_set(body->flags, LOOM_REGION_INSTANCE_FLAG_CFG)) &&
+        !iree_any_bit_set(
+            context.options->structural_legality_flags,
+            LOOM_TARGET_LOW_STRUCTURAL_LEGALITY_ALLOW_SOURCE_CFG) &&
+        iree_any_bit_set(
+            descriptor_set->flags,
+            LOOM_LOW_DESCRIPTOR_SET_FLAG_REQUIRES_STRUCTURED_CONTROL_FLOW)) {
+      const loom_diagnostic_param_t params[] = {
+          loom_param_string(loom_low_descriptor_set_string(
+              descriptor_set, descriptor_set->key_string_ref)),
+          loom_param_string(loom_target_low_legality_function_name(&context)),
+          loom_param_string(loom_op_name(context.module, op)),
+      };
+      return loom_target_low_legality_emit(&context, op, LOOM_ERR_TARGET_089,
+                                           params, IREE_ARRAYSIZE(params));
+    }
+    IREE_RETURN_IF_ERROR(
+        loom_target_low_legality_verify_function_signature(&context));
   }
-  iree_status_t status = iree_ok_status();
-  if (iree_status_is_ok(status)) {
-    status = loom_target_low_legality_verify_function_signature(&context);
+  if (scope == LOOM_TARGET_LOW_LEGALITY_BOUNDARY || body == NULL) {
+    return iree_ok_status();
   }
-  if (iree_status_is_ok(status) && body) {
-    loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
-    status = loom_walk_region(
-        module, body, LOOM_WALK_PRE_ORDER,
-        (loom_walk_callback_t){loom_target_low_legality_walk_op, &context},
-        &walk_result);
-  }
-  return status;
+  context.callable_exit_kind =
+      loom_func_like_body_region_descriptor(context.module, context.function)
+          ->terminator;
+  loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
+  return loom_walk_region(
+      context.module, body, LOOM_WALK_PRE_ORDER,
+      (loom_walk_callback_t){loom_target_low_legality_walk_op, &context},
+      &walk_result);
 }

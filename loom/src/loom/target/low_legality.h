@@ -6,9 +6,9 @@
 
 // Target-low source legality verification.
 //
-// This verifier runs before source-to-low lowering. It checks the source
-// function against the selected target bundle and linked low descriptor set,
-// then gives target-family providers a hook to accept, reject, or report on
+// This verifier checks the source boundary before planning and executable
+// operations against the selected representation before lowering. It gives
+// target-family providers a hook to accept, reject, or report on
 // target-owned source contracts such as memory-addressing forms, packed dot, or
 // matrix ops. Providers are refinement points; table-driven lowering rules are
 // still the source of truth for whether a source op can be selected.
@@ -199,21 +199,31 @@ typedef struct loom_target_low_legality_result_t {
   uint32_t error_count;
   // Number of remark diagnostics emitted.
   uint32_t remark_count;
-  // Descriptor set borrowed from the query environment, or NULL when option
-  // validation failed before verification started.
-  const loom_low_descriptor_set_t* descriptor_set;
 } loom_target_low_legality_result_t;
 
-// Verifies that |function| is legal as source IR for target-low lowering under
-// |options|.
-//
-// User IR legality failures are counted in |out_result| and emitted through
-// options.emitter. The function still returns OK unless verification encounters
-// malformed options, invalid provider tables, or an allocation failure.
+typedef enum loom_target_low_legality_scope_e {
+  // Checks the signature, control-flow form, and operations together.
+  LOOM_TARGET_LOW_LEGALITY_FUNCTION,
+  // Checks the signature and control-flow form before representation planning.
+  LOOM_TARGET_LOW_LEGALITY_BOUNDARY,
+  // Checks operations using the same environment after representation planning.
+  LOOM_TARGET_LOW_LEGALITY_BODY,
+} loom_target_low_legality_scope_t;
+
+// Checks source legality in |options->environment|. Targets that observe
+// representations split verification at the point where observation completes.
+// Every executable contract query, including a retained rejection, sees the
+// same representation as selection. User errors are emitted and counted in
+// |out_result|. Infrastructure failures return a non-OK status.
 iree_status_t loom_target_low_verify_function_legality(
-    const loom_module_t* module, loom_func_like_t function,
     const loom_target_low_legality_options_t* options,
+    loom_target_low_legality_scope_t scope,
     loom_target_low_legality_result_t* out_result);
+
+// Borrows the same source snapshot and target state used by contract queries.
+const loom_target_contract_query_environment_t*
+loom_target_low_legality_environment(
+    const loom_target_low_legality_context_t* context);
 
 // Returns the source module being checked.
 const loom_module_t* loom_target_low_legality_module(
