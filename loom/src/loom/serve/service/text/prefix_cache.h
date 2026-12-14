@@ -101,6 +101,16 @@ void loom_serve_text_prefix_request_initialize(
     const loom_serve_text_prefix_entry_t* restored_entry,
     loom_serve_text_prefix_request_t* out_request);
 
+// Reports whether capturing count tokens now would claim an eligible cache slot
+// and advance by at least minimum_gain tokens beyond any matching ancestor.
+// Host-only query; never mutates cache state or submits native work.
+bool loom_serve_text_prefix_cache_can_capture(
+    const loom_serve_text_prefix_cache_t* cache,
+    const loom_serve_text_chat_t* chat, iree_host_size_t count,
+    const int32_t* tokens, iree_host_size_t minimum_gain,
+    const loom_serve_text_prefix_request_t* request,
+    const loom_serve_text_prefix_entry_t* protected_entry);
+
 // Captures a natural intermediate prefill frontier after count reaches the
 // stable semantic capture_start. A matching ancestor may extend once count
 // reaches extension_start, unless that ancestor already reaches it. Both

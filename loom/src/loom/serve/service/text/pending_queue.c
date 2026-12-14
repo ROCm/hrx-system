@@ -207,6 +207,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   loom_serve_text_prefix_entry_t* prefix = queue->prepared.prefix;
   const iree_host_size_t input_origin = prefix ? prefix->count : 0;
   const iree_host_size_t input_count = pending->input.count - input_origin;
+  const iree_host_size_t history_count = pending->input.history_count;
   const iree_host_size_t retained_count =
       pending->input.retained_count + input_origin;
   const iree_host_size_t reservation = pending->reservation;
@@ -263,6 +264,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->request.phase = LOOM_SERVE_TEXT_REQUEST_PREFILL;
   session->request.input.count = input_count;
   session->request.input.origin = input_origin;
+  session->request.input.history_count = history_count;
   loom_serve_text_prefix_request_initialize(prefix, &session->request.prefix);
   session->request.retained_count = retained_count;
   session->request.start_time = iree_time_now();

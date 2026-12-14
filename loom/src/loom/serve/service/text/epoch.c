@@ -75,17 +75,25 @@ static void loom_serve_text_epoch_filter_separate(
   }
 }
 
+static iree_host_size_t loom_serve_text_epoch_row_input_limit(
+    const loom_serve_text_epoch_row_t* row) {
+  return row->input_pause ? iree_min(row->input_count, row->input_pause)
+                          : row->input_count;
+}
+
 // Builds first-packet readiness in compact cohort order. Reduced planning
 // leaves one known token for the continuation whenever minimum admission did
-// not already complete the prompt. This fixes continuation phase and minimum
-// class without turning the entire prompt tail into an indivisible floor.
+// not already complete the prompt (or reach an input pause). This fixes
+// continuation phase and minimum class without turning the entire prompt tail
+// into an indivisible floor.
 static void loom_serve_text_epoch_prepare_first_ready(
     const loom_serve_text_epoch_row_t* rows, iree_host_size_t count,
     const loom_serve_packed_span_t* first, bool retain_continuation,
     loom_serve_ready_span_t* ready) {
   for (iree_host_size_t i = 0; i < count; ++i) {
     const iree_host_size_t minimum = first[i].token_count;
-    iree_host_size_t available = rows[i].input_count;
+    iree_host_size_t available =
+        loom_serve_text_epoch_row_input_limit(&rows[i]);
     if (!available) {
       available = minimum;
     } else if (retain_continuation && available > minimum) {
@@ -144,11 +152,13 @@ static bool loom_serve_text_epoch_prepare_continuation_ready(
   for (iree_host_size_t i = 0; i < count; ++i) {
     const loom_serve_packed_span_t* span = &first_spans[i];
     const loom_serve_text_epoch_row_t* row = &rows[i];
+    const iree_host_size_t input_limit =
+        loom_serve_text_epoch_row_input_limit(row);
     const iree_host_size_t remaining_input =
-        row->input_count ? row->input_count - span->token_count : 0;
+        input_limit > span->token_count ? input_limit - span->token_count : 0;
     if (remaining_input) {
       ready[i] = (loom_serve_ready_span_t){remaining_input, 1};
-    } else {
+    } else if (!row->input_count || span->token_count == row->input_count) {
       const bool proposes = !row->input_count && row->output_count &&
                             options->draft_depth && span->token_count == width;
       const iree_host_size_t minimum_consumed =
@@ -247,7 +257,9 @@ static iree_host_size_t loom_serve_text_epoch_prepare_continuation(
     const iree_host_size_t row = spans[first].row_index;
     const bool speculative = ready[first].minimum_count > 1;
     const bool select =
-        speculative || scheduled[i].token_count == ready[first].token_count;
+        speculative || (options->model_mode == LOOM_SERVE_TEXT_MODE_GENERATE &&
+                        spans[first].token_count + scheduled[i].token_count ==
+                            rows[first].input_count);
     next_spans[i] = (loom_serve_text_span_t){
         .row_index = row,
         .token_count = scheduled[i].token_count,
@@ -357,8 +369,9 @@ loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
       .wide_next_row = wide_next_row,
   };
 
-  loom_serve_text_epoch_prepare_first_ready(
-      rows, count, first_minima, options->continuation_epochs == 2, ready);
+  const bool has_continuation_slot = wide_continuation.span_count != 0;
+  loom_serve_text_epoch_prepare_first_ready(rows, count, first_minima,
+                                            has_continuation_slot, ready);
   memcpy(next, first_minima, count * sizeof(*next));
   const loom_serve_packing_plan_t reduced_endpoint =
       loom_serve_text_epoch_expand_first(
@@ -366,17 +379,20 @@ loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
           options->token_capacity - first->minimum_token_count,
           options->chunk_size, next, epoch);
   admission.continuation_cursor = reduced_endpoint.next_span;
-  loom_serve_packing_plan_t reduced_floor = reduced_endpoint;
-  reduced_floor.token_count = first->minimum_token_count;
-  const bool has_reduced_continuation =
-      loom_serve_text_epoch_prepare_continuation_ready(
-          options, rows, &reduced_floor, first_minima,
-          admission.continuation_cursor, ready);
-  if (has_reduced_continuation) {
-    admission.continuation = loom_serve_admit_spans(
-        count, ready, options->token_capacity, options->span_capacity,
-        admission.continuation_cursor, next);
-    admission.minimum_token_count += admission.continuation.minimum_token_count;
+  if (has_continuation_slot) {
+    loom_serve_packing_plan_t reduced_floor = reduced_endpoint;
+    reduced_floor.token_count = first->minimum_token_count;
+    const bool has_reduced_continuation =
+        loom_serve_text_epoch_prepare_continuation_ready(
+            options, rows, &reduced_floor, first_minima,
+            admission.continuation_cursor, ready);
+    if (has_reduced_continuation) {
+      admission.continuation = loom_serve_admit_spans(
+          count, ready, options->token_capacity, options->span_capacity,
+          admission.continuation_cursor, next);
+      admission.minimum_token_count +=
+          admission.continuation.minimum_token_count;
+    }
   }
   if (admission.minimum_token_count > admission.maximum_token_count) {
     admission.minimum_token_count = admission.maximum_token_count;
@@ -400,11 +416,12 @@ iree_host_size_t loom_serve_text_epoch_prepare_publication(
   }
 
   const iree_host_size_t count = admission->first.span_count;
+  const bool has_continuation_slot = admission->device_epoch_count == 2;
   loom_serve_packed_span_t* first = epoch->planning.first;
   loom_serve_packed_span_t* next = epoch->planning.continuation;
   loom_serve_ready_span_t* ready = epoch->planning.ready;
-  loom_serve_text_epoch_prepare_first_ready(
-      rows, count, first, options->continuation_epochs == 2, ready);
+  loom_serve_text_epoch_prepare_first_ready(rows, count, first,
+                                            has_continuation_slot, ready);
   iree_host_size_t remaining = token_limit - admission->minimum_token_count;
   const iree_host_size_t first_capacity =
       options->token_capacity - admission->first.minimum_token_count;
@@ -415,9 +432,9 @@ iree_host_size_t loom_serve_text_epoch_prepare_publication(
                                          first, epoch);
   remaining -= first_plan.token_count - admission->first.minimum_token_count;
   const bool has_continuation =
-      loom_serve_text_epoch_prepare_continuation_ready(
-          options, rows, &first_plan, first, admission->continuation_cursor,
-          ready);
+      has_continuation_slot && loom_serve_text_epoch_prepare_continuation_ready(
+                                   options, rows, &first_plan, first,
+                                   admission->continuation_cursor, ready);
   loom_serve_text_epoch_prepare_first(options, rows, &first_plan, first,
                                       /*compact_rows=*/true, epoch);
   loom_serve_packing_plan_t next_plan = {0};

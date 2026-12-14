@@ -294,4 +294,150 @@ TEST_P(PrefixCaptureRetirementTest,
 INSTANTIATE_TEST_SUITE_P(NaturalFrontiers, PrefixCaptureRetirementTest,
                          ::testing::Values(4, 8));
 
+class PromptEndPrefixServiceTest : public PrefixServiceTest {
+ protected:
+  bool NeedsStandaloneModel() const override { return false; }
+
+  void AllocateControlWithChatEnd(const std::string& chat_end_literal,
+                                  iree_host_size_t draft_depth = 0) {
+    control_path_ =
+        iree::testing::MakeTempFilePath("control_chat_end", ".loom");
+    ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+        directory_ + "/control.loom", control_path_,
+        "func.def public @chat_end(%state: i64) -> (buffer, i64) {\n"
+        "  %empty = buffer.constant utf8(\"\") : buffer\n"
+        "  func.return %empty, %state : buffer, i64\n"
+        "}",
+        "func.def public @chat_end(%state: i64) -> (buffer, i64) {\n"
+        "  %header = buffer.constant utf8(\"" +
+            chat_end_literal +
+            "\") : buffer\n"
+            "  func.return %header, %state : buffer, i64\n"
+            "}"));
+    auto options = ModelOptions();
+    options.sources.control = iree_make_cstring_view(control_path_.c_str());
+    options.draft_depth = draft_depth;
+    IREE_ASSERT_OK(loom_serve_text_model_allocate(
+        device_, storage_owner_, &options, host_allocator_, &model_));
+  }
+
+  void StartWithOptions(iree_host_size_t chunk_size,
+                        iree_host_size_t prefix_capacity,
+                        iree_host_size_t continuation_epochs = 1) {
+    chunk_size_ = chunk_size;
+    prefix_capacity_ = prefix_capacity;
+    continuation_epochs_ = continuation_epochs;
+    Start(chunk_size);
+  }
+
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = PrefixServiceTest::ServiceOptions();
+    options.chunk_size = chunk_size_;
+    options.prefix_cache_capacity = prefix_capacity_;
+    options.continuation_epochs = continuation_epochs_;
+    return options;
+  }
+
+  std::string control_path_;
+  iree_host_size_t chunk_size_ = 8;
+  iree_host_size_t prefix_capacity_ = 2;
+  iree_host_size_t continuation_epochs_ = 1;
+};
+
+TEST_F(PromptEndPrefixServiceTest,
+       CapturesPreGenerationBoundaryAcrossTurnsWithStrippedReasoning) {
+  // "#x" models a volatile generation header (such as an assistant thinking
+  // opener) omitted when later turns replay committed history.
+  ASSERT_NO_FATAL_FAILURE(AllocateControlWithChatEnd("#x"));
+  StartWithOptions(/*chunk_size=*/8, /*prefix_capacity=*/2);
+
+  // Turn 1 is shorter than chunk_size (7 < 8), so no natural chunk boundary
+  // occurs. Prefill pauses before "#x" (position 5) and captures it.
+  const std::string turn1_msgs = Message("user", "abxab");
+  ExpectResponse(Read(Send(Request(turn1_msgs, 2))), "abxab#x", 2, 0);
+
+  // Turn 2 replaces the generation header at position 5 with the assistant
+  // reply (omitting reasoning), yet still reuses all 5 committed history
+  // tokens and captures its own pre-chat_end frontier at position 10.
+  const std::string turn2_msgs = turn1_msgs + "," + Message("assistant", "a") +
+                                 "," + Message("user", "bxa");
+  ExpectResponse(Read(Send(Request(turn2_msgs, 2))), "abxaba#bxa#x", 2, 5);
+
+  // Turn 3 reuses position 10 and advances the late slot in place to 15 while
+  // keeping the Turn-1 root at position 5.
+  const std::string turn3_msgs = turn2_msgs + "," + Message("assistant", "b") +
+                                 "," + Message("user", "xba");
+  ExpectResponse(Read(Send(Request(turn3_msgs, 2))), "abxaba#bxab#xba#x", 2,
+                 10);
+
+  // A sibling branching from Turn 1 still hits the preserved root at 5.
+  const std::string sibling_msgs =
+      turn1_msgs + "," + Message("assistant", "b") + "," + Message("user", "a");
+  ExpectResponse(Read(Send(Request(sibling_msgs, 2))), "abxabb#a#x", 2, 5);
+}
+
+TEST_F(PromptEndPrefixServiceTest,
+       PromptEndPauseRespectsContinuationEpochsAndDrafting) {
+  ASSERT_NO_FATAL_FAILURE(AllocateControlWithChatEnd("#x", /*draft_depth=*/3));
+  // chunk_size=4 with continuation_epochs=2 yields an 8-token prefill window.
+  // A 6-token history + 2-token chat_end stops the continuation cleanly at 6
+  // without consuming "#x" or emitting a premature selection.
+  StartWithOptions(/*chunk_size=*/4, /*prefix_capacity=*/2,
+                   /*continuation_epochs=*/2);
+
+  const std::string turn1_msgs = Message("user", "abxabb");
+  ExpectResponse(Read(Send(Request(turn1_msgs, 3))), "abxabb#x", 3, 0);
+
+  const std::string turn2_msgs = turn1_msgs + "," + Message("assistant", "a") +
+                                 "," + Message("user", "xb");
+  ExpectResponse(Read(Send(Request(turn2_msgs, 3))), "abxabba#xb#x", 3, 6);
+
+  const std::string turn3_msgs = turn2_msgs + "," + Message("assistant", "b") +
+                                 "," + Message("user", "ax");
+  ExpectResponse(Read(Send(Request(turn3_msgs, 3))), "abxabba#xbb#ax#x", 3, 10);
+}
+
+TEST_F(PromptEndPrefixServiceTest,
+       SkipsSubBlockDeltasAndPreservesSoleSingleSlotRoot) {
+  ASSERT_NO_FATAL_FAILURE(AllocateControlWithChatEnd("#x"));
+  StartWithOptions(/*chunk_size=*/8, /*prefix_capacity=*/2);
+
+  // Turn 1 captures position 5 (block_size = 4).
+  const std::string turn1_msgs = Message("user", "abxab");
+  ExpectResponse(Read(Send(Request(turn1_msgs, 2))), "abxab#x", 2, 0);
+
+  // Turn 2 adds only 2 committed history tokens (< block_size = 4), so it
+  // skips pausing and does not capture position 7.
+  const std::string turn2_msgs = turn1_msgs + "," + Message("assistant", "a");
+  ExpectResponse(Read(Send(Request(turn2_msgs, 2))), "abxaba##x", 2, 5);
+
+  // Turn 3 adds 2 more (total delta 4 >= block_size from 5), so it still
+  // restores 5, then pauses and captures 9.
+  const std::string turn3_msgs = turn2_msgs + "," + Message("user", "xb");
+  ExpectResponse(Read(Send(Request(turn3_msgs, 2))), "abxaba#xb#x", 2, 5);
+
+  // Turn 4 restores the newly captured position 9.
+  const std::string turn4_msgs =
+      turn3_msgs + "," + Message("assistant", "b") + "," + Message("user", "a");
+  ExpectResponse(Read(Send(Request(turn4_msgs, 2))), "abxaba#xbb#a#x", 2, 9);
+}
+
+TEST_F(PromptEndPrefixServiceTest, SingleSlotPreservesRestoredPromptEndRoot) {
+  ASSERT_NO_FATAL_FAILURE(AllocateControlWithChatEnd("#x"));
+  StartWithOptions(/*chunk_size=*/8, /*prefix_capacity=*/1);
+
+  const std::string turn1_msgs = Message("user", "abxab");
+  ExpectResponse(Read(Send(Request(turn1_msgs, 2))), "abxab#x", 2, 0);
+
+  // In a single-slot cache, Turn 2 restores the sole root at 5 and preserves
+  // it instead of evicting it for position 10.
+  const std::string turn2_msgs = turn1_msgs + "," + Message("assistant", "a") +
+                                 "," + Message("user", "bxa");
+  ExpectResponse(Read(Send(Request(turn2_msgs, 2))), "abxaba#bxa#x", 2, 5);
+
+  const std::string turn3_msgs =
+      turn2_msgs + "," + Message("assistant", "b") + "," + Message("user", "a");
+  ExpectResponse(Read(Send(Request(turn3_msgs, 2))), "abxaba#bxab#a#x", 2, 5);
+}
+
 }  // namespace

@@ -503,6 +503,43 @@ static iree_status_t loom_serve_text_try_submit_epoch(
   return iree_ok_status();
 }
 
+static iree_host_size_t loom_serve_text_session_input_pause(
+    const loom_serve_text_service_t* service,
+    const loom_serve_text_session_t* session) {
+  if (!service->prefixes.capacity ||
+      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE ||
+      session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL ||
+      session->request.retained_count != session->request.input.origin) {
+    return 0;
+  }
+  const iree_host_size_t history = session->request.input.history_count;
+  const iree_host_size_t consumed =
+      session->request.input.origin + session->request.input.offset;
+  const iree_host_size_t total =
+      session->request.input.origin + session->request.input.count;
+  const iree_host_size_t block_size = service->pool.geometry.block_size;
+  if (!history || history <= consumed || history >= total ||
+      history < block_size ||
+      history - session->request.input.origin < block_size) {
+    return 0;
+  }
+  const iree_host_size_t distance = history - consumed;
+  const iree_host_size_t window =
+      service->scheduling.chunk_size * service->scheduling.continuation_epochs;
+  if (distance > window) {
+    return 0;
+  }
+  const int32_t* tokens =
+      iree_vm_buffer_const_data(session->request.input.storage);
+  if (!loom_serve_text_prefix_cache_can_capture(
+          &service->prefixes, &session->request.chat, history, tokens,
+          block_size, &session->request.prefix,
+          service->pending.prepared.prefix)) {
+    return 0;
+  }
+  return distance;
+}
+
 static bool loom_serve_text_prepare_epoch_rows(
     const loom_serve_text_service_t* service, iree_host_size_t count,
     const loom_serve_packed_span_t* scheduled,
@@ -523,6 +560,8 @@ static bool loom_serve_text_prepare_epoch_rows(
         .input_count = prefill ? session->request.input.count -
                                      session->request.input.offset
                                : 0,
+        .input_pause =
+            prefill ? loom_serve_text_session_input_pause(service, session) : 0,
         .input_offset =
             session->request.input.origin + session->request.input.offset,
         .media = prefill ? loom_serve_text_media_request_input(
@@ -741,7 +780,10 @@ static void loom_serve_text_begin_output(loom_serve_text_service_t* service) {
 }
 
 // Capture at most one new frontier per retired epoch. Decode rows perform no
-// token lookup; capture adds no model traversal, prefill split or cohort hold.
+// token lookup. Natural prefill boundaries follow the configured window; a chat
+// request with a non-empty chat_end prefix may also pause at its exact
+// committed-history frontier when at least one KV block of uncached history is
+// gained and a prefix-cache slot is eligible.
 static iree_status_t loom_serve_text_capture_prefix(
     loom_serve_text_service_t* service) {
   if (!service->prefixes.capacity ||
@@ -763,6 +805,15 @@ static iree_status_t loom_serve_text_capture_prefix(
             session->request.consumer.self)) {
       continue;
     }
+    const int32_t* tokens =
+        iree_vm_buffer_const_data(session->request.input.storage);
+    const bool prompt_end =
+        session->request.input.history_count &&
+        count == session->request.input.history_count &&
+        loom_serve_text_prefix_cache_can_capture(
+            &service->prefixes, &session->request.chat, count, tokens,
+            service->pool.geometry.block_size, &session->request.prefix,
+            service->pending.prepared.prefix);
     // Stable semantic thresholds choose naturally retired frontiers without
     // making cache policy depend on the physical scheduling cut.
     const iree_host_size_t window = service->scheduling.chunk_size *
@@ -770,15 +821,15 @@ static iree_status_t loom_serve_text_capture_prefix(
     const iree_host_size_t input_count =
         session->request.input.origin + session->request.input.count;
     const iree_host_size_t capture_start =
-        session->request.input.origin +
-        iree_min(session->request.input.count, window);
+        prompt_end ? count
+                   : session->request.input.origin +
+                         iree_min(session->request.input.count, window);
     const iree_host_size_t extension_start =
-        input_count - iree_min(input_count, window);
+        prompt_end ? count : input_count - iree_min(input_count, window);
     bool evicted = false;
     loom_runtime_execution_frontier_t frontier;
     status = loom_serve_text_prefix_cache_submit(
-        &service->prefixes, &session->request.chat, session->row, count,
-        iree_vm_buffer_const_data(session->request.input.storage),
+        &service->prefixes, &session->request.chat, session->row, count, tokens,
         capture_start, extension_start, &session->request.prefix,
         service->pending.prepared.prefix, &evicted, &frontier);
     service->pool.trim.pending |= evicted;

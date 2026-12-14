@@ -142,6 +142,9 @@ typedef struct loom_serve_text_chat_t {
   iree_vm_buffer_t* options;
   // Source-rendered canonical prompt ending at its generation boundary.
   iree_string_builder_t prompt;
+  // Byte offset in prompt before chat_end, or zero when chat_end is empty or
+  // not applicable (for example raw completions).
+  iree_host_size_t history_end;
   // Incremental output owned by this request, independent of transport mode.
   struct {
     // Source state at the generation boundary, used for canonical history.

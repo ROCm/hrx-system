@@ -1385,6 +1385,8 @@ static iree_status_t loom_serve_text_chat_request_render(
       fields[1].value, loom_serve_text_chat_history_message, history);
   IREE_TRACE_ZONE_END(z_messages);
   IREE_RETURN_IF_ERROR(status);
+  const iree_host_size_t history_end =
+      iree_string_builder_size(&history->chat->prompt);
   IREE_TRACE_ZONE_BEGIN_NAMED(z_end, "loom_serve_text_chat_end");
   status = loom_serve_text_chat_render(
       history->chat->policy, history->chat->policy->chat_end, 0, NULL, 1,
@@ -1393,6 +1395,10 @@ static iree_status_t loom_serve_text_chat_request_render(
       NULL);
   IREE_TRACE_ZONE_END(z_end);
   IREE_RETURN_IF_ERROR(status);
+  if (history_end &&
+      history_end < iree_string_builder_size(&history->chat->prompt)) {
+    history->chat->history_end = history_end;
+  }
   history->chat->output.state = history->chat->output.initial_state;
   return iree_ok_status();
 }
