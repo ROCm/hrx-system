@@ -785,6 +785,27 @@ static iree_status_t loom_amdgpu_legalize_packed_atomic(
   return iree_ok_status();
 }
 
+static bool loom_amdgpu_match_rounded_root_lanes(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  (void)entry;
+  // Expand an ordinary root only once its operands and results fit registers.
+  // The component planner partitions wider roots together with their users.
+  return !iree_any_bit_set(op->instance_flags, LOOM_VECTOR_FASTMATHFLAGS_AFN) &&
+         loom_target_legalization_op_has_source_vector_carriers(context, op);
+}
+
+static iree_status_t loom_amdgpu_legalize_root_lanes(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  // A binary64 value occupies two VGPRs. Keeping refinement and division
+  // together lets each lane retire its intermediates before the next lane.
+  return loom_vector_legalize_bounded_lanes(
+      LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES / 2u, context, op, out_result);
+}
+
 static const loom_target_legalizer_rule_t kAmdgpuLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_KERNEL_SUBGROUP_SHUFFLE,
@@ -856,6 +877,20 @@ static const loom_target_legalizer_rule_t kAmdgpuLegalizerRules[] = {
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_F32,
         .match = loom_amdgpu_match_f32_clamp_decomposition,
         .legalize = loom_vector_legalize_float_extrema,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_SQRTF,
+        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_F64,
+        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
+        .match = loom_amdgpu_match_rounded_root_lanes,
+        .legalize = loom_amdgpu_legalize_root_lanes,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_RSQRTF,
+        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_F64,
+        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
+        .match = loom_amdgpu_match_rounded_root_lanes,
+        .legalize = loom_amdgpu_legalize_root_lanes,
     },
     {
         .root_kind = LOOM_OP_VECTOR_BROADCAST,

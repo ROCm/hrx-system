@@ -1404,12 +1404,34 @@ func.def target(@target) @reciprocal_roots(%input: f32, %lanes: vector<2xf32>) -
 
 // ====
 
+// RUN: pass legalize-math,target-legalize{mode=final},dce,canonicalize
 amdgpu.target<gfx11-generic> @target
 
-// The current AMDGPU source contract has no complete vector F64 arithmetic
-// family: exact division and the refined exact square root are scalar-only.
-func.def target(@target) @vector_f64_root_requires_complete_arithmetic(%input: vector<2xf64>) -> (vector<2xf64>) {
-  // ERROR@+1: LOWERING/036 {op_name="vector.rsqrtf", phase_name="legalize-math", policy_name="amdgpu-math", math_op="rsqrtf", lane_domain="vector", element_type="f64", constraint_key="math.root.f32_or_scalar_f64"}
-  %result = vector.rsqrtf %input : vector<2xf64>
-  func.return %result : vector<2xf64>
+// An odd number of register pairs retains both rounding points. AFN can
+// select the hardware reciprocal root for each lane.
+func.def target(@target) @vector_f64_reciprocal_roots(%input: vector<3xf64>) -> (vector<3xf64>, vector<3xf64>) {
+  %rounded = vector.rsqrtf %input : vector<3xf64>
+  %estimate = vector.rsqrtf<afn> %input : vector<3xf64>
+  func.return %rounded, %estimate : vector<3xf64>, vector<3xf64>
+}
+
+// ----
+amdgpu.target<gfx11-generic> @target
+
+func.def target(@target) @vector_f64_reciprocal_roots(%input: vector<3xf64>) -> (vector<3xf64>, vector<3xf64>) {
+  %5 = vector.extract %input[0] : vector<3xf64> -> f64
+  %18 = scalar.constant 1.0 : f64
+  %19 = scalar.sqrtf %5 : f64
+  %20 = scalar.divf %18, %19 : f64
+  %7 = vector.extract %input[1] : vector<3xf64> -> f64
+  %15 = scalar.constant 1.0 : f64
+  %16 = scalar.sqrtf %7 : f64
+  %17 = scalar.divf %15, %16 : f64
+  %9 = vector.extract %input[2] : vector<3xf64> -> f64
+  %12 = scalar.constant 1.0 : f64
+  %13 = scalar.sqrtf %9 : f64
+  %14 = scalar.divf %12, %13 : f64
+  %rounded = vector.from_elements %20, %17, %14 : vector<3xf64>
+  %estimate = vector.rsqrtf<afn> %input : vector<3xf64>
+  func.return %rounded, %estimate : vector<3xf64>, vector<3xf64>
 }
