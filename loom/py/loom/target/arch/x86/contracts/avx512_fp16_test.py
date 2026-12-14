@@ -516,9 +516,13 @@ def test_extrema_cover_exact_and_native_fast_semantics() -> None:
         for source_op in _SCALAR_EXTREMA_OPS
         for priority in (1, 2)
     } | {
-        (source_op, Vector("f16", lanes=bit_width // 16), priority)
+        (source_op, carrier, priority)
         for source_op in _VECTOR_EXTREMA_OPS
-        for bit_width in AVX512_FP16_VECTOR_BIT_WIDTHS
+        for carrier in (
+            Vector("f16", minimum_lanes=2, maximum_lanes=8),
+            Vector("f16", lanes=16),
+            Vector("f16", lanes=32),
+        )
         for priority in (1, 2)
     }
     rules = tuple(
@@ -530,13 +534,15 @@ def test_extrema_cover_exact_and_native_fast_semantics() -> None:
         (rule.source_op, _value_type(rule, "result"), rule.priority) for rule in rules
     } == expected_cells
 
+    assert len(rules) == len(expected_cells)
     exact_rules = tuple(rule for rule in rules if rule.priority == 1)
-    assert all(len(rule.emit) == 9 for rule in exact_rules)
     assert all(
-        rule.descriptor.key.startswith("x86.avx512.vpblendmw.") for rule in exact_rules
+        guard.kind != GuardKind.INSTANCE_FLAGS_HAS_ALL
+        for rule in exact_rules
+        for guard in rule.guards
     )
-
     fast_rules = tuple(rule for rule in rules if rule.priority == 2)
+    assert all(len(rule.emit) == 1 for rule in fast_rules)
     assert all(
         {
             guard.enum_keyword

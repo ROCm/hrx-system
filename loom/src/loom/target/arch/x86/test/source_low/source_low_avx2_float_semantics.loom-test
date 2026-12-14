@@ -85,28 +85,26 @@ func.def target(@target) @float_extrema_families(%f32_lhs: vector<4xf32>, %f32_r
 
 // ----
 low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<4xf32>, vector<4xf32>, vector<4xf64>, vector<4xf64>) -> (vector<4xf32>, vector<4xf32>, vector<4xf64>, vector<4xf64>)}) @float_extrema_families(%f32_lhs: reg<x86.xmm>, %f32_rhs: reg<x86.xmm>, %f64_lhs: reg<x86.ymm>, %f64_rhs: reg<x86.ymm>) -> (reg<x86.xmm>, reg<x86.xmm>, reg<x86.ymm>, reg<x86.ymm>) asm {
-  %20 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 17
-  %21 = vpblendvb.xmm %f32_rhs, %f32_lhs, %20
-  %22 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 0
-  %23 = vpor.xmm %f32_lhs, %f32_rhs
-  %24 = vpblendvb.xmm %21, %23, %22
-  %25 = avx2.vcmpps.xmm %f32_lhs, %f32_lhs, 3
-  %26 = vpblendvb.xmm %24, %f32_lhs, %25
-  %27 = avx2.vcmpps.xmm %f32_rhs, %f32_rhs, 3
-  %f32_minimum = vpblendvb.xmm %26, %f32_rhs, %27
-  %35 = vpblendvb.xmm %24, %f32_rhs, %25
-  %f32_minnum = vpblendvb.xmm %35, %f32_lhs, %27
-  %38 = avx2.vcmppd.ymm %f64_lhs, %f64_rhs, 30
-  %39 = vpblendvb.ymm %f64_rhs, %f64_lhs, %38
-  %40 = avx2.vcmppd.ymm %f64_lhs, %f64_rhs, 0
-  %41 = vpand.ymm %f64_lhs, %f64_rhs
-  %42 = vpblendvb.ymm %39, %41, %40
-  %43 = avx2.vcmppd.ymm %f64_lhs, %f64_lhs, 3
-  %44 = vpblendvb.ymm %42, %f64_lhs, %43
-  %45 = avx2.vcmppd.ymm %f64_rhs, %f64_rhs, 3
-  %f64_maximum = vpblendvb.ymm %44, %f64_rhs, %45
-  %53 = vpblendvb.ymm %42, %f64_rhs, %43
-  %f64_maxnum = vpblendvb.ymm %53, %f64_lhs, %45
+  %20 = vminps.xmm %f32_lhs, %f32_rhs
+  %21 = vminps.xmm %f32_rhs, %f32_lhs
+  %22 = vpor.xmm %20, %21
+  %23 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 3
+  %f32_minimum = vpor.xmm %22, %23
+  %28 = avx2.vcmpps.xmm %f32_lhs, %f32_lhs, 3
+  %29 = avx2.vcmpps.xmm %f32_rhs, %f32_rhs, 3
+  %30 = vpor.xmm %f32_lhs, %28
+  %31 = vpblendvb.xmm %22, %f32_rhs, %28
+  %f32_minnum = vpblendvb.xmm %31, %30, %29
+  %33 = vmaxpd.ymm %f64_lhs, %f64_rhs
+  %34 = vmaxpd.ymm %f64_rhs, %f64_lhs
+  %35 = vpand.ymm %33, %34
+  %36 = avx2.vcmppd.ymm %f64_lhs, %f64_rhs, 3
+  %f64_maximum = vpor.ymm %35, %36
+  %41 = avx2.vcmppd.ymm %f64_lhs, %f64_lhs, 3
+  %42 = avx2.vcmppd.ymm %f64_rhs, %f64_rhs, 3
+  %43 = vpor.ymm %f64_lhs, %41
+  %44 = vpblendvb.ymm %35, %f64_rhs, %41
+  %f64_maxnum = vpblendvb.ymm %44, %43, %42
   return %f32_minimum, %f32_minnum, %f64_maximum, %f64_maxnum
 }
 
@@ -126,36 +124,32 @@ func.def target(@target) @scalar_float_extrema(%f32_lhs: f32, %f32_rhs: f32, %f6
 
 // ----
 low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (f32, f32, f64, f64) -> (f32, f32, f64, f64)}) @scalar_float_extrema(%f32_lhs: reg<x86.xmm>, %f32_rhs: reg<x86.xmm>, %f64_lhs: reg<x86.xmm>, %f64_rhs: reg<x86.xmm>) -> (reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>) asm {
-  %20 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 17
-  %21 = vpblendvb.xmm %f32_rhs, %f32_lhs, %20
-  %22 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 0
-  %23 = vpor.xmm %f32_lhs, %f32_rhs
-  %24 = vpblendvb.xmm %21, %23, %22
-  %25 = avx2.vcmpps.xmm %f32_lhs, %f32_lhs, 3
-  %26 = vpblendvb.xmm %24, %f32_lhs, %25
-  %27 = avx2.vcmpps.xmm %f32_rhs, %f32_rhs, 3
-  %f32_minimum = vpblendvb.xmm %26, %f32_rhs, %27
-  %29 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 30
-  %30 = vpblendvb.xmm %f32_rhs, %f32_lhs, %29
-  %32 = vpand.xmm %f32_lhs, %f32_rhs
-  %33 = vpblendvb.xmm %30, %32, %22
-  %35 = vpblendvb.xmm %33, %f32_rhs, %25
-  %f32_maxnum = vpblendvb.xmm %35, %f32_lhs, %27
-  %38 = avx2.vcmppd.xmm %f64_lhs, %f64_rhs, 30
-  %39 = vpblendvb.xmm %f64_rhs, %f64_lhs, %38
-  %40 = avx2.vcmppd.xmm %f64_lhs, %f64_rhs, 0
-  %41 = vpand.xmm %f64_lhs, %f64_rhs
-  %42 = vpblendvb.xmm %39, %41, %40
-  %43 = avx2.vcmppd.xmm %f64_lhs, %f64_lhs, 3
-  %44 = vpblendvb.xmm %42, %f64_lhs, %43
-  %45 = avx2.vcmppd.xmm %f64_rhs, %f64_rhs, 3
-  %f64_maximum = vpblendvb.xmm %44, %f64_rhs, %45
-  %47 = avx2.vcmppd.xmm %f64_lhs, %f64_rhs, 17
-  %48 = vpblendvb.xmm %f64_rhs, %f64_lhs, %47
-  %50 = vpor.xmm %f64_lhs, %f64_rhs
-  %51 = vpblendvb.xmm %48, %50, %40
-  %53 = vpblendvb.xmm %51, %f64_rhs, %43
-  %f64_minnum = vpblendvb.xmm %53, %f64_lhs, %45
+  %20 = vminss.xmm %f32_lhs, %f32_rhs
+  %21 = vminss.xmm %f32_rhs, %f32_lhs
+  %22 = vpor.xmm %20, %21
+  %23 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 3
+  %f32_minimum = vpor.xmm %22, %23
+  %25 = vmaxss.xmm %f32_lhs, %f32_rhs
+  %26 = vmaxss.xmm %f32_rhs, %f32_lhs
+  %27 = vpand.xmm %25, %26
+  %28 = avx2.vcmpps.xmm %f32_lhs, %f32_lhs, 3
+  %29 = avx2.vcmpps.xmm %f32_rhs, %f32_rhs, 3
+  %30 = vpor.xmm %f32_lhs, %28
+  %31 = vpblendvb.xmm %27, %f32_rhs, %28
+  %f32_maxnum = vpblendvb.xmm %31, %30, %29
+  %33 = vmaxsd.xmm %f64_lhs, %f64_rhs
+  %34 = vmaxsd.xmm %f64_rhs, %f64_lhs
+  %35 = vpand.xmm %33, %34
+  %36 = avx2.vcmppd.xmm %f64_lhs, %f64_rhs, 3
+  %f64_maximum = vpor.xmm %35, %36
+  %38 = vminsd.xmm %f64_lhs, %f64_rhs
+  %39 = vminsd.xmm %f64_rhs, %f64_lhs
+  %40 = vpor.xmm %38, %39
+  %41 = avx2.vcmppd.xmm %f64_lhs, %f64_lhs, 3
+  %42 = avx2.vcmppd.xmm %f64_rhs, %f64_rhs, 3
+  %43 = vpor.xmm %f64_lhs, %41
+  %44 = vpblendvb.xmm %40, %f64_rhs, %41
+  %f64_minnum = vpblendvb.xmm %44, %43, %42
   return %f32_minimum, %f32_maxnum, %f64_maximum, %f64_minnum
 }
 
@@ -192,25 +186,17 @@ func.def target(@target) @subnative_float_extrema(%f32_lhs: vector<2xf32>, %f32_
 
 // ----
 low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<2xf32>, vector<2xf32>, vector<1xf64>, vector<1xf64>) -> (vector<2xf32>, vector<2xf32>, vector<1xf64>, vector<1xf64>)}) @subnative_float_extrema(%f32_lhs: reg<x86.xmm>, %f32_rhs: reg<x86.xmm>, %f64_lhs: reg<x86.xmm>, %f64_rhs: reg<x86.xmm>) -> (reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>) asm {
-  %20 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 17
-  %21 = vpblendvb.xmm %f32_rhs, %f32_lhs, %20
-  %22 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 0
-  %23 = vpor.xmm %f32_lhs, %f32_rhs
-  %24 = vpblendvb.xmm %21, %23, %22
-  %25 = avx2.vcmpps.xmm %f32_lhs, %f32_lhs, 3
-  %26 = vpblendvb.xmm %24, %f32_lhs, %25
-  %27 = avx2.vcmpps.xmm %f32_rhs, %f32_rhs, 3
-  %f32_exact = vpblendvb.xmm %26, %f32_rhs, %27
+  %20 = vminps.xmm %f32_lhs, %f32_rhs
+  %21 = vminps.xmm %f32_rhs, %f32_lhs
+  %22 = vpor.xmm %20, %21
+  %23 = avx2.vcmpps.xmm %f32_lhs, %f32_rhs, 3
+  %f32_exact = vpor.xmm %22, %23
   %f32_fast = vmaxps.xmm %f32_lhs, %f32_rhs
-  %30 = avx2.vcmppd.xmm %f64_lhs, %f64_rhs, 30
-  %31 = vpblendvb.xmm %f64_rhs, %f64_lhs, %30
-  %32 = avx2.vcmppd.xmm %f64_lhs, %f64_rhs, 0
-  %33 = vpand.xmm %f64_lhs, %f64_rhs
-  %34 = vpblendvb.xmm %31, %33, %32
-  %35 = avx2.vcmppd.xmm %f64_lhs, %f64_lhs, 3
-  %36 = vpblendvb.xmm %34, %f64_lhs, %35
-  %37 = avx2.vcmppd.xmm %f64_rhs, %f64_rhs, 3
-  %f64_exact = vpblendvb.xmm %36, %f64_rhs, %37
+  %26 = vmaxpd.xmm %f64_lhs, %f64_rhs
+  %27 = vmaxpd.xmm %f64_rhs, %f64_lhs
+  %28 = vpand.xmm %26, %27
+  %29 = avx2.vcmppd.xmm %f64_lhs, %f64_rhs, 3
+  %f64_exact = vpor.xmm %28, %29
   %f64_fast = vminpd.xmm %f64_lhs, %f64_rhs
   return %f32_exact, %f32_fast, %f64_exact, %f64_fast
 }
