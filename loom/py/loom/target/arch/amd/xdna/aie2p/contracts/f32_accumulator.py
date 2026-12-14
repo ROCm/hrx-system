@@ -25,6 +25,7 @@ from loom.target.contracts import (
     EmitRegisterCopy,
     EmitRegisterSlice,
     ResultTypeBinding,
+    SourceValueKind,
     ValueRef,
     Vector,
     descriptor_by_key,
@@ -271,7 +272,7 @@ def emit_f32_vector_accumulator_binary(
         "result",
         result_accumulator,
         final_vector,
-        bind_result_type=extract_scalar_result,
+        bind_result_type=final_vector.kind is SourceValueKind.TEMPORARY,
     )
     if extract_scalar_result:
         program.emits.append(
