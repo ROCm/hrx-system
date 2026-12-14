@@ -125,6 +125,47 @@ static iree_status_t loom_math_narrow_select(
   loom_math_narrow_binary(lanes, LOOM_MATH_NARROW_KIND(lanes, name), 0, lhs, \
                           rhs, (lanes)->word, result)
 
+// Two-word ordering creates comparisons and predicate logic for both
+// halves. Keep those temporaries local to one 512-bit packet.
+#define LOOM_MATH_EXTREMUM_DOUBLEWORD_LANES 8u
+
+// Place every NaN at one end of the sign-magnitude order. For minimum,
+// a negative NaN wins and a positive NaN loses to every number. Maximum
+// reverses those roles. Both sentinels have an all-ones magnitude, so
+// even an all-NaN reduction returns a quiet NaN.
+static iree_status_t loom_math_extremum_normalize(
+    const loom_math_narrow_lanes_t* lanes,
+    const loom_numeric_float_encoding_t* encoding, loom_combining_kind_t kind,
+    loom_value_id_t magnitude_mask, uint32_t count, loom_value_id_t* words) {
+  const bool finite_only =
+      encoding->special_layout == LOOM_NUMERIC_FLOAT_SPECIAL_LAYOUT_FINITE_NAN;
+  loom_value_id_t last_numeric;
+  IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
+      lanes, lanes->word, (int64_t)encoding->special_magnitude - finite_only,
+      &last_numeric));
+  loom_value_id_t magnitudes[2], is_nan[2];
+  for (uint32_t i = 0; i < count; ++i) {
+    IREE_RETURN_IF_ERROR(LOOM_MATH_NARROW_WORD(lanes, ANDI, words[i],
+                                               magnitude_mask, &magnitudes[i]));
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_narrow_compare(lanes, LOOM_SCALAR_CMPI_PREDICATE_SGT,
+                                 magnitudes[i], last_numeric, &is_nan[i]));
+  }
+  loom_value_id_t quiet_nan = magnitude_mask;
+  if (kind == LOOM_COMBINING_KIND_MINIMUMF ||
+      kind == LOOM_COMBINING_KIND_MAXNUMF) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_narrow_constant(lanes, lanes->word, -1, &quiet_nan));
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_math_narrow_select(
+        lanes, is_nan[i], quiet_nan, words[i], lanes->word, &words[i]));
+  }
+  return iree_ok_status();
+}
+
 // Sign-magnitude encodings sort as signed integers except when both
 // operands are negative. Reversing that comparison also reverses equality,
 // which selects identical bits. Opposite zeros already have the IEEE order.
@@ -137,50 +178,21 @@ static iree_status_t loom_math_extremum_packet(
   const loom_math_narrow_lanes_t* lanes = &layout;
   const bool minimum = loom_combining_kind_is_minimum_float_extremum(kind);
   const loom_op_kind_t bitcast = LOOM_MATH_NARROW_KIND(lanes, BITCAST);
-  loom_value_id_t lhs, rhs, zero, common_bits;
-  IREE_RETURN_IF_ERROR(
-      loom_math_narrow_cast(lanes, bitcast, operands[0], lanes->word, &lhs));
-  IREE_RETURN_IF_ERROR(
-      loom_math_narrow_cast(lanes, bitcast, operands[1], lanes->word, &rhs));
-
+  loom_value_id_t words[2];
+  for (uint32_t i = 0; i < 2; ++i) {
+    IREE_RETURN_IF_ERROR(loom_math_narrow_cast(lanes, bitcast, operands[i],
+                                               lanes->word, &words[i]));
+  }
   if (!iree_any_bit_set(op->instance_flags, LOOM_SCALAR_FASTMATHFLAGS_NNAN)) {
-    // Replace NaNs with the all-ones magnitude at one end of the order.
-    // For minimum, a negative NaN wins and a positive NaN loses to
-    // every number. Maximum reverses those roles. Two NaNs
-    // therefore return a quiet NaN under either policy.
-    const bool number = kind == LOOM_COMBINING_KIND_MINNUMF ||
-                        kind == LOOM_COMBINING_KIND_MAXNUMF;
-    const bool finite_only = encoding->special_layout ==
-                             LOOM_NUMERIC_FLOAT_SPECIAL_LAYOUT_FINITE_NAN;
-    loom_value_id_t magnitude_mask, last_numeric;
+    loom_value_id_t magnitude_mask;
     IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
         lanes, lanes->word, (int64_t)encoding->magnitude_mask,
         &magnitude_mask));
-    IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
-        lanes, lanes->word, (int64_t)encoding->special_magnitude - finite_only,
-        &last_numeric));
-    loom_value_id_t lhs_magnitude, rhs_magnitude, lhs_nan, rhs_nan;
-    IREE_RETURN_IF_ERROR(LOOM_MATH_NARROW_WORD(lanes, ANDI, lhs, magnitude_mask,
-                                               &lhs_magnitude));
-    IREE_RETURN_IF_ERROR(LOOM_MATH_NARROW_WORD(lanes, ANDI, rhs, magnitude_mask,
-                                               &rhs_magnitude));
-    IREE_RETURN_IF_ERROR(
-        loom_math_narrow_compare(lanes, LOOM_SCALAR_CMPI_PREDICATE_SGT,
-                                 lhs_magnitude, last_numeric, &lhs_nan));
-    IREE_RETURN_IF_ERROR(
-        loom_math_narrow_compare(lanes, LOOM_SCALAR_CMPI_PREDICATE_SGT,
-                                 rhs_magnitude, last_numeric, &rhs_nan));
-    loom_value_id_t quiet_nan = magnitude_mask;
-    if (minimum != number) {
-      IREE_RETURN_IF_ERROR(
-          loom_math_narrow_constant(lanes, lanes->word, -1, &quiet_nan));
-    }
-    IREE_RETURN_IF_ERROR(loom_math_narrow_select(lanes, lhs_nan, quiet_nan, lhs,
-                                                 lanes->word, &lhs));
-    IREE_RETURN_IF_ERROR(loom_math_narrow_select(lanes, rhs_nan, quiet_nan, rhs,
-                                                 lanes->word, &rhs));
+    IREE_RETURN_IF_ERROR(loom_math_extremum_normalize(
+        lanes, encoding, kind, magnitude_mask, 2, words));
   }
-
+  const loom_value_id_t lhs = words[0], rhs = words[1];
+  loom_value_id_t zero, common_bits;
   IREE_RETURN_IF_ERROR(loom_math_narrow_constant(lanes, lanes->word, 0, &zero));
   IREE_RETURN_IF_ERROR(
       LOOM_MATH_NARROW_WORD(lanes, ANDI, lhs, rhs, &common_bits));
@@ -200,22 +212,131 @@ static iree_status_t loom_math_extremum_packet(
   return loom_math_narrow_cast(lanes, bitcast, ordered, type, out_result);
 }
 
+// Flip the magnitude of a negative word to map sign-magnitude order to
+// signed integer order. In particular -0 maps to -1, just below +0.
+// Applying the same transformation again restores the floating encoding.
+static iree_status_t loom_math_extremum_reverse_negative(
+    const loom_math_narrow_lanes_t* lanes, loom_value_id_t bits,
+    loom_value_id_t mask, loom_value_id_t zero, loom_value_id_t* out_value) {
+  loom_value_id_t negative, flipped;
+  IREE_RETURN_IF_ERROR(loom_math_narrow_compare(
+      lanes, LOOM_SCALAR_CMPI_PREDICATE_SLT, bits, zero, &negative));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, XORI, bits, mask, &flipped));
+  return loom_math_narrow_select(lanes, negative, flipped, bits, lanes->word,
+                                 out_value);
+}
+
+typedef struct loom_math_extremum_key_t {
+  // Integer order of one scalar or packet of floats.
+  loom_value_id_t value;
+  // All magnitude bits, excluding the sign.
+  loom_value_id_t mask;
+  // Zero for signed comparisons in the key's lane shape.
+  loom_value_id_t zero;
+} loom_math_extremum_key_t;
+
+static iree_status_t loom_math_extremum_key(
+    const loom_math_narrow_lanes_t* lanes, const loom_op_t* op,
+    const loom_numeric_float_encoding_t* encoding, loom_value_id_t input,
+    loom_math_extremum_key_t* key) {
+  loom_value_id_t bits;
+  IREE_RETURN_IF_ERROR(loom_math_narrow_cast(
+      lanes, LOOM_MATH_NARROW_KIND(lanes, BITCAST), input, lanes->word, &bits));
+  IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
+      lanes, lanes->word, (int64_t)encoding->magnitude_mask, &key->mask));
+  if (!iree_any_bit_set(op->instance_flags, LOOM_VECTOR_FASTMATHFLAGS_NNAN)) {
+    IREE_RETURN_IF_ERROR(loom_math_extremum_normalize(
+        lanes, encoding, loom_vector_reduce_kind(op), key->mask, 1, &bits));
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_constant(lanes, lanes->word, 0, &key->zero));
+  return loom_math_extremum_reverse_negative(lanes, bits, key->mask, key->zero,
+                                             &key->value);
+}
+
+// Map the seed and each input lane once. Signed min/max is associative and
+// gives the same result as a strict left fold, including opposite zeros.
+static iree_status_t loom_math_extremum_reduce(
+    loom_builder_t* builder, const loom_op_t* op, loom_type_t type,
+    const loom_numeric_float_encoding_t* encoding, uint32_t packet_width,
+    loom_value_id_t* out_result) {
+  const loom_combining_kind_t integer_kind =
+      loom_combining_kind_is_minimum_float_extremum(loom_vector_reduce_kind(op))
+          ? LOOM_COMBINING_KIND_MINSI
+          : LOOM_COMBINING_KIND_MAXSI;
+  const loom_scalar_type_t word = encoding->integer_type;
+  const loom_math_narrow_lanes_t scalar = loom_math_narrow_lanes(
+      builder, op, loom_type_scalar(loom_type_element_type(type)), word, word);
+  loom_math_extremum_key_t seed;
+  IREE_RETURN_IF_ERROR(loom_math_extremum_key(
+      &scalar, op, encoding, loom_vector_reduce_init(op), &seed));
+  loom_value_id_t best = seed.value;
+
+  // Slice before classifying so even a partial register tail can use packed
+  // integer reduction contracts. Targets that plan packets from memory roots
+  // keep the entire input connected to its producers.
+  const uint32_t count = (uint32_t)loom_type_dim_static_size_at(type, 0);
+  if (!packet_width && word == LOOM_SCALAR_TYPE_I64 &&
+      count <= LOOM_MATH_EXTREMUM_DOUBLEWORD_LANES *
+                   LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
+    packet_width = LOOM_MATH_EXTREMUM_DOUBLEWORD_LANES;
+  }
+  for (uint32_t base = 0; base < count;) {
+    uint32_t size = count;
+    if (packet_width) {
+      const uint32_t limit = iree_min(count - base, packet_width);
+      size = 1u << (31 - iree_math_count_leading_zeros_u32(limit));
+    }
+    loom_type_t packet_type = type;
+    loom_value_id_t input = loom_vector_reduce_input(op);
+    if (size != count) {
+      const int64_t offset = base;
+      packet_type = loom_vector_packet_type(type, size);
+      loom_op_t* slice = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_slice_build(builder, input, NULL, 0,
+                                                   &offset, 1, packet_type,
+                                                   op->location, &slice));
+      input = loom_vector_slice_result(slice);
+    }
+    const loom_math_narrow_lanes_t packet =
+        loom_math_narrow_lanes(builder, op, packet_type, word, word);
+    loom_math_extremum_key_t key;
+    IREE_RETURN_IF_ERROR(
+        loom_math_extremum_key(&packet, op, encoding, input, &key));
+    loom_op_t* reduced = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_reduce_build(builder, integer_kind, 0,
+                                                  key.value, best, scalar.word,
+                                                  op->location, &reduced));
+    best = loom_vector_reduce_result(reduced);
+    base += size;
+  }
+  loom_value_id_t bits;
+  IREE_RETURN_IF_ERROR(loom_math_extremum_reverse_negative(
+      &scalar, best, seed.mask, seed.zero, &bits));
+  return loom_math_narrow_cast(&scalar, LOOM_OP_SCALAR_BITCAST, bits,
+                               scalar.source, out_result);
+}
+
 iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
                                                const loom_op_t* op,
                                                loom_type_t type,
+                                               uint32_t reduction_packet_width,
                                                loom_value_id_t* out_result) {
   loom_numeric_float_encoding_t encoding;
   loom_numeric_float_encoding(loom_type_element_type(type), &encoding);
+  if (loom_vector_reduce_isa(op)) {
+    return loom_math_extremum_reduce(builder, op, type, &encoding,
+                                     reduction_packet_width, out_result);
+  }
   const loom_combining_kind_t kind =
       loom_type_is_vector(type)
           ? loom_vector_float_extremum_combining_kind(op->kind)
           : loom_scalar_float_extremum_combining_kind(op->kind);
   const loom_value_id_t* operands = loom_op_const_operands(op);
 
-  // A 64-bit ordering comparison can expand to two 32-bit comparisons
-  // and predicate logic. Keep those temporaries local to one 512-bit
-  // packet. There is no cross-lane operation, so a short tail stays whole.
-  const uint32_t width = 8;
+  // A pointwise operation keeps a short tail whole.
+  const uint32_t width = LOOM_MATH_EXTREMUM_DOUBLEWORD_LANES;
   uint32_t count;
   if (encoding.integer_type != LOOM_SCALAR_TYPE_I64 ||
       !loom_vector_packet_static_lane_count(type, &count) || count <= width ||

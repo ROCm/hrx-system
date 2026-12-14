@@ -8,10 +8,12 @@
 
 #include <string.h>
 
+#include "iree/base/internal/math.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
+#include "loom/ops/combining.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -28,6 +30,7 @@
 #include "loom/transforms/math/exponent.h"
 #include "loom/transforms/math/narrow_arithmetic.h"
 #include "loom/transforms/math/patterns.h"
+#include "loom/transforms/vector/packet_plan.h"
 #include "loom/util/numeric_format.h"
 
 //===----------------------------------------------------------------------===//
@@ -998,6 +1001,48 @@ static iree_status_t loom_math_target_legalize_float_sign(
   return iree_ok_status();
 }
 
+// An ordinary register-sized payload can be reduced in power-of-two
+// packets. A zero ceiling delegates the shape to the target packet planner.
+static uint32_t loom_math_extremum_packet_width(
+    const loom_target_legalization_context_t* context, loom_type_t input) {
+  const loom_target_vector_packet_policy_t* policy =
+      context->vector_packet_policy;
+  const uint32_t bits = policy ? policy->maximum_unpacketized_bit_count : 0;
+  if (!bits || bits == LOOM_TARGET_VECTOR_PACKET_UNBOUNDED_BIT_COUNT) {
+    return 0;
+  }
+  return bits / loom_scalar_type_bitwidth(loom_type_element_type(input));
+}
+
+bool loom_math_match_extremum_reduction(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  (void)entry;
+  if (!loom_combining_kind_is_float_extremum(loom_vector_reduce_kind(op))) {
+    return false;
+  }
+  const loom_type_t input =
+      loom_module_value_type(context->module, loom_vector_reduce_input(op));
+  // A short fold costs less than mapping the seed and reversing the
+  // final key. An empty reduction also preserves the seed unchanged.
+  uint32_t count;
+  if (!loom_vector_packet_static_lane_count(input, &count) || count < 8) {
+    return false;
+  }
+  // A relaxed, balanced tree on full words can compare the original
+  // floating lanes without NaN or signed-zero handling at each level.
+  const uint8_t relaxed = LOOM_VECTOR_FASTMATHFLAGS_REASSOC |
+                          LOOM_VECTOR_FASTMATHFLAGS_NNAN |
+                          LOOM_VECTOR_FASTMATHFLAGS_NSZ;
+  if (iree_all_bits_set(op->instance_flags, relaxed) &&
+      loom_scalar_type_bitwidth(loom_type_element_type(input)) >= 32 &&
+      iree_math_is_power_of_two_i64(count)) {
+    return false;
+  }
+  const uint32_t width = loom_math_extremum_packet_width(context, input);
+  return !width || count <= width * LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
+}
+
 iree_status_t loom_math_legalize_encoded_extremum(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -1008,10 +1053,13 @@ iree_status_t loom_math_legalize_encoded_extremum(
   loom_builder_set_before(builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   const loom_type_t type =
-      loom_module_value_type(context->module, loom_op_results(op)[0]);
+      loom_module_value_type(context->module, loom_op_const_operands(op)[0]);
   loom_value_id_t replacement;
+  const uint32_t width = loom_vector_reduce_isa(op)
+                             ? loom_math_extremum_packet_width(context, type)
+                             : 0;
   IREE_RETURN_IF_ERROR(
-      loom_math_build_encoded_extremum(builder, op, type, &replacement));
+      loom_math_build_encoded_extremum(builder, op, type, width, &replacement));
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &replacement, 1, checkpoint));
   IREE_RETURN_IF_ERROR(

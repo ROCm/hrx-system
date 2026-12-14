@@ -21,10 +21,13 @@ iree_status_t loom_math_build_remainder(loom_builder_t* builder,
                                         loom_target_math_recipe_t recipe,
                                         loom_value_id_t* out_result);
 
-// Selects an exact floating extremum from same-width integer encodings.
+// Selects or reduces exact floating extrema in same-width integer lanes.
+// A zero reduction_packet_width delegates the shape of native lanes to
+// the packet planner. Doubleword comparisons remain grouped separately.
 iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
                                                const loom_op_t* op,
                                                loom_type_t type,
+                                               uint32_t reduction_packet_width,
                                                loom_value_id_t* out_result);
 
 // Evaluates one binary operation on widened FP8 operands and rounds to the

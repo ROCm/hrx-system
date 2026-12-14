@@ -42,6 +42,17 @@ iree_status_t loom_math_legalize_encoded_extremum(
       LOOM_MATH_ENCODED_EXTREMUM_RULE(shape_##_MINNUMF, types_),  \
       LOOM_MATH_ENCODED_EXTREMUM_RULE(shape_##_MAXNUMF, types_)
 
+// Matches a multi-lane reduction that can rank each input once.
+bool loom_math_match_extremum_reduction(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op);
+
+#define LOOM_MATH_ENCODED_EXTREMA_REDUCTION_RULE(types_, match_) \
+  {.root_kind = LOOM_OP_VECTOR_REDUCE,                           \
+   .first_operand_element_types = (types_),                      \
+   .match = (match_),                                            \
+   .legalize = loom_math_legalize_encoded_extremum}
+
 // Returns the selected source function, its cache identity and result, or
 // NULL when the target realizes the source operation by another mechanism.
 const loom_target_math_source_function_t* loom_math_source_function_query(

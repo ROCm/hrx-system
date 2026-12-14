@@ -26,6 +26,15 @@ static inline bool loom_combining_kind_is_valid(loom_combining_kind_t kind) {
   return (uint32_t)kind < (uint32_t)LOOM_COMBINING_KIND_COUNT_;
 }
 
+// Returns true for both propagating and number-preferring min/max.
+static inline bool loom_combining_kind_is_float_extremum(
+    loom_combining_kind_t kind) {
+  return kind == LOOM_COMBINING_KIND_MINIMUMF ||
+         kind == LOOM_COMBINING_KIND_MAXIMUMF ||
+         kind == LOOM_COMBINING_KIND_MINNUMF ||
+         kind == LOOM_COMBINING_KIND_MAXNUMF;
+}
+
 // Returns true for either floating-point minimum semantic. Other combining
 // kinds return false.
 static inline bool loom_combining_kind_is_minimum_float_extremum(

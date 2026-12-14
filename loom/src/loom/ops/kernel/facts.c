@@ -1097,14 +1097,6 @@ static uint32_t loom_kernel_max_active_subgroup_size(
 // Extrema select an input value under both native and preserve contracts.
 // Idempotence alone is insufficient: bitwise combines need not select either
 // operand, and arithmetic combines may introduce new floating-point values.
-static bool loom_kernel_combining_is_float_extremum(
-    loom_combining_kind_t kind) {
-  return kind == LOOM_COMBINING_KIND_MINIMUMF ||
-         kind == LOOM_COMBINING_KIND_MAXIMUMF ||
-         kind == LOOM_COMBINING_KIND_MINNUMF ||
-         kind == LOOM_COMBINING_KIND_MAXNUMF;
-}
-
 static loom_value_facts_t loom_kernel_empty_prefix_element_facts(
     loom_value_facts_t input, loom_value_facts_t seed) {
   loom_value_facts_t result = loom_value_facts_unknown();
@@ -1170,7 +1162,7 @@ iree_status_t loom_kernel_subgroup_reduce_facts(
     result_facts[0] = loom_kernel_integer_sum_facts(
         module, loom_kernel_subgroup_reduce_result(op), operand_facts[0], 1,
         maximum_count);
-  } else if (loom_kernel_combining_is_float_extremum(kind)) {
+  } else if (loom_combining_kind_is_float_extremum(kind)) {
     result_facts[0] = operand_facts[0];
   }
   if (!has_cluster_size && !has_cluster_stride) {
@@ -1184,7 +1176,7 @@ iree_status_t loom_kernel_workgroup_reduce_facts(
     const loom_op_t* op, const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts) {
   const loom_combining_kind_t kind = loom_kernel_workgroup_reduce_kind(op);
-  const bool is_float_extremum = loom_kernel_combining_is_float_extremum(kind);
+  const bool is_float_extremum = loom_combining_kind_is_float_extremum(kind);
   const uint32_t maximum_count =
       kind == LOOM_COMBINING_KIND_ADDI
           ? loom_kernel_context_max_flat_workgroup_size(context, module)
@@ -1263,7 +1255,7 @@ iree_status_t loom_kernel_scan_facts(loom_fact_context_t* context,
           module, loom_op_const_results(op)[0], operand_facts[0],
           exclusive ? 0 : 1, maximum_count - (exclusive ? 1 : 0));
     }
-  } else if (loom_kernel_combining_is_float_extremum(kind)) {
+  } else if (loom_combining_kind_is_float_extremum(kind)) {
     if (exclusive) {
       IREE_RETURN_IF_ERROR(loom_kernel_float_exclusive_scan_facts(
           context, result_type, kind, operand_facts[0], &result_facts[0]));

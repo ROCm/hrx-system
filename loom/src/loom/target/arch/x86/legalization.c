@@ -185,6 +185,8 @@ static iree_status_t loom_x86_legalize_vector_packets(
 static const loom_target_legalizer_rule_t kX86LegalizerRules[] = {
     LOOM_MATH_ENCODED_EXTREMA_RULES(SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16),
     LOOM_MATH_ENCODED_EXTREMA_RULES(VECTOR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16),
+    LOOM_MATH_ENCODED_EXTREMA_REDUCTION_RULE(
+        LOOM_SCALAR_TYPE_SET_FLOAT_LE16, loom_math_match_extremum_reduction),
     {
         .root_kind = LOOM_OP_VECTOR_BROADCAST,
         .legalize = loom_x86_legalize_vector_packets,

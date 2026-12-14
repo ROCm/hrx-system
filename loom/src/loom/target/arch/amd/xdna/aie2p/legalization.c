@@ -24,6 +24,7 @@
 #include "loom/transforms/vector/cast_packet_legalization.h"
 #include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
+#include "loom/transforms/vector/packet_plan.h"
 #include "loom/transforms/vector/reduction_legalization.h"
 #include "loom/transforms/vector/shape_legalization.h"
 #include "loom/transforms/vector/table_legalization.h"
@@ -441,6 +442,21 @@ static iree_status_t loom_aie2p_legalize_vector_gather(
   return iree_ok_status();
 }
 
+// The scalar packet plan shares a loop body once loading and combining
+// every lane would exceed its static operation budget. Preserve that loop
+// instead of creating a vector of keys too large to keep in registers.
+static bool loom_aie2p_match_extremum_reduction(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  if (!loom_math_match_extremum_reduction(entry, context, op)) {
+    return false;
+  }
+  const loom_type_t input =
+      loom_module_value_type(context->module, loom_vector_reduce_input(op));
+  return loom_type_dim_static_size_at(input, 0) <=
+         LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / 2;
+}
+
 static iree_status_t loom_aie2p_legalize_vector_reduce(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -517,6 +533,8 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_I64),
     LOOM_MATH_ENCODED_EXTREMA_RULES(
         SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F64),
+    LOOM_MATH_ENCODED_EXTREMA_REDUCTION_RULE(
+        LOOM_SCALAR_TYPE_SET_FLOAT, loom_aie2p_match_extremum_reduction),
     {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
         .root_kind = LOOM_OP_SCALAR_MULI,
