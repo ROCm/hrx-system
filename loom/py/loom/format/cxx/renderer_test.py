@@ -425,6 +425,25 @@ func.def public @read_layout() -> (encoding<layout>) {
         render_module(load_module(source.encode()))
 
 
+def test_diagnoses_predicate_on_an_implicit_view_dimension() -> None:
+    source = """func.def public @rows(%n: index, %view: view<[%n]xf32>)
+        where [multiple_of(%n, 4)] { func.return }"""
+    with pytest.raises(
+        CxxRenderError,
+        match=r"func.def: predicate value %n has no independent C\+\+ parameter or result",
+    ):
+        render_module(load_module(source.encode()))
+
+
+@pytest.mark.parametrize("peer", ["i32", "offset"])
+def test_diagnoses_mixed_address_predicate_domains(peer: str) -> None:
+    source = f"""func.decl @compare(%x: index, %y: {peer}) where [lt(%x, %y)]"""
+    with pytest.raises(
+        CxxRenderError, match=r"C\+\+ address predicates require one domain"
+    ):
+        render_module(load_module(source.encode()))
+
+
 def test_rejects_command_signatures_without_a_source_order_projection() -> None:
     source = """\
 command.def public @misordered(%dimension: index, %token: i32) launch(%output: view<[%dimension]xf32>) {
@@ -1263,7 +1282,10 @@ func.def public @bounded(%value: i64) -> (%result: i64) {
     result = render_module(load_module(source.encode()))
 
     assert "#include <loomcxx/predicate.h>" in result
-    assert "loom::assume(value <= 9223372036854775807ull);" in result
+    assert (
+        "loom::assume(loom::predicate::range(value, 0ull, 9223372036854775807ull));"
+        in result
+    )
 
 
 def test_projects_topology_coordinates_without_losing_index_identity() -> None:

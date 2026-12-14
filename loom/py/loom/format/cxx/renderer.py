@@ -1533,7 +1533,9 @@ class CxxRenderer(CxxFunctionRenderer):
         scope = self.operation_scopes[id(kernel)]
         self.temporary_names = set(self.scope_names[scope])
         self.rendered_assumptions_by_block.clear()
-        self._validate_projected_attributes(kernel, ("callee", "retain", "target"))
+        self._validate_projected_attributes(
+            kernel, ("callee", "retain", "target", "predicates")
+        )
         self._analyze_buffers(kernel)
         resolved = self._resolved(kernel)
         body = resolved.region("body")
@@ -1595,10 +1597,8 @@ class CxxRenderer(CxxFunctionRenderer):
             self.expressions[argument] = name
             self.expression_types[argument] = type_name
         self.kernel_buffer_elements[symbol] = tuple(buffer_elements)
-        if parameters:
-            self.writer.open(f"void {source_name}({', '.join(parameters)})")
-        else:
-            self.writer.open(f"void {source_name}()")
+        where = self._where_clause(kernel, entry.arg_ids)
+        self.writer.open(f"void {source_name}({', '.join(parameters)}){where}")
         self._render_block(entry)
         self.writer.close()
 

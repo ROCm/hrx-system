@@ -20,9 +20,10 @@ namespace loom {
 
 namespace predicate {
 
-// The first operand selects the predicate carrier. Later retained values use
-// that same type. A floating subject compares an integer literal exactly,
-// even when conversion to the subject's type would round it.
+// The first operand selects the literal domain. Mathematical integer relations
+// can cross widths. Unsigned ordering compares equal-width bit patterns.
+// Floating-point and address operands retain their respective types. A floating
+// subject compares an integer literal exactly, even if a cast would round it.
 template <class T, class U>
 [[loom::predicate("eq")]] bool eq(const T& left, const U& right);
 template <class T, class U>

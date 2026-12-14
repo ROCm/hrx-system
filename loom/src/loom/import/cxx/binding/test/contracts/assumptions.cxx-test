@@ -358,7 +358,7 @@ loom::type::offset bounded_offset(loom::type::offset bytes) {
   return bytes;
 }
 
-loom::type::index bounded_pair(loom::type::index value, loom::type::index limit) {
+loom::type::index bounded_pair(loom::type::index value, loom::kernel::coordinate limit) {
   loom::assume(loom::predicate::le(value, limit));
   return value;
 }

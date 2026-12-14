@@ -1266,6 +1266,8 @@ class CxxRenderContext:
         return f"{value}{'ull' if type_name in {'i64', 'index', 'offset'} else 'u'}"
 
     def _predicate_is_tautological(self, predicate: Predicate) -> bool:
+        # An unsigned-to-index conversion can introduce this nonnegative i64
+        # refinement. Its elision needs a bound on the bits reaching the cast.
         if predicate.kind != "range" or len(predicate.args) != 3:
             return False
         subject, lower, upper = predicate.args
@@ -1274,8 +1276,8 @@ class CxxRenderContext:
             or lower.tag != "const"
             or lower.value != 0
             or upper.tag != "const"
-            or upper.value < (1 << 63) - 1
-            or not self._is_unsigned_scalar(subject.value)
+            or upper.value != (1 << 63) - 1
+            or repr(self.module.values[subject.value].type) != "i64"
         ):
             return False
         known_upper = self._known_unsigned_upper_bound(subject.value)

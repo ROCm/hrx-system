@@ -219,7 +219,7 @@ void entry(unsigned value, unsigned other) {
 #include <loomcxx/predicate.h>
 
 loom::type::index mixed_address_domains(loom::type::index logical, loom::type::offset physical) {
-  // ERROR@+1: LOWERING/059 "retained predicate values must use the first operand's type"
+  // ERROR@+1: LOWERING/059 "retained predicate values have incompatible scalar domains"
   loom::assume(loom::predicate::eq(logical, physical));
   return logical;
 }
@@ -231,4 +231,32 @@ unsigned next();
 void effectful_address() {
   // ERROR@+1: LOWERING/059 "predicate operands must be retained scalar values, compile-time constants, or scalar expressions safe to evaluate unconditionally"
   loom::assume(loom::predicate::range(loom::type::offset{next()}, 0, 32));
+}
+
+// ====
+// RUN: verify
+#include <loomcxx/predicate.h>
+
+void unsigned_order(unsigned char lhs, unsigned rhs) {
+  // ERROR@+1: LOWERING/059 "retained predicate values have incompatible scalar domains"
+  loom::assume(loom::predicate::ult(lhs, rhs));
+}
+
+// ====
+// RUN: verify
+#include <loomcxx/predicate.h>
+
+void bool_has_one_bit(bool lhs, unsigned char rhs) {
+  // ERROR@+1: LOWERING/059 "retained predicate values have incompatible scalar domains"
+  loom::assume(loom::predicate::uge(lhs, rhs));
+}
+
+// ====
+// RUN: verify
+#include <loomcxx/index.h>
+#include <loomcxx/predicate.h>
+
+void unsigned_address(loom::type::offset value) {
+  // ERROR@+1: LOWERING/059 "ult does not accept this C++ value type"
+  loom::assume(loom::predicate::ult(value, 8));
 }

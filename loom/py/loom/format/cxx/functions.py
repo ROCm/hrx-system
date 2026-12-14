@@ -69,19 +69,15 @@ class CxxFunctionRenderer(CxxConfigRenderer):
             return f"loom::type::buffer<{element}>"
         return self.cpp_type(value_id)
 
-    def _function_result_type(self, function: Operation) -> str:
+    def _function_result_type(
+        self, function: Operation, results: tuple[int, ...]
+    ) -> str:
         if function.tied_results:
             raise CxxRenderError(
                 function,
                 "destructive function ties have no exact C++ projection; "
                 "source references return ordinary SSA values",
             )
-        results = tuple(
-            parameter.value_id
-            for parameter in self._flat_source_parameters(
-                function, list(function.results)
-            )
-        )
         if not results:
             return "void"
         if len(results) == 1:
@@ -372,12 +368,21 @@ class CxxFunctionRenderer(CxxConfigRenderer):
             if function.name == "func.decl" or (visibility == "public" and primary)
             else "static "
         )
-        return (
-            f"{storage}{self._function_result_type(function)} "
-            f"{self.function_projection_names[self.buffer_projection]}("
-            + ", ".join(parameters)
-            + ")"
+        results = tuple(
+            parameter.value_id
+            for parameter in self._flat_source_parameters(
+                function, list(function.results)
+            )
         )
+        result_type = self._function_result_type(function, results)
+        where = self._where_clause(
+            function,
+            (parameter.value_id for parameter in source_parameters),
+            results=results,
+            result_type=result_type,
+        )
+        name = self.function_projection_names[self.buffer_projection]
+        return f"{storage}{result_type} {name}({', '.join(parameters)}){where}"
 
     def _render_function_declaration(self, function: Operation) -> None:
         if function.name == "func.decl":
@@ -392,6 +397,7 @@ class CxxFunctionRenderer(CxxConfigRenderer):
                     "target",
                     "temperature",
                     "signature_flags",
+                    "predicates",
                 ),
             )
         self._analyze_buffers(function)
@@ -446,6 +452,7 @@ class CxxFunctionRenderer(CxxConfigRenderer):
                 "target",
                 "temperature",
                 "signature_flags",
+                "predicates",
             ),
         )
         self._analyze_buffers(function)

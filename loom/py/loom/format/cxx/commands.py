@@ -18,7 +18,6 @@ from loom.ir import (
     DynamicEncoding,
     Operation,
     ParameterizedType,
-    PredicateListAttr,
     ShapedType,
     TypeKind,
     Utf8Attr,
@@ -230,20 +229,21 @@ class CxxCommandRenderer(CxxExpressionRenderer):
             )
         return dependencies
 
-    def _bind_staged_parameters(
+    def _staged_parameter_clause(
         self,
         operation: Operation,
         arguments: list[int],
         *,
         allow_nonstorage_bindings: bool = False,
-    ) -> tuple[list[str], list[SourceParameter], list[SourceParameter]]:
+    ) -> str:
         specializations, bindings = self._source_parameters(
             operation,
             arguments,
             allow_nonstorage_bindings=allow_nonstorage_bindings,
         )
         parameters: list[str] = []
-        for ordinal, parameter in enumerate((*specializations, *bindings)):
+        source_parameters = (*specializations, *bindings)
+        for ordinal, parameter in enumerate(source_parameters):
             self._hide_source_dependencies(parameter)
             name = self.names[parameter.value_id]
             type_name = self._staged_parameter_type(operation, parameter.value_id)
@@ -255,7 +255,8 @@ class CxxCommandRenderer(CxxExpressionRenderer):
             parameters.append(f"{attribute}{type_name} {name}")
             self.expressions[parameter.value_id] = name
             self.expression_types[parameter.value_id] = type_name
-        return parameters, specializations, bindings
+        where = self._where_clause(operation, (p.value_id for p in source_parameters))
+        return f"({', '.join(parameters)}){where}"
 
     def _command_attributes(self, operation: Operation) -> list[str]:
         resolved = self._resolved(operation)
@@ -270,27 +271,11 @@ class CxxCommandRenderer(CxxExpressionRenderer):
 
     def _command_signature(self, operation: Operation, arguments: list[int]) -> str:
         resolved = self._resolved(operation)
-        parameters, _, _ = self._bind_staged_parameters(operation, arguments)
+        clause = self._staged_parameter_clause(operation, arguments)
         symbol = str(resolved.attr("callee"))
         visibility = resolved.attr("visibility")
         storage = "" if visibility == "public" else "static "
-        signature = (
-            f"{storage}void {self.command_names[symbol]}(" + ", ".join(parameters) + ")"
-        )
-        predicates = resolved.attr("predicates")
-        if predicates is not None:
-            if not isinstance(predicates, PredicateListAttr):
-                raise CxxRenderError(
-                    operation, "command predicates are not predicate-list metadata"
-                )
-            conditions = [
-                condition
-                for predicate in predicates
-                if (condition := self._predicate(predicate)) is not None
-            ]
-            if conditions:
-                signature += " [[loom::where(" + " && ".join(conditions) + ")]]"
-        return signature
+        return f"{storage}void {self.command_names[symbol]}{clause}"
 
     def _render_command_declaration(self, operation: Operation) -> None:
         self._validate_projected_attributes(
@@ -336,7 +321,7 @@ class CxxCommandRenderer(CxxExpressionRenderer):
         return list(body.blocks[0].arg_ids)
 
     def _pipeline_signature(self, operation: Operation, arguments: list[int]) -> str:
-        parameters, _, _ = self._bind_staged_parameters(
+        clause = self._staged_parameter_clause(
             operation, arguments, allow_nonstorage_bindings=True
         )
         symbol = str(self._resolved(operation).attr("callee"))
@@ -346,22 +331,7 @@ class CxxCommandRenderer(CxxExpressionRenderer):
             if operation.name == "pipeline.def" and visibility != "public"
             else ""
         )
-        signature = f"{storage}void {self.pipeline_names[symbol]}("
-        signature += ", ".join(parameters) + ")"
-        predicates = self._resolved(operation).attr("predicates")
-        if predicates is not None:
-            if not isinstance(predicates, PredicateListAttr):
-                raise CxxRenderError(
-                    operation, "pipeline predicates are not predicate-list metadata"
-                )
-            conditions = [
-                condition
-                for predicate in predicates
-                if (condition := self._predicate(predicate)) is not None
-            ]
-            if conditions:
-                signature += " [[loom::where(" + " && ".join(conditions) + ")]]"
-        return signature
+        return f"{storage}void {self.pipeline_names[symbol]}{clause}"
 
     def _render_pipeline_declaration(self, operation: Operation) -> None:
         self._validate_projected_attributes(
