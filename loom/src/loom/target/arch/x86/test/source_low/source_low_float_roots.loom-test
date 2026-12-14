@@ -89,8 +89,8 @@ low.func.def target<x86.avx512.core>(@target) abi(object_function) abi_layout({s
 
 // ====
 
-// AVX-512 FP16 supplies native roots across scalar, low-XMM, XMM, YMM, and ZMM
-// forms. Strict reciprocal root remains the source-level composition.
+// Native FP16 covers square roots and approximate reciprocal roots. Ordinary
+// reciprocal roots round to half only after the binary32 division.
 x86.target<avx512> @target {features = [avx512fp16]}
 
 func.def target(@target) @avx512_fp16_root_family(%scalar_value: f16, %low_value: vector<2xf16>, %xmm_value: vector<8xf16>, %ymm_value: vector<16xf16>, %zmm_value: vector<32xf16>) -> (f16, f16, f16, vector<2xf16>, vector<8xf16>, vector<16xf16>, vector<32xf16>) {
@@ -108,14 +108,37 @@ func.def target(@target) @avx512_fp16_root_family(%scalar_value: f16, %low_value
 low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (f16, vector<2xf16>, vector<8xf16>, vector<16xf16>, vector<32xf16>) -> (f16, f16, f16, vector<2xf16>, vector<8xf16>, vector<16xf16>, vector<32xf16>)}) @avx512_fp16_root_family(%scalar_value: reg<x86.xmm>, %low_value: reg<x86.xmm>, %xmm_value: reg<x86.xmm>, %ymm_value: reg<x86.ymm>, %zmm_value: reg<x86.zmm>) -> (reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>, reg<x86.ymm>, reg<x86.zmm>) asm {
   %scalar_sqrt = vsqrtsh.xmm %scalar_value, %scalar_value
   %scalar_fast_rsqrt = vrsqrtsh.xmm %scalar_value, %scalar_value
-  %39 = mov.imm32 15360
-  %40 = vmovd.xmm.gpr32 %39
-  %scalar_exact_rsqrt = vdivsh.xmm %40, %scalar_sqrt
+  %45 = vcvtsh2ss.xmm %scalar_value, %scalar_value
+  %46 = mov.imm32 1065353216
+  %47 = avx512.vmovd.xmm.gpr32 %46
+  %48 = vsqrtss.xmm %45, %45
+  %49 = vdivss.xmm %47, %48
+  %scalar_exact_rsqrt = vcvtss2sh.xmm %49, %49
   %low_sqrt = vsqrtph.xmm %low_value
   %xmm_fast_rsqrt = vrsqrtph.xmm %xmm_value
-  %45 = avx512.vpbroadcastw.ymm %39
-  %46 = vsqrtph.ymm %ymm_value
-  %ymm_exact_rsqrt = vdivph.ymm %45, %46
+  %53 = vcvtph2psx.zmm.ymm %ymm_value
+  %55 = vpbroadcastd %46
+  %56 = vsqrtps %53
+  %57 = vdivps %55, %56
+  %ymm_exact_rsqrt = vcvtps2phx.ymm.zmm %57
   %zmm_fast_rsqrt = vrsqrtph %zmm_value
   return %scalar_sqrt, %scalar_fast_rsqrt, %scalar_exact_rsqrt, %low_sqrt, %xmm_fast_rsqrt, %ymm_exact_rsqrt, %zmm_fast_rsqrt
+}
+
+// ====
+
+// Odd-width packets leave one live element in the low XMM lane.
+x86.target<avx2> @target
+
+func.def target(@target) @root_tail(%x: vector<1xf32>) -> (vector<1xf32>, vector<1xf32>) {
+  %root = vector.sqrtf %x : vector<1xf32>
+  %estimate = vector.rsqrtf<arcp|afn> %x : vector<1xf32>
+  func.return %root, %estimate : vector<1xf32>, vector<1xf32>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<1xf32>) -> (vector<1xf32>, vector<1xf32>)}) @root_tail(%x: reg<x86.xmm>) -> (reg<x86.xmm>, reg<x86.xmm>) asm {
+  %root = vsqrtss.xmm %x, %x
+  %estimate = vrsqrtss.xmm %x, %x
+  return %root, %estimate
 }

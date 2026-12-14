@@ -19,6 +19,7 @@
 #include "loom/transforms/vector/packet_load.h"
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/util/fact_origin.h"
+#include "loom/util/fact_vector_partition.h"
 
 #define LOOM_VECTOR_COMPONENT_INDEX_INVALID UINT32_MAX
 
@@ -62,8 +63,7 @@ typedef struct loom_vector_component_record_t {
   bool blocked;
   // True when this root contains an operation requiring packet legalization.
   bool demanded;
-  // True when every downstream use remains in the component graph or reaches
-  // a terminal store in the same block.
+  // All uses lead to stores or static scalar extracts in this block.
   bool packet_terminal_owned;
   // True when the result escapes the selected component.
   bool escapes;
@@ -514,11 +514,9 @@ static iree_status_t loom_vector_component_classify_op(
   return iree_ok_status();
 }
 
-// Classifies the straight-line suffixes whose values can remain packetized all
-// the way to memory. Reverse dominance order makes each direct consumer's
-// classification available before its producer. Control-flow, callable, and
-// other aggregate observations terminate the suffix so their existing carrier
-// projection remains authoritative.
+// A store consumes successive packets. A static scalar extract consumes one
+// known lane in one packet. Walk back from those uses in reverse dominance
+// order so that each producer inherits the classification of its consumers.
 static void loom_vector_component_classify_packet_terminal_ownership(
     loom_vector_component_plan_t* plan) {
   for (uint32_t record_index = plan->record_count; record_index > 0;
@@ -538,6 +536,12 @@ static void loom_vector_component_classify_packet_terminal_ownership(
       }
       if (loom_vector_store_isa(user_op) &&
           loom_vector_store_value(user_op) == result) {
+        continue;
+      }
+      if (loom_vector_extract_isa(user_op) &&
+          loom_vector_extract_indices(user_op).count == 0 &&
+          loom_type_is_scalar(loom_module_value_type(
+              plan->context->module, loom_vector_extract_result(user_op)))) {
         continue;
       }
       if (user_op->result_count != 1) {
@@ -651,9 +655,8 @@ static void loom_vector_component_merge_roots(
   source->parent_index = target_root_index;
 }
 
-// A store-bound chain can forward packets across a reshape of a load or
-// another component member. At an opaque boundary (such as interleave),
-// the target must also support structural access to the whole value.
+// Reshaping preserves the lane sequence of a packetized producer, a load we
+// can split, or an input whose exact packets were retained by value analysis.
 static bool loom_vector_component_can_forward_alias(
     const loom_vector_component_plan_t* plan,
     const loom_vector_component_record_t* record) {
@@ -665,12 +668,19 @@ static bool loom_vector_component_can_forward_alias(
   if (producer_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
     return plan->records[producer_index].packet_terminal_owned;
   }
-  const loom_value_t* input = loom_module_value(
-      plan->context->module, loom_vector_bitcast_input(record->op));
+  const loom_value_id_t input_id = loom_vector_bitcast_input(record->op);
+  const loom_value_t* input =
+      loom_module_value(plan->context->module, input_id);
   const loom_op_t* producer =
       loom_value_is_block_arg(input) ? NULL : loom_value_def_op(input);
-  return producer && producer->parent_block == record->op->parent_block &&
-         loom_vector_load_isa(producer);
+  if (producer && producer->parent_block == record->op->parent_block &&
+      loom_vector_load_isa(producer)) {
+    return true;
+  }
+  const loom_value_fact_vector_partition_t partition =
+      loom_value_fact_table_query_vector_partition(plan->context->fact_table,
+                                                   input_id);
+  return partition.snapshot_lane_count != 0;
 }
 
 // Resolves projected packet contracts for one phase of demanded operations.
@@ -692,7 +702,7 @@ static iree_status_t loom_vector_component_classify_candidates(
       // Projection flattens both sides of a reshape into the same type.
       // That identity says nothing about access to the original shape at
       // an opaque boundary. Use its authored contract unless every packet
-      // can flow directly from a producer to its stores.
+      // can flow directly from a producer to its terminal uses.
       if (authored_legal ||
           loom_vector_component_can_forward_alias(plan, record)) {
         record->candidate_bits = loom_vector_component_alias_candidates(

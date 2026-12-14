@@ -15,16 +15,6 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_
 
 // ====
 
-x86.target<avx512> @target {features = [-avx512vl]}
-
-func.def target(@target) @root_without_fp16(%value: f16) -> (f16) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.sqrtf", element_type="f16", constraint_key="math.element.native_float"}
-  %result = scalar.sqrtf %value : f16
-  func.return %result : f16
-}
-
-// ====
-
 // Native scalar FP16 retains XMM ownership through arithmetic, conversion,
 // selection, bitcasts, and sign legalization.
 x86.target<avx512> @target {features = [avx512fp16]}

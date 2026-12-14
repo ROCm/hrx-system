@@ -67,11 +67,24 @@ def _cell(rule: DescriptorRule):
     )
 
 
+def _scalar_cells(operation, element, descriptor, priority, approximate):
+    return {
+        (f"scalar.{operation}", Scalar(element), descriptor, priority, approximate),
+        (
+            f"vector.{operation}",
+            Vector(element, lanes=1),
+            descriptor,
+            priority,
+            approximate,
+        ),
+    }
+
+
 def test_avx2_root_contract_covers_scalar_and_each_logical_packet_width() -> None:
     assert {_cell(rule) for rule in _root_rules(X86_AVX2_CONTRACT_FRAGMENT)} == {
-        ("scalar.sqrtf", Scalar("f32"), "x86.avx2.vsqrtss.xmm", 0, False),
-        ("scalar.sqrtf", Scalar("f64"), "x86.avx2.vsqrtsd.xmm", 0, False),
-        ("scalar.rsqrtf", Scalar("f32"), "x86.avx2.vrsqrtss.xmm", 0, True),
+        *_scalar_cells("sqrtf", "f32", "x86.avx2.vsqrtss.xmm", 0, False),
+        *_scalar_cells("sqrtf", "f64", "x86.avx2.vsqrtsd.xmm", 0, False),
+        *_scalar_cells("rsqrtf", "f32", "x86.avx2.vrsqrtss.xmm", 0, True),
         *{
             (
                 source_op,
@@ -86,27 +99,15 @@ def test_avx2_root_contract_covers_scalar_and_each_logical_packet_width() -> Non
                 ("vector.rsqrtf", "f32", 32, "vrsqrtps", True),
             )
             for bit_width in AVX2_ROOT_VECTOR_BIT_WIDTHS
-            if bit_width >= element_width
+            if bit_width > element_width
         },
     }
 
 
 def test_avx512_root_overlay_covers_zmm_sqrt_and_every_rsqrt_width() -> None:
     assert {_cell(rule) for rule in _root_rules(X86_AVX512_CONTRACT_FRAGMENT)} == {
-        (
-            "scalar.rsqrtf",
-            Scalar("f32"),
-            "x86.avx512.vrsqrt14ss.xmm",
-            1,
-            True,
-        ),
-        (
-            "scalar.rsqrtf",
-            Scalar("f64"),
-            "x86.avx512.vrsqrt14sd.xmm",
-            1,
-            True,
-        ),
+        *_scalar_cells("rsqrtf", "f32", "x86.avx512.vrsqrt14ss.xmm", 1, True),
+        *_scalar_cells("rsqrtf", "f64", "x86.avx512.vrsqrt14sd.xmm", 1, True),
         (
             "vector.sqrtf",
             Vector("f32", lanes=16),
@@ -134,7 +135,7 @@ def test_avx512_root_overlay_covers_zmm_sqrt_and_every_rsqrt_width() -> None:
                 ("f64", 64, "vrsqrt14pd"),
             )
             for bit_width in AVX512_ROOT_VECTOR_BIT_WIDTHS
-            if bit_width >= element_width
+            if bit_width > element_width
             for register_suffix in (
                 "zmm" if bit_width == 512 else "ymm" if bit_width == 256 else "xmm",
             )
@@ -144,16 +145,13 @@ def test_avx512_root_overlay_covers_zmm_sqrt_and_every_rsqrt_width() -> None:
 
 def test_avx512_fp16_root_overlay_covers_scalar_and_every_packet_width() -> None:
     assert {_cell(rule) for rule in _root_rules(X86_AVX512_FP16_CONTRACT_FRAGMENT)} == {
-        (
-            f"scalar.{operation}",
-            Scalar("f16"),
-            f"x86.avx512_fp16.{mnemonic}.xmm",
-            1,
-            approximate,
-        )
+        cell
         for operation, mnemonic, approximate in (
             ("sqrtf", "vsqrtsh", False),
             ("rsqrtf", "vrsqrtsh", True),
+        )
+        for cell in _scalar_cells(
+            operation, "f16", f"x86.avx512_fp16.{mnemonic}.xmm", 1, approximate
         )
     } | {
         (
@@ -174,7 +172,12 @@ def test_avx512_fp16_root_overlay_covers_scalar_and_every_packet_width() -> None
     }
 
 
-def test_scalar_root_rules_preserve_upper_lanes_from_the_input() -> None:
+def test_single_lane_root_rules_preserve_upper_lanes_from_the_input() -> None:
+    single_lane_types = {
+        pattern
+        for element in ("f16", "f32", "f64")
+        for pattern in (Scalar(element), Vector(element, lanes=1))
+    }
     scalar_rules = tuple(
         rule
         for fragment in (
@@ -183,7 +186,7 @@ def test_scalar_root_rules_preserve_upper_lanes_from_the_input() -> None:
             X86_AVX512_FP16_CONTRACT_FRAGMENT,
         )
         for rule in _root_rules(fragment)
-        if rule.source_op in (scalar_math.scalar_sqrtf, scalar_math.scalar_rsqrtf)
+        if _value_type(rule) in single_lane_types
     )
     assert scalar_rules
     for rule in scalar_rules:

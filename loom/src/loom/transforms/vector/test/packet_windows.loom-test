@@ -222,3 +222,25 @@ func.def @predicate_payload(%input_buffer: buffer, %position: index, %output_buf
   vector.store %49, %output[32] : vector<8xi8>, view<40xi8>
   func.return
 }
+
+// ====
+
+// The row boundary cuts through the first packet. These coordinates select
+// one lane in that packet and one in the short tail after reshaping.
+func.def @ranked_packet_lanes(%head: vector<4xf32>, %tail: vector<2xf32>) -> (f32, f32) {
+  %flat = vector.concat<0> %head, %tail : vector<4xf32>, vector<2xf32> -> vector<6xf32>
+  %grid = vector.bitcast %flat : vector<6xf32> to vector<2x3xf32>
+  %roots = vector.sqrtf %grid : vector<2x3xf32>
+  %left = vector.extract %roots[1, 0] : vector<2x3xf32> -> f32
+  %right = vector.extract %roots[1, 2] : vector<2x3xf32> -> f32
+  func.return %left, %right : f32, f32
+}
+
+// ----
+func.def @ranked_packet_lanes(%head: vector<4xf32>, %tail: vector<2xf32>) -> (f32, f32) {
+  %9 = vector.sqrtf %head : vector<4xf32>
+  %10 = vector.sqrtf %tail : vector<2xf32>
+  %left = vector.extract %9[3] : vector<4xf32> -> f32
+  %right = vector.extract %10[1] : vector<2xf32> -> f32
+  func.return %left, %right : f32, f32
+}

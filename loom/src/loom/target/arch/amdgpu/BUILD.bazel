@@ -373,6 +373,7 @@ loom_cc_test(
         "//loom/src/loom/ir",
         "//loom/src/loom/target:math_policy",
         "//loom/src/loom/target:types",
+        "//runtime/src/iree/base/internal",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],

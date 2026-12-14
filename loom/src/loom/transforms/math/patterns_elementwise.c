@@ -808,7 +808,8 @@ static iree_status_t loom_math_legalize_build_widen_round(
   IREE_RETURN_IF_ERROR(
       loom_builder_allocate_op(builder, op->kind, op->operand_count, 1, 0, 0,
                                op->attribute_count, source.location, &wide_op));
-  wide_op->instance_flags = op->instance_flags;
+  wide_op->instance_flags =
+      op->instance_flags | context->decision.recipe_fastmath_flags;
   memcpy(loom_op_operands(wide_op), wide_operands,
          op->operand_count * sizeof(wide_operands[0]));
   memcpy(loom_op_attrs(wide_op), loom_op_const_attrs(op),

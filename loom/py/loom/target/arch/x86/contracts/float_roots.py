@@ -25,7 +25,7 @@ from loom.target.arch.x86.contracts.rule_builders import (
     value_type_guards as _typed_guards,
 )
 from loom.target.arch.x86.vector_families import FloatRootFamily
-from loom.target.contracts import DescriptorRule, Guard, Scalar, ValueRef
+from loom.target.contracts import DescriptorRule, Guard, Scalar, ValueRef, Vector
 
 _REGISTER_SUFFIXES = {
     32: "xmm",
@@ -57,15 +57,14 @@ def scalar_float_root_rules(
     families: Sequence[FloatRootFamily],
     priority: int = 0,
 ) -> tuple[DescriptorRule, ...]:
-    """Builds scalar root rules with explicit upper-lane passthrough."""
+    """Scalar results and one-lane packets both occupy the low XMM lane."""
 
     rules = []
     for family in families:
         descriptor = descriptor_lookup(f"{descriptor_key_prefix}.{family.mnemonic}.xmm")
-        value_type = Scalar(family.element.name)
-        rules.append(
+        rules.extend(
             DescriptorRule(
-                source_op=_SCALAR_SOURCE_OPS[family.source_operation],
+                source_op=op,
                 descriptor=descriptor,
                 guards=(
                     *_typed_guards(("input", "result"), value_type),
@@ -82,6 +81,16 @@ def scalar_float_root_rules(
                     ),
                 ),
                 priority=priority,
+            )
+            for op, value_type in (
+                (
+                    _SCALAR_SOURCE_OPS[family.source_operation],
+                    Scalar(family.element.name),
+                ),
+                (
+                    _VECTOR_SOURCE_OPS[family.source_operation],
+                    Vector(family.element.name, lanes=1),
+                ),
             )
         )
     return tuple(rules)
@@ -100,7 +109,7 @@ def vector_float_root_rules(
     rules = []
     for family in families:
         for vector_bit_width in vector_bit_widths:
-            if vector_bit_width < family.element.bit_width:
+            if vector_bit_width <= family.element.bit_width:
                 continue
             descriptor = descriptor_lookup(
                 f"{descriptor_key_prefix}.{family.mnemonic}."

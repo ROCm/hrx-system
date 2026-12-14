@@ -6,12 +6,92 @@
 
 #include "loom/target/arch/amdgpu/math_policy.h"
 
+#include <cmath>
+#include <limits>
+
+#include "iree/base/internal/math.h"
 #include "iree/testing/gtest.h"
 #include "loom/ir/types.h"
 #include "loom/target/math_policy.h"
 #include "loom/target/types.h"
 
 namespace {
+
+// Both native instructions flush binary32 subnormal inputs and may err by one
+// binary32 ULP. Check the two ends of that interval against the ordinary
+// widened calculation for every finite positive source encoding.
+template <typename Bits>
+bool RootEstimateRoundsOnce(bool reciprocal, float (*decode)(Bits),
+                            Bits (*encode)(float)) {
+  constexpr uint32_t sign_bit = 1u << (std::numeric_limits<Bits>::digits - 1);
+  for (uint32_t bits = 1; bits < sign_bit; ++bits) {
+    const float input = decode(static_cast<Bits>(bits));
+    if (!std::isfinite(input)) {
+      break;
+    }
+    if (input < std::numeric_limits<float>::min()) {
+      return false;
+    }
+    const double root = std::sqrt(static_cast<double>(input));
+    const double exact = reciprocal ? 1.0 / root : root;
+    const float rounded_root = std::sqrt(input);
+    const Bits expected =
+        encode(reciprocal ? 1.0f / rounded_root : rounded_root);
+    const double ulp = std::ldexp(
+        1.0, std::ilogb(exact) - (std::numeric_limits<float>::digits - 1));
+    if (encode(static_cast<float>(exact - ulp)) != expected ||
+        encode(static_cast<float>(exact + ulp)) != expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+TEST(MathPolicyTest, NarrowRootEstimateErrorFitsResultRounding) {
+  loom_target_math_policy_registry_t registry = {};
+  loom_amdgpu_math_policy_registry_initialize(&registry);
+  ASSERT_GT(registry.entry_count, 0);
+  const loom_target_config_t config = {};
+  const loom_target_bundle_t bundle = {.config = &config};
+  for (auto operation :
+       {LOOM_TARGET_MATH_OP_SQRTF, LOOM_TARGET_MATH_OP_RSQRTF}) {
+    SCOPED_TRACE(operation);
+    const auto check = [&](loom_scalar_type_t element, auto decode,
+                           auto encode) {
+      SCOPED_TRACE(element);
+      const bool exact = RootEstimateRoundsOnce(
+          operation == LOOM_TARGET_MATH_OP_RSQRTF, decode, encode);
+      for (iree_host_size_t i = 0; i < registry.entry_count; ++i) {
+        const auto& entry = registry.entries[i];
+        for (auto type :
+             {loom_type_scalar(element),
+              loom_type_shaped_1d(LOOM_TYPE_VECTOR, element, 3, 0)}) {
+          const loom_target_math_query_t query = {
+              .target_bundle = &bundle,
+              .math_op = static_cast<loom_target_math_op_t>(operation),
+              .lane_domain = loom_type_is_vector(type)
+                                 ? LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR
+                                 : LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR,
+              .value_type = type,
+              .element_type = element,
+          };
+          loom_target_math_policy_decision_t decision = {};
+          loom_target_math_policy_query(entry.policy, &query, &decision);
+          EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
+          EXPECT_EQ(decision.recipe_fastmath_flags,
+                    exact ? LOOM_TARGET_MATH_FASTMATH_FLAG_AFN
+                          : LOOM_TARGET_MATH_FASTMATH_FLAG_NONE);
+        }
+      }
+    };
+    check(LOOM_SCALAR_TYPE_F16, iree_math_f16_to_f32, iree_math_f32_to_f16);
+    check(LOOM_SCALAR_TYPE_BF16, iree_math_bf16_to_f32, iree_math_f32_to_bf16);
+    check(LOOM_SCALAR_TYPE_F8E4M3, iree_math_f8e4m3fn_to_f32,
+          iree_math_f32_to_f8e4m3fn);
+    check(LOOM_SCALAR_TYPE_F8E5M2, iree_math_f8e5m2_to_f32,
+          iree_math_f32_to_f8e5m2);
+  }
+}
 
 TEST(MathPolicyTest, IntegralRounding) {
   loom_target_math_policy_registry_t registry = {};
