@@ -198,6 +198,31 @@ std::optional<ViewIntrinsic::Operation> ViewIntrinsic::parse_operation(
   return std::nullopt;
 }
 
+ViewDimension ViewDimension::resolve(cxx::TranslationUnit& unit,
+                                     Diagnostics& diagnostics, Types& types,
+                                     cxx::FunctionSymbol* function,
+                                     const ViewPartition& view,
+                                     cxx::AST* owner) {
+  auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+  if (types.address_domain(signature->returnType(), owner) !=
+      LOOM_SCALAR_TYPE_INDEX) {
+    diagnostics.reject(unit, owner, "view.dim must return a Loom index");
+  }
+  auto arguments = function->templateArguments();
+  auto value = arguments.empty() ? std::nullopt
+                                 : cxx::template_argument_value(arguments[0]);
+  auto* axis = value ? std::get_if<cxx::ConstInt>(&*value) : nullptr;
+  if (!axis || axis->isNegative() || axis->toUWide() >= view.extents.size()) {
+    diagnostics.reject(
+        unit, owner, "view.dim requires a constant axis within the view rank");
+  }
+  const size_t index = axis->toUIntMax();
+  const auto component =
+      std::count_if(view.extents.begin(), view.extents.begin() + index,
+                    [](int64_t extent) { return extent < 0; });
+  return {view.extents[index], static_cast<uint8_t>(component)};
+}
+
 std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
@@ -235,29 +260,10 @@ std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
       require_count(1);
       result.source_view_ =
           &require_view(unit, diagnostics, types, parameters[0], owner);
-      auto arguments = function->templateArguments();
-      auto value = arguments.empty()
-                       ? std::nullopt
-                       : cxx::template_argument_value(arguments[0]);
-      auto* axis = value ? std::get_if<cxx::ConstInt>(&*value) : nullptr;
-      if (!axis || axis->isNegative() ||
-          axis->toUWide() >= result.source_view_->extents.size()) {
-        diagnostics.reject(
-            unit, owner,
-            "view.dim requires a constant axis within the view rank");
-      }
-      const size_t axis_index = axis->toUIntMax();
-      result.dimension_extent_ = result.source_view_->extents[axis_index];
-      result.dimension_component_ =
-          std::count_if(result.source_view_->extents.begin(),
-                        result.source_view_->extents.begin() + axis_index,
-                        [](int64_t extent) { return extent < 0; });
+      result.dimension_ = ViewDimension::resolve(
+          unit, diagnostics, types, function, *result.source_view_, owner);
       result.element_partition_ =
           &types.partition(signature->returnType(), owner);
-      if (types.address_domain(signature->returnType(), owner) !=
-          LOOM_SCALAR_TYPE_INDEX) {
-        diagnostics.reject(unit, owner, "view.dim must return a Loom index");
-      }
       return result;
     }
     case Operation::LayoutDense: {
@@ -733,15 +739,15 @@ std::optional<Value> ViewIntrinsic::call(std::span<const Value> arguments,
   loom_op_t* op;
   switch (operation_) {
     case Operation::Dim: {
-      if (dimension_extent_ >= 0) {
+      if (dimension_.extent >= 0) {
         check(loom_index_constant_build(
-            builder, loom_attr_i64(dimension_extent_),
+            builder, loom_attr_i64(dimension_.extent),
             loom_type_scalar(LOOM_SCALAR_TYPE_INDEX), location, &op));
         return arena.capture(*element_partition_, {loom_op_results(op), 1});
       }
       return arena.capture(
           *element_partition_,
-          arguments[0].components().subspan(dimension_component_, 1));
+          arguments[0].components().subspan(dimension_.component, 1));
     }
     case Operation::LayoutDense:
       check(loom_encoding_layout_dense_build(
@@ -902,9 +908,7 @@ bool ViewIntrinsic::equivalent(const ViewIntrinsic& other) const {
          memory_space_ == other.memory_space_ &&
          alignment_bytes_ == other.alignment_bytes_ &&
          has_pool_ == other.has_pool_ && source_view_ == other.source_view_ &&
-         dimension_extent_ == other.dimension_extent_ &&
-         dimension_component_ == other.dimension_component_ &&
-         result_view_ == other.result_view_ &&
+         dimension_ == other.dimension_ && result_view_ == other.result_view_ &&
          unsigned_argument_mask_ == other.unsigned_argument_mask_ &&
          unsigned_dimension_mask_ == other.unsigned_dimension_mask_ &&
          unsigned_origin_mask_ == other.unsigned_origin_mask_ &&

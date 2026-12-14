@@ -425,16 +425,6 @@ func.def public @read_layout() -> (encoding<layout>) {
         render_module(load_module(source.encode()))
 
 
-def test_diagnoses_predicate_on_an_implicit_view_dimension() -> None:
-    source = """func.def public @rows(%n: index, %view: view<[%n]xf32>)
-        where [multiple_of(%n, 4)] { func.return }"""
-    with pytest.raises(
-        CxxRenderError,
-        match=r"func.def: predicate value %n has no independent C\+\+ parameter or result",
-    ):
-        render_module(load_module(source.encode()))
-
-
 @pytest.mark.parametrize("peer", ["i32", "offset"])
 def test_diagnoses_mixed_address_predicate_domains(peer: str) -> None:
     source = f"""func.decl @compare(%x: index, %y: {peer}) where [lt(%x, %y)]"""

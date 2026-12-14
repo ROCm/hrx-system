@@ -48,7 +48,9 @@ struct PredicateValue {
   PredicateValueOrigin origin;
   // Resolved root symbol for Binding, otherwise null.
   cxx::Symbol* binding;
-  // Direct base and field selections from the root to the scalar leaf.
+  // Concrete view.dim specialization when this value selects a view extent.
+  cxx::FunctionSymbol* view_dimension;
+  // Direct base and field selections from the root to the selected component.
   std::vector<cxx::Symbol*> members;
   // Runtime bindings read by Expression values, in source traversal order.
   std::vector<PredicateDependency> dependencies;

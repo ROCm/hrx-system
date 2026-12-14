@@ -121,3 +121,30 @@ void too_large(double x) {
 double unsupported_precision(double x)
     // ERROR@+1: LOWERING/059 "floating predicate operands require a source format no wider than binary64"
     [[loom::where(loom::predicate::eq(x, 0x1.00000000000001p-1Q))]] { return x; }
+
+// ====
+#include <loomcxx/predicate.h>
+#include <loomcxx/view.h>
+using Row = loom::type::view<loom::type::shape<loom::type::dynamic>, float>;
+// ERROR@+2: LOWERING/059 "view.dim requires a constant axis within the view rank"
+void bad_axis(Row row)
+    [[loom::where(loom::predicate::multiple_of(loom::view::dim<1>(row), 4))]] {}
+
+// ====
+#include <loomcxx/predicate.h>
+#include <loomcxx/view.h>
+using Grid = loom::type::view<loom::type::shape<8, loom::type::dynamic>, float>;
+// ERROR@+2: LOWERING/059 "static view extent has no callable predicate identity"
+void fixed_axis(Grid grid)
+    [[loom::where(loom::predicate::multiple_of(loom::view::dim<0>(grid), 4))]] {}
+
+// ====
+#include <loomcxx/predicate.h>
+#include <loomcxx/view.h>
+namespace lt = loom::type;
+using Matrix = lt::view<lt::shape<lt::dynamic, lt::dynamic>, float>;
+void rows(Matrix grid)
+    [[loom::where(loom::predicate::multiple_of(loom::view::dim<0>(grid), 4))]];
+// ERROR@+2: LOWERING/059 "conflicting where contracts across redeclarations"
+void rows(Matrix renamed)
+    [[loom::where(loom::predicate::multiple_of(loom::view::dim<1>(renamed), 4))]] {}
