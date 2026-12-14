@@ -703,15 +703,15 @@ static void loom_low_emission_frame_publish(
   destination->schedule.loop_nest.graph = &destination->schedule.cfg_graph;
 }
 
-// A closed producer can be replayed without memory traffic but still needs
-// another allocation. A trial must reduce one cost without increasing either.
-static bool loom_low_emission_frame_reduces_spills(
+// Recreating a batch of closed producers may cost one repair pass without
+// any memory traffic. Use plan count to break ties in priced spill bytes.
+static bool loom_low_emission_frame_reduces_spill_cost(
     const loom_low_allocation_table_t* baseline,
     const loom_low_allocation_table_t* candidate) {
-  return candidate->spill_traffic_bytes <= baseline->spill_traffic_bytes &&
-         candidate->spill_plan_count <= baseline->spill_plan_count &&
-         (candidate->spill_traffic_bytes < baseline->spill_traffic_bytes ||
-          candidate->spill_plan_count < baseline->spill_plan_count);
+  if (candidate->spill_traffic_bytes != baseline->spill_traffic_bytes) {
+    return candidate->spill_traffic_bytes < baseline->spill_traffic_bytes;
+  }
+  return candidate->spill_plan_count < baseline->spill_plan_count;
 }
 
 // Replaces the accepted frame and its arena storage with the winning trial.
@@ -1098,6 +1098,12 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
   bool loop_placement_attempted = false;
   loom_low_emission_frame_materialization_summary_t materialization_summary = {
       0};
+  const bool schedule_unlocked =
+      loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED;
+  loom_low_spill_schedule_policy_t schedule_policy =
+      resource_stall_requested && schedule_unlocked
+          ? spill_free_options->schedule_policy
+          : LOOM_LOW_SPILL_SCHEDULE_NONE;
   for (bool initial_frame = true;; initial_frame = false) {
     loom_low_emission_frame_record_memory_high_water(
         frame_checkpoint, repair_arena, scratch_arena, statistics);
@@ -1107,12 +1113,6 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     iree_arena_reset(scratch_arena);
     loom_low_emission_frame_t frame = {0};
     iree_bitmap_t source_order_blocks = {0};
-    const bool compare_schedules =
-        initial_frame && resource_stall_requested &&
-        loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED;
-    const loom_low_spill_schedule_policy_t schedule_policy =
-        compare_schedules ? spill_free_options->schedule_policy
-                          : LOOM_LOW_SPILL_SCHEDULE_NONE;
     IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_impl(
         module, low_func_op, frame_options, NULL, NULL,
         loom_low_placement_pair_use_list_empty(), required_register_values,
@@ -1126,6 +1126,13 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         schedule_policy == LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC &&
         frame.allocation.error_count == 0 &&
         frame.allocation.spill_traffic_bytes != 0;
+    // A replay-only repair can expose stack traffic on a later allocation.
+    // Leave its single comparison available until there is traffic to price.
+    if (schedule_policy != LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC ||
+        compare_traffic || frame.allocation.error_count != 0 ||
+        frame.schedule.error_count != 0) {
+      schedule_policy = LOOM_LOW_SPILL_SCHEDULE_NONE;
+    }
     if (source_order_blocks.words != NULL || compare_traffic) {
       const loom_low_schedule_retained_blocks_t retained = {
           .schedule = &frame.schedule,
@@ -1147,7 +1154,7 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
       if (trial.schedule.error_count == 0 &&
           trial.allocation.error_count == 0 &&
           (trial.allocation.spill_plan_count == 0 ||
-           (compare_traffic && loom_low_emission_frame_reduces_spills(
+           (compare_traffic && loom_low_emission_frame_reduces_spill_cost(
                                    &frame.allocation, &trial.allocation)))) {
         if (compare_traffic && trial.allocation.spill_plan_count != 0) {
           // Repair the selected order after rematerialization changes the IR.
@@ -1211,10 +1218,9 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
       // Pressure priority is the last order tried for a resource-stall
       // request. Never cycle back to source priority from that repair.
       const bool can_reorder =
-          loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED &&
-          !(resource_stall_requested &&
-            repair_options.schedule_strategy ==
-                LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE);
+          schedule_unlocked && !(resource_stall_requested &&
+                                 repair_options.schedule_strategy ==
+                                     LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE);
       const bool can_try_source_order =
           can_reorder &&
           repair_options.schedule_strategy !=

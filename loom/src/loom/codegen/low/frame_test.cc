@@ -220,10 +220,12 @@ low.func.def target<test.low.core> @scale_lane(%address: reg<test.ptr>, %input: 
   }
 }
 
-TEST_F(LowEmissionFrameTest, SourceOrderReplaysAConstantToAvoidSpillTraffic) {
+TEST_F(LowEmissionFrameTest,
+       SourceOrderReplaysMoreConstantsToAvoidSpillTraffic) {
   ModulePtr module = ParseModule(R"(
 low.func.def target<test.low.core> @scale_and_bias(%address: reg<test.ptr>, %input: reg<test.i32>) -> (reg<test.i32>) asm {
   %bias = test.const.issued.i32 3
+  %offset = test.const.issued.i32 7
   %words = test.load.v4i32 %address
   %lane = slice %words[2] : reg<test.i32 x4> -> reg<test.i32>
   %left_scale = test.mul.i32 %input, %input
@@ -233,7 +235,8 @@ low.func.def target<test.low.core> @scale_and_bias(%address: reg<test.ptr>, %inp
   %right = test.mul.i32 %right_scale, %factor
   %result = test.resource.serial.i32 %left, %right
   %biased = test.add.i32 %result, %bias
-  return %biased
+  %output = test.add.i32 %biased, %offset
+  return %output
 }
 )");
   auto* function = loom_block_op(loom_module_block(module.get()), 0);
@@ -245,8 +248,8 @@ low.func.def target<test.low.core> @scale_and_bias(%address: reg<test.ptr>, %inp
       .allocation_budgets = &budget,
       .allocation_budget_count = 1,
   };
-  // Each original allocation spills one value. The alternate can recreate
-  // the constant at its use, where the ordinary order needs a stack access.
+  // One stack spill costs a store and reload. The two constants displaced
+  // by source order can both be recreated in a single repair pass.
   const loom_low_schedule_flags_t orders[] = {
       0, LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER};
   for (const auto order : orders) {
@@ -256,7 +259,7 @@ low.func.def target<test.low.core> @scale_and_bias(%address: reg<test.ptr>, %inp
     IREE_ASSERT_OK(loom_low_emission_frame_build(
         module.get(), function, &options, &arena_, &frame, &accepted));
     ASSERT_TRUE(accepted);
-    EXPECT_EQ(frame.allocation.spill_plan_count, 1u);
+    EXPECT_EQ(frame.allocation.spill_plan_count, order != 0 ? 2u : 1u);
     EXPECT_EQ(frame.allocation.spill_traffic_bytes, order != 0 ? 0u : 8u);
   }
 
@@ -266,6 +269,45 @@ low.func.def target<test.low.core> @scale_and_bias(%address: reg<test.ptr>, %inp
   };
   loom_low_emission_frame_t frame = {};
   bool accepted = false;
+  IREE_ASSERT_OK(loom_low_emission_frame_build_spill_free(
+      module.get(), function, &options, &repair, &arena_, &frame, &accepted));
+  ASSERT_TRUE(accepted);
+  EXPECT_EQ(frame.materialized_spill_store_count, 0u);
+  EXPECT_EQ(frame.materialized_reload_count, 0u);
+}
+
+TEST_F(LowEmissionFrameTest, ReplayExposesTheFirstMemorySpill) {
+  ModulePtr module = ParseModule(R"(
+low.func.def target<test.low.core> @scale(%input: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  %factor = test.const.issued.i32 8
+  %scaled = test.mul.i32 %factor, %input
+  %sum = test.add.i32 %input, %scaled
+  %bias = test.add.i32 %factor, %factor
+  return %sum, %bias
+}
+)");
+  auto* function = loom_block_op(loom_module_block(module.get()), 0);
+  loom_low_allocation_budget_t budget = {IREE_SV("test.i32"), 2};
+  loom_low_emission_frame_options_t options = {
+      .descriptor_registry = &registry_.registry,
+      .function_target_facts = &target_facts_,
+      .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
+      .allocation_budgets = &budget,
+      .allocation_budget_count = 1,
+  };
+  // Initially only %factor needs replay. Issuing its second copy before
+  // %sum consumes %input and %scaled would then force a stack spill.
+  loom_low_emission_frame_t frame = {};
+  bool accepted = false;
+  IREE_ASSERT_OK(loom_low_emission_frame_build(module.get(), function, &options,
+                                               &arena_, &frame, &accepted));
+  ASSERT_TRUE(accepted);
+  EXPECT_EQ(frame.allocation.spill_plan_count, 1u);
+  EXPECT_EQ(frame.allocation.spill_traffic_bytes, 0u);
+
+  const loom_low_emission_frame_spill_free_options_t repair = {
+      .schedule_policy = LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
+  };
   IREE_ASSERT_OK(loom_low_emission_frame_build_spill_free(
       module.get(), function, &options, &repair, &arena_, &frame, &accepted));
   ASSERT_TRUE(accepted);
