@@ -438,10 +438,11 @@ static iree_status_t iree_hal_amd_gpu_aql_command_end(
           block->fixups.first;
     }
     // Preparation follows native ring chunks, independently of recording size.
-    // Reusable immutable direct sequences amortize resident arguments; mutable
-    // invocations publish each chunk's ABI through the argument pool.
-    const bool direct = buffer->recording.commands.length / 64 ==
-                        buffer->program->dispatch_count;
+    // Reusable immutable sequences (including blits and barriers without
+    // command_data) amortize resident arguments; mutable invocations publish
+    // each chunk's ABI through the argument pool.
+    const bool direct = !buffer->requires_resident_storage &&
+                        !buffer->recording.command_data.length;
     const bool constants =
         direct &&
         !(buffer->base.mode & IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT) &&
@@ -528,19 +529,23 @@ static iree_status_t iree_hal_amd_gpu_aql_command_end(
           }
         }
       }
-      // Each independently prepared block publishes new ABI bytes.
-      // Dispatch-only blocks use bulk packet publication and therefore carry
-      // their acquire in the sealed first header, even when another block
-      // contains a barrier.
+      // Dispatch-only blocks carry their entry acquire in the sealed first
+      // header. Mixed blocks preserve their recorded host_template headers and
+      // apply entry acquire/order at bulk publication time.
       for (uint32_t i = 0; i < buffer->program->block_count; ++i) {
         const iree_hal_amd_gpu_aql_program_block_t block =
             buffer->program->blocks[i];
         if (block.packet_count == block.dispatches.count) {
           iree_hal_amd_gpu_aql_packet_t* packet =
               (void*)(contents + block.offset);
-          packet->words[0] = (packet->words[0] & ~(3u << 9)) |
-                             IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_SYSTEM |
-                             IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED;
+          const bool uploads_abi = !constants && block.data.length > 0;
+          if (uploads_abi || (packet->words[0] & (3u << 9)) == 0) {
+            packet->words[0] = (packet->words[0] & ~(3u << 9)) |
+                               IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_SYSTEM |
+                               IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED;
+          } else {
+            packet->words[0] |= IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED;
+          }
         }
       }
     } else {
