@@ -450,7 +450,8 @@ TEST_F(SourceTextServiceTest,
   IREE_ASSERT_OK(status);
 }
 
-TEST_F(SourceTextServiceTest, IndependentParameterPreparationJoinsAllDomains) {
+TEST_F(RegisteredSourceTextServiceTest,
+       IndependentParameterPreparationJoinsAllDomains) {
   for (const bool fail_policy : {false, true}) {
     SCOPED_TRACE(fail_policy);
     const auto package =
@@ -461,8 +462,8 @@ TEST_F(SourceTextServiceTest, IndependentParameterPreparationJoinsAllDomains) {
       ASSERT_TRUE(std::filesystem::copy_file(directory_ + "/" + file,
                                              package + "/" + file));
     }
-    // Both stages execute through the pooled epoch. They declare independent
-    // weight layouts even when a single row requests an ordinary token.
+    // Text reads through staging and a preparation kernel. Media binds the
+    // same checkpoint directly. Both must be ready before the pooled epoch.
     EditNativeProvider(directory_ + "/prepare.loom", package + "/prepare.loom",
                        "func.call @parameter(%media_stage, %c0_i32, "
                        "%c0_source, %checkpoint, %policy)",
@@ -480,8 +481,8 @@ TEST_F(SourceTextServiceTest, IndependentParameterPreparationJoinsAllDomains) {
       output << "invalid preparation policy\n";
       ASSERT_TRUE(output.good());
     } else {
-      ASSERT_TRUE(std::filesystem::copy_file(directory_ + "/weights.loom",
-                                             package + "/weights.loom"));
+      ASSERT_TRUE(std::filesystem::copy_file(
+          directory_ + "/staged_weights.loom", package + "/weights.loom"));
     }
     auto* pool = loom_runtime_pool_memory(storage_owner_);
     if (pool) {
@@ -490,24 +491,33 @@ TEST_F(SourceTextServiceTest, IndependentParameterPreparationJoinsAllDomains) {
     const auto before = loom_runtime_pool_statistics(storage_owner_);
     auto options = ModelOptions();
     options.sources.base_directory = iree_make_cstring_view(package.c_str());
-    loom_serve_text_model_t* model = nullptr;
+    std::vector<iree_string_view_t> providers(
+        options.sources.values, options.sources.values + options.sources.count);
+    if (!fail_policy) {
+      providers.push_back(IREE_SV("weights.loom"));
+      options.sources.values = providers.data();
+      options.sources.count = providers.size();
+    }
     auto status = loom_serve_text_model_allocate(
-        device_, storage_owner_, &options, host_allocator_, &model);
+        device_, storage_owner_, &options, host_allocator_, &model_);
     if (fail_policy) {
       IREE_EXPECT_NOT_OK(status);
-      EXPECT_EQ(model, nullptr);
+      EXPECT_EQ(model_, nullptr);
     } else {
       IREE_ASSERT_OK(status);
       const int32_t token = Oracle::Id('a');
-      auto* row = loom_serve_text_model_row(model, 0);
+      auto* row = loom_serve_text_model_row(model_, 0);
       IREE_ASSERT_OK(loom_serve_text_row_prefill(row, 1, &token));
       Oracle reference;
       reference.Consume("a");
       EXPECT_EQ(loom_serve_text_row_token(row), reference.Predict());
-      EXPECT_EQ(loom_serve_text_model_parameter_activity(model).activations,
-                2u);
+      const auto activity = loom_serve_text_model_parameter_activity(model_);
+      EXPECT_EQ(activity.activations, 2u);
+      EXPECT_EQ(activity.prepared_bytes, sizeof(int32_t));
     }
-    IREE_ASSERT_OK(loom_serve_text_model_free(model));
+    status = loom_serve_text_model_free(model_);
+    model_ = nullptr;
+    IREE_ASSERT_OK(status);
     if (pool) {
       IREE_ASSERT_OK(loom_runtime_memory_pool_await(pool));
     }

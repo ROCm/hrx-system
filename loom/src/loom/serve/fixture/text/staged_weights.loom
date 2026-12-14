@@ -1,0 +1,35 @@
+// Capture the checkpoint bias as a preparation input. The consumer must
+// observe this kernel's write, even when its readiness was imported before
+// the worker submitted the file read.
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("weights") @input(%source: i32, %key: buffer, %key_offset: i64, %key_length: i64, %offset: i64, %length: i64, %alignment: i64) -> (i64)
+
+func.def public @prepare_weight(%key: buffer) -> (i64) {
+  %source = scalar.constant 0 : i32
+  %c0 = scalar.constant 0 : i64
+  %bytes = scalar.constant 4 : i64
+  %extent = buffer.length %key
+  %length = index.cast %extent : offset to i64
+  %origin = func.call @input(%source, %key, %c0, %length, %c0, %bytes, %bytes) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+  %root = buffer.constant utf8("prepare_bias") : buffer
+  %stage = func.call @stage(%root, %c0) : (buffer, i64) -> (i32)
+  func.return %bytes : i64
+}
+
+kernel.def @copy_bias() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %x = buffer.view %input[%origin] : buffer -> view<1xi32>
+  %y = buffer.view %output[%origin] : buffer -> view<1xi32>
+  %bias = view.load %x[0] : view<1xi32> -> i32
+  view.store %bias, %y[0] : i32, view<1xi32>
+  kernel.return
+}
+
+command.def public @prepare_bias() launch(%output: buffer, %input: buffer) {
+  kernel.launch @copy_bias(%input, %output) : (buffer, buffer)
+  command.return
+}

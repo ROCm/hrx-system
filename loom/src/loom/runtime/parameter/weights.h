@@ -163,8 +163,8 @@ loom_cmd_program_parameter_t loom_runtime_weights_parameter_at(
 // Complete captured-input staging allocation for one cold activation. Source
 // preparation has finalized the lane geometry before this query. All tensors
 // reuse these lanes; the extent is independent of tensor count. Canonical and
-// in-place preparation require zero bytes. Consuming execution imports a
-// readiness frontier that includes this allocation's queued deallocation.
+// in-place preparation require zero bytes. Consumers can import the final
+// staging release while workers are still submitting reads and kernels.
 iree_hal_pool_reservation_request_t loom_runtime_weights_activation_workspace(
     const loom_runtime_weights_t* weights);
 
