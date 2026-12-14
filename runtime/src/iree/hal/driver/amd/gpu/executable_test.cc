@@ -589,6 +589,11 @@ TEST_P(ExecutableTest, OwnsArtifactAndReflectsPreparedFunctions) {
   iree_hal_amd_gpu_image_deinitialize(&image_);
   EXPECT_EQ(iree_hal_executable_queue_family(executable_), &family_);
   EXPECT_EQ(iree_hal_executable_function_count(executable_), 6u);
+  iree_hal_executable_function_t unreachable;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_NOT_FOUND,
+      iree_hal_executable_lookup_function_by_name(
+          executable_, IREE_SV("image_unreachable"), &unreachable));
   for (auto name :
        {"image_transform", "image_increment", "image_accumulate",
         "image_counts", "image_geometry", "image_dispatch_packet"}) {

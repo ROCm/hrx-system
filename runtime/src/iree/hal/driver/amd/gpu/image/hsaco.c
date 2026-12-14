@@ -78,6 +78,8 @@ typedef struct iree_hal_amd_gpu_hsaco_reader_t {
   void* symbol_storage;
   // Number of admitted dynamic symbol entries, including the null entry.
   uint32_t symbol_count;
+  // Whether a compiled-out kernel must be omitted from the dispatch table.
+  bool has_empty_kernels;
   // Borrowed or gathered dynamic string table bytes.
   iree_const_byte_span_t strings;
   // Borrowed or gathered relocation table bytes.
@@ -134,17 +136,20 @@ static iree_status_t iree_hal_amd_gpu_hsaco_read_blob(
   return iree_ok_status();
 }
 
-// Returns the segment containing a complete virtual range. Zero-length symbols
-// may designate the end of a segment, while fields and code require real bytes.
+// Segments are disjoint and sorted by address. At a shared boundary prefer
+// the segment starting there. An unsized function may also designate the end
+// of the preceding executable segment when the next segment is data.
 static bool iree_hal_amd_gpu_hsaco_find_segment(
     const iree_hal_amd_gpu_image_t* image, uint64_t offset, uint64_t length,
-    bool file_backed, uint32_t* out_ordinal) {
-  for (iree_host_size_t i = 0; i < image->segment_count; ++i) {
-    const iree_hal_amd_gpu_image_segment_t* segment = &image->segments[i];
+    bool file_backed, iree_hal_amd_gpu_image_access_t required_access,
+    uint32_t* out_ordinal) {
+  for (iree_host_size_t i = image->segment_count; i > 0; --i) {
+    const iree_hal_amd_gpu_image_segment_t* segment = &image->segments[i - 1];
     uint64_t available = file_backed ? segment->source_length : segment->length;
-    if (offset >= segment->offset && offset - segment->offset <= available &&
+    if (iree_all_bits_set(segment->access, required_access) &&
+        offset >= segment->offset && offset - segment->offset <= available &&
         length <= available - (offset - segment->offset)) {
-      *out_ordinal = (uint32_t)i;
+      *out_ordinal = (uint32_t)(i - 1);
       return true;
     }
   }
@@ -157,7 +162,7 @@ static iree_status_t iree_hal_amd_gpu_hsaco_source_for_address(
   uint32_t ordinal = 0;
   if (address < image->virtual_base ||
       !iree_hal_amd_gpu_hsaco_find_segment(image, address - image->virtual_base,
-                                           length, true, &ordinal)) {
+                                           length, true, 0, &ordinal)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "HSACO virtual range [0x%" PRIx64 ", +0x%" PRIx64
                             ") is not file-backed",
@@ -894,18 +899,16 @@ static iree_status_t iree_hal_amd_gpu_hsaco_decode_symbols(
       address.offset = value;
     } else {
       uint32_t segment_ordinal = 0;
-      if (value < image->virtual_base || !iree_hal_amd_gpu_hsaco_find_segment(
-                                             image, value - image->virtual_base,
-                                             length, false, &segment_ordinal)) {
+      const bool function = kind == IREE_HAL_AMD_GPU_IMAGE_SYMBOL_FUNCTION;
+      if (value < image->virtual_base ||
+          !iree_hal_amd_gpu_hsaco_find_segment(
+              image, value - image->virtual_base, length, false,
+              function ? IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE : 0,
+              &segment_ordinal)) {
         return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "HSACO symbol `%.*s` exceeds loadable memory",
-                                (int)name.size, name.data);
-      }
-      if (type == 2 && !(image->segments[segment_ordinal].access &
-                         IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE)) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "HSACO function `%.*s` is not executable",
-                                (int)name.size, name.data);
+                                "HSACO symbol `%.*s` exceeds %s memory",
+                                (int)name.size, name.data,
+                                function ? "executable" : "loadable");
       }
       address.kind = IREE_HAL_AMD_GPU_IMAGE_ADDRESS_IMAGE;
       address.offset = value - image->virtual_base;
@@ -1054,7 +1057,7 @@ static iree_status_t iree_hal_amd_gpu_hsaco_decode_relocations(
     }
     if (address < image->virtual_base ||
         !iree_hal_amd_gpu_hsaco_find_segment(
-            image, address - image->virtual_base, width, false,
+            image, address - image->virtual_base, width, false, 0,
             &relocation.segment_ordinal)) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "HSACO relocation exceeds loadable memory");
@@ -1156,9 +1159,60 @@ static iree_status_t iree_hal_amd_gpu_hsaco_read_descriptors(
   return iree_ok_status();
 }
 
+// An unsized ELF symbol alone says nothing about whether code is present.
+// At the exact end of executable storage Clang can leave both a descriptor
+// and an empty function for a target-specific kernel with an unreachable body.
+// Require the linked pair to agree before omitting an application entry.
+static bool iree_hal_amd_gpu_hsaco_is_empty_kernel(
+    const iree_hal_amd_gpu_image_t* image,
+    const iree_hal_amd_gpu_metadata_kernel_t* metadata, uint64_t entry_offset) {
+  iree_string_view_t name = metadata->symbol_name;
+  if (metadata->kind != IREE_HAL_AMD_GPU_METADATA_KERNEL_KIND_NORMAL ||
+      !iree_string_view_is_empty(metadata->device_enqueue_symbol) ||
+      !iree_string_view_consume_suffix(&name, IREE_SV(".kd"))) {
+    return false;
+  }
+  const iree_hal_amd_gpu_image_symbol_t* function =
+      iree_hal_amd_gpu_image_find_symbol(image, name);
+  return function && function->kind == IREE_HAL_AMD_GPU_IMAGE_SYMBOL_FUNCTION &&
+         function->address.kind == IREE_HAL_AMD_GPU_IMAGE_ADDRESS_IMAGE &&
+         function->address.offset == entry_offset && !function->length;
+}
+
+// This unaligned offset only exists during admission. Every kernel published
+// to an executable has a complete file-backed first dword.
+#define IREE_HAL_AMD_GPU_HSACO_EMPTY_ENTRY UINT64_MAX
+
+static bool iree_hal_amd_gpu_hsaco_resolve_entry(
+    const iree_hal_amd_gpu_image_t* image,
+    const iree_hal_amd_gpu_metadata_kernel_t* metadata, uint64_t entry_offset,
+    uint64_t* out_offset, bool* has_empty_kernels) {
+  uint32_t ordinal = 0;
+  if ((entry_offset & 255) ||
+      !iree_hal_amd_gpu_hsaco_find_segment(
+          image, entry_offset, 0, true, IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE,
+          &ordinal)) {
+    return false;
+  }
+  const iree_hal_amd_gpu_image_segment_t* segment = &image->segments[ordinal];
+  const uint64_t remaining =
+      segment->source_length - (entry_offset - segment->offset);
+  if (remaining >= 4) {
+    *out_offset = entry_offset;
+    return true;
+  }
+  if (remaining || segment->source_length != segment->length ||
+      !iree_hal_amd_gpu_hsaco_is_empty_kernel(image, metadata, entry_offset)) {
+    return false;
+  }
+  *out_offset = IREE_HAL_AMD_GPU_HSACO_EMPTY_ENTRY;
+  *has_empty_kernels = true;
+  return true;
+}
+
 static iree_status_t iree_hal_amd_gpu_hsaco_decode_descriptor(
     const iree_hal_amd_gpu_hsaco_descriptor_t* descriptor,
-    iree_hal_amd_gpu_image_t* image) {
+    iree_hal_amd_gpu_image_t* image, bool* has_empty_kernels) {
   const uint8_t* data = descriptor->data;
   iree_hal_amd_gpu_image_kernel_t* kernel =
       &image->kernels[descriptor->ordinal];
@@ -1168,18 +1222,14 @@ static iree_status_t iree_hal_amd_gpu_hsaco_decode_descriptor(
   uint32_t private_size = iree_unaligned_load_le_u32(data + 4);
   uint32_t kernarg_size = iree_unaligned_load_le_u32(data + 8);
   uint64_t entry_delta = iree_unaligned_load_le_u64(data + 16);
-  kernel->entry_offset = kernel->descriptor_offset + entry_delta;
   kernel->compute_pgm_rsrc3 = iree_unaligned_load_le_u32(data + 44);
   kernel->compute_pgm_rsrc1 = iree_unaligned_load_le_u32(data + 48);
   kernel->compute_pgm_rsrc2 = iree_unaligned_load_le_u32(data + 52);
   kernel->code_properties = iree_unaligned_load_le_u16(data + 56);
   kernel->kernarg_preload = iree_unaligned_load_le_u16(data + 58);
-  uint32_t entry_segment = 0;
-  if ((kernel->entry_offset & 255) ||
-      !iree_hal_amd_gpu_hsaco_find_segment(image, kernel->entry_offset, 4, true,
-                                           &entry_segment) ||
-      !(image->segments[entry_segment].access &
-        IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE)) {
+  if (!iree_hal_amd_gpu_hsaco_resolve_entry(
+          image, metadata, kernel->descriptor_offset + entry_delta,
+          &kernel->entry_offset, has_empty_kernels)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "HSACO kernel `%.*s` has an invalid instruction entry",
@@ -1227,8 +1277,7 @@ static iree_status_t iree_hal_amd_gpu_hsaco_decode_descriptor(
 }
 
 static iree_status_t iree_hal_amd_gpu_hsaco_decode_kernels(
-    const iree_hal_amd_gpu_hsaco_reader_t* reader,
-    iree_hal_amd_gpu_image_t* image) {
+    iree_hal_amd_gpu_hsaco_reader_t* reader, iree_hal_amd_gpu_image_t* image) {
   iree_host_size_t count = image->metadata.kernel_count;
   if (!count) {
     return iree_ok_status();
@@ -1279,10 +1328,45 @@ static iree_status_t iree_hal_amd_gpu_hsaco_decode_kernels(
                             .user_data = &state});
   }
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
-    status = iree_hal_amd_gpu_hsaco_decode_descriptor(&descriptors[i], image);
+    status = iree_hal_amd_gpu_hsaco_decode_descriptor(
+        &descriptors[i], image, &reader->has_empty_kernels);
   }
   iree_allocator_free(reader->host_allocator, descriptors);
   return status;
+}
+
+// ASAN global admission needs every descriptor, including the empty ones.
+// Once it finishes, compact dispatch and reflection together in source order.
+// Both the kernel and argument arrays belong to the image and only move left.
+static void iree_hal_amd_gpu_hsaco_omit_empty_kernels(
+    iree_hal_amd_gpu_image_t* image) {
+  iree_hal_amd_gpu_metadata_t* metadata = &image->metadata;
+  iree_host_size_t kernel_count = 0;
+  iree_host_size_t argument_count = 0;
+  for (iree_host_size_t i = 0; i < metadata->kernel_count; ++i) {
+    iree_hal_amd_gpu_metadata_kernel_t* kernel = &metadata->kernels[i];
+    if (image->kernels[i].entry_offset == IREE_HAL_AMD_GPU_HSACO_EMPTY_ENTRY) {
+      metadata->reflection_name_storage_size -= kernel->reflection_name.size;
+      metadata->argument_name_storage_size -=
+          kernel->argument_name_storage_size;
+      continue;
+    }
+    if (i != kernel_count) {
+      if (kernel->argument_count) {
+        iree_hal_amd_gpu_metadata_argument_t* arguments =
+            &metadata->arguments[argument_count];
+        memmove(arguments, kernel->arguments,
+                kernel->argument_count * sizeof(*arguments));
+        kernel->arguments = arguments;
+      }
+      metadata->kernels[kernel_count] = *kernel;
+      image->kernels[kernel_count] = image->kernels[i];
+    }
+    argument_count += kernel->argument_count;
+    ++kernel_count;
+  }
+  metadata->kernel_count = kernel_count;
+  metadata->argument_count = argument_count;
 }
 
 static int iree_hal_amd_gpu_hsaco_compare_data_objects(const void* lhs,
@@ -1388,7 +1472,8 @@ static iree_status_t iree_hal_amd_gpu_hsaco_decode_asan_layout(
         address < begin || (redzone_end & ~UINT64_C(7)) > end ||
         !iree_hal_amd_gpu_hsaco_find_segment(
             image, symbol->address.offset,
-            (redzone_end & ~UINT64_C(7)) - address, false, &segment_ordinal)) {
+            (redzone_end & ~UINT64_C(7)) - address, false, 0,
+            &segment_ordinal)) {
       status = iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "HSACO ASAN data symbol `%.*s` lacks its aligned trailing redzone",
@@ -1466,6 +1551,9 @@ iree_status_t iree_hal_amd_gpu_hsaco_image_initialize(
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_amd_gpu_hsaco_decode_asan_layout(&reader, &image);
+  }
+  if (iree_status_is_ok(status) && reader.has_empty_kernels) {
+    iree_hal_amd_gpu_hsaco_omit_empty_kernels(&image);
   }
   iree_hal_amd_gpu_hsaco_reader_deinitialize(&reader);
   if (iree_status_is_ok(status)) {

@@ -555,11 +555,17 @@ std::vector<uint8_t> MakeBundle(
 
 void ManagedIncrementHostStub() {}
 void AttributeHostStub() {}
+void UnreachableHostStub() {}
 
 TEST_F(HipModuleLibraryExecutionTest,
        RegisteredAttributesSupportOccupancyWithConstantGlobals) {
   void** registration = api_.register_fat_binary(hip_image_.file->data);
   ASSERT_NE(nullptr, registration);
+  char unreachable_name[] = "hrx_unreachable";
+  const void* unreachable = reinterpret_cast<const void*>(&UnreachableHostStub);
+  api_.register_function(registration, unreachable, unreachable_name,
+                         unreachable_name, 0, nullptr, nullptr, nullptr,
+                         nullptr, nullptr);
   constexpr char kKernelName[] = "hrx_load_attribute_constant";
   const void* host_function = reinterpret_cast<const void*>(&AttributeHostStub);
   api_.register_function(registration, host_function,
@@ -577,6 +583,18 @@ TEST_F(HipModuleLibraryExecutionTest,
                          /*constant=*/1, /*global=*/0);
 
   hipFuncAttributes attributes = {};
+  hipFunction_t function = nullptr;
+  // The first query prepares all registrations. An absent function is
+  // reported only to its caller and leaves the live functions usable.
+  testing::internal::CaptureStderr();
+  ExpectPublishedError(
+      api_, "compiled-out host stub", hipErrorInvalidDeviceFunction,
+      [&] { return api_.get_func_by_symbol(&function, unreachable); });
+  EXPECT_EQ(nullptr, function);
+  ExpectPublishedError(
+      api_, "compiled-out kernel attributes", hipErrorInvalidDeviceFunction,
+      [&] { return api_.function_get_attributes(&attributes, unreachable); });
+  EXPECT_EQ("", testing::internal::GetCapturedStderr());
   ASSERT_EQ(hipSuccess,
             api_.function_get_attributes(&attributes, host_function));
   EXPECT_EQ(SIZE_MAX, attributes.constSizeBytes);
@@ -592,7 +610,6 @@ TEST_F(HipModuleLibraryExecutionTest,
   ASSERT_GT(block_size, 0);
   EXPECT_LE(block_size, attributes.maxThreadsPerBlock);
 
-  hipFunction_t function = nullptr;
   ASSERT_EQ(hipSuccess, api_.get_func_by_symbol(&function, host_function));
   hipDeviceptr_t output = nullptr;
   ASSERT_EQ(hipSuccess, api_.malloc(&output, sizeof(uint32_t)));
@@ -648,6 +665,28 @@ TEST_F(HipModuleLibraryExecutionTest, FailedModuleLoadsClearOutputHandles) {
   EXPECT_EQ(hipErrorInvalidImage, api_.get_last_error());
   EXPECT_EQ(nullptr, module);
   EXPECT_EQ(hipErrorInvalidResourceHandle, api_.module_unload(module));
+}
+
+TEST_F(HipModuleLibraryExecutionTest, EnumeratesOnlyBackedModuleFunctions) {
+  hipModule_t module = nullptr;
+  ASSERT_EQ(hipSuccess,
+            api_.module_load_data_ex(&module, hip_image_.file->data,
+                                     /*option_count=*/0, /*options=*/nullptr,
+                                     /*option_values=*/nullptr));
+  unsigned int count = 0;
+  ASSERT_EQ(hipSuccess, api_.module_get_function_count(&count, module));
+  EXPECT_EQ(3u, count);
+  hipFunction_t function = nullptr;
+  ASSERT_EQ(hipSuccess, api_.module_get_function(
+                            &function, module, "hrx_load_attribute_constant"));
+  testing::internal::CaptureStderr();
+  ExpectPublishedError(
+      api_, "compiled-out module function", hipErrorNotFound, [&] {
+        return api_.module_get_function(&function, module, "hrx_unreachable");
+      });
+  EXPECT_EQ("", testing::internal::GetCapturedStderr());
+  EXPECT_EQ(nullptr, function);
+  EXPECT_EQ(hipSuccess, api_.module_unload(module));
 }
 
 TEST_F(HipModuleLibraryExecutionTest,

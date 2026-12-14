@@ -11,6 +11,11 @@
 extern "C" {
 extern __attribute__((device)) unsigned long long iree_asan_config[12];
 
+// This descriptor is still part of the image and has no ASAN redzone.
+__attribute__((global, section(".text.unreachable"))) void asan_unreachable() {
+  __builtin_unreachable();
+}
+
 // Observe shadow through the actual shader address mapping. This kernel itself
 // is uninstrumented so it can inspect poison without producing a report.
 __attribute__((global)) void asan_read_shadow(unsigned char* output,
