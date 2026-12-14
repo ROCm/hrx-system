@@ -643,11 +643,18 @@ iree_status_t iree_hal_streaming_graph_add_staged_copy_node(
     iree_host_size_t parameter_offset,
     iree_hal_streaming_graph_node_t** out_node);
 
-iree_status_t iree_hal_streaming_graph_add_fill_ptr_node(
+// Builds a row fill from an already validated target and byte geometry.
+// Preserve the original address and pitch for frontend parameter queries.
+iree_hal_streaming_graph_memset_node_attrs_t iree_hal_streaming_graph_make_fill(
+    iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t target,
+    uint32_t pattern, uint8_t pattern_size, iree_device_size_t row_length,
+    iree_device_size_t row_count, iree_device_size_t pitch);
+
+iree_status_t iree_hal_streaming_graph_add_fill_node(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_node_t** dependencies,
-    iree_host_size_t dependency_count, iree_hal_streaming_deviceptr_t dst,
-    uint32_t pattern, iree_host_size_t pattern_size, iree_device_size_t count,
+    iree_host_size_t dependency_count,
+    const iree_hal_streaming_graph_memset_node_attrs_t* fill,
     iree_hal_streaming_graph_node_t** out_node);
 
 iree_status_t iree_hal_streaming_graph_add_host_call_node(

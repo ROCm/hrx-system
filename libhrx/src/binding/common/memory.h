@@ -459,15 +459,15 @@ iree_status_t iree_hal_streaming_memory_memset(
     iree_device_size_t length, const void* pattern,
     iree_host_size_t pattern_length, iree_hal_streaming_stream_t* stream);
 
-// Records an already resolved and validated fill outside capture. The region
-// and pattern are captured before return. The frontend flushes the recording
-// after the operation; managed or host-only targets join the stream and are
-// filled directly before return. The allocation remains caller-owned.
+// Captures or submits a validated region with a 1-, 2-, or 4-byte pattern.
+// The original address and pitch are preserved for graph queries. Outside
+// capture, CPU writes to managed or host-only storage first join the stream.
 iree_status_t iree_hal_streaming_memory_memset_resolved(
     iree_hal_streaming_context_t* execution_context,
-    iree_hal_streaming_buffer_ref_t dst_ref, const void* pattern,
-    iree_host_size_t pattern_length, const iree_hal_fill_region_t* region,
-    iree_hal_streaming_stream_t* stream);
+    iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t dst_ref,
+    const void* pattern, iree_host_size_t pattern_length,
+    const iree_hal_fill_region_t* region, iree_hal_streaming_stream_t* stream,
+    bool* out_captured);
 
 // Synchronization: stream or blocking (async if stream, sync if NULL stream).
 iree_status_t iree_hal_streaming_memory_memcpy(

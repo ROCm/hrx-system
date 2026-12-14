@@ -1660,39 +1660,41 @@ iree_status_t iree_hal_streaming_graph_add_staged_copy_node(
   return iree_ok_status();
 }
 
-iree_status_t iree_hal_streaming_graph_add_fill_ptr_node(
+iree_hal_streaming_graph_memset_node_attrs_t iree_hal_streaming_graph_make_fill(
+    iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t target,
+    uint32_t pattern, uint8_t pattern_size, iree_device_size_t row_length,
+    iree_device_size_t row_count, iree_device_size_t pitch) {
+  return (iree_hal_streaming_graph_memset_node_attrs_t){
+      .command =
+          {
+              .fill =
+                  {
+                      .command.kind = HRX_COMMAND_FILL,
+                      .target = iree_hal_streaming_convert_range_buffer_ref(
+                          target, row_length),
+                      .pattern = pattern,
+                      .pattern_size = pattern_size,
+                      .stride_count = row_count > 1 ? 1 : 0,
+                  },
+              .row_count = row_count,
+              .target_row_stride = pitch ? pitch : row_length,
+          },
+      .hip_dst = (void*)dst,
+      .hip_pitch = pitch,
+  };
+}
+
+iree_status_t iree_hal_streaming_graph_add_fill_node(
     iree_hal_streaming_graph_t* graph,
     iree_hal_streaming_graph_node_t** dependencies,
-    iree_host_size_t dependency_count, iree_hal_streaming_deviceptr_t dst,
-    uint32_t pattern, iree_device_size_t pattern_size, iree_device_size_t count,
+    iree_host_size_t dependency_count,
+    const iree_hal_streaming_graph_memset_node_attrs_t* fill,
     iree_hal_streaming_graph_node_t** out_node) {
   IREE_ASSERT_ARGUMENT(graph);
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_streaming_graph_validate_dependencies(graph, dependencies,
                                                          dependency_count));
-
-  iree_device_size_t total_size = 0;
-  if (IREE_UNLIKELY(
-          !iree_device_size_checked_mul(pattern_size, count, &total_size))) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "memset size overflows device size");
-  }
-
-  iree_hal_streaming_buffer_ref_t dst_ref;
-  if (total_size > 0) {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0,
-        iree_hal_streaming_memory_lookup_range(graph->context, dst, total_size,
-                                               &dst_ref),
-        "resolving `dst` buffer ref %p with size %" PRIdsz, (void*)dst,
-        total_size);
-  } else {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_hal_streaming_memory_lookup(graph->context, dst, &dst_ref),
-        "resolving `dst` buffer ref %p", (void*)dst);
-  }
 
   // Allocate node with dependencies in a single allocation.
   iree_hal_streaming_graph_node_t* node = NULL;
@@ -1707,23 +1709,7 @@ iree_status_t iree_hal_streaming_graph_add_fill_ptr_node(
            dependency_count * sizeof(*dependencies));
   }
 
-  // Copy memset data.
-  iree_hal_streaming_graph_memset_node_attrs_t* attrs =
-      iree_hal_streaming_graph_node_memset(node);
-  attrs->command = (hrx_command_fill_rows_t){
-      .fill =
-          {
-              .command.kind = HRX_COMMAND_FILL,
-              .target = iree_hal_streaming_convert_range_buffer_ref(dst_ref,
-                                                                    total_size),
-              .pattern = pattern,
-              .pattern_size = (uint8_t)pattern_size,
-          },
-      .row_count = 1,
-  };
-  attrs->hip_dst = (void*)dst;
-  attrs->hip_pitch = 0;
-
+  *iree_hal_streaming_graph_node_memset(node) = *fill;
   iree_status_t status = iree_hal_streaming_graph_add_node(graph, node);
   if (iree_status_is_ok(status) && out_node) {
     *out_node = node;

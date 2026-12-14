@@ -95,8 +95,12 @@ struct HipGraphApi {
   decltype(&hipGraphMemsetNodeGetParams) get_fill = nullptr;
   // Replaces a template's fill geometry and pattern.
   decltype(&hipGraphMemsetNodeSetParams) set_fill = nullptr;
-  // Replaces the pattern of a compiled fill with the same geometry.
+  // Replaces a compiled fill's geometry and pattern.
   decltype(&hipGraphExecMemsetNodeSetParams) set_executable_fill = nullptr;
+  // Records or submits a contiguous byte fill.
+  decltype(&hipMemsetAsync) fill_async = nullptr;
+  // Records or submits a contiguous word fill.
+  decltype(&hipMemsetD32Async) fill_word_async = nullptr;
   // Records or submits a pitched byte fill.
   decltype(&hipMemset2DAsync) fill_2d_async = nullptr;
   // Records or submits a byte fill with independent row and slice strides.

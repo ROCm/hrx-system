@@ -60,6 +60,8 @@ void HipGraphMemoryApiTest::SetUpTestSuite() {
   RESOLVE(get_fill, "hipGraphMemsetNodeGetParams");
   RESOLVE(set_fill, "hipGraphMemsetNodeSetParams");
   RESOLVE(set_executable_fill, "hipGraphExecMemsetNodeSetParams");
+  RESOLVE(fill_async, "hipMemsetAsync");
+  RESOLVE(fill_word_async, "hipMemsetD32Async");
   RESOLVE(fill_2d_async, "hipMemset2DAsync");
   RESOLVE(fill_3d_async, "hipMemset3DAsync");
   RESOLVE(add_empty, "hipGraphAddEmptyNode");

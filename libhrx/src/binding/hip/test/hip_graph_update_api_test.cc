@@ -53,19 +53,28 @@ void HipGraphMemoryApiTest::CheckThreeByteAllocation(void* address) {
 
   ASSERT_EQ(hipSuccess,
             api_.begin_capture(stream_, hipStreamCaptureModeGlobal));
+  EXPECT_EQ(hipErrorInvalidValue, api_.fill_async(bytes + 1, 0, 3, stream_));
+  EXPECT_EQ(hipErrorInvalidValue, api_.fill_word_async(bytes, 0, 1, stream_));
   EXPECT_EQ(hipErrorInvalidValue,
             api_.fill_2d_async(bytes, 3, 0, 1, 2, stream_));
   EXPECT_EQ(hipErrorInvalidValue, api_.copy_async(bytes + 1, source_.data(), 3,
                                                   hipMemcpyDefault, stream_));
+  EXPECT_EQ(hipSuccess, api_.fill_async(bytes, 0x55, 3, stream_));
   ASSERT_EQ(hipSuccess, api_.end_capture(stream_, &clone_));
   size_t node_count = 0;
   ASSERT_EQ(hipSuccess, api_.get_nodes(clone_, nullptr, &node_count));
-  EXPECT_EQ(0u, node_count);
+  EXPECT_EQ(1u, node_count);
+  ASSERT_EQ(hipSuccess, api_.instantiate(&sibling_, clone_, 0));
+  Replay(sibling_);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(hipSuccess,
+            api_.copy(destination_.data(), bytes, size, hipMemcpyDefault));
+  EXPECT_EQ(0x55, destination_[2]);
   Replay();
   ASSERT_FALSE(HasFatalFailure());
   EXPECT_EQ(0xAB, destination_[0]);
   EXPECT_EQ(0xAB, destination_[1]);
-  EXPECT_EQ(0, destination_[2]);
+  EXPECT_EQ(0x55, destination_[2]);
 }
 
 TEST_F(HipGraphMemoryApiTest, DeviceOperationsRespectRequestedSize) {

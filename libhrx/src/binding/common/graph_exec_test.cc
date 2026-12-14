@@ -737,9 +737,10 @@ TEST_F(GraphExecTest, ParallelWorkstreamsCarryBothLaunchBoundaries) {
           context_, fill_count, &storage));
       std::vector<iree_hal_streaming_graph_node_t*> fills(fill_count);
       for (size_t i = 0; i < fill_count; ++i) {
-        IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
-            graph, nullptr, 0, storage->device_ptr + i,
-            static_cast<uint32_t>(i + 1), 1, 1, &fills[i]));
+        auto fill = iree_hal_streaming_graph_make_fill(
+            storage->device_ptr + i, {storage, i}, i + 1, 1, 1, 1, 0);
+        IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_node(
+            graph, nullptr, 0, &fill, &fills[i]));
       }
       if (append_empty_join) {
         IREE_ASSERT_OK(iree_hal_streaming_graph_add_empty_node(
@@ -849,13 +850,19 @@ TEST_F(GraphExecTest, ReorderedBranchesJoinAcrossHostAndDeviceOperations) {
       storage->host_ptr, &host));
   iree_hal_streaming_graph_node_t* branches[2] = {};
   for (size_t i = 0; i < 2; ++i) {
-    IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
-        graph, nullptr, 0, storage->device_ptr + i * sizeof(uint32_t),
-        static_cast<uint32_t>(17 + i * 12), sizeof(uint32_t), 1, &branches[i]));
+    const size_t offset = i * sizeof(uint32_t);
+    auto fill = iree_hal_streaming_graph_make_fill(
+        storage->device_ptr + offset, {storage, offset}, 17 + i * 12,
+        sizeof(uint32_t), sizeof(uint32_t), 1, 0);
+    IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_node(graph, nullptr, 0,
+                                                          &fill, &branches[i]));
   }
   iree_hal_streaming_graph_node_t* root = nullptr;
-  IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
-      graph, nullptr, 0, storage->device_ptr, 0, sizeof(uint32_t), 4, &root));
+  auto zero = iree_hal_streaming_graph_make_fill(
+      storage->device_ptr, {storage, 0}, 0, sizeof(uint32_t),
+      4 * sizeof(uint32_t), 1, 0);
+  IREE_ASSERT_OK(
+      iree_hal_streaming_graph_add_fill_node(graph, nullptr, 0, &zero, &root));
   iree_hal_streaming_graph_node_t* join = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_empty_node(
       graph, branches, IREE_ARRAYSIZE(branches), &join));
@@ -1290,9 +1297,10 @@ TEST_F(GraphExecTest, ChildEventWaitInheritsParallelPredecessors) {
   ASSERT_FALSE(HasFatalFailure());
   std::array<iree_hal_streaming_graph_node_t*, kFillCount> fills;
   for (size_t i = 0; i < kFillCount; ++i) {
-    IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
-        parent, &record, 1, storage->device_ptr + i,
-        static_cast<uint32_t>(i + 1), 1, 1, &fills[i]));
+    auto fill = iree_hal_streaming_graph_make_fill(
+        storage->device_ptr + i, {storage, i}, i + 1, 1, 1, 1, 0);
+    IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_node(parent, &record, 1,
+                                                          &fill, &fills[i]));
   }
   iree_hal_streaming_graph_node_t* wait = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_event_node(

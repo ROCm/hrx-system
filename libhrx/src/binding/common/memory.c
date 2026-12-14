@@ -157,9 +157,15 @@ static void iree_hal_streaming_host_memcpy_callback(void* user_data) {
 }
 
 typedef struct iree_hal_streaming_capture_fill_t {
+  // Original address for graph parameter queries.
   iree_hal_streaming_deviceptr_t dst;
-  iree_device_size_t length;
+  // Borrowed allocation covering the entire validated region.
+  iree_hal_streaming_buffer_ref_t target;
+  // Row and slice geometry in bytes.
+  const iree_hal_fill_region_t* region;
+  // Value to replicate, borrowed until recording returns.
   const void* pattern;
+  // Width of one element in bytes.
   iree_host_size_t pattern_length;
 } iree_hal_streaming_capture_fill_t;
 
@@ -168,20 +174,39 @@ static iree_status_t iree_hal_streaming_capture_record_fill(
     iree_hal_streaming_graph_node_t** dependencies,
     iree_host_size_t dependency_count, void* user_data,
     iree_hal_streaming_graph_node_t** out_terminal_node) {
-  iree_hal_streaming_capture_fill_t* capture =
-      (iree_hal_streaming_capture_fill_t*)user_data;
-  if (capture->pattern_length != 1 && capture->pattern_length != 2 &&
-      capture->pattern_length != 4) {
+  const iree_hal_streaming_capture_fill_t* capture = user_data;
+  if (capture->target.buffer->context != graph->context) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "unsupported pattern length %zu",
-                            capture->pattern_length);
+                            "captured fill must target the recording context");
   }
-  uint32_t pattern_value = 0;
-  memcpy(&pattern_value, capture->pattern, capture->pattern_length);
-  return iree_hal_streaming_graph_add_fill_ptr_node(
-      graph, dependencies, dependency_count, capture->dst, pattern_value,
-      capture->pattern_length, capture->length / capture->pattern_length,
-      out_terminal_node);
+  uint32_t pattern = 0;
+  memcpy(&pattern, capture->pattern, capture->pattern_length);
+
+  // A HIP memset node describes at most one rectangular slice. Preserve
+  // slice order and the original pitch without looking up the pointer again.
+  const iree_hal_fill_region_t* region = capture->region;
+  iree_hal_streaming_graph_node_t* previous = NULL;
+  iree_status_t status = iree_ok_status();
+  for (iree_device_size_t slice = 0;
+       slice < region->slice_count && iree_status_is_ok(status); ++slice) {
+    const iree_device_size_t offset =
+        slice * region->target_strides.slice_stride;
+    iree_hal_streaming_buffer_ref_t target = capture->target;
+    target.offset += offset;
+    const iree_hal_streaming_graph_memset_node_attrs_t fill =
+        iree_hal_streaming_graph_make_fill(
+            capture->dst + offset, target, pattern, capture->pattern_length,
+            region->row_length, region->row_count,
+            region->target_strides.row_stride);
+    status = iree_hal_streaming_graph_add_fill_node(
+        graph, dependencies, dependency_count, &fill, out_terminal_node);
+    if (iree_status_is_ok(status)) {
+      previous = *out_terminal_node;
+      dependencies = &previous;
+      dependency_count = 1;
+    }
+  }
+  return status;
 }
 
 typedef struct iree_hal_streaming_capture_copy_t {
@@ -2783,20 +2808,12 @@ iree_status_t iree_hal_streaming_memory_memset(
   IREE_ASSERT_ARGUMENT(stream);
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  iree_hal_streaming_capture_fill_t capture = {
-      .dst = dst,
-      .length = length,
-      .pattern = pattern,
-      .pattern_length = pattern_length,
-  };
-  bool was_capturing = false;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_hal_streaming_capture_try_record_node(
-              stream, iree_hal_streaming_capture_record_fill, &capture,
-              &was_capturing));
-  if (was_capturing) {
+  if (IREE_UNLIKELY(
+          (pattern_length != 1 && pattern_length != 2 && pattern_length != 4) ||
+          ((dst | length) & (pattern_length - 1)))) {
     IREE_TRACE_ZONE_END(z0);
-    return iree_ok_status();
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid fill pattern size or alignment");
   }
 
   // Look up the entire destination range. Managed allocations are process-wide
@@ -2830,8 +2847,10 @@ iree_status_t iree_hal_streaming_memory_memset(
       .row_count = 1,
       .slice_count = 1,
   };
+  bool captured = false;
   iree_status_t status = iree_hal_streaming_memory_memset_resolved(
-      context, dst_ref, pattern, pattern_length, &region, stream);
+      context, dst, dst_ref, pattern, pattern_length, &region, stream,
+      &captured);
   iree_hal_streaming_context_release(owner_context);
   IREE_TRACE_ZONE_END(z0);
   return status;
@@ -2839,9 +2858,23 @@ iree_status_t iree_hal_streaming_memory_memset(
 
 iree_status_t iree_hal_streaming_memory_memset_resolved(
     iree_hal_streaming_context_t* execution_context,
-    iree_hal_streaming_buffer_ref_t dst_ref, const void* pattern,
-    iree_host_size_t pattern_length, const iree_hal_fill_region_t* region,
-    iree_hal_streaming_stream_t* stream) {
+    iree_hal_streaming_deviceptr_t dst, iree_hal_streaming_buffer_ref_t dst_ref,
+    const void* pattern, iree_host_size_t pattern_length,
+    const iree_hal_fill_region_t* region, iree_hal_streaming_stream_t* stream,
+    bool* out_captured) {
+  iree_hal_streaming_capture_fill_t capture = {
+      .dst = dst,
+      .target = dst_ref,
+      .region = region,
+      .pattern = pattern,
+      .pattern_length = pattern_length,
+  };
+  IREE_RETURN_IF_ERROR(iree_hal_streaming_capture_try_record_node(
+      stream, iree_hal_streaming_capture_record_fill, &capture, out_captured));
+  if (*out_captured) {
+    return iree_ok_status();
+  }
+
   if ((dst_ref.buffer->memory_kind == IREE_HAL_STREAMING_MEMORY_KIND_MANAGED ||
        !dst_ref.buffer->buffer) &&
       dst_ref.buffer->host_ptr) {
