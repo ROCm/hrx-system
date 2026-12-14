@@ -12,7 +12,12 @@ from dataclasses import dataclass
 from loom.dialect.scalar import arithmetic, bitwise, comparison, conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
-from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
+from loom.target.arch.amd.xdna.aie.arithmetic import (
+    constant,
+    increment,
+    register_op,
+    trailing_zero_steps,
+)
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
@@ -188,6 +193,229 @@ def carry_chains(
         )
 
 
+class _Words:
+    """Collect scalar instructions over temporary words in a generated rule."""
+
+    def __init__(self, move: Descriptor):
+        self.move = move
+        self.steps: list[EmitDescriptorOp] = []
+
+    def literal(self, name: str, bits: int) -> ValueRef:
+        value = ValueRef.temporary(name)
+        self.steps.append(constant(self.move, value, bits))
+        return value
+
+    def apply(self, name: str, descriptor: Descriptor, *inputs: ValueRef) -> ValueRef:
+        value = ValueRef.temporary(name)
+        self.steps.append(register_op(descriptor, value, *inputs))
+        return value
+
+
+def multiply(
+    *,
+    move: Descriptor,
+    halfword: Descriptor,
+    shift: Descriptor,
+    product: Descriptor,
+    accumulate: Descriptor,
+    add: Descriptor,
+) -> DescriptorRule:
+    """Form the wrapping product from two low words and two cross products."""
+    left, left_low, left_high = split(ValueRef.operand("lhs"), "lhs")
+    right, right_low, right_high = split(ValueRef.operand("rhs"), "rhs")
+    words = _Words(move)
+    down = words.literal("down", -16)
+    a = words.apply("left_low16", halfword, left_low)
+    b = words.apply("left_high16", shift, left_low, down)
+    c = words.apply("right_low16", halfword, right_low)
+    d = words.apply("right_high16", shift, right_low, down)
+    low = words.apply("low", product, left_low, right_low)
+
+    # In base 2^16 the middle column is b*c + a*d + (a*c >> 16).
+    # Each MAC fits a word if we peel off the carry before adding a*d.
+    ac = words.apply("ac", product, a, c)
+    carry = words.apply("carry", shift, ac, down)
+    first = words.apply("first", accumulate, carry, b, c)
+    residue = words.apply("residue", halfword, first)
+    second = words.apply("second", accumulate, residue, a, d)
+    first_carry = words.apply("first_carry", shift, first, down)
+    upper = words.apply("upper", accumulate, first_carry, b, d)
+    cross = words.apply("cross", accumulate, upper, left_low, right_high)
+    both = words.apply("both", accumulate, cross, left_high, right_low)
+    second_carry = words.apply("second_carry", shift, second, down)
+    high = words.apply("high", add, both, second_carry)
+    return DescriptorRule(
+        source_op=arithmetic.scalar_muli,
+        descriptor=product,
+        guards=(Guard.value_type("result", _I64),),
+        emit=(*left, *right, *words.steps, _join(low, high, _RESULT)),
+    )
+
+
+def shifts(
+    *,
+    move: Descriptor,
+    logical: Descriptor,
+    signed: Descriptor,
+    subtract: Descriptor,
+    add_immediate: Descriptor,
+    bit_and: Descriptor,
+    bit_or: Descriptor,
+    less_than: Descriptor,
+    select: Descriptor,
+) -> Iterator[DescriptorRule]:
+    """Mirror the same two-word shift around the word supplying the fill."""
+    slices, low, high = split(ValueRef.operand("lhs"), "lhs")
+    count = ValueRef.temporary("count")
+    read_count = EmitRegisterSlice(ValueRef.operand("rhs"), count, unit_count=1)
+    cross = ValueRef.temporary("cross_count")
+    for op in (bitwise.scalar_shli, bitwise.scalar_shrui, bitwise.scalar_shrsi):
+        left = op is bitwise.scalar_shli
+        shift = signed if op is bitwise.scalar_shrsi else logical
+        # Bits pass from the primary word to its neighbor. Only the primary
+        # shift can sign-extend, and only when shifting right.
+        primary, neighbor = (low, high) if left else (high, low)
+        for bounds, priority in (
+            ((32, 32), 3),
+            ((1, 31), 2),
+            ((0, 31), 1),
+            ((32, 63), 1),
+            (None, 0),
+        ):
+            words = _Words(move)
+            guards = (Guard.value_type("result", _I64),)
+            if bounds:
+                guards += (Guard.value_i64_range("rhs", *bounds),)
+            whole = bounds is not None and bounds[0] == 32
+            inputs = (slices[0 if left else 1],) if whole else slices
+            if bounds != (32, 32):
+                inputs += (read_count,)
+            if bounds is None or whole:
+                if shift is signed:
+                    sign = words.literal("sign", -31)
+                    fill = words.apply("fill", signed, primary, sign)
+                else:
+                    fill = words.literal("fill", 0)
+            if whole:
+                source, destination = fill, primary
+                if bounds != (32, 32):
+                    if left:
+                        words.steps.append(increment(add_immediate, cross, count, -32))
+                    else:
+                        width = words.literal("width", 32)
+                        words.steps.append(register_op(subtract, cross, width, count))
+                    destination = words.apply("shifted", shift, primary, cross)
+            else:
+                distance = count
+                if bounds is None:
+                    mask = words.literal("mask", 31)
+                    distance = words.apply("distance", bit_and, count, mask)
+                if not left:
+                    zero = words.literal("zero", 0)
+                    distance = words.apply("negative", subtract, zero, distance)
+                shifted = words.apply("shifted", shift, primary, distance)
+                base = words.apply("base", logical, neighbor, distance)
+                crossing = primary
+                delta = -32 if left else 32
+                if bounds != (1, 31):
+                    # A single LSHL by 32 wraps. Split the crossing shift
+                    # into 1 + (31 - distance) so count zero contributes zero.
+                    unit = -1 if left else 1
+                    first = words.literal("first", unit)
+                    crossing = words.apply("partial", logical, primary, first)
+                    delta -= unit
+                words.steps.append(increment(add_immediate, cross, distance, delta))
+                bits = words.apply("crossing", logical, crossing, cross)
+                merged = words.apply("merged", bit_or, base, bits)
+                source, destination = shifted, merged
+                if bounds is None:
+                    width = words.literal("width", 32)
+                    small = words.apply("small", less_than, count, width)
+                    source = ValueRef.temporary("source")
+                    destination = ValueRef.temporary("destination")
+                    words.steps.extend(
+                        select_words(select, 1, source, shifted, fill, small)
+                    )
+                    words.steps.extend(
+                        select_words(select, 1, destination, merged, shifted, small)
+                    )
+            result = (
+                _join(source, destination, _RESULT)
+                if left
+                else _join(destination, source, _RESULT)
+            )
+            yield DescriptorRule(
+                source_op=op,
+                descriptor=words.steps[-1].descriptor,
+                priority=priority,
+                guards=guards,
+                emit=(*inputs, *words.steps, result),
+            )
+
+
+def counts(
+    *,
+    move: Descriptor,
+    leading: Descriptor,
+    population: Descriptor,
+    add: Descriptor,
+    add_immediate: Descriptor,
+    bit_xor: Descriptor,
+    bit_and: Descriptor,
+    select: Descriptor,
+) -> Iterator[DescriptorRule]:
+    slices, low, high = split(ValueRef.operand("input"), "input")
+    zero = ValueRef.temporary("zero")
+    count = ValueRef.temporary("count")
+    first, second = ValueRef.temporary("first"), ValueRef.temporary("second")
+    extended = ValueRef.temporary("extended")
+    active = ValueRef.temporary("active")
+    # Native counts issue independently. Trailing zeros take a sequence of
+    # word operations, so choose the word first and count just once.
+    for op, steps in (
+        (
+            bitwise.scalar_ctpopi,
+            (
+                register_op(population, first, low),
+                register_op(population, second, high),
+                register_op(add, count, first, second),
+            ),
+        ),
+        (
+            bitwise.scalar_ctlzi,
+            (
+                register_op(leading, first, low),
+                register_op(leading, second, high),
+                increment(add_immediate, extended, first, 32),
+                *select_words(select, 1, count, second, extended, high),
+            ),
+        ),
+        (
+            bitwise.scalar_cttzi,
+            (
+                *select_words(select, 1, active, low, high, low),
+                *trailing_zero_steps(
+                    active, first, move, add_immediate, bit_xor, bit_and, population
+                ),
+                increment(add_immediate, extended, first, 32),
+                *select_words(select, 1, count, first, extended, low),
+            ),
+        ),
+    ):
+        yield DescriptorRule(
+            source_op=op,
+            descriptor=steps[-1].descriptor,
+            guards=(Guard.value_type("result", _I64),),
+            emit=(
+                *slices,
+                constant(move, zero, 0),
+                *steps,
+                _join(count, zero, _RESULT),
+            ),
+            report_key="integer_count.scalar.i64_words",
+        )
+
+
 def rules(
     *,
     move: Descriptor,
@@ -242,6 +470,27 @@ def rules(
                 _join(low, high, _RESULT),
             ),
         )
+
+    # Widening and shifting a word leave disjoint payloads. The value facts
+    # make OR and XOR of those fields a register composition with no ALU work.
+    for op in (bitwise.scalar_ori, bitwise.scalar_xori):
+        for bottom, top in (("lhs", "rhs"), ("rhs", "lhs")):
+            yield DescriptorRule(
+                source_op=op,
+                priority=1,
+                guards=(
+                    Guard.value_type("result", _I64),
+                    Guard.value_i64_range(bottom, 0, 2**32 - 1),
+                    Guard.value_divisible_by(top, 2**32),
+                ),
+                emit=(
+                    EmitRegisterSlice(ValueRef.operand(bottom), low, unit_count=1),
+                    EmitRegisterSlice(
+                        ValueRef.operand(top), high, unit_offset=1, unit_count=1
+                    ),
+                    _join(low, high, _RESULT),
+                ),
+            )
 
     def predicate(name, emit):
         return DescriptorRule(

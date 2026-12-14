@@ -43,6 +43,16 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "integer_lanes",
+    hdrs = ["integer_lanes.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/transforms/vector:target_legalization",
+    ],
+)
+
+loom_cc_library(
     name = "interleave",
     srcs = ["interleave.c"],
     hdrs = ["interleave.h"],

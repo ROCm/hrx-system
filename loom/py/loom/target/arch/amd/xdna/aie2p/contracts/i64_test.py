@@ -107,6 +107,8 @@ def _evaluate_rule(
             result = operands["s0"] | operands["s1"]
         elif semantic_tag == "integer.xor.i32":
             result = operands["s0"] ^ operands["s1"]
+        elif semantic_tag == "integer.extend.unsigned.i16":
+            result = operands["s0"] & 0xFFFF
         elif semantic_tag == "integer.mul.i32":
             result = operands["s0"] * operands["s1"]
         elif semantic_tag == "integer.madd.i32":
@@ -479,6 +481,41 @@ def test_i64_unsigned_division_by_word_recipes_match_seeded_stress_oracle() -> N
         for _ in range(4096)
     ]
     _check_i64_unsigned_division_samples(samples)
+
+
+def test_i64_shift_facts_eliminate_the_word_selects() -> None:
+    for operation in (
+        scalar_bitwise.scalar_shli,
+        scalar_bitwise.scalar_shrui,
+        scalar_bitwise.scalar_shrsi,
+    ):
+        rules = [
+            rule
+            for rule in AIE2P_I64_RULES
+            if isinstance(rule, DescriptorRule) and rule.source_op is operation
+        ]
+        for lower, upper in ((32, 32), (32, 63), (0, 31), (1, 31)):
+            best = max(
+                (
+                    rule
+                    for rule in rules
+                    if all(
+                        guard.minimum <= lower and guard.maximum >= upper
+                        for guard in rule.guards
+                        if guard.kind == GuardKind.VALUE_I64_RANGE
+                    )
+                ),
+                key=lambda rule: rule.priority,
+            )
+            instructions = [
+                step.descriptor.semantic_tag
+                for step in best.emit
+                if isinstance(step, EmitDescriptorOp)
+            ]
+            assert "integer.select.nonzero.i32" not in instructions
+            if lower == upper == 32:
+                # Only an arithmetic shift needs work beyond the fill literal.
+                assert "integer.lshl.i32" not in instructions
 
 
 def test_i64_shift_recipes_are_exact() -> None:

@@ -262,3 +262,81 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @cast_words(
   %bit = and.r %46, %47
   return %signed, %bit
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Assemble the two words in either order without shifting or ORing registers.
+func.def target(@core) @assemble(%low: i32, %high: i32) -> (i64) {
+  %lower = scalar.extui %low : i32 to i64
+  %upper = scalar.extui %high : i32 to i64
+  %word_bits = scalar.constant 32 : i64
+  %placed = scalar.shli %upper, %word_bits : i64
+  %joined = scalar.ori %placed, %lower : i64
+  func.return %joined : i64
+}
+
+// The middle two halfword products can carry into the high word.
+func.def target(@core) @product(%lhs: i64, %rhs: i64) -> (i64) {
+  %product = scalar.muli %lhs, %rhs : i64
+  func.return %product : i64
+}
+
+// Select the word to count before forming the trailing-bit mask.
+func.def target(@core) @trailing_zeros(%value: i64) -> (i64) {
+  %trailing = scalar.cttzi %value : i64
+  func.return %trailing : i64
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @assemble(%low: reg<aie4.r>, %high: reg<aie4.r>) -> (reg<aie4.r x2>) asm {
+  %joined = concat(%low, %high) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  return %joined
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @product(%lhs: reg<aie4.r x2>, %rhs: reg<aie4.r x2>) -> (reg<aie4.r x2>) asm {
+  %31 = slice %lhs[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %32 = slice %lhs[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %33 = slice %rhs[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %34 = slice %rhs[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %35 = mov.r -16
+  %36 = extend.u16 %31
+  %37 = lshl.r %31, %35
+  %38 = extend.u16 %33
+  %39 = lshl.r %33, %35
+  %40 = mul.r %31, %33
+  %41 = mul.r %36, %38
+  %42 = lshl.r %41, %35
+  %43 = mac.r %42, %37, %38
+  %44 = extend.u16 %43
+  %45 = mac.r %44, %36, %39
+  %46 = lshl.r %43, %35
+  %47 = mac.r %46, %37, %39
+  %48 = mac.r %47, %31, %34
+  %49 = mac.r %48, %32, %33
+  %50 = lshl.r %45, %35
+  %51 = add.r %49, %50
+  %product = concat(%40, %51) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  return %product
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @trailing_zeros(%value: reg<aie4.r x2>) -> (reg<aie4.r x2>) asm {
+  %55 = slice %value[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %56 = slice %value[1] : reg<aie4.r x2> -> reg<aie4.r>
+  %57 = mov.r 0
+  %58 = copy %55 : reg<aie4.r> -> reg<aie4.rsel>
+  %59 = sel.nez %55, %56, %58
+  %60 = mov.r -1
+  %61 = xor.r %59, %60
+  %62 = add.r.imm %59, -1
+  %63 = and.r %61, %62
+  %64 = popcount.r %63
+  %65 = add.r.imm %64, 32
+  %66 = copy %55 : reg<aie4.r> -> reg<aie4.rsel>
+  %67 = sel.nez %64, %65, %66
+  %trailing = concat(%67, %57) : (reg<aie4.r>, reg<aie4.r>) -> reg<aie4.r x2>
+  return %trailing
+}

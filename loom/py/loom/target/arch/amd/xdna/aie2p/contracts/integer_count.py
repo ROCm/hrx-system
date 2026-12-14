@@ -15,6 +15,7 @@ from loom.dialect.index import defs as index
 from loom.dialect.scalar import bitwise as scalar
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie import word_pairs
 from loom.target.arch.amd.xdna.aie.arithmetic import trailing_zeros
 from loom.target.arch.amd.xdna.aie2p.contracts import core as core_rules
 from loom.target.arch.amd.xdna.aie2p.contracts.packet_program import (
@@ -34,8 +35,6 @@ from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
 from loom.target.contracts import (
     ContractCase,
     DescriptorRule,
-    EmitRegisterConcat,
-    EmitRegisterSlice,
     Guard,
     Scalar,
     TypePattern,
@@ -49,7 +48,6 @@ from loom.target.low_descriptors import Descriptor
 CountKind = Literal["leading", "trailing", "population"]
 
 _I1 = Scalar("i1")
-_I64 = Scalar("i64")
 _I1_VECTOR = Vector("i1", minimum_static_elements=1, maximum_static_elements=64)
 
 
@@ -355,86 +353,6 @@ def _predicate_complement_rule(
     )
 
 
-def _split_scalar_i64(
-    source: ValueRef,
-) -> tuple[tuple[EmitRegisterSlice, EmitRegisterSlice], ValueRef, ValueRef]:
-    low = ValueRef.temporary("input_low")
-    high = ValueRef.temporary("input_high")
-    return (
-        (
-            EmitRegisterSlice(source=source, result=low, unit_count=1),
-            EmitRegisterSlice(
-                source=source,
-                result=high,
-                unit_offset=1,
-                unit_count=1,
-            ),
-        ),
-        low,
-        high,
-    )
-
-
-def _scalar_i32_count(
-    program: ScalarProgram,
-    kind: CountKind,
-    value: ValueRef,
-    prefix: str,
-) -> ValueRef:
-    if kind == "leading":
-        return program.unary(f"{prefix}_count", "clz.i32", value)
-    if kind == "population":
-        return program.unary(f"{prefix}_count", "popcount.i32", value)
-
-    all_ones = program.constant(f"{prefix}_all_ones", -1)
-    inverted = program.binary(f"{prefix}_inverted", "xor.i32", value, all_ones)
-    minus_one = program.add_immediate(f"{prefix}_minus_one", value, -1)
-    trailing_mask = program.binary(
-        f"{prefix}_trailing_mask", "and.i32", inverted, minus_one
-    )
-    nonzero_count = program.unary(
-        f"{prefix}_nonzero_count", "popcount.i32", trailing_mask
-    )
-    width = program.constant(f"{prefix}_width", 32)
-    return program.select(
-        f"{prefix}_count",
-        width,
-        nonzero_count,
-        value,
-        when_zero=True,
-    )
-
-
-def _scalar_i64_count_rule(operation: IntegerCountOperation) -> DescriptorRule:
-    slices, low, high = _split_scalar_i64(ValueRef.operand("input"))
-    program = ScalarProgram()
-    zero = program.constant("result_high", 0)
-    low_count = _scalar_i32_count(program, operation.kind, low, "low")
-    high_count = _scalar_i32_count(program, operation.kind, high, "high")
-    if operation.kind == "population":
-        count = program.binary("count", "add.i32", low_count, high_count)
-    elif operation.kind == "leading":
-        extended = program.add_immediate("low_count_extended", low_count, 32)
-        count = program.select("count", extended, high_count, high, when_zero=True)
-    else:
-        extended = program.add_immediate("high_count_extended", high_count, 32)
-        count = program.select("count", extended, low_count, low, when_zero=True)
-    return DescriptorRule(
-        source_op=operation.scalar_op,
-        descriptor=program.emits[-1].descriptor,
-        guards=_typed_guards(("input", "result"), _I64),
-        emit=(
-            *slices,
-            *program.emits,
-            EmitRegisterConcat(
-                sources=(count, zero),
-                result=ValueRef.result("result"),
-            ),
-        ),
-        report_key="integer_count.scalar.i64_words",
-    )
-
-
 def _predicate_rules() -> tuple[ContractCase, ...]:
     return tuple(
         rule
@@ -494,7 +412,16 @@ AIE2P_INTEGER_COUNT_RULES: tuple[ContractCase, ...] = (
         )
     ),
     *_predicate_rules(),
-    *(_scalar_i64_count_rule(operation) for operation in INTEGER_COUNT_OPERATIONS),
+    *word_pairs.counts(
+        move=_descriptor("amd.xdna.aie2p.constant.i32.short"),
+        leading=_descriptor("amd.xdna.aie2p.clz.i32"),
+        population=_descriptor("amd.xdna.aie2p.popcount.i32"),
+        add=_descriptor("amd.xdna.aie2p.add.no-carry.i32"),
+        add_immediate=_descriptor("amd.xdna.aie2p.add.no-carry.i32.immediate"),
+        bit_xor=_descriptor("amd.xdna.aie2p.xor.i32"),
+        bit_and=_descriptor("amd.xdna.aie2p.and.i32"),
+        select=_descriptor("amd.xdna.aie2p.select.nonzero.i32"),
+    ),
     *(
         _packed_count_rule(operation, type_pattern)
         for operation in INTEGER_COUNT_OPERATIONS
