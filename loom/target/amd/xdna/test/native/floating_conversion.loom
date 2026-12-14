@@ -208,3 +208,70 @@ check.scenario @negative_halfway_sums {
   }
   check.return
 }
+
+// Six-lane groups divide neither the payload words nor the 32-lane packets.
+// The sixth scale straddles the packet boundary. The last nibble is padding.
+kernel.def @decode_ragged_fp4() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %scales: buffer, %wide: buffer, %narrow: buffer) {
+  %src, %powers, %dst32, %dst16 = buffer.assume.noalias %input, %scales, %wide, %narrow : buffer, buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %payload_view = buffer.view %src[%base] : buffer -> view<5xi32>
+  %scale_view = buffer.view %powers[%base] : buffer -> view<2xi32>
+  %wide_view = buffer.view %dst32[%base] : buffer -> view<40xf32>
+  %narrow_view = buffer.view %dst16[%base] : buffer -> view<40xf16>
+  %schema = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=39, payload_packing=little_endian_nibbles, payload_registers=5, scale_format=e8m0, scale_group_elements=6, scale_operands=1, scale_topology=block_1d, zero_scale_fallback=true> : encoding<schema>
+  %codes = vector.load %payload_view[%begin] : view<5xi32> -> vector<5xi32>
+  %words = vector.load %scale_view[%begin] : view<2xi32> -> vector<2xi32>
+  %full = vector.decode %codes using %schema {scale = %words : vector<2xi32>} : vector<5xi32>, encoding<schema> -> vector<39xf32>
+  %half = vector.decode %codes using %schema {scale = %words : vector<2xi32>} : vector<5xi32>, encoding<schema> -> vector<39xf16>
+  vector.store %full, %wide_view[%begin] : vector<39xf32>, view<40xf32>
+  vector.store %half, %narrow_view[%begin] : vector<39xf16>, view<40xf16>
+  kernel.return
+}
+
+// The packed pattern 0x781a repeats {-1, 0.5, -0, 6}. Read the scale as
+// individual bytes and scale each known value with the scalar ldexp oracle.
+func.def @ragged_fp4_reference(%input: buffer, %scales: buffer, %wide: buffer, %narrow: buffer) {
+  %base = index.constant 0 : offset
+  %powers = buffer.view %scales[%base] : buffer -> view<8xi8>
+  %dst32 = buffer.view %wide[%base] : buffer -> view<40xf32>
+  %dst16 = buffer.view %narrow[%base] : buffer -> view<40xf16>
+  %values = vector.constantf [-1.0, 0.5, -0.0, 6.0] : vector<4xf32>
+  %period = index.constant 4 : index
+  %group_size = index.constant 6 : index
+  %bias = scalar.constant 127 : i32
+  %begin = index.constant 0 : index
+  %end = index.constant 39 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %slot = index.rem %i, %period : index
+    %input_value = vector.extract %values[%slot] : vector<4xf32> -> f32
+    %group = index.div %i, %group_size : index
+    %byte = view.load %powers[%group] : view<8xi8> -> i8
+    %biased = scalar.extui %byte : i8 to i32
+    %exponent = scalar.subi %biased, %bias : i32
+    %value = scalar.ldexpf %input_value, %exponent : f32, i32
+    %rounded = scalar.fptrunc %value : f32 to f16
+    view.store %value, %dst32[%i] : f32, view<40xf32>
+    view.store %rounded, %dst16[%i] : f16, view<40xf16>
+  }
+  func.return
+}
+
+check.scenario @ragged_fp4_subnormals {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(2015000602) : tensor<5xi32>
+    // Group zero exercises F32 subnormals. Group five exercises F16 subnormals.
+    %scales = check.generate.iota offset(0) step(21) period(7) : tensor<8xi8>
+    %wide = check.generate.fill value(-19.0) : tensor<40xf32>
+    %narrow = check.generate.fill value(-19.0) : tensor<40xf16>
+    check.compare<@decode_ragged_fp4, @ragged_fp4_reference>(%input, %scales, %wide, %narrow) : (tensor<5xi32>, tensor<8xi8>, tensor<40xf32>, tensor<40xf16>) -> () {
+      check.expect.bitwise actual(%wide) expected(%wide) : tensor<40xf32>
+      check.expect.bitwise actual(%narrow) expected(%narrow) : tensor<40xf16>
+    }
+  }
+  check.return
+}

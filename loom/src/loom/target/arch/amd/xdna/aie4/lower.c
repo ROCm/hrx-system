@@ -12,6 +12,7 @@
 #include "loom/target/arch/amd/xdna/aie/interleave.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie/register_op.h"
+#include "loom/target/arch/amd/xdna/aie/vector_decode.h"
 #include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract_lower_rules.h"
@@ -447,6 +448,8 @@ static iree_status_t loom_aie4_legalize_narrow_remainder(
 }
 
 static const loom_target_legalizer_rule_t kCoreRules[] = {
+    {.root_kind = LOOM_OP_VECTOR_DECODE,
+     .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .first_operand_element_types =
          LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,

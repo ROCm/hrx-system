@@ -11,6 +11,7 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/target/arch/amd/xdna/aie/vector_decode.h"
 #include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/gather.h"
@@ -507,6 +508,8 @@ static iree_status_t loom_aie2p_legalize_narrow_remainder(
 }
 
 static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
+    {.root_kind = LOOM_OP_VECTOR_DECODE,
+     .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .first_operand_element_types =
          LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,

@@ -2,6 +2,37 @@
 
 aie4.target<core> @core
 
+// Halfwords change the unpack size. Words take the unshifted widening path.
+func.def target(@core) @nibble_views(%input: vector<4xi32>) -> (vector<32xi8>, vector<32xi16>, vector<32xi32>) {
+  %bytes = vector.bitunpacks<4> %input : vector<4xi32> -> vector<32xi8>
+  %halves = vector.bitunpacku<4> %input : vector<4xi32> -> vector<32xi16>
+  %words = vector.bitunpacks<4> %input : vector<4xi32> -> vector<32xi32>
+  func.return %bytes, %halves, %words : vector<32xi8>, vector<32xi16>, vector<32xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @nibble_views(%input: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>, reg<aie4.x x2>) asm {
+  %11 = mov.unpack 0
+  %12 = vunpack.2x.signed %input, %11
+  %bytes = slice %12[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %15 = vunpack.2x.unsigned %input, %11
+  %16 = slice %15[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %17 = mov.unpack 1
+  %18 = vunpack.2x.unsigned %16, %17
+  %halves = slice %18[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %20 = mov.unpack 0
+  %21 = vunpack.2x.signed %input, %20
+  %22 = slice %21[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %23 = mov.ups 0
+  %24 = mov.s 0
+  %words = vups.4x.signed %22, %24, %23
+  return %bytes, %halves, %words
+}
+
+// ====
+
+aie4.target<core> @core
+
 // FTZ only permits flushing a subnormal result. A subnormal F32
 // just below the smallest normal BF16 can round up to that normal.
 func.def target(@core) @narrow(%v: vector<32xf32>) -> (vector<32xbf16>, vector<32xbf16>, vector<32xf16>) {

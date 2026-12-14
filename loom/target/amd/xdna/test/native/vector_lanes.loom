@@ -1,3 +1,36 @@
+// The first word encodes -8..-1 (unsigned 8..15), the second 0..7.
+// Mixed result widths require different expansion modes in one worker.
+kernel.def @unpack_nibbles() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %halves: buffer, %words: buffer) {
+  %codes, %unsigned, %signed = buffer.assume.noalias %input, %halves, %words : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %source = buffer.view %codes[%origin] : buffer -> view<2xi32>
+  %unsigned_view = buffer.view %unsigned[%origin] : buffer -> view<8xi16>
+  %signed_view = buffer.view %signed[%origin] : buffer -> view<16xi32>
+  %packed = vector.load %source[0] : view<2xi32> -> vector<2xi32>
+  %negative_codes = vector.slice %packed[0] : vector<2xi32> -> vector<1xi32>
+  %unsigned_halves = vector.bitunpacku<4> %negative_codes : vector<1xi32> -> vector<8xi16>
+  %signed_words = vector.bitunpacks<4> %packed : vector<2xi32> -> vector<16xi32>
+  vector.store %unsigned_halves, %unsigned_view[0] : vector<8xi16>, view<8xi16>
+  vector.store %signed_words, %signed_view[0] : vector<16xi32>, view<16xi32>
+  kernel.return
+}
+
+check.case @nibble_sign_and_order {
+  // 0xfedcba98, 0x76543210
+  %source = check.generate.iota offset(-19088744) step(2004318072) : tensor<2xi32>
+  %halves = check.generate.fill value(64) : tensor<8xi16>
+  %words = check.generate.fill value(64) : tensor<16xi32>
+  kernel.launch @unpack_nibbles(%source, %halves, %words) : (tensor<2xi32>, tensor<8xi16>, tensor<16xi32>)
+  %unsigned_halves = check.generate.iota offset(8) step(1) : tensor<8xi16>
+  %signed_words = check.generate.iota offset(-8) step(1) : tensor<16xi32>
+  check.expect.bitwise actual(%halves) expected(%unsigned_halves) : tensor<8xi16>
+  check.expect.bitwise actual(%words) expected(%signed_words) : tensor<16xi32>
+  check.return
+}
+
 // Convert between two streams and alternating lanes. The disjoint
 // outputs let the oracle check each direction independently.
 kernel.def @transpose() {
