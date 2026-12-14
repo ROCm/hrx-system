@@ -92,6 +92,18 @@ class KernargTest : public ::testing::Test {
   iree_hal_amd_gpu_kernarg_layout_t* layout_ = nullptr;
 };
 
+TEST_F(KernargTest, SegmentBaseAlignmentPreservesArgumentSize) {
+  for (uint32_t alignment : {1u, 2u, 4u, 8u, 16u, 32u, 512u}) {
+    SCOPED_TRACE(alignment);
+    kernel_.kernarg_segment_alignment = alignment;
+    IREE_ASSERT_OK(Build(
+        {Arg(IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_BY_VALUE, 0, alignment)},
+        alignment));
+    EXPECT_EQ(layout_->alignment, std::max(16u, alignment));
+    EXPECT_EQ(layout_->byte_length, alignment);
+  }
+}
+
 TEST_F(KernargTest, DenseConstantsBindingsAndNativeReflection) {
   IREE_ASSERT_OK(
       Build({Arg(IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_BY_VALUE, 0, 3),

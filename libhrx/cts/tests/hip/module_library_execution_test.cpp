@@ -675,7 +675,7 @@ TEST_F(HipModuleLibraryExecutionTest, EnumeratesOnlyBackedModuleFunctions) {
                                      /*option_values=*/nullptr));
   unsigned int count = 0;
   ASSERT_EQ(hipSuccess, api_.module_get_function_count(&count, module));
-  EXPECT_EQ(3u, count);
+  EXPECT_EQ(4u, count);
   hipFunction_t function = nullptr;
   ASSERT_EQ(hipSuccess, api_.module_get_function(
                             &function, module, "hrx_load_attribute_constant"));
@@ -1103,6 +1103,56 @@ TEST_F(HipModuleLibraryExecutionTest,
     EXPECT_EQ(hipSuccess, api_.library_unload(selected_library));
     ASSERT_EQ(hipSuccess, api_.set_device(device_));
   }
+}
+
+TEST_F(HipModuleLibraryExecutionTest, DirectAndCapturedKernargBaseAlignment) {
+  hipModule_t module = nullptr;
+  ASSERT_EQ(hipSuccess, api_.module_load_data_ex(&module, hip_image_.file->data,
+                                                 0, nullptr, nullptr));
+  hipFunction_t function = nullptr;
+  ASSERT_EQ(hipSuccess, api_.module_get_function(&function, module,
+                                                 "hrx_store_kernarg_address"));
+  std::array<uint64_t, 4> addresses = {};
+  hipDeviceptr_t output = nullptr;
+  ASSERT_EQ(hipSuccess, api_.malloc(&output, sizeof(addresses)));
+  ASSERT_EQ(hipSuccess, api_.memcpy(output, addresses.data(), sizeof(addresses),
+                                    hipMemcpyHostToDevice));
+  hipStream_t stream = nullptr;
+  ASSERT_EQ(hipSuccess, api_.stream_create(&stream));
+  const auto launch = [&](size_t index) {
+    auto* destination = static_cast<uint64_t*>(output) + index;
+    void* arguments[] = {&destination};
+    return api_.module_launch_kernel(function, 1, 1, 1, 1, 1, 1, 0, stream,
+                                     arguments, nullptr);
+  };
+
+  // Each launch takes just one 8-byte pointer. The second launch in each
+  // pair still needs its own 16-byte-aligned kernarg base.
+  ASSERT_EQ(hipSuccess, launch(0));
+  ASSERT_EQ(hipSuccess, launch(1));
+  ASSERT_EQ(hipSuccess,
+            api_.stream_begin_capture(stream, hipStreamCaptureModeGlobal));
+  ASSERT_EQ(hipSuccess, launch(2));
+  ASSERT_EQ(hipSuccess, launch(3));
+  hipGraph_t graph = nullptr;
+  ASSERT_EQ(hipSuccess, api_.stream_end_capture(stream, &graph));
+  hipGraphExec_t exec = nullptr;
+  ASSERT_EQ(hipSuccess,
+            api_.graph_instantiate(&exec, graph, nullptr, nullptr, 0));
+  ASSERT_EQ(hipSuccess, api_.graph_launch(exec, stream));
+  ASSERT_EQ(hipSuccess, api_.stream_synchronize(stream));
+  ASSERT_EQ(hipSuccess, api_.memcpy(addresses.data(), output, sizeof(addresses),
+                                    hipMemcpyDeviceToHost));
+  for (size_t i = 0; i < addresses.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_NE(addresses[i], 0u);
+    EXPECT_EQ(addresses[i] & 15u, 0u);
+  }
+  EXPECT_EQ(hipSuccess, api_.graph_exec_destroy(exec));
+  EXPECT_EQ(hipSuccess, api_.graph_destroy(graph));
+  EXPECT_EQ(hipSuccess, api_.stream_destroy(stream));
+  EXPECT_EQ(hipSuccess, api_.free(output));
+  EXPECT_EQ(hipSuccess, api_.module_unload(module));
 }
 
 TEST_F(HipModuleLibraryExecutionTest,

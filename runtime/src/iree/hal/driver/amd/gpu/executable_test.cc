@@ -644,6 +644,7 @@ TEST_P(ExecutableTest, OwnsArtifactAndReflectsPreparedFunctions) {
       }
       base = &function->base;
     }
+    EXPECT_EQ(base->kernarg->alignment, 16u);
     EXPECT_EQ(base->kernarg->native_byte_length, count_producer ? 16u : 12u);
     if (geometry_consumer) {
       EXPECT_GT(base->kernarg->byte_length, base->kernarg->native_byte_length);

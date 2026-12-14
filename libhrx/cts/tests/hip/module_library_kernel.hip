@@ -33,6 +33,13 @@ extern "C" __attribute__((global)) void hrx_uniform_store_output(
   output[0] = value;
 }
 
+// Return the full address. LLVM may fold an alignment check in the kernel
+// using the very ABI guarantee the host is testing.
+extern "C" __attribute__((global)) void hrx_store_kernarg_address(
+    unsigned long long* output) {
+  *output = (unsigned long long)__builtin_amdgcn_kernarg_segment_ptr();
+}
+
 extern "C" __attribute__((global)) void hrx_increment_managed_value(
     unsigned int increment, unsigned int* observed_value) {
   if (__builtin_amdgcn_workgroup_id_x() == 0 &&
