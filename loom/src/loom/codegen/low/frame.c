@@ -1038,6 +1038,40 @@ static iree_status_t loom_low_emission_frame_apply_materialization_summary(
   return iree_ok_status();
 }
 
+// Changing the ready order can retire an interfering assignment sooner.
+// Spill helpers and source-ordered repairs have their own placement policy.
+static bool loom_low_emission_frame_can_reorder_blockers(
+    const loom_low_emission_frame_options_t* options,
+    const loom_low_allocation_failure_t* failure) {
+  return failure->blocking_kind ==
+             LOOM_LOW_ALLOCATION_FAILURE_BLOCKING_ACTIVE_ASSIGNMENT &&
+         !failure->is_spill_traffic &&
+         !iree_any_bit_set(options->schedule_flags,
+                           LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER);
+}
+
+// Recreates values named by this allocation's own failure. Other schedules
+// of the same graph need not expose the same repairable blockers.
+static iree_status_t loom_low_emission_frame_repair_blockers(
+    loom_module_t* module, const loom_low_emission_frame_t* frame,
+    loom_low_rematerialization_state_t* rematerialization,
+    iree_diagnostic_emitter_t emitter, iree_arena_allocator_t* scratch_arena,
+    loom_low_planning_statistics_t* statistics, bool* out_changed) {
+  loom_low_rematerialization_batch_result_t result = {0};
+  IREE_RETURN_IF_ERROR(loom_low_allocation_rematerialize_failure(
+      module, &frame->allocation, &frame->schedule, rematerialization, emitter,
+      scratch_arena, &result));
+  *out_changed = result.rewritten_operand_count != 0 ||
+                 result.retained_placement_count != 0;
+  if (statistics != NULL) {
+    statistics->repair.rematerialized_operand_count +=
+        result.rewritten_operand_count;
+    statistics->repair.retained_placement_count +=
+        result.retained_placement_count;
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     loom_module_t* module, loom_op_t* low_func_op,
     const loom_low_emission_frame_options_t* frame_options,
@@ -1122,10 +1156,27 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
             ? &source_order_blocks
             : NULL,
         &frame));
+    if (value_repair_iteration_limit == 0) {
+      // All orders share one repair budget until a spill batch introduces
+      // new storage and state. Bound rewrites by the value population at
+      // the start of each such generation.
+      value_repair_iteration_limit = frame.schedule.value_count;
+    }
     const bool compare_traffic =
         schedule_policy == LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC &&
         frame.allocation.error_count == 0 &&
         frame.allocation.spill_traffic_bytes != 0;
+    // Above budget, pressure is the next order after rematerialization.
+    // Try it while producers are still shared. Private setups and conflicts
+    // within budget have other repairs ahead of this order.
+    const bool compare_pressure =
+        schedule_policy == LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC &&
+        initial_frame && frame.allocation.error_count != 0 &&
+        loom_low_emission_frame_can_reorder_blockers(
+            frame_options, &frame.allocation.failure) &&
+        frame.allocation.failure.peak_live_units >
+            frame.allocation.failure.budget_units &&
+        rematerialization.per_user_values.bit_count == 0;
     // A replay-only repair can expose stack traffic on a later allocation.
     // Leave its single comparison available until there is traffic to price.
     if (schedule_policy != LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC ||
@@ -1133,29 +1184,53 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         frame.schedule.error_count != 0) {
       schedule_policy = LOOM_LOW_SPILL_SCHEDULE_NONE;
     }
-    if (source_order_blocks.words != NULL || compare_traffic) {
+    if (source_order_blocks.words != NULL || compare_traffic ||
+        compare_pressure) {
       const loom_low_schedule_retained_blocks_t retained = {
           .schedule = &frame.schedule,
           .changed_blocks = source_order_blocks,
       };
       loom_low_emission_frame_options_t trial_options = *frame_options;
-      trial_options.schedule_flags |=
-          LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER;
+      if (compare_pressure) {
+        trial_options.schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE;
+      } else {
+        trial_options.schedule_flags |=
+            LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER;
+      }
       trial_options.emitter = (iree_diagnostic_emitter_t){0};
       loom_low_emission_frame_t trial = {0};
       IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_impl(
           module, low_func_op, &trial_options,
-          compare_traffic ? NULL : &retained, NULL,
+          source_order_blocks.words ? &retained : NULL, NULL,
           loom_low_placement_pair_use_list_empty(), required_register_values,
           expanded_execution_values, rematerialization.per_user_values,
           scratch_arena, statistics, NULL, NULL, &trial));
       loom_low_emission_frame_record_memory_high_water(
           frame_checkpoint, repair_arena, scratch_arena, statistics);
-      if (trial.schedule.error_count == 0 &&
+      const bool improved =
+          trial.schedule.error_count == 0 &&
           trial.allocation.error_count == 0 &&
           (trial.allocation.spill_plan_count == 0 ||
            (compare_traffic && loom_low_emission_frame_reduces_spill_cost(
-                                   &frame.allocation, &trial.allocation)))) {
+                                   &frame.allocation, &trial.allocation)));
+      if (compare_pressure && !improved) {
+        // Repair the original failure first. If nothing changes, the trial
+        // is exactly the frame we'd build next, including its own blockers.
+        const iree_arena_checkpoint_t checkpoint =
+            iree_arena_checkpoint_save(scratch_arena);
+        bool changed = false;
+        IREE_RETURN_IF_ERROR(loom_low_emission_frame_repair_blockers(
+            module, &frame, &rematerialization, repair_emitter, scratch_arena,
+            statistics, &changed));
+        if (changed) {
+          ++value_repair_iteration_count;
+          loom_low_emission_frame_advance_repair_iteration(statistics);
+          continue;
+        }
+        iree_arena_checkpoint_restore(&checkpoint);
+      }
+      if (improved || compare_pressure) {
+        repair_options.schedule_strategy = trial_options.schedule_strategy;
         if (compare_traffic && trial.allocation.spill_plan_count != 0) {
           // Repair the selected order after rematerialization changes the IR.
           repair_options.schedule_flags |=
@@ -1170,12 +1245,6 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     if (frame.target.schedule_model == NULL) {
       *out_frame = frame;
       return iree_ok_status();
-    }
-    if (value_repair_iteration_limit == 0) {
-      // Use the initial function-local value population as the convergence
-      // budget. Allocation repair can retire a complete batch in one pass;
-      // individual state and spill repairs consume the same budget.
-      value_repair_iteration_limit = frame.schedule.value_count;
     }
     if (frame.schedule.error_count != 0) {
       if (value_repair_iteration_count < value_repair_iteration_limit &&
@@ -1235,18 +1304,11 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
           failure->required_unit_count == failure->budget_units;
       if (!reschedule_fixed_spill &&
           value_repair_iteration_count < value_repair_iteration_limit) {
-        loom_low_rematerialization_batch_result_t result = {0};
-        IREE_RETURN_IF_ERROR(loom_low_allocation_rematerialize_failure(
-            module, &frame.allocation, &frame.schedule, &rematerialization,
-            repair_emitter, scratch_arena, &result));
-        if (result.rewritten_operand_count != 0 ||
-            result.retained_placement_count != 0) {
-          if (statistics != NULL) {
-            statistics->repair.rematerialized_operand_count +=
-                result.rewritten_operand_count;
-            statistics->repair.retained_placement_count +=
-                result.retained_placement_count;
-          }
+        bool changed = false;
+        IREE_RETURN_IF_ERROR(loom_low_emission_frame_repair_blockers(
+            module, &frame, &rematerialization, repair_emitter, scratch_arena,
+            statistics, &changed));
+        if (changed) {
           ++value_repair_iteration_count;
           loom_low_emission_frame_advance_repair_iteration(statistics);
           continue;
@@ -1262,15 +1324,10 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         loom_low_emission_frame_advance_repair_iteration(statistics);
         continue;
       }
-      // A different ready order can retire an interfering value sooner,
-      // including one in an overlapping register class. Only try this after
-      // the ordinary repairs have exhausted their opportunities.
+      // Recover remaining interference, including overlapping classes.
       if (can_reorder && resource_stall_requested &&
-          !failure->is_spill_traffic &&
-          failure->blocking_kind ==
-              LOOM_LOW_ALLOCATION_FAILURE_BLOCKING_ACTIVE_ASSIGNMENT &&
-          !iree_any_bit_set(repair_options.schedule_flags,
-                            LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER)) {
+          loom_low_emission_frame_can_reorder_blockers(frame_options,
+                                                       failure)) {
         repair_options.schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE;
         loom_low_emission_frame_advance_repair_iteration(statistics);
         continue;

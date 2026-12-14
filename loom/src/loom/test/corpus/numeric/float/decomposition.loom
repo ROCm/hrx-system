@@ -308,3 +308,37 @@ check.scenario @decompose_half_rows_values {
   }
   check.return
 }
+
+// Each row produces two streams at different byte strides. Keeping all
+// 108 fractions live while computing the exponents can exceed a vector
+// register bank. The first row includes negative zero and a subnormal.
+func.def @decompose_bf16_rows(%input: buffer, %fraction: buffer, %exponent: buffer) {
+  %source, %fraction_out, %exponent_out = buffer.assume.noalias %input, %fraction, %exponent : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<432xbf16>
+  %fractions = buffer.view %fraction_out[%origin] : buffer -> view<432xbf16>
+  %exponents = buffer.view %exponent_out[%origin] : buffer -> view<432xi32>
+  %start = index.constant 0 : index
+  %end = index.constant 432 : index
+  %stride = index.constant 108 : index
+  scf.for %row = [%start to %end step %stride] {
+    %x = vector.load %values[%row] : view<432xbf16> -> vector<108xbf16>
+    %f, %e = vector.frexpf %x : vector<108xbf16>, vector<108xi32>
+    vector.store %f, %fractions[%row] : vector<108xbf16>, view<432xbf16>
+    vector.store %e, %exponents[%row] : vector<108xi32>, view<432xi32>
+  }
+  func.return
+}
+
+check.scenario @decompose_bf16_rows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32768) step(73) : tensor<432xi16>
+    %fraction = check.generate.fill value(1.0) : tensor<432xbf16>
+    %exponent = check.generate.fill value(255) : tensor<432xi32>
+    check.compare<@decompose_bf16_rows>(%input, %fraction, %exponent) : (tensor<432xi16>, tensor<432xbf16>, tensor<432xi32>) -> () {
+      check.expect.bitwise actual(%fraction) expected(%fraction) : tensor<432xbf16>
+      check.expect.bitwise actual(%exponent) expected(%exponent) : tensor<432xi32>
+    }
+  }
+  check.return
+}

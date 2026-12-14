@@ -107,13 +107,22 @@ uint64_t loom_low_schedule_pressure_ready_key(
 static uint64_t loom_low_schedule_ready_schedule_key(
     const loom_low_schedule_build_state_t* state, uint32_t node_index) {
   const loom_low_schedule_node_t* node = &state->nodes[node_index];
-  // The strategy keys occupy at most the low 62 bits. Keeping potential
-  // materializations in the upper tiers lets bounded recovery find ordinary
-  // work and actionable rematerialization even when the source window consists
-  // entirely of deferred storage setup.
+  // The latency and stall keys occupy at most the low 62 bits. Keeping
+  // potential materializations in the upper tiers lets bounded recovery find
+  // ordinary work and actionable rematerialization even when the source window
+  // consists entirely of deferred storage setup.
   const uint64_t materialization_key =
       loom_low_schedule_node_materialization_key(state, node);
   switch (state->options->strategy) {
+    case LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE: {
+      const uint64_t transfer = state->node_transfer_keys[node_index];
+      // Non-transfer work retains its materialization tier and source-order
+      // tie break behind every real load ordinal.
+      return transfer == UINT64_MAX
+                 ? ((uint64_t)LOOM_LOW_SCHEDULE_NODE_NONE << 32) |
+                       (materialization_key >> 62)
+                 : transfer;
+    }
     case LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL: {
       const uint32_t critical_path =
           state->node_critical_path_cycles[node_index];
@@ -479,7 +488,7 @@ loom_low_schedule_select_constrained_result_completion(
 
 // Returns the first node in the independently reorderable source range ending
 // at |range_last_node|. Reverse priority analysis enters each range at its last
-// node, so every node is visited at most twice without retaining another table.
+// node, so finding range starts visits each node once without another table.
 static uint32_t loom_low_schedule_source_range_start(
     const loom_low_schedule_build_state_t* state, uint32_t range_last_node) {
   uint32_t range_start = range_last_node;
@@ -495,6 +504,54 @@ static uint32_t loom_low_schedule_source_range_start(
     --range_start;
   }
   return range_start;
+}
+
+// A transfer can retire after its last required load. Propagate that load's
+// one-based ordinal through the grouped readiness edges, including aliases.
+// At each visited node replace the ordinal with a store key or UINT64_MAX.
+// Only ranges in which stores can retire at different inputs benefit from
+// ordering transfers. A single snapshot keeps the ordinary pressure score.
+static void loom_low_schedule_index_transfers(
+    loom_low_schedule_build_state_t* state, uint32_t begin, uint32_t end) {
+  const loom_low_schedule_dependency_index_t* index = &state->dependency_index;
+  uint64_t* keys = state->node_transfer_keys;
+  const iree_host_size_t byte_length = (end - begin) * sizeof(*keys);
+  memset(keys + begin, 0, byte_length);
+  uint32_t first_input = UINT32_MAX;
+  uint32_t last_input = 0;
+  for (uint32_t i = begin; i < end; ++i) {
+    const loom_low_schedule_class_t* schedule_class =
+        state->nodes[i].schedule_class;
+    const loom_low_schedule_class_flags_t flags =
+        schedule_class ? schedule_class->flags : 0;
+    const uint32_t input =
+        iree_any_bit_set(flags, LOOM_LOW_SCHEDULE_CLASS_FLAG_MAY_LOAD)
+            ? i + 1
+            : (uint32_t)keys[i];
+    keys[i] = UINT64_MAX;
+    if (!input) {
+      continue;
+    }
+    const uint32_t group_begin =
+        loom_low_schedule_dependency_index_group_begin(index, i);
+    const uint32_t group_end =
+        loom_low_schedule_dependency_index_group_end(index, i);
+    for (uint32_t j = group_begin; j < group_end; ++j) {
+      const uint32_t consumer =
+          loom_low_schedule_dependency_index_group_at(index, j)->consumer_node;
+      if (consumer < end) {
+        keys[consumer] = iree_max(keys[consumer], input);
+      }
+    }
+    if (iree_any_bit_set(flags, LOOM_LOW_SCHEDULE_CLASS_FLAG_MAY_STORE)) {
+      first_input = iree_min(first_input, input);
+      last_input = iree_max(last_input, input);
+      keys[i] = ((uint64_t)(input - 1) << 32) | i;
+    }
+  }
+  if (first_input == last_input) {
+    memset(keys + begin, 0xFF, byte_length);
+  }
 }
 
 void loom_low_schedule_pressure_compute_node_priorities(
@@ -524,6 +581,10 @@ void loom_low_schedule_pressure_compute_node_priorities(
       source_range_end = node_index + 1;
       source_range_start =
           loom_low_schedule_source_range_start(state, node_index);
+      if (state->node_transfer_keys) {
+        loom_low_schedule_index_transfers(state, source_range_start,
+                                          source_range_end);
+      }
     }
     loom_low_schedule_node_t* node = &state->nodes[node_index];
     const loom_low_schedule_block_t* block_record =
@@ -640,6 +701,14 @@ void loom_low_schedule_pressure_compute_node_priorities(
         if (state->node_pressure_demand_units != NULL &&
             state->node_pressure_activation_units != NULL &&
             dependency->kind == LOOM_LOW_SCHEDULE_DEPENDENCY_SSA) {
+          // Shared producers belong to the earliest transfer they advance.
+          // Effect and physical-storage edges independently govern readiness.
+          if (state->node_transfer_keys &&
+              dependency->consumer_node < source_range_end) {
+            state->node_transfer_keys[node_index] =
+                iree_min(state->node_transfer_keys[node_index],
+                         state->node_transfer_keys[dependency->consumer_node]);
+          }
           if (is_storage_setup &&
               (consumer->kind == LOOM_LOW_SCHEDULE_NODE_DESCRIPTOR ||
                iree_any_bit_set(

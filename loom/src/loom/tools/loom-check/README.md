@@ -135,7 +135,9 @@ lifetime in the completed allocation's instruction-boundary program points.
 These can differ from whole-value SSA lifetimes: a decomposed branch can read
 an aggregate's constituent storage without keeping the aggregate itself live.
 `spill-free` runs the complete production repair loop before querying the final
-allocation. With `spill-count`, it also reports inserted store/reload traffic,
+allocation. `spill-free=compare-traffic` enables the trial schedule before
+repair. `repair-counts` reports frame builds and rematerialized operands.
+With `spill-count`, a spill-free query also reports inserted store/reload traffic,
 so a zero final spill count cannot hide materialized spills. `materialize-spills`
 instead applies one allocation batch and prints the resulting IR.
 

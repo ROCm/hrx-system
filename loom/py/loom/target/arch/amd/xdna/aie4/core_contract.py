@@ -56,7 +56,9 @@ from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
+    EmitRegisterConcat,
     EmitRegisterCopy,
+    EmitRegisterSlice,
     Guard,
     Scalar,
     SourceMemoryAddressLayout,
@@ -423,6 +425,126 @@ def _transfers(operation: SourceMemoryOperation, address: _Address):
         )
 
 
+# AIE4 VSHUFFLE selectors by (part bytes, parts per X).
+_PREFIX_GATHER = {
+    (16, 2): 34,  # T128_2x4_lo interleaves the low quarters.
+    (16, 4): 20,  # T128_4x2_lo collects the even quarters.
+    (32, 2): 18,  # T256_2x2_lo joins the low halves.
+}
+
+
+def _packet_transfers(descriptor, memory, pointer, *, float_prefix):
+    """Keeps an X or Y packet intact across smaller aligned accesses."""
+    width = memory.vector_lane_count * memory.element_byte_count
+    part_bytes = transfer_bytes(descriptor)
+    if part_bytes == AIE4_X_BYTES:
+        yield from indexed_transfer(descriptor, memory, 2, rebased_pointer=pointer)
+        return
+
+    load = memory.operation is SourceMemoryOperation.LOAD
+    value = ValueRef.result("result") if load else ValueRef.operand("value")
+    paired = width > AIE4_X_BYTES
+    units = (
+        tuple(ValueRef.temporary(f"unit_{i}") for i in range(2)) if paired else (value,)
+    )
+    count = min(width, AIE4_X_BYTES) // part_bytes
+    if load:
+        control = ValueRef.temporary("control")
+        yield constant(
+            _descriptor("mov.rv8"), control, _PREFIX_GATHER[part_bytes, count]
+        )
+    for i, unit in enumerate(units):
+        if not load and (paired or float_prefix):
+            # Short F32 packets also occupy a Y. Read only its low X.
+            unit = ValueRef.temporary(f"source_{i}")
+            yield EmitRegisterSlice(value, unit, unit_offset=i, unit_count=1)
+        parts = []
+        for j in range(count):
+            offset = i * AIE4_X_BYTES + j * part_bytes
+            part = ValueRef.temporary(f"part_{offset}") if load or j else unit
+            if not load and j:
+                shift = ValueRef.temporary(f"shift_{offset}")
+                yield constant(_descriptor("mov.r"), shift, j * part_bytes)
+                yield register_op(_descriptor("vshift.x"), part, unit, unit, shift)
+            yield indexed_access(
+                descriptor,
+                memory,
+                part,
+                offset if pointer else static_displacement(offset),
+                pointer=pointer or ValueRef.source_memory_root(),
+                result_type=DescriptorResultType() if load else None,
+            )
+            parts.append(part)
+            if load and count == 4 and j % 2:
+                # Gather each pair as [a _ b _]. The same selector then
+                # picks [a b c d] from the even quarters of the two pairs.
+                pair = ValueRef.temporary(f"half_{offset}")
+                yield register_op(_descriptor("vshuffle.x"), pair, *parts[-2:], control)
+                parts[-2:] = [pair]
+        if load:
+            shuffle = "vshuffle.y.low" if float_prefix else "vshuffle.x"
+            yield register_op(_descriptor(shuffle), unit, *parts, control)
+    if load and paired:
+        yield EmitRegisterConcat(sources=units, result=value)
+
+
+def _part_transfer_rules(operation, elements, size, width, part_bytes):
+    carrier = vector_transfer_view(8 * part_bytes, pair=False)
+    descriptor = _descriptor(f"{operation.name.lower()}.{carrier}")
+    lanes = width // size
+    direct = indexed_memory(
+        operation,
+        descriptor,
+        element_byte_count=size,
+        vector_lane_count=lanes,
+        last_byte_offset=width - part_bytes,
+    )
+    # Either every displacement fits, or all parts share one projected base.
+    rebased = replace(
+        direct,
+        static_byte_offset_minimum=-(1 << 31),
+        static_byte_offset_maximum=(1 << 31) - width,
+        dynamic_term_count=None,
+        allow_dynamic_stride_values=True,
+        reuse_view_base=True,
+        byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
+    )
+    setup, pointer = _address_pointer(rebased, ValueRef.source_memory_byte_offset())
+    load = operation is SourceMemoryOperation.LOAD
+    for memory, prefix, base in ((direct, (), None), (rebased, setup, pointer)):
+        yield DescriptorRule(
+            source_op=vector.vector_load if load else vector.vector_store,
+            descriptor=descriptor,
+            guards=access_guards(memory, Vector(elements, lanes=lanes)),
+            emit=(
+                *prefix,
+                *_packet_transfers(
+                    descriptor,
+                    memory,
+                    base,
+                    float_prefix=width <= AIE4_X_BYTES and "f32" in elements,
+                ),
+            ),
+        )
+
+
+def _part_transfers():
+    # Single transfers take priority. Within each packet try the largest
+    # legal access first, independently of its address form.
+    for width in AIE4_VECTOR_TRANSFER_BYTES:
+        for part in reversed(AIE4_VECTOR_TRANSFER_BYTES):
+            if part >= width:
+                continue
+            for size, elements in _PAYLOADS:
+                for operation in (
+                    SourceMemoryOperation.LOAD,
+                    SourceMemoryOperation.STORE,
+                ):
+                    yield from _part_transfer_rules(
+                        operation, elements, size, width, part
+                    )
+
+
 def _floating_arithmetic():
     # VADD/VSUB use the plain floating operation. VMUL/VMAC select two
     # signed F32 sources, a floating accumulator and the 32x32 data path.
@@ -629,5 +751,6 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
             for rule in _transfers(operation, address)
         ),
+        *_part_transfers(),
     ),
 )

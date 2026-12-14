@@ -221,15 +221,17 @@ typedef enum loom_low_spill_schedule_policy_e {
   // Keep the issue model and change only reordered blocks whose original
   // register pressure fit their budgets. Accept only a spill-free trial.
   LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS,
-  // Compare dependency-ready source order once, when allocation first
-  // predicts memory traffic. Prefer fewer spill bytes, breaking ties by
-  // the total number of planned spills including replayable producers.
+  // Compare one alternate order before mutating the IR for that allocation.
+  // On initial unspillable bank overflow, accept a spill-free pressure order
+  // before recreating any producers. Otherwise preserve the original repair.
+  // On the first predicted memory traffic, compare dependency-ready source
+  // order by spill bytes, breaking ties by the number of planned spills.
   LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
 } loom_low_spill_schedule_policy_t;
 
 // Options controlling final spill-free emission frame construction.
 typedef struct loom_low_emission_frame_spill_free_options_t {
-  // Alternative schedule considered before materializing spill traffic.
+  // Alternative schedule considered before allocation repair.
   loom_low_spill_schedule_policy_t schedule_policy;
   // Materialization contract used when final allocation exposes new spills.
   loom_low_allocation_materialization_options_t materialization_options;

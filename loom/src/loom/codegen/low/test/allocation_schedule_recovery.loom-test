@@ -148,3 +148,67 @@ lifetime %pair0[1]: [18, 20)
 lifetime %pair1[0]: [21, 23)
 lifetime %pair1[1]: [21, 23)
 lifetime %moved0[0]: [22, 27)
+
+// ====
+
+// The issue order keeps both constants and their derived value live across
+// an expansion that needs a pair. A different order fits the four registers
+// without cloning either constant.
+// RUN: emit low-allocation-query @keep_shared_seed strategy=resource-stall spill-free=compare-traffic repair-counts
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @keep_shared_seed(%input: reg<test.ptr>, %parts: reg<test.ptr>, %offsets: reg<test.ptr>) asm {
+  %bias = test.const.explicit32 3
+  %seed = test.const.explicit32 4
+  %biased = test.rematerialize.pair.explicit32 %bias, %seed
+  %loaded = test.load.v4i32 %input
+  %pair = test.explicit.expand.i32 %seed, %loaded
+  %lower = slice %pair[0] : reg<test.explicit32 x2> -> reg<test.explicit32>
+  %upper = slice %pair[1] : reg<test.explicit32 x2> -> reg<test.explicit32>
+  %combined = test.rematerialize.pair.explicit32 %biased, %upper
+  %result = test.explicit.release.v4i32 %combined
+  %part = test.explicit.release.v4i32 %lower
+  %offset = test.explicit.release.v4i32 %bias
+  test.store.v4i32 %input, %result
+  test.store.v4i32 %parts, %part
+  test.store.v4i32 %offsets, %offset
+  return
+}
+
+// ----
+repair: frames=2 rematerialized_operands=0
+
+// ====
+
+// Both orders first fail on %left_pair. Recreating the two literals at their
+// five uses makes the issue order fit. Committing to pressure order first
+// strands %right_pair even after those same rewrites.
+// RUN: emit low-allocation-query @retain_original_blockers strategy=resource-stall spill-free=compare-traffic repair-counts
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @retain_original_blockers(%left: reg<test.ptr>, %right: reg<test.ptr>, %other: reg<test.ptr>, %seed: reg<test.explicit32>) asm {
+  %bias = test.const.explicit32 4
+  %step = test.const.explicit32 5
+  %start = test.rematerialize.pair.explicit32 %step, %bias
+  %lhs = test.load.v4i32 %left
+  %left_pair = test.explicit.expand.i32 %start, %lhs
+  %saved = slice %left_pair[1] : reg<test.explicit32 x2> -> reg<test.explicit32>
+  %rhs = test.load.v4i32 %right
+  %right_pair = test.explicit.expand.i32 %bias, %rhs
+  %part = slice %right_pair[1] : reg<test.explicit32 x2> -> reg<test.explicit32>
+  %forward = test.rematerialize.pair.explicit32 %part, %step
+  %combined = test.rematerialize.pair.explicit32 %seed, %saved
+  %reverse = test.rematerialize.pair.explicit32 %step, %part
+  %forward_result = test.explicit.release.v4i32 %forward
+  %left_result = test.explicit.release.v4i32 %combined
+  %reverse_result = test.explicit.release.v4i32 %reverse
+  test.store.v4i32 %right, %forward_result
+  test.store.v4i32 %left, %left_result
+  test.store.v4i32 %other, %reverse_result
+  return
+}
+
+// ----
+repair: frames=3 rematerialized_operands=5
