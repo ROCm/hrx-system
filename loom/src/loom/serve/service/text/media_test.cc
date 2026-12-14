@@ -41,7 +41,7 @@ class TextMediaTest : public ::testing::Test {
     for (size_t i = 0; i < images_.size(); ++i) {
       images_[i].kind = LOOM_SERVE_TEXT_CHAT_CONTENT_IMAGE;
       images_[i].content_ordinal = uint32_t(i);
-      images_[i].info.digest.bytes[0] = uint8_t(i + 7);
+      images_[i].input.info.digest.bytes[0] = uint8_t(i + 7);
     }
     chat_.host_allocator = iree_allocator_system();
     chat_.images.count = images_.size();
@@ -154,12 +154,12 @@ TEST_F(TextMediaTest, CommitsExactSourceSemanticsToMediaIdentity) {
   EXPECT_FALSE(loom_serve_text_chat_media_equal(&producer, &chat_));
   EXPECT_FALSE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
-  std::swap(images_[0].info.digest, images_[1].info.digest);
+  std::swap(images_[0].input.info.digest, images_[1].input.info.digest);
   apply(MessagePlan());
   EXPECT_FALSE(loom_serve_text_chat_media_equal(&producer, &chat_));
   EXPECT_FALSE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
-  std::swap(images_[0].info.digest, images_[1].info.digest);
+  std::swap(images_[0].input.info.digest, images_[1].input.info.digest);
   apply(MessagePlan());
   EXPECT_TRUE(loom_serve_text_chat_media_equal(&producer, &chat_));
   loom_serve_text_chat_media_identity_t retained = {};
@@ -271,11 +271,11 @@ TEST_F(TextMediaTest, GroupsCoverInputsWithoutCrossingContentParts) {
   EXPECT_FALSE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
   images_[1].timestamp = 0.0;
-  images_[1].info.digest.bytes[0] ^= 1;
+  images_[1].input.info.digest.bytes[0] ^= 1;
   reapply();
   EXPECT_FALSE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));
-  images_[1].info.digest.bytes[0] ^= 1;
+  images_[1].input.info.digest.bytes[0] ^= 1;
   reapply();
   EXPECT_TRUE(
       loom_serve_text_chat_media_identity_equal_chat(&identity, &chat_));

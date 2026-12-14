@@ -12,36 +12,20 @@
 #include "iree/base/internal/json.h"
 #include "loom/serve/media/image_codec.h"
 
-typedef struct loom_serve_media_compressed_image_t {
-  // Allocator owning the unescaped compressed payload.
-  iree_allocator_t host_allocator;
-  // One allocation shared by transport unescaping and base64 decoding.
-  uint8_t* allocation;
-  // Retained transport allocation size in bytes.
-  iree_host_size_t allocation_size;
-  // Decoded compressed bytes borrowed from allocation.
-  iree_const_byte_span_t data;
-  // Format declared by the transport MIME type.
-  loom_serve_media_image_format_t format;
-} loom_serve_media_compressed_image_t;
-
-static void loom_serve_media_compressed_image_deinitialize(
-    loom_serve_media_compressed_image_t* image) {
-  iree_allocator_free(image->host_allocator, image->allocation);
-  memset(image, 0, sizeof(*image));
-}
-
+// Ordinary data URLs and bare video frames decode directly from the request.
+// Only JSON escapes need a temporary transport buffer.
 static iree_status_t loom_serve_media_image_source_decode(
     loom_serve_media_image_source_t source, iree_host_size_t maximum_length,
     iree_allocator_t host_allocator,
-    loom_serve_media_compressed_image_t* out_image) {
-  memset(out_image, 0, sizeof(*out_image));
-  out_image->host_allocator = host_allocator;
-  out_image->format = source.format;
-
-  iree_host_size_t transport_length = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_json_unescape_string(source.value, 0, NULL, &transport_length));
+    loom_serve_media_image_format_t* out_format, iree_byte_span_t* out_data) {
+  const bool has_escapes =
+      source.value.size > 0 &&
+      memchr(source.value.data, '\\', source.value.size) != NULL;
+  iree_host_size_t transport_length = source.value.size;
+  if (has_escapes) {
+    IREE_RETURN_IF_ERROR(
+        iree_json_unescape_string(source.value, 0, NULL, &transport_length));
+  }
   const iree_host_size_t maximum_encoded_length =
       iree_base64_encoded_size(maximum_length);
   iree_host_size_t maximum_transport_length = 0;
@@ -61,35 +45,36 @@ static iree_status_t loom_serve_media_image_source_decode(
                             "encoded image is empty");
   }
 
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, transport_length,
-                                             (void**)&out_image->allocation));
-  out_image->allocation_size = transport_length;
+  char* scratch = NULL;
+  iree_string_view_t encoded = source.value;
   iree_status_t status = iree_ok_status();
-  iree_host_size_t unescaped_length = 0;
-  status = iree_json_unescape_string(source.value, transport_length,
-                                     (char*)out_image->allocation,
-                                     &unescaped_length);
-  iree_string_view_t encoded = iree_make_string_view(
-      (const char*)out_image->allocation, unescaped_length);
-  if (iree_status_is_ok(status) && !source.format) {
+  if (has_escapes) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
+        host_allocator, transport_length, (void**)&scratch));
+    status = iree_json_unescape_string(source.value, transport_length, scratch,
+                                       &transport_length);
+    encoded = iree_make_string_view(scratch, transport_length);
+  }
+  loom_serve_media_image_format_t format = source.format;
+  if (iree_status_is_ok(status) && !format) {
     if (iree_string_view_consume_prefix(&encoded,
                                         IREE_SV("data:image/png;base64,"))) {
-      out_image->format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG;
+      format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_PNG;
     } else if (iree_string_view_consume_prefix(
                    &encoded, IREE_SV("data:image/jpeg;base64,")) ||
                iree_string_view_consume_prefix(
                    &encoded, IREE_SV("data:image/jpg;base64,"))) {
-      out_image->format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG;
+      format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG;
     } else if (iree_string_view_consume_prefix(
                    &encoded, IREE_SV("data:image/gif;base64,"))) {
-      out_image->format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_GIF;
+      format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_GIF;
     } else if (iree_string_view_consume_prefix(
                    &encoded, IREE_SV("data:image/webp;base64,"))) {
-      out_image->format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_WEBP;
+      format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_WEBP;
     } else if (iree_string_view_consume_prefix(
                    &encoded,
                    IREE_SV("data:image/x-portable-arbitrarymap;base64,"))) {
-      out_image->format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM;
+      format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM;
     } else {
       status = iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
@@ -107,36 +92,38 @@ static iree_status_t loom_serve_media_image_source_decode(
           maximum_length);
     }
   }
+  uint8_t* data = NULL;
   if (iree_status_is_ok(status)) {
-    // Decoding toward the beginning is safe: each complete input quartet is
-    // read before its three output bytes are written, including when the input
-    // has no data-URL prefix.
-    status = iree_base64_decode(
-        encoded, iree_make_byte_span(out_image->allocation, decoded_length),
-        &decoded_length);
+    status = iree_allocator_malloc_uninitialized(host_allocator, decoded_length,
+                                                 (void**)&data);
   }
   if (iree_status_is_ok(status)) {
-    out_image->data =
-        iree_make_const_byte_span(out_image->allocation, decoded_length);
+    status = iree_base64_decode(
+        encoded, iree_make_byte_span(data, decoded_length), &decoded_length);
+  }
+  iree_allocator_free(host_allocator, scratch);
+  if (iree_status_is_ok(status)) {
+    *out_format = format;
+    *out_data = iree_make_byte_span(data, decoded_length);
   } else {
-    loom_serve_media_compressed_image_deinitialize(out_image);
+    iree_allocator_free(host_allocator, data);
   }
   return status;
 }
 
 static iree_status_t loom_serve_media_image_inspect_compressed(
-    const loom_serve_media_compressed_image_t* compressed,
+    loom_serve_media_image_format_t format, iree_const_byte_span_t compressed,
     const loom_serve_media_image_limits_t* limits,
     loom_serve_media_image_info_t* out_info) {
   memset(out_info, 0, sizeof(*out_info));
   const loom_serve_media_image_codec_t* codec =
-      loom_serve_media_image_codec(compressed->format);
+      loom_serve_media_image_codec(format);
   if (!codec) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "image codec is disabled in this build");
   }
   loom_serve_media_image_inspection_t inspection = {
-      .data = compressed->data,
+      .data = compressed,
   };
   codec->inspect(1, &inspection);
   iree_status_t status = inspection.status;
@@ -163,27 +150,13 @@ static iree_status_t loom_serve_media_image_inspect_compressed(
     const bool swaps_axes = out_info->orientation >= 5;
     out_info->display_width = swaps_axes ? out_info->height : out_info->width;
     out_info->display_height = swaps_axes ? out_info->width : out_info->height;
-    out_info->compressed_length = compressed->data.data_length;
+    out_info->compressed_length = compressed.data_length;
     out_info->pixel_length =
         (iree_host_size_t)pixel_count * out_info->pixel_format;
-    loom_serve_media_digest_compute(compressed->data, &out_info->digest);
+    loom_serve_media_digest_compute(compressed, &out_info->digest);
   } else {
     memset(out_info, 0, sizeof(*out_info));
   }
-  return status;
-}
-
-iree_status_t loom_serve_media_image_inspect(
-    loom_serve_media_image_source_t source,
-    const loom_serve_media_image_limits_t* limits,
-    iree_allocator_t host_allocator, loom_serve_media_image_info_t* out_info) {
-  memset(out_info, 0, sizeof(*out_info));
-  loom_serve_media_compressed_image_t compressed;
-  IREE_RETURN_IF_ERROR(loom_serve_media_image_source_decode(
-      source, limits->compressed_bytes, host_allocator, &compressed));
-  iree_status_t status =
-      loom_serve_media_image_inspect_compressed(&compressed, limits, out_info);
-  loom_serve_media_compressed_image_deinitialize(&compressed);
   return status;
 }
 
@@ -193,26 +166,39 @@ iree_status_t loom_serve_media_image_input_initialize(
     iree_allocator_t host_allocator,
     loom_serve_media_image_input_t* out_input) {
   memset(out_input, 0, sizeof(*out_input));
-  loom_serve_media_compressed_image_t compressed;
+  loom_serve_media_image_format_t format;
+  iree_byte_span_t compressed;
   IREE_RETURN_IF_ERROR(loom_serve_media_image_source_decode(
-      source, limits->compressed_bytes, host_allocator, &compressed));
+      source, limits->compressed_bytes, host_allocator, &format, &compressed));
   iree_status_t status = loom_serve_media_image_inspect_compressed(
-      &compressed, limits, &out_input->info);
+      format,
+      iree_make_const_byte_span(compressed.data, compressed.data_length),
+      limits, &out_input->info);
   if (iree_status_is_ok(status)) {
-    out_input->encoded = compressed.data;
     out_input->host_allocator = host_allocator;
-    out_input->allocation = compressed.allocation;
-    out_input->allocation_size = compressed.allocation_size;
+    out_input->compressed_data = compressed.data;
   } else {
-    loom_serve_media_compressed_image_deinitialize(&compressed);
+    iree_allocator_free(host_allocator, compressed.data);
   }
   return status;
 }
 
-void loom_serve_media_image_input_deinitialize(
+void loom_serve_media_image_input_release_data(
     loom_serve_media_image_input_t* input) {
-  iree_allocator_free(input->host_allocator, input->allocation);
-  memset(input, 0, sizeof(*input));
+  iree_allocator_free(input->host_allocator, input->compressed_data);
+  input->compressed_data = NULL;
+}
+
+iree_status_t loom_serve_media_image_inspect(
+    loom_serve_media_image_source_t source,
+    const loom_serve_media_image_limits_t* limits,
+    iree_allocator_t host_allocator, loom_serve_media_image_info_t* out_info) {
+  loom_serve_media_image_input_t input;
+  iree_status_t status = loom_serve_media_image_input_initialize(
+      source, limits, host_allocator, &input);
+  *out_info = input.info;
+  loom_serve_media_image_input_release_data(&input);
+  return status;
 }
 
 iree_status_t loom_serve_media_image_decode_batch(
@@ -249,10 +235,11 @@ iree_status_t loom_serve_media_image_decode_batch(
     for (iree_host_size_t i = 0; i < count; ++i) {
       if (inputs[i]->info.format == codecs[c]->format &&
           iree_status_is_ok(out_statuses[i])) {
-        decoding[selected_count++] =
-            (loom_serve_media_image_decoding_t){.data = inputs[i]->encoded,
-                                                .info = &inputs[i]->info,
-                                                .pixels = pixels[i]};
+        decoding[selected_count++] = (loom_serve_media_image_decoding_t){
+            .data = iree_make_const_byte_span(
+                inputs[i]->compressed_data, inputs[i]->info.compressed_length),
+            .info = &inputs[i]->info,
+            .pixels = pixels[i]};
       }
     }
     if (!selected_count) {

@@ -17,28 +17,27 @@ typedef struct loom_serve_media_image_request_layout_t {
   iree_host_size_t packet_length;
 } loom_serve_media_image_request_layout_t;
 
-static const loom_serve_media_image_info_t* loom_serve_media_image_info_at(
-    const loom_serve_media_image_info_t* infos, iree_host_size_t stride,
-    iree_host_size_t index) {
-  return (const loom_serve_media_image_info_t*)((const uint8_t*)infos +
-                                                index * stride);
+static const loom_serve_media_image_input_t* loom_serve_media_image_at(
+    const loom_serve_media_image_request_t* request, iree_host_size_t index) {
+  const uint8_t* first = (const uint8_t*)request->images;
+  return (const loom_serve_media_image_input_t*)(first +
+                                                 index * request->image_stride);
 }
 
 static iree_status_t loom_serve_media_image_request_layout(
-    iree_host_size_t image_count, const loom_serve_media_image_info_t* infos,
-    iree_host_size_t info_stride, iree_host_size_t metadata_length,
+    const loom_serve_media_image_request_t* request,
     loom_serve_media_image_request_layout_t* out_layout) {
   iree_host_size_t directory_length = 0;
   iree_host_size_t metadata_offset = 0;
   iree_host_size_t metadata_end = 0;
   iree_host_size_t pixel_offset = 0;
-  if (!iree_host_size_checked_mul(image_count,
+  if (!iree_host_size_checked_mul(request->image_count,
                                   LOOM_SERVE_MEDIA_IMAGE_REQUEST_PLANE_BYTES,
                                   &directory_length) ||
       !iree_host_size_checked_add(LOOM_SERVE_MEDIA_IMAGE_REQUEST_HEADER_BYTES,
                                   directory_length, &metadata_offset) ||
-      !iree_host_size_checked_add(metadata_offset, metadata_length,
-                                  &metadata_end) ||
+      !iree_host_size_checked_add(
+          metadata_offset, request->metadata.data_length, &metadata_end) ||
       !iree_host_size_checked_align(
           metadata_end, LOOM_SERVE_MEDIA_IMAGE_REQUEST_PIXEL_ALIGNMENT,
           &pixel_offset) ||
@@ -47,9 +46,9 @@ static iree_status_t loom_serve_media_image_request_layout(
                             "finite image request exceeds 32-bit extent");
   }
   iree_host_size_t packet_length = pixel_offset;
-  for (iree_host_size_t i = 0; i < image_count; ++i) {
+  for (iree_host_size_t i = 0; i < request->image_count; ++i) {
     const loom_serve_media_image_info_t* info =
-        loom_serve_media_image_info_at(infos, info_stride, i);
+        &loom_serve_media_image_at(request, i)->info;
     if (!iree_host_size_checked_add(packet_length, info->pixel_length,
                                     &packet_length) ||
         !iree_host_size_checked_align(
@@ -69,28 +68,25 @@ static iree_status_t loom_serve_media_image_request_layout(
 }
 
 iree_status_t loom_serve_media_image_request_size(
-    iree_host_size_t image_count, const loom_serve_media_image_info_t* infos,
-    iree_host_size_t info_stride, iree_host_size_t metadata_length,
+    const loom_serve_media_image_request_t* request,
     iree_host_size_t* out_length) {
   *out_length = 0;
   loom_serve_media_image_request_layout_t layout;
-  IREE_RETURN_IF_ERROR(loom_serve_media_image_request_layout(
-      image_count, infos, info_stride, metadata_length, &layout));
+  IREE_RETURN_IF_ERROR(loom_serve_media_image_request_layout(request, &layout));
   *out_length = layout.packet_length;
   return iree_ok_status();
 }
 
 static void loom_serve_media_image_request_write_descriptor(
-    iree_host_size_t image_count, const loom_serve_media_image_info_t* infos,
-    iree_host_size_t info_stride, iree_const_byte_span_t metadata,
-    uint32_t output_rows, const loom_serve_media_image_request_layout_t* layout,
-    uint8_t* bytes) {
+    const loom_serve_media_image_request_t* request,
+    const loom_serve_media_image_request_layout_t* layout, uint8_t* bytes) {
+  const iree_const_byte_span_t metadata = request->metadata;
   const uint32_t fields[LOOM_SERVE_MEDIA_IMAGE_REQUEST_FIELD_COUNT] = {
       [LOOM_SERVE_MEDIA_IMAGE_REQUEST_FIELD_VERSION] =
           LOOM_SERVE_MEDIA_IMAGE_REQUEST_VERSION,
       [LOOM_SERVE_MEDIA_IMAGE_REQUEST_FIELD_PLANE_COUNT] =
-          (uint32_t)image_count,
-      [LOOM_SERVE_MEDIA_IMAGE_REQUEST_FIELD_OUTPUT_ROWS] = output_rows,
+          (uint32_t)request->image_count,
+      [LOOM_SERVE_MEDIA_IMAGE_REQUEST_FIELD_OUTPUT_ROWS] = request->output_rows,
       [LOOM_SERVE_MEDIA_IMAGE_REQUEST_FIELD_METADATA_OFFSET] =
           (uint32_t)layout->metadata_offset,
       [LOOM_SERVE_MEDIA_IMAGE_REQUEST_FIELD_METADATA_LENGTH] =
@@ -106,9 +102,9 @@ static void loom_serve_media_image_request_write_descriptor(
     iree_unaligned_store_le_u32(bytes + i * sizeof(uint32_t), fields[i]);
   }
   iree_host_size_t pixel_offset = layout->pixel_offset;
-  for (iree_host_size_t i = 0; i < image_count; ++i) {
+  for (iree_host_size_t i = 0; i < request->image_count; ++i) {
     const loom_serve_media_image_info_t* info =
-        loom_serve_media_image_info_at(infos, info_stride, i);
+        &loom_serve_media_image_at(request, i)->info;
     uint8_t* record = bytes + LOOM_SERVE_MEDIA_IMAGE_REQUEST_HEADER_BYTES +
                       i * LOOM_SERVE_MEDIA_IMAGE_REQUEST_PLANE_BYTES;
     const uint32_t plane[] = {
@@ -143,21 +139,17 @@ static void loom_serve_media_image_request_write_descriptor(
 }
 
 iree_status_t loom_serve_media_image_request_describe(
-    iree_host_size_t image_count, const loom_serve_media_image_info_t* infos,
-    iree_host_size_t info_stride, iree_const_byte_span_t metadata,
-    uint32_t output_rows, iree_allocator_t host_allocator,
-    iree_vm_buffer_t** out_descriptor) {
+    const loom_serve_media_image_request_t* request,
+    iree_allocator_t host_allocator, iree_vm_buffer_t** out_descriptor) {
   *out_descriptor = NULL;
   loom_serve_media_image_request_layout_t layout;
-  IREE_RETURN_IF_ERROR(loom_serve_media_image_request_layout(
-      image_count, infos, info_stride, metadata.data_length, &layout));
+  IREE_RETURN_IF_ERROR(loom_serve_media_image_request_layout(request, &layout));
   iree_vm_buffer_t* descriptor = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_buffer_create(
       layout.pixel_offset, LOOM_SERVE_MEDIA_IMAGE_REQUEST_PIXEL_ALIGNMENT,
       host_allocator, &descriptor));
   loom_serve_media_image_request_write_descriptor(
-      image_count, infos, info_stride, metadata, output_rows, &layout,
-      iree_vm_buffer_data(descriptor));
+      request, &layout, iree_vm_buffer_data(descriptor));
   *out_descriptor = descriptor;
   return iree_ok_status();
 }
@@ -167,20 +159,17 @@ static iree_status_t loom_serve_media_image_request_allocate(
     iree_allocator_t host_allocator, iree_vm_buffer_t** out_packet,
     iree_byte_span_t* out_pixels) {
   loom_serve_media_image_request_layout_t layout;
-  IREE_RETURN_IF_ERROR(loom_serve_media_image_request_layout(
-      request->image_count, &request->images[0].info, sizeof(*request->images),
-      request->metadata.data_length, &layout));
+  IREE_RETURN_IF_ERROR(loom_serve_media_image_request_layout(request, &layout));
   iree_vm_buffer_t* packet = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_buffer_create(
       layout.packet_length, LOOM_SERVE_MEDIA_IMAGE_REQUEST_PIXEL_ALIGNMENT,
       host_allocator, &packet));
   uint8_t* bytes = iree_vm_buffer_data(packet);
-  loom_serve_media_image_request_write_descriptor(
-      request->image_count, &request->images[0].info, sizeof(*request->images),
-      request->metadata, request->output_rows, &layout, bytes);
+  loom_serve_media_image_request_write_descriptor(request, &layout, bytes);
   iree_host_size_t pixel_offset = layout.pixel_offset;
   for (iree_host_size_t i = 0; i < request->image_count; ++i) {
-    const iree_host_size_t length = request->images[i].info.pixel_length;
+    const iree_host_size_t length =
+        loom_serve_media_image_at(request, i)->info.pixel_length;
     const iree_host_size_t end = pixel_offset + length;
     const iree_host_size_t next =
         iree_host_align(end, LOOM_SERVE_MEDIA_IMAGE_REQUEST_PIXEL_ALIGNMENT);
@@ -235,7 +224,7 @@ iree_status_t loom_serve_media_image_request_create_batch(
         &requests[i], host_allocator, &out_packets[i], &pixels[selected_count]);
     if (iree_status_is_ok(out_statuses[i])) {
       for (iree_host_size_t j = 0; j < requests[i].image_count; ++j) {
-        inputs[selected_count] = &requests[i].images[j];
+        inputs[selected_count] = loom_serve_media_image_at(&requests[i], j);
         indices[selected_count++] = i;
       }
     }

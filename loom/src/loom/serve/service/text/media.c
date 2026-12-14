@@ -60,9 +60,9 @@ static void loom_serve_text_media_projection_identify(
     iree_unaligned_store_le_f64(timestamp, image->timestamp);
     loom_sha256_update(&hash,
                        iree_make_const_byte_span(timestamp, sizeof(timestamp)));
-    loom_sha256_update(
-        &hash, iree_make_const_byte_span(image->info.digest.bytes,
-                                         sizeof(image->info.digest.bytes)));
+    loom_sha256_update(&hash, iree_make_const_byte_span(
+                                  image->input.info.digest.bytes,
+                                  sizeof(image->input.info.digest.bytes)));
   }
   loom_sha256_update(&hash, metadata);
   loom_sha256_finalize(&hash, &projection->identity_digest);

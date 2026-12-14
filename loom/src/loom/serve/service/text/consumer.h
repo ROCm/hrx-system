@@ -81,7 +81,7 @@ typedef struct loom_serve_text_consumer_vtable_t {
 // self. The service retains it through every accepted CPU/device borrow and
 // consumes it exactly once by reject or end.
 typedef struct loom_serve_text_consumer_t {
-  // Owned receipt keeping borrowed request body/name/tool/image views alive.
+  // Owned receipt keeping borrowed request body, name, and tool views alive.
   void* self;
   // Process-lifetime operations; nonnull exactly when self is nonnull.
   const loom_serve_text_consumer_vtable_t* vtable;

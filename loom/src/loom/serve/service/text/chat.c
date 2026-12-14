@@ -315,10 +315,6 @@ static iree_status_t loom_serve_text_chat_inspect_image(
         "chat request supports at most %zu image occurrences",
         content->chat->policy->images.maximum_count);
   }
-  loom_serve_media_image_info_t info;
-  IREE_RETURN_IF_ERROR(loom_serve_media_image_inspect(
-      source, &content->chat->policy->images.limits,
-      content->chat->host_allocator, &info));
   const iree_host_size_t image_index = content->chat->images.count;
   const iree_host_size_t required_capacity = image_index + 1;
   if (required_capacity > content->chat->images.capacity) {
@@ -327,28 +323,37 @@ static iree_status_t loom_serve_text_chat_inspect_image(
         sizeof(*content->chat->images.values), &content->chat->images.capacity,
         (void**)&content->chat->images.values));
   }
-  uint8_t frame[LOOM_SERVE_TEXT_CHAT_FRAME_BYTES];
-  iree_unaligned_store_le_u32(frame + LOOM_SERVE_TEXT_CHAT_FRAME_WIDTH_OFFSET,
-                              info.display_width);
-  iree_unaligned_store_le_u32(frame + LOOM_SERVE_TEXT_CHAT_FRAME_HEIGHT_OFFSET,
-                              info.display_height);
-  iree_unaligned_store_le_f64(
-      frame + LOOM_SERVE_TEXT_CHAT_FRAME_TIMESTAMP_OFFSET, timestamp);
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
-      content->frames,
-      iree_make_string_view((const char*)frame, sizeof(frame))));
-  content->chat->images.values[image_index] = (loom_serve_text_chat_image_t){
-      .source = source,
+  loom_serve_text_chat_image_t* image =
+      &content->chat->images.values[image_index];
+  *image = (loom_serve_text_chat_image_t){
       .detail = detail,
       .kind = kind,
       .timestamp = timestamp,
       .message_ordinal = (uint32_t)content->message_ordinal,
       .content_ordinal = (uint32_t)content_ordinal,
       .text_offset = (uint32_t)content->text->size,
-      .info = info,
   };
+  const loom_serve_media_image_limits_t* limits =
+      &content->chat->policy->images.limits;
+  if (iree_any_bit_set(content->chat->flags,
+                       LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT)) {
+    IREE_RETURN_IF_ERROR(loom_serve_media_image_inspect(
+        source, limits, content->chat->host_allocator, &image->input.info));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_serve_media_image_input_initialize(
+        source, limits, content->chat->host_allocator, &image->input));
+  }
   ++content->chat->images.count;
-  return iree_ok_status();
+  uint8_t frame[LOOM_SERVE_TEXT_CHAT_FRAME_BYTES];
+  iree_unaligned_store_le_u32(frame + LOOM_SERVE_TEXT_CHAT_FRAME_WIDTH_OFFSET,
+                              image->input.info.display_width);
+  iree_unaligned_store_le_u32(frame + LOOM_SERVE_TEXT_CHAT_FRAME_HEIGHT_OFFSET,
+                              image->input.info.display_height);
+  iree_unaligned_store_le_f64(
+      frame + LOOM_SERVE_TEXT_CHAT_FRAME_TIMESTAMP_OFFSET, timestamp);
+  return iree_string_builder_append_string(
+      content->frames,
+      iree_make_string_view((const char*)frame, sizeof(frame)));
 }
 
 static iree_status_t loom_serve_text_chat_image_part(
@@ -1448,12 +1453,13 @@ void loom_serve_text_chat_initialize_storage(
 iree_status_t loom_serve_text_chat_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
     iree_string_view_t body, uint64_t request_id,
-    iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
-    loom_serve_text_chat_t* out_chat) {
+    loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
+    iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, body.size);
   loom_serve_text_chat_initialize_storage(policy, default_max_tokens,
                                           host_allocator, out_chat);
+  out_chat->flags = flags;
   loom_serve_text_chat_history_t history = {.model_name = model_name,
                                             .chat = out_chat};
   iree_string_builder_initialize(host_allocator, &history.video.timestamps);
@@ -1486,9 +1492,17 @@ iree_status_t loom_serve_text_chat_initialize(
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
-void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat) {
-  iree_string_builder_deinitialize(&chat->projections.metadata);
+void loom_serve_text_chat_release_images(loom_serve_text_chat_t* chat) {
+  for (iree_host_size_t i = 0; i < chat->images.count; ++i) {
+    loom_serve_media_image_input_release_data(&chat->images.values[i].input);
+  }
   iree_allocator_free(chat->host_allocator, chat->images.values);
+  memset(&chat->images, 0, sizeof(chat->images));
+}
+
+void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat) {
+  loom_serve_text_chat_release_images(chat);
+  iree_string_builder_deinitialize(&chat->projections.metadata);
   iree_allocator_free(chat->host_allocator, chat->projections.values);
   iree_vm_buffer_release(chat->options);
   iree_string_builder_deinitialize(&chat->output.reasoning);

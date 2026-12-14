@@ -133,8 +133,8 @@ iree_status_t loom_serve_text_chat_prepare_input(
     loom_serve_text_media_span_t** out_media_spans,
     iree_host_size_t* out_media_span_count);
 
-// One validated chat request. The prompt owns its canonical rendered
-// text; tool and encoded-image views borrow the consumer-owned request body.
+// One validated chat request. The prompt and compressed images are owned.
+// Tool declarations borrow the consumer-owned request body.
 typedef struct loom_serve_text_chat_t {
   // Source policy borrowed from the model for the request lifetime.
   const loom_serve_text_chat_policy_t* policy;
@@ -165,7 +165,7 @@ typedef struct loom_serve_text_chat_t {
   iree_string_view_t tool_schemas;
   // Host allocator owning request metadata and image descriptors.
   iree_allocator_t host_allocator;
-  // Ordered inspected image occurrences.
+  // Ordered inspected image occurrences through language admission.
   struct {
     // Number of populated image descriptors.
     iree_host_size_t count;
@@ -193,14 +193,19 @@ typedef struct loom_serve_text_chat_t {
 // original body. request_id is a unique nonce for source-owned default seeds;
 // an explicit seed can override it independently of row or session identity.
 // model_name is the expected deployment route, independent of policy->name.
+// COUNT_INPUT discards each compressed payload immediately after inspection.
 // Body storage outlives the initialized chat. Deinitialize after success only;
 // failure releases partial storage. The HTTP layer bounds the input body.
 iree_status_t loom_serve_text_chat_initialize(
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t model_name,
     iree_string_view_t body, uint64_t request_id,
-    iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
-    loom_serve_text_chat_t* out_chat);
+    loom_serve_text_request_flags_t flags, iree_host_size_t default_max_tokens,
+    iree_allocator_t host_allocator, loom_serve_text_chat_t* out_chat);
 void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat);
+
+// Releases the inspected frames and any skipped payloads once admission
+// commits the prefix. The projection plan and its identities remain valid.
+void loom_serve_text_chat_release_images(loom_serve_text_chat_t* chat);
 
 // Infallibly initializes storage shared by chat and raw-completion request
 // parsing. This does not render input or resolve source request options. The

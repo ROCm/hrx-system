@@ -45,7 +45,7 @@ class ImageRequestTest : public ::testing::Test {
  protected:
   void TearDown() override {
     for (auto& input : inputs_) {
-      loom_serve_media_image_input_deinitialize(&input);
+      loom_serve_media_image_input_release_data(&input);
     }
     for (auto* packet : packets_) {
       iree_vm_buffer_release(packet);
@@ -62,7 +62,7 @@ class ImageRequestTest : public ::testing::Test {
       return false;
     }
     IREE_EXPECT_OK(status);
-    return inputs_[index].allocation != nullptr;
+    return inputs_[index].compressed_data != nullptr;
   }
 
   // Independent immutable codec inputs, held through batch realization.
@@ -84,6 +84,7 @@ TEST_F(ImageRequestTest, MixedCodecsAndChannelsPreserveExactSourcePackets) {
     requests.push_back({
         .image_count = 1,
         .images = &inputs_[index],
+        .image_stride = sizeof(inputs_[0]),
         .metadata = iree_make_const_byte_span(metadata[index].data(),
                                               metadata[index].size()),
         .output_rows = uint32_t(i + 1),
@@ -101,7 +102,7 @@ TEST_F(ImageRequestTest, MixedCodecsAndChannelsPreserveExactSourcePackets) {
     SCOPED_TRACE(i);
     IREE_ASSERT_OK(statuses[i]);
     const auto info = inputs_[i].info;
-    loom_serve_media_image_input_deinitialize(&inputs_[i]);
+    loom_serve_media_image_input_release_data(&inputs_[i]);
     const uint32_t metadata_length = uint32_t(metadata[i].size());
     const uint32_t pixel_offset = (80 + metadata_length + 15) & ~15u;
     iree_const_byte_span_t bytes;
@@ -153,8 +154,7 @@ TEST_F(ImageRequestTest, MixedCodecsAndChannelsPreserveExactSourcePackets) {
     // the execution packet's prefix, including empty and unaligned metadata.
     iree_vm_buffer_t* descriptor = nullptr;
     IREE_ASSERT_OK(loom_serve_media_image_request_describe(
-        1, &info, sizeof(info), requests[i].metadata, requests[i].output_rows,
-        iree_allocator_system(), &descriptor));
+        &requests[i], iree_allocator_system(), &descriptor));
     iree_const_byte_span_t described;
     IREE_EXPECT_OK(iree_vm_buffer_map_read(
         descriptor, 0, iree_vm_buffer_length(descriptor), &described));
@@ -174,6 +174,7 @@ TEST_F(ImageRequestTest, FrameGroupOwnsDistinctPlanesAndExactForecast) {
   const loom_serve_media_image_request_t request = {
       .image_count = 2,
       .images = inputs_.data(),
+      .image_stride = sizeof(inputs_[0]),
       .metadata = iree_make_const_byte_span(metadata, sizeof(metadata)),
       .output_rows = 3,
   };
@@ -198,8 +199,7 @@ TEST_F(ImageRequestTest, FrameGroupOwnsDistinctPlanesAndExactForecast) {
                                   255, 100, 110, 120, 200}));
   iree_vm_buffer_t* descriptor = nullptr;
   IREE_ASSERT_OK(loom_serve_media_image_request_describe(
-      2, &inputs_[0].info, sizeof(inputs_[0]), request.metadata, 3,
-      iree_allocator_system(), &descriptor));
+      &request, iree_allocator_system(), &descriptor));
   EXPECT_EQ(iree_vm_buffer_length(descriptor), 144u);
   const auto* prefix =
       static_cast<const uint8_t*>(iree_vm_buffer_const_data(descriptor));
@@ -219,9 +219,9 @@ TEST_F(ImageRequestTest, LateCodecFailureReleasesOnlyItsGroup) {
       "CkVOREhEUgr/AAAA/wAAAP///w==";
   ASSERT_TRUE(Open(1, damaged));
   const loom_serve_media_image_request_t requests[] = {
-      {1, &inputs_[0], {}, 1},
-      {2, &inputs_[0], {}, 2},
-      {1, &inputs_[0], {}, 3},
+      {1, &inputs_[0], sizeof(inputs_[0]), {}, 1},
+      {2, &inputs_[0], sizeof(inputs_[0]), {}, 2},
+      {1, &inputs_[0], sizeof(inputs_[0]), {}, 3},
   };
   iree_status_t statuses[3];
   IREE_ASSERT_OK(loom_serve_media_image_request_create_batch(
@@ -239,9 +239,9 @@ TEST_F(ImageRequestTest, AllocationFailuresPreserveOrdinalsAndReleaseStorage) {
     return;
   }
   const loom_serve_media_image_request_t requests[] = {
-      {1, &inputs_[0], {}, 1},
-      {1, &inputs_[0], {}, 2},
-      {1, &inputs_[0], {}, 3},
+      {1, &inputs_[0], sizeof(inputs_[0]), {}, 1},
+      {1, &inputs_[0], sizeof(inputs_[0]), {}, 2},
+      {1, &inputs_[0], sizeof(inputs_[0]), {}, 3},
   };
   // Scratch, three exact packets, and shared codec scratch are the five
   // caller-allocator operations. Every site is exercised independently.
@@ -277,8 +277,9 @@ TEST(ImageRequestEmptyTest, EmptyCohortDoesNotAllocate) {
 }
 
 TEST(ImageRequestExtentTest, GroupMustFitItsCompletePacket) {
-  loom_serve_media_image_info_t infos[2] = {};
-  for (auto& info : infos) {
+  loom_serve_media_image_input_t inputs[2] = {};
+  for (auto& input : inputs) {
+    auto& info = input.info;
     info.format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM;
     info.pixel_format = LOOM_SERVE_MEDIA_IMAGE_PIXEL_FORMAT_RGB8;
     info.width = info.display_width = 32768;
@@ -286,17 +287,22 @@ TEST(ImageRequestExtentTest, GroupMustFitItsCompletePacket) {
     info.orientation = 1;
     info.pixel_length = UINT32_C(0xC0000000);
   }
+  loom_serve_media_image_request_t request = {
+      .image_count = 1,
+      .images = inputs,
+      .image_stride = sizeof(inputs[0]),
+  };
   iree_host_size_t length = 0;
-  IREE_ASSERT_OK(loom_serve_media_image_request_size(1, infos, sizeof(infos[0]),
-                                                     0, &length));
+  IREE_ASSERT_OK(loom_serve_media_image_request_size(&request, &length));
   EXPECT_EQ(length, UINT32_C(0xC0000050));
+  request.image_count = 2;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        loom_serve_media_image_request_size(
-                            2, infos, sizeof(infos[0]), 0, &length));
+                        loom_serve_media_image_request_size(&request, &length));
   EXPECT_EQ(length, 0u);
+  request.image_count = 1;
+  request.metadata.data_length = UINT32_MAX;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        loom_serve_media_image_request_size(
-                            1, infos, sizeof(infos[0]), UINT32_MAX, &length));
+                        loom_serve_media_image_request_size(&request, &length));
   EXPECT_EQ(length, 0u);
 }
 

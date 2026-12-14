@@ -79,7 +79,8 @@ iree_status_t loom_serve_text_input_count_run(
   queue->input_tokens = 0;
   loom_serve_text_chat_t chat = {0};
   iree_status_t status = loom_serve_text_chat_initialize(
-      policy, name, request.body, request.receipt.serial, default_max_tokens,
+      policy, name, request.body, request.receipt.serial,
+      LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, default_max_tokens,
       queue->host_allocator, &chat);
   loom_serve_text_media_span_t* media_spans = NULL;
   iree_host_size_t media_span_count = 0;

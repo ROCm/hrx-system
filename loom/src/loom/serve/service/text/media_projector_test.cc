@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -66,8 +67,6 @@ class MediaProjectorTest : public ::testing::Test {
  protected:
   void SetUp() override {
     iree_notification_initialize(&notification_);
-    iree_string_builder_initialize(host_allocator_,
-                                   &chat_.projections.metadata);
     auto options = loom_runtime_test_application_options_default();
     options.backing = LOOM_RUNTIME_POOL_BACKING_ELASTIC;
     options.slab_size = 4096;
@@ -104,27 +103,7 @@ class MediaProjectorTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_serve_text_media_projector_allocate(
         model_, requests_.size() * 3, loom_runtime_host_executor(host),
         proactor, observer, host_allocator_, &projector_));
-    image_.source = loom_serve_media_image_source_from_data_url(IREE_SV(
-        "data:image/x-portable-arbitrarymap;base64,"
-        "UDcKV0lEVEggMgpIRUlHSFQgMgpERVBUSCAzCk1BWFZBTCAyNTUKVFVQTFRZUEUg"
-        "UkdCCkVOREhEUgr/AAAA/wAAAP////8="));
-    projection_.image_count = 1;
-    projection_.feature_count = 1;
-    policy_.images.limits = {
-        .compressed_bytes = 1024,
-        .width = 2,
-        .height = 2,
-        .pixels = 4,
-    };
-    IREE_ASSERT_OK(loom_serve_media_image_inspect(
-        image_.source, &policy_.images.limits, host_allocator_, &image_.info));
-    chat_.policy = &policy_;
-    chat_.images.count = 1;
-    chat_.images.values = &image_;
-    chat_.projections.count = 1;
-    chat_.projections.values = &projection_;
-    input_.media_spans = &span_;
-    input_.media_span_count = 1;
+    SetProjections({1});
   }
 
   void TearDown() override {
@@ -144,7 +123,9 @@ class MediaProjectorTest : public ::testing::Test {
     loom_runtime_workspace_set_observer(
         loom_runtime_pool_workspace(storage_owner_), {});
     iree_notification_deinitialize(&notification_);
-    iree_string_builder_deinitialize(&chat_.projections.metadata);
+    for (auto& chat : chats_) {
+      loom_serve_text_chat_release_images(&chat);
+    }
   }
 
   template <typename Predicate>
@@ -167,11 +148,55 @@ class MediaProjectorTest : public ::testing::Test {
     }
   }
 
-  void Offer(size_t index, uint64_t consumer_bytes) {
+  void SetProjections(std::initializer_list<uint32_t> rows) {
+    uint32_t i = 0;
+    uint32_t offset = 0;
+    for (uint32_t count : rows) {
+      projections_[i] = {
+          .image_begin = i,
+          .image_count = 1,
+          .feature_count = count,
+      };
+      spans_[i] = {
+          .projection_index = i,
+          .input_offset = offset,
+          .input_count = count,
+      };
+      offset += count;
+      ++i;
+    }
+    input_.count = offset;
+    input_.media_spans = spans_.data();
+    input_.media_span_count = rows.size();
+  }
+
+  void Offer(size_t index, uint64_t consumer_bytes, size_t consumed = 0) {
+    const auto source = loom_serve_media_image_source_from_data_url(IREE_SV(
+        "data:image/x-portable-arbitrarymap;base64,"
+        "UDcKV0lEVEggMgpIRUlHSFQgMgpERVBUSCAzCk1BWFZBTCAyNTUKVFVQTFRZUEUg"
+        "UkdCCkVOREhEUgr/AAAA/wAAAP////8="));
+    const loom_serve_media_image_limits_t limits = {
+        .compressed_bytes = 1024,
+        .width = 2,
+        .height = 2,
+        .pixels = 4,
+    };
+    auto& chat = chats_[index];
+    chat.host_allocator = host_allocator_;
+    chat.projections.count = input_.media_span_count;
+    chat.projections.values = projections_.data();
+    IREE_ASSERT_OK(iree_allocator_malloc_array(
+        host_allocator_, chat.projections.count, sizeof(*chat.images.values),
+        reinterpret_cast<void**>(&chat.images.values)));
+    chat.images.count = chat.images.capacity = chat.projections.count;
+    for (size_t i = 0; i < chat.images.count; ++i) {
+      IREE_ASSERT_OK(loom_serve_media_image_input_initialize(
+          source, &limits, host_allocator_, &chat.images.values[i].input));
+    }
     IREE_ASSERT_OK(loom_serve_text_media_request_allocate(
-        &chat_, host_allocator_, &requests_[index]));
-    EXPECT_FALSE(
-        loom_serve_text_media_request_bind(requests_[index], &input_, 0));
+        &chat, host_allocator_, &requests_[index]));
+    EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[index], &input_,
+                                                    consumed));
     EXPECT_TRUE(loom_serve_text_media_projector_offer(
         projector_, requests_[index], consumer_bytes));
   }
@@ -190,16 +215,12 @@ class MediaProjectorTest : public ::testing::Test {
   loom_serve_text_media_projector_t* projector_ = nullptr;
   // Ordinary owner wake, joined before its storage is destroyed.
   iree_notification_t notification_ = {};
-  // Only codec bounds are used by projection; no chat VM is invoked here.
-  loom_serve_text_chat_policy_t policy_ = {};
-  // Immutable inspected input borrowed by each independent request.
-  loom_serve_text_chat_image_t image_ = {};
-  // Checked source projection is separate from the immutable codec input.
-  loom_serve_text_media_projection_t projection_ = {};
-  // Real compressed image descriptor and source metadata, with no pixel plane.
-  loom_serve_text_chat_t chat_ = {};
-  // Trusted logical feature span produced before projection admission.
-  loom_serve_text_media_span_t span_ = {.input_count = 1};
+  // Each request exclusively owns the files required to produce its features.
+  std::array<loom_serve_text_chat_t, 3> chats_ = {};
+  // The source projections are immutable and identical for every request.
+  std::array<loom_serve_text_media_projection_t, 3> projections_ = {};
+  // Logical feature spans produced before projection admission.
+  std::array<loom_serve_text_media_span_t, 3> spans_ = {};
   // Borrowed token-coordinate plan used by the same bind path as text serving.
   loom_serve_text_input_t input_ = {};
   // Independent output/cancellation owners sharing a single native cohort.
@@ -221,6 +242,9 @@ TEST_F(MediaProjectorTest, PublishesAccordingToPhaseFootprintAndKeepsOrdinals) {
   EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[1], &input_, 0));
   EXPECT_FALSE(loom_serve_text_media_request_bind(requests_[2], &input_, 0));
   EXPECT_EQ(loom_service_finite_model_parameters(model_).pin_count, 1u);
+  for (auto& chat : chats_) {
+    EXPECT_EQ(chat.images.values[0].input.compressed_data, nullptr);
+  }
   ASSERT_TRUE(loom_serve_text_media_projector_cancel(projector_, requests_[1]));
   loom_serve_text_media_request_free(requests_[1]);
   requests_[1] = nullptr;
@@ -270,34 +294,57 @@ TEST_F(MediaProjectorTest, RejectsImpossibleContinuationBeforeSubmission) {
   EXPECT_EQ(loom_service_finite_model_parameters(model_).pin_count, 0u);
 }
 
+TEST_F(MediaProjectorTest, PrefixReplayConsumesOnlyPreviouslySkippedImages) {
+  SetProjections({1, 2});
+  // The prefix ends inside the second image, which needs a full projection.
+  // This continuation fits alongside one producer, but two retained outputs
+  // require sequential publication.
+  constexpr uint64_t kConsumerBytes = 9 * 1024;
+  const auto submitted = [&] {
+    const char* phase = loom_serve_text_media_projector_phase(projector_);
+    return phase && std::strcmp(phase, "image_execute") == 0;
+  };
+  ASSERT_NO_FATAL_FAILURE(Offer(0, kConsumerBytes, 2));
+  ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
+  auto* request = requests_[0];
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(submitted));
+  EXPECT_TRUE(loom_serve_text_media_request_bind(request, &input_, 2));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_text_media_projector_is_collecting(projector_);
+  }));
+  auto* images = chats_[0].images.values;
+  IREE_ASSERT_OK(loom_serve_text_media_request_take_status(request));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(request, &input_, 2));
+  auto* second = loom_serve_text_media_request_input(request)->spans[0].result;
+  ASSERT_NE(images[0].input.compressed_data, nullptr);
+  ASSERT_EQ(images[1].input.compressed_data, nullptr);
+
+  // Admission declined the shared reservation. Forecast the entire input
+  // again and reuse the second result without needing its file.
+  ASSERT_FALSE(loom_serve_text_media_request_bind(request, &input_, 0));
+  ASSERT_TRUE(loom_serve_text_media_projector_offer(projector_, request,
+                                                    kConsumerBytes));
+  ASSERT_TRUE(loom_serve_text_media_projector_start(projector_));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(submitted));
+  EXPECT_FALSE(loom_serve_text_media_request_bind(request, &input_, 0));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_text_media_projector_is_collecting(projector_);
+  }));
+  IREE_ASSERT_OK(loom_serve_text_media_request_take_status(request));
+  ASSERT_TRUE(loom_serve_text_media_request_bind(request, &input_, 0));
+  EXPECT_EQ(images[0].input.compressed_data, nullptr);
+  EXPECT_EQ(loom_serve_text_media_request_input(request)->spans[1].result,
+            second);
+  loom_serve_text_media_request_begin(request);
+  loom_serve_text_chat_release_images(&chats_[0]);
+  loom_serve_text_media_request_consume(request, input_.count);
+}
+
 TEST_F(MediaProjectorTest, SharesOneCohortAndBatchesRemainingOwnerProjections) {
   // The first owner's 1+32 rows leave room for each peer's first row. The
   // remaining 32-row projections still fit together, but must not make another
   // owner's entire result live for this request a second time.
-  std::array<loom_serve_text_chat_image_t, 3> images = {image_, image_, image_};
-  std::array<loom_serve_text_media_projection_t, 3> projections = {};
-  std::array<loom_serve_text_media_span_t, 3> spans = {};
-  uint32_t input_offset = 0;
-  for (size_t i = 0; i < projections.size(); ++i) {
-    const uint32_t rows = i ? 32 : 1;
-    projections[i] = {
-        .image_begin = static_cast<uint32_t>(i),
-        .image_count = 1,
-        .feature_count = rows,
-    };
-    spans[i] = {
-        .projection_index = static_cast<uint32_t>(i),
-        .input_offset = input_offset,
-        .input_count = rows,
-    };
-    input_offset += rows;
-  }
-  chat_.images.count = images.size();
-  chat_.images.values = images.data();
-  chat_.projections.count = projections.size();
-  chat_.projections.values = projections.data();
-  input_.media_spans = spans.data();
-  input_.media_span_count = spans.size();
+  SetProjections({1, 32, 32});
   for (size_t i = 0; i < requests_.size(); ++i) {
     ASSERT_NO_FATAL_FAILURE(Offer(i, 0));
   }
@@ -328,7 +375,7 @@ TEST_F(MediaProjectorTest, SharesOneCohortAndBatchesRemainingOwnerProjections) {
   }
   for (auto* request : requests_) {
     loom_serve_text_media_request_begin(request);
-    loom_serve_text_media_request_consume(request, input_offset);
+    loom_serve_text_media_request_consume(request, input_.count);
   }
 }
 

@@ -206,7 +206,7 @@ void Exercise(const loom_serve_text_chat_policy_t* policy,
               iree_string_view_t body, bool require_success) {
   loom_serve_text_chat_t chat = {};
   iree_status_t status =
-      loom_serve_text_chat_initialize(policy, policy->name, body, body.size,
+      loom_serve_text_chat_initialize(policy, policy->name, body, body.size, 0,
                                       128, iree_allocator_system(), &chat);
   if (require_success && !iree_status_is_ok(status)) {
     IREE_CHECK_OK(status);

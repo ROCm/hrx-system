@@ -26,11 +26,10 @@ typedef struct loom_serve_text_media_request_t loom_serve_text_media_request_t;
 typedef struct loom_serve_text_media_projector_t
     loom_serve_text_media_projector_t;
 
-// Borrows chat through projection, not through later text execution. Allocation
-// is proportional to the checked projection count; no pixels or device work
-// occur.
+// Borrows chat through admission. Projection consumes each selected compressed
+// payload once. Allocation is proportional to the checked projection count.
 iree_status_t loom_serve_text_media_request_allocate(
-    const loom_serve_text_chat_t* chat, iree_allocator_t host_allocator,
+    loom_serve_text_chat_t* chat, iree_allocator_t host_allocator,
     loom_serve_text_media_request_t** out_request);
 
 // Rebinds checked input coordinates after history eviction/prefix lookup.
@@ -94,14 +93,14 @@ bool loom_serve_text_media_projector_start(
 bool loom_serve_text_media_projector_is_collecting(
     const loom_serve_text_media_projector_t* projector);
 
-// False only while the codec CPU job borrows this request's HTTP-backed chat.
+// False only while the codec CPU job borrows this request's inspected inputs.
 // Otherwise detaches the request immediately; selected cohort ordinals stay
 // stable and already submitted device work is retired normally.
 bool loom_serve_text_media_projector_cancel(
     loom_serve_text_media_projector_t* projector,
     loom_serve_text_media_request_t* request);
 
-// Whether a codec job still borrows the request's immutable HTTP-backed chat.
+// Whether a codec job still borrows the request's inspected inputs.
 bool loom_serve_text_media_projector_borrows(
     const loom_serve_text_media_projector_t* projector,
     const loom_serve_text_media_request_t* request);

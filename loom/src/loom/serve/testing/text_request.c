@@ -198,7 +198,7 @@ static iree_status_t loom_serve_text_request_check_run(
         loom_serve_test_text_policy_chat(policy_owner);
     status = loom_serve_text_chat_initialize(
         policy, policy->name, loom_serve_text_request_check_file_text(request),
-        1, 128, host_allocator, &chat);
+        1, 0, 128, host_allocator, &chat);
     chat_initialized = iree_status_is_ok(status);
   }
   iree_vm_buffer_t* tokens = NULL;

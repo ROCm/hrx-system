@@ -170,7 +170,7 @@ iree_status_t loom_serve_text_pending_queue_prepare(
                   policy, name, pending->body, pending->receipt.serial,
                   default_max_tokens, queue->host_allocator, &pending->chat)
             : loom_serve_text_chat_initialize(
-                  policy, name, pending->body, pending->receipt.serial,
+                  policy, name, pending->body, pending->receipt.serial, 0,
                   default_max_tokens, queue->host_allocator, &pending->chat);
   }
   if (iree_status_is_ok(status)) {
@@ -211,12 +211,15 @@ iree_status_t loom_serve_text_pending_queue_admit(
       pending->input.retained_count + input_origin;
   const iree_host_size_t reservation = pending->reservation;
   const iree_host_size_t restored_bytes = queue->prepared.restored_bytes;
+  // A provisional prefix can yield to full replay on a reservation miss.
+  // Admission commits it even when no projection request was needed.
+  loom_serve_text_media_request_begin(pending->media);
+  loom_serve_text_chat_release_images(&pending->chat);
   loom_serve_text_pending_request_t request = *pending;
   request.chat.max_tokens = request.input.max_tokens;
   if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
     request.name = iree_make_cstring_view(request.sequence.handle);
   }
-  loom_serve_text_media_request_begin(pending->media);
   const iree_host_size_t queue_rank = queue->admission.cursor;
   loom_serve_text_admission_acquired(&queue->admission);
   const iree_host_size_t overtakes = queue->admission.overtakes;
