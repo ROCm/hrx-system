@@ -80,6 +80,7 @@ static uint32_t iree_hal_amd_gpu_pm4_barrier_execution(
 void iree_hal_amd_gpu_pm4_barrier_control(
     const iree_hal_amd_gpu_pm4_barrier_profile_t* profile, bool program,
     iree_hal_atomic_flags_t flags, iree_hal_execution_stage_t source_stage,
+    iree_hal_execution_stage_t target_stage,
     iree_hal_amd_gpu_pm4_barrier_t* before,
     iree_hal_amd_gpu_pm4_barrier_t* after) {
   before->execution |= iree_hal_amd_gpu_pm4_barrier_execution(source_stage);
@@ -89,9 +90,79 @@ void iree_hal_amd_gpu_pm4_barrier_control(
     before->release_cache_control |=
         system ? profile->release : profile->shader;
   }
-  if (flags & IREE_HAL_ATOMIC_FLAG_ACQUIRE) {
-    after->acquire_cache_control |= system ? profile->acquire : profile->shader;
+  if (program && (target_stage & ~IREE_HAL_EXECUTION_STAGE_HOST)) {
+    after->execution |= IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
   }
+  if (flags & IREE_HAL_ATOMIC_FLAG_ACQUIRE) {
+    // An acquired payload can include shader-written grids consumed by
+    // bypassing command fetch, even when the wait itself runs on a shader.
+    const bool command_fetch =
+        profile->command_processor_bypasses_l2 &&
+        (target_stage & IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS);
+    after->acquire_cache_control |=
+        system || command_fetch ? profile->acquire : profile->shader;
+  }
+}
+
+void iree_hal_amd_gpu_pm4_barrier_add(
+    const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
+    iree_hal_execution_stage_t source_stage,
+    iree_hal_amd_gpu_barrier_scopes_t scopes,
+    iree_hal_amd_gpu_pm4_barrier_t* barrier) {
+  const iree_hal_access_scope_t source = scopes.source;
+  const iree_hal_access_scope_t target = scopes.target;
+  iree_hal_barrier_flags_t flags = scopes.flags;
+  const iree_hal_access_scope_t transfer = IREE_HAL_ACCESS_SCOPE_TRANSFER_READ |
+                                           IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE;
+  const iree_hal_access_scope_t shader =
+      IREE_HAL_ACCESS_SCOPE_CONSTANT_READ |
+      IREE_HAL_ACCESS_SCOPE_DISPATCH_READ |
+      IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE | IREE_HAL_ACCESS_SCOPE_ATOMIC_READ |
+      IREE_HAL_ACCESS_SCOPE_ATOMIC_WRITE | transfer;
+  const iree_hal_access_scope_t command_processor =
+      IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ |
+      IREE_HAL_ACCESS_SCOPE_ATOMIC_READ | IREE_HAL_ACCESS_SCOPE_ATOMIC_WRITE |
+      transfer;
+  if (source & shader) {
+    barrier->release_cache_control |= profile->shader;
+  }
+  if (target & shader) {
+    barrier->acquire_cache_control |= profile->shader;
+  }
+  // The CP reads grids natively. A shader may also read them to prepare
+  // private ABI fields. Include that reader at publication when the
+  // producer can bypass L2, even if a direct command consumes the barrier.
+  const iree_hal_access_scope_t shader_readers =
+      shader | IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ;
+  if (profile->command_processor_bypasses_l2 && (source & command_processor) &&
+      (target & shader_readers)) {
+    flags |= IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE;
+  }
+  if (profile->command_processor_bypasses_l2 && (source & shader) &&
+      (target & command_processor)) {
+    // GFX12 shader reads can leave earlier dirty L2 lines behind. Crossing to
+    // a bypassing CP reader requires writeback even for a read/read edge.
+    flags |= IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE;
+  }
+  if (flags & IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE) {
+    barrier->release_cache_control |= profile->release;
+  }
+  if (flags & IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE) {
+    barrier->acquire_cache_control |= profile->acquire;
+  }
+  iree_hal_execution_stage_t stages = source_stage;
+  if (!stages && (source || flags)) {
+    // A visibility-only record still covers its local producers. Explicit
+    // source stages (including HOST) let the caller narrow that domain.
+    if ((source & (transfer | IREE_HAL_ACCESS_SCOPE_MEMORY_READ |
+                   IREE_HAL_ACCESS_SCOPE_MEMORY_WRITE)) ||
+        !source) {
+      stages = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE;
+    } else if (source & shader) {
+      stages = IREE_HAL_EXECUTION_STAGE_DISPATCH;
+    }
+  }
+  barrier->execution |= iree_hal_amd_gpu_pm4_barrier_execution(stages);
 }
 
 iree_hal_amd_gpu_pm4_barrier_t iree_hal_amd_gpu_pm4_barrier_prepare(
@@ -108,81 +179,9 @@ iree_hal_amd_gpu_pm4_barrier_t iree_hal_amd_gpu_pm4_barrier_prepare(
   iree_hal_amd_gpu_pm4_barrier_t result = {0};
   for (iree_host_size_t i = 0; i < barriers->count; ++i) {
     const iree_hal_barrier_t* barrier = &barriers->values[i];
-    iree_hal_barrier_flags_t flags =
-        iree_hal_barrier_resolve_cache_flags(barrier);
-    // Validation proves that the recipes cover all ranged effects and use the
-    // queue executor. Global promotion needs only their already captured bits.
-    if (barrier->effects.bits &
-        IREE_HAL_MEMORY_EFFECT_RANGE_RELEASE_TO_SYSTEM) {
-      flags |= IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE;
-    }
-    if (barrier->effects.bits &
-        IREE_HAL_MEMORY_EFFECT_RANGE_ACQUIRE_FROM_SYSTEM) {
-      flags |= IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE;
-    }
-    iree_hal_access_scope_t source = 0;
-    iree_hal_access_scope_t target = 0;
-    for (iree_host_size_t j = 0; j < barrier->memory_barrier_count; ++j) {
-      source |= barrier->memory_barriers[j].source_scope;
-      target |= barrier->memory_barriers[j].target_scope;
-    }
-    for (iree_host_size_t j = 0; j < barrier->buffer_barrier_count; ++j) {
-      source |= barrier->buffer_barriers[j].source_scope;
-      target |= barrier->buffer_barriers[j].target_scope;
-    }
-    const iree_hal_access_scope_t transfer =
-        IREE_HAL_ACCESS_SCOPE_TRANSFER_READ |
-        IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE;
-    const iree_hal_access_scope_t shader =
-        IREE_HAL_ACCESS_SCOPE_CONSTANT_READ |
-        IREE_HAL_ACCESS_SCOPE_DISPATCH_READ |
-        IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE |
-        IREE_HAL_ACCESS_SCOPE_ATOMIC_READ | IREE_HAL_ACCESS_SCOPE_ATOMIC_WRITE |
-        transfer;
-    const iree_hal_access_scope_t command_processor =
-        IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ |
-        IREE_HAL_ACCESS_SCOPE_ATOMIC_READ | IREE_HAL_ACCESS_SCOPE_ATOMIC_WRITE |
-        transfer;
-    const iree_hal_access_scope_t external =
-        IREE_HAL_ACCESS_SCOPE_HOST_READ | IREE_HAL_ACCESS_SCOPE_HOST_WRITE |
-        IREE_HAL_ACCESS_SCOPE_MEMORY_READ | IREE_HAL_ACCESS_SCOPE_MEMORY_WRITE;
-    if (source & shader) {
-      result.release_cache_control |= profile->shader;
-    }
-    if (target & shader) {
-      result.acquire_cache_control |= profile->shader;
-    }
-    if ((source & external) ||
-        (profile->command_processor_bypasses_l2 &&
-         (source & command_processor) && (target & shader))) {
-      flags |= IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE;
-    }
-    if ((target & external) ||
-        (profile->command_processor_bypasses_l2 && (source & shader) &&
-         (target & command_processor))) {
-      // GFX12 shader reads can leave earlier dirty L2 lines behind. Crossing to
-      // a bypassing CP reader requires writeback even for a read/read edge.
-      flags |= IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE;
-    }
-    if (flags & IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE) {
-      result.release_cache_control |= profile->release;
-    }
-    if (flags & IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE) {
-      result.acquire_cache_control |= profile->acquire;
-    }
-    iree_hal_execution_stage_t stages = barrier->source_stage_mask;
-    if (!stages && (source || flags)) {
-      // A visibility-only record still covers its local producers. Explicit
-      // source stages (including HOST) let the caller narrow that domain.
-      if ((source & (transfer | IREE_HAL_ACCESS_SCOPE_MEMORY_READ |
-                     IREE_HAL_ACCESS_SCOPE_MEMORY_WRITE)) ||
-          !source) {
-        stages = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE;
-      } else if (source & shader) {
-        stages = IREE_HAL_EXECUTION_STAGE_DISPATCH;
-      }
-    }
-    result.execution |= iree_hal_amd_gpu_pm4_barrier_execution(stages);
+    iree_hal_amd_gpu_pm4_barrier_add(profile, barrier->source_stage_mask,
+                                     iree_hal_amd_gpu_barrier_scopes(barrier),
+                                     &result);
   }
   return result;
 }

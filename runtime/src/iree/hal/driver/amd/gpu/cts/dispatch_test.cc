@@ -963,6 +963,39 @@ TEST_P(GpuNativeDispatchTest, PublishedGridsSurviveWavesAndAliasedOverwrites) {
   }
   const iree_hal_buffer_binding_t bindings[] = {{storage, 4, 12},
                                                 {storage, 0, kBytes}};
+  if (command_type() == AMDF_QUEUE_COMMAND_TYPE_GPU_PM4) {
+    iree_hal_amd_gpu_command_binding_t captured[2];
+    iree_hal_amd_gpu_pm4_command_invocation_t invocation;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_invocation_initialize(
+        recording, {2, bindings}, captured, 0, &invocation));
+    const auto& program = *invocation.program;
+    const auto* words = reinterpret_cast<const uint32_t*>(
+        program.resident.contents.data + program.entry.offset);
+    const auto* queue =
+        reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0]);
+    std::vector<uint32_t> direct_groups;
+    uint32_t targets = 0;
+    uint32_t shader_joins = 0;
+    for (uint32_t i = 0; i < program.entry.word_count;) {
+      const uint32_t opcode = (words[i] >> 8) & 0xff;
+      if (opcode == 0x15) {
+        direct_groups.push_back(words[i + 1]);
+      } else if (opcode == 0x16) {
+        ++targets;
+      } else if (opcode == 0x58 && targets >= 2 && targets <= kTargets) {
+        ++shader_joins;
+        EXPECT_EQ(words[i + 7], queue->options.barriers.shader);
+      }
+      i += ((words[i] >> 16) & 0x3fff) + 2;
+    }
+    // Entry writer, two copies, the shared writer, final copy and writer.
+    EXPECT_EQ(direct_groups, (std::vector<uint32_t>{1, 1, 1, kTargets, 1, 1}));
+    EXPECT_EQ(targets, kTargets + 2);
+    EXPECT_EQ(shader_joins, 63u);
+    EXPECT_EQ(program.dispatch_count, kTargets + 5);
+    EXPECT_TRUE(program.writes_private_data);
+    iree_hal_amd_gpu_pm4_command_invocation_deinitialize(&invocation);
+  }
   iree_hal_semaphore_t* done = nullptr;
   CreateSemaphore(&done);
   Ref<iree_hal_semaphore_t> done_owner(done);

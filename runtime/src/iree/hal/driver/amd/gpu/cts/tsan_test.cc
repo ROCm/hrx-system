@@ -456,7 +456,7 @@ TEST_P(GpuTsanTest, CapacityFailurePreservesStatusAndNativeRetirement) {
   EXPECT_GE(queue_failures_.load(), 1u);
 }
 
-TEST_P(GpuTsanTest, IndirectDispatchRelocatesPacketAndPreparationProgram) {
+TEST_P(GpuTsanTest, IndirectDispatchesUseQueueLocalInstrumentation) {
   Load(IREE_HAL_AMD_GPU_SANITIZER_REPORT_POLICY_REPORT_ONLY);
   ASSERT_FALSE(HasFatalFailure());
   const auto* family = iree_hal_queue_family(queues_[0]);

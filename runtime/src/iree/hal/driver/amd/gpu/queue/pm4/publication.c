@@ -1156,7 +1156,7 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_control(
       (submission->control.command.flags & IREE_HAL_ATOMIC_FLAG_RELEASE)
           ? IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE
           : 0,
-      &before, &after);
+      0, &before, &after);
   if (program) {
     // The host writes the shader's target address and operand into a reusable
     // slot. Acquire those bytes from system memory even for a relaxed atomic

@@ -90,7 +90,7 @@ TEST_P(BarrierTest, AtomicOrderingRetainsBothBoundaries) {
     SCOPED_TRACE(flags);
     iree_hal_amd_gpu_pm4_barrier_t before = {}, after = {};
     iree_hal_amd_gpu_pm4_barrier_control(&profile_, false, flags,
-                                         IREE_HAL_EXECUTION_STAGE_DISPATCH,
+                                         IREE_HAL_EXECUTION_STAGE_DISPATCH, 0,
                                          &before, &after);
     const bool system = (flags & IREE_HAL_ATOMIC_FLAG_SYSTEM_SCOPE) ||
                         profile_.command_processor_bypasses_l2;
@@ -109,7 +109,7 @@ TEST_P(BarrierTest, AtomicOrderingRetainsBothBoundaries) {
   }
   iree_hal_amd_gpu_pm4_barrier_t before = {}, after = {};
   iree_hal_amd_gpu_pm4_barrier_control(
-      &profile_, false, 0, IREE_HAL_EXECUTION_STAGE_ATOMIC, &before, &after);
+      &profile_, false, 0, IREE_HAL_EXECUTION_STAGE_ATOMIC, 0, &before, &after);
   EXPECT_EQ(iree_hal_amd_gpu_pm4_barrier_word_count(before), 2u);
   EXPECT_EQ(iree_hal_amd_gpu_pm4_barrier_word_count(after), 0u);
 }
@@ -119,7 +119,7 @@ TEST_P(BarrierTest, ShaderAtomicsUseTheirRequestedScope) {
     SCOPED_TRACE(flags);
     iree_hal_amd_gpu_pm4_barrier_t before = {}, after = {};
     iree_hal_amd_gpu_pm4_barrier_control(&profile_, true, flags,
-                                         IREE_HAL_EXECUTION_STAGE_ATOMIC,
+                                         IREE_HAL_EXECUTION_STAGE_ATOMIC, 0,
                                          &before, &after);
     const bool system = (flags & IREE_HAL_ATOMIC_FLAG_SYSTEM_SCOPE) != 0;
     EXPECT_EQ(before.execution, 1u);
@@ -272,6 +272,30 @@ TEST_P(BarrierTest, CommandProcessorCrossingsIncludeReadReadDirtyHistory) {
                 cp == IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ ? 0u : 1u);
       EXPECT_EQ(to_cp.execution, 1u);
     }
+  }
+}
+
+TEST_P(BarrierTest, GridPublicationCoversNativeAndHiddenReaders) {
+  const bool bypass = GetParam().gfxip.major == 12;
+  for (auto producer : {IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE,
+                        IREE_HAL_ACCESS_SCOPE_ATOMIC_WRITE}) {
+    const auto barrier =
+        Access(producer, IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ);
+    EXPECT_EQ(barrier.release_cache_control,
+              GetParam().shader | (bypass ? GetParam().release : 0));
+    EXPECT_EQ(barrier.acquire_cache_control, bypass ? GetParam().acquire : 0);
+  }
+  for (auto target : {IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS,
+                      IREE_HAL_EXECUTION_STAGE_DISPATCH}) {
+    iree_hal_amd_gpu_pm4_barrier_t before = {}, after = {};
+    iree_hal_amd_gpu_pm4_barrier_control(&profile_, true,
+                                         IREE_HAL_ATOMIC_FLAG_ACQUIRE, 0,
+                                         target, &before, &after);
+    EXPECT_EQ(after.execution, IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE);
+    EXPECT_EQ(after.acquire_cache_control,
+              bypass && target == IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS
+                  ? GetParam().acquire
+                  : GetParam().shader);
   }
 }
 

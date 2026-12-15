@@ -1358,9 +1358,7 @@ static iree_status_t iree_hal_amd_gpu_aql_command_control(
                          (header & IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED) != 0;
   buffer->last_header = &packet->words[0];
   buffer->pending_barrier = after;
-  if (command.kind == IREE_HAL_AMD_GPU_CONTROL_WAIT ||
-      (command.flags & IREE_HAL_ATOMIC_FLAG_ACQUIRE) ||
-      (target_stage & IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS)) {
+  if (iree_hal_amd_gpu_control_orders_grids(command, target_stage)) {
     buffer->grid_state = IREE_HAL_AMD_GPU_AQL_GRID_AFTER_DEPENDENCY;
   }
   ++buffer->program->operation_count;

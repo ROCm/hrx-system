@@ -68,6 +68,9 @@ typedef struct iree_hal_amd_gpu_pm4_command_buffer_t {
   iree_hal_amd_gpu_pm4_barrier_profile_t profile;
   // First failed native recording mutation; prevents sealing partial packets.
   iree_status_t recording_status;
+  // Open grid writer's X word in the temporary packet stream. Holds its
+  // first row offset until the next grid dependency or end of recording.
+  uint32_t* grid_count;
   // Adjacent public barriers are combined before the next native command.
   iree_hal_amd_gpu_pm4_barrier_t pending_barrier;
   // Copies recorded since the last join; drained before the program exits.
@@ -406,6 +409,19 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_drain_timestamps(
   return iree_ok_status();
 }
 
+// PM4 command data contains only packed grid rows. Recording segments never
+// move, even across IB blocks. Finalize one launch extent per batch without
+// visiting the individual rows or updating the packet for each consumer.
+static void iree_hal_amd_gpu_pm4_command_end_grid_batch(
+    iree_hal_amd_gpu_pm4_command_buffer_t* buffer) {
+  if (buffer->grid_count) {
+    const uint32_t length =
+        buffer->recording.storage.command_data.length - *buffer->grid_count;
+    *buffer->grid_count = length / sizeof(iree_hal_amd_gpu_pm4_grid_row_t);
+    buffer->grid_count = NULL;
+  }
+}
+
 static iree_status_t iree_hal_amd_gpu_pm4_command_end(
     iree_hal_command_buffer_t* base) {
   iree_hal_amd_gpu_pm4_command_buffer_t* buffer = (void*)base;
@@ -417,6 +433,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_end(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
   buffer->program->value_count =
       buffer->inputs.count + iree_hal_amd_gpu_pm4_command_first_input(buffer);
+  iree_hal_amd_gpu_pm4_command_end_grid_batch(buffer);
   iree_hal_amd_gpu_command_inputs_seal(&buffer->inputs);
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_seal(buffer));
   if (buffer->resources) {
@@ -457,14 +474,14 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_buffer_barrier(
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_record_status(
         buffer, iree_hal_amd_gpu_pm4_command_drain_timestamps(buffer)));
   }
-  const iree_hal_barrier_list_t list = {.count = 1, .values = barrier};
-  const iree_hal_amd_gpu_pm4_barrier_t prepared =
-      iree_hal_amd_gpu_pm4_barrier_prepare(&buffer->profile, &list);
-  buffer->pending_barrier.release_cache_control |=
-      prepared.release_cache_control;
-  buffer->pending_barrier.acquire_cache_control |=
-      prepared.acquire_cache_control;
-  buffer->pending_barrier.execution |= prepared.execution;
+  const iree_hal_amd_gpu_barrier_scopes_t scopes =
+      iree_hal_amd_gpu_barrier_scopes(barrier);
+  if (iree_hal_amd_gpu_barrier_orders_grids(barrier->target_stage_mask,
+                                            scopes)) {
+    iree_hal_amd_gpu_pm4_command_end_grid_batch(buffer);
+  }
+  iree_hal_amd_gpu_pm4_barrier_add(&buffer->profile, barrier->source_stage_mask,
+                                   scopes, &buffer->pending_barrier);
   return iree_ok_status();
 }
 
@@ -508,8 +525,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_control(
                        !(command.flags & IREE_HAL_ATOMIC_FLAG_ZERO_COMPUTE);
   iree_hal_amd_gpu_pm4_barrier_t after = {0};
   iree_hal_amd_gpu_pm4_barrier_control(&buffer->profile, program, command.flags,
-                                       source_stage, &buffer->pending_barrier,
-                                       &after);
+                                       source_stage, target_stage,
+                                       &buffer->pending_barrier, &after);
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
   uint32_t offset = 0;
   uint32_t* words = NULL;
@@ -531,9 +548,6 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_control(
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_pointer(
         buffer, false, offset + 24 * 4, IREE_HAL_AMD_GPU_PM4_VALUE_INSTANCE,
         argument_offset, true));
-    if (target_stage & ~IREE_HAL_EXECUTION_STAGE_HOST) {
-      after.execution |= IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
-    }
   } else {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_recording_commands(
         &buffer->recording, iree_hal_amd_gpu_control_word_count(command),
@@ -555,6 +569,9 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_control(
         buffer, false,
         offset + 4 * iree_hal_amd_gpu_control_address_word(command), value,
         target.offset, false));
+  }
+  if (iree_hal_amd_gpu_control_orders_grids(command, target_stage)) {
+    iree_hal_amd_gpu_pm4_command_end_grid_batch(buffer);
   }
   buffer->pending_barrier = after;
   ++buffer->program->operation_count;
@@ -922,6 +939,13 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_prepare_grid(
       IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_COMMAND_DATA |
           IREE_HAL_AMD_GPU_RECORDING_FIXUP_WIDE));
 
+  // Later consumers share the first writer across shader dependencies.
+  // Every target has independent argument/packet storage. Cooperative sync
+  // state remains a separate command-processor reset at the actual launch.
+  if (buffer->grid_count) {
+    return iree_ok_status();
+  }
+
   // Even invariant addresses require a join before overwriting private
   // geometry that an earlier invocation might still be reading.
   buffer->program->writes_private_data = true;
@@ -952,6 +976,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_prepare_grid(
       &command_offset, &words));
   iree_hal_amd_gpu_pm4_dispatch_emit_prepare(words, &buffer->pool->grids, 0,
                                              buffer->profile.shader);
+  buffer->grid_count = &words[IREE_HAL_AMD_GPU_PM4_GRID_COUNT_WORD];
+  *buffer->grid_count = row_offset;
   return iree_hal_amd_gpu_pm4_command_pointer(
       buffer, false,
       command_offset + IREE_HAL_AMD_GPU_PM4_GRID_ARGUMENT_WORD * 4,
@@ -1005,11 +1031,6 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
         &buffer->inputs, config.workgroup_count_ref,
         IREE_HAL_AMD_GPU_PM4_SITE_QUEUE, parameter_length, parameter_alignment,
         false, &parameters_value));
-  }
-  if (prepare_grid) {
-    buffer->pending_barrier.acquire_cache_control |=
-        buffer->profile.command_processor_bypasses_l2 ? buffer->profile.acquire
-                                                      : buffer->profile.shader;
   }
   if (function->launch.requirements &
       IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_TSAN) {
