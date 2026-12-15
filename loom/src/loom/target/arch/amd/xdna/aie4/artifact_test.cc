@@ -117,7 +117,7 @@ struct DmaWindow {
   size_t endpoints;   // Concurrent DMA endpoints.
   size_t executions;  // Total task iterations on those endpoints.
   size_t workers;     // Cores enabled and joined with those endpoints.
-  size_t resets;      // Core DMA channels explicitly stopped before reuse.
+  size_t resets;      // SRAM DMA channels explicitly stopped before reuse.
 };
 
 void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
@@ -133,6 +133,7 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
     uint32_t pool;    // Address of selector zero.
     uint32_t stride;  // Byte distance between descriptors.
     uint32_t status;  // Register polled before reuse.
+    bool shim;        // External streams must drain to an exact word count.
   };
   std::map<uint32_t, Queue> queues;
   const auto* family = &loom_aie4_partitions[2];
@@ -148,7 +149,7 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           const auto engine = loom_aie4_dma_engine(facts->kind, direction, i);
           queues[base + engine.control + 4] = {base + engine.pool_base,
                                                row < 2 ? 48u : 32u,
-                                               base + engine.status};
+                                               base + engine.status, row == 0};
         }
       }
     }
@@ -157,11 +158,13 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
       loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_COMPUTE)
           ->memory;
   struct Pending {
-    uint32_t address;  // Immutable descriptor used until queue drain.
-    uint32_t tasks;    // Queue entries posted before any completion wait.
+    const Queue* queue;  // Owns the descriptor bank.
+    uint32_t address;    // First descriptor in the chain.
+    uint32_t tasks;      // Queue entries posted before any completion wait.
+    bool reset;          // Channel stopped after its last transfer.
   };
   std::map<uint32_t, Pending> active;
-  std::set<uint32_t> descriptors;
+  std::map<uint32_t, uint32_t> descriptors;  // Address to SRAM link word.
   for (uint32_t page = 0; page < allocation.load_count; ++page) {
     const auto* base = bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
     const uint32_t length = iree_unaligned_load_le_u16(base + 8);
@@ -181,7 +184,16 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
                 core_memory.program_capacity) {
           EXPECT_TRUE(active.empty());
         } else {
-          EXPECT_TRUE(descriptors.insert(address).second);
+          const uint32_t words = iree_unaligned_load_le_u16(base + descriptor);
+          const uint32_t prefix =
+              iree_unaligned_load_le_u32(base + descriptor + 4);
+          ASSERT_LE(descriptor + prefix + 4 * words, length);
+          const auto* payload = base + descriptor + prefix;
+          const uint32_t link =
+              words == 6 || words == 11
+                  ? iree_unaligned_load_le_u32(payload + 4 * (words - 1))
+                  : 0;
+          EXPECT_TRUE(descriptors.emplace(address, link).second);
         }
         i += 4;
       } else if (command == 5) {
@@ -200,7 +212,7 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           EXPECT_EQ(window.endpoints, active.size());
           EXPECT_EQ(window.workers, 0u);
           const auto [pending, inserted] =
-              active.emplace(queue.status, Pending{address, 0});
+              active.emplace(queue.status, Pending{&queue, address, 0, false});
           EXPECT_EQ(pending->second.address, address);
           EXPECT_LE(++pending->second.tasks, 16u);
           const uint32_t count = 1u + iree_unaligned_load_le_u16(base + i + 10);
@@ -212,8 +224,11 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
               queues.find(iree_unaligned_load_le_u32(base + i + 4) + 4);
           if (reset != queues.end()) {
             EXPECT_TRUE(running.empty());
-            EXPECT_EQ(reset->second.stride, 32u);  // Compute DMA.
+            EXPECT_FALSE(reset->second.shim);
             ASSERT_EQ(active.count(reset->second.status), 1u);
+            auto& pending = active.at(reset->second.status);
+            EXPECT_FALSE(pending.reset);
+            pending.reset = true;
             ++windows->back().resets;
           }
         }
@@ -236,7 +251,22 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           EXPECT_TRUE(running.empty());
           const auto it = active.find(address);
           ASSERT_NE(it, active.end());
-          EXPECT_EQ(descriptors.erase(it->second.address), 1u);
+          const Pending& pending = it->second;
+          uint32_t next = pending.address;
+          do {
+            const auto descriptor = descriptors.find(next);
+            ASSERT_NE(descriptor, descriptors.end());
+            const uint32_t link = descriptor->second;
+            descriptors.erase(descriptor);
+            if (!(link & (1u << 26))) {
+              EXPECT_FALSE(pending.reset);
+              break;
+            }
+            next = pending.queue->pool + (link >> 27) * pending.queue->stride;
+            if (next == pending.address) {
+              EXPECT_TRUE(pending.reset);
+            }
+          } while (next != pending.address);
           active.erase(it);
         }
         i += 16;
@@ -476,15 +506,18 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   EXPECT_EQ(windows[3].endpoints, 6u * 2);
 }
 
-// The source traverses 65536 words 65536 times. Both cores count down
-// modulo 2^32. Each consumes the full stream with one DMA task.
-TEST_F(ControllerTest, MulticastsBeyondThe32BitRecordCount) {
+// Both cores consume the same 2^32 records and publish one word per
+// record. One finite shim task queue in each direction bounds seven
+// resident core and column engines.
+TEST_F(ControllerTest, MulticastsAndInterleavesBeyondThe32BitRecordCount) {
   const std::string source = std::string(kTarget) + R"(@consume() asm {
   program.group 2
   program.run @tile, 0, 2
   fifo.load 0, 0, 0, 4 {binding_stride = 4, capacity = 3, free_lock = 0, period = 65536, records = 4294967296, tile_stride = 4}
+  fifo.interleave 1, 64, 16, 4 {binding_stride = 8, capacity = 1, free_lock = 2, period = 65536, records = 4294967296, tile_stride = 4, via_offset = 32, via_part = 1}
   program.run @tile, 0, 3
   fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 4}
+  fifo.send 1, 16 {capacity = 1, free_lock = 2, tile_stride = 4}
   return
 }
 aie4.target<core> @core
@@ -492,10 +525,14 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   %take = mov.r.long -1
   %give = mov.r 1
   %start = mov.r 0
+  %result = mov.p 917520
   low.br ^loop(%start: reg<aie4.r>)
 ^loop(%remaining: reg<aie4.r>):
   acq %take, 49
   rel %give, 48
+  acq %take, 50
+  store.r.32 %remaining, %result, 0
+  rel %give, 51
   %next = add.r.imm %remaining, -1
   low.cond_br %next, ^body, ^exit : reg<aie4.r>
 ^body:
@@ -515,12 +552,13 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
       artifact_.contents, &target, iree_allocator_system(), &image_));
   const auto* tables = iree_hal_amd_xdna_image_tables(image_);
   EXPECT_EQ(tables->bindings[0].minimum_byte_length, 65536u * 4);
+  EXPECT_EQ(tables->bindings[1].minimum_byte_length, 64 + 65536u * 8);
   std::vector<DmaWindow> windows;
   ASSERT_NO_FATAL_FAILURE(ReadDmaWindows(image_, &windows));
   ASSERT_EQ(windows.size(), 1u);
-  EXPECT_EQ(windows[0].endpoints, 3u);
-  EXPECT_EQ(windows[0].executions, 65536u + 2);
-  EXPECT_EQ(windows[0].resets, 2u);
+  EXPECT_EQ(windows[0].endpoints, 9u);
+  EXPECT_EQ(windows[0].executions, 2 * 65536u + 7);
+  EXPECT_EQ(windows[0].resets, 7u);
 }
 
 // A full compute tile needs a second descriptor for its last word. That
@@ -1361,6 +1399,12 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   const std::string next = "program.run @tile, 0, 3\n";
   const std::string receive =
       "fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 16}\n";
+  const std::string interleave =
+      "fifo.interleave 1, 0, 0, 16 {capacity = 1, free_lock = 0, records = 4, "
+      "period = 4, tile_stride = 16, binding_stride = 32, via_offset = 0, "
+      "via_part = 0}\n";
+  const std::string send =
+      "fifo.send 0, 0 {capacity = 1, free_lock = 0, tile_stride = 16}\n";
   const std::string store =
       "fifo.store 0, 0, 0, 16 {capacity = 1, free_lock = 0, records = 4, "
       "period = 4, tile_stride = 16, binding_stride = 16}\n";
@@ -1392,6 +1436,13 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            pair + load(0) + next + receive + load(0),  // Credit collision.
            pair + store + next + receive,  // An output has no siblings.
            pair + drain(0) + next + receive,
+           run + interleave,  // Missing second producer.
+           pair + store + next + send,
+           pair + interleave + "program.run @tile, 1, 3\n" + send,
+           "program.group 3\n" + run + interleave + next + send +
+               "program.run @tile, 0, 4\n" + send,  // Third producer.
+           "program.group 3\n" + run + interleave + next + send +
+               "program.run @tile, 0, 4\n" + replay(60),  // Last scratch word.
            "program.group 3\n" + run + load(0) + next + receive +
                "program.run @tile, 0, 4\n"
                "fifo.receive 1, 0 {capacity = 1, free_lock = 0, tile_stride = "

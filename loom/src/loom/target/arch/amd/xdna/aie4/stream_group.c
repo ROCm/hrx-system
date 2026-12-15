@@ -49,9 +49,9 @@ static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
   uint32_t direct = 0;
   for (loom_aie4_stream_t* stream = streams; stream; stream = stream->next) {
     if (fresh_group) {
-      stream->source = UINT8_MAX;
+      stream->peer = UINT8_MAX;
     }
-    if (stream->source != UINT8_MAX || !loom_aie4_ingress(stream)) {
+    if (stream->peer != UINT8_MAX || !loom_aie4_ingress(stream)) {
       continue;
     }
     stream->via_offset = UINT32_MAX;
@@ -130,8 +130,85 @@ static bool loom_aie4_extend_multicast(const loom_xdna_array_family_t* family,
   return true;
 }
 
-// Each core adds at most one writer. When it would exhaust the live shim
-// receivers, stage the smallest exclusive output until the group drains.
+// Two independent writers can extend the same word walk, in either order,
+// without adding a dimension for the producer. The next record still has
+// to fit the shim after doubling the outer extent.
+static bool loom_aie4_adjacent_outputs(const loom_xdna_dma_facts_t* shim,
+                                       const loom_aie4_stream_t* a,
+                                       const loom_aie4_stream_t* b) {
+  if (a->transfer.ordinal != b->transfer.ordinal ||
+      a->transfer.length != b->transfer.length ||
+      a->phase->transfers != b->phase->transfers ||
+      a->phase->period != b->phase->period ||
+      a->phase->byte_stride != b->phase->byte_stride) {
+    return false;
+  }
+  const loom_aie4_binding_pattern_t* p = a->transfer.pattern;
+  const loom_aie4_binding_pattern_t* q = b->transfer.pattern;
+  const uint32_t fields = p ? p->field_count : 0;
+  if (fields != (q ? q->field_count : 0) ||
+      (fields && memcmp(p->fields, q->fields, fields * sizeof(*p->fields)))) {
+    return false;
+  }
+  const uint32_t extent = fields ? p->outer_extent : a->transfer.length / 4;
+  const uint32_t step = fields ? p->fields[fields - 1] : 1;
+  const uint64_t x = a->transfer.binding_offset;
+  const uint64_t y = b->transfer.binding_offset;
+  if ((x < y ? y - x : x - y) != (uint64_t)extent * step * 4) {
+    return false;
+  }
+  const uint32_t stride = (uint32_t)a->phase->byte_stride;
+  const uint32_t period = stride ? (uint32_t)a->phase->period : 1;
+  const loom_aie4_period_mode_t mode = loom_aie4_period_mode(
+      shim, fields / 2, 2 * extent, step, period, stride / 4);
+  const uint32_t records = mode == LOOM_AIE4_PERIOD_ITERATOR ? 1 : period;
+  return mode != LOOM_AIE4_PERIOD_UNAVAILABLE &&
+         (uint64_t)records * (a->transfer.length / 2) <=
+             shim->maximum_encoded_transfer_length &&
+         a->phase->transfers / records <=
+             loom_xdna_dma_queued_repetitions(shim);
+}
+
+typedef struct loom_aie4_output_t {
+  // Independently routable stream on this column.
+  loom_aie4_stream_t* stream;
+  // Identity of the closed worker program that orders its publications.
+  iree_host_size_t program;
+  // Index of the stream in the enclosing group.
+  uint8_t ordinal;
+} loom_aie4_output_t;
+
+// A packed drain needs exclusive ownership until all workers finish. A
+// live relay preserves every write in order, including repeated periods.
+// Its two outputs have already passed the group's independence check.
+static bool loom_aie4_pair_outputs(const loom_xdna_dma_facts_t* shim,
+                                   const loom_aie4_output_t* outputs,
+                                   uint32_t count, uint32_t capacity,
+                                   uint32_t* used) {
+  for (uint32_t i = 0; i < count; ++i) {
+    loom_aie4_stream_t* first = outputs[i].stream;
+    const uint32_t bytes = 4u * first->transfer.length;
+    if (bytes > capacity - *used) {
+      continue;
+    }
+    for (uint32_t j = i + 1; j < count; ++j) {
+      loom_aie4_stream_t* second = outputs[j].stream;
+      if (outputs[i].program == outputs[j].program &&
+          loom_aie4_adjacent_outputs(shim, first, second)) {
+        first->via_offset = *used;
+        first->partner = second;
+        second->peer = outputs[i].ordinal;
+        *used += bytes;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Each core adds at most one writer. Under receiver pressure, a short
+// exclusive output can drain without coupling workers' credit cycles.
+// Otherwise share one live shim by pairing two of the current writers.
 // A failed join closes the group. Only its admission state and the added
 // worker's tentative inputs may change before all placements fit.
 static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
@@ -150,6 +227,8 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
   uint32_t outputs = 0;
   uint64_t drain_bytes = UINT64_MAX;
   loom_aie4_stream_t* drain = NULL;
+  loom_aie4_output_t candidates[LOOM_AIE4_SHIM_RECEIVERS + 1];
+  uint32_t candidate_count = 0;
   uint8_t ordinal = 0;
   iree_host_size_t program = added->program;
   for (const loom_aie4_action_t* run = first; run <= last; ++run) {
@@ -160,13 +239,25 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
     }
     for (loom_aie4_stream_t* stream = worker->streams; stream;
          stream = stream->next, ++ordinal) {
-      const bool sender = stream->source == UINT8_MAX;
-      if (sender && run->tile.column == column &&
-          stream->via_offset == UINT32_MAX) {
+      const bool leader = stream->peer == UINT8_MAX;
+      const bool direct = leader && run->tile.column == column &&
+                          stream->via_offset == UINT32_MAX;
+      if (stream->partner && run->tile.column == column) {
+        ++outputs;
+      } else if (direct) {
         if (loom_aie4_ingress(stream)) {
           inputs += worker != added;
         } else {
           ++outputs;
+          // The same closed program publishes after the same input rounds.
+          // With one input or paired inputs, a faster producer can only
+          // wait for a round whose input credits it has already returned.
+          if (worker->paired_inputs || stream->owner->binding_count <= 2) {
+            candidates[candidate_count++] = (loom_aie4_output_t){
+                .stream = stream,
+                .program = worker == added ? program : worker->program,
+                .ordinal = ordinal};
+          }
           if (stream->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
               stream->phase->transfers <= UINT32_MAX) {
             const uint64_t bytes =
@@ -190,14 +281,13 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
         // siblings. A worker that can run ahead on one input may share only
         // one sender. Paired workers cannot form a cycle: all have returned
         // the credits preceding the least advanced worker's next pair.
-        if (sender && stream->phase == other->phase &&
-            other->source == UINT8_MAX &&
-            added->multicast_source == UINT8_MAX &&
+        if (leader && stream->phase == other->phase &&
+            other->peer == UINT8_MAX && added->multicast_source == UINT8_MAX &&
             (worker->multicast_source == UINT8_MAX ||
              worker->multicast_source == ordinal) &&
             loom_aie4_extend_multicast(family, row, run->tile.column, column,
                                        ordinal)) {
-          other->source = ordinal;
+          other->peer = ordinal;
           if (!worker->paired_inputs) {
             worker->multicast_source = ordinal;
           }
@@ -214,11 +304,13 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
     return false;
   }
   if (outputs > shim->channel_counts[1]) {
-    if (!drain || next + drain_bytes > capacity) {
+    if (drain && drain_bytes <= capacity - next) {
+      drain->via_offset = next;
+      next += (uint32_t)drain_bytes;
+    } else if (!loom_aie4_pair_outputs(shim, candidates, candidate_count,
+                                       capacity, &next)) {
       return false;
     }
-    drain->via_offset = next;
-    next += (uint32_t)drain_bytes;
   }
   *used = next;
   added->program = program;

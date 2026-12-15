@@ -83,9 +83,9 @@ pipeline.def<kernel> @difference_row(%row: index, %base: index, %depth: index) r
   }
 }
 
-// Three rows send to disjoint ranges through one column. Gaps between the
-// output words must survive the projection from the single local slot.
-// The middle row has the same SRAM addresses but wraps after two reads.
+// Three rows send through one column. The first and last write the right
+// and left words of each pair, respectively. The middle row has a shorter
+// input ring and writes a padded range whose gaps must survive.
 pipeline.def<kernel> public retain @differences() run(%source: buffer, %destination: buffer) {
   %x, %y = buffer.assume.noalias %source, %destination : buffer, buffer
   %input, %output = buffer.assume.alignment %x, %y {minimum_alignment = 4} : buffer, buffer
@@ -96,16 +96,15 @@ pipeline.def<kernel> public retain @differences() run(%source: buffer, %destinat
   %pairs = index.constant 4099 : index
   %pair_bytes = index.constant 8 : index
   %second = index.mul %pairs, %pair_bytes : index
-  %third = index.mul %second, %c2 : index
-  pipeline.compose @difference_row[%c2, %c0, %c3](%input, %output) : [index, index, index](buffer, buffer)
+  pipeline.compose @difference_row[%c2, %c4, %c3](%input, %output) : [index, index, index](buffer, buffer)
   pipeline.compose @difference_row[%c3, %second, %c2](%input, %output) : [index, index, index](buffer, buffer)
-  pipeline.compose @difference_row[%c4, %third, %c3](%input, %output) : [index, index, index](buffer, buffer)
+  pipeline.compose @difference_row[%c4, %c0, %c3](%input, %output) : [index, index, index](buffer, buffer)
 }
 
 func.def @differences_reference(%source: buffer, %destination: buffer) {
   %origin = index.constant 0 : offset
-  %input = buffer.view %source[%origin] : buffer -> view<3x4099x2xi32>
-  %output = buffer.view %destination[%origin] : buffer -> view<3x4099x2xi32>
+  %input = buffer.view %source[%origin] : buffer -> view<2x4099x2xi32>
+  %output = buffer.view %destination[%origin] : buffer -> view<2x4099x2xi32>
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -114,19 +113,21 @@ func.def @differences_reference(%source: buffer, %destination: buffer) {
   %passes = config.get @passes : index
   %previous = index.sub %passes, %c1 : index
   %base = index.mul %previous, %pairs : index
-  scf.for %row = [%c0 to %c3 step %c1] {
+  scf.for %worker = [%c0 to %c3 step %c1] {
+    %row = index.div %worker, %c2 : index
+    %lane = index.rem %worker, %c2 : index
     scf.for %i = [%c0 to %pairs step %c1] {
       %first = index.mul %i, %c2 : index
       %next = index.add %first, %c1 : index
       %a = index.rem %first, %pairs : index
       %b = index.rem %next, %pairs : index
-      %left = view.load %input[%row, %a, 0] : view<3x4099x2xi32> -> i32
-      %right = view.load %input[%row, %b, 0] : view<3x4099x2xi32> -> i32
+      %left = view.load %input[%row, %a, %lane] : view<2x4099x2xi32> -> i32
+      %right = view.load %input[%row, %b, %lane] : view<2x4099x2xi32> -> i32
       %delta = scalar.subi %left, %right : i32
       %position = index.add %base, %i : index
       %ordinal = index.cast %position : index to i32
       %tagged = scalar.addi %ordinal, %delta : i32
-      view.store %tagged, %output[%row, %i, 0] : i32, view<3x4099x2xi32>
+      view.store %tagged, %output[%row, %i, %lane] : i32, view<2x4099x2xi32>
     }
   }
   func.return
@@ -135,11 +136,11 @@ func.def @differences_reference(%source: buffer, %destination: buffer) {
 check.scenario @adjacent_pairs {
   check.trial[3](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
-    %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<3x4099x2xi32>
-    %output = check.generate.fill value(-123456) : tensor<3x4099x2xi32>
-    check.compare<@differences, @differences_reference>(%input, %output) : (tensor<3x4099x2xi32>, tensor<3x4099x2xi32>) -> () {
-      check.expect.bitwise actual(%input) expected(%input) : tensor<3x4099x2xi32>
-      check.expect.bitwise actual(%output) expected(%output) : tensor<3x4099x2xi32>
+    %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<2x4099x2xi32>
+    %output = check.generate.fill value(-123456) : tensor<2x4099x2xi32>
+    check.compare<@differences, @differences_reference>(%input, %output) : (tensor<2x4099x2xi32>, tensor<2x4099x2xi32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<2x4099x2xi32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x4099x2xi32>
     }
   }
   check.return

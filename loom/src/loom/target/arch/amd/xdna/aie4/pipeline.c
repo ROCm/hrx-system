@@ -114,6 +114,7 @@ static void loom_aie4_binding_pattern(
     }
   }
   const uint64_t width = span - (uint64_t)(count - 1) * pitch;
+  pattern->outer_extent = remaining;
   pattern->band = (loom_storage_geometry_band_t){
       .period = pitch, .width = iree_min(width, pitch)};
 }
@@ -498,7 +499,7 @@ static iree_status_t loom_aie4_select_stream(
   loom_aie4_stream_t stream = {.transfer = transfer,
                                .phase = phase,
                                .via_offset = UINT32_MAX,
-                               .source = UINT8_MAX};
+                               .peer = UINT8_MAX};
   if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     if (copy->cache_policy.cache_temporal ==
             LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL &&
@@ -1361,7 +1362,7 @@ static iree_status_t loom_aie4_emit_instruction(
   const loom_low_descriptor_t* descriptor = &set->descriptors[descriptor_index];
   const loom_low_descriptor_layout_t* fields =
       loom_low_descriptor_layout(set, descriptor);
-  loom_named_attr_t attributes[11 + 2 * LOOM_AIE4_SHIM_OUTER_AXES];
+  loom_named_attr_t attributes[12 + 2 * LOOM_AIE4_SHIM_OUTER_AXES];
   const iree_host_size_t count =
       value_count + (pattern ? pattern->field_count : 0);
   for (iree_host_size_t j = 0; j < count; ++j) {
@@ -1412,18 +1413,25 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
                                            const loom_low_descriptor_set_t* set,
                                            const loom_aie4_stream_t* stream) {
   const loom_aie4_action_t* transfer = &stream->transfer;
-  if (stream->source != UINT8_MAX) {
-    const uint64_t values[] = {stream->source, transfer->tile_offset,
+  const bool ingress = loom_aie4_ingress(stream);
+  if (stream->peer != UINT8_MAX) {
+    const uint64_t values[] = {stream->peer, transfer->tile_offset,
                                stream->capacity, stream->storage->stride,
                                stream->free_lock};
     return loom_aie4_emit_instruction(
-        builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_RECEIVE,
+        builder, set,
+        ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_RECEIVE
+                : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_SEND,
         loom_symbol_ref_null(), IREE_ARRAYSIZE(values), values, NULL,
         transfer->location);
   }
   const loom_pipeline_transport_phase_t* phase = stream->phase;
+  const bool second =
+      stream->partner &&
+      stream->partner->transfer.binding_offset < transfer->binding_offset;
   const uint64_t values[] = {transfer->ordinal,
-                             transfer->binding_offset,
+                             second ? stream->partner->transfer.binding_offset
+                                    : transfer->binding_offset,
                              transfer->tile_offset,
                              transfer->length,
                              phase->transfers,
@@ -1432,18 +1440,23 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
                              stream->capacity,
                              stream->storage->stride,
                              stream->free_lock,
-                             stream->via_offset};
+                             stream->via_offset,
+                             second};
   const bool indirect = stream->via_offset != UINT32_MAX;
-  const uint16_t descriptor =
-      loom_aie4_ingress(stream)
-          ? (indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY
-                      : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD)
-          : (indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN
-                      : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE);
-  return loom_aie4_emit_instruction(builder, set, descriptor,
-                                    loom_symbol_ref_null(),
-                                    IREE_ARRAYSIZE(values) - !indirect, values,
-                                    transfer->pattern, transfer->location);
+  uint16_t descriptor;
+  if (stream->partner) {
+    descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_INTERLEAVE;
+  } else if (ingress) {
+    descriptor = indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY
+                          : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD;
+  } else {
+    descriptor = indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN
+                          : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE;
+  }
+  return loom_aie4_emit_instruction(
+      builder, set, descriptor, loom_symbol_ref_null(),
+      IREE_ARRAYSIZE(values) - !indirect - !stream->partner, values,
+      transfer->pattern, transfer->location);
 }
 
 static iree_status_t loom_aie4_entry(

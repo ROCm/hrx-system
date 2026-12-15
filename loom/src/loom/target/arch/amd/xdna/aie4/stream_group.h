@@ -24,6 +24,8 @@ typedef struct loom_aie4_binding_pattern_t {
   loom_storage_geometry_band_t band;
   // Number of trailing word-dimension immediates for one record.
   uint32_t field_count;
+  // Number of coordinates visited on the unwrapped outermost axis.
+  uint32_t outer_extent;
   // Inner wrap, outer step pairs in native word units.
   uint32_t fields[2 * LOOM_AIE4_SHIM_OUTER_AXES];
 } loom_aie4_binding_pattern_t;
@@ -74,6 +76,8 @@ typedef struct loom_aie4_stream_t {
   struct loom_aie4_stream_t* next;
   // Complete ring storage before projection onto the transferred bytes.
   const loom_xdna_channel_storage_t* storage;
+  // Second producer of a merged output. NULL on all other streams.
+  const struct loom_aie4_stream_t* partner;
   // Packed records in column SRAM, or UINT32_MAX for a direct stream.
   uint32_t via_offset;
   // Number of local records.
@@ -82,8 +86,8 @@ typedef struct loom_aie4_stream_t {
   uint8_t free_lock;
   // Selected input retention or output ownership from the invocation proof.
   uint8_t binding_policy;
-  // Earlier FIFO in the same group, or UINT8_MAX for an independent sender.
-  uint8_t source;
+  // Earlier FIFO owning the shared binding endpoint, or UINT8_MAX.
+  uint8_t peer;
 } loom_aie4_stream_t;
 
 typedef struct loom_aie4_progress_t {

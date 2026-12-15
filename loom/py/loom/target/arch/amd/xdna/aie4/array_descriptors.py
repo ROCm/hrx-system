@@ -48,6 +48,14 @@ fifo.receive branches an earlier fifo.load or fifo.replay to a different core
 of the same group. A cross-column circuit turns on the receiving core's row.
 The source index counts FIFO instructions from zero in the enclosing program
 group. Each receiver supplies its own ring and locks.
+
+fifo.interleave and a later fifo.send combine two outputs in one column.
+Each producer publishes records of length bytes. The shim stores pairs, with
+the binding word dimensions applying to the entire 2 * length bytes. via_part
+chooses the first producer's half (0 or 1) and sink in fifo.send names the
+fifo.interleave by its FIFO index. Each half has two credited slots in the
+4 * length bytes of column scratch at via_offset. A producer may wait for its
+peer to finish an earlier record. The group joins the last shim write.
 """
 
 from pathlib import Path
@@ -72,7 +80,7 @@ from loom.target.low_descriptors import (
 )
 
 _KEY = "amd.xdna.aie4.array"
-_WIDE_FIELDS = {"binding_offset": 57, "records": 64}
+_FIELD_BITS = {"binding_offset": 57, "records": 64, "via_part": 1}
 _SCHEDULE = f"{_KEY}.schedule"
 _CONTROL = f"{_KEY}.control"
 
@@ -108,7 +116,7 @@ def _operation(
                 flags=(ImmediateFlag.DEFAULT_VALUE,)
                 if field == "storage_bytes" or field in _WORD_DIMENSIONS
                 else (),
-                unsigned_max=(1 << _WIDE_FIELDS.get(field, 32)) - 1,
+                unsigned_max=(1 << _FIELD_BITS.get(field, 32)) - 1,
             )
             for field in fields + attributes
         ),
@@ -165,6 +173,12 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("fifo.replay", _RECORD, _VIA_COLUMN),
         _operation("fifo.receive", ("source", "tile_offset"), _SLOTS),
         _operation("fifo.drain", _RECORD, _VIA_COLUMN),
+        _operation(
+            "fifo.interleave",
+            _RECORD,
+            (*_RING, "via_offset", "via_part", *_WORD_DIMENSIONS),
+        ),
+        _operation("fifo.send", ("sink", "tile_offset"), _SLOTS),
     ),
     requires_explicit_asm_surface=True,
 )
