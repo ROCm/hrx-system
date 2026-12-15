@@ -382,6 +382,7 @@ class OperandFormMatchKind(CEnum):
     ALL_EQUAL_EXACT_I64 = "LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_EXACT_I64"
     # Generated receiving-class guard; the payload is a replacement operand index.
     ACCEPTED_REGISTER_CLASS = "LOOM_LOW_OPERAND_FORM_MATCH_ACCEPTED_REGISTER_CLASS"
+    ALL_EQUAL_EXACT_I32 = "LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_EXACT_I32"
 
 
 class OperandFormImmediateAction(CEnum):

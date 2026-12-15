@@ -549,7 +549,7 @@ def test_matrix_input_retention_requires_matching_accumulator_width() -> None:
 
 
 def test_cdna_dot_identity_uses_native_opcode_and_preserves_aliases() -> None:
-    overlay = next(overlay for overlay in _gfx940_core_overlays() if overlay.semantic_tag == "dot.f16f16.f32x1")
+    overlay = next(overlay for overlay in _gfx940_core_overlays() if overlay.descriptor_key == "amdgpu.v_dot4_i32_i8")
     descriptor = _descriptor(
         overlay.descriptor_key,
         semantic_tag=overlay.semantic_tag,
@@ -571,7 +571,15 @@ def test_cdna_dot_identity_uses_native_opcode_and_preserves_aliases() -> None:
         amdgpu_target_refs._descriptor_trait_context(
             replace(_AMDGPU_CDNA3_CORE_DESCRIPTOR_SET_BASE, descriptors=tuple(replace(descriptor, key=f"dot{index}", encoding_id=index) for index in range(7)))
         )
-    with _raises_value_error("one DWORD result and lhs/rhs/acc inputs"):
+    inline = replace(
+        descriptor,
+        operands=descriptor.operands[:-1],
+        immediates=(Immediate("imm32", ImmediateKind.SIGNED, encoding_field_id=AMDGPU_ENCODING_FIELD_IDS["SRC2"]),),
+    )
+    assert amdgpu_target_refs._descriptor_trait_names(context, inline) == amdgpu_target_refs._descriptor_trait_names(context, descriptor)
+    with _raises_value_error("register or inline accumulator"):
+        amdgpu_target_refs._descriptor_trait_names(context, replace(inline, immediates=(replace(inline.immediates[0], encoding_field_id=AMDGPU_ENCODING_FIELD_IDS["SRC1"]),)))
+    with _raises_value_error("register or inline accumulator"):
         amdgpu_target_refs._descriptor_trait_names(context, replace(descriptor, operands=descriptor.operands[:-1]))
     # RDNA uses its own hardware/delay-ALU contract and has no CDNA channels.
     context = amdgpu_target_refs._descriptor_trait_context(

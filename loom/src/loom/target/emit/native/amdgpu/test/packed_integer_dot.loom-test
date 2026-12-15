@@ -66,3 +66,73 @@ low.func.def target<amdgpu.rdna3.core>(@target) @signs(%lhs: reg<amdgpu.vgpr>, %
 0xCC194000
 0x1C020501
 0xBFB00000
+
+// ====
+
+// RUN: emit amdgpu-assembly @inline_starts
+amdgpu.target<gfx1100> @target
+
+low.func.def target<amdgpu.rdna3.core>(@target) @inline_starts(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %s8s8 = v_dot4_i32_i8_src2_inline %lhs, %rhs, -16
+  %s8u8 = v_dot4_i32_iu8_s8u8_src2_inline %s8s8, %rhs, 0
+  %u8s8 = v_dot4_i32_iu8_u8s8_src2_inline %lhs, %s8u8, 64
+  %u8u8 = v_dot4_u32_u8_src2_inline %u8s8, %rhs, -1
+  %s4s4 = v_dot8_i32_i4_src2_inline %u8u8, %rhs, 1
+  %s4u4 = v_dot8_i32_iu4_s4u4_src2_inline %lhs, %s4s4, -16
+  %u4s4 = v_dot8_i32_iu4_u4s4_src2_inline %s4u4, %rhs, 0
+  %u4u4 = v_dot8_u32_u4_src2_inline %lhs, %u4s4, 64
+  return %u4u4
+}
+// ----
+  v_dot4_i32_i8 v2, v1, v0, -16
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_dot4_i32_iu8 v2, v2, v0, 0 neg_lo:[1,0,0]
+  v_dot4_i32_iu8 v2, v1, v2, 64 neg_lo:[0,1,0]
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_dot4_u32_u8 v2, v2, v0, -1
+  v_dot8_i32_i4 v2, v2, v0, 1
+  s_delay_alu instid0(VALU_DEP_1) | instskip(NEXT) | instid1(VALU_DEP_1)
+  v_dot8_i32_iu4 v2, v1, v2, -16 neg_lo:[1,0,0]
+  v_dot8_i32_iu4 v0, v2, v0, 0 neg_lo:[0,1,0]
+  s_delay_alu instid0(VALU_DEP_1)
+  v_dot8_u32_u4 v0, v1, v0, 64
+  s_endpgm
+
+// ====
+
+// RUN: emit amdgpu-native-words @inline_starts
+amdgpu.target<gfx1100> @target
+
+low.func.def target<amdgpu.rdna3.core>(@target) @inline_starts(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %s8s8 = v_dot4_i32_i8_src2_inline %lhs, %rhs, -16
+  %s8u8 = v_dot4_i32_iu8_s8u8_src2_inline %s8s8, %rhs, 0
+  %u8s8 = v_dot4_i32_iu8_u8s8_src2_inline %lhs, %s8u8, 64
+  %u8u8 = v_dot4_u32_u8_src2_inline %u8s8, %rhs, -1
+  %s4s4 = v_dot8_i32_i4_src2_inline %u8u8, %rhs, 1
+  %s4u4 = v_dot8_i32_iu4_s4u4_src2_inline %lhs, %s4s4, -16
+  %u4s4 = v_dot8_i32_iu4_u4s4_src2_inline %s4u4, %rhs, 0
+  %u4u4 = v_dot8_u32_u4_src2_inline %lhs, %u4s4, 64
+  return %u4u4
+}
+// ----
+0xCC164002
+0x7B420101
+0xBF870091
+0xCC164002
+0x3A020102
+0xCC164002
+0x5B020501
+0xBF870091
+0xCC174002
+0x1B060102
+0xCC184002
+0x7A060102
+0xBF870091
+0xCC184002
+0x3B420501
+0xCC184000
+0x5A020102
+0xBF870001
+0xCC194000
+0x1B020101
+0xBFB00000

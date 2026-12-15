@@ -41,10 +41,12 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_dot2_f32_f16",
     "amdgpu.v_dot2_f32_bf16",
     "amdgpu.v_dot4_i32_i8",
+    "amdgpu.v_dot4_i32_i8.src2_inline",
     "amdgpu.v_dot4_u32_u8",
     "amdgpu.v_dot4_i32_iu8.u8s8",
     "amdgpu.v_dot4_i32_iu8.s8u8",
     "amdgpu.v_dot8_i32_i4",
+    "amdgpu.v_dot8_i32_i4.src2_inline",
     "amdgpu.v_dot8_i32_iu4.s4u4",
     "amdgpu.v_dot8_i32_iu4.u4s4",
     "amdgpu.v_dot8_u32_u4",
@@ -612,6 +614,7 @@ def _mixed_integer_dot_fallback(
     # also lets different rows reuse it when they share a signed input.
     signed = ValueRef.temporary("lhs_registers" if lhs_signed else "rhs_registers")
     unsigned = ValueRef.temporary("rhs_registers" if lhs_signed else "lhs_registers")
+    correction = _descriptor(f"{dot.key}.src2_inline")
     move = _descriptor("amdgpu.v_mov_b32")
     xor = _descriptor("amdgpu.v_xor_b32")
     subtract = _descriptor("amdgpu.v_sub_u32")
@@ -623,7 +626,7 @@ def _mixed_integer_dot_fallback(
             *guards,
             *(
                 Guard.descriptor_available(d, diagnostic=_PACKED_DESCRIPTOR_DIAGNOSTIC)
-                for d in (move, xor, dot, subtract)
+                for d in (move, xor, dot, correction, subtract)
             ),
         ),
         emit=(
@@ -636,13 +639,6 @@ def _mixed_integer_dot_fallback(
                 form=DescriptorEmitForm.CONST,
             ),
             EmitDescriptorOp(
-                descriptor=move,
-                results={"dst": ValueRef.temporary("zero")},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"imm32": 0},
-                form=DescriptorEmitForm.CONST,
-            ),
-            EmitDescriptorOp(
                 descriptor=xor,
                 operands={"lhs": unsigned, "rhs": ValueRef.temporary("bias")},
                 results={"dst": ValueRef.temporary("biased")},
@@ -650,13 +646,13 @@ def _mixed_integer_dot_fallback(
                 form=DescriptorEmitForm.PER_LANE_SEQUENCE,
             ),
             EmitDescriptorOp(
-                descriptor=dot,
+                descriptor=correction,
                 operands={
                     "lhs": signed,
                     "rhs": ValueRef.temporary("bias"),
-                    "acc": ValueRef.temporary("zero"),
                 },
                 results={"dst": ValueRef.temporary("correction")},
+                immediates={"imm32": 0},
                 result_types=result_type,
                 form=DescriptorEmitForm.PER_LANE_SEQUENCE,
             ),

@@ -232,3 +232,22 @@ low.func.def target<amdgpu.cdna3.core>(@target) @loop_dot_operand_read(%lhs: reg
   s_branch .Lbb1
 .Lbb3:
   s_endpgm
+
+// ====
+// An inline start forwards to the next accumulator. A multiplicand read
+// still needs the full result latency, even with the same opcode.
+// RUN: emit amdgpu-assembly @dot_inline_start
+amdgpu.target<gfx90a> @target
+
+low.func.def target<amdgpu.cdna2.core>(@target) @dot_inline_start(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %start = v_dot4_i32_i8_src2_inline %lhs, %rhs, 0
+  %next = v_dot4_i32_i8 %lhs, %rhs, %start
+  %product = v_dot4_i32_i8_src2_inline %next, %rhs, 0
+  return %product
+}
+// ----
+  v_dot4_i32_i8 v2, v0, v1, 0
+  v_dot4_i32_i8 v0, v0, v1, v2
+  s_nop 2
+  v_dot4_i32_i8 v0, v0, v1, 0
+  s_endpgm

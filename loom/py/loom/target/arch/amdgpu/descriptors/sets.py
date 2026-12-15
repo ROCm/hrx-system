@@ -2400,19 +2400,10 @@ def _gfx12_core_overlay_descriptors(
     )
 
 
-_GFX125X_NATIVE_PACKED_DOT_DESCRIPTOR_KEYS = frozenset(
-    {
-        # LLVM FeatureDot7Insts.
-        "amdgpu.v_dot4_i32_i8",
-        "amdgpu.v_dot4_i32_iu8.s8u8",
-        "amdgpu.v_dot4_i32_iu8.u8s8",
-        "amdgpu.v_dot4_u32_u8",
-        # LLVM FeatureDot8Insts.
-        "amdgpu.v_dot8_i32_i4",
-        "amdgpu.v_dot8_i32_iu4.s4u4",
-        "amdgpu.v_dot8_i32_iu4.u4s4",
-        "amdgpu.v_dot8_u32_u4",
-    }
+# FeatureDot7Insts and FeatureDot8Insts apply to the hardware opcodes.
+# Operand forms and mixed-sign spellings share their base instruction.
+_GFX125X_NATIVE_PACKED_DOT_INSTRUCTIONS = frozenset(
+    {"V_DOT4_I32_IU8", "V_DOT4_U32_U8", "V_DOT8_I32_IU4", "V_DOT8_U32_U4"}
 )
 
 
@@ -2427,7 +2418,7 @@ def _gfx125x_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             )
             and (
                 not (overlay.semantic_tag or "").startswith("dot.")
-                or overlay.descriptor_key in _GFX125X_NATIVE_PACKED_DOT_DESCRIPTOR_KEYS
+                or overlay.instruction_name in _GFX125X_NATIVE_PACKED_DOT_INSTRUCTIONS
             )
         ),
         _s_getreg_b32_cluster_workgroup_flat_id_overlay(),

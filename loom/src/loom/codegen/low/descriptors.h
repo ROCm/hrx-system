@@ -422,6 +422,9 @@ typedef enum loom_low_operand_form_match_kind_e {
   // descriptor-local index is match_i64. Generated only when static operand
   // compatibility cannot prove the remap accepts every source class.
   LOOM_LOW_OPERAND_FORM_MATCH_ACCEPTED_REGISTER_CLASS = 3,
+  // All units have the same exact i32 payload. Interpret its bits as signed
+  // before checking the replacement immediate's range.
+  LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_EXACT_I32 = 4,
 } loom_low_operand_form_match_kind_t;
 
 typedef enum loom_low_operand_form_immediate_action_e {
@@ -1416,7 +1419,7 @@ typedef struct loom_low_operand_form_match_t {
   // Predicate kind used to test the source operand facts or register class.
   loom_low_operand_form_match_kind_t match_kind;
   // Exact value for ALL_EQUAL_I64, or replacement descriptor-local operand
-  // index for ACCEPTED_REGISTER_CLASS. Unused by ALL_EQUAL_EXACT_I64.
+  // index for ACCEPTED_REGISTER_CLASS. Unused by the exact payload matches.
   int64_t match_i64;
 } loom_low_operand_form_match_t;
 

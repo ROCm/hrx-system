@@ -233,32 +233,33 @@ static bool loom_low_select_operand_form_matches(
   }
   const loom_value_facts_t facts =
       loom_value_fact_table_lookup(value_facts, value_id);
+  loom_value_facts_t element = loom_value_facts_unknown();
+  int64_t value = 0;
+  if (!loom_value_facts_query_all_equal_element(&value_facts->context, facts,
+                                                &element) ||
+      !loom_value_facts_as_exact_i64(element, &value)) {
+    return false;
+  }
   switch (match->match_kind) {
-    case LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_I64: {
-      loom_value_facts_t element = loom_value_facts_unknown();
-      if (!loom_value_facts_query_all_equal_element(&value_facts->context,
-                                                    facts, &element)) {
+    case LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_I64:
+      if (value != match->match_i64) {
         return false;
       }
-      int64_t value = 0;
-      if (!loom_value_facts_as_exact_i64(element, &value) ||
-          value != match->match_i64) {
+      break;
+    case LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_EXACT_I32:
+      // A register constant can spell the same word as -1 or 0xFFFFFFFF.
+      if (value < INT32_MIN || value > UINT32_MAX) {
         return false;
       }
-      *out_matched_value = value;
-      return true;
-    }
-    case LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_EXACT_I64: {
-      loom_value_facts_t element = loom_value_facts_unknown();
-      if (!loom_value_facts_query_all_equal_element(&value_facts->context,
-                                                    facts, &element)) {
-        return false;
-      }
-      return loom_value_facts_as_exact_i64(element, out_matched_value);
-    }
+      value = (int32_t)(uint32_t)value;
+      break;
+    case LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_EXACT_I64:
+      break;
     default:
       return false;
   }
+  *out_matched_value = value;
+  return true;
 }
 
 static bool loom_low_packet_has_operand_forms(

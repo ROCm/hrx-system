@@ -1423,6 +1423,7 @@ static bool loom_low_operand_form_match_kind_is_valid(
     loom_low_operand_form_match_kind_t kind) {
   switch (kind) {
     case LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_I64:
+    case LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_EXACT_I32:
     case LOOM_LOW_OPERAND_FORM_MATCH_ALL_EQUAL_EXACT_I64:
     case LOOM_LOW_OPERAND_FORM_MATCH_ACCEPTED_REGISTER_CLASS:
       return true;
