@@ -263,8 +263,9 @@ static void loom_serve_transcription_end(
       completed ? loom_serve_recognition_stream_statistics(row->stream) : NULL,
       completed ? &row->statistics : NULL, row->arrival, work_status,
       &delivered);
-  const loom_service_telemetry_outcome_t outcome = loom_service_request_outcome(
-      work, loom_service_delivery_result(delivered, delivery_status));
+  const loom_service_request_result_t request_result =
+      loom_service_request_result(work, work_status, delivered,
+                                  delivery_status);
   if (work == LOOM_SERVICE_WORK_FAILED ||
       (!iree_status_is_ok(delivery_status) &&
        !iree_status_is_ok(work_status))) {
@@ -273,11 +274,8 @@ static void loom_serve_transcription_end(
   if (!iree_status_is_ok(delivery_status)) {
     loom_service_telemetry_error(&service->telemetry, row->id, delivery_status);
   }
-  loom_serve_recognition_request_end(
-      service, row, outcome,
-      work == LOOM_SERVICE_WORK_FAILED || iree_status_is_ok(delivery_status)
-          ? work_status
-          : delivery_status);
+  loom_serve_recognition_request_end(service, row, request_result.outcome,
+                                     request_result.primary_status);
   iree_status_free(delivery_status);
   if (row->owns_transcription) {
     loom_serve_transcription_release(service, row);

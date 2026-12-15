@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 #include "iree/base/api.h"
@@ -77,7 +78,8 @@ inline void ExpectRequestHistory(const loom_runtime_telemetry_stream_t* stream,
                                  uint64_t request,
                                  loom_service_telemetry_outcome_t outcome,
                                  uint64_t code,
-                                 const std::vector<uint64_t>& causes) {
+                                 const std::vector<uint64_t>& causes,
+                                 std::string_view first_cause_prefix = {}) {
   ASSERT_NE(stream, nullptr);
   const uint64_t head = loom_runtime_telemetry_stream_head(stream);
   uint64_t cursor = 0;
@@ -99,6 +101,11 @@ inline void ExpectRequestHistory(const loom_runtime_telemetry_stream_t* stream,
       EXPECT_FALSE(ended);
       loom_service_telemetry_diagnostic_t cause;
       std::memcpy(&cause, record.data.words, sizeof(cause));
+      if (observed.empty() && !first_cause_prefix.empty()) {
+        const std::string_view message(cause.message, cause.length);
+        EXPECT_EQ(message.substr(0, first_cause_prefix.size()),
+                  first_cause_prefix);
+      }
       observed.push_back(cause.code);
     } else if (record.event == &LOOM_SERVICE_TELEMETRY_REQUEST_END) {
       EXPECT_TRUE(begun);

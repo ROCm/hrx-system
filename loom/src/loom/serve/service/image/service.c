@@ -461,9 +461,10 @@ static void loom_serve_image_settle(loom_serve_image_service_t* service,
                                     iree_status_t delivery_status) {
   const loom_service_work_result_t work_result =
       loom_serve_image_work_result(result);
-  const loom_service_telemetry_outcome_t outcome = loom_service_request_outcome(
-      work_result, loom_service_delivery_result(delivered, delivery_status));
-  if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
+  const loom_service_request_result_t request_result =
+      loom_service_request_result(work_result, work_status, delivered,
+                                  delivery_status);
+  if (request_result.outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
     loom_service_telemetry_latency_publish_output(&service->telemetry.latency,
                                                   service->telemetry.stream,
                                                   request, arrival_time);
@@ -475,14 +476,9 @@ static void loom_serve_image_settle(loom_serve_image_service_t* service,
   if (!iree_status_is_ok(delivery_status)) {
     loom_service_telemetry_error(&service->telemetry, request, delivery_status);
   }
-  if (work_result == LOOM_SERVICE_WORK_FAILED ||
-      iree_status_is_ok(delivery_status)) {
-    loom_serve_image_request_end(service, request, arrival_time, work, outcome,
-                                 work_status);
-  } else {
-    loom_serve_image_request_end(service, request, arrival_time, work, outcome,
-                                 delivery_status);
-  }
+  loom_serve_image_request_end(service, request, arrival_time, work,
+                               request_result.outcome,
+                               request_result.primary_status);
   iree_status_free(delivery_status);
 }
 

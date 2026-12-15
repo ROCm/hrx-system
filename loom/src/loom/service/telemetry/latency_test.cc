@@ -30,15 +30,33 @@ TEST(RequestOutcomeTest, WorkAndDeliverySettleOnce) {
       {LOOM_SERVICE_TELEMETRY_CANCELLED, LOOM_SERVICE_TELEMETRY_CANCELLED,
        LOOM_SERVICE_TELEMETRY_FAILED},
   };
+  const iree_status_code_t work_codes[] = {
+      IREE_STATUS_OK, IREE_STATUS_INVALID_ARGUMENT, IREE_STATUS_DATA_LOSS,
+      IREE_STATUS_CANCELLED};
   loom_service_telemetry_counters_t counters = {};
   for (auto work : {LOOM_SERVICE_WORK_COMPLETED, LOOM_SERVICE_WORK_DECLINED,
                     LOOM_SERVICE_WORK_FAILED, LOOM_SERVICE_WORK_CANCELLED}) {
     for (auto delivery :
          {LOOM_SERVICE_DELIVERY_ACCEPTED, LOOM_SERVICE_DELIVERY_WITHDRAWN,
           LOOM_SERVICE_DELIVERY_FAILED}) {
-      const auto outcome = loom_service_request_outcome(work, delivery);
-      EXPECT_EQ(expected[work][delivery], outcome);
-      loom_service_telemetry_count_outcome(&counters, outcome);
+      const auto work_status = iree_status_from_code(work_codes[work]);
+      const auto delivery_status =
+          iree_status_from_code(delivery == LOOM_SERVICE_DELIVERY_FAILED
+                                    ? IREE_STATUS_RESOURCE_EXHAUSTED
+                                    : IREE_STATUS_OK);
+      const auto result = loom_service_request_result(
+          work, work_status, delivery == LOOM_SERVICE_DELIVERY_ACCEPTED,
+          delivery_status);
+      EXPECT_EQ(expected[work][delivery], result.outcome);
+      const auto expected_code =
+          expected[work][delivery] == LOOM_SERVICE_TELEMETRY_FAILED &&
+                  work != LOOM_SERVICE_WORK_FAILED
+              ? IREE_STATUS_RESOURCE_EXHAUSTED
+              : work_codes[work];
+      EXPECT_EQ(expected_code, iree_status_code(result.primary_status));
+      loom_service_telemetry_count_outcome(&counters, result.outcome);
+      iree_status_free(work_status);
+      iree_status_free(delivery_status);
     }
   }
   EXPECT_EQ(1u, counters.completed);

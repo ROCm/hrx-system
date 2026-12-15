@@ -398,6 +398,40 @@ TEST_F(SourceDecisionServiceTest, DisconnectedPreflightRejectionRetiresClaim) {
       interfaces_[0].runtime.vtable->is_pending(interfaces_[0].runtime.self));
 }
 
+TEST_F(SourceDecisionServiceTest, StopDeclinesBeforeTheFirstAdvance) {
+  const auto& service = interfaces_[0];
+  const auto& counters = *service.telemetry.counters;
+  for (bool fail_reply : {false, true}) {
+    loom_serve::testing::HttpClient client(Send(kNoul));
+    loom_serve_http_claim_t* claim = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &claim, &request));
+    if (fail_reply) {
+      send_allocator_.FailNextOwnerAllocation();
+    }
+    service.http.accept(service.http.self, claim,
+                        LOOM_RUNTIME_SERVICE_FLAG_STOPPING);
+    ASSERT_FALSE(service.runtime.vtable->has_requests(service.runtime.self));
+    EXPECT_FALSE(send_allocator_.armed());
+    std::string response;
+    IREE_ASSERT_OK(http_.Read(client.release(), fail_reply, &response));
+    if (fail_reply) {
+      EXPECT_TRUE(response.empty());
+    } else {
+      EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u) << response;
+      EXPECT_NE(response.find("finite_request_error"), std::string::npos);
+    }
+  }
+  EXPECT_EQ(counters.requests, 2u);
+  EXPECT_EQ(counters.rejected, 1u);
+  EXPECT_EQ(counters.failed, 1u);
+  EXPECT_EQ(counters.batches, 0u);
+  loom_service::testing::ExpectRequestHistory(
+      service.telemetry.stream, 2, LOOM_SERVICE_TELEMETRY_FAILED,
+      IREE_STATUS_RESOURCE_EXHAUSTED, {IREE_STATUS_RESOURCE_EXHAUSTED},
+      "finite service is stopping");
+}
+
 TEST_F(SourceDecisionServiceTest, NativePressureRejectsHttpWithoutTakingAJob) {
   using Call = std::unique_ptr<loom_service_finite_call_t,
                                decltype(&loom_service_finite_call_close)>;

@@ -134,6 +134,12 @@ static void loom_serve_finite_http_accept(void* self,
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
   const iree_time_t arrival_time = iree_time_now();
+  if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
+    loom_serve_finite_http_decline(service, arrival_time, claim,
+                                   LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
+                                   IREE_SV("finite service is stopping"));
+    return;
+  }
   if (!iree_string_view_equal(request->method, IREE_SV("POST")) ||
       !iree_string_view_equal(
           request->path, iree_make_cstring_view(loom_serve_service_endpoint(

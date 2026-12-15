@@ -857,6 +857,29 @@ TEST_F(SpeechReadinessTest,
 class SpeechHistoryTest : public SpeechReadinessTest,
                           public ::testing::WithParamInterface<History> {};
 
+TEST_F(SpeechReadinessTest, FailedStopReplyRetainsTheReason) {
+  generated_prefix_capacity_ = 0;
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  loom_serve::testing::HttpClient client;
+  IREE_ASSERT_OK(Send(&client, 1));
+  loom_serve_http_claim_t* claim = nullptr;
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(http_.TakeRequest(client.get(), &claim, &request));
+  fail_next_transport_allocation_.store(true);
+  actual_.http.accept(actual_.http.self, claim,
+                      LOOM_RUNTIME_SERVICE_FLAG_STOPPING);
+  ASSERT_FALSE(fail_next_transport_allocation_.load());
+  EXPECT_FALSE(actual_.runtime.vtable->has_requests(actual_.runtime.self));
+  std::string response;
+  IREE_ASSERT_OK(http_.Read(client.release(), /*allow_empty=*/true, &response));
+  EXPECT_TRUE(response.empty());
+  EXPECT_EQ(submitted_.load(), 0u);
+  loom_service::testing::ExpectRequestHistory(
+      actual_.telemetry.stream, 1, LOOM_SERVICE_TELEMETRY_FAILED,
+      IREE_STATUS_RESOURCE_EXHAUSTED, {IREE_STATUS_RESOURCE_EXHAUSTED},
+      "speech service is stopping");
+}
+
 TEST_P(SpeechHistoryTest, FailedRefusalAndAdmissionPreserveTheNextRequest) {
   generated_prefix_capacity_ = 0;
   ASSERT_NO_FATAL_FAILURE(

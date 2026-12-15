@@ -348,22 +348,21 @@ static void loom_serve_speech_settle(loom_serve_speech_service_t* service,
                                      const loom_serve_speech_job_t* job,
                                      loom_service_work_result_t work,
                                      const iree_status_t work_status,
-                                     bool delivered,
+                                     iree_string_view_t reason, bool delivered,
                                      iree_status_t delivery_status) {
-  const loom_service_telemetry_outcome_t outcome = loom_service_request_outcome(
-      work, loom_service_delivery_result(delivered, delivery_status));
+  const loom_service_request_result_t request_result =
+      loom_service_request_result(work, work_status, delivered,
+                                  delivery_status);
   if (!iree_status_is_ok(delivery_status)) {
-    loom_service_telemetry_error(&service->telemetry, job->id, delivery_status);
+    loom_service_telemetry_error_scoped(&service->telemetry, job->id, reason,
+                                        delivery_status);
   }
   const loom_service_telemetry_completion_t completion = {
       .request = job->id,
       .arrival_time = job->arrival_time,
-      .outcome = outcome};
+      .outcome = request_result.outcome};
   const iree_time_t now = loom_service_telemetry_request_end(
-      &service->telemetry, &completion,
-      work == LOOM_SERVICE_WORK_FAILED || iree_status_is_ok(delivery_status)
-          ? work_status
-          : delivery_status);
+      &service->telemetry, &completion, request_result.primary_status);
   loom_serve_speech_record_weights(service, now);
   iree_status_free(delivery_status);
 }
@@ -384,8 +383,8 @@ static void loom_serve_speech_consumer_end(
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, delivered);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_status_code(delivery_status));
   IREE_TRACE_ZONE_END(z0);
-  loom_serve_speech_settle(service, job, work, status, delivered,
-                           delivery_status);
+  loom_serve_speech_settle(service, job, work, status, iree_string_view_empty(),
+                           delivered, delivery_status);
 }
 
 // Before admission, the HTTP owner still holds the claim. The reply can
@@ -400,7 +399,11 @@ static void loom_serve_speech_reject(loom_serve_speech_service_t* service,
   bool delivered = false;
   iree_status_t delivery_status = loom_serve_speech_http_reject(
       claim, response_status, message, service->host_allocator, &delivered);
-  loom_serve_speech_settle(service, job, work, status, delivered,
+  // A fixed preflight refusal has no status of its own. Keep its public
+  // reason if the response fails. Parsed diagnostics were recorded separately.
+  const iree_string_view_t reason =
+      iree_status_is_ok(status) ? message : iree_string_view_empty();
+  loom_serve_speech_settle(service, job, work, status, reason, delivered,
                            delivery_status);
 }
 

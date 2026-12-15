@@ -224,9 +224,10 @@ static void loom_service_finite_job_destroy(
       job->consumer.self, service->protocol, job->status, job->work,
       job->work == LOOM_SERVICE_WORK_COMPLETED ? &job->statistics : NULL,
       &job->response, &delivered);
-  const loom_service_telemetry_outcome_t outcome = loom_service_request_outcome(
-      job->work, loom_service_delivery_result(delivered, delivery_status));
-  if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
+  const loom_service_request_result_t request_result =
+      loom_service_request_result(job->work, job->status, delivered,
+                                  delivery_status);
+  if (request_result.outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
     loom_service_telemetry_latency_publish_output(&service->telemetry.latency,
                                                   service->telemetry.stream,
                                                   job->id, job->arrival_time);
@@ -244,12 +245,9 @@ static void loom_service_finite_job_destroy(
       .request = job->id,
       .arrival_time = job->arrival_time,
       .input_tokens = job->statistics.input_tokens,
-      .outcome = outcome};
+      .outcome = request_result.outcome};
   loom_service_telemetry_request_end(&service->telemetry, &completion,
-                                     job->work == LOOM_SERVICE_WORK_FAILED ||
-                                             iree_status_is_ok(delivery_status)
-                                         ? job->status
-                                         : delivery_status);
+                                     request_result.primary_status);
   iree_status_free(delivery_status);
   iree_status_free(job->status);
   iree_string_builder_deinitialize(&job->response);
