@@ -33,9 +33,10 @@ typedef struct iree_hal_amd_gpu_aql_indirect_arguments_t {
   uint32_t header;
   // Full workgroup size in X/Y/Z, copied from the admitted launch.
   uint32_t workgroup_size[3];
-  // Hidden block-count byte offsets in the target's argument segment.
-  // UINT32_MAX means absent, including every caller-owned native argument.
-  uint32_t count_offsets[3];
+  // Hidden count byte offsets. UINT32_MAX means absent. A nonzero high
+  // halfword otherwise gives the exclusive end of a halfword table whose
+  // start is in the low halfword, relative to the private argument base.
+  uint32_t count_destinations[3];
   // Initialized ABI padding, ignored by the shader.
   uint32_t reserved;
 } iree_hal_amd_gpu_aql_indirect_arguments_t;
@@ -48,9 +49,14 @@ iree_status_t iree_hal_amd_gpu_aql_indirect_program_query(
     iree_hal_amd_gpu_gfxip_version_t gfxip, iree_const_byte_span_t* out_code,
     iree_hal_amd_gpu_image_kernel_t* out_kernel);
 
+// Encodes the runtime-owned XYZ destinations, or UINT32_MAX for each
+// absent or caller-owned field.
+void iree_hal_amd_gpu_aql_indirect_count_destinations(
+    const iree_hal_amd_gpu_kernarg_layout_t* layout,
+    iree_hal_dispatch_flags_t flags, uint32_t out_destinations[3]);
+
 // Captures fixed launch facts without inspecting any packet or user bytes.
-// Prepared copies may coalesce adjacent hidden fields or describe disjoint
-// ABI offsets. Caller-owned indirect arguments are never modified.
+// Caller-owned indirect arguments are never modified.
 void iree_hal_amd_gpu_aql_indirect_prepare(
     const iree_hal_amd_gpu_kernarg_layout_t* layout,
     const iree_hal_amd_gpu_dispatch_geometry_t* geometry,

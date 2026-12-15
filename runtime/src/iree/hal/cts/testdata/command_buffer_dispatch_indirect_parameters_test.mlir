@@ -1,6 +1,6 @@
 // Writes an indirect dispatch parameter buffer containing workgroup_count =
 // [4, 1, 1]. Used by CTS tests that need a dispatch to produce the parameters
-// consumed by a later dynamic indirect dispatch.
+// consumed by a later indirect dispatch.
 
 #pipeline_layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>

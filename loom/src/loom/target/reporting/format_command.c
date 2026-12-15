@@ -47,6 +47,20 @@ static iree_status_t loom_report_command_storage_json(
   return loom_json_object_end(&object);
 }
 
+// Spell the semantic masks as they appear in the Low cmd.domain enum.
+static const char* loom_report_command_domain_name(
+    loom_cmd_program_domain_t domain) {
+  static const char* const names[] = {"",
+                                      "dispatch",
+                                      "transfer",
+                                      "dispatch_and_transfer",
+                                      "indirect",
+                                      "dispatch_and_indirect",
+                                      "transfer_and_indirect",
+                                      "all"};
+  return names[domain];
+}
+
 static iree_status_t loom_report_command_json(
     const loom_target_compile_report_command_t* command,
     loom_output_stream_t* stream) {
@@ -55,10 +69,21 @@ static iree_status_t loom_report_command_json(
   IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
       &object, IREE_SV("kind"),
       loom_target_compile_report_command_kind_name(command->kind)));
+  const bool barrier_before =
+      command->dependency.source &&
+      command->kind != LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER;
   IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
-      &object, IREE_SV("barrier_before"),
-      (command->flags & LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER_BEFORE) !=
-          0));
+      &object, IREE_SV("barrier_before"), barrier_before));
+  if (barrier_before) {
+    IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+        &object, IREE_SV("source_domain"),
+        iree_make_cstring_view(
+            loom_report_command_domain_name(command->dependency.source))));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+        &object, IREE_SV("target_domain"),
+        iree_make_cstring_view(
+            loom_report_command_domain_name(command->dependency.target))));
+  }
   if (!iree_string_view_is_empty(command->entry_name)) {
     IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
         &object, IREE_SV("entry"), command->entry_name));
@@ -78,8 +103,7 @@ static iree_status_t loom_report_command_json(
       IREE_RETURN_IF_ERROR(loom_json_array_end(&array));
       break;
     }
-    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_STATIC:
-    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_DYNAMIC: {
+    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT: {
       IREE_RETURN_IF_ERROR(
           loom_json_object_begin_field(&object, IREE_SV("count_buffer")));
       IREE_RETURN_IF_ERROR(loom_report_command_buffer_json(
@@ -165,10 +189,6 @@ static iree_status_t loom_report_command_plan_json(
       loom_json_object_begin_field(&object, IREE_SV("transient")));
   IREE_RETURN_IF_ERROR(
       loom_report_command_storage_json(&plan->transient, stream));
-  IREE_RETURN_IF_ERROR(
-      loom_json_object_begin_field(&object, IREE_SV("launch_counts")));
-  IREE_RETURN_IF_ERROR(
-      loom_report_command_storage_json(&plan->launch_counts, stream));
   if (mode == LOOM_TARGET_COMPILE_REPORT_FORMAT_MODE_DETAILS) {
     if (plan->commands || plan->command_count == 0) {
       IREE_RETURN_IF_ERROR(
@@ -297,12 +317,16 @@ static iree_status_t loom_report_command_text(
     iree_string_builder_t* builder) {
   const iree_string_view_t kind =
       loom_target_compile_report_command_kind_name(command->kind);
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      builder, "  command[%" PRIu32 "]: %.*s%s", ordinal, (int)kind.size,
-      kind.data,
-      command->flags & LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER_BEFORE
-          ? " barrier_before"
-          : ""));
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_format(builder, "  command[%" PRIu32 "]: %.*s",
+                                        ordinal, (int)kind.size, kind.data));
+  if (command->dependency.source &&
+      command->kind != LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        builder, " barrier_before(%s -> %s)",
+        loom_report_command_domain_name(command->dependency.source),
+        loom_report_command_domain_name(command->dependency.target)));
+  }
   if (!iree_string_view_is_empty(command->entry_name)) {
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
         builder, " @%.*s arguments=%" PRIu32, (int)command->entry_name.size,
@@ -317,8 +341,7 @@ static iree_status_t loom_report_command_text(
           command->payload.workgroup_counts[2]));
       break;
     }
-    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_STATIC:
-    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_DYNAMIC: {
+    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT: {
       IREE_RETURN_IF_ERROR(
           iree_string_builder_append_cstring(builder, " counts="));
       IREE_RETURN_IF_ERROR(loom_report_command_buffer_text(
@@ -403,8 +426,6 @@ iree_status_t loom_target_compile_report_format_commands_text(
           plan->parameter_count));
       IREE_RETURN_IF_ERROR(loom_report_command_storage_text(
           IREE_SV("transient"), &plan->transient, builder));
-      IREE_RETURN_IF_ERROR(loom_report_command_storage_text(
-          IREE_SV("launch_counts"), &plan->launch_counts, builder));
       if (mode != LOOM_TARGET_COMPILE_REPORT_FORMAT_MODE_DETAILS) {
         continue;
       }

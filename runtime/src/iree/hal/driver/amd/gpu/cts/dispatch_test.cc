@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -104,18 +105,44 @@ class GpuNativeDispatchTest
     GpuNativeTest::TearDown();
   }
 
-  iree_status_t Load(iree_hal_executable_t** out_executable) {
+  iree_status_t Load(iree_const_byte_span_t image,
+                     iree_hal_executable_t** out_executable) {
     const auto* target =
         &iree_hal_device_spec_executables(iree_hal_device_spec(device_))
              ->targets[0];
     iree_hal_executable_load_params_t load;
     iree_hal_executable_load_params_initialize(&load);
-    load.executable_data = artifact_;
+    load.executable_data = image;
     return iree_hal_executable_load(iree_hal_queue_family(queues_[0]), target,
                                     &load, out_executable);
   }
 
-  void RunIndirect(bool recorded);
+  iree_status_t CreateIndirectPool(iree_hal_pool_t** out_pool) {
+    const auto* family = iree_hal_queue_family(queues_[0]);
+    const iree_hal_pool_family_access_t access = {
+        .family = family,
+        .usage = IREE_HAL_BUFFER_USAGE_STORAGE |
+                 IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
+        .interfaces = UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS,
+    };
+    const iree_hal_pool_scope_t scope = {
+        .family_count = 1,
+        .families = &access,
+        .host =
+            {
+                .access =
+                    IREE_HAL_MEMORY_ACCESS_READ | IREE_HAL_MEMORY_ACCESS_WRITE,
+                .modes = IREE_HAL_MAPPING_MODE_SCOPED,
+            },
+    };
+    iree_hal_slab_pool_options_t options;
+    iree_hal_slab_pool_options_initialize(&options);
+    return iree_hal_slab_pool_create(group_, scope, &options,
+                                     iree_allocator_system(), out_pool);
+  }
+
+  void RunIndirect(bool recorded, bool repeated = false);
+  void RunPublishedGrids(bool fixed);
 
   enum class ControlKind { kTimestamp, kWait, kStore, kRmw };
   void RunControlOrdering(
@@ -138,7 +165,7 @@ TEST_P(GpuNativeDispatchTest, ExecutableGlobalsPreservePlacementAndVisibility) {
     return;
   }
   Ref<iree_hal_executable_t> executable;
-  IREE_ASSERT_OK(Load(executable.out()));
+  IREE_ASSERT_OK(Load(artifact_, executable.out()));
   iree_hal_executable_global_t token;
   IREE_ASSERT_OK(iree_hal_executable_lookup_global_by_name(
       executable, IREE_SV("image_value"), &token));
@@ -318,7 +345,7 @@ TEST_P(GpuNativeDispatchTest, HostStagesPublishRepeatedMappedUpdates) {
       pool, iree_hal_make_pool_reservation_request(4, 4),
       iree_infinite_timeout(), output.out()));
   Ref<iree_hal_executable_t> executable;
-  IREE_ASSERT_OK(Load(executable.out()));
+  IREE_ASSERT_OK(Load(artifact_, executable.out()));
   iree_hal_executable_function_t function;
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
       executable, IREE_SV("image_accumulate"), &function));
@@ -433,7 +460,7 @@ TEST_P(GpuNativeDispatchTest, DirectDispatchThroughExplicitPoolAndSealedGroup) {
   std::array<iree_hal_executable_function_t, kThreads> functions = {};
   std::array<iree_hal_semaphore_t*, kThreads> timelines = {};
   for (uint32_t t = 0; t < kThreads; ++t) {
-    IREE_ASSERT_OK(Load(&executables[t]));
+    IREE_ASSERT_OK(Load(artifact_, &executables[t]));
     IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
         executables[t], IREE_SV("image_increment"), &functions[t]));
     CreateSemaphore(&timelines[t]);
@@ -533,7 +560,20 @@ TEST_P(GpuNativeDispatchTest, DirectDispatchThroughExplicitPoolAndSealedGroup) {
   iree_hal_pool_release(pool);
 }
 
-void GpuNativeDispatchTest::RunIndirect(bool recorded) {
+constexpr iree_hal_barrier_t kIndirectAcquire = {
+    .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+    .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
+                         IREE_HAL_EXECUTION_STAGE_DISPATCH,
+    .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+};
+constexpr iree_hal_barrier_t kIndirectRelease = {
+    .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
+                         IREE_HAL_EXECUTION_STAGE_DISPATCH,
+    .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+    .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+};
+
+void GpuNativeDispatchTest::RunIndirect(bool recorded, bool repeated) {
   constexpr uint32_t kInvocations = 96;
   constexpr uint32_t kOutputLength = 64 * 8 * sizeof(uint32_t);
   constexpr uint32_t kMarker = 0xA3725901;
@@ -547,8 +587,27 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
     return;
   }
 
+  // Retag the native Z slot as a second X destination without changing
+  // the ELF shape or the consumer's instructions. The shader reads the
+  // original XYZ slots independently. The caller-owned ABI below deliberately
+  // uses the original metadata and must preserve a different value in Z.
+  std::string repeated_image;
+  auto image_bytes = artifact_;
+  if (repeated) {
+    repeated_image.assign(reinterpret_cast<const char*>(artifact_.data),
+                          artifact_.data_length);
+    constexpr char kField[] = "hidden_block_count_z";
+    size_t offset = repeated_image.find(kField);
+    ASSERT_NE(offset, std::string::npos);
+    while (offset != std::string::npos) {
+      repeated_image[offset + sizeof(kField) - 2] = 'x';
+      offset = repeated_image.find(kField, offset + sizeof(kField) - 1);
+    }
+    image_bytes =
+        iree_make_const_byte_span(repeated_image.data(), repeated_image.size());
+  }
   iree_hal_executable_t* executable = nullptr;
-  IREE_ASSERT_OK(Load(&executable));
+  IREE_ASSERT_OK(Load(image_bytes, &executable));
   Ref<iree_hal_executable_t> executable_owner(executable);
   iree_hal_executable_function_t producer, consumer;
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
@@ -587,28 +646,8 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
   const uint64_t argument_stride =
       iree_align_uint64(layout->byte_length, layout->alignment);
   const auto* family = iree_hal_queue_family(queues_[0]);
-  const iree_hal_pool_family_access_t access = {
-      .family = family,
-      .usage = IREE_HAL_BUFFER_USAGE_STORAGE |
-               IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
-      .interfaces = UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS,
-  };
-  const iree_hal_pool_scope_t scope = {
-      .family_count = 1,
-      .families = &access,
-      .host =
-          {
-              .access =
-                  IREE_HAL_MEMORY_ACCESS_READ | IREE_HAL_MEMORY_ACCESS_WRITE,
-              .modes = IREE_HAL_MAPPING_MODE_SCOPED,
-          },
-  };
-  iree_hal_slab_pool_options_t options;
-  iree_hal_slab_pool_options_initialize(&options);
-  iree_hal_pool_t* pool = nullptr;
-  IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, scope, &options,
-                                           iree_allocator_system(), &pool));
-  Ref<iree_hal_pool_t> pool_owner(pool);
+  Ref<iree_hal_pool_t> pool;
+  IREE_ASSERT_OK(CreateIndirectPool(pool.out()));
   std::array<Ref<iree_hal_buffer_t>, 3> buffer_owners;
   std::array<iree_hal_buffer_t*, 3> buffers = {};
   const std::array<uint64_t, 3> lengths = {kInvocations * 32,
@@ -635,8 +674,8 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
     const auto& shape = shapes[(i / 3) % shapes.size()];
     memcpy(control.data() + i * 8 + 4, shape.data(), 12);
     if (recorded && (i & 1)) {
-      // Static counts are immutable throughout the recording's invocation.
-      // Dynamic counts retain poison until their in-recording producer runs.
+      // Alternate rows populated on entry with rows that retain poison
+      // until the recorded producer runs.
       memcpy(control.data() + i * 8, shape.data(), 12);
     }
     const uint64_t address = output_address + i * kOutputLength;
@@ -669,17 +708,22 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
       gate, release_gate);
   Ref<iree_hal_semaphore_t> done_owner(done);
   Ref<iree_hal_command_buffer_t> recording;
-  const iree_hal_barrier_t boundary = {
+  const iree_hal_memory_barrier_t publish = {
+      .source_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
+      .target_scope = IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ,
+  };
+  const iree_hal_barrier_t produced_grid = {
       .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
-      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
-      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE |
-               IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS,
+      .memory_barrier_count = 1,
+      .memory_barriers = &publish,
   };
   if (recorded) {
     IREE_ASSERT_OK(iree_hal_command_buffer_create(
         family, 0, IREE_HAL_COMMAND_CATEGORY_DISPATCH, 0, recording.out()));
     IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
-    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &boundary));
+    IREE_ASSERT_OK(
+        iree_hal_command_buffer_barrier(recording, &kIndirectAcquire));
   }
   uint64_t one = 1;
   for (uint32_t i = 0; i < kInvocations; ++i) {
@@ -709,8 +753,7 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
         mode == 1 ? iree_hal_buffer_ref_list_empty()
                   : iree_hal_buffer_ref_list_t{1, &binding};
     const auto flags =
-        (i & 1 ? IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS
-               : IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS) |
+        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
         (mode == 1 ? IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS : 0) |
         (mode == 2 ? IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS : 0);
     uint64_t before = 2 * i, produced = before + 1, consumed = before + 2;
@@ -733,7 +776,8 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
         IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
             recording, executable, producer, producer_config, {},
             {references.size(), references.data()}, 0));
-        IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &boundary));
+        IREE_ASSERT_OK(
+            iree_hal_command_buffer_barrier(recording, &produced_grid));
       }
       IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
           recording, executable, consumer, config, constants, bindings, flags));
@@ -746,7 +790,8 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
   }
   if (recorded) {
     uint64_t completed = 2 * kInvocations;
-    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &boundary));
+    IREE_ASSERT_OK(
+        iree_hal_command_buffer_barrier(recording, &kIndirectRelease));
     IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
     IREE_ASSERT_OK(iree_hal_queue_execute(
         queues_[GetParam().queue_count - 1], {1, &gate, &one},
@@ -766,8 +811,10 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
       for (uint32_t y = 0; y < 4; ++y) {
         for (uint32_t x = 0; x < 4; ++x) {
           const bool active = x < shape[0] && y < shape[1] && z < shape[2];
-          const auto counts =
-              i % 3 == 2 ? std::array<uint32_t, 3>{7, 9, 11} : shape;
+          auto counts = i % 3 == 2 ? std::array<uint32_t, 3>{7, 9, 11} : shape;
+          if (repeated && i % 3 != 2) {
+            counts[2] = counts[0];
+          }
           const std::array<uint32_t, 8> expected =
               active
                   ? std::array<uint32_t, 8>{counts[0], counts[1], counts[2], 8,
@@ -793,8 +840,220 @@ TEST_P(GpuNativeDispatchTest, DeviceCountsPublishArgumentsAndPacketBeforeUse) {
 }
 
 TEST_P(GpuNativeDispatchTest,
-       ResidentIndirectPairsCrossChunksWithDeviceCounts) {
+       RecordedIndirectGridsCrossChunksWithDeviceCounts) {
   RunIndirect(true);
+}
+
+TEST_P(GpuNativeDispatchTest, ImmediateGridsWriteEveryHiddenDestination) {
+  RunIndirect(/*recorded=*/false, /*repeated=*/true);
+}
+
+TEST_P(GpuNativeDispatchTest, RecordedGridsWriteEveryHiddenDestination) {
+  RunIndirect(/*recorded=*/true, /*repeated=*/true);
+}
+
+// Hoisted grids span shader waves. With two slots the alias is hidden
+// until submission. With fixed addresses only the contents change on replay.
+void GpuNativeDispatchTest::RunPublishedGrids(bool fixed) {
+  options_.queue.ring_byte_length = 16384;
+  Create();
+  if (HasFatalFailure() || IsSkipped()) {
+    return;
+  }
+  Ref<iree_hal_executable_t> executable;
+  IREE_ASSERT_OK(Load(artifact_, executable.out()));
+  iree_hal_executable_function_t copy, geometry;
+  IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
+      executable, IREE_SV("image_counts"), &copy));
+  IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
+      executable, IREE_SV("image_geometry"), &geometry));
+
+  const auto* family = iree_hal_queue_family(queues_[0]);
+  Ref<iree_hal_pool_t> pool;
+  IREE_ASSERT_OK(CreateIndirectPool(pool.out()));
+  constexpr uint32_t kTargets = 80;
+  constexpr uint32_t kRecordBytes = 64;  // Two eight-word group records.
+  constexpr uint32_t kBytes = (1 + 1 + kTargets + 1) * kRecordBytes;
+  Ref<iree_hal_buffer_t> storage;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool, iree_hal_make_pool_reservation_request(kBytes, 64),
+      iree_infinite_timeout(), storage.out()));
+
+  auto reference = [&](uint32_t slot, uint32_t offset, uint32_t length) {
+    return fixed ? iree_hal_make_buffer_ref(storage, (slot ? 0 : 4) + offset,
+                                            length)
+                 : iree_hal_make_indirect_buffer_ref(slot, offset, length);
+  };
+  Ref<iree_hal_command_buffer_t> recording;
+  const iree_hal_command_buffer_mode_t mode =
+      fixed ? IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT
+            : IREE_HAL_COMMAND_BUFFER_MODE_RETAIN_DISPATCH_METADATA;
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      family, mode, IREE_HAL_COMMAND_CATEGORY_DISPATCH, fixed ? 0 : 2,
+      recording.out()));
+  auto direct = iree_hal_make_static_dispatch_config(1, 1, 1);
+  direct.workgroup_size[0] = 32;
+  direct.workgroup_size[1] = direct.workgroup_size[2] = 1;
+  auto indirect = direct;
+  indirect.workgroup_count_ref = reference(0, 0, 12);
+  auto copy_row = [&](uint32_t source, uint32_t target) {
+    const iree_hal_buffer_ref_t refs[] = {reference(1, target, 12),
+                                          reference(1, source, 12)};
+    return iree_hal_command_buffer_dispatch(recording, executable, copy, direct,
+                                            {}, {2, refs}, 0);
+  };
+  auto consume = [&](uint32_t index) {
+    const auto output = reference(1, (1 + index) * kRecordBytes, kRecordBytes);
+    return iree_hal_command_buffer_dispatch(
+        recording, executable, geometry, indirect,
+        iree_make_const_byte_span(&index, sizeof(index)), {1, &output},
+        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
+  };
+  constexpr auto kProcess = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS;
+  constexpr auto kDispatch = IREE_HAL_EXECUTION_STAGE_DISPATCH;
+  constexpr auto kGrid = IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ;
+  constexpr auto kWrite = IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE;
+  auto edge =
+      [&](iree_hal_execution_stage_t before, iree_hal_execution_stage_t after,
+          iree_hal_access_scope_t source, iree_hal_access_scope_t target) {
+        const iree_hal_memory_barrier_t memory = {source, target};
+        const iree_hal_barrier_t barrier = {
+            .source_stage_mask = before,
+            .target_stage_mask = after,
+            .memory_barrier_count = 1,
+            .memory_barriers = &memory,
+        };
+        return iree_hal_command_buffer_barrier(recording, &barrier);
+      };
+
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
+  IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &kIndirectAcquire));
+  IREE_ASSERT_OK(consume(0));  // Ready at entry.
+  IREE_ASSERT_OK(edge(kProcess, kDispatch, kGrid, kWrite));
+  IREE_ASSERT_OK(copy_row(16, 4));
+  const iree_hal_buffer_barrier_t row = {kWrite, kGrid, reference(1, 4, 12),
+                                         nullptr};
+  const iree_hal_barrier_t publish = {
+      .source_stage_mask = kDispatch,
+      .target_stage_mask = kProcess,
+      .buffer_barrier_count = 1,
+      .buffer_barriers = &row,
+  };
+  IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &publish));
+  IREE_ASSERT_OK(copy_row(32, 48));  // Direct work consumes the pending fence.
+  for (uint32_t i = 0; i < kTargets; ++i) {
+    if (i < 64) {
+      IREE_ASSERT_OK(edge(kDispatch, kDispatch, kWrite,
+                          IREE_HAL_ACCESS_SCOPE_DISPATCH_READ | kWrite));
+    }
+    IREE_ASSERT_OK(consume(1 + i));
+  }
+  // The last launches are unordered. Join before recycling their row and
+  // publish its new contents with a visibility-only barrier.
+  IREE_ASSERT_OK(edge(kProcess, kDispatch, kGrid, kWrite));
+  IREE_ASSERT_OK(copy_row(32, 4));
+  IREE_ASSERT_OK(edge(0, 0, kWrite, kGrid));
+  IREE_ASSERT_OK(consume(1 + kTargets));
+  IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &kIndirectRelease));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
+
+  if (command_type() == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL) {
+    const auto* program =
+        iree_hal_amd_gpu_aql_command_buffer_program(recording);
+    ASSERT_EQ(program->block_count, 1u);
+    const auto& block = program->blocks[0];
+    EXPECT_EQ(block.dispatches.count, kTargets + 5);
+    // Three entry dispatches and a continuation. The entire reservation
+    // adds only two continuations and one unordered join to the public work.
+    EXPECT_EQ(block.entry_count, 4u);
+    EXPECT_EQ(block.packet_count, block.dispatches.count + 3);
+  }
+  const iree_hal_buffer_binding_t bindings[] = {{storage, 4, 12},
+                                                {storage, 0, kBytes}};
+  const iree_hal_buffer_binding_table_t table = {fixed ? 0u : 2u, bindings};
+  if (command_type() == AMDF_QUEUE_COMMAND_TYPE_GPU_PM4) {
+    iree_hal_amd_gpu_command_binding_t captured[2];
+    iree_hal_amd_gpu_pm4_command_invocation_t invocation;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_invocation_initialize(
+        recording, table, captured, 0, &invocation));
+    const auto& program = *invocation.program;
+    const auto* words = reinterpret_cast<const uint32_t*>(
+        program.resident.contents.data + program.entry.offset);
+    const auto* queue =
+        reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0]);
+    std::vector<uint32_t> direct_groups;
+    uint32_t targets = 0;
+    uint32_t shader_joins = 0;
+    for (uint32_t i = 0; i < program.entry.word_count;) {
+      const uint32_t opcode = (words[i] >> 8) & 0xff;
+      if (opcode == 0x15) {
+        direct_groups.push_back(words[i + 1]);
+      } else if (opcode == 0x16) {
+        ++targets;
+      } else if (opcode == 0x58 && targets >= 2 && targets <= kTargets) {
+        ++shader_joins;
+        EXPECT_EQ(words[i + 7], queue->options.barriers.shader);
+      }
+      i += ((words[i] >> 16) & 0x3fff) + 2;
+    }
+    // Entry writer, two copies, the shared writer, final copy and writer.
+    EXPECT_EQ(direct_groups, (std::vector<uint32_t>{1, 1, 1, kTargets, 1, 1}));
+    EXPECT_EQ(targets, kTargets + 2);
+    EXPECT_EQ(shader_joins, 63u);
+    EXPECT_EQ(program.dispatch_count, kTargets + 5);
+    EXPECT_TRUE(program.writes_private_data);
+    const auto* pool = iree_containerof(
+        program.resident.pool, iree_hal_amd_gpu_pm4_program_pool_t, storage);
+    EXPECT_EQ(program.invariant_fixups, fixed && !pool->chain);
+    iree_hal_amd_gpu_pm4_command_invocation_deinitialize(&invocation);
+  }
+  iree_hal_semaphore_t* done = nullptr;
+  CreateSemaphore(&done);
+  Ref<iree_hal_semaphore_t> done_owner(done);
+  uint64_t value = 0;
+  for (uint32_t i = 0; i < 8; ++i) {
+    std::vector<uint32_t> expected(kBytes / 4, 0xCDCDCDCD);
+    // Fixed replay restores its entry grid at exit, allowing a sequence
+    // of ordered submissions with no host wait between private rewrites.
+    const uint32_t counts[] = {fixed ? (i + 2) % 3 : i % 3, (i + 1) % 3,
+                               (i + 2) % 3};
+    expected[1] = counts[0];
+    expected[4] = counts[1];
+    expected[8] = counts[2];
+    expected[2] = expected[3] = expected[5] = expected[6] = expected[9] =
+        expected[10] = 1;
+    IREE_ASSERT_OK(
+        iree_hal_buffer_map_write(storage, 0, expected.data(), kBytes));
+    expected[1] = expected[12] = counts[2];
+    expected[13] = expected[14] = 1;
+    for (uint32_t n = 0; n < kTargets + 2; ++n) {
+      const uint32_t count = counts[n == 0 ? 0 : n <= kTargets ? 1 : 2];
+      for (uint32_t x = 0; x < count; ++x) {
+        const uint32_t group[] = {count, 1, 1, 32, 1, 1, n, 3};
+        memcpy(expected.data() + (1 + n) * kRecordBytes / 4 + 8 * x, group,
+               sizeof(group));
+      }
+    }
+    for (int replay = 0; replay < (fixed ? 4 : 1); ++replay) {
+      uint64_t previous = value++;
+      IREE_ASSERT_OK(iree_hal_queue_execute(
+          queues_[i % GetParam().queue_count], {1, &done, &previous},
+          {1, &done, &value}, recording, table, 0));
+    }
+    IREE_ASSERT_OK(
+        iree_hal_semaphore_wait(done, value, iree_infinite_timeout(), 0));
+    std::vector<uint32_t> actual(kBytes / 4);
+    IREE_ASSERT_OK(iree_hal_buffer_map_read(storage, 0, actual.data(), kBytes));
+    ASSERT_EQ(expected, actual) << "replay " << i;
+  }
+}
+
+TEST_P(GpuNativeDispatchTest, PublishedGridsSurviveWavesAndAliasedOverwrites) {
+  RunPublishedGrids(/*fixed=*/false);
+}
+
+TEST_P(GpuNativeDispatchTest, PublishedGridsRefreshAtFixedAddresses) {
+  RunPublishedGrids(/*fixed=*/true);
 }
 
 TEST_P(GpuNativeDispatchTest,
@@ -877,7 +1136,7 @@ TEST_P(GpuNativeDispatchTest,
       iree_infinite_timeout(), &output));
   Ref<iree_hal_buffer_t> output_owner(output);
   iree_hal_executable_t* executable = nullptr;
-  IREE_ASSERT_OK(Load(&executable));
+  IREE_ASSERT_OK(Load(artifact_, &executable));
   Ref<iree_hal_executable_t> executable_owner(executable);
   iree_hal_executable_function_t function;
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
@@ -1153,7 +1412,7 @@ void GpuNativeDispatchTest::RunControlOrdering(ControlKind kind,
       pool, iree_hal_make_pool_reservation_request(32, 8),
       iree_infinite_timeout(), output.out()));
   Ref<iree_hal_executable_t> executable;
-  IREE_ASSERT_OK(Load(executable.out()));
+  IREE_ASSERT_OK(Load(artifact_, executable.out()));
   iree_hal_executable_function_t function;
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
       executable, IREE_SV("image_accumulate"), &function));
@@ -1412,7 +1671,7 @@ TEST_P(GpuNativeDispatchTest, FlushPublishesRunsBeforePredecessorRetirement) {
   uint32_t expected = 7;
   IREE_ASSERT_OK(iree_hal_buffer_map_write(output, 0, &expected, 4));
   Ref<iree_hal_executable_t> executable;
-  IREE_ASSERT_OK(Load(executable.out()));
+  IREE_ASSERT_OK(Load(artifact_, executable.out()));
   iree_hal_executable_function_t function;
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
       executable, IREE_SV("image_accumulate"), &function));
@@ -1541,7 +1800,7 @@ TEST_P(GpuNativeDispatchTest, FixedArgumentsSurviveQueuedReplayAndTrim) {
   } arguments = {iree_hal_buffer_native_binding(output, slot).device_address,
                  1};
   Ref<iree_hal_executable_t> executable;
-  IREE_ASSERT_OK(Load(executable.out()));
+  IREE_ASSERT_OK(Load(artifact_, executable.out()));
   iree_hal_executable_function_t function;
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
       executable, IREE_SV("image_accumulate"), &function));

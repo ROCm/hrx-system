@@ -365,6 +365,9 @@ class BenchmarkExecutionTest(unittest.TestCase):
                     [command["barrier_before"] for command in plan["commands"]],
                     [False, True, True, True, True],
                 )
+                for command in plan["commands"][1:]:
+                    self.assertEqual(command["source_domain"], "dispatch")
+                    self.assertEqual(command["target_domain"], "dispatch")
                 self.assertEqual(
                     [command["workgroups"] for command in plan["commands"]],
                     [[1, 1, 1]] * 5,
@@ -375,7 +378,7 @@ class BenchmarkExecutionTest(unittest.TestCase):
                 )
                 self.assertEqual(plan["parameters"][0]["key"], "bias")
                 self.assertEqual(plan["parameters"][0]["byte_length"], 4)
-                self.assertIn("[4] barrier -> dispatch_direct @copy_stage_values", text)
+                self.assertIn("@copy_stage_values", text)
 
     def test_command_scenario_replays_complete_programs(self):
         result, rows = self.run_tool(

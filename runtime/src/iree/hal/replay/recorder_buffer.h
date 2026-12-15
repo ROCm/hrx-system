@@ -23,7 +23,9 @@ void iree_hal_replay_recorder_buffer_make_object_payload(
     iree_hal_buffer_t* base_buffer,
     iree_hal_replay_buffer_object_payload_t* out_payload);
 
-void iree_hal_replay_recorder_buffer_ref_make_payload(
+// Encodes a slot or a range within its captured object. Returns the borrowed
+// owner of a fixed recording buffer, or NULL for a slot or uncaptured buffer.
+iree_hal_replay_recorder_t* iree_hal_replay_recorder_buffer_ref_make_payload(
     iree_hal_buffer_ref_t buffer_ref,
     iree_hal_replay_buffer_ref_payload_t* out_payload);
 
@@ -74,6 +76,33 @@ iree_status_t iree_hal_replay_recorder_buffer_unwrap_for_call(
 // replay buffer is live.
 iree_status_t iree_hal_replay_recorder_buffer_ref_unwrap_for_call(
     iree_hal_buffer_ref_t* inout_ref);
+
+// Borrowed native references and their wire representations for one dispatch.
+typedef struct iree_hal_replay_recorder_dispatch_refs_t {
+  // Captured count source, or zero for an inline grid.
+  iree_hal_replay_buffer_ref_payload_t workgroup_count_ref;
+  // Native bindings valid through the wrapped dispatch call.
+  iree_hal_buffer_ref_list_t bindings;
+  // Serialized bindings in the same order as |bindings|.
+  iree_const_byte_span_t binding_payloads;
+  // True if every fixed buffer belongs to this recording.
+  bool can_record;
+  // Owned backing for both lists when they exceed the inline capacity.
+  void* allocation;
+  // Native references for short lists.
+  iree_hal_buffer_ref_t inline_bindings[8];
+  // Serialized references for short lists.
+  iree_hal_replay_buffer_ref_payload_t inline_payloads[8];
+} iree_hal_replay_recorder_dispatch_refs_t;
+
+// Rewrites the selected grid and bindings for the wrapped device. On success
+// the caller frees out_refs->allocation after forwarding and recording the
+// call.
+iree_status_t iree_hal_replay_recorder_prepare_dispatch_refs(
+    iree_hal_replay_recorder_t* recorder, iree_hal_dispatch_flags_t flags,
+    iree_hal_dispatch_config_t* inout_config,
+    iree_hal_buffer_ref_list_t bindings, iree_allocator_t host_allocator,
+    iree_hal_replay_recorder_dispatch_refs_t* out_refs);
 
 void iree_hal_replay_recorder_buffer_release_temporary(
     iree_hal_buffer_t* temporary_buffer);

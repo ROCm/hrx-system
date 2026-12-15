@@ -42,7 +42,7 @@ TEST_P(DispatchProgramTest, EmbeddedInstructionsAndDescriptorMatchSource) {
   iree_byte_sequence_release(sequence);
   IREE_ASSERT_OK(status);
 
-  ASSERT_EQ(image_.metadata.kernel_count, 2u);
+  ASSERT_EQ(image_.metadata.kernel_count, 1u);
   ASSERT_EQ(image_.relocation_count, 0u);
   ASSERT_EQ(image_.import_count, 0u);
   std::vector<uint8_t> storage(image_.byte_length);
@@ -54,42 +54,35 @@ TEST_P(DispatchProgramTest, EmbeddedInstructionsAndDescriptorMatchSource) {
   }
   IREE_ASSERT_OK(iree_hal_amd_gpu_image_load(&image_, 0x100000000, 0, nullptr,
                                              mappings.size(), mappings.data()));
-  for (size_t i = 0; i < image_.metadata.kernel_count; ++i) {
-    const auto& metadata = image_.metadata.kernels[i];
-    const bool counts =
-        iree_string_view_equal(metadata.name, IREE_SV("copy_dispatch_counts"));
-    if (!counts) {
-      EXPECT_TRUE(iree_string_view_equal(metadata.name,
-                                         IREE_SV("prepare_dispatch_info")));
-    }
-    EXPECT_EQ(metadata.kernarg_segment_size, counts ? 24u : 16u);
-    EXPECT_EQ(metadata.private_segment_fixed_size, 0u);
-    EXPECT_EQ(metadata.group_segment_fixed_size, 0u);
-    ASSERT_EQ(metadata.argument_count, counts ? 4u : 2u);
-    for (size_t argument = 0; argument < metadata.argument_count; ++argument) {
-      EXPECT_EQ(metadata.arguments[argument].offset,
-                argument < 2 ? argument * 8 : 16 + (argument - 2) * 4);
-      EXPECT_EQ(metadata.arguments[argument].size, argument < 2 ? 8u : 4u);
-    }
-    iree_hal_amd_gpu_pm4_dispatch_program_t program;
-    auto query = counts ? iree_hal_amd_gpu_pm4_count_program_query
-                        : iree_hal_amd_gpu_pm4_dispatch_program_query;
-    IREE_ASSERT_OK(query(image_.target.version, &program));
-    const auto& kernel = image_.kernels[i];
-    EXPECT_EQ(kernel.compute_pgm_rsrc1, program.kernel.compute_pgm_rsrc1);
-    EXPECT_EQ(kernel.compute_pgm_rsrc2, program.kernel.compute_pgm_rsrc2);
-    EXPECT_EQ(kernel.compute_pgm_rsrc3, program.kernel.compute_pgm_rsrc3);
-    EXPECT_EQ(kernel.code_properties, program.kernel.code_properties);
-    EXPECT_EQ(kernel.kernarg_preload, program.kernel.kernarg_preload);
-    const auto* symbol =
-        iree_hal_amd_gpu_image_find_symbol(&image_, metadata.name);
-    ASSERT_NE(symbol, nullptr);
-    ASSERT_EQ(symbol->length, program.code.data_length);
-    EXPECT_EQ(symbol->address.offset, kernel.entry_offset);
-    EXPECT_EQ(memcmp(storage.data() + kernel.entry_offset, program.code.data,
-                     program.code.data_length),
-              0);
+  const auto& metadata = image_.metadata.kernels[0];
+  EXPECT_TRUE(iree_string_view_equal(metadata.name, IREE_SV("prepare_grids")));
+  EXPECT_EQ(metadata.kernarg_segment_size,
+            sizeof(iree_hal_amd_gpu_pm4_grid_arguments_t));
+  EXPECT_EQ(metadata.private_segment_fixed_size, 0u);
+  EXPECT_EQ(metadata.group_segment_fixed_size, 0u);
+  ASSERT_EQ(metadata.argument_count, 3u);
+  for (size_t i = 0; i < metadata.argument_count; ++i) {
+    EXPECT_EQ(metadata.arguments[i].offset, i * 8);
+    EXPECT_EQ(metadata.arguments[i].size, 8u);
   }
+  iree_const_byte_span_t code;
+  iree_hal_amd_gpu_image_kernel_t placed;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_grid_program_query(image_.target.version,
+                                                         &code, &placed));
+  const auto& kernel = image_.kernels[0];
+  EXPECT_EQ(kernel.compute_pgm_rsrc1, placed.compute_pgm_rsrc1);
+  EXPECT_EQ(kernel.compute_pgm_rsrc2, placed.compute_pgm_rsrc2);
+  EXPECT_EQ(kernel.compute_pgm_rsrc3, placed.compute_pgm_rsrc3);
+  EXPECT_EQ(kernel.code_properties, placed.code_properties);
+  EXPECT_EQ(kernel.kernarg_preload, placed.kernarg_preload);
+  const auto* symbol =
+      iree_hal_amd_gpu_image_find_symbol(&image_, metadata.name);
+  ASSERT_NE(symbol, nullptr);
+  ASSERT_EQ(symbol->length, code.data_length);
+  EXPECT_EQ(symbol->address.offset, kernel.entry_offset);
+  EXPECT_EQ(
+      memcmp(storage.data() + kernel.entry_offset, code.data, code.data_length),
+      0);
 }
 
 INSTANTIATE_TEST_SUITE_P(

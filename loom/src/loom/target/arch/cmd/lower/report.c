@@ -19,17 +19,15 @@ static iree_string_view_t loom_cmd_report_function_name(
 
 static loom_target_compile_report_command_kind_t loom_cmd_report_kind(
     loom_cmd_program_command_kind_t kind) {
-  switch (loom_cmd_program_command_kind_base(kind)) {
+  switch (kind) {
     case LOOM_CMD_PROGRAM_COMMAND_KIND_FILL:
       return LOOM_TARGET_COMPILE_REPORT_COMMAND_FILL;
     case LOOM_CMD_PROGRAM_COMMAND_KIND_COPY:
       return LOOM_TARGET_COMPILE_REPORT_COMMAND_COPY;
     case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT:
       return LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_DIRECT;
-    case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC:
-      return LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_STATIC;
-    case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC:
-      return LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_DYNAMIC;
+    case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT:
+      return LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT;
     case LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION:
       return LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER;
     case LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP:
@@ -72,8 +70,7 @@ static void loom_cmd_report_command(const loom_cmd_program_plan_t* plan,
       row->payload.workgroup_counts[2] =
           command->payload.dispatch_direct.workgroup_count_z;
       break;
-    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_STATIC:
-    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_DYNAMIC:
+    case LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT:
       entry_index = command->payload.dispatch_indirect.entry_index;
       row->payload.indirect_counts = loom_cmd_report_buffer(
           &tables->buffer_refs[command->payload.dispatch_indirect
@@ -127,9 +124,6 @@ iree_status_t loom_cmd_program_record_report(
       .transient = {requirements->transient.binding_index,
                     requirements->transient.required_byte_length,
                     requirements->transient.minimum_alignment},
-      .launch_counts = {requirements->launch_counts.binding_index,
-                        requirements->launch_counts.required_byte_length,
-                        requirements->launch_counts.minimum_alignment},
       .command_count = tables->command_count,
       .binding_count = tables->launch_binding_count,
       .parameter_root_count = tables->parameter_root_count,
@@ -160,14 +154,13 @@ iree_status_t loom_cmd_program_record_report(
     const loom_target_compile_report_command_kind_t kind =
         loom_cmd_report_kind(command->kind);
     ++observation.command_kind_counts[kind];
-    const bool barrier =
-        loom_cmd_program_command_kind_has_barrier(command->kind);
-    observation.barrier_before_count += barrier;
+    observation.barrier_before_count +=
+        command->dependency.source &&
+        kind != LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER;
     if (details) {
       commands[i] = (loom_target_compile_report_command_t){
           .kind = kind,
-          .flags =
-              barrier ? LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER_BEFORE : 0,
+          .dependency = command->dependency,
       };
       loom_cmd_report_command(plan, root, tables, command, &commands[i]);
     }

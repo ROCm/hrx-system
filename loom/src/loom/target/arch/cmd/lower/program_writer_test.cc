@@ -35,7 +35,9 @@ TEST(CmdProgramWriterTest, OwnsInputTablesAndPayloads) {
   commands[0].kind = LOOM_CMD_PROGRAM_COMMAND_KIND_COPY;
   commands[0].payload.copy.source_buffer_ref = 0;
   commands[0].payload.copy.target_buffer_ref = 1;
-  commands[1].kind = LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT_BARRIER;
+  commands[1].kind = LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT;
+  commands[1].dependency = {LOOM_CMD_PROGRAM_DOMAIN_TRANSFER,
+                            LOOM_CMD_PROGRAM_DOMAIN_DISPATCH};
   commands[1].payload.dispatch_direct.workgroup_count_x = 7;
   commands[1].payload.dispatch_direct.workgroup_count_y = 3;
   commands[1].payload.dispatch_direct.workgroup_count_z = 1;
@@ -50,7 +52,6 @@ TEST(CmdProgramWriterTest, OwnsInputTablesAndPayloads) {
   tables.requirements.executable_count = 1;
   tables.requirements.entry_count = 1;
   tables.requirements.transient.binding_index = UINT32_MAX;
-  tables.requirements.launch_counts.binding_index = UINT32_MAX;
   tables.launch_bindings = bindings;
   tables.launch_binding_count = IREE_ARRAYSIZE(bindings);
   tables.buffer_refs = buffer_refs;
@@ -87,7 +88,6 @@ TEST(CmdProgramWriterTest, OwnsInputTablesAndPayloads) {
   IREE_ASSERT_OK(loom_cmd_program_parse(
       iree_make_const_byte_span(data.data, data.data_length), &program));
   EXPECT_EQ(program.requirements.transient.binding_index, UINT32_MAX);
-  EXPECT_EQ(program.requirements.launch_counts.binding_index, UINT32_MAX);
   EXPECT_EQ(loom_cmd_program_launch_binding_at(&program, 0).role,
             LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE);
   EXPECT_EQ(loom_cmd_program_launch_binding_at(&program, 1).role,
@@ -108,8 +108,9 @@ TEST(CmdProgramWriterTest, OwnsInputTablesAndPayloads) {
   EXPECT_EQ(loom_cmd_program_entry_schema_kind_at(&program, &schema, 1),
             LOOM_CMD_PROGRAM_ARGUMENT_KIND_OFFSET);
   const auto dispatch = loom_cmd_program_command_at(&program, 1);
-  EXPECT_EQ(dispatch.kind,
-            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT_BARRIER);
+  EXPECT_EQ(dispatch.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT);
+  EXPECT_EQ(dispatch.dependency.source, LOOM_CMD_PROGRAM_DOMAIN_TRANSFER);
+  EXPECT_EQ(dispatch.dependency.target, LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
   EXPECT_EQ(dispatch.payload.dispatch_direct.workgroup_count_x, 7u);
   EXPECT_EQ(dispatch.payload.dispatch_direct.workgroup_count_y, 3u);
   EXPECT_EQ(dispatch.payload.dispatch_direct.workgroup_count_z, 1u);
@@ -124,7 +125,6 @@ TEST(CmdProgramWriterTest, OwnsInputTablesAndPayloads) {
 TEST(CmdProgramWriterTest, AllocationFailureLeavesEmptyOutput) {
   loom_cmd_program_tables_t tables = {};
   tables.requirements.transient.binding_index = UINT32_MAX;
-  tables.requirements.launch_counts.binding_index = UINT32_MAX;
   uint8_t sentinel = 0;
   iree_byte_span_t data = iree_make_byte_span(&sentinel, sizeof(sentinel));
   IREE_ALLOCATOR_INLINE_STORAGE(storage, 1);

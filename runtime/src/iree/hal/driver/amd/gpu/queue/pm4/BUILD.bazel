@@ -32,6 +32,7 @@ iree_runtime_cc_library(
         ":commands",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:barrier",
         "//runtime/src/iree/hal/driver/amd/gpu/target:identity",
     ],
 )
@@ -173,7 +174,10 @@ _PROGRAM_TARGETS = [
     loom_kernel_binary(
         name = "dispatch_program_" + target,
         testonly = True,
-        srcs = ["dispatch_info.loom"],
+        srcs = [
+            "dispatch_info.loom",
+            "//runtime/src/iree/hal/driver/amd/gpu/queue:grid.loom",
+        ],
         out = "dispatch_program_" + target + ".hsaco",
         target = ":dispatch_program_profile_" + target,
         target_compatible_with = _PROGRAM_COMPATIBLE_WITH,

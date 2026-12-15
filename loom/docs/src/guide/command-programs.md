@@ -127,9 +127,9 @@ frequency and valid bit width come from the execution domain. Successful
 completion establishes validity; a zero sample is valid. Capturing a clock does
 not synchronize the host or other queues.
 
-Source, Low, and portable command artifacts represent clock captures. The HAL
-materializer currently returns `UNIMPLEMENTED` for these records; executable
-timing requires its clock-capture and ordering implementation.
+The HAL recorder treats captures as transfer writes. The queue family must
+support command timestamps and, for a rebindable destination, indirect
+command timestamps. The destination requires transfer-target usage.
 
 ## Launch configuration stays with its caller
 
@@ -154,17 +154,18 @@ storage producer cannot be crossed. Inlining preserves the same distinction:
 ordinary scalar arithmetic can fold freely, while loads retain their explicit
 buffer/view identities and schedule ordering.
 
-Exact scalar results become direct dispatch commands. An exact aligned
-`view<3xi32>` rooted in an immutable parameter becomes a static indirect
-dispatch, allowing the device to fetch counts early. Invocation buffers and
-transient command storage use dynamic indirect dispatch: the device reads the
-tuple immediately before issuing that dispatch. A count-producing kernel must
-precede its consumer in the command schedule. Invocation buffers may instead
-arrive initialized by the caller, so they can drive the first dispatch.
+Exact scalar results become direct dispatch commands. An indirect dispatch
+reads three unsigned counts from a four-byte-aligned `view<3xi32>`. A
+parameter or an initialized invocation buffer can supply the first grid.
+A count-producing kernel must run in an earlier wave than its consumers.
 
 Read-only launch expressions that still depend on device data become generated
-device kernels writing transient XYZ tuples. The command program orders those
-producers before their indirect consumers without a host readback.
+kernels writing private transient XYZ tuples. One dependency after the
+producer publishes all its grids to command processing, even for consumers
+many waves later. Shader-only joins allow early grid fetch. The last reader
+precedes reuse of those bytes. An explicitly supplied mutable grid may
+alias another binding, so each wave that reads it orders command processing
+against its neighboring waves. No host readback is needed.
 
 Each configured entry contributes one atomic executable-entry requirement.
 The embedding may satisfy it with a Loom-compiled executable, a cached object,

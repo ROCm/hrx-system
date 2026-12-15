@@ -424,29 +424,7 @@ typedef uint64_t iree_hal_dispatch_flags_t;
 enum iree_hal_dispatch_flag_bits_t {
   IREE_HAL_DISPATCH_FLAG_NONE = 0,
 
-  // Workgroup geometry is loaded from a buffer binding specified as part of
-  // the dispatch configuration. Without IREE_HAL_DISPATCH_FLAG_COOPERATIVE the
-  // buffer contains an iree_hal_dispatch_indirect_parameters_t. Cooperative
-  // dispatches use iree_hal_dispatch_cooperative_indirect_parameters_t.
-  // Validation of device-authored contents is not performed and out-of-range
-  // or inconsistent values may cause device failures or undefined behavior.
-  //
-  // The workgroup count buffer will be read immediately prior to the dispatch
-  // following the prior barrier in order to allow prior transfer or dispatch
-  // operations to produce the new parameters. If the parameters are known to
-  // be static at the time the command buffer is submitted using
-  // IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS can significantly reduce
-  // the overhead of an indirect dispatch.
-  //
-  // When defined the static workgroup_count[] in the dispatch config is
-  // ignored.
-  IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS = 1ull << 0,
-
-  // Indirect parameters such as workgroup count are static at the time the
-  // command buffer is issued. This is in contrast to dynamic parameters that
-  // may be changed by dispatches within the same command buffer. Enabling when
-  // known can lead to lower dispatch overhead.
-  IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS = 1ull << 1,
+  // Bits 0 and 1 are reserved. Replay records persist dispatch flags.
 
   // On supporting targets, pack all explicit arguments, including device
   // addresses, in |constants| using the target ABI. Pass an empty binding
@@ -503,10 +481,9 @@ enum iree_hal_dispatch_flag_bits_t {
   // queue executing the operation must advertise
   // IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH. Each execution receives
   // independent synchronization state and may overlap other executions of the
-  // same command buffer. When combined with an indirect parameter flag the
-  // workgroup count reference must contain an
-  // iree_hal_dispatch_cooperative_indirect_parameters_t whose flat count fits
-  // the upper bound admitted against the exact queue.
+  // same command buffer. With INDIRECT_PARAMETERS the count reference holds
+  // an iree_hal_dispatch_cooperative_indirect_parameters_t whose flat count
+  // fits the upper bound admitted against the exact queue.
   IREE_HAL_DISPATCH_FLAG_COOPERATIVE = 1ull << 7,
 
   // Uses the exact work-item dimensions in
@@ -515,30 +492,33 @@ enum iree_hal_dispatch_flag_bits_t {
   // only the final workgroup in each dimension. This flag is incompatible with
   // indirect workgroup counts.
   IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT = 1ull << 8,
+
+  // Read workgroup_count_ref instead of workgroup_count[]. The grid may be
+  // fetched any time after submission waits and the last dependency covering
+  // the read. Within a command buffer, publish a shader-written grid
+  // with DISPATCH / DISPATCH_WRITE -> COMMAND_PROCESS / INDIRECT_COMMAND_READ.
+  // For a copy or fill, use TRANSFER / TRANSFER_WRITE on the source side.
+  // Order COMMAND_PROCESS / INDIRECT_COMMAND_READ before any write through
+  // an alias of the row.
+  // One dependency can publish multiple grids for any number of dispatches.
+  //
+  // Device-authored counts must satisfy the function and queue limits.
+  // Out-of-range or inconsistent counts may cause device failure.
+  IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS = 1ull << 9,
 };
 
-#define IREE_HAL_DISPATCH_FLAGS_KNOWN                   \
-  (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS | \
-   IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |  \
-   IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |     \
-   IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS |  \
-   IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS |   \
-   IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |      \
-   IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES |   \
-   IREE_HAL_DISPATCH_FLAG_COOPERATIVE |                 \
-   IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT)
-
-// Returns true if the given dispatch uses indirect workgroup parameters.
-static inline bool iree_hal_dispatch_uses_indirect_parameters(
-    iree_hal_dispatch_flags_t flags) {
-  return iree_any_bit_set(
-      flags, IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |
-                 IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS);
-}
+#define IREE_HAL_DISPATCH_FLAGS_KNOWN                  \
+  (IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |    \
+   IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS | \
+   IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS |  \
+   IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |     \
+   IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES |  \
+   IREE_HAL_DISPATCH_FLAG_COOPERATIVE |                \
+   IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT |       \
+   IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)
 
 // Returns the required byte length of an indirect parameter row selected by
-// |flags|. An indirect parameter flag must be active. COOPERATIVE selects the
-// extended record.
+// |flags|. COOPERATIVE selects the extended record.
 static inline iree_device_size_t
 iree_hal_dispatch_indirect_parameters_required_byte_length(
     iree_hal_dispatch_flags_t flags) {
@@ -548,7 +528,7 @@ iree_hal_dispatch_indirect_parameters_required_byte_length(
 }
 
 // Returns the required starting alignment of an indirect parameter row
-// selected by |flags|. An indirect parameter flag must be active.
+// selected by |flags|.
 static inline iree_device_size_t
 iree_hal_dispatch_indirect_parameters_required_alignment(
     iree_hal_dispatch_flags_t flags) {

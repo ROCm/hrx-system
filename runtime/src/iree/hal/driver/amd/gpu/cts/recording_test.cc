@@ -482,10 +482,8 @@ TEST_F(GpuNativeRecordingTest,
   for (auto argument_flags :
        {IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS,
         IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS}) {
-    for (auto parameter_flags :
-         {IREE_HAL_DISPATCH_FLAG_NONE,
-          IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-          IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
+    for (auto parameter_flags : {IREE_HAL_DISPATCH_FLAG_NONE,
+                                 IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS}) {
       const auto flags = argument_flags | parameter_flags;
       const auto direct = iree_hal_make_buffer_ref(arguments, 0, 12);
       config.workgroup_count_ref = iree_hal_make_buffer_ref(arguments, 16, 12);
@@ -539,7 +537,7 @@ TEST_F(GpuNativeRecordingTest,
                                          IREE_ASYNC_WAIT_FLAG_NONE));
   uint32_t result = 0;
   IREE_ASSERT_OK(iree_hal_buffer_map_read(output, 0, &result, sizeof(result)));
-  EXPECT_EQ(result, 126u);
+  EXPECT_EQ(result, 2u * 2u * 3u * native.value);
   iree_hal_semaphore_release(done);
   iree_hal_buffer_release(output);
   iree_hal_buffer_release(arguments);
@@ -1251,15 +1249,14 @@ class GpuNativeIndirectTest
 
 TEST_P(GpuNativeIndirectTest,
        DeviceCountsAndHiddenGeometryShareInvocationLifetime) {
-  const auto [mode, dynamic, native] = GetParam();
+  const auto [mode, dispatch_produced, native] = GetParam();
   iree_hal_executable_function_t producer, consumer;
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
       executable_, IREE_SV("image_counts"), &producer));
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
       executable_, IREE_SV("image_geometry"), &consumer));
   const auto flags =
-      (dynamic ? IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS
-               : IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS) |
+      IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
       (native ? IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS : 0);
   constexpr size_t kLength = 64 * 8 * sizeof(uint32_t);
   constexpr uint32_t kMarker = 0xC1247A93;
@@ -1351,7 +1348,7 @@ TEST_P(GpuNativeIndirectTest,
           .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
       };
       IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &acquire));
-      if (dynamic) {
+      if (dispatch_produced) {
         IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
             recording, executable_, producer, producer_config, {},
             {producer_refs.size(), producer_refs.data()}, 0));
@@ -1418,7 +1415,7 @@ TEST_P(GpuNativeIndirectTest,
         initialize.data(), nullptr));
     submitted_values_[invocation] = two;
     uint64_t preceding = two;
-    if (!mode || !dynamic) {
+    if (!mode || !dispatch_produced) {
       const std::array<iree_hal_buffer_ref_t, 2> direct_refs = {
           iree_hal_make_buffer_ref(buffers[0], 4084, 12),
           iree_hal_make_buffer_ref(buffers[0], 4, 12)};
@@ -1527,11 +1524,8 @@ TEST_P(GpuNativePacketTest, ShaderObservesCompleteInvocationOwnedPacket) {
   IREE_ASSERT_OK(iree_hal_pool_resolve_binding(
       pool_, scope, IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS, &slot));
   const iree_hal_dispatch_flags_t flags =
-      (count_mode == 1 ? IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT : 0) |
-      (count_mode == 2 ? IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS
-                       : 0) |
-      (count_mode >= 3 ? IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS
-                       : 0) |
+      (exact ? IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT : 0) |
+      (indirect_counts ? IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS : 0) |
       (argument_mode == 1 ? IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS
                           : 0) |
       (argument_mode == 2 ? IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS

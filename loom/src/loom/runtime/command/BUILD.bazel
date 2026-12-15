@@ -12,6 +12,13 @@ package(
     licenses = ["notice"],
 )
 
+# Access domains shared by the portable command image and compiler reports.
+loom_cc_library(
+    name = "dependency",
+    hdrs = ["dependency.h"],
+    visibility = ["//visibility:public"],
+)
+
 # The compiler produces these bytes; independent runtimes consume them without
 # retaining compiler IR, source, or process state.
 loom_cc_library(
@@ -27,6 +34,7 @@ loom_cc_library(
     tags = ["LINKABLE_MORE_THAN_ONCE"],
     visibility = ["//visibility:public"],
     deps = [
+        ":dependency",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base:core_headers",
     ],

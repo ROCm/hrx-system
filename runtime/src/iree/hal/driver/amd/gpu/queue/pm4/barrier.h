@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/hal/command_buffer.h"
+#include "iree/hal/driver/amd/gpu/queue/barrier.h"
 #include "iree/hal/driver/amd/gpu/target/identity.h"
 #include "iree/hal/queue.h"
 
@@ -57,6 +58,14 @@ typedef struct iree_hal_amd_gpu_pm4_barrier_t {
   uint32_t execution;
 } iree_hal_amd_gpu_pm4_barrier_t;
 
+// Adds one authored dependency to a pending native boundary. Keep the
+// original scopes for grid reads before widening any native cache actions.
+void iree_hal_amd_gpu_pm4_barrier_add(
+    const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
+    iree_hal_execution_stage_t source_stage,
+    iree_hal_amd_gpu_barrier_scopes_t scopes,
+    iree_hal_amd_gpu_pm4_barrier_t* barrier);
+
 // Captures a validated boundary without allocation, resource retention, or
 // native queries. NULL selects conservative system release/acquire; an empty
 // list explicitly elides optional barriers. Range effects are promoted globally
@@ -74,6 +83,7 @@ iree_hal_amd_gpu_pm4_barrier_t iree_hal_amd_gpu_pm4_barrier_prepare(
 void iree_hal_amd_gpu_pm4_barrier_control(
     const iree_hal_amd_gpu_pm4_barrier_profile_t* profile, bool program,
     iree_hal_atomic_flags_t flags, iree_hal_execution_stage_t source_stage,
+    iree_hal_execution_stage_t target_stage,
     iree_hal_amd_gpu_pm4_barrier_t* before,
     iree_hal_amd_gpu_pm4_barrier_t* after);
 

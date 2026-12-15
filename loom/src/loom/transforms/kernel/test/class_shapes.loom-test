@@ -82,20 +82,20 @@ low.func.def retain target<cmd.core> abi(command_program) abi_layout({entry_coun
   cmd.dispatch.direct<%54, %57>[%62, %62, %62](%63, %64, %65, %66, %53, %60, %61)
   %67 = cmd.constant.index 16
   %68 = cmd.constant.offset 128
-  cmd.dispatch.direct.barrier<%55, %58>[%62, %62, %62](%67, %64, %65, %68, %53, %60, %61)
+  cmd.dispatch.direct.barrier<%55, %58>[%62, %62, %62](%67, %64, %65, %68, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
   %69 = cmd.constant.index 37
   %70 = cmd.constant.b8 1
   %71 = cmd.constant.offset 256
-  cmd.dispatch.direct.barrier<%56, %59>[%62, %62, %62](%69, %64, %70, %71, %53, %60, %61)
+  cmd.dispatch.direct.barrier<%56, %59>[%62, %62, %62](%69, %64, %70, %71, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
   %72 = cmd.constant.index 5
   %73 = cmd.constant.index 3
   %74 = cmd.constant.offset 384
-  cmd.dispatch.direct.barrier<%54, %57>[%62, %62, %62](%72, %73, %65, %74, %53, %60, %61)
+  cmd.dispatch.direct.barrier<%54, %57>[%62, %62, %62](%72, %73, %65, %74, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
   %75 = cmd.constant.index 13
   %76 = cmd.constant.offset 512
-  cmd.dispatch.direct.barrier<%55, %58>[%62, %62, %62](%75, %73, %65, %76, %53, %60, %61)
+  cmd.dispatch.direct.barrier<%55, %58>[%62, %62, %62](%75, %73, %65, %76, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
   %77 = cmd.constant.offset 640
-  cmd.dispatch.direct.barrier<%56, %59>[%62, %62, %62](%69, %73, %70, %77, %53, %60, %61)
+  cmd.dispatch.direct.barrier<%56, %59>[%62, %62, %62](%69, %73, %70, %77, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 func.def inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
@@ -241,10 +241,10 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %23 = cmd.constant.index 16
   cmd.dispatch.direct<%12, %16>[%22, %22, %22](%23, %10, %20, %21, %11, %20, %21)
   %24 = cmd.constant.index 32
-  cmd.dispatch.direct.barrier<%13, %17>[%22, %22, %22](%24, %10, %20, %21, %11, %20, %21)
-  cmd.dispatch.direct.barrier<%14, %18>[%22, %22, %22](%23, %10, %20, %21, %11, %20, %21)
-  cmd.dispatch.direct.barrier<%15, %19>[%22, %22, %22](%24, %10, %20, %21, %11, %20, %21)
-  cmd.dispatch.direct.barrier<%12, %16>[%22, %22, %22](%23, %10, %20, %21, %11, %20, %21)
+  cmd.dispatch.direct.barrier<%13, %17>[%22, %22, %22](%24, %10, %20, %21, %11, %20, %21) {source_domain = "dispatch", target_domain = "dispatch"}
+  cmd.dispatch.direct.barrier<%14, %18>[%22, %22, %22](%23, %10, %20, %21, %11, %20, %21) {source_domain = "dispatch", target_domain = "dispatch"}
+  cmd.dispatch.direct.barrier<%15, %19>[%22, %22, %22](%24, %10, %20, %21, %11, %20, %21) {source_domain = "dispatch", target_domain = "dispatch"}
+  cmd.dispatch.direct.barrier<%12, %16>[%22, %22, %22](%23, %10, %20, %21, %11, %20, %21) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 template.decl @encoded(%extent: index, %layout: encoding<layout>, %input: view<[%extent]xi32, %layout>) -> (i32)

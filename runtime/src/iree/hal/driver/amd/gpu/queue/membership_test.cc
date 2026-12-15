@@ -1446,6 +1446,53 @@ TEST_P(MembershipTest, ReleasedCapacityCanBeAwaitedWithoutPolling) {
   iree_hal_queue_release(replacement);
 }
 
+TEST_P(MembershipTest, CooperativeAdmissionLastsThroughNativeShutdown) {
+  iree_hal_queue_params_t ordinary;
+  iree_hal_queue_params_initialize(&ordinary);
+  auto cooperative = ordinary;
+  cooperative.features = IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH;
+  iree_hal_queue_t* queue = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &cooperative, &queue));
+  const uint32_t ordinal = reinterpret_cast<Queue*>(queue)->ordinal;
+
+  std::binary_semaphore entered{0}, resume{0};
+  shutdown_ = [&](Queue*) {
+    entered.release();
+    resume.acquire();
+  };
+  iree_hal_queue_release(queue);
+  entered.acquire();
+  iree_hal_queue_t* excess = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_hal_amd_gpu_queue_membership_acquire(
+                            &membership_, &family_, &cooperative, &excess));
+  EXPECT_EQ(excess, nullptr);
+  iree_hal_queue_t* independent = nullptr;
+  IREE_EXPECT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &ordinary, &independent));
+
+  std::binary_semaphore starting{0};
+  iree_hal_queue_t* replacement = nullptr;
+  std::jthread acquirer([&] {
+    starting.release();
+    IREE_EXPECT_OK(
+        iree_hal_amd_gpu_queue_membership_acquire_after_retiring_capacity(
+            &membership_, &family_, &cooperative, &replacement));
+  });
+  starting.acquire();
+  resume.release();
+  acquirer.join();
+  AwaitDestroyed(1);
+  shutdown_ = {};
+  if (replacement) {
+    EXPECT_EQ(reinterpret_cast<Queue*>(replacement)->ordinal, ordinal);
+  }
+  iree_hal_queue_release(replacement);
+  iree_hal_queue_release(independent);
+  iree_hal_queue_release(excess);
+}
+
 TEST_P(MembershipTest, PendingSlotAllocationReservesFiniteCapacity) {
   iree_hal_queue_params_t params;
   iree_hal_queue_params_initialize(&params);

@@ -102,8 +102,7 @@ loom_cmd_program_command_t loom_cmd_program_command_at(
   const uint8_t* record =
       program->commands.data + index * LOOM_CMD_PROGRAM_COMMAND_SIZE;
   const loom_cmd_program_command_kind_t kind =
-      (loom_cmd_program_command_kind_t)iree_unaligned_load_le_u32(
-          record + LOOM_CMD_PROGRAM_COMMAND_KIND_OFFSET);
+      iree_unaligned_load_le_u16(record + LOOM_CMD_PROGRAM_COMMAND_KIND_OFFSET);
   const uint32_t operand_0 = iree_unaligned_load_le_u32(
       record + LOOM_CMD_PROGRAM_COMMAND_OPERAND_0_OFFSET);
   const uint32_t operand_1 = iree_unaligned_load_le_u32(
@@ -116,12 +115,17 @@ loom_cmd_program_command_t loom_cmd_program_command_at(
       record + LOOM_CMD_PROGRAM_COMMAND_OPERAND_4_OFFSET);
   loom_cmd_program_command_t command = {
       .kind = kind,
+      .dependency =
+          {
+              .source = record[LOOM_CMD_PROGRAM_COMMAND_SOURCE_DOMAIN_OFFSET],
+              .target = record[LOOM_CMD_PROGRAM_COMMAND_TARGET_DOMAIN_OFFSET],
+          },
       .argument_offset = iree_unaligned_load_le_u32(
           record + LOOM_CMD_PROGRAM_COMMAND_ARGUMENT_OFFSET_OFFSET),
       .argument_schema_index = iree_unaligned_load_le_u32(
           record + LOOM_CMD_PROGRAM_COMMAND_ARGUMENT_SCHEMA_INDEX_OFFSET),
   };
-  switch ((uint32_t)loom_cmd_program_command_kind_base(kind)) {
+  switch (kind) {
     case LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP:
       command.payload.timestamp.target_buffer_ref = operand_0;
       break;
@@ -141,8 +145,7 @@ loom_cmd_program_command_t loom_cmd_program_command_at(
       command.payload.dispatch_direct.workgroup_count_y = operand_3;
       command.payload.dispatch_direct.workgroup_count_z = operand_4;
       break;
-    case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC:
-    case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC:
+    case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT:
       command.payload.dispatch_indirect.executable_index = operand_0;
       command.payload.dispatch_indirect.entry_index = operand_1;
       command.payload.dispatch_indirect.workgroup_count_buffer_ref = operand_2;
@@ -184,19 +187,17 @@ bool loom_cmd_program_barrier_wave_iterator_next(
   }
 
   const uint32_t first_command = iterator->next_command;
-  loom_cmd_program_command_t command =
-      loom_cmd_program_command_at(program, first_command);
-  if (loom_cmd_program_command_kind_begins_barrier_wave(command.kind)) {
+  const uint8_t* record =
+      program->commands.data + first_command * LOOM_CMD_PROGRAM_COMMAND_SIZE;
+  if (record[LOOM_CMD_PROGRAM_COMMAND_SOURCE_DOMAIN_OFFSET]) {
     ++iterator->barrier_wave_ordinal;
   }
-
   uint32_t next_command = first_command + 1;
-  while (next_command < program->commands.count) {
-    command = loom_cmd_program_command_at(program, next_command);
-    if (loom_cmd_program_command_kind_begins_barrier_wave(command.kind)) {
+  for (; next_command < program->commands.count; ++next_command) {
+    record += LOOM_CMD_PROGRAM_COMMAND_SIZE;
+    if (record[LOOM_CMD_PROGRAM_COMMAND_SOURCE_DOMAIN_OFFSET]) {
       break;
     }
-    ++next_command;
   }
   *out_wave = (loom_cmd_program_barrier_wave_t){
       .ordinal = iterator->barrier_wave_ordinal,
@@ -291,11 +292,7 @@ static iree_status_t loom_cmd_program_validate_launch_bindings(
                             next_rebindable_index,
                             program->requirements.rebindable_binding_count);
   }
-  if ((program->requirements.transient.binding_index != UINT32_MAX &&
-       program->requirements.transient.binding_index < next_rebindable_index) ||
-      (program->requirements.launch_counts.binding_index != UINT32_MAX &&
-       program->requirements.launch_counts.binding_index <
-           next_rebindable_index)) {
+  if (program->requirements.transient.binding_index < next_rebindable_index) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "command internal storage overlaps an authored launch binding");
@@ -449,8 +446,8 @@ static iree_status_t loom_cmd_program_validate_dispatch(
     const loom_cmd_program_t* program, uint32_t command_index,
     const loom_cmd_program_command_t* command,
     uint32_t* expected_argument_offset) {
-  const bool is_direct = loom_cmd_program_command_kind_base(command->kind) ==
-                         LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT;
+  const bool is_direct =
+      command->kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT;
   const uint32_t executable_index =
       is_direct ? command->payload.dispatch_direct.executable_index
                 : command->payload.dispatch_indirect.executable_index;
@@ -516,16 +513,25 @@ static iree_status_t loom_cmd_program_validate_dispatch(
     }
     *expected_argument_offset += schema.argument_byte_length;
   }
-  if (!is_direct &&
-      command->payload.dispatch_indirect.workgroup_count_buffer_ref >=
-          program->buffer_refs.count) {
-    return iree_make_status(
-        IREE_STATUS_OUT_OF_RANGE,
-        "command dispatch %" PRIu32
-        " selects workgroup-count buffer reference %" PRIu32
-        " outside the table",
-        command_index,
-        command->payload.dispatch_indirect.workgroup_count_buffer_ref);
+  if (!is_direct) {
+    const uint32_t index =
+        command->payload.dispatch_indirect.workgroup_count_buffer_ref;
+    if (index >= program->buffer_refs.count) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "dispatch %" PRIu32
+                              " selects grid reference %" PRIu32
+                              " outside the table",
+                              command_index, index);
+    }
+    const loom_cmd_program_buffer_ref_t row =
+        loom_cmd_program_buffer_ref_at(program, index);
+    if (row.byte_length != LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_BYTE_LENGTH ||
+        row.byte_offset % LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_ALIGNMENT != 0) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "dispatch %" PRIu32
+                              " needs a 4-byte-aligned 12-byte grid",
+                              command_index);
+    }
   }
   return iree_ok_status();
 }
@@ -542,14 +548,18 @@ static iree_status_t loom_cmd_program_validate_commands(
         record + LOOM_CMD_PROGRAM_COMMAND_OPERAND_3_OFFSET);
     const uint32_t operand_4 = iree_unaligned_load_le_u32(
         record + LOOM_CMD_PROGRAM_COMMAND_OPERAND_4_OFFSET);
-    const loom_cmd_program_command_kind_t base_kind =
-        loom_cmd_program_command_kind_base(command.kind);
-    if (loom_cmd_program_command_kind_has_barrier(command.kind) &&
-        base_kind == LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "command kind %u is unsupported", command.kind);
+    const loom_cmd_program_dependency_t dependency = command.dependency;
+    if ((dependency.source == 0) != (dependency.target == 0) ||
+        ((dependency.source | dependency.target) &
+         ~LOOM_CMD_PROGRAM_DOMAIN_ALL) ||
+        (command.kind == LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION &&
+         (dependency.source != LOOM_CMD_PROGRAM_DOMAIN_ALL ||
+          dependency.target != LOOM_CMD_PROGRAM_DOMAIN_ALL))) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "command %" PRIu32 " has invalid dependency domains", i);
     }
-    switch ((uint32_t)base_kind) {
+    switch (command.kind) {
       case LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP: {
         if (command.argument_offset != 0 ||
             command.argument_schema_index != 0 ||
@@ -615,8 +625,7 @@ static iree_status_t loom_cmd_program_validate_commands(
             program, i, &command, &expected_argument_offset));
         break;
       }
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC:
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC:
+      case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT:
         if (operand_3 != 0 || operand_4 != 0) {
           return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                   "indirect command dispatch %" PRIu32
@@ -808,75 +817,6 @@ static iree_status_t loom_cmd_program_validate_transient(
   return iree_ok_status();
 }
 
-static iree_status_t loom_cmd_program_validate_launch_counts(
-    const loom_cmd_program_t* program) {
-  const loom_cmd_program_launch_count_requirement_t requirement =
-      program->requirements.launch_counts;
-  if (requirement.binding_index == UINT32_MAX) {
-    if (requirement.required_byte_length != 0 ||
-        requirement.minimum_alignment != 0) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "command program without host launch counts declares storage");
-    }
-  } else if (requirement.binding_index >=
-                 program->requirements.rebindable_binding_count ||
-             requirement.required_byte_length == 0 ||
-             requirement.minimum_alignment !=
-                 LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_ALIGNMENT) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "command host launch-count requirement is not representable");
-  }
-
-  bool found_host_count_dispatch = requirement.binding_index == UINT32_MAX;
-  for (uint32_t i = 0; i < program->commands.count; ++i) {
-    const loom_cmd_program_command_t command =
-        loom_cmd_program_command_at(program, i);
-    const loom_cmd_program_command_kind_t base_kind =
-        loom_cmd_program_command_kind_base(command.kind);
-    if (base_kind != LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC &&
-        base_kind != LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC) {
-      continue;
-    }
-    const loom_cmd_program_buffer_ref_t buffer_ref =
-        loom_cmd_program_buffer_ref_at(
-            program,
-            command.payload.dispatch_indirect.workgroup_count_buffer_ref);
-    if (buffer_ref.byte_length !=
-            LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_BYTE_LENGTH ||
-        buffer_ref.byte_offset %
-                LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_ALIGNMENT !=
-            0) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "indirect dispatch references a malformed workgroup-count tuple");
-    }
-    if (base_kind != LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC ||
-        buffer_ref.role != LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE ||
-        buffer_ref.root_index != requirement.binding_index) {
-      continue;
-    }
-    uint64_t byte_end = 0;
-    if (!iree_checked_add_u64(buffer_ref.byte_offset, buffer_ref.byte_length,
-                              &byte_end) ||
-        byte_end > requirement.required_byte_length ||
-        buffer_ref.byte_offset % requirement.minimum_alignment != 0) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "static indirect dispatch references inconsistent host launch "
-          "counts");
-    }
-    found_host_count_dispatch = true;
-  }
-  if (!found_host_count_dispatch) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "host launch-count storage has no static indirect dispatch");
-  }
-  return iree_ok_status();
-}
-
 iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
                                      loom_cmd_program_t* out_program) {
   IREE_ASSERT_ARGUMENT(out_program);
@@ -914,9 +854,6 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
                             total_length, data.data_length);
   }
   if (iree_unaligned_load_le_u32(
-          data.data + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_RESERVED_OFFSET) !=
-          0 ||
-      iree_unaligned_load_le_u32(
           data.data + LOOM_CMD_PROGRAM_HEADER_TRANSIENT_RESERVED_OFFSET) != 0) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "command program header reserved fields are set");
@@ -947,18 +884,6 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
                       .minimum_alignment = iree_unaligned_load_le_u64(
                           data.data +
                           LOOM_CMD_PROGRAM_HEADER_TRANSIENT_MINIMUM_ALIGNMENT_OFFSET),
-                  },
-              .launch_counts =
-                  {
-                      .binding_index = iree_unaligned_load_le_u32(
-                          data.data +
-                          LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BINDING_INDEX_OFFSET),
-                      .required_byte_length = iree_unaligned_load_le_u64(
-                          data.data +
-                          LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BYTE_LENGTH_OFFSET),
-                      .minimum_alignment = iree_unaligned_load_le_u64(
-                          data.data +
-                          LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_MINIMUM_ALIGNMENT_OFFSET),
                   },
           },
       .launch_bindings =
@@ -1063,7 +988,6 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_buffer_refs(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_entry_schemas(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_commands(&program));
-  IREE_RETURN_IF_ERROR(loom_cmd_program_validate_launch_counts(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_parameter_roots(&program));
   IREE_RETURN_IF_ERROR(loom_cmd_program_validate_parameters(&program));
   *out_program = program;

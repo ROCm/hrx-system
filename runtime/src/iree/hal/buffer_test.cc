@@ -153,6 +153,29 @@ TEST(BufferRangeTest, RejectsOutOfRangeAndOverflowingRanges) {
       iree_hal_buffer_validate_range(&buffer, IREE_DEVICE_SIZE_MAX - 3, 8));
 }
 
+TEST(BufferRangeTest, ResolvesWholeSubrangesWithoutWrapping) {
+  iree_device_size_t offset = 0;
+  iree_device_size_t length = 0;
+  IREE_ASSERT_OK(iree_hal_buffer_calculate_range(
+      8, 16, 4, IREE_HAL_WHOLE_BUFFER, &offset, &length));
+  EXPECT_EQ(12u, offset);
+  EXPECT_EQ(12u, length);
+  IREE_ASSERT_OK(iree_hal_buffer_calculate_range(
+      8, 16, 16, IREE_HAL_WHOLE_BUFFER, &offset, &length));
+  EXPECT_EQ(24u, offset);
+  EXPECT_EQ(0u, length);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_buffer_calculate_range(0, 16, 4, IREE_DEVICE_SIZE_MAX - 1,
+                                      &offset, &length));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_buffer_calculate_range(IREE_DEVICE_SIZE_MAX - 7, 16, 8, 4,
+                                      &offset, &length));
+  EXPECT_EQ(0u, offset);
+  EXPECT_EQ(0u, length);
+}
+
 TEST(BufferPermissionTest, OpaqueStorageRequiresEitherDirection) {
   for (iree_hal_buffer_usage_t usage :
        {IREE_HAL_BUFFER_USAGE_STORAGE_READ, IREE_HAL_BUFFER_USAGE_STORAGE_WRITE,

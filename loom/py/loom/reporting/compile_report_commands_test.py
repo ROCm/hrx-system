@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+from collections import Counter
 from copy import deepcopy
 
 import pytest
@@ -38,22 +39,23 @@ def _report():
             "workgroups": [0, 2, 3],
         },
         {
-            "kind": "dispatch_indirect_static",
-            "entry": "stable",
+            "kind": "dispatch_indirect",
+            "entry": "fixed_grid",
             "argument_count": 1,
-            "count_buffer": source,
+            "count_buffer": dict(source, byte_length=12),
         },
         {
-            "kind": "dispatch_indirect_dynamic",
-            "entry": "mutable",
+            "kind": "dispatch_indirect",
+            "entry": "rebound_grid",
             "argument_count": 1,
-            "count_buffer": target,
+            "count_buffer": dict(target, byte_length=12),
         },
         {"kind": "barrier"},
-        {"kind": "timestamp", "target": target},
+        {"kind": "timestamp", "target": dict(target, byte_length=8)},
     ]
     for index, command in enumerate(commands):
         command["barrier_before"] = index == 1
+    commands[1].update(source_domain="transfer", target_domain="all")
     storage = {
         "root_index": 2,
         "required_byte_length": 1 << 35,
@@ -62,7 +64,7 @@ def _report():
     plan = {
         "root": "program",
         "command_count": len(commands),
-        "command_counts": {command["kind"]: 1 for command in commands},
+        "command_counts": dict(Counter(command["kind"] for command in commands)),
         "barrier_before_count": 1,
         "fixed_buffer_count": 1,
         "rebindable_binding_count": 3,
@@ -72,7 +74,6 @@ def _report():
         "parameter_root_count": 1,
         "parameter_count": 1,
         "transient": storage,
-        "launch_counts": None,
         "commands": commands,
         "bindings": [
             {"role": "fixed", "root_index": 0},
@@ -115,17 +116,16 @@ def test_command_order_and_storage_semantics():
         "\n".join(lines)
         == """
 Command program[0] @program
-  commands: 7 (1 fill, 1 copy, 1 dispatch_direct, 1 dispatch_indirect_static, 1 dispatch_indirect_dynamic, 1 barrier, 1 timestamp); 1 barriers before commands
+  commands: 7 (1 fill, 1 copy, 1 dispatch_direct, 2 dispatch_indirect, 1 barrier, 1 timestamp); 1 barriers before commands
   resources: 1 fixed, 3 rebindable; 1 executables, 3 entries
   transient: rebindable[2] 34359738368 B, alignment 16
-  launch_counts: none
   [0] fill target=rebindable[2]+17179869184:remaining pattern=0x000000ff/1 B
-  [1] barrier -> copy source=fixed[0]+256:0 target=rebindable[2]+17179869184:remaining
+  [1] barrier(transfer -> all) copy source=fixed[0]+256:0 target=rebindable[2]+17179869184:remaining
   [2] dispatch_direct @empty_grid (2 arguments) workgroups=[0, 2, 3]
-  [3] dispatch_indirect_static @stable (1 arguments) counts=fixed[0]+256:0
-  [4] dispatch_indirect_dynamic @mutable (1 arguments) counts=rebindable[2]+17179869184:remaining
+  [3] dispatch_indirect @fixed_grid (1 arguments) counts=fixed[0]+256:12
+  [4] dispatch_indirect @rebound_grid (1 arguments) counts=rebindable[2]+17179869184:12
   [5] barrier
-  [6] timestamp target=rebindable[2]+17179869184:remaining
+  [6] timestamp target=rebindable[2]+17179869184:8
   binding[0]: fixed[0]
   binding[1]: rebindable[2]
   parameter root fixed[0]: 272 B, alignment 256
@@ -202,6 +202,8 @@ def test_rejects_malformed_plan(field, value, error):
         (0, "kind", "wire_opcode", "unknown command kind"),
         (0, "barrier_before", 1, "expected boolean"),
         (0, "target", {"role": "unknown"}, "expected fixed or rebindable"),
+        (1, "source_domain", None, "source_domain"),
+        (1, "target_domain", None, "target_domain"),
         (2, "workgroups", [1, 2], "expected three counts"),
         (2, "workgroups", [1, True, 3], "workgroups"),
         (2, "entry", None, "entry"),

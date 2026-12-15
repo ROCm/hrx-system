@@ -25,7 +25,7 @@ TEST(ReplayDispatchParamsTest, CooperativeIndirectParametersRoundTrip) {
       .reserved0 = 0,
   };
   const iree_hal_dispatch_flags_t flags =
-      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+      IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
       IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
 
   iree_hal_replay_dispatch_payload_t payload;

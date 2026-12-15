@@ -4,10 +4,13 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// One workgroup copies a resident packet block into exclusively reserved ring slots.
-// The first header stays INVALID until every body and successor header is
-// visible. An INVALID template is an indirect target whose preceding dispatch
-// publishes its counts; the pair always belongs to the same block.
+func.decl @load_grid_count(%counts: i64, %axis: i32) -> (i32)
+func.decl @store_native_count(%storage: buffer, %base: offset, %destination: i32, %count: i32)
+
+// One workgroup prepares a span of the host's exclusively reserved ring slots.
+// The first header gates all successor headers, native arguments, and grids.
+// The last packet may dispatch a continuation after a count-producing wave.
+// Cooperative indirect targets stay INVALID until their ordered state reset.
 kernel.def export("materialize") @materialize() {
   %one = index.constant 1 : index
   %width = index.constant 1024 : index
@@ -15,7 +18,7 @@ kernel.def export("materialize") @materialize() {
 } launch(%ring: buffer, %packets: buffer, %ring_address: i64, %packet_address: i64, %ring_mask: i32, %first: i32, %packet_count: i32) {
   %profiled = scalar.constant false : i1
   %zero64 = scalar.constant 0 : i64
-  func.call @materialize_block(%ring, %packets, %ring_address, %packet_address, %ring_mask, %first, %packet_count, %profiled, %ring, %zero64) : (buffer, buffer, i64, i64, i32, i32, i32, i1, buffer, i64) -> ()
+  func.call @materialize_span(%ring, %packets, %ring_address, %packet_address, %ring_mask, %first, %packet_count, %profiled, %ring, %zero64) : (buffer, buffer, i64, i64, i32, i32, i32, i1, buffer, i64) -> ()
   kernel.return
 }
 
@@ -25,12 +28,12 @@ kernel.def export("materialize_profile") @materialize_profile() {
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%width, %one, %one) : index
 } launch(%ring: buffer, %packets: buffer, %ring_address: i64, %packet_address: i64, %ring_mask: i32, %first: i32, %packet_count: i32, %signals: buffer, %signal_address: i64) {
   %profiled = scalar.constant true : i1
-  func.call @materialize_block(%ring, %packets, %ring_address, %packet_address, %ring_mask, %first, %packet_count, %profiled, %signals, %signal_address) : (buffer, buffer, i64, i64, i32, i32, i32, i1, buffer, i64) -> ()
+  func.call @materialize_span(%ring, %packets, %ring_address, %packet_address, %ring_mask, %first, %packet_count, %profiled, %signals, %signal_address) : (buffer, buffer, i64, i64, i32, i32, i32, i1, buffer, i64) -> ()
   kernel.return
 }
 
 // Constant specialization removes all profiling work from ordinary kernels.
-func.def inline @materialize_block(%ring: buffer, %packets: buffer, %ring_address: i64, %packet_address: i64, %ring_mask: i32, %first: i32, %packet_count: i32, %profiled: i1, %signals: buffer, %signal_address: i64) {
+func.def inline @materialize_span(%ring: buffer, %packets: buffer, %ring_address: i64, %packet_address: i64, %ring_mask: i32, %first: i32, %packet_count: i32, %profiled: i1, %signals: buffer, %signal_address: i64) {
   %disabled = scalar.constant false : i1
   %lane = kernel.workitem.id<x> : index
   %zero = index.constant 0 : index
@@ -57,7 +60,37 @@ func.def inline @materialize_block(%ring: buffer, %packets: buffer, %ring_addres
     %destination_offset = index.scale %destination_index, %word_size : index, offset -> offset
     %source_offset = index.scale %word, %word_size : index, offset -> offset
     %source = buffer.view %packets[%source_offset] : buffer -> view<1xi32>
-    %value = view.load %source[0] : view<1xi32> -> i32
+    %original = view.load %source[0] : view<1xi32> -> i32
+    %base_bytes = scalar.shli %packet, %six32 : i32
+    %base = index.cast %base_bytes : i32 to offset
+    // Each complete group of 16 lanes holds one packet. Its first lane
+    // already loaded the header, including the private setup tags.
+    %subgroup = kernel.subgroup.size : index
+    %lanes = index.cast %subgroup : index to i32
+    %setup, %valid = kernel.subgroup.shuffle<up> %original, %within, %lanes : i32, i32, i32
+    %grid_tag = scalar.constant -2147483648 : i32
+    %grid_bit = scalar.andi %setup, %grid_tag : i32
+    %has_grid = scalar.cmpi ne, %grid_bit, %zero32 : i32
+    %three = scalar.constant 3 : i32
+    %axis = scalar.subi %within, %three : i32
+    %grid_word = scalar.cmpi ult, %axis, %three : i32
+    %compute = scalar.andi %has_grid, %grid_word : i1
+    %is_header = scalar.cmpi eq, %within, %zero32 : i32
+    %native_mask = scalar.constant 1073741823 : i32
+    %native = scalar.andi %original, %native_mask : i32
+    %untagged = scf.select %is_header, %native, %original : i32
+    %twelve = scalar.constant 12 : i32
+    %two = scalar.constant 2 : i32
+    %reserved_index = scalar.subi %within, %twelve : i32
+    %reserved = scalar.cmpi ult, %reserved_index, %two : i32
+    %clear = scalar.andi %reserved, %has_grid : i1
+    %plain = scf.select %clear, %zero32, %untagged : i32
+    %value = scf.if %compute -> (i32) {
+      %extent = func.call @materialize_grid(%packets, %packet_address, %base, %axis, %original) : (buffer, i64, offset, i32, i32) -> (i32)
+      scf.yield %extent : i32
+    } else {
+      scf.yield %plain : i32
+    }
     %not_first = scalar.cmpi ne, %word32, %zero32 : i32
     scf.if %profiled {
       // Only private templates carry ordinals. Every native completion field
@@ -107,7 +140,13 @@ func.def inline @materialize_block(%ring: buffer, %packets: buffer, %ring_addres
         view.store %value, %destination[0] : i32, view<1xi32>
       }
     }
-    %is_header = scalar.cmpi eq, %within, %zero32 : i32
+    %continuation_tag = scalar.constant 1073741824 : i32
+    %tag = scalar.andi %original, %continuation_tag : i32
+    %tagged_continuation = scalar.cmpi ne, %tag, %zero32 : i32
+    %continuation = scalar.andi %is_header, %tagged_continuation : i1
+    scf.if %continuation {
+      func.call @prepare_continuation(%packets, %base, %ring_address, %packet_address, %ring_mask, %first, %packet_count, %profiled, %signal_address) : (buffer, offset, i64, i64, i32, i32, i32, i1, i64) -> ()
+    }
     %is_indirect = scalar.cmpi eq, %value, %one32 : i32
     %patch = scalar.andi %is_header, %is_indirect : i1
     scf.if %patch {
@@ -131,12 +170,69 @@ func.def inline @materialize_block(%ring: buffer, %packets: buffer, %ring_addres
   %leader = index.cmp eq, %lane, %zero : index
   scf.if %leader {
     %first_source = buffer.view %packets[%origin] : buffer -> view<1xi32>
-    %header = view.load %first_source[0] : view<1xi32> -> i32
+    %tagged_header = view.load %first_source[0] : view<1xi32> -> i32
+    %header_mask = scalar.constant 1073741823 : i32
+    %header = scalar.andi %tagged_header, %header_mask : i32
     %first_slot = scalar.andi %first, %ring_mask : i32
     %first_bytes = scalar.shli %first_slot, %six32 : i32
     %first_offset = index.cast %first_bytes : i32 to offset
     %first_target = buffer.view %ring_global[%first_offset] : buffer -> view<1xi32>
     view.atomic.store %header, %first_target[0] {ordering = release, scope = system} : i32, view<1xi32>
+  }
+  func.return
+}
+
+// An ordinary target carries its counts address in the reserved pair and
+// per-axis hidden destinations in place of the three grid DWORDs.
+func.def inline @materialize_grid(%packets: buffer, %packet_address: i64, %base: offset, %axis: i32, %destination: i32) -> (i32) {
+  %packet = buffer.view %packets[%base] : buffer -> view<8xi64>
+  %counts = view.load %packet[6] : view<8xi64> -> i64
+  %count = func.call @load_grid_count(%counts, %axis) : (i64, i32) -> (i32)
+  %absent = scalar.constant -1 : i32
+  %has_hidden = scalar.cmpi ne, %destination, %absent : i32
+  scf.if %has_hidden {
+    %arguments = view.load %packet[5] : view<8xi64> -> i64
+    %relative = scalar.subi %arguments, %packet_address : i64
+    %private_offset = scalar.assume %relative [range(%relative, 0, 4294967295)] : i64
+    %argument_base = index.cast %private_offset : i64 to offset
+    func.call @store_native_count(%packets, %argument_base, %destination, %count) : (buffer, offset, i32, i32) -> ()
+  }
+  %four = index.constant 4 : offset
+  %size_offset = index.add %base, %four : offset
+  %sizes = buffer.view %packets[%size_offset] : buffer -> view<3xi16>
+  %dimension = index.cast %axis : i32 to index
+  %size = view.load %sizes[%dimension] : view<3xi16> -> i16
+  %scale = scalar.extui %size : i16 to i32
+  %grid = scalar.muli %count, %scale : i32
+  func.return %grid : i32
+}
+
+// The final packet of a nonterminal span dispatches this same kernel. Its
+// private arguments already contain the length of the following span.
+func.def inline @prepare_continuation(%packets: buffer, %base: offset, %ring_address: i64, %packet_address: i64, %ring_mask: i32, %first: i32, %packet_count: i32, %profiled: i1, %signal_address: i64) {
+  %packet = buffer.view %packets[%base] : buffer -> view<8xi64>
+  %arguments = view.load %packet[5] : view<8xi64> -> i64
+  %relative = scalar.subi %arguments, %packet_address : i64
+  %private_offset = scalar.assume %relative [range(%relative, 0, 4294967295)] : i64
+  %argument_base = index.cast %private_offset : i64 to offset
+  %next = scalar.addi %first, %packet_count : i32
+  %next_slot = scalar.andi %next, %ring_mask : i32
+  %six = scalar.constant 6 : i32
+  %bytes = scalar.shli %packet_count, %six : i32
+  %extent = scalar.extui %bytes : i32 to i64
+  %next_address = scalar.addi %packet_address, %extent : i64
+  %pointers = buffer.view %packets[%argument_base] : buffer -> view<4xi64>
+  view.store %ring_address, %pointers[0] : i64, view<4xi64>
+  view.store %next_address, %pointers[1] : i64, view<4xi64>
+  view.store %ring_address, %pointers[2] : i64, view<4xi64>
+  view.store %next_address, %pointers[3] : i64, view<4xi64>
+  %args = buffer.view %packets[%argument_base] : buffer -> view<12xi32>
+  view.store %ring_mask, %args[8] : i32, view<12xi32>
+  view.store %next_slot, %args[9] : i32, view<12xi32>
+  scf.if %profiled {
+    %profile = buffer.view %packets[%argument_base] : buffer -> view<8xi64>
+    view.store %signal_address, %profile[6] : i64, view<8xi64>
+    view.store %signal_address, %profile[7] : i64, view<8xi64>
   }
   func.return
 }

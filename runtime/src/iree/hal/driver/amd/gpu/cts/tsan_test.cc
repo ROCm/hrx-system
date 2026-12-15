@@ -456,7 +456,7 @@ TEST_P(GpuTsanTest, CapacityFailurePreservesStatusAndNativeRetirement) {
   EXPECT_GE(queue_failures_.load(), 1u);
 }
 
-TEST_P(GpuTsanTest, IndirectDispatchRelocatesPacketAndPreparationProgram) {
+TEST_P(GpuTsanTest, IndirectDispatchesUseQueueLocalInstrumentation) {
   Load(IREE_HAL_AMD_GPU_SANITIZER_REPORT_POLICY_REPORT_ONLY);
   ASSERT_FALSE(HasFatalFailure());
   const auto* family = iree_hal_queue_family(queues_[0]);
@@ -486,63 +486,57 @@ TEST_P(GpuTsanTest, IndirectDispatchRelocatesPacketAndPreparationProgram) {
       iree_hal_buffer_map_write(counts_, 0, counts.data(), sizeof(counts)));
   auto config = Config();
   config.workgroup_count_ref = iree_hal_make_buffer_ref(counts_, 0, 12);
-  uint64_t value = 0;
-  uint64_t expected_reports = 0;
-  for (auto flags : {IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-                     IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
-    SCOPED_TRACE(flags);
-    ++value;
-    for (uint32_t queue = 0; queue < 2; ++queue) {
-      IREE_ASSERT_OK(iree_hal_queue_dispatch(
-          queues_[queue], iree_hal_semaphore_list_empty(),
-          {1, &done_[queue], &value}, executable_, race_, config,
-          iree_const_byte_span_empty(), iree_hal_buffer_ref_list_empty(),
-          nullptr, flags));
-    }
-    for (auto* semaphore : done_) {
-      IREE_ASSERT_OK(iree_hal_semaphore_wait(semaphore, value,
-                                             iree_infinite_timeout(),
-                                             IREE_ASYNC_WAIT_FLAG_NONE));
-    }
-    expected_reports += 6;
-    ASSERT_EQ(reports_.load(), expected_reports);
-    IREE_ASSERT_OK(iree_hal_command_buffer_create(
-        family, 0, IREE_HAL_COMMAND_CATEGORY_DISPATCH, 0, &recording_));
-    IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording_));
-    const iree_hal_barrier_t acquire = {
-        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_HOST,
-        .target_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
-        .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
-    };
-    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording_, &acquire));
-    for (uint32_t i = 0; i < 17; ++i) {
-      for (auto function : {safe_, race_}) {
-        IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
-            recording_, executable_, function, config,
-            iree_const_byte_span_empty(), iree_hal_buffer_ref_list_empty(),
-            flags));
-      }
-    }
-    IREE_ASSERT_OK(iree_hal_command_buffer_end(recording_));
-    ++value;
-    for (uint32_t queue = 0; queue < 2; ++queue) {
-      IREE_ASSERT_OK(iree_hal_queue_execute(
-          queues_[queue], iree_hal_semaphore_list_empty(),
-          {1, &done_[queue], &value}, recording_,
-          iree_hal_buffer_binding_table_empty(), 0));
-    }
-    iree_hal_command_buffer_release(recording_);
-    recording_ = nullptr;
-    for (auto* semaphore : done_) {
-      IREE_ASSERT_OK(iree_hal_semaphore_wait(semaphore, value,
-                                             iree_infinite_timeout(),
-                                             IREE_ASYNC_WAIT_FLAG_NONE));
-    }
-    expected_reports += 2 * 17 * 3;
-    ASSERT_EQ(reports_.load(), expected_reports);
-    ASSERT_EQ(capacity_reports_.load(), 0u);
-    ASSERT_EQ(errors_.load(), 0u);
+  uint64_t value = 1;
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
+  for (uint32_t queue = 0; queue < 2; ++queue) {
+    IREE_ASSERT_OK(iree_hal_queue_dispatch(
+        queues_[queue], iree_hal_semaphore_list_empty(),
+        {1, &done_[queue], &value}, executable_, race_, config,
+        iree_const_byte_span_empty(), iree_hal_buffer_ref_list_empty(), nullptr,
+        flags));
   }
+  for (auto* semaphore : done_) {
+    IREE_ASSERT_OK(iree_hal_semaphore_wait(
+        semaphore, value, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+  }
+  uint64_t expected_reports = 6;
+  ASSERT_EQ(reports_.load(), expected_reports);
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      family, 0, IREE_HAL_COMMAND_CATEGORY_DISPATCH, 0, &recording_));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording_));
+  const iree_hal_barrier_t acquire = {
+      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_HOST,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
+                           IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+  };
+  IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording_, &acquire));
+  for (uint32_t i = 0; i < 17; ++i) {
+    for (auto function : {safe_, race_}) {
+      IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+          recording_, executable_, function, config,
+          iree_const_byte_span_empty(), iree_hal_buffer_ref_list_empty(),
+          flags));
+    }
+  }
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(recording_));
+  ++value;
+  for (uint32_t queue = 0; queue < 2; ++queue) {
+    IREE_ASSERT_OK(
+        iree_hal_queue_execute(queues_[queue], iree_hal_semaphore_list_empty(),
+                               {1, &done_[queue], &value}, recording_,
+                               iree_hal_buffer_binding_table_empty(), 0));
+  }
+  iree_hal_command_buffer_release(recording_);
+  recording_ = nullptr;
+  for (auto* semaphore : done_) {
+    IREE_ASSERT_OK(iree_hal_semaphore_wait(
+        semaphore, value, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+  }
+  expected_reports += 2 * 17 * 3;
+  ASSERT_EQ(reports_.load(), expected_reports);
+  ASSERT_EQ(capacity_reports_.load(), 0u);
+  ASSERT_EQ(errors_.load(), 0u);
 }
 
 // Each arena admits the three-workgroup replay cases while exercising

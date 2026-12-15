@@ -178,6 +178,24 @@ kernel.def @continuation_consume(%schedule: buffer, %state: buffer) {
   kernel.return
 }
 
+// Two captures bracket the selected consumer. A range can omit the
+// independent first capture without changing the bindings.
+command.def public @timed_continuation() launch(%schedule: buffer, %state: buffer) {
+  %c8 = index.constant 8 : offset
+  %c16 = index.constant 16 : offset
+  %c24 = index.constant 24 : offset
+  %before = buffer.view %state[%c8] : buffer -> view<1xi64>
+  %after = buffer.view %state[%c16] : buffer -> view<1xi64>
+  %skipped = buffer.view %state[%c24] : buffer -> view<1xi64>
+  command.concurrent {
+    command.timestamp %skipped : view<1xi64>
+    command.timestamp %before : view<1xi64>
+  }
+  kernel.launch @continuation_consume[%schedule, %state](%state) : [buffer, buffer](buffer)
+  command.timestamp %after : view<1xi64>
+  command.return
+}
+
 command.def public @device_continuation() launch(%schedule: buffer, %state: buffer) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index

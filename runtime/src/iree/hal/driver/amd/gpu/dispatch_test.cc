@@ -83,7 +83,7 @@ TEST_F(DispatchTest, CooperativeGridStateIsPrivateAndCompletelyReinitialized) {
 
 TEST_F(DispatchTest, CooperativeIndirectGridStateHasDevicePatchedCount) {
   const auto flags = IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
-                     IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+                     IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
   const auto state = iree_hal_amd_gpu_dispatch_grid_sync(&dispatch_, flags);
   EXPECT_EQ(state.multi_grid_sync, 0u);
   EXPECT_EQ(state.grid_ordinal, 0u);
@@ -195,7 +195,7 @@ TEST_F(DispatchTest, CooperativeDispatchRejectsCallerOwnedNativeArguments) {
                      IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
                          IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS,
                      IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
-                         IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+                         IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
                          IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS}) {
     IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
                           Prepare(config, flags, {}, 1));
@@ -256,40 +256,37 @@ TEST_F(DispatchTest, IndirectParameterReferencesUseSelectedLayout) {
       IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS, sizeof(storage),
       iree_make_byte_span(storage.data(), sizeof(storage)), {},
       iree_allocator_system(), &buffer));
-  for (auto flags : {IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-                     IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
-    const auto validate = [&](iree_hal_buffer_ref_t reference) {
-      return iree_hal_amd_gpu_dispatch_validate_direct_bindings(
-          &layout_, reference, {}, flags);
-    };
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, validate({}));
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                          validate(iree_hal_make_buffer_ref(buffer, 1, 12)));
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
-                          validate(iree_hal_make_buffer_ref(buffer, 4, 8)));
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_OUT_OF_RANGE,
-        validate(iree_hal_make_buffer_ref(buffer, 32, IREE_HAL_WHOLE_BUFFER)));
-    IREE_ASSERT_OK(validate(iree_hal_make_buffer_ref(buffer, 4, 12)));
-    IREE_ASSERT_OK(
-        validate(iree_hal_make_buffer_ref(buffer, 4, IREE_HAL_WHOLE_BUFFER)));
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
+  const auto validate = [&](iree_hal_buffer_ref_t reference) {
+    return iree_hal_amd_gpu_dispatch_validate_direct_bindings(
+        &layout_, reference, {}, flags);
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, validate({}));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        validate(iree_hal_make_buffer_ref(buffer, 1, 12)));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        validate(iree_hal_make_buffer_ref(buffer, 4, 8)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      validate(iree_hal_make_buffer_ref(buffer, 32, IREE_HAL_WHOLE_BUFFER)));
+  IREE_ASSERT_OK(validate(iree_hal_make_buffer_ref(buffer, 4, 12)));
+  IREE_ASSERT_OK(
+      validate(iree_hal_make_buffer_ref(buffer, 4, IREE_HAL_WHOLE_BUFFER)));
 
-    const auto cooperative = flags | IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
-    const auto validate_cooperative = [&](iree_hal_buffer_ref_t reference) {
-      return iree_hal_amd_gpu_dispatch_validate_direct_bindings(
-          &layout_, reference, {}, cooperative);
-    };
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_INVALID_ARGUMENT,
-        validate_cooperative(iree_hal_make_buffer_ref(buffer, 4, 24)));
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_OUT_OF_RANGE,
-        validate_cooperative(iree_hal_make_buffer_ref(buffer, 8, 20)));
-    IREE_ASSERT_OK(
-        validate_cooperative(iree_hal_make_buffer_ref(buffer, 8, 24)));
-    IREE_ASSERT_OK(validate_cooperative(
-        iree_hal_make_buffer_ref(buffer, 8, IREE_HAL_WHOLE_BUFFER)));
-  }
+  const auto cooperative = flags | IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
+  const auto validate_cooperative = [&](iree_hal_buffer_ref_t reference) {
+    return iree_hal_amd_gpu_dispatch_validate_direct_bindings(
+        &layout_, reference, {}, cooperative);
+  };
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      validate_cooperative(iree_hal_make_buffer_ref(buffer, 4, 24)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      validate_cooperative(iree_hal_make_buffer_ref(buffer, 8, 20)));
+  IREE_ASSERT_OK(validate_cooperative(iree_hal_make_buffer_ref(buffer, 8, 24)));
+  IREE_ASSERT_OK(validate_cooperative(
+      iree_hal_make_buffer_ref(buffer, 8, IREE_HAL_WHOLE_BUFFER)));
   iree_hal_buffer_release(buffer);
 }
 

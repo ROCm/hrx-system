@@ -228,7 +228,7 @@ TEST_P(AqlProgramTest, ResidentFixupsAndIndirectPairsSurviveRingWrap) {
           .counts = control_address_ + 512,
           .header = target.words[0] | IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED,
           .workgroup_size = {64, 1, 1},
-          .count_offsets = {UINT32_MAX, UINT32_MAX, UINT32_MAX},
+          .count_destinations = {UINT32_MAX, UINT32_MAX, UINT32_MAX},
       };
       const uint32_t patch_offset = append_data(patch);
       append_dispatch(iree_hal_amd_gpu_aql_indirect_packet(pool_.indirect, 0),
@@ -395,7 +395,7 @@ TEST_P(AqlProgramTest, TaggedCompletionsCaptureAndElideAcrossRingWrap) {
       .counts = control_address_ + 1088,
       .header = packets[2].words[0],
       .workgroup_size = {64, 1, 1},
-      .count_offsets = {UINT32_MAX, UINT32_MAX, UINT32_MAX},
+      .count_destinations = {UINT32_MAX, UINT32_MAX, UINT32_MAX},
   };
   std::memcpy(control_.contents.data + 1024, &patch, sizeof(patch));
   const uint32_t counts[] = {1, 1, 1};

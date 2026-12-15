@@ -877,11 +877,6 @@ static iree_status_t loom_run_hal_command_scenario_calls_initialize(
         " scenario inputs",
         product->program.launch_bindings.count, invocation->input_count);
   }
-  if (requirements->launch_counts.binding_index != UINT32_MAX) {
-    return iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "command scenario cannot supply a host launch-count table");
-  }
 
   iree_host_size_t source_binding_count = 0;
   iree_host_size_t fixed_binding_count = 0;
@@ -1313,11 +1308,9 @@ static iree_host_size_t loom_run_hal_command_scenario_dispatch_count(
   iree_host_size_t dispatch_count = 0;
   for (uint32_t i = 0; i < program->commands.count; ++i) {
     const loom_cmd_program_command_kind_t kind =
-        loom_cmd_program_command_kind_base(
-            loom_cmd_program_command_at(program, i).kind);
+        loom_cmd_program_command_at(program, i).kind;
     if (kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT ||
-        kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC ||
-        kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC) {
+        kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT) {
       ++dispatch_count;
     }
   }

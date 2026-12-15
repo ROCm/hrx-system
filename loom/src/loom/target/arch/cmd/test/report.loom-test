@@ -24,7 +24,7 @@ command.def public @second() launch(%output: buffer) {
 }
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=811
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=739
 command_program[0]: @second
   commands: 1
     dispatch_direct: 1
@@ -32,7 +32,6 @@ command_program[0]: @second
   resources: fixed=0 rebindable=1 executables=1 entries=1
   placement: bindings=1 parameter_roots=0 parameters=0
   transient: none
-  launch_counts: none
   command[0]: dispatch_direct @work arguments=1 workgroups=[1, 1, 1]
   binding[0]: rebindable[0]
 command_program[1]: @first
@@ -42,10 +41,9 @@ command_program[1]: @first
   resources: fixed=0 rebindable=1 executables=1 entries=1
   placement: bindings=1 parameter_roots=0 parameters=0
   transient: none
-  launch_counts: none
   command[0]: dispatch_direct @work arguments=1 workgroups=[1, 2, 3]
   command[1]: dispatch_direct @work arguments=1 workgroups=[0, 1, 1]
-  command[2]: dispatch_direct barrier_before @work arguments=1 workgroups=[2, 1, 1]
+  command[2]: dispatch_direct barrier_before(dispatch -> dispatch) @work arguments=1 workgroups=[2, 1, 1]
   binding[0]: rebindable[0]
 command_program[2]: @second
   commands: 1
@@ -54,14 +52,13 @@ command_program[2]: @second
   resources: fixed=0 rebindable=1 executables=1 entries=1
   placement: bindings=1 parameter_roots=0 parameters=0
   transient: none
-  launch_counts: none
   command[0]: dispatch_direct @work arguments=1 workgroups=[1, 1, 1]
   binding[0]: rebindable[0]
 
 // ====
 
-// Immutable parameters and mutable launch buffers select distinct indirect
-// dispatch forms. Parameter keys and offsets remain available after encoding.
+// Immutable parameters and mutable launch buffers share one dispatch form.
+// The dependency on the mutable grid also orders command processing.
 // RUN: emit command-program @placed report
 
 kernel.entry.decl @work(%data: view<4xi32>)
@@ -78,20 +75,18 @@ command.def public @placed() launch(%parameters: buffer, %count_storage: buffer,
 }
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=placed backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=526
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=placed backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=502
 command_program[0]: @placed
   commands: 3
-    dispatch_indirect_static: 1
-    dispatch_indirect_dynamic: 1
+    dispatch_indirect: 2
     timestamp: 1
   barrier_before_count: 2
   resources: fixed=1 rebindable=2 executables=1 entries=1
   placement: bindings=3 parameter_roots=1 parameters=2
   transient: none
-  launch_counts: none
-  command[0]: dispatch_indirect_static @work arguments=1 counts=fixed[0]+256:12
-  command[1]: dispatch_indirect_dynamic barrier_before @work arguments=1 counts=rebindable[0]+0:12
-  command[2]: timestamp barrier_before target=rebindable[1]+0:8
+  command[0]: dispatch_indirect @work arguments=1 counts=fixed[0]+256:12
+  command[1]: dispatch_indirect barrier_before(dispatch -> dispatch_and_indirect) @work arguments=1 counts=rebindable[0]+0:12
+  command[2]: timestamp barrier_before(dispatch_and_indirect -> transfer) target=rebindable[1]+0:8
   binding[0]: fixed[0]
   binding[1]: rebindable[0]
   binding[2]: rebindable[1]
@@ -118,7 +113,7 @@ command.def public @slab() launch() {
 }
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=slab backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=281
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=slab backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=257
 command_program[0]: @slab
   commands: 2
     dispatch_direct: 2
@@ -126,7 +121,6 @@ command_program[0]: @slab
   resources: fixed=0 rebindable=1 executables=1 entries=1
   placement: bindings=0 parameter_roots=0 parameters=0
   transient: root[0] bytes=80 alignment=16
-  launch_counts: none
 
 // ====
 
@@ -193,35 +187,33 @@ command.def public @fresh_observations() launch(%storage: view<1xi32>) {
 
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=1128
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=1080
 command_program[0]: @shared_sample
   commands: 5
     dispatch_direct: 1
-    dispatch_indirect_dynamic: 4
+    dispatch_indirect: 4
   barrier_before_count: 4
   resources: fixed=0 rebindable=2 executables=2 entries=2
   placement: bindings=1 parameter_roots=0 parameters=0
   transient: root[1] bytes=28 alignment=4
-  launch_counts: none
   command[0]: dispatch_direct @__command_launch_counts_0 arguments=2 workgroups=[1, 1, 1]
-  command[1]: dispatch_indirect_dynamic barrier_before @consume_sample arguments=1 counts=rebindable[1]+0:12
-  command[2]: dispatch_indirect_dynamic barrier_before @consume_sample arguments=1 counts=rebindable[1]+12:12
-  command[3]: dispatch_indirect_dynamic barrier_before @consume_sample arguments=1 counts=rebindable[1]+0:12
-  command[4]: dispatch_indirect_dynamic barrier_before @consume_sample arguments=1 counts=rebindable[1]+12:12
+  command[1]: dispatch_indirect barrier_before(dispatch -> dispatch_and_indirect) @consume_sample arguments=1 counts=rebindable[1]+0:12
+  command[2]: dispatch_indirect barrier_before(dispatch -> dispatch) @consume_sample arguments=1 counts=rebindable[1]+12:12
+  command[3]: dispatch_indirect barrier_before(dispatch -> dispatch) @consume_sample arguments=1 counts=rebindable[1]+0:12
+  command[4]: dispatch_indirect barrier_before(dispatch -> dispatch) @consume_sample arguments=1 counts=rebindable[1]+12:12
   binding[0]: rebindable[0]
 command_program[1]: @fresh_observations
   commands: 4
     dispatch_direct: 2
-    dispatch_indirect_dynamic: 2
+    dispatch_indirect: 2
   barrier_before_count: 3
   resources: fixed=0 rebindable=2 executables=3 entries=3
   placement: bindings=1 parameter_roots=0 parameters=0
   transient: root[1] bytes=12 alignment=4
-  launch_counts: none
   command[0]: dispatch_direct @__command_launch_counts_1 arguments=2 workgroups=[1, 1, 1]
-  command[1]: dispatch_indirect_dynamic barrier_before @consume_current arguments=1 counts=rebindable[1]+0:12
-  command[2]: dispatch_direct barrier_before @__command_launch_counts_2 arguments=2 workgroups=[1, 1, 1]
-  command[3]: dispatch_indirect_dynamic barrier_before @consume_current arguments=1 counts=rebindable[1]+0:12
+  command[1]: dispatch_indirect barrier_before(dispatch -> dispatch_and_indirect) @consume_current arguments=1 counts=rebindable[1]+0:12
+  command[2]: dispatch_direct barrier_before(dispatch_and_indirect -> dispatch) @__command_launch_counts_2 arguments=2 workgroups=[1, 1, 1]
+  command[3]: dispatch_indirect barrier_before(dispatch -> dispatch_and_indirect) @consume_current arguments=1 counts=rebindable[1]+0:12
   binding[0]: rebindable[0]
 
 // ====
@@ -235,4 +227,4 @@ command.def public @empty() launch() {
 }
 
 // ----
-{"kind":"loom.compile_report","schema_version":0,"mode":"details","artifact_kind":"target-artifact","status":{"code":0,"name":"OK"},"detail_flags":1,"command_programs":[{"root":"empty","command_count":0,"command_counts":{"fill":0,"copy":0,"dispatch_direct":0,"dispatch_indirect_static":0,"dispatch_indirect_dynamic":0,"barrier":0,"timestamp":0},"barrier_before_count":0,"fixed_buffer_count":0,"rebindable_binding_count":0,"executable_count":0,"entry_count":0,"binding_count":0,"parameter_root_count":0,"parameter_count":0,"transient":null,"launch_counts":null,"commands":[],"bindings":[],"parameter_roots":[],"parameters":[]}],"function":"empty","backend":"cmd","target_family":"cmd","target_key":null,"target_bundle":null,"target_snapshot":null,"target_export":null,"target_export_symbol":null,"target_config":null,"lowered":null,"artifact_format":"loom-command","artifact_size":152,"entries":{"count":0,"rows":[]}}
+{"kind":"loom.compile_report","schema_version":0,"mode":"details","artifact_kind":"target-artifact","status":{"code":0,"name":"OK"},"detail_flags":1,"command_programs":[{"root":"empty","command_count":0,"command_counts":{"fill":0,"copy":0,"dispatch_direct":0,"dispatch_indirect":0,"barrier":0,"timestamp":0},"barrier_before_count":0,"fixed_buffer_count":0,"rebindable_binding_count":0,"executable_count":0,"entry_count":0,"binding_count":0,"parameter_root_count":0,"parameter_count":0,"transient":null,"commands":[],"bindings":[],"parameter_roots":[],"parameters":[]}],"function":"empty","backend":"cmd","target_family":"cmd","target_key":null,"target_bundle":null,"target_snapshot":null,"target_export":null,"target_export_symbol":null,"target_config":null,"lowered":null,"artifact_format":"loom-command","artifact_size":128,"entries":{"count":0,"rows":[]}}

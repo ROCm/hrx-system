@@ -471,8 +471,9 @@ static void iree_hal_amd_gpu_aql_process_submission(
     uint64_t* addresses =
         request->function
             ? (uint64_t*)(request->bindings.values + request->bindings.count +
-                          iree_hal_dispatch_uses_indirect_parameters(
-                              request->flags))
+                          iree_any_bit_set(
+                              request->flags,
+                              IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS))
             : NULL;
     result = iree_hal_amd_gpu_aql_publish(
         queue, request, submission->wait_count, submission->waits,
@@ -1083,7 +1084,7 @@ static iree_status_t iree_hal_amd_gpu_aql_queue_dispatch(
     if (iree_hal_amd_gpu_profile_captures_dispatch(
             queue->profile, queue->options.queue_ordinal, 0, 0,
             function->base.metadata->reflection_name) &&
-        (iree_hal_dispatch_uses_indirect_parameters(flags) ||
+        (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) ||
          (geometry.workgroup_count[0] && geometry.workgroup_count[1] &&
           geometry.workgroup_count[2]))) {
       IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_executable_profile_dispatch(

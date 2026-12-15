@@ -39,15 +39,13 @@ typedef struct loom_cmd_program_hal_entry_t {
 // |scratch_allocator| supplies only transient reflection and recording storage;
 // no allocation from it survives this call. HAL objects use the queue family's
 // allocator. An arena may be reset immediately after recording completes.
-// A non-NULL range selects complete contiguous barrier waves. NULL selects the
-// complete program. Ranges retain the original binding/parameter layout; the
-// caller preserves live workspace and orders successive ranges with semaphores.
-// Every recording acquires external payload visibility before its first wave
-// and releases writes after its last wave. This includes indirect count
-// buffers; queue execution provides completion ordering without inferring cache
-// actions.
-// Timestamp commands return UNIMPLEMENTED until clock capture is supported by
-// this materializer; they are never discarded or replaced by host samples.
+// A non-NULL range selects contiguous commands. NULL selects the complete
+// program. The caller supplies the original bindings, preserves live
+// workspace, and orders successive ranges with semaphores. Each recording
+// acquires external writes, including grids, before its first command and
+// releases its writes after the last.
+// Captures require queue-family command timestamps and transfer-writable
+// targets. A rebindable target also requires indirect command timestamps.
 iree_status_t loom_cmd_program_hal_command_buffer_create(
     const iree_hal_queue_family_t* queue_family,
     iree_hal_command_buffer_mode_t mode, const loom_cmd_program_t* program,

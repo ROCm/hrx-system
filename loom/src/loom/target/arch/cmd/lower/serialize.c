@@ -12,6 +12,7 @@
 #include "iree/base/alignment.h"
 #include "iree/base/internal/arena.h"
 #include "loom/codegen/low/function.h"
+#include "loom/codegen/low/immediates.h"
 #include "loom/codegen/low/representation_binding.h"
 #include "loom/ir/context.h"
 #include "loom/ir/local_value_domain.h"
@@ -135,13 +136,6 @@ typedef struct loom_cmd_serialize_build_t {
   // Ordered command rows.
   loom_cmd_serialize_command_table_t commands;
 } loom_cmd_serialize_build_t;
-
-static bool loom_cmd_serialize_packet_is(
-    const loom_cmd_serialize_build_t* build,
-    const loom_low_descriptor_packet_t* packet, uint32_t descriptor_ordinal) {
-  IREE_ASSERT_LT(descriptor_ordinal, build->descriptor_set->descriptor_count);
-  return packet->descriptor_ordinal == descriptor_ordinal;
-}
 
 static loom_cmd_serialize_value_t* loom_cmd_serialize_result(
     loom_cmd_serialize_build_t* build, loom_value_id_t value_id) {
@@ -570,11 +564,12 @@ static iree_status_t loom_cmd_serialize_flatten_arguments(
 
 static iree_status_t loom_cmd_serialize_timestamp(
     loom_cmd_serialize_build_t* build, const loom_op_t* op,
-    loom_cmd_program_command_kind_t kind) {
+    loom_cmd_program_dependency_t dependency) {
   const loom_cmd_serialize_value_t* target =
       loom_cmd_serialize_operand(build, loom_low_op_operands(op).values[0]);
   const loom_cmd_program_command_t command = {
-      .kind = kind,
+      .kind = LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP,
+      .dependency = dependency,
       .payload.timestamp.target_buffer_ref = target->payload.index,
   };
   return loom_cmd_serialize_append_command(build, command);
@@ -582,7 +577,7 @@ static iree_status_t loom_cmd_serialize_timestamp(
 
 static iree_status_t loom_cmd_serialize_fill(
     loom_cmd_serialize_build_t* build, const loom_op_t* op,
-    loom_cmd_program_command_kind_t kind) {
+    loom_cmd_program_dependency_t dependency) {
   const loom_value_slice_t operands = loom_low_op_operands(op);
   const loom_cmd_serialize_value_t* target =
       loom_cmd_serialize_operand(build, operands.values[0]);
@@ -594,7 +589,8 @@ static iree_status_t loom_cmd_serialize_fill(
   IREE_ASSERT_EQ(pattern->kind, LOOM_CMD_SERIALIZE_VALUE_KIND_U32);
   IREE_ASSERT_EQ(pattern_length->kind, LOOM_CMD_SERIALIZE_VALUE_KIND_U32);
   const loom_cmd_program_command_t command = {
-      .kind = kind,
+      .kind = LOOM_CMD_PROGRAM_COMMAND_KIND_FILL,
+      .dependency = dependency,
       .payload.fill =
           {
               .target_buffer_ref = target->payload.index,
@@ -607,7 +603,7 @@ static iree_status_t loom_cmd_serialize_fill(
 
 static iree_status_t loom_cmd_serialize_copy(
     loom_cmd_serialize_build_t* build, const loom_op_t* op,
-    loom_cmd_program_command_kind_t kind) {
+    loom_cmd_program_dependency_t dependency) {
   const loom_value_slice_t operands = loom_low_op_operands(op);
   const loom_cmd_serialize_value_t* source =
       loom_cmd_serialize_operand(build, operands.values[0]);
@@ -616,7 +612,8 @@ static iree_status_t loom_cmd_serialize_copy(
   IREE_ASSERT_EQ(source->kind, LOOM_CMD_SERIALIZE_VALUE_KIND_BUFFER_REF);
   IREE_ASSERT_EQ(target->kind, LOOM_CMD_SERIALIZE_VALUE_KIND_BUFFER_REF);
   const loom_cmd_program_command_t command = {
-      .kind = kind,
+      .kind = LOOM_CMD_PROGRAM_COMMAND_KIND_COPY,
+      .dependency = dependency,
       .payload.copy =
           {
               .source_buffer_ref = source->payload.index,
@@ -628,7 +625,8 @@ static iree_status_t loom_cmd_serialize_copy(
 
 static iree_status_t loom_cmd_serialize_dispatch(
     loom_cmd_serialize_build_t* build, const loom_op_t* op,
-    loom_cmd_program_command_kind_t kind) {
+    loom_cmd_program_command_kind_t kind,
+    loom_cmd_program_dependency_t dependency) {
   const loom_value_slice_t operands = loom_low_op_operands(op);
   const loom_cmd_serialize_value_t* executable =
       loom_cmd_serialize_operand(build, operands.values[0]);
@@ -638,12 +636,10 @@ static iree_status_t loom_cmd_serialize_dispatch(
   IREE_ASSERT_EQ(entry->kind, LOOM_CMD_SERIALIZE_VALUE_KIND_ENTRY);
   loom_cmd_program_command_t command = {
       .kind = kind,
+      .dependency = dependency,
   };
   uint16_t argument_start = 0;
-  const loom_cmd_program_command_kind_t base_kind =
-      loom_cmd_program_command_kind_base(kind);
-  const bool is_direct =
-      base_kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT;
+  const bool is_direct = kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT;
   if (is_direct) {
     const loom_cmd_serialize_value_t* workgroup_count_x =
         loom_cmd_serialize_operand(build, operands.values[2]);
@@ -674,13 +670,6 @@ static iree_status_t loom_cmd_serialize_dispatch(
     command.payload.dispatch_indirect.entry_index = entry->payload.index;
     command.payload.dispatch_indirect.workgroup_count_buffer_ref =
         workgroup_count->payload.index;
-    const loom_cmd_program_buffer_ref_t buffer_ref =
-        build->buffer_refs.values[workgroup_count->payload.index];
-    IREE_ASSERT_EQ(buffer_ref.byte_length,
-                   LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_BYTE_LENGTH);
-    IREE_ASSERT_EQ(
-        buffer_ref.byte_offset % LOOM_CMD_PROGRAM_LAUNCH_COUNT_TUPLE_ALIGNMENT,
-        0u);
     argument_start = 3;
   }
   IREE_RETURN_IF_ERROR(loom_cmd_serialize_flatten_arguments(
@@ -689,156 +678,128 @@ static iree_status_t loom_cmd_serialize_dispatch(
   return loom_cmd_serialize_append_command(build, command);
 }
 
+// All folded payload descriptors use the same two optional domain fields.
+// Compiler-generated dictionaries are complete. Sparse authored dictionaries
+// apply the full-domain default independently to each omitted side.
+static loom_cmd_program_dependency_t loom_cmd_serialize_dependency(
+    const loom_cmd_serialize_build_t* build,
+    const loom_low_descriptor_packet_t* packet) {
+  if (!(packet->descriptor->flags & LOOM_LOW_DESCRIPTOR_FLAG_BARRIER)) {
+    return (loom_cmd_program_dependency_t){0};
+  }
+  const loom_low_descriptor_layout_t* layout =
+      loom_low_descriptor_layout(build->descriptor_set, packet->descriptor);
+  const loom_named_attr_slice_t attrs = loom_low_op_attrs(packet->op);
+  const uint32_t presence = loom_low_bind_immediate_presence(
+      build->module, build->descriptor_set, packet->descriptor, attrs);
+  const loom_low_immediate_t* fields =
+      &build->descriptor_set->immediates[layout->immediate_start];
+  const loom_attribute_t source =
+      loom_low_bound_immediate_attr(attrs, presence, &fields[0]);
+  const loom_attribute_t target =
+      loom_low_bound_immediate_attr(attrs, presence, &fields[1]);
+  return (loom_cmd_program_dependency_t){
+      .source = (loom_cmd_program_domain_t)(source.kind == LOOM_ATTR_ABSENT
+                                                ? fields[0].default_value
+                                                : source.i64),
+      .target = (loom_cmd_program_domain_t)(target.kind == LOOM_ATTR_ABSENT
+                                                ? fields[1].default_value
+                                                : target.i64),
+  };
+}
+
 static iree_status_t loom_cmd_serialize_packet(
     loom_cmd_serialize_build_t* build,
     const loom_low_descriptor_packet_t* packet) {
   const loom_op_t* op = packet->op;
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_CONSTANT_U32)) {
-    loom_cmd_serialize_constant(
-        build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_U32,
-        (uint64_t)loom_cmd_core_constant_u32_value(loom_low_const_attrs(op))
-            .i64);
-    return iree_ok_status();
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_CONSTANT_U64)) {
-    loom_cmd_serialize_constant(
-        build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_U64,
-        (uint64_t)loom_cmd_core_constant_u64_value(loom_low_const_attrs(op))
-            .i64);
-    return iree_ok_status();
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_CONSTANT_B8)) {
-    loom_cmd_serialize_constant(
-        build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_B8,
-        (uint64_t)loom_cmd_core_constant_b8_value(loom_low_const_attrs(op))
-            .i64);
-    return iree_ok_status();
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_CONSTANT_B16)) {
-    loom_cmd_serialize_constant(
-        build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_B16,
-        (uint64_t)loom_cmd_core_constant_b16_value(loom_low_const_attrs(op))
-            .i64);
-    return iree_ok_status();
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_CONSTANT_B32)) {
-    loom_cmd_serialize_constant(
-        build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_B32,
-        (uint64_t)loom_cmd_core_constant_b32_value(loom_low_const_attrs(op))
-            .i64);
-    return iree_ok_status();
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_CONSTANT_B64)) {
-    loom_cmd_serialize_constant(
-        build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_B64,
-        (uint64_t)loom_cmd_core_constant_b64_value(loom_low_const_attrs(op))
-            .i64);
-    return iree_ok_status();
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_CONSTANT_INDEX)) {
-    loom_cmd_serialize_constant(
-        build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_INDEX,
-        (uint64_t)loom_cmd_core_constant_index_value(loom_low_const_attrs(op))
-            .i64);
-    return iree_ok_status();
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_CONSTANT_OFFSET)) {
-    loom_cmd_serialize_constant(
-        build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_OFFSET,
-        (uint64_t)loom_cmd_core_constant_offset_value(loom_low_const_attrs(op))
-            .i64);
-    return iree_ok_status();
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_BUFFER_REF_DIRECT)) {
-    return loom_cmd_serialize_buffer_ref(
-        build, op, LOOM_CMD_PROGRAM_BUFFER_ROLE_FIXED,
-        LOOM_CMD_SERIALIZE_VALUE_KIND_FIXED_BUFFER);
-  }
-  if (loom_cmd_serialize_packet_is(
-          build, packet, CMD_CORE_DESCRIPTOR_REF_BUFFER_REF_BINDING)) {
-    return loom_cmd_serialize_buffer_ref(
-        build, op, LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE,
-        LOOM_CMD_SERIALIZE_VALUE_KIND_BINDING);
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_TIMESTAMP)) {
-    return loom_cmd_serialize_timestamp(
-        build, op, LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP);
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_TIMESTAMP_BARRIER)) {
-    return loom_cmd_serialize_timestamp(
-        build, op, LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP_BARRIER);
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_FILL)) {
-    return loom_cmd_serialize_fill(build, op,
-                                   LOOM_CMD_PROGRAM_COMMAND_KIND_FILL);
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_FILL_BARRIER)) {
-    return loom_cmd_serialize_fill(build, op,
-                                   LOOM_CMD_PROGRAM_COMMAND_KIND_FILL_BARRIER);
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_COPY)) {
-    return loom_cmd_serialize_copy(build, op,
-                                   LOOM_CMD_PROGRAM_COMMAND_KIND_COPY);
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_COPY_BARRIER)) {
-    return loom_cmd_serialize_copy(build, op,
-                                   LOOM_CMD_PROGRAM_COMMAND_KIND_COPY_BARRIER);
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_DISPATCH_DIRECT)) {
-    return loom_cmd_serialize_dispatch(
-        build, op, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT);
-  }
-  if (loom_cmd_serialize_packet_is(
-          build, packet, CMD_CORE_DESCRIPTOR_REF_DISPATCH_DIRECT_BARRIER)) {
-    return loom_cmd_serialize_dispatch(
-        build, op, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT_BARRIER);
-  }
-  if (loom_cmd_serialize_packet_is(
-          build, packet, CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_STATIC)) {
-    return loom_cmd_serialize_dispatch(
-        build, op, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC);
-  }
-  if (loom_cmd_serialize_packet_is(
-          build, packet,
-          CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_STATIC_BARRIER)) {
-    return loom_cmd_serialize_dispatch(
-        build, op,
-        LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC_BARRIER);
-  }
-  if (loom_cmd_serialize_packet_is(
-          build, packet, CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_DYNAMIC)) {
-    return loom_cmd_serialize_dispatch(
-        build, op, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC);
-  }
-  if (loom_cmd_serialize_packet_is(
-          build, packet,
-          CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_DYNAMIC_BARRIER)) {
-    return loom_cmd_serialize_dispatch(
-        build, op,
-        LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC_BARRIER);
-  }
-  if (loom_cmd_serialize_packet_is(build, packet,
-                                   CMD_CORE_DESCRIPTOR_REF_BARRIER_EXECUTION)) {
-    const loom_cmd_program_command_t command = {
-        .kind = LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION,
-    };
-    return loom_cmd_serialize_append_command(build, command);
+  switch (packet->descriptor_ordinal) {
+    case CMD_CORE_DESCRIPTOR_REF_CONSTANT_U32:
+      loom_cmd_serialize_constant(
+          build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_U32,
+          (uint64_t)loom_cmd_core_constant_u32_value(loom_low_const_attrs(op))
+              .i64);
+      return iree_ok_status();
+    case CMD_CORE_DESCRIPTOR_REF_CONSTANT_U64:
+      loom_cmd_serialize_constant(
+          build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_U64,
+          (uint64_t)loom_cmd_core_constant_u64_value(loom_low_const_attrs(op))
+              .i64);
+      return iree_ok_status();
+    case CMD_CORE_DESCRIPTOR_REF_CONSTANT_B8:
+      loom_cmd_serialize_constant(
+          build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_B8,
+          (uint64_t)loom_cmd_core_constant_b8_value(loom_low_const_attrs(op))
+              .i64);
+      return iree_ok_status();
+    case CMD_CORE_DESCRIPTOR_REF_CONSTANT_B16:
+      loom_cmd_serialize_constant(
+          build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_B16,
+          (uint64_t)loom_cmd_core_constant_b16_value(loom_low_const_attrs(op))
+              .i64);
+      return iree_ok_status();
+    case CMD_CORE_DESCRIPTOR_REF_CONSTANT_B32:
+      loom_cmd_serialize_constant(
+          build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_B32,
+          (uint64_t)loom_cmd_core_constant_b32_value(loom_low_const_attrs(op))
+              .i64);
+      return iree_ok_status();
+    case CMD_CORE_DESCRIPTOR_REF_CONSTANT_B64:
+      loom_cmd_serialize_constant(
+          build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_B64,
+          (uint64_t)loom_cmd_core_constant_b64_value(loom_low_const_attrs(op))
+              .i64);
+      return iree_ok_status();
+    case CMD_CORE_DESCRIPTOR_REF_CONSTANT_INDEX:
+      loom_cmd_serialize_constant(
+          build, op, LOOM_CMD_SERIALIZE_VALUE_KIND_INDEX,
+          (uint64_t)loom_cmd_core_constant_index_value(loom_low_const_attrs(op))
+              .i64);
+      return iree_ok_status();
+    case CMD_CORE_DESCRIPTOR_REF_CONSTANT_OFFSET:
+      loom_cmd_serialize_constant(build, op,
+                                  LOOM_CMD_SERIALIZE_VALUE_KIND_OFFSET,
+                                  (uint64_t)loom_cmd_core_constant_offset_value(
+                                      loom_low_const_attrs(op))
+                                      .i64);
+      return iree_ok_status();
+    case CMD_CORE_DESCRIPTOR_REF_BUFFER_REF_DIRECT:
+      return loom_cmd_serialize_buffer_ref(
+          build, op, LOOM_CMD_PROGRAM_BUFFER_ROLE_FIXED,
+          LOOM_CMD_SERIALIZE_VALUE_KIND_FIXED_BUFFER);
+    case CMD_CORE_DESCRIPTOR_REF_BUFFER_REF_BINDING:
+      return loom_cmd_serialize_buffer_ref(
+          build, op, LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE,
+          LOOM_CMD_SERIALIZE_VALUE_KIND_BINDING);
+    case CMD_CORE_DESCRIPTOR_REF_TIMESTAMP:
+    case CMD_CORE_DESCRIPTOR_REF_TIMESTAMP_BARRIER:
+      return loom_cmd_serialize_timestamp(
+          build, op, loom_cmd_serialize_dependency(build, packet));
+    case CMD_CORE_DESCRIPTOR_REF_FILL:
+    case CMD_CORE_DESCRIPTOR_REF_FILL_BARRIER:
+      return loom_cmd_serialize_fill(
+          build, op, loom_cmd_serialize_dependency(build, packet));
+    case CMD_CORE_DESCRIPTOR_REF_COPY:
+    case CMD_CORE_DESCRIPTOR_REF_COPY_BARRIER:
+      return loom_cmd_serialize_copy(
+          build, op, loom_cmd_serialize_dependency(build, packet));
+    case CMD_CORE_DESCRIPTOR_REF_DISPATCH_DIRECT:
+    case CMD_CORE_DESCRIPTOR_REF_DISPATCH_DIRECT_BARRIER:
+      return loom_cmd_serialize_dispatch(
+          build, op, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT,
+          loom_cmd_serialize_dependency(build, packet));
+    case CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT:
+    case CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_BARRIER:
+      return loom_cmd_serialize_dispatch(
+          build, op, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT,
+          loom_cmd_serialize_dependency(build, packet));
+    case CMD_CORE_DESCRIPTOR_REF_BARRIER_EXECUTION: {
+      const loom_cmd_program_command_t command = {
+          .kind = LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION,
+          .dependency = {LOOM_CMD_PROGRAM_DOMAIN_ALL,
+                         LOOM_CMD_PROGRAM_DOMAIN_ALL},
+      };
+      return loom_cmd_serialize_append_command(build, command);
+    }
   }
   const iree_string_view_t descriptor_key =
       loom_low_descriptor_packet_diagnostic_key(build->descriptor_set, packet);
@@ -924,7 +885,6 @@ iree_status_t loom_cmd_program_plan_serialize_root(
               .executable_count = root->abi_layout.executable_count,
               .entry_count = root->abi_layout.entry_count,
               .transient = root->transient,
-              .launch_counts = root->launch_counts,
           },
   };
   if (iree_status_is_ok(status) && build.value_count != 0) {

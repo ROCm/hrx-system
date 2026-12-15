@@ -105,8 +105,7 @@ static iree_status_t iree_hal_amd_gpu_kernarg_analyze(
   uint32_t constant_end = UINT32_MAX;
   uint32_t runtime_source_end = UINT32_MAX;
   uint32_t runtime_target_end = UINT32_MAX;
-  uint32_t indirect_source_end = UINT32_MAX;
-  uint32_t indirect_target_end = UINT32_MAX;
+  uint16_t axis_counts[3] = {0};
   for (iree_host_size_t i = 0; i < kernel->argument_count; ++i) {
     const iree_hal_amd_gpu_metadata_argument_t* argument =
         &kernel->arguments[i];
@@ -140,20 +139,15 @@ static iree_status_t iree_hal_amd_gpu_kernarg_analyze(
               IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X &&
           kind <=
               IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_Z) {
-        const uint32_t source_offset =
-            (kind -
-             IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X) *
-            4;
-        if (source_offset != indirect_source_end ||
-            argument->offset != indirect_target_end) {
-          ++layout->indirect_copy_count;
-        }
-        indirect_source_end = source_offset + 4;
-        indirect_target_end = argument->offset + 4;
+        const uint32_t axis =
+            kind - IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X;
+        ++axis_counts[axis];
+        layout->grid.axes[axis] = (uint16_t)(argument->offset + 1);
       }
     } else {
       ++layout->parameter_count;
-      layout->native_byte_length = argument->offset + argument->size;
+      layout->native_byte_length =
+          (uint16_t)(argument->offset + argument->size);
       if (iree_hal_amd_gpu_kernarg_is_binding(kind)) {
         expected_size = sizeof(uint64_t);
         ++layout->binding_count;
@@ -168,7 +162,7 @@ static iree_status_t iree_hal_amd_gpu_kernarg_analyze(
           }
           constant_end = argument->offset + argument->size;
         }
-        layout->constant_byte_length += argument->size;
+        layout->constant_byte_length += (uint16_t)argument->size;
       }
     }
     if (argument->size != expected_size) {
@@ -178,6 +172,16 @@ static iree_status_t iree_hal_amd_gpu_kernarg_analyze(
           (int)argument->value_kind.size, argument->value_kind.data,
           expected_size, argument->size);
     }
+  }
+  if (axis_counts[0] > 1 || axis_counts[1] > 1 || axis_counts[2] > 1) {
+    // At most 32768 segment halfwords followed by 16383 distinct DWORD
+    // destinations. Both the starts and the exclusive end fit in 16 bits.
+    uint16_t next = (uint16_t)(((layout->byte_length + 3u) & ~3u) / 2);
+    for (uint32_t axis = 0; axis < 3; ++axis) {
+      layout->grid.axes[axis] = next;
+      next += axis_counts[axis];
+    }
+    layout->grid.end = next;
   }
   layout->span_count = layout->binding_count + layout->constant_copy_count +
                        layout->runtime_copy_count;
@@ -194,8 +198,8 @@ static iree_hal_amd_gpu_kernarg_copy_t* iree_hal_amd_gpu_kernarg_copies(
 
 static uint32_t* iree_hal_amd_gpu_kernarg_order(
     const iree_hal_amd_gpu_kernarg_layout_t* layout) {
-  const void* end = iree_hal_amd_gpu_kernarg_layout_indirect_copies(layout) +
-                    layout->indirect_copy_count;
+  const void* end = iree_hal_amd_gpu_kernarg_copies(layout) +
+                    layout->constant_copy_count + layout->runtime_copy_count;
   return (uint32_t*)iree_host_align((iree_host_size_t)(uintptr_t)end,
                                     iree_alignof(uint32_t));
 }
@@ -213,8 +217,7 @@ iree_status_t iree_hal_amd_gpu_kernarg_layout_allocate(
       IREE_STRUCT_FIELD_ALIGNED(plan.binding_count, uint16_t,
                                 iree_alignof(uint16_t), NULL),
       IREE_STRUCT_FIELD_ALIGNED(
-          (iree_host_size_t)plan.constant_copy_count + plan.runtime_copy_count +
-              plan.indirect_copy_count,
+          (iree_host_size_t)plan.constant_copy_count + plan.runtime_copy_count,
           iree_hal_amd_gpu_kernarg_copy_t,
           iree_alignof(iree_hal_amd_gpu_kernarg_copy_t), NULL),
       IREE_STRUCT_FIELD_ALIGNED(plan.span_count, uint32_t,
@@ -222,7 +225,10 @@ iree_status_t iree_hal_amd_gpu_kernarg_layout_allocate(
       IREE_STRUCT_FIELD_ALIGNED(
           plan.parameter_count, iree_hal_executable_function_parameter_t,
           iree_alignof(iree_hal_executable_function_parameter_t),
-          &parameters_offset)));
+          &parameters_offset),
+      IREE_STRUCT_FIELD_ALIGNED(
+          plan.grid.end ? plan.grid.end - plan.grid.axes[0] : 0, uint16_t,
+          iree_alignof(uint16_t), NULL)));
   iree_hal_amd_gpu_kernarg_layout_t* layout = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, byte_length, (void**)&layout));
@@ -235,15 +241,15 @@ iree_status_t iree_hal_amd_gpu_kernarg_layout_allocate(
       iree_hal_amd_gpu_kernarg_copies(layout);
   iree_hal_amd_gpu_kernarg_copy_t* runtime_copies =
       copies + layout->constant_copy_count;
-  iree_hal_amd_gpu_kernarg_copy_t* indirect_copies =
-      runtime_copies + layout->runtime_copy_count;
   uint32_t* order = iree_hal_amd_gpu_kernarg_order(layout);
   iree_hal_executable_function_parameter_t* parameters =
       (iree_hal_executable_function_parameter_t*)((uint8_t*)layout +
                                                   parameters_offset);
   uint16_t binding_index = 0, copy_index = 0, runtime_index = 0;
   uint16_t parameter_index = 0, constant_offset = 0;
-  uint16_t indirect_index = 0, span_index = 0;
+  uint16_t span_index = 0;
+  uint16_t* destinations = (uint16_t*)(parameters + layout->parameter_count);
+  iree_hal_amd_gpu_kernarg_grid_t cursors = layout->grid;
   for (iree_host_size_t i = 0; i < kernel->argument_count; ++i) {
     const iree_hal_amd_gpu_metadata_argument_t* argument =
         &kernel->arguments[i];
@@ -266,24 +272,15 @@ iree_status_t iree_hal_amd_gpu_kernarg_layout_allocate(
         runtime_copies[runtime_index++] = (iree_hal_amd_gpu_kernarg_copy_t){
             (uint16_t)argument->offset, field.offset, field.size};
       }
-      if (kind >=
+      if (cursors.end &&
+          kind >=
               IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X &&
           kind <=
               IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_Z) {
-        const uint16_t source_offset =
-            (uint16_t)((kind -
-                        IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X) *
-                       4);
-        iree_hal_amd_gpu_kernarg_copy_t* previous =
-            indirect_index ? &indirect_copies[indirect_index - 1] : NULL;
-        if (previous &&
-            previous->source_offset + previous->length == source_offset &&
-            previous->target_offset + previous->length == argument->offset) {
-          previous->length += 4;
-        } else {
-          indirect_copies[indirect_index++] = (iree_hal_amd_gpu_kernarg_copy_t){
-              (uint16_t)argument->offset, source_offset, 4};
-        }
+        const uint32_t axis =
+            kind - IREE_HAL_AMD_GPU_METADATA_ARGUMENT_KIND_HIDDEN_BLOCK_COUNT_X;
+        destinations[cursors.axes[axis]++ - layout->grid.axes[0]] =
+            (uint16_t)argument->offset;
       }
       continue;
     }
@@ -321,6 +318,16 @@ iree_status_t iree_hal_amd_gpu_kernarg_layout_allocate(
   }
   *out_layout = layout;
   return iree_ok_status();
+}
+
+void iree_hal_amd_gpu_kernarg_emplace_grid_table(
+    const iree_hal_amd_gpu_kernarg_layout_t* layout, void* target) {
+  const void* destinations =
+      iree_hal_amd_gpu_kernarg_layout_parameters(layout) +
+      layout->parameter_count;
+  const uint32_t begin = layout->grid.axes[0];
+  iree_memcpy_write_only((uint16_t*)target + begin, destinations,
+                         (layout->grid.end - begin) * sizeof(uint16_t));
 }
 
 void iree_hal_amd_gpu_kernarg_layout_free(

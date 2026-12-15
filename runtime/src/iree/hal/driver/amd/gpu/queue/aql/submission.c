@@ -83,7 +83,8 @@ static iree_status_t iree_hal_amd_gpu_aql_submission_allocate(
   iree_host_size_t size = 0;
   if (!iree_host_size_checked_add(
           request->bindings.count,
-          iree_hal_dispatch_uses_indirect_parameters(request->flags),
+          iree_any_bit_set(request->flags,
+                           IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS),
           &reference_count) ||
       !iree_host_size_checked_mul_add(payload_offset, wait_count,
                                       sizeof(iree_hal_amd_gpu_aql_wait_t),
@@ -145,7 +146,8 @@ static iree_status_t iree_hal_amd_gpu_aql_submission_allocate(
   for (iree_host_size_t i = 0; i < request->bindings.count; ++i) {
     references[i] = request->bindings.values[i];
   }
-  if (iree_hal_dispatch_uses_indirect_parameters(request->flags)) {
+  if (iree_any_bit_set(request->flags,
+                       IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     references[request->bindings.count] = request->parameters;
   }
   submission->dispatch.bindings.values = references;
@@ -483,7 +485,8 @@ void iree_hal_amd_gpu_aql_submission_release_payload(
     if (!(request->flags & IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES)) {
       const iree_host_size_t count =
           request->bindings.count +
-          iree_hal_dispatch_uses_indirect_parameters(request->flags);
+          iree_any_bit_set(request->flags,
+                           IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
       for (iree_host_size_t i = 0; i < count; ++i) {
         iree_hal_buffer_release(request->bindings.values[i].buffer);
       }

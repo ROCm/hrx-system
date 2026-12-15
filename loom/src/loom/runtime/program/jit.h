@@ -210,9 +210,8 @@ loom_runtime_dispatch_t* loom_runtime_jit_stage_dispatch(
 
 // Records the compiled stage after the model has allocated its fixed parameter
 // roots. The command retains executables and buffers, independently of stage.
-// NULL range records the whole program; otherwise it selects complete barrier
-// waves with unchanged bindings and workspace, as in the shared HAL command
-// buffer materializer.
+// NULL records the whole program. A contiguous range retains its bindings
+// and workspace. The caller orders ranges and supplies any live inputs.
 iree_status_t loom_runtime_jit_stage_record(
     const loom_runtime_jit_stage_t* stage,
     const iree_hal_queue_family_t* queue_family,

@@ -40,6 +40,16 @@ typedef struct iree_hal_amd_gpu_control_t {
   iree_hal_atomic_target_error_mode_t target_error_mode;
 } iree_hal_amd_gpu_control_t;
 
+// Later indirect work may depend on an external writer across a wait or
+// acquire, or on the control operation's own ordered memory transaction.
+static inline bool iree_hal_amd_gpu_control_orders_grids(
+    iree_hal_amd_gpu_control_t command,
+    iree_hal_execution_stage_t target_stage) {
+  return command.kind == IREE_HAL_AMD_GPU_CONTROL_WAIT ||
+         (command.flags & IREE_HAL_ATOMIC_FLAG_ACQUIRE) ||
+         (target_stage & IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS);
+}
+
 static inline iree_hal_amd_gpu_control_t iree_hal_amd_gpu_control_timestamp(
     void) {
   const iree_hal_amd_gpu_control_t command = {

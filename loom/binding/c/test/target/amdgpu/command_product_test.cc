@@ -316,9 +316,11 @@ TEST_P(AmdgpuCommandProfileTest, ConfiguresSelectedKernelsAndOwnsTargets) {
   ASSERT_EQ(decoded.commands.count, 2u);
   for (uint32_t i = 0; i < 2; ++i) {
     const auto dispatch = loom_cmd_program_command_at(&decoded, i);
-    EXPECT_EQ(dispatch.kind,
-              i == 0 ? LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT
-                     : LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT_BARRIER);
+    EXPECT_EQ(dispatch.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT);
+    EXPECT_EQ(dispatch.dependency.source,
+              i == 0 ? 0 : LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
+    EXPECT_EQ(dispatch.dependency.target,
+              i == 0 ? 0 : LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
     EXPECT_EQ(dispatch.payload.dispatch_direct.workgroup_count_x,
               128 / (subgroup_size * (i + 1)));
     EXPECT_EQ(dispatch.payload.dispatch_direct.workgroup_count_y, 1u);

@@ -80,7 +80,8 @@ class ReplayDispatchTest : public ::testing::Test {
     const iree_hal_pool_family_access_t family_access = {
         .family = family_,
         .usage = IREE_HAL_BUFFER_USAGE_STORAGE |
-                 IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE,
+                 IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE |
+                 IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
         .interfaces = 0,
         .requirements = 0,
         .atomics = {.queue = {}},
@@ -123,6 +124,8 @@ class ReplayDispatchTest : public ::testing::Test {
     executable_ = nullptr;
     iree_hal_executable_release(base_executable_);
     base_executable_ = nullptr;
+    iree_hal_buffer_release(grid_view_);
+    grid_view_ = nullptr;
     for (auto*& buffer : buffers_) {
       iree_hal_buffer_release(buffer);
       buffer = nullptr;
@@ -158,6 +161,11 @@ class ReplayDispatchTest : public ::testing::Test {
     iree_io_file_contents_free(contents);
   }
 
+  enum class Grid { kInline, kFixed, kSlot };
+  void CheckDispatch(Grid grid, bool immediate);
+
+  // Count row embedded in a subspan of the first input.
+  iree_hal_buffer_t* grid_view_ = nullptr;
   // Capture storage remains live through replay execution.
   std::vector<uint8_t> storage_;
   // Recorder owning the capture stream.
@@ -194,7 +202,7 @@ class ReplayDispatchTest : public ::testing::Test {
   iree_hal_semaphore_t* semaphore_ = nullptr;
 };
 
-TEST_F(ReplayDispatchTest, FamilyConstructorsReplayNativeOutput) {
+void ReplayDispatchTest::CheckDispatch(Grid grid, bool immediate) {
 #if IREE_FILE_IO_ENABLE
   iree_hal_device_t* base_device =
       iree_hal_device_group_device_at(source_group_, 0);
@@ -212,11 +220,13 @@ TEST_F(ReplayDispatchTest, FamilyConstructorsReplayNativeOutput) {
   IREE_ASSERT_OK(
       iree_hal_executable_load(family_, target_, &load_params_, &executable_));
   EXPECT_EQ(family_, iree_hal_executable_queue_family(executable_));
-  IREE_ASSERT_OK(iree_hal_command_buffer_create(
-      family_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
-      IREE_HAL_COMMAND_CATEGORY_DISPATCH, /*binding_capacity=*/0,
-      &command_buffer_));
-  EXPECT_EQ(family_, iree_hal_command_buffer_queue_family(command_buffer_));
+  if (!immediate) {
+    IREE_ASSERT_OK(iree_hal_command_buffer_create(
+        family_, IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
+        IREE_HAL_COMMAND_CATEGORY_DISPATCH,
+        /*binding_capacity=*/grid == Grid::kSlot ? 1 : 0, &command_buffer_));
+    EXPECT_EQ(family_, iree_hal_command_buffer_queue_family(command_buffer_));
+  }
 
   const float initial_data[3][4] = {
       {1.0f, 2.0f, 3.0f, 4.0f},
@@ -227,12 +237,13 @@ TEST_F(ReplayDispatchTest, FamilyConstructorsReplayNativeOutput) {
   for (uint32_t i = 0; i < IREE_ARRAYSIZE(buffers_); ++i) {
     IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
         pool_,
-        iree_hal_make_pool_reservation_request(sizeof(initial_data[i]),
-                                               alignof(float)),
+        iree_hal_make_pool_reservation_request(
+            i == 0 ? 48 : sizeof(initial_data[i]), alignof(float)),
         iree_infinite_timeout(), &buffers_[i]));
     IREE_ASSERT_OK(iree_hal_buffer_map_write(buffers_[i], 0, initial_data[i],
                                              sizeof(initial_data[i])));
-    binding_refs[i] = {i, 0, buffers_[i], 0, sizeof(initial_data[i])};
+    binding_refs[i] =
+        iree_hal_make_buffer_ref(buffers_[i], 0, sizeof(initial_data[i]));
   }
   iree_hal_executable_function_t function;
   IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
@@ -241,13 +252,31 @@ TEST_F(ReplayDispatchTest, FamilyConstructorsReplayNativeOutput) {
   config.workgroup_size[0] = 1;
   config.workgroup_size[1] = 1;
   config.workgroup_size[2] = 1;
-  IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer_));
-  IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
-      command_buffer_, executable_, function, config,
-      iree_const_byte_span_empty(),
-      {IREE_ARRAYSIZE(binding_refs), binding_refs},
-      IREE_HAL_DISPATCH_FLAG_NONE));
-  IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer_));
+  const uint32_t rows[] = {0, 1, 1, 1, 0, 1, 1};
+  IREE_ASSERT_OK(
+      iree_hal_buffer_map_write(buffers_[0], 16, rows, sizeof(rows)));
+  IREE_ASSERT_OK(iree_hal_buffer_subspan(buffers_[0], 16, 16,
+                                         iree_allocator_system(), &grid_view_));
+  // With an inline grid the reference is ignored. Otherwise the grid lives
+  // at byte 20 of the input allocation, with only 12 bytes left in the view.
+  config.workgroup_count_ref =
+      grid == Grid::kSlot
+          ? iree_hal_make_indirect_buffer_ref(0, 0, IREE_HAL_WHOLE_BUFFER)
+          : iree_hal_make_buffer_ref(grid_view_, 4, IREE_HAL_WHOLE_BUFFER);
+  iree_hal_dispatch_flags_t flags = IREE_HAL_DISPATCH_FLAG_NONE;
+  if (grid != Grid::kInline) {
+    flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
+    config.workgroup_count[0] = 0;
+  }
+  const iree_hal_buffer_ref_list_t bindings = {IREE_ARRAYSIZE(binding_refs),
+                                               binding_refs};
+  if (!immediate) {
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer_));
+    IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+        command_buffer_, executable_, function, config,
+        iree_const_byte_span_empty(), bindings, flags));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer_));
+  }
 
   iree::testing::TempFilePath output_path("iree_hal_replay_dispatch");
   const auto initial_output =
@@ -274,10 +303,32 @@ TEST_F(ReplayDispatchTest, FamilyConstructorsReplayNativeOutput) {
                                                        &dispatch_value};
   const iree_hal_semaphore_list_t write_complete = {1, &semaphore_,
                                                     &write_value};
-  IREE_ASSERT_OK(iree_hal_queue_execute(queue_, iree_hal_semaphore_list_empty(),
-                                        dispatch_complete, command_buffer_,
-                                        iree_hal_buffer_binding_table_empty(),
-                                        IREE_HAL_QUEUE_EXECUTE_FLAG_NONE));
+  if (immediate) {
+    IREE_ASSERT_OK(iree_hal_queue_dispatch(
+        queue_, iree_hal_semaphore_list_empty(), dispatch_complete, executable_,
+        function, config, iree_const_byte_span_empty(), bindings,
+        /*barriers=*/nullptr, flags));
+  } else if (grid == Grid::kSlot) {
+    // Execute the same command buffer with an empty row and then bind the
+    // populated subview to slot zero.
+    iree_hal_buffer_binding_t binding = {buffers_[0], 32, 12};
+    IREE_ASSERT_OK(iree_hal_queue_execute(
+        queue_, iree_hal_semaphore_list_empty(), dispatch_complete,
+        command_buffer_, {1, &binding}, IREE_HAL_QUEUE_EXECUTE_FLAG_NONE));
+    IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+        dispatch_complete, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+    ++dispatch_value;
+    ++write_value;
+    binding = {grid_view_, 4, IREE_HAL_WHOLE_BUFFER};
+    IREE_ASSERT_OK(iree_hal_queue_execute(
+        queue_, iree_hal_semaphore_list_empty(), dispatch_complete,
+        command_buffer_, {1, &binding}, IREE_HAL_QUEUE_EXECUTE_FLAG_NONE));
+  } else {
+    IREE_ASSERT_OK(iree_hal_queue_execute(
+        queue_, iree_hal_semaphore_list_empty(), dispatch_complete,
+        command_buffer_, iree_hal_buffer_binding_table_empty(),
+        IREE_HAL_QUEUE_EXECUTE_FLAG_NONE));
+  }
   // The capture records the output buffer reference, not the computed bytes.
   IREE_ASSERT_OK(iree_hal_queue_write_linear(
       queue_, dispatch_complete, write_complete, buffers_[2], 0, file_, 0,
@@ -299,6 +350,53 @@ TEST_F(ReplayDispatchTest, FamilyConstructorsReplayNativeOutput) {
       iree_make_const_byte_span(storage_.data(), storage_.size()), &header,
       &offset));
   ASSERT_LE(header.file_length, storage_.size());
+  const auto contents =
+      iree_make_const_byte_span(storage_.data(), header.file_length);
+  size_t dispatch_count = 0;
+  while (offset < contents.data_length) {
+    iree_hal_replay_file_record_t record;
+    IREE_ASSERT_OK(
+        iree_hal_replay_file_parse_record(contents, offset, &record, &offset));
+    if (record.header.payload_type != IREE_HAL_REPLAY_PAYLOAD_TYPE_DISPATCH) {
+      continue;
+    }
+    ++dispatch_count;
+    iree_hal_replay_dispatch_payload_t payload;
+    ASSERT_GE(record.payload.data_length, sizeof(payload));
+    memcpy(&payload, record.payload.data, sizeof(payload));
+    const auto& ref = payload.workgroup_count_ref;
+    EXPECT_EQ(flags, payload.flags);
+    EXPECT_EQ(grid == Grid::kFixed,
+              ref.buffer_id != IREE_HAL_REPLAY_OBJECT_ID_NONE);
+    EXPECT_EQ(0u, ref.buffer_slot);
+    EXPECT_EQ(grid == Grid::kFixed ? 20u : 0u, ref.offset);
+    EXPECT_EQ(grid == Grid::kFixed  ? 12u
+              : grid == Grid::kSlot ? IREE_HAL_WHOLE_BUFFER
+                                    : 0u,
+              ref.length);
+    if (grid == Grid::kInline) {
+      // Replay a direct-only capture from before the selector was assigned.
+      // An ignored reference can contain an ID absent from the recording.
+      header.version_minor = 11;
+      memcpy(storage_.data(), &header, sizeof(header));
+      payload.workgroup_count_ref.buffer_id = UINT64_MAX;
+      auto* payload_data =
+          storage_.data() + (record.payload.data - contents.data);
+      for (uint32_t unknown : {1u, 2u, 1u << 31}) {
+        payload.flags = unknown;
+        memcpy(payload_data, &payload, sizeof(payload));
+        iree_hal_replay_plan_t* plan = nullptr;
+        IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
+                              iree_hal_replay_plan_allocate(
+                                  contents, iree_allocator_system(), &plan));
+        EXPECT_EQ(nullptr, plan);
+        iree_hal_replay_plan_free(plan);
+      }
+      payload.flags = IREE_HAL_DISPATCH_FLAG_NONE;
+      memcpy(payload_data, &payload, sizeof(payload));
+    }
+  }
+  EXPECT_EQ(1u, dispatch_count);
   replay_group_ = CreateTaskDeviceGroup();
   const auto options = iree_hal_replay_execute_options_default();
   // Replay byte spans and the executable metadata within them can have any
@@ -320,6 +418,26 @@ TEST_F(ReplayDispatchTest, FamilyConstructorsReplayNativeOutput) {
 #else
   GTEST_SKIP() << "Native dispatch replay output requires file IO.";
 #endif  // IREE_FILE_IO_ENABLE
+}
+
+TEST_F(ReplayDispatchTest, FamilyConstructorsReplayNativeOutput) {
+  CheckDispatch(Grid::kInline, /*immediate=*/false);
+}
+
+TEST_F(ReplayDispatchTest, ImmediateInlineGrid) {
+  CheckDispatch(Grid::kInline, /*immediate=*/true);
+}
+
+TEST_F(ReplayDispatchTest, RecordedGridSubview) {
+  CheckDispatch(Grid::kFixed, /*immediate=*/false);
+}
+
+TEST_F(ReplayDispatchTest, ImmediateGridSubview) {
+  CheckDispatch(Grid::kFixed, /*immediate=*/true);
+}
+
+TEST_F(ReplayDispatchTest, RebindGridSlotZero) {
+  CheckDispatch(Grid::kSlot, /*immediate=*/false);
 }
 
 TEST_F(ReplayDispatchTest, LoadFailurePreservesOutput) {

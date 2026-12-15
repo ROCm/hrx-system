@@ -26,6 +26,12 @@ typedef struct loom_cmd_launch_count_kernel_t {
   // Entry declaration retained in the command plan module.
   loom_symbol_ref_t entry;
 
+  // Private allocation of XYZ rows written once by this producer.
+  loom_value_id_t storage_root;
+
+  // Number of scheduled reads, including consumers sharing an XYZ tuple.
+  uint32_t consumer_count;
+
   // Independently closed source product published through the request sink.
   loom_kernel_class_product_t product;
 } loom_cmd_launch_count_kernel_t;

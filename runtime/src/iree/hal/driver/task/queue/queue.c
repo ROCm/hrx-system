@@ -475,7 +475,7 @@ static iree_status_t iree_hal_task_queue_profile_set_dispatch(
       iree_hal_task_executable_profile_id(task_executable);
   profile_operation->function_ordinal =
       iree_hal_executable_function_index(function);
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     profile_operation->host_flags |=
         IREE_HAL_PROFILE_HOST_EXECUTION_EVENT_FLAG_INDIRECT_PARAMETERS;
   } else {
@@ -3663,7 +3663,7 @@ iree_status_t iree_hal_task_queue_submit_dispatch(
     iree_hal_semaphore_list_t signal_semaphores,
     const iree_hal_queue_barriers_t* barriers) {
   const bool uses_indirect_parameters =
-      iree_hal_dispatch_uses_indirect_parameters(flags);
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   if (uses_indirect_parameters && !config.workgroup_count_ref.buffer) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -3780,7 +3780,7 @@ iree_status_t iree_hal_task_queue_submit_dispatch(
         offsetof(iree_hal_buffer_ref_t, buffer), sizeof(iree_hal_buffer_ref_t));
   }
   if (iree_status_is_ok(status) && !borrow_resource_lifetimes &&
-      iree_hal_dispatch_uses_indirect_parameters(flags)) {
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     status = iree_hal_resource_set_insert(operation->resource_set, 1,
                                           &config.workgroup_count_ref.buffer);
   }
@@ -3806,8 +3806,8 @@ static iree_status_t iree_hal_task_queue_drain_dispatch(
   if (allow_inline) {
     iree_hal_task_queue_profile_start_host_execution(operation);
   }
-  const bool uses_indirect_parameters =
-      iree_hal_dispatch_uses_indirect_parameters(operation->dispatch.flags);
+  const bool uses_indirect_parameters = iree_any_bit_set(
+      operation->dispatch.flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   const iree_host_size_t binding_count = operation->dispatch.binding_count;
 
   // Resolve prepared native addresses directly into the recording's fixups.

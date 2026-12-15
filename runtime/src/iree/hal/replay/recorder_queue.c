@@ -102,23 +102,6 @@ typedef struct iree_hal_replay_recorder_semaphore_storage_t {
   iree_host_size_t signal_payloads_size;
 } iree_hal_replay_recorder_semaphore_storage_t;
 
-typedef struct iree_hal_replay_recorder_buffer_ref_list_storage_t {
-  // Forwarded buffer references rewritten to underlying buffers.
-  iree_hal_buffer_ref_list_t base_list;
-
-  // Mutable storage backing |base_list|.
-  iree_hal_buffer_ref_t* base_values;
-
-  // Temporary subspans retained until the underlying call captures them.
-  iree_hal_buffer_t** temporary_buffers;
-
-  // Serialized references captured from wrapper buffers.
-  iree_hal_replay_buffer_ref_payload_t* payloads;
-
-  // Byte length of |payloads|.
-  iree_host_size_t payloads_size;
-} iree_hal_replay_recorder_buffer_ref_list_storage_t;
-
 typedef struct iree_hal_replay_recorder_host_call_state_t {
   // Resource retained by the underlying queue until callback delivery.
   iree_hal_resource_t resource;
@@ -179,84 +162,6 @@ static iree_status_t iree_hal_replay_recorder_semaphore_storage_initialize(
   }
   if (!iree_status_is_ok(status)) {
     iree_hal_replay_recorder_semaphore_storage_deinitialize(
-        queue->host_allocator, out_storage);
-  }
-  return status;
-}
-
-static void iree_hal_replay_recorder_buffer_ref_list_storage_deinitialize(
-    iree_allocator_t host_allocator,
-    iree_hal_replay_recorder_buffer_ref_list_storage_t* storage) {
-  if (storage->temporary_buffers) {
-    for (iree_host_size_t i = 0; i < storage->base_list.count; ++i) {
-      iree_hal_replay_recorder_buffer_release_temporary(
-          storage->temporary_buffers[i]);
-    }
-  }
-  iree_allocator_free(host_allocator, storage->payloads);
-  iree_allocator_free(host_allocator, storage->temporary_buffers);
-  iree_allocator_free(host_allocator, storage->base_values);
-  memset(storage, 0, sizeof(*storage));
-}
-
-static iree_status_t
-iree_hal_replay_recorder_buffer_ref_list_storage_initialize(
-    iree_hal_replay_recorder_queue_t* queue,
-    const iree_hal_buffer_ref_list_t source_list, bool capture_payloads,
-    iree_hal_replay_recorder_buffer_ref_list_storage_t* out_storage) {
-  memset(out_storage, 0, sizeof(*out_storage));
-  out_storage->base_list = source_list;
-  if (source_list.count == 0) {
-    return iree_ok_status();
-  }
-  if (IREE_UNLIKELY(!source_list.values)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "replay queue buffer reference storage is NULL");
-  }
-
-  iree_status_t status = iree_hal_replay_recorder_queue_allocate_array(
-      queue->host_allocator, source_list.count,
-      sizeof(*out_storage->base_values), (void**)&out_storage->base_values);
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_recorder_queue_allocate_array(
-        queue->host_allocator, source_list.count,
-        sizeof(*out_storage->temporary_buffers),
-        (void**)&out_storage->temporary_buffers);
-  }
-  if (iree_status_is_ok(status) && capture_payloads) {
-    status = iree_hal_replay_recorder_queue_allocate_array(
-        queue->host_allocator, source_list.count,
-        sizeof(*out_storage->payloads), (void**)&out_storage->payloads);
-  }
-  if (iree_status_is_ok(status)) {
-    memset(out_storage->temporary_buffers, 0,
-           source_list.count * sizeof(*out_storage->temporary_buffers));
-    memcpy(out_storage->base_values, source_list.values,
-           source_list.count * sizeof(*out_storage->base_values));
-    out_storage->base_list.values = out_storage->base_values;
-    if (capture_payloads) {
-      out_storage->payloads_size =
-          source_list.count * sizeof(*out_storage->payloads);
-    }
-  }
-  for (iree_host_size_t i = 0;
-       i < source_list.count && iree_status_is_ok(status); ++i) {
-    if (capture_payloads) {
-      iree_hal_replay_recorder_buffer_ref_make_payload(
-          source_list.values[i], &out_storage->payloads[i]);
-      out_storage->payloads[i].buffer_id =
-          iree_hal_replay_recorder_find_buffer_id(queue->recorder,
-                                                  source_list.values[i].buffer);
-    }
-    if (out_storage->base_values[i].buffer) {
-      status = iree_hal_replay_recorder_buffer_unwrap_for_call(
-          out_storage->base_values[i].buffer, queue->host_allocator,
-          &out_storage->base_values[i].buffer,
-          &out_storage->temporary_buffers[i]);
-    }
-  }
-  if (!iree_status_is_ok(status)) {
-    iree_hal_replay_recorder_buffer_ref_list_storage_deinitialize(
         queue->host_allocator, out_storage);
   }
   return status;
@@ -490,10 +395,11 @@ static void iree_hal_replay_recorder_queue_make_buffer_ref_payload(
     iree_hal_replay_recorder_queue_t* queue, iree_hal_buffer_t* buffer,
     iree_device_size_t offset, iree_device_size_t length,
     iree_hal_replay_buffer_ref_payload_t* out_payload) {
-  iree_hal_replay_recorder_buffer_ref_make_payload(
-      iree_hal_make_buffer_ref(buffer, offset, length), out_payload);
-  out_payload->buffer_id =
-      iree_hal_replay_recorder_find_buffer_id(queue->recorder, buffer);
+  if (iree_hal_replay_recorder_buffer_ref_make_payload(
+          iree_hal_make_buffer_ref(buffer, offset, length), out_payload) !=
+      queue->recorder) {
+    out_payload->buffer_id = IREE_HAL_REPLAY_OBJECT_ID_NONE;
+  }
 }
 
 static void iree_hal_replay_recorder_host_call_state_destroy(
@@ -842,7 +748,7 @@ static iree_status_t iree_hal_replay_recorder_queue_dispatch(
     const iree_hal_semaphore_list_t wait_semaphore_list,
     const iree_hal_semaphore_list_t signal_semaphore_list,
     iree_hal_executable_t* executable, iree_hal_executable_function_t function,
-    const iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
+    iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
     const iree_hal_buffer_ref_list_t bindings,
     const iree_hal_queue_barriers_t* barriers,
     iree_hal_dispatch_flags_t flags) {
@@ -850,35 +756,25 @@ static iree_status_t iree_hal_replay_recorder_queue_dispatch(
       (iree_hal_replay_recorder_queue_t*)base_queue;
   const iree_hal_replay_object_id_t executable_id =
       iree_hal_replay_recorder_executable_id_or_none(executable);
-  bool can_record = executable_id != IREE_HAL_REPLAY_OBJECT_ID_NONE &&
+  iree_hal_replay_recorder_dispatch_refs_t refs;
+  IREE_RETURN_IF_ERROR(iree_hal_replay_recorder_prepare_dispatch_refs(
+      queue->recorder, flags, &config, bindings, queue->host_allocator, &refs));
+  bool can_record = refs.can_record &&
+                    executable_id != IREE_HAL_REPLAY_OBJECT_ID_NONE &&
                     iree_hal_replay_recorder_has_captured_semaphores(
                         queue->recorder, wait_semaphore_list) &&
                     iree_hal_replay_recorder_has_captured_semaphores(
-                        queue->recorder, signal_semaphore_list) &&
-                    iree_hal_replay_recorder_queue_has_captured_buffer(
-                        queue->recorder, config.workgroup_count_ref.buffer);
-  for (iree_host_size_t i = 0; bindings.values && i < bindings.count; ++i) {
-    can_record &= iree_hal_replay_recorder_queue_has_captured_buffer(
-        queue->recorder, bindings.values[i].buffer);
-  }
-
-  iree_hal_replay_buffer_ref_payload_t workgroup_count_ref;
-  iree_hal_replay_recorder_queue_make_buffer_ref_payload(
-      queue, config.workgroup_count_ref.buffer,
-      config.workgroup_count_ref.offset, config.workgroup_count_ref.length,
-      &workgroup_count_ref);
+                        queue->recorder, signal_semaphore_list);
   iree_hal_replay_dispatch_payload_t payload;
   iree_hal_replay_dispatch_payload_initialize(
-      executable_id, /*function_ordinal=*/0, config, workgroup_count_ref, flags,
-      &payload);
+      executable_id, /*function_ordinal=*/0, config, refs.workgroup_count_ref,
+      flags, &payload);
   payload.wait_semaphore_count = wait_semaphore_list.count;
   payload.signal_semaphore_count = signal_semaphore_list.count;
   payload.constants_length = constants.data_length;
   payload.binding_count = bindings.count;
 
   iree_hal_replay_recorder_semaphore_storage_t semaphore_storage = {0};
-  iree_hal_replay_recorder_buffer_ref_list_storage_t binding_storage = {0};
-  iree_hal_dispatch_config_t base_config = config;
   iree_status_t status = iree_ok_status();
   if (executable_id != IREE_HAL_REPLAY_OBJECT_ID_NONE) {
     status = iree_hal_replay_recorder_executable_recorded_ordinal(
@@ -887,14 +783,6 @@ static iree_status_t iree_hal_replay_recorder_queue_dispatch(
   if (iree_status_is_ok(status) && can_record) {
     status = iree_hal_replay_recorder_semaphore_storage_initialize(
         queue, wait_semaphore_list, signal_semaphore_list, &semaphore_storage);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_recorder_buffer_ref_list_storage_initialize(
-        queue, bindings, can_record, &binding_storage);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_recorder_buffer_ref_unwrap_for_call(
-        &base_config.workgroup_count_ref);
   }
 
   iree_hal_replay_recorder_barriers_t barrier_storage = {0};
@@ -921,8 +809,7 @@ static iree_status_t iree_hal_replay_recorder_queue_dispatch(
     status = iree_hal_queue_dispatch(
         queue->base_queue, wait_semaphore_list, signal_semaphore_list,
         iree_hal_replay_recorder_executable_base_or_self(executable), function,
-        base_config, constants, binding_storage.base_list,
-        &barrier_storage.base, flags);
+        config, constants, refs.bindings, &barrier_storage.base, flags);
   }
   if (pending_record.recorder) {
     if (can_record) {
@@ -933,8 +820,7 @@ static iree_status_t iree_hal_replay_recorder_queue_dispatch(
           iree_make_const_byte_span(semaphore_storage.signal_payloads,
                                     semaphore_storage.signal_payloads_size),
           constants,
-          iree_make_const_byte_span(binding_storage.payloads,
-                                    binding_storage.payloads_size),
+          refs.binding_payloads,
           barrier_storage.payload,
       };
       if (barrier_storage.payload.data_length) {
@@ -951,8 +837,7 @@ static iree_status_t iree_hal_replay_recorder_queue_dispatch(
       status = iree_hal_replay_recorder_end_operation(&pending_record, status);
     }
   }
-  iree_hal_replay_recorder_buffer_ref_list_storage_deinitialize(
-      queue->host_allocator, &binding_storage);
+  iree_allocator_free(queue->host_allocator, refs.allocation);
   iree_hal_replay_recorder_semaphore_storage_deinitialize(queue->host_allocator,
                                                           &semaphore_storage);
   iree_hal_replay_recorder_barriers_deinitialize(queue->host_allocator,

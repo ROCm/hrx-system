@@ -963,7 +963,8 @@ static iree_status_t iree_hal_vulkan_command_buffer_profile_operation(
       record.binding_count = (uint32_t)dispatch->binding_count;
       memcpy(record.workgroup_size, pipeline->workgroup_size,
              sizeof(record.workgroup_size));
-      if (iree_hal_dispatch_uses_indirect_parameters(dispatch->flags)) {
+      if (iree_any_bit_set(dispatch->flags,
+                           IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
         record.flags |=
             IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_INDIRECT_PARAMETERS;
         record.flags |= iree_hal_vulkan_command_buffer_profile_binding_flags(
@@ -1253,7 +1254,8 @@ iree_status_t iree_hal_vulkan_command_buffer_append_dispatch_profile_events(
     if (is_command_buffer_dispatch) {
       event_info.flags |= IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_COMMAND_BUFFER;
     }
-    if (iree_hal_dispatch_uses_indirect_parameters(dispatch->flags)) {
+    if (iree_any_bit_set(dispatch->flags,
+                         IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
       event_info.flags |=
           IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_INDIRECT_PARAMETERS;
     } else {
@@ -2272,7 +2274,8 @@ iree_hal_vulkan_command_buffer_record_dispatch_issue_native(
                               profile_marker->query_pool,
                               profile_marker->start_query);
   }
-  if (iree_hal_dispatch_uses_indirect_parameters(dispatch->flags)) {
+  if (iree_any_bit_set(dispatch->flags,
+                       IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     VkBuffer parameter_handle = VK_NULL_HANDLE;
     VkDeviceSize parameter_offset = 0;
     status = iree_hal_vulkan_command_buffer_resolve_indirect_parameters_buffer(
@@ -3639,25 +3642,13 @@ static iree_status_t iree_hal_vulkan_command_buffer_dispatch(
         "Vulkan command buffer custom dispatch arguments are unsupported");
   }
   const iree_hal_dispatch_flags_t supported_flags =
-      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-      IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |
+      IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
       IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |
       IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES;
   if (iree_any_bit_set(flags, ~supported_flags)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "unsupported Vulkan command buffer dispatch flags: 0x%" PRIx64, flags);
-  }
-  const iree_hal_dispatch_flags_t indirect_parameter_flags =
-      flags & (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-               IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS);
-  if (indirect_parameter_flags ==
-      (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-       IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS)) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "Vulkan dispatch cannot use both static and dynamic indirect "
-        "workgroup parameters");
   }
   if (config.workgroup_size[0] != 0 || config.workgroup_size[1] != 0 ||
       config.workgroup_size[2] != 0) {
@@ -3701,7 +3692,7 @@ static iree_status_t iree_hal_vulkan_command_buffer_dispatch(
     }
     IREE_RETURN_IF_ERROR(iree_hal_vulkan_command_buffer_validate_dispatch_bda(
         pipeline, constants, bindings));
-    if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+    if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
       IREE_RETURN_IF_ERROR(
           iree_hal_vulkan_command_buffer_validate_indirect_parameters_ref(
               command_buffer, config.workgroup_count_ref));
@@ -3712,7 +3703,7 @@ static iree_status_t iree_hal_vulkan_command_buffer_dispatch(
       command_buffer, executable));
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_command_buffer_track_buffer_refs(
       command_buffer, bindings.count, bindings.values));
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     IREE_RETURN_IF_ERROR(iree_hal_vulkan_command_buffer_track_buffer_ref(
         command_buffer, config.workgroup_count_ref));
   }
@@ -3778,7 +3769,7 @@ static iree_status_t iree_hal_vulkan_command_buffer_dispatch(
     dispatch->binding_count = bindings.count;
     dispatch->flags = flags;
     command_buffer->has_binding_dependent_native_commands |=
-        iree_hal_dispatch_uses_indirect_parameters(flags) &&
+        iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) &&
         !config.workgroup_count_ref.buffer;
     command_buffer->dispatch_count = command_buffer->dispatch_count + 1;
   }

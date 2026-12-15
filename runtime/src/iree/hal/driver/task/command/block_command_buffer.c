@@ -344,9 +344,11 @@ static void iree_hal_block_command_buffer_profile_append_dispatch(
       iree_hal_block_command_buffer_profile_append_operation(
           command_buffer, IREE_HAL_PROFILE_COMMAND_OPERATION_TYPE_DISPATCH);
   dispatch->profile.command_index = record->command_index;
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     record->flags |=
-        IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_INDIRECT_PARAMETERS;
+        IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_INDIRECT_PARAMETERS |
+        iree_hal_block_command_buffer_profile_binding_flags(
+            1, &config.workgroup_count_ref);
   } else {
     memcpy(record->workgroup_count, config.workgroup_count,
            sizeof(record->workgroup_count));
@@ -1017,7 +1019,7 @@ static iree_status_t iree_hal_block_command_buffer_dispatch(
   IREE_RETURN_IF_ERROR(iree_hal_resource_set_insert_strided(
       command_buffer->resource_set, bindings.count, bindings.values,
       offsetof(iree_hal_buffer_ref_t, buffer), sizeof(iree_hal_buffer_ref_t)));
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     IREE_RETURN_IF_ERROR(iree_hal_resource_set_insert(
         command_buffer->resource_set, 1, &config.workgroup_count_ref.buffer));
   }
@@ -1033,7 +1035,7 @@ static iree_status_t iree_hal_block_command_buffer_dispatch(
   iree_status_t status = iree_hal_block_command_buffer_resolve_refs(
       command_buffer, bindings.count, bindings.values, fixups);
   if (iree_status_is_ok(status) &&
-      iree_hal_dispatch_uses_indirect_parameters(flags)) {
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     status = iree_hal_block_command_buffer_resolve_refs(
         command_buffer, 1, &config.workgroup_count_ref,
         &fixups[bindings.count]);

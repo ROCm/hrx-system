@@ -177,7 +177,7 @@ TEST_P(GpuExecutionResourcesTest, SelectedQueuesExecuteDirectAndResidentWork) {
     }
     IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
         recording, executable, function, indirect_config, constants,
-        {1, &indirect}, IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS));
+        {1, &indirect}, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS));
   }
   const iree_hal_barrier_t release = {
       .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,

@@ -46,7 +46,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %28 = cmd.constant.index 0
   cmd.dispatch.direct<%22, %23>[%26, %26, %26](%27, %28, %21, %24, %25)
   %29 = cmd.constant.index 8
-  cmd.dispatch.direct.barrier<%22, %23>[%26, %26, %26](%29, %28, %21, %24, %25)
+  cmd.dispatch.direct.barrier<%22, %23>[%26, %26, %26](%29, %28, %21, %24, %25) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 template.decl @classify(%value: index, %duplicate: index) -> (i32)

@@ -104,8 +104,7 @@ iree_string_view_t loom_target_compile_report_command_kind_name(
       IREE_SVL("fill"),
       IREE_SVL("copy"),
       IREE_SVL("dispatch_direct"),
-      IREE_SVL("dispatch_indirect_static"),
-      IREE_SVL("dispatch_indirect_dynamic"),
+      IREE_SVL("dispatch_indirect"),
       IREE_SVL("barrier"),
       IREE_SVL("timestamp"),
   };

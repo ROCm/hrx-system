@@ -157,10 +157,10 @@ TEST_P(BdaDispatchValidationTest, QueueDispatchRejectsGrantsFromAnotherGroup) {
       local_source, iree_hal_make_pool_reservation_request(32, 1),
       iree_infinite_timeout(), local_buffer.out()));
   for (auto flags : {IREE_HAL_DISPATCH_FLAG_NONE,
-                     IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-                     IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
+                     IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS}) {
     SCOPED_TRACE(flags);
-    const bool indirect = iree_hal_dispatch_uses_indirect_parameters(flags);
+    const bool indirect =
+        iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
     auto* binding_buffer = indirect ? local_buffer.get() : foreign_buffer.get();
     const iree_hal_buffer_ref_t refs[] = {
         iree_hal_make_buffer_ref(binding_buffer, 0, 16),

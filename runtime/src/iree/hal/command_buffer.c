@@ -688,17 +688,9 @@ IREE_API_EXPORT iree_status_t iree_hal_command_buffer_dispatch(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "unsupported dispatch flags: 0x%016" PRIx64, flags);
   }
-  const iree_hal_dispatch_flags_t indirect_parameter_flags =
-      flags & (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-               IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS);
-  if (IREE_UNLIKELY(indirect_parameter_flags ==
-                    (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-                     IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS))) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "dispatch cannot use both static and dynamic indirect parameters");
-  }
-  if (IREE_UNLIKELY(indirect_parameter_flags &&
+  const bool indirect_parameters =
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
+  if (IREE_UNLIKELY(indirect_parameters &&
                     iree_any_bit_set(
                         flags, IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT))) {
     return iree_make_status(
@@ -707,7 +699,7 @@ IREE_API_EXPORT iree_status_t iree_hal_command_buffer_dispatch(
   }
 
   const bool has_static_workgroup_count =
-      !indirect_parameter_flags &&
+      !indirect_parameters &&
       !iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT);
   if (has_static_workgroup_count &&
       (config.workgroup_count[0] | config.workgroup_count[1] |

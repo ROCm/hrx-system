@@ -88,6 +88,11 @@ iree_status_t iree_hal_amd_gpu_recording_fixup(
     uint32_t source, uint64_t addend, uint32_t shift,
     iree_hal_amd_gpu_recording_fixup_flags_t flags);
 
+// Complete extent of the command, private-data, and command-data sections.
+// Admission bounds this wide result before any section offset is narrowed.
+uint64_t iree_hal_amd_gpu_recording_byte_length(
+    const iree_hal_amd_gpu_recording_t* recording);
+
 // Returns the final private-data offset after the complete command extent has
 // been appended. The final instance base satisfies recording->alignment.
 uint32_t iree_hal_amd_gpu_recording_data_offset(

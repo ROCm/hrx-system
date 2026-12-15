@@ -421,8 +421,7 @@ TEST_P(SubmissionTest, CallerManagedResourcesStayBorrowedThroughRetirement) {
   // Deferred captures still copy descriptors, but neither a capture nor an
   // inline retirement owner needs resource reference traffic with this flag.
   const iree_hal_dispatch_flags_t parameter_modes[] = {
-      0, IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS};
+      0, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS};
   for (bool deferred : {false, true}) {
     for (iree_hal_dispatch_flags_t parameters : parameter_modes) {
       const iree_hal_dispatch_flags_t flags =
@@ -543,44 +542,40 @@ TEST_P(SubmissionTest, IndirectParametersRetireWithoutAddingShaderBindings) {
   const iree_hal_executable_vtable_t vtable = {.destroy = Executable::Destroy};
   Executable executable;
   iree_hal_executable_initialize(&family, &vtable, &executable.base);
-  for (auto flags : {IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-                     IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
-    std::array<uint32_t, 4> storage = {0, 3, 2, 1};
-    bool destroyed = false;
-    iree_hal_buffer_t* parameters = nullptr;
-    IREE_ASSERT_OK(iree_hal_heap_buffer_wrap(
-        {}, IREE_HAL_MEMORY_TYPE_HOST_LOCAL, IREE_HAL_MEMORY_ACCESS_READ,
-        IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS, sizeof(storage),
-        iree_make_byte_span(storage.data(), sizeof(storage)),
-        {[](void* data, iree_hal_buffer_t*) {
-           *static_cast<bool*>(data) = true;
-         },
-         &destroyed},
-        iree_allocator_system(), &parameters));
-    uint32_t constant = 0x12345678;
-    auto reference = iree_hal_make_buffer_ref(parameters, 4, 12);
-    iree_hal_amd_gpu_pm4_submission_t* capture = nullptr;
-    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create(
-        &pool_, GetParam(), {}, {}, &executable.base, &function_, {}, reference,
-        iree_make_const_byte_span(&constant, sizeof(constant)), {}, &profile_,
-        nullptr, flags, &capture));
-    iree_hal_buffer_release(parameters);
-    EXPECT_FALSE(destroyed);
-    reference = {};
-    constant = 0;
-    EXPECT_EQ(capture->dispatch.bindings.count, 0u);
-    EXPECT_EQ(capture->dispatch.bindings.values[0].buffer, parameters);
-    EXPECT_EQ(capture->dispatch.bindings.values[0].offset, 4u);
-    EXPECT_EQ(capture->dispatch.bindings.values[0].length, 12u);
-    const auto tail = iree_hal_amd_gpu_pm4_submission_tail_storage(capture);
-    std::memset(tail.data, 0xA5, tail.data_length);
-    uint32_t captured_constant = 0;
-    std::memcpy(&captured_constant, capture->dispatch.constants.data, 4);
-    EXPECT_EQ(captured_constant, 0x12345678u);
-    iree_hal_amd_gpu_pm4_submission_release_payload(capture);
-    EXPECT_TRUE(destroyed);
-    iree_hal_amd_gpu_pm4_submission_release(capture);
-  }
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
+  std::array<uint32_t, 4> storage = {0, 3, 2, 1};
+  bool destroyed = false;
+  iree_hal_buffer_t* parameters = nullptr;
+  IREE_ASSERT_OK(iree_hal_heap_buffer_wrap(
+      {}, IREE_HAL_MEMORY_TYPE_HOST_LOCAL, IREE_HAL_MEMORY_ACCESS_READ,
+      IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS, sizeof(storage),
+      iree_make_byte_span(storage.data(), sizeof(storage)),
+      {[](void* data, iree_hal_buffer_t*) { *static_cast<bool*>(data) = true; },
+       &destroyed},
+      iree_allocator_system(), &parameters));
+  uint32_t constant = 0x12345678;
+  auto reference = iree_hal_make_buffer_ref(parameters, 4, 12);
+  iree_hal_amd_gpu_pm4_submission_t* capture = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create(
+      &pool_, GetParam(), {}, {}, &executable.base, &function_, {}, reference,
+      iree_make_const_byte_span(&constant, sizeof(constant)), {}, &profile_,
+      nullptr, flags, &capture));
+  iree_hal_buffer_release(parameters);
+  EXPECT_FALSE(destroyed);
+  reference = {};
+  constant = 0;
+  EXPECT_EQ(capture->dispatch.bindings.count, 0u);
+  EXPECT_EQ(capture->dispatch.bindings.values[0].buffer, parameters);
+  EXPECT_EQ(capture->dispatch.bindings.values[0].offset, 4u);
+  EXPECT_EQ(capture->dispatch.bindings.values[0].length, 12u);
+  const auto tail = iree_hal_amd_gpu_pm4_submission_tail_storage(capture);
+  std::memset(tail.data, 0xA5, tail.data_length);
+  uint32_t captured_constant = 0;
+  std::memcpy(&captured_constant, capture->dispatch.constants.data, 4);
+  EXPECT_EQ(captured_constant, 0x12345678u);
+  iree_hal_amd_gpu_pm4_submission_release_payload(capture);
+  EXPECT_TRUE(destroyed);
+  iree_hal_amd_gpu_pm4_submission_release(capture);
   iree_hal_executable_release(&executable.base);
   EXPECT_TRUE(executable.destroyed);
 }

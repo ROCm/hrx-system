@@ -15,7 +15,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %5 = cmd.buffer.ref.binding %1, %2, %4
   cmd.timestamp %5
   %6 = cmd.buffer.ref.binding %1, %2, %4
-  cmd.timestamp.barrier %6
+  cmd.timestamp.barrier %6 {source_domain = "transfer", target_domain = "transfer"}
   return
 }
 
@@ -91,11 +91,11 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %18 = cmd.buffer.ref.binding %10, %14, %16
   cmd.timestamp %18
   %19 = cmd.buffer.ref.binding %10, %16, %16
-  cmd.timestamp.barrier %19
+  cmd.timestamp.barrier %19 {source_domain = "transfer", target_domain = "dispatch_and_transfer"}
   %20 = cmd.constant.u32 1
   cmd.dispatch.direct<%12, %13>[%20, %20, %20](%11, %14, %15)
   %21 = cmd.buffer.ref.binding %10, %17, %16
-  cmd.timestamp.barrier %21
+  cmd.timestamp.barrier %21 {source_domain = "dispatch_and_transfer", target_domain = "transfer"}
   return
 }
 
@@ -140,12 +140,12 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %19 = cmd.buffer.ref.binding %13, %16, %18
   cmd.timestamp %19
   %20 = cmd.buffer.ref.binding %13, %18, %18
-  cmd.timestamp.barrier %20
+  cmd.timestamp.barrier %20 {source_domain = "transfer", target_domain = "transfer"}
   %21 = cmd.constant.u32 1
-  cmd.dispatch.direct.barrier<%14, %15>[%21, %21, %21](%13, %16, %18, %12, %16, %17)
-  cmd.dispatch.direct.barrier<%14, %15>[%21, %21, %21](%13, %18, %18, %12, %16, %17)
+  cmd.dispatch.direct.barrier<%14, %15>[%21, %21, %21](%13, %16, %18, %12, %16, %17) {source_domain = "transfer", target_domain = "dispatch"}
+  cmd.dispatch.direct.barrier<%14, %15>[%21, %21, %21](%13, %18, %18, %12, %16, %17) {source_domain = "dispatch", target_domain = "dispatch"}
   %22 = cmd.buffer.ref.binding %13, %16, %18
-  cmd.timestamp.barrier %22
-  cmd.dispatch.direct.barrier<%14, %15>[%21, %21, %21](%13, %16, %18, %12, %16, %17)
+  cmd.timestamp.barrier %22 {source_domain = "dispatch", target_domain = "transfer"}
+  cmd.dispatch.direct.barrier<%14, %15>[%21, %21, %21](%13, %16, %18, %12, %16, %17) {source_domain = "transfer", target_domain = "dispatch"}
   return
 }

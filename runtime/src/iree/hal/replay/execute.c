@@ -170,14 +170,26 @@ static iree_status_t iree_hal_replay_plan_prepare_scope(
   return iree_ok_status();
 }
 
+// Reject incompatible dispatch flags before any operation in the file runs.
+static iree_status_t iree_hal_replay_plan_read_dispatch(
+    const iree_hal_replay_file_record_t* record,
+    iree_hal_replay_dispatch_payload_t* out_payload) {
+  IREE_RETURN_IF_ERROR(iree_hal_replay_executor_require_payload(
+      record, IREE_HAL_REPLAY_PAYLOAD_TYPE_DISPATCH, sizeof(*out_payload)));
+  memcpy(out_payload, record->payload.data, sizeof(*out_payload));
+  if (iree_any_bit_set(out_payload->flags, ~IREE_HAL_DISPATCH_FLAGS_KNOWN)) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "unsupported replay dispatch flags 0x%08" PRIx32,
+                            out_payload->flags);
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_replay_plan_prepare_command_buffer_dispatch(
     const iree_hal_replay_file_record_t* record,
     iree_hal_replay_plan_command_buffer_dispatch_t* out_dispatch) {
-  IREE_RETURN_IF_ERROR(iree_hal_replay_executor_require_payload(
-      record, IREE_HAL_REPLAY_PAYLOAD_TYPE_DISPATCH,
-      sizeof(iree_hal_replay_dispatch_payload_t)));
   iree_hal_replay_dispatch_payload_t payload;
-  memcpy(&payload, record->payload.data, sizeof(payload));
+  IREE_RETURN_IF_ERROR(iree_hal_replay_plan_read_dispatch(record, &payload));
   if (payload.wait_semaphore_count != 0 ||
       payload.signal_semaphore_count != 0) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
@@ -463,11 +475,9 @@ static iree_status_t iree_hal_replay_plan_prepare_queue_dependency(
       return iree_ok_status();
     }
     case IREE_HAL_REPLAY_OPERATION_CODE_QUEUE_DISPATCH: {
-      IREE_RETURN_IF_ERROR(iree_hal_replay_executor_require_payload(
-          record, IREE_HAL_REPLAY_PAYLOAD_TYPE_DISPATCH,
-          sizeof(iree_hal_replay_dispatch_payload_t)));
       iree_hal_replay_dispatch_payload_t payload;
-      memcpy(&payload, record->payload.data, sizeof(payload));
+      IREE_RETURN_IF_ERROR(
+          iree_hal_replay_plan_read_dispatch(record, &payload));
       iree_host_size_t wait_offset = 0;
       iree_host_size_t wait_size = 0;
       iree_host_size_t signal_offset = 0;
@@ -1032,8 +1042,12 @@ static iree_status_t iree_hal_replay_plan_execute_command_buffer_dispatch(
     iree_hal_dispatch_config_t config = dispatch->config;
     iree_hal_executable_function_t function =
         iree_hal_executable_function_invalid();
-    status = iree_hal_replay_executor_make_buffer_ref(
-        executor, &dispatch->workgroup_count_ref, &config.workgroup_count_ref);
+    if (iree_any_bit_set(dispatch->flags,
+                         IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
+      status = iree_hal_replay_executor_make_buffer_ref(
+          executor, &dispatch->workgroup_count_ref,
+          &config.workgroup_count_ref);
+    }
     if (iree_status_is_ok(status)) {
       status = iree_hal_replay_executor_resolve_function(
           dispatch->executable_id, &executable_entry->value.executable,

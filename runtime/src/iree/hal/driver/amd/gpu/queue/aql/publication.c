@@ -68,12 +68,11 @@ uint64_t iree_hal_amd_gpu_aql_argument_length(
   if (!request->function) {
     return 0;
   }
-  const uint64_t length =
-      iree_hal_dispatch_uses_indirect_arguments(request->flags)
-          ? 0
-          : request->function->base.kernarg->byte_length;
+  const uint64_t length = iree_hal_amd_gpu_dispatch_private_argument_length(
+      request->function->base.kernarg, request->flags);
   const uint64_t arguments =
-      iree_hal_dispatch_uses_indirect_parameters(request->flags)
+      iree_any_bit_set(request->flags,
+                       IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)
           ? iree_align_uint64(length, 8) +
                 sizeof(iree_hal_amd_gpu_aql_indirect_arguments_t)
           : length;
@@ -234,8 +233,8 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
   if (position - completed == queue->options.retirement_capacity) {
     return IREE_HAL_AMD_GPU_AQL_PUBLISH_CAPACITY;
   }
-  const bool indirect =
-      iree_hal_dispatch_uses_indirect_parameters(request->flags);
+  const bool indirect = iree_any_bit_set(
+      request->flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   const bool dispatch =
       request->function && (indirect || (request->geometry.workgroup_count[0] &&
                                          request->geometry.workgroup_count[1] &&
@@ -245,7 +244,9 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
   const iree_hal_amd_gpu_kernarg_layout_t* layout =
       dispatch ? request->function->base.kernarg : NULL;
   const uint64_t kernarg_length =
-      dispatch && !indirect_arguments ? layout->byte_length : 0;
+      dispatch ? iree_hal_amd_gpu_dispatch_private_argument_length(
+                     layout, request->flags)
+               : 0;
   const iree_hal_amd_gpu_profile_operation_t* operation =
       *inout_submission
           ? iree_hal_amd_gpu_aql_submission_profile(*inout_submission)
@@ -1013,7 +1014,7 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
     if (!host_template) {
       publication_status = iree_hal_amd_gpu_aql_program_emit(
           queue->options.programs, program, invocation->instance, block.offset,
-          body_count, ring, &queue->storage, packet_position,
+          block.entry_count, ring, &queue->storage, packet_position,
           arguments->address + argument_offset, values_address, sample_address,
           upload, program_flags);
     } else if (!dispatch_only) {

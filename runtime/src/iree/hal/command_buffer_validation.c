@@ -614,7 +614,7 @@ iree_status_t iree_hal_command_buffer_dispatch_validation(
       command_buffer, validation_state, IREE_HAL_COMMAND_CATEGORY_DISPATCH));
 
   // Validate workgroup count buffers for indirect parameters.
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     const iree_device_size_t required_byte_length =
         iree_hal_dispatch_indirect_parameters_required_byte_length(flags);
     const iree_device_size_t required_alignment =

@@ -1288,13 +1288,10 @@ TEST_F(KernelQueueTest, PacketStorageSurvivesBusyAndRejectedDispatches) {
       .alignment = 8,
       .native_byte_length = 4096,
   };
-  const iree_hal_amd_gpu_pm4_dispatch_packet_info_t packet_info = {
-      .kernel_object = UINT64_C(0x123456780040),
-  };
   iree_hal_amd_gpu_pm4_function_t function = {};
   function.base.metadata = &metadata;
   function.base.kernarg = &layout;
-  function.packet = &packet_info;
+  function.packet_kernel_object = UINT64_C(0x123456780040);
   iree_hal_amd_gpu_pm4_dispatch_t dispatch = {};
   for (uint32_t axis = 0; axis < 3; ++axis) {
     dispatch.geometry.workgroup_size[axis] = 1;
@@ -1347,7 +1344,7 @@ TEST_F(KernelQueueTest, PacketStorageSurvivesBusyAndRejectedDispatches) {
         reinterpret_cast<const iree_hal_amd_gpu_pm4_dispatch_packet_t*>(
             packets->memory.contents.data + (position & 3) * kGranule);
     EXPECT_EQ(packet->kernarg_address, original_arguments->address);
-    EXPECT_EQ(packet->kernel_object, packet_info.kernel_object);
+    EXPECT_EQ(packet->kernel_object, function.packet_kernel_object);
     EXPECT_EQ(packet->grid_size[0], iteration + 1);
     const auto preserved = *packet;
     Publish(0);

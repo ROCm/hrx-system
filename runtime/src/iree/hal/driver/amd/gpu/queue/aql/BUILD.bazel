@@ -53,7 +53,10 @@ _PROGRAM_TARGETS = [
     loom_kernel_binary(
         name = "indirect_program_" + target,
         testonly = True,
-        srcs = ["indirect.loom"],
+        srcs = [
+            "indirect.loom",
+            "//runtime/src/iree/hal/driver/amd/gpu/queue:grid.loom",
+        ],
         out = "indirect_program_" + target + ".hsaco",
         target = ":program_profile_" + target,
         target_compatible_with = _PROGRAM_COMPATIBLE_WITH,
@@ -75,7 +78,10 @@ iree_c_embed_data(
     loom_kernel_binary(
         name = "materialize_program_" + target,
         testonly = True,
-        srcs = ["materialize.loom"],
+        srcs = [
+            "materialize.loom",
+            "//runtime/src/iree/hal/driver/amd/gpu/queue:grid.loom",
+        ],
         out = "materialize_program_" + target + ".hsaco",
         target = ":program_profile_" + target,
         target_compatible_with = _PROGRAM_COMPATIBLE_WITH,
@@ -306,6 +312,7 @@ iree_runtime_cc_library(
     deps = [
         ":packet",
         "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:barrier",
     ],
 )
 

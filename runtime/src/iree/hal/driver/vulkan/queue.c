@@ -3146,7 +3146,8 @@ static iree_status_t iree_hal_vulkan_queue_append_dispatch_profile_event(
   event_info.command_index = UINT32_MAX;
   event_info.function_ordinal =
       iree_hal_executable_function_index(submission->dispatch.function_ordinal);
-  if (iree_hal_dispatch_uses_indirect_parameters(submission->dispatch.flags)) {
+  if (iree_any_bit_set(submission->dispatch.flags,
+                       IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     event_info.flags |=
         IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_INDIRECT_PARAMETERS;
   } else {
@@ -3599,8 +3600,8 @@ static void iree_hal_vulkan_queue_release_operation_resources(
           submission->dispatch.bindings[i].buffer = NULL;
         }
       }
-      if (iree_hal_dispatch_uses_indirect_parameters(
-              submission->dispatch.flags)) {
+      if (iree_any_bit_set(submission->dispatch.flags,
+                           IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
         iree_hal_buffer_release(
             submission->dispatch.config.workgroup_count_ref.buffer);
         submission->dispatch.config.workgroup_count_ref.buffer = NULL;
@@ -7853,25 +7854,13 @@ static iree_status_t iree_hal_vulkan_queue_validate_dispatch_flags(
         "Vulkan queue_dispatch custom dispatch arguments are unsupported");
   }
   const iree_hal_dispatch_flags_t supported_flags =
-      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-      IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |
+      IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
       IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |
       IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES;
   if (iree_any_bit_set(flags, ~supported_flags)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "unsupported Vulkan queue_dispatch flags: 0x%" PRIx64, flags);
-  }
-  const iree_hal_dispatch_flags_t indirect_parameter_flags =
-      flags & (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-               IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS);
-  if (indirect_parameter_flags ==
-      (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-       IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS)) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "Vulkan queue_dispatch cannot use both static and dynamic indirect "
-        "workgroup parameters");
   }
   return iree_ok_status();
 }
@@ -8134,7 +8123,8 @@ static iree_status_t iree_hal_vulkan_queue_record_dispatch_bda_native(
   VkBuffer indirect_parameters_handle = VK_NULL_HANDLE;
   VkDeviceSize indirect_parameters_offset = 0;
   if (iree_status_is_ok(status) &&
-      iree_hal_dispatch_uses_indirect_parameters(submission->dispatch.flags)) {
+      iree_any_bit_set(submission->dispatch.flags,
+                       IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     status = iree_hal_vulkan_queue_resolve_dispatch_indirect_parameters(
         submission, &indirect_parameters_handle, &indirect_parameters_offset);
   }
@@ -8401,7 +8391,7 @@ iree_status_t iree_hal_vulkan_queue_submit_dispatch(
         queue->base.queue_family, pipeline, constants, bindings);
   }
   if (iree_status_is_ok(status) &&
-      iree_hal_dispatch_uses_indirect_parameters(flags)) {
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     status = iree_hal_vulkan_queue_validate_dispatch_indirect_parameters(
         queue->base.queue_family, &config.workgroup_count_ref);
   }
@@ -8446,7 +8436,7 @@ iree_status_t iree_hal_vulkan_queue_submit_dispatch(
     submission->dispatch.flags = flags;
   }
   if (iree_status_is_ok(status) &&
-      iree_hal_dispatch_uses_indirect_parameters(flags)) {
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     iree_hal_buffer_retain(
         submission->dispatch.config.workgroup_count_ref.buffer);
   }

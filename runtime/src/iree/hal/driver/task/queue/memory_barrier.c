@@ -305,8 +305,8 @@ static iree_status_t iree_hal_task_queue_barrier_default_operands(
           iree_hal_atomic_width_byte_count(operation->atomic_rmw.params.width),
           IREE_HAL_MEMORY_ACCESS_ALL, access);
     case IREE_HAL_TASK_QUEUE_OP_DISPATCH:
-      if (iree_hal_dispatch_uses_indirect_parameters(
-              operation->dispatch.flags)) {
+      if (iree_any_bit_set(operation->dispatch.flags,
+                           IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
         const iree_hal_buffer_ref_t ref =
             operation->dispatch.config.workgroup_count_ref;
         status = iree_hal_task_queue_barrier_default_range(

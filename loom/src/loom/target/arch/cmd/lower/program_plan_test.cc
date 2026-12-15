@@ -527,10 +527,20 @@ command.def public @root() launch(%count_storage: buffer, %first_output: buffer,
   const loom_cmd_program_command_t second_consumer =
       loom_cmd_program_command_at(&program, 2);
   EXPECT_EQ(producer.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT);
+  EXPECT_EQ(producer.dependency.source, 0);
+  EXPECT_EQ(producer.dependency.target, 0);
   EXPECT_EQ(first_consumer.kind,
-            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC_BARRIER);
+            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT);
+  EXPECT_EQ(first_consumer.dependency.source, LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
+  EXPECT_EQ(
+      first_consumer.dependency.target,
+      LOOM_CMD_PROGRAM_DOMAIN_DISPATCH | LOOM_CMD_PROGRAM_DOMAIN_INDIRECT);
   EXPECT_EQ(second_consumer.kind,
-            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC_BARRIER);
+            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT);
+  EXPECT_EQ(second_consumer.dependency.source,
+            LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
+  EXPECT_EQ(second_consumer.dependency.target,
+            LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
   EXPECT_EQ(producer.payload.dispatch_direct.workgroup_count_x, 1u);
   EXPECT_EQ(producer.payload.dispatch_direct.workgroup_count_y, 1u);
   EXPECT_EQ(producer.payload.dispatch_direct.workgroup_count_z, 1u);
@@ -724,6 +734,30 @@ command.def public @root() launch(%count_storage: buffer) {
                     }),
       2);
 
+  iree_byte_span_t data = iree_byte_span_empty();
+  IREE_ASSERT_OK(loom_cmd_program_plan_serialize_root(
+      &plan, 0, /*report=*/nullptr, iree_allocator_system(), &data));
+  loom_cmd_program_t program = {};
+  IREE_ASSERT_OK(loom_cmd_program_parse(
+      iree_make_const_byte_span(data.data, data.data_length), &program));
+  ASSERT_EQ(program.commands.count, 5u);
+  const auto first = loom_cmd_program_command_at(&program, 1);
+  const auto overwrite = loom_cmd_program_command_at(&program, 2);
+  const auto second = loom_cmd_program_command_at(&program, 4);
+  constexpr auto kShader = LOOM_CMD_PROGRAM_DOMAIN_DISPATCH;
+  constexpr auto kGrid = kShader | LOOM_CMD_PROGRAM_DOMAIN_INDIRECT;
+  EXPECT_EQ(first.dependency.target, kGrid);
+  EXPECT_EQ(overwrite.dependency.source, kGrid);
+  EXPECT_EQ(overwrite.dependency.target, kShader);
+  EXPECT_EQ(second.dependency.target, kGrid);
+  const auto first_ref = loom_cmd_program_buffer_ref_at(
+      &program, first.payload.dispatch_indirect.workgroup_count_buffer_ref);
+  const auto second_ref = loom_cmd_program_buffer_ref_at(
+      &program, second.payload.dispatch_indirect.workgroup_count_buffer_ref);
+  EXPECT_EQ(first_ref.root_index, second_ref.root_index);
+  EXPECT_EQ(first_ref.byte_offset, second_ref.byte_offset);
+  iree_allocator_free(iree_allocator_system(), data.data);
+
   loom_cmd_program_plan_deinitialize(&plan);
   for (auto& request : request_capture.requests) {
     loom_kernel_class_product_deinitialize(&request.product);
@@ -844,8 +878,6 @@ command.def public @increment_twice() launch(%source: buffer, %scratch: buffer, 
   EXPECT_EQ(loom_target_subgroup_size_attr_size(requirements.values[0]), 32);
   EXPECT_FALSE(loom_func_like_has_requires(
       loom_func_like_cast(plan.root_module, mixed.function_op)));
-  EXPECT_EQ(twice.launch_counts.binding_index, UINT32_MAX);
-  EXPECT_EQ(mixed.launch_counts.binding_index, UINT32_MAX);
 
   ASSERT_EQ(plan.entry_requirement_count, 2u);
   ASSERT_NE(plan.entry_requirements, nullptr);
@@ -1494,9 +1526,6 @@ command.def public @bodyless() launch(%output: buffer) {
   ASSERT_NE(root.entry_requirement_indices, nullptr);
   EXPECT_EQ(root.entry_requirement_indices[0], 0u);
   EXPECT_EQ(root.entry_requirement_indices[1], 1u);
-  EXPECT_EQ(root.launch_counts.binding_index, UINT32_MAX);
-  EXPECT_EQ(root.launch_counts.required_byte_length, 0u);
-  EXPECT_EQ(root.launch_counts.minimum_alignment, 0u);
 
   iree_byte_span_t data = iree_byte_span_empty();
   IREE_ASSERT_OK(loom_cmd_program_plan_serialize_root(
@@ -1516,7 +1545,9 @@ command.def public @bodyless() launch(%output: buffer) {
       loom_cmd_program_command_at(&program, 2);
   EXPECT_EQ(first.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT);
   EXPECT_EQ(second.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT);
-  EXPECT_EQ(third.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT_BARRIER);
+  EXPECT_EQ(third.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT);
+  EXPECT_EQ(third.dependency.source, LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
+  EXPECT_EQ(third.dependency.target, LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
   EXPECT_EQ(first.payload.dispatch_direct.executable_index, 0u);
   EXPECT_EQ(first.payload.dispatch_direct.entry_index, 0u);
   EXPECT_EQ(first.payload.dispatch_direct.workgroup_count_x, 7u);
@@ -1560,7 +1591,7 @@ TEST_F(CmdProgramPlanTest, SerializesIndirectCountOrigins) {
   ModulePtr source_module = ParseAndVerify(R"(
 kernel.entry.decl @invocation_entry()
 kernel.entry.decl @produce_counts(%counts: view<3xi32>)
-kernel.entry.decl @dynamic_entry()
+kernel.entry.decl @transient_entry()
 
 command.def public @invocation_root() launch(%count_storage: buffer) {
   %c0 = index.constant 0 : offset
@@ -1569,21 +1600,21 @@ command.def public @invocation_root() launch(%count_storage: buffer) {
   command.return
 }
 
-command.def public @dynamic_root() launch() {
+command.def public @transient_root() launch() {
   %c0 = index.constant 0 : offset
   %c1 = index.constant 1 : index
   %count_bytes = index.constant 12 : offset
   %count_storage = buffer.alloca<global> align(4) %count_bytes : buffer
   %counts = buffer.view %count_storage[%c0] : buffer -> view<3xi32>
   kernel.dispatch @produce_counts[%c1](%counts) : [index](view<3xi32>)
-  kernel.dispatch @dynamic_entry[%counts]() : [view<3xi32>]()
+  kernel.dispatch @transient_entry[%counts]() : [view<3xi32>]()
   command.return
 }
 )");
   ASSERT_NE(source_module, nullptr);
   const loom_symbol_ref_t program_refs[] = {
       FindSymbolRef(source_module.get(), IREE_SV("invocation_root")),
-      FindSymbolRef(source_module.get(), IREE_SV("dynamic_root")),
+      FindSymbolRef(source_module.get(), IREE_SV("transient_root")),
   };
   loom_link_plan_materialization_t materialization = {
       .module = source_module.release(),
@@ -1602,10 +1633,6 @@ command.def public @dynamic_root() launch() {
   EXPECT_EQ(materialization.module, nullptr);
 
   ASSERT_EQ(plan.root_count, 2u);
-  const loom_cmd_program_root_t& invocation_root = plan.roots[0];
-  EXPECT_EQ(invocation_root.launch_counts.binding_index, UINT32_MAX);
-  EXPECT_EQ(invocation_root.launch_counts.required_byte_length, 0u);
-  EXPECT_EQ(invocation_root.launch_counts.minimum_alignment, 0u);
   iree_byte_span_t invocation_data = iree_byte_span_empty();
   IREE_ASSERT_OK(loom_cmd_program_plan_serialize_root(
       &plan, 0, /*report=*/nullptr, iree_allocator_system(), &invocation_data));
@@ -1618,7 +1645,9 @@ command.def public @dynamic_root() launch() {
   const loom_cmd_program_command_t invocation_dispatch =
       loom_cmd_program_command_at(&invocation_program, 0);
   EXPECT_EQ(invocation_dispatch.kind,
-            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC);
+            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT);
+  EXPECT_EQ(invocation_dispatch.dependency.source, 0);
+  EXPECT_EQ(invocation_dispatch.dependency.target, 0);
   EXPECT_EQ(
       loom_cmd_program_buffer_ref_at(
           &invocation_program, invocation_dispatch.payload.dispatch_indirect
@@ -1626,35 +1655,40 @@ command.def public @dynamic_root() launch() {
           .root_index,
       0u);
 
-  const loom_cmd_program_root_t& dynamic_root = plan.roots[1];
-  EXPECT_EQ(dynamic_root.launch_counts.binding_index, UINT32_MAX);
-  EXPECT_EQ(dynamic_root.transient.binding_index, 0u);
-  iree_byte_span_t dynamic_data = iree_byte_span_empty();
+  const loom_cmd_program_root_t& transient_root = plan.roots[1];
+  EXPECT_EQ(transient_root.transient.binding_index, 0u);
+  iree_byte_span_t transient_data = iree_byte_span_empty();
   IREE_ASSERT_OK(loom_cmd_program_plan_serialize_root(
-      &plan, 1, /*report=*/nullptr, iree_allocator_system(), &dynamic_data));
-  loom_cmd_program_t dynamic_program = {};
+      &plan, 1, /*report=*/nullptr, iree_allocator_system(), &transient_data));
+  loom_cmd_program_t transient_program = {};
   IREE_ASSERT_OK(loom_cmd_program_parse(
-      iree_make_const_byte_span(dynamic_data.data, dynamic_data.data_length),
-      &dynamic_program));
-  ASSERT_EQ(dynamic_program.commands.count, 2u);
-  const loom_cmd_program_command_t dynamic_dispatch =
-      loom_cmd_program_command_at(&dynamic_program, 1);
-  EXPECT_EQ(dynamic_dispatch.kind,
-            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC_BARRIER);
-  const loom_cmd_program_buffer_ref_t dynamic_count_ref =
-      loom_cmd_program_buffer_ref_at(&dynamic_program,
-                                     dynamic_dispatch.payload.dispatch_indirect
-                                         .workgroup_count_buffer_ref);
-  EXPECT_EQ(dynamic_count_ref.role, LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE);
-  EXPECT_EQ(dynamic_count_ref.root_index,
-            dynamic_program.requirements.transient.binding_index);
+      iree_make_const_byte_span(transient_data.data,
+                                transient_data.data_length),
+      &transient_program));
+  ASSERT_EQ(transient_program.commands.count, 2u);
+  const loom_cmd_program_command_t transient_dispatch =
+      loom_cmd_program_command_at(&transient_program, 1);
+  EXPECT_EQ(transient_dispatch.kind,
+            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT);
+  EXPECT_EQ(transient_dispatch.dependency.source,
+            LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
+  EXPECT_EQ(
+      transient_dispatch.dependency.target,
+      LOOM_CMD_PROGRAM_DOMAIN_DISPATCH | LOOM_CMD_PROGRAM_DOMAIN_INDIRECT);
+  const loom_cmd_program_buffer_ref_t transient_count_ref =
+      loom_cmd_program_buffer_ref_at(
+          &transient_program, transient_dispatch.payload.dispatch_indirect
+                                  .workgroup_count_buffer_ref);
+  EXPECT_EQ(transient_count_ref.role, LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE);
+  EXPECT_EQ(transient_count_ref.root_index,
+            transient_program.requirements.transient.binding_index);
 
-  iree_allocator_free(iree_allocator_system(), dynamic_data.data);
+  iree_allocator_free(iree_allocator_system(), transient_data.data);
   iree_allocator_free(iree_allocator_system(), invocation_data.data);
   loom_cmd_program_plan_deinitialize(&plan);
 }
 
-TEST_F(CmdProgramPlanTest, SerializesMovedReferenceValues) {
+TEST_F(CmdProgramPlanTest, SerializesMovedReferencesAndSparseDependencies) {
   ModulePtr module = ParseAndVerify(R"(
 low.func.def target<cmd.core> abi(command_program) @moved_binding() {
   %binding = low.resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
@@ -1665,6 +1699,9 @@ low.func.def target<cmd.core> abi(command_program) @moved_binding() {
   %length = low.const<cmd.constant.u64> {value = 16} : reg<cmd.u64>
   %target_ref = low.op<cmd.buffer.ref.binding>(%moved, %zero_u64, %length) : (reg<cmd.binding>, reg<cmd.u64>, reg<cmd.u64>) -> reg<cmd.buffer_ref>
   low.op<cmd.fill>(%target_ref, %zero_u32, %one_u32) : (reg<cmd.buffer_ref>, reg<cmd.u32>, reg<cmd.u32>)
+  low.op<cmd.fill.barrier>(%target_ref, %zero_u32, %one_u32) : (reg<cmd.buffer_ref>, reg<cmd.u32>, reg<cmd.u32>)
+  low.op<cmd.fill.barrier>(%target_ref, %zero_u32, %one_u32) {source_domain = "transfer"} : (reg<cmd.buffer_ref>, reg<cmd.u32>, reg<cmd.u32>)
+  low.op<cmd.fill.barrier>(%target_ref, %zero_u32, %one_u32) {target_domain = "transfer"} : (reg<cmd.buffer_ref>, reg<cmd.u32>, reg<cmd.u32>)
   low.return
 }
 )");
@@ -1675,7 +1712,6 @@ low.func.def target<cmd.core> abi(command_program) @moved_binding() {
   };
   root.abi_layout.rebindable_binding_count = 1;
   root.transient.binding_index = UINT32_MAX;
-  root.launch_counts.binding_index = UINT32_MAX;
   loom_cmd_program_plan_t plan = {
       .root_module = module.get(),
       .roots = &root,
@@ -1689,7 +1725,19 @@ low.func.def target<cmd.core> abi(command_program) @moved_binding() {
   IREE_ASSERT_OK(loom_cmd_program_parse(
       iree_make_const_byte_span(data.data, data.data_length), &program));
   EXPECT_EQ(program.requirements.rebindable_binding_count, 1u);
-  EXPECT_EQ(program.commands.count, 1u);
+  const loom_cmd_program_dependency_t expected[] = {
+      {0, 0},
+      {LOOM_CMD_PROGRAM_DOMAIN_ALL, LOOM_CMD_PROGRAM_DOMAIN_ALL},
+      {LOOM_CMD_PROGRAM_DOMAIN_TRANSFER, LOOM_CMD_PROGRAM_DOMAIN_ALL},
+      {LOOM_CMD_PROGRAM_DOMAIN_ALL, LOOM_CMD_PROGRAM_DOMAIN_TRANSFER},
+  };
+  ASSERT_EQ(program.commands.count, IREE_ARRAYSIZE(expected));
+  for (uint32_t i = 0; i < program.commands.count; ++i) {
+    const auto command = loom_cmd_program_command_at(&program, i);
+    EXPECT_EQ(command.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_FILL);
+    EXPECT_EQ(command.dependency.source, expected[i].source);
+    EXPECT_EQ(command.dependency.target, expected[i].target);
+  }
   iree_allocator_free(iree_allocator_system(), data.data);
 }
 

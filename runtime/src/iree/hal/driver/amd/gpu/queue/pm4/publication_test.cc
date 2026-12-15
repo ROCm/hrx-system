@@ -555,16 +555,17 @@ TEST_P(PublicationTest, PrivateIndirectWritesReleaseEvenWithEmptyBarriers) {
   iree_hal_amd_gpu_pm4_dispatch_request_t request = {
       .function = &function,
       .parameters = iree_hal_make_buffer_ref(buffer_, 0, 12),
-      .flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS,
+      .flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS,
   };
 
-  // The count program writes into the host's kernarg allocation.
-  iree_hal_amd_gpu_pm4_dispatch_program_t program = {};
+  // The shared writer populates only the private hidden destinations.
+  iree_const_byte_span_t code;
+  iree_hal_amd_gpu_image_kernel_t kernel;
   IREE_ASSERT_OK(
-      iree_hal_amd_gpu_pm4_count_program_query(GetParam(), &program));
+      iree_hal_amd_gpu_pm4_grid_program_query(GetParam(), &code, &kernel));
   IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
-      GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &program.kernel,
-      0x40000, &programs_.counts));
+      GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &kernel, 0x40000,
+      &programs_.grids));
   ASSERT_NO_FATAL_FAILURE(Dispatch(0, request));
   ExpectOperations({{kAcquire, acquire()},
                     {kBind, arguments_.address + 8},
@@ -590,14 +591,7 @@ TEST_P(PublicationTest, PrivateIndirectWritesReleaseEvenWithEmptyBarriers) {
 
   // A dispatch pointer independently requires a device-filled grid in the
   // queue's packet slot, even with the same external native arguments.
-  iree_hal_amd_gpu_pm4_launch_t prepare = {};
-  IREE_ASSERT_OK(
-      iree_hal_amd_gpu_pm4_dispatch_program_query(GetParam(), &program));
-  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_launch_initialize(
-      GetParam(), AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR, &program.kernel,
-      0x50000, &prepare));
-  const iree_hal_amd_gpu_pm4_dispatch_packet_info_t info = {0x60000, &prepare};
-  function.packet = &info;
+  function.packet_kernel_object = 0x60000;
   function.launch.requirements |=
       IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_DISPATCH_POINTER;
   function.launch.user_data.dispatch_pointer = 0;

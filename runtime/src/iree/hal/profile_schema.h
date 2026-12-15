@@ -496,7 +496,7 @@ enum iree_hal_profile_command_operation_flag_bits_t {
   // Operation represents an execution or memory visibility barrier.
   IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_EXECUTION_BARRIER = 1u << 0,
 
-  // Operation reads dynamic dispatch parameters from device memory.
+  // Operation reads workgroup counts from a device-visible buffer.
   IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_INDIRECT_PARAMETERS = 1u << 1,
 
   // Operation uses at least one dynamic binding-table slot.
@@ -548,9 +548,9 @@ typedef struct iree_hal_profile_command_operation_record_t {
   // Profile-local executable function ordinal, or UINT32_MAX when not
   // applicable.
   uint32_t function_ordinal;
-  // Number of binding slots used by the operation, or 0 when not applicable.
+  // Number of argument bindings, excluding the grid. Zero for other operations.
   uint32_t binding_count;
-  // Static workgroup counts for dispatch operations, or zero when dynamic.
+  // Inline workgroup counts, or zero for a buffer-backed grid.
   uint32_t workgroup_count[3];
   // Workgroup sizes for dispatch operations, or zero when not applicable.
   uint32_t workgroup_size[3];

@@ -27,8 +27,7 @@ iree_status_t loom_runtime_stage_record_check(
   if (program->requirements.rebindable_binding_count !=
           options->binding_count + has_workspace ||
       (has_workspace && program->requirements.transient.binding_index !=
-                            options->binding_count) ||
-      program->requirements.launch_counts.binding_index != UINT32_MAX) {
+                            options->binding_count)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "command stage does not implement model bindings");
   }

@@ -1162,85 +1162,6 @@ static iree_status_t iree_hal_replay_executor_command_buffer_atomic_rmw(
       payload.target_stage_mask, target_ref, params);
 }
 
-static iree_status_t iree_hal_replay_executor_command_buffer_dispatch(
-    iree_hal_replay_executor_t* executor,
-    const iree_hal_replay_file_record_t* record) {
-  IREE_RETURN_IF_ERROR(iree_hal_replay_executor_require_payload(
-      record, IREE_HAL_REPLAY_PAYLOAD_TYPE_DISPATCH,
-      sizeof(iree_hal_replay_dispatch_payload_t)));
-  iree_hal_replay_dispatch_payload_t payload;
-  memcpy(&payload, record->payload.data, sizeof(payload));
-  if (payload.wait_semaphore_count != 0 ||
-      payload.signal_semaphore_count != 0) {
-    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "command buffer dispatch semaphore lists are "
-                            "reserved for immediate dispatch");
-  }
-  iree_host_size_t wait_offset = 0;
-  iree_host_size_t wait_size = 0;
-  iree_host_size_t signal_offset = 0;
-  iree_host_size_t signal_size = 0;
-  iree_host_size_t constants_offset = 0;
-  iree_host_size_t binding_offset = 0;
-  iree_host_size_t binding_size = 0;
-  IREE_RETURN_IF_ERROR(iree_hal_replay_executor_dispatch_layout(
-      record, &payload, &wait_offset, &wait_size, &signal_offset, &signal_size,
-      &constants_offset, &binding_offset, &binding_size));
-  iree_const_byte_span_t constants =
-      iree_make_const_byte_span(record->payload.data + constants_offset,
-                                (iree_host_size_t)payload.constants_length);
-  const uint8_t* binding_payload_data = record->payload.data + binding_offset;
-  iree_hal_replay_buffer_ref_list_storage_t binding_storage = {0};
-  IREE_RETURN_IF_ERROR(iree_hal_replay_buffer_ref_list_storage_initialize(
-      executor, (iree_host_size_t)payload.binding_count, &binding_storage));
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0;
-       i < payload.binding_count && iree_status_is_ok(status); ++i) {
-    iree_hal_replay_buffer_ref_payload_t binding_payload;
-    memcpy(
-        &binding_payload,
-        binding_payload_data + i * sizeof(iree_hal_replay_buffer_ref_payload_t),
-        sizeof(binding_payload));
-    status = iree_hal_replay_executor_make_buffer_ref(
-        executor, &binding_payload, &binding_storage.values[i]);
-  }
-  iree_hal_replay_object_entry_t* command_buffer_entry = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_executor_lookup(
-        executor, record->header.object_id,
-        IREE_HAL_REPLAY_OBJECT_TYPE_COMMAND_BUFFER, &command_buffer_entry);
-  }
-  iree_hal_replay_object_entry_t* executable_entry = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_executor_lookup(
-        executor, payload.executable_id, IREE_HAL_REPLAY_OBJECT_TYPE_EXECUTABLE,
-        &executable_entry);
-  }
-  if (iree_status_is_ok(status)) {
-    iree_hal_dispatch_config_t config;
-    iree_hal_replay_dispatch_config_initialize(
-        &payload, (iree_hal_buffer_ref_t){0}, &config);
-    iree_hal_executable_function_t function =
-        iree_hal_executable_function_invalid();
-    status = iree_hal_replay_executor_make_buffer_ref(
-        executor, &payload.workgroup_count_ref, &config.workgroup_count_ref);
-    if (iree_status_is_ok(status)) {
-      status = iree_hal_replay_executor_resolve_function(
-          payload.executable_id, &executable_entry->value.executable,
-          payload.function_ordinal, &function);
-    }
-    if (iree_status_is_ok(status)) {
-      status = iree_hal_command_buffer_dispatch(
-          command_buffer_entry->value.command_buffer,
-          executable_entry->value.executable.handle, function, config,
-          constants, binding_storage.list, payload.flags);
-    }
-  }
-  iree_hal_replay_buffer_ref_list_storage_deinitialize(
-      &binding_storage, executor->host_allocator);
-  return status;
-}
-
 static iree_status_t iree_hal_replay_executor_queue_dispatch(
     iree_hal_replay_executor_t* executor,
     const iree_hal_replay_file_record_t* record,
@@ -1313,8 +1234,11 @@ static iree_status_t iree_hal_replay_executor_queue_dispatch(
         &payload, (iree_hal_buffer_ref_t){0}, &config);
     iree_hal_executable_function_t function =
         iree_hal_executable_function_invalid();
-    status = iree_hal_replay_executor_make_buffer_ref(
-        executor, &payload.workgroup_count_ref, &config.workgroup_count_ref);
+    if (iree_any_bit_set(payload.flags,
+                         IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
+      status = iree_hal_replay_executor_make_buffer_ref(
+          executor, &payload.workgroup_count_ref, &config.workgroup_count_ref);
+    }
     if (iree_status_is_ok(status)) {
       status = iree_hal_replay_executor_resolve_function(
           payload.executable_id, &executable_entry->value.executable,
@@ -1519,113 +1443,6 @@ static iree_status_t iree_hal_replay_executor_queue_barrier(
   return status;
 }
 
-static iree_status_t iree_hal_replay_executor_queue_execute_exact(
-    iree_hal_replay_executor_t* executor,
-    const iree_hal_replay_file_record_t* record) {
-  IREE_RETURN_IF_ERROR(iree_hal_replay_executor_require_payload(
-      record, IREE_HAL_REPLAY_PAYLOAD_TYPE_QUEUE_EXECUTE,
-      sizeof(iree_hal_replay_queue_execute_payload_t)));
-  iree_hal_replay_queue_execute_payload_t payload;
-  memcpy(&payload, record->payload.data, sizeof(payload));
-  iree_host_size_t wait_size = 0;
-  iree_host_size_t signal_size = 0;
-  iree_host_size_t binding_size = 0;
-  iree_host_size_t expected_size = 0;
-  if (IREE_UNLIKELY(
-          payload.command_buffer_id == IREE_HAL_REPLAY_OBJECT_ID_NONE ||
-          payload.wait_semaphore_count > IREE_HOST_SIZE_MAX ||
-          payload.signal_semaphore_count > IREE_HOST_SIZE_MAX ||
-          payload.binding_count > IREE_HOST_SIZE_MAX ||
-          !iree_host_size_checked_mul(
-              (iree_host_size_t)payload.wait_semaphore_count,
-              sizeof(iree_hal_replay_semaphore_timepoint_payload_t),
-              &wait_size) ||
-          !iree_host_size_checked_mul(
-              (iree_host_size_t)payload.signal_semaphore_count,
-              sizeof(iree_hal_replay_semaphore_timepoint_payload_t),
-              &signal_size) ||
-          !iree_host_size_checked_mul(
-              (iree_host_size_t)payload.binding_count,
-              sizeof(iree_hal_replay_buffer_ref_payload_t), &binding_size) ||
-          !iree_host_size_checked_add(sizeof(payload), wait_size,
-                                      &expected_size) ||
-          !iree_host_size_checked_add(expected_size, signal_size,
-                                      &expected_size) ||
-          !iree_host_size_checked_add(expected_size, binding_size,
-                                      &expected_size) ||
-          expected_size != record->payload.data_length)) {
-    return iree_make_status(IREE_STATUS_DATA_LOSS,
-                            "replay queue execute payload is invalid");
-  }
-
-  iree_hal_replay_object_entry_t* queue_entry = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_replay_executor_lookup(
-      executor, record->header.object_id, IREE_HAL_REPLAY_OBJECT_TYPE_QUEUE,
-      &queue_entry));
-  iree_hal_replay_object_entry_t* command_buffer_entry = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_replay_executor_lookup(
-      executor, payload.command_buffer_id,
-      IREE_HAL_REPLAY_OBJECT_TYPE_COMMAND_BUFFER, &command_buffer_entry));
-  const uint8_t* cursor = record->payload.data + sizeof(payload);
-  iree_hal_replay_semaphore_list_storage_t wait_storage = {0};
-  IREE_RETURN_IF_ERROR(iree_hal_replay_executor_make_semaphore_list(
-      executor, iree_make_const_byte_span(cursor, wait_size),
-      (iree_host_size_t)payload.wait_semaphore_count,
-      /*additional_capacity=*/0, &wait_storage));
-  cursor += wait_size;
-  iree_hal_replay_semaphore_list_storage_t signal_storage = {0};
-  iree_status_t status = iree_hal_replay_executor_make_semaphore_list(
-      executor, iree_make_const_byte_span(cursor, signal_size),
-      (iree_host_size_t)payload.signal_semaphore_count,
-      /*additional_capacity=*/1, &signal_storage);
-  cursor += signal_size;
-  iree_hal_replay_buffer_binding_table_storage_t binding_storage = {0};
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_buffer_binding_table_storage_initialize(
-        executor, (iree_host_size_t)payload.binding_count, &binding_storage);
-  }
-  const uint8_t* binding_payload_data = cursor;
-  for (iree_host_size_t i = 0;
-       i < payload.binding_count && iree_status_is_ok(status); ++i) {
-    iree_hal_replay_buffer_ref_payload_t binding_payload;
-    memcpy(
-        &binding_payload,
-        binding_payload_data + i * sizeof(iree_hal_replay_buffer_ref_payload_t),
-        sizeof(binding_payload));
-    iree_hal_buffer_ref_t ref;
-    status = iree_hal_replay_executor_make_buffer_ref(executor,
-                                                      &binding_payload, &ref);
-    if (iree_status_is_ok(status)) {
-      binding_storage.bindings[i] = (iree_hal_buffer_binding_t){
-          .buffer = ref.buffer,
-          .offset = ref.offset,
-          .length = ref.length,
-      };
-    }
-  }
-  iree_hal_replay_queue_completion_t* completion = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_replay_executor_prepare_record_completion(
-        executor, record, queue_entry->value.queue, &signal_storage,
-        &completion);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_queue_execute(queue_entry->value.queue, wait_storage.list,
-                                    signal_storage.list,
-                                    command_buffer_entry->value.command_buffer,
-                                    binding_storage.table, payload.flags);
-  }
-  status = iree_hal_replay_executor_finalize_queue_completion(
-      executor, completion, /*flush_queue=*/true, status);
-  iree_hal_replay_buffer_binding_table_storage_deinitialize(
-      &binding_storage, executor->host_allocator);
-  iree_hal_replay_semaphore_list_storage_deinitialize(&signal_storage,
-                                                      executor->host_allocator);
-  iree_hal_replay_semaphore_list_storage_deinitialize(&wait_storage,
-                                                      executor->host_allocator);
-  return status;
-}
-
 static iree_status_t iree_hal_replay_executor_replay_operation_with_barriers(
     iree_hal_replay_executor_t* executor,
     const iree_hal_replay_file_record_t* record,
@@ -1721,8 +1538,6 @@ static iree_status_t iree_hal_replay_executor_replay_operation_with_barriers(
     case IREE_HAL_REPLAY_OPERATION_CODE_COMMAND_BUFFER_ATOMIC_RMW:
       return iree_hal_replay_executor_command_buffer_atomic_rmw(executor,
                                                                 record);
-    case IREE_HAL_REPLAY_OPERATION_CODE_COMMAND_BUFFER_DISPATCH:
-      return iree_hal_replay_executor_command_buffer_dispatch(executor, record);
     case IREE_HAL_REPLAY_OPERATION_CODE_COMMAND_BUFFER_FILL_BUFFER:
       return iree_hal_replay_executor_command_buffer_fill_buffer(executor,
                                                                  record);
@@ -1737,8 +1552,6 @@ static iree_status_t iree_hal_replay_executor_replay_operation_with_barriers(
                                                      barriers);
     case IREE_HAL_REPLAY_OPERATION_CODE_QUEUE_BARRIER:
       return iree_hal_replay_executor_queue_barrier(executor, record, barriers);
-    case IREE_HAL_REPLAY_OPERATION_CODE_QUEUE_EXECUTE:
-      return iree_hal_replay_executor_queue_execute_exact(executor, record);
     case IREE_HAL_REPLAY_OPERATION_CODE_QUEUE_FLUSH: {
       iree_hal_replay_object_entry_t* queue_entry = NULL;
       IREE_RETURN_IF_ERROR(iree_hal_replay_executor_lookup(

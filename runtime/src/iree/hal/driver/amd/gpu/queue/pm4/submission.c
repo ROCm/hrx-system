@@ -126,7 +126,7 @@ iree_status_t iree_hal_amd_gpu_pm4_submission_create(
     iree_hal_amd_gpu_pm4_submission_t** out_submission) {
   *out_submission = NULL;
   const bool indirect_parameters =
-      iree_hal_dispatch_uses_indirect_parameters(flags);
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   iree_host_size_t reference_count = 0;
   iree_host_size_t payload_size = 0;
   if (!iree_host_size_checked_add(bindings.count, indirect_parameters,
@@ -186,8 +186,8 @@ iree_status_t iree_hal_amd_gpu_pm4_submission_create_retirement(
     const iree_hal_amd_gpu_profile_operation_t* profile,
     iree_hal_amd_gpu_pm4_submission_t** out_submission) {
   *out_submission = NULL;
-  const bool indirect_parameters =
-      iree_hal_dispatch_uses_indirect_parameters(request->flags);
+  const bool indirect_parameters = iree_any_bit_set(
+      request->flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   // The bounded inline caller has already admitted these counts. This payload
   // retains resources only: neither native address scratch nor constants live
   // beyond packet preparation.
@@ -529,8 +529,8 @@ void iree_hal_amd_gpu_pm4_submission_release_payload(
           IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES)) {
       const iree_host_size_t reference_count =
           submission->dispatch.bindings.count +
-          iree_hal_dispatch_uses_indirect_parameters(
-              submission->dispatch.flags);
+          iree_any_bit_set(submission->dispatch.flags,
+                           IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
       for (iree_host_size_t i = 0; i < reference_count; ++i) {
         iree_hal_buffer_release(submission->dispatch.bindings.values[i].buffer);
       }

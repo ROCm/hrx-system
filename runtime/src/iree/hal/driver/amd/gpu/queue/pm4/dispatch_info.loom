@@ -4,73 +4,73 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Each invocation prepares one immutable shader-visible dispatch packet.
-// The three input counts are workgroups; the packet's grid fields use items.
-kernel.def export("prepare_dispatch_info") @prepare_dispatch_info() {
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
-} launch(%counts: buffer, %packet: buffer) {
-  %zero = index.constant 0 : offset
-  %four = index.constant 4 : offset
-  %twelve = index.constant 12 : offset
-  %groups = buffer.view %counts[%zero] : buffer -> view<3xi32>
-  %sizes = buffer.view %packet[%four] : buffer -> view<3xi16>
-  %grid = buffer.view %packet[%twelve] : buffer -> view<3xi32>
-  %groups_x = view.load %groups[0] : view<3xi32> -> i32
-  %groups_y = view.load %groups[1] : view<3xi32> -> i32
-  %groups_z = view.load %groups[2] : view<3xi32> -> i32
-  %size_x = view.load %sizes[0] : view<3xi16> -> i16
-  %size_y = view.load %sizes[1] : view<3xi16> -> i16
-  %size_z = view.load %sizes[2] : view<3xi16> -> i16
-  %wide_x = scalar.extui %size_x : i16 to i32
-  %wide_y = scalar.extui %size_y : i16 to i32
-  %wide_z = scalar.extui %size_z : i16 to i32
-  %items_x = scalar.muli %groups_x, %wide_x : i32
-  %items_y = scalar.muli %groups_y, %wide_y : i32
-  %items_z = scalar.muli %groups_z, %wide_z : i32
-  view.store %items_x, %grid[0] : i32, view<3xi32>
-  view.store %items_y, %grid[1] : i32, view<3xi32>
-  view.store %items_z, %grid[2] : i32, view<3xi32>
-  kernel.return
-}
+func.decl @load_grid_count(%counts: i64, %axis: i32) -> (i32)
+func.decl @store_native_count(%storage: buffer, %base: offset, %destination: i32, %count: i32)
 
-// Each row of the private table names a byte offset, first XYZ axis, and
-// number of consecutive counts. Copy exactly those DWORDs. Native kernargs
-// can have gaps or byte-aligned fields; the public source is exactly 12 bytes.
-kernel.def export("copy_dispatch_counts") @copy_dispatch_counts() {
+// One workgroup per target and one lane per dimension. Public count rows
+// contain exactly three DWORDs. Destinations are relative to private argument
+// and packet storage, which can retire from separate pools.
+kernel.def export("prepare_grids") @prepare_grids(%groups: index) {
   %one = index.constant 1 : index
-  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
-} launch(%counts: buffer, %arguments: buffer, %table_byte: i32, %range_count: i32) {
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %origin = index.constant 0 : offset
-  %stride = index.constant 4 : offset
-  %groups = buffer.view %counts[%origin] : buffer -> view<3xi32>
-  %table_origin = index.cast %table_byte : i32 to offset
-  %ranges = index.cast %range_count : i32 to index
-  %table = buffer.view %arguments[%table_origin] : buffer -> view<[%ranges]xi32>
-  %low = scalar.constant 65535 : i32
-  %sixteen = scalar.constant 16 : i32
-  %axes = scalar.constant 3 : i32
-  %eighteen = scalar.constant 18 : i32
-  scf.for %row = [%zero to %ranges step %one] {
-    %entry = view.load %table[%row] : view<[%ranges]xi32> -> i32
-    %destination_word = scalar.andi %entry, %low : i32
-    %destination = index.cast %destination_word : i32 to offset
-    %span = scalar.shrui %entry, %sixteen : i32
-    %first_word = scalar.andi %span, %axes : i32
-    %first = index.cast %first_word : i32 to index
-    %length_word = scalar.shrui %entry, %eighteen : i32
-    %length = index.cast %length_word : i32 to index
-    scf.for %i = [%zero to %length step %one] {
-      %source_axis = index.add %first, %i : index
-      %axis = index.assume %source_axis [range(%source_axis, 0, 2)] : index
-      %value = view.load %groups[%axis] : view<3xi32> -> i32
-      %delta = index.scale %i, %stride : index, offset -> offset
-      %byte = index.add %destination, %delta : offset
-      %field = buffer.view %arguments[%byte] : buffer -> view<1xi32, align(1)>
-      view.store %value, %field[0] : i32, view<1xi32, align(1)>
+  %axes = index.constant 3 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%axes, %one, %one) : index
+} launch(%rows: buffer, %arguments: buffer, %packets: buffer) {
+  %group = kernel.workgroup.id<x> : index
+  %axis = kernel.workitem.id<x> : index
+  %stride = index.constant 24 : offset
+  %row = index.scale %group, %stride : index, offset -> offset
+  %source = buffer.view %rows[%row] : buffer -> view<1xi64, align(4)>
+  %counts = view.load %source[0] : view<1xi64, align(4)> -> i64
+  %four = index.constant 4 : offset
+  %axis_word = index.cast %axis : index to i32
+  %count = func.call @load_grid_count(%counts, %axis_word) : (i64, i32) -> (i32)
+
+  %row_words = buffer.view %rows[%row] : buffer -> view<6xi32>
+  %packet_word = view.load %row_words[3] : view<6xi32> -> i32
+  %absent = scalar.constant -1 : i32
+  %packet = scalar.cmpi ne, %packet_word, %absent : i32
+  scf.if %packet {
+    %base_word = scalar.extui %packet_word : i32 to i64
+    %base = index.cast %base_word : i64 to offset
+    %size_base = index.add %base, %four : offset
+    %sizes = buffer.view %packets[%size_base] : buffer -> view<3xi16>
+    %size = view.load %sizes[%axis] : view<3xi16> -> i16
+    %wide_size = scalar.extui %size : i16 to i32
+    %items = scalar.muli %count, %wide_size : i32
+    %twelve = index.constant 12 : offset
+    %grid_base = index.add %base, %twelve : offset
+    %grid = buffer.view %packets[%grid_base] : buffer -> view<3xi32>
+    view.store %items, %grid[%axis] : i32, view<3xi32>
+  }
+
+  %sixteen = index.constant 16 : offset
+  %grid_origin = index.add %row, %sixteen : offset
+  %fields = buffer.view %rows[%grid_origin] : buffer -> view<4xi16>
+  %start = view.load %fields[%axis] : view<4xi16> -> i16
+  %zero = scalar.constant 0 : i16
+  %present = scalar.cmpi ne, %start, %zero : i16
+  scf.if %present {
+    %argument_word = view.load %row_words[2] : view<6xi32> -> i32
+    %base_word = scalar.extui %argument_word : i32 to i64
+    %base = index.cast %base_word : i64 to offset
+    %first = scalar.extui %start : i16 to i32
+    %limit = view.load %fields[3] : view<4xi16> -> i16
+    %single = scalar.cmpi eq, %limit, %zero : i16
+    %destination = scf.if %single -> (i32) {
+      %one = scalar.constant 1 : i32
+      %offset = scalar.subi %first, %one : i32
+      scf.yield %offset : i32
+    } else {
+      %one = index.constant 1 : index
+      %next = index.add %axis, %one : index
+      %end = view.load %fields[%next] : view<4xi16> -> i16
+      %wide = scalar.extui %end : i16 to i32
+      %shift = scalar.constant 16 : i32
+      %high = scalar.shli %wide, %shift : i32
+      %interval = scalar.ori %first, %high : i32
+      scf.yield %interval : i32
     }
+    func.call @store_native_count(%arguments, %base, %destination, %count) : (buffer, offset, i32, i32) -> ()
   }
   kernel.return
 }

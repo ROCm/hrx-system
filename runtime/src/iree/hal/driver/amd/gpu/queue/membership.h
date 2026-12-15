@@ -132,6 +132,9 @@ typedef struct iree_hal_amd_gpu_queue_membership_t {
   iree_slim_mutex_t slots_mutex;
   // Stable slots retained until final device cleanup, newest first.
   iree_hal_amd_gpu_queue_slot_t* slots;
+  // Sole native cooperative admission, protected by slots_mutex. Outlives
+  // eviction from the device cache until native destruction succeeds.
+  iree_hal_amd_gpu_queue_slot_t* cooperative_slot;
   // Geometric dependency-vector growth, protected by mutex. Only acquisitions
   // needing unfinished coordinates wait; existing coordinates remain usable.
   struct {
@@ -209,13 +212,15 @@ bool iree_hal_amd_gpu_queue_membership_prepare_device_release(
 bool iree_hal_amd_gpu_queue_membership_finish_device_release(
     iree_hal_amd_gpu_queue_membership_t* membership);
 
+// The device cache serializes cooperative construction. It only asks
+// membership for a replacement after evicting its last idle reference.
 iree_status_t iree_hal_amd_gpu_queue_membership_acquire(
     iree_hal_amd_gpu_queue_membership_t* membership,
     iree_hal_amd_gpu_queue_family_t* family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
 
 // Acquires after any already-released queue generations that currently hold
-// the family limit finish native retirement. Live queues still produce exact
+// the family limit or cooperative admission retire. Live queues produce exact
 // resource exhaustion instead of making this call wait for another owner.
 iree_status_t iree_hal_amd_gpu_queue_membership_acquire_after_retiring_capacity(
     iree_hal_amd_gpu_queue_membership_t* membership,
