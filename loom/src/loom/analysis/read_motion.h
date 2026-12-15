@@ -15,6 +15,11 @@
 extern "C" {
 #endif
 
+// Returns true for a load through MemoryAccess with no ordering,
+// convergence, identity, or nondeterministic semantics.
+bool loom_motion_op_is_ordinary_load(const loom_module_t* module,
+                                     const loom_op_t* op);
+
 // Returns true when sinking an ordinary read across |op| preserves source
 // ordering. This is a deliberately alias-independent predicate: any write,
 // fence, unknown effect, convergence, or retained semantic boundary blocks

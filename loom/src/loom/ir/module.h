@@ -792,6 +792,13 @@ iree_status_t loom_block_insert_before_op(loom_module_t* module,
 iree_status_t loom_block_insert_op(loom_module_t* module, loom_block_t* block,
                                    iree_host_size_t index, loom_op_t* op);
 
+// Moves |op| immediately before |before_op| and returns whether order changed.
+// Both operations must be live and linked in the same block. The caller proves
+// SSA and effect ordering. Only links and sparse ordinals change. A forward
+// sweep moving at most one earlier op to each cursor is linear in block size,
+// including at most one redistribution of exhausted ordinals.
+bool loom_block_move_before(loom_op_t* op, loom_op_t* before_op);
+
 // Records |op|'s direct semantic summaries on its containing and ancestor
 // regions. The op must be fully constructed: operands, results, attributes,
 // and instance flags must already carry their final initial values.

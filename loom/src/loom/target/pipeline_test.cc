@@ -611,8 +611,10 @@ TEST_F(TargetPipelineTest, StructuredControlFlowExpandsSourceLoopPolicies) {
             counts.boundary_projection_ordinal);
   EXPECT_LT(counts.projected_target_legalization_ordinal,
             counts.private_fragment_promotion_ordinals[7]);
+  EXPECT_EQ(counts.sink_single_use_reads, 1);
   EXPECT_LT(counts.private_fragment_promotion_ordinals[7],
-            counts.source_to_low_ordinal);
+            counts.sink_single_use_reads_ordinal);
+  EXPECT_LT(counts.sink_single_use_reads_ordinal, counts.source_to_low_ordinal);
   EXPECT_LT(counts.source_loop_unrolling_ordinal, counts.source_to_low_ordinal);
   EXPECT_EQ(counts.scf_to_cfg, 0);
   EXPECT_EQ(counts.resumed_target_inlining_ordinal, 0);

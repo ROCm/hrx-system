@@ -48,16 +48,16 @@ func.def @shared_dynamic_predicate_windows(%trial0: index, %input: buffer, %outp
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @shared_dynamic_predicate_windows(%trial: reg<wasm.i32>, %input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %33 = i32.const 4
-  %34 = i32.mul %trial, %33
-  %35 = i32.add %input, %34
-  %36 = v128.load %35
-  %37 = i32.const 0
-  %38 = i32x4.splat %37
-  %39 = i32x4.ne %36, %38
+  %33 = i32.const 0
+  %34 = i32x4.splat %33
+  %35 = i32.const 4
+  %36 = i32.mul %trial, %35
+  %37 = i32.add %input, %36
+  %38 = v128.load %37
+  %39 = i32x4.ne %38, %34
   %first = i8x16.shuffle %39, %39, 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-  %42 = v128.load %35 {offset = 16}
-  %43 = i32x4.ne %42, %38
+  %42 = v128.load %37 {offset = 16}
+  %43 = i32x4.ne %42, %34
   %second = i8x16.shuffle %43, %43, 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
   %45 = v128.const 72340172838076673, 72340172838076673
   %first_bytes = v128.and %first, %45
