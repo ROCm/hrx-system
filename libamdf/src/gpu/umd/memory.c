@@ -117,9 +117,7 @@ amdf_status_t amdf_gpu_umd_memory_describe_system_store_site(
     return status;
   }
   const amdf_queue_family_info_t* family = query->queue_family_info;
-  if ((query->flags &
-       (AMDF_MEMORY_FLAG_HOST_COHERENT | AMDF_MEMORY_FLAG_DEVICE_LOCAL)) ==
-          AMDF_MEMORY_FLAG_HOST_COHERENT &&
+  if ((query->flags & AMDF_MEMORY_FLAG_HOST_COHERENT) != 0 &&
       (query->access & (AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE)) ==
           (AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE) &&
       (family->command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_PM4 ||

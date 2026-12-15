@@ -67,8 +67,8 @@ static amdf_memory_atomic_capabilities_t amdf_gpu_kfd_query_program_atomics(
   return result;
 }
 
-// Selected backing policies need no SDMA payload cache operation. Explicit
-// transfer completion and dependency ordering remain caller obligations.
+// Selected engine/backing pairs need no SDMA payload cache operation. Host
+// publication (including HDP), compute fences, and ordering remain separate.
 static amdf_status_t amdf_gpu_kfd_sdma_describe_site(
     const amdf_memory_site_query_t* query,
     amdf_memory_site_description_t* out_description) {
@@ -102,23 +102,6 @@ static amdf_status_t amdf_gpu_kfd_sdma_system_describe_site(
       AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA) {
     return amdf_gpu_umd_memory_describe_system_store_site(query,
                                                           out_description);
-  }
-  // A remote LOCAL projection retains consumer policy but cannot inherit
-  // the owned SYSTEM backing's SDMA path.
-  if ((query->flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL) != 0) {
-    return amdf_gpu_umd_memory_describe_site(query, out_description);
-  }
-  return amdf_gpu_kfd_sdma_describe_site(query, out_description);
-}
-
-// Same-GPU VRAM follows the engine's transfer policy. Host aperture writes
-// require the separately queried host release, including HDP maintenance;
-// compute queues still require their own payload fences.
-static amdf_status_t amdf_gpu_kfd_sdma_local_describe_site(
-    const amdf_memory_site_query_t* query,
-    amdf_memory_site_description_t* out_description) {
-  if ((query->flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL) == 0) {
-    return amdf_gpu_umd_memory_describe_site(query, out_description);
   }
   return amdf_gpu_kfd_sdma_describe_site(query, out_description);
 }
@@ -195,17 +178,14 @@ static bool amdf_gpu_kfd_query_group_access(
   profile.allocation = candidate->allocation;
   profile.construction = candidate->construction;
   profile.visibility = candidate->visibility;
-  // A remote LOCAL attachment has a different native route from either the
-  // owner's local access or this consumer's SYSTEM allocation profile.
-  profile.query_program_atomics = NULL;
+  // DEVICE_LOCAL describes the backing domain. Only the owning GPU can
+  // apply its same-GPU VRAM cache and shader atomic policies.
   if (source->gpu_id == consumer->gpu_id) {
-    // A second handle for this GPU keeps the backing's LOCAL site policy;
-    // its construction, address and host-policy facts remain consumer-owned.
     profile.visibility.describe_site = backing->visibility.describe_site;
-    profile.query_program_atomics = backing->query_program_atomics;
+  } else {
+    profile.visibility.describe_site = amdf_gpu_umd_memory_describe_site;
+    profile.query_program_atomics = NULL;
   }
-  // The backing determines VRAM cache semantics. In particular, a consumer's
-  // GTT profile must not add HOST_COHERENT to an access of local memory.
   *out_profile = profile;
   return true;
 }
@@ -405,7 +385,7 @@ amdf_status_t amdf_gpu_kfd_query_memory_profile(
       }
     }
     if (amdf_gpu_kfd_supports_legacy_sdma_visibility(topology)) {
-      profile.visibility.describe_site = amdf_gpu_kfd_sdma_local_describe_site;
+      profile.visibility.describe_site = amdf_gpu_kfd_sdma_describe_site;
     }
   } else if (native_lifetime == AMDF_NATIVE_LIFETIME_PROCESS &&
              memory_profile_ordinal == ordinal++) {

@@ -291,11 +291,17 @@ TEST(GpuMemoryPairTest, SystemStoresDoNotGrantOtherAccessOrQueueContracts) {
   };
   constexpr amdf_memory_flags_t kOtherBackingFlags[] = {
       AMDF_MEMORY_FLAG_HOST_VISIBLE,
-      AMDF_MEMORY_FLAG_HOST_COHERENT | AMDF_MEMORY_FLAG_DEVICE_LOCAL};
+      AMDF_MEMORY_FLAG_HOST_VISIBLE | AMDF_MEMORY_FLAG_DEVICE_LOCAL};
   for (const auto flags : kOtherBackingFlags) {
     query.flags = flags;
     expect_no_reach();
   }
+  query.flags = AMDF_MEMORY_FLAG_HOST_COHERENT | AMDF_MEMORY_FLAG_DEVICE_LOCAL;
+  amdf_memory_site_description_t unified = {};
+  ASSERT_EQ(amdf_gpu_umd_memory_describe_system_store_site(&query, &unified),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(unified.atomic_reach.scope_32, AMDF_ATOMIC_SCOPE_SYSTEM);
+  EXPECT_EQ(unified.atomic_reach.scope_64, AMDF_ATOMIC_SCOPE_SYSTEM);
   query.flags = AMDF_MEMORY_FLAG_HOST_COHERENT;
   for (const auto access :
        {AMDF_MEMORY_ACCESS_READ, AMDF_MEMORY_ACCESS_WRITE}) {
