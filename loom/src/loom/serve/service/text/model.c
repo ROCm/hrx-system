@@ -133,7 +133,8 @@ static void loom_serve_text_load_prepare_weights(loom_serve_text_load_t* load) {
     status = loom_runtime_weights_prepare_async(
         model->parameters.plans[i], host, model->jit, model->command_mode,
         &load->options.sources, model->parameters.sources[i],
-        model->source.parameter_sources, loom_serve_text_load_complete, load);
+        iree_string_view_empty(), model->source.parameter_sources,
+        loom_serve_text_load_complete, load);
     accepted += iree_status_is_ok(status) ? 1 : 0;
   }
   iree_slim_mutex_lock(&load->event.mutex);
@@ -295,8 +296,8 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
   IREE_RETURN_IF_ERROR(loom_runtime_storage_initialize(
       model->source.preparation, loom_runtime_device_group(model->device_owner),
       model->execution, loom_runtime_pool_storage(model->pool),
-      &model->state.retirement, model->host_allocator,
-      &model->state.declared_storage));
+      /*adoption_count=*/0, /*adoptions=*/NULL, &model->state.retirement,
+      model->host_allocator, &model->state.declared_storage));
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc_array(model->host_allocator, model->row_count,
                                   sizeof(*model->rows), (void**)&model->rows));

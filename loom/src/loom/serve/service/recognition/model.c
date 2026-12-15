@@ -1054,8 +1054,9 @@ iree_status_t loom_serve_recognition_load_advance(
           iree_slim_mutex_unlock(&load->event.mutex);
           status = loom_runtime_weights_prepare_async(
               model->weights.plans[i], host, model->jit, load->command_mode,
-              &load->options.sources, parameter, model->parameter_sources,
-              loom_serve_recognition_load_complete, load);
+              &load->options.sources, parameter, load->options.options,
+              model->parameter_sources, loom_serve_recognition_load_complete,
+              load);
           submitted = iree_status_is_ok(status);
         } else {
           load->phase = RECOGNITION_LOAD_LINK;

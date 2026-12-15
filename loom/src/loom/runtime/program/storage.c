@@ -48,11 +48,86 @@ static iree_status_t loom_runtime_storage_create_host_pool(
   return iree_ok_status();
 }
 
+// Region supplied for |ordinal|, or NULL when that root is allocated here.
+// An adoption set is a handful of entries beside a model's whole declaration
+// table, so a scan costs less than an index over every ordinal.
+static const loom_runtime_storage_adoption_t* loom_runtime_storage_adoption(
+    iree_host_size_t adoption_count,
+    const loom_runtime_storage_adoption_t* adoptions,
+    iree_host_size_t ordinal) {
+  for (iree_host_size_t i = 0; i < adoption_count; ++i) {
+    if (adoptions[i].ordinal == ordinal) {
+      return &adoptions[i];
+    }
+  }
+  return NULL;
+}
+
+// Confirms every supplied region satisfies the declaration it stands in for,
+// before any root is allocated. A rejected set leaves nothing allocated, which
+// is what makes a misdeclared peer root a load failure rather than a partially
+// materialized model.
+static iree_status_t loom_runtime_storage_qualify_adoptions(
+    const loom_runtime_preparation_t* preparation, iree_host_size_t count,
+    iree_host_size_t adoption_count,
+    const loom_runtime_storage_adoption_t* adoptions) {
+  for (iree_host_size_t i = 0; i < adoption_count; ++i) {
+    const loom_runtime_storage_adoption_t* adoption = &adoptions[i];
+    if (adoption->ordinal >= count) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "adopted root %u is not a declared root of this "
+                              "model, which declares %" PRIhsz,
+                              adoption->ordinal, count);
+    }
+    if (!adoption->buffer) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "adopted root %u supplies no storage",
+                              adoption->ordinal);
+    }
+    if (loom_runtime_storage_adoption(i, adoptions, adoption->ordinal)) {
+      return iree_make_status(IREE_STATUS_ALREADY_EXISTS,
+                              "root %u is adopted more than once",
+                              adoption->ordinal);
+    }
+    const loom_runtime_preparation_storage_t* declaration =
+        loom_runtime_preparation_storage(preparation, adoption->ordinal);
+    if (declaration->host_local) {
+      // Host roots exist for their cached host backing, which belongs to the
+      // model's own execution; a region another owner supplied has neither.
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "root %u declares host backing and cannot adopt "
+                              "externally owned storage",
+                              adoption->ordinal);
+    }
+    if (adoption->offset % declaration->alignment) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "adopted root %u at offset %" PRIdsz
+          " does not honor its declared %" PRIu64 "-byte alignment",
+          adoption->ordinal, adoption->offset, declaration->alignment);
+    }
+    const iree_device_size_t length =
+        iree_hal_buffer_byte_length(adoption->buffer);
+    if (adoption->offset > length ||
+        length - adoption->offset < declaration->byte_length) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "adopted root %u declares %" PRIu64
+                              " bytes, which does not fit the "
+                              "supplied %" PRIdsz
+                              "-byte region from offset %" PRIdsz,
+                              adoption->ordinal, declaration->byte_length,
+                              length, adoption->offset);
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_runtime_storage_allocate_roots(
     const loom_runtime_preparation_t* preparation,
     loom_runtime_execution_t* execution, iree_hal_pool_t* pool, bool host_local,
-    iree_host_size_t count, iree_allocator_t host_allocator,
-    loom_runtime_storage_t* storage) {
+    iree_host_size_t count, iree_host_size_t adoption_count,
+    const loom_runtime_storage_adoption_t* adoptions,
+    iree_allocator_t host_allocator, loom_runtime_storage_t* storage) {
   iree_host_size_t length = 0, requests_offset = 0, buffers_offset = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       0, &length,
@@ -69,7 +144,8 @@ static iree_status_t loom_runtime_storage_allocate_roots(
   for (iree_host_size_t i = 0; i < storage->count; ++i) {
     const loom_runtime_preparation_storage_t* declaration =
         loom_runtime_preparation_storage(preparation, i);
-    if (declaration->host_local == host_local) {
+    if (declaration->host_local == host_local &&
+        !loom_runtime_storage_adoption(adoption_count, adoptions, i)) {
       requests[ordinal++] = iree_hal_make_pool_reservation_request(
           declaration->byte_length, declaration->alignment);
     }
@@ -80,7 +156,8 @@ static iree_status_t loom_runtime_storage_allocate_roots(
   for (iree_host_size_t i = 0; i < storage->count && iree_status_is_ok(status);
        ++i) {
     if (loom_runtime_preparation_storage(preparation, i)->host_local ==
-        host_local) {
+            host_local &&
+        !loom_runtime_storage_adoption(adoption_count, adoptions, i)) {
       storage->buffers[i] = buffers[ordinal++];
     }
   }
@@ -91,20 +168,35 @@ static iree_status_t loom_runtime_storage_allocate_roots(
 iree_status_t loom_runtime_storage_initialize(
     const loom_runtime_preparation_t* preparation,
     iree_hal_device_group_t* group, loom_runtime_execution_t* execution,
-    iree_hal_pool_t* pool, loom_runtime_retirement_t* retirement,
-    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage) {
+    iree_hal_pool_t* pool, iree_host_size_t adoption_count,
+    const loom_runtime_storage_adoption_t* adoptions,
+    loom_runtime_retirement_t* retirement, iree_allocator_t host_allocator,
+    loom_runtime_storage_t* out_storage) {
   *out_storage = (loom_runtime_storage_t){0};
   const iree_host_size_t count =
       loom_runtime_preparation_storage_count(preparation);
   if (!count) {
-    return iree_ok_status();
+    // An adoption names a declared ordinal, so a model with no declarations
+    // has nothing to adopt and a supplied set is a caller error, not a no-op.
+    return adoption_count
+               ? iree_make_status(
+                     IREE_STATUS_OUT_OF_RANGE,
+                     "%" PRIhsz " roots adopted by a model that declares none",
+                     adoption_count)
+               : iree_ok_status();
   }
+  IREE_RETURN_IF_ERROR(loom_runtime_storage_qualify_adoptions(
+      preparation, count, adoption_count, adoptions));
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
       host_allocator, count, sizeof(*out_storage->buffers),
       (void**)&out_storage->buffers));
   out_storage->count = count;
-  iree_host_size_t host_count = 0;
+  iree_host_size_t host_count = 0, allocated_count = 0;
   for (iree_host_size_t i = 0; i < count; ++i) {
+    if (loom_runtime_storage_adoption(adoption_count, adoptions, i)) {
+      continue;
+    }
+    ++allocated_count;
     host_count += loom_runtime_preparation_storage(preparation, i)->host_local;
   }
   if (host_count) {
@@ -112,12 +204,24 @@ iree_status_t loom_runtime_storage_initialize(
         group, execution, host_allocator, &out_storage->host_pool));
     IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_roots(
         preparation, execution, out_storage->host_pool, true, host_count,
-        host_allocator, out_storage));
+        adoption_count, adoptions, host_allocator, out_storage));
   }
-  if (count > host_count) {
+  if (allocated_count > host_count) {
     IREE_RETURN_IF_ERROR(loom_runtime_storage_allocate_roots(
-        preparation, execution, pool, false, count - host_count, host_allocator,
-        out_storage));
+        preparation, execution, pool, false, allocated_count - host_count,
+        adoption_count, adoptions, host_allocator, out_storage));
+  }
+  // Adopted regions are installed as views of their owner's storage, so a
+  // declared extent at a nonzero offset is an ordinary root from its own
+  // beginning and the whole-buffer binding a stage makes is exactly that
+  // extent. The view retains its parent, which is all this model's ownership
+  // of externally supplied backing ever amounts to.
+  for (iree_host_size_t i = 0; i < adoption_count; ++i) {
+    IREE_RETURN_IF_ERROR(iree_hal_buffer_subspan(
+        adoptions[i].buffer, adoptions[i].offset,
+        loom_runtime_preparation_storage(preparation, adoptions[i].ordinal)
+            ->byte_length,
+        host_allocator, &out_storage->buffers[adoptions[i].ordinal]));
   }
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {

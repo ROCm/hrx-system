@@ -1,0 +1,21 @@
+type.decl import("hal", "buffer") @HalBuffer
+
+func.decl import("storage") @buffer(%ordinal: i32) -> (ref<@HalBuffer>)
+
+func.decl import("runner") @execute_2(%stage: i32, %peer: ptr<@HalBuffer>, %output: ptr<@HalBuffer>) -> (i64)
+
+// A stage whose first binding is another shard's tensor. The model program
+// names it the way it names its own storage - by root ordinal - and the runner
+// puts both into the stage's issue-time binding table unchanged.
+func.def public @read_peer() -> (i64) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %peer_owner = func.call @buffer(%c0) : (i32) -> (ref<@HalBuffer>)
+  %output_owner = func.call @buffer(%c1) : (i32) -> (ref<@HalBuffer>)
+  %peer = ref.borrow %peer_owner : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %output = ref.borrow %output_owner : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %work = func.call @execute_2(%c0, %peer, %output) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  ref.release %peer_owner : ref<@HalBuffer>
+  ref.release %output_owner : ref<@HalBuffer>
+  func.return %work : i64
+}
