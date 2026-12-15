@@ -17,6 +17,7 @@ from loom.dialect.view import defs as view
 from loom.dsl import Op
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.memory import (
+    PointerArithmetic,
     access_guards,
     indexed_access,
     indexed_memory,
@@ -247,6 +248,14 @@ def _byte_offset_materializer() -> SourceMemoryByteOffsetMaterializer:
             for source_type in ("i8", "i16")
         ),
     )
+
+
+AIE2P_POINTER_ARITHMETIC = PointerArithmetic(
+    address_bits=32,
+    move=_descriptor("amd.xdna.aie2p.move.local-address-to-scalar"),
+    add=_descriptor("amd.xdna.aie2p.address.pointer.add"),
+    offset=_byte_offset_materializer(),
+)
 
 
 def _view_carrier_immediate_rule(source_op: Op) -> DescriptorRule:

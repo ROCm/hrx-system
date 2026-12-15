@@ -120,6 +120,7 @@ class ValueRef:
 
     @classmethod
     def source_memory_dynamic_byte_offset(cls) -> Self:
+        """Returns the byte offset excluding the instruction's displacement."""
         return cls(
             kind=SourceValueKind.SOURCE_MEMORY_DYNAMIC_BYTE_OFFSET,
             field="",

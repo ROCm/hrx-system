@@ -427,6 +427,11 @@ def source_memory_row(
     )
     _append_field(
         fields,
+        "shared_displacement_bit_count",
+        constraint.shared_displacement_bit_count,
+    )
+    _append_field(
+        fields,
         "dynamic_offset_unsigned_bit_count",
         constraint.dynamic_offset_unsigned_bit_count,
     )
@@ -1369,6 +1374,8 @@ def rule_set_row(
         source_memory_byte_offset_materializers,
         source_memory_byte_offset_materializers_name,
     )
+    if any(row.constraint.shared_displacement_bit_count for row in table.source_memories):
+        _append_field(fields, "uses_shared_displacements", "true")
     _append_table_fields(
         fields,
         "source_memory_address_materializers",

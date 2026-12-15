@@ -212,7 +212,7 @@ typedef struct loom_low_lower_rule_source_memory_term_recurrence_t {
   uint8_t term_ordinal;
   // Whether the carried value is the complete physical byte offset.
   bool carries_complete_offset;
-  // Whether the selected physical reference includes its static bias.
+  // Whether the register also includes the instruction's displacement.
   bool includes_static_offset;
 } loom_low_lower_rule_source_memory_term_recurrence_t;
 
@@ -444,14 +444,10 @@ loom_low_lower_rule_source_memory_initialize_complete_offset_recurrence(
       .value_id = LOOM_VALUE_ID_INVALID,
       .term_ordinal = recurrence->term_ordinal,
   };
-  if (recurrence->includes_static_offset) {
-    return loom_low_lower_rule_materialize_source_memory_complete_byte_offset(
-        context, recurrence->rule_set, source_op, recurrence->source_memory,
-        recurrence->access, &omitted_term, out_value);
-  }
   return loom_low_lower_rule_materialize_source_memory_byte_offset(
       context, recurrence->rule_set, source_op, recurrence->source_memory,
-      recurrence->access, &omitted_term, out_value);
+      recurrence->access, recurrence->includes_static_offset, &omitted_term,
+      out_value);
 }
 
 static iree_status_t loom_low_lower_rule_source_memory_apply(
@@ -1204,16 +1200,15 @@ iree_status_t loom_low_lower_rule_source_memory_plan_byte_offset(
   const loom_low_lower_value_ref_t* ref =
       &rule_set->value_refs[resolved_emit->emit->operand_ref_start +
                             operand_ordinal];
-  // A reused view base may already include a constant. Complete offsets always
-  // include the canonical bias; dynamic offsets include only that embedded
-  // contribution. Equal physical values can share across both reference kinds.
-  const int64_t static_bias =
+  // Key the actual register value, including any embedded view bias or
+  // shared window center. The instruction adds the remaining displacement.
+  const int64_t displacement =
       ref->kind == LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_BYTE_OFFSET
-          ? access->static_byte_offset
-          : (loom_low_lower_rule_source_memory_reuses_view_base(source_memory,
-                                                                access)
-                 ? access->dynamic_view_base_value_static_byte_offset
-                 : 0);
+          ? 0
+          : loom_low_lower_rule_source_memory_static_byte_offset(source_memory,
+                                                                 access);
+  const int64_t static_bias =
+      (int64_t)((uint64_t)access->static_byte_offset - (uint64_t)displacement);
   const loom_low_lower_source_memory_record_t* memory_record =
       selected_source_memory->record;
   const iree_host_size_t identity = memory_record->dynamic_byte_offset_identity;
@@ -1328,17 +1323,11 @@ iree_status_t loom_low_lower_rule_source_memory_emit_byte_offset(
     const loom_low_lower_value_ref_t* ref =
         &rule_set->value_refs[resolved_emit->emit->operand_ref_start +
                               operand_ordinal];
-    if (ref->kind == LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_BYTE_OFFSET) {
-      IREE_RETURN_IF_ERROR(
-          loom_low_lower_rule_materialize_source_memory_complete_byte_offset(
-              context, rule_set, source_op, source_memory, access,
-              replacement_ptr, &binding->value));
-    } else {
-      IREE_RETURN_IF_ERROR(
-          loom_low_lower_rule_materialize_source_memory_byte_offset(
-              context, rule_set, source_op, source_memory, access,
-              replacement_ptr, &binding->value));
-    }
+    IREE_RETURN_IF_ERROR(
+        loom_low_lower_rule_materialize_source_memory_byte_offset(
+            context, rule_set, source_op, source_memory, access,
+            ref->kind == LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_BYTE_OFFSET,
+            replacement_ptr, &binding->value));
   }
   *out_value = binding->value;
   return iree_ok_status();

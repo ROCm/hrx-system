@@ -244,6 +244,9 @@ class SourceMemoryConstraint:
     # Reuse complete multi-term view bases; static constraints and projections
     # describe only the residual displacement outside the retained SSA value.
     reuse_view_base: bool = False
+    # Split repeated affine addresses into a shared register offset and a
+    # signed byte displacement of this width. Zero keeps the original bias.
+    shared_displacement_bit_count: int = 0
     # The complete origin and every retained stride are subgroup-uniform.
     require_subgroup_uniform: bool = False
     # Register width of the complete displacement: [-2^(N-1), 2^N-1].
@@ -284,6 +287,7 @@ class SourceMemoryConstraint:
         allow_dynamic_stride_values: bool = False,
         preserve_source_index: bool = False,
         reuse_view_base: bool = False,
+        shared_displacement_bit_count: int = 0,
         require_subgroup_uniform: bool = False,
         byte_offset_bit_count: int = 0,
         dynamic_offset_unsigned_bit_count: int = 0,
@@ -331,6 +335,9 @@ class SourceMemoryConstraint:
         )
         object.__setattr__(self, "preserve_source_index", preserve_source_index)
         object.__setattr__(self, "reuse_view_base", reuse_view_base)
+        object.__setattr__(
+            self, "shared_displacement_bit_count", shared_displacement_bit_count
+        )
         object.__setattr__(self, "require_subgroup_uniform", require_subgroup_uniform)
         object.__setattr__(
             self,
@@ -482,6 +489,20 @@ class SourceMemoryConstraint:
             raise ValueError("source memory cache policy flags must fit in u32")
 
     def _validate_byte_offsets(self) -> None:
+        if self.shared_displacement_bit_count:
+            if not 1 <= self.shared_displacement_bit_count <= 31:
+                raise ValueError("shared displacement width must be in [1, 31]")
+            if self.preserve_source_index or not (
+                self.dynamic_term_count or self.dynamic_term_count_minimum
+            ):
+                raise ValueError("shared displacement requires dynamic byte terms")
+            half = 1 << (self.shared_displacement_bit_count - 1)
+            if (
+                self.static_byte_offset_minimum != -half
+                or not 0 <= self.static_byte_offset_maximum < half
+                or self.byte_offset_bit_count <= self.shared_displacement_bit_count
+            ):
+                raise ValueError("shared displacement must fit its address recipe")
         if not _I64_MIN <= self.static_byte_offset_minimum <= _I64_MAX:
             raise ValueError("source memory minimum static byte offset must fit in i64")
         if not _I64_MIN <= self.static_byte_offset_maximum <= _I64_MAX:

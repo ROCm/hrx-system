@@ -314,8 +314,8 @@ CHECK: * = vector.addi *, * : vector<15xi64>
 
 aie4.target<core> @core
 
-// Both store widths share one row base through their last positive
-// displacement. One step beyond the 16-byte form needs an index.
+// Center the short stores on byte 128 to include the first displacement
+// beyond their positive range. The wide store fits at the original row base.
 func.def target(@core) @store_row_edges(%output: buffer, %ordinal: index, %short: vector<4xi32>, %wide: vector<8xi32>) {
   %aligned = buffer.assume.alignment %output {minimum_alignment = 32} : buffer
   %row = index.assume %ordinal [range(%ordinal, 0, 3)] : index
@@ -331,18 +331,18 @@ func.def target(@core) @store_row_edges(%output: buffer, %ordinal: index, %short
 // ----
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @store_row_edges(%aligned: reg<aie4.p>, %row: reg<aie4.r>, %short: reg<aie4.x>, %wide: reg<aie4.x>) asm {
   %23 = mov.r.p %aligned
-  %24 = mov.r.long 8
-  %25 = lshl.r %row, %24
-  %26 = add.p %23, %25
-  store.x.128 %short, %26, 16
-  store.x.128 %short, %26, 112
-  %29 = mov.r.long 128
-  %30 = mov.r.long 256
-  %31 = copy %29 : reg<aie4.r> -> reg<aie4.r>
-  %32 = mac.r %31, %row, %30
-  %33 = mov.dj.r %32
-  store.x.128.dj %short, %aligned, %33
-  store.x.256 %wide, %26, 224
+  %24 = mov.r.long 128
+  %25 = mov.r.long 256
+  %26 = copy %24 : reg<aie4.r> -> reg<aie4.r>
+  %27 = mac.r %26, %row, %25
+  %28 = add.p %23, %27
+  store.x.128 %short, %28, -112
+  store.x.128 %short, %28, -16
+  store.x.128 %short, %28, 0
+  %34 = mov.r.long 8
+  %35 = lshl.r %row, %34
+  %36 = add.p %23, %35
+  store.x.256 %wide, %36, 224
   return
 }
 
@@ -504,6 +504,60 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shift_row(%
   %38 = mov.r 48
   %39 = vshift.x %33, %33, %38
   store.x.128 %39, %32, 48
+  return
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The first two DM transfers fit around byte 1024. The last one's low
+// half fits at +896 but its high half cannot encode +1024.
+func.def target(@core) @rotate_panels(%input: buffer, %ordinal: index) {
+  %aligned = buffer.assume.alignment %input {minimum_alignment = 128} : buffer
+  %row = index.assume %ordinal [range(%ordinal, 0, 3)] : index
+  %origin = index.constant 0 : offset
+  %panels = buffer.view %aligned[%origin] : buffer -> view<4x1024xi32>
+  %first = vector.load %panels[%row, 352] : view<4x1024xi32> -> vector<64xi32>
+  %second = vector.load %panels[%row, 416] : view<4x1024xi32> -> vector<64xi32>
+  %third = vector.load %panels[%row, 480] : view<4x1024xi32> -> vector<64xi32>
+  vector.store %third, %panels[%row, 352] : vector<64xi32>, view<4x1024xi32>
+  vector.store %first, %panels[%row, 416] : vector<64xi32>, view<4x1024xi32>
+  vector.store %second, %panels[%row, 480] : vector<64xi32>, view<4x1024xi32>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @rotate_panels(%aligned: reg<aie4.p>, %row: reg<aie4.r>) asm {
+  %23 = mov.r.p %aligned
+  %24 = mov.r.long 1024
+  %25 = mov.r.long 4096
+  %26 = copy %24 : reg<aie4.r> -> reg<aie4.r>
+  %27 = mac.r %26, %row, %25
+  %28 = add.p %23, %27
+  %29 = load.cm %28, 384
+  %30 = load.cm %28, 512
+  %first = concat(%29, %30) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  %34 = load.cm %28, 640
+  %35 = load.cm %28, 768
+  %second = concat(%34, %35) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  %37 = mov.r.long 1920
+  %39 = copy %37 : reg<aie4.r> -> reg<aie4.r>
+  %40 = mac.r %39, %row, %25
+  %41 = mov.dj.r %40
+  %42 = load.cm.dj %aligned, %41
+  %43 = mov.r 128
+  %44 = add.dj %40, %43
+  %45 = load.cm.dj %aligned, %44
+  %third = concat(%42, %45) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  store.dm.low %third, %28, 384
+  store.dm.high %third, %28, 512
+  store.dm.low %first, %28, 640
+  store.dm.high %first, %28, 768
+  store.dm.low.dj %second, %aligned, %41
+  store.dm.high.dj %second, %aligned, %44
   return
 }
 

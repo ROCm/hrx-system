@@ -86,20 +86,20 @@ func.def @copy_biased_vector(%source: buffer, %destination: buffer, %position: i
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @copy_biased_vector(%signed_position: reg<aie2p.er>) asm {
   %source = resource<native_pointer> {index = 0, source_type = buffer} : reg<aie2p.ep>
   %destination = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
-  %46 = mov.i32 2
-  %47 = lshl %signed_position, %46
-  %48 = add.address-index.immediate %47, 16
-  %49 = lda.i32.index %source, %48
-  %50 = add.address-index.immediate %47, 20
-  %51 = lda.i32.index %source, %50
-  %52 = add.address-index.immediate %47, 24
-  %53 = lda.i32.index %source, %52
-  %54 = add.address-index.immediate %47, 28
-  %55 = lda.i32.index %source, %54
-  st.i32.index %49, %destination, %48
-  st.i32.index %51, %destination, %50
-  st.i32.index %53, %destination, %52
-  st.i32.index %55, %destination, %54
+  %46 = mov.address-to-scalar %source
+  %47 = mov.i32 2
+  %48 = lshl %signed_position, %47
+  %49 = add.pointer %46, %48
+  %50 = lda %49, 16
+  %53 = lda %49, 20
+  %56 = lda %49, 24
+  %59 = lda %49, 28
+  %60 = mov.address-to-scalar %destination
+  %61 = add.pointer %60, %48
+  st %50, %61, 16
+  st %53, %61, 20
+  st %56, %61, 24
+  st %59, %61, 28
   return
 }
 

@@ -6,7 +6,11 @@
 
 """Local, indexed memory operations shared by the AIE core contracts."""
 
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
+
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie.arithmetic import register_op
 from loom.target.contracts import (
     ContractEmit,
     DescriptorEmitForm,
@@ -19,9 +23,11 @@ from loom.target.contracts import (
     Guard,
     ResultTypeBinding,
     SourceMemoryAddressLayout,
+    SourceMemoryByteOffsetMaterializer,
     SourceMemoryConstraint,
     SourceMemoryOperation,
     SourceMemoryProject,
+    SourceMemoryProjectKind,
     SourceMemoryRootKind,
     TypePattern,
     ValueRef,
@@ -139,6 +145,102 @@ def indexed_memory(
         static_byte_offset_minimum=immediate.signed_min,
         static_byte_offset_maximum=immediate.unsigned_max - last_byte_offset,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class PointerArithmetic:
+    """Builds an independent local pointer in the scalar ALU."""
+
+    # Width admitted by the target's indexed address recipes.
+    address_bits: int
+    # Transfer of a local pointer into a scalar register.
+    move: Descriptor
+    # Sum of two scalar registers written directly to a pointer.
+    add: Descriptor
+    # Arithmetic for the source access's projected byte offset.
+    offset: SourceMemoryByteOffsetMaterializer
+
+    def emit(
+        self, memory: SourceMemoryConstraint, displacement: ValueRef, pointer: ValueRef
+    ) -> tuple[EmitDescriptorOp, ...]:
+        root = ValueRef.temporary("root")
+        return (
+            replace(register_op(self.move, root, _SOURCE_ROOT), source_memory=memory),
+            replace(
+                register_op(self.add, pointer, root, displacement),
+                source_memory=memory,
+                source_memory_byte_offset_materializer=self.offset,
+            ),
+        )
+
+    def indexed_rules(
+        self, rules: Iterable[DescriptorRule]
+    ) -> Iterator[DescriptorRule]:
+        """Pair each direct transfer with a shared dynamic address recipe.
+
+        All parts must use the same origin and project a static displacement.
+        This preserves the transfer's layout, conversions, ordering, and the
+        tighter displacement bound of its last part. A mixed record with an
+        indexed scalar trailer or a post-increment cursor has no such form.
+        """
+        for rule in rules:
+            yield rule
+            accesses = [
+                emit
+                for emit in rule.emit
+                if isinstance(emit, (EmitDescriptorOp, EmitRegisterCopy))
+                and emit.source_memory is not None
+            ]
+            if not accesses:
+                continue
+            direct = accesses[0].source_memory
+            if direct.dynamic_term_count != 0 or not all(
+                isinstance(emit, EmitDescriptorOp)
+                and emit.source_memory == direct
+                and emit.operands.get("ptr") == _SOURCE_ROOT
+                and isinstance(emit.immediates, Mapping)
+                and isinstance(
+                    displacement := emit.immediates.get("imm"), SourceMemoryProject
+                )
+                and displacement.kind
+                in (
+                    SourceMemoryProjectKind.STATIC_BYTE_OFFSET,
+                    SourceMemoryProjectKind.STATIC_BYTE_OFFSET_PLUS_LITERAL,
+                )
+                for emit in accesses
+            ):
+                continue
+            memory = replace(
+                direct,
+                dynamic_term_count=None,
+                dynamic_term_count_minimum=1,
+                allow_dynamic_stride_values=True,
+                reuse_view_base=True,
+                shared_displacement_bit_count=(
+                    -direct.static_byte_offset_minimum
+                ).bit_length(),
+                byte_offset_bit_count=self.address_bits,
+            )
+            pointer = ValueRef.temporary("pointer")
+            yield replace(
+                rule,
+                emit=(
+                    *self.emit(
+                        memory, ValueRef.source_memory_dynamic_byte_offset(), pointer
+                    ),
+                    *(
+                        replace(
+                            emit,
+                            source_memory=memory,
+                            operands={**emit.operands, "ptr": pointer},
+                        )
+                        if isinstance(emit, EmitDescriptorOp)
+                        and emit.source_memory is not None
+                        else emit
+                        for emit in rule.emit
+                    ),
+                ),
+            )
 
 
 def static_displacement(byte_offset: int) -> SourceMemoryProject:

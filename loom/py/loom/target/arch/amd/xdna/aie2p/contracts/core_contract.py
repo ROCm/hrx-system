@@ -74,6 +74,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.integer_shift import (
 from loom.target.arch.amd.xdna.aie2p.contracts.memory import (
     AIE2P_BUFFER_VALUE_RULES,
     AIE2P_MEMORY_RULES,
+    AIE2P_POINTER_ARITHMETIC,
     AIE2P_VIEW_CARRIER_RULES,
     AIE2P_VIEW_ELEMENT_TYPES,
 )
@@ -158,8 +159,8 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
         *AIE2P_PREDICATE_RANGE_RULES,
         *AIE2P_TABLE_RULES,
         *AIE2P_I64_RULES,
-        *AIE2P_PACKET_MEMORY_RULES,
-        *AIE2P_MEMORY_RULES,
+        *AIE2P_POINTER_ARITHMETIC.indexed_rules(AIE2P_PACKET_MEMORY_RULES),
+        *AIE2P_POINTER_ARITHMETIC.indexed_rules(AIE2P_MEMORY_RULES),
         *arithmetic.address_constants(
             core_rules._descriptor(short_i32_constant),
             core_rules._descriptor(full_i32_constant),

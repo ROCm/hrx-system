@@ -26,6 +26,7 @@ from loom.target.arch.amd.xdna.aie import arithmetic, word_pairs
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.floating_dot import dot_terms
 from loom.target.arch.amd.xdna.aie.memory import (
+    PointerArithmetic,
     access_guards,
     indexed_access,
     indexed_memory,
@@ -242,20 +243,12 @@ def _dynamic_index(memory, byte_offset, result):
     return (*setup, move), result
 
 
-def _address_pointer(memory, displacement, pointer):
-    """Adds a projected byte offset to the tile pointer in the scalar ALU."""
-    root = ValueRef.temporary("root")
-    return (
-        replace(
-            register_op(_descriptor("mov.r.p"), root, ValueRef.source_memory_root()),
-            source_memory=memory,
-        ),
-        replace(
-            register_op(_descriptor("add.p"), pointer, root, displacement),
-            source_memory=memory,
-            source_memory_byte_offset_materializer=_OFFSET_ARITHMETIC,
-        ),
-    )
+_POINTER = PointerArithmetic(
+    address_bits=AIE4_ADDRESS_INDEX_BITS,
+    move=_descriptor("mov.r.p"),
+    add=_descriptor("add.p"),
+    offset=_OFFSET_ARITHMETIC,
+)
 
 
 def _view_carriers() -> Iterator[DescriptorRule]:
@@ -269,7 +262,7 @@ def _view_carriers() -> Iterator[DescriptorRule]:
         ),
         dynamic_term_count_minimum=0,
     )
-    emit = _address_pointer(
+    emit = _POINTER.emit(
         memory, ValueRef.source_memory_byte_offset(), ValueRef.result("result")
     )
     for source_op in (buffer.buffer_view, view.view_subview):
@@ -294,9 +287,7 @@ def _row_store(descriptor, memory, payload):
         byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
     )
     pointer = ValueRef.temporary("pointer")
-    setup = _address_pointer(
-        memory, ValueRef.source_memory_dynamic_byte_offset(), pointer
-    )
+    setup = _POINTER.emit(memory, ValueRef.source_memory_dynamic_byte_offset(), pointer)
     return DescriptorRule(
         source_op=vector.vector_store,
         descriptor=descriptor,
@@ -545,7 +536,7 @@ def _part_transfer_rules(operation, elements, size, width, part_bytes):
         byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
     )
     pointer = ValueRef.temporary("pointer")
-    setup = _address_pointer(rebased, ValueRef.source_memory_byte_offset(), pointer)
+    setup = _POINTER.emit(rebased, ValueRef.source_memory_byte_offset(), pointer)
     load = operation is SourceMemoryOperation.LOAD
     for memory, prefix, base in ((direct, (), None), (rebased, setup, pointer)):
         yield DescriptorRule(
@@ -754,7 +745,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_floating_arithmetic(),
         *logic_rules(_descriptor),
         *lane_rules(_descriptor, _PAYLOADS),
-        *panel_rules(_descriptor, _address_pointer),
+        *panel_rules(_descriptor, _POINTER.emit),
         ValueAliasRule(
             source_op=vector.vector_fragment,
             source=ValueRef.operand("data"),
@@ -781,13 +772,13 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             for wide in (False, True)
             for zero in (True, False)
         ),
-        *(
+        *_POINTER.indexed_rules(
             rule
             # Prefer immediates whenever all parts of a transfer fit.
             for address in _Address
             for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
             for rule in _transfers(operation, address)
         ),
-        *_part_transfers(),
+        *_POINTER.indexed_rules(_part_transfers()),
     ),
 )

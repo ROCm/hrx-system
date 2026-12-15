@@ -524,28 +524,41 @@ class DescriptorRule:
         )
         if not source_memories:
             return
-        if any(memory.reuse_view_base for memory in source_memories):
-            # One rule shares its materialized offsets across emit rows. Every
-            # row must use the same dynamic/static decomposition.
-            if not all(memory.reuse_view_base for memory in source_memories):
+        # Offset bindings are shared by the entire recipe. Every transfer must
+        # take its register contribution and displacement from the same split.
+        first = source_memories[0]
+        for memory in source_memories[1:]:
+            if memory.reuse_view_base != first.reuse_view_base:
                 raise ValueError(
                     f"{self.source_op.name}: memory emits must agree on view-base reuse"
                 )
-            offset_used = False
-            for emit in self.emit:
-                if not isinstance(emit, EmitDescriptorOp):
-                    continue
-                for value_ref in emit.operands.values():
-                    if value_ref.kind == SourceValueKind.SOURCE_MEMORY_ADDRESS:
-                        raise ValueError(
-                            f"{self.source_op.name}: view-base reuse requires "
-                            "byte-offset materialization"
-                        )
-                    offset_used |= value_ref.kind in (
-                        SourceValueKind.SOURCE_MEMORY_DYNAMIC_BYTE_OFFSET,
-                        SourceValueKind.SOURCE_MEMORY_BYTE_OFFSET,
-                    )
-            if not offset_used:
+            if (
+                memory.shared_displacement_bit_count
+                != first.shared_displacement_bit_count
+            ):
+                raise ValueError(
+                    f"{self.source_op.name}: memory emits must agree on "
+                    "displacement width"
+                )
+        if first.reuse_view_base or first.shared_displacement_bit_count:
+            kinds = {
+                ref.kind
+                for emit in self.emit
+                if isinstance(emit, EmitDescriptorOp)
+                for ref in emit.operands.values()
+            }
+            if SourceValueKind.SOURCE_MEMORY_ADDRESS in kinds:
+                raise ValueError(
+                    f"{self.source_op.name}: split addresses require "
+                    "byte-offset materialization"
+                )
+            dynamic = SourceValueKind.SOURCE_MEMORY_DYNAMIC_BYTE_OFFSET in kinds
+            if first.shared_displacement_bit_count and not dynamic:
+                raise ValueError(
+                    f"{self.source_op.name}: shared displacement requires "
+                    "a dynamic byte offset"
+                )
+            if not dynamic and SourceValueKind.SOURCE_MEMORY_BYTE_OFFSET not in kinds:
                 raise ValueError(
                     f"{self.source_op.name}: view-base reuse requires a byte offset"
                 )
