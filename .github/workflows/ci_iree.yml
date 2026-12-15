@@ -91,7 +91,17 @@ jobs:
       - name: Isolate native Vulkan literals
         shell: python
         run: |
+          """64-bit Vulkan literal correctness check on an AMD GPU, 64-bit Python 3.
+
+          Run with python vulkan_literals.py on Windows or Linux. Uses the system Vulkan
+          loader and the Python standard library. Selects the first AMD Vulkan 1.2 or
+          later physical device. The GPU must support Int64 and buffer device addresses.
+          Run with --sweep to include the edges of the inline integer operand range.
+          """
+
+          import ctypes as c
           import struct
+          import sys
 
 
           def shader(kind, operation, literal):
@@ -146,9 +156,9 @@ jobs:
               op(253)
               op(56)
               return struct.pack("<" + "I" * len(words), *words)
-          import ctypes as c
 
-          vk = c.WinDLL("vulkan-1.dll")
+
+          vk = c.WinDLL("vulkan-1.dll") if sys.platform == "win32" else c.CDLL("libvulkan.so.1")
           P, I, U, F = c.c_void_p, c.c_uint32, c.c_uint64, c.c_float
           ptr = c.byref
 
@@ -181,11 +191,15 @@ jobs:
               check(vk.vkEnumeratePhysicalDevices(instance, ptr(count), None))
               devices = (P * count.value)()
               check(vk.vkEnumeratePhysicalDevices(instance, ptr(count), devices))
-              physical = P(devices[0])
               properties = (I * 1024)()
-              vk.vkGetPhysicalDeviceProperties(physical, ptr(properties))
+              for candidate in devices:
+                  physical = P(candidate)
+                  vk.vkGetPhysicalDeviceProperties(physical, ptr(properties))
+                  if properties[2] == 0x1002 and properties[0] >= 0x402000:
+                      break
+              else:
+                  raise RuntimeError("An AMD Vulkan 1.2 or later device is required")
               print("Vulkan", [hex(v) for v in properties[:4]], flush=True)
-              assert properties[2] == 0x1002
               check(vk.vkEnumerateDeviceExtensionProperties(physical, None, ptr(count), None))
               extensions = ((c.c_char * 260) * count.value)()
               check(vk.vkEnumerateDeviceExtensionProperties(physical, None, ptr(count), extensions))
@@ -209,7 +223,7 @@ jobs:
               if supported:
                   vk.vkGetDeviceProcAddr.restype = P
                   fn = vk.vkGetDeviceProcAddr(dev, b"vkGetShaderInfoAMD")
-                  disasm = c.WINFUNCTYPE(I, P, P, I, I, P, P)(fn)
+                  disasm = c.CFUNCTYPE(I, P, P, I, I, P, P)(fn)
               buf = create(vk.vkCreateBuffer, dev, ptr(info(I(12), P(), I(), U(8), I(0x20020), I(), I(), P())))
               memory = (I * 512)()
               vk.vkGetPhysicalDeviceMemoryProperties(physical, ptr(memory))
@@ -229,10 +243,16 @@ jobs:
               pool = create(vk.vkCreateCommandPool, dev, ptr(info(I(39), P(), I(2), I(family))))
               commands = P()
               check(vk.vkAllocateCommandBuffers(dev, ptr(info(I(40), P(), pool, I(), I(1))), ptr(commands)))
-              for operation in ("lt", "xor"):
-                  for kind in ("immediate", "private"):
-                      for flags in (0, 1):
-                          for literal in (0x100000001, 0x100000002):
+              failed = []
+              tested = 0
+              sweep = True
+              for operation in (("lt",) if sweep else ("lt", "xor")):
+                  for kind in (("immediate",) if sweep else ("immediate", "private")):
+                      for flags in ((0,) if sweep else (0, 1)):
+                          literals = (0x100000001, 0x100000002)
+                          if sweep:
+                              literals = tuple((n & 0xffffffff) * 0x100000001 for n in range(-17, 66))
+                          for literal in literals:
                               code = c.create_string_buffer(shader(kind, operation, literal))
                               module = create(vk.vkCreateShaderModule, dev, ptr(info(I(16), P(), I(), U(len(code)-1), address(code))))
                               stage = info(I(18), P(), I(), I(32), module, c.c_char_p(b"main"), P())
@@ -243,7 +263,11 @@ jobs:
                                       data = c.create_string_buffer(size.value)
                                       if disasm(dev, pipeline, 32, 2, ptr(size), data) == 0:
                                           print(data.value.decode(errors="replace")[:1900], flush=True)
+                              # Replacing a repeated negative word by a sign-extended
+                              # operand increases its value. Equality exposes that error.
                               value = 0xfffffffe
+                              if sweep:
+                                  value = literal if literal >> 63 or not literal else literal - 1
                               push = (U * 2)(base, value)
                               U.from_address(mapped.value).value = 0xdeadbeef
                               check(vk.vkBeginCommandBuffer(commands, ptr(info(I(42), P(), I(1), P()))))
@@ -258,7 +282,13 @@ jobs:
                               check(vk.vkQueueWaitIdle(queue))
                               actual = U.from_address(mapped.value).value
                               expected = int(value < literal) if operation == "lt" else value ^ literal
-                              print("result", operation, kind, flags, hex(literal), hex(actual), hex(expected), actual == expected, flush=True)
+                              tested += 1
+                              if actual != expected:
+                                  failed.append(literal)
+                              if not sweep or actual != expected:
+                                  print(operation, kind, "pipeline flags", flags, hex(value),
+                                        hex(literal), "actual", hex(actual), "expected",
+                                        hex(expected), "PASS" if actual == expected else "FAIL")
                               vk.vkDestroyPipeline(dev, pipeline, None)
                               vk.vkDestroyShaderModule(dev, module, None)
               vk.vkDestroyCommandPool(dev, pool, None)
@@ -268,6 +298,9 @@ jobs:
               vk.vkFreeMemory(dev, mem, None)
               vk.vkDestroyDevice(dev, None)
               vk.vkDestroyInstance(instance, None)
+              print(len(failed), "failures in", tested, "dispatches")
+              if failed:
+                  raise SystemExit(1)
 
 
           run()
