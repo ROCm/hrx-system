@@ -41,8 +41,8 @@ static inline void loom_sha256_store_be_u32(uint32_t value, uint8_t* data) {
   data[3] = (uint8_t)value;
 }
 
-static void loom_sha256_transform(loom_sha256_state_t* context,
-                                  const uint8_t block[64]) {
+static void loom_sha256_transform_scalar(uint32_t state[8],
+                                         const uint8_t block[64]) {
   uint32_t schedule[64];
   for (uint32_t i = 0; i < 16; ++i) {
     schedule[i] = loom_sha256_load_be_u32(block + i * 4);
@@ -57,14 +57,14 @@ static void loom_sha256_transform(loom_sha256_state_t* context,
     schedule[i] = schedule[i - 16] + sigma0 + schedule[i - 7] + sigma1;
   }
 
-  uint32_t a = context->state[0];
-  uint32_t b = context->state[1];
-  uint32_t c = context->state[2];
-  uint32_t d = context->state[3];
-  uint32_t e = context->state[4];
-  uint32_t f = context->state[5];
-  uint32_t g = context->state[6];
-  uint32_t h = context->state[7];
+  uint32_t a = state[0];
+  uint32_t b = state[1];
+  uint32_t c = state[2];
+  uint32_t d = state[3];
+  uint32_t e = state[4];
+  uint32_t f = state[5];
+  uint32_t g = state[6];
+  uint32_t h = state[7];
   for (uint32_t i = 0; i < 64; ++i) {
     const uint32_t sum1 = loom_sha256_rotate_right(e, 6) ^
                           loom_sha256_rotate_right(e, 11) ^
@@ -86,14 +86,21 @@ static void loom_sha256_transform(loom_sha256_state_t* context,
     b = a;
     a = temporary1 + temporary2;
   }
-  context->state[0] += a;
-  context->state[1] += b;
-  context->state[2] += c;
-  context->state[3] += d;
-  context->state[4] += e;
-  context->state[5] += f;
-  context->state[6] += g;
-  context->state[7] += h;
+  state[0] += a;
+  state[1] += b;
+  state[2] += c;
+  state[3] += d;
+  state[4] += e;
+  state[5] += f;
+  state[6] += g;
+  state[7] += h;
+}
+
+static void loom_sha256_transform_blocks(uint32_t state[8], const uint8_t* data,
+                                         iree_host_size_t block_count) {
+  for (iree_host_size_t i = 0; i < block_count; ++i) {
+    loom_sha256_transform_scalar(state, data + i * 64);
+  }
 }
 
 void loom_sha256_initialize(loom_sha256_state_t* out_state) {
@@ -106,18 +113,29 @@ void loom_sha256_initialize(loom_sha256_state_t* out_state) {
 void loom_sha256_update(loom_sha256_state_t* context,
                         iree_const_byte_span_t data) {
   context->data_length += data.data_length;
-  while (data.data_length > 0) {
-    const iree_host_size_t available =
-        sizeof(context->block) - (iree_host_size_t)context->block_length;
-    const iree_host_size_t length = iree_min(available, data.data_length);
-    memcpy(context->block + context->block_length, data.data, length);
-    context->block_length += (uint8_t)length;
-    data.data += length;
-    data.data_length -= length;
-    if (context->block_length == sizeof(context->block)) {
-      loom_sha256_transform(context, context->block);
-      context->block_length = 0;
+  iree_host_size_t pending = context->block_length;
+  const iree_host_size_t available = sizeof(context->block) - pending;
+  if (data.data_length >= available) {
+    // Complete the pending block before consuming whole blocks in place.
+    if (pending) {
+      memcpy(context->block + pending, data.data, available);
+      loom_sha256_transform_blocks(context->state, context->block, 1);
+      pending = 0;
+      data.data += available;
+      data.data_length -= available;
     }
+    const iree_host_size_t block_count =
+        data.data_length / sizeof(context->block);
+    if (block_count) {
+      loom_sha256_transform_blocks(context->state, data.data, block_count);
+      const iree_host_size_t consumed = block_count * sizeof(context->block);
+      data.data += consumed;
+      data.data_length -= consumed;
+    }
+  }
+  context->block_length = (uint8_t)(pending + data.data_length);
+  if (data.data_length) {
+    memcpy(context->block + pending, data.data, data.data_length);
   }
 }
 
@@ -128,14 +146,14 @@ void loom_sha256_finalize(loom_sha256_state_t* context,
   if (context->block_length > 56) {
     memset(context->block + context->block_length, 0,
            sizeof(context->block) - context->block_length);
-    loom_sha256_transform(context, context->block);
+    loom_sha256_transform_blocks(context->state, context->block, 1);
     context->block_length = 0;
   }
   memset(context->block + context->block_length, 0, 56 - context->block_length);
   for (uint32_t i = 0; i < 8; ++i) {
     context->block[63 - i] = (uint8_t)(bit_length >> (i * 8));
   }
-  loom_sha256_transform(context, context->block);
+  loom_sha256_transform_blocks(context->state, context->block, 1);
   for (uint32_t i = 0; i < IREE_ARRAYSIZE(context->state); ++i) {
     loom_sha256_store_be_u32(context->state[i], out_digest->bytes + i * 4);
   }
