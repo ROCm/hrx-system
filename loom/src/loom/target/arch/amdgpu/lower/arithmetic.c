@@ -40,24 +40,6 @@ static bool loom_amdgpu_type_is_f16(loom_type_t type) {
          loom_type_element_type(type) == LOOM_SCALAR_TYPE_F16;
 }
 
-static bool loom_amdgpu_type_is_even_packed_16bit_float_vector(
-    loom_type_t type, uint32_t* out_register_count) {
-  *out_register_count = 0;
-  uint32_t payload_bit_count = 0;
-  uint32_t register_count = 0;
-  if (!loom_amdgpu_type_packed_16bit_float_storage(type, &payload_bit_count,
-                                                   &register_count)) {
-    return false;
-  }
-  if (payload_bit_count == 0 || (payload_bit_count % 32u) != 0 ||
-      register_count == 0 ||
-      register_count > LOOM_AMDGPU_MAX_PACKED_32BIT_REGISTERS) {
-    return false;
-  }
-  *out_register_count = register_count;
-  return true;
-}
-
 static bool loom_amdgpu_type_is_even_packed_i16_vector(
     loom_type_t type, uint32_t* out_register_count) {
   *out_register_count = 0;
@@ -694,9 +676,12 @@ static bool loom_amdgpu_packed_ternary_type_register_count(
     loom_type_t type, uint32_t* out_register_count) {
   switch (loom_type_element_type(type)) {
     case LOOM_SCALAR_TYPE_F16:
-    case LOOM_SCALAR_TYPE_BF16:
-      return loom_amdgpu_type_is_even_packed_16bit_float_vector(
-          type, out_register_count);
+    case LOOM_SCALAR_TYPE_BF16: {
+      uint32_t payload_bit_count = 0;
+      return loom_amdgpu_type_packed_16bit_float_storage(
+                 type, &payload_bit_count, out_register_count) &&
+             payload_bit_count >= 32u;
+    }
     case LOOM_SCALAR_TYPE_F32:
       return loom_amdgpu_type_is_even_packed_f32_vector(type,
                                                         out_register_count);
@@ -1367,14 +1352,6 @@ static iree_status_t loom_amdgpu_packed_ternary_packet_source(
 iree_status_t loom_amdgpu_lower_vector_packed_ternary(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_packed_ternary_plan_t* plan) {
-  if (plan->packet_count == 0 || plan->packet_unit_count == 0 ||
-      plan->packet_count > LOOM_AMDGPU_MAX_PACKED_32BIT_REGISTERS ||
-      plan->packet_count > UINT32_MAX / plan->packet_unit_count ||
-      plan->register_count != plan->packet_count * plan->packet_unit_count) {
-    IREE_ASSERT_UNREACHABLE("selected AMDGPU packed ternary packet shape");
-    IREE_BUILTIN_UNREACHABLE();
-  }
-
   loom_value_id_t low_sources[LOOM_AMDGPU_PACKED_TERNARY_SOURCE_COUNT] = {
       LOOM_VALUE_ID_INVALID,
       LOOM_VALUE_ID_INVALID,
@@ -1399,7 +1376,10 @@ iree_status_t loom_amdgpu_lower_vector_packed_ternary(
   const bool has_tied_accumulator = iree_any_bit_set(
       plan->flags, LOOM_AMDGPU_PACKED_TERNARY_FLAG_TIED_ACCUMULATOR);
 
-  loom_value_id_t packet_results[LOOM_AMDGPU_MAX_PACKED_32BIT_REGISTERS];
+  // F16/BF16 can fill one packet per arithmetic register. F32 packets
+  // occupy two registers and I16 uses the smaller packed-integer workspace.
+  loom_value_id_t packet_results[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
+  IREE_ASSERT_LE(plan->packet_count, IREE_ARRAYSIZE(packet_results));
   for (uint32_t packet_index = 0; packet_index < plan->packet_count;
        ++packet_index) {
     loom_value_id_t operands[LOOM_AMDGPU_PACKED_TERNARY_SOURCE_COUNT] = {

@@ -1,7 +1,7 @@
-// Every subject exercises the complete vector floating extrema family over
-// four independent lanes. Inputs arrive as raw bits so signed zeros,
-// subnormals, infinities, and NaNs survive the callable boundary. Finite trials
-// compare exact output bits; special-value trials permit unspecified NaN
+// Four-lane subjects cover the full extrema family. Triplets exercise packed
+// arithmetic with one live lane in the last word. Raw bits preserve signed zeros,
+// subnormals, infinities, and NaNs across the callable boundary. Finite trials
+// compare exact output bits. Special-value trials permit unspecified NaN
 // payloads while requiring the same lanes to remain NaNs. Float8 results widen
 // exactly to F32 at the output boundary.
 
@@ -94,6 +94,22 @@ func.def @vector_float_extrema_f16(%value_buffer: buffer, %lhs_buffer: buffer, %
   vector.store %number, %output_view[20] : vector<4xf16>, view<28xf16>
   %ieee = vector.clampf<ieee> %value, %lhs, %rhs : vector<4xf16>
   vector.store %ieee, %output_view[24] : vector<4xf16>, view<28xf16>
+  func.return
+}
+
+// The fourth element of each result row is a guard. Arithmetic can operate
+// on padded register pairs, but stores must leave both guards intact.
+func.def @vector_float_extrema_triplet_f16(%left_buffer: buffer, %right_buffer: buffer, %output_buffer: buffer) {
+  %base = index.constant 0 : offset
+  %left_view = buffer.view %left_buffer[%base] : buffer -> view<4xf16>
+  %right_view = buffer.view %right_buffer[%base] : buffer -> view<4xf16>
+  %output = buffer.view %output_buffer[%base] : buffer -> view<8xf16>
+  %left = vector.load %left_view[0] : view<4xf16> -> vector<3xf16>
+  %right = vector.load %right_view[0] : view<4xf16> -> vector<3xf16>
+  %minimum = vector.minimumf %left, %right : vector<3xf16>
+  %maximum = vector.maxnumf<nnan> %left, %right : vector<3xf16>
+  vector.store %minimum, %output[0] : vector<3xf16>, view<8xf16>
+  vector.store %maximum, %output[4] : vector<3xf16>, view<8xf16>
   func.return
 }
 
@@ -616,6 +632,18 @@ check.scenario @vector_float_extrema_f16_values {
     %output = check.generate.fill value(0.0) : tensor<28xf16>
     check.compare<@vector_float_extrema_f16>(%value, %lhs, %rhs, %output) : (tensor<4xi16>, tensor<4xi16>, tensor<4xi16>, tensor<28xf16>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(same) : tensor<28xf16>, tensor<28xf16>
+    }
+  }
+  check.return
+}
+
+check.scenario @vector_float_extrema_triplet_f16_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %left = check.generate.iota offset(-5.0) step(4.0) : tensor<4xf16>
+    %right = check.generate.iota offset(4.0) step(-3.0) : tensor<4xf16>
+    %output = check.generate.fill value(13.0) : tensor<8xf16>
+    check.compare<@vector_float_extrema_triplet_f16>(%left, %right, %output) : (tensor<4xf16>, tensor<4xf16>, tensor<8xf16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<8xf16>
     }
   }
   check.return

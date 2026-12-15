@@ -52,11 +52,12 @@ low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @integer_mad(%factor: reg
 
 // RUN: emit source-low target=amdgpu:gfx1250 output=low
 
-func.def @brain_fma(%factor: bf16, %values: vector<8xbf16>, %addend: bf16) -> (vector<8xbf16>) {
-  %factors = vector.splat %factor : vector<8xbf16>
-  %addends = vector.splat %addend : vector<8xbf16>
-  %result = vector.fmaf %factors, %values, %addends : vector<8xbf16>
-  func.return %result : vector<8xbf16>
+// Seven BF16 lanes share four registers. Both splats stay scalar.
+func.def @brain_fma(%factor: bf16, %values: vector<7xbf16>, %addend: bf16) -> (vector<7xbf16>) {
+  %factors = vector.splat %factor : vector<7xbf16>
+  %addends = vector.splat %addend : vector<7xbf16>
+  %result = vector.fmaf %factors, %values, %addends : vector<7xbf16>
+  func.return %result : vector<7xbf16>
 }
 
 // ----
@@ -287,4 +288,15 @@ low.func.def target<amdgpu.rdna4.gfx125x.core> abi(hal_kernel) @brain_subtract(%
   %19 = v_pk_add_bf16.broadcast_rhs %13, %offset {neg_lo = 2, neg_hi = 2}
   %right = concat(%17, %19) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %left, %right
+}
+
+// ====
+
+// RUN: emit source-low target=amdgpu:gfx1100 output=none
+
+// Both the splat and FMA need 32 packed words for 63 lanes.
+func.def @wide_odd_half_fma(%values: vector<63xf16>, %factor: f16) -> (vector<63xf16>, vector<63xf16>) {
+  %factors = vector.splat %factor : vector<63xf16>
+  %result = vector.fmaf %values, %factors, %values : vector<63xf16>
+  func.return %factors, %result : vector<63xf16>, vector<63xf16>
 }

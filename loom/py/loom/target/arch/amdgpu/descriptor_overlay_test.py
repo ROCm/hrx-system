@@ -891,6 +891,30 @@ def test_materialize_accepts_synthetic_literal_on_literal_encoding_format() -> N
     assert [immediate.field_name for immediate in descriptor.immediates] == ["literal"]
 
 
+def test_fixed_synthetic_literal_is_a_single_encoding_word() -> None:
+    spec = parse_amdgpu_isa_xml_text(SAMPLE_XML, source_name="sample.xml")
+    overlay = AmdgpuDescriptorOverlay(
+        descriptor_key="amdgpu.s_add_u32.fixed",
+        instruction_name="S_ADD_U32",
+        mnemonic="s_add_u32",
+        encoding_name="ENC_SOP2",
+        encoding_format_id=AMDGPU_ENCODING_FORMAT_SOP2_LITERAL,
+        semantic_tag="integer.add.u32",
+        schedule_class="amdgpu.salu",
+        operands=(
+            AmdgpuOperandOverlay("SDST", _result("dst", _SGPR_ALT)),
+            AmdgpuOperandOverlay("SSRC0", _operand("lhs", _SGPR_ALT)),
+        ),
+        fixed_encoding_fields=(
+            ("SSRC1", AmdgpuOperandPredefinedValueRef("SRC_LITERAL", "OPR_SSRC")),
+            ("LITERAL", 1 << 32),
+        ),
+        implicit_operands=(_IGNORE_SCC_OUTPUT,),
+    )
+    with pytest.raises(AmdgpuDescriptorOverlayError, match="does not fit in 32 bits"):
+        materialize_amdgpu_descriptor_overlay(spec, overlay)
+
+
 def test_materialize_rejects_synthetic_literal_on_plain_encoding_format() -> None:
     spec = parse_amdgpu_isa_xml_text(SAMPLE_XML, source_name="sample.xml")
     overlay = AmdgpuDescriptorOverlay(

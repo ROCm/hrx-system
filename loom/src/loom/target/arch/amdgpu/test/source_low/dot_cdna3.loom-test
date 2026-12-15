@@ -102,9 +102,9 @@ low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @bf16_score_gath
   %36 = global_load_d16_b16_vaddr %35 : reg<amdgpu.vgpr>
   %46 = concat(%30, %33) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   %47 = global_load_d16_b16_vaddr %46 {offset = 14} : reg<amdgpu.vgpr>
-  %48 = v_bfe_u32_offset_0_width_inline_low16 %36
-  %49 = v_lshlrev_b32_src0_16_low16 %47
-  %key_pair = v_or_b32 %48, %49
+  %48 = v_lshlrev_b32_src0_16_low16 %47
+  %49 = v_bfe_u32_offset_0_width_inline_low16 %36
+  %key_pair = v_or_b32 %49, %48
   %51 = copy %query : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
   %52 = copy %key_pair : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
   %53 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
