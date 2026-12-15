@@ -6,10 +6,6 @@
 
 #include "libamdf/src/gpu/umd/dxg/linux/device_status.h"
 
-enum {
-  AMDF_GPU_LINUX_DXG_STATUS_DEVICE_REMOVED = 0xC00002B6u,
-};
-
 void amdf_gpu_linux_dxg_device_status_initialize(
     amdf_gpu_linux_dxg_device_status_t* device_status) {
   amdf_atomic_uint64_initialize(&device_status->terminal_status,
@@ -31,24 +27,6 @@ static amdf_status_t amdf_gpu_linux_dxg_device_status_publish(
              : expected;
 }
 
-static amdf_status_t amdf_gpu_linux_dxg_device_execution_status(
-    uint32_t execution_state) {
-  switch (execution_state) {
-    case D3DKMT_DEVICEEXECUTION_ACTIVE:
-      return AMDF_STATUS_OK;
-    case D3DKMT_DEVICEEXECUTION_RESET:
-    case D3DKMT_DEVICEEXECUTION_HUNG:
-    case D3DKMT_DEVICEEXECUTION_STOPPED:
-    case D3DKMT_DEVICEEXECUTION_ERROR_OUTOFMEMORY:
-    case D3DKMT_DEVICEEXECUTION_ERROR_DMAFAULT:
-    case D3DKMT_DEVICEEXECUTION_ERROR_DMAPAGEFAULT:
-      return amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
-                              execution_state);
-    default:
-      return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
-  }
-}
-
 static amdf_status_t amdf_gpu_linux_dxg_device_status_refresh(
     amdf_gpu_linux_dxg_device_status_t* device_status,
     const amdf_linux_dxg_kmt_t* kmt, D3DKMT_HANDLE device) {
@@ -59,26 +37,22 @@ static amdf_status_t amdf_gpu_linux_dxg_device_status_refresh(
   const amdf_status_t query_status = amdf_linux_dxg_kmt_make_status(
       amdf_linux_dxg_kmt_get_device_state(kmt, &query));
   if (!amdf_status_is_ok(query_status)) {
-    if (amdf_status_domain(query_status) == AMDF_STATUS_DOMAIN_NTSTATUS &&
-        amdf_status_code(query_status) ==
-            AMDF_GPU_LINUX_DXG_STATUS_DEVICE_REMOVED) {
-      return amdf_gpu_linux_dxg_device_status_publish(device_status,
-                                                      query_status);
-    }
-    return query_status;
+    return amdf_status_is_device_lost(query_status)
+               ? amdf_gpu_linux_dxg_device_status_publish(device_status,
+                                                          query_status)
+               : query_status;
   }
-  const amdf_status_t execution_status =
-      amdf_gpu_linux_dxg_device_execution_status(
-          (uint32_t)query.ExecutionState);
-  if (amdf_status_is_ok(execution_status)) {
+  if (query.ExecutionState == D3DKMT_DEVICEEXECUTION_ACTIVE) {
     return amdf_gpu_linux_dxg_device_status_query(device_status);
   }
-  if (amdf_status_domain(execution_status) ==
-      AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION) {
-    return amdf_gpu_linux_dxg_device_status_publish(device_status,
-                                                    execution_status);
+  const amdf_status_t execution_status =
+      amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                       (uint32_t)query.ExecutionState);
+  if (!amdf_status_is_device_lost(execution_status)) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
   }
-  return execution_status;
+  return amdf_gpu_linux_dxg_device_status_publish(device_status,
+                                                  execution_status);
 }
 
 void amdf_gpu_linux_dxg_device_status_record_reset(
@@ -109,8 +83,7 @@ amdf_status_t amdf_gpu_linux_dxg_device_status_observe_error(
       amdf_status_domain(operation_status) != AMDF_STATUS_DOMAIN_NTSTATUS) {
     return operation_status;
   }
-  if (amdf_status_code(operation_status) ==
-      AMDF_GPU_LINUX_DXG_STATUS_DEVICE_REMOVED) {
+  if (amdf_status_is_device_lost(operation_status)) {
     return amdf_gpu_linux_dxg_device_status_publish(device_status,
                                                     operation_status);
   }

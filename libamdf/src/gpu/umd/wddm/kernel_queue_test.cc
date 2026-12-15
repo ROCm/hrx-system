@@ -13,6 +13,7 @@
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/wddm/device.h"
+#include "libamdf/src/gpu/umd/wddm/memory.h"
 #include "libamdf/src/wait.h"
 
 namespace {
@@ -259,6 +260,54 @@ class WindowsGpuKernelQueueTest
   // Production UMD queue under test.
   amdf_gpu_umd_kernel_queue_t* queue_ = nullptr;
 };
+
+TEST_P(WindowsGpuKernelQueueTest, ScalarMappingRemovalStopsSubmission) {
+  device_.paging_queue = 0x50;
+  const auto memory = amdf_gpu_wddm_memory_device(&device_);
+  kmt_.map_gpu_virtual_address = [](D3DDDI_MAPGPUVIRTUALADDRESS* map) {
+    EXPECT_EQ(map->hPagingQueue, 0x50u);
+    return STATUS_DEVICE_REMOVED;
+  };
+  uint64_t address = 0;
+  uint64_t fence = 0;
+  const amdf_status_t lost = amdf_kmt_make_status(STATUS_DEVICE_REMOVED);
+  EXPECT_EQ(memory.native_api->map_allocation(
+                memory.native_context, memory.paging_queue_handle, 0x100000,
+                0x20, 0, 65536, AMDF_MEMORY_ACCESS_READ, &address, &fence),
+            lost);
+  EXPECT_EQ(amdf_gpu_umd_kernel_queue_query_terminal_status(queue_), lost);
+  EXPECT_EQ(Submit(1), lost);
+  EXPECT_TRUE(state_.submitted_values.empty());
+  EXPECT_EQ(state_.diagnostic_count, 0u);
+}
+
+TEST_P(WindowsGpuKernelQueueTest, ResidencyRejectionStopsOnlyAFailedDevice) {
+  device_.paging_queue = 0x50;
+  const auto memory = amdf_gpu_wddm_memory_device(&device_);
+  kmt_.make_resident = [](D3DDDI_MAKERESIDENT* resident) {
+    EXPECT_EQ(resident->hPagingQueue, 0x50u);
+    return STATUS_NO_MEMORY;
+  };
+  auto make_resident = [&]() {
+    const uint32_t handle = 0x20;
+    uint32_t resident_count = 0;
+    uint64_t fence = 0;
+    return memory.native_api->make_resident(memory.native_context,
+                                            memory.paging_queue_handle, 1,
+                                            &handle, &resident_count, &fence);
+  };
+  EXPECT_EQ(make_resident(), amdf_kmt_make_status(STATUS_NO_MEMORY));
+  EXPECT_EQ(amdf_gpu_umd_kernel_queue_query_terminal_status(queue_),
+            AMDF_STATUS_OK);
+  state_.execution_state = D3DKMT_DEVICEEXECUTION_HUNG;
+  const amdf_status_t hung = amdf_make_status(
+      AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, D3DKMT_DEVICEEXECUTION_HUNG);
+  EXPECT_EQ(make_resident(), hung);
+  EXPECT_EQ(amdf_gpu_umd_kernel_queue_query_terminal_status(queue_), hung);
+  EXPECT_EQ(Submit(1), hung);
+  EXPECT_TRUE(state_.submitted_values.empty());
+  EXPECT_EQ(state_.diagnostic_count, 2u);
+}
 
 TEST_P(WindowsGpuKernelQueueTest, CreationDiagnosesSharedDeviceFailure) {
   auto* output = queue_;

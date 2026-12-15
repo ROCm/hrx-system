@@ -416,7 +416,7 @@ TEST_P(LinuxDxgMemoryPreparationFailureTest,
   if (GetParam() > FailureStage::kMap) {
     expected.push_back(Operation::kWait);
   }
-  if (GetParam() >= FailureStage::kMapWait) {
+  if (GetParam() >= FailureStage::kMap) {
     expected.push_back(Operation::kQueryDeviceState);
   }
   if (GetParam() > FailureStage::kMapWait) {
@@ -424,6 +424,8 @@ TEST_P(LinuxDxgMemoryPreparationFailureTest,
   }
   if (GetParam() > FailureStage::kMakeResident) {
     expected.push_back(Operation::kWait);
+  }
+  if (GetParam() >= FailureStage::kMakeResident) {
     expected.push_back(Operation::kQueryDeviceState);
   }
   if (GetParam() > FailureStage::kCreateAllocation) {
@@ -486,6 +488,18 @@ TEST_F(LinuxDxgMemoryTest, ResetFenceCannotPublishPagingCompletion) {
   EXPECT_EQ(std::count(state_.operations.begin(), state_.operations.end(),
                        Operation::kQueryDeviceState),
             1);
+}
+
+TEST_F(LinuxDxgMemoryTest, MapRejectionDiagnosesHungDeviceBeforeRollback) {
+  state_.failure_stage = FailureStage::kMap;
+  state_.execution_state = D3DKMT_DEVICEEXECUTION_HUNG;
+  amdf_gpu_umd_memory_t* memory = nullptr;
+  const amdf_status_t hung = amdf_make_status(
+      AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, D3DKMT_DEVICEEXECUTION_HUNG);
+  EXPECT_EQ(Prepare(1, &memory), hung);
+  ASSERT_NE(memory, nullptr);
+  EXPECT_EQ(amdf_gpu_linux_dxg_memory_destroy(memory), AMDF_STATUS_OK);
+  EXPECT_EQ(amdf_gpu_linux_dxg_device_status_query(&device_.status), hung);
 }
 
 TEST_F(LinuxDxgMemoryTest, StoppedDeviceCannotPublishRetiredPaging) {

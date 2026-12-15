@@ -246,6 +246,7 @@ amdf_cc_test(
     deps = [
         ":device_state",
         ":kernel_queue",
+        ":memory",
         "//libamdf/src:allocator",
         "//libamdf/src:wait",
         "//libamdf/src/gpu/umd:kernel_queue",

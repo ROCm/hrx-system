@@ -28,8 +28,6 @@ static iree_status_code_t iree_hal_amd_status_code_from_amdf_api(
       return IREE_STATUS_DEADLINE_EXCEEDED;
     case AMDF_STATUS_CODE_PERMISSION_DENIED:
       return IREE_STATUS_PERMISSION_DENIED;
-    case AMDF_STATUS_CODE_DEVICE_LOST:
-      return IREE_STATUS_DATA_LOSS;
     case AMDF_STATUS_CODE_VERSION_MISMATCH:
       return IREE_STATUS_INCOMPATIBLE;
     case AMDF_STATUS_CODE_FAILED_PRECONDITION:
@@ -43,13 +41,14 @@ static iree_status_code_t iree_hal_amd_status_code_from_amdf_api(
 
 static iree_status_code_t iree_hal_amd_status_code_from_amdf(
     amdf_status_t status) {
+  if (amdf_status_is_device_lost(status)) {
+    return IREE_STATUS_DATA_LOSS;
+  }
   switch (amdf_status_domain(status)) {
     case AMDF_STATUS_DOMAIN_API:
       return iree_hal_amd_status_code_from_amdf_api(amdf_status_code(status));
     case AMDF_STATUS_DOMAIN_ERRNO:
       return iree_status_code_from_errno((int)amdf_status_code(status));
-    case AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION:
-      return IREE_STATUS_DATA_LOSS;
     default:
       return IREE_STATUS_UNKNOWN;
   }

@@ -72,6 +72,20 @@ TEST(AmdfStatusTest, MapsD3dkmtExecutionFailure) {
               HasSubstr("D3DKMT_DEVICE_EXECUTION status 0x00000005"));
 }
 
+TEST(AmdfStatusTest, DistinguishesRemovalFromAllocationRejection) {
+  Status removed(iree_hal_amd_status_from_amdf_status(
+      __FILE__, __LINE__,
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, UINT32_C(0xC00002B6)),
+      "memory_reservation_update"));
+  EXPECT_EQ(removed.code(), StatusCode::kDataLoss);
+  EXPECT_THAT(removed.ToString(), HasSubstr("NTSTATUS status 0xC00002B6"));
+  Status rejected(iree_hal_amd_status_from_amdf_status(
+      __FILE__, __LINE__,
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, UINT32_C(0xC0000017)),
+      "memory_reservation_update"));
+  EXPECT_EQ(rejected.code(), StatusCode::kUnknown);
+}
+
 TEST(AmdfStatusTest, PreservesRawDomainAndCodeInDiagnostics) {
   Status status(iree_hal_amd_status_from_amdf_status(
       __FILE__, __LINE__,
@@ -96,6 +110,8 @@ TEST(AmdfStatusTest, PreservesFailureEventSource) {
   struct ReportCapture {
     // Expected borrowed device identity.
     iree_hal_device_t* device;
+    // Original domain and code before mapping to a portable failure.
+    amdf_status_t expected_status;
     // Number of synchronously observed reports.
     uint32_t report_count;
   } capture = {.device = source.device};
@@ -119,20 +135,22 @@ TEST(AmdfStatusTest, PreservesFailureEventSource) {
                 reinterpret_cast<const iree_hal_device_driver_failure_event_t*>(
                     event->payload.data);
             EXPECT_EQ(payload->status_code, IREE_STATUS_DATA_LOSS);
-            EXPECT_EQ(
-                payload->backend_result_code,
-                amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
-                                 UINT32_C(5)));
+            EXPECT_EQ(payload->backend_result_code, capture->expected_status);
             EXPECT_TRUE(iree_string_view_equal(payload->message,
                                                IREE_SV("gpu.event_wait")));
           },
       .user_data = &capture,
   };
-  iree_hal_amd_report_failure_with_source(
-      sink, &source,
+  const amdf_status_t failures[] = {
       amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, UINT32_C(5)),
-      "gpu.event_wait");
-  EXPECT_EQ(capture.report_count, 1u);
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, UINT32_C(0xC00002B6)),
+  };
+  for (amdf_status_t failure : failures) {
+    capture.expected_status = failure;
+    iree_hal_amd_report_failure_with_source(sink, &source, failure,
+                                            "gpu.event_wait");
+  }
+  EXPECT_EQ(capture.report_count, 2u);
 }
 
 TEST(AmdfStatusTest, PreservesFailureImplementationPayload) {

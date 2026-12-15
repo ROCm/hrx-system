@@ -72,10 +72,7 @@ static amdf_status_t amdf_gpu_kernel_queue_query_status(
   out_status->state =
       amdf_status_is_ok(out_status->terminal_status)
           ? AMDF_QUEUE_STATE_ACTIVE
-          : (out_status->terminal_status ==
-                         amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST) ||
-                     amdf_status_domain(out_status->terminal_status) ==
-                         AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION
+          : (amdf_status_is_device_lost(out_status->terminal_status)
                  ? AMDF_QUEUE_STATE_DEVICE_LOST
                  : AMDF_QUEUE_STATE_FAILED);
   return AMDF_STATUS_OK;
