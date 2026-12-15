@@ -97,6 +97,24 @@ class RequestTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertIn("require text service version 2", result.stderr)
 
+    def test_output_controls_require_both_callbacks(self):
+        source = (PACKAGE / "control.loom").read_text()
+        for before, after in (
+            ("%phase: i32)", "%phase: i32, %controls: buffer)"),
+            (
+                "%response: buffer, %truncated: i64)",
+                "%response: buffer, %controls: buffer, %truncated: i64, %origin: i64)",
+            ),
+        ):
+            with self.subTest(signature=after), tempfile.TemporaryDirectory() as root:
+                self.assertEqual(source.count(before), 1)
+                control = Path(root) / "control.loom"
+                control.write_text(source.replace(before, after))
+                result = self.execute(self.request(), control=control)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("'parse_tools' argument count mismatch", result.stderr)
+
     def test_invalid_source_reasoning_declaration_rejects_before_rendering(self):
         source = (PACKAGE / "control.loom").read_text()
         declaration = """func.def public @chat_reasoning() -> (i32, i32, i32) {

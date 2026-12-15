@@ -107,7 +107,11 @@ class ToolPolicyTest(unittest.TestCase):
                 response.write_text(calls, encoding="utf-8")
                 response_arg = f"--response={response}"
             else:
-                response.write_bytes(struct.pack(f"<{len(calls)}i", *calls))
+                response.write_bytes(
+                    calls
+                    if isinstance(calls, bytes)
+                    else struct.pack(f"<{len(calls)}i", *calls)
+                )
                 response_arg = f"--response_tokens={response}"
             return subprocess.run(
                 [
@@ -226,6 +230,19 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
                 self.assertEqual(
                     value["tool_calls"], [{"id": "call_1_0", "index": 0, **call}]
                 )
+
+    def test_replayed_tokens_require_valid_ids_and_one_input_format(self):
+        for tokens, arguments, diagnostic in (
+            (b"\x01", (), "requires whole i32 IDs"),
+            ([-1], (), "unknown response token -1"),
+            ([128, 131], (), "unknown response token 131"),
+            ([128], ("--response=ambiguous",), "mutually exclusive"),
+        ):
+            with self.subTest(tokens=tokens):
+                result = self.execute(tokens, checker_args=arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(diagnostic, result.stderr)
 
     def test_complete_records_have_stable_ids_and_decoded_values(self):
         arguments = json.dumps({"path": 'λ\n"a"'}, ensure_ascii=False)

@@ -1309,6 +1309,9 @@ void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat) {
   memset(chat, 0, sizeof(*chat));
 }
 
+// Each record is (begin, end, token ID) in absolute response byte coordinates.
+enum { LOOM_SERVE_TEXT_CHAT_CONTROL_SIZE = 3 * sizeof(int64_t) };
+
 static iree_string_view_t loom_serve_text_chat_pending_controls(
     const loom_serve_text_chat_t* chat) {
   return iree_string_view_substr(
@@ -1320,13 +1323,30 @@ iree_status_t loom_serve_text_chat_append_control(loom_serve_text_chat_t* chat,
                                                   int32_t token_id,
                                                   iree_host_size_t begin,
                                                   iree_host_size_t end) {
-  uint8_t record[3 * sizeof(int64_t)];
+  uint8_t record[LOOM_SERVE_TEXT_CHAT_CONTROL_SIZE];
   iree_unaligned_store_le_u64(record, begin);
   iree_unaligned_store_le_u64(record + sizeof(int64_t), end);
   iree_unaligned_store_le_u64(record + 2 * sizeof(int64_t), token_id);
   return iree_string_builder_append_string(
       &chat->output.controls,
       iree_make_string_view((const char*)record, sizeof(record)));
+}
+
+// Retire records in order without moving the tail on every streaming update.
+static void loom_serve_text_chat_retire_controls(loom_serve_text_chat_t* chat) {
+  const iree_string_view_t records =
+      iree_string_builder_view(&chat->output.controls);
+  iree_host_size_t offset = chat->output.control_offset;
+  while (offset < records.size &&
+         iree_unaligned_load_le_u64(records.data + offset + sizeof(int64_t)) <=
+             chat->output.cursor) {
+    offset += LOOM_SERVE_TEXT_CHAT_CONTROL_SIZE;
+  }
+  if (offset && offset == records.size) {
+    iree_string_builder_reset(&chat->output.controls);
+    offset = 0;
+  }
+  chat->output.control_offset = offset;
 }
 
 iree_status_t loom_serve_text_chat_output_next(
@@ -1341,12 +1361,12 @@ iree_status_t loom_serve_text_chat_output_next(
       IREE_VM_BUFFER_ACCESS_FLAG_READ,
       iree_make_byte_span((void*)response.data, response.size),
       iree_vm_buffer_release_callback_null(), scratch_allocator, &input));
-  iree_vm_variant_t arguments[5] = {
+  iree_vm_variant_t arguments[] = {
       iree_vm_buffer_variant_from_ptr_move(&policy->types, &input),
       iree_vm_variant_from_i64(chat->output.cursor),
       iree_vm_variant_from_i64(chat->output.state),
-      iree_vm_variant_from_i32(phase)};
-  iree_host_size_t argument_count = 4;
+      iree_vm_variant_from_i32(phase), iree_vm_variant_empty()};
+  iree_host_size_t argument_count = IREE_ARRAYSIZE(arguments) - 1;
   iree_status_t status = iree_ok_status();
   if (policy->has_output_controls) {
     const iree_string_view_t pending =
@@ -1400,20 +1420,8 @@ iree_status_t loom_serve_text_chat_output_next(
         .text = text};
     chat->output.cursor = (iree_host_size_t)end;
     chat->output.state = values[3];
-    if (policy->has_output_controls) {
-      const iree_string_view_t records =
-          iree_string_builder_view(&chat->output.controls);
-      while (chat->output.control_offset < records.size &&
-             iree_unaligned_load_le_u64(records.data +
-                                        chat->output.control_offset +
-                                        sizeof(int64_t)) <= (uint64_t)end) {
-        chat->output.control_offset += 3 * sizeof(int64_t);
-      }
-      if (chat->output.control_offset &&
-          chat->output.control_offset == records.size) {
-        iree_string_builder_reset(&chat->output.controls);
-        chat->output.control_offset = 0;
-      }
+    if (iree_string_builder_size(&chat->output.controls)) {
+      loom_serve_text_chat_retire_controls(chat);
     }
   }
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
@@ -1686,7 +1694,8 @@ iree_status_t loom_serve_text_chat_complete(
         out_failure);
   }
   const iree_host_size_t response_offset = chat->output.cursor;
-  const bool has_controls = chat->policy->has_output_controls;
+  const iree_host_size_t omitted_controls =
+      chat->policy->has_output_controls ? 0 : 1;
   const iree_string_view_t inputs[] = {
       chat->tool_schemas.data ? chat->tool_schemas : IREE_SV("[]"),
       iree_string_view_substr(response, response_offset, IREE_HOST_SIZE_MAX),
@@ -1701,9 +1710,10 @@ iree_status_t loom_serve_text_chat_complete(
   const int64_t arguments[] = {truncated, (int64_t)response_offset};
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_chat_render(
-        chat->policy, chat->policy->parse_tools, has_controls ? 3 : 2, inputs,
-        has_controls ? 2 : 1, arguments, NULL, &scratch->parsed,
-        scratch_allocator, NULL, NULL);
+        chat->policy, chat->policy->parse_tools,
+        IREE_ARRAYSIZE(inputs) - omitted_controls, inputs,
+        IREE_ARRAYSIZE(arguments) - omitted_controls, arguments, NULL,
+        &scratch->parsed, scratch_allocator, NULL, NULL);
     if (!iree_status_is_ok(status)) {
       status = loom_serve_text_chat_completion_fail(
           status, LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_PARSE_TOOLS,

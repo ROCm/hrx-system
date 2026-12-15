@@ -137,9 +137,9 @@ iree_status_t loom_serve_text_session_initialize(
 void loom_serve_text_session_release_request(
     loom_serve_text_session_t* session) {
   loom_serve_text_media_request_free(session->request.media);
+  loom_serve_text_decoder_end(&session->decoder);
   loom_serve_text_chat_deinitialize(&session->request.chat);
   loom_serve_text_sequence_deinitialize(&session->request.sequence);
-  loom_serve_text_decoder_end(&session->decoder);
   iree_allocator_free(session->host_allocator, session->request.output_tokens);
   iree_vm_buffer_release(session->request.input.checkpoint_tokens);
   iree_vm_buffer_release(session->request.input.storage);
@@ -220,12 +220,11 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
     }
     return iree_ok_status();
   }
-  const iree_tokenizer_decode_flags_t decode_flags =
+  IREE_RETURN_IF_ERROR(loom_serve_text_decoder_begin(
+      &session->decoder,
       session->request.protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
-          ? IREE_TOKENIZER_DECODE_FLAG_NONE
-          : IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS;
-  IREE_RETURN_IF_ERROR(
-      loom_serve_text_decoder_begin(&session->decoder, decode_flags));
+          ? NULL
+          : &session->request.chat));
   const loom_serve_text_response_t response =
       loom_serve_text_response_metadata(session, model_name);
   iree_status_t status = session->request.consumer.vtable->begin(
@@ -444,15 +443,13 @@ static iree_status_t loom_serve_text_session_decode_tokens(
       session->request.protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION;
   loom_serve_text_chat_t* chat = &session->request.chat;
   const bool physical_eos = loom_serve_text_row_is_eos(session->row);
-  const bool controls = !raw && chat->policy->has_output_controls;
   // The model declares its stop token independently of the tokenizer's
   // special bit. Count the terminal prediction, but never decode it. A
   // length-limited final prediction still contributes its text or control.
   session->request.output_count += count;
   const iree_host_size_t body_count = physical_eos ? count - 1 : count;
   IREE_RETURN_IF_ERROR(loom_serve_text_decoder_append(
-      &session->decoder, body_count, tokens, controls ? chat : NULL,
-      &session->response));
+      &session->decoder, body_count, tokens, &session->response));
 
   const bool ignore_eos =
       raw &&

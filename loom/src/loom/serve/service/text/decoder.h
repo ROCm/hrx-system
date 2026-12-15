@@ -23,6 +23,8 @@ typedef struct loom_serve_text_decoder_t {
   iree_byte_span_t storage;
   // Active segment within storage, or null between requests.
   iree_tokenizer_decode_state_t* state;
+  // Borrowed destination for control spans, null for raw or byte-only output.
+  loom_serve_text_chat_t* controls;
 } loom_serve_text_decoder_t;
 
 // Allocates decoder storage once. The tokenizer outlives the decoder.
@@ -32,19 +34,18 @@ iree_status_t loom_serve_text_decoder_initialize(
 void loom_serve_text_decoder_deinitialize(loom_serve_text_decoder_t* decoder,
                                           iree_allocator_t host_allocator);
 
-// Begins a new text segment in an idle decoder.
-iree_status_t loom_serve_text_decoder_begin(
-    loom_serve_text_decoder_t* decoder, iree_tokenizer_decode_flags_t flags);
+// Begins a request. Pass null for raw completions. Otherwise the chat policy
+// selects how to handle special tokens and outlives the active decoder.
+iree_status_t loom_serve_text_decoder_begin(loom_serve_text_decoder_t* decoder,
+                                            loom_serve_text_chat_t* chat);
 // Drops the active segment, including any unflushed bytes.
 void loom_serve_text_decoder_end(loom_serve_text_decoder_t* decoder);
 
 // Appends selected response tokens in order. The caller accounts for the
-// physical end token separately. Supply controls only for a chat policy that
-// consumes special token spans. Raw completions use their own decoder flags.
+// physical end token separately.
 iree_status_t loom_serve_text_decoder_append(loom_serve_text_decoder_t* decoder,
                                              iree_host_size_t count,
                                              const int32_t* tokens,
-                                             loom_serve_text_chat_t* controls,
                                              iree_string_builder_t* response);
 
 // Flushes the final text segment before interpreting the complete response.

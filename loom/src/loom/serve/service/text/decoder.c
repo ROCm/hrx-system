@@ -26,8 +26,15 @@ void loom_serve_text_decoder_deinitialize(loom_serve_text_decoder_t* decoder,
   *decoder = (loom_serve_text_decoder_t){0};
 }
 
-iree_status_t loom_serve_text_decoder_begin(
-    loom_serve_text_decoder_t* decoder, iree_tokenizer_decode_flags_t flags) {
+iree_status_t loom_serve_text_decoder_begin(loom_serve_text_decoder_t* decoder,
+                                            loom_serve_text_chat_t* chat) {
+  // Only byte-oriented chat delegates filtering to the tokenizer. Token-aware
+  // policies intercept specials before the tokenizer sees them.
+  decoder->controls = chat && chat->policy->has_output_controls ? chat : NULL;
+  const iree_tokenizer_decode_flags_t flags =
+      chat && !decoder->controls
+          ? IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS
+          : IREE_TOKENIZER_DECODE_FLAG_NONE;
   return iree_tokenizer_decode_state_initialize(
       decoder->tokenizer, flags, decoder->storage, &decoder->state);
 }
@@ -35,6 +42,7 @@ iree_status_t loom_serve_text_decoder_begin(
 void loom_serve_text_decoder_end(loom_serve_text_decoder_t* decoder) {
   iree_tokenizer_decode_state_deinitialize(decoder->state);
   decoder->state = NULL;
+  decoder->controls = NULL;
 }
 
 iree_status_t loom_serve_text_decoder_finalize(
@@ -105,25 +113,24 @@ static iree_status_t loom_serve_text_decode_token(
 // buffered byte sequence before recording the control's absolute position.
 static iree_status_t loom_serve_text_decode_control(
     loom_serve_text_decoder_t* decoder, int32_t token,
-    iree_string_view_t spelling, loom_serve_text_chat_t* controls,
-    iree_string_builder_t* response) {
+    iree_string_view_t spelling, iree_string_builder_t* response) {
   IREE_RETURN_IF_ERROR(loom_serve_text_decoder_finalize(decoder, response));
-  loom_serve_text_decoder_end(decoder);
-  IREE_RETURN_IF_ERROR(loom_serve_text_decoder_begin(
-      decoder, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS));
+  iree_tokenizer_decode_state_deinitialize(decoder->state);
+  IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_initialize(
+      decoder->tokenizer, IREE_TOKENIZER_DECODE_FLAG_NONE, decoder->storage,
+      &decoder->state));
   const iree_host_size_t begin = iree_string_builder_size(response);
   IREE_RETURN_IF_ERROR(iree_string_builder_append_string(response, spelling));
   return loom_serve_text_chat_append_control(
-      controls, token, begin, iree_string_builder_size(response));
+      decoder->controls, token, begin, iree_string_builder_size(response));
 }
 
 iree_status_t loom_serve_text_decoder_append(loom_serve_text_decoder_t* decoder,
                                              iree_host_size_t count,
                                              const int32_t* tokens,
-                                             loom_serve_text_chat_t* controls,
                                              iree_string_builder_t* response) {
   const iree_tokenizer_vocab_t* vocabulary =
-      controls ? iree_tokenizer_vocab(decoder->tokenizer) : NULL;
+      decoder->controls ? iree_tokenizer_vocab(decoder->tokenizer) : NULL;
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
     const int32_t token = tokens[i];
@@ -132,7 +139,7 @@ iree_status_t loom_serve_text_decoder_append(loom_serve_text_decoder_t* decoder,
                          IREE_TOKENIZER_TOKEN_ATTR_SPECIAL)) {
       status = loom_serve_text_decode_control(
           decoder, token, iree_tokenizer_vocab_token_text(vocabulary, token),
-          controls, response);
+          response);
     } else {
       status = loom_serve_text_decode_token(decoder, token, response);
     }

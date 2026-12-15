@@ -195,8 +195,7 @@ static iree_status_t loom_serve_text_request_check_decode(
     status =
         loom_serve_text_decoder_initialize(tokenizer, host_allocator, &decoder);
     if (iree_status_is_ok(status)) {
-      status = loom_serve_text_decoder_begin(
-          &decoder, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
+      status = loom_serve_text_decoder_begin(&decoder, chat);
     }
   }
   for (iree_host_size_t begin = 0;
@@ -216,9 +215,7 @@ static iree_status_t loom_serve_text_request_check_decode(
           status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                     "unknown response token %" PRId32, id);
         } else {
-          status = loom_serve_text_decoder_append(
-              &decoder, 1, &id, chat->policy->has_output_controls ? chat : NULL,
-              decoded);
+          status = loom_serve_text_decoder_append(&decoder, 1, &id, decoded);
         }
       }
     }
