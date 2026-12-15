@@ -105,6 +105,7 @@ def checked_in_artifact_families(*, repository_root: Path | None = None) -> tupl
             file_set=amdgpu_target_config.checked_in_file_set(),
             input_roots=(
                 "build_tools/amdgpu/target_map.py",
+                "build_tools/amdgpu/target_map_data.py",
                 "loom/build_tools/amdgpu/target_config.py",
                 "loom/py/loom/target/arch/amdgpu",
             ),

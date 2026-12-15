@@ -1468,6 +1468,9 @@ def run_amdgpu_target_map(paths: list[str], fix: bool, verbose: bool) -> bool:
     relevant_prefixes = (
         "build_tools/amdgpu/elf_machine_map.inl",
         "build_tools/amdgpu/target_map.",
+        "build_tools/amdgpu/target_map_data.py",
+        "loom/py/loom/target/arch/amdgpu/processor_data.py",
+        "loom/py/loom/target/arch/amdgpu/target_info.py",
         "runtime/src/iree/hal/driver/amd/gpu/target/identity_catalog.inl",
     )
     if not any(path.startswith(relevant_prefixes) for path in paths):
@@ -1483,6 +1486,7 @@ def run_amdgpu_target_map(paths: list[str], fix: bool, verbose: bool) -> bool:
                 "build_tools/amdgpu/target_map.bzl",
                 "build_tools/amdgpu/target_map.cmake",
                 "build_tools/amdgpu/target_map.h",
+                "loom/py/loom/target/arch/amdgpu/processor_data.py",
                 "runtime/src/iree/hal/driver/amd/gpu/target/identity_catalog.inl",
             ],
             verbose,

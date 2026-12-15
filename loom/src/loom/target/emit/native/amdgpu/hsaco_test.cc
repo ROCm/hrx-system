@@ -26,6 +26,9 @@
 namespace loom {
 namespace {
 
+constexpr uint32_t kElfMachineGfx942 = 0x04c;
+constexpr uint32_t kElfMachineGfx1100 = 0x041;
+
 using StreamPtr =
     std::unique_ptr<iree_io_stream_t, void (*)(iree_io_stream_t*)>;
 
@@ -321,7 +324,7 @@ TEST(AmdgpuHsacoTest, WritesGfx1100CodeObjectEnvelope) {
   EXPECT_EQ((uint8_t)bytes[8], LOOM_NATIVE_ELF_ABI_VERSION_AMDGPU_HSA_V6);
   EXPECT_EQ(LoadLeU16(bytes, 16), LOOM_NATIVE_ELF_FILE_TYPE_DYN);
   EXPECT_EQ(LoadLeU16(bytes, 18), LOOM_NATIVE_ELF_MACHINE_AMDGPU);
-  EXPECT_EQ(LoadLeU32(bytes, 48), LOOM_NATIVE_ELF_AMDGPU_FLAG_MACH_GFX1100);
+  EXPECT_EQ(LoadLeU32(bytes, 48), kElfMachineGfx1100);
 
   ASSERT_EQ(LoadLeU16(bytes, 56), 7u);
   const size_t program_header_offset = (size_t)LoadLeU64(bytes, 32);
@@ -1246,7 +1249,7 @@ TEST(AmdgpuHsacoTest, WritesGfx942CodeObjectTargetFlags) {
   EXPECT_EQ((uint8_t)bytes[7], LOOM_NATIVE_ELF_OS_ABI_AMDGPU_HSA);
   EXPECT_EQ((uint8_t)bytes[8], LOOM_NATIVE_ELF_ABI_VERSION_AMDGPU_HSA_V6);
   const uint32_t expected_flags =
-      static_cast<uint32_t>(LOOM_NATIVE_ELF_AMDGPU_FLAG_MACH_GFX942) |
+      kElfMachineGfx942 |
       static_cast<uint32_t>(LOOM_AMDGPU_ELF_FEATURE_XNACK_ANY_V4) |
       static_cast<uint32_t>(LOOM_AMDGPU_ELF_FEATURE_SRAMECC_ANY_V4);
   EXPECT_EQ(LoadLeU32(bytes, 48), expected_flags);
@@ -1276,7 +1279,7 @@ TEST(AmdgpuHsacoTest, WritesTargetFeatureSuffixCodeObjectFlags) {
 
   ASSERT_GE(bytes.size(), 64u);
   const uint32_t expected_flags =
-      static_cast<uint32_t>(LOOM_NATIVE_ELF_AMDGPU_FLAG_MACH_GFX942) |
+      kElfMachineGfx942 |
       static_cast<uint32_t>(LOOM_AMDGPU_ELF_FEATURE_SRAMECC_ON_V4) |
       static_cast<uint32_t>(LOOM_AMDGPU_ELF_FEATURE_XNACK_OFF_V4);
   EXPECT_EQ(LoadLeU32(bytes, 48), expected_flags);

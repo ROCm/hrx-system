@@ -355,8 +355,7 @@ def test_target_info_flag_expressions_reject_unknown_bits() -> None:
 
 def test_profileless_kernel_descriptor_accepts_packed_workitem_id_fact() -> None:
     processor = processor_info(
-        "gfx-test",
-        0x001,
+        "gfx1100",
         descriptor_set_key="amdgpu.test.core",
         kernel_descriptor=AmdgpuProcessorKernelDescriptorInfo(
             flags=AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_PACKED_WORKITEM_ID,
@@ -368,8 +367,7 @@ def test_profileless_kernel_descriptor_accepts_packed_workitem_id_fact() -> None
 
 def test_profileless_kernel_descriptor_rejects_vgpr_granules() -> None:
     processor = processor_info(
-        "gfx-test",
-        0x001,
+        "gfx1100",
         descriptor_set_key="amdgpu.test.core",
         kernel_descriptor=AmdgpuProcessorKernelDescriptorInfo(
             vgpr_granules=AmdgpuKernelDescriptorVgprGranules(wave32=8, wave64=4),
@@ -382,8 +380,7 @@ def test_profileless_kernel_descriptor_rejects_vgpr_granules() -> None:
 
 def test_profileless_kernel_descriptor_rejects_profile_owned_flags() -> None:
     processor = processor_info(
-        "gfx-test",
-        0x001,
+        "gfx1100",
         descriptor_set_key="amdgpu.test.core",
         kernel_descriptor=AmdgpuProcessorKernelDescriptorInfo(
             flags=AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ARCHITECTED_FLAT_SCRATCH,
@@ -396,8 +393,7 @@ def test_profileless_kernel_descriptor_rejects_profile_owned_flags() -> None:
 
 def test_profiled_kernel_descriptor_requires_vgpr_granules() -> None:
     processor = processor_info(
-        "gfx-test",
-        0x001,
+        "gfx1100",
         descriptor_set_key="amdgpu.test.core",
         kernel_descriptor=AmdgpuProcessorKernelDescriptorInfo(
             profile=AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11,
@@ -410,8 +406,7 @@ def test_profiled_kernel_descriptor_requires_vgpr_granules() -> None:
 
 def test_hsaco_emission_support_requires_descriptor_set() -> None:
     processor = processor_info(
-        "gfx-test",
-        0x001,
+        "gfx1100",
         flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
         kernel_descriptor=AmdgpuProcessorKernelDescriptorInfo(
             profile=AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX11,
@@ -425,8 +420,7 @@ def test_hsaco_emission_support_requires_descriptor_set() -> None:
 
 def test_hsaco_emission_support_requires_kernel_descriptor_profile() -> None:
     processor = processor_info(
-        "gfx-test",
-        0x001,
+        "gfx1100",
         flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
         descriptor_set_key="amdgpu.test.core",
     )
@@ -445,47 +439,35 @@ def test_hsaco_emission_requires_representable_wave_scratch_limit() -> None:
 
 
 def test_exact_processor_rejects_generic_elf_version() -> None:
-    processor = processor_info(
-        "gfx-test",
-        0x001,
-        elf_generic_version=1,
-        descriptor_set_key="amdgpu.test.core",
-    )
+    processor = processor_info("gfx1100", descriptor_set_key="amdgpu.test.core")
+    processor = replace(processor, elf=replace(processor.elf, generic_version=1))
 
-    with _raises_value_error("AMDGPU processor gfx-test generic identity and ELF generic version disagree"):
+    with _raises_value_error("AMDGPU processor gfx1100 generic identity and ELF generic version disagree"):
         amdgpu_target_info._validate_processors((processor,), (_descriptor_set_info(),))
 
 
 def test_elf_feature_flags_reject_packed_generic_version() -> None:
     processor = processor_info(
-        "gfx-test",
-        0x001,
+        "gfx1100",
         elf_feature_flags=0x01000000,
         descriptor_set_key="amdgpu.test.core",
     )
 
-    with _raises_value_error("AMDGPU ELF feature flags for gfx-test must not overlap the generic version"):
+    with _raises_value_error("AMDGPU ELF feature flags for gfx1100 must not overlap the generic version"):
         amdgpu_target_info._validate_processors((processor,), (_descriptor_set_info(),))
 
 
 def test_generic_processor_requires_elf_version() -> None:
-    processor = processor_info(
-        "gfx-test-generic",
-        0x001,
-        descriptor_set_key="amdgpu.test.core",
-    )
+    processor = processor_info("gfx11-generic", descriptor_set_key="amdgpu.test.core")
+    processor = replace(processor, elf=replace(processor.elf, generic_version=0))
 
-    with _raises_value_error("AMDGPU processor gfx-test-generic generic identity and ELF generic version disagree"):
+    with _raises_value_error("AMDGPU processor gfx11-generic generic identity and ELF generic version disagree"):
         amdgpu_target_info._validate_processors((processor,), (_descriptor_set_info(),))
 
 
 def test_generic_processor_elf_version_must_fit_u8() -> None:
-    processor = processor_info(
-        "gfx-test-generic",
-        0x001,
-        elf_generic_version=0x100,
-        descriptor_set_key="amdgpu.test.core",
-    )
+    processor = processor_info("gfx11-generic", descriptor_set_key="amdgpu.test.core")
+    processor = replace(processor, elf=replace(processor.elf, generic_version=0x100))
 
-    with _raises_value_error("AMDGPU ELF generic version for gfx-test-generic must fit u8"):
+    with _raises_value_error("AMDGPU ELF generic version for gfx11-generic must fit u8"):
         amdgpu_target_info._validate_processors((processor,), (_descriptor_set_info(),))

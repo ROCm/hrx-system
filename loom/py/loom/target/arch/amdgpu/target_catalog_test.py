@@ -6,26 +6,19 @@
 
 from __future__ import annotations
 
-import pytest
-
 from loom.target.arch.amdgpu.target_catalog import (
     AMDGPU_GENERIC_CODE_OBJECT_INFOS,
+    AMDGPU_PHYSICAL_TARGET_INFOS,
+    ELF_MACHINES,
     TARGET_ID_FEATURE_SRAMECC,
     TARGET_ID_FEATURE_XNACK,
-    AmdgpuExactTargetInfo,
-    AmdgpuGenericCodeObjectInfo,
-    AmdgpuPhysicalTargetInfo,
     generic_code_object_current_version,
-    physical_target_info,
-    processor_has_physical_target_infos,
     target_id_features_for_processor,
     target_processor,
-    validate_amdgpu_target_catalog,
 )
 
 
 def test_canonical_catalog_is_closed_and_versioned() -> None:
-    validate_amdgpu_target_catalog()
     assert {
         info.processor: generic_code_object_current_version(info.processor)
         for info in AMDGPU_GENERIC_CODE_OBJECT_INFOS
@@ -54,49 +47,15 @@ def test_exact_targets_select_their_native_backend_processor() -> None:
     assert target_processor("gfx-future") is None
 
 
-def test_physical_revision_resolves_to_canonical_target() -> None:
-    assert processor_has_physical_target_infos("gfx1250")
-    assert not processor_has_physical_target_infos("gfx1100")
-    assert physical_target_info("gfx1250", 0) == AmdgpuPhysicalTargetInfo(
-        "gfx1250", 0, "gfx1250-strict"
-    )
-    assert physical_target_info("gfx1250", 1) == AmdgpuPhysicalTargetInfo(
-        "gfx1250", 1, "gfx1250"
-    )
-    assert physical_target_info("gfx1250", 2) is None
+def test_revision_and_machine_identity_are_independent_of_numeric_ip() -> None:
+    targets = {
+        info.asic_revision: (info.target, ELF_MACHINES[info.target])
+        for info in AMDGPU_PHYSICAL_TARGET_INFOS
+        if info.processor == "gfx1250"
+    }
+    assert targets == {0: ("gfx1250-strict", 0x0EB), 1: ("gfx1250", 0x049)}
 
 
-def test_rejects_member_newer_than_generic_code_object() -> None:
-    with pytest.raises(ValueError, match=r"outside .* supported range"):
-        validate_amdgpu_target_catalog(
-            (AmdgpuGenericCodeObjectInfo("gfx-test-generic", 1),),
-            (AmdgpuExactTargetInfo("gfx-test", "gfx-test-generic", 2),),
-            (),
-        )
-
-
-def test_rejects_unknown_physical_target() -> None:
-    with pytest.raises(ValueError, match="selects unknown exact target"):
-        validate_amdgpu_target_catalog(
-            (),
-            (AmdgpuExactTargetInfo("gfx-test", "gfx-test", 0),),
-            (
-                AmdgpuPhysicalTargetInfo("gfx-test", 0, "gfx-future"),
-                AmdgpuPhysicalTargetInfo("gfx-test", 1, "gfx-test"),
-            ),
-        )
-
-
-def test_rejects_physical_target_from_another_processor() -> None:
-    with pytest.raises(ValueError, match="from another processor"):
-        validate_amdgpu_target_catalog(
-            (),
-            (
-                AmdgpuExactTargetInfo("gfx-test-a", "gfx-test-a", 0),
-                AmdgpuExactTargetInfo("gfx-test-b", "gfx-test-b", 0),
-            ),
-            (
-                AmdgpuPhysicalTargetInfo("gfx-test-a", 0, "gfx-test-b"),
-                AmdgpuPhysicalTargetInfo("gfx-test-a", 1, "gfx-test-a"),
-            ),
-        )
+def test_elf_recognition_does_not_enable_a_target() -> None:
+    assert ELF_MACHINES["gfx1310"] == 0x050
+    assert target_processor("gfx1310") is None

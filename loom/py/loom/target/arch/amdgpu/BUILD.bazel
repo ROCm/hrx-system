@@ -13,7 +13,10 @@ package(
 
 iree_py_library(
     name = "target_catalog",
-    srcs = ["target_catalog.py"],
+    srcs = [
+        "processor_data.py",
+        "target_catalog.py",
+    ],
     deps = ["//loom/py/loom/target/arch:package_init"],
 )
 
