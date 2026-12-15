@@ -158,3 +158,36 @@ func.def @possible_zero_divisor_does_not_constrain_dividend(%buffer: buffer, %ra
   }
   func.return
 }
+
+// ====
+
+// The row is in [0, 256]. A zero i16 row confines the linear index to [0, 2].
+// In i8, element 768 also maps to row zero.
+func.def @guard_truncated_row(%input: buffer, %base: offset, %raw: i32) {
+  %linear = scalar.assume %raw [range(%raw, 0, 768)] : i32
+  %stride = scalar.constant 3 : i32
+  %row = scalar.divui %linear, %stride : i32
+  %view = buffer.view %input[%base] : buffer -> view<3xf32>
+  %row16 = scalar.trunci %row : i32 to i16
+  %c0_i16 = scalar.constant 0 : i16
+  %exact = scalar.cmpi eq, %row16, %c0_i16 : i16
+  cfg.cond_br %exact, ^read, ^next
+^read:
+  %origin = index.cast %linear : i32 to index
+  %value = view.load %view[%origin] : view<3xf32> -> f32
+  test.use %value : f32
+  cfg.br ^next
+^next:
+  %row8 = scalar.trunci %row : i32 to i8
+  %c0_i8 = scalar.constant 0 : i8
+  %lossy = scalar.cmpi eq, %row8, %c0_i8 : i8
+  cfg.cond_br %lossy, ^overrun, ^exit
+^overrun:
+  %other = index.cast %linear : i32 to index
+  // ERROR@+1: SUBRANGE/024 {op_name="view.load", view_axis="0"}
+  %invalid = view.load %view[%other] : view<3xf32> -> f32
+  test.use %invalid : f32
+  cfg.br ^exit
+^exit:
+  func.return
+}

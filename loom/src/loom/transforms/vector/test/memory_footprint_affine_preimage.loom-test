@@ -67,3 +67,47 @@ func.def @affine_guard_rejects_real_overrun(%storage: buffer, %base: offset, %ra
 ^exit:
   func.return
 }
+
+// ====
+
+// Narrowed index arithmetic computes the distance in i32. Since first is
+// nonnegative, distance >= 3 also proves position >= 3.
+func.def @guard_narrowed_distance(%input: buffer, %base: offset, %p: index, %f: index) {
+  %position = index.assume %p [range(%p, 0, 31)] : index
+  %first = index.assume %f [range(%f, 0, 31)] : index
+  %position32 = index.cast %position : index to i32
+  %first32 = index.cast %first : index to i32
+  %distance32 = scalar.subi %position32, %first32 : i32
+  %distance = index.cast %distance32 : i32 to index
+  %relative = index.assume %distance [range(%distance, 0, 31)] : index
+  %back = index.constant 3 : index
+  %inside = index.cmp uge, %relative, %back : index
+  %view = buffer.view %input[%base] : buffer -> view<32xf32>
+  scf.if %inside {
+    %origin = index.sub %position, %back : index
+    %value = view.load %view[%origin] : view<32xf32> -> f32
+    test.use %value : f32
+  }
+  func.return
+}
+
+// ====
+
+// The extension is exact, but the addition wraps in i8. Lane 127 produces
+// -128 and passes the comparison even though it lies outside the view.
+func.def @guard_extended_wrapping_sum(%input: buffer, %base: offset, %raw: i8) {
+  %lane = scalar.assume %raw [range(%raw, 0, 127)] : i8
+  %c1 = scalar.constant 1 : i8
+  %sum = scalar.addi %lane, %c1 : i8
+  %wide = scalar.extsi %sum : i8 to i32
+  %limit = scalar.constant 16 : i32
+  %inside = scalar.cmpi slt, %wide, %limit : i32
+  %view = buffer.view %input[%base] : buffer -> view<16xf32>
+  scf.if %inside {
+    %origin = index.cast %lane : i8 to index
+    // ERROR@+1: SUBRANGE/024 {op_name="view.load", view_axis="0"}
+    %value = view.load %view[%origin] : view<16xf32> -> f32
+    test.use %value : f32
+  }
+  func.return
+}

@@ -713,7 +713,10 @@ static iree_status_t loom_condition_facts_derive_result_preimage(
       result_facts.range_hi == ambient_result.range_hi) {
     return iree_ok_status();
   }
-  result_value = loom_value_fact_table_query_identity(fact_table, result_value);
+  // A value-preserving conversion can change the comparison's carrier.
+  // Invert the arithmetic in its own carrier using the refined numeric range.
+  result_value =
+      loom_value_fact_table_query_numeric_identity(fact_table, result_value);
   const loom_value_t* value = loom_module_value(module, result_value);
   if (loom_value_is_block_arg(value)) {
     return iree_ok_status();
