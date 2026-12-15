@@ -115,3 +115,53 @@ check.scenario @adjacent_windows {
   }
   check.return
 }
+
+// Keep negative bytes in the prefix and nonnegative bytes in the suffix.
+// At the partial word boundary the two masks disagree in every unused bit.
+kernel.def @select_sign_ranges() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %data = buffer.view %storage[%origin] : buffer -> view<128xi8>
+  %values = vector.load %data[0] : view<128xi8> -> vector<128xi8>
+  %sign_boundary = vector.splati 0 : vector<128xi8>
+  %negative = vector.cmpi slt, %values, %sign_boundary : vector<128xi8> -> vector<128xi1>
+  %nonnegative = vector.cmpi sge, %values, %sign_boundary : vector<128xi8> -> vector<128xi1>
+  %prefix = vector.slice %negative[0] : vector<128xi1> -> vector<45xi1>
+  %suffix = vector.slice %nonnegative[45] : vector<128xi1> -> vector<83xi1>
+  %keep = vector.concat<0> %prefix, %suffix : vector<45xi1>, vector<83xi1> -> vector<128xi1>
+  %result = vector.select %keep, %values, %sign_boundary : vector<128xi8>
+  vector.store %result, %data[0] : vector<128xi8>, view<128xi8>
+  kernel.return
+}
+
+func.def @select_sign_ranges_reference(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %data = buffer.view %storage[%origin] : buffer -> view<128xi8>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %boundary = index.constant 45 : index
+  %end = index.constant 128 : index
+  %sign_boundary = scalar.constant 0 : i8
+  scf.for %lane = [%begin to %end step %step] {
+    %byte = view.load %data[%lane] : view<128xi8> -> i8
+    %in_prefix = index.cmp ult, %lane, %boundary : index
+    %negative = scalar.cmpi slt, %byte, %sign_boundary : i8
+    %keep = scalar.cmpi eq, %negative, %in_prefix : i1
+    %value = scf.select %keep, %byte, %sign_boundary : i8
+    view.store %value, %data[%lane] : i8, view<128xi8>
+  }
+  func.return
+}
+
+check.scenario @select_sign_ranges_values {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %bytes = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<128xi8>
+    check.compare<@select_sign_ranges, @select_sign_ranges_reference>(%bytes) : (tensor<128xi8>) -> () {
+      check.expect.bitwise actual(%bytes) expected(%bytes) : tensor<128xi8>
+    }
+  }
+  check.return
+}

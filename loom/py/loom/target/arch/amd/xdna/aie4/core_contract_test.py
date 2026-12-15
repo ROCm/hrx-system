@@ -6,7 +6,7 @@
 
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie4.core_contract import AIE4_CORE_CONTRACT_FRAGMENT
-from loom.target.contracts import EmitDescriptorOp, SourceMemoryProject
+from loom.target.contracts import EmitDescriptorOp, GuardKind, SourceMemoryProject
 
 
 def test_packet_accesses_cover_the_row_widest_first() -> None:
@@ -72,3 +72,59 @@ def test_packet_accesses_cover_the_row_widest_first() -> None:
         for (_, width), parts in order.items():
             assert parts == sorted(parts, reverse=True)
             assert set(parts) == {size for size in widths if size <= width}
+
+
+def test_static_predicate_views_cover_every_live_window() -> None:
+    # One bit per start position makes it cheap to check the whole domain,
+    # including short final packets and intervals that cross a word.
+    def widths(shape):
+        first, last = shape.count_range or (shape.lanes, shape.lanes)
+        return range(first, last + 1)
+
+    slices = [[0] * 129 for _ in range(129)]
+    joins = [0] * 129
+    for rule in AIE4_CORE_CONTRACT_FRAGMENT.cases:
+        if rule.source_op not in (vector.vector_slice, vector.vector_concat):
+            continue
+        shapes = {
+            (guard.field, guard.element): widths(guard.type_pattern)
+            for guard in rule.guards
+            if guard.type_pattern and "i1" in guard.type_pattern.elements
+        }
+        if not shapes:
+            continue
+
+        if rule.source_op is vector.vector_slice:
+            offset = next(
+                guard
+                for guard in rule.guards
+                if guard.field == "static_offsets" and guard.minimum is not None
+            )
+            multiple = next(
+                (
+                    guard.count
+                    for guard in rule.guards
+                    if guard.kind is GuardKind.I64_ARRAY_ELEMENT_MULTIPLE
+                ),
+                1,
+            )
+            starts = sum(
+                1 << bit
+                for bit in range(offset.minimum, offset.maximum + 1)
+                if bit % multiple == 0
+            )
+            for source in shapes["source", 0]:
+                for result in shapes["result", 0]:
+                    slices[source][result] |= starts
+        else:
+            right = shapes.get(("inputs", 1), range(1, 129))
+            for result in shapes["result", 0]:
+                for left in shapes["inputs", 0]:
+                    if result - left in right:
+                        joins[result] |= 1 << left
+
+    for size in range(1, 129):
+        for length in range(1, size + 1):
+            valid = (1 << (size - length + 1)) - 1
+            assert slices[size][length] & valid == valid, (size, length)
+        assert joins[size] == (1 << size) - 2, size

@@ -27,16 +27,20 @@ from loom.target.arch.amd.xdna.aie.vector_views import (
     VectorViews,
     bitcast_alias,
     concat_guards,
+    register_slice,
     static_slice_guards,
 )
 from loom.target.contracts import (
+    AttrProject,
     DescriptorRule,
     EmitRegisterConcat,
+    EmitRegisterCopy,
     EmitRegisterSlice,
     Guard,
     Scalar,
     ValueProject,
     ValueRef,
+    ValueTypeProject,
     Vector,
 )
 
@@ -733,6 +737,261 @@ def _frexp(descriptor, first, last, *, normalize):
     )
 
 
+def _mask(first, last):
+    return Vector("i1", minimum_lanes=first, maximum_lanes=last)
+
+
+def _mask_extent(words):
+    """Lane counts that occupy exactly this many 32-bit predicate words."""
+    return _mask(32 * (words - 1) + 1, 32 * words)
+
+
+def _mask_word(program, source, count, index):
+    """Address the same packed bits in Rcmp, an R pair, or the low words of X."""
+    word = ValueRef.temporary(f"{source.field}_{source.element}_{index}")
+    if count == 1:
+        program.emits.append(EmitRegisterCopy(source, word, result_type=Scalar("i32")))
+    elif count == 2:
+        program.emits.append(
+            EmitRegisterSlice(source, word, unit_offset=index, unit_count=1)
+        )
+    else:
+        program.emits.append(
+            extract_immediate(
+                program.descriptor("vextract.32"), source, index, result=word
+            )
+        )
+    return word
+
+
+def _join_mask_halves(program, low, high, high_width):
+    # Only the low 128 bits of X are visible to byte selection. Put the
+    # upper bits in place by broadcast, then replace the first 64 bits.
+    fill = program.op("high", f"vbroadcast.{high_width}.x", high)
+    program.op(_RESULT, "vinsert.64.zero", fill, low)
+
+
+def _emit_mask(program, words):
+    if len(words) == 1:
+        program.emits.append(EmitRegisterCopy(words[0], _RESULT))
+    elif len(words) == 2:
+        program.emits.append(EmitRegisterConcat(sources=words, result=_RESULT))
+    else:
+        low = ValueRef.temporary("low_pair")
+        program.emits.append(
+            EmitRegisterConcat(sources=words[:2], result=low, unit_count=2)
+        )
+        high = words[2]
+        if len(words) == 4:
+            high = ValueRef.temporary("high_pair")
+            program.emits.append(
+                EmitRegisterConcat(sources=words[2:], result=high, unit_count=2)
+            )
+        _join_mask_halves(program, low, high, 32 * (len(words) - 2))
+
+
+def _shift_mask_words(program, words, count, down, up):
+    # A negative LSHL shifts right. Each output combines the upper
+    # bits of one word with the low bits of its successor.
+    for index in range(count):
+        word = program.op(f"lower_{index}", "lshl.r", words[index], down)
+        if index + 1 < len(words):
+            carry = program.op(f"carry_{index}", "lshl.r", words[index + 1], up)
+            word = program.op(f"merged_{index}", "or.r", word, carry)
+        yield word
+
+
+def _predicate_slices(descriptor):
+    """Keep bit i as the decision for lane i across native packet widths."""
+    word, pair, packed = _mask(1, 32), _mask(33, 64), _mask(65, 128)
+    source = ValueRef.operand("source")
+
+    def rule(shape, result, first, last, program, *, multiple=1):
+        guards = static_slice_guards(shape, result, first, last)
+        if multiple > 1:
+            guards += (Guard.i64_array_element_multiple("static_offsets", 0, multiple),)
+        return DescriptorRule(
+            source_op=vector.vector_slice, guards=guards, emit=program.emits
+        )
+
+    def extract(program, source, bits, lane):
+        # VEXTRACT.64 writes an R pair directly. Narrower results must
+        # be addressable in the comparison subset of scalar registers.
+        result = _RESULT if bits == 64 else ValueRef.temporary("extracted")
+        program.emits.append(
+            extract_immediate(
+                descriptor(f"vextract.{bits}"), source, lane, result=result
+            )
+        )
+        if bits != 64:
+            program.emits.append(EmitRegisterCopy(result, _RESULT))
+
+    def shift_to(bit):
+        return AttrProject.i64_array_literal_minus_element(
+            "static_offsets", element=0, literal=bit
+        )
+
+    for shape in (word, pair, packed):
+        yield register_slice(shape, shape, 0)
+    for part in range(2):
+        yield register_slice(pair, word, 32 * part, unit=part)
+
+    # Project a native packet directly from X. The two middle words
+    # of the packed mask straddle two VEXTRACT.64 positions.
+    for bits in (64, 32, 16, 8):
+        result = pair if bits == 64 else _mask(1, bits)
+        lane = AttrProject.i64_array_element_quotient(
+            "static_offsets", element=0, divisor=bits
+        )
+        program = _LaneProgram(descriptor)
+        extract(program, source, bits, lane)
+        yield rule(packed, result, 0, 128 - bits, program, multiple=bits)
+    program = _LaneProgram(descriptor)
+    _emit_mask(program, [_mask_word(program, source, 4, i) for i in (1, 2)])
+    yield rule(packed, pair, 32, 32, program)
+
+    # VSHIFT addresses bytes. Other byte-aligned windows can stay in
+    # X even when they cross three or four words.
+    for result, bits in ((packed, 128), (pair, 64), (word, 32)):
+        program = _LaneProgram(descriptor)
+        offset = program.literal(
+            "offset",
+            "mov.r",
+            AttrProject.i64_array_element_quotient(
+                "static_offsets", element=0, divisor=8
+            ),
+        )
+        window = program.op(
+            _RESULT if bits == 128 else "window", "vshift.x", source, source, offset
+        )
+        if bits < 128:
+            extract(program, window, bits, 0)
+        yield rule(packed, result, 8, 128 - result.minimum_lanes, program, multiple=8)
+
+    for shape, capacity in ((word, 1), (pair, 2), (packed, 4)):
+        for start in range(capacity):
+            base = start * 32
+            remaining = capacity - start
+
+            # Up to 16 bits starting at offsets 1..16 fit in one word.
+            # This includes splitting a comparison for two i64 packets.
+            if remaining > 1:
+                program = _LaneProgram(descriptor)
+                value = _mask_word(program, source, capacity, start)
+                down = program.literal("down", "mov.r", shift_to(base))
+                _emit_mask(program, [program.op("shifted", "lshl.r", value, down)])
+                yield rule(shape, _mask(1, 16), base + 1, base + 16, program)
+            for count in range(1, remaining + 1):
+                program = _LaneProgram(descriptor)
+                words = [
+                    _mask_word(program, source, capacity, start + i)
+                    for i in range(min(count + 1, remaining))
+                ]
+                down = program.literal("down", "mov.r", shift_to(base))
+                up = (
+                    program.literal("up", "mov.r", shift_to(base + 32))
+                    if len(words) > 1
+                    else None
+                )
+                result = list(_shift_mask_words(program, words, count, down, up))
+                _emit_mask(program, result)
+                yield rule(shape, _mask_extent(count), base + 1, base + 31, program)
+
+
+def _predicate_concats(descriptor):
+    left = ValueRef.operand("inputs", element=0)
+    right = ValueRef.operand("inputs", element=1)
+    # Two i64 packets produce 16 decisions each. Clear the inactive
+    # left bits with an unsigned halfword extension.
+    program = _LaneProgram(descriptor)
+    low = program.op("low", "extend.u16", left, copy=("s0",))
+    shift = program.literal("shift", "mov.r", 16)
+    high = program.op("high", "lshl.r", right, shift, copy=("s0",))
+    _emit_mask(program, [program.op("combined", "or.r", low, high)])
+    yield DescriptorRule(
+        source_op=vector.vector_concat,
+        guards=concat_guards(_mask(16, 16), _mask(17, 32)),
+        emit=program.emits,
+    )
+
+    # A full left word joins directly to the next word. A full left pair
+    # stays intact when extending into the vector bank.
+    for left_count in range(1, 4):
+        boundary = 32 * left_count
+        for right_count in range(1, 5 - left_count):
+            program = _LaneProgram(descriptor)
+            count = left_count + right_count
+            if count == 2:
+                program.emits.append(
+                    EmitRegisterConcat(sources=(left, right), result=_RESULT)
+                )
+            elif left_count == 2:
+                high = _mask_word(program, right, 1, 0) if right_count == 1 else right
+                _join_mask_halves(program, left, high, 32 * right_count)
+            else:
+                words = [
+                    _mask_word(program, source, size, index)
+                    for source, size in ((left, left_count), (right, right_count))
+                    for index in range(size)
+                ]
+                _emit_mask(program, words)
+            yield DescriptorRule(
+                source_op=vector.vector_concat,
+                guards=concat_guards(_mask(boundary, boundary), _mask_extent(count)),
+                emit=program.emits,
+            )
+
+    # A partial left word shares space with the first right word. All
+    # subsequent words use the same pair of complementary shifts.
+    for count in range(1, 5):
+        for left_count in range(1, count + 1):
+            base = 32 * (left_count - 1)
+            tail = count - left_count
+            # Sharing the boundary consumes at most one right word. The
+            # right operand covers the tail alone or one additional word.
+            for right_count in range(max(1, tail), tail + 2):
+                program = _LaneProgram(descriptor)
+                prefix = [
+                    _mask_word(program, left, left_count, i) for i in range(left_count)
+                ]
+                suffix = [
+                    _mask_word(program, right, right_count, i)
+                    for i in range(right_count)
+                ]
+                mask = program.literal(
+                    "mask",
+                    "mov.r.long",
+                    ValueTypeProject.static_dim_low_bits_mask(left, addend=-base),
+                )
+                up = program.literal(
+                    "up",
+                    "mov.r",
+                    ValueTypeProject.static_dim_scaled(left, scale=1, addend=-base),
+                )
+                head = program.op("masked", "and.r", prefix[-1], mask)
+                carry = program.op("shifted", "lshl.r", suffix[0], up)
+                prefix[-1] = program.op("boundary", "or.r", head, carry)
+                if tail:
+                    down = program.literal(
+                        "down",
+                        "mov.r",
+                        ValueTypeProject.static_dim_scaled(
+                            left, scale=1, addend=-base - 32
+                        ),
+                    )
+                    prefix.extend(_shift_mask_words(program, suffix, tail, down, up))
+                _emit_mask(program, prefix)
+                yield DescriptorRule(
+                    source_op=vector.vector_concat,
+                    guards=concat_guards(
+                        _mask(base + 1, base + 31),
+                        _mask_extent(count),
+                        _mask_extent(right_count),
+                    ),
+                    emit=program.emits,
+                )
+
+
 def _accumulator_views(descriptor):
     """A 64-word DM transfers one CM half at a time through a Y pair."""
     yield from _broadcasts(descriptor, 32, ("i32",), True, 64, 64, accumulator=True)
@@ -911,3 +1170,5 @@ def lane_rules(descriptor, payloads):
         ):
             yield _integer_to_float(descriptor, element, sign, first, last)
     yield from _accumulator_views(descriptor)
+    yield from _predicate_slices(descriptor)
+    yield from _predicate_concats(descriptor)

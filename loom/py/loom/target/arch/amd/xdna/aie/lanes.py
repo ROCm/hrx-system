@@ -15,12 +15,14 @@ from loom.target.arch.amd.xdna.aie.word_pairs import select_words
 from loom.target.contracts import (
     AttrProject,
     DescriptorEmitForm,
+    DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
     EmitRegisterConcat,
     EmitRegisterSlice,
     Guard,
     Scalar,
+    SourceValueKind,
     TypePattern,
     ValueRef,
     Vector,
@@ -59,11 +61,18 @@ def nibble_unpack_guards(width: int, pair: bool) -> tuple[Guard, ...]:
 
 
 def extract_immediate(
-    op: Descriptor, source: ValueRef, lane: int | AttrProject
+    op: Descriptor,
+    source: ValueRef,
+    lane: int | AttrProject,
+    *,
+    result: ValueRef = _RESULT,
 ) -> EmitDescriptorOp:
     return EmitDescriptorOp(
         descriptor=op,
-        results={"dst": _RESULT},
+        results={"dst": result},
+        result_types={"dst": DescriptorResultType()}
+        if result.kind is SourceValueKind.TEMPORARY
+        else None,
         operands={"s1": source},
         immediates={"idx": lane},
         form=DescriptorEmitForm.OP,
