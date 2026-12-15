@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//loom/build_tools/amdgpu:target_config.bzl", "LOOM_AMDGPU_DESCRIPTOR_SET_EXACT_PROCESSORS")
 load(
     "//loom/build_tools/bazel:defs.bzl",
     "loom_corpus_build",
@@ -174,6 +175,13 @@ _COMPILE_XFAILS = {
     },
 }
 
+_GFX11_WMMA_TARGETS = (
+    LOOM_AMDGPU_DESCRIPTOR_SET_EXACT_PROCESSORS["descriptor_set_rdna3_core"] +
+    LOOM_AMDGPU_DESCRIPTOR_SET_EXACT_PROCESSORS["descriptor_set_rdna3_5_core"] + [
+        "gfx11-generic",
+    ]
+)
+
 # Packed half results need coordinate retention across component arithmetic.
 _COMPILE_XFAILS.update({
     "//loom/target/amdgpu:" + target: {
@@ -186,30 +194,12 @@ _COMPILE_XFAILS.update({
         "gfx942",
         "gfx950",
         "gfx9-4-generic",
-        "gfx1100",
-        "gfx1101",
-        "gfx1102",
-        "gfx1103",
-        "gfx1150",
-        "gfx1151",
-        "gfx1152",
-        "gfx1153",
-        "gfx11-generic",
-    ]
+    ] + _GFX11_WMMA_TARGETS
 })
 
 # Standalone F16 operand tiles need a portable carrier extent for replicated
 # WMMA layouts and a matching layout for the gfx12.5 instruction family.
-_F16_OPERAND_LAYOUT_XFAIL_TARGETS = [
-    "gfx1100",
-    "gfx1101",
-    "gfx1102",
-    "gfx1103",
-    "gfx1150",
-    "gfx1151",
-    "gfx1152",
-    "gfx1153",
-    "gfx11-generic",
+_F16_OPERAND_LAYOUT_XFAIL_TARGETS = _GFX11_WMMA_TARGETS + [
     "gfx1250",
     "gfx1250-strict",
     "gfx1251",

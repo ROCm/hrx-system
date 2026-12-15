@@ -38,7 +38,7 @@ describe the platform prerequisites. Select `--device=amdgpu`, or use
 | Target family | Compilation | Execution | Kernels | Pipelines | Correctness | Performance |
 | --- | --- | --- | --- | --- | --- | --- |
 | **RDNA 3**<br>`gfx1100`–`gfx1103` | HSACO | Native | Yes | — | Broad | Tuned |
-| **RDNA 3.5**<br>`gfx1150`–`gfx1153` | HSACO | Native | Yes | — | Broad | Tuned |
+| **RDNA 3.5**<br>`gfx1150`–`gfx1154` | HSACO | Native | Yes | — | Broad | Tuned |
 | **RDNA 4**<br>`gfx1200`, `gfx1201` | HSACO | Native | Yes | — | Broad | Tuned |
 | **GFX11.7 / RDNA 4m**<br>`gfx1170`–`gfx1172` | HSACO | Native | Yes | — | Focused | Baseline |
 

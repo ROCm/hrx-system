@@ -148,6 +148,7 @@ AMDGPU_EXACT_TARGET_INFOS = (
     AmdgpuExactTargetInfo("gfx1151", "gfx11-generic", 1),
     AmdgpuExactTargetInfo("gfx1152", "gfx11-generic", 1),
     AmdgpuExactTargetInfo("gfx1153", "gfx11-generic", 1),
+    AmdgpuExactTargetInfo("gfx1154", "gfx11-generic", 1),
     AmdgpuExactTargetInfo("gfx1170", "gfx1170", 0),
     AmdgpuExactTargetInfo("gfx1171", "gfx1171", 0),
     AmdgpuExactTargetInfo("gfx1172", "gfx1172", 0),

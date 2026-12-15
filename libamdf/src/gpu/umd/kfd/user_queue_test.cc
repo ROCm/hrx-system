@@ -1192,9 +1192,9 @@ TEST_F(KfdUserQueueTest, AqlEncodesCallerOwnedRetainedScratchPerXcc) {
 
 TEST_F(KfdUserQueueTest, AqlSelectsDispatchTimestampsBeforeNativeActivation) {
   for (const uint32_t target :
-       {90400u, 90401u, 90402u, 90500u, 110000u, 110001u, 110002u, 110003u,
-        110500u, 110501u, 110502u, 110503u, 110700u, 110701u, 110702u, 120000u,
-        120001u, 120500u, 120501u}) {
+       {90400u,  90401u,  90402u,  90500u,  110000u, 110001u, 110002u,
+        110003u, 110500u, 110501u, 110502u, 110503u, 110504u, 110700u,
+        110701u, 110702u, 120000u, 120001u, 120500u, 120501u}) {
     SCOPED_TRACE(target);
     SelectAqlTopology();
     const bool cdna = target < 100000;

@@ -148,6 +148,7 @@ def test_target_record_enum_values_are_stable_and_explicit() -> None:
         "gfx9-4-generic": 23,
         "gfx1250-strict": 24,
         "gfx90a": 25,
+        "gfx1154": 26,
     }
 
 

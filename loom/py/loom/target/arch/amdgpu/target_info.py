@@ -1765,6 +1765,7 @@ AMDGPU_PROCESSOR_INFOS: tuple[AmdgpuProcessorInfo, ...] = (
     ),
     gfx115x_processor_info("gfx1152", 0x055),
     gfx115x_processor_info("gfx1153", 0x058),
+    gfx115x_processor_info("gfx1154", 0x057),
     rdna4m_processor_info("gfx1170", 0x05D),
     rdna4m_processor_info("gfx1171", 0x05E),
     rdna4m_processor_info("gfx1172", 0x05C),
@@ -2049,6 +2050,12 @@ AMDGPU_TARGET_INFOS: tuple[AmdgpuTargetInfo, ...] = (
         enum_value=25,
         doc="CDNA 2 gfx90a target row.",
         default_for_descriptor_set=True,
+    ),
+    AmdgpuTargetInfo(
+        target="gfx1154",
+        processor="gfx1154",
+        enum_value=26,
+        doc="RDNA 3.5 gfx1154 target row.",
     ),
 )
 

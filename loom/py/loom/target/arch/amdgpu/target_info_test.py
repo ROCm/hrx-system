@@ -360,6 +360,7 @@ def test_wave64_valu_mask_write_hazard_covers_gfx11_processors() -> None:
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1154",
         "gfx1170",
         "gfx1171",
         "gfx1172",
@@ -379,6 +380,7 @@ def test_occupancy_local_memory_granularity_matches_physical_families() -> None:
             "gfx1151",
             "gfx1152",
             "gfx1153",
+            "gfx1154",
             "gfx1170",
             "gfx1171",
             "gfx1172",
@@ -458,6 +460,7 @@ def test_occupancy_register_classes_match_physical_families() -> None:
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1154",
         "gfx1170",
         "gfx1171",
         "gfx1172",
@@ -939,6 +942,7 @@ def test_rdna3_5_processors_use_gfx11_matrix_shapes() -> None:
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1154",
     }
     for processor in processors:
         assert processor.features.matrix == AMDGPU_MATRIX_FEATURE_PROFILE_WMMA_GFX11

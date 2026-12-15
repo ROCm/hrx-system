@@ -106,6 +106,9 @@ static inline const char* iree_amdgpu_code_object_target_for_exact(
   if (strcmp(exact_target, "gfx1153") == 0) {
     return "gfx11-generic";
   }
+  if (strcmp(exact_target, "gfx1154") == 0) {
+    return "gfx11-generic";
+  }
   if (strcmp(exact_target, "gfx1170") == 0) {
     return "gfx1170";
   }

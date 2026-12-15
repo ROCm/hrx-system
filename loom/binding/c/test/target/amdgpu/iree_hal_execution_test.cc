@@ -99,6 +99,8 @@ constexpr char kWideScaledSourceText[] =
                                 "amdgpu.rdna3_5.core")
     AMDGPU_SPILL_OFFSET_PROVIDER(gfx1153, "gfx1153",
                                 "amdgpu.rdna3_5.core")
+    AMDGPU_SPILL_OFFSET_PROVIDER(gfx1154, "gfx1154",
+                                "amdgpu.rdna3_5.core")
 #endif
 #if defined(LOOM_AMDGPU_DESCRIPTOR_SET_RDNA4M_CORE)
     AMDGPU_SPILL_OFFSET_PROVIDER(gfx1170, "gfx1170",

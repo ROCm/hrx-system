@@ -31,6 +31,7 @@ set(_LOOM_AMDGPU_SUPPORTED_EXACT_PROCESSORS
   "gfx1151"
   "gfx1152"
   "gfx1153"
+  "gfx1154"
   "gfx1170"
   "gfx1171"
   "gfx1172"
@@ -62,6 +63,7 @@ set(_LOOM_AMDGPU_SUPPORTED_DESCRIPTOR_BACKED_PROCESSORS
   "gfx1151"
   "gfx1152"
   "gfx1153"
+  "gfx1154"
   "gfx1170"
   "gfx1171"
   "gfx1172"
@@ -99,6 +101,7 @@ set(_LOOM_AMDGPU_SUPPORTED_TARGETS
   "gfx9-4-generic"
   "gfx1250-strict"
   "gfx90a"
+  "gfx1154"
 )
 
 set(_LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES
@@ -186,6 +189,7 @@ set(_LOOM_AMDGPU_DESCRIPTOR_SET_EXACT_PROCESSORS_descriptor_set_rdna3_5_core
   "gfx1151"
   "gfx1152"
   "gfx1153"
+  "gfx1154"
 )
 set(_LOOM_AMDGPU_DESCRIPTOR_SET_GENERIC_PROCESSORS_descriptor_set_rdna3_5_core
 )

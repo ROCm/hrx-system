@@ -44,3 +44,11 @@ template.def<@execution_resource_id> target(@resource_gfx1153_target) @resource_
   %id = scalar.andi %hardware, %mask : i32
   template.return %id : i32
 }
+
+amdgpu.target<gfx1154> @resource_gfx1154_target
+template.def<@execution_resource_id> target(@resource_gfx1154_target) @resource_gfx1154() -> (i32) {
+  %hardware, %domain = low.invoke @execution_resource_rdna35() : () -> (i32, i32)
+  %mask = scalar.constant 1915904 : i32
+  %id = scalar.andi %hardware, %mask : i32
+  template.return %id : i32
+}

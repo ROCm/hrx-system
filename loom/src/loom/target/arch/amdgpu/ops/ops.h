@@ -51,7 +51,8 @@ typedef enum loom_amdgpu_target_kind_e {
   LOOM_AMDGPU_TARGET_KIND_GFX9_4_GENERIC = 23,
   LOOM_AMDGPU_TARGET_KIND_GFX1250_STRICT = 24,
   LOOM_AMDGPU_TARGET_KIND_GFX90A = 25,
-  LOOM_AMDGPU_TARGET_KIND_COUNT_ = 26,
+  LOOM_AMDGPU_TARGET_KIND_GFX1154 = 26,
+  LOOM_AMDGPU_TARGET_KIND_COUNT_ = 27,
 } loom_amdgpu_target_kind_t;
 
 // Configurable AMDHSA target-ID feature.
