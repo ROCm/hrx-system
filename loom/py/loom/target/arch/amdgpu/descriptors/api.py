@@ -815,28 +815,15 @@ def amdgpu_immediate_encoding_id_items() -> tuple[tuple[str, int], ...]:
 def amdgpu_common_reg_class_ids() -> tuple[tuple[str, int], ...]:
     """Returns descriptor-set-local register-class IDs shared by all AMDGPU sets."""
 
-    result: list[tuple[str, int]] = []
-    for reg_class_name in (_REG_SGPR, _REG_VGPR, _REG_SCC, _REG_EXEC, _REG_VCC):
-        expected_reg_class_id: int | None = None
-        for descriptor_set in _amdgpu_core_descriptor_set_bases():
-            reg_class_id = next(
-                i
-                for i, reg_class in enumerate(descriptor_set.reg_classes)
-                if reg_class.name == reg_class_name
-            )
-            if expected_reg_class_id is None:
-                expected_reg_class_id = reg_class_id
-            elif expected_reg_class_id != reg_class_id:
+    common = (_SGPR_CLASS, _VGPR_CLASS, *_COMMON_STATE_CLASSES)
+    for descriptor_set in _amdgpu_core_descriptor_set_bases():
+        for reg_class in common:
+            if descriptor_set.reg_class_ids.get(reg_class.name) != reg_class.class_id:
                 raise ValueError(
-                    f"AMDGPU common register class '{reg_class_name}' has "
-                    "inconsistent descriptor-set-local IDs"
+                    f"{descriptor_set.key}: expected class {reg_class.class_id} "
+                    f"for '{reg_class.name}'"
                 )
-        if expected_reg_class_id is None:
-            raise ValueError(
-                f"AMDGPU common register class '{reg_class_name}' is missing"
-            )
-        result.append((reg_class_name, expected_reg_class_id))
-    return tuple(result)
+    return tuple((row.name, row.class_id) for row in common)
 
 
 def _with_overlay_descriptors(

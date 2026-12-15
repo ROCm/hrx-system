@@ -62,11 +62,12 @@ _COMBINING_KIND_DOMAIN = "aie2p.array.combining_kind"
 _REFERENCE_BANK = 1
 
 
-def _reference_reg_class(name: str, bit_width: int = 32) -> RegClass:
+def _reference_reg_class(class_id: int, name: str, bit_width: int = 32) -> RegClass:
     return RegClass(
         name,
         bit_width,
         SpillSlotSpace.PRIVATE,
+        class_id=class_id,
         flags=(
             RegClassFlag.VIRTUAL_ONLY,
             RegClassFlag.REFERENCE,
@@ -463,14 +464,14 @@ AIE2P_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     generator_version=2,
     requires_structured_control_flow=True,
     reg_classes=(
-        _reference_reg_class(_REG_SCALAR),
-        _reference_reg_class(_REG_OFFSET, bit_width=64),
-        _reference_reg_class(_REG_BINDING),
-        _reference_reg_class(_REG_GROUP),
-        _reference_reg_class(_REG_WORKER),
-        _reference_reg_class(_REG_SENDER),
-        _reference_reg_class(_REG_RECEIVER),
-        _reference_reg_class(_REG_CHANNEL),
+        _reference_reg_class(0, _REG_SCALAR),
+        _reference_reg_class(1, _REG_OFFSET, bit_width=64),
+        _reference_reg_class(2, _REG_BINDING),
+        _reference_reg_class(3, _REG_GROUP),
+        _reference_reg_class(4, _REG_WORKER),
+        _reference_reg_class(5, _REG_SENDER),
+        _reference_reg_class(6, _REG_RECEIVER),
+        _reference_reg_class(7, _REG_CHANNEL),
     ),
     resources=(
         Resource(

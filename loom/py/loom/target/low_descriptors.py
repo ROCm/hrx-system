@@ -424,6 +424,8 @@ class DescriptorCategory:
 
 @dataclass(frozen=True, slots=True)
 class RegClass:
+    # Permanent descriptor-set-local ID carried by register types in bytecode.
+    class_id: int = field(kw_only=True)
     name: str
     alloc_unit_bits: int
     spill_slot_space: SpillSlotSpace
@@ -851,6 +853,7 @@ class DescriptorSet:
     c_table_prefix: str
     c_enum_prefix: str
     generator_version: int
+    # Live declarations in class ID order. Views and retired slots can be sparse.
     reg_classes: tuple[RegClass, ...]
     resources: tuple[Resource, ...]
     schedule_classes: tuple[ScheduleClass, ...]
@@ -858,6 +861,14 @@ class DescriptorSet:
     # First descriptor indexed by source key for contract lookup.
     _descriptors_by_key: Mapping[str, Descriptor] = field(
         init=False, repr=False, compare=False, hash=False
+    )
+    # Retired IDs stay allocated even when the last class in a table retires.
+    reserved_reg_class_ids: tuple[int, ...] = field(kw_only=True, default=())
+    # Names and numbered slots for the same classes in every consumer.
+    reg_class_ids: Mapping[str, int] = field(init=False, repr=False, compare=False)
+    # A feature subset or a retired class can leave a slot empty.
+    reg_class_slots: tuple[RegClass | None, ...] = field(
+        init=False, repr=False, compare=False
     )
     # Dense target-table storage ordinal shared by views over the same tables.
     descriptor_set_ordinal: int | None = None
@@ -880,6 +891,36 @@ class DescriptorSet:
     requires_function_data_layout: bool = False
 
     def __post_init__(self) -> None:
+        classes: dict[int, RegClass | None] = dict.fromkeys(self.reserved_reg_class_ids)
+        if len(classes) != len(self.reserved_reg_class_ids):
+            raise ValueError(f"DescriptorSet '{self.key}': duplicate reserved class ID")
+        class_ids: dict[str, int] = {}
+        for row in self.reg_classes:
+            if row.name in class_ids:
+                raise ValueError(
+                    f"DescriptorSet '{self.key}': duplicate register class '{row.name}'"
+                )
+            if row.class_id in classes:
+                previous = classes[row.class_id]
+                owner = f"assigned to '{previous.name}'" if previous else "reserved"
+                raise ValueError(
+                    f"DescriptorSet '{self.key}': register class ID {row.class_id} "
+                    f"for '{row.name}' is already {owner}"
+                )
+            classes[row.class_id] = row
+            class_ids[row.name] = row.class_id
+        for class_id in classes:
+            if not isinstance(class_id, int) or not 0 <= class_id < 0xFFFF:
+                raise ValueError(
+                    f"DescriptorSet '{self.key}': invalid register class ID {class_id}"
+                )
+        slots = tuple(classes.get(i) for i in range(max(classes, default=-1) + 1))
+        object.__setattr__(
+            self, "reg_classes", tuple(row for row in slots if row is not None)
+        )
+        object.__setattr__(self, "reg_class_slots", slots)
+        object.__setattr__(self, "reg_class_ids", MappingProxyType(class_ids))
+
         descriptors_by_key: dict[str, Descriptor] = {}
         for descriptor in self.descriptors:
             descriptors_by_key.setdefault(descriptor.key, descriptor)
@@ -964,6 +1005,12 @@ class DescriptorSet:
                     f"'{descriptor.key}' category '{descriptor.category.key}' "
                     "is not declared in categories"
                 )
+
+    def reg_class_by_id(self, class_id: int) -> RegClass | None:
+        """Returns the active class at its permanent ID, if present."""
+        if 0 <= class_id < len(self.reg_class_slots):
+            return self.reg_class_slots[class_id]
+        return None
 
     def descriptor_by_key(self, key: str) -> Descriptor | None:
         """Returns the first descriptor with `key`, if present."""

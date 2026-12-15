@@ -29,33 +29,23 @@ from loom.target.low_descriptors import (
     IssueUse,
     LatencyKind,
     ModelQuality,
-    RegClass,
-    RegClassFlag,
     Resource,
     ResourceKind,
     ScheduleClass,
-    SpillSlotSpace,
 )
 
 from .common import (
-    _REG_XMM,
-    _REG_YMM,
-    _REG_ZMM,
     _RESOURCE_DOT,
     _SCHEDULE_VECTOR_DOT_XMM,
     _SCHEDULE_VECTOR_DOT_YMM,
     _SCHEDULE_VECTOR_DOT_ZMM,
     _packed_dot_descriptor,
     _vector_lane_units,
+    _vector_reg_class,
 )
 
 _PACKED_DOT_SOURCE_DIR = Path("loom/src/loom/target/arch/x86")
 _PACKED_DOT_PUBLIC_HEADER_DIR = "loom/target/arch/x86"
-_PACKED_DOT_VECTOR_WIDTH_TO_REG_CLASS = {
-    128: _REG_XMM,
-    256: _REG_YMM,
-    512: _REG_ZMM,
-}
 _PACKED_DOT_VECTOR_WIDTH_TO_SCHEDULE = {
     128: _SCHEDULE_VECTOR_DOT_XMM,
     256: _SCHEDULE_VECTOR_DOT_YMM,
@@ -81,22 +71,6 @@ def _packed_dot_public_header(stem: str) -> str:
 
 def _packed_dot_header_guard(stem: str) -> str:
     return f"LOOM_TARGET_ARCH_X86_{stem.upper()}_DESCRIPTORS_H_"
-
-
-def _packed_dot_reg_classes(
-    vector_bit_widths: Sequence[int], *, allocatable_count: int
-) -> tuple[RegClass, ...]:
-    return tuple(
-        RegClass(
-            _PACKED_DOT_VECTOR_WIDTH_TO_REG_CLASS[vector_bit_width],
-            vector_bit_width,
-            SpillSlotSpace.STACK,
-            flags=(RegClassFlag.PHYSICAL,),
-            allocatable_count=allocatable_count,
-            alias_set_id=1,
-        )
-        for vector_bit_width in vector_bit_widths
-    )
 
 
 def _packed_dot_resources() -> tuple[Resource, ...]:
@@ -189,8 +163,8 @@ def _descriptor_set(
         c_enum_prefix=c_enum_prefix,
         generator_version=1,
         supports_native_scheduling=True,
-        reg_classes=_packed_dot_reg_classes(
-            vector_bit_widths, allocatable_count=allocatable_count
+        reg_classes=tuple(
+            _vector_reg_class(width, allocatable_count) for width in vector_bit_widths
         ),
         resources=_packed_dot_resources(),
         schedule_classes=_packed_dot_schedule_classes(vector_bit_widths),

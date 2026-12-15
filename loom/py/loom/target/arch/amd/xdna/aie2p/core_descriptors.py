@@ -454,19 +454,93 @@ def _operand_register_class(
     return _low_register_class_name(_operand_storage_machine_class(spec, operand))
 
 
-_EXPLICIT_STORAGE_MACHINE_CLASS_NAMES = tuple(
-    sorted(
-        {
-            _operand_storage_machine_class(spec, operand)
-            for spec in descriptor_specs._DESCRIPTOR_SPECS
-            for operand in (
-                *descriptor_specs._MACHINE_FORMS[spec.form_name].outputs,
-                *descriptor_specs._MACHINE_FORMS[spec.form_name].inputs,
-            )
-            if operand.kind is not MachineOperandKind.IMMEDIATE
-        }
-    )
-)
+# Permanent Low class IDs. Instruction selection can add or stop using
+# a class without changing the identity of any serialized register.
+_EXPLICIT_REGISTER_CLASS_IDS = {
+    "VEC256": 0,
+    "eBMLL": 1,
+    "eD": 2,
+    "eDC": 3,
+    "eDCH": 4,
+    "eDJ": 5,
+    "eDM": 6,
+    "eDN": 7,
+    "eDS": 8,
+    "eLPredicate": 9,
+    "eLdFifoReg": 10,
+    "eM": 11,
+    "eP": 12,
+    "ePS": 13,
+    "eR": 14,
+    "eRF2": 15,
+    "eRS16": 16,
+    "eS": 17,
+    "mBMSm": 18,
+    "mBMs": 19,
+    "mCRMCDEn": 20,
+    "mCRPackSize": 21,
+    "mCRRnd": 22,
+    "mCRSCDEn": 23,
+    "mCRSRSMode": 24,
+    "mCRSat": 25,
+    "mCRUPSMode": 26,
+    "mCRUnpackSize": 27,
+    "mCoreID": 28,
+    "mEXa": 29,
+    "mL8m": 30,
+    "mLEm": 33,
+    "mLRm": 34,
+    "mLSm": 35,
+    "mPfs": 36,
+    "mR16_vcompare": 37,
+    "mR26_fifo_st": 38,
+    "mR26_lock": 39,
+    "mR27_select": 40,
+    "mR28_tlast": 41,
+    "mR29_insert": 42,
+    "mR31_divs": 43,
+    "mR31_scd": 44,
+    "mS2": 45,
+    "mS3": 46,
+    "mSPm": 47,
+    "mSRCarry": 48,
+    "mSRMS0": 49,
+    "mSRSS0": 50,
+    "mStFifo": 51,
+    "mLCm": 81,
+}
+
+_IMPLICIT_REGISTER_CLASS_IDS = {
+    "crF2BMask": 52,
+    "crF2FMask": 53,
+    "crF2IMask": 54,
+    "crFPCnvFl2FxMask": 55,
+    "crFPCnvFx2FlMask": 56,
+    "crFPMask": 57,
+    "crFPNlfMask": 58,
+    "packSign0": 59,
+    "packSign1": 60,
+    "pe2_ads": 61,
+    "srF2BFlags": 62,
+    "srF2FFlags": 63,
+    "srF2IFlags": 64,
+    "srFPCnvFl2Fx": 65,
+    "srFPCnvFx2Fl": 66,
+    "srFPFlags": 67,
+    "srFPNlf": 68,
+    "srFifo_of": 69,
+    "srFifo_uf": 70,
+    "srSRS_of": 71,
+    "srUPS_of": 72,
+    "srsSign0": 73,
+    "srsSign1": 74,
+    "unpackSign0": 75,
+    "unpackSign1": 76,
+    "upsSign0": 77,
+    "upsSign1": 78,
+    "vaddSign0": 79,
+    "vaddSign1": 80,
+}
 
 _IMPLICIT_REGISTER_LAYOUT_OVERRIDES = {
     # The link register participates in both the 20-bit address and 32-bit
@@ -487,7 +561,7 @@ _IMPLICIT_REGISTER_LAYOUTS = {
 def _selected_singleton_machine_class_name(register_name: str) -> str | None:
     matches = tuple(
         machine_class_name
-        for machine_class_name in _EXPLICIT_STORAGE_MACHINE_CLASS_NAMES
+        for machine_class_name in _EXPLICIT_REGISTER_CLASS_IDS
         if _MACHINE_CLASSES[machine_class_name].candidates == (register_name,)
     )
     if len(matches) > 1:
@@ -547,12 +621,11 @@ def _reg_classes() -> tuple[RegClass, ...]:
             full_part_masks.get(part.reg_class, 0) | part.mask
         )
     result: list[RegClass] = []
-    for target_bank_id, machine_name in enumerate(
-        _EXPLICIT_STORAGE_MACHINE_CLASS_NAMES, start=1
-    ):
+    for machine_name, class_id in _EXPLICIT_REGISTER_CLASS_IDS.items():
         machine_class = _MACHINE_CLASSES[machine_name]
         result.append(
             RegClass(
+                class_id=class_id,
                 name=_low_register_class_name(machine_name),
                 alloc_unit_bits=machine_class.layout.register_size_bits,
                 spill_unit_bits=machine_class.layout.spill_size_bits,
@@ -571,28 +644,19 @@ def _reg_classes() -> tuple[RegClass, ...]:
                     ),
                     RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
                 ),
-                target_bank_id=target_bank_id,
+                target_bank_id=class_id + 1,
                 full_register_part_mask=full_part_masks.get(
                     _low_register_class_name(machine_name), 0x1
                 ),
                 physical_registers=machine_class.candidates,
             )
         )
-    next_bank_id = len(result) + 1
-    selected_implicit_registers = sorted(
-        {
-            operand.register_name
-            for spec in descriptor_specs._DESCRIPTOR_SPECS
-            for operand in CORE_IMPLICIT_OPERANDS[spec.form_name]
-        }
-    )
-    for register_name in selected_implicit_registers:
+    for register_name, class_id in _IMPLICIT_REGISTER_CLASS_IDS.items():
         register_class_name = _implicit_register_class_name(register_name)
-        if any(row.name == register_class_name for row in result):
-            continue
         layout = _implicit_register_layout(register_name)
         result.append(
             RegClass(
+                class_id=class_id,
                 name=register_class_name,
                 alloc_unit_bits=layout.register_size_bits,
                 spill_unit_bits=layout.spill_size_bits,
@@ -604,11 +668,10 @@ def _reg_classes() -> tuple[RegClass, ...]:
                     RegClassFlag.UNSPILLABLE,
                     RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
                 ),
-                target_bank_id=next_bank_id,
+                target_bank_id=class_id + 1,
                 physical_registers=(register_name,),
             )
         )
-        next_bank_id += 1
     return tuple(result)
 
 
@@ -673,7 +736,7 @@ def _register_packing_members(
     """Projects selected storage classes onto one shared physical resource."""
 
     members: list[RegisterPackingResourceMember] = []
-    for machine_class_name in _EXPLICIT_STORAGE_MACHINE_CLASS_NAMES:
+    for machine_class_name in _EXPLICIT_REGISTER_CLASS_IDS:
         machine_class = _MACHINE_CLASSES[machine_class_name]
         candidate_overlap_counts = {
             len(atomic_units.intersection(_MACHINE_REGISTERS[name].atomic_units))
@@ -1968,6 +2031,9 @@ AIE2P_CORE_DESCRIPTOR_SET = DescriptorSet(
     c_enum_prefix="AIE2P_CORE",
     generator_version=1,
     requires_function_data_layout=True,
+    # MOVA's mLCaCg and MOVXM's mLCmCg both write the same LC register.
+    # Their former classes stay reserved. Both forms now use mLCm.
+    reserved_reg_class_ids=(31, 32),
     reg_classes=_reg_classes(),
     register_parts=descriptor_specs._REGISTER_PARTS,
     physical_registers=_physical_registers(),

@@ -1905,16 +1905,45 @@ def _select_descriptors() -> tuple[Descriptor, ...]:
     return tuple(descriptors)
 
 
-def _logical_pointer_reg_classes(space: str) -> tuple[RegClass, ...]:
+# Permanent IDs for workgroup array, workgroup element, function array, and
+# function element pointer classes. New scalar types get four new IDs.
+_POINTER_CLASS_IDS = {
+    "i8": (3, 4, 27, 28),
+    "u8": (5, 6, 29, 30),
+    "i16": (7, 8, 31, 32),
+    "u16": (9, 10, 33, 34),
+    "i32": (11, 12, 35, 36),
+    "u32": (13, 14, 37, 38),
+    "i64": (15, 16, 39, 40),
+    "u64": (17, 18, 41, 42),
+    "f16": (19, 20, 43, 44),
+    "bf16": (21, 22, 45, 46),
+    "f32": (23, 24, 47, 48),
+    "f64": (25, 26, 49, 50),
+}
+
+
+def _logical_pointer_reg_classes() -> tuple[RegClass, ...]:
     return tuple(
         RegClass(
-            f"spirv.ptr.{space}.{shape}{scalar.suffix}",
+            f"spirv.ptr.{kind}.{suffix}",
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=class_id,
             flags=(RegClassFlag.VIRTUAL_ONLY, RegClassFlag.UNSPILLABLE),
         )
-        for scalar in STORAGE_BUFFER_SCALARS
-        for shape in ("array.", "")
+        for suffix, (
+            workgroup_array,
+            workgroup,
+            function_array,
+            function,
+        ) in _POINTER_CLASS_IDS.items()
+        for kind, class_id in (
+            ("workgroup.array", workgroup_array),
+            ("workgroup", workgroup),
+            ("function.array", function_array),
+            ("function", function),
+        )
     )
 
 
@@ -1937,22 +1966,24 @@ SPIRV_LOGICAL_CORE_DESCRIPTOR_SET = DescriptorSet(
             _REG_ID,
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=0,
             flags=(RegClassFlag.VIRTUAL_ONLY,),
         ),
         RegClass(
             _REG_OFFSET64,
             64,
             SpillSlotSpace.PRIVATE,
+            class_id=1,
             flags=(RegClassFlag.VIRTUAL_ONLY,),
         ),
         RegClass(
             _REG_PTR_STORAGE_BUFFER,
             64,
             SpillSlotSpace.PRIVATE,
+            class_id=2,
             flags=(RegClassFlag.VIRTUAL_ONLY,),
         ),
-        *_logical_pointer_reg_classes("workgroup"),
-        *_logical_pointer_reg_classes("function"),
+        *_logical_pointer_reg_classes(),
     ),
     resources=(
         Resource(_RESOURCE_ALU, capacity_per_cycle=1, kind=ResourceKind.SCALAR_ALU),

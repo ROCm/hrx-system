@@ -105,11 +105,7 @@ from loom.stable_id import stable_id_from_string
 from loom.target.test.descriptors import TEST_LOW_CORE_DESCRIPTOR_SET
 
 _TEST_LOW_CORE_STABLE_ID = stable_id_from_string(TEST_LOW_CORE_DESCRIPTOR_SET.key)
-_TEST_PTR_REGISTER_CLASS_ID = next(
-    i
-    for i, register_class in enumerate(TEST_LOW_CORE_DESCRIPTOR_SET.reg_classes)
-    if register_class.name == "test.ptr"
-)
+_TEST_PTR_REGISTER_CLASS_ID = TEST_LOW_CORE_DESCRIPTOR_SET.reg_class_ids["test.ptr"]
 
 # ============================================================================
 # Helpers

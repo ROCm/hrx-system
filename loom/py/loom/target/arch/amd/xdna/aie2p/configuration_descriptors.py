@@ -231,6 +231,7 @@ AIE2P_CONFIGURATION_DESCRIPTOR_SET = DescriptorSet(
             name,
             64,
             SpillSlotSpace.PRIVATE,
+            class_id=class_id,
             flags=(
                 RegClassFlag.VIRTUAL_ONLY,
                 RegClassFlag.REFERENCE,
@@ -239,7 +240,7 @@ AIE2P_CONFIGURATION_DESCRIPTOR_SET = DescriptorSet(
             target_bank_id=1,
             alias_set_id=1,
         )
-        for name in (_SCALAR, _BINDING, _SPAN)
+        for class_id, name in ((0, _SCALAR), (1, _BINDING), (2, _SPAN))
     ),
     resources=(Resource(_CONTROL, capacity_per_cycle=1, kind=ResourceKind.CONTROL),),
     schedule_classes=(

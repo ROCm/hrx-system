@@ -443,10 +443,6 @@ class _LowerRuleSetCompiler:
         self._tied_result_sequence_starts: dict[tuple[LowerTiedResult, ...], int] = {
             (): 0
         }
-        self._register_class_ordinals = {
-            reg_class.name: index
-            for index, reg_class in enumerate(table.descriptor_set.reg_classes)
-        }
         self._materializer_ordinals = {
             materializer.name: index + 1
             for index, materializer in enumerate(table.materializers)
@@ -1388,7 +1384,9 @@ class _LowerRuleSetCompiler:
                 raise ValueError(
                     f"{source_op.name}: register-class guard needs a class"
                 )
-            register_class_id = self._register_class_ordinals.get(guard.register_class)
+            register_class_id = self._table.descriptor_set.reg_class_ids.get(
+                guard.register_class
+            )
             if register_class_id is None:
                 raise ValueError(
                     f"{source_op.name}: descriptor set has no register class "
@@ -2313,7 +2311,7 @@ class _LowerRuleSetCompiler:
         result_register_class_id = 0
         type_binding = result if result_type is None else result_type
         if structural_register_class is not None:
-            result_register_class_id = self._register_class_ordinals.get(
+            result_register_class_id = self._table.descriptor_set.reg_class_ids.get(
                 structural_register_class, -1
             )
             if result_register_class_id < 0:

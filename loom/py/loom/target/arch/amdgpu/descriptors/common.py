@@ -443,6 +443,46 @@ def _amdgpu_camel_case(value: str) -> str:
     return "".join(part[:1].upper() + part[1:] for part in value.split("_") if part)
 
 
+# The five common class IDs are shared by every AMDGPU contract.
+_SGPR_CLASS = RegClass(
+    _REG_SGPR,
+    32,
+    SpillSlotSpace.SCRATCH,
+    class_id=0,
+    flags=(RegClassFlag.PHYSICAL,),
+    allocatable_count=106,
+    full_register_part_mask=_REG_PART_SGPR_FULL32_MASK,
+)
+_VGPR_CLASS = RegClass(
+    _REG_VGPR,
+    32,
+    SpillSlotSpace.SCRATCH,
+    class_id=1,
+    flags=(RegClassFlag.PHYSICAL, RegClassFlag.EXCHANGE),
+    allocatable_count=256,
+    full_register_part_mask=_REG_PART_VGPR_FULL32_MASK,
+)
+
+
+def _state_reg_class(class_id: int, name: str, unit_bits: int) -> RegClass:
+    return RegClass(
+        name,
+        unit_bits,
+        SpillSlotSpace.PRIVATE,
+        class_id=class_id,
+        flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
+        allocatable_count=1,
+    )
+
+
+_COMMON_STATE_CLASSES = (
+    _state_reg_class(2, _REG_SCC, 1),
+    _state_reg_class(3, _REG_EXEC, 64),
+    _state_reg_class(4, _REG_VCC, 64),
+)
+_RDNA_M0_CLASS = _state_reg_class(5, _REG_M0, 32)
+
+
 def _validate_amdgpu_reg_class_spill_slots(
     key: str, reg_classes: tuple[RegClass, ...]
 ) -> None:
@@ -3647,6 +3687,11 @@ __all__ = (
     "_REG_SGPR",
     "_REG_VCC",
     "_REG_VGPR",
+    "_SGPR_CLASS",
+    "_VGPR_CLASS",
+    "_COMMON_STATE_CLASSES",
+    "_RDNA_M0_CLASS",
+    "_state_reg_class",
     "_RESOURCE_CONTROL",
     "_RESOURCE_LDS_CROSSLANE",
     "_RESOURCE_LDS_LOAD",

@@ -27,6 +27,7 @@ TEST_REGISTER_TRANSPORT_CLASSES = (
         alloc_unit_bits=20,
         spill_unit_bits=32,
         spill_slot_space=SpillSlotSpace.PRIVATE,
+        class_id=30,
         flags=(RegClassFlag.VIRTUAL_ONLY,),
     ),
 )

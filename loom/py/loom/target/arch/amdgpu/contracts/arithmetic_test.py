@@ -851,10 +851,10 @@ def test_scalar_i32_binary_rules_preserve_uniform_operand_positions() -> None:
                 and compiled.value_refs[guard.value_ref_index].kind
                 is SourceValueKind.OPERAND
                 and compiled.value_refs[guard.value_ref_index].index == order[0]
-                and AMDGPU_INTEGER_CONTRACT_FRAGMENT.descriptor_set.reg_classes[
-                    guard.register_class_id
-                ].name
-                == "amdgpu.sgpr"
+                and guard.register_class_id
+                == AMDGPU_INTEGER_CONTRACT_FRAGMENT.descriptor_set.reg_class_ids[
+                    "amdgpu.sgpr"
+                ]
                 for guard in guards
             )
 
@@ -985,10 +985,10 @@ def test_wide_bitwise_preserves_either_uniform_source() -> None:
                     is SourceValueKind.OPERAND
                     and compiled.value_refs[guard.value_ref_index].index
                     == expected_sources[0]
-                    and AMDGPU_INTEGER_CONTRACT_FRAGMENT.descriptor_set.reg_classes[
-                        guard.register_class_id
-                    ].name
-                    == "amdgpu.sgpr"
+                    and guard.register_class_id
+                    == AMDGPU_INTEGER_CONTRACT_FRAGMENT.descriptor_set.reg_class_ids[
+                        "amdgpu.sgpr"
+                    ]
                     for guard in guards
                 )
 
@@ -1079,7 +1079,7 @@ def test_disjoint_word_bitwise_rules_cover_both_orders_and_banks() -> None:
             low = compiled.value_refs[bounds.value_ref_index].index
             high = compiled.value_refs[divisor.value_ref_index].index
             result_class = next(
-                AMDGPU_INTEGER_CONTRACT_FRAGMENT.descriptor_set.reg_classes[
+                AMDGPU_INTEGER_CONTRACT_FRAGMENT.descriptor_set.reg_class_slots[
                     guard.register_class_id
                 ].name
                 for guard in guards

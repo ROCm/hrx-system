@@ -15,52 +15,7 @@ from .common import *
 
 _AMDGPU_RDNA3_CORE_DESCRIPTOR_SET_BASE = _amdgpu_core_descriptor_set(
     key="amdgpu.rdna3.core",
-    reg_classes=(
-        RegClass(
-            _REG_SGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
-            flags=(RegClassFlag.PHYSICAL,),
-            allocatable_count=106,
-            full_register_part_mask=_REG_PART_SGPR_FULL32_MASK,
-        ),
-        RegClass(
-            _REG_VGPR,
-            32,
-            SpillSlotSpace.SCRATCH,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.EXCHANGE),
-            allocatable_count=256,
-            full_register_part_mask=_REG_PART_VGPR_FULL32_MASK,
-        ),
-        RegClass(
-            _REG_SCC,
-            1,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_EXEC,
-            64,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_VCC,
-            64,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-        RegClass(
-            _REG_M0,
-            32,
-            SpillSlotSpace.PRIVATE,
-            flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
-            allocatable_count=1,
-        ),
-    ),
+    reg_classes=(_SGPR_CLASS, _VGPR_CLASS, *_COMMON_STATE_CLASSES, _RDNA_M0_CLASS),
     register_parts=_AMDGPU_REGISTER_PARTS,
     resources=(
         *_common_scalar_vector_memory_resources(),

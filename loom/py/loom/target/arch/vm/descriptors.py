@@ -513,6 +513,7 @@ VM_CORE_DESCRIPTOR_SET = DescriptorSet(
             "vm.value",
             alloc_unit_bits=64,
             spill_slot_space=SpillSlotSpace.STACK,
+            class_id=0,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=256,
         ),
@@ -520,6 +521,7 @@ VM_CORE_DESCRIPTOR_SET = DescriptorSet(
             "vm.ref",
             alloc_unit_bits=128,
             spill_slot_space=SpillSlotSpace.PRIVATE,
+            class_id=1,
             flags=(
                 RegClassFlag.PHYSICAL,
                 RegClassFlag.REFERENCE,

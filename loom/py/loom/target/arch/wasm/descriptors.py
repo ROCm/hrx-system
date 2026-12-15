@@ -1114,22 +1114,21 @@ WASM_CORE_SIMD128_DESCRIPTOR_SET = DescriptorSet(
     c_table_prefix="WasmCoreSimd128",
     c_enum_prefix="WASM_CORE_SIMD128",
     generator_version=1,
-    reg_classes=(
+    reg_classes=tuple(
         RegClass(
-            _REG_I32, 32, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
-        ),
-        RegClass(
-            _REG_I64, 64, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
-        ),
-        RegClass(
-            _REG_F32, 32, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
-        ),
-        RegClass(
-            _REG_F64, 64, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
-        ),
-        RegClass(
-            _REG_V128, 128, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.VIRTUAL_ONLY,)
-        ),
+            name,
+            width,
+            SpillSlotSpace.PRIVATE,
+            class_id=class_id,
+            flags=(RegClassFlag.VIRTUAL_ONLY,),
+        )
+        for class_id, name, width in (
+            (0, _REG_I32, 32),
+            (1, _REG_I64, 64),
+            (2, _REG_F32, 32),
+            (3, _REG_F64, 64),
+            (4, _REG_V128, 128),
+        )
     ),
     resources=(
         Resource(_RESOURCE_SCALAR, capacity_per_cycle=1, kind=ResourceKind.SCALAR_ALU),

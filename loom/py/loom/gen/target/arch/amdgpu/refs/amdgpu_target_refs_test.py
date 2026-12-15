@@ -424,7 +424,13 @@ def test_accumulator_class_ids_follow_each_descriptor_set() -> None:
         descriptor_set = replace(_descriptor_set(*_valid_contract_descriptors()), key=base.key, reg_classes=base.reg_classes)
         info = next(info for info in sorted_descriptor_set_infos() if info.key == base.key)
         tables = amdgpu_target_refs._materialize_descriptor_ref_tables((info,), {base.key: descriptor_set})
-        assert descriptor_set.reg_classes[tables[0].agpr_reg_class_id].name == "amdgpu.agpr"
+        agpr_id = descriptor_set.reg_class_ids["amdgpu.agpr"]
+        assert tables[0].agpr_reg_class_id == agpr_id
+        subset = replace(descriptor_set, reg_classes=tuple(row for row in base.reg_classes if row.class_id == agpr_id))
+        subset_table = amdgpu_target_refs._materialize_descriptor_ref_tables((info,), {base.key: subset})[0]
+        assert subset_table.agpr_reg_class_id == agpr_id
+        assert subset_table.reg_class_traits[agpr_id] == ("LOOM_AMDGPU_REG_CLASS_TRAIT_AGPR",)
+        assert not any(subset_table.reg_class_traits[:agpr_id])
         with _raises_value_error("requires an accumulator register class"):
             amdgpu_target_refs._materialize_descriptor_ref_tables((info,), {base.key: replace(descriptor_set, reg_classes=())})
 

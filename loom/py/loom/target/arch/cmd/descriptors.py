@@ -369,22 +369,24 @@ _COMMAND_DESCRIPTORS = (
 )
 
 
-def _scalar_reg_class(name: str, bit_width: int) -> RegClass:
+def _scalar_reg_class(class_id: int, name: str, bit_width: int) -> RegClass:
     return RegClass(
         name,
         bit_width,
         SpillSlotSpace.PRIVATE,
+        class_id=class_id,
         flags=(RegClassFlag.VIRTUAL_ONLY, RegClassFlag.UNSPILLABLE),
         target_bank_id=_SCALAR_BANK,
         alias_set_id=_SCALAR_BANK,
     )
 
 
-def _reference_reg_class(name: str) -> RegClass:
+def _reference_reg_class(class_id: int, name: str) -> RegClass:
     return RegClass(
         name,
         64,
         SpillSlotSpace.PRIVATE,
+        class_id=class_id,
         flags=(
             RegClassFlag.VIRTUAL_ONLY,
             RegClassFlag.REFERENCE,
@@ -409,19 +411,19 @@ CMD_CORE_DESCRIPTOR_SET = DescriptorSet(
     c_enum_prefix="CMD_CORE",
     generator_version=1,
     reg_classes=(
-        _scalar_reg_class(_REG_U32, 32),
-        _scalar_reg_class(_REG_U64, 64),
-        _scalar_reg_class(_REG_B8, 8),
-        _scalar_reg_class(_REG_B16, 16),
-        _scalar_reg_class(_REG_B32, 32),
-        _scalar_reg_class(_REG_B64, 64),
-        _scalar_reg_class(_REG_INDEX, 64),
-        _scalar_reg_class(_REG_OFFSET, 64),
-        _reference_reg_class(_REG_BUFFER),
-        _scalar_reg_class(_REG_BINDING, 32),
-        _reference_reg_class(_REG_BUFFER_REF),
-        _reference_reg_class(_REG_EXECUTABLE),
-        _scalar_reg_class(_REG_ENTRY, 64),
+        _scalar_reg_class(0, _REG_U32, 32),
+        _scalar_reg_class(1, _REG_U64, 64),
+        _scalar_reg_class(2, _REG_B8, 8),
+        _scalar_reg_class(3, _REG_B16, 16),
+        _scalar_reg_class(4, _REG_B32, 32),
+        _scalar_reg_class(5, _REG_B64, 64),
+        _scalar_reg_class(6, _REG_INDEX, 64),
+        _scalar_reg_class(7, _REG_OFFSET, 64),
+        _reference_reg_class(8, _REG_BUFFER),
+        _scalar_reg_class(9, _REG_BINDING, 32),
+        _reference_reg_class(10, _REG_BUFFER_REF),
+        _reference_reg_class(11, _REG_EXECUTABLE),
+        _scalar_reg_class(12, _REG_ENTRY, 64),
     ),
     resources=(
         Resource(_RESOURCE_PURE, capacity_per_cycle=1, kind=ResourceKind.SCALAR_ALU),

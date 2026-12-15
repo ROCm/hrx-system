@@ -1459,17 +1459,17 @@ def _resolve_register_type(
         if not registration.key.startswith(f"{namespace}."):
             continue
         descriptor_set = registration.load()
-        for register_class_id, register_class in enumerate(descriptor_set.reg_classes):
-            if register_class.name == register_class_name:
-                matches.append(
-                    RegisterType(
-                        stable_id_from_string(descriptor_set.key),
-                        register_class_id,
-                        unit_count,
-                        register_class_name,
-                        value_type,
-                    )
+        register_class_id = descriptor_set.reg_class_ids.get(register_class_name)
+        if register_class_id is not None:
+            matches.append(
+                RegisterType(
+                    stable_id_from_string(descriptor_set.key),
+                    register_class_id,
+                    unit_count,
+                    register_class_name,
+                    value_type,
                 )
+            )
     if not matches:
         raise ParseError(
             "register class is not defined by a registered descriptor set: "

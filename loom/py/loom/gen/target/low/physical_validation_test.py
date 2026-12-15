@@ -105,6 +105,7 @@ def _coindexed_register_classes(
             "tuple.primary",
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=0,
             flags=flags,
             physical_registers=("test.r0", "test.r1"),
         ),
@@ -112,6 +113,7 @@ def _coindexed_register_classes(
             "tuple.partner",
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=1,
             flags=flags,
             physical_registers=partner_candidates,
         ),
@@ -145,14 +147,15 @@ def test_physical_descriptor_set_accepts_same_register_ordinal_tuple(spillable: 
     ],
 )
 def test_explicit_contiguous_pair_shares_storage_with_scalar_reads(even_pairs, fixed_registers, fits) -> None:
-    names = ("r0", "r1", "r2", "r3")
+    scalar_ids = {"r0": 1, "r1": 2, "r2": 3, "r3": 4}
+    names = tuple(scalar_ids)
     explicit = (RegClassFlag.PHYSICAL, RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS)
     pair_flags = (*explicit, RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES)
     if even_pairs:
         pair_flags += (RegClassFlag.EVEN_ALIGNED_TUPLES,)
     classes = (
-        RegClass("pair", 32, SpillSlotSpace.PRIVATE, flags=pair_flags, physical_registers=names),
-        *(RegClass(name, 32, SpillSlotSpace.PRIVATE, flags=explicit, physical_registers=(name,)) for name in fixed_registers),
+        RegClass("pair", 32, SpillSlotSpace.PRIVATE, class_id=0, flags=pair_flags, physical_registers=names),
+        *(RegClass(name, 32, SpillSlotSpace.PRIVATE, class_id=class_id, flags=explicit, physical_registers=(name,)) for name, class_id in scalar_ids.items()),
     )
     sources = (
         _physical_operand("pair", OperandRole.OPERAND, "pair", unit_count=2),
@@ -174,6 +177,7 @@ def test_register_class_rejects_contiguous_candidates_without_explicit_storage()
         "test.invalid_range",
         32,
         SpillSlotSpace.PRIVATE,
+        class_id=0,
         flags=(RegClassFlag.CONTIGUOUS_PHYSICAL_REGISTER_CANDIDATES,),
     )
 
@@ -189,6 +193,7 @@ def test_register_class_exchange_requires_physical_storage() -> None:
         "test.exchange",
         32,
         SpillSlotSpace.PRIVATE,
+        class_id=0,
         flags=(RegClassFlag.EXCHANGE,),
     )
     with pytest.raises(ValueError, match=r"exchange.*physical"):
@@ -327,6 +332,7 @@ def test_physical_descriptor_set_accepts_reserved_resource_envelope() -> None:
             "envelope.large",
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=0,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=2048,
         ),
@@ -335,6 +341,7 @@ def test_physical_descriptor_set_accepts_reserved_resource_envelope() -> None:
                 f"envelope.small{index}",
                 32,
                 SpillSlotSpace.PRIVATE,
+                class_id=index + 1,
                 flags=(RegClassFlag.PHYSICAL,),
                 allocatable_count=18,
             )
@@ -344,6 +351,7 @@ def test_physical_descriptor_set_accepts_reserved_resource_envelope() -> None:
             "envelope.tail",
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=14,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=22,
         ),
@@ -373,6 +381,7 @@ def test_physical_descriptor_set_accepts_reserved_resource_envelope() -> None:
                     f"resource{index}",
                     32,
                     SpillSlotSpace.PRIVATE,
+                    class_id=index,
                     flags=(RegClassFlag.PHYSICAL,),
                     allocatable_count=1,
                 )
@@ -386,6 +395,7 @@ def test_physical_descriptor_set_accepts_reserved_resource_envelope() -> None:
                     "resource.large",
                     32,
                     SpillSlotSpace.PRIVATE,
+                    class_id=0,
                     flags=(RegClassFlag.PHYSICAL,),
                     allocatable_count=2049,
                 ),
@@ -398,6 +408,7 @@ def test_physical_descriptor_set_accepts_reserved_resource_envelope() -> None:
                     "resource.large",
                     32,
                     SpillSlotSpace.PRIVATE,
+                    class_id=0,
                     flags=(RegClassFlag.PHYSICAL,),
                     allocatable_count=2048,
                 ),
@@ -405,6 +416,7 @@ def test_physical_descriptor_set_accepts_reserved_resource_envelope() -> None:
                     "resource.tail",
                     32,
                     SpillSlotSpace.PRIVATE,
+                    class_id=1,
                     flags=(RegClassFlag.PHYSICAL,),
                     allocatable_count=257,
                 ),
@@ -426,6 +438,7 @@ def test_physical_descriptor_set_rejects_zero_capacity_resource() -> None:
         "test.zero_capacity",
         32,
         SpillSlotSpace.PRIVATE,
+        class_id=0,
         flags=(RegClassFlag.PHYSICAL,),
     )
     descriptor = _descriptor(
@@ -475,6 +488,7 @@ def test_implicit_physical_write_requires_fixed_storage(location_count: int, uni
         "test.state",
         32,
         SpillSlotSpace.PRIVATE,
+        class_id=0,
         flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
         allocatable_count=location_count,
     )
@@ -604,10 +618,11 @@ def test_physical_descriptor_set_proves_every_register_alternative() -> None:
             f"test.alternative.{name}",
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=class_id,
             flags=(RegClassFlag.PHYSICAL,),
             allocatable_count=capacity,
         )
-        for name, capacity in (("small", 1), ("large", 2))
+        for class_id, name, capacity in ((0, "small", 1), (1, "large", 2))
     )
     alternatives = tuple(RegClassAlt(register_class.name) for register_class in register_classes)
     descriptor = _descriptor(
@@ -677,6 +692,7 @@ def test_physical_descriptor_set_accounts_for_early_clobber_results() -> None:
         "test.early_clobber",
         32,
         SpillSlotSpace.PRIVATE,
+        class_id=0,
         flags=(RegClassFlag.PHYSICAL,),
         allocatable_count=1,
     )
@@ -698,7 +714,7 @@ def test_physical_descriptor_set_accounts_for_early_clobber_results() -> None:
 
 @pytest.mark.parametrize("subgroup_size", [0, 64])
 def test_physical_descriptor_set_accounts_for_late_inputs(subgroup_size) -> None:
-    register_class = RegClass("test.late_read", 32, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.PHYSICAL,), allocatable_count=1)
+    register_class = RegClass("test.late_read", 32, SpillSlotSpace.PRIVATE, class_id=0, flags=(RegClassFlag.PHYSICAL,), allocatable_count=1)
     descriptor = _descriptor(
         "test.bad.late_read",
         (
@@ -711,8 +727,8 @@ def test_physical_descriptor_set_accounts_for_late_inputs(subgroup_size) -> None
 
 
 def test_late_read_does_not_extend_other_register_alternatives() -> None:
-    early = RegClass("test.early", 32, SpillSlotSpace.PRIVATE, flags=(RegClassFlag.PHYSICAL,), allocatable_count=1)
-    late = replace(early, name="test.late", allocatable_count=2)
+    early = RegClass("test.early", 32, SpillSlotSpace.PRIVATE, class_id=0, flags=(RegClassFlag.PHYSICAL,), allocatable_count=1)
+    late = replace(early, class_id=1, name="test.late", allocatable_count=2)
     descriptor = _descriptor(
         "test.read_alternatives",
         (
@@ -900,6 +916,7 @@ def test_explicit_state_placement_uses_atomic_storage(component_count: int, over
             f"state{index}",
             32,
             SpillSlotSpace.PRIVATE,
+            class_id=index,
             flags=(RegClassFlag.PHYSICAL, RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS),
             physical_registers=(f"fixed{index}",),
         )

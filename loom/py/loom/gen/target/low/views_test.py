@@ -220,6 +220,8 @@ def test_view_preserves_capacity_fixed_locations_and_absence() -> None:
     spec = _view_spec()
     view = views.descriptor_set_view_for_spec(compiled, spec)
     assert len(view.reg_classes) == len(compiled.reg_classes)
+    assert spec.reg_class_by_id(compiled.reg_class_ids["test.f32"]) is None
+    assert spec.reg_class_by_id(compiled.reg_class_ids["test.phys"]) == spec.reg_classes[1]
     assert view.reg_classes[compiled.reg_class_ids["test.phys"]] == spec.reg_classes[1]
     assert view.reg_classes[compiled.reg_class_ids["test.f32"]] is None
     assert compiled.reg_classes[compiled.reg_class_ids["test.phys"]].allocatable_count == 32
@@ -242,6 +244,22 @@ def test_view_register_ids_follow_storage_not_authored_order() -> None:
             storage_id = compiled.reg_class_ids[f"test.{name}"]
             assert f"TEST_LOW_REGISTER_VIEW_CORE_REG_CLASS_ID_TEST_{name.upper()} = {storage_id}u" in header
         assert "REG_CLASS_ID_TEST_F32" not in header
+
+
+def test_view_cannot_renumber_a_storage_register_class() -> None:
+    spec = _view_spec()
+    scalar, physical = spec.reg_classes
+    view = replace(spec, reg_classes=(scalar, replace(physical, class_id=1)))
+    compiled = compiler.compile_descriptor_set(TEST_LOW_CORE_DESCRIPTOR_SET)
+    with pytest.raises(ValueError, match=r"renumbers register class 'test\.phys'"):
+        views.descriptor_set_view_for_spec(compiled, view)
+
+
+def test_view_cannot_retire_a_storage_register_class() -> None:
+    compiled = compiler.compile_descriptor_set(TEST_LOW_CORE_DESCRIPTOR_SET)
+    view = replace(_view_spec(), reserved_reg_class_ids=(compiled.reg_class_ids["test.f32"],))
+    with pytest.raises(ValueError, match="not retired by storage"):
+        views.descriptor_set_view_for_spec(compiled, view)
 
 
 def test_equal_view_register_tables_share_storage() -> None:
