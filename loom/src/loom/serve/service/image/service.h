@@ -67,9 +67,9 @@ iree_status_t loom_serve_image_service_try_accept(
     iree_time_t arrival_time, loom_serve_image_consumer_t* consumer,
     bool* out_accepted);
 
-// Delivers and records a frontend rejection that did not transfer either
-// owning value to the service. Consumes consumer and leaves it empty. Delivery
-// failures remain request-local and are recorded before this returns.
+// Settles a refusal or request failure before admission transfers ownership.
+// Consumes and clears the delivery receipt. Any delivery failure is
+// request-local and recorded before this returns.
 void loom_serve_image_service_decline(loom_serve_image_service_t* service,
                                       iree_time_t arrival_time,
                                       loom_serve_image_consumer_t* consumer,

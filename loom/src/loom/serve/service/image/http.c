@@ -96,7 +96,7 @@ static iree_status_t loom_serve_image_lora_visit(void* user_data,
   if (values[0].value.size > maximum_length - header_length - padding ||
       selections->size >
           maximum_length - header_length - padding - values[0].value.size) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "LoRA selections exceed source buffer storage");
   }
   char* record = NULL;
@@ -424,12 +424,18 @@ static void loom_serve_image_http_accept(void* self,
     iree_status_free(request_status);
     return;
   }
+  loom_serve_image_result_t result = LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED;
   if (iree_status_is_ok(request_status)) {
     request_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                                       "image admission queue is full");
+  } else if (!iree_status_is_invalid_argument(request_status) &&
+             !iree_status_is_out_of_range(request_status) &&
+             !iree_status_is_unavailable(request_status)) {
+    // Storage failure while decoding or retaining the job is distinct from
+    // invalid input and the explicit admission decisions above.
+    result = LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED;
   }
-  loom_serve_image_service_decline(service, arrival_time, &consumer,
-                                   LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED,
+  loom_serve_image_service_decline(service, arrival_time, &consumer, result,
                                    request_status);
   loom_serve_image_request_deinitialize(&image_request);
   iree_status_free(request_status);

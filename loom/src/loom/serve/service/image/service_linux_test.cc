@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <utility>
@@ -164,6 +165,10 @@ struct ImageConsumerProbe {
     ++probe->ends;
     probe->result = result;
     probe->status_code = iree_status_code(status);
+    if (probe->fail_delivery) {
+      *out_delivered = false;
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, "failed receipt");
+    }
     *out_delivered = result != LOOM_SERVE_IMAGE_RESULT_CANCELLED;
     return iree_ok_status();
   }
@@ -183,6 +188,8 @@ struct ImageConsumerProbe {
 
   // Owner-visible interest state.
   bool open = true;
+  // Inject a failure while accepting the final reply.
+  bool fail_delivery = false;
   // Exact discard calls observed by this receipt.
   uint32_t discards = 0;
   // Exact terminal delivery calls observed by this receipt.
@@ -777,13 +784,9 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1> {
         services_[0].runtime.vtable->has_requests(services_[0].runtime.self) ||
         services_[0].runtime.vtable->is_pending(services_[0].runtime.self)) {
       const auto ticket = iree_notification_prepare_wait(&notification_);
-      iree_status_t status = loom_runtime_device_group_advance(group_);
       bool progress = false;
-      if (iree_status_is_ok(status)) {
-        status = services_[0].runtime.vtable->advance(
-            services_[0].runtime.self, LOOM_RUNTIME_SERVICE_FLAG_STOPPING,
-            &progress);
-      }
+      iree_status_t status =
+          Advance(LOOM_RUNTIME_SERVICE_FLAG_STOPPING, &progress);
       const bool pending =
           services_[0].runtime.vtable->has_requests(
               services_[0].runtime.self) ||
@@ -805,19 +808,22 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1> {
     iree_notification_deinitialize(&notification_);
   }
 
-  iree_status_t Advance(loom_runtime_service_flags_t flags = 0) {
+  iree_status_t Advance(loom_runtime_service_flags_t flags = 0,
+                        bool* out_progress = nullptr) {
     IREE_RETURN_IF_ERROR(loom_runtime_device_group_advance(group_));
     bool progress = false;
-    return services_[0].runtime.vtable->advance(services_[0].runtime.self,
-                                                flags, &progress);
+    return services_[0].runtime.vtable->advance(
+        services_[0].runtime.self, flags,
+        out_progress ? out_progress : &progress);
   }
 
   template <typename Predicate>
   void AdvanceUntil(Predicate ready) {
     while (!ready()) {
       const auto ticket = iree_notification_prepare_wait(&notification_);
-      iree_status_t status = Advance();
-      if (!iree_status_is_ok(status) || ready()) {
+      bool progress = false;
+      iree_status_t status = Advance(0, &progress);
+      if (!iree_status_is_ok(status) || progress || ready()) {
         iree_notification_cancel_wait(&notification_);
       } else {
         iree_notification_commit_wait(&notification_, ticket,
@@ -833,6 +839,80 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1> {
     IREE_ASSERT_OK(loom_serve_image_http_parse(
         IREE_SV(R"({"model":"image-native","prompt":"ownership"})"), &options,
         out_request));
+  }
+
+  void Submit(ImageConsumerProbe* probe) {
+    loom_serve_image_request_t request = {};
+    ASSERT_NO_FATAL_FAILURE(ParseRequest(&request));
+    auto consumer = probe->consumer();
+    bool accepted = false;
+    IREE_ASSERT_OK(loom_serve_image_service_try_accept(
+        images_[0], &request, iree_time_now(), &consumer, &accepted));
+    ASSERT_TRUE(accepted);
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+      return (gates_[0].events.load(std::memory_order_acquire) &
+              loom_serve_test_image_gate_t::kSubmitted) != 0;
+    }));
+    EXPECT_STREQ(services_[0].snapshot(services_[0].runtime.self).phase,
+                 "generating");
+  }
+
+  void CheckFailedStop(bool fail_work) {
+    ImageConsumerProbe probe;
+    probe.fail_delivery = true;
+    ASSERT_NO_FATAL_FAILURE(Submit(&probe));
+    if (fail_work) {
+      gates_[0].fail_query = true;
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, Advance());
+    } else {
+      IREE_ASSERT_OK(Advance(LOOM_RUNTIME_SERVICE_FLAG_STOPPING));
+    }
+    const auto& service = services_[0];
+    EXPECT_EQ(probe.ends, 1u);
+    EXPECT_EQ(probe.result, fail_work
+                                ? LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
+                                : LOOM_SERVE_IMAGE_RESULT_CANCELLED);
+    EXPECT_EQ(service.snapshot(service.runtime.self).active_requests, 1u);
+    EXPECT_EQ(service.telemetry.counters->failed, 0u);
+    ReleaseDependency();
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+      return !service.runtime.vtable->is_pending(service.runtime.self) &&
+             !service.runtime.vtable->has_requests(service.runtime.self);
+    }));
+    EXPECT_EQ(gates_[0].completed, 1u);
+    EXPECT_EQ(probe.ends, 1u);
+    EXPECT_EQ(probe.discards, 0u);
+    EXPECT_EQ(service.telemetry.counters->failed, 1u);
+    EXPECT_EQ(service.telemetry.counters->cancelled, 0u);
+
+    uint64_t cursor = 0;
+    size_t failures = 0, ends = 0;
+    const auto* stream = service.telemetry.stream;
+    while (cursor < loom_runtime_telemetry_stream_head(stream)) {
+      loom_runtime_telemetry_record_t record;
+      ASSERT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
+                LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+      if (record.event == &LOOM_SERVICE_TELEMETRY_ERROR) {
+        loom_service_telemetry_diagnostic_t cause;
+        std::memcpy(&cause, record.data.words, sizeof(cause));
+        if (cause.code == IREE_STATUS_RESOURCE_EXHAUSTED) {
+          EXPECT_EQ(record.request, 1u);
+          ++failures;
+        }
+      } else if (record.event == &LOOM_SERVICE_TELEMETRY_REQUEST_END) {
+        loom_service_telemetry_end_record_t end;
+        std::memcpy(&end, record.data.words, sizeof(end));
+        EXPECT_EQ(record.request, 1u);
+        EXPECT_EQ(end.outcome, uint64_t{LOOM_SERVICE_TELEMETRY_FAILED});
+        EXPECT_EQ(
+            end.diagnostic.code,
+            static_cast<uint64_t>(fail_work ? IREE_STATUS_ABORTED
+                                            : IREE_STATUS_RESOURCE_EXHAUSTED));
+        ++ends;
+      }
+    }
+    EXPECT_EQ(failures, 1u);
+    EXPECT_EQ(ends, 1u);
   }
 
   // Native owner wake joined before fixture resources retire.
@@ -895,22 +975,17 @@ TEST_F(ImageNativeOwnershipTest,
   }
 }
 
-TEST_F(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
-  loom_serve_image_request_t request = {};
-  ASSERT_NO_FATAL_FAILURE(ParseRequest(&request));
-  ImageConsumerProbe probe;
-  auto consumer = probe.consumer();
-  bool accepted = false;
-  IREE_ASSERT_OK(loom_serve_image_service_try_accept(
-      images_[0], &request, iree_time_now(), &consumer, &accepted));
-  ASSERT_TRUE(accepted);
-  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
-    return (gates_[0].events.load(std::memory_order_acquire) &
-            loom_serve_test_image_gate_t::kSubmitted) != 0;
-  }));
-  EXPECT_STREQ(services_[0].snapshot(services_[0].runtime.self).phase,
-               "generating");
+TEST_F(ImageNativeOwnershipTest, FailedStopReplySurvivesDeviceRetirement) {
+  CheckFailedStop(/*fail_work=*/false);
+}
 
+TEST_F(ImageNativeOwnershipTest, WorkFailureRemainsPrimaryAfterFailedReply) {
+  CheckFailedStop(/*fail_work=*/true);
+}
+
+TEST_F(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
+  ImageConsumerProbe probe;
+  ASSERT_NO_FATAL_FAILURE(Submit(&probe));
   probe.open = false;
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return probe.discards == 1; }));
   EXPECT_EQ(probe.ends, 0u);
@@ -921,9 +996,11 @@ TEST_F(ImageNativeOwnershipTest, WorkFailureSurvivesEarlierDeliveryRetirement) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, Advance());
   ReleaseDependency();
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
-    return services_[0].telemetry.counters->failed == 1 &&
+    return !services_[0].runtime.vtable->has_requests(
+               services_[0].runtime.self) &&
            !services_[0].runtime.vtable->is_pending(services_[0].runtime.self);
   }));
+  EXPECT_EQ(services_[0].telemetry.counters->failed, 1u);
   EXPECT_EQ(services_[0].telemetry.counters->cancelled, 0u);
   EXPECT_EQ(probe.discards, 1u);
   EXPECT_EQ(probe.ends, 0u);
