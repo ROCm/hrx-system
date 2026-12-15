@@ -17,6 +17,14 @@
 #include "iree/hal/driver/amd/gpu/queue/timestamp.h"
 #include "iree/hal/utils/resource_set.h"
 
+// Ordinary grids in an interval are prepared together. A dependency bounds
+// how early the next grid may be read, even across intervening direct work.
+typedef enum iree_hal_amd_gpu_aql_grid_state_e {
+  IREE_HAL_AMD_GPU_AQL_GRID_ENTRY,
+  IREE_HAL_AMD_GPU_AQL_GRID_ACQUIRED,
+  IREE_HAL_AMD_GPU_AQL_GRID_AFTER_DEPENDENCY,
+} iree_hal_amd_gpu_aql_grid_state_t;
+
 typedef struct iree_hal_amd_gpu_aql_command_buffer_t {
   // Public identity and external recording validation.
   iree_hal_command_buffer_t base;
@@ -38,8 +46,14 @@ typedef struct iree_hal_amd_gpu_aql_command_buffer_t {
   uint32_t maximum_group_segment_byte_length;
   // Adjacent explicit execution/cache barriers, combined before emission.
   uint32_t pending_barrier;
-  // Last payload's complete header in stable host recording storage. Indirect
-  // dispatches name their patch arguments' desired header, never INVALID.
+  // Packet count to finalize in the block descriptor or continuation ABI.
+  uint32_t* span_count;
+  // Byte offset of the current span in the packet stream.
+  uint32_t span_offset;
+  // Whether a grid needs a continuation or an initial argument acquire.
+  iree_hal_amd_gpu_aql_grid_state_t grid_state;
+  // Host payload header. Cooperative indirect targets name the desired
+  // header in private arguments instead of their INVALID packet.
   uint32_t* last_header;
   // The last payload begins after all earlier payloads have completed, so its
   // release fence can cover their writes without an additional native packet.
@@ -190,6 +204,16 @@ iree_hal_amd_gpu_aql_command_buffer_program(iree_hal_command_buffer_t* base) {
   return ((iree_hal_amd_gpu_aql_command_buffer_t*)base)->program;
 }
 
+// Close each span once, before a block reallocation can move its descriptor.
+static void iree_hal_amd_gpu_aql_command_end_span(
+    iree_hal_amd_gpu_aql_command_buffer_t* buffer) {
+  if (buffer->span_count) {
+    *buffer->span_count =
+        (buffer->recording.commands.length - buffer->span_offset) / 64;
+  }
+  buffer->span_offset = buffer->recording.commands.length;
+}
+
 // Starts a native block before its operation records ABI bytes or relocations.
 // Producer/user pairs remain together; publication consumes these exact ranges.
 static iree_status_t iree_hal_amd_gpu_aql_command_reserve_block(
@@ -198,6 +222,7 @@ static iree_status_t iree_hal_amd_gpu_aql_command_reserve_block(
   if (!program->block_count ||
       program->blocks[program->block_count - 1].packet_count + count >
           buffer->maximum_packet_count) {
+    iree_hal_amd_gpu_aql_command_end_span(buffer);
     if (program->block_count == buffer->block_capacity) {
       const uint32_t capacity = iree_max(buffer->block_capacity * 2, 4u);
       IREE_RETURN_IF_ERROR(iree_allocator_realloc(
@@ -213,6 +238,9 @@ static iree_status_t iree_hal_amd_gpu_aql_command_reserve_block(
             .fixups = {.first = iree_hal_amd_gpu_recording_fixup_count(
                            &buffer->recording)},
         };
+    buffer->span_count = &program->blocks[program->block_count - 1].entry_count;
+    // The block prelude already orders and acquires all preceding work.
+    buffer->grid_state = IREE_HAL_AMD_GPU_AQL_GRID_ENTRY;
   }
   return iree_ok_status();
 }
@@ -385,6 +413,7 @@ static iree_status_t iree_hal_amd_gpu_aql_command_end(
     buffer->pending_barrier = 0;
   }
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_flush_barrier(buffer));
+  iree_hal_amd_gpu_aql_command_end_span(buffer);
   uint64_t length = iree_align_uint64(buffer->recording.commands.length,
                                       buffer->recording.alignment) +
                     buffer->recording.data.length;
@@ -551,12 +580,18 @@ static iree_status_t iree_hal_amd_gpu_aql_command_buffer_barrier(
     iree_hal_command_buffer_t* base, const iree_hal_barrier_t* barrier) {
   iree_hal_amd_gpu_aql_command_buffer_t* buffer = (void*)base;
   IREE_RETURN_IF_ERROR(iree_status_clone(buffer->recording_status));
-  const iree_hal_barrier_list_t list = {.count = 1, .values = barrier};
-  uint32_t prepared = iree_hal_amd_gpu_aql_barrier_prepare(&list);
+  const iree_hal_amd_gpu_barrier_scopes_t scopes =
+      iree_hal_amd_gpu_barrier_scopes(barrier);
+  uint32_t prepared =
+      iree_hal_amd_gpu_aql_barrier_encode(barrier->source_stage_mask, scopes);
   if (iree_hal_amd_gpu_timestamp_writes_overlap(&buffer->timestamps, barrier)) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_record_status(
         buffer, iree_hal_amd_gpu_aql_command_drain_timestamps(
                     buffer, prepared & IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED)));
+  }
+  if (iree_hal_amd_gpu_barrier_orders_grids(barrier->target_stage_mask,
+                                            scopes)) {
+    buffer->grid_state = IREE_HAL_AMD_GPU_AQL_GRID_AFTER_DEPENDENCY;
   }
   const uint32_t release_mask = 3u << 11;
   if (buffer->last_ordered) {
@@ -597,6 +632,37 @@ static iree_status_t iree_hal_amd_gpu_aql_command_header(
   return iree_ok_status();
 }
 
+// The preceding span sets the ring coordinates and publishes this packet
+// last in its sequence. The next span stays gated until all grids are ready.
+static iree_status_t iree_hal_amd_gpu_aql_command_continue(
+    iree_hal_amd_gpu_aql_command_buffer_t* buffer, uint32_t header) {
+  const bool profiling = buffer->program->profile != NULL;
+  iree_hal_amd_gpu_aql_materialize_arguments_t* arguments;
+  uint32_t argument_offset = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
+      &buffer->recording,
+      profiling ? sizeof(iree_hal_amd_gpu_aql_materialize_profile_arguments_t)
+                : sizeof(*arguments),
+      8, &argument_offset, (void**)&arguments));
+  iree_hal_amd_gpu_aql_packet_t* packet;
+  uint32_t offset = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_hal_amd_gpu_aql_command_packets(buffer, 1, &offset, &packet));
+  *packet = iree_hal_amd_gpu_aql_materialize_packet(
+      profiling ? buffer->pool->materialize_profile : buffer->pool->materialize,
+      0,
+      IREE_HAL_AMD_GPU_AQL_TEMPLATE_CONTINUATION |
+          iree_hal_amd_gpu_aql_barrier_join(
+              header, IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED |
+                          IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_AGENT));
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
+      buffer, offset + 40, 0, argument_offset,
+      IREE_HAL_AMD_GPU_RECORDING_FIXUP_ADDEND_DATA));
+  iree_hal_amd_gpu_aql_command_end_span(buffer);
+  buffer->span_count = &arguments->packet_count;
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
     iree_hal_amd_gpu_aql_command_buffer_t* buffer,
     iree_hal_executable_t* executable, iree_hal_executable_function_t token,
@@ -632,9 +698,18 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
   }
   uint32_t header = 0;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_header(buffer, &header));
-  const bool prefix = indirect || cooperative;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_amd_gpu_aql_command_reserve_block(buffer, prefix ? 2 : 1));
+  const bool ordinary = indirect && !cooperative;
+  // Reserve the pair together. Rollover can satisfy the dependency itself.
+  const bool continuation =
+      ordinary &&
+      buffer->grid_state == IREE_HAL_AMD_GPU_AQL_GRID_AFTER_DEPENDENCY;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_reserve_block(
+      buffer, cooperative || continuation ? 2 : 1));
+  if (ordinary &&
+      buffer->grid_state == IREE_HAL_AMD_GPU_AQL_GRID_AFTER_DEPENDENCY) {
+    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_continue(buffer, header));
+    header = IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED;
+  }
   uint32_t grid_value = 0;
   if (cooperative) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_command_inputs_add_cooperative_state(
@@ -643,9 +718,10 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
         header, IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED |
                     IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_SYSTEM);
   }
-  if (indirect) {
+  if (ordinary && buffer->grid_state != IREE_HAL_AMD_GPU_AQL_GRID_ACQUIRED) {
     header = iree_hal_amd_gpu_aql_barrier_join(
-        header, IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_SYSTEM);
+        header, IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_AGENT);
+    buffer->grid_state = IREE_HAL_AMD_GPU_AQL_GRID_ACQUIRED;
   }
   const iree_hal_amd_gpu_kernarg_layout_t* layout = function->base.kernarg;
   uint32_t argument_offset = 0;
@@ -691,7 +767,7 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
   uint32_t offset = 0;
   iree_hal_amd_gpu_aql_packet_t* packets = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_packets(
-      buffer, prefix ? 2 : 1, &offset, &packets));
+      buffer, cooperative ? 2 : 1, &offset, &packets));
   if (cooperative && !indirect) {
     const uint32_t xcc_count =
         buffer->pool->storage.context->target_info.topology.xcc_count;
@@ -715,13 +791,14 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
         IREE_HAL_AMD_GPU_RECORDING_FIXUP_ADDEND_COMMAND_DATA));
     buffer->program->has_control = true;
   }
-  const uint32_t target_offset = offset + prefix * 64;
-  iree_hal_amd_gpu_aql_packet_t* target = packets + prefix;
+  const uint32_t target_offset = offset + cooperative * 64;
+  iree_hal_amd_gpu_aql_packet_t* target = packets + cooperative;
   *target = iree_hal_amd_gpu_aql_dispatch_packet(function, &geometry, header, 0,
                                                  0, flags);
-  // An indirect producer is itself ordered before publishing its target.
+  // A batch may contain unordered launches. Only a dominating dispatch
+  // header can carry the entire cohort's subsequent release.
   buffer->last_ordered =
-      indirect || !buffer->last_header ||
+      !buffer->last_header ||
       (target->words[0] & IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED) != 0;
   buffer->last_header = &target->words[0];
   const iree_hal_amd_gpu_recording_fixup_flags_t argument_flags =
@@ -741,6 +818,7 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
         buffer, target_offset + 32, value, function->kernel_object - images[0],
         0));
   }
+  uint32_t counts_value = 0;
   if (indirect) {
     const uint32_t parameter_length =
         (uint32_t)iree_hal_dispatch_indirect_parameters_required_byte_length(
@@ -748,10 +826,21 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
     const uint32_t parameter_alignment =
         (uint32_t)iree_hal_dispatch_indirect_parameters_required_alignment(
             flags);
-    uint32_t counts_value = 0;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_command_inputs_add_binding(
         &buffer->inputs, config.workgroup_count_ref, 1, parameter_length,
         parameter_alignment, false, &counts_value));
+    buffer->requires_resident_storage = true;
+  }
+  if (ordinary) {
+    target->words[0] |= IREE_HAL_AMD_GPU_AQL_TEMPLATE_GRID;
+    iree_hal_amd_gpu_aql_indirect_count_offsets(layout, flags,
+                                                &target->words[3]);
+    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
+        buffer, target_offset + 48, counts_value,
+        config.workgroup_count_ref.offset, 0));
+  } else if (indirect) {
+    // The queue owns one cooperative state block. Only the ordered reset
+    // immediately preceding this launch can update it.
     uint32_t patch_offset = 0;
     iree_hal_amd_gpu_aql_indirect_arguments_t* patch = NULL;
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
@@ -773,20 +862,17 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
           argument_value, argument_addend,
           IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_DATA | argument_flags));
     }
-    if (cooperative) {
-      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
-          buffer,
-          patch_offset +
-              offsetof(iree_hal_amd_gpu_aql_indirect_arguments_t, grid_sync),
-          grid_value, 0, IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_DATA));
-    }
+    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
+        buffer,
+        patch_offset +
+            offsetof(iree_hal_amd_gpu_aql_indirect_arguments_t, grid_sync),
+        grid_value, 0, IREE_HAL_AMD_GPU_RECORDING_FIXUP_TARGET_DATA));
     packets[0] =
         iree_hal_amd_gpu_aql_indirect_packet(buffer->pool->indirect, 0);
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_command_pointer(
         buffer, offset + 40, 0, patch_offset,
         IREE_HAL_AMD_GPU_RECORDING_FIXUP_ADDEND_DATA));
     target->words[0] = IREE_HAL_AMD_GPU_AQL_HEADER_INVALID;
-    buffer->requires_resident_storage = true;
   }
   iree_hal_amd_gpu_aql_program_block_t* block =
       &buffer->program->blocks[buffer->program->block_count - 1];
@@ -1275,6 +1361,11 @@ static iree_status_t iree_hal_amd_gpu_aql_command_control(
                          (header & IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED) != 0;
   buffer->last_header = &packet->words[0];
   buffer->pending_barrier = after;
+  if (command.kind == IREE_HAL_AMD_GPU_CONTROL_WAIT ||
+      (command.flags & IREE_HAL_ATOMIC_FLAG_ACQUIRE) ||
+      (target_stage & IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS)) {
+    buffer->grid_state = IREE_HAL_AMD_GPU_AQL_GRID_AFTER_DEPENDENCY;
+  }
   ++buffer->program->operation_count;
   return iree_ok_status();
 }

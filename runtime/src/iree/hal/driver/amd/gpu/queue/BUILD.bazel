@@ -18,6 +18,12 @@ package(
 )
 
 iree_runtime_cc_library(
+    name = "barrier",
+    hdrs = ["barrier.h"],
+    deps = ["//runtime/src/iree/hal"],
+)
+
+iree_runtime_cc_library(
     name = "family_spec",
     srcs = ["family_spec.c"],
     hdrs = ["family_spec.h"],

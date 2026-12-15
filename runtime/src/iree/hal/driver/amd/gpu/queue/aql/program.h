@@ -41,7 +41,7 @@ typedef struct iree_hal_amd_gpu_aql_program_pool_t {
   uint64_t materialize;
   // Native descriptor for tagged completion operands and private samples.
   uint64_t materialize_profile;
-  // Native descriptor for execution-time grid/hidden-count publication.
+  // Single-target writer for immediate and cooperative indirect launches.
   uint64_t indirect;
   // Scalar atomic descriptors indexed by instruction scope and integer width.
   uint64_t control[IREE_HAL_AMD_GPU_CONTROL_PROGRAM_COUNT];
@@ -116,18 +116,18 @@ amdf_status_t iree_hal_amd_gpu_aql_program_emit_host(
     const iree_hal_amd_gpu_user_queue_t* storage, uint64_t position,
     uint64_t sample_address, iree_hal_amd_gpu_aql_signal_t* samples);
 
-// Emits one fully reserved block's host prelude. Resident templates are copied
-// exclusively by the GPU. upload is coherent native argument storage and its
-// independently owned value table at values_address is already written. The
-// caller establishes ownership before emission and publishes a terminal
-// completion after the block's slots. A native release failure is terminal;
-// accepted ownership stays with the caller, and the remaining headers are not
-// published.
+// Emits one fully reserved block's host prelude. The device prepares its
+// first |entry_count| packets and follows any continuations in the block.
+// |upload| is coherent argument storage. The separate table at
+// |values_address| is already written. The caller establishes ownership
+// before emission and publishes a terminal completion after the block's
+// slots. A failed native release is terminal. Ownership stays with the
+// caller and the remaining headers stay invalid.
 amdf_status_t iree_hal_amd_gpu_aql_program_emit(
     const iree_hal_amd_gpu_aql_program_pool_t* pool,
     const iree_hal_amd_gpu_program_t* program,
     const iree_hal_amd_gpu_program_instance_t* instance, uint32_t block_offset,
-    uint32_t packet_count, iree_hal_amd_gpu_aql_ring_t* ring,
+    uint32_t entry_count, iree_hal_amd_gpu_aql_ring_t* ring,
     const iree_hal_amd_gpu_user_queue_t* storage, uint64_t position,
     uint64_t argument_address, uint64_t values_address, uint64_t signal_address,
     void* upload, iree_hal_amd_gpu_aql_program_flags_t flags);

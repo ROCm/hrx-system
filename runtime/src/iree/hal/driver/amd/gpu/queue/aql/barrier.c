@@ -6,6 +6,26 @@
 
 #include "iree/hal/driver/amd/gpu/queue/aql/barrier.h"
 
+uint32_t iree_hal_amd_gpu_aql_barrier_encode(
+    iree_hal_execution_stage_t source_stage,
+    iree_hal_amd_gpu_barrier_scopes_t scopes) {
+  const uint32_t acquire =
+      (scopes.flags & IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE)
+          ? IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_SYSTEM
+      : scopes.target ? IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_AGENT
+                      : 0;
+  const uint32_t release =
+      (scopes.flags & IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE)
+          ? IREE_HAL_AMD_GPU_AQL_HEADER_RELEASE_SYSTEM
+      : scopes.source ? IREE_HAL_AMD_GPU_AQL_HEADER_RELEASE_AGENT
+                      : 0;
+  const uint32_t ordered =
+      ((source_stage & ~IREE_HAL_EXECUTION_STAGE_HOST) || acquire || release)
+          ? IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED
+          : 0;
+  return ordered | acquire | release;
+}
+
 uint32_t iree_hal_amd_gpu_aql_barrier_prepare(
     const iree_hal_barrier_list_t* barriers) {
   if (!barriers) {
@@ -13,50 +33,15 @@ uint32_t iree_hal_amd_gpu_aql_barrier_prepare(
            IREE_HAL_AMD_GPU_AQL_HEADER_ACQUIRE_SYSTEM |
            IREE_HAL_AMD_GPU_AQL_HEADER_RELEASE_SYSTEM;
   }
-  uint32_t acquire = 0;
-  uint32_t release = 0;
-  uint32_t ordered = 0;
+  uint32_t header = 0;
   for (iree_host_size_t i = 0; i < barriers->count; ++i) {
     const iree_hal_barrier_t* barrier = &barriers->values[i];
-    const iree_hal_barrier_flags_t flags =
-        iree_hal_barrier_resolve_cache_flags(barrier);
-    iree_hal_access_scope_t source = 0;
-    iree_hal_access_scope_t target = 0;
-    for (iree_host_size_t j = 0; j < barrier->memory_barrier_count; ++j) {
-      source |= barrier->memory_barriers[j].source_scope;
-      target |= barrier->memory_barriers[j].target_scope;
-    }
-    for (iree_host_size_t j = 0; j < barrier->buffer_barrier_count; ++j) {
-      source |= barrier->buffer_barriers[j].source_scope;
-      target |= barrier->buffer_barriers[j].target_scope;
-    }
-    const iree_hal_access_scope_t external =
-        IREE_HAL_ACCESS_SCOPE_HOST_READ | IREE_HAL_ACCESS_SCOPE_HOST_WRITE |
-        IREE_HAL_ACCESS_SCOPE_MEMORY_READ | IREE_HAL_ACCESS_SCOPE_MEMORY_WRITE;
-    if (source) {
-      release = iree_max(release, 1u);
-    }
-    if (target) {
-      acquire = iree_max(acquire, 1u);
-    }
-    if ((source & external) ||
-        (flags & IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE) ||
-        (barrier->effects.bits &
-         IREE_HAL_MEMORY_EFFECT_RANGE_ACQUIRE_FROM_SYSTEM)) {
-      acquire = 2;
-    }
-    if ((target & external) ||
-        (flags & IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE) ||
-        (barrier->effects.bits &
-         IREE_HAL_MEMORY_EFFECT_RANGE_RELEASE_TO_SYSTEM)) {
-      release = 2;
-    }
-    if ((barrier->source_stage_mask & ~IREE_HAL_EXECUTION_STAGE_HOST) ||
-        source || acquire || release) {
-      ordered = IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED;
-    }
+    header = iree_hal_amd_gpu_aql_barrier_join(
+        header, iree_hal_amd_gpu_aql_barrier_encode(
+                    barrier->source_stage_mask,
+                    iree_hal_amd_gpu_barrier_scopes(barrier)));
   }
-  return ordered | (acquire << 9) | (release << 11);
+  return header;
 }
 
 uint32_t iree_hal_amd_gpu_aql_barrier_join(uint32_t a, uint32_t b) {

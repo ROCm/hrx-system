@@ -1014,7 +1014,7 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
     if (!host_template) {
       publication_status = iree_hal_amd_gpu_aql_program_emit(
           queue->options.programs, program, invocation->instance, block.offset,
-          body_count, ring, &queue->storage, packet_position,
+          block.entry_count, ring, &queue->storage, packet_position,
           arguments->address + argument_offset, values_address, sample_address,
           upload, program_flags);
     } else if (!dispatch_only) {

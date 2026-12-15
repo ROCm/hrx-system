@@ -15,14 +15,16 @@
 extern "C" {
 #endif
 
-// One immutable native packet extent. Indirect producer/target and cooperative
-// reset/user pairs never cross a block boundary. This descriptor retains the
-// recording's layout for publication.
+// The publisher reserves and retires this complete ring extent. Resident
+// materializers publish successive spans within that reservation. Cooperative
+// reset/user pairs stay in the same span.
 typedef struct iree_hal_amd_gpu_aql_program_block_t {
   // Byte offset in the recording's packet section, aligned to a native packet.
   uint32_t offset;
-  // Complete 64-byte packets published together.
+  // Complete 64-byte packets reserved together.
   uint32_t packet_count;
+  // Packets prepared by the initial materializer.
+  uint32_t entry_count;
   // Immutable dispatch subrange for independently retiring profile samples.
   struct {
     // First public dispatch in the recording.

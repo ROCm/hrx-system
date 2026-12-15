@@ -306,6 +306,7 @@ iree_runtime_cc_library(
     deps = [
         ":packet",
         "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/amd/gpu/queue:barrier",
     ],
 )
 

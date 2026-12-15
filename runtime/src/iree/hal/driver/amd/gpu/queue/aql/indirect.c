@@ -178,6 +178,22 @@ iree_status_t iree_hal_amd_gpu_aql_indirect_program_query(
   return iree_ok_status();
 }
 
+void iree_hal_amd_gpu_aql_indirect_count_offsets(
+    const iree_hal_amd_gpu_kernarg_layout_t* layout,
+    iree_hal_dispatch_flags_t flags, uint32_t out_offsets[3]) {
+  out_offsets[0] = out_offsets[1] = out_offsets[2] = UINT32_MAX;
+  if (!iree_hal_dispatch_uses_indirect_arguments(flags)) {
+    const iree_hal_amd_gpu_kernarg_copy_t* copies =
+        iree_hal_amd_gpu_kernarg_layout_indirect_copies(layout);
+    for (uint16_t i = 0; i < layout->indirect_copy_count; ++i) {
+      for (uint16_t offset = 0; offset < copies[i].length; offset += 4) {
+        out_offsets[(copies[i].source_offset + offset) / 4] =
+            copies[i].target_offset + offset;
+      }
+    }
+  }
+}
+
 void iree_hal_amd_gpu_aql_indirect_prepare(
     const iree_hal_amd_gpu_kernarg_layout_t* layout,
     const iree_hal_amd_gpu_dispatch_geometry_t* geometry,
@@ -193,18 +209,9 @@ void iree_hal_amd_gpu_aql_indirect_prepare(
       .workgroup_size = {geometry->workgroup_size[0],
                          geometry->workgroup_size[1],
                          geometry->workgroup_size[2]},
-      .count_offsets = {UINT32_MAX, UINT32_MAX, UINT32_MAX},
   };
-  if (!iree_hal_dispatch_uses_indirect_arguments(flags)) {
-    const iree_hal_amd_gpu_kernarg_copy_t* copies =
-        iree_hal_amd_gpu_kernarg_layout_indirect_copies(layout);
-    for (uint16_t i = 0; i < layout->indirect_copy_count; ++i) {
-      for (uint16_t offset = 0; offset < copies[i].length; offset += 4) {
-        out_arguments->count_offsets[(copies[i].source_offset + offset) / 4] =
-            copies[i].target_offset + offset;
-      }
-    }
-  }
+  iree_hal_amd_gpu_aql_indirect_count_offsets(layout, flags,
+                                              out_arguments->count_offsets);
 }
 
 iree_hal_amd_gpu_aql_packet_t iree_hal_amd_gpu_aql_indirect_packet(

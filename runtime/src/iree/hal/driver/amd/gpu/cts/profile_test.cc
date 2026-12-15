@@ -1217,6 +1217,7 @@ TEST_P(GpuNativeDispatchProfileTest,
     sink_.expected_function_ordinal = (uint32_t)function.value;
     for (bool recorded : {false, true}) {
       const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
+      const size_t dispatch_count = recorded ? 2 : 1;
       SCOPED_TRACE(::testing::Message() << packet << "/" << recorded);
       uint64_t previous = value++;
       IREE_ASSERT_OK(iree_hal_queue_fill_linear(
@@ -1241,10 +1242,23 @@ TEST_P(GpuNativeDispatchProfileTest,
         IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &acquire));
         config.workgroup_count_ref =
             iree_hal_make_indirect_buffer_ref(0, 2048, 12);
-        auto reference = iree_hal_make_indirect_buffer_ref(0, 0, 2048);
-        IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
-            recording, executable, function, config, constants, {1, &reference},
-            flags));
+        // Publish a second span in the same block. The two targets must
+        // keep distinct public completion ordinals across the continuation.
+        for (size_t i = 0; i < dispatch_count; ++i) {
+          if (i) {
+            const iree_hal_barrier_t boundary = {
+                .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+                .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS,
+            };
+            IREE_ASSERT_OK(
+                iree_hal_command_buffer_barrier(recording, &boundary));
+          }
+          const auto reference =
+              iree_hal_make_indirect_buffer_ref(0, i * 1024, 1024);
+          IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+              recording, executable, function, config, constants,
+              {1, &reference}, flags));
+        }
         IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &release));
         IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
         iree_hal_buffer_binding_t binding = {
@@ -1268,19 +1282,23 @@ TEST_P(GpuNativeDispatchProfileTest,
           queues_[0], {1, &timeline, &previous}, {1, &timeline, &value}, buffer,
           0, observed.data(), sizeof(observed), nullptr));
       ASSERT_NO_FATAL_FAILURE(Wait(done, value));
-      if (packet) {
-        EXPECT_EQ(observed[3], 64u);
-        EXPECT_EQ(observed[4], 1u);
-        EXPECT_EQ(observed[5], 1u);
-        EXPECT_EQ(observed[18], marker);
-      } else {
-        // Native indirect launches expose all three dimensions; unused
-        // dimensions have size/count one, as in the ordinary launch path.
-        const std::array<uint32_t, 8> expected = {2, 1, 1, 32, 1, 1, marker, 3};
-        for (size_t group = 0; group < 2; ++group) {
-          for (size_t field = 0; field < expected.size(); ++field) {
-            EXPECT_EQ(observed[group * 8 + field], expected[field])
-                << "group " << group << " field " << field;
+      for (size_t i = 0; i < dispatch_count; ++i) {
+        const uint32_t* output = observed.data() + i * 256;
+        if (packet) {
+          EXPECT_EQ(output[3], 64u);
+          EXPECT_EQ(output[4], 1u);
+          EXPECT_EQ(output[5], 1u);
+          EXPECT_EQ(output[18], marker);
+        } else {
+          // Native indirect launches expose all three dimensions; unused
+          // dimensions have size/count one, as in the ordinary launch path.
+          const std::array<uint32_t, 8> expected = {2, 1, 1,      32,
+                                                    1, 1, marker, 3};
+          for (size_t group = 0; group < 2; ++group) {
+            for (size_t field = 0; field < expected.size(); ++field) {
+              EXPECT_EQ(output[group * 8 + field], expected[field])
+                  << "group " << group << " field " << field;
+            }
           }
         }
       }
@@ -1288,16 +1306,17 @@ TEST_P(GpuNativeDispatchProfileTest,
           IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_INDIRECT_PARAMETERS |
           (recorded ? IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_COMMAND_BUFFER : 0);
       sink_.expected_dispatch_command_indices =
-          recorded ? std::vector<uint32_t>{1} : std::vector<uint32_t>{};
+          recorded ? std::vector<uint32_t>{1, 3} : std::vector<uint32_t>{};
       // Device-produced counts are deliberately unknown to host metadata.
       // The indirect flag distinguishes them from static zero-work launches.
       std::fill(std::begin(sink_.expected_workgroup_count),
                 std::end(sink_.expected_workgroup_count), 0);
       IREE_ASSERT_OK(iree_hal_device_profiling_flush(device_));
-      ASSERT_EQ(sink_.dispatch_events.size(), 1u);
-      EXPECT_GT(sink_.dispatch_events[0].start_tick, 0u);
-      EXPECT_GE(sink_.dispatch_events[0].end_tick,
-                sink_.dispatch_events[0].start_tick);
+      ASSERT_EQ(sink_.dispatch_events.size(), dispatch_count);
+      for (const auto& event : sink_.dispatch_events) {
+        EXPECT_GT(event.start_tick, 0u);
+        EXPECT_GE(event.end_tick, event.start_tick);
+      }
       sink_.dispatch_events.clear();
     }
   }

@@ -48,6 +48,12 @@ iree_status_t iree_hal_amd_gpu_aql_indirect_program_query(
     iree_hal_amd_gpu_gfxip_version_t gfxip, iree_const_byte_span_t* out_code,
     iree_hal_amd_gpu_image_kernel_t* out_kernel);
 
+// Writes the runtime-owned XYZ block-count offsets, or UINT32_MAX for each
+// absent or caller-owned field.
+void iree_hal_amd_gpu_aql_indirect_count_offsets(
+    const iree_hal_amd_gpu_kernarg_layout_t* layout,
+    iree_hal_dispatch_flags_t flags, uint32_t out_offsets[3]);
+
 // Captures fixed launch facts without inspecting any packet or user bytes.
 // Prepared copies may coalesce adjacent hidden fields or describe disjoint
 // ABI offsets. Caller-owned indirect arguments are never modified.

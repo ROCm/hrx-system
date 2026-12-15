@@ -125,6 +125,30 @@ TEST(AqlBarrierTest, ExternalAccessPreservesDirection) {
   }
 }
 
+TEST(AqlBarrierTest, GridPublicationFollowsStageAccessOrSystemAcquire) {
+  auto orders_grid = [](const iree_hal_barrier_t& barrier) {
+    return iree_hal_amd_gpu_barrier_orders_grids(
+        barrier.target_stage_mask, iree_hal_amd_gpu_barrier_scopes(&barrier));
+  };
+  EXPECT_TRUE(orders_grid(
+      {.target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS}));
+  EXPECT_TRUE(
+      orders_grid({.flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE}));
+  EXPECT_FALSE(
+      orders_grid({.flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE}));
+  iree_hal_memory_barrier_t access = {IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
+                                      IREE_HAL_ACCESS_SCOPE_DISPATCH_READ};
+  const iree_hal_barrier_t dependency = {
+      .memory_barrier_count = 1,
+      .memory_barriers = &access,
+  };
+  EXPECT_FALSE(orders_grid(dependency));
+  access.target_scope = IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ;
+  EXPECT_TRUE(orders_grid(dependency));
+  access.target_scope = IREE_HAL_ACCESS_SCOPE_MEMORY_READ;
+  EXPECT_TRUE(orders_grid(dependency));
+}
+
 TEST(AqlBarrierTest, OneSidedAccessScopesRetainTheirFence) {
   const iree_hal_memory_barrier_t acquire = {
       0, IREE_HAL_ACCESS_SCOPE_DISPATCH_READ};

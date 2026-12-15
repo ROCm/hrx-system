@@ -15,15 +15,21 @@
 extern "C" {
 #endif  // __cplusplus
 
-// One nonempty native packet block, including complete indirect pairs. The
-// caller reserves every destination slot before launching the materializer.
-// Its first template header is valid; later INVALID templates are indirect
-// targets preceded by their count-patch dispatch. Private arguments follow
-// the templates within the same resident instance's 32-bit byte extent.
+// Resident dispatch templates use two reserved setup bits. The materializer
+// removes both before publishing. An ordinary grid substitutes hidden byte
+// offsets for the XYZ extents and the count address for the reserved pointer.
+// A continuation ends this span and carries the next span's private arguments.
+#define IREE_HAL_AMD_GPU_AQL_TEMPLATE_GRID (1u << 31)
+#define IREE_HAL_AMD_GPU_AQL_TEMPLATE_CONTINUATION (1u << 30)
+
+// The host reserves the whole native block. Each materializer publishes one
+// nonempty span with a valid first header. Only cooperative indirect targets
+// have INVALID templates, immediately behind their ordered state reset.
+// Private arguments follow the templates within the same 32-bit byte extent.
 typedef struct iree_hal_amd_gpu_aql_materialize_arguments_t {
   // GPU buffer root of the native ring.
   uint64_t ring;
-  // GPU buffer root of this block's resident templates.
+  // GPU buffer root of this span's resident templates.
   uint64_t packets;
   // Same ring address as integer data for indirect target pointers. Loom
   // buffer roots preserve storage identity and are not integer operands.
@@ -34,7 +40,7 @@ typedef struct iree_hal_amd_gpu_aql_materialize_arguments_t {
   uint32_t ring_mask;
   // First reserved native slot, already reduced modulo ring capacity.
   uint32_t first;
-  // Complete packet extent; indirect producer/target pairs are indivisible.
+  // Packets through the next continuation or the end of the block.
   uint32_t packet_count;
   // Initialized ABI padding, ignored by the shader.
   uint32_t reserved;
@@ -50,7 +56,7 @@ typedef struct iree_hal_amd_gpu_aql_materialize_profile_arguments_t {
   // The same block/ring contract as ordinary materialization.
   iree_hal_amd_gpu_aql_materialize_arguments_t materialize;
   // GPU buffer root of chunk-private, 64-byte-aligned native USER signals.
-  // The GPU initializes one signal per ordinal before publishing the block.
+  // The GPU initializes one signal per ordinal before publishing its span.
   uint64_t signals;
   // Same address as integer data, or zero to elide all tagged completions
   // without accessing signals when capture is disabled.
@@ -61,7 +67,7 @@ static_assert(sizeof(iree_hal_amd_gpu_aql_materialize_profile_arguments_t) ==
               "profiling materialization arguments occupy one cache line");
 
 // Returns relocation-free instructions and descriptor facts. One workgroup
-// copies a complete block, joins its global writes, then publishes its first
+// prepares a complete span, joins its global writes, then publishes its first
 // header with SYSTEM release. The ring is write-only; indirect pointer
 // preparation reads resident templates.
 // profiling selects the instrumented template ABI and its extended arguments.

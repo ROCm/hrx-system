@@ -220,7 +220,7 @@ amdf_status_t iree_hal_amd_gpu_aql_program_emit(
     const iree_hal_amd_gpu_aql_program_pool_t* pool,
     const iree_hal_amd_gpu_program_t* program,
     const iree_hal_amd_gpu_program_instance_t* instance, uint32_t block_offset,
-    uint32_t packet_count, iree_hal_amd_gpu_aql_ring_t* ring,
+    uint32_t entry_count, iree_hal_amd_gpu_aql_ring_t* ring,
     const iree_hal_amd_gpu_user_queue_t* storage, uint64_t position,
     uint64_t argument_address, uint64_t values_address, uint64_t signal_address,
     void* upload, iree_hal_amd_gpu_aql_program_flags_t flags) {
@@ -297,7 +297,7 @@ amdf_status_t iree_hal_amd_gpu_aql_program_emit(
       .packet_address = source,
       .ring_mask = (ring->capacity - 1),
       .first = (uint32_t)(position + count + 1) & (ring->capacity - 1),
-      .packet_count = packet_count,
+      .packet_count = entry_count,
   };
   if (profiling) {
     iree_hal_amd_gpu_aql_materialize_profile_arguments_t* profile =

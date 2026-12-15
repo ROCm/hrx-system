@@ -9,11 +9,17 @@
 
 #include "iree/hal/command_buffer.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/packet.h"
+#include "iree/hal/driver/amd/gpu/queue/barrier.h"
 #include "iree/hal/queue.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Encodes the ordering and cache scopes of one recorded barrier.
+uint32_t iree_hal_amd_gpu_aql_barrier_encode(
+    iree_hal_execution_stage_t source_stage,
+    iree_hal_amd_gpu_barrier_scopes_t scopes);
 
 // Resolves an admitted HAL boundary to native ordering/fence bits. NULL is a
 // full system boundary; an explicit empty list has no payload effects. Ranged
