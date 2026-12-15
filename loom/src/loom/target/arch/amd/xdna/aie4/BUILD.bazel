@@ -335,6 +335,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:loop_issue",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/reporting:low",
         "//loom/src/loom/util:call_graph",
     ],
 )
@@ -372,6 +373,7 @@ loom_cc_test(
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact_test_base",
         "//loom/src/loom/target/reporting:report",
+        "//loom/src/loom/testing:byte_sequence",
         "//loom/src/loom/testing:diagnostic_matchers",
         "//loom/src/loom/testing:module_ptr",
         "//runtime/src/iree/base",

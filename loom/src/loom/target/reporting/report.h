@@ -2334,6 +2334,14 @@ typedef struct loom_target_compile_report_function_merge_options_t {
   bool has_exact_invocation_count;
 } loom_target_compile_report_function_merge_options_t;
 
+// Accumulates calls reaching a callee along a direct edge. Callers propagate
+// their completed invocation totals in topological order, starting with one
+// invocation of the entry and an exact zero at each helper.
+void loom_target_compile_report_accumulate_call_invocations(
+    const loom_target_compile_report_function_merge_options_t* caller,
+    const loom_target_compile_report_call_edge_t* edge,
+    loom_target_compile_report_function_merge_options_t* callee);
+
 // Merges one independently compiled helper function into its owning program.
 //
 // |report| must already contain the owning entry function's evidence. Complete

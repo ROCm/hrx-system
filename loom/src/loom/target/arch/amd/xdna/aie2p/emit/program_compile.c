@@ -207,19 +207,8 @@ static iree_status_t loom_aie2p_program_compose_report(
       IREE_ASSERT(edge != NULL);
       loom_target_compile_report_function_merge_options_t* callee =
           &invocations[callees.values[j].symbol_id];
-      uint64_t count = 0;
-      const bool edge_exact = iree_all_bits_set(
-          edge->flags, LOOM_TARGET_COMPILE_REPORT_CALL_EDGE_DYNAMIC_COUNT);
-      const bool known_zero = (invocation.has_exact_invocation_count &&
-                               invocation.invocation_count == 0) ||
-                              (edge_exact && edge->dynamic_call_count == 0);
-      callee->has_exact_invocation_count &=
-          known_zero ||
-          (invocation.has_exact_invocation_count && edge_exact &&
-           iree_checked_mul_u64(invocation.invocation_count,
-                                edge->dynamic_call_count, &count) &&
-           iree_checked_add_u64(callee->invocation_count, count,
-                                &callee->invocation_count));
+      loom_target_compile_report_accumulate_call_invocations(&invocation, edge,
+                                                             callee);
     }
     IREE_RETURN_IF_ERROR(loom_target_compile_report_merge_function_evidence(
         report, helper_report, &invocation));

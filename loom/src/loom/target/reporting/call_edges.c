@@ -157,3 +157,22 @@ loom_target_compile_report_find_call_edge(
   }
   return NULL;
 }
+
+void loom_target_compile_report_accumulate_call_invocations(
+    const loom_target_compile_report_function_merge_options_t* caller,
+    const loom_target_compile_report_call_edge_t* edge,
+    loom_target_compile_report_function_merge_options_t* callee) {
+  const bool edge_exact = iree_all_bits_set(
+      edge->flags, LOOM_TARGET_COMPILE_REPORT_CALL_EDGE_DYNAMIC_COUNT);
+  if ((caller->has_exact_invocation_count && caller->invocation_count == 0) ||
+      (edge_exact && edge->dynamic_call_count == 0)) {
+    return;
+  }
+  uint64_t count = 0;
+  callee->has_exact_invocation_count &=
+      caller->has_exact_invocation_count && edge_exact &&
+      iree_checked_mul_u64(caller->invocation_count, edge->dynamic_call_count,
+                           &count) &&
+      iree_checked_add_u64(callee->invocation_count, count,
+                           &callee->invocation_count);
+}
