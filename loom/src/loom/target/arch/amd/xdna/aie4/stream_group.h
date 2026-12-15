@@ -1,0 +1,165 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef LOOM_TARGET_ARCH_AMD_XDNA_AIE4_STREAM_GROUP_H_
+#define LOOM_TARGET_ARCH_AMD_XDNA_AIE4_STREAM_GROUP_H_
+
+#include "loom/analysis/storage_geometry.h"
+#include "loom/target/arch/amd/xdna/aie4/array_descriptors.h"
+#include "loom/target/arch/amd/xdna/aie4/layout.h"
+#include "loom/target/arch/amd/xdna/array/invocation.h"
+#include "loom/target/arch/amd/xdna/array/worker.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// A noncontiguous record or a sequence of separated records. Contiguous
+// transfers need only their bounding span.
+typedef struct loom_aie4_binding_pattern_t {
+  // Repeated byte interval covering the binding accesses.
+  loom_storage_geometry_band_t band;
+  // Number of trailing word-dimension immediates for one record.
+  uint32_t field_count;
+  // Inner wrap, outer step pairs in native word units.
+  uint32_t fields[2 * LOOM_AIE4_SHIM_OUTER_AXES];
+} loom_aie4_binding_pattern_t;
+
+typedef struct loom_aie4_action_t {
+  // Selected native instruction.
+  uint16_t descriptor;
+  // Number of joined actions starting here, or zero for an interior action.
+  uint16_t group_size;
+  // Source effect used for diagnostics on the resulting array instruction.
+  loom_location_id_t location;
+  // Worker index or binding index.
+  uint64_t ordinal;
+  // External byte displacement within the caller binding.
+  uint64_t binding_offset;
+  // Extent reached in one external address period, including gaps.
+  uint64_t binding_span;
+  // Word dimensions and disjointness evidence for noncontiguous accesses.
+  const loom_aie4_binding_pattern_t* pattern;
+  // Placement of the worker or SRAM endpoint in the admitted partition.
+  loom_xdna_tile_coordinate_t tile;
+  // Transfer displacement or first free SRAM byte for a worker.
+  uint32_t tile_offset;
+  // Payload bytes per record, contiguous in SRAM.
+  uint32_t length;
+  // Comparable alias scope when the binding itself is the storage root.
+  loom_value_fact_alias_scope_id_t binding_scope;
+} loom_aie4_action_t;
+
+// A transfer can have a stronger binding contract in its own direction.
+enum {
+  LOOM_AIE4_STREAM_ORDINARY,
+  LOOM_AIE4_STREAM_RETAIN_INPUT,
+  LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT,
+};
+
+// One complete transport on the opposite side of a core endpoint. Repetition
+// stays in the worker and DMA task. Receivers of an explicit fanout refer to
+// the very same external phase, even if scheduled in separate groups.
+typedef struct loom_aie4_stream_t {
+  // Selected direction, binding and first record.
+  loom_aie4_action_t transfer;
+  // Exact transfer count and enclosing address progression.
+  const loom_pipeline_transport_phase_t* phase;
+  // Unique instruction worker owning the opposite endpoint.
+  const loom_pipeline_worker_t* owner;
+  // Other concurrent streams of the same worker.
+  struct loom_aie4_stream_t* next;
+  // Complete ring storage before projection onto the transferred bytes.
+  const loom_xdna_channel_storage_t* storage;
+  // Packed records in column SRAM, or UINT32_MAX for a direct stream.
+  uint32_t via_offset;
+  // Number of local records.
+  uint8_t capacity;
+  // Local free-slot semaphore. The next selector counts ready records.
+  uint8_t free_lock;
+  // Selected input retention or output ownership from the invocation proof.
+  uint8_t binding_policy;
+  // Earlier FIFO in the same group, or UINT8_MAX for an independent sender.
+  uint8_t source;
+} loom_aie4_stream_t;
+
+typedef struct loom_aie4_progress_t {
+  // Next transport step or structural core block.
+  iree_host_size_t next;
+  // Steps including the run of a core worker.
+  iree_host_size_t count;
+  // Completed admissions and credit sites within the current core block.
+  iree_host_size_t within_block;
+  // Record slots by admission ordinal, or NULL when every FIFO is single-slot.
+  uint32_t* slots;
+  // Local address and lock aperture. NULL for controller strands.
+  const loom_xdna_address_window_t* window;
+  // Index of the worker that owns this core's closed instruction body.
+  iree_host_size_t program;
+  // Whether read handles need to carry offsets across control-flow edges.
+  bool reborrows;
+  // A core group starts and joins all transfers of this controller strand.
+  bool streamed;
+  // Both inputs advance one record and return both credits in each round.
+  bool paired_inputs;
+  // Sole shared sender of an unpaired core, or UINT8_MAX if unconstrained.
+  uint8_t multicast_source;
+  // Streams started and joined with this core.
+  loom_aie4_stream_t* streams;
+  // Captured local buffers and views resolved in the same aperture.
+  loom_xdna_worker_storage_t captures;
+} loom_aie4_progress_t;
+
+static inline bool loom_aie4_ingress(const loom_aie4_stream_t* stream) {
+  return stream->transfer.descriptor ==
+         AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
+}
+
+// A read may share any other read. Every write must be disjoint from all
+// concurrent accesses in its address space. FIFO offsets are tile-relative.
+// Different caller bindings can still alias unless their roots are disjoint.
+bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
+                                    const loom_aie4_action_t* b);
+
+// Two writes can share an issue group when the invocation proved exclusive
+// ownership in their bindings' coordinates. Otherwise compare the actual
+// transfers that would run together, including any simultaneous reads.
+bool loom_aie4_streams_independent(const loom_aie4_stream_t* a,
+                                   const loom_aie4_stream_t* b);
+
+// A tree turns onto the receiving core's row. Each sender occupies one lane
+// per directed link regardless of how many receivers use that prefix.
+typedef struct loom_aie4_multicast_row_t {
+  // FIFO ordinals by direction and lower column of the traversed link.
+  uint64_t senders[2][LOOM_AIE4_COLUMN_LIMIT - 1];
+} loom_aie4_multicast_row_t;
+
+// Incremental admission state for consecutive, ready core runs.
+typedef struct loom_aie4_stream_group_t {
+  // First run, which owns the group size.
+  loom_aie4_action_t* first;
+  // Physical tiles occupied until the group drains.
+  uint64_t occupied;
+  // Live column scratch, including authored storage, in bytes.
+  uint32_t used[LOOM_AIE4_COLUMN_LIMIT];
+  // Senders sharing each directed horizontal link.
+  loom_aie4_multicast_row_t rows[LOOM_AIE4_COMPUTE_ROWS];
+} loom_aie4_stream_group_t;
+
+// Appends the next worker or starts another group if its simultaneous
+// streams, engines or local storage cannot coexist with those already placed.
+void loom_aie4_stream_group_append(loom_aie4_stream_group_t* group,
+                                   const loom_xdna_array_family_t* family,
+                                   loom_aie4_progress_t* workers,
+                                   const uint32_t* column_bytes,
+                                   uint32_t column_capacity,
+                                   loom_aie4_action_t* run);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
+
+#endif  // LOOM_TARGET_ARCH_AMD_XDNA_AIE4_STREAM_GROUP_H_
