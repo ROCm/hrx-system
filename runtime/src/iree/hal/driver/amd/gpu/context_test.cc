@@ -7,6 +7,7 @@
 #include "iree/hal/driver/amd/gpu/context.h"
 
 #include <array>
+#include <cstddef>
 #include <future>
 #include <string>
 #include <thread>
@@ -243,7 +244,7 @@ amdf_status_t AMDF_CALL QueryExtension(amdf_extension_id_t id,
                                        uint32_t maximum_version,
                                        const void** out_api) {
   static const amdf_gpu_api_t gpu = {
-      .structure_size = sizeof(gpu),
+      .structure_size = offsetof(amdf_gpu_api_t, device_query_fault_info),
       .extension_version = AMDF_GPU_EXTENSION_VERSION_6,
       .endpoint_query_info = QueryTarget,
       .device_create = CreateDevice,

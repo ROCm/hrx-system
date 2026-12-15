@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "hrx_runtime_cxx.h"
@@ -30,6 +31,12 @@ testing::AssertionResult Check(hrx_status_t status) {
 }
 
 TEST(RuntimeTest, DriverFailureRetainsNativeResultAndBorrowedMessage) {
+  // A device fault summary can accompany a full queue observation and its
+  // independent binary payload in the same event.
+  static const std::string kMessage =
+      "device reported a GPU page fault, GPU address available; " +
+      std::string(4095, 'p');
+  static constexpr uint8_t kQueuePayload[] = {1, 0, 3, 5};
   bool received = false;
   const auto on_event = [](void* user_data, const hrx_device_event_t* event) {
     ASSERT_EQ(event->type, HRX_DEVICE_EVENT_TYPE_DRIVER_FAILURE);
@@ -43,7 +50,11 @@ TEST(RuntimeTest, DriverFailureRetainsNativeResultAndBorrowedMessage) {
     EXPECT_EQ(failure.flags, HRX_DEVICE_DRIVER_FAILURE_FLAG_NONE);
     EXPECT_EQ(failure.backend_result_code, UINT64_C(0x600000003));
     EXPECT_EQ(std::string_view(failure.message.data, failure.message.size),
-              "queue stopped");
+              kMessage);
+    ASSERT_EQ(event->implementation_payload.data_length, sizeof(kQueuePayload));
+    EXPECT_EQ(std::memcmp(event->implementation_payload.data, kQueuePayload,
+                          sizeof(kQueuePayload)),
+              0);
     *static_cast<bool*>(user_data) = true;
   };
   const hrx_runtime_options_t options = {
@@ -57,12 +68,14 @@ TEST(RuntimeTest, DriverFailureRetainsNativeResultAndBorrowedMessage) {
       .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
       .status_code = IREE_STATUS_DATA_LOSS,
       .backend_result_code = UINT64_C(0x600000003),
-      .message = IREE_SV("queue stopped"),
+      .message = iree_make_string_view(kMessage.data(), kMessage.size()),
   };
   auto event = iree_hal_device_event_default();
   event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
   event.severity = IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR;
   event.payload = iree_make_const_byte_span(&failure, sizeof(failure));
+  event.implementation_payload =
+      iree_make_const_byte_span(kQueuePayload, sizeof(kQueuePayload));
   iree_hal_device_event_sink_publish(hrx_runtime_hal_event_sink(runtime.get()),
                                      &event);
   EXPECT_TRUE(received);

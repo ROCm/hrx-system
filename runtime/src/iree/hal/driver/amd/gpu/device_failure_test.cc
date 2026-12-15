@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <cstddef>
 #include <cstring>
 #include <semaphore>
 #include <string>
@@ -18,6 +19,7 @@
 #include "iree/async/proactor_platform.h"
 #include "iree/hal/device.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/state.h"
+#include "iree/hal/driver/amd/gpu/queue/pm4/terminal_observation.h"
 #include "iree/hal/driver/amd/gpu/queue/semaphore.h"
 #include "iree/hal/utils/host_wait.h"
 #include "iree/testing/gtest.h"
@@ -39,7 +41,7 @@ static const iree_hal_device_vtable_t kDiagnosticDeviceVtable = {
     .id = DiagnosticDeviceId,
 };
 
-// Only native queues/events are dependencies. The terminal coordinator, both
+// Only native operations are dependencies. The terminal coordinator, both
 // workers, concrete PM4 publishers/retirement, captures, and buffers are real.
 class DeviceFailureTest : public ::testing::Test {
  protected:
@@ -69,6 +71,7 @@ class DeviceFailureTest : public ::testing::Test {
                 self->deadline_reported_.release();
               } else if (payload->status_code == IREE_STATUS_DATA_LOSS) {
                 ++self->execution_reports_;
+                self->execution_result_ = payload->backend_result_code;
                 self->execution_source_device_ = event->source.device;
                 self->execution_driver_id_.assign(event->source.driver_id.data,
                                                   event->source.driver_id.size);
@@ -205,6 +208,35 @@ class DeviceFailureTest : public ::testing::Test {
     iree_async_proactor_release(proactor_);
   }
 
+  void EnableFaultQuery() {
+    // D3DKMT_DEVICEEXECUTION_HUNG can outlive the device's fault record.
+    native_error_ =
+        amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, 3);
+    context_.device = reinterpret_cast<amdf_device_t*>(this);
+    context_.device_info.features = AMDF_GPU_DEVICE_FEATURE_FAULT_INFO;
+    gpu_.structure_size = sizeof(gpu_);
+    gpu_.extension_version = AMDF_GPU_EXTENSION_VERSION_7;
+    gpu_.device_query_fault_info = [](amdf_device_t* device,
+                                      amdf_gpu_device_fault_info_t* info) {
+      auto* self = reinterpret_cast<DeviceFailureTest*>(device);
+      EXPECT_EQ(info->type, AMDF_STRUCTURE_TYPE_GPU_DEVICE_FAULT_INFO);
+      EXPECT_EQ(info->structure_size, sizeof(*info));
+      EXPECT_EQ(info->next, nullptr);
+      if (++self->fault_queries_ == 1 && self->hold_query_) {
+        self->query_entered_.release();
+        self->resume_query_.acquire();
+      }
+      if (amdf_status_is_ok(self->query_status_)) {
+        info->kind = self->fault_kind_;
+        info->flags = self->fault_flags_;
+        if (info->flags & AMDF_GPU_FAULT_FLAG_ADDRESS_VALID) {
+          info->virtual_address = UINT64_C(0x123456789abcdef0);
+        }
+      }
+      return self->query_status_;
+    };
+  }
+
   void Start(uint32_t timeout_ms = 30000, bool notify_failure = true,
              const iree_hal_amd_gpu_execution_failure_observation_t*
                  observation = nullptr) {
@@ -264,6 +296,7 @@ class DeviceFailureTest : public ::testing::Test {
     if (completion_.thread) {
       iree_thread_release(completion_.thread);
       completion_.thread = nullptr;
+      iree_notification_deinitialize(&completion_.callout_joined);
       iree_slim_mutex_deinitialize(&completion_.drain_mutex);
     }
     iree_hal_amd_gpu_publication_deinitialize(&publication_);
@@ -317,6 +350,22 @@ class DeviceFailureTest : public ::testing::Test {
   // First native execution error, preserved separately from native cleanup.
   amdf_status_t native_error_ =
       amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  // Independent result of the native device fault query.
+  amdf_status_t query_status_ = AMDF_STATUS_OK;
+  // Classification available at sample time.
+  amdf_gpu_fault_kind_t fault_kind_ = AMDF_GPU_FAULT_KIND_PAGE_FAULT;
+  // Facts returned with a successful sample.
+  amdf_gpu_fault_flags_t fault_flags_ =
+      AMDF_GPU_FAULT_FLAG_ADDRESS_VALID | AMDF_GPU_FAULT_FLAG_WRITE |
+      AMDF_GPU_FAULT_FLAG_ENGINE_RESET_REQUIRED;
+  // Count every attempt, including failures and concurrent observers.
+  std::atomic<uint32_t> fault_queries_{0};
+  // Whether recovery holds the first native query.
+  bool hold_query_ = false;
+  // The first observer has entered the native call.
+  std::binary_semaphore query_entered_{0};
+  // The controller allows that call to return.
+  std::binary_semaphore resume_query_{0};
   // Optional rejection of the second native queue's removal.
   amdf_status_t stop_status_ = AMDF_STATUS_OK;
   // Explicitly holds a native removal to test independent deadline reporting.
@@ -343,6 +392,8 @@ class DeviceFailureTest : public ::testing::Test {
   std::atomic<uint32_t> deadlines_{0};
   // Number of first execution-failure reports.
   std::atomic<uint32_t> execution_reports_{0};
+  // Original native result delivered to the application.
+  uint64_t execution_result_ = 0;
   // HAL device identity carried by the first execution-failure report.
   iree_hal_device_t* execution_source_device_ = nullptr;
   // Driver identity copied from the first execution-failure report.
@@ -389,6 +440,7 @@ TEST_F(DeviceFailureTest, ReportsObservingEndpointWithoutOriginGuess) {
 }
 
 TEST_F(DeviceFailureTest, PreservesExactTerminalObservation) {
+  EnableFaultQuery();
   const std::array<uint8_t, 4> implementation_payload = {1, 3, 5, 7};
   const iree_hal_amd_gpu_execution_failure_observation_t observation = {
       .queue_ordinal = 5,
@@ -400,13 +452,88 @@ TEST_F(DeviceFailureTest, PreservesExactTerminalObservation) {
   Start(30000, true, &observation);
   Join();
   EXPECT_EQ(execution_reports_.load(), 1u);
+  EXPECT_EQ(fault_queries_.load(), 1u);
+  EXPECT_EQ(execution_result_, native_error_);
   EXPECT_EQ(execution_queue_ordinal_, 5u);
-  EXPECT_NE(execution_message_.find(
-                "published work is context, not an identified reset cause"),
-            std::string::npos);
+  EXPECT_EQ(execution_message_,
+            "GPU execution failure observed by native completion; observing "
+            "endpoint Test GPU (id/00000000000012340000000000005678); device "
+            "reported a GPU page fault, write access, engine reset required, "
+            "GPU address available; published work is context, not an "
+            "identified reset cause");
   EXPECT_EQ(execution_implementation_payload_,
             std::vector<uint8_t>(implementation_payload.begin(),
                                  implementation_payload.end()));
+}
+
+TEST_F(DeviceFailureTest, StderrRetainsFullQueueDetailsWithoutFaultAddress) {
+  EnableFaultQuery();
+  fault_flags_ |= AMDF_GPU_FAULT_FLAG_ADAPTER_RESET_REQUIRED |
+                  AMDF_GPU_FAULT_FLAG_FATAL_HARDWARE_ERROR;
+  const std::string details(
+      IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_DETAILS_CAPACITY - 1, 'p');
+  const iree_hal_amd_gpu_execution_failure_observation_t observation = {
+      .queue_ordinal = 2,
+      .details = iree_make_string_view(details.data(), details.size()),
+  };
+  context_.event_sink = iree_hal_device_event_sink_stderr();
+  ::testing::internal::CaptureStderr();
+  Start(30000, true, &observation);
+  Join();
+  const std::string report = ::testing::internal::GetCapturedStderr();
+  EXPECT_NE(report.find("backend_result=0x0000000600000003"),
+            std::string::npos);
+  EXPECT_NE(report.find("device reported a GPU page fault, write access, "
+                        "engine reset required, adapter reset required, fatal "
+                        "hardware error, GPU address available; " +
+                        details),
+            std::string::npos);
+  EXPECT_EQ(report.find("123456789abcdef0"), std::string::npos);
+  EXPECT_EQ(report.find("123456789ABCDEF0"), std::string::npos);
+  EXPECT_EQ(report.find("1311768467463790320"), std::string::npos);
+}
+
+TEST_F(DeviceFailureTest, EmptySampleDoesNotInventPageFault) {
+  EnableFaultQuery();
+  query_status_ = amdf_make_api_status(AMDF_STATUS_CODE_NOT_FOUND);
+  Start();
+  Join();
+  EXPECT_EQ(execution_reports_.load(), 1u);
+  EXPECT_EQ(execution_result_, native_error_);
+  EXPECT_NE(execution_message_.find("no device fault information available"),
+            std::string::npos);
+  EXPECT_EQ(execution_message_.find("page fault"), std::string::npos);
+}
+
+TEST_F(DeviceFailureTest, OlderTableDoesNotExposeQueryEvenWithFeature) {
+  EnableFaultQuery();
+  gpu_.extension_version = AMDF_GPU_EXTENSION_VERSION_6;
+  gpu_.structure_size = offsetof(amdf_gpu_api_t, device_query_fault_info);
+  Start();
+  Join();
+  EXPECT_EQ(fault_queries_.load(), 0u);
+  EXPECT_EQ(execution_result_, native_error_);
+  EXPECT_EQ(execution_message_.find("fault"), std::string::npos);
+}
+
+TEST_F(DeviceFailureTest, CurrentTableRequiresDeviceSupport) {
+  EnableFaultQuery();
+  context_.device_info.features = 0;
+  Start();
+  Join();
+  EXPECT_EQ(fault_queries_.load(), 0u);
+  EXPECT_EQ(execution_result_, native_error_);
+  EXPECT_EQ(execution_message_.find("fault"), std::string::npos);
+}
+
+TEST_F(DeviceFailureTest, ExecutionErrorWithoutDeviceLossSkipsQuery) {
+  EnableFaultQuery();
+  native_error_ = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+  Start();
+  Join();
+  EXPECT_EQ(fault_queries_.load(), 0u);
+  EXPECT_EQ(iree_hal_amd_gpu_completion_query_status(&completion_),
+            native_error_);
 }
 
 TEST_F(DeviceFailureTest, StopsAllQueuesBeforeReleasingAnyCapture) {
@@ -549,8 +676,104 @@ TEST_F(DeviceFailureTest, HostJoinPastDeadlinePreservesProvenNativeCleanup) {
   EXPECT_EQ(deadlines_.load(), 1u);
 }
 
+TEST_F(DeviceFailureTest, CompletionPublishesLossBeforeBlockedQuery) {
+  EnableFaultQuery();
+  hold_query_ = true;
+  query_status_ = amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, 0xC00002B6);
+  Start(0, false);
+  event_status_ = native_error_;
+  event_.release();
+  query_entered_.acquire();
+  // The publication worker can still diagnose the blocked completion owner.
+  deadline_reported_.acquire();
+  EXPECT_EQ(iree_hal_amd_gpu_completion_query_status(&completion_),
+            native_error_);
+  iree_hal_amd_gpu_context_fail_execution(
+      &context_, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST), "sibling");
+  EXPECT_EQ(execution_reports_.load(), 0u);
+  EXPECT_EQ(stopped_.load(), 0u);
+  EXPECT_EQ(released_.load(), 0u);
+  resume_query_.release();
+  Join();
+  EXPECT_EQ(deadlines_.load(), 1u);
+  EXPECT_EQ(fault_queries_.load(), 1u);
+  EXPECT_EQ(execution_reports_.load(), 1u);
+  EXPECT_EQ(execution_result_, native_error_);
+  EXPECT_NE(execution_message_.find("observed by gpu.event_wait"),
+            std::string::npos);
+  EXPECT_NE(execution_message_.find(
+                "device fault query failed (NTSTATUS 0xC00002B6)"),
+            std::string::npos);
+  EXPECT_EQ(stopped_.load(), 2u);
+  EXPECT_EQ(released_.load(), 6u);
+}
+
+TEST_F(DeviceFailureTest, CallerCanSampleWhileCompletionStartsNativeStop) {
+  EnableFaultQuery();
+  fault_kind_ = AMDF_GPU_FAULT_KIND_INVALID_INSTRUCTION;
+  fault_flags_ = 0;
+  hold_query_ = true;
+  hold_stop_ = true;
+  Start(30000, false);
+  std::jthread caller([&] {
+    iree_hal_amd_gpu_context_fail_execution(&context_, native_error_, "caller");
+  });
+  query_entered_.acquire();
+  // An independent wake must see the published stop request even though the
+  // first observer hasn't issued its own wake yet.
+  event_.release();
+  stop_entered_.acquire();
+  EXPECT_EQ(released_.load(), 0u);
+  resume_query_.release();
+  caller.join();
+  resume_stop_.release();
+  Join();
+  EXPECT_EQ(fault_queries_.load(), 1u);
+  EXPECT_EQ(execution_result_, native_error_);
+  EXPECT_NE(
+      execution_message_.find("device reported an invalid GPU instruction;"),
+      std::string::npos);
+}
+
+TEST_F(DeviceFailureTest, PublicationWorkerCanOwnTheSample) {
+  EnableFaultQuery();
+  static const amdf_status_t kError =
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, 0xC01E0200);
+  native_error_ = kError;
+  fault_kind_ = AMDF_GPU_FAULT_KIND_DEVICE_SPECIFIC;
+  fault_flags_ = 0;
+  hold_query_ = true;
+  publication_sources_[0] = {
+      .publish =
+          [](void* data) {
+            iree_hal_amd_gpu_context_fail_execution(
+                static_cast<iree_hal_amd_gpu_context_t*>(data), kError,
+                "native publication");
+            return false;
+          },
+      .user_data = &context_,
+  };
+  Start(30000, false);
+  iree_hal_amd_gpu_publication_notify(&publication_, 0);
+  query_entered_.acquire();
+  EXPECT_EQ(iree_hal_amd_gpu_completion_query_status(&completion_),
+            native_error_);
+  resume_query_.release();
+  Join();
+  EXPECT_EQ(fault_queries_.load(), 1u);
+  EXPECT_EQ(execution_reports_.load(), 1u);
+  EXPECT_NE(execution_message_.find("observed by native publication"),
+            std::string::npos);
+  EXPECT_NE(
+      execution_message_.find("device reported a device-specific GPU fault;"),
+      std::string::npos);
+}
+
 TEST_F(DeviceFailureTest,
        ConcurrentPublisherAndNativeWaitShareOneTerminalJoin) {
+  EnableFaultQuery();
+  fault_kind_ = AMDF_GPU_FAULT_KIND_UNKNOWN;
+  fault_flags_ = 0;
   Start(30000, false);
   std::barrier<> start(2);
   std::jthread publisher([&] {
@@ -565,6 +788,12 @@ TEST_F(DeviceFailureTest,
   event_.release();
   publisher.join();
   Join();
+  EXPECT_EQ(fault_queries_.load(), 1u);
+  EXPECT_EQ(execution_reports_.load(), 1u);
+  EXPECT_EQ(execution_result_, native_error_);
+  EXPECT_NE(
+      execution_message_.find("device reported an unrecognized GPU fault;"),
+      std::string::npos);
   EXPECT_EQ(membership_.terminal.status, AMDF_STATUS_OK);
   EXPECT_EQ(stopped_.load(), 2u);
   EXPECT_EQ(released_.load(), 6u);

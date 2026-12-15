@@ -28,8 +28,9 @@ static void iree_hal_amd_gpu_device_failure_notify(
   if (!first) {
     return;
   }
-  // Independent reporting is armed before any native wake or stop can block.
-  iree_hal_amd_gpu_failure_report(&failure->state, status, operation,
+  // Sample the live device before the native wake. Recovery can erase its
+  // fault record, and neither the query nor the sink may hold the mutex.
+  iree_hal_amd_gpu_failure_report(&failure->state, failure->context,
                                   observation);
   const amdf_status_t wake_status =
       iree_hal_amd_gpu_completion_request_stop(failure->completion);

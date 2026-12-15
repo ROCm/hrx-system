@@ -54,8 +54,7 @@ static iree_status_code_t iree_hal_amd_status_code_from_amdf(
   }
 }
 
-static const char* iree_hal_amd_status_domain_string(
-    amdf_status_domain_t domain) {
+const char* iree_hal_amd_status_domain_string(amdf_status_domain_t domain) {
   switch (domain) {
     case AMDF_STATUS_DOMAIN_API:
       return "API";
