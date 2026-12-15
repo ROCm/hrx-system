@@ -599,6 +599,30 @@ credits. A full local ring stalls the stream until the worker returns
 a credit. Keep the packed period intact until the memory sender
 finishes. [DMA task fields][aie4-dma-tables]
 
+For a sequence of changing panels, leave the shim-to-memory and
+memory-to-core circuits connected. Two memory-tile locks protect the
+same scratch bytes through every replacement. Split `R` visits into
+`C` equal groups and initialize the free and ready counts to `C` and
+zero, respectively.
+
+| Memory-tile BD | Acquire | Transfer | Release |
+| --- | --- | --- | --- |
+| S2MM | `−C` free | One packed panel | `+C` ready |
+| MM2S | `−1` ready | `R / C` visits to the panel | `+1` free |
+
+The sender can wrap at the end of a panel with a zero step on the
+next dimension. A wide panel can use contiguous rows with a row step
+equal to the row width and a zero step after the last row. For
+example, 266,240 words fit in 80 rows of 3,328 words. Two reads of
+6,389,760 words each send the panel 48 times. Each transfer fits the
+23-bit word count and both wraps fit in 12 bits.
+
+The last returning credit allows the receiver to overwrite the
+panel. Downstream cores may still be processing previous records in
+their own SRAM. Their FIFO credits protect that storage independently.
+For a self-linked pair of memory BDs, join the finite shim transfer
+and the workers before resetting either memory channel.
+
 ### Holding an output in column SRAM
 
 An AIE4 column has four compute MM2S channels and two shim S2MM

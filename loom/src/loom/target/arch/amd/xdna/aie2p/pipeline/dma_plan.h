@@ -147,6 +147,10 @@ bool loom_aie2p_native_encode_descriptor(
     uint32_t record_bytes, uint32_t record_count, loom_xdna_tile_kind_t kind,
     uint32_t* words, iree_string_view_t* reason);
 
+// Extends an external record's geometry with a regularly spaced outer axis.
+bool loom_aie2p_native_prepend_records(loom_storage_geometry_t* sequence,
+                                       uint32_t count, uint32_t byte_stride);
+
 // Coalesces an immutable external sequence where native geometry permits it;
 // otherwise retains fixed-address repetition or the short address iterator.
 // The caller has established transport ownership and completion.

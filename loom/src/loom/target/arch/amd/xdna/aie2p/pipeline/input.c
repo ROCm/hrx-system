@@ -64,9 +64,9 @@ iree_status_t loom_aie2p_native_select_input(
             local->record_byte_length ||
         !iree_any_bit_set(phase->transfer->request.source.flags,
                           LOOM_MOVEMENT_ENDPOINT_STATIC_LENGTH) ||
-        (!repeat && !phase->period) || phase->period > UINT32_MAX ||
-        phase->transfers > UINT32_MAX || !plan->admissions ||
-        plan->admissions > UINT32_MAX / phase->transfers ||
+        phase->window || (!repeat && !phase->period) ||
+        phase->period > UINT32_MAX || phase->transfers > UINT32_MAX ||
+        !plan->admissions || plan->admissions > UINT32_MAX / phase->transfers ||
         (!repeat && phase->transfers % phase->period) ||
         (i + 1 < plan->phase_count &&
          (phase->transfers > local->source->capacity ||

@@ -237,6 +237,9 @@ static const loom_xdna_tile_facts_t kTiles[] = {
     {.kind = LOOM_XDNA_TILE_KIND_MEMORY,
      .first_row = 1,
      .row_count = 1,
+     .lock_count = 32,
+     .lock_value_minimum = -64,
+     .lock_value_maximum = 63,
      .memory = {.data_configuration_offset = 0x100000,
                 .local_capacity = 3 * 1024 * 1024,
                 .local_load_base = 32 * 1024 * 1024},
@@ -250,6 +253,7 @@ static const loom_xdna_tile_facts_t kTiles[] = {
              .maximum_task_repeat_count = LOOM_AIE4_TASK_REPEAT_LIMIT,
              .task_queue_depth = LOOM_AIE4_TASK_QUEUE_DEPTH,
              .transfer_length_granularity = 4,
+             .wrap_bits = 12,
              .buffer_descriptor_count = 288}},
     {.kind = LOOM_XDNA_TILE_KIND_COMPUTE,
      .first_row = 2,
@@ -320,4 +324,45 @@ loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
   const loom_xdna_dma_channel_t* first =
       kTiles[kind - 1].dma.channels[direction - 1];
   return kEngines[first - kChannels + channel];
+}
+
+bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
+                              uint32_t axes, uint32_t extent, uint32_t step,
+                              uint32_t period, uint32_t record_step,
+                              uint64_t visits, uint64_t windows,
+                              uint64_t window_step,
+                              loom_aie4_shim_task_t* task) {
+  task->records_per_issue = 1;
+  const uint64_t counts[] = {period, visits, windows};
+  const uint64_t steps[] = {record_step, 0, window_step};
+  for (uint32_t i = 0; i < IREE_ARRAYSIZE(counts); ++i) {
+    const uint64_t count = counts[i];
+    if (count == 1) {
+      continue;
+    }
+    const uint64_t stride = steps[i];
+    const bool fits = count <= shim->maximum_encoded_transfer_length / words;
+    if (fits && (uint64_t)extent * step == stride) {
+      // The last axis has no wrap yet. Continue it at no dimension cost.
+      extent *= (uint32_t)count;
+    } else if (stride >= (UINT64_C(1) << shim->step_size_bits)) {
+      return false;
+    } else if (fits && axes < LOOM_AIE4_SHIM_OUTER_AXES &&
+               extent < (1u << shim->wrap_bits)) {
+      task->wraps[axes] = extent;
+      task->steps[axes++] = (uint32_t)stride;
+      extent = (uint32_t)count;
+      step = (uint32_t)stride;
+    } else if (count <= (UINT64_C(1) << shim->iteration_bits) &&
+               (i == 2 || windows == 1)) {
+      // The independent iterator advances once after a complete BD.
+      task->iteration = ((uint32_t)(count - 1) << 22) | (uint32_t)stride;
+      return true;
+    } else {
+      return false;
+    }
+    words *= (uint32_t)count;
+    task->records_per_issue *= (uint32_t)count;
+  }
+  return true;
 }

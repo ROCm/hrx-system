@@ -540,6 +540,35 @@ becomes available to the next group at the join. If the sequence is
 read only once, stability is unknown, or the period does not fit, the
 worker receives the stream directly from the shim with `fifo.load`.
 
+### Keep a worker running as the input changes
+
+For a full projection, the input sequence also advances to the next
+strip of rows. Write one loop over all the records. This Loom C++
+offset visits 65 activation panels for each of 48 output panels
+before moving on to another strip.
+
+```cpp
+using Index = loom::type::index;
+auto strip = i / Index{48 * 65};
+auto panel = i % Index{65};
+auto offset = loom::offset::cast(origin + strip * Index{384 * 16640}
+                                        + panel * Index{16384});
+```
+
+With 11 strips, the worker consumes 34,320 records. On AIE4 the shim
+reads 715 records and the memory tile keeps just 65 at a time. The
+sender finishes the last read before the next strip can overwrite
+those bytes. The core keeps its program, its FIFO position, and its
+routes across all 11 strips. Any multicast receivers share the same
+reads.
+
+The output can advance at a different rate. For example, for a
+64-column panel in a row-major BF16 matrix, the byte offset is
+`base + (frame / 48) * (384 * 6144 * 2) + (frame % 48) * 128`.
+Both AIE2P and AIE4 can express successive windows in shim DMA when
+their dimensions fit. AIE2P needs a separate instruction strand for
+an input that replays a period within an advancing window.
+
 ### Write panels into a row-major result
 
 Suppose a worker produces 48 rows of 64 BF16 values per FIFO record.

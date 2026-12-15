@@ -579,58 +579,57 @@ const loom_pipeline_transport_copy_t* loom_pipeline_transport_copy_cursor_next(
   return copy;
 }
 
-// Resolves one retained endpoint expression over its controlling recurrence.
-// A complete address period restarts at the same offset; partial or rotated
-// periods require a more general sequencer than this compact representation.
-static bool loom_pipeline_transport_recurrence(
-    const loom_pipeline_worker_t* worker,
-    const loom_value_fact_cfg_region_t* structure, uint16_t scope,
-    const loom_symbolic_expr_t* offset,
-    loom_pipeline_transport_phase_t* phase) {
-  phase->base_byte_offset = offset->constant;
-  phase->period = phase->transfers;
-  if (!offset->term_count) {
-    return loom_symbolic_expr_is_constant(offset);
-  }
-  if (scope == LOOM_CFG_LOOP_NEST_NONE ||
-      !loom_symbolic_expr_is_linear(offset) || offset->term_count != 1 ||
-      (!worker->channel_repeat &&
-       phase->transfers % worker->loop_trip_bounds[scope])) {
-    return false;
-  }
-  const uint64_t span = worker->loop_trip_bounds[scope];
-  // A captured prefix may stop at any record. Its linear address has no
-  // wrap unless the projection below introduces one within the proven span.
-  phase->period = worker->channel_repeat ? 0 : span;
-  const loom_value_fact_induction_t* induction = &structure->inductions[scope];
-  int64_t initial, increment, displacement;
-  if (!loom_value_facts_as_exact_i64(
-          loom_value_fact_recurrence_operand_facts(&worker->facts,
-                                                   induction->initial_value),
-          &initial) ||
-      !loom_value_facts_as_exact_i64(
-          loom_value_fact_induction_step_facts(&worker->facts, induction),
-          &increment)) {
-    return false;
-  }
-  if (offset->terms[0].value_id != induction->value) {
+typedef struct loom_pipeline_address_axis_t {
+  // Number of consecutive transfers at each coordinate.
+  uint64_t interval;
+  // Coordinates before wrapping, or zero for a captured linear prefix.
+  uint64_t count;
+  // Bytes advanced per coordinate.
+  int64_t stride;
+} loom_pipeline_address_axis_t;
+
+// An induction step can advance the quotient on every record or divide
+// the quotient interval exactly. A complete remainder cycle then wraps
+// after a known number of those steps.
+static bool loom_pipeline_transport_axis(const loom_pipeline_worker_t* worker,
+                                         loom_value_id_t induction,
+                                         const loom_symbolic_term_t* term,
+                                         int64_t initial, int64_t increment,
+                                         uint64_t span, int64_t* base,
+                                         loom_pipeline_address_axis_t* axis) {
+  *axis = (loom_pipeline_address_axis_t){
+      .interval = 1, .count = worker->channel_repeat ? 0 : span};
+  if (term->value_id != induction) {
     loom_symbolic_expr_summary_t summary;
     if (!loom_symbolic_expr_context_try_lookup_summary(
             worker->asynchronous.movement.view_regions.expression_context,
-            offset->terms[0].value_id, &summary) ||
-        !summary.projection ||
-        summary.projection->value_id != induction->value) {
+            term->value_id, &summary) ||
+        !summary.projection || summary.projection->value_id != induction) {
       return false;
     }
     const loom_symbolic_projection_t* projection = summary.projection;
     if (!iree_checked_mul_i64(projection->scale, initial, &initial) ||
         !iree_checked_add_i64(initial, projection->offset, &initial) ||
         !iree_checked_mul_i64(projection->scale, increment, &increment) ||
-        increment < 0 || increment % projection->divisor) {
+        increment < 0) {
       return false;
     }
+    if (increment % projection->divisor) {
+      if (worker->channel_repeat || projection->divisor % increment ||
+          initial % projection->divisor >= increment) {
+        return false;
+      }
+      axis->interval = (uint64_t)(projection->divisor / increment);
+      if (span % axis->interval) {
+        return false;
+      }
+      span /= axis->interval;
+      axis->count = span;
+      increment = 1;
+    } else {
+      increment /= projection->divisor;
+    }
     initial /= projection->divisor;
-    increment /= projection->divisor;
     if (projection->modulus) {
       initial %= projection->modulus;
       increment %= projection->modulus;
@@ -645,16 +644,97 @@ static bool loom_pipeline_transport_recurrence(
             period) {
           return false;
         }
-        phase->period = period;
+        axis->count = period;
       }
     }
   }
-  return iree_checked_mul_i64(offset->terms[0].coefficient, initial,
-                              &displacement) &&
-         iree_checked_add_i64(phase->base_byte_offset, displacement,
-                              &phase->base_byte_offset) &&
-         iree_checked_mul_i64(offset->terms[0].coefficient, increment,
-                              &phase->byte_stride);
+  int64_t displacement;
+  return iree_checked_mul_i64(term->coefficient, initial, &displacement) &&
+         iree_checked_add_i64(*base, displacement, base) &&
+         iree_checked_mul_i64(term->coefficient, increment, &axis->stride);
+}
+
+// A fast coordinate visits records within a period. A slow coordinate
+// advances its base after one or more whole periods. Split an unwrapped
+// linear term at that boundary and fold a contiguous walk back to one axis.
+static bool loom_pipeline_transport_recurrence(
+    const loom_pipeline_worker_t* worker,
+    const loom_value_fact_cfg_region_t* structure, uint16_t scope,
+    const loom_symbolic_term_t* const* terms, uint32_t count,
+    loom_pipeline_transport_phase_t* phase,
+    loom_pipeline_transport_window_t* window) {
+  if (scope == LOOM_CFG_LOOP_NEST_NONE ||
+      (!worker->channel_repeat &&
+       phase->transfers % worker->loop_trip_bounds[scope])) {
+    return false;
+  }
+  const uint64_t span = worker->loop_trip_bounds[scope];
+  const loom_value_fact_induction_t* induction = &structure->inductions[scope];
+  int64_t initial, increment;
+  if (!loom_value_facts_as_exact_i64(
+          loom_value_fact_recurrence_operand_facts(&worker->facts,
+                                                   induction->initial_value),
+          &initial) ||
+      !loom_value_facts_as_exact_i64(
+          loom_value_fact_induction_step_facts(&worker->facts, induction),
+          &increment)) {
+    return false;
+  }
+  loom_pipeline_address_axis_t axes[2] = {{0}};
+  for (uint32_t i = 0; i < count; ++i) {
+    loom_pipeline_address_axis_t axis;
+    if (!loom_pipeline_transport_axis(worker, induction->value, terms[i],
+                                      initial, increment, span,
+                                      &phase->base_byte_offset, &axis)) {
+      return false;
+    }
+    if (axis.interval > 1 && axis.count == 1) {
+      continue;
+    }
+    const uint32_t outer = axis.interval > 1;
+    if (axes[outer].interval) {
+      return false;
+    }
+    axes[outer] = axis;
+  }
+  phase->period = axes[0].interval ? axes[0].count : 1;
+  phase->byte_stride = axes[0].stride;
+  const loom_pipeline_address_axis_t outer = axes[1];
+  if (!outer.stride) {
+    return true;
+  }
+  if (!phase->byte_stride) {
+    phase->period = 1;
+  }
+  int64_t advance = outer.stride;
+  const uint64_t cycle = outer.interval * outer.count;
+  int64_t linear_step;
+  if (phase->period == cycle) {
+    if (!iree_checked_mul_i64((int64_t)outer.interval, phase->byte_stride,
+                              &linear_step) ||
+        !iree_checked_add_i64(advance, linear_step, &advance)) {
+      return false;
+    }
+    phase->period = outer.interval;
+  }
+  if (outer.interval % phase->period) {
+    return false;
+  }
+  if (!advance) {
+    return true;
+  }
+  if (outer.interval == phase->period &&
+      iree_checked_mul_i64((int64_t)outer.interval, phase->byte_stride,
+                           &linear_step) &&
+      linear_step == advance) {
+    phase->period = cycle;
+    return true;
+  }
+  *window = (loom_pipeline_transport_window_t){
+      .periods = outer.interval / phase->period,
+      .count = outer.count,
+      .byte_stride = advance};
+  return true;
 }
 
 // Separates the finite recurrence from scalar captures that remain fixed for
@@ -672,7 +752,8 @@ static iree_status_t loom_pipeline_transport_address(
       worker->asynchronous.movement.view_regions.expression_context->module;
   const loom_block_t* entry =
       loom_region_entry_block(loom_func_like_body(worker->function));
-  const loom_symbolic_term_t* recurrence = NULL;
+  const loom_symbolic_term_t* terms[2] = {NULL, NULL};
+  uint32_t count = 0;
   iree_host_size_t capture_count = 0;
   for (iree_host_size_t i = 0; i < offset->term_count; ++i) {
     const loom_value_t* value =
@@ -680,25 +761,32 @@ static iree_status_t loom_pipeline_transport_address(
     if (loom_value_is_block_arg(value) &&
         loom_value_def_block(value) == entry) {
       ++capture_count;
-    } else if (recurrence) {
+    } else if (count == IREE_ARRAYSIZE(terms)) {
       return iree_ok_status();
     } else {
-      recurrence = &offset->terms[i];
+      terms[count++] = &offset->terms[i];
     }
   }
-  loom_symbolic_expr_t progression = *offset;
-  progression.terms = recurrence;
-  progression.term_count = recurrence ? 1 : 0;
-  if (!loom_pipeline_transport_recurrence(worker, structure, scope,
-                                          &progression, phase)) {
+  phase->base_byte_offset = offset->constant;
+  phase->period = phase->transfers;
+  loom_pipeline_transport_window_t window = {0};
+  if (count && !loom_pipeline_transport_recurrence(
+                   worker, structure, scope, terms, count, phase, &window)) {
     return iree_ok_status();
+  }
+  if (window.count) {
+    loom_pipeline_transport_window_t* retained;
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate(arena, sizeof(*retained), (void**)&retained));
+    *retained = window;
+    phase->window = retained;
   }
   loom_pipeline_transport_capture_t* captures = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, capture_count, sizeof(*captures), (void**)&captures));
   for (iree_host_size_t i = 0, capture = 0; i < offset->term_count; ++i) {
     const loom_symbolic_term_t* term = &offset->terms[i];
-    if (term != recurrence) {
+    if (term != terms[0] && term != terms[1]) {
       captures[capture++] = (loom_pipeline_transport_capture_t){
           .argument =
               loom_value_def_index(loom_module_value(module, term->value_id)),

@@ -864,12 +864,12 @@ CHECK: fifo.drain 0, 0, 0, 1024 {records = 3072, period = 3072, binding_stride =
 
 // RUN: emit source-low @bands target=amd.xdna.aie4:1x6 output=low
 
-// Four writers fill a [4,6] matrix three times. The top and bottom
+// Four writers visit each of two [4,6] matrices three times. Top and bottom
 // producers share one receiver per column band. The first pair arrives
 // before receiver pressure, bottom first. The other pair arrives top first.
 func.def @publish_band(%records: channel<tile<2xi32>>) {
   %begin = index.constant 0 : index
-  %end = index.constant 9 : index
+  %end = index.constant 18 : index
   %unit = index.constant 1 : index
   scf.for %i = [%begin to %end step %unit] {
     %value = index.cast %i : index to i32
@@ -894,12 +894,16 @@ pipeline.def<kernel> @band(%row: index, %base: index) run(%output: buffer) {
   }
   pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
     %begin = index.constant 0 : index
-    %end = index.constant 9 : index
+    %end = index.constant 18 : index
     %period = index.constant 3 : index
+    %visits = index.constant 9 : index
+    %width = index.constant 24 : index
     %word = index.constant 4 : index
     scf.for %i = [%begin to %end step %unit] {
       %frame = index.rem %i, %period : index
-      %column = index.add %base, %frame : index
+      %matrix = index.div %i, %visits : index
+      %origin_word = index.madd %matrix, %width, %base : index
+      %column = index.add %origin_word, %frame : index
       %address = index.mul %column, %word : index
       %offset = index.cast %address : index to offset
       %dst = buffer.view %output[%offset] : buffer -> view<2xi32, #encoding.layout.strided<strides=[6]>>
@@ -929,22 +933,22 @@ pipeline.def<kernel> public retain @bands() run(%destination: buffer) {
 
 // ----
 low.func.def target<amd.xdna.aie4.core> @__pipeline_worker_0() asm {
-  %243 = mov.p 917504
+  %277 = mov.p 917504
   %begin = mov.r 0
-  %end = mov.r 9
+  %end = mov.r 18
   %unit = mov.r 1
   low.br ^_bb1(%begin: reg<aie4.r>)
 ^_bb1(%value: reg<aie4.r>):
-  %256 = cmp.slt %value, %end
-  low.cond_br %256, ^_bb2, ^_bb3 : reg<aie4.r>
+  %290 = cmp.slt %value, %end
+  low.cond_br %290, ^_bb2, ^_bb3 : reg<aie4.r>
 ^_bb2:
-  %257 = mov.r -1
-  acq %257, 48
-  store.r.32 %value, %243, 0
-  store.r.32 %value, %243, 4
+  %291 = mov.r -1
+  acq %291, 48
+  store.r.32 %value, %277, 0
+  store.r.32 %value, %277, 4
   rel %unit, 49
-  %259 = add.r %value, %unit
-  low.br ^_bb1(%259: reg<aie4.r>)
+  %293 = add.r %value, %unit
+  low.br ^_bb1(%293: reg<aie4.r>)
 ^_bb3:
   return
 }
@@ -952,11 +956,11 @@ low.func.def target<amd.xdna.aie4.core> @__pipeline_worker_0() asm {
 low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_layout({binding_count = 1}) @bands() asm {
   program.group 4
   program.run @__pipeline_worker_0, 0, 2 {storage_bytes = 8}
-  fifo.interleave 0, 0, 0, 8 {records = 9, period = 3, binding_stride = 4, capacity = 1, tile_stride = 8, free_lock = 0, via_offset = 0, via_part = 1, word_d0_wrap = 1, word_d1_step = 6}
+  fifo.interleave 0, 0, 0, 8 {records = 18, period = 3, binding_stride = 4, capacity = 1, tile_stride = 8, free_lock = 0, via_offset = 0, via_part = 1, window_count = 2, window_periods = 3, window_stride = 96, word_d0_wrap = 1, word_d1_step = 6}
   program.run @__pipeline_worker_0, 0, 3 {storage_bytes = 8}
   fifo.send 0, 0 {capacity = 1, tile_stride = 8, free_lock = 0}
   program.run @__pipeline_worker_0, 0, 4 {storage_bytes = 8}
-  fifo.interleave 0, 12, 0, 8 {records = 9, period = 3, binding_stride = 4, capacity = 1, tile_stride = 8, free_lock = 0, via_offset = 32, via_part = 0, word_d0_wrap = 1, word_d1_step = 6}
+  fifo.interleave 0, 12, 0, 8 {records = 18, period = 3, binding_stride = 4, capacity = 1, tile_stride = 8, free_lock = 0, via_offset = 32, via_part = 0, window_count = 2, window_periods = 3, window_stride = 96, word_d0_wrap = 1, word_d1_step = 6}
   program.run @__pipeline_worker_0, 0, 5 {storage_bytes = 8}
   fifo.send 2, 0 {capacity = 1, tile_stride = 8, free_lock = 0}
   return

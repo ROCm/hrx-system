@@ -1,15 +1,29 @@
-// On each pass, read 4099 padded words twice and pair them in stream
-// order. One pair straddles the period boundary. Retiring the younger
-// read must preserve the older record. Tag the result with its ordinal
-// so an old pass at the same destination fails the comparison.
+// Pair padded input words in stream order. An odd period splits a pair
+// across the wrap. Retiring the younger read must preserve the older
+// record. Tag every result so a stale pass fails the comparison.
 config.def @passes = 1 : index
+
+config.def @windows = 1 : index
+
+config.def @pairs = 4099 : index
+
+config.def @input_period = 4099 : index
+
+// Each window reads one panel repeatedly and writes its own part of
+// the row. Leave one pair untouched between neighboring windows.
+func.def inline @schedule() -> (index, index, index) {
+  %windows = config.get @windows : index
+  %passes = config.get @passes : index
+  %pairs = config.get @pairs : index
+  %visits = index.mul %pairs, %passes : index
+  %total = index.mul %visits, %windows : index
+  func.return %pairs, %visits, %total : index, index, index
+}
 
 func.def @subtract_pairs(%input_records: channel<tile<1xi32>>, %output_records: channel<tile<2xi32>>) {
   %begin = index.constant 0 : index
   %unit = index.constant 1 : index
-  %pairs = index.constant 4099 : index
-  %passes = config.get @passes : index
-  %count = index.mul %pairs, %passes : index
+  %pairs, %visits, %count = func.call @schedule() : () -> (index, index, index)
   scf.for %i = [%begin to %count step %unit] {
     %older, %unused = channel.acquire %input_records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
     %younger, %right = channel.acquire %input_records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
@@ -41,17 +55,23 @@ pipeline.def<kernel> @difference_row(%row: index, %base: index, %depth: index) r
   %output_slot = buffer.view %output_storage[%origin] : buffer -> view<1x2xi32>
   %output_records = channel.bind<fifo> %output_slot, %unit : view<1x2xi32>, index -> channel<tile<2xi32>>
   %begin = index.constant 0 : index
-  %pairs = index.constant 4099 : index
-  %passes = config.get @passes : index
-  %outputs = index.mul %pairs, %passes : index
+  %pairs, %visits, %outputs = func.call @schedule() : () -> (index, index, index)
+  %rows = index.add %pairs, %pairs : index
+  %span = index.add %rows, %unit : index
   %inputs = index.add %outputs, %outputs : index
   pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
     func.call @subtract_pairs(%input_records, %output_records) : (channel<tile<1xi32>>, channel<tile<2xi32>>)
   }
-  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+  // Give the transport a core if a changing input or a repeated
+  // destination requires instruction-driven DMA.
+  pipeline.strand workers([1, %row], [1, 1], [1, 1]) {
     %record_bytes = index.constant 8 : index
+    %panel = config.get @input_period : index
+    %reads = index.add %visits, %visits : index
     scf.for %i = [%begin to %inputs step %unit] {
-      %record = index.rem %i, %pairs : index
+      %window = index.div %i, %reads : index
+      %inner = index.rem %i, %panel : index
+      %record = index.madd %window, %span, %inner : index
       %position = index.mul %record, %record_bytes : index
       %absolute = index.add %base, %position : index
       %offset = index.cast %absolute : index to offset
@@ -63,14 +83,14 @@ pipeline.def<kernel> @difference_row(%row: index, %base: index, %depth: index) r
       channel.publish %write : write<tile<1xi32>>
     }
   }
-  // Give the output strand its own core if external write completion needs
-  // tile instructions. Storage stays with the compute worker in column zero.
   pipeline.strand workers([1, %row], [1, 1], [1, 1]) {
     %pair_bytes = index.constant 8 : index
     scf.for %i = [%begin to %outputs step %unit] {
       %read, %slot = channel.acquire %output_records : channel<tile<2xi32>> -> (read<tile<2xi32>>, view<2xi32>)
       %word = view.subview %slot[1] : view<2xi32> -> view<1xi32>
-      %record = index.rem %i, %pairs : index
+      %window = index.div %i, %visits : index
+      %inner = index.rem %i, %pairs : index
+      %record = index.madd %window, %span, %inner : index
       %position = index.mul %record, %pair_bytes : index
       %absolute = index.add %base, %position : index
       %offset = index.cast %absolute : index to offset
@@ -93,7 +113,7 @@ pipeline.def<kernel> public retain @differences() run(%source: buffer, %destinat
   %c3 = index.constant 3 : index
   %c4 = index.constant 4 : index
   %c0 = index.constant 0 : index
-  %pairs = index.constant 4099 : index
+  %pairs = config.get @pairs : index
   %pair_bytes = index.constant 8 : index
   %second = index.mul %pairs, %pair_bytes : index
   pipeline.compose @difference_row[%c2, %c4, %c3](%input, %output) : [index, index, index](buffer, buffer)
@@ -103,31 +123,40 @@ pipeline.def<kernel> public retain @differences() run(%source: buffer, %destinat
 
 func.def @differences_reference(%source: buffer, %destination: buffer) {
   %origin = index.constant 0 : offset
-  %input = buffer.view %source[%origin] : buffer -> view<2x4099x2xi32>
-  %output = buffer.view %destination[%origin] : buffer -> view<2x4099x2xi32>
+  %input = buffer.view %source[%origin] : buffer -> view<8198x2xi32>
+  %output = buffer.view %destination[%origin] : buffer -> view<8198x2xi32>
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
   %c3 = index.constant 3 : index
-  %pairs = index.constant 4099 : index
-  %passes = config.get @passes : index
-  %previous = index.sub %passes, %c1 : index
-  %base = index.mul %previous, %pairs : index
+  %pairs, %visits, %total = func.call @schedule() : () -> (index, index, index)
+  %panel = config.get @input_period : index
+  %windows = config.get @windows : index
+  %span = index.madd %pairs, %c2, %c1 : index
+  %last = index.sub %visits, %pairs : index
   scf.for %worker = [%c0 to %c3 step %c1] {
     %row = index.div %worker, %c2 : index
     %lane = index.rem %worker, %c2 : index
-    scf.for %i = [%c0 to %pairs step %c1] {
-      %first = index.mul %i, %c2 : index
-      %next = index.add %first, %c1 : index
-      %a = index.rem %first, %pairs : index
-      %b = index.rem %next, %pairs : index
-      %left = view.load %input[%row, %a, %lane] : view<2x4099x2xi32> -> i32
-      %right = view.load %input[%row, %b, %lane] : view<2x4099x2xi32> -> i32
-      %delta = scalar.subi %left, %right : i32
-      %position = index.add %base, %i : index
-      %ordinal = index.cast %position : index to i32
-      %tagged = scalar.addi %ordinal, %delta : i32
-      view.store %tagged, %output[%row, %i, %lane] : i32, view<2x4099x2xi32>
+    %start_row = index.mul %row, %pairs : index
+    scf.for %w = [%c0 to %windows step %c1] {
+      %start = index.madd %w, %span, %start_row : index
+      %base = index.madd %w, %visits, %last : index
+      scf.for %i = [%c0 to %pairs step %c1] {
+        %first = index.mul %i, %c2 : index
+        %next = index.add %first, %c1 : index
+        %a = index.rem %first, %panel : index
+        %b = index.rem %next, %panel : index
+        %x = index.add %start, %a : index
+        %y = index.add %start, %b : index
+        %left = view.load %input[%x, %lane] : view<8198x2xi32> -> i32
+        %right = view.load %input[%y, %lane] : view<8198x2xi32> -> i32
+        %delta = scalar.subi %left, %right : i32
+        %position = index.add %base, %i : index
+        %ordinal = index.cast %position : index to i32
+        %tagged = scalar.addi %ordinal, %delta : i32
+        %destination_index = index.add %start, %i : index
+        view.store %tagged, %output[%destination_index, %lane] : i32, view<8198x2xi32>
+      }
     }
   }
   func.return

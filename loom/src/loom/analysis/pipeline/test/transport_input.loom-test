@@ -329,7 +329,8 @@ worker 0: input=unproven
 // ====
 // RUN: emit pipeline-transport @test input
 
-// Quotient repeats are not one uniform stride per admitted record.
+// Each panel supplies two consecutive records. All eight panels repeat
+// five times, returning to the first panel after each traversal.
 func.def @ingress(%input: buffer, %records: channel<tile<4xi32>>) {
   %begin = index.constant 0 : index
   %end = index.constant 80 : index
@@ -371,7 +372,8 @@ pipeline.def public @test() run(%input_arg: buffer, %storage_arg: buffer) {
 }
 
 // ----
-worker 0: input=unproven
+worker 0: repetitions=80 period=1 source_offset=0 source_stride=0 destination_offset=0
+  window: periods=2 count=8 stride=32
 
 // ====
 // RUN: emit pipeline-transport @test input

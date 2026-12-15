@@ -592,3 +592,120 @@ worker 9: transport=borrowed-movement execution_counts=exact batches=0 streams=1
     kernel.async.copy: executions=3 scope=0
     kernel.async.wait: executions=3 scope=0
     channel.release: executions=3 scope=0
+
+// ====
+// RUN: emit pipeline-transport @panels phases
+
+// Each six-record period writes words 1, 3, ..., 11. The next window
+// starts immediately after word 11 or aliases it. A linear walk can
+// either gain a gap after six records or fold away the second axis.
+func.def @scatter(%output: buffer, %modulus: index, %pitch: index, %records: channel<tile<1xi32>>) {
+  %first = index.constant 1 : index
+  %limit = index.constant 25 : index
+  %step = index.constant 2 : index
+  %interval = index.constant 12 : index
+  %bytes = index.constant 4 : index
+  cfg.br ^header(%first: index)
+^header(%i: index):
+  %more = index.cmp ult, %i, %limit : index
+  cfg.cond_br %more, ^copy, ^done
+^copy:
+  %column = index.rem %i, %modulus : index
+  %window = index.div %i, %interval : index
+  %word = index.madd %window, %pitch, %column : index
+  %address = index.mul %word, %bytes : index
+  %offset = index.cast %address : index to offset
+  %dst = buffer.view %output[%offset] : buffer -> view<1xi32>
+  %read, %src = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+  %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<1xi32>>
+  %next = index.add %i, %step : index
+  cfg.br ^header(%next: index)
+^done:
+  func.return
+}
+
+pipeline.def public @panels() run(%a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %storage: buffer) {
+  %v, %w, %x, %y, %z = buffer.assume.noalias %a, %b, %c, %d, %e : buffer, buffer, buffer, buffer, buffer
+  %touching = buffer.assume.memory_space<global> %v : buffer
+  %alias = buffer.assume.memory_space<global> %w : buffer
+  %linear = buffer.assume.memory_space<global> %x : buffer
+  %gap = buffer.assume.memory_space<global> %y : buffer
+  %partial = buffer.assume.memory_space<global> %z : buffer
+  %local = buffer.assume.memory_space<workgroup> %storage : buffer
+  %origin = index.constant 0 : offset
+  %capacity = index.constant 2 : index
+  %c8 = index.constant 8 : index
+  %c10 = index.constant 10 : index
+  %c11 = index.constant 11 : index
+  %c12 = index.constant 12 : index
+  %c24 = index.constant 24 : index
+  %slots = buffer.view %local[%origin] : buffer -> view<2x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<2x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0], [1], [1]) {
+    func.call @scatter(%touching, %c12, %c11, %records) : (buffer, index, index, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([1], [1], [1]) {
+    func.call @scatter(%alias, %c12, %c10, %records) : (buffer, index, index, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([2], [1], [1]) {
+    func.call @scatter(%linear, %c12, %c12, %records) : (buffer, index, index, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([3], [1], [1]) {
+    func.call @scatter(%gap, %c24, %c11, %records) : (buffer, index, index, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([4], [1], [1]) {
+    func.call @scatter(%partial, %c8, %c11, %records) : (buffer, index, index, channel<tile<1xi32>>)
+  }
+}
+
+// ----
+worker 0: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=12 sources_stable=no
+  sequence: sites=4 repetitions=12
+  output: transfers=12 period=6 source_offset=0 destination_offset=4 destination_stride=8 exclusive=yes
+  window: periods=1 count=2 stride=44
+    loop 0: iterations=12 parent=none
+    channel.acquire: executions=12 scope=0
+    kernel.async.copy: executions=12 scope=0
+    kernel.async.wait: executions=12 scope=0
+    channel.release: executions=12 scope=0
+worker 1: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=12 sources_stable=no
+  sequence: sites=4 repetitions=12
+  output: transfers=12 period=6 source_offset=0 destination_offset=4 destination_stride=8 exclusive=no
+  window: periods=1 count=2 stride=40
+    loop 0: iterations=12 parent=none
+    channel.acquire: executions=12 scope=0
+    kernel.async.copy: executions=12 scope=0
+    kernel.async.wait: executions=12 scope=0
+    channel.release: executions=12 scope=0
+worker 2: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=12 sources_stable=no
+  sequence: sites=4 repetitions=12
+  output: transfers=12 period=12 source_offset=0 destination_offset=4 destination_stride=8 exclusive=yes
+    loop 0: iterations=12 parent=none
+    channel.acquire: executions=12 scope=0
+    kernel.async.copy: executions=12 scope=0
+    kernel.async.wait: executions=12 scope=0
+    channel.release: executions=12 scope=0
+worker 3: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=12 sources_stable=no
+  sequence: sites=4 repetitions=12
+  output: transfers=12 period=6 source_offset=0 destination_offset=4 destination_stride=8 exclusive=yes
+  window: periods=1 count=2 stride=92
+    loop 0: iterations=12 parent=none
+    channel.acquire: executions=12 scope=0
+    kernel.async.copy: executions=12 scope=0
+    kernel.async.wait: executions=12 scope=0
+    channel.release: executions=12 scope=0
+worker 4: transport=borrowed-movement execution_counts=exact batches=0 streams=1
+  repetitions=12 sources_stable=no
+  sequence: sites=4 repetitions=12
+    loop 0: iterations=12 parent=none
+    channel.acquire: executions=12 scope=0
+    kernel.async.copy: executions=12 scope=0
+    kernel.async.wait: executions=12 scope=0
+    channel.release: executions=12 scope=0

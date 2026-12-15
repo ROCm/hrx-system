@@ -154,6 +154,17 @@ typedef struct loom_pipeline_transport_capture_t {
   int64_t coefficient;
 } loom_pipeline_transport_capture_t;
 
+// An outer address coordinate that changes only after complete periods.
+// For record i the window index is (i / period / periods) % count.
+typedef struct loom_pipeline_transport_window_t {
+  // Number of visits to a complete inner address period in one window.
+  uint64_t periods;
+  // Number of distinct windows before returning to the original base.
+  uint64_t count;
+  // Byte displacement from one window's base to the next.
+  int64_t byte_stride;
+} loom_pipeline_transport_window_t;
+
 // Each transfer borrows one record at a fixed projection. The other endpoint
 // traverses an enclosing allocation or a longer-lived record. The admission
 // determines the copy direction. Loop scopes preserve repeated phase order.
@@ -166,7 +177,7 @@ typedef struct loom_pipeline_transport_phase_t {
   const loom_kernel_async_transfer_t* transfer;
   // Number of completed transfers within each enclosing lifetime.
   uint64_t transfers;
-  // Address period in records. Zero denotes an affine prefix with a captured
+  // Inner period in records. Zero denotes an affine prefix with a captured
   // length and no address wrap. A fixed period divides the executed count.
   uint64_t period;
   // First byte relative to the enclosing record or storage root.
@@ -177,6 +188,8 @@ typedef struct loom_pipeline_transport_phase_t {
   iree_host_size_t capture_count;
   // Byte displacement per transfer within the address period.
   int64_t byte_stride;
+  // Movement of the period's base, or NULL when all periods share a base.
+  const loom_pipeline_transport_window_t* window;
   // Constant byte displacement within the record admitted for this transfer.
   int64_t record_byte_offset;
   // Innermost natural loop containing this phase, or LOOP_NEST_NONE.
