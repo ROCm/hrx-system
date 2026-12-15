@@ -7,7 +7,6 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_SERVICE_H_
 #define LOOM_SERVE_SERVICE_TEXT_SERVICE_H_
 
-#include "loom/runtime/storage/spill_policy.h"
 #include "loom/serve/service/service.h"
 #include "loom/serve/service/text/checkpoint_control.h"
 #include "loom/serve/service/text/model.h"
@@ -56,13 +55,6 @@ typedef struct loom_serve_text_service_options_t {
   // Soft target for one contended scheduling turn in nanoseconds. Zero keeps
   // exact wide scheduling. An indivisible turn may exceed this target.
   iree_duration_t scheduling_quantum;
-  // Tunables of the size-aware choice of which idle detached histories to park
-  // under pool pressure and whether to wake or recompute a parked one, or NULL
-  // for the policy defaults. Borrowed only during creation. Inert unless the
-  // model parks into a snapshot store on elastic backing, and always inert on a
-  // shard of a ring, whose peers would park different histories.
-  const loom_runtime_spill_policy_options_t* spill_policy;
-  const loom_runtime_spill_estimates_t* spill_estimates;
   // Reporting interval in nanoseconds; zero disables periodic heartbeats.
   iree_duration_t heartbeat_interval;
   // Execution choice; the planner and HTTP lifecycle are shared by all modes.

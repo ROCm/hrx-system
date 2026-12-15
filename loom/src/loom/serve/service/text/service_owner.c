@@ -9,6 +9,8 @@
 #include <string.h>
 
 #include "iree/async/semaphore.h"
+#include "loom/serve/service/text/preemption.h"
+#include "loom/serve/service/text/telemetry.h"
 
 bool loom_serve_text_has_work(const loom_serve_text_service_t* service) {
   return service->completion.work != TEXT_WORK_NONE ||
@@ -116,6 +118,9 @@ iree_status_t loom_serve_text_sample(
         [TEXT_WORK_RETAIN] = "text_device_retain",
         [TEXT_WORK_PREFIX] = "text_device_prefix_capture",
         [TEXT_WORK_GROW] = "text_device_grow",
+        [TEXT_WORK_PARK] = "text_device_park",
+        [TEXT_WORK_SUSPEND] = "text_device_suspend",
+        [TEXT_WORK_RESUME] = "text_device_resume",
     };
     IREE_RETURN_IF_ERROR(loom_serve_text_sample_result(
         names[service->completion.work], &service->readiness,
@@ -143,7 +148,8 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
                              const char* phase) {
   const loom_serve_text_pool_usage_t pool =
       loom_serve_text_model_pool_usage(service->model);
-  iree_host_size_t active = 0, prefill = 0, decode = 0, backpressured = 0;
+  iree_host_size_t active = 0, prefill = 0, decode = 0, backpressured = 0,
+                   suspended = 0;
   iree_time_t oldest_active_arrival = IREE_TIME_INFINITE_FUTURE;
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
     const loom_serve_text_session_t* session = service->sessions[i];
@@ -156,6 +162,7 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
       decode += session->request.phase == LOOM_SERVE_TEXT_REQUEST_DECODE;
       backpressured += session->request.consumer.vtable->is_blocked(
           session->request.consumer.self);
+      suspended += loom_serve_text_preemption_is_parked(session);
     }
   }
   iree_slim_mutex_lock(&service->heartbeat.mutex);
@@ -197,5 +204,26 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
   state->prefill_rows = prefill;
   state->decode_rows = decode;
   state->backpressured_rows = backpressured;
+  state->suspended_rows = suspended;
+  state->ring_owed = service->ring_owed.value != 0;
+  state->suspensions = service->preemption.suspensions;
+  state->resumes = service->preemption.resumes;
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
+}
+
+void loom_serve_text_record_spill(loom_serve_text_service_t* service,
+                                  const loom_runtime_telemetry_event_t* event,
+                                  uint64_t histories, uint64_t bytes) {
+  loom_runtime_snapshot_store_stats_t stats;
+  loom_serve_text_model_spill_stats(service->model, &stats);
+  const loom_service_text_spill_record_t record = {
+      .histories = histories,
+      .bytes = bytes,
+      .ram_bytes = stats.ram_bytes,
+      .disk_bytes = stats.disk_bytes,
+      .spills = stats.spills,
+      .restores = stats.restores,
+  };
+  loom_service_text_record(service->telemetry.stream, event, 0, &record,
+                           sizeof(record));
 }

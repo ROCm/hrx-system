@@ -51,6 +51,11 @@ IREE_FLAG(string, memory_prewarm_bytes, "",
           "Acquire reusable elastic state-page backing before serving, e.g. "
           "1gib. Rounded up to whole physical slabs within --memory_bytes. "
           "Pressure or explicit trim can release idle slabs. Default zero.");
+IREE_FLAG(string, state_bytes, "",
+          "Size of the single-device fixed pool holding text K/V state, "
+          "committed in whole when a text model loads (default 256 MiB). "
+          "Weights and workspace stay in the other pool. Accepts byte counts "
+          "or size strings such as 6gib.");
 IREE_FLAG(string, workspace_idle_ms, "",
           "Single-device workspace idle expiry in milliseconds; default zero "
           "disables automatic release.");
@@ -74,7 +79,8 @@ static iree_status_t loom_serve_device_configuration_initialize_options_impl(
     if (options->device_uris.count || options->pool_backing.size ||
         options->weight_slab_bytes.size || options->state_slab_bytes.size ||
         options->memory_bytes.size || options->memory_prewarm_bytes.size ||
-        options->workspace_idle_ms.size || options->parameter_idle_ms.size) {
+        options->workspace_idle_ms.size || options->parameter_idle_ms.size ||
+        options->state_bytes.size) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "--devices cannot be combined with --device or "
@@ -150,7 +156,22 @@ static iree_status_t loom_serve_device_configuration_initialize_options_impl(
     pool_options->state_slab_size = (iree_device_size_t)numbers[1];
     pool_options->memory_limit = numbers[2];
     pool_options->memory_prewarm_bytes = numbers[3];
+    if (!pool_options->elastic && pool_options->memory_limit) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "a physical budget requires elastic backing");
+    }
     IREE_RETURN_IF_ERROR(loom_runtime_pool_options_validate(pool_options));
+    if (options->state_bytes.size) {
+      iree_device_size_t size = 0;
+      IREE_RETURN_IF_ERROR(
+          iree_string_view_parse_device_size(options->state_bytes, &size),
+          "--state_bytes");
+      if (!size) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "--state_bytes must be nonzero");
+      }
+      out_configuration->pools[1].options.memory_limit = size;
+    }
     out_configuration->idle[0] = (loom_runtime_pool_idle_policy_t){
         .workspace_timeout = (iree_duration_t)numbers[4] * 1000000,
         .parameter_timeout = (iree_duration_t)numbers[5] * 1000000};
@@ -196,6 +217,7 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
       .memory_prewarm_bytes = iree_make_cstring_view(FLAG_memory_prewarm_bytes),
       .workspace_idle_ms = iree_make_cstring_view(FLAG_workspace_idle_ms),
       .parameter_idle_ms = iree_make_cstring_view(FLAG_parameter_idle_ms),
+      .state_bytes = iree_make_cstring_view(FLAG_state_bytes),
   };
   IREE_RETURN_IF_ERROR(loom_serve_device_configuration_initialize_from_options(
       &configuration_options, host_allocator, out_configuration));

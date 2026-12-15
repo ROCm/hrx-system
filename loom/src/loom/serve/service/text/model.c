@@ -440,7 +440,9 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
                         &model->row_records);
   iree_status_t status = iree_ok_status();
   IREE_RETURN_IF_ERROR(loom_serve_text_state_allocate(
-      &model->state, model->device_owner, model->pool, model->execution));
+      &model->state, model->device_owner,
+      load->options.state_pool ? load->options.state_pool : model->pool,
+      model->execution));
   // Adoption is selected by an owner supplying the predecessor's region, not by
   // the shard count: a copy-exchange ring and a whole-model residency both
   // materialize every declaration from this residency's own storage owner.
@@ -553,7 +555,8 @@ iree_status_t loom_serve_text_load_allocate(
       options->cache.prefix_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC
           ? 0
           : options->cache.prefix_capacity;
-  const bool pooled = options->pool_capacity || options->cache_limit_bytes;
+  const bool pooled = options->pool_capacity || options->cache_limit_bytes ||
+                      options->state_bytes;
   const bool automatic_cache =
       options->cache.target_bytes &&
       (options->cache.session_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC ||
@@ -578,6 +581,10 @@ iree_status_t loom_serve_text_load_allocate(
       (options->checkpoint_capacity && !pooled) ||
       (options->cache_reservation_limit_bytes && !pooled) ||
       (options->pool_capacity && options->cache_limit_bytes) ||
+      (options->state_bytes &&
+       (options->pool_capacity || options->cache_limit_bytes ||
+        options->cache_reservation_limit_bytes || !options->state_pool)) ||
+      (options->state_pool && loom_runtime_pool_memory(options->state_pool)) ||
       (pooled && !options->span_capacity)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -1153,6 +1160,11 @@ loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
     }
   }
   return usage;
+}
+
+bool loom_serve_text_model_state_shares_pool(
+    const loom_serve_text_model_t* model) {
+  return model->state.pool == model->pool;
 }
 
 iree_host_size_t loom_serve_text_model_prefill_capacity(

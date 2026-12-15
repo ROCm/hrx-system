@@ -283,6 +283,15 @@ void loom_serve_text_state_backing_checkpoint_changed(
 // slot. The serialized owner has observed the model's successful readiness.
 void loom_serve_text_state_complete_backing(loom_serve_text_state_t* state);
 
+// Takes a free endpoint record for a parked snapshot, as if just suspended: no
+// pages or recurrent slot are held until a cold restore. *out_checkpoint is
+// NULL when every record is in use; ownership of snapshot then stays with the
+// caller.
+iree_status_t loom_serve_text_state_checkpoint_adopt(
+    loom_serve_text_state_t* state, uint32_t position, uint32_t source_position,
+    loom_runtime_snapshot_t* snapshot,
+    loom_serve_text_state_checkpoint_t** out_checkpoint);
+
 // Retains logical placement facts for the successfully published native edits.
 // The operation remains borrowed; the serialized caller owns its completion.
 void loom_serve_text_state_backing_update(
@@ -348,13 +357,22 @@ iree_status_t loom_serve_text_state_row_activate(
     loom_serve_text_state_row_t* row);
 // Releases the row's logical ownership at its successfully retired boundary.
 void loom_serve_text_state_row_reset(loom_serve_text_state_row_t* row);
-// With a spill store the image is charged to its RAM budget first, and
-// suspend fails with RESOURCE_EXHAUSTED, capturing nothing, while it does not
-// fit.
 iree_status_t loom_serve_text_state_row_suspend(
     loom_serve_text_state_row_t* row);
 iree_status_t loom_serve_text_state_row_try_resume(
     loom_serve_text_state_row_t* row, bool* out_resumed);
+// Halves of suspend and try_resume for an owner that awaits the execution
+// frontier between them rather than draining. With a spill store the image is
+// charged to its RAM budget first, and submit fails with RESOURCE_EXHAUSTED,
+// submitting nothing, while it does not fit.
+iree_status_t loom_serve_text_state_row_submit_suspend(
+    loom_serve_text_state_row_t* row);
+void loom_serve_text_state_row_complete_suspend(
+    loom_serve_text_state_row_t* row);
+iree_status_t loom_serve_text_state_row_submit_resume(
+    loom_serve_text_state_row_t* row, bool* out_submitted);
+void loom_serve_text_state_row_complete_resume(
+    loom_serve_text_state_row_t* row);
 // Retains the retired row's exact endpoint and queues its optional carry copy.
 // An active reservation admits its private continuation before sharing state;
 // unused completion pages remain private to the row. The owner excludes
@@ -449,6 +467,9 @@ void loom_serve_text_state_row_release_reservation(
 // first; see loom_runtime_snapshot_store_capture for |required|.
 iree_status_t loom_serve_text_state_checkpoint_submit_suspend(
     loom_serve_text_state_checkpoint_t* checkpoint, bool required);
+// Bytes the image of a resident endpoint would take; zero once suspended.
+iree_status_t loom_serve_text_state_checkpoint_snapshot_bytes(
+    loom_serve_text_state_checkpoint_t* checkpoint, uint64_t* out_bytes);
 // Releases captured source IDs after successful readiness. Already-cold
 // endpoints retain their image without releasing any IDs twice.
 void loom_serve_text_state_checkpoint_complete_suspend(

@@ -69,23 +69,50 @@ iree_status_t loom_runtime_snapshot_create_from_bytes(
 // Releases caller ownership without waiting for queued captures or restores.
 // The host payload is freed after its final queue/caller reference, and only
 // then is its RAM budget charge returned. A tracked snapshot leaves its store
-// immediately, and its spill file is removed, even while queued restores still
-// read the resident payload. Accepts NULL.
+// immediately, and its spill file is removed unless it was persisted, even
+// while queued restores still read the resident payload. Accepts NULL.
 void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot);
 
+// Marks a snapshot as holding a running request's state. The disk budget never
+// removes a live snapshot's file; one that cannot fit stays in host memory.
+void loom_runtime_snapshot_set_live(loom_runtime_snapshot_t* snapshot,
+                                    bool live);
+
+// Copies the owner's description of a snapshot that no store tracks yet. The
+// tag is written ahead of the payload, and a later process recovers it with
+// the file. Only tagged snapshots can be persisted.
+iree_status_t loom_runtime_snapshot_set_tag(loom_runtime_snapshot_t* snapshot,
+                                            iree_const_byte_span_t tag);
+
+// The tag of a snapshot, empty when it has none.
+iree_const_byte_span_t loom_runtime_snapshot_tag(
+    const loom_runtime_snapshot_t* snapshot);
+
+// Writes a tagged snapshot's file now if it is still in host memory, waiting
+// for queued file work first, and keeps the file when the snapshot is
+// released, for a later store of the same prefix, shard and identity to
+// recover. A snapshot that does not fit the disk budget, or was lost to it,
+// is not persisted. Blocks on the disk; for shutdown only.
+iree_status_t loom_runtime_snapshot_persist(loom_runtime_snapshot_t* snapshot);
+
 // Two-tier home for parked snapshots: host memory up to a byte budget, then
-// files in a spill directory. A store belongs to one deployment shard. Its
-// operations are mutually exclusive, because a ring peer verifies a resume from
-// another shard's thread. The budget covers every payload byte the store has
-// in host memory, including those a disk write still holds and those being
-// read back, and each is charged before it is allocated. A capture or read the
-// budget cannot hold waits while the oldest parks in host memory move to disk;
-// room for two of the largest captures is kept free so a park rarely waits.
-// Snapshots are moved to disk strictly first-in-first-out by park order. A
-// snapshot woken from disk re-enters host memory as the newest park, as if
-// freshly parked.
+// files in a spill directory up to a disk budget. A store belongs to one file
+// prefix and shard. Its operations are mutually exclusive, because a ring peer
+// verifies a resume from another shard's thread. The budget covers every
+// payload byte the store has in host memory, including those a disk write
+// still holds and those being read back, and each is charged before it is
+// allocated. A capture or read the budget cannot hold waits while the oldest
+// parks in host memory move to disk; room for two of the largest captures is
+// kept free so a park rarely waits. Snapshots are moved to disk
+// strictly first-in-first-out by park order. A snapshot woken from disk
+// re-enters host memory as the newest park, as if freshly parked. When the
+// disk budget or the file system is full, the files of the oldest parks on
+// disk are removed first, live ones never; their owners find them lost on
+// wake. That is the only place parked K/V is discarded.
 //
-// File writes and prefetch reads run on the store's own thread. The serialized
+// File writes and prefetch reads run on the store's own thread, reads ahead
+// of queued writes: a wake waits on its read, and a snapshot with a queued
+// write still holds its payload, so it is never read. The serialized
 // owner of a tensor-parallel ring must never wait on a disk: a peer card that
 // is already inside a forward pass waits for this one only up to a bound, and
 // past it the ring faults.
@@ -94,11 +121,17 @@ typedef struct loom_runtime_snapshot_store_t loom_runtime_snapshot_store_t;
 typedef struct loom_runtime_snapshot_store_options_t {
   // Existing writable directory; borrowed only during creation.
   iree_string_view_t directory;
-  // Deployment name and shard index, naming every file of this store.
-  iree_string_view_t name;
+  // File prefix and shard index, naming every file of this store. The store
+  // owns them exclusively and touches no other files.
+  iree_string_view_t prefix;
   uint32_t shard;
+  // Program, weights and state layout the payloads belong to. Files of
+  // another identity are removed at creation.
+  uint64_t identity;
   // Bytes of parked snapshots kept in host memory; zero spills every park.
   uint64_t ram_budget_bytes;
+  // Bytes of files this store may keep on disk; zero is unbounded.
+  uint64_t disk_budget_bytes;
   // Host memory the budget was derived from, for reporting only; zero when the
   // budget was given in bytes.
   uint64_t host_memory_bytes;
@@ -130,12 +163,17 @@ typedef struct loom_runtime_snapshot_store_stats_t {
   uint64_t restores;
   // Spills that failed and left the snapshot in host memory over budget.
   uint64_t spill_failures;
+  // Files removed to fit the disk budget or a full file system.
+  uint64_t discards;
   uint64_t ram_budget_bytes;
+  uint64_t disk_budget_bytes;
   uint64_t host_memory_bytes;
 } loom_runtime_snapshot_store_stats_t;
 
-// Creates a store and removes the spill files of this deployment shard left by
-// processes that are no longer running.
+// Creates a store owning its prefix and shard in the directory and indexes
+// their files: complete files of the same identity become recoverable
+// snapshots on disk, counted against the disk budget; all others are removed.
+// Fails with ALREADY_EXISTS while another process owns the prefix and shard.
 iree_status_t loom_runtime_snapshot_store_create(
     const loom_runtime_snapshot_store_options_t* options,
     iree_allocator_t host_allocator, loom_runtime_snapshot_store_t** out_store);
@@ -143,11 +181,17 @@ iree_status_t loom_runtime_snapshot_store_create(
 // Captures charged to the store must be parked in it or released before it
 // is destroyed.
 //
-// Destroys the store and removes the files of its spilled snapshots. Queued
-// file work that has not started is abandoned and leaves its snapshot in host
-// memory. Snapshots still tracked become untracked; spilled ones can no longer
-// be loaded. Accepts NULL.
+// Destroys the store and removes the files of its spilled snapshots, except
+// persisted and unrecovered ones. Queued file work that has not started is
+// abandoned and leaves its snapshot in host memory. Snapshots still tracked
+// become untracked; spilled ones can no longer be loaded. Accepts NULL.
 void loom_runtime_snapshot_store_destroy(loom_runtime_snapshot_store_t* store);
+
+// Hands the caller the oldest snapshot indexed at creation and not yet
+// recovered, on disk and tracked, or NULL. The caller owns the reference and
+// its tag; released, its file is removed unless persisted again.
+loom_runtime_snapshot_t* loom_runtime_snapshot_store_recover(
+    loom_runtime_snapshot_store_t* store);
 
 // Stats count a snapshot whose file is still being written as on disk.
 loom_runtime_snapshot_store_stats_t loom_runtime_snapshot_store_stats(

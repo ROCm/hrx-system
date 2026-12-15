@@ -20,13 +20,27 @@ extern "C" {
 // submission with against the first shard's. See placed_rows and submitted in
 // shard.h. The caller serializes access.
 #define LOOM_SERVE_TEXT_RING_PLAN_CAPACITY 256
+#define LOOM_SERVE_TEXT_RING_PASS_CAPACITY 64
 
 typedef struct loom_serve_text_ring_plans_t {
-  // Rows every shard had ready as of the last closed pass, the masks each
-  // shard has published into the pass now open, and which shards have.
-  uint64_t closed;
-  uint64_t pending_ready[64];
+  // The rows and occupants each shard has published into the pass now open,
+  // and which shards have.
+  struct {
+    uint64_t ready;
+    uint64_t occupants[64];
+  } pending[64];
   uint64_t pending_readers;
+  // The most submissions any shard has made.
+  uint64_t furthest;
+  // Closed passes, the newest at (closed_count - 1) % capacity: the rows every
+  // shard had ready with the same occupant, which may enter packets from
+  // submission |from| on.
+  struct {
+    uint64_t from;
+    uint64_t rows;
+    uint64_t occupants[64];
+  } closed[LOOM_SERVE_TEXT_RING_PASS_CAPACITY];
+  uint64_t closed_count;
   // Submissions made, at submission % capacity.
   struct {
     // Submission, or zero for a free entry.
@@ -37,13 +51,17 @@ typedef struct loom_serve_text_ring_plans_t {
   } entries[LOOM_SERVE_TEXT_RING_PLAN_CAPACITY];
 } loom_serve_text_ring_plans_t;
 
-// Publishes |ready|, shard |shard_index|'s ready rows below 64, into the open
-// pass of a ring of |shard_count| and answers the rows every shard had ready as
-// of the previous pass.
+// Publishes |ready|, shard |shard_index|'s ready rows below 64, and
+// |occupants|, an identity per row below 64 of what it holds, into the open
+// pass of a ring of |shard_count|. Answers the rows that may enter its
+// submission |submission|: those of the newest closed pass whose rows enter
+// from that submission or earlier and whose occupant the row still holds. A
+// pass closed by this call is answered.
 uint64_t loom_serve_text_ring_plans_placed(loom_serve_text_ring_plans_t* plans,
                                            iree_host_size_t shard_count,
                                            iree_host_size_t shard_index,
-                                           uint64_t ready);
+                                           uint64_t submission, uint64_t ready,
+                                           const uint64_t* occupants);
 
 // Records that shard |shard_index| made |submission| with |plan|. Returns
 // false, with the shard that made it first, when that shard made it with a

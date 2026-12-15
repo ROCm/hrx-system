@@ -35,6 +35,26 @@ typedef enum loom_serve_text_request_phase_e {
   LOOM_SERVE_TEXT_REQUEST_FINISHING,
 } loom_serve_text_request_phase_t;
 
+// Where a running request stands in a suspension that moves its K/V out of
+// device memory to make room for another request, and back.
+typedef enum loom_serve_text_suspension_phase_e {
+  LOOM_SERVE_TEXT_SUSPENSION_NONE = 0,
+  // The ring suspends it from a recorded submission; it runs until then.
+  LOOM_SERVE_TEXT_SUSPENSION_SCHEDULED,
+  // Out of every packet; suspended once nothing of it is in flight.
+  LOOM_SERVE_TEXT_SUSPENSION_DRAINING,
+  // Its K/V is a snapshot in the spill store.
+  LOOM_SERVE_TEXT_SUSPENSION_SUSPENDED,
+  // Its K/V is back in device memory, without completion capacity yet.
+  LOOM_SERVE_TEXT_SUSPENSION_RESUMING,
+  // Resumed on a ring; held out of packets until the ring places the row with
+  // this residency on every shard.
+  LOOM_SERVE_TEXT_SUSPENSION_PLACING,
+  // Closed while unplaced, and shown unplaced after this shard stopped
+  // offering it, so no shard can place it again; it leaves at once.
+  LOOM_SERVE_TEXT_SUSPENSION_ABANDONED,
+} loom_serve_text_suspension_phase_t;
+
 // Logical identity and accounting owned by the serialized model service. This
 // value contains no row, decoder, request or device borrow. Moving it transfers
 // one lifetime; row reuse alone does not imply a new session lifetime.
@@ -46,9 +66,6 @@ typedef struct loom_serve_text_session_lifetime_t {
   uint32_t position;
   // Last admitted request serial, also the idle-session LRU ordering key.
   uint64_t serial;
-  // Monotonic time the last request was admitted, including a wake from a
-  // parked endpoint. Zero before first admission.
-  iree_time_t admitted_time;
   // Monotonic time the last request admitted or finished. Zero before first
   // admission.
   iree_time_t last_active_time;
@@ -129,6 +146,36 @@ typedef struct loom_serve_text_session_t {
     // claim is released as the request's row is, rather than at some later
     // point a peer could already have reused the row.
     loom_serve_text_shard_sequence_t ring_sequence;
+    // Next ring park round of this request, continuing its queue entry's.
+    uint32_t park_round;
+    // Where every shard of the ring starts this request. Each shard starts it
+    // from its own copy of a history, so the row may enter a packet only once
+    // this shard has read every shard's start and found them equal, or its
+    // own at the first token; any other shard queues it again from there.
+    struct {
+      // Shards whose start this shard has read, its own included.
+      uint64_t read;
+      iree_host_size_t proposed;
+      bool differs;
+      bool settled;
+    } ring_start;
+    // A ring queued this request again; its consumer has already begun.
+    bool ring_replayed;
+    // Service submissions as of admission or the last resume.
+    uint64_t runs_from;
+    struct {
+      loom_serve_text_suspension_phase_t phase;
+      // First submission without the row; zero off a ring.
+      uint64_t submission;
+      // Request the suspension makes room for: its ring sequence, or its
+      // receipt serial off a ring.
+      uint64_t beneficiary;
+      // Suspensions entered, and the next ring round of the latest one's
+      // resume, which key its rounds apart from admission's and every other
+      // suspension's.
+      uint32_t cycle;
+      uint32_t round;
+    } suspension;
     // Monotonic application admission time; network framing is not included.
     iree_time_t start_time;
     // Wall-clock Unix seconds at response creation, fixed across every chunk.

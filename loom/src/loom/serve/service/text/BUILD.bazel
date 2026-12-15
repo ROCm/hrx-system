@@ -276,7 +276,12 @@ loom_cc_library(
     visibility = ["//loom/src/loom/serve:implementation"],
     deps = [
         ":model",
+        ":parked",
+        ":ring_decision",
+        ":ring_plan",
+        ":ring_suspension",
         ":source_service_fixture",
+        ":telemetry",
         "//loom/src/loom/runtime/device",
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/host",
@@ -1053,6 +1058,29 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "ring_decision",
+    srcs = ["ring_decision.c"],
+    hdrs = ["ring_decision.h"],
+    deps = [
+        ":shard",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+    ],
+)
+
+loom_cc_test(
+    name = "ring_decision_test",
+    srcs = ["ring_decision_test.cc"],
+    deps = [
+        ":ring_decision",
+        ":shard",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "ring_plan",
     srcs = ["ring_plan.c"],
     hdrs = ["ring_plan.h"],
@@ -1064,6 +1092,28 @@ loom_cc_test(
     srcs = ["ring_plan_test.cc"],
     deps = [
         ":ring_plan",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "ring_suspension",
+    srcs = ["ring_suspension.c"],
+    hdrs = ["ring_suspension.h"],
+    deps = [
+        ":shard",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "ring_suspension_test",
+    srcs = ["ring_suspension_test.cc"],
+    deps = [
+        ":ring_suspension",
+        ":shard",
+        "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
@@ -1205,13 +1255,33 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "parked",
+    srcs = ["parked.c"],
+    hdrs = ["parked.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":chat",
+        ":checkpoint_registry",
+        ":model",
+        ":session",
+        ":session_cache",
+        ":telemetry",
+        "//loom/src/loom/runtime/storage:snapshot",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "eviction",
     srcs = ["eviction.c"],
     hdrs = ["eviction.h"],
     visibility = ["//visibility:private"],
     deps = [
         ":model",
+        ":parked",
+        ":prefix_cache",
         ":session_cache",
+        ":shard",
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/storage:spill_policy",
         "//runtime/src/iree/base",
@@ -1239,6 +1309,16 @@ loom_cc_library(
         ":model",
         "//loom/src/loom/runtime/execution",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "prefix_cache_parking_test",
+    srcs = ["prefix_cache_parking_test.cc"],
+    deps = [
+        ":prefix_cache",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 
@@ -1479,6 +1559,8 @@ loom_cc_library(
 loom_cc_library(
     name = "service",
     srcs = [
+        "preemption.c",
+        "preemption.h",
         "request_admission.c",
         "request_admission.h",
         "service.c",
@@ -1507,6 +1589,7 @@ loom_cc_library(
         ":mirror",
         ":model",
         ":packing",
+        ":parked",
         ":pending_continuation",
         ":pending_queue",
         ":pending_request",

@@ -22,7 +22,9 @@
 #include "loom/serve/service/speech/service.h"
 #include "loom/serve/service/speech/voice_load.h"
 #include "loom/serve/service/text/cache_policy.h"
+#include "loom/serve/service/text/ring_decision.h"
 #include "loom/serve/service/text/ring_plan.h"
+#include "loom/serve/service/text/ring_suspension.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/shard.h"
 #include "loom/service/finite/component.h"
@@ -853,6 +855,10 @@ struct loom_serve_shard_ring_t {
   uint64_t sequence;
   // Borrowed per-shard mirrored-admission hook; a zeroed entry is detached.
   loom_serve_shard_ring_member_t members[LOOM_RUNTIME_POOL_MAX_SHARD_COUNT];
+  // First shard of the ring whose service failed, or IREE_HOST_SIZE_MAX, and
+  // its status code.
+  iree_host_size_t failed_shard;
+  iree_status_code_t failed_code;
   // Row of record per live logical request.
   //
   // A ring needs at most one entry per resident row of one shard, because a
@@ -871,6 +877,8 @@ struct loom_serve_shard_ring_t {
   // What each submission admits and holds; see placed_rows and submitted in
   // shard.h.
   loom_serve_text_ring_plans_t plans;
+  // Eviction decisions every shard applies; see decide in shard.h.
+  loom_serve_text_ring_decisions_t decisions;
   // Epochs each shard has submitted; see submitted in shard.h.
   uint64_t submitted[64];
   // Cancelled requests and the submission at which every shard drops them,
@@ -879,7 +887,12 @@ struct loom_serve_shard_ring_t {
     uint64_t sequence;
     uint64_t submission;
     uint64_t released;
+    // Why a shard rejected it, or OK; see reject in shard.h.
+    iree_status_code_t code;
+    char message[LOOM_SERVE_TEXT_SHARD_REASON_CAPACITY];
   } cancels[LOOM_SERVE_SHARD_RING_MAX_CLAIMS];
+  // Suspended requests; see suspend in shard.h.
+  loom_serve_text_ring_suspensions_t suspensions;
 };
 
 iree_status_t loom_serve_shard_ring_allocate(
@@ -894,6 +907,8 @@ iree_status_t loom_serve_shard_ring_allocate(
   ring->flags = flags;
   iree_slim_mutex_initialize(&ring->mutex);
   iree_slim_mutex_initialize(&ring->claims_mutex);
+  ring->failed_shard = IREE_HOST_SIZE_MAX;
+  loom_serve_text_ring_decisions_initialize(&ring->decisions);
   *out_ring = ring;
   return iree_ok_status();
 }
@@ -906,6 +921,7 @@ void loom_serve_shard_ring_free(loom_serve_shard_ring_t* ring) {
     iree_hal_buffer_release(ring->regions[i]);
   }
   iree_hal_buffer_release(ring->slots);
+  loom_serve_text_ring_decisions_deinitialize(&ring->decisions);
   iree_slim_mutex_deinitialize(&ring->claims_mutex);
   iree_slim_mutex_deinitialize(&ring->mutex);
   iree_allocator_free(ring->host_allocator, ring);
@@ -1096,6 +1112,9 @@ void loom_serve_shard_ring_set_member(loom_serve_shard_ring_t* ring,
     attached |= ring->members[i].self != NULL;
   }
   if (!attached) {
+    ring->failed_shard = IREE_HOST_SIZE_MAX;
+    ring->failed_code = IREE_STATUS_OK;
+    loom_serve_text_ring_decisions_clear(&ring->decisions);
     memset(ring->submitted, 0, sizeof(ring->submitted));
     memset(&ring->plans, 0, sizeof(ring->plans));
   }
@@ -1310,6 +1329,8 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
       break;
     }
   }
+  loom_serve_text_ring_suspensions_settle(&ring->suspensions, sequence,
+                                          shard_index, all);
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->claims); ++i) {
     if (ring->claims[i].sequence != sequence) {
       continue;
@@ -1327,48 +1348,145 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
   iree_slim_mutex_unlock(&ring->claims_mutex);
 }
 
+static iree_status_t loom_serve_shard_ring_decide(
+    void* self, uint64_t sequence, uint32_t step, iree_host_size_t shard_index,
+    const loom_serve_text_shard_decision_t* proposal,
+    loom_serve_text_shard_decision_t* out_decision) {
+  loom_serve_shard_ring_t* ring = self;
+  return loom_serve_text_ring_decisions_decide(
+      &ring->decisions, ring->shard_count, sequence, step, shard_index,
+      proposal, out_decision);
+}
+
+static bool loom_serve_shard_ring_catch_up(
+    void* self, iree_host_size_t shard_index,
+    const loom_serve_text_shard_sequence_t* held, iree_host_size_t held_count,
+    loom_serve_text_shard_decision_t* out_decision) {
+  loom_serve_shard_ring_t* ring = self;
+  return loom_serve_text_ring_decisions_catch_up(
+      &ring->decisions, shard_index, held, held_count, out_decision);
+}
+
+static void loom_serve_shard_ring_fail(void* self, iree_host_size_t shard_index,
+                                       iree_status_code_t code) {
+  loom_serve_shard_ring_t* ring = self;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  if (ring->failed_shard == IREE_HOST_SIZE_MAX) {
+    ring->failed_shard = shard_index;
+    ring->failed_code = code;
+  }
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+}
+
+static bool loom_serve_shard_ring_failed(void* self,
+                                         iree_host_size_t* out_shard_index,
+                                         iree_status_code_t* out_code) {
+  loom_serve_shard_ring_t* ring = self;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  *out_shard_index = ring->failed_shard;
+  *out_code = ring->failed_code;
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+  return *out_shard_index != IREE_HOST_SIZE_MAX;
+}
+
 // See the placed_rows contract in shard.h.
 static uint64_t loom_serve_shard_ring_placed_rows(void* self,
                                                   iree_host_size_t shard_index,
-                                                  uint64_t ready) {
+                                                  uint64_t submission,
+                                                  uint64_t ready,
+                                                  const uint64_t* occupants) {
   loom_serve_shard_ring_t* ring = self;
   iree_slim_mutex_lock(&ring->claims_mutex);
   const uint64_t placed = loom_serve_text_ring_plans_placed(
-      &ring->plans, ring->shard_count, shard_index, ready);
+      &ring->plans, ring->shard_count, shard_index, submission, ready,
+      occupants);
   iree_slim_mutex_unlock(&ring->claims_mutex);
   return placed;
 }
 
+static uint64_t loom_serve_shard_ring_furthest(
+    const loom_serve_shard_ring_t* ring) {
+  uint64_t furthest = 0;
+  for (iree_host_size_t i = 0; i < ring->shard_count && i < 64; ++i) {
+    furthest = iree_max(furthest, ring->submitted[i]);
+  }
+  return furthest;
+}
+
 // A cancellation is planned two submissions past the furthest shard: a shard
 // may already hold the next packet planned without it, and none can be further.
-static void loom_serve_shard_ring_cancel(void* self, uint64_t sequence) {
-  loom_serve_shard_ring_t* ring = self;
+// A rejection is planned at submission zero, since no shard placed it.
+static void loom_serve_shard_ring_record_cancel(loom_serve_shard_ring_t* ring,
+                                                uint64_t sequence,
+                                                bool rejected,
+                                                iree_status_code_t code,
+                                                iree_string_view_t message) {
   if (!sequence) {
     return;
   }
   iree_slim_mutex_lock(&ring->claims_mutex);
-  iree_host_size_t free_slot = IREE_ARRAYSIZE(ring->cancels);
+  iree_host_size_t slot = IREE_ARRAYSIZE(ring->cancels);
   bool found = false;
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->cancels); ++i) {
     if (ring->cancels[i].sequence == sequence) {
       found = true;
+      slot = i;
+      if (rejected) {
+        ring->cancels[i].submission = 0;
+      }
       break;
     }
-    if (!ring->cancels[i].sequence &&
-        free_slot == IREE_ARRAYSIZE(ring->cancels)) {
-      free_slot = i;
+    if (!ring->cancels[i].sequence && slot == IREE_ARRAYSIZE(ring->cancels)) {
+      slot = i;
     }
   }
-  if (!found && free_slot != IREE_ARRAYSIZE(ring->cancels)) {
-    uint64_t furthest = 0;
-    for (iree_host_size_t i = 0; i < ring->shard_count && i < 64; ++i) {
-      furthest = iree_max(furthest, ring->submitted[i]);
-    }
-    ring->cancels[free_slot].sequence = sequence;
-    ring->cancels[free_slot].submission = furthest + 2;
-    ring->cancels[free_slot].released = 0;
+  if (!found && slot != IREE_ARRAYSIZE(ring->cancels)) {
+    ring->cancels[slot].sequence = sequence;
+    ring->cancels[slot].submission =
+        rejected ? 0 : loom_serve_shard_ring_furthest(ring) + 2;
+    ring->cancels[slot].released = 0;
+    ring->cancels[slot].code = IREE_STATUS_OK;
+  }
+  if (slot != IREE_ARRAYSIZE(ring->cancels) && code &&
+      !ring->cancels[slot].code) {
+    ring->cancels[slot].code = code;
+    snprintf(ring->cancels[slot].message, sizeof(ring->cancels[slot].message),
+             "%.*s", (int)message.size, message.data);
   }
   iree_slim_mutex_unlock(&ring->claims_mutex);
+}
+
+static void loom_serve_shard_ring_cancel(void* self, uint64_t sequence) {
+  loom_serve_shard_ring_record_cancel(self, sequence, false, IREE_STATUS_OK,
+                                      iree_string_view_empty());
+}
+
+static void loom_serve_shard_ring_reject(void* self, uint64_t sequence,
+                                         iree_status_code_t code,
+                                         iree_string_view_t message) {
+  loom_serve_shard_ring_record_cancel(self, sequence, true, code, message);
+}
+
+static bool loom_serve_shard_ring_rejection(void* self, uint64_t sequence,
+                                            iree_status_code_t* out_code,
+                                            char* out_message) {
+  loom_serve_shard_ring_t* ring = self;
+  *out_code = IREE_STATUS_OK;
+  out_message[0] = 0;
+  if (!sequence) {
+    return false;
+  }
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->cancels); ++i) {
+    if (ring->cancels[i].sequence == sequence) {
+      *out_code = ring->cancels[i].code;
+      memcpy(out_message, ring->cancels[i].message,
+             sizeof(ring->cancels[i].message));
+      break;
+    }
+  }
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+  return *out_code != IREE_STATUS_OK;
 }
 
 static bool loom_serve_shard_ring_cancelled(void* self, uint64_t sequence,
@@ -1403,8 +1521,62 @@ static bool loom_serve_shard_ring_submitted(void* self,
   iree_host_size_t peer = shard_index;
   const bool agreed = loom_serve_text_ring_plans_submitted(
       &ring->plans, shard_index, count, plan, &peer);
+  if (!agreed && ring->failed_shard == IREE_HOST_SIZE_MAX) {
+    ring->failed_shard = shard_index;
+    ring->failed_code = IREE_STATUS_DATA_LOSS;
+  }
   iree_slim_mutex_unlock(&ring->claims_mutex);
   return agreed;
+}
+
+static void loom_serve_shard_ring_suspend(void* self, uint64_t sequence,
+                                          uint64_t beneficiary,
+                                          iree_host_size_t shard_index) {
+  loom_serve_shard_ring_t* ring = self;
+  if (!sequence) {
+    return;
+  }
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  uint64_t held = 0;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->claims); ++i) {
+    if (ring->claims[i].sequence == sequence) {
+      held = ring->claims[i].holders;
+      break;
+    }
+  }
+  const bool recorded = loom_serve_text_ring_suspensions_suspend(
+      &ring->suspensions, sequence, beneficiary,
+      loom_serve_shard_ring_furthest(ring), held);
+  if (!recorded && ring->failed_shard == IREE_HOST_SIZE_MAX) {
+    ring->failed_shard = shard_index;
+    ring->failed_code = IREE_STATUS_RESOURCE_EXHAUSTED;
+  }
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+}
+
+static bool loom_serve_shard_ring_suspended(void* self, uint64_t sequence,
+                                            iree_host_size_t shard_index,
+                                            uint64_t* out_submission,
+                                            uint64_t* out_beneficiary) {
+  loom_serve_shard_ring_t* ring = self;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  const bool suspended = loom_serve_text_ring_suspensions_lookup(
+      &ring->suspensions, sequence, shard_index, out_submission,
+      out_beneficiary);
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+  return suspended;
+}
+
+static void loom_serve_shard_ring_resumed(void* self, uint64_t sequence,
+                                          iree_host_size_t shard_index) {
+  loom_serve_shard_ring_t* ring = self;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  const uint64_t all = ring->shard_count >= 64
+                           ? UINT64_MAX
+                           : (UINT64_C(1) << ring->shard_count) - 1;
+  loom_serve_text_ring_suspensions_settle(&ring->suspensions, sequence,
+                                          shard_index, all);
+  iree_slim_mutex_unlock(&ring->claims_mutex);
 }
 
 const struct loom_serve_text_shard_vtable_t* loom_serve_shard_ring_text_vtable(
@@ -1417,9 +1589,18 @@ const struct loom_serve_text_shard_vtable_t* loom_serve_shard_ring_text_vtable(
       .claim_row = loom_serve_shard_ring_claim_row,
       .release_row = loom_serve_shard_ring_release_row,
       .placed_rows = loom_serve_shard_ring_placed_rows,
+      .decide = loom_serve_shard_ring_decide,
+      .catch_up = loom_serve_shard_ring_catch_up,
+      .fail = loom_serve_shard_ring_fail,
+      .failed = loom_serve_shard_ring_failed,
       .cancel = loom_serve_shard_ring_cancel,
+      .reject = loom_serve_shard_ring_reject,
       .cancelled = loom_serve_shard_ring_cancelled,
+      .rejection = loom_serve_shard_ring_rejection,
       .submitted = loom_serve_shard_ring_submitted,
+      .suspend = loom_serve_shard_ring_suspend,
+      .suspended = loom_serve_shard_ring_suspended,
+      .resumed = loom_serve_shard_ring_resumed,
   };
   return &vtable;
 }
@@ -1797,8 +1978,6 @@ static iree_status_t loom_serve_text_registration_prepare(
         .pending_capacity = configuration->pending_requests,
         .session_cache_capacity = cache.session_capacity,
         .prefix_cache_capacity = cache.prefix_capacity,
-        .spill_policy = &text->spill_policy,
-        .spill_estimates = &text->spill_estimates,
         .admission_overtakes = text->admission_overtakes,
         .scheduling_quantum = configuration->scheduling_quantum,
         .heartbeat_interval = registration->options->heartbeat_interval,
@@ -1981,38 +2160,44 @@ static iree_status_t loom_serve_text_registration_create(
   const loom_serve_text_configuration_t* text = &configuration->text;
   loom_runtime_pool_t* pool = loom_runtime_device_group_pool_at(
       options->device_group, configuration->pool_index);
-  loom_runtime_memory_pool_t* memory_pool = loom_runtime_pool_memory(pool);
-  const uint64_t cache_limit_bytes =
-      memory_pool ? loom_runtime_memory_pool_limit(memory_pool) : 0;
-  const loom_runtime_memory_geometry_t state_geometry =
-      memory_pool ? loom_runtime_pool_state_geometry(pool)
-                  : (loom_runtime_memory_geometry_t){0};
-  const uint64_t cache_reservation_limit_bytes =
-      state_geometry.mapping_size
-          ? state_geometry.maximum_reservation_size -
-                state_geometry.maximum_reservation_size %
-                    state_geometry.mapping_size
-          : 0;
-  const uint64_t cache_default_limit_bytes =
-      iree_min(cache_limit_bytes, cache_reservation_limit_bytes);
+  loom_runtime_pool_t* state_pool = loom_runtime_device_group_pool_at(
+      options->device_group, configuration->state_pool_index);
+  const uint64_t state_bytes = loom_runtime_pool_region_bytes(state_pool);
+  if (loom_runtime_pool_memory(state_pool) || !state_bytes) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "state_pool '%.*s' must use \"pool_backing\":\"fixed\" and set "
+        "memory_bytes, the size of the K/V region committed at load",
+        (int)configuration->state_pool.size, configuration->state_pool.data);
+  }
   uint64_t host_memory_bytes = 0;
   if (text->spill_directory.size && !text->spill_ram_bytes_set) {
     IREE_RETURN_IF_ERROR(
         loom_runtime_host_memory_query(&host_memory_bytes),
         "unable to size the RAM tier; set 'spill_ram_bytes' explicitly");
   }
+  uint64_t identity = 0;
+  if (text->spill_directory.size) {
+    const iree_string_view_t reference = configuration->sources.reference.path;
+    iree_string_view_t root = configuration->sources.base_directory;
+    if (reference.size) {
+      const iree_host_size_t slash = iree_string_view_find_last_of(
+          reference, IREE_SV("/"), IREE_STRING_VIEW_NPOS);
+      root = slash == IREE_STRING_VIEW_NPOS
+                 ? IREE_SV(".")
+                 : iree_string_view_substr(reference, 0, slash);
+    }
+    if (root.size) {
+      IREE_RETURN_IF_ERROR(loom_runtime_spill_identity_of_tree(root, &identity),
+                           "naming the files parked K/V belongs to");
+    }
+    identity ^= (uint64_t)configuration->shard_count << 32 |
+                (uint64_t)configuration->shard_index;
+  }
   loom_runtime_snapshot_store_options_t spill;
   IREE_RETURN_IF_ERROR(loom_serve_text_configuration_resolve_spill(
       text, configuration->name, configuration->shard_index, host_memory_bytes,
-      &spill));
-  if (configuration->shard_count > 1 && text->spill_policy_set) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "model '%.*s' is a tensor-parallel ring, which does not support the "
-        "spill eviction fields: each shard would park different histories and "
-        "leave the ring's rows out of step",
-        (int)configuration->name.size, configuration->name.data);
-  }
+      identity, &spill));
   loom_serve_text_registration_t* registration = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*registration), (void**)&registration));
@@ -2045,9 +2230,8 @@ static iree_status_t loom_serve_text_registration_create(
       .sources = configuration->sources,
       .prefill_capacity = text->prefill_capacity,
       .context_capacity = text->context_capacity,
-      .pool_capacity = memory_pool ? 0 : text->context_capacity,
-      .cache_limit_bytes = cache_limit_bytes,
-      .cache_reservation_limit_bytes = cache_reservation_limit_bytes,
+      .state_pool = state_pool,
+      .state_bytes = state_bytes,
       .span_capacity = text->max_sessions ? iree_min(text->max_sessions,
                                                      text->prefill_capacity)
                                           : text->prefill_capacity,
@@ -2064,10 +2248,10 @@ static iree_status_t loom_serve_text_registration_create(
           sharded ? loom_serve_text_registration_shard_regions : NULL,
       .shard_user_data = registration,
       .spill = spill,
-      .cache = {.target_bytes = text->cache_target_bytes == IREE_HOST_SIZE_MAX
-                                    ? loom_serve_text_cache_default_target(
-                                          cache_default_limit_bytes)
-                                    : text->cache_target_bytes,
+      .cache = {.target_bytes =
+                    text->cache_target_bytes == IREE_HOST_SIZE_MAX
+                        ? loom_serve_text_cache_default_target(state_bytes)
+                        : text->cache_target_bytes,
                 .session_capacity = text->session_cache_capacity,
                 .prefix_capacity = text->prefix_cache_capacity},
       .options = configuration->options};

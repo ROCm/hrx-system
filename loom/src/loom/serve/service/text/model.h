@@ -132,6 +132,14 @@ typedef struct loom_serve_text_options_t {
   // physical backing budget. Zero leaves the source without a reservation
   // bound; production elastic pools always supply their qualified geometry.
   uint64_t cache_reservation_limit_bytes;
+  // Fixed pool holding every mutable state allocation, apart from the pool
+  // holding weights and command workspace. NULL keeps state in that pool.
+  loom_runtime_pool_t* state_pool;
+  // Bytes of state_pool this model commits when it loads. The K/V page count
+  // is the largest whose state fits. Nonzero requires state_pool and is
+  // mutually exclusive with pool_capacity, cache_limit_bytes and
+  // cache_reservation_limit_bytes.
+  uint64_t state_bytes;
   // Maximum distinct rows in a submitted epoch. Zero reserves no epoch
   // storage for a model used exclusively through its isolated row entry points.
   iree_host_size_t span_capacity;
@@ -689,6 +697,10 @@ iree_host_size_t loom_serve_text_model_checkpoint_capacity(
 // separating consumed state from assigned request-completion capacity.
 loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
     const loom_serve_text_model_t* model);
+// Whether mutable state lives in the pool holding weights and workspace, where
+// reclaiming it can make room for them.
+bool loom_serve_text_model_state_shares_pool(
+    const loom_serve_text_model_t* model);
 // Mutable virtual state only; immutable weights and shared workspace are
 // separate allocations. Fixed backing reports zero virtual-pool statistics.
 loom_runtime_storage_statistics_t loom_serve_text_model_memory_statistics(
@@ -913,6 +925,10 @@ void loom_serve_text_checkpoint_complete_suspend(
 iree_status_t loom_serve_text_checkpoint_suspend(
     loom_serve_text_checkpoint_t* checkpoint);
 
+// Host bytes suspending a resident endpoint would take; zero once suspended.
+uint64_t loom_serve_text_checkpoint_snapshot_bytes(
+    const loom_serve_text_checkpoint_t* checkpoint);
+
 // Starts making the host snapshot of a suspended endpoint resident without
 // waiting on its spill file; see loom_runtime_snapshot_prefetch. Reports a
 // resident or warm endpoint as resident.
@@ -923,6 +939,32 @@ iree_status_t loom_serve_text_checkpoint_prefetch(
 // restore or release destroys the image. Resident endpoints report zero.
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
     const loom_serve_text_checkpoint_t* checkpoint);
+
+// A suspended endpoint held by one owner, reduced to what waking it needs.
+typedef struct loom_serve_text_parked_state_t {
+  loom_runtime_snapshot_t* snapshot;
+  uint32_t position;
+  uint32_t source_position;
+  bool has_prediction;
+  int32_t token;
+} loom_serve_text_parked_state_t;
+
+// Reads what parking a suspended endpoint keeps, without changing it.
+void loom_serve_text_checkpoint_describe(
+    const loom_serve_text_checkpoint_t* checkpoint,
+    loom_serve_text_parked_state_t* out_parked);
+
+// Takes the snapshot out of a suspended endpoint and releases the endpoint
+// record. The caller owns the only reference.
+void loom_serve_text_checkpoint_detach(
+    loom_serve_text_checkpoint_t* checkpoint,
+    loom_serve_text_parked_state_t* out_parked);
+
+// Gives a parked state a free endpoint record again, with one reference.
+// *out_checkpoint is NULL, and parked unchanged, when none is free.
+iree_status_t loom_serve_text_checkpoint_adopt(
+    loom_serve_text_model_t* model, loom_serve_text_parked_state_t* parked,
+    loom_serve_text_checkpoint_t** out_checkpoint);
 
 // Whether a suspended endpoint's snapshot currently lives in the spill
 // directory rather than host memory. Resident endpoints report false.
@@ -947,20 +989,54 @@ bool loom_serve_text_model_spill_stats(
     const loom_serve_text_model_t* model,
     loom_runtime_snapshot_store_stats_t* out_stats);
 
+// Whether capturing |bytes| more must wait for spill writes in flight to
+// return RAM budget. Queues the oldest parks to disk when the budget lacks
+// room. False without a spill directory or with no write in flight, since
+// nothing would then return budget.
+bool loom_serve_text_model_spill_waits(loom_serve_text_model_t* model,
+                                       uint64_t bytes);
+
+// Hands the caller the oldest parked snapshot a previous process left in the
+// spill directory, or NULL when none remain or there is no spill directory.
+loom_runtime_snapshot_t* loom_serve_text_model_recover_snapshot(
+    loom_serve_text_model_t* model);
+
 // Wakes |observer| as spill reads finish; no-op without a spill directory.
 void loom_serve_text_model_set_spill_observer(
     loom_serve_text_model_t* model, loom_runtime_wake_callback_t observer);
 
-// Captures an idle row's retained private/target/draft state into one DRAM
-// image, then returns its physical block IDs. Host frontier, pending prediction
-// and metrics survive. Requires elastic pooled storage; reset/empty rows are
-// already inactive. model_trim can reclaim the released device backing.
-// Suspended rows cannot be scheduled until try_resume succeeds. Calls retire
-// their transfers before returning; platform/IO failures remain terminal.
-// With a spill directory the image is charged to its RAM budget first, and
-// suspend fails with RESOURCE_EXHAUSTED, capturing nothing, while it does not
-// fit.
+// Releases the row's completion reservation, then captures its retained
+// private/target/draft state into one DRAM image and returns its physical
+// block IDs. Host frontier, pending prediction and metrics survive; a CONTINUE
+// reservation after try_resume restores completion capacity. Requires elastic
+// pooled storage; reset/empty rows are already inactive. model_trim can reclaim
+// the released device backing. Suspended rows cannot be scheduled until
+// try_resume succeeds. Calls retire their transfers before returning;
+// platform/IO failures remain terminal. With a spill store the image is parked
+// there as live, so the disk budget never discards it, and charged to its RAM
+// budget first: submit_suspend fails with RESOURCE_EXHAUSTED, submitting
+// nothing, while the image does not fit.
 iree_status_t loom_serve_text_row_suspend(loom_serve_text_row_t* row);
+
+// Halves of row_suspend for the service owner, which awaits the returned
+// frontier and then completes. The row stays out of every packet between them.
+iree_status_t loom_serve_text_row_submit_suspend(
+    loom_serve_text_row_t* row,
+    loom_runtime_execution_frontier_t* out_frontier);
+void loom_serve_text_row_complete_suspend(loom_serve_text_row_t* row);
+
+// Halves of row_try_resume for the service owner. out_submitted false is
+// capacity backpressure, as for try_resume; the snapshot must be resident.
+iree_status_t loom_serve_text_row_submit_resume(
+    loom_serve_text_row_t* row, bool* out_submitted,
+    loom_runtime_execution_frontier_t* out_frontier);
+void loom_serve_text_row_complete_resume(loom_serve_text_row_t* row);
+
+// Starts making a suspended row's snapshot resident without blocking on a
+// disk, and reports whether it is resident now. A resident or unsuspended row
+// reports true without work; a snapshot the store lost is NOT_FOUND.
+iree_status_t loom_serve_text_row_prefetch(const loom_serve_text_row_t* row,
+                                           bool* out_resident);
 
 // Admits fresh logical IDs and physical slabs, restores logical-order contents
 // and publishes the maps before making the row runnable. False is ordinary

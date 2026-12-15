@@ -424,77 +424,10 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_SPILL_DIRECTORY,
   DEFINITION_SPILL_RAM_PERCENT,
   DEFINITION_SPILL_RAM_BYTES,
-  DEFINITION_SPILL_MIN_RESIDENCY_MS,
-  DEFINITION_SPILL_RECENCY_WEIGHT,
-  DEFINITION_SPILL_ESTIMATE_ALPHA_PERCENT,
-  DEFINITION_SPILL_RAM_BYTES_PER_SECOND,
-  DEFINITION_SPILL_DISK_BYTES_PER_SECOND,
-  DEFINITION_SPILL_PREFILL_TOKENS_PER_SECOND,
+  DEFINITION_SPILL_DISK_PERCENT,
+  DEFINITION_SPILL_DISK_BYTES,
+  DEFINITION_SPILL_FILE_PREFIX,
 } loom_serve_model_definition_field_t;
-
-static iree_status_t loom_serve_model_configuration_scaled(
-    const loom_serve_model_configuration_field_t* field, uint64_t minimum,
-    uint64_t maximum, double scale, double* value) {
-  if (!field->value.data) {
-    return iree_ok_status();
-  }
-  iree_host_size_t number = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_serve_model_configuration_size(field, minimum, maximum, &number));
-  *value = (double)number * scale;
-  return iree_ok_status();
-}
-
-// Authored values replace the policy defaults already in text. Any of them
-// marks the deployment as tuned, which a tensor-parallel ring refuses at
-// registration, and all of them need the spill directory the policy serves.
-static iree_status_t loom_serve_model_configuration_spill_policy(
-    const loom_serve_model_configuration_field_t* fields,
-    loom_serve_text_configuration_t* text) {
-  const loom_serve_model_definition_field_t keys[] = {
-      DEFINITION_SPILL_MIN_RESIDENCY_MS,
-      DEFINITION_SPILL_RECENCY_WEIGHT,
-      DEFINITION_SPILL_ESTIMATE_ALPHA_PERCENT,
-      DEFINITION_SPILL_RAM_BYTES_PER_SECOND,
-      DEFINITION_SPILL_DISK_BYTES_PER_SECOND,
-      DEFINITION_SPILL_PREFILL_TOKENS_PER_SECOND,
-  };
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(keys); ++i) {
-    text->spill_policy_set |= fields[keys[i]].value.data != NULL;
-  }
-  if (text->spill_policy_set &&
-      !fields[DEFINITION_SPILL_DIRECTORY].value.data) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "model fields 'spill_min_residency_ms', 'spill_recency_weight', "
-        "'spill_estimate_alpha_percent', 'spill_ram_bytes_per_second', "
-        "'spill_disk_bytes_per_second' and 'spill_prefill_tokens_per_second' "
-        "require 'spill_directory'");
-  }
-  double min_residency_ns = (double)text->spill_policy.min_residency_ns;
-  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
-      &fields[DEFINITION_SPILL_MIN_RESIDENCY_MS], 0, UINT64_C(3600000), 1e6,
-      &min_residency_ns));
-  text->spill_policy.min_residency_ns = (int64_t)min_residency_ns;
-  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
-      &fields[DEFINITION_SPILL_RECENCY_WEIGHT], 0, UINT64_C(1000000), 1.0,
-      &text->spill_policy.recency_weight));
-  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
-      &fields[DEFINITION_SPILL_ESTIMATE_ALPHA_PERCENT], 1, 100, 0.01,
-      &text->spill_policy.estimate_alpha));
-  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
-      &fields[DEFINITION_SPILL_RAM_BYTES_PER_SECOND], 1,
-      UINT64_C(1000000000000000), 1.0,
-      &text->spill_estimates.ram_bytes_per_second));
-  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
-      &fields[DEFINITION_SPILL_DISK_BYTES_PER_SECOND], 1,
-      UINT64_C(1000000000000000), 1.0,
-      &text->spill_estimates.disk_bytes_per_second));
-  return loom_serve_model_configuration_scaled(
-      &fields[DEFINITION_SPILL_PREFILL_TOKENS_PER_SECOND], 1,
-      UINT64_C(1000000000), 1.0,
-      &text->spill_estimates.prefill_tokens_per_second);
-}
 
 static iree_status_t loom_serve_model_configuration_text(
     const loom_serve_model_configuration_field_t* fields, bool encodes,
@@ -512,8 +445,7 @@ static iree_status_t loom_serve_model_configuration_text(
       .max_tokens = encodes ? 0 : 512,
       .continuation_epochs = 1,
       .spill_ram_percent = LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT,
-      .spill_policy = loom_runtime_spill_policy_default_options(),
-      .spill_estimates = loom_runtime_spill_default_estimates()};
+      .spill_disk_percent = LOOM_SERVE_TEXT_SPILL_DISK_PERCENT_DEFAULT};
   if (!card) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[DEFINITION_WEIGHTS], host_allocator, &text->weights));
@@ -579,12 +511,33 @@ static iree_status_t loom_serve_model_configuration_text(
         &fields[DEFINITION_SPILL_DIRECTORY], host_allocator,
         &text->spill_directory));
   } else if (fields[DEFINITION_SPILL_RAM_PERCENT].value.data ||
-             fields[DEFINITION_SPILL_RAM_BYTES].value.data) {
+             fields[DEFINITION_SPILL_RAM_BYTES].value.data ||
+             fields[DEFINITION_SPILL_DISK_PERCENT].value.data ||
+             fields[DEFINITION_SPILL_DISK_BYTES].value.data ||
+             fields[DEFINITION_SPILL_FILE_PREFIX].value.data) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
-        "model fields 'spill_ram_percent' and 'spill_ram_bytes' require "
-        "'spill_directory'");
+        "model fields 'spill_ram_percent', 'spill_ram_bytes', "
+        "'spill_disk_percent', 'spill_disk_bytes' and 'spill_file_prefix' "
+        "require 'spill_directory'");
   }
+  if (fields[DEFINITION_SPILL_FILE_PREFIX].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
+        &fields[DEFINITION_SPILL_FILE_PREFIX], host_allocator,
+        &text->spill_file_prefix));
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_spill_prefix_validate(text->spill_file_prefix),
+        "model field 'spill_file_prefix'");
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      &fields[DEFINITION_SPILL_DISK_PERCENT], 0, 100,
+      &text->spill_disk_percent));
+  iree_host_size_t spill_disk_bytes = 0;
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      &fields[DEFINITION_SPILL_DISK_BYTES], 0, IREE_HOST_SIZE_MAX,
+      &spill_disk_bytes));
+  text->spill_disk_bytes = spill_disk_bytes;
+  text->spill_disk_bytes_set = fields[DEFINITION_SPILL_DISK_BYTES].value.data;
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_SPILL_RAM_PERCENT], 0, 100, &text->spill_ram_percent));
   iree_host_size_t spill_ram_bytes = 0;
@@ -593,8 +546,6 @@ static iree_status_t loom_serve_model_configuration_text(
       &spill_ram_bytes));
   text->spill_ram_bytes = spill_ram_bytes;
   text->spill_ram_bytes_set = fields[DEFINITION_SPILL_RAM_BYTES].value.data;
-  IREE_RETURN_IF_ERROR(
-      loom_serve_model_configuration_spill_policy(fields, text));
   if (!pending && (text->prefill_capacity < text->draft_depth + 1 ||
                    (text->continuation_epochs == 2 && !text->draft_depth))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -741,24 +692,15 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
       [DEFINITION_SPILL_RAM_BYTES] = {"spill_ram_bytes",
                                       IREE_JSON_VALUE_TYPE_NUMBER,
                                       .kinds = retained_kinds},
-      [DEFINITION_SPILL_MIN_RESIDENCY_MS] = {"spill_min_residency_ms",
-                                             IREE_JSON_VALUE_TYPE_NUMBER,
-                                             .kinds = retained_kinds},
-      [DEFINITION_SPILL_RECENCY_WEIGHT] = {"spill_recency_weight",
-                                           IREE_JSON_VALUE_TYPE_NUMBER,
-                                           .kinds = retained_kinds},
-      [DEFINITION_SPILL_ESTIMATE_ALPHA_PERCENT] =
-          {"spill_estimate_alpha_percent", IREE_JSON_VALUE_TYPE_NUMBER,
-           .kinds = retained_kinds},
-      [DEFINITION_SPILL_RAM_BYTES_PER_SECOND] = {"spill_ram_bytes_per_second",
-                                                 IREE_JSON_VALUE_TYPE_NUMBER,
-                                                 .kinds = retained_kinds},
-      [DEFINITION_SPILL_DISK_BYTES_PER_SECOND] = {"spill_disk_bytes_per_second",
-                                                  IREE_JSON_VALUE_TYPE_NUMBER,
-                                                  .kinds = retained_kinds},
-      [DEFINITION_SPILL_PREFILL_TOKENS_PER_SECOND] =
-          {"spill_prefill_tokens_per_second", IREE_JSON_VALUE_TYPE_NUMBER,
-           .kinds = retained_kinds},
+      [DEFINITION_SPILL_DISK_PERCENT] = {"spill_disk_percent",
+                                         IREE_JSON_VALUE_TYPE_NUMBER,
+                                         .kinds = retained_kinds},
+      [DEFINITION_SPILL_DISK_BYTES] = {"spill_disk_bytes",
+                                       IREE_JSON_VALUE_TYPE_NUMBER,
+                                       .kinds = retained_kinds},
+      [DEFINITION_SPILL_FILE_PREFIX] = {"spill_file_prefix",
+                                        IREE_JSON_VALUE_TYPE_STRING,
+                                        .kinds = retained_kinds},
       [DEFINITION_SPECIALIZATION_CACHE] = {
           "specialization_cache", IREE_JSON_VALUE_TYPE_OBJECT,
           .kinds = (1u << LOOM_SERVICE_KIND_EMBEDDING) |
@@ -938,6 +880,7 @@ void loom_serve_model_configuration_deinitialize(
   iree_allocator_free(host_allocator, (void*)model->device.data);
   iree_allocator_free(host_allocator, (void*)model->pool.data);
   iree_allocator_free(host_allocator, (void*)model->ring_pool.data);
+  iree_allocator_free(host_allocator, (void*)model->state_pool.data);
   iree_allocator_free(host_allocator, (void*)model->document.data);
   if (model->resolved_sources) {
     loom_runtime_sources_free(model->resolved_sources, host_allocator);
@@ -973,6 +916,8 @@ void loom_serve_model_configuration_deinitialize(
     iree_allocator_free(host_allocator, (void*)model->text.tokenizer.data);
     iree_allocator_free(host_allocator,
                         (void*)model->text.spill_directory.data);
+    iree_allocator_free(host_allocator,
+                        (void*)model->text.spill_file_prefix.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.prepare.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.control.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.assets.data);
@@ -1105,6 +1050,7 @@ static iree_status_t loom_serve_model_configuration_model_parse(
       (loom_serve_model_configuration_t){.host_allocator = host_allocator,
                                          .device_index = IREE_HOST_SIZE_MAX,
                                          .pool_index = IREE_HOST_SIZE_MAX,
+                                         .state_pool_index = IREE_HOST_SIZE_MAX,
                                          .pending_requests = 32};
   if (resolved_sources) {
     IREE_RETURN_IF_ERROR(loom_runtime_sources_clone(
@@ -1132,7 +1078,8 @@ static iree_status_t loom_serve_model_configuration_model_parse(
       {"shards", IREE_JSON_VALUE_TYPE_NUMBER},
       {"shard", IREE_JSON_VALUE_TYPE_NUMBER},
       {"sampling_decomposable", IREE_JSON_VALUE_TYPE_NUMBER},
-      {"ring_pool", IREE_JSON_VALUE_TYPE_STRING}};
+      {"ring_pool", IREE_JSON_VALUE_TYPE_STRING},
+      {"state_pool", IREE_JSON_VALUE_TYPE_STRING}};
   loom_serve_model_configuration_fields_t context = {IREE_ARRAYSIZE(fields),
                                                      fields};
   IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
@@ -1155,6 +1102,10 @@ static iree_status_t loom_serve_model_configuration_model_parse(
   if (fields[10].value.data) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[10], host_allocator, &out_model->ring_pool));
+  }
+  if (fields[11].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
+        &fields[11], host_allocator, &out_model->state_pool));
   }
   if (fields[5].value.data && !resolved_sources) {
     loom_serve_model_configuration_field_t reference_fields[] = {
@@ -1228,6 +1179,18 @@ static iree_status_t loom_serve_model_configuration_model_parse(
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "model field 'scheduling_quantum_ms' cannot apply to 'shards'");
+  }
+  const bool stateful = out_model->kind == LOOM_SERVICE_KIND_TEXT ||
+                        out_model->kind == LOOM_SERVICE_KIND_SEQUENCE;
+  if (!stateful && out_model->state_pool.size) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model field 'state_pool' is only for text and sequence models");
+  }
+  if (out_model->state_pool.size &&
+      iree_string_view_equal(out_model->state_pool, out_model->pool)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "'state_pool' must name a pool other than 'pool'");
   }
   if (resolved_sources) {
     // Resolution changes the source namespace to the card's directory. The
@@ -1320,6 +1283,7 @@ iree_status_t loom_serve_model_configuration_resolve(
   if (iree_status_is_ok(status)) {
     out_model->device_index = model->device_index;
     out_model->pool_index = model->pool_index;
+    out_model->state_pool_index = model->state_pool_index;
     if (!out_model->device.size && model->device.size) {
       char* name = NULL;
       status = iree_allocator_clone(
@@ -1349,6 +1313,17 @@ iree_status_t loom_serve_model_configuration_resolve(
                                                          model->ring_pool.size),
                                (void**)&name);
       out_model->ring_pool = iree_make_string_view(name, model->ring_pool.size);
+    }
+    if (iree_status_is_ok(status) && !out_model->state_pool.size &&
+        model->state_pool.size) {
+      char* name = NULL;
+      status = iree_allocator_clone(
+          host_allocator,
+          iree_make_const_byte_span(model->state_pool.data,
+                                    model->state_pool.size),
+          (void**)&name);
+      out_model->state_pool =
+          iree_make_string_view(name, model->state_pool.size);
     }
   }
   if (!iree_status_is_ok(status)) {
@@ -1610,25 +1585,33 @@ iree_status_t loom_serve_model_configuration_resolve_pool(
     const loom_serve_model_configuration_t* model, iree_host_size_t pool_count,
     const loom_runtime_pool_binding_t* pools, iree_host_size_t device_index,
     iree_host_size_t* out_pool_index) {
-  if (!model->pool.size && pool_count != 1) {
+  iree_host_size_t owners = 0;
+  iree_host_size_t index = pool_count;
+  for (iree_host_size_t i = 0; i < pool_count; ++i) {
+    if (model->pool.size ? iree_string_view_equal(model->pool, pools[i].name)
+                         : !pools[i].region) {
+      index = owners++ ? index : i;
+    }
+  }
+  if (!model->pool.size && owners != 1) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "model '%.*s' requires an explicit pool name "
                             "with %zu configured pools",
-                            (int)model->name.size, model->name.data,
-                            pool_count);
-  }
-  iree_host_size_t index = 0;
-  if (model->pool.size) {
-    while (index < pool_count &&
-           !iree_string_view_equal(model->pool, pools[index].name)) {
-      ++index;
-    }
+                            (int)model->name.size, model->name.data, owners);
   }
   if (index == pool_count) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "model '%.*s' selects unknown pool '%.*s'",
                             (int)model->name.size, model->name.data,
                             (int)model->pool.size, model->pool.data);
+  }
+  if (pools[index].region) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "pool '%.*s' is a fixed state region; model '%.*s' names it as "
+        "'state_pool', and 'pool' holds weights and workspace",
+        (int)pools[index].name.size, pools[index].name.data,
+        (int)model->name.size, model->name.data);
   }
   if (!(pools[index].device_mask & (UINT64_C(1) << device_index))) {
     return iree_make_status(
@@ -1641,9 +1624,59 @@ iree_status_t loom_serve_model_configuration_resolve_pool(
   return iree_ok_status();
 }
 
+iree_status_t loom_serve_model_configuration_resolve_state_pool(
+    const loom_serve_model_configuration_t* model, iree_host_size_t pool_count,
+    const loom_runtime_pool_binding_t* pools, iree_host_size_t device_index,
+    iree_host_size_t* out_pool_index) {
+  *out_pool_index = IREE_HOST_SIZE_MAX;
+  if (model->kind != LOOM_SERVICE_KIND_TEXT &&
+      model->kind != LOOM_SERVICE_KIND_SEQUENCE) {
+    return iree_ok_status();
+  }
+  iree_host_size_t regions = 0;
+  iree_host_size_t index = pool_count;
+  for (iree_host_size_t i = 0; i < pool_count; ++i) {
+    if (model->state_pool.size
+            ? iree_string_view_equal(model->state_pool, pools[i].name)
+            : pools[i].region &&
+                  (pools[i].device_mask & (UINT64_C(1) << device_index))) {
+      index = regions++ ? index : i;
+    }
+  }
+  if (!model->state_pool.size && regions != 1) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model '%.*s' requires 'state_pool', the fixed pool with memory_bytes "
+        "holding its K/V state; %zu such pools include its device",
+        (int)model->name.size, model->name.data, regions);
+  }
+  if (index == pool_count) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model '%.*s' selects unknown state_pool '%.*s'", (int)model->name.size,
+        model->name.data, (int)model->state_pool.size, model->state_pool.data);
+  }
+  if (!pools[index].region) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "state_pool '%.*s' must use \"pool_backing\":\"fixed\" and set "
+        "memory_bytes, the size of the K/V region committed at load",
+        (int)pools[index].name.size, pools[index].name.data);
+  }
+  if (!(pools[index].device_mask & (UINT64_C(1) << device_index))) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "state_pool '%.*s' does not include model '%.*s' execution device",
+        (int)pools[index].name.size, pools[index].name.data,
+        (int)model->name.size, model->name.data);
+  }
+  *out_pool_index = index;
+  return iree_ok_status();
+}
+
 iree_status_t loom_serve_text_configuration_resolve_spill(
     const loom_serve_text_configuration_t* text, iree_string_view_t name,
-    iree_host_size_t shard_index, uint64_t host_memory_bytes,
+    iree_host_size_t shard_index, uint64_t host_memory_bytes, uint64_t identity,
     loom_runtime_snapshot_store_options_t* out_options) {
   *out_options = (loom_runtime_snapshot_store_options_t){0};
   if (!text->spill_directory.size) {
@@ -1657,12 +1690,31 @@ iree_status_t loom_serve_text_configuration_resolve_spill(
   IREE_RETURN_IF_ERROR(loom_runtime_spill_resolve_ram_budget(
       (uint32_t)text->spill_ram_percent, text->spill_ram_bytes_set,
       text->spill_ram_bytes, reported_host_memory, &budget));
+  uint64_t filesystem_bytes = 0;
+  if (!text->spill_disk_bytes_set) {
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_spill_filesystem_query(text->spill_directory,
+                                            &filesystem_bytes),
+        "unable to size the disk budget; set 'spill_disk_bytes' explicitly");
+  }
+  uint64_t disk_budget = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_spill_resolve_ram_budget(
+      (uint32_t)text->spill_disk_percent, text->spill_disk_bytes_set,
+      text->spill_disk_bytes, filesystem_bytes, &disk_budget));
+  if (!disk_budget) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "a spill directory needs a nonzero disk budget");
+  }
   *out_options = (loom_runtime_snapshot_store_options_t){
       .directory = text->spill_directory,
-      .name = name,
+      .prefix = text->spill_file_prefix.size ? text->spill_file_prefix : name,
       .shard = (uint32_t)shard_index,
+      .identity = identity,
       .ram_budget_bytes = budget,
+      .disk_budget_bytes = disk_budget,
       .host_memory_bytes = reported_host_memory,
   };
+  IREE_RETURN_IF_ERROR(loom_runtime_spill_prefix_validate(out_options->prefix),
+                       "spill file prefix from the deployment name");
   return iree_ok_status();
 }

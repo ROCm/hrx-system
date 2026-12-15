@@ -16,11 +16,13 @@
 #include "loom/serve/service/text/eviction.h"
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/input_count.h"
+#include "loom/serve/service/text/parked.h"
 #include "loom/serve/service/text/pending_queue.h"
 #include "loom/serve/service/text/ring_control.h"
 #include "loom/serve/service/text/scheduling_quantum.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/service_capacity.h"
+#include "loom/serve/service/text/telemetry.h"
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/telemetry/tracing.h"
 
@@ -38,6 +40,9 @@ typedef enum loom_serve_text_work_e {
   TEXT_WORK_GROW,
   // Suspension of idle detached histories chosen to make room for admission.
   TEXT_WORK_PARK,
+  // Capture of a running request's K/V for suspension, and its restore.
+  TEXT_WORK_SUSPEND,
+  TEXT_WORK_RESUME,
 } loom_serve_text_work_t;
 
 // Exclusive host/VM borrow; input preparation may overlap an accepted epoch.
@@ -76,6 +81,18 @@ struct loom_serve_text_service_t {
   iree_string_view_t name;
   // Borrowed ring membership; count below two leaves every sharded path inert.
   loom_serve_text_shard_t shard;
+  // A round its ring decided that this shard cannot follow yet, while a peer
+  // is ahead of it; it follows it before anything else. Zero value when none.
+  loom_serve_text_shard_decision_t ring_owed;
+  // This shard's submissions and the time when it first owed ring_owed; zero
+  // time while it owes nothing.
+  struct {
+    uint64_t submission;
+    iree_time_t time;
+  } ring_owed_since;
+  // This admission pass found the spill RAM budget too full to park and is
+  // waiting for disk writes to return it; their completion wakes the owner.
+  bool spill_paused;
   // Epochs this shard has submitted; every shard of a ring submits the same
   // sequence, so the count names the same packet on every card.
   uint64_t ring_submissions;
@@ -170,6 +187,8 @@ struct loom_serve_text_service_t {
   loom_serve_text_checkpoint_registry_t checkpoints;
   // Evictable idle histories, independent of execution rows and explicit pins.
   loom_serve_text_session_cache_t cache;
+  // Conversations parked out of the cache, holding only store snapshots.
+  loom_serve_text_parked_list_t parked;
   // Size-aware parking of those histories under pool pressure; off unless the
   // model parks into a snapshot store.
   loom_serve_text_eviction_t eviction;
@@ -187,6 +206,25 @@ struct loom_serve_text_service_t {
   loom_serve_text_session_t** sessions;
   // Reusable readiness entries, indexed by resident identity, not span ordinal.
   loom_serve_ready_span_t* ready;
+  // Suspension of running requests; see preemption.h.
+  struct {
+    // Request whose resumed reservation the owner awaits, or NULL.
+    loom_serve_text_session_t* reserving;
+    // Request whose suspension or restore the owner awaits, or NULL.
+    loom_serve_text_session_t* moving;
+    // Rows the ring had placed on every card as of the last pass.
+    uint64_t placed;
+    // Victim selection scratch with capacity entries each.
+    iree_host_size_t capacity;
+    loom_runtime_spill_entry_t* entries;
+    size_t* victims;
+    // Rounds catch_up skips, with pending capacity plus two per row; see
+    // loom_serve_text_preemption_held.
+    loom_serve_text_shard_sequence_t* held;
+    // Completed suspensions and resumes since the service started.
+    uint64_t suspensions;
+    uint64_t resumes;
+  } preemption;
 };
 
 // Whether a CPU or device loan excludes another model-owner operation.
@@ -201,6 +239,16 @@ void loom_serve_text_schedule_cpu(loom_serve_text_service_t* service,
                                   loom_serve_text_cpu_work_t work,
                                   loom_runtime_cpu_work_fn_t run);
 
+// Ends an admitted request without output, with its diagnostic code if any,
+// and releases its row to the ring. The caller resets the row.
+void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
+                                    loom_serve_text_session_t* session);
+
+// Records a park or wake of |histories| idle histories with the spill store's
+// totals after it.
+void loom_serve_text_record_spill(loom_serve_text_service_t* service,
+                                  const loom_runtime_telemetry_event_t* event,
+                                  uint64_t histories, uint64_t bytes);
 // Samples published counters and retained operations on the serialized owner.
 iree_status_t loom_serve_text_sample(void* self,
                                      loom_runtime_telemetry_sample_sink_t sink);

@@ -242,6 +242,9 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
           : IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS;
   IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_initialize(
       tokenizer, decode_flags, session->decoder_storage, &session->decoder));
+  if (session->request.ring_replayed) {
+    return iree_ok_status();
+  }
   const loom_serve_text_response_t response =
       loom_serve_text_response_metadata(session, model_name);
   iree_status_t status = session->request.consumer.vtable->begin(

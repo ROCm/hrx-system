@@ -358,6 +358,11 @@ class TwoShardRing {
     return sequence_;
   }
 
+  bool failed() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return failed_;
+  }
+
   iree_host_size_t Row(uint64_t sequence, iree_host_size_t shard) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto found = rows_.find({sequence, shard});
@@ -446,6 +451,44 @@ class TwoShardRing {
       ring->claims_.erase(found);
     }
   }
+  static iree_status_t Decide(void* self, uint64_t sequence, uint32_t step,
+                              iree_host_size_t,
+                              const loom_serve_text_shard_decision_t* proposal,
+                              loom_serve_text_shard_decision_t* out_decision) {
+    if (step < LOOM_SERVE_TEXT_SHARD_START_STEP) {
+      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "this ring has no spill store to park into");
+    }
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    auto& start = Self(self)->starts_[{sequence, step}];
+    if (proposal->value && !start.value) {
+      start = *proposal;
+    }
+    *out_decision = start;
+    return iree_ok_status();
+  }
+  static bool CatchUp(void*, iree_host_size_t, const uint64_t*,
+                      iree_host_size_t, loom_serve_text_shard_decision_t*) {
+    return false;
+  }
+  static void Fail(void* self, iree_host_size_t, iree_status_code_t) {
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    Self(self)->failed_ = true;
+  }
+  static bool Failed(void* self, iree_host_size_t* out_shard_index,
+                     iree_status_code_t* out_code) {
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    *out_shard_index = 0;
+    *out_code = IREE_STATUS_INTERNAL;
+    return Self(self)->failed_;
+  }
+  static void Reject(void*, uint64_t, iree_status_code_t, iree_string_view_t) {}
+  static bool Rejection(void*, uint64_t, iree_status_code_t* out_code,
+                        char* out_message) {
+    *out_code = IREE_STATUS_OK;
+    out_message[0] = 0;
+    return false;
+  }
   static void Cancel(void*, uint64_t) {}
   static bool Cancelled(void*, uint64_t, uint64_t* out_submission) {
     *out_submission = 0;
@@ -461,8 +504,14 @@ class TwoShardRing {
       .check = Check,
       .claim_row = ClaimRow,
       .release_row = ReleaseRow,
+      .decide = Decide,
+      .catch_up = CatchUp,
+      .fail = Fail,
+      .failed = Failed,
       .cancel = Cancel,
+      .reject = Reject,
       .cancelled = Cancelled,
+      .rejection = Rejection,
       .submitted = Submitted,
   };
 
@@ -471,6 +520,9 @@ class TwoShardRing {
   uint64_t sequence_ = 0;
   std::map<uint64_t, Claim> claims_;
   std::map<std::pair<uint64_t, iree_host_size_t>, iree_host_size_t> rows_;
+  std::map<std::pair<uint64_t, uint32_t>, loom_serve_text_shard_decision_t>
+      starts_;
+  bool failed_ = false;
 };
 
 class RingedPairCacheTextServiceTest : public UntaggedTextServiceTest {
@@ -613,6 +665,7 @@ TEST_F(RingedPairCacheTextServiceTest,
     EXPECT_EQ(Metric(metrics, "loom_serve_model_input_tokens_total", 0),
               Metric(metrics, "loom_serve_model_input_tokens_total", 1));
   }
+  EXPECT_FALSE(ring_.failed());
 }
 
 TEST_F(RegisteredSourceTextServiceTest,

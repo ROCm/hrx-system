@@ -55,6 +55,13 @@ bool loom_serve_text_begin_preparation(loom_serve_text_service_t* service);
 // Publishes an outgoing row's cache endpoint after successful readiness.
 void loom_serve_text_complete_retention(loom_serve_text_service_t* service);
 
+// On a clean stop, parks the idle histories still in device memory, so that
+// stopping writes them to disk with the rest: first those in the detached
+// cache, then those left in their execution rows. Starts one batch and reports
+// it in out_parking; false once nothing idle is left to park.
+iree_status_t loom_serve_text_park_for_stop(loom_serve_text_service_t* service,
+                                            bool* out_parking);
+
 // Retires CPU input preparation. Consumes |rejection| on behalf of the
 // request and propagates only |task_status| to the service owner.
 iree_status_t loom_serve_text_complete_preparation(
@@ -65,10 +72,37 @@ iree_status_t loom_serve_text_complete_preparation(
 iree_status_t loom_serve_text_complete_reservation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags);
 
+// Follows a decision of the ring, whichever shard took it. One this shard
+// cannot follow yet is owed and followed before anything else; one a shard
+// with nothing in flight still cannot follow fails the ring rather than leave
+// its cards holding different histories. out_acted reports submitted work.
+iree_status_t loom_serve_text_follow(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision, bool* out_acted);
+
+// Proposes one ring decision of kind for the history name.
+void loom_serve_text_propose_one(char kind, const char* name,
+                                 loom_serve_text_shard_decision_t* out);
+
 // Admits ready text work or protects media consumers without worker waits.
 iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
                                             bool allow_preparation);
+
+// Reports whether an admitted ring row may enter a packet: every shard has
+// recorded where it starts the request and this shard starts where they all
+// do, or at the first token. A shard that starts elsewhere queues the request
+// again to start from the first token.
+iree_status_t loom_serve_text_ring_settle_start(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* session,
+    bool* out_settled);
+
+// Reads every shard's start record of a ring request this shard drops before
+// settling it, so the records are freed.
+void loom_serve_text_ring_forget_start(
+    loom_serve_text_service_t* service,
+    loom_serve_text_shard_sequence_t sequence);
 
 // Transfers the submission and receipt into a stable queue slot. Preparation
 // begins when the service owner advances, independently of request arrival.
@@ -87,6 +121,11 @@ void loom_serve_text_pending_push(
 iree_status_t loom_serve_text_media_lookahead(
     loom_serve_text_service_t* service, bool* out_progress);
 
+// Starts reading back the parked history |name| continues, without waiting.
+// Returns DEFERRED until it is resident; a failed read is returned once.
+iree_status_t loom_serve_text_session_verify(loom_serve_text_service_t* service,
+                                             iree_string_view_t name);
+
 // Places an equivalent request on every OTHER shard of this service's ring and
 // returns the ring-wide sequence that identifies the logical request. Zero, and
 // a no-op, outside a ring.
@@ -97,9 +136,10 @@ iree_status_t loom_serve_text_media_lookahead(
 // would put one card's packet out of step with its peers', which is the
 // condition that makes the peer reduce sum two different requests.
 //
-// DEFERRED places nothing: some shard's snapshot of the checkpoint is still
-// being read from its spill file. The caller holds its request and asks again
-// after the spill store wakes the owner.
+// DEFERRED places nothing: some shard's snapshot of the checkpoint, or of the
+// parked history the request continues, is still being read from its spill
+// file. The caller holds its request and asks again after the spill store
+// wakes the owner.
 iree_status_t loom_serve_text_shard_fan_out(
     loom_serve_text_service_t* service, iree_string_view_t body,
     iree_string_view_t name, iree_string_view_t checkpoint,

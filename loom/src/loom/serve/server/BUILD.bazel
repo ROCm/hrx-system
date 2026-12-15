@@ -440,6 +440,17 @@ exports_files(
     visibility = ["//loom/src/loom/tooling/target:__subpackages__"],
 )
 
+loom_cc_test(
+    name = "shard_ring_failure_test",
+    srcs = ["shard_ring_failure_test.cc"],
+    deps = [
+        ":model_registration",
+        "//loom/src/loom/serve/service/text:shard",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 loom_cc_library(
     name = "model_registration",
     srcs = ["model_registration.c"],
@@ -468,7 +479,9 @@ loom_cc_library(
         "//loom/src/loom/serve/service/speech:voice_load",
         "//loom/src/loom/serve/service/text:cache_policy",
         "//loom/src/loom/serve/service/text:model",
+        "//loom/src/loom/serve/service/text:ring_decision",
         "//loom/src/loom/serve/service/text:ring_plan",
+        "//loom/src/loom/serve/service/text:ring_suspension",
         "//loom/src/loom/serve/service/text:service",
         "//loom/src/loom/service/finite:component",
         "//loom/src/loom/service/finite:model",
@@ -575,6 +588,7 @@ loom_cc_test(
         ":configuration",
         "//loom/src/loom/model:card",
         "//loom/src/loom/runtime/storage:snapshot",
+        "//loom/src/loom/runtime/storage:spill_file",
         "//loom/src/loom/runtime/storage:spill_policy",
         "//runtime/src/iree/base",
         "//runtime/src/iree/io:file_handle",

@@ -33,6 +33,9 @@ typedef struct loom_runtime_pool_binding_t {
   iree_string_view_t name;
   // Nonempty set of device records allowed to execute against this pool.
   uint64_t device_mask;
+  // Set by the group for a sized fixed pool: one consumer's state region,
+  // never a storage owner for weights and workspace.
+  bool region;
 } loom_runtime_pool_binding_t;
 
 typedef enum loom_runtime_pool_placement_kind_e {
@@ -64,6 +67,8 @@ typedef struct loom_runtime_pool_options_t {
   // Elastic physical-backing allowance in bytes; zero uses source capacity.
   // An explicit allowance can tighten that capacity, not increase it.
   // Parameters, permanent buffers, sparse state, and workspace share it.
+  // On fixed backing it is the size of the region its one consumer commits
+  // in whole when it is created.
   uint64_t memory_limit;
   // Minimum reusable state-page backing to acquire at pool creation, in bytes.
   // This one-time warmup is charged to memory_limit and remains reclaimable.
@@ -240,6 +245,8 @@ loom_runtime_workspace_t* loom_runtime_pool_workspace(
     const loom_runtime_pool_t* pool);
 loom_runtime_memory_pool_t* loom_runtime_pool_memory(
     const loom_runtime_pool_t* pool);
+// Size of a fixed region, or zero for elastic backing and unsized fixed pools.
+uint64_t loom_runtime_pool_region_bytes(const loom_runtime_pool_t* pool);
 loom_runtime_memory_geometry_t loom_runtime_pool_weight_geometry(
     const loom_runtime_pool_t* pool);
 loom_runtime_memory_geometry_t loom_runtime_pool_state_geometry(

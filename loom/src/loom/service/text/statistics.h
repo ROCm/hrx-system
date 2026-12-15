@@ -81,6 +81,15 @@ typedef struct loom_service_text_statistics_t {
   iree_host_size_t decode_rows;
   // Rows paused because their peer has not returned output credit.
   iree_host_size_t backpressured_rows;
+  // Active requests whose K/V is suspended out of device memory, including
+  // those draining into the spill store or being restored from it.
+  iree_host_size_t suspended_rows;
+  // Ring decisions this shard owes but cannot follow yet; nonzero holds every
+  // admission and resume on this shard.
+  iree_host_size_t ring_owed;
+  // Running requests moved out of device memory, and moved back, since start.
+  uint64_t suspensions;
+  uint64_t resumes;
   // Issued epoch identity; a failed epoch never increments completed_epochs.
   uint64_t issued_epochs;
   // Fully completed model epochs.

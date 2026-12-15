@@ -73,8 +73,13 @@ iree_status_t loom_serve_device_configuration_initialize(
     iree_string_view_t json, iree_allocator_t host_allocator,
     loom_serve_device_configuration_t* out_configuration);
 
-// Constructs one device named "device" and one pool named "pool", with the
-// same defaults as JSON. Copies the URI; does not resolve or open hardware.
+// Size of the "state" pool of a single-device configuration unless overridden.
+#define LOOM_SERVE_DEVICE_CONFIGURATION_STATE_BYTES (256ull * 1024 * 1024)
+
+// Constructs one device named "device", one pool named "pool" with the same
+// defaults as JSON, and one fixed pool named "state" of
+// LOOM_SERVE_DEVICE_CONFIGURATION_STATE_BYTES holding text state. Copies the
+// URI; does not resolve or open hardware.
 iree_status_t loom_serve_device_configuration_initialize_uri(
     iree_string_view_t uri, iree_allocator_t host_allocator,
     loom_serve_device_configuration_t* out_configuration);

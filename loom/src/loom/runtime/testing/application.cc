@@ -38,7 +38,9 @@ bool OptionsEqual(const loom_runtime_test_application_options_t& lhs,
                   const loom_runtime_test_application_options_t& rhs) {
   return lhs.worker_count == rhs.worker_count &&
          lhs.device_count == rhs.device_count && lhs.backing == rhs.backing &&
-         lhs.slab_size == rhs.slab_size && lhs.memory_limit == rhs.memory_limit;
+         lhs.slab_size == rhs.slab_size &&
+         lhs.memory_limit == rhs.memory_limit &&
+         lhs.state_bytes == rhs.state_bytes;
 }
 
 class ServiceTestEnvironment : public ::testing::Environment {
@@ -67,6 +69,7 @@ loom_runtime_test_application_options_default(void) {
       .device_count = 1,
       .backing = loom_runtime_test_device()->service_backing,
       .slab_size = 2 * 1024 * 1024,
+      .state_bytes = 64 * 1024 * 1024,
   };
 }
 
@@ -141,6 +144,22 @@ iree_status_t loom_runtime_test_application_acquire(
       loom_runtime_pool_t* pool = nullptr;
       status = loom_runtime_device_group_create_pool(group, binding,
                                                      &pool_options, &pool);
+    }
+    const loom_runtime_pool_options_t state_options = {
+        .weight_slab_size = options->slab_size,
+        .state_slab_size = options->slab_size,
+        .memory_limit = options->state_bytes,
+    };
+    for (iree_host_size_t i = 0;
+         i < options->device_count && iree_status_is_ok(status); ++i) {
+      const std::string name = "state" + std::to_string(i);
+      const loom_runtime_pool_binding_t binding = {
+          .name = iree_make_cstring_view(name.c_str()),
+          .device_mask = UINT64_C(1) << i,
+      };
+      loom_runtime_pool_t* pool = nullptr;
+      status = loom_runtime_device_group_create_pool(group, binding,
+                                                     &state_options, &pool);
     }
     if (iree_status_is_ok(status) &&
         options->backing == LOOM_RUNTIME_POOL_BACKING_ELASTIC) {

@@ -156,6 +156,32 @@ client reading that endpoint tolerates the absence rather than assuming every
 pool reports one. Ordering needs a spare queue as well: a card whose dispatch
 family provisions fewer than two queues has no exchange lane and hosts no ring.
 
+### State pool
+
+A text or sequence deployment keeps its mutable state - K/V pages, recurrent
+slots, row and epoch state - in a second pool named by `state_pool`, apart
+from `pool`, which then holds only weights and command workspace. Nothing moves
+memory between the two. A state pool is a fixed region: `"pool_backing":
+"fixed"` with `memory_bytes`, committed in whole when the model loads. The K/V
+page count is the largest whose state fits it, and a full region is the only
+trigger for parking. When `state_pool` is omitted, the deployment takes the one
+such region that includes its device; a region is never chosen as `pool`.
+
+```json
+"pools": {
+  "store.0": {"devices":["gpu0"], "placement":{"device":"gpu0"}, "memory_bytes":"10gib"},
+  "state.0": {"devices":["gpu0"], "placement":{"device":"gpu0"}, "pool_backing":"fixed", "memory_bytes":"6gib"}
+}
+```
+
+Every checkpoint record and every row owns state that does not grow with the
+page count, reserved at load: `checkpoint_capacity`, `session_cache_capacity`
+plus one and `prefix_cache_capacity` together set the record count. On a ring
+that state is held whole on each card while the K/V pages are split. A region
+too small for one context fails registration with both amounts. The
+single-device `--device` shortcut adds a region named `state` of
+`--state_bytes`, 256 MiB unless set.
+
 A ring publishes all at once. Each shard reserves its regions from a preparation
 worker and never from an owner turn, because a device-pool reservation submits a
 materialize transaction that needs device progress the owner is the thread that
@@ -209,24 +235,48 @@ Deployment settings, beside `pending_requests` and `rows`:
   every park. The default leaves room for a second serving process on the same
   machine to take its own quarter.
 - `spill_ram_bytes`: an absolute RAM budget that overrides the percentage.
+- `spill_disk_percent`: 0-100, default 50. Share of the file system holding
+  `spill_directory` that this deployment's files may occupy, read once when
+  the deployment registers.
+- `spill_disk_bytes`: an absolute disk budget that overrides the percentage.
+  It must not be zero.
+- `spill_file_prefix`: the start of every file name of this deployment,
+  default the deployment name. One path component of 1 to 128 printable ASCII
+  characters, without `/` or `\`, other than `.` and `..`.
 
 The percentage applies to the host's total memory (`MemTotal` in
 `/proc/meminfo`), read once when the deployment registers. `MemAvailable` was
 not used because it shrinks as other processes start, so two processes sharing a
 machine would resolve different budgets depending on start order. Where the host
-size cannot be read, set `spill_ram_bytes`. Setting either RAM key without
+size cannot be read, set `spill_ram_bytes`. Setting any of these keys without
 `spill_directory` is a configuration error.
 
-Each file holds a header (magic, version, generation, byte length, FNV-1a
-checksum) and the payload. A read verifies all of them, so a truncated,
-extended, mislabeled or corrupt file fails that wake with a data-loss error and
-no other snapshot is affected. Files are named from the deployment name, shard
-index, process id and a per-store generation, so shards and processes sharing a
-directory do not collide. Files are removed when the snapshot is released, when
-the model retires, and at startup for the same deployment shard when the process
-that wrote them is gone. Two live processes must not use the same deployment
-name and shard against one directory. The files are a local cache of parked
-state, not durable storage.
+Each file holds a header (magic, version, generation, identity, lengths and
+FNV-1a checksums), a tag describing the parked conversation (its session name,
+transcript and position) and the payload. A read verifies all of them, so a
+truncated, extended, mislabeled or corrupt file fails that wake with a
+data-loss error and no other snapshot is affected. Files are named
+`<prefix>.s<shard>.g<generation>.kvspill`. A process takes the prefix and shard
+for itself through a `<prefix>.s<shard>.glock` file beside them, so a second
+process with the same prefix and shard fails to register; a process touches no
+file of another prefix.
+
+Parked conversations outlive the process. When the service stops, every parked
+conversation still in RAM is written to disk, and its files are kept. When the
+same prefix and shard register again, their files are indexed: those whose
+identity matches - the names, sizes and times of the files the model was loaded
+from, and its K/V page and slot layout - become parked conversations again,
+oldest first, counted against the disk budget; every other file of the prefix
+is removed. A returning request with the same session name and transcript
+restores its conversation from disk through the same wake as before the
+restart. Conversations still resident on the device when the service stops are
+not written and start over. A conversation with images is never written.
+
+The disk budget counts every file of the prefix and shard, including those
+indexed at startup. When a write would exceed it, or the file system is full,
+the files of the oldest parks on disk are removed first; this is the only place
+parked K/V is discarded. A request for a conversation whose file was removed
+starts over from its transcript.
 
 Every shard writes and reads only its own files. A restore returns each card's
 own shard of K/V; it does not coordinate across cards. Sharded rings keep rows
@@ -235,51 +285,35 @@ parks and wakes the same row at the same position. Wake loads the file before it
 claims any device state, so a failed read leaves the row suspended.
 
 Tier accounting (bytes and counts per tier, spills, restores, spill failures,
-the effective RAM budget and the host memory it was derived from) is available
-from `loom_serve_text_model_spill_stats`.
+files removed for the disk budget, both budgets and the host memory the RAM
+budget was derived from) is available from `loom_serve_text_model_spill_stats`.
 
 ### Parking and waking under pressure
 
-With `spill_directory` set, the service uses the pure
-[`spill_policy`](../runtime/storage/spill_policy.h) at two points of admission.
-Both apply to the detached histories of the session cache and need elastic
-backing; without either, admission releases the oldest idle history as before.
+With `spill_directory` set, idle conversations move between tiers in one flow
+and their K/V is never thrown away under pressure, apart from the disk budget
+above:
 
-- When a request or a wake does not fit the logical pool, the policy picks which
-  idle detached histories to park instead of releasing them. It takes the
-  cheaper of the least recently active histories that cover the shortfall and
-  the smallest single history that covers it, where a history costs its bytes
-  times `1 + recency_weight / (1 + idle seconds)`. Equal costs go to the lowest
-  cache record. Parking goes through checkpoint suspension, so the snapshot
-  lands in RAM first and moves to disk under the RAM budget. A history is never
-  parked while a queued request borrows it, while another owner such as an
-  explicit pin or a live branch shares its native state, or within
-  `spill_min_residency_ms` of its last admission. If the eligible histories
-  cannot cover the shortfall nothing is parked and admission continues exactly
-  as before, including releasing the oldest idle history.
-- When a request returns to a parked history, waking it costs its bytes over the
-  tier's bandwidth plus the tier's latency, and recomputing it costs its
-  positions over the prefill rate. The history is released and the request
-  prefills in full only when recomputing is strictly cheaper.
+1. When a request does not fit in the state pool, idle histories are parked to
+   RAM, the oldest by last activity first and whatever
+   their size, until it fits. A history is idle as soon as its request has
+   finished generating, whether it still sits in its execution row or in the
+   detached cache. One borrowed by a queued request or shared with another
+   owner, such as an explicit pin or a live branch, is never parked. A full
+   detached cache parks its oldest history rather than dropping it.
+2. When parked snapshots exceed the RAM budget, the oldest move to disk.
+3. A request continuing a parked conversation always restores it, from RAM or
+   from disk. The disk read never runs on the serving owner.
+4. When nothing idle is left to park, the request waits until a running one
+   finishes.
 
-The bandwidth of each tier is an exponentially weighted average of measured
-wakes, timed from submitting the restore to the reservation completing, and the
-prefill rate is the same average over completed requests, timed from admission
-to first output. The keys below only set the starting estimates and weights.
+A parked conversation holds no detached-cache record and no checkpoint record;
+it takes both back when it returns. The number of parked conversations is
+therefore bounded by RAM and disk alone, not by `session_cache_capacity` or
+`checkpoint_capacity`.
 
-- `spill_min_residency_ms`: 0-3600000, default 2000. A history admitted more
-  recently than this is not parked, so two large contexts cannot park each other
-  in a loop.
-- `spill_recency_weight`: 0-1000000, default 4.
-- `spill_estimate_alpha_percent`: 1-100, default 20. Weight of a new
-  measurement.
-- `spill_ram_bytes_per_second`: default 10000000000. Initial RAM wake estimate.
-- `spill_disk_bytes_per_second`: default 1000000000. Initial disk wake estimate.
-- `spill_prefill_tokens_per_second`: default 5000. Initial recompute estimate.
-
-The defaults are assumptions rather than measurements. Setting any of these keys
-without `spill_directory` is a configuration error. Parking is never used by a
-shard of a tensor-parallel ring: each shard would choose by its own clock and
-park a different history, and a ring has to keep every shard's rows in step.
-Registration therefore rejects these keys on a ring, and a ring that sets only
-`spill_directory` keeps releasing the oldest idle history.
+The model's weights and workspace live in another pool and are never released
+to make room for its cache. On a tensor-parallel ring each park is decided once
+for the ring: the
+first shard to reach a request's park round decides from its own view, and
+every other shard parks the same histories.

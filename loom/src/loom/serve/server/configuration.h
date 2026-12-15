@@ -11,7 +11,6 @@
 #include "loom/runtime/program/sources.h"
 #include "loom/runtime/program/variant_pool.h"
 #include "loom/runtime/storage/snapshot.h"
-#include "loom/runtime/storage/spill_policy.h"
 #include "loom/service/kind.h"
 
 #ifdef __cplusplus
@@ -42,6 +41,10 @@ typedef struct loom_serve_finite_component_configuration_t {
 // the spill directory, when spill_ram_percent is not authored.
 #define LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT 25
 
+// Share of the spill directory's file system parked K/V files may occupy when
+// spill_disk_percent is not authored.
+#define LOOM_SERVE_TEXT_SPILL_DISK_PERCENT_DEFAULT 50
+
 typedef struct loom_serve_text_configuration_t {
   // Owned checkpoint file path.
   iree_string_view_t weights;
@@ -70,9 +73,19 @@ typedef struct loom_serve_text_configuration_t {
   // requests automatic sizing, independently of the detached-history cache.
   iree_host_size_t prefix_cache_capacity;
   // Owned existing writable directory for parked K/V files, or empty to keep
-  // every parked snapshot in host memory. Each process serving the same
-  // deployment name and shard needs its own directory.
+  // every parked snapshot in host memory. A process owns the files of its
+  // prefix and shard there, and a later process of the same prefix recovers
+  // them.
   iree_string_view_t spill_directory;
+  // Owned prefix of this deployment's spill file names, or empty for the
+  // deployment name.
+  iree_string_view_t spill_file_prefix;
+  // Percent of the spill directory's file system (0-100) this deployment's
+  // files may occupy. Ignored when spill_disk_bytes_set.
+  iree_host_size_t spill_disk_percent;
+  // Explicit disk budget in bytes; overrides spill_disk_percent when set.
+  uint64_t spill_disk_bytes;
+  bool spill_disk_bytes_set;
   // Percent of host memory (0-100) parked K/V may occupy in RAM before the
   // oldest parks are written to spill_directory. Ignored when
   // spill_ram_bytes_set.
@@ -80,13 +93,6 @@ typedef struct loom_serve_text_configuration_t {
   // Explicit RAM budget in bytes; overrides spill_ram_percent when set.
   uint64_t spill_ram_bytes;
   bool spill_ram_bytes_set;
-  // Which idle detached histories to park under pool pressure and when to
-  // wake rather than recompute a parked one. Policy defaults until authored,
-  // and only meaningful with spill_directory.
-  loom_runtime_spill_policy_options_t spill_policy;
-  loom_runtime_spill_estimates_t spill_estimates;
-  // Whether any of the above was authored, which a ring refuses.
-  bool spill_policy_set;
   // Soft additional initial storage target for automatic counts, in bytes.
   // IREE_HOST_SIZE_MAX selects the default from the configured device budget.
   // Zero disables automatic counts without altering explicit endpoint counts.
@@ -134,6 +140,13 @@ typedef struct loom_serve_model_configuration_t {
   iree_string_view_t pool;
   // Resolved storage owner ordinal, assigned once by registry admission.
   iree_host_size_t pool_index;
+  // Owned machine-local key of the fixed pool holding a text or sequence
+  // deployment's mutable state: its K/V pages, recurrent slots and row and
+  // epoch state. pool then holds only weights and command workspace, and
+  // nothing moves memory between the two.
+  iree_string_view_t state_pool;
+  // Resolved state pool ordinal, assigned once by registry admission.
+  iree_host_size_t state_pool_index;
   // Owned machine-local key of the shard set holding this ring's exchange
   // regions, or empty to hold them in the storage owner above.
   //
@@ -227,6 +240,9 @@ typedef struct loom_serve_model_configuration_t {
 // declared shards, since authoring them without shards would hand the model
 // program a ring the service never built. A count the model program does not
 // implement is diagnosed by that program, not here.
+// state_pool names the fixed, sized pool holding the mutable state of a text or
+// sequence deployment and is rejected for other kinds. It must differ from
+// pool.
 // ring_pool optionally names a second shard set holding only the ring's
 // exchange regions, keyed like pool and requiring shards. Omitting it keeps
 // those regions in pool, exactly as before the field existed.
@@ -283,21 +299,31 @@ iree_status_t loom_serve_model_configuration_resolve_device(
     iree_string_view_list_t device_names, iree_host_size_t* out_device_index);
 
 // Resolves storage independently, then verifies that its declared consumers
-// include the already-resolved execution device. Omission requires one pool.
+// include the already-resolved execution device. Omission requires one pool
+// that is not a state region. A state region is never a storage owner.
 iree_status_t loom_serve_model_configuration_resolve_pool(
     const loom_serve_model_configuration_t* model, iree_host_size_t pool_count,
     const loom_runtime_pool_binding_t* pools, iree_host_size_t device_index,
     iree_host_size_t* out_pool_index);
 
+// Resolves the state region of a text or sequence deployment. Omission
+// requires exactly one region including the execution device. Other kinds
+// resolve to IREE_HOST_SIZE_MAX.
+iree_status_t loom_serve_model_configuration_resolve_state_pool(
+    const loom_serve_model_configuration_t* model, iree_host_size_t pool_count,
+    const loom_runtime_pool_binding_t* pools, iree_host_size_t device_index,
+    iree_host_size_t* out_pool_index);
+
 // Resolves a text deployment's spill settings into the options of its snapshot
-// store. Without spill_directory the result is empty and nothing is checked.
+// store, with identity naming the files its model loads from. Without
+// spill_directory the result is empty and nothing is checked.
 // Otherwise requires the directory to exist and be writable, and sets the RAM
 // budget to spill_ram_bytes when authored, else spill_ram_percent of
 // host_memory_bytes, which the caller reads from the operating system once and
 // may leave zero when spill_ram_bytes is authored. Call at registration.
 iree_status_t loom_serve_text_configuration_resolve_spill(
     const loom_serve_text_configuration_t* text, iree_string_view_t name,
-    iree_host_size_t shard_index, uint64_t host_memory_bytes,
+    iree_host_size_t shard_index, uint64_t host_memory_bytes, uint64_t identity,
     loom_runtime_snapshot_store_options_t* out_options);
 
 #ifdef __cplusplus

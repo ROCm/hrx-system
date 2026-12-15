@@ -68,6 +68,10 @@ typedef struct loom_serve_text_pending_request_t {
   iree_duration_t prepare_duration;
   // Session key borrowing the consumer's name or the sequence handle.
   iree_string_view_t name;
+  // Name the service gives an untagged conversation, which name then views,
+  // so that its history can be detached, parked and found again by transcript.
+  // It starts with '~', which no client session name can.
+  char anonymous[65];
   // Borrowed explicit endpoint through admission or queue cancellation.
   loom_serve_text_checkpoint_entry_t* checkpoint;
   // Identity and time retained through rejection, cancellation or admission.
@@ -80,6 +84,11 @@ typedef struct loom_serve_text_pending_request_t {
   // for the ring and copied into every shard's queue entry, which is what lets
   // the shards agree on a row without asking the caller to pin one.
   loom_serve_text_shard_sequence_t ring_sequence;
+  // Next ring-wide park decision this request asks for.
+  uint32_t park_round;
+  // Queued again by its ring to start from the first token, resuming no
+  // history this shard holds; its consumer has already begun.
+  bool ring_replay;
 } loom_serve_text_pending_request_t;
 
 // Logical start of appended input at a completed endpoint. An explicit

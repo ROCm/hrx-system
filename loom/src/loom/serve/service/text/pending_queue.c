@@ -22,19 +22,24 @@ iree_status_t loom_serve_text_pending_queue_initialize(
       .telemetry = telemetry,
       .capacity = capacity,
       .admission = {.budget = overtake_budget}};
-  iree_host_size_t storage_length = 0, slots_offset = 0, values_offset = 0;
+  iree_host_size_t storage_length = 0, slots_offset = 0, values_offset = 0,
+                   held_offset = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       0, &storage_length,
       IREE_STRUCT_FIELD(out_queue->capacity, loom_serve_text_pending_request_t,
                         &slots_offset),
       IREE_STRUCT_FIELD(out_queue->capacity, loom_serve_text_pending_request_t*,
-                        &values_offset)));
+                        &values_offset),
+      IREE_STRUCT_FIELD(out_queue->capacity, loom_serve_text_shard_sequence_t,
+                        &held_offset)));
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, storage_length,
                                              (void**)&out_queue->storage));
   loom_serve_text_pending_request_t* slots =
       (loom_serve_text_pending_request_t*)(out_queue->storage + slots_offset);
   out_queue->values =
       (loom_serve_text_pending_request_t**)(out_queue->storage + values_offset);
+  out_queue->held =
+      (loom_serve_text_shard_sequence_t*)(out_queue->storage + held_offset);
   for (iree_host_size_t i = 0; i < out_queue->capacity; ++i) {
     out_queue->values[i] = &slots[i];
   }
@@ -45,6 +50,17 @@ void loom_serve_text_pending_queue_deinitialize(
     loom_serve_text_pending_queue_t* queue) {
   iree_allocator_free(queue->host_allocator, queue->storage);
   memset(queue, 0, sizeof(*queue));
+}
+
+iree_host_size_t loom_serve_text_pending_queue_held(
+    loom_serve_text_pending_queue_t* queue) {
+  iree_host_size_t count = 0;
+  for (iree_host_size_t i = 0; i < queue->count; ++i) {
+    if (queue->values[i]->ring_sequence) {
+      queue->held[count++] = queue->values[i]->ring_sequence;
+    }
+  }
+  return count;
 }
 
 // Both ingress paths resolve names on the owner before accepting input. Source
@@ -121,6 +137,9 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
   const loom_serve_text_pending_request_t* request = queue->prepared.request;
   const loom_serve_text_checkpoint_entry_t* pinned = request->checkpoint;
   const loom_serve_text_session_cache_entry_t* cached = queue->prepared.cached;
+  if (request->ring_replay) {
+    return (loom_serve_text_input_prefix_t){0};
+  }
   const loom_serve_text_checkpoint_entry_t* endpoint = pinned ? pinned
                                                        : cached
                                                            ? &cached->endpoint
@@ -297,6 +316,9 @@ iree_status_t loom_serve_text_pending_queue_admit(
   loom_serve_text_media_request_begin(pending->media);
   loom_serve_text_chat_release_images(&pending->chat);
   loom_serve_text_pending_request_t request = *pending;
+  if (pending->name.data == pending->anonymous) {
+    request.name = iree_make_cstring_view(request.anonymous);
+  }
   request.chat.max_tokens = request.input.max_tokens;
   if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
     request.name = iree_make_cstring_view(request.sequence.handle);
@@ -351,12 +373,13 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->request.media = request.media;
   session->request.phase = LOOM_SERVE_TEXT_REQUEST_PREFILL;
   session->request.ring_sequence = request.ring_sequence;
+  session->request.park_round = request.park_round;
+  session->request.ring_replayed = request.ring_replay;
   session->request.input.count = input_count;
   session->request.input.origin = input_origin;
   loom_serve_text_prefix_request_initialize(prefix, &session->request.prefix);
   session->request.retained_count = retained_count;
   session->request.start_time = iree_time_now();
-  session->lifetime.admitted_time = session->request.start_time;
   session->lifetime.last_active_time = session->request.start_time;
   session->request.queue_duration =
       session->request.start_time - request.receipt.arrival_time;
@@ -366,8 +389,12 @@ iree_status_t loom_serve_text_pending_queue_admit(
                                    : &session->request.chat.options;
   iree_status_t status =
       loom_serve_text_row_bind_request(session->row, *options);
-  iree_vm_buffer_release(*options);
-  *options = NULL;
+  // A ring can queue an admitted request again to start from its first token,
+  // and it has to bind the same options it bound on every peer.
+  if (!session->request.ring_sequence) {
+    iree_vm_buffer_release(*options);
+    *options = NULL;
+  }
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_session_begin(
         session, loom_serve_text_model_tokenizer(queue->model), model_name);
