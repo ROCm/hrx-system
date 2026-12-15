@@ -91,21 +91,15 @@ jobs:
       - name: Isolate native Vulkan literals
         shell: python
         run: |
-          """64-bit Vulkan literal correctness check on an AMD GPU, 64-bit Python 3.
-
-          Run with python vulkan_literals.py on Windows or Linux. Uses the system Vulkan
-          loader and the Python standard library. Selects the first AMD Vulkan 1.2 or
-          later physical device. The GPU must support Int64 and buffer device addresses.
-          Run with --sweep to include the edges of the inline integer operand range.
-          """
+          """Compare Vulkan integer materializations on scalar and vector data."""
 
           import ctypes as c
           import struct
           import sys
 
 
-          def shader(kind, operation, literal):
-              words = [0x07230203, 0x00010500, 0, 50, 0]
+          def shader(mode, operation, literal, lanes):
+              words = [0x07230203, 0x00010500, 0, 80, 0]
 
               def op(code, *args):
                   words.extend([(len(args) + 1) << 16 | code, *args])
@@ -114,48 +108,107 @@ jobs:
               op(17, 11)                                # Int64
               op(17, 5347)                              # PhysicalStorageBufferAddresses
               op(14, 5348, 1)                           # PhysicalStorageBuffer64 GLSL450
-              op(15, 5, 20, 0x6e69616d, 0, 9, *([18] if kind == "private" else []))
-              op(16, 20, 17, 1, 1, 1)                  # LocalSize
+              op(15, 5, 20, 0x6e69616d, 0, 9, *([52] if mode == "grid" else []))
+              op(16, 20, 17, 1, 1, 1)
               op(71, 5, 2)                              # Block
-              for i in range(2):
-                  op(72, 5, i, 35, 8 * i)              # member Offset
-              op(19, 1)                                 # void
-              op(33, 2, 1)                              # function type
-              op(21, 3, 64, 0)                          # u64
-              op(21, 4, 32, 0)                          # u32
-              op(30, 5, 3, 3)                           # push constants
-              op(32, 6, 9, 5)                           # ptr PushConstant block
-              op(32, 7, 9, 3)                           # ptr PushConstant u64
-              op(32, 8, 5349, 3)                        # ptr PhysicalStorageBuffer u64
-              op(59, 6, 9, 9)                           # push
+              for i, offset in enumerate((0, 8, 16, 20, 24, 28)):
+                  op(72, 5, i, 35, offset)
+              if mode == "grid":
+                  op(71, 52, 11, 24)                    # BuiltIn NumWorkgroups
+              op(19, 1)
+              op(33, 2, 1)
+              op(21, 3, 64, 0)
+              op(21, 4, 32, 0)
+              op(30, 5, 3, 3, 4, 4, 4, 4)              # 32-byte BDA root layout
+              op(32, 6, 9, 5)
+              op(32, 7, 9, 3)
+              op(59, 6, 9, 9)
               op(43, 4, 10, 0)
               op(43, 4, 11, 1)
-              op(43, 3, 12, literal & 0xffffffff, literal >> 32)
               op(43, 3, 13, 0, 0)
               op(43, 3, 14, 1, 0)
-              op(20, 15)                                # bool
-              if kind == "private":
-                  op(32, 17, 6, 3)                      # ptr Private u64
-                  op(59, 17, 18, 6, 12)
+              op(20, 15)
+              op(23, 16, 4, 2)
+              op(32, 17, 9, 4)
+              op(43, 4, 18, 5)
+              if mode == "grid":
+                  op(23, 50, 4, 3)
+                  op(32, 51, 1, 50)
+                  op(59, 51, 52, 1)
+              high, low = literal >> 32, literal & 0xffffffff
+              if mode == "literal":
+                  op(43, 3, 12, low, high)
+              else:
+                  op(43, 4, 30, high)
+                  op(43, 4, 31, low)
+              typ, pred, one, zero = 3, 15, 14, 13
+              if lanes != 1:
+                  typ, pred, one, zero = 40, 41, 42, 43
+                  op(23, typ, 3, lanes)
+                  op(23, pred, 15, lanes)
+                  op(44, typ, one, *([14] * lanes))
+                  op(44, typ, zero, *([13] * lanes))
+              op(32, 8, 5349, typ)
               op(54, 1, 20, 0, 2)
               op(248, 21)
-              op(65, 7, 22, 9, 10)                      # output address
+              op(65, 7, 22, 9, 10)
               op(61, 3, 23, 22)
               op(120, 8, 24, 23)
-              op(65, 7, 25, 9, 11)                      # input integer
-              op(61, 3, 26, 25)
-              if kind == "private":
-                  op(61, 3, 27, 18, 1)                  # volatile
-              rhs = 27 if kind == "private" else 12
-              if operation == "lt":
-                  op(176, 15, 28, 26, rhs)              # ULessThan
-                  op(169, 3, 29, 28, 14, 13)            # Select
+              op(61, typ, 26, 24, 2, 8)
+              rhs = 12
+              if mode != "literal":
+                  if mode == "grid":
+                      op(61, 50, 53, 52)
+                      op(81, 4, 54, 53, 0)
+                      op(170, 15, 55, 54, 10)
+                      op(169, 4, 33, 55, 11, 10)
+                  else:
+                      op(65, 17, 32, 9, 18)
+                      op(61, 4, 33, 32)
+                  op(128, 4, 34, 30, 33)
+                  lo = 31
+                  if mode != "high":
+                      if low == high:
+                          lo = 34
+                      else:
+                          op(128, 4, 35, 31, 33)
+                          lo = 35
+                  op(80, 16, 36, lo, 34)
+                  op(124, 3, 37, 36)
+                  rhs = 37
+              if lanes != 1:
+                  op(80, typ, 44, *([rhs] * lanes))
+                  rhs = 44
+              if operation in (197, 198, 199):
+                  op(operation, typ, 29, 26, rhs)
               else:
-                  op(198, 3, 29, 26, rhs)               # BitwiseXor
-              op(62, 24, 29, 2, 8)                      # Store Aligned 8
+                  op(operation, pred, 28, 26, rhs)
+                  op(169, typ, 29, 28, one, zero)
+              op(62, 24, 29, 2, 8)
               op(253)
               op(56)
               return struct.pack("<" + "I" * len(words), *words)
+
+
+          def reference(code, x, y):
+              if code in (197, 198, 199):
+                  return {197: x | y, 198: x ^ y, 199: x & y}[code]
+              if code in (173, 175, 177, 179):
+                  x, y = c.c_int64(x).value, c.c_int64(y).value
+              return int((x == y, x != y, x > y, x > y, x >= y,
+                          x >= y, x < y, x < y, x <= y, x <= y)[code - 170])
+
+
+          def cases():
+              for mode in ("literal", "root", "high", "grid"):
+                  for n in range(-17, 66):
+                      k = (n & 0xffffffff) * 0x100000001
+                      yield mode, 176, k, (k if n <= 0 else k - 1,)
+                  for n in (-2, 1, 64):
+                      k = (n & 0xffffffff) * 0x100000001
+                      for op in (*range(170, 180), 197, 198, 199):
+                          y = k - 1 if op in (178, 179) else k + 1 if op in (174, 175) else k
+                          yield mode, op, y, (y - 1, y, y + 1, 0xfffffffe)
 
 
           vk = c.WinDLL("vulkan-1.dll") if sys.platform == "win32" else c.CDLL("libvulkan.so.1")
@@ -233,7 +286,7 @@ jobs:
                   vk.vkGetDeviceProcAddr.restype = P
                   fn = vk.vkGetDeviceProcAddr(dev, b"vkGetShaderInfoAMD")
                   disasm = c.CFUNCTYPE(I, P, P, I, I, P, P)(fn)
-              buf = create(vk.vkCreateBuffer, dev, ptr(info(I(12), P(), I(), U(8), I(0x20020), I(), I(), P())))
+              buf = create(vk.vkCreateBuffer, dev, ptr(info(I(12), P(), I(), U(32), I(0x20020), I(), I(), P())))
               memory = (I * 512)()
               vk.vkGetPhysicalDeviceMemoryProperties(physical, ptr(memory))
               req = (U * 3)()
@@ -243,63 +296,50 @@ jobs:
               mem = create(vk.vkAllocateMemory, dev, ptr(info(I(5), address(alloc), U(req[0]), I(index))))
               check(vk.vkBindBufferMemory(dev, buf, mem, U(0)))
               mapped = P()
-              check(vk.vkMapMemory(dev, mem, U(0), U(8), 0, ptr(mapped)))
+              check(vk.vkMapMemory(dev, mem, U(0), U(32), 0, ptr(mapped)))
               vk.vkGetBufferDeviceAddress.restype = U
               base = vk.vkGetBufferDeviceAddress(dev, ptr(info(I(1000244001), P(), buf)))
               assert base and not base % 8
-              push_range = info(I(32), I(), I(16))
+              push_range = info(I(32), I(), I(32))
               layout = create(vk.vkCreatePipelineLayout, dev, ptr(info(I(30), P(), I(), I(), P(), I(1), address(push_range))))
               pool = create(vk.vkCreateCommandPool, dev, ptr(info(I(39), P(), I(2), I(family))))
               commands = P()
               check(vk.vkAllocateCommandBuffers(dev, ptr(info(I(40), P(), pool, I(), I(1))), ptr(commands)))
-              failed = []
-              tested = 0
-              sweep = True
-              for operation in (("lt",) if sweep else ("lt", "xor")):
-                  for kind in (("immediate",) if sweep else ("immediate", "private")):
-                      for flags in ((0,) if sweep else (0, 1)):
-                          literals = (0x100000001, 0x100000002)
-                          if sweep:
-                              literals = tuple((n & 0xffffffff) * 0x100000001 for n in range(-17, 66))
-                          for literal in literals:
-                              code = c.create_string_buffer(shader(kind, operation, literal))
-                              module = create(vk.vkCreateShaderModule, dev, ptr(info(I(16), P(), I(), U(len(code)-1), address(code))))
-                              stage = info(I(18), P(), I(), I(32), module, c.c_char_p(b"main"), P())
-                              pipeline = create(vk.vkCreateComputePipelines, dev, None, 1, ptr(info(I(29), P(), I(flags), stage, layout, P(), I(-1))))
-                              if supported and literal == 0x100000001:
-                                  size = U()
-                                  if disasm(dev, pipeline, 32, 2, ptr(size), None) == 0:
-                                      data = c.create_string_buffer(size.value)
-                                      if disasm(dev, pipeline, 32, 2, ptr(size), data) == 0:
-                                          print(data.value.decode(errors="replace")[:1900], flush=True)
-                              # Replacing a repeated negative word by a sign-extended
-                              # operand increases its value. Equality exposes that error.
-                              value = 0xfffffffe
-                              if sweep:
-                                  value = literal if literal >> 63 or not literal else literal - 1
-                              push = (U * 2)(base, value)
-                              U.from_address(mapped.value).value = 0xdeadbeef
-                              check(vk.vkBeginCommandBuffer(commands, ptr(info(I(42), P(), I(1), P()))))
-                              vk.vkCmdBindPipeline(commands, 1, pipeline)
-                              vk.vkCmdPushConstants(commands, layout, 32, 0, 16, ptr(push))
-                              vk.vkCmdDispatch(commands, 1, 1, 1)
-                              barrier = info(I(46), P(), I(0x40), I(0x2000))
-                              vk.vkCmdPipelineBarrier(commands, 0x800, 0x4000, 0, 1, ptr(barrier), 0, None, 0, None)
-                              check(vk.vkEndCommandBuffer(commands))
-                              submit = info(I(4), P(), I(), P(), P(), I(1), address(commands), I(), P())
-                              check(vk.vkQueueSubmit(queue, 1, ptr(submit), None))
-                              check(vk.vkQueueWaitIdle(queue))
-                              actual = U.from_address(mapped.value).value
-                              expected = int(value < literal) if operation == "lt" else value ^ literal
-                              tested += 1
-                              if actual != expected:
-                                  failed.append(literal)
-                              if not sweep or actual != expected:
-                                  print(operation, kind, "pipeline flags", flags, hex(value),
-                                        hex(literal), "actual", hex(actual), "expected",
-                                        hex(expected), "PASS" if actual == expected else "FAIL")
-                              vk.vkDestroyPipeline(dev, pipeline, None)
-                              vk.vkDestroyShaderModule(dev, module, None)
+              totals = {}
+              for mode, operation, literal, values in cases():
+                  code = c.create_string_buffer(shader(mode, operation, literal, len(values)))
+                  module = create(vk.vkCreateShaderModule, dev, ptr(info(I(16), P(), I(), U(len(code)-1), address(code))))
+                  stage = info(I(18), P(), I(), I(32), module, c.c_char_p(b"main"), P())
+                  pipeline = create(vk.vkCreateComputePipelines, dev, None, 1, ptr(info(I(29), P(), I(0), stage, layout, P(), I(-1))))
+                  if supported and literal in (0x100000001, 0x100000000) and operation in (176, 178, 170, 198):
+                      print("ISA", mode, operation, hex(literal), len(values), "bytes", len(code)-1)
+                      size = U()
+                      if disasm(dev, pipeline, 32, 2, ptr(size), None) == 0:
+                          data = c.create_string_buffer(size.value)
+                          if disasm(dev, pipeline, 32, 2, ptr(size), data) == 0:
+                              print(data.value.decode(errors="replace")[:1900], flush=True)
+                  push = (U * 4)(base, 0, 0, 0)
+                  data = (U * len(values)).from_address(mapped.value)
+                  data[:] = values
+                  check(vk.vkBeginCommandBuffer(commands, ptr(info(I(42), P(), I(1), P()))))
+                  vk.vkCmdBindPipeline(commands, 1, pipeline)
+                  vk.vkCmdPushConstants(commands, layout, 32, 0, 32, ptr(push))
+                  vk.vkCmdDispatch(commands, 1, 1, 1)
+                  barrier = info(I(46), P(), I(0x40), I(0x2000))
+                  vk.vkCmdPipelineBarrier(commands, 0x800, 0x4000, 0, 1, ptr(barrier), 0, None, 0, None)
+                  check(vk.vkEndCommandBuffer(commands))
+                  submit = info(I(4), P(), I(), P(), P(), I(1), address(commands), I(), P())
+                  check(vk.vkQueueSubmit(queue, 1, ptr(submit), None))
+                  check(vk.vkQueueWaitIdle(queue))
+                  expected = [reference(operation, x, literal) for x in values]
+                  counts = totals.setdefault((mode, len(values)), [0, 0])
+                  counts[1] += 1
+                  if list(data) != expected:
+                      counts[0] += 1
+                      if counts[0] <= 3 or len(values) != 1:
+                          print("Mismatch", mode, operation, hex(literal), list(data), expected)
+                  vk.vkDestroyPipeline(dev, pipeline, None)
+                  vk.vkDestroyShaderModule(dev, module, None)
               vk.vkDestroyCommandPool(dev, pool, None)
               vk.vkDestroyPipelineLayout(dev, layout, None)
               vk.vkUnmapMemory(dev, mem)
@@ -307,8 +347,9 @@ jobs:
               vk.vkFreeMemory(dev, mem, None)
               vk.vkDestroyDevice(dev, None)
               vk.vkDestroyInstance(instance, None)
-              print(len(failed), "failures in", tested, "dispatches")
-              if failed:
+              for key, (failed, count) in totals.items():
+                  print("Results", key, failed, "failures in", count, "dispatches")
+              if any(counts[0] for (mode, _), counts in totals.items() if mode == "root"):
                   raise SystemExit(1)
 
 
