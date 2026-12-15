@@ -12,6 +12,7 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/combining.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/transforms/math/evaluation.h"
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/util/numeric_format.h"
 
@@ -117,47 +118,6 @@ static iree_status_t loom_math_narrow_select(
           lanes->builder, condition, if_true, if_false, type, lanes->location,
           &op));
   *out_value = loom_op_results(op)[0];
-  return iree_ok_status();
-}
-
-// Pack scalarized shifts and divisions into full power-of-two groups, then
-// use each set bit of the tail length to form one smaller group.
-static uint32_t loom_math_narrow_packet_count(uint32_t count, uint32_t width) {
-  return count / width + iree_math_count_ones_u32(count % width);
-}
-
-static uint32_t loom_math_narrow_packet_size(uint32_t remaining,
-                                             uint32_t width) {
-  if (remaining >= width) {
-    return width;
-  }
-  return UINT32_C(1) << (31 - iree_math_count_leading_zeros_u32(remaining));
-}
-
-static iree_status_t loom_math_narrow_slice(
-    loom_builder_t* builder, const loom_op_t* op, loom_type_t packet_type,
-    int64_t offset, uint32_t operand_count, loom_value_id_t* out_inputs) {
-  const loom_value_id_t* operands = loom_op_const_operands(op);
-  for (uint32_t i = 0; i < operand_count; ++i) {
-    loom_op_t* slice = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_slice_build(builder, operands[i], NULL, 0,
-                                                 &offset, 1, packet_type,
-                                                 op->location, &slice));
-    out_inputs[i] = loom_vector_slice_result(slice);
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t loom_math_narrow_concat(loom_builder_t* builder,
-                                             const loom_op_t* op,
-                                             loom_type_t type,
-                                             uint32_t packet_count,
-                                             const loom_value_id_t* packets,
-                                             loom_value_id_t* out_result) {
-  loom_op_t* concat = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-      builder, 0, packets, packet_count, type, op->location, &concat));
-  *out_result = loom_vector_concat_result(concat);
   return iree_ok_status();
 }
 
@@ -392,13 +352,13 @@ iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
     const loom_type_t packet_type =
         loom_vector_packet_type(type, iree_min(count - base, width));
     loom_value_id_t inputs[2];
-    IREE_RETURN_IF_ERROR(
-        loom_math_narrow_slice(builder, op, packet_type, base, 2, inputs));
+    IREE_RETURN_IF_ERROR(loom_math_packet_operands(builder, op, operands,
+                                                   packet_type, base, inputs));
     IREE_RETURN_IF_ERROR(loom_math_extremum_packet(builder, op, packet_type,
                                                    &encoding, kind, inputs,
                                                    &packets[packet_count++]));
   }
-  return loom_math_narrow_concat(builder, op, type, packet_count, packets,
+  return loom_math_packet_concat(builder, op, type, packet_count, packets,
                                  out_result);
 }
 
@@ -642,7 +602,7 @@ iree_status_t loom_math_build_integral_rounding(
       width = full_width / 2;
     }
   }
-  if (!width || loom_math_narrow_packet_count(count, width) >
+  if (!width || loom_math_packet_count(count, width, /*power_of_two=*/true) >
                     LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
     return loom_math_integral_packet(builder, op, type, &encoding,
                                      query->math_op, split_word, input,
@@ -651,17 +611,18 @@ iree_status_t loom_math_build_integral_rounding(
   loom_value_id_t packets[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
   uint32_t packet_count = 0;
   for (uint32_t base = 0; base < count;) {
-    const uint32_t size = loom_math_narrow_packet_size(count - base, width);
+    const uint32_t size =
+        loom_math_packet_size(count - base, width, /*power_of_two=*/true);
     const loom_type_t packet_type = loom_vector_packet_type(type, size);
     loom_value_id_t lane_group;
-    IREE_RETURN_IF_ERROR(
-        loom_math_narrow_slice(builder, op, packet_type, base, 1, &lane_group));
+    IREE_RETURN_IF_ERROR(loom_math_packet_operands(
+        builder, op, &input, packet_type, base, &lane_group));
     IREE_RETURN_IF_ERROR(loom_math_integral_packet(
         builder, op, packet_type, &encoding, query->math_op, split_word,
         lane_group, &packets[packet_count++]));
     base += size;
   }
-  return loom_math_narrow_concat(builder, op, type, packet_count, packets,
+  return loom_math_packet_concat(builder, op, type, packet_count, packets,
                                  out_result);
 }
 
@@ -1163,7 +1124,7 @@ iree_status_t loom_math_build_remainder(loom_builder_t* builder,
   if (method != LOOM_MATH_REMAINDER_RECIPROCAL ||
       !loom_vector_packet_static_lane_count(type, &count) ||
       (count <= width && iree_is_power_of_two_uint64(count)) ||
-      loom_math_narrow_packet_count(count, width) >
+      loom_math_packet_count(count, width, /*power_of_two=*/true) >
           LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
     const loom_math_narrow_lanes_t lanes =
         loom_math_narrow_lanes(builder, op, type, encoding.integer_type, word);
@@ -1174,18 +1135,19 @@ iree_status_t loom_math_build_remainder(loom_builder_t* builder,
   loom_value_id_t packets[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
   uint32_t packet_count = 0;
   for (uint32_t base = 0; base < count;) {
-    const uint32_t size = loom_math_narrow_packet_size(count - base, width);
+    const uint32_t size =
+        loom_math_packet_size(count - base, width, /*power_of_two=*/true);
     const loom_type_t packet_type = loom_vector_packet_type(type, size);
     loom_value_id_t inputs[2];
-    IREE_RETURN_IF_ERROR(
-        loom_math_narrow_slice(builder, op, packet_type, base, 2, inputs));
+    IREE_RETURN_IF_ERROR(loom_math_packet_operands(builder, op, operands,
+                                                   packet_type, base, inputs));
     const loom_math_narrow_lanes_t lanes = loom_math_narrow_lanes(
         builder, op, packet_type, encoding.integer_type, word);
     IREE_RETURN_IF_ERROR(loom_math_remainder_packet(
         &lanes, &encoding, method, inputs, &packets[packet_count++]));
     base += size;
   }
-  return loom_math_narrow_concat(builder, op, type, packet_count, packets,
+  return loom_math_packet_concat(builder, op, type, packet_count, packets,
                                  out_result);
 }
 

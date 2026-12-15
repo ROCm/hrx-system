@@ -122,6 +122,38 @@ typedef struct loom_math_evaluation_t {
   loom_value_id_t zero_product;
 } loom_math_evaluation_t;
 
+// Changes the axes of a vector while preserving element type and lane order.
+iree_status_t loom_math_evaluation_reshape(loom_builder_t* builder,
+                                           loom_value_id_t input,
+                                           loom_type_t input_type,
+                                           loom_type_t result_type,
+                                           loom_location_id_t location,
+                                           loom_value_id_t* out_value);
+
+// Count full packets and either a short vector or one packet per set bit of
+// the tail length.
+uint32_t loom_math_packet_count(uint32_t count, uint32_t width,
+                                bool power_of_two);
+
+// Number of lanes covered by the next packet of a nonempty interval.
+uint32_t loom_math_packet_size(uint32_t remaining, uint32_t width,
+                               bool power_of_two);
+
+// Extracts the same interval from all operands. A scalar type requests
+// scalar lanes directly, including for an isolated one-lane tail.
+iree_status_t loom_math_packet_operands(loom_builder_t* builder,
+                                        const loom_op_t* op,
+                                        const loom_value_id_t* operands,
+                                        loom_type_t type, int64_t offset,
+                                        loom_value_id_t* out_inputs);
+
+// Reassembles contiguous vector packets in logical lane order.
+iree_status_t loom_math_packet_concat(loom_builder_t* builder,
+                                      const loom_op_t* op, loom_type_t type,
+                                      uint32_t packet_count,
+                                      const loom_value_id_t* packets,
+                                      loom_value_id_t* out_result);
+
 // Begins a scalar binary recipe in a private function with software arithmetic.
 void loom_math_evaluation_initialize_scalar_function(
     loom_rewriter_t* rewriter, loom_type_t type, loom_value_id_t lhs,
@@ -134,14 +166,15 @@ const loom_vector_fragment_fact_t* loom_math_evaluation_query_matrix(
     const loom_rewriter_t* rewriter, loom_target_math_lane_domain_t lane_domain,
     const loom_op_t* op, loom_vector_fragment_fact_t* storage);
 
-// Imports the source operands into the representation selected by the policy
-// decision. The source representation is preserved when no alternate
-// evaluation was selected.
+// Imports one scalar, vector, or packet of |op|'s operands into the selected
+// representation. The source op supplies arity and location. The packet
+// supplies values and the type to restore when exporting the result.
 iree_status_t loom_math_evaluation_initialize(
-    const loom_module_t* module, const loom_target_math_query_t* query,
-    const loom_target_math_policy_decision_t* decision,
-    const loom_vector_fragment_fact_t* matrix, const loom_op_t* op,
-    loom_rewriter_t* rewriter, loom_math_evaluation_t* out_evaluation);
+    loom_rewriter_t* rewriter, const loom_op_t* op,
+    const loom_value_id_t* operands, loom_type_t source_result_type,
+    uint8_t fastmath_flags, const loom_target_math_policy_decision_t* decision,
+    const loom_vector_fragment_fact_t* matrix,
+    loom_math_evaluation_t* out_evaluation);
 
 // Restores |value| to the authored source result type and shape.
 iree_status_t loom_math_evaluation_export(

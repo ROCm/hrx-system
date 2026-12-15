@@ -716,6 +716,9 @@ static const loom_target_math_policy_t kX86Avx2MathPolicy = {
     .direct_rules = kX86MathDirectRules,
     .table = &kX86MathPolicyTable,
     .feature_bits = LOOM_X86_MATH_POLICY_FEATURE_AVX2,
+    .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_POWER_OF_TWO,
+    .f32_recipe_lanes = 8,
+    .f64_recipe_lanes = 4,
 };
 
 static const loom_target_math_policy_t kX86Avx512MathPolicy = {
@@ -725,6 +728,9 @@ static const loom_target_math_policy_t kX86Avx512MathPolicy = {
     .feature_bits = LOOM_X86_MATH_POLICY_FEATURE_AVX2 |
                     LOOM_X86_MATH_POLICY_FEATURE_AVX512 |
                     LOOM_X86_MATH_POLICY_FEATURE_TARGET_FP16,
+    .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_POWER_OF_TWO,
+    .f32_recipe_lanes = 16,
+    .f64_recipe_lanes = 8,
 };
 
 static const loom_target_math_policy_registry_entry_t kX86MathPolicyEntries[] =

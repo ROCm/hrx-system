@@ -1,0 +1,116 @@
+// Widened arithmetic uses the accumulator width. The short suffix can itself
+// contain several native packets before the scalar lane.
+// RUN: with-checks pass target=x86:avx2 legalize-math
+
+func.def @widened_suffix(%values: vector<15xbf16>) -> (vector<15xbf16>) {
+  %result = vector.acoshf<afn> %values : vector<15xbf16>
+  func.return %result : vector<15xbf16>
+}
+
+// ----
+CHECK: * = scalar.extf * : bf16 to f32
+CHECK: * = vector.concat<0> * : vector<8xbf16>, vector<4xbf16>, vector<2xbf16>, vector<1xbf16> -> vector<15xbf16>
+
+// ====
+
+// An ordinary multidimensional vector may occupy one arithmetic packet.
+// Its users still observe the authored axes.
+// RUN: with-checks pass target=x86:avx2 legalize-math
+
+func.def @shaped_logarithm(%values: vector<2x4xf32>) -> (vector<2x4xf32>) {
+  %result = vector.log2f %values : vector<2x4xf32>
+  func.return %result : vector<2x4xf32>
+}
+
+// ----
+CHECK: * = vector.bitcast %values : vector<2x4xf32> to vector<8xf32>
+CHECK: * = vector.bitcast * : vector<8xf32> to vector<2x4xf32>
+
+// ====
+
+// Every input is positive, normal, and finite. Preserve that proof through
+// the reshape, full-width slice, and scalar extract to omit classification.
+// RUN: with-checks pass target=x86:avx2 legalize-math
+
+func.def @positive_logarithm(%mask: vector<3x3xi1>) -> (vector<3x3xf32>) {
+  %lower = vector.splatf 0.5 : vector<3x3xf32>
+  %upper = vector.splatf 3.0 : vector<3x3xf32>
+  %values = vector.select %mask, %lower, %upper : vector<3x3xf32>
+  %result = vector.log2f<afn> %values : vector<3x3xf32>
+  func.return %result : vector<3x3xf32>
+}
+
+// ----
+CHECK: * = vector.concat<0> * : vector<8xf32>, vector<1xf32> -> vector<9xf32>
+CHECK-NOT: * nan *
+
+// ====
+
+// Both inputs of a binary recipe cover the same intervals. A SIMD128
+// register holds two binary64 accumulators.
+// RUN: with-checks pass target=wasm:simd128 legalize-math
+
+func.def @binary_tail(%bases: vector<5xf64>, %degrees: vector<5xf64>) -> (vector<5xf64>) {
+  %result = vector.powf<afn> %bases, %degrees : vector<5xf64>
+  func.return %result : vector<5xf64>
+}
+
+// ----
+CHECK: * = vector.extract %degrees[4] : vector<5xf64> -> f64
+CHECK: * = vector.concat<0> * : vector<2xf64>, vector<2xf64>, vector<1xf64> -> vector<5xf64>
+
+// ====
+
+// SPIR-V has a three-lane vector type.
+// RUN: with-checks pass target=spirv:vulkan1.3+bda legalize-math
+
+func.def @short_packet(%values: vector<7xf32>) -> (vector<7xf32>) {
+  %result = vector.atanhf<afn> %values : vector<7xf32>
+  func.return %result : vector<7xf32>
+}
+
+// ----
+CHECK: * = vector.concat<0> * : vector<4xf32>, vector<3xf32> -> vector<7xf32>
+
+// ====
+
+// A wave distributes work across threads. Flatten each thread's arithmetic
+// without cutting its vector at a wave or register tuple boundary.
+// RUN: with-checks pass target=amdgpu:gfx942 legalize-math
+
+func.def @per_thread_math(%values: vector<3x11xf32>) -> (vector<3x11xf32>) {
+  %result = vector.asinhf<afn> %values : vector<3x11xf32>
+  func.return %result : vector<3x11xf32>
+}
+
+// ----
+CHECK: * = vector.sqrtf* : vector<33xf32>
+CHECK: * = vector.bitcast * : vector<33xf32> to vector<3x11xf32>
+
+// ====
+
+// A floating-point chain can stream in a compact loop. Leave the whole
+// vector available to the store planner.
+// RUN: with-checks pass target=x86:avx2 legalize-math
+
+func.def @streaming_error_function(%values: vector<128xf32>) -> (vector<128xf32>) {
+  %result = vector.erff<afn> %values : vector<128xf32>
+  func.return %result : vector<128xf32>
+}
+
+// ----
+CHECK: * = vector.divf* : vector<128xf32>
+
+// ====
+
+// The full packets alone fit the static expansion limit. The four packets
+// needed for the 15-lane suffix put this recipe over the limit.
+// RUN: with-checks pass target=x86:avx512 legalize-math
+
+func.def @bounded_expansion(%values: vector<1023xf32>) -> (vector<1023xf32>) {
+  %result = vector.asinhf<afn> %values : vector<1023xf32>
+  func.return %result : vector<1023xf32>
+}
+
+// ----
+CHECK: * = vector.sqrtf* : vector<1023xf32>

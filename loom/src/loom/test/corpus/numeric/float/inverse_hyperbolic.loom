@@ -90,3 +90,45 @@ check.scenario @inverse_f32_entropy {
   }
   check.return
 }
+
+// The shifted store overwrites the last input before a streamed tail load
+// could read it. Both the prefix and the suffix must use the original values.
+func.def @inverse_shifted_store(%state: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %state[%origin] : buffer -> view<19xf32>
+  %snapshot = vector.load %values[0] : view<19xf32> -> vector<17xf32>
+  %result = vector.asinhf<afn> %snapshot : vector<17xf32>
+  vector.store %result, %values[1] : vector<17xf32>, view<19xf32>
+  func.return
+}
+
+check.scenario @inverse_f32_overlapping_packets {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %state = check.generate.iota offset(-2.0) step(0.25) : tensor<19xf32>
+    check.compare<@inverse_shifted_store>(%state) : (tensor<19xf32>) -> () {
+      check.expect.approximate actual(%state) expected(%state) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : tensor<19xf32>, tensor<19xf32>
+    }
+  }
+  check.return
+}
+
+// Packed arithmetic may cross row boundaries. Every result must return to
+// its original coordinate even when the final packet has fewer lanes.
+func.def @inverse_shaped_values(%state: buffer) {
+  %origin = index.constant 0 : offset
+  %grid = buffer.view %state[%origin] : buffer -> view<3x5xf32>
+  %values = vector.load %grid[0, 0] : view<3x5xf32> -> vector<3x5xf32>
+  %result = vector.asinhf<afn> %values : vector<3x5xf32>
+  vector.store %result, %grid[0, 0] : vector<3x5xf32>, view<3x5xf32>
+  func.return
+}
+
+check.scenario @inverse_f32_shaped_packets {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %state = check.generate.iota offset(-1.75) step(0.25) : tensor<3x5xf32>
+    check.compare<@inverse_shaped_values>(%state) : (tensor<3x5xf32>) -> () {
+      check.expect.approximate actual(%state) expected(%state) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : tensor<3x5xf32>, tensor<3x5xf32>
+    }
+  }
+  check.return
+}

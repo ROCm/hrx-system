@@ -21,6 +21,7 @@
 #include "loom/transforms/math/narrow_arithmetic.h"
 #include "loom/transforms/math/patterns.h"
 #include "loom/transforms/math/trigonometry.h"
+#include "loom/transforms/vector/packet_plan.h"
 
 typedef iree_status_t (*loom_math_legalize_cast_build_fn_t)(
     loom_builder_t* builder, uint8_t instance_flags, loom_value_id_t input,
@@ -972,104 +973,194 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
   IREE_BUILTIN_UNREACHABLE();
 }
 
-static iree_status_t loom_math_legalize_build_recipe(
+static iree_status_t loom_math_legalize_evaluate(
     const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
-    loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
-  if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL ||
-      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32) {
-    return loom_math_build_integral_rounding(
-        &rewriter->builder, op, &context->query, context->decision.recipe,
-        out_value);
-  }
-  if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_REMAINDER_U32 ||
-      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_REMAINDER_U64) {
-    return loom_math_build_remainder(&rewriter->builder, op, &context->query,
-                                     context->decision.recipe, out_value);
-  }
-  if (context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND ||
-      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND ||
-      context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32 ||
-      context->decision.recipe ==
-          LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC) {
-    return loom_math_legalize_build_widen_round(&rewriter->builder, context, op,
-                                                out_value);
-  }
-
+    loom_rewriter_t* rewriter, const loom_value_id_t* operands,
+    loom_type_t type, loom_value_id_t* out_value) {
   loom_math_legalize_source_t source;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_initialize(
-      context->module, &context->query, &context->decision, context->matrix, op,
-      rewriter, &source));
+      rewriter, op, operands, type, context->query.fastmath_flags,
+      &context->decision, context->matrix, &source));
   loom_math_legalize_value_t value = loom_math_evaluation_value_invalid();
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_evaluated_recipe(
       context, op, rewriter, &source, &value));
   return loom_math_evaluation_export(&source, &value, out_value);
 }
 
-static bool loom_math_legalize_elementwise_recipe_is_supported(
-    loom_target_math_recipe_t recipe) {
-  switch (recipe) {
-    case LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER:
-    case LOOM_TARGET_MATH_RECIPE_FIXED_POWER:
-    case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
-    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
-    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
-    case LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS:
-    case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
-    case LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32:
-    case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:
-    case LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS:
-    case LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32:
-    case LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32:
-    case LOOM_TARGET_MATH_RECIPE_LOG_LOG2_F32:
-    case LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32:
-    case LOOM_TARGET_MATH_RECIPE_COS_TURNS_F32:
-    case LOOM_TARGET_MATH_RECIPE_TANH_LOGISTIC_F32:
-    case LOOM_TARGET_MATH_RECIPE_LOGISTIC_TANH_F32:
-    case LOOM_TARGET_MATH_RECIPE_POW_LOG2_EXP2_F32:
-    case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
-    case LOOM_TARGET_MATH_RECIPE_ERF_RATIONAL_F32:
-    case LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32:
-    case LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32:
-    case LOOM_TARGET_MATH_RECIPE_SOFTPLUS_EXP2_F32:
-    case LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32:
-    case LOOM_TARGET_MATH_RECIPE_GELU_ERF_F32:
-    case LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32:
-    case LOOM_TARGET_MATH_RECIPE_RSQRT_SQRT_DIV:
-    case LOOM_TARGET_MATH_RECIPE_RSQRT_NEWTON_ONE:
-    case LOOM_TARGET_MATH_RECIPE_RSQRT_NEWTON_TWO:
-    case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXP2_F32:
-    case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_SIN_TURNS_F32:
-    case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
-    case LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL:
-    case LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32:
-    case LOOM_TARGET_MATH_RECIPE_REMAINDER_U32:
-    case LOOM_TARGET_MATH_RECIPE_REMAINDER_U64:
-    case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
-    case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC:
-    case LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND:
-    case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
-      return true;
-    case LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32:
-    case LOOM_TARGET_MATH_RECIPE_RESTORING_SQRT_F32:
-    case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
-    case LOOM_TARGET_MATH_RECIPE_UNKNOWN:
-      return false;
+static iree_status_t loom_math_legalize_evaluate_flat(
+    const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
+    loom_rewriter_t* rewriter, const loom_value_id_t* operands,
+    loom_type_t type, uint32_t count, uint32_t width, bool power_of_two,
+    loom_value_id_t* out_value) {
+  if (!width ||
+      (count <= width &&
+       (!power_of_two || iree_is_power_of_two_uint64(count))) ||
+      loom_math_packet_count(count, width, power_of_two) >
+          LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
+    return loom_math_legalize_evaluate(context, op, rewriter, operands, type,
+                                       out_value);
   }
-  return false;
+
+  // All packets share the authored permissions, degree and conversion mode.
+  // Slice the existing SSA inputs without replaying any memory observation.
+  loom_builder_t* builder = &rewriter->builder;
+  loom_value_id_t packets[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
+  uint32_t packet_count = 0;
+  for (uint32_t base = 0; base < count;) {
+    const uint32_t size =
+        loom_math_packet_size(count - base, width, power_of_two);
+    const loom_type_t packet = loom_vector_packet_type(type, size);
+    const loom_type_t domain =
+        size == 1 ? loom_type_scalar(context->query.element_type) : packet;
+    loom_value_id_t inputs[2];
+    IREE_RETURN_IF_ERROR(
+        loom_math_packet_operands(builder, op, operands, domain, base, inputs));
+    loom_value_id_t result;
+    IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate(context, op, rewriter,
+                                                     inputs, domain, &result));
+    if (size == 1) {
+      loom_op_t* splat = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_splat_build(builder, result, packet,
+                                                   op->location, &splat));
+      result = loom_vector_splat_result(splat);
+    }
+    packets[packet_count++] = result;
+    base += size;
+  }
+  return loom_math_packet_concat(builder, op, type, packet_count, packets,
+                                 out_value);
+}
+
+// Range reduction and classification mix floating, integer, and mask lanes.
+// Partition those recipes before expansion so a missing short mask carrier or
+// a scalar-only conversion cannot discard a legal full-width prefix.
+static iree_status_t loom_math_legalize_evaluate_packets(
+    const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
+    loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
+  const loom_target_math_policy_t* policy = rewriter->math_policy;
+  const loom_target_math_evaluation_t evaluation = context->decision.evaluation;
+  const loom_type_t type = context->query.value_type;
+  const loom_scalar_type_t accumulator =
+      evaluation.kind == LOOM_TARGET_MATH_EVALUATION_WIDENED
+          ? evaluation.accumulator_element_type
+          : context->query.element_type;
+  const uint32_t width =
+      accumulator == LOOM_SCALAR_TYPE_F32   ? policy->f32_recipe_lanes
+      : accumulator == LOOM_SCALAR_TYPE_F64 ? policy->f64_recipe_lanes
+                                            : 0;
+  const bool power_of_two =
+      policy->recipe_shape == LOOM_TARGET_MATH_RECIPE_SHAPE_POWER_OF_TWO;
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  uint64_t count = 0;
+  if (policy->recipe_shape == LOOM_TARGET_MATH_RECIPE_SHAPE_SOURCE ||
+      !loom_type_is_vector(type) || (!width && loom_type_rank(type) == 1) ||
+      context->matrix || type.encoding_id ||
+      evaluation.kind == LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT ||
+      !loom_type_static_element_count(type, &count) || !count ||
+      count > UINT32_MAX) {
+    return loom_math_legalize_evaluate(context, op, rewriter, operands, type,
+                                       out_value);
+  }
+  if (loom_type_rank(type) == 1) {
+    return loom_math_legalize_evaluate_flat(context, op, rewriter, operands,
+                                            type, (uint32_t)count, width,
+                                            power_of_two, out_value);
+  }
+
+  // Ordinary shaped vectors have row-major lane order. Only the arithmetic
+  // uses the flat type. The original coordinates of all observers survive.
+  const loom_type_t flat_type = loom_vector_packet_type(type, (uint32_t)count);
+  loom_value_id_t inputs[2];
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_reshape(&rewriter->builder, operands[i], type,
+                                     flat_type, op->location, &inputs[i]));
+  }
+  loom_value_id_t flat_result;
+  IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate_flat(
+      context, op, rewriter, inputs, flat_type, (uint32_t)count, width,
+      power_of_two, &flat_result));
+  return loom_math_evaluation_reshape(&rewriter->builder, flat_result,
+                                      flat_type, type, op->location, out_value);
 }
 
 iree_status_t loom_math_legalize_build_elementwise_recipe(
     const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
     loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
   *out_value = LOOM_VALUE_ID_INVALID;
-  if (!loom_math_legalize_elementwise_recipe_is_supported(
-          context->decision.recipe)) {
-    return iree_ok_status();
-  }
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_recipe(context, op, rewriter, out_value));
+  const loom_target_math_recipe_t recipe = context->decision.recipe;
+  switch (recipe) {
+    case LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL:
+    case LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32: {
+      IREE_RETURN_IF_ERROR(loom_math_build_integral_rounding(
+          &rewriter->builder, op, &context->query, recipe, out_value));
+      break;
+    }
+    case LOOM_TARGET_MATH_RECIPE_REMAINDER_U32:
+    case LOOM_TARGET_MATH_RECIPE_REMAINDER_U64: {
+      IREE_RETURN_IF_ERROR(loom_math_build_remainder(
+          &rewriter->builder, op, &context->query, recipe, out_value));
+      break;
+    }
+    case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
+    case LOOM_TARGET_MATH_RECIPE_WIDEN_F64_ROUND:
+    case LOOM_TARGET_MATH_RECIPE_FP8_QUOTIENT_F32:
+    case LOOM_TARGET_MATH_RECIPE_FP8_FINITE_ARITHMETIC: {
+      IREE_RETURN_IF_ERROR(loom_math_legalize_build_widen_round(
+          &rewriter->builder, context, op, out_value));
+      break;
+    }
+    case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
+    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
+    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
+    case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32:
+    case LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32:
+    case LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS:
+    case LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_POW_LOG2_EXP2_F32:
+    case LOOM_TARGET_MATH_RECIPE_EXTENDED_POWER:
+    case LOOM_TARGET_MATH_RECIPE_RSQRT_NEWTON_ONE:
+    case LOOM_TARGET_MATH_RECIPE_RSQRT_NEWTON_TWO:
+    case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXP2_F32:
+    case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_SIN_TURNS_F32:
+    case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
+    case LOOM_TARGET_MATH_RECIPE_SOFTPLUS_EXP2_F32: {
+      IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate_packets(
+          context, op, rewriter, out_value));
+      break;
+    }
+    case LOOM_TARGET_MATH_RECIPE_FIXED_POWER:
+    case LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS:
+    case LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32:
+    case LOOM_TARGET_MATH_RECIPE_LOG_LOG2_F32:
+    case LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32:
+    case LOOM_TARGET_MATH_RECIPE_COS_TURNS_F32:
+    case LOOM_TARGET_MATH_RECIPE_TANH_LOGISTIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_LOGISTIC_TANH_F32:
+    case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
+    case LOOM_TARGET_MATH_RECIPE_ERF_RATIONAL_F32:
+    case LOOM_TARGET_MATH_RECIPE_LOGISTIC_EXP2_F32:
+    case LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32:
+    case LOOM_TARGET_MATH_RECIPE_GELU_ERF_F32:
+    case LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_RSQRT_SQRT_DIV: {
+      // Ordinary floating-point chains can stream through the store planner.
+      // Any nested mixed-domain recipe chooses its own packet shape.
+      IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate(
+          context, op, rewriter, loom_op_const_operands(op),
+          context->query.value_type, out_value));
+      break;
+    }
+    case LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32:
+    case LOOM_TARGET_MATH_RECIPE_RESTORING_SQRT_F32:
+    case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
+    case LOOM_TARGET_MATH_RECIPE_UNKNOWN:
+      return iree_ok_status();
+  }
   return loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, out_value, 1, checkpoint);
 }

@@ -451,6 +451,17 @@ typedef struct loom_target_math_policy_table_t {
   const loom_target_math_policy_feature_bits_t* policy_feature_masks;
 } loom_target_math_policy_table_t;
 
+// Lane layout for elementwise math recipes with integer or mask intermediates.
+typedef uint8_t loom_target_math_recipe_shape_t;
+enum loom_target_math_recipe_shape_e {
+  // Preserve the authored axes and let target legalization choose packets.
+  LOOM_TARGET_MATH_RECIPE_SHAPE_SOURCE = 0,
+  // Flatten ordinary vectors. Any short packet can use its exact lane count.
+  LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT = 1,
+  // Flatten ordinary vectors and decompose short packets into powers of two.
+  LOOM_TARGET_MATH_RECIPE_SHAPE_POWER_OF_TWO = 2,
+};
+
 struct loom_target_math_policy_t {
   // Stable policy name used in diagnostics.
   iree_string_view_t name;
@@ -460,6 +471,12 @@ struct loom_target_math_policy_t {
   const loom_target_math_policy_table_t* table;
   // Target-owned feature bits consumed by table rule predicates.
   loom_target_math_policy_feature_bits_t feature_bits;
+  // Layout for ordinary vector arithmetic within a selected recipe.
+  loom_target_math_recipe_shape_t recipe_shape;
+  // Preferred F32 accumulator width in lanes. Zero keeps all lanes together.
+  uint8_t f32_recipe_lanes;
+  // Preferred F64 accumulator width in lanes. Zero keeps all lanes together.
+  uint8_t f64_recipe_lanes;
 };
 
 typedef struct loom_target_math_policy_registry_entry_t {

@@ -337,6 +337,9 @@ static const loom_target_math_policy_t kWasmMathPolicy = {
     .name = IREE_SVL("wasm-math"),
     .direct_rules = kWasmMathDirectRules,
     .table = &kWasmMathPolicyTable,
+    .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
+    .f32_recipe_lanes = 4,
+    .f64_recipe_lanes = 2,
 };
 
 static const loom_target_math_policy_registry_entry_t kWasmMathPolicyEntries[] =

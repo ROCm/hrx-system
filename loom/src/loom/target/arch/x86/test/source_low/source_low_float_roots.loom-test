@@ -142,3 +142,22 @@ low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({sig
   %estimate = vrsqrtss.xmm %x, %x
   return %root, %estimate
 }
+
+// ====
+
+// Count the square roots across the entire inverse hyperbolic expansion.
+// A singleton mask in its logarithm must not scalarize the 16-lane prefix.
+// RUN: with-checks emit source-low target=x86:avx512 output=low
+
+func.def @inverse_hyperbolic_tail(%state: buffer) {
+  %origin = index.constant 0 : offset
+  %view = buffer.view %state[%origin] : buffer -> view<17xf32>
+  %values = vector.load %view[0] : view<17xf32> -> vector<17xf32>
+  %result = vector.asinhf<afn> %values : vector<17xf32>
+  vector.store %result, %view[0] : vector<17xf32>, view<17xf32>
+  func.return
+}
+
+// ----
+CHECK-COUNT-1: * = vsqrtps *
+CHECK-COUNT-1: * = vsqrtss.xmm *
