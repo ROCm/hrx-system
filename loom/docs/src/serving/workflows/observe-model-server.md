@@ -311,6 +311,13 @@ ring capacity. `partial:true` means this is not a complete view from the start.
 A `gap` gives the skipped absolute position interval when publication has
 overwritten unread history.
 
+To see device failures, omit `X-Loom-Model` when polling `/logz` or streaming
+`/logz/stream`. Each driver failure reported through the HAL event sink
+produces a server `error` record, even while the server is idle. The record
+contains the numeric IREE `status` and up to 80 bytes of the message.
+`message_truncated` indicates a longer message. Check the server's stderr for
+the full device report. A driver can report a failure without losing the device.
+
 Generated tool-call completion keeps its client error separate from the shared
 text telemetry record. The client can receive the source-authored failure with
 the host-owned stage and available coordinate. `/logz` retains only that

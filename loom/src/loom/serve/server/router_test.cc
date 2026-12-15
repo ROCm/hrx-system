@@ -7,10 +7,12 @@
 #include <algorithm>
 
 #include "iree/base/internal/base64.h"
+#include "iree/hal/device_event.h"
 #include "iree/tokenizer/model.h"
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/serve/dashboard/files.h"
+#include "loom/serve/server/device_log.h"
 #include "loom/serve/server/router_test_fixture.h"
 #include "loom/serve/service/reasoning.h"
 #include "loom/serve/transport/http/multipart.h"
@@ -254,6 +256,56 @@ TEST_P(HttpRouterTest, MultipartRejectsMissingDuplicateOrFileModelSelectors) {
                   .find("HTTP/1.1 400"),
               0u);
   }
+}
+
+TEST_P(HttpRouterTest, DriverFailureWakesIdleServerLog) {
+  ObservationClient reader;
+  ASSERT_NO_FATAL_FAILURE(reader.Open(server_));
+  const auto cursor = ObservationClient::Cursor(reader.Frame());
+  reader.WaitCredit(true);
+
+  const auto sink = loom_serve_device_log_sink(server_);
+  const auto* stream = loom_serve_http_server_diagnostics(server_);
+  const auto head = loom_runtime_telemetry_stream_head(stream);
+  auto event = iree_hal_device_event_default();
+  event.type = IREE_HAL_DEVICE_EVENT_TYPE_USER;
+  event.severity = IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR;
+  iree_hal_device_event_sink_publish(sink, &event);
+  EXPECT_EQ(loom_runtime_telemetry_stream_head(stream), head);
+
+  // The driver owns both the payload and the message only through publication.
+  std::string retained = "queue failed ";
+  retained.resize(80, 'x');
+  {
+    const std::string message = retained + " end";
+    const iree_hal_device_driver_failure_event_t failure = {
+        .record_length = sizeof(failure),
+        .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
+        .status_code = IREE_STATUS_DATA_LOSS,
+        .message = iree_make_string_view(message.data(), message.size()),
+    };
+    event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
+    event.payload = iree_make_const_byte_span(&failure, sizeof(failure));
+    iree_hal_device_event_sink_publish(sink, &event);
+  }
+  ASSERT_EQ(loom_runtime_telemetry_stream_head(stream), head + 1);
+  // Read the live frame before sending any request that could wake the router.
+  const auto live = reader.Frame();
+  const auto replay =
+      Read(Send("GET", "/logz", "", "X-Loom-Cursor: " + cursor + "\r\n"));
+  for (const auto& batch : {live, replay}) {
+    EXPECT_NE(batch.find(R"("scope":"server")"), std::string::npos);
+    EXPECT_NE(batch.find(R"("event":"error")"), std::string::npos);
+    EXPECT_NE(batch.find(R"("request":0,"status":15,)"), std::string::npos);
+#if (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS)
+    EXPECT_NE(
+        batch.find(R"("message_truncated":true,"message":")" + retained + "\""),
+        std::string::npos);
+#endif
+  }
+  loom_serve_http_server_request_stop(server_);
+  owner_.join();
+  reader.Join();
 }
 
 TEST_P(HttpRouterTest,

@@ -7,6 +7,7 @@
 #ifndef LOOM_TOOLS_LOOM_SERVE_OPTIONS_H_
 #define LOOM_TOOLS_LOOM_SERVE_OPTIONS_H_
 
+#include "iree/hal/device_event.h"
 #include "iree/hal/driver_registry.h"
 #include "iree/tooling/device_profiling.h"
 #include "loom/runtime/device/device.h"
@@ -67,12 +68,12 @@ iree_status_t loom_serve_device_configuration_initialize_from_options(
 // every model retires. URI interpretation belongs to the HAL driver, with no
 // implicit local device or backend fallback. The caller deinitializes
 // out_configuration on every path, after any router borrowing its idle policies
-// has joined. The CLI installs stderr diagnostics and begins flag-selected HAL
-// profiling. On success the caller owns out_profiling and ends it after model
-// retirement, before freeing the group. On failure both outputs are NULL.
+// has joined. Devices borrow |event_sink.user_data| through final release.
+// On every path, including partial setup, the caller ends |out_profiling|
+// after model retirement and frees |out_group| before releasing the sink.
 iree_status_t loom_serve_device_group_allocate_from_flags(
     loom_runtime_host_t* host, iree_hal_driver_registry_t* driver_registry,
-    iree_allocator_t host_allocator,
+    iree_hal_device_event_sink_t event_sink, iree_allocator_t host_allocator,
     loom_serve_device_configuration_t* out_configuration,
     loom_runtime_device_group_t** out_group,
     iree_hal_profiling_from_flags_t** out_profiling);

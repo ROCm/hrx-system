@@ -179,7 +179,7 @@ iree_status_t loom_serve_device_configuration_initialize_from_options(
 
 iree_status_t loom_serve_device_group_allocate_from_flags(
     loom_runtime_host_t* host, iree_hal_driver_registry_t* driver_registry,
-    iree_allocator_t host_allocator,
+    iree_hal_device_event_sink_t event_sink, iree_allocator_t host_allocator,
     loom_serve_device_configuration_t* out_configuration,
     loom_runtime_device_group_t** out_group,
     iree_hal_profiling_from_flags_t** out_profiling) {
@@ -238,7 +238,7 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
       }
     }
     options[i].driver = drivers[driver_index].handle;
-    options[i].event_sink = iree_hal_device_event_sink_stderr();
+    options[i].event_sink = event_sink;
     options[i].retain_profile_metadata = retain_profile_metadata;
   }
   if (iree_status_is_ok(status)) {
@@ -263,14 +263,6 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
   }
   for (iree_host_size_t i = 0; i < out_configuration->count; ++i) {
     options[i].driver = NULL;
-  }
-  if (!iree_status_is_ok(status)) {
-    status = iree_status_join(
-        status, iree_hal_end_profiling_from_flags(*out_profiling));
-    *out_profiling = NULL;
-    status =
-        iree_status_join(status, loom_runtime_device_group_free(*out_group));
-    *out_group = NULL;
   }
   return status;
 }

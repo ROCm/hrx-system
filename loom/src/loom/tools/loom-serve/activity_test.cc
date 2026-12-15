@@ -17,6 +17,7 @@
 
 #include "iree/base/threading/notification.h"
 #include "iree/base/tooling/flags.h"
+#include "iree/hal/device_event.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tooling/device_profiling.h"
@@ -107,8 +108,8 @@ class ActivityEnvironment : public ::testing::Environment {
     IREE_ASSERT_OK(loom_serve_host_create_from_flags(
         compiler_options_, iree_allocator_system(), &host_));
     IREE_ASSERT_OK(loom_serve_device_group_allocate_from_flags(
-        host_, driver_registry_, iree_allocator_system(), &devices_, &group_,
-        &profiling_));
+        host_, driver_registry_, iree_hal_device_event_sink_stderr(),
+        iree_allocator_system(), &devices_, &group_, &profiling_));
   }
 
   void TearDown() override {

@@ -13,6 +13,7 @@
 #include "iree/base/tooling/flags.h"
 #include "iree/tooling/device_profiling.h"
 #include "loom/serve/server/configuration.h"
+#include "loom/serve/server/device_log.h"
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/router.h"
 #include "loom/serve/transport/http/listener.h"
@@ -395,9 +396,23 @@ int loom_serve_main(int argc, char** argv,
     status = loom_serve_host_create_from_flags(configuration->compiler_options,
                                                host_allocator, &host);
   }
+  // HAL callbacks can publish during device creation and final release.
+  // The server owns their log before any listener starts accepting clients.
+  if (iree_status_is_ok(status)) {
+    loom_serve_http_server_options_t options =
+        loom_serve_http_server_options_default();
+    options.connection_capacity = (iree_host_size_t)FLAG_connections;
+    options.allowed_origins = FLAG_http_allowed_origin_list();
+    options.request_limits.body_byte_capacity =
+        (iree_host_size_t)FLAG_request_body_bytes;
+    status =
+        loom_serve_http_server_allocate(loom_runtime_host_proactor_pool(host),
+                                        &options, host_allocator, &server);
+  }
   if (iree_status_is_ok(status)) {
     status = loom_serve_device_group_allocate_from_flags(
-        host, configuration->driver_registry, host_allocator, &devices, &group,
+        host, configuration->driver_registry,
+        loom_serve_device_log_sink(server), host_allocator, &devices, &group,
         &profiling);
   }
   if (iree_status_is_ok(status)) {
@@ -414,17 +429,6 @@ int loom_serve_main(int argc, char** argv,
     loom_serve_model_configuration_t* entry = &configurations[i];
     iree_host_size_t index = 0;
     status = loom_serve_registry_register(registry, entry, &index);
-  }
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_server_options_t options =
-        loom_serve_http_server_options_default();
-    options.connection_capacity = (iree_host_size_t)FLAG_connections;
-    options.allowed_origins = FLAG_http_allowed_origin_list();
-    options.request_limits.body_byte_capacity =
-        (iree_host_size_t)FLAG_request_body_bytes;
-    status =
-        loom_serve_http_server_allocate(loom_runtime_host_proactor_pool(host),
-                                        &options, host_allocator, &server);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_signals_allocate(
@@ -469,12 +473,11 @@ int loom_serve_main(int argc, char** argv,
         iree_status_join(status, loom_serve_http_listener_free(listeners[i]));
   }
   iree_allocator_free(host_allocator, listeners);
-  loom_serve_http_server_free(server);
   iree_status_t registry_status = loom_serve_registry_free(registry);
   bool retained_resources = !iree_status_is_ok(registry_status);
   status = iree_status_join(status, registry_status);
-  // A failed platform release retains its parents until process exit. It does
-  // not authorize destroying a shared device or invalidating borrowed names.
+  // A failed platform release keeps the shared devices, their event sink,
+  // and any borrowed names alive until process exit.
   if (!retained_resources) {
     status =
         iree_status_join(status, iree_hal_end_profiling_from_flags(profiling));
@@ -483,6 +486,7 @@ int loom_serve_main(int argc, char** argv,
     status = iree_status_join(status, group_status);
   }
   if (!retained_resources) {
+    loom_serve_http_server_free(server);
     loom_runtime_host_release(host);
   }
   loom_serve_device_configuration_deinitialize(&devices);
