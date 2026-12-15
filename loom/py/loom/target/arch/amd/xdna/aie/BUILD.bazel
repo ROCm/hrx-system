@@ -128,6 +128,21 @@ iree_py_library(
 )
 
 iree_py_library(
+    name = "vector_shifts",
+    srcs = ["vector_shifts.py"],
+    visibility = ["//loom/py/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":arithmetic",
+        ":package_init",
+        ":word_pairs",
+        "//loom/py/loom:core",
+        "//loom/py/loom/dialect/vector",
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/contracts",
+    ],
+)
+
+iree_py_library(
     name = "floating_dot",
     srcs = ["floating_dot.py"],
     visibility = ["//loom/py/loom/target/arch/amd/xdna:__subpackages__"],

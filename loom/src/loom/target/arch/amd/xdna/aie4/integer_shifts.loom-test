@@ -1,0 +1,140 @@
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// One DM accumulator holds all 64 bytes, including both halves of X.
+func.def target(@core) @shared_bytes(%input: vector<64xi8>, %amount: i8) -> (vector<64xi8>) {
+  %counts = vector.splat %amount : vector<64xi8>
+  %result = vector.shrsi %input, %counts : vector<64xi8>
+  func.return %result : vector<64xi8>
+}
+
+// Only the low W is live. Its 16-bit lanes widen into a single X.
+func.def target(@core) @fixed_halfwords(%input: vector<13xi16>) -> (vector<13xi16>) {
+  %counts = vector.splati 15 : vector<13xi16>
+  %result = vector.shli %input, %counts : vector<13xi16>
+  func.return %result : vector<13xi16>
+}
+
+// The seventeenth word requires Y on both sides of the accumulator.
+func.def target(@core) @shared_words(%input: vector<17xi32>, %amount: i32) -> (vector<17xi32>) {
+  %counts = vector.splat %amount : vector<17xi32>
+  %result = vector.shrui %input, %counts : vector<17xi32>
+  func.return %result : vector<17xi32>
+}
+
+// The low and high words share one bounded shift and one crossing distance.
+func.def target(@core) @shared_pairs(%input: vector<9xi64>, %amount: i64) -> (vector<9xi64>) {
+  %counts = vector.splat %amount : vector<9xi64>
+  %result = vector.shrsi %input, %counts : vector<9xi64>
+  func.return %result : vector<9xi64>
+}
+
+// Each count bit selects one shifted candidate for its own byte.
+func.def target(@core) @varying_bytes(%input: vector<3xi8>, %counts: vector<3xi8>) -> (vector<3xi8>) {
+  %result = vector.shrui %input, %counts : vector<3xi8>
+  func.return %result : vector<3xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shared_bytes(%input: reg<aie4.x>, %amount: reg<aie4.r>) -> (reg<aie4.x>) asm {
+  %26 = mov.s 0
+  %27 = add.s.imm %amount, 0
+  %28 = mov.ups 0
+  %29 = mov.srs 0
+  %30 = mov.rnd 0
+  %31 = mov.sat 0
+  %32 = vups.4x.signed.dm %input, %26, %28, %31
+  %result = vsrs.4x.dm %32, %27, %30, %29, %31
+  return %result
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @fixed_halfwords(%input: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %36 = mov.s 15
+  %37 = mov.s 0
+  %38 = mov.ups 0
+  %39 = mov.srs 0
+  %40 = mov.rnd 0
+  %41 = mov.sat 0
+  %42 = vups.2x.unsigned.x %input, %36, %38, %41
+  %result = vsrs.2x.x %42, %37, %40, %39, %41
+  return %result
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shared_words(%input: reg<aie4.x x2>, %amount: reg<aie4.r>) -> (reg<aie4.x x2>) asm {
+  %47 = mov.s 0
+  %48 = add.s.imm %amount, 0
+  %49 = mov.ups 1
+  %50 = mov.srs 1
+  %51 = mov.rnd 0
+  %52 = mov.sat 0
+  %53 = vups.2x.unsigned.dm %input, %47, %49, %52
+  %result = vsrs.2x.dm %53, %48, %51, %50, %52
+  return %result
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shared_pairs(%input: reg<aie4.x x2>, %amount: reg<aie4.r x2>) -> (reg<aie4.x x2>) asm {
+  %58 = slice %input[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %59 = slice %input[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %60 = mov.rv8 24
+  %61 = vshuffle.x %58, %59, %60
+  %62 = mov.rv8 25
+  %63 = vshuffle.x %58, %59, %62
+  %64 = slice %amount[0] : reg<aie4.r x2> -> reg<aie4.r>
+  %65 = mov.r 32
+  %66 = and.r %64, %65
+  %67 = copy %66 : reg<aie4.r> -> reg<aie4.rsel>
+  %68 = sel.nez %65, %64, %67
+  %69 = add.s.imm %64, -4
+  %70 = add.s.imm %68, 0
+  %71 = mov.ups 1
+  %72 = mov.srs 1
+  %73 = mov.rnd 0
+  %74 = mov.sat 0
+  %75 = mov.s 0
+  %76 = vups.2x.unsigned %61, %75, %71, %74
+  %77 = vsrs.2x %76, %70, %73, %72, %74
+  %78 = mov.s 28
+  %79 = vups.2x.signed %63, %78, %71, %74
+  %80 = vsrs.2x %79, %69, %73, %72, %74
+  %81 = vups.2x.signed %63, %75, %71, %74
+  %82 = vsrs.2x %81, %70, %73, %72, %74
+  %83 = vbor.x %77, %80
+  %84 = mov.rv8 66
+  %85 = vshuffle.x %83, %82, %84
+  %86 = mov.rv8 67
+  %87 = vshuffle.x %83, %82, %86
+  %result = concat(%85, %87) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  return %result
+}
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @varying_bytes(%input: reg<aie4.x>, %counts: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %92 = mov.r 1
+  %93 = vbroadcast.8.x %92
+  %94 = mov.ups 0
+  %95 = mov.srs 0
+  %96 = mov.rnd 0
+  %97 = mov.sat 0
+  %98 = mov.s 0
+  %99 = vups.4x.unsigned %input, %98, %94, %97
+  %100 = mov.s 1
+  %101 = vsrs.4x %99, %100, %96, %95, %97
+  %102 = vband.x %counts, %93
+  %103 = veqz.8.x %102
+  %104 = vsel.8.x %101, %input, %103
+  %105 = vadd.8.x %93, %93
+  %106 = vups.4x.unsigned %104, %98, %94, %97
+  %107 = mov.s 2
+  %108 = vsrs.4x %106, %107, %96, %95, %97
+  %109 = vband.x %counts, %105
+  %110 = veqz.8.x %109
+  %111 = vsel.8.x %108, %104, %110
+  %112 = vadd.8.x %105, %105
+  %113 = vups.4x.unsigned %111, %98, %94, %97
+  %114 = mov.s 4
+  %115 = vsrs.4x %113, %114, %96, %95, %97
+  %116 = vband.x %counts, %112
+  %117 = veqz.8.x %116
+  %result = vsel.8.x %115, %111, %117
+  return %result
+}

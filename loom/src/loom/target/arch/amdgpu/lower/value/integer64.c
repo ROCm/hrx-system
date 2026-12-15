@@ -177,34 +177,6 @@ static const loom_amdgpu_descriptor_requirement_t
 };
 
 static const loom_amdgpu_descriptor_requirement_t
-    kAmdgpuAddressI64ShlSgprDescriptorRequirements[] = {
-        {
-            .constraint_key = IREE_SVL("descriptor.s_mov_b32"),
-            .descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_S_MOV_B32,
-        },
-        {
-            .constraint_key = IREE_SVL("descriptor.s_lshl_b64"),
-            .descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_S_LSHL_B64,
-        },
-};
-
-static const loom_amdgpu_descriptor_requirement_t
-    kAmdgpuAddressI64ShlVgprDescriptorRequirements[] = {
-        {
-            .constraint_key = IREE_SVL("descriptor.v_mov_b32"),
-            .descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32,
-        },
-        {
-            .constraint_key = IREE_SVL("descriptor.v_mov_b32_copy"),
-            .descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32_COPY,
-        },
-        {
-            .constraint_key = IREE_SVL("descriptor.v_lshlrev_b64"),
-            .descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHLREV_B64,
-        },
-};
-
-static const loom_amdgpu_descriptor_requirement_t
     kAmdgpuScalarI64MulVgprDescriptorRequirements[] = {
         {
             .constraint_key = IREE_SVL("descriptor.v_mul_lo_u32"),
@@ -346,7 +318,7 @@ static const loom_amdgpu_i64_alu_descriptor_requirement_row_t
 
 static const loom_amdgpu_i64_alu_descriptor_requirement_row_t
     kAmdgpuAddressI64AluDescriptorRequirementRows
-        [LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_SHL + 1] = {
+        [LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_MADD_LO + 1] = {
             [LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_ADD] =
                 {
                     .first = LOOM_AMDGPU_DESCRIPTOR_REQUIREMENT_SPAN(
@@ -369,11 +341,6 @@ static const loom_amdgpu_i64_alu_descriptor_requirement_row_t
                     .second = LOOM_AMDGPU_DESCRIPTOR_REQUIREMENT_SPAN(
                         kAmdgpuOffsetAddSgprDescriptorRequirements),
                 },
-            [LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_SHL] =
-                {
-                    .first = LOOM_AMDGPU_DESCRIPTOR_REQUIREMENT_SPAN(
-                        kAmdgpuAddressI64ShlSgprDescriptorRequirements),
-                },
             [LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_ADD] =
                 {
                     .first = LOOM_AMDGPU_DESCRIPTOR_REQUIREMENT_SPAN(
@@ -390,12 +357,6 @@ static const loom_amdgpu_i64_alu_descriptor_requirement_row_t
                 {
                     .first = LOOM_AMDGPU_DESCRIPTOR_REQUIREMENT_SPAN(
                         kAmdgpuScalarI64MulVgprDescriptorRequirements),
-                    .flags = LOOM_AMDGPU_ADDRESS_I64_ALU_ROW_FLAG_USES_VGPR,
-                },
-            [LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_SHL] =
-                {
-                    .first = LOOM_AMDGPU_DESCRIPTOR_REQUIREMENT_SPAN(
-                        kAmdgpuAddressI64ShlVgprDescriptorRequirements),
                     .flags = LOOM_AMDGPU_ADDRESS_I64_ALU_ROW_FLAG_USES_VGPR,
                 },
             [LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_MADD_LO] =
@@ -1325,11 +1286,6 @@ static const loom_amdgpu_address_i64_alu_source_layout_t
                 .kind = LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_MADD_LO,
                 .operand_count = 3,
             },
-        [LOOM_AMDGPU_OP_INDEX(LOOM_OP_INDEX_SHLI)] =
-            {
-                .kind = LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_SHL,
-                .operand_count = 2,
-            },
 };
 
 static const loom_amdgpu_scalar_i64_alu_kind_t
@@ -1396,8 +1352,6 @@ static loom_amdgpu_address_i64_alu_kind_t loom_amdgpu_address_i64_alu_kind(
       return LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_SUB;
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_MADD_LO:
       return LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_MADD_LO;
-    case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_SHL:
-      return LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_SHL;
     default:
       return LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE;
   }

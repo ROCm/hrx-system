@@ -254,7 +254,7 @@ def _casts(descriptor, element):
             )
 
 
-class _LaneProgram:
+class LaneProgram:
     """Builds straight-line register instructions in dependency order."""
 
     def __init__(self, descriptor):
@@ -285,7 +285,7 @@ class _LaneProgram:
 
 
 def _packed_integer_dot(descriptor, bits, lhs_signed, rhs_signed, *, narrow):
-    program = _LaneProgram(descriptor)
+    program = LaneProgram(descriptor)
 
     # Sixteen words transpose to four streams of bytes (T8_16x4).
     # VUNPACK expands each byte to adjacent low/high nibbles. Up to
@@ -375,7 +375,7 @@ def _nibble_unpacks(descriptor):
     ):
         unpack = f"vunpack.2x.{sign}"
         for width, pair in product((8, 16, 32), (False, True)):
-            program = _LaneProgram(descriptor)
+            program = LaneProgram(descriptor)
             result = _RESULT if pair else ValueRef.temporary("wide")
             mode = program.literal("bytes_mode", "mov.unpack", 0)
             packed = program.op(
@@ -393,7 +393,8 @@ def _nibble_unpacks(descriptor):
                 else:
                     mode = program.literal("words_mode", "mov.ups", 0)
                     shift = program.literal("shift", "mov.s", 0)
-                    program.op(result, f"vups.4x.{sign}", low, shift, mode)
+                    sat = program.literal("sat", "mov.sat", 0)
+                    program.op(result, f"vups.4x.{sign}", low, shift, mode, sat)
             if not pair:
                 program.emits.append(EmitRegisterSlice(result, _RESULT))
             yield DescriptorRule(
@@ -466,9 +467,9 @@ def _encode_e5m2(program, source, result, element, *, may_be_nan, exact_half):
     # rounded byte domain, preserving parity at ties and negative zero.
     ups = program.literal("ups", "mov.ups", 0)
     zero = program.literal("zero", "mov.s", 0)
-    words = op("words", "vups.2x.signed", source, zero, ups)
-    srs = program.literal("srs", "mov.srs", 0)
     sat = program.literal("sat", "mov.sat", 0)
+    words = op("words", "vups.2x.signed", source, zero, ups, sat)
+    srs = program.literal("srs", "mov.srs", 0)
     shift = program.literal("shift", "mov.s", 8)
     pack = program.descriptor("vsrs.4x")
     program.emits.append(register_op(pack, result, words, shift, rnd, srs, sat))
@@ -506,7 +507,7 @@ def _float8_narrowings(descriptor, element, dest):
                 guards += (Guard.value_exact_float_type("input", ScalarTypeKind.F16),)
             if proven:
                 guards += (fact,)
-            program = _LaneProgram(descriptor)
+            program = LaneProgram(descriptor)
             source = ValueRef.operand("input")
             result = _RESULT
             if is_scalar:
@@ -541,7 +542,7 @@ def _float8_narrowings(descriptor, element, dest):
 
 def _float8_widening(descriptor, element, dest, *, may_be_nan):
     """Expands up to 32 bytes as exact, possibly scaled F16 values."""
-    program = _LaneProgram(descriptor)
+    program = LaneProgram(descriptor)
     op, literal = program.op, program.literal
     source = ValueRef.operand("input")
     e4m3 = element == "f8E4M3"
@@ -553,11 +554,11 @@ def _float8_widening(descriptor, element, dest, *, may_be_nan):
         # the sign in bit 15. The F16 value is now exactly x * 2^-8.
         shift = literal("shift", "mov.s", 7)
         ups = literal("ups", "mov.ups", 0)
-        words = op("words", "vups.4x.signed", source, shift, ups)
+        sat = literal("sat", "mov.sat", 0)
+        words = op("words", "vups.4x.signed", source, shift, ups, sat)
         zero = literal("zero", "mov.s", 0)
         rnd = literal("rnd", "mov.rnd", 12)
         srs = literal("srs", "mov.srs", 0)
-        sat = literal("sat", "mov.sat", 0)
         aligned = op("aligned", "vsrs.2x", words, zero, rnd, srs, sat)
         mask = program.splat("mask", 0xBFFF, 16, "x")
         half = op("half", "vband.x", aligned, mask)
@@ -614,10 +615,11 @@ def _float8_widening(descriptor, element, dest, *, may_be_nan):
 
 def _integer_to_float(descriptor, element, sign, first, last):
     """Converts up to 32 integer lanes with one final F32 rounding."""
-    program = _LaneProgram(descriptor)
+    program = LaneProgram(descriptor)
     emits, literal = program.emits, program.literal
     emits.append(_control(descriptor, "ups", 0))  # Widen to 32 bits.
     shift = literal("shift", "mov.s", 0)
+    sat = literal("sat", "mov.sat", 0)
     integer = literal("integer_mode", "mov.rv8", _WORD_ADD_MODE)
     floating = literal("floating_mode", "mov.rv8", 0)
 
@@ -630,7 +632,9 @@ def _integer_to_float(descriptor, element, sign, first, last):
         biased = ValueRef.temporary(f"{name}_biased")
         emits.extend(
             (
-                register_op(unpack, wide, source, shift, ValueRef.temporary("ups")),
+                register_op(
+                    unpack, wide, source, shift, ValueRef.temporary("ups"), sat
+                ),
                 register_op(descriptor("vadd.i32.r"), biased, wide, bias, integer),
             )
         )
@@ -687,7 +691,7 @@ def _integer_to_float(descriptor, element, sign, first, last):
 
 def _frexp(descriptor, first, last, *, normalize):
     """Replaces the exponent field, then recovers its signed change."""
-    program = _LaneProgram(descriptor)
+    program = LaneProgram(descriptor)
     emits, literal, op = program.emits, program.literal, program.op
     # F32 always occupies a Y pair. For up to 16 lanes keep the integer
     # temporaries in single X registers, as required by the exponent result.
@@ -804,7 +808,9 @@ def _frexp(descriptor, first, last, *, normalize):
     ups = literal("ups", "mov.ups", 0)
     unshifted = literal("unshifted", "mov.s", 0)
     dest = ValueRef.result("exponent")
-    wide = op("wide" if bank == "x" else dest, "vups.2x.signed", powers, unshifted, ups)
+    wide = op(
+        "wide" if bank == "x" else dest, "vups.2x.signed", powers, unshifted, ups, sat
+    )
     if bank == "x":
         emits.append(EmitRegisterSlice(wide, dest))
     return DescriptorRule(
@@ -929,17 +935,17 @@ def _predicate_slices(descriptor):
         lane = AttrProject.i64_array_element_quotient(
             "static_offsets", element=0, divisor=bits
         )
-        program = _LaneProgram(descriptor)
+        program = LaneProgram(descriptor)
         extract(program, source, bits, lane)
         yield rule(packed, result, 0, 128 - bits, program, multiple=bits)
-    program = _LaneProgram(descriptor)
+    program = LaneProgram(descriptor)
     _emit_mask(program, [_mask_word(program, source, 4, i) for i in (1, 2)])
     yield rule(packed, pair, 32, 32, program)
 
     # VSHIFT addresses bytes. Other byte-aligned windows can stay in
     # X even when they cross three or four words.
     for result, bits in ((packed, 128), (pair, 64), (word, 32)):
-        program = _LaneProgram(descriptor)
+        program = LaneProgram(descriptor)
         offset = program.literal(
             "offset",
             "mov.r",
@@ -962,13 +968,13 @@ def _predicate_slices(descriptor):
             # Up to 16 bits starting at offsets 1..16 fit in one word.
             # This includes splitting a comparison for two i64 packets.
             if remaining > 1:
-                program = _LaneProgram(descriptor)
+                program = LaneProgram(descriptor)
                 value = _mask_word(program, source, capacity, start)
                 down = program.literal("down", "mov.r", shift_to(base))
                 _emit_mask(program, [program.op("shifted", "lshl.r", value, down)])
                 yield rule(shape, _mask(1, 16), base + 1, base + 16, program)
             for count in range(1, remaining + 1):
-                program = _LaneProgram(descriptor)
+                program = LaneProgram(descriptor)
                 words = [
                     _mask_word(program, source, capacity, start + i)
                     for i in range(min(count + 1, remaining))
@@ -989,7 +995,7 @@ def _predicate_concats(descriptor):
     right = ValueRef.operand("inputs", element=1)
     # Two i64 packets produce 16 decisions each. Clear the inactive
     # left bits with an unsigned halfword extension.
-    program = _LaneProgram(descriptor)
+    program = LaneProgram(descriptor)
     low = program.op("low", "extend.u16", left, copy=("s0",))
     shift = program.literal("shift", "mov.r", 16)
     high = program.op("high", "lshl.r", right, shift, copy=("s0",))
@@ -1005,7 +1011,7 @@ def _predicate_concats(descriptor):
     for left_count in range(1, 4):
         boundary = 32 * left_count
         for right_count in range(1, 5 - left_count):
-            program = _LaneProgram(descriptor)
+            program = LaneProgram(descriptor)
             count = left_count + right_count
             if count == 2:
                 program.emits.append(
@@ -1036,7 +1042,7 @@ def _predicate_concats(descriptor):
             # Sharing the boundary consumes at most one right word. The
             # right operand covers the tail alone or one additional word.
             for right_count in range(max(1, tail), tail + 2):
-                program = _LaneProgram(descriptor)
+                program = LaneProgram(descriptor)
                 prefix = [
                     _mask_word(program, left, left_count, i) for i in range(left_count)
                 ]

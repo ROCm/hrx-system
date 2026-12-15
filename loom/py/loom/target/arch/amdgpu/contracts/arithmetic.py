@@ -663,33 +663,64 @@ def _constant_vector_shift_rule(
     )
 
 
-def _i64_vector_shift_rule(
+def _vector_shift_rules(
     source_op: Op,
     descriptor_key: str,
-) -> DescriptorRule:
+    element_type: TypePattern,
+) -> tuple[DescriptorRule, ...]:
+    wide = element_type == _I64
+    vector_type = _VEC_I64_STATIC if wide else _VEC_I32_STATIC
     descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=descriptor,
-        guards=(
-            *_typed_guards(("lhs", "rhs", "result"), _VEC_I64_STATIC),
-            Guard.value_materializable("rhs", I64_LOW_WORDS_MATERIALIZER.name),
-            Guard.descriptor_available(descriptor),
-        ),
-        emit=(
-            EmitDescriptorOp(
+    rules = [
+        _constant_vector_shift_rule(
+            source_op,
+            vector_type,
+            descriptor_key + ".src0_inline",
+            63 if wide else 31,
+        )
+    ]
+    # A shared count can stay in its original register bank. Only varying
+    # counts advance with the lane. Both forms use one word per count.
+    for shared in (True, False):
+        count = (
+            ValueRef.uniform_element_origin_operand("rhs")
+            if shared
+            else ValueRef.operand("rhs")
+        )
+        guards = ()
+        if shared:
+            guards = (Guard.uniform_element_origin_type("rhs", element_type),)
+        elif wide:
+            guards = (
+                Guard.value_materializable("rhs", I64_LOW_WORDS_MATERIALIZER.name),
+            )
+        if wide:
+            count = replace(count, materializer=I64_LOW_WORDS_MATERIALIZER.name)
+        rules.append(
+            DescriptorRule(
+                source_op=source_op,
                 descriptor=descriptor,
-                operands={
-                    "shift": ValueRef.operand(
-                        "rhs", materializer=I64_LOW_WORDS_MATERIALIZER.name
+                guards=(
+                    *_typed_guards(("lhs", "rhs", "result"), vector_type),
+                    *guards,
+                    Guard.descriptor_available(descriptor),
+                ),
+                emit=(
+                    EmitDescriptorOp(
+                        descriptor=descriptor,
+                        operands={
+                            "shift": count,
+                            "value": _materialized_operand(
+                                "lhs", REGISTERS_VGPR_MATERIALIZER
+                            ),
+                        },
+                        results={"dst": ValueRef.result("result")},
+                        form=DescriptorEmitForm.PER_LANE,
                     ),
-                    "value": _materialized_operand("lhs", REGISTERS_VGPR_MATERIALIZER),
-                },
-                results={"dst": ValueRef.result("result")},
-                form=DescriptorEmitForm.PER_LANE,
-            ),
-        ),
-    )
+                ),
+            )
+        )
+    return tuple(rules)
 
 
 def _unary_rule(
@@ -4854,49 +4885,13 @@ def _rules() -> tuple[ContractCase, ...]:
                 _I16,
             )
         )
-    for source_op, descriptor_key in (
-        (vector.vector_shli, "amdgpu.v_lshlrev_b32"),
-        (vector.vector_shrsi, "amdgpu.v_ashrrev_i32"),
-        (vector.vector_shrui, "amdgpu.v_lshrrev_b32"),
+    for source_op, word, pair in (
+        (vector.vector_shli, "amdgpu.v_lshlrev_b32", "amdgpu.v_lshlrev_b64"),
+        (vector.vector_shrsi, "amdgpu.v_ashrrev_i32", "amdgpu.v_ashrrev_i64"),
+        (vector.vector_shrui, "amdgpu.v_lshrrev_b32", "amdgpu.v_lshrrev_b64"),
     ):
-        rules.extend(
-            (
-                _constant_binary_rule(
-                    source_op,
-                    f"{descriptor_key}.src0_inline",
-                    literal_source="rhs",
-                    nonliteral_source="lhs",
-                    descriptor_operand="value",
-                    extra_guards=(Guard.value_i64_range("rhs", 0, 31),),
-                ),
-                _binary_rule(
-                    source_op,
-                    _VEC_I32_STATIC,
-                    descriptor_key,
-                    descriptor_lhs="shift",
-                    descriptor_rhs="value",
-                    source_lhs="rhs",
-                    source_rhs="lhs",
-                    rhs_materializer=REGISTERS_VGPR_MATERIALIZER,
-                ),
-            )
-        )
-    for source_op, descriptor_key in (
-        (vector.vector_shli, "amdgpu.v_lshlrev_b64"),
-        (vector.vector_shrsi, "amdgpu.v_ashrrev_i64"),
-        (vector.vector_shrui, "amdgpu.v_lshrrev_b64"),
-    ):
-        rules.extend(
-            (
-                _constant_vector_shift_rule(
-                    source_op,
-                    _VEC_I64_STATIC,
-                    f"{descriptor_key}.src0_inline",
-                    63,
-                ),
-                _i64_vector_shift_rule(source_op, descriptor_key),
-            )
-        )
+        rules.extend(_vector_shift_rules(source_op, word, _I32))
+        rules.extend(_vector_shift_rules(source_op, pair, _I64))
     rules.extend(packed_i8_shift_rules(_DESCRIPTOR_SET))
     rules.extend(_vector_bitfield_rules())
     rules.extend(_vector_packed_integer_recipe_rules())

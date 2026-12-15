@@ -1930,6 +1930,13 @@ VPSRAQ = _instruction(
     _IMMEDIATES_5,
     _encoding(_EVEX, _MAP_1, 1, 1, 0x72, (128, 256, 512)),
 )
+VPSRAQ_COUNT = _instruction(
+    "vpsraq",
+    _NDS,
+    _OPERANDS_16,
+    _IMMEDIATES_0,
+    _encoding(_EVEX, _MAP_1, 1, 1, 0xE2, (128, 256, 512)),
+)
 VPSRAW = _instruction(
     "vpsraw",
     _SHIFT_IMMEDIATE_4,

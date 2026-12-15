@@ -10,10 +10,10 @@ from loom.dialect.index import defs as index
 from loom.dialect.scalar import bitwise
 from loom.dsl import Op
 from loom.target.arch.amdgpu.contracts.materializers import (
+    ADDRESS_REGISTER_MATERIALIZER,
     ADDRESS_SGPR64_MATERIALIZER,
     ADDRESS_SGPR_MATERIALIZER,
     ADDRESS_VGPR64_MATERIALIZER,
-    ADDRESS_VGPR_MATERIALIZER,
     I64_VGPR_MATERIALIZER,
     REGISTERS_SGPR_MATERIALIZER,
     WIDE_INDEX_SGPR_MATERIALIZER,
@@ -200,31 +200,36 @@ def integer64_rules(descriptor_set: DescriptorSet) -> tuple[DescriptorRule, ...]
 
 
 def index64_shift_rules(descriptor_set: DescriptorSet) -> tuple[DescriptorRule, ...]:
-    """Right shifts consume the full input even when the result fits one word."""
+    """Right shifts consume the full input even for a single-word result."""
     rules: list[DescriptorRule] = []
     for source_op, scalar_name, vector_name in (
+        (index.index_shli, "s_lshl_b64", "v_lshlrev_b64"),
         (index.index_shrui, "s_lshr_b64", "v_lshrrev_b64"),
         (index.index_shrsi, "s_ashr_i64", "v_ashrrev_i64"),
     ):
-        for bank, descriptor_name, value_materializer, count_materializer in (
+        # A left shift can widen a single word. Right shifts follow the
+        # input carrier even when the shifted value fits in one register.
+        is_left = source_op == index.index_shli
+        for bank, descriptor_name, pair, wide, count in (
             (
                 "sgpr",
                 scalar_name,
+                ADDRESS_SGPR64_MATERIALIZER,
                 WIDE_INDEX_SGPR_MATERIALIZER,
                 ADDRESS_SGPR_MATERIALIZER,
             ),
             (
                 "vgpr",
                 vector_name,
+                ADDRESS_VGPR64_MATERIALIZER,
                 WIDE_INDEX_VGPR_MATERIALIZER,
-                ADDRESS_VGPR_MATERIALIZER,
+                ADDRESS_REGISTER_MATERIALIZER,
             ),
         ):
             descriptor = descriptor_by_key(descriptor_set, f"amdgpu.{descriptor_name}")
-            for result_units in (1, 2):
+            for result_units in (2,) if is_left else (1, 2):
                 result = ValueRef.result("result")
                 shifted = result if result_units == 2 else ValueRef.temporary("shifted")
-                count = ValueRef.temporary("count")
                 rules.append(
                     DescriptorRule(
                         source_op=source_op,
@@ -236,26 +241,25 @@ def index64_shift_rules(descriptor_set: DescriptorSet) -> tuple[DescriptorRule, 
                             ),
                             Guard.low_value_register_class("result", f"amdgpu.{bank}"),
                             Guard.low_value_register_unit_count("result", result_units),
-                            Guard.value_materializable("lhs", value_materializer.name),
-                            Guard.value_materializable("lhs", count_materializer.name),
-                            Guard.value_materializable("rhs", count_materializer.name),
+                            Guard.value_materializable("lhs", pair.name),
+                            *(
+                                (Guard.value_materializable("lhs", wide.name),)
+                                if not is_left
+                                else ()
+                            ),
+                            Guard.value_materializable("rhs", count.name),
                             Guard.descriptor_available(descriptor),
                         ),
                         emit=(
-                            EmitRegisterSlice(
-                                source=ValueRef.operand(
-                                    "rhs", materializer=count_materializer.name
-                                ),
-                                result=count,
-                                unit_count=1,
-                            ),
                             EmitDescriptorOp(
                                 descriptor=descriptor,
                                 operands={
                                     "value": ValueRef.operand(
-                                        "lhs", materializer=value_materializer.name
+                                        "lhs", materializer=pair.name
                                     ),
-                                    "shift": count,
+                                    "shift": ValueRef.operand(
+                                        "rhs", materializer=count.name
+                                    ),
                                 },
                                 results={"dst": shifted},
                                 result_types={"dst": DescriptorResultType()},

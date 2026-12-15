@@ -435,6 +435,42 @@ def _vector_logic() -> Iterator[Operation]:
                     )
 
 
+def _integer_shifts() -> Iterator[Operation]:
+    # UPS and SRS have matching ports. Low owns the enclosing X for W
+    # subregisters. DM uses the directly addressed accumulator pair.
+    for factor, vector, accumulator, port, up, down, suffix in (
+        (2, "x", "x", "w", "b", "x", ".x"),
+        (2, "x", "y", "x", "c", "y", ""),
+        (2, "y", "dm", "y", "d_mDM_imm", "dm_mDM_imm", ".dm"),
+        (4, "x", "y", "w", "c", "y", ""),
+        (4, "x", "dm", "x", "d_mDM_imm", "dm_mDM_imm", ".dm"),
+    ):
+        for bit, sign in enumerate(("unsigned", "signed")):
+            yield Operation(
+                f"vups.{factor}x.{sign}{suffix}",
+                f"VUPS_{factor}x_mv_ups_{port}2{up}_upsSign{bit}",
+                (Register("dst", accumulator),),
+                (
+                    Register("src", vector),
+                    Register("base", "s"),
+                    Register("crUPSMode", "ups"),
+                    Register("crSat", "sat"),
+                ),
+            )
+        yield Operation(
+            f"vsrs.{factor}x{suffix}",
+            f"VSRS_{factor}x_mv_{port}_srs_{down}_srsSign1",
+            (Register("dst", vector),),
+            (
+                Register("src", accumulator),
+                Register("base", "s"),
+                Register("crRnd", "rnd"),
+                Register("crSRSMode", "srs"),
+                Register("crSat", "sat"),
+            ),
+        )
+
+
 _OPERATIONS = (
     Operation("mov.r.long", "MOVXM_lng_cg", (Register("dst", "r"),)),
     Operation("mov.rs8.long", "MOVXM_lng_cg", (Register("dst", "rs8"),)),
@@ -552,11 +588,14 @@ _OPERATIONS = (
         for element in ("s8", "u8", "s16", "u16")
     ),
     Operation("mov.r", "MOVA", (Register("dst", "r"),)),
-    Operation(
-        "add.r.imm",
-        "ADDM_NC_mv_add_ri",
-        (Register("dst", "r"),),
-        (Register("s0", "r"),),
+    *(
+        Operation(
+            f"add.{bank}.imm",
+            "ADDM_NC_mv_add_ri",
+            (Register("dst", bank),),
+            (Register("s0", "r"),),
+        )
+        for bank in ("r", "s")
     ),
     Operation("jump.link", "JL_lng_jump_link_imm", (Register("lr", "lr"),)),
     Operation(
@@ -687,16 +726,7 @@ _OPERATIONS = (
         _R_RESULT,
         (Register("s0", "r"), Register("s2", "s2")),
     ),
-    *(
-        Operation(
-            f"vups.{factor}x.{sign}",
-            f"VUPS_{factor}x_mv_ups_{source}2c_upsSign{bit}",
-            (Register("dst", "y"),),
-            (Register("src", "x"), Register("base", "s"), Register("crUPSMode", "ups")),
-        )
-        for factor, source in ((2, "x"), (4, "w"))
-        for bit, sign in enumerate(("unsigned", "signed"))
-    ),
+    *_integer_shifts(),
     *(
         Operation(
             f"vunpack.2x.{sign}{suffix}",
@@ -718,21 +748,6 @@ _OPERATIONS = (
         "VSUB_f_vsub_f32_Y_R",
         (Register("dst", "y"),),
         (Register("src0", "y"), Register("src1", "rs8"), Register("c", "rv8")),
-    ),
-    *(
-        Operation(
-            f"vsrs.{factor}x",
-            f"VSRS_{factor}x_mv_{dst}_srs_y_srsSign1",
-            (Register("dst", "x"),),
-            (
-                Register("src", "y"),
-                Register("base", "s"),
-                Register("crRnd", "rnd"),
-                Register("crSRSMode", "srs"),
-                Register("crSat", "sat"),
-            ),
-        )
-        for factor, dst in ((2, "x"), (4, "w"))
     ),
     *(
         operation
@@ -946,7 +961,7 @@ def _project(op: Operation):
         cells = []
         mask = field.value_mask
         for physical in names:
-            # Narrow transfers and VUPS.4x encode the low W subregister.
+            # Narrow transfers and shifts encode the low W subregister.
             # Low owns the enclosing X, preventing independent aliases.
             if reg.bank == "x" and argument.type_name.startswith("OP_mW"):
                 physical = _REGISTERS[physical].subregisters[0]

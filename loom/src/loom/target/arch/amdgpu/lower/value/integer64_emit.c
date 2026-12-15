@@ -21,14 +21,12 @@ static bool loom_amdgpu_address_i64_alu_kind_uses_vgpr(
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_ADD:
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_SUB:
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_MUL_LO:
-    case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_SHL:
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_MADD_LO:
       return true;
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_ADD:
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_MUL_LO:
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_SUB:
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_MADD_LO:
-    case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_SHL:
       return false;
     case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_NONE:
       break;
@@ -836,29 +834,6 @@ iree_status_t loom_amdgpu_lower_address_i64_alu(
       } else {
         IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr64_add(
             context, source_op, product, low_addend, &low_result));
-      }
-      return loom_low_lower_bind_value(context, plan->result, low_result);
-    }
-    case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_SGPR_SHL:
-    case LOOM_AMDGPU_ADDRESS_I64_ALU_KIND_VGPR_SHL: {
-      loom_value_id_t low_value = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_lookup_or_materialize_integer_operand(
-          context, source_op, plan->lhs, register_class_id, plan->operands.lhs,
-          &low_value));
-      loom_value_id_t low_shift = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_lookup_or_materialize_integer_operand(
-          context, source_op, plan->rhs, register_class_id,
-          LOOM_AMDGPU_INTEGER_OPERAND_UNSIGNED_WORD, &low_shift));
-      loom_value_id_t low_result = LOOM_VALUE_ID_INVALID;
-      if (register_class_id == LOOM_AMDGPU_REG_CLASS_ID_SGPR) {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_emit_binary(
-            context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_S_LSHL_B64,
-            low_value, low_shift,
-            loom_low_lower_value_binding_type(context, plan->result),
-            &low_result));
-      } else {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr64_shl(
-            context, source_op, low_value, low_shift, &low_result));
       }
       return loom_low_lower_bind_value(context, plan->result, low_result);
     }

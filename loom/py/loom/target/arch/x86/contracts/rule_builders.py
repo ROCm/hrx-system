@@ -20,6 +20,7 @@ from loom.target.contracts import (
     Guard,
     ReadOnlyDataLiteral,
     TypePattern,
+    ValueProject,
     ValueRef,
     Vector,
 )
@@ -57,7 +58,8 @@ def emit_descriptor_op(
     operands: Mapping[str, ValueRef] | None = None,
     results: Mapping[str, ValueRef] | None = None,
     result_types: Mapping[str, TypePattern | DescriptorResultType] | None = None,
-    immediates: Mapping[str, AttrProject | ReadOnlyDataLiteral | int] | None = None,
+    immediates: Mapping[str, AttrProject | ReadOnlyDataLiteral | ValueProject | int]
+    | None = None,
 ) -> EmitDescriptorOp:
     return EmitDescriptorOp(
         descriptor=descriptor,
@@ -131,6 +133,82 @@ def vector_carriers(
             )
         )
     return tuple(carriers)
+
+
+class SimdProgram:
+    """Builds a sequence of operations in one physical SIMD carrier."""
+
+    def __init__(self, descriptor_lookup: DescriptorLookup, width: int) -> None:
+        self.lookup = descriptor_lookup
+        self.width = width
+        self.suffix = {128: "xmm", 256: "ymm", 512: "zmm"}[width]
+        self.tier = "avx512" if width == 512 else "avx2"
+        self.emits: list[EmitDescriptorOp] = []
+        self.constants: dict[bytes, ValueRef] = {}
+
+    def instruction(self, name: str) -> Descriptor:
+        return self.lookup(f"x86.{self.tier}.{name}.{self.suffix}")
+
+    def emit(
+        self,
+        name: str | None,
+        descriptor: Descriptor,
+        operands: dict[str, ValueRef] | None = None,
+        immediates: dict[str, int | ReadOnlyDataLiteral | ValueProject] | None = None,
+    ) -> ValueRef:
+        result = ValueRef.result("result") if name is None else ValueRef.temporary(name)
+        self.emits.append(
+            emit_descriptor_op(
+                descriptor=descriptor,
+                operands=operands,
+                results={"dst": result},
+                result_types={"dst": DescriptorResultType()}
+                if name is not None
+                else None,
+                immediates=immediates,
+            )
+        )
+        return result
+
+    def literal(self, name: str, data: bytes) -> ValueRef:
+        if data not in self.constants:
+            load = "vmovdqu64.rodata" if self.width == 512 else "vmovdqu.rodata"
+            self.constants[data] = self.emit(
+                name,
+                self.instruction(load),
+                immediates={"data": ReadOnlyDataLiteral(data)},
+            )
+        return self.constants[data]
+
+    def constant(self, name: str, byte: int) -> ValueRef:
+        return self.literal(name, bytes([byte]) * (self.width // 8))
+
+    def zero(self) -> ValueRef:
+        data = bytes(self.width // 8)
+        if data not in self.constants:
+            self.constants[data] = self.emit("zero", self.instruction("vxorps.zero"))
+        return self.constants[data]
+
+    def mask(self, name: str, value: ValueRef, byte: int) -> ValueRef:
+        opcode = "vpandd" if self.width == 512 else "vpand"
+        return self.binary(name, opcode, value, self.constant(f"mask_{byte}", byte))
+
+    def align(self, name: str, value: ValueRef, amount: int) -> ValueRef:
+        return self.shift(
+            name, "vpslld" if amount > 0 else "vpsrld", value, abs(amount)
+        )
+
+    def binary(
+        self, name: str | None, opcode: str, x: ValueRef, y: ValueRef
+    ) -> ValueRef:
+        return self.emit(name, self.instruction(opcode), {"lhs": x, "rhs": y})
+
+    def shift(
+        self, name: str, opcode: str, value: ValueRef, amount: int | ValueProject
+    ) -> ValueRef:
+        return self.emit(
+            name, self.instruction(opcode), {"source": value}, {"shift": amount}
+        )
 
 
 def zmm_reduction_emit_chain(

@@ -1,9 +1,9 @@
 // Each wide subject spans three complete SIMD128 packets and a maximal
-// partial tail. Scalar loops provide independent oracles for uniform and
-// varying counts in all three directions. One guard lane per output row
-// detects writes outside the logical vector.
+// partial tail. The final input count supplies the shared runtime shift.
+// Directed trials sweep every legal count both there and in lane 1 of
+// the per-lane shifts. Scalar loops check all nine results, including
+// the guard element after each output row.
 
-// The first 63 count bytes are independent. The last byte is shared by all lanes.
 func.def @vector_i8_shifts(%input: buffer, %count_input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %values_view = buffer.view %input[%base] : buffer -> view<64xi8>
@@ -16,8 +16,8 @@ func.def @vector_i8_shifts(%input: buffer, %count_input: buffer, %output: buffer
   %left_count = vector.splati 1 : vector<63xi8>
   %logical_count = vector.splati 7 : vector<63xi8>
   %signed_count = vector.splati 4 : vector<63xi8>
-  %byte_count = view.load %counts_view[63] : view<64xi8> -> i8
-  %shared_count = vector.splat %byte_count : vector<63xi8>
+  %amount = view.load %counts_view[63] : view<64xi8> -> i8
+  %shared_count = vector.splat %amount : vector<63xi8>
   %uniform_left = vector.shli %values, %left_count : vector<63xi8>
   %uniform_logical = vector.shrui %values, %logical_count : vector<63xi8>
   %uniform_signed = vector.shrsi %values, %signed_count : vector<63xi8>
@@ -78,10 +78,11 @@ func.def @vector_i8_shifts_oracle(%input: buffer, %count_input: buffer, %output:
   func.return
 }
 
-func.def @set_shared_byte_shift(%count_input: buffer, %amount: index) {
+func.def @set_i8_shift_counts(%count_input: buffer, %amount: index) {
   %base = index.constant 0 : offset
   %counts = buffer.view %count_input[%base] : buffer -> view<64xi8>
   %count = index.cast %amount : index to i8
+  view.store %count, %counts[1] : i8, view<64xi8>
   view.store %count, %counts[63] : i8, view<64xi8>
   func.return
 }
@@ -90,7 +91,19 @@ check.scenario @vector_i8_shift_values {
   check.trial[8](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-128) step(85) period(4) : tensor<64xi8>
     %counts = check.generate.iota offset(0) step(1) : tensor<64xi8>
-    check.generate<@set_shared_byte_shift>(%counts, %trial) : (tensor<64xi8>, index) -> ()
+    check.generate<@set_i8_shift_counts>(%counts, %trial) : (tensor<64xi8>, index) -> ()
+    %output = check.generate.fill value(91) : tensor<576xi8>
+    check.compare<@vector_i8_shifts, @vector_i8_shifts_oracle>(%input, %counts, %output) : (tensor<64xi8>, tensor<64xi8>, tensor<576xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<576xi8>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %inputs = check.entropy.fork %entropy name("values") : check.entropy
+    %amounts = check.entropy.fork %entropy name("counts") : check.entropy
+    %input_seed = check.entropy.read %inputs[%trial] : check.entropy -> i64
+    %count_seed = check.entropy.read %amounts[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%input_seed) range(-128 to 127) : tensor<64xi8>
+    %counts = check.generate.random.uniform seed(%count_seed) range(0 to 7) : tensor<64xi8>
     %output = check.generate.fill value(91) : tensor<576xi8>
     check.compare<@vector_i8_shifts, @vector_i8_shifts_oracle>(%input, %counts, %output) : (tensor<64xi8>, tensor<64xi8>, tensor<576xi8>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<576xi8>
@@ -103,7 +116,7 @@ func.def @vector_i16_shifts(%input: buffer, %count_input: buffer, %output: buffe
   %base = index.constant 0 : offset
   %values_view = buffer.view %input[%base] : buffer -> view<32xi16>
   %counts_view = buffer.view %count_input[%base] : buffer -> view<32xi16>
-  %results = buffer.view %output[%base] : buffer -> view<6x32xi16>
+  %results = buffer.view %output[%base] : buffer -> view<9x32xi16>
   %values = vector.load %values_view[0] : view<32xi16> -> vector<31xi16>
   %raw_counts = vector.load %counts_view[0] : view<32xi16> -> vector<31xi16>
   %count_mask = vector.splati 15 : vector<31xi16>
@@ -111,18 +124,26 @@ func.def @vector_i16_shifts(%input: buffer, %count_input: buffer, %output: buffe
   %left_count = vector.splati 1 : vector<31xi16>
   %logical_count = vector.splati 15 : vector<31xi16>
   %signed_count = vector.splati 8 : vector<31xi16>
+  %amount = view.load %counts_view[31] : view<32xi16> -> i16
+  %shared_count = vector.splat %amount : vector<31xi16>
   %uniform_left = vector.shli %values, %left_count : vector<31xi16>
   %uniform_logical = vector.shrui %values, %logical_count : vector<31xi16>
   %uniform_signed = vector.shrsi %values, %signed_count : vector<31xi16>
   %varying_left = vector.shli %values, %counts : vector<31xi16>
   %varying_logical = vector.shrui %values, %counts : vector<31xi16>
   %varying_signed = vector.shrsi %values, %counts : vector<31xi16>
-  vector.store %uniform_left, %results[0, 0] : vector<31xi16>, view<6x32xi16>
-  vector.store %uniform_logical, %results[1, 0] : vector<31xi16>, view<6x32xi16>
-  vector.store %uniform_signed, %results[2, 0] : vector<31xi16>, view<6x32xi16>
-  vector.store %varying_left, %results[3, 0] : vector<31xi16>, view<6x32xi16>
-  vector.store %varying_logical, %results[4, 0] : vector<31xi16>, view<6x32xi16>
-  vector.store %varying_signed, %results[5, 0] : vector<31xi16>, view<6x32xi16>
+  %shared_left = vector.shli %values, %shared_count : vector<31xi16>
+  %shared_logical = vector.shrui %values, %shared_count : vector<31xi16>
+  %shared_signed = vector.shrsi %values, %shared_count : vector<31xi16>
+  vector.store %uniform_left, %results[0, 0] : vector<31xi16>, view<9x32xi16>
+  vector.store %uniform_logical, %results[1, 0] : vector<31xi16>, view<9x32xi16>
+  vector.store %uniform_signed, %results[2, 0] : vector<31xi16>, view<9x32xi16>
+  vector.store %varying_left, %results[3, 0] : vector<31xi16>, view<9x32xi16>
+  vector.store %varying_logical, %results[4, 0] : vector<31xi16>, view<9x32xi16>
+  vector.store %varying_signed, %results[5, 0] : vector<31xi16>, view<9x32xi16>
+  vector.store %shared_left, %results[6, 0] : vector<31xi16>, view<9x32xi16>
+  vector.store %shared_logical, %results[7, 0] : vector<31xi16>, view<9x32xi16>
+  vector.store %shared_signed, %results[8, 0] : vector<31xi16>, view<9x32xi16>
   func.return
 }
 
@@ -133,11 +154,12 @@ func.def @vector_i16_shifts_oracle(%input: buffer, %count_input: buffer, %output
   %step = index.constant 1 : index
   %values = buffer.view %input[%base] : buffer -> view<32xi16>
   %raw_counts = buffer.view %count_input[%base] : buffer -> view<32xi16>
-  %results = buffer.view %output[%base] : buffer -> view<6x32xi16>
+  %results = buffer.view %output[%base] : buffer -> view<9x32xi16>
   %count_mask = scalar.constant 15 : i16
   %left_count = scalar.constant 1 : i16
   %logical_count = scalar.constant 15 : i16
   %signed_count = scalar.constant 8 : i16
+  %shared_count = view.load %raw_counts[31] : view<32xi16> -> i16
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %values[%i] : view<32xi16> -> i16
     %raw_count = view.load %raw_counts[%i] : view<32xi16> -> i16
@@ -148,23 +170,51 @@ func.def @vector_i16_shifts_oracle(%input: buffer, %count_input: buffer, %output
     %varying_left = scalar.shli %value, %count : i16
     %varying_logical = scalar.shrui %value, %count : i16
     %varying_signed = scalar.shrsi %value, %count : i16
-    view.store %uniform_left, %results[0, %i] : i16, view<6x32xi16>
-    view.store %uniform_logical, %results[1, %i] : i16, view<6x32xi16>
-    view.store %uniform_signed, %results[2, %i] : i16, view<6x32xi16>
-    view.store %varying_left, %results[3, %i] : i16, view<6x32xi16>
-    view.store %varying_logical, %results[4, %i] : i16, view<6x32xi16>
-    view.store %varying_signed, %results[5, %i] : i16, view<6x32xi16>
+    %shared_left = scalar.shli %value, %shared_count : i16
+    %shared_logical = scalar.shrui %value, %shared_count : i16
+    %shared_signed = scalar.shrsi %value, %shared_count : i16
+    view.store %uniform_left, %results[0, %i] : i16, view<9x32xi16>
+    view.store %uniform_logical, %results[1, %i] : i16, view<9x32xi16>
+    view.store %uniform_signed, %results[2, %i] : i16, view<9x32xi16>
+    view.store %varying_left, %results[3, %i] : i16, view<9x32xi16>
+    view.store %varying_logical, %results[4, %i] : i16, view<9x32xi16>
+    view.store %varying_signed, %results[5, %i] : i16, view<9x32xi16>
+    view.store %shared_left, %results[6, %i] : i16, view<9x32xi16>
+    view.store %shared_logical, %results[7, %i] : i16, view<9x32xi16>
+    view.store %shared_signed, %results[8, %i] : i16, view<9x32xi16>
   }
   func.return
 }
 
+func.def @set_i16_shift_counts(%count_input: buffer, %amount: index) {
+  %base = index.constant 0 : offset
+  %counts = buffer.view %count_input[%base] : buffer -> view<32xi16>
+  %count = index.cast %amount : index to i16
+  view.store %count, %counts[1] : i16, view<32xi16>
+  view.store %count, %counts[31] : i16, view<32xi16>
+  func.return
+}
+
 check.scenario @vector_i16_shift_values {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
+  check.trial[16](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-32768) step(21845) period(4) : tensor<32xi16>
     %counts = check.generate.iota offset(0) step(1) : tensor<32xi16>
-    %output = check.generate.fill value(-12345) : tensor<192xi16>
-    check.compare<@vector_i16_shifts, @vector_i16_shifts_oracle>(%input, %counts, %output) : (tensor<32xi16>, tensor<32xi16>, tensor<192xi16>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<192xi16>
+    check.generate<@set_i16_shift_counts>(%counts, %trial) : (tensor<32xi16>, index) -> ()
+    %output = check.generate.fill value(-12345) : tensor<288xi16>
+    check.compare<@vector_i16_shifts, @vector_i16_shifts_oracle>(%input, %counts, %output) : (tensor<32xi16>, tensor<32xi16>, tensor<288xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<288xi16>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %inputs = check.entropy.fork %entropy name("values") : check.entropy
+    %amounts = check.entropy.fork %entropy name("counts") : check.entropy
+    %input_seed = check.entropy.read %inputs[%trial] : check.entropy -> i64
+    %count_seed = check.entropy.read %amounts[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%input_seed) range(-32768 to 32767) : tensor<32xi16>
+    %counts = check.generate.random.uniform seed(%count_seed) range(0 to 15) : tensor<32xi16>
+    %output = check.generate.fill value(-12345) : tensor<288xi16>
+    check.compare<@vector_i16_shifts, @vector_i16_shifts_oracle>(%input, %counts, %output) : (tensor<32xi16>, tensor<32xi16>, tensor<288xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<288xi16>
     }
   }
   check.return
@@ -174,7 +224,7 @@ func.def @vector_i32_shifts(%input: buffer, %count_input: buffer, %output: buffe
   %base = index.constant 0 : offset
   %values_view = buffer.view %input[%base] : buffer -> view<16xi32>
   %counts_view = buffer.view %count_input[%base] : buffer -> view<16xi32>
-  %results = buffer.view %output[%base] : buffer -> view<6x16xi32>
+  %results = buffer.view %output[%base] : buffer -> view<9x16xi32>
   %values = vector.load %values_view[0] : view<16xi32> -> vector<15xi32>
   %raw_counts = vector.load %counts_view[0] : view<16xi32> -> vector<15xi32>
   %count_mask = vector.splati 31 : vector<15xi32>
@@ -182,18 +232,26 @@ func.def @vector_i32_shifts(%input: buffer, %count_input: buffer, %output: buffe
   %left_count = vector.splati 1 : vector<15xi32>
   %logical_count = vector.splati 31 : vector<15xi32>
   %signed_count = vector.splati 16 : vector<15xi32>
+  %amount = view.load %counts_view[15] : view<16xi32> -> i32
+  %shared_count = vector.splat %amount : vector<15xi32>
   %uniform_left = vector.shli %values, %left_count : vector<15xi32>
   %uniform_logical = vector.shrui %values, %logical_count : vector<15xi32>
   %uniform_signed = vector.shrsi %values, %signed_count : vector<15xi32>
   %varying_left = vector.shli %values, %counts : vector<15xi32>
   %varying_logical = vector.shrui %values, %counts : vector<15xi32>
   %varying_signed = vector.shrsi %values, %counts : vector<15xi32>
-  vector.store %uniform_left, %results[0, 0] : vector<15xi32>, view<6x16xi32>
-  vector.store %uniform_logical, %results[1, 0] : vector<15xi32>, view<6x16xi32>
-  vector.store %uniform_signed, %results[2, 0] : vector<15xi32>, view<6x16xi32>
-  vector.store %varying_left, %results[3, 0] : vector<15xi32>, view<6x16xi32>
-  vector.store %varying_logical, %results[4, 0] : vector<15xi32>, view<6x16xi32>
-  vector.store %varying_signed, %results[5, 0] : vector<15xi32>, view<6x16xi32>
+  %shared_left = vector.shli %values, %shared_count : vector<15xi32>
+  %shared_logical = vector.shrui %values, %shared_count : vector<15xi32>
+  %shared_signed = vector.shrsi %values, %shared_count : vector<15xi32>
+  vector.store %uniform_left, %results[0, 0] : vector<15xi32>, view<9x16xi32>
+  vector.store %uniform_logical, %results[1, 0] : vector<15xi32>, view<9x16xi32>
+  vector.store %uniform_signed, %results[2, 0] : vector<15xi32>, view<9x16xi32>
+  vector.store %varying_left, %results[3, 0] : vector<15xi32>, view<9x16xi32>
+  vector.store %varying_logical, %results[4, 0] : vector<15xi32>, view<9x16xi32>
+  vector.store %varying_signed, %results[5, 0] : vector<15xi32>, view<9x16xi32>
+  vector.store %shared_left, %results[6, 0] : vector<15xi32>, view<9x16xi32>
+  vector.store %shared_logical, %results[7, 0] : vector<15xi32>, view<9x16xi32>
+  vector.store %shared_signed, %results[8, 0] : vector<15xi32>, view<9x16xi32>
   func.return
 }
 
@@ -204,11 +262,12 @@ func.def @vector_i32_shifts_oracle(%input: buffer, %count_input: buffer, %output
   %step = index.constant 1 : index
   %values = buffer.view %input[%base] : buffer -> view<16xi32>
   %raw_counts = buffer.view %count_input[%base] : buffer -> view<16xi32>
-  %results = buffer.view %output[%base] : buffer -> view<6x16xi32>
+  %results = buffer.view %output[%base] : buffer -> view<9x16xi32>
   %count_mask = scalar.constant 31 : i32
   %left_count = scalar.constant 1 : i32
   %logical_count = scalar.constant 31 : i32
   %signed_count = scalar.constant 16 : i32
+  %shared_count = view.load %raw_counts[15] : view<16xi32> -> i32
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %values[%i] : view<16xi32> -> i32
     %raw_count = view.load %raw_counts[%i] : view<16xi32> -> i32
@@ -219,23 +278,51 @@ func.def @vector_i32_shifts_oracle(%input: buffer, %count_input: buffer, %output
     %varying_left = scalar.shli %value, %count : i32
     %varying_logical = scalar.shrui %value, %count : i32
     %varying_signed = scalar.shrsi %value, %count : i32
-    view.store %uniform_left, %results[0, %i] : i32, view<6x16xi32>
-    view.store %uniform_logical, %results[1, %i] : i32, view<6x16xi32>
-    view.store %uniform_signed, %results[2, %i] : i32, view<6x16xi32>
-    view.store %varying_left, %results[3, %i] : i32, view<6x16xi32>
-    view.store %varying_logical, %results[4, %i] : i32, view<6x16xi32>
-    view.store %varying_signed, %results[5, %i] : i32, view<6x16xi32>
+    %shared_left = scalar.shli %value, %shared_count : i32
+    %shared_logical = scalar.shrui %value, %shared_count : i32
+    %shared_signed = scalar.shrsi %value, %shared_count : i32
+    view.store %uniform_left, %results[0, %i] : i32, view<9x16xi32>
+    view.store %uniform_logical, %results[1, %i] : i32, view<9x16xi32>
+    view.store %uniform_signed, %results[2, %i] : i32, view<9x16xi32>
+    view.store %varying_left, %results[3, %i] : i32, view<9x16xi32>
+    view.store %varying_logical, %results[4, %i] : i32, view<9x16xi32>
+    view.store %varying_signed, %results[5, %i] : i32, view<9x16xi32>
+    view.store %shared_left, %results[6, %i] : i32, view<9x16xi32>
+    view.store %shared_logical, %results[7, %i] : i32, view<9x16xi32>
+    view.store %shared_signed, %results[8, %i] : i32, view<9x16xi32>
   }
   func.return
 }
 
+func.def @set_i32_shift_counts(%count_input: buffer, %amount: index) {
+  %base = index.constant 0 : offset
+  %counts = buffer.view %count_input[%base] : buffer -> view<16xi32>
+  %count = index.cast %amount : index to i32
+  view.store %count, %counts[1] : i32, view<16xi32>
+  view.store %count, %counts[15] : i32, view<16xi32>
+  func.return
+}
+
 check.scenario @vector_i32_shift_values {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
+  check.trial[32](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-2147483648) step(286331153) period(16) : tensor<16xi32>
     %counts = check.generate.iota offset(0) step(2) : tensor<16xi32>
-    %output = check.generate.fill value(-559038737) : tensor<96xi32>
-    check.compare<@vector_i32_shifts, @vector_i32_shifts_oracle>(%input, %counts, %output) : (tensor<16xi32>, tensor<16xi32>, tensor<96xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<96xi32>
+    check.generate<@set_i32_shift_counts>(%counts, %trial) : (tensor<16xi32>, index) -> ()
+    %output = check.generate.fill value(-559038737) : tensor<144xi32>
+    check.compare<@vector_i32_shifts, @vector_i32_shifts_oracle>(%input, %counts, %output) : (tensor<16xi32>, tensor<16xi32>, tensor<144xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<144xi32>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %inputs = check.entropy.fork %entropy name("values") : check.entropy
+    %amounts = check.entropy.fork %entropy name("counts") : check.entropy
+    %input_seed = check.entropy.read %inputs[%trial] : check.entropy -> i64
+    %count_seed = check.entropy.read %amounts[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<16xi32>
+    %counts = check.generate.random.uniform seed(%count_seed) range(0 to 31) : tensor<16xi32>
+    %output = check.generate.fill value(-559038737) : tensor<144xi32>
+    check.compare<@vector_i32_shifts, @vector_i32_shifts_oracle>(%input, %counts, %output) : (tensor<16xi32>, tensor<16xi32>, tensor<144xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<144xi32>
     }
   }
   check.return
@@ -246,7 +333,7 @@ func.def @vector_i64_shifts(%input: buffer, %count_input: buffer, %output: buffe
   %base = index.constant 0 : offset
   %values_view = buffer.view %source[%base] : buffer -> view<8xi64>
   %counts_view = buffer.view %count_source[%base] : buffer -> view<8xi64>
-  %results = buffer.view %destination[%base] : buffer -> view<6x8xi64>
+  %results = buffer.view %destination[%base] : buffer -> view<9x8xi64>
   %values = vector.load %values_view[0] : view<8xi64> -> vector<7xi64>
   %raw_counts = vector.load %counts_view[0] : view<8xi64> -> vector<7xi64>
   %count_mask = vector.splati 63 : vector<7xi64>
@@ -254,18 +341,26 @@ func.def @vector_i64_shifts(%input: buffer, %count_input: buffer, %output: buffe
   %left_count = vector.splati 32 : vector<7xi64>
   %logical_count = vector.splati 31 : vector<7xi64>
   %signed_count = vector.splati 63 : vector<7xi64>
+  %amount = view.load %counts_view[7] : view<8xi64> -> i64
+  %shared_count = vector.splat %amount : vector<7xi64>
   %uniform_left = vector.shli %values, %left_count : vector<7xi64>
   %uniform_logical = vector.shrui %values, %logical_count : vector<7xi64>
   %uniform_signed = vector.shrsi %values, %signed_count : vector<7xi64>
   %varying_left = vector.shli %values, %counts : vector<7xi64>
   %varying_logical = vector.shrui %values, %counts : vector<7xi64>
   %varying_signed = vector.shrsi %values, %counts : vector<7xi64>
-  vector.store %uniform_left, %results[0, 0] : vector<7xi64>, view<6x8xi64>
-  vector.store %uniform_logical, %results[1, 0] : vector<7xi64>, view<6x8xi64>
-  vector.store %uniform_signed, %results[2, 0] : vector<7xi64>, view<6x8xi64>
-  vector.store %varying_left, %results[3, 0] : vector<7xi64>, view<6x8xi64>
-  vector.store %varying_logical, %results[4, 0] : vector<7xi64>, view<6x8xi64>
-  vector.store %varying_signed, %results[5, 0] : vector<7xi64>, view<6x8xi64>
+  %shared_left = vector.shli %values, %shared_count : vector<7xi64>
+  %shared_logical = vector.shrui %values, %shared_count : vector<7xi64>
+  %shared_signed = vector.shrsi %values, %shared_count : vector<7xi64>
+  vector.store %uniform_left, %results[0, 0] : vector<7xi64>, view<9x8xi64>
+  vector.store %uniform_logical, %results[1, 0] : vector<7xi64>, view<9x8xi64>
+  vector.store %uniform_signed, %results[2, 0] : vector<7xi64>, view<9x8xi64>
+  vector.store %varying_left, %results[3, 0] : vector<7xi64>, view<9x8xi64>
+  vector.store %varying_logical, %results[4, 0] : vector<7xi64>, view<9x8xi64>
+  vector.store %varying_signed, %results[5, 0] : vector<7xi64>, view<9x8xi64>
+  vector.store %shared_left, %results[6, 0] : vector<7xi64>, view<9x8xi64>
+  vector.store %shared_logical, %results[7, 0] : vector<7xi64>, view<9x8xi64>
+  vector.store %shared_signed, %results[8, 0] : vector<7xi64>, view<9x8xi64>
   func.return
 }
 
@@ -276,11 +371,12 @@ func.def @vector_i64_shifts_oracle(%input: buffer, %count_input: buffer, %output
   %step = index.constant 1 : index
   %values = buffer.view %input[%base] : buffer -> view<8xi64>
   %raw_counts = buffer.view %count_input[%base] : buffer -> view<8xi64>
-  %results = buffer.view %output[%base] : buffer -> view<6x8xi64>
+  %results = buffer.view %output[%base] : buffer -> view<9x8xi64>
   %count_mask = scalar.constant 63 : i64
   %left_count = scalar.constant 32 : i64
   %logical_count = scalar.constant 31 : i64
   %signed_count = scalar.constant 63 : i64
+  %shared_count = view.load %raw_counts[7] : view<8xi64> -> i64
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %values[%i] : view<8xi64> -> i64
     %raw_count = view.load %raw_counts[%i] : view<8xi64> -> i64
@@ -291,23 +387,51 @@ func.def @vector_i64_shifts_oracle(%input: buffer, %count_input: buffer, %output
     %varying_left = scalar.shli %value, %count : i64
     %varying_logical = scalar.shrui %value, %count : i64
     %varying_signed = scalar.shrsi %value, %count : i64
-    view.store %uniform_left, %results[0, %i] : i64, view<6x8xi64>
-    view.store %uniform_logical, %results[1, %i] : i64, view<6x8xi64>
-    view.store %uniform_signed, %results[2, %i] : i64, view<6x8xi64>
-    view.store %varying_left, %results[3, %i] : i64, view<6x8xi64>
-    view.store %varying_logical, %results[4, %i] : i64, view<6x8xi64>
-    view.store %varying_signed, %results[5, %i] : i64, view<6x8xi64>
+    %shared_left = scalar.shli %value, %shared_count : i64
+    %shared_logical = scalar.shrui %value, %shared_count : i64
+    %shared_signed = scalar.shrsi %value, %shared_count : i64
+    view.store %uniform_left, %results[0, %i] : i64, view<9x8xi64>
+    view.store %uniform_logical, %results[1, %i] : i64, view<9x8xi64>
+    view.store %uniform_signed, %results[2, %i] : i64, view<9x8xi64>
+    view.store %varying_left, %results[3, %i] : i64, view<9x8xi64>
+    view.store %varying_logical, %results[4, %i] : i64, view<9x8xi64>
+    view.store %varying_signed, %results[5, %i] : i64, view<9x8xi64>
+    view.store %shared_left, %results[6, %i] : i64, view<9x8xi64>
+    view.store %shared_logical, %results[7, %i] : i64, view<9x8xi64>
+    view.store %shared_signed, %results[8, %i] : i64, view<9x8xi64>
   }
   func.return
 }
 
+func.def @set_i64_shift_counts(%count_input: buffer, %amount: index) {
+  %base = index.constant 0 : offset
+  %counts = buffer.view %count_input[%base] : buffer -> view<8xi64>
+  %count = index.cast %amount : index to i64
+  view.store %count, %counts[1] : i64, view<8xi64>
+  view.store %count, %counts[7] : i64, view<8xi64>
+  func.return
+}
+
 check.scenario @vector_i64_shift_values {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
+  check.trial[64](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-9223372036854775808) step(9223372036854775807) period(3) : tensor<8xi64>
     %counts = check.generate.iota offset(0) step(9) : tensor<8xi64>
-    %output = check.generate.fill value(-81985529216486896) : tensor<48xi64>
-    check.compare<@vector_i64_shifts, @vector_i64_shifts_oracle>(%input, %counts, %output) : (tensor<8xi64>, tensor<8xi64>, tensor<48xi64>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<48xi64>
+    check.generate<@set_i64_shift_counts>(%counts, %trial) : (tensor<8xi64>, index) -> ()
+    %output = check.generate.fill value(-81985529216486896) : tensor<72xi64>
+    check.compare<@vector_i64_shifts, @vector_i64_shifts_oracle>(%input, %counts, %output) : (tensor<8xi64>, tensor<8xi64>, tensor<72xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<72xi64>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %inputs = check.entropy.fork %entropy name("values") : check.entropy
+    %amounts = check.entropy.fork %entropy name("counts") : check.entropy
+    %input_seed = check.entropy.read %inputs[%trial] : check.entropy -> i64
+    %count_seed = check.entropy.read %amounts[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%input_seed) range(-9223372036854775808 to 9223372036854775807) : tensor<8xi64>
+    %counts = check.generate.random.uniform seed(%count_seed) range(0 to 63) : tensor<8xi64>
+    %output = check.generate.fill value(-81985529216486896) : tensor<72xi64>
+    check.compare<@vector_i64_shifts, @vector_i64_shifts_oracle>(%input, %counts, %output) : (tensor<8xi64>, tensor<8xi64>, tensor<72xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<72xi64>
     }
   }
   check.return
@@ -315,54 +439,74 @@ check.scenario @vector_i64_shift_values {
 
 // Short signed shifts must restore each lane's sign independently. The last
 // element of each backing row is a guard against writes to inactive lanes.
-func.def @short_signed_shifts(%bytes: buffer, %words: buffer, %byte_output: buffer, %word_output: buffer) {
+func.def @short_signed_i8_shifts(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %byte_source = buffer.view %bytes[%base] : buffer -> view<2x4xi8>
-  %word_source = buffer.view %words[%base] : buffer -> view<2x4xi16>
-  %byte_dest = buffer.view %byte_output[%base] : buffer -> view<4xi8>
-  %word_dest = buffer.view %word_output[%base] : buffer -> view<4xi16>
-  %byte_values = vector.load %byte_source[0, 0] : view<2x4xi8> -> vector<3xi8>
-  %byte_counts = vector.load %byte_source[1, 0] : view<2x4xi8> -> vector<3xi8>
-  %word_values = vector.load %word_source[0, 0] : view<2x4xi16> -> vector<3xi16>
-  %word_counts = vector.load %word_source[1, 0] : view<2x4xi16> -> vector<3xi16>
-  %byte_result = vector.shrsi %byte_values, %byte_counts : vector<3xi8>
-  %word_result = vector.shrsi %word_values, %word_counts : vector<3xi16>
-  vector.store %byte_result, %byte_dest[0] : vector<3xi8>, view<4xi8>
-  vector.store %word_result, %word_dest[0] : vector<3xi16>, view<4xi16>
+  %source = buffer.view %input[%base] : buffer -> view<2x4xi8>
+  %dest = buffer.view %output[%base] : buffer -> view<4xi8>
+  %values = vector.load %source[0, 0] : view<2x4xi8> -> vector<3xi8>
+  %counts = vector.load %source[1, 0] : view<2x4xi8> -> vector<3xi8>
+  %result = vector.shrsi %values, %counts : vector<3xi8>
+  vector.store %result, %dest[0] : vector<3xi8>, view<4xi8>
   func.return
 }
 
-func.def @short_signed_shifts_oracle(%bytes: buffer, %words: buffer, %byte_output: buffer, %word_output: buffer) {
+func.def @short_signed_i8_shifts_oracle(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %byte_source = buffer.view %bytes[%base] : buffer -> view<2x4xi8>
-  %word_source = buffer.view %words[%base] : buffer -> view<2x4xi16>
-  %byte_dest = buffer.view %byte_output[%base] : buffer -> view<4xi8>
-  %word_dest = buffer.view %word_output[%base] : buffer -> view<4xi16>
+  %source = buffer.view %input[%base] : buffer -> view<2x4xi8>
+  %dest = buffer.view %output[%base] : buffer -> view<4xi8>
   %begin = index.constant 0 : index
   %end = index.constant 3 : index
   %step = index.constant 1 : index
   scf.for %i = [%begin to %end step %step] {
-    %byte_value = view.load %byte_source[0, %i] : view<2x4xi8> -> i8
-    %byte_count = view.load %byte_source[1, %i] : view<2x4xi8> -> i8
-    %word_value = view.load %word_source[0, %i] : view<2x4xi16> -> i16
-    %word_count = view.load %word_source[1, %i] : view<2x4xi16> -> i16
-    %byte_result = scalar.shrsi %byte_value, %byte_count : i8
-    %word_result = scalar.shrsi %word_value, %word_count : i16
-    view.store %byte_result, %byte_dest[%i] : i8, view<4xi8>
-    view.store %word_result, %word_dest[%i] : i16, view<4xi16>
+    %value = view.load %source[0, %i] : view<2x4xi8> -> i8
+    %count = view.load %source[1, %i] : view<2x4xi8> -> i8
+    %result = scalar.shrsi %value, %count : i8
+    view.store %result, %dest[%i] : i8, view<4xi8>
+  }
+  func.return
+}
+
+func.def @short_signed_i16_shifts(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<2x4xi16>
+  %dest = buffer.view %output[%base] : buffer -> view<4xi16>
+  %values = vector.load %source[0, 0] : view<2x4xi16> -> vector<3xi16>
+  %counts = vector.load %source[1, 0] : view<2x4xi16> -> vector<3xi16>
+  %result = vector.shrsi %values, %counts : vector<3xi16>
+  vector.store %result, %dest[0] : vector<3xi16>, view<4xi16>
+  func.return
+}
+
+func.def @short_signed_i16_shifts_oracle(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<2x4xi16>
+  %dest = buffer.view %output[%base] : buffer -> view<4xi16>
+  %begin = index.constant 0 : index
+  %end = index.constant 3 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %source[0, %i] : view<2x4xi16> -> i16
+    %count = view.load %source[1, %i] : view<2x4xi16> -> i16
+    %result = scalar.shrsi %value, %count : i16
+    view.store %result, %dest[%i] : i16, view<4xi16>
   }
   func.return
 }
 
 check.scenario @short_signed_shift_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    // The count rows start at element four and carry (1, 4, 7) and (3, 9, 15).
+    // The count row starts at element four and carries (1, 4, 7).
     %bytes = check.generate.iota offset(-11) step(3) : tensor<8xi8>
-    %words = check.generate.iota offset(-21) step(6) : tensor<8xi16>
     %byte_output = check.generate.fill value(91) : tensor<4xi8>
-    %word_output = check.generate.fill value(12345) : tensor<4xi16>
-    check.compare<@short_signed_shifts, @short_signed_shifts_oracle>(%bytes, %words, %byte_output, %word_output) : (tensor<8xi8>, tensor<8xi16>, tensor<4xi8>, tensor<4xi16>) -> () {
+    check.compare<@short_signed_i8_shifts, @short_signed_i8_shifts_oracle>(%bytes, %byte_output) : (tensor<8xi8>, tensor<4xi8>) -> () {
       check.expect.bitwise actual(%byte_output) expected(%byte_output) : tensor<4xi8>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // The count row starts at element four and carries (3, 9, 15).
+    %words = check.generate.iota offset(-21) step(6) : tensor<8xi16>
+    %word_output = check.generate.fill value(12345) : tensor<4xi16>
+    check.compare<@short_signed_i16_shifts, @short_signed_i16_shifts_oracle>(%words, %word_output) : (tensor<8xi16>, tensor<4xi16>) -> () {
       check.expect.bitwise actual(%word_output) expected(%word_output) : tensor<4xi16>
     }
   }

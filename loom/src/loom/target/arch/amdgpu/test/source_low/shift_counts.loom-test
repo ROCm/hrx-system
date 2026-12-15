@@ -1,0 +1,150 @@
+// RUN: emit source-low target=amdgpu:gfx1151 output=low
+
+// Only the shift value needs a VGPR. A count shared across workitems
+// can feed both word and pair shifts directly from the launch argument.
+kernel.def @shared_count() {
+  %launch_unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%launch_unit, %launch_unit, %launch_unit) workgroup_size(%width, %launch_unit, %launch_unit) : index
+} launch(%amount: i32, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %values = buffer.view %input[%origin] : buffer -> view<32xi32>
+  %results = buffer.view %output[%origin] : buffer -> view<3x32xi64>
+  %value = view.load %values[%lane] : view<32xi32> -> i32
+  %count = scalar.assume %amount [range(%amount, 0, 31)] : i32
+  %word = scalar.shrsi %value, %count : i32
+  %signed = scalar.extsi %word : i32 to i64
+  %coordinate = index.cast %value : i32 to index
+  %shift = index.cast %count : i32 to index
+  %logical = index.shrui %coordinate, %shift : index
+  %unsigned = index.cast %logical : index to i64
+  %product = index.shli %coordinate, %shift : index
+  %wide = index.cast %product : index to i64
+  view.store %signed, %results[0, %lane] : i64, view<3x32xi64>
+  view.store %unsigned, %results[1, %lane] : i64, view<3x32xi64>
+  view.store %wide, %results[2, %lane] : i64, view<3x32xi64>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 1, direct_arg_count = 1, direct_arg_names = {arg0 = "amount"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [4], parameter_count = 3, resource_count = 2, resource_offsets = [8, 16], resource_parameter_indices = [1, 2], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @shared_count(%shift: reg<amdgpu.sgpr>) asm {
+  %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %values = resource<hal_binding> {extent = 128, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %results = resource<hal_binding> {extent = 768, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %28 = v_lshlrev_b32_src0_inline %lane, 2
+  %coordinate = global_load_b32_saddr %28, %values
+  %word = v_ashrrev_i32 %shift, %coordinate
+  %31 = v_ashrrev_i32_src0_inline %word, 31
+  %signed = concat(%word, %31) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %logical = v_lshrrev_b32 %shift, %coordinate
+  %34 = v_ashrrev_i32_src0_inline %logical, 31
+  %unsigned = concat(%logical, %34) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %36 = v_ashrrev_i32_src0_inline %coordinate, 31
+  %37 = concat(%coordinate, %36) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %wide = v_lshlrev_b64 %shift, %37
+  %39 = v_lshlrev_b32_src0_inline %lane, 3
+  global_store_b64_saddr %39, %signed, %results
+  global_store_b64_saddr %39, %unsigned, %results {offset = 256}
+  global_store_b64_saddr %39, %wide, %results {offset = 512}
+  return
+}
+
+// ====
+
+// In the opposite direction VSRC1 still requires a vector register.
+kernel.def @varying_count() {
+  %launch_unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%launch_unit, %launch_unit, %launch_unit) workgroup_size(%width, %launch_unit, %launch_unit) : index
+} launch(%value: i32, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %results = buffer.view %output[%origin] : buffer -> view<32xi32>
+  %shift = index.cast %lane : index to i32
+  %word = scalar.shli %value, %shift : i32
+  view.store %word, %results[%lane] : i32, view<32xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 1, direct_arg_count = 1, direct_arg_names = {arg0 = "value"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [4], parameter_count = 2, resource_count = 1, resource_offsets = [8], resource_parameter_indices = [1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @varying_count(%value: reg<amdgpu.sgpr>) asm {
+  %shift = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %results = resource<hal_binding> {extent = 128, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %12 = v_mov_b32_copy %value
+  %word = v_lshlrev_b32 %shift, %12
+  %14 = v_lshlrev_b32_src0_inline %shift, 2
+  global_store_b32_saddr %14, %word, %results
+  return
+}
+
+// ====
+
+// An element shared within a vector can still vary across workitems.
+func.def @lane_shared(%words: vector<2xi32>, %pairs: vector<2xi64>, %amount: i64) -> (vector<2xi32>, vector<2xi64>) {
+  %count = scalar.trunci %amount : i64 to i32
+  %a = vector.splat %count : vector<2xi32>
+  %b = vector.splat %amount : vector<2xi64>
+  %left = vector.shli %words, %a : vector<2xi32>
+  %right = vector.shrsi %pairs, %b : vector<2xi64>
+  func.return %left, %right : vector<2xi32>, vector<2xi64>
+}
+
+// ----
+low.func.def target<amdgpu.rdna3_5.core> abi(hal_kernel) @lane_shared(%words: reg<amdgpu.vgpr x2>, %pairs: reg<amdgpu.vgpr x4>, %amount: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x4>) asm {
+  %count = slice %amount[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %16 = slice %words[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %17 = v_lshlrev_b32 %count, %16
+  %18 = slice %words[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %19 = v_lshlrev_b32 %count, %18
+  %left = concat(%17, %19) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %22 = slice %pairs[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %23 = v_ashrrev_i64 %count, %22
+  %24 = slice %pairs[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %25 = v_ashrrev_i64 %count, %24
+  %right = concat(%23, %25) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  return %left, %right
+}
+
+// ====
+
+// A scalar launch count supplies a single word to every pair shift.
+kernel.def @shared_pairs() {
+  %launch_unit = index.constant 1 : index
+  kernel.launch.config workgroups(%launch_unit, %launch_unit, %launch_unit) workgroup_size(%launch_unit, %launch_unit, %launch_unit) : index
+} launch(%amount: i64, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<2xi64>
+  %results = buffer.view %output[%origin] : buffer -> view<2xi64>
+  %value = vector.load %values[0] : view<2xi64> -> vector<2xi64>
+  %count = vector.splat %amount : vector<2xi64>
+  %shifted = vector.shrui %value, %count : vector<2xi64>
+  vector.store %shifted, %results[0] : vector<2xi64>, view<2xi64>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 2, direct_arg_count = 1, direct_arg_names = {arg0 = "amount"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [8], parameter_count = 3, resource_count = 2, resource_offsets = [8, 16], resource_parameter_indices = [1, 2], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @shared_pairs(%amount: reg<amdgpu.sgpr x2>) asm {
+  %values = resource<hal_binding> {extent = 16, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %results = resource<hal_binding> {extent = 16, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %13 = s_mov_b32 0
+  %value = s_load_dwordx4 %values, %13
+  %15 = slice %amount[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %16 = slice %value[0] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %17 = v_mov_b32_copy %16
+  %18 = slice %value[1] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %19 = v_mov_b32_copy %18
+  %20 = slice %value[2] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %21 = v_mov_b32_copy %20
+  %22 = slice %value[3] : reg<amdgpu.sgpr x4> -> reg<amdgpu.sgpr>
+  %23 = v_mov_b32_copy %22
+  %24 = concat(%17, %19, %21, %23) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %25 = slice %24[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %26 = v_lshrrev_b64 %15, %25
+  %27 = slice %24[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %28 = v_lshrrev_b64 %15, %27
+  %shifted = concat(%26, %28) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  %30 = v_mov_b32 0
+  global_store_b128_saddr %30, %shifted, %results
+  return
+}

@@ -128,9 +128,9 @@ low.func.def public target<amdgpu.cdna2.core> abi(hal_kernel) @local_pointer_bou
   scratch_store_dword_vaddr %40, %46 {offset = 8}
   %49 = v_mov_b32 11
   scratch_store_dword_vaddr %40, %49 {offset = 12}
-  %55 = v_lshlrev_b32_src0_inline %index, 2
-  %56 = scratch_load_dword_vaddr %55 : reg<amdgpu.vgpr>
-  return %56
+  %54 = v_lshlrev_b32_src0_inline %index, 2
+  %55 = scratch_load_dword_vaddr %54 : reg<amdgpu.vgpr>
+  return %55
 }
 
 // ====

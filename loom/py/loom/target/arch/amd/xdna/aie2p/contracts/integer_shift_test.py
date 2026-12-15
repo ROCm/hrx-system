@@ -8,21 +8,24 @@
 
 from __future__ import annotations
 
+from loom.target.arch.amd.xdna.aie.vector_shifts import (
+    INTEGER_SHIFT_OPERATIONS,
+    IntegerShiftOperation,
+)
 from loom.target.arch.amd.xdna.aie2p.contracts.integer_shift import (
     AIE2P_INTEGER_SHIFT_RULES,
-    INTEGER_SHIFT_OPERATIONS,
-    INTEGER_SHIFT_RULE_SHAPES,
-    IntegerShiftOperation,
-    IntegerShiftRuleShape,
 )
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorRule,
     EmitDescriptorOp,
+    EmitRegisterSlice,
     Guard,
+    Scalar,
     ValueProject,
     ValueProjectKind,
     ValueRef,
+    Vector,
 )
 
 ScalarOrVector = int | tuple[int, ...]
@@ -39,28 +42,19 @@ def _signed(value: int, bits: int) -> int:
 
 def _shape_rules(
     operation: IntegerShiftOperation,
-    rule_shape: IntegerShiftRuleShape,
+    bits: int,
 ) -> tuple[DescriptorRule, ...]:
+    packet = Vector(
+        f"i{bits}", minimum_static_elements=1, maximum_static_elements=512 // bits
+    )
     typed_guards = tuple(
-        Guard.value_type(field, rule_shape.vector_type)
-        for field in ("lhs", "rhs", "result")
+        Guard.value_type(field, packet) for field in ("lhs", "rhs", "result")
     )
     return tuple(
         rule
         for rule in AIE2P_INTEGER_SHIFT_RULES
         if rule.source_op is operation.source_op and rule.guards[:3] == typed_guards
     )
-
-
-def _full_shape(element_bits: int) -> IntegerShiftRuleShape:
-    shapes = [
-        shape
-        for shape in INTEGER_SHIFT_RULE_SHAPES
-        if shape.element_bits == element_bits
-        and shape.minimum_element_count == shape.native_element_count
-    ]
-    assert len(shapes) == 1
-    return shapes[0]
 
 
 def _uniform_rule(
@@ -77,7 +71,7 @@ def _uniform_rule(
     range_guard = Guard.value_i64_range("rhs", *count_range)
     rules = [
         rule
-        for rule in _shape_rules(operation, _full_shape(element_bits))
+        for rule in _shape_rules(operation, element_bits)
         if range_guard in rule.guards
     ]
     assert len(rules) == 1
@@ -89,7 +83,7 @@ def _varying_rule(
 ) -> DescriptorRule:
     rules = [
         rule
-        for rule in _shape_rules(operation, _full_shape(element_bits))
+        for rule in _shape_rules(operation, element_bits)
         if rule.report_key == "integer_shift.varying.barrel"
     ]
     assert len(rules) == 1
@@ -135,9 +129,15 @@ def _evaluate(
     values: dict[ValueRef, ScalarOrVector] = {
         ValueRef.operand("lhs"): lhs,
         ValueRef.operand("rhs"): rhs,
+        ValueRef.uniform_element_origin_operand("rhs"): count,
     }
     state: dict[str, int] = {}
     for emit in rule.emit:
+        if isinstance(emit, EmitRegisterSlice):
+            assert emit.source == ValueRef.uniform_element_origin_operand("rhs")
+            assert emit.unit_offset == 0 and emit.unit_count == 1
+            values[emit.result] = count & _mask(32)
+            continue
         assert isinstance(emit, EmitDescriptorOp)
         key = emit.descriptor.key.removeprefix("amd.xdna.aie2p.")
         if key.startswith("state."):
@@ -148,6 +148,10 @@ def _evaluate(
         operands = {name: values[ref] for name, ref in emit.operands.items()}
         if emit.form is DescriptorEmitForm.CONST:
             result: ScalarOrVector = _project(emit.immediates["i"], count)
+        elif key == "and.i32":
+            result = operands["s0"] & operands["s1"]
+        elif key == "select.nonzero.i32":
+            result = operands["s0"] if operands["s2"] else operands["s1"]
         elif key == "add.i32.immediate.shift":
             assert isinstance(operands["s0"], int)
             result = operands["s0"] + emit.immediates["imm"]
@@ -234,11 +238,17 @@ def _evaluate(
             assert isinstance(shift, int)
             assert state["saturation"] == 0
             assert state["rounding"] == 0
+            assert -4 <= shift <= 59
             element_bits = _integer_packet_bits(key, state)
             wide_bits = element_bits * (4 if ".4x." in key else 2)
-            signed = ".signed." in key
+            # SRS signedness affects saturation. With saturation disabled
+            # the accumulator itself always shifts arithmetically.
             result = tuple(
-                (value >> shift if signed else (value & _mask(wide_bits)) >> shift)
+                (
+                    (_signed(value, wide_bits) >> shift)
+                    if shift >= 0
+                    else (value << -shift)
+                )
                 & _mask(element_bits)
                 for value in source
             )
@@ -305,39 +315,20 @@ def _input_values(element_bits: int) -> tuple[int, ...]:
 
 
 def test_integer_shift_rules_cover_every_packet_type_and_mechanism() -> None:
-    assert len(AIE2P_INTEGER_SHIFT_RULES) == 60
+    assert len(AIE2P_INTEGER_SHIFT_RULES) == 42
     assert {rule.report_key for rule in AIE2P_INTEGER_SHIFT_RULES} == {
         "integer_shift.uniform.accumulator",
+        "integer_shift.shared.accumulator",
+        "integer_shift.shared.i64_words",
         "integer_shift.uniform.i64_words",
         "integer_shift.varying.barrel",
     }
 
-    for element_bits in (8, 16, 32, 64):
-        shapes = [
-            shape
-            for shape in INTEGER_SHIFT_RULE_SHAPES
-            if shape.element_bits == element_bits
-        ]
-        assert len(shapes) == 2
-        covered = set()
-        for shape in shapes:
-            elements = set(
-                range(shape.minimum_element_count, shape.maximum_element_count + 1)
-            )
-            assert covered.isdisjoint(elements)
-            covered.update(elements)
-            assert (
-                shape.vector_type.minimum_static_elements == shape.minimum_element_count
-            )
-            assert (
-                shape.vector_type.maximum_static_elements == shape.maximum_element_count
-            )
-            assert shape.vector_type.minimum_lanes is None
-            assert shape.vector_type.maximum_lanes is None
-        assert covered == set(range(1, 512 // element_bits + 1))
-
     for rule in AIE2P_INTEGER_SHIFT_RULES:
-        assert all(isinstance(emit, EmitDescriptorOp) for emit in rule.emit)
+        assert all(
+            isinstance(emit, (EmitDescriptorOp, EmitRegisterSlice))
+            for emit in rule.emit
+        )
         descriptor_keys = tuple(
             emit.descriptor.key
             for emit in rule.emit
@@ -346,8 +337,11 @@ def test_integer_shift_rules_cover_every_packet_type_and_mechanism() -> None:
         assert not any(
             ".extract." in key or ".insert." in key for key in descriptor_keys
         )
-        if rule.report_key != "integer_shift.varying.barrel":
+        if rule.report_key.startswith("integer_shift.shared."):
             assert rule.priority == 1
+            assert Guard.value_exact_i64("rhs") not in rule.guards
+        elif rule.report_key != "integer_shift.varying.barrel":
+            assert rule.priority == 2
             assert Guard.value_exact_i64("rhs") in rule.guards
         else:
             assert rule.priority == 0
@@ -357,26 +351,10 @@ def test_integer_shift_rules_cover_every_packet_type_and_mechanism() -> None:
 def test_full_and_partial_packets_share_one_bounded_recipe() -> None:
     for operation in INTEGER_SHIFT_OPERATIONS:
         for element_bits in (8, 16, 32, 64):
-            shapes = [
-                shape
-                for shape in INTEGER_SHIFT_RULE_SHAPES
-                if shape.element_bits == element_bits
-            ]
-            full_shape = next(
-                shape
-                for shape in shapes
-                if shape.minimum_element_count == shape.native_element_count
-            )
-            partial_shape = next(shape for shape in shapes if shape is not full_shape)
-            full_rules = _shape_rules(operation, full_shape)
-            partial_rules = _shape_rules(operation, partial_shape)
-            assert len(full_rules) == len(partial_rules)
-            for full, partial in zip(full_rules, partial_rules, strict=True):
-                assert full.report_key == partial.report_key
-                assert [emit.descriptor.key for emit in full.emit] == [
-                    emit.descriptor.key for emit in partial.emit
-                ]
-                assert len(full.emit) <= 128
+            rules = _shape_rules(operation, element_bits)
+            # Exact pair shifts specialize zero and the two word ranges.
+            assert len(rules) == (5 if element_bits == 64 else 3)
+            assert all(len(rule.emit) <= 128 for rule in rules)
 
 
 def test_uniform_integer_shift_recipes_are_exact_for_every_valid_count() -> None:
@@ -399,6 +377,35 @@ def test_uniform_integer_shift_recipes_are_exact_for_every_valid_count() -> None
                     for value in values
                 )
                 assert actual == expected
+
+
+def test_shared_integer_shifts_cover_every_valid_count() -> None:
+    for operation in INTEGER_SHIFT_OPERATIONS:
+        for bits in (8, 16, 32, 64):
+            (rule,) = (
+                rule
+                for rule in _shape_rules(operation, bits)
+                if Guard.uniform_element_origin_type("rhs", Scalar(f"i{bits}"))
+                in rule.guards
+            )
+            origin = ValueRef.uniform_element_origin_operand("rhs")
+            assert all(
+                ValueRef.operand("rhs") not in emit.operands.values()
+                for emit in rule.emit
+                if isinstance(emit, EmitDescriptorOp)
+            )
+            assert any(
+                emit.source == origin
+                if isinstance(emit, EmitRegisterSlice)
+                else origin in emit.operands.values()
+                for emit in rule.emit
+            )
+            values = _input_values(bits)
+            for count in range(bits):
+                actual = _unpack(_evaluate(rule, _pack(values, bits), (), count), bits)
+                assert actual == tuple(
+                    _reference(operation, value, count, bits) for value in values
+                )
 
 
 def test_varying_integer_shift_recipes_cover_every_valid_count() -> None:

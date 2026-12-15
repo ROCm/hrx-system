@@ -36,6 +36,7 @@ iree_py_library(
         "integer_float.py",
         "integer_reduction.py",
         "integer_rotation.py",
+        "integer_shift.py",
         "integer_unary.py",
         "interleave.py",
         "lane_movement.py",

@@ -394,6 +394,7 @@ loom_check_test_suite(
         "address.loom-test",
         "floating.loom-test",
         "integer.loom-test",
+        "integer_shifts.loom-test",
         "lanes.loom-test",
         "locks.loom-test",
         "matrix.loom-test",

@@ -355,7 +355,7 @@ _INTEGER_SHIFT_SHAPES = {
 }
 
 
-def _configure_integer_shift(program: PacketProgram, *, rounding_mode: int = 0) -> None:
+def configure_integer_shift(program: PacketProgram, *, rounding_mode: int = 0) -> None:
     """Sets the instruction state shared by integer widen/narrow shifts."""
 
     _, mode = _INTEGER_SHIFT_SHAPES[program.element_bits]
@@ -428,7 +428,7 @@ def shift_integer_packet(
     # Configure both halves before emitting either instruction. Besides making
     # the coupled widen/narrow contract explicit, this preserves the canonical
     # state-before-program order used by existing packet recipes.
-    _configure_integer_shift(program)
+    configure_integer_shift(program)
     wide = widen_integer_packet(
         program,
         f"{name}_wide" if name is not None else "result_wide",
@@ -465,7 +465,7 @@ def shift_integer_packet_fixed(
     # materializing immediates and materialize each immediate immediately
     # before its consumer. Keep that stable as this helper generalizes beyond
     # i32 so unrelated exact lowerings do not churn.
-    _configure_integer_shift(program, rounding_mode=rounding_mode)
+    configure_integer_shift(program, rounding_mode=rounding_mode)
     wide = widen_integer_packet(
         program,
         f"{name}_wide" if name is not None else "result_wide",

@@ -54,6 +54,7 @@ from loom.target.arch.amd.xdna.aie4.core_lanes import (
 )
 from loom.target.arch.amd.xdna.aie4.core_logic import logic_rules
 from loom.target.arch.amd.xdna.aie4.core_panels import panel_rules
+from loom.target.arch.amd.xdna.aie4.core_shifts import shift_rules
 from loom.target.contracts import (
     ContractFragment,
     DescriptorEmitForm,
@@ -744,6 +745,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_view_carriers(),
         *_floating_arithmetic(),
         *logic_rules(_descriptor),
+        *shift_rules(_descriptor),
         *lane_rules(_descriptor, _PAYLOADS),
         *panel_rules(_descriptor, _POINTER.emit),
         ValueAliasRule(

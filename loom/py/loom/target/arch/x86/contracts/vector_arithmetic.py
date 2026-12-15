@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.x86.contracts.integer_shift import avx2_composed_shift_rules
 from loom.target.arch.x86.contracts.integer_unary import integer_unary_rules
 from loom.target.arch.x86.contracts.rule_builders import (
     DescriptorLookup as _DescriptorLookup,
@@ -43,7 +44,6 @@ from loom.target.arch.x86.vector_families import (
     AVX512_VECTOR_BIT_WIDTHS,
     AVX512VL_INTEGER_BINARY_FAMILIES,
     AVX512VL_UNIFORM_SHIFT_FAMILIES,
-    AVX512VL_VECTOR_BIT_WIDTHS,
     FLOAT_ELEMENTS,
     VectorBinaryFamily,
     VectorElement,
@@ -246,9 +246,9 @@ def _immediate_shift_rules(
 ) -> tuple[DescriptorRule, ...]:
     rules: list[DescriptorRule] = []
     for family in families:
-        for width in vector_bit_widths:
+        for carrier in vector_carriers(family.element, vector_bit_widths):
             descriptor = descriptor_lookup(
-                f"{descriptor_key_prefix}.{family.mnemonic}.{_REGISTER_SUFFIXES[width]}"
+                f"{descriptor_key_prefix}.{family.mnemonic}.{carrier.descriptor_suffix}"
             )
             rules.append(
                 DescriptorRule(
@@ -257,11 +257,15 @@ def _immediate_shift_rules(
                     # One immediate instruction wins over either count setup.
                     priority=2,
                     guards=(
-                        # Reject varying counts before testing packet shapes.
                         Guard.value_exact_i64("rhs"),
+                        *(
+                            (Guard.descriptor_available(descriptor),)
+                            if descriptor.feature_mask_words
+                            else ()
+                        ),
                         *_typed_guards(
                             ("lhs", "rhs", "result"),
-                            _full_vector_type(family.element, width),
+                            carrier.value_type,
                         ),
                         Guard.value_i64_range("rhs", 0, family.element.bit_width - 1),
                     ),
@@ -278,14 +282,18 @@ def _immediate_shift_rules(
     return tuple(rules)
 
 
-def _avx2_uniform_shift_rules(
+def _xmm_count_shift_rules(
     descriptor_lookup: _DescriptorLookup,
+    *,
+    evex: bool,
 ) -> tuple[DescriptorRule, ...]:
     rules: list[DescriptorRule] = []
     origin = ValueRef.uniform_element_origin_operand("rhs")
     normalized = ValueRef.temporary("normalized_count")
     count = ValueRef.temporary("count")
-    for family in AVX2_UNIFORM_SHIFT_FAMILIES:
+    prefix = "avx512" if evex else "avx2"
+    families = AVX512VL_UNIFORM_SHIFT_FAMILIES if evex else AVX2_UNIFORM_SHIFT_FAMILIES
+    for family in families:
         bit_width = family.element.bit_width
         # The ISA reads all 64 low count bits, not the logical I16. VMOVD
         # clears the upper dword but requires an explicitly normalized word.
@@ -306,24 +314,31 @@ def _avx2_uniform_shift_rules(
             if bit_width == 64
             else "x86.avx2.vmovd.xmm.gpr32"
         )
-        for width in AVX2_VECTOR_BIT_WIDTHS:
+        for carrier in vector_carriers(family.element, AVX2_CARRIER_VECTOR_BIT_WIDTHS):
             descriptor = descriptor_lookup(
-                f"x86.avx2.{family.mnemonic}.count.{_REGISTER_SUFFIXES[width]}"
+                f"x86.{prefix}.{family.mnemonic}.count.{carrier.descriptor_suffix}"
             )
             rules.append(
                 DescriptorRule(
                     source_op=_INTEGER_SOURCE_OPS[family.source_operation],
                     descriptor=descriptor,
+                    # All three qword shifts can share one VMOVQ on VL.
+                    priority=1 if evex else 0,
                     guards=(
-                        # Reject absent scalar origins before packet shapes.
+                        # A defined shift already has an in-range count. Only
+                        # its scalar origin matters for the XMM count form.
                         Guard.uniform_element_origin_type(
                             "rhs", Scalar(family.element.name)
                         ),
+                        *(
+                            (Guard.descriptor_available(descriptor),)
+                            if descriptor.feature_mask_words
+                            else ()
+                        ),
                         *_typed_guards(
                             ("lhs", "rhs", "result"),
-                            _full_vector_type(family.element, width),
+                            carrier.value_type,
                         ),
-                        Guard.value_i64_range("rhs", 0, bit_width - 1),
                     ),
                     emit=(
                         *normalization,
@@ -356,9 +371,9 @@ def avx2_vector_arithmetic_rules(
             descriptor_lookup,
             "x86.avx2",
             AVX2_UNIFORM_SHIFT_FAMILIES,
-            AVX2_VECTOR_BIT_WIDTHS,
+            AVX2_CARRIER_VECTOR_BIT_WIDTHS,
         ),
-        *_avx2_uniform_shift_rules(descriptor_lookup),
+        *_xmm_count_shift_rules(descriptor_lookup, evex=False),
         *direct_vector_family_rules(
             descriptor_lookup,
             descriptor_key_prefix="x86.avx2",
@@ -374,6 +389,7 @@ def avx2_vector_arithmetic_rules(
             integer_families=(),
             float_families=AVX2_FLOAT_BINARY_FAMILIES,
         ),
+        *avx2_composed_shift_rules(descriptor_lookup),
         *_bitwise_vector_family_rules(
             descriptor_lookup,
             descriptor_key_prefix="x86.avx2",
@@ -405,8 +421,9 @@ def avx512_vector_arithmetic_rules(
             descriptor_lookup,
             "x86.avx512",
             AVX512VL_UNIFORM_SHIFT_FAMILIES,
-            AVX512VL_VECTOR_BIT_WIDTHS,
+            AVX2_CARRIER_VECTOR_BIT_WIDTHS,
         ),
+        *_xmm_count_shift_rules(descriptor_lookup, evex=True),
         *direct_vector_family_rules(
             descriptor_lookup,
             descriptor_key_prefix="x86.avx512",
@@ -417,7 +434,7 @@ def avx512_vector_arithmetic_rules(
         *direct_vector_family_rules(
             descriptor_lookup,
             descriptor_key_prefix="x86.avx512",
-            vector_bit_widths=AVX512VL_VECTOR_BIT_WIDTHS,
+            vector_bit_widths=AVX2_CARRIER_VECTOR_BIT_WIDTHS,
             integer_families=AVX512VL_INTEGER_BINARY_FAMILIES,
             float_families=(),
             # AVX512 broadcasts a narrow GPR directly. Its word variable

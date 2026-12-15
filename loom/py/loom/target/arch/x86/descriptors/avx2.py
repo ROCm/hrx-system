@@ -28,7 +28,6 @@ from loom.target.arch.x86.vector_families import (
     AVX2_SCALAR_FLOAT_EXTREMA_MNEMONICS,
     AVX2_SCALAR_FLOAT_FMA_MNEMONICS,
     AVX2_SCALAR_FLOAT_ROOT_FAMILIES,
-    AVX2_UNIFORM_SHIFT_FAMILIES,
     AVX2_VECTOR_BIT_WIDTHS,
     FLOAT_ELEMENTS,
     FLOAT_EXTREMA_MNEMONICS,
@@ -104,6 +103,7 @@ from .integer_float import (
     integer_float_descriptors,
     vector_integer_float_descriptors,
 )
+from .integer_shift import uniform_shift_descriptors
 from .integer_unary import integer_unary_descriptors
 from .memory import broadcast_memory_descriptors, simd_memory_descriptors
 from .register_transfer import register_transfer_descriptors
@@ -415,65 +415,7 @@ def _vector_widen_descriptor(
 
 _X86_AVX2_VECTOR_DESCRIPTORS = (
     *integer_unary_descriptors(evex=False),
-    *(
-        _vex_descriptor(
-            Descriptor(
-                key=f"x86.avx2.{family.mnemonic}.{register_suffix}",
-                mnemonic=family.mnemonic,
-                semantic_tag=f"{family.semantic}.{family.element.name}x{family.element.lane_count(vector_bit_width)}",
-                operands=(
-                    _vector_result(vector_bit_width),
-                    _vector_operand(vector_bit_width, "source"),
-                ),
-                immediates=(
-                    Immediate(
-                        "shift", ImmediateKind.UNSIGNED, bit_width=8, unsigned_max=255
-                    ),
-                ),
-                asm_forms=_asm(
-                    mnemonic=f"{family.mnemonic}.{register_suffix}",
-                    results=("dst",),
-                    operands=("source",),
-                    immediates=("shift",),
-                ),
-                schedule_class=_VECTOR_INTEGER_SCHEDULE_CLASSES[vector_bit_width],
-                flags=(DescriptorFlag.DEAD_REMOVABLE,),
-            ),
-            instruction,
-        )
-        for family, instruction in zip(
-            AVX2_UNIFORM_SHIFT_FAMILIES,
-            native.AVX2_UNIFORM_SHIFT_IMMEDIATE,
-            strict=True,
-        )
-        for vector_bit_width, register_suffix in _VECTOR_REGISTER_SUFFIXES.items()
-    ),
-    *(
-        _vex_descriptor(
-            Descriptor(
-                key=f"x86.avx2.{family.mnemonic}.count.{register_suffix}",
-                mnemonic=family.mnemonic,
-                semantic_tag=f"{family.semantic}.{family.element.name}x{family.element.lane_count(vector_bit_width)}",
-                operands=(
-                    _vector_result(vector_bit_width),
-                    _vector_operand(vector_bit_width, "source"),
-                    _xmm_operand("count"),
-                ),
-                asm_forms=_asm(
-                    mnemonic=f"{family.mnemonic}.count.{register_suffix}",
-                    results=("dst",),
-                    operands=("source", "count"),
-                ),
-                schedule_class=_VECTOR_INTEGER_SCHEDULE_CLASSES[vector_bit_width],
-                flags=(DescriptorFlag.DEAD_REMOVABLE,),
-            ),
-            instruction,
-        )
-        for family, instruction in zip(
-            AVX2_UNIFORM_SHIFT_FAMILIES, native.AVX2_UNIFORM_SHIFT_COUNT, strict=True
-        )
-        for vector_bit_width, register_suffix in _VECTOR_REGISTER_SUFFIXES.items()
-    ),
+    *uniform_shift_descriptors(evex=False),
     *register_transfer_descriptors(evex=False),
     *(
         _vex_descriptor(

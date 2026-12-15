@@ -110,6 +110,7 @@ loom_corpus_test(
             "numeric/vector/interleave.loom",
             "numeric/vector/integer_bitwise.loom",
             "numeric/vector/integer_selection.loom",
+            "numeric/vector/integer_shifts.loom",
             "numeric/vector/lanes.loom",
             "numeric/vector/packed/dot.loom",
             "numeric/vector/refinement.loom",

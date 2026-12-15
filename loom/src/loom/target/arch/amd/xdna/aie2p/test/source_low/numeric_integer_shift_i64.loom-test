@@ -16,16 +16,16 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i64x8_uniform_shi
   %16 = vshuffle %input, %input, %14
   %18 = mov.short 32
   %19 = add.shift %18, -32
-  %20 = mov.shift 0
-  %21 = vsub.32 %16, %16
   set.saturation 0
   set.ups-mode 1
   set.srs-mode 1
   set.rounding 0
+  %20 = vsub.32 %input, %input
+  %21 = mov.shift 0
   %22 = vups.2x.x-to-c.unsigned %16, %19
-  %23 = vsrs.2x.c-to-x.unsigned %22, %20
+  %23 = vsrs.2x.c-to-x.unsigned %22, %21
   %24 = mova.i32 16
-  %left = vshuffle %21, %23, %24
+  %left = vshuffle %20, %23, %24
   %27 = mova.i32 5
   %29 = vshuffle %input, %input, %27
   %30 = mov.short -31
@@ -34,17 +34,17 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i64x8_uniform_shi
   %34 = vups.2x.x-to-c.unsigned %16, %31
   %35 = vsrs.2x.c-to-x.unsigned %34, %33
   %36 = vups.2x.x-to-c.unsigned %29, %31
-  %37 = vsrs.2x.c-to-x.unsigned %36, %20
-  %38 = vbor %35, %37
-  %39 = vsrs.2x.c-to-x.unsigned %36, %33
-  %logical = vshuffle %38, %39, %24
+  %37 = vsrs.2x.c-to-x.unsigned %36, %21
+  %38 = vsrs.2x.c-to-x.unsigned %36, %33
+  %39 = vbor %35, %37
+  %logical = vshuffle %39, %38, %24
   %46 = mov.short 63
   %47 = add.shift %46, -32
-  %50 = vups.2x.x-to-c.signed %29, %20
-  %51 = vsrs.2x.c-to-x.signed %50, %47
-  %53 = mov.shift 31
-  %54 = vsrs.2x.c-to-x.signed %50, %53
-  %signed = vshuffle %51, %54, %24
+  %49 = vups.2x.x-to-c.signed %29, %21
+  %50 = mov.shift 31
+  %51 = vsrs.2x.c-to-x.signed %49, %50
+  %53 = vsrs.2x.c-to-x.signed %49, %47
+  %signed = vshuffle %53, %51, %24
   return %left, %logical, %signed
 }
 
@@ -71,85 +71,126 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @i64x2x3_varying_s
   %18 = vshuffle %counts, %counts, %14
   %19 = mov.short 1
   %20 = vbcst.32 %19
+  set.saturation 0
+  set.ups-mode 1
+  set.srs-mode 1
+  set.rounding 0
   %21 = mov.shift 31
   %22 = mov.shift 0
   %23 = mov.shift 32
-  set.saturation 0
-  set.ups-mode 1
   %24 = vups.2x.x-to-c.unsigned %16, %21
-  set.srs-mode 1
-  set.rounding 0
   %25 = vsrs.2x.c-to-x.unsigned %24, %23
   %26 = vups.2x.x-to-c.signed %17, %21
   %27 = vsrs.2x.c-to-x.signed %26, %22
-  %28 = vbor %25, %27
-  %29 = vsrs.2x.c-to-x.signed %26, %23
+  %28 = vsrs.2x.c-to-x.signed %26, %23
+  %29 = vbor %25, %27
   %30 = vband %18, %20
   %31 = veqz.32.el.low32 %30
   %32 = predicate.complete.zero.high32 %31, 0
-  %33 = vsel.32.mask64 %28, %16, %32
-  %34 = vsel.32.mask64 %29, %17, %32
+  %33 = vsel.32.mask64 %29, %16, %32
+  %34 = vsel.32.mask64 %28, %17, %32
   %35 = vadd.32 %20, %20
   %36 = mov.shift 30
   %37 = vups.2x.x-to-c.unsigned %33, %36
   %38 = vsrs.2x.c-to-x.unsigned %37, %23
   %39 = vups.2x.x-to-c.signed %34, %36
   %40 = vsrs.2x.c-to-x.signed %39, %22
-  %41 = vbor %38, %40
-  %42 = vsrs.2x.c-to-x.signed %39, %23
+  %41 = vsrs.2x.c-to-x.signed %39, %23
+  %42 = vbor %38, %40
   %43 = vband %18, %35
   %44 = veqz.32.el.low32 %43
   %45 = predicate.complete.zero.high32 %44, 0
-  %46 = vsel.32.mask64 %41, %33, %45
-  %47 = vsel.32.mask64 %42, %34, %45
+  %46 = vsel.32.mask64 %42, %33, %45
+  %47 = vsel.32.mask64 %41, %34, %45
   %48 = vadd.32 %35, %35
   %49 = mov.shift 28
   %50 = vups.2x.x-to-c.unsigned %46, %49
   %51 = vsrs.2x.c-to-x.unsigned %50, %23
   %52 = vups.2x.x-to-c.signed %47, %49
   %53 = vsrs.2x.c-to-x.signed %52, %22
-  %54 = vbor %51, %53
-  %55 = vsrs.2x.c-to-x.signed %52, %23
+  %54 = vsrs.2x.c-to-x.signed %52, %23
+  %55 = vbor %51, %53
   %56 = vband %18, %48
   %57 = veqz.32.el.low32 %56
   %58 = predicate.complete.zero.high32 %57, 0
-  %59 = vsel.32.mask64 %54, %46, %58
-  %60 = vsel.32.mask64 %55, %47, %58
+  %59 = vsel.32.mask64 %55, %46, %58
+  %60 = vsel.32.mask64 %54, %47, %58
   %61 = vadd.32 %48, %48
   %62 = mov.shift 24
   %63 = vups.2x.x-to-c.unsigned %59, %62
   %64 = vsrs.2x.c-to-x.unsigned %63, %23
   %65 = vups.2x.x-to-c.signed %60, %62
   %66 = vsrs.2x.c-to-x.signed %65, %22
-  %67 = vbor %64, %66
-  %68 = vsrs.2x.c-to-x.signed %65, %23
+  %67 = vsrs.2x.c-to-x.signed %65, %23
+  %68 = vbor %64, %66
   %69 = vband %18, %61
   %70 = veqz.32.el.low32 %69
   %71 = predicate.complete.zero.high32 %70, 0
-  %72 = vsel.32.mask64 %67, %59, %71
-  %73 = vsel.32.mask64 %68, %60, %71
+  %72 = vsel.32.mask64 %68, %59, %71
+  %73 = vsel.32.mask64 %67, %60, %71
   %74 = vadd.32 %61, %61
   %75 = mov.shift 16
   %76 = vups.2x.x-to-c.unsigned %72, %75
   %77 = vsrs.2x.c-to-x.unsigned %76, %23
   %78 = vups.2x.x-to-c.signed %73, %75
   %79 = vsrs.2x.c-to-x.signed %78, %22
-  %80 = vbor %77, %79
-  %81 = vsrs.2x.c-to-x.signed %78, %23
+  %80 = vsrs.2x.c-to-x.signed %78, %23
+  %81 = vbor %77, %79
   %82 = vband %18, %74
   %83 = veqz.32.el.low32 %82
   %84 = predicate.complete.zero.high32 %83, 0
-  %85 = vsel.32.mask64 %80, %72, %84
-  %86 = vsel.32.mask64 %81, %73, %84
+  %85 = vsel.32.mask64 %81, %72, %84
+  %86 = vsel.32.mask64 %80, %73, %84
   %87 = vadd.32 %74, %74
-  %89 = vups.2x.x-to-c.signed %86, %22
-  %90 = vsrs.2x.c-to-x.signed %89, %21
-  %91 = vband %18, %87
-  %92 = veqz.32.el.low32 %91
-  %93 = predicate.complete.zero.high32 %92, 0
-  %94 = vsel.32.mask64 %86, %85, %93
-  %95 = vsel.32.mask64 %90, %86, %93
-  %96 = mova.i32 16
-  %result = vshuffle %94, %95, %96
+  %88 = vups.2x.x-to-c.signed %86, %22
+  %89 = vsrs.2x.c-to-x.signed %88, %21
+  %90 = vband %18, %87
+  %91 = veqz.32.el.low32 %90
+  %92 = predicate.complete.zero.high32 %91, 0
+  %93 = vsel.32.mask64 %86, %85, %92
+  %94 = vsel.32.mask64 %89, %86, %92
+  %95 = mova.i32 16
+  %result = vshuffle %93, %94, %95
   return %result
+}
+
+// ====
+
+// One scalar count feeds each word. A count of 32 crosses the word
+// boundary, and 60 through 63 would alias negative SRS distances.
+func.def @shared_right(%values: vector<3xi64>, %amount: i64) -> (vector<3xi64>) {
+  %counts = vector.splat %amount : vector<3xi64>
+  %shifted = vector.shrui %values, %counts : vector<3xi64>
+  func.return %shifted : vector<3xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @shared_right(%values: reg<aie2p.vec256 x2>, %amount: reg<aie2p.er x2>) -> (reg<aie2p.vec256 x2>) asm {
+  %8 = mova.i32 4
+  %9 = mova.i32 5
+  %10 = vshuffle %values, %values, %8
+  %11 = vshuffle %values, %values, %9
+  %12 = slice %amount[0] : reg<aie2p.er x2> -> reg<aie2p.er>
+  %13 = mov.short 32
+  %14 = and %12, %13
+  %15 = copy %14 : reg<aie2p.er> -> reg<aie2p.mr27_select>
+  %16 = sel.nez %13, %12, %15
+  %17 = add.shift %12, -4
+  %18 = add.shift %16, 0
+  set.saturation 0
+  set.ups-mode 1
+  set.srs-mode 1
+  set.rounding 0
+  %19 = mov.shift 0
+  %20 = vups.2x.x-to-c.unsigned %10, %19
+  %21 = vsrs.2x.c-to-x.unsigned %20, %18
+  %22 = mov.shift 28
+  %23 = vups.2x.x-to-c.unsigned %11, %22
+  %24 = vsrs.2x.c-to-x.unsigned %23, %17
+  %25 = vups.2x.x-to-c.unsigned %11, %19
+  %26 = vsrs.2x.c-to-x.unsigned %25, %18
+  %27 = vbor %21, %24
+  %28 = mova.i32 16
+  %shifted = vshuffle %27, %26, %28
+  return %shifted
 }
