@@ -37,15 +37,15 @@ low.func.def target<cmd.core> abi(command_program) @qkv_two_wave() asm {
 
 // ====
 
-low.func.def target<cmd.core> abi(command_program) @indirect_modes() asm {
+low.func.def target<cmd.core> abi(command_program) @indirect_dependencies() asm {
   %launch_counts = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
   %executable = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
   %entry = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
   %c0 = cmd.constant.u64 0
   %count_length = cmd.constant.u64 12
   %count_ref = cmd.buffer.ref.binding %launch_counts, %c0, %count_length
-  cmd.dispatch.indirect.static<%executable, %entry>[%count_ref]()
-  cmd.dispatch.indirect.dynamic.barrier<%executable, %entry>[%count_ref]()
+  cmd.dispatch.indirect<%executable, %entry>[%count_ref]()
+  cmd.dispatch.indirect.barrier<%executable, %entry>[%count_ref]()
   return
 }
 

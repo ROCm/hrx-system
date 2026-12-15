@@ -46,7 +46,8 @@ low.func.def target<cmd.core> abi(command_program) @empty_indirect() asm {
   %launch_count_offset = cmd.constant.u64 0
   %launch_count_length = cmd.constant.u64 12
   %count_ref = cmd.buffer.ref.binding %launch_counts, %launch_count_offset, %launch_count_length
-  cmd.dispatch.indirect.static<%executable, %entry>[%count_ref]()
+  cmd.dispatch.indirect<%executable, %entry>[%count_ref]()
+  cmd.dispatch.indirect.barrier<%executable, %entry>[%count_ref]() {source_domain = "transfer", target_domain = "dispatch_and_indirect"}
   return
 }
 
@@ -58,6 +59,7 @@ low.func.def target<cmd.core> abi(command_program) @empty_indirect() asm {
   %launch_count_offset = cmd.constant.u64 0
   %launch_count_length = cmd.constant.u64 12
   %count_ref = cmd.buffer.ref.binding %launch_counts, %launch_count_offset, %launch_count_length
-  cmd.dispatch.indirect.static<%executable, %entry>[%count_ref]()
+  cmd.dispatch.indirect<%executable, %entry>[%count_ref]()
+  cmd.dispatch.indirect.barrier<%executable, %entry>[%count_ref]() {source_domain = "transfer", target_domain = "dispatch_and_indirect"}
   return
 }

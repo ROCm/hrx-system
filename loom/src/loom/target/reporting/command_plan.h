@@ -10,6 +10,7 @@
 #define LOOM_TARGET_REPORTING_COMMAND_PLAN_H_
 
 #include "iree/base/api.h"
+#include "loom/runtime/command/dependency.h"
 #include "loom/target/reporting/row_list.h"
 
 #ifdef __cplusplus
@@ -23,8 +24,7 @@ typedef enum loom_target_compile_report_command_kind_e {
   LOOM_TARGET_COMPILE_REPORT_COMMAND_FILL,
   LOOM_TARGET_COMPILE_REPORT_COMMAND_COPY,
   LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_DIRECT,
-  LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_STATIC,
-  LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT_DYNAMIC,
+  LOOM_TARGET_COMPILE_REPORT_COMMAND_DISPATCH_INDIRECT,
   LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER,
   LOOM_TARGET_COMPILE_REPORT_COMMAND_TIMESTAMP,
   LOOM_TARGET_COMPILE_REPORT_COMMAND_KIND_COUNT,
@@ -49,17 +49,11 @@ typedef struct loom_target_compile_report_command_buffer_t {
   uint64_t byte_length;
 } loom_target_compile_report_command_buffer_t;
 
-enum loom_target_compile_report_command_flag_bits_e {
-  // All earlier commands complete before this command's payload begins.
-  LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER_BEFORE = 1u << 0,
-};
-typedef uint8_t loom_target_compile_report_command_flags_t;
-
 typedef struct loom_target_compile_report_command_t {
   // Operation performed at this position in the compiled command order.
   loom_target_compile_report_command_kind_t kind;
   // Execution ordering attached to the operation.
-  loom_target_compile_report_command_flags_t flags;
+  loom_cmd_program_dependency_t dependency;
   // Selected native entry name for dispatches; empty for other commands.
   iree_string_view_t entry_name;
   // Logical argument count for dispatches; zero for other commands.
@@ -139,8 +133,6 @@ typedef struct loom_target_compile_report_command_plan_t {
   uint32_t entry_count;
   // Issue-time transient slab, absent when its root is UINT32_MAX.
   loom_target_compile_report_command_storage_t transient;
-  // Host-produced indirect count table, absent when its root is UINT32_MAX.
-  loom_target_compile_report_command_storage_t launch_counts;
   // Total commands, whether or not detail rows were requested.
   uint32_t command_count;
   // Commands in compiled order; NULL in summary mode.

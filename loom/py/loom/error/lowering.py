@@ -571,7 +571,7 @@ ERR_LOWERING_053 = ErrorDef(
     summary="Command-produced dispatch workgroup counts need an earlier wave.",
     message=(
         "command-program preparation cannot dispatch @{kernel_name} from "
-        "dynamic workgroup counts without a preceding execution wave"
+        "transient workgroup counts without a preceding execution wave"
     ),
     params=(ErrorParam("kernel_name", ParamKind.STRING),),
     fix_hint=(

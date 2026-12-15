@@ -202,9 +202,8 @@ static iree_status_t loom_cmd_program_hal_record_dispatch(
     const loom_cmd_program_hal_layout_t* layouts,
     const loom_cmd_program_hal_scratch_t* scratch,
     iree_hal_command_buffer_t* command_buffer) {
-  const loom_cmd_program_command_kind_t kind =
-      loom_cmd_program_command_kind_base(command->kind);
-  const bool is_direct = kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT;
+  const bool is_direct =
+      command->kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT;
   const uint32_t entry_index =
       is_direct ? command->payload.dispatch_direct.entry_index
                 : command->payload.dispatch_indirect.entry_index;
@@ -280,43 +279,108 @@ static iree_status_t loom_cmd_program_hal_record_dispatch(
   return status;
 }
 
-static iree_hal_execution_stage_t loom_cmd_program_hal_wave_stages(
-    const loom_cmd_program_t* program, loom_cmd_program_command_range_t range) {
-  const iree_hal_execution_stage_t stages =
-      IREE_HAL_EXECUTION_STAGE_DISPATCH | IREE_HAL_EXECUTION_STAGE_TRANSFER;
-  // A leading direct command may share its wave with indirect consumers.
-  for (uint32_t i = 0; i < range.command_count; ++i) {
-    const loom_cmd_program_command_kind_t kind =
-        loom_cmd_program_command_kind_base(
-            loom_cmd_program_command_at(program, range.first_command + i).kind);
-    if (kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC ||
-        kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC) {
-      return stages | IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS;
-    }
-  }
-  return stages;
+// Execution and visibility use the same authored domains. Shader-only
+// dependencies leave command processing and transfer engines independent.
+static iree_hal_execution_stage_t loom_cmd_program_hal_stages(
+    loom_cmd_program_domain_t domains) {
+  return ((domains & LOOM_CMD_PROGRAM_DOMAIN_DISPATCH)
+              ? IREE_HAL_EXECUTION_STAGE_DISPATCH
+              : 0) |
+         ((domains & LOOM_CMD_PROGRAM_DOMAIN_TRANSFER)
+              ? IREE_HAL_EXECUTION_STAGE_TRANSFER
+              : 0) |
+         ((domains & LOOM_CMD_PROGRAM_DOMAIN_INDIRECT)
+              ? IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS
+              : 0);
 }
 
-static iree_status_t loom_cmd_program_hal_record_wave(
+static iree_hal_access_scope_t loom_cmd_program_hal_access(
+    loom_cmd_program_domain_t domains, bool source) {
+  iree_hal_access_scope_t access = 0;
+  if (domains & LOOM_CMD_PROGRAM_DOMAIN_DISPATCH) {
+    access |= IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE;
+    if (!source) {
+      access |= IREE_HAL_ACCESS_SCOPE_DISPATCH_READ;
+    }
+  }
+  if (domains & LOOM_CMD_PROGRAM_DOMAIN_TRANSFER) {
+    access |= IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE;
+    if (!source) {
+      access |= IREE_HAL_ACCESS_SCOPE_TRANSFER_READ;
+    }
+  }
+  if (domains & LOOM_CMD_PROGRAM_DOMAIN_INDIRECT) {
+    access |= IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ;
+  }
+  return access;
+}
+
+static iree_status_t loom_cmd_program_hal_dependency(
+    iree_hal_command_buffer_t* command_buffer,
+    loom_cmd_program_dependency_t dependency) {
+  const iree_hal_memory_barrier_t memory = {
+      .source_scope = loom_cmd_program_hal_access(dependency.source, true),
+      .target_scope = loom_cmd_program_hal_access(dependency.target, false),
+  };
+  const iree_hal_barrier_t barrier = {
+      .source_stage_mask = loom_cmd_program_hal_stages(dependency.source),
+      .target_stage_mask = loom_cmd_program_hal_stages(dependency.target),
+      .memory_barrier_count = 1,
+      .memory_barriers = &memory,
+  };
+  return iree_hal_command_buffer_barrier(command_buffer, &barrier);
+}
+
+static iree_status_t loom_cmd_program_hal_record(
     const loom_cmd_program_t* program, loom_cmd_program_command_range_t range,
     const iree_hal_buffer_binding_t* fixed_bindings,
     const loom_cmd_program_hal_entry_t* entries,
     const loom_cmd_program_hal_layout_t* layouts,
     const loom_cmd_program_hal_scratch_t* scratch,
     iree_hal_command_buffer_t* command_buffer) {
+  IREE_RETURN_IF_ERROR(iree_hal_command_buffer_begin(command_buffer));
+  // A program or selected range exchanges payloads with staging and other
+  // invocations. Its semaphore edges order execution; the recording owns
+  // visibility across that external boundary, including indirect count reads.
+  const iree_hal_execution_stage_t stages =
+      IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
+      IREE_HAL_EXECUTION_STAGE_DISPATCH | IREE_HAL_EXECUTION_STAGE_TRANSFER;
+  const iree_hal_barrier_t acquire = {
+      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+      .target_stage_mask = stages,
+      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+  };
+  IREE_RETURN_IF_ERROR(
+      iree_hal_command_buffer_barrier(command_buffer, &acquire));
   iree_status_t status = iree_ok_status();
   for (uint32_t i = 0; i < range.command_count && iree_status_is_ok(status);
        ++i) {
     const loom_cmd_program_command_t command =
         loom_cmd_program_command_at(program, range.first_command + i);
-    switch (loom_cmd_program_command_kind_base(command.kind)) {
+    // The entry acquire already covers the first command in a selected range.
+    if (i && command.dependency.source) {
+      status =
+          loom_cmd_program_hal_dependency(command_buffer, command.dependency);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+    }
+    switch (command.kind) {
       case LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION:
         break;
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP:
-        status = iree_make_status(
-            IREE_STATUS_UNIMPLEMENTED,
-            "command timestamp HAL materialization is not implemented");
+      case LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP: {
+        iree_hal_buffer_ref_t target = {0};
+        status = loom_cmd_program_hal_buffer_ref(
+            loom_cmd_program_buffer_ref_at(
+                program, command.payload.timestamp.target_buffer_ref),
+            fixed_bindings, &target);
+        if (iree_status_is_ok(status)) {
+          // Wave dependencies order the capture and any required delivery.
+          status = iree_hal_command_buffer_timestamp(
+              command_buffer, 0, 0, target, IREE_HAL_TIMESTAMP_FLAG_NONE);
+        }
         break;
+      }
       case LOOM_CMD_PROGRAM_COMMAND_KIND_FILL: {
         iree_hal_buffer_ref_t target = {0};
         status = loom_cmd_program_hal_buffer_ref(
@@ -358,74 +422,6 @@ static iree_status_t loom_cmd_program_hal_record_wave(
         break;
     }
   }
-  return status;
-}
-
-static iree_status_t loom_cmd_program_hal_record(
-    const loom_cmd_program_t* program, loom_cmd_program_command_range_t range,
-    const iree_hal_buffer_binding_t* fixed_bindings,
-    const loom_cmd_program_hal_entry_t* entries,
-    const loom_cmd_program_hal_layout_t* layouts,
-    const loom_cmd_program_hal_scratch_t* scratch,
-    iree_hal_command_buffer_t* command_buffer) {
-  IREE_RETURN_IF_ERROR(iree_hal_command_buffer_begin(command_buffer));
-  // A program or selected range exchanges payloads with staging and other
-  // invocations. Its semaphore edges order execution; the recording owns
-  // visibility across that external boundary, including indirect count reads.
-  const iree_hal_execution_stage_t stages =
-      IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
-      IREE_HAL_EXECUTION_STAGE_DISPATCH | IREE_HAL_EXECUTION_STAGE_TRANSFER;
-  const iree_hal_barrier_t acquire = {
-      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
-      .target_stage_mask = stages,
-      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
-  };
-  IREE_RETURN_IF_ERROR(
-      iree_hal_command_buffer_barrier(command_buffer, &acquire));
-  loom_cmd_program_barrier_wave_iterator_t iterator;
-  loom_cmd_program_barrier_wave_iterator_initialize(program, &iterator);
-  iterator.next_command = range.first_command;
-  const uint32_t end = range.first_command + range.command_count;
-  IREE_ASSERT_LE(end, program->commands.count);
-  loom_cmd_program_barrier_wave_t wave;
-  iree_hal_execution_stage_t source_stages =
-      IREE_HAL_EXECUTION_STAGE_DISPATCH | IREE_HAL_EXECUTION_STAGE_TRANSFER;
-  iree_status_t status = iree_ok_status();
-  while (iree_status_is_ok(status) && iterator.next_command < end &&
-         loom_cmd_program_barrier_wave_iterator_next(&iterator, &wave)) {
-    IREE_ASSERT_LE(iterator.next_command, end);
-    const iree_hal_execution_stage_t target_stages =
-        loom_cmd_program_hal_wave_stages(program, wave.commands);
-    if (wave.ordinal != 0) {
-      iree_hal_memory_barrier_t barrier = {
-          .source_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE |
-                          IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE,
-          .target_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_READ |
-                          IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE |
-                          IREE_HAL_ACCESS_SCOPE_TRANSFER_READ |
-                          IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE,
-      };
-      if (iree_any_bit_set(target_stages,
-                           IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS)) {
-        barrier.target_scope |= IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ;
-      }
-      // Count publication targets command processing, not shader reads. The
-      // predecessor stage also orders indirect reads before count reuse.
-      const iree_hal_barrier_t dependency = {
-          .source_stage_mask = source_stages,
-          .target_stage_mask = target_stages,
-          .memory_barrier_count = 1,
-          .memory_barriers = &barrier,
-      };
-      status = iree_hal_command_buffer_barrier(command_buffer, &dependency);
-    }
-    if (iree_status_is_ok(status)) {
-      status = loom_cmd_program_hal_record_wave(
-          program, wave.commands, fixed_bindings, entries, layouts, scratch,
-          command_buffer);
-    }
-    source_stages = target_stages;
-  }
   if (iree_status_is_ok(status)) {
     const iree_hal_barrier_t release = {
         .source_stage_mask = stages,
@@ -449,6 +445,12 @@ iree_status_t loom_cmd_program_hal_command_buffer_create(
     iree_host_size_t entry_count, const loom_cmd_program_hal_entry_t* entries,
     iree_allocator_t scratch_allocator,
     iree_hal_command_buffer_t** out_command_buffer) {
+  if (range &&
+      (range->first_command > program->commands.count ||
+       range->command_count > program->commands.count - range->first_command)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "selected commands are outside the program");
+  }
   if (fixed_buffer_count != program->requirements.fixed_buffer_count ||
       entry_count != program->requirements.entry_count) {
     return iree_make_status(

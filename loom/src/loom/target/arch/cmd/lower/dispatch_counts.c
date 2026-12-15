@@ -16,7 +16,9 @@
 
 typedef struct loom_cmd_dispatch_count_build_t {
   // Source module owning schedule operations and values.
-  const loom_module_t* module;
+  loom_module_t* module;
+  // Generated producers own their count storage and complete reader sets.
+  const loom_cmd_launch_count_realization_t* realization;
   // Facts already computed for the command root.
   const loom_value_fact_table_t* facts;
   // Diagnostic sink for authored placement failures.
@@ -105,10 +107,7 @@ static iree_status_t loom_cmd_dispatch_count_record_direct(
           build, command, i, IREE_SV("an exact unsigned 32-bit value"));
     }
   }
-  *out_count = (loom_cmd_dispatch_count_t){
-      .kind = LOOM_CMD_DISPATCH_COUNT_KIND_DIRECT,
-      .payload.direct = direct,
-  };
+  out_count->direct = direct;
   return iree_ok_status();
 }
 
@@ -121,8 +120,8 @@ typedef enum loom_cmd_dispatch_count_indirect_origin_e {
 
 static loom_cmd_dispatch_count_indirect_origin_t
 loom_cmd_dispatch_count_classify_indirect_origin(
-    const loom_cmd_dispatch_count_build_t* build,
-    loom_value_id_t source_value) {
+    const loom_cmd_dispatch_count_build_t* build, loom_value_id_t source_value,
+    loom_value_id_t* out_allocation) {
   IREE_ASSERT_LT(source_value, build->module->values.count);
   const loom_value_t* source = loom_module_value(build->module, source_value);
   if (!loom_value_is_block_arg(source) &&
@@ -155,9 +154,6 @@ loom_cmd_dispatch_count_classify_indirect_origin(
   const loom_value_t* root_value =
       loom_module_value(build->module, reference.root_value_id);
   if (loom_value_is_block_arg(root_value)) {
-    // Caller-owned storage may be written by any command in this invocation.
-    // Its placement does not promise the lifetime immutability required for
-    // a HAL static-indirect fetch.
     return LOOM_CMD_DISPATCH_COUNT_INDIRECT_ORIGIN_INVOCATION;
   }
   const loom_op_t* defining_op = loom_value_def_op(root_value);
@@ -165,6 +161,7 @@ loom_cmd_dispatch_count_classify_indirect_origin(
     return LOOM_CMD_DISPATCH_COUNT_INDIRECT_ORIGIN_IMMUTABLE;
   }
   if (defining_op && loom_buffer_alloca_isa(defining_op)) {
+    *out_allocation = reference.root_value_id;
     return LOOM_CMD_DISPATCH_COUNT_INDIRECT_ORIGIN_TRANSIENT;
   }
   return LOOM_CMD_DISPATCH_COUNT_INDIRECT_ORIGIN_UNRESOLVED;
@@ -188,19 +185,20 @@ static iree_status_t loom_cmd_dispatch_count_emit_indirect_error(
 static iree_status_t loom_cmd_dispatch_count_record_indirect(
     loom_cmd_dispatch_count_build_t* build,
     const loom_cmd_schedule_command_t* command, bool has_preceding_wave,
-    loom_cmd_dispatch_count_t* out_count) {
+    loom_cmd_program_domain_t* incoming, loom_cmd_program_domain_t* outgoing) {
   IREE_ASSERT_EQ(command->kind,
                  LOOM_CMD_SCHEDULE_COMMAND_KIND_KERNEL_DISPATCH_INDIRECT);
   const loom_cmd_schedule_value_slice_t counts = command->workgroup_counts;
   IREE_ASSERT_EQ(counts.count, 1u);
   const loom_value_id_t source_value = counts.values[0];
+  loom_value_id_t allocation = LOOM_VALUE_ID_INVALID;
   const loom_cmd_dispatch_count_indirect_origin_t origin =
-      loom_cmd_dispatch_count_classify_indirect_origin(build, source_value);
-  const iree_string_view_t kernel_name =
-      loom_cmd_dispatch_count_symbol_name(build, command->callee);
+      loom_cmd_dispatch_count_classify_indirect_origin(build, source_value,
+                                                       &allocation);
   if (origin == LOOM_CMD_DISPATCH_COUNT_INDIRECT_ORIGIN_UNRESOLVED) {
     const loom_diagnostic_param_t params[] = {
-        loom_param_string(kernel_name),
+        loom_param_string(
+            loom_cmd_dispatch_count_symbol_name(build, command->callee)),
         loom_param_with_field_ref(
             loom_param_string(IREE_SV("an exact aligned buffer range")),
             loom_diagnostic_field_ref(LOOM_DIAGNOSTIC_FIELD_OPERAND, 0)),
@@ -211,17 +209,35 @@ static iree_status_t loom_cmd_dispatch_count_record_indirect(
   if (origin == LOOM_CMD_DISPATCH_COUNT_INDIRECT_ORIGIN_TRANSIENT &&
       !has_preceding_wave) {
     const loom_diagnostic_param_t params[] = {
-        loom_param_string(kernel_name),
+        loom_param_string(
+            loom_cmd_dispatch_count_symbol_name(build, command->callee)),
     };
     return loom_cmd_dispatch_count_emit_indirect_error(
         build, command, LOOM_ERR_LOWERING_053, params, IREE_ARRAYSIZE(params));
   }
-  *out_count = (loom_cmd_dispatch_count_t){
-      .kind = origin == LOOM_CMD_DISPATCH_COUNT_INDIRECT_ORIGIN_IMMUTABLE
-                  ? LOOM_CMD_DISPATCH_COUNT_KIND_INDIRECT_STATIC
-                  : LOOM_CMD_DISPATCH_COUNT_KIND_INDIRECT_DYNAMIC,
-      .payload.indirect_source_value = source_value,
-  };
+  if (origin == LOOM_CMD_DISPATCH_COUNT_INDIRECT_ORIGIN_IMMUTABLE) {
+    return iree_ok_status();
+  }
+  if (allocation != LOOM_VALUE_ID_INVALID && build->realization->kernel_count) {
+    // The reverse ordinal counts every reader of the entire private slab,
+    // including users of the same tuple in different concurrent branches.
+    const loom_value_ordinal_t ordinal =
+        loom_module_value_ordinal_scratch_lookup(build->module, allocation);
+    if (ordinal != LOOM_VALUE_ORDINAL_INVALID) {
+      loom_module_value_ordinal_scratch_clear(build->module, allocation);
+      if (ordinal) {
+        loom_module_value_ordinal_scratch_set(build->module, allocation,
+                                              ordinal - 1);
+      } else {
+        // Transient packing may recycle these bytes starting in the next wave.
+        *outgoing |= LOOM_CMD_PROGRAM_DOMAIN_INDIRECT;
+      }
+      return iree_ok_status();
+    }
+  }
+  // An authored row may alias a writer on either side of the consuming wave.
+  *incoming |= LOOM_CMD_PROGRAM_DOMAIN_INDIRECT;
+  *outgoing |= LOOM_CMD_PROGRAM_DOMAIN_INDIRECT;
   return iree_ok_status();
 }
 
@@ -244,7 +260,8 @@ static iree_status_t loom_cmd_dispatch_count_emit_override_error(
 }
 
 iree_status_t loom_cmd_dispatch_count_table_build(
-    const loom_module_t* module, const loom_cmd_schedule_plan_t* schedule,
+    loom_module_t* module, const loom_cmd_schedule_plan_t* schedule,
+    const loom_cmd_launch_count_realization_t* realization,
     const loom_value_fact_table_t* facts,
     iree_diagnostic_emitter_t diagnostic_emitter, iree_arena_allocator_t* arena,
     bool* out_valid, const loom_cmd_dispatch_count_t** out_counts) {
@@ -264,25 +281,39 @@ iree_status_t loom_cmd_dispatch_count_table_build(
   }
   loom_cmd_dispatch_count_build_t build = {
       .module = module,
+      .realization = realization,
       .facts = facts,
       .diagnostic_emitter = diagnostic_emitter,
       .valid = true,
   };
+  if (realization->kernel_count) {
+    loom_module_value_ordinal_scratch_acquire(module);
+  }
+  loom_cmd_program_domain_t previous = 0;
+  bool publishes = false;
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t wave_index = 0;
        wave_index < schedule->wave_count && iree_status_is_ok(status) &&
        build.valid;
        ++wave_index) {
     const loom_cmd_schedule_wave_t wave = schedule->waves[wave_index];
+    loom_cmd_program_domain_t incoming =
+        publishes ? LOOM_CMD_PROGRAM_DOMAIN_INDIRECT : 0;
+    loom_cmd_program_domain_t outgoing = 0;
+    loom_cmd_program_domain_t payloads = 0;
+    publishes = false;
     for (iree_host_size_t i = 0;
          i < wave.command_count && iree_status_is_ok(status) && build.valid;
          ++i) {
       const iree_host_size_t command_index = wave.command_offset + i;
       const loom_cmd_schedule_command_t* command =
           &schedule->commands[command_index];
+      counts[command_index].dependency = (loom_cmd_program_dependency_t){0};
       if (command->kind == LOOM_CMD_SCHEDULE_COMMAND_KIND_TIMESTAMP) {
+        payloads |= LOOM_CMD_PROGRAM_DOMAIN_TRANSFER;
         continue;
       }
+      payloads |= LOOM_CMD_PROGRAM_DOMAIN_DISPATCH;
       if (command->kind != LOOM_CMD_SCHEDULE_COMMAND_KIND_PIPELINE_LAUNCH &&
           loom_kernel_dispatch_workgroup_size(command->source_op).count != 0) {
         status = loom_cmd_dispatch_count_emit_override_error(&build, command);
@@ -290,26 +321,52 @@ iree_status_t loom_cmd_dispatch_count_table_build(
       }
       switch (command->kind) {
         case LOOM_CMD_SCHEDULE_COMMAND_KIND_PIPELINE_LAUNCH:
-          counts[command_index] = (loom_cmd_dispatch_count_t){
-              .kind = LOOM_CMD_DISPATCH_COUNT_KIND_DIRECT,
-              .payload.direct = {.x = 1, .y = 1, .z = 1},
-          };
+          counts[command_index].direct =
+              (loom_target_dispatch_workgroup_count_t){1, 1, 1};
           break;
-        case LOOM_CMD_SCHEDULE_COMMAND_KIND_KERNEL_DISPATCH_DIRECT:
+        case LOOM_CMD_SCHEDULE_COMMAND_KIND_KERNEL_DISPATCH_DIRECT: {
           status = loom_cmd_dispatch_count_record_direct(
               &build, command, &counts[command_index]);
+          const loom_cmd_launch_count_kernel_t* producer =
+              loom_cmd_launch_count_realization_lookup(realization,
+                                                       command->callee);
+          if (producer) {
+            // Publish the rows at the next join even if that wave starts
+            // with a direct launch and consumers are many waves away.
+            publishes = true;
+            loom_module_value_ordinal_scratch_set(
+                module, producer->storage_root, producer->consumer_count - 1);
+          }
           break;
+        }
         case LOOM_CMD_SCHEDULE_COMMAND_KIND_KERNEL_DISPATCH_INDIRECT:
           status = loom_cmd_dispatch_count_record_indirect(
-              &build, command, wave_index != 0, &counts[command_index]);
+              &build, command, wave_index != 0, &incoming, &outgoing);
           break;
         default:
           IREE_ASSERT_UNREACHABLE("schedule contains only kernel dispatches");
           IREE_BUILTIN_UNREACHABLE();
       }
     }
+    if (wave_index) {
+      counts[wave.command_offset].dependency = (loom_cmd_program_dependency_t){
+          .source = previous,
+          .target = incoming | payloads,
+      };
+    }
+    previous = outgoing | payloads;
   }
-
+  if (realization->kernel_count) {
+    // The final reader clears each ordinal on success. A diagnostic may
+    // interrupt a live interval before its consumers are visited.
+    if (!iree_status_is_ok(status) || !build.valid) {
+      for (iree_host_size_t i = 0; i < realization->kernel_count; ++i) {
+        loom_module_value_ordinal_scratch_clear(
+            module, realization->kernels[i].storage_root);
+      }
+    }
+    loom_module_value_ordinal_scratch_release(module);
+  }
   if (iree_status_is_ok(status) && build.valid) {
     *out_valid = true;
     *out_counts = counts;

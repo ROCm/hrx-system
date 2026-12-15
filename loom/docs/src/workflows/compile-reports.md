@@ -75,19 +75,20 @@ and copies the result, the command section shows:
   commands: 5 (5 dispatch_direct); 4 barriers before commands
   resources: 1 fixed, 3 rebindable; 3 executables, 3 entries
   transient: rebindable[2] 64 B, alignment 16
-  launch_counts: none
   [0] dispatch_direct @add_stage_bias (3 arguments) workgroups=[1, 1, 1]
-  [1] barrier -> dispatch_direct @scale_stage_values (1 arguments) workgroups=[1, 1, 1]
-  [2] barrier -> dispatch_direct @scale_stage_values (1 arguments) workgroups=[1, 1, 1]
-  [3] barrier -> dispatch_direct @scale_stage_values (1 arguments) workgroups=[1, 1, 1]
-  [4] barrier -> dispatch_direct @copy_stage_values (2 arguments) workgroups=[1, 1, 1]
+  [1] barrier(dispatch -> dispatch) dispatch_direct @scale_stage_values (1 arguments) workgroups=[1, 1, 1]
+  [2] barrier(dispatch -> dispatch) dispatch_direct @scale_stage_values (1 arguments) workgroups=[1, 1, 1]
+  [3] barrier(dispatch -> dispatch) dispatch_direct @scale_stage_values (1 arguments) workgroups=[1, 1, 1]
+  [4] barrier(dispatch -> dispatch) dispatch_direct @copy_stage_values (2 arguments) workgroups=[1, 1, 1]
 ```
 
 This makes an extra dispatch, an unexpected serialization boundary, or an
 oversized scratch allocation visible without inspecting the command encoding.
-`barrier ->` is an execution barrier attached to the following command; a
-standalone barrier is its own row. Indirect dispatches show the count-buffer
-role and byte range instead of inventing a grid. `remaining` means the rest of
+`barrier(source -> target)` names the domains ordered before the
+following command. A target including `indirect` publishes grids to command
+processing. A source including `indirect` orders earlier grid reads before
+storage reuse. A standalone barrier orders all domains. Indirect dispatches
+show the count-buffer role and byte range. `remaining` means the rest of
 the bound buffer, while a zero byte length or direct grid remains exactly zero.
 Summary mode retains command-kind counts and storage requirements without the
 ordered command and placement rows. Use `show` for this command evidence;

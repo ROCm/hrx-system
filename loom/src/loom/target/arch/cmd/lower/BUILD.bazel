@@ -37,6 +37,7 @@ loom_cc_library(
     srcs = ["dispatch_counts.c"],
     hdrs = ["dispatch_counts.h"],
     deps = [
+        ":launch_count_realization",
         ":schedule",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/error:error_defs",
@@ -280,6 +281,7 @@ loom_cc_library(
         ":program_writer",
         ":report",
         "//loom/src/loom/codegen/low:function",
+        "//loom/src/loom/codegen/low:immediates",
         "//loom/src/loom/codegen/low:representation_binding",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/low",

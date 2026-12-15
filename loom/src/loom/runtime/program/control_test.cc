@@ -426,7 +426,7 @@ class ControlTest
   // One source index and compiler for all prepared control stages.
   loom_runtime_jit_t* jit_ = nullptr;
   // Cached stage commands and the device-owned continuation loop.
-  std::array<iree_hal_command_buffer_t*, 4> commands_ = {};
+  std::array<iree_hal_command_buffer_t*, 6> commands_ = {};
   // Two independently retained session states.
   std::array<std::array<iree_hal_buffer_t*, 3>, 2> buffers_ = {};
   // Persistent host upload storage, never recycled ahead of completion.
@@ -484,6 +484,86 @@ TEST_P(ControlTest, TargetFactsConfigureWorkgroupCounts) {
   }
   EXPECT_EQ(outputs_[0].tokens[127], -12345);
   EXPECT_EQ(outputs_[0].tokens[128], -12345);
+}
+
+TEST_P(ControlTest, SelectedCommandsCaptureAroundReboundGrids) {
+  const auto* family = loom_runtime_execution_dispatch_family(execution_);
+  const auto* spec = iree_hal_queue_family_spec(family);
+  if (!iree_any_bit_set(
+          spec->flags,
+          IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_INDIRECT_COMMAND_TIMESTAMPS)) {
+    GTEST_SKIP() << "Queue family does not support rebindable clock captures";
+  }
+
+  const loomc_config_options_t config = {};
+  loom_runtime_jit_stage_t* stage = nullptr;
+  IREE_ASSERT_OK(loom_runtime_jit_compile(jit_, IREE_SV("timed_continuation"),
+                                          &config, &stage));
+  const loom_cmd_program_command_range_t invalid = {1, UINT32_MAX};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      loom_runtime_jit_stage_record(stage, family, GetParam(), &invalid,
+                                    nullptr, &commands_[3]));
+  const auto* program = loom_runtime_jit_stage_program(stage);
+  const auto transient = program->requirements.transient;
+  EXPECT_EQ(program->commands.count, 5u);
+  EXPECT_EQ(loom_cmd_program_command_at(program, 0).kind,
+            LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP);
+  EXPECT_EQ(loom_cmd_program_command_at(program, 3).kind,
+            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT);
+  // Execute the same work as one selected range and as two recordings split
+  // between the count producer and its consumer. The latter acquires a grid
+  // written by the previous submission.
+  const loom_cmd_program_command_range_t ranges[] = {{1, 4}, {1, 2}, {3, 2}};
+  iree_status_t status = iree_ok_status();
+  for (size_t i = 0; i < IREE_ARRAYSIZE(ranges) && iree_status_is_ok(status);
+       ++i) {
+    status = loom_runtime_jit_stage_record(
+        stage, family, GetParam(), &ranges[i], nullptr, &commands_[3 + i]);
+  }
+  loom_runtime_jit_stage_free(stage);
+  IREE_ASSERT_OK(status);
+
+  ASSERT_EQ(transient.binding_index, 2u);
+  ASSERT_LE(transient.required_byte_length,
+            continuation_.transient.required_byte_length);
+  uint64_t completion = 0;
+  for (bool split : {false, true}) {
+    SCOPED_TRACE(split);
+    for (size_t row = 0; row < inputs_.size(); ++row) {
+      inputs_[row].tokens = {static_cast<int32_t>(row), 1, 1};
+      inputs_[row].progress.fill(-12345);
+      inputs_[row].progress[0] = 1;  // Select the first XYZ tuple.
+      IREE_ASSERT_OK(Upload(row, 0, 3, &completion));
+      const iree_hal_buffer_binding_t bindings[] = {
+          {buffers_[row][1], 0, kLengths[1]},
+          {buffers_[row][2], 0, kLengths[2]},
+          {continuation_.buffers.back(), 0, transient.required_byte_length},
+      };
+      for (size_t i = split ? 4 : 3; i < (split ? 6u : 4u); ++i) {
+        IREE_ASSERT_OK(loom_runtime_execution_execute(
+            execution_, commands_[i], {IREE_ARRAYSIZE(bindings), bindings},
+            &completion));
+      }
+      IREE_ASSERT_OK(Download(row, &completion));
+    }
+    IREE_ASSERT_OK(
+        loom_runtime_execution_feedback_wait(execution_, completion));
+    const uint64_t mask = UINT64_MAX >> (64 - spec->timestamp_valid_bits);
+    for (size_t row = 0; row < outputs_.size(); ++row) {
+      const auto& progress = outputs_[row].progress;
+      const uint64_t sentinel =
+          iree_unaligned_load_le_u64(&inputs_[row].progress[6]);
+      const uint64_t before = iree_unaligned_load_le_u64(&progress[2]);
+      const uint64_t after = iree_unaligned_load_le_u64(&progress[4]);
+      EXPECT_NE(before, sentinel);
+      EXPECT_NE(after, sentinel);
+      EXPECT_LE((after - before) & mask, mask / 2);
+      EXPECT_EQ(progress[0], 1);
+      EXPECT_EQ(progress[1], -12345 + static_cast<int32_t>(row));
+      EXPECT_EQ(iree_unaligned_load_le_u64(&progress[6]), sentinel);
+    }
+  }
 }
 
 TEST_P(ControlTest, InterleavedRowsRetainHistory) {

@@ -924,8 +924,8 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
        valid && i < program_count && iree_status_is_ok(status); ++i) {
     loom_cmd_program_root_build_t* root = &root_builds[i];
     status = loom_cmd_dispatch_count_table_build(
-        plan_module, &root->schedule, &source_facts, diagnostic_emitter,
-        &scratch_arena, &valid, &root->dispatch_counts);
+        plan_module, &root->schedule, &launch_count_realization, &source_facts,
+        diagnostic_emitter, &scratch_arena, &valid, &root->dispatch_counts);
   }
 
   loom_cmd_program_kernel_source_t projected_kernel_source = {0};
@@ -1135,9 +1135,6 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
       root->entry_requirement_count = build->entry_requirement_count;
       root->parameters = build->parameters;
       root->transient = build->transient;
-      root->launch_counts = (loom_cmd_program_launch_count_requirement_t){
-          .binding_index = UINT32_MAX,
-      };
       build->entry_requirement_indices = NULL;
       build->entry_requirement_count = 0;
       memset(&build->parameters, 0, sizeof(build->parameters));

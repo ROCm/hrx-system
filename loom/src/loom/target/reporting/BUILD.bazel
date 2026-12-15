@@ -78,6 +78,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low:planning_statistics",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/runtime/command:dependency",
         "//loom/src/loom/target:function_version",
         "//loom/src/loom/target:residency",
         "//loom/src/loom/target:types",

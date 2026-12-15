@@ -1365,7 +1365,8 @@ static iree_status_t loom_cmd_launch_count_build_tuple_view(
 static iree_status_t loom_cmd_launch_count_rewrite_cluster(
     loom_module_t* module, const loom_cmd_launch_count_plan_t* plan,
     loom_symbol_ref_t producer_ref, loom_type_t slab_view_type,
-    int64_t slab_byte_length, loom_rewriter_t* rewriter) {
+    int64_t slab_byte_length, loom_rewriter_t* rewriter,
+    loom_value_id_t* out_storage_root) {
   loom_op_t* first_consumer = plan->first_consumer;
   loom_builder_t* builder = &rewriter->builder;
   loom_builder_set_before(builder, plan->producer_before);
@@ -1379,6 +1380,7 @@ static iree_status_t loom_cmd_launch_count_rewrite_cluster(
       builder, /*build_flags=*/0, LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
       LOOM_VALUE_ID_INVALID, /*base_alignment=*/4, count_bytes,
       loom_type_buffer(), first_consumer->location, &alloca_op));
+  *out_storage_root = loom_buffer_alloca_result(alloca_op);
   loom_value_id_t base_offset = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_cmd_launch_count_build_index_constant(
       builder, 0, LOOM_SCALAR_TYPE_OFFSET, first_consumer->location,
@@ -1536,14 +1538,17 @@ static iree_status_t loom_cmd_launch_count_apply_plan(
         module, producer_op, producer_ref, plan, plan->slab_view_type,
         rewriter);
   }
+  loom_value_id_t storage_root = LOOM_VALUE_ID_INVALID;
   if (iree_status_is_ok(status)) {
     status = loom_cmd_launch_count_rewrite_cluster(
         module, plan, producer_ref, plan->slab_view_type,
-        plan->slab_byte_length, rewriter);
+        plan->slab_byte_length, rewriter, &storage_root);
   }
   if (iree_status_is_ok(status)) {
     *out_kernel = (loom_cmd_launch_count_kernel_t){
         .entry = producer_ref,
+        .storage_root = storage_root,
+        .consumer_count = (uint32_t)plan->demand_count,
         .product = product,
     };
   } else {

@@ -541,8 +541,7 @@ static void loom_runtime_weight_preparation_compiled(
         &loom_runtime_jit_stage_program(compiled)->requirements;
     if (requirements->fixed_buffer_count ||
         requirements->rebindable_binding_count != preparer->binding_count ||
-        requirements->transient.required_byte_length ||
-        requirements->launch_counts.required_byte_length) {
+        requirements->transient.required_byte_length) {
       const iree_string_view_t name =
           loom_runtime_preparation_stage(preparer->declaration, 0)->root;
       status = iree_make_status(

@@ -64,6 +64,14 @@ static void StoreEntrySchema(std::vector<uint8_t>& data, uint32_t table_offset,
       argument_byte_length);
 }
 
+static void StoreDependency(std::vector<uint8_t>& data, uint32_t table_offset,
+                            uint32_t index, uint8_t source, uint8_t target) {
+  uint8_t* record =
+      data.data() + table_offset + index * LOOM_CMD_PROGRAM_COMMAND_SIZE;
+  record[LOOM_CMD_PROGRAM_COMMAND_SOURCE_DOMAIN_OFFSET] = source;
+  record[LOOM_CMD_PROGRAM_COMMAND_TARGET_DOMAIN_OFFSET] = target;
+}
+
 static void StoreCommand(std::vector<uint8_t>& data, uint32_t table_offset,
                          uint32_t index, loom_cmd_program_command_kind_t kind,
                          uint32_t argument_offset,
@@ -72,8 +80,8 @@ static void StoreCommand(std::vector<uint8_t>& data, uint32_t table_offset,
                          uint32_t operand_3 = 0, uint32_t operand_4 = 0) {
   uint8_t* record =
       data.data() + table_offset + index * LOOM_CMD_PROGRAM_COMMAND_SIZE;
-  iree_unaligned_store_le_u32(record + LOOM_CMD_PROGRAM_COMMAND_KIND_OFFSET,
-                              (uint32_t)kind);
+  iree_unaligned_store_le_u16(record + LOOM_CMD_PROGRAM_COMMAND_KIND_OFFSET,
+                              kind);
   iree_unaligned_store_le_u32(
       record + LOOM_CMD_PROGRAM_COMMAND_ARGUMENT_OFFSET_OFFSET,
       argument_offset);
@@ -234,16 +242,6 @@ static std::vector<uint8_t> BuildValidProgram() {
   iree_unaligned_store_le_u32(
       data.data() + LOOM_CMD_PROGRAM_HEADER_TRANSIENT_BINDING_INDEX_OFFSET,
       UINT32_MAX);
-  iree_unaligned_store_le_u32(
-      data.data() + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BINDING_INDEX_OFFSET,
-      1);
-  iree_unaligned_store_le_u64(
-      data.data() + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BYTE_LENGTH_OFFSET,
-      12);
-  iree_unaligned_store_le_u64(
-      data.data() +
-          LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_MINIMUM_ALIGNMENT_OFFSET,
-      4);
 
   StoreLaunchBinding(data, layout.launch_binding_offset, 0,
                      LOOM_CMD_PROGRAM_BUFFER_ROLE_FIXED, 0);
@@ -298,14 +296,16 @@ static std::vector<uint8_t> BuildValidProgram() {
                /*argument_offset=*/0, /*argument_schema_index=*/0, 0, 0, 1, 2,
                3);
   StoreCommand(data, layout.command_offset, 3,
-               LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC,
+               LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT,
                kValidArgumentByteLength, /*argument_schema_index=*/0, 0, 0, 1);
   StoreCommand(data, layout.command_offset, 4,
-               LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC,
+               LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT,
                kValidArgumentByteLength * 2, /*argument_schema_index=*/0, 0, 0,
                1);
   StoreCommand(data, layout.command_offset, 5,
                LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION, 0, 0);
+  StoreDependency(data, layout.command_offset, 5, LOOM_CMD_PROGRAM_DOMAIN_ALL,
+                  LOOM_CMD_PROGRAM_DOMAIN_ALL);
   StoreParameterRoot(data, layout.parameter_root_offset, 0,
                      /*fixed_buffer_index=*/0, /*required_byte_length=*/512,
                      /*minimum_alignment=*/256);
@@ -327,9 +327,8 @@ static iree_const_byte_span_t AsByteSpan(const std::vector<uint8_t>& data) {
 }
 
 TEST(CmdProgramTest, TimestampUsesOrdinaryBufferReferences) {
-  for (auto kind : {LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP,
-                    LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP_BARRIER}) {
-    SCOPED_TRACE(kind);
+  for (bool ordered : {false, true}) {
+    SCOPED_TRACE(ordered);
     std::vector<uint8_t> data = BuildValidProgram();
     const uint32_t command_offset = iree_unaligned_load_le_u32(
         data.data() + LOOM_CMD_PROGRAM_HEADER_COMMAND_TABLE_OFFSET);
@@ -337,11 +336,20 @@ TEST(CmdProgramTest, TimestampUsesOrdinaryBufferReferences) {
         data.data() + LOOM_CMD_PROGRAM_HEADER_BUFFER_REF_TABLE_OFFSET);
     StoreBufferRef(data, reference_offset, 0,
                    LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE, 0, 8, 8);
-    StoreCommand(data, command_offset, 0, kind, 0, 0, 0);
+    StoreCommand(data, command_offset, 0,
+                 LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP, 0, 0, 0);
+    if (ordered) {
+      StoreDependency(data, command_offset, 0, LOOM_CMD_PROGRAM_DOMAIN_DISPATCH,
+                      LOOM_CMD_PROGRAM_DOMAIN_TRANSFER);
+    }
     loom_cmd_program_t program = {};
     IREE_ASSERT_OK(loom_cmd_program_parse(AsByteSpan(data), &program));
     const auto capture = loom_cmd_program_command_at(&program, 0);
-    EXPECT_EQ(capture.kind, kind);
+    EXPECT_EQ(capture.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP);
+    EXPECT_EQ(capture.dependency.source,
+              ordered ? LOOM_CMD_PROGRAM_DOMAIN_DISPATCH : 0);
+    EXPECT_EQ(capture.dependency.target,
+              ordered ? LOOM_CMD_PROGRAM_DOMAIN_TRANSFER : 0);
     const auto target = loom_cmd_program_buffer_ref_at(
         &program, capture.payload.timestamp.target_buffer_ref);
     EXPECT_EQ(target.role, LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE);
@@ -386,9 +394,6 @@ TEST(CmdProgramTest, ParsesCanonicalProgram) {
   EXPECT_EQ(program.requirements.transient.binding_index, UINT32_MAX);
   EXPECT_EQ(program.requirements.transient.required_byte_length, 0u);
   EXPECT_EQ(program.requirements.transient.minimum_alignment, 0u);
-  EXPECT_EQ(program.requirements.launch_counts.binding_index, 1u);
-  EXPECT_EQ(program.requirements.launch_counts.required_byte_length, 12u);
-  EXPECT_EQ(program.requirements.launch_counts.minimum_alignment, 4u);
   EXPECT_EQ(program.requirements.executable_count, 1u);
   EXPECT_EQ(program.requirements.entry_count, 1u);
   ASSERT_EQ(program.launch_bindings.count, 2u);
@@ -457,19 +462,10 @@ TEST(CmdProgramTest, IteratesCanonicalBarrierWavesOnce) {
   std::vector<uint8_t> data = BuildValidProgram();
   const uint32_t command_table_offset = iree_unaligned_load_le_u32(
       data.data() + LOOM_CMD_PROGRAM_HEADER_COMMAND_TABLE_OFFSET);
-  StoreCommand(data, command_table_offset, 0,
-               LOOM_CMD_PROGRAM_COMMAND_KIND_FILL_BARRIER, 0, 0, 0, 0x12345678,
-               4);
-  StoreCommand(data, command_table_offset, 1,
-               LOOM_CMD_PROGRAM_COMMAND_KIND_COPY_BARRIER, 0, 0, 0, 1);
-  StoreCommand(data, command_table_offset, 3,
-               LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC_BARRIER,
-               /*argument_offset=*/kValidArgumentByteLength,
-               /*argument_schema_index=*/0, 0, 0, 1);
-  StoreCommand(data, command_table_offset, 4,
-               LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC_BARRIER,
-               /*argument_offset=*/kValidArgumentByteLength * 2,
-               /*argument_schema_index=*/0, 0, 0, 1);
+  for (uint32_t index : {0u, 1u, 3u, 4u}) {
+    StoreDependency(data, command_table_offset, index,
+                    LOOM_CMD_PROGRAM_DOMAIN_ALL, LOOM_CMD_PROGRAM_DOMAIN_ALL);
+  }
 
   loom_cmd_program_t program = {};
   IREE_ASSERT_OK(loom_cmd_program_parse(AsByteSpan(data), &program));
@@ -519,17 +515,6 @@ TEST(CmdProgramTest, ParsesTransientRequirement) {
   EXPECT_EQ(program.requirements.transient.minimum_alignment, 256u);
 }
 
-TEST(CmdProgramTest, RejectsMalformedLaunchCountRequirement) {
-  std::vector<uint8_t> data = BuildValidProgram();
-  iree_unaligned_store_le_u32(
-      data.data() + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BINDING_INDEX_OFFSET,
-      0);
-
-  loom_cmd_program_t program = {};
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_cmd_program_parse(AsByteSpan(data), &program));
-}
-
 TEST(CmdProgramTest, RejectsUnknownLaunchBindingRole) {
   std::vector<uint8_t> data = BuildValidProgram();
   const uint32_t table_offset = iree_unaligned_load_le_u32(
@@ -569,23 +554,6 @@ TEST(CmdProgramTest, RejectsMalformedLaunchCountTuple) {
   loom_cmd_program_t program = {};
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         loom_cmd_program_parse(AsByteSpan(data), &program));
-}
-
-TEST(CmdProgramTest, AcceptsStableIndirectWithoutHostCountStorage) {
-  std::vector<uint8_t> data = BuildValidProgram();
-  iree_unaligned_store_le_u32(
-      data.data() + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BINDING_INDEX_OFFSET,
-      UINT32_MAX);
-  iree_unaligned_store_le_u64(
-      data.data() + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BYTE_LENGTH_OFFSET, 0);
-  iree_unaligned_store_le_u64(
-      data.data() +
-          LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_MINIMUM_ALIGNMENT_OFFSET,
-      0);
-
-  loom_cmd_program_t program = {};
-  IREE_ASSERT_OK(loom_cmd_program_parse(AsByteSpan(data), &program));
-  EXPECT_EQ(program.requirements.launch_counts.binding_index, UINT32_MAX);
 }
 
 TEST(CmdProgramTest, RejectsMalformedHeader) {
@@ -654,20 +622,20 @@ TEST(CmdProgramTest, RejectsMalformedCommand) {
                         loom_cmd_program_parse(AsByteSpan(data), &program));
 }
 
-TEST(CmdProgramTest, ParsesBarrierDispatchKind) {
+TEST(CmdProgramTest, ParsesDispatchDependencyIndependentlyOfPayload) {
   std::vector<uint8_t> data = BuildValidProgram();
   const uint32_t table_offset = iree_unaligned_load_le_u32(
       data.data() + LOOM_CMD_PROGRAM_HEADER_COMMAND_TABLE_OFFSET);
-  iree_unaligned_store_le_u32(
-      data.data() + table_offset + 2 * LOOM_CMD_PROGRAM_COMMAND_SIZE +
-          LOOM_CMD_PROGRAM_COMMAND_KIND_OFFSET,
-      LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT_BARRIER);
+  StoreDependency(
+      data, table_offset, 2, LOOM_CMD_PROGRAM_DOMAIN_TRANSFER,
+      LOOM_CMD_PROGRAM_DOMAIN_DISPATCH | LOOM_CMD_PROGRAM_DOMAIN_INDIRECT);
   loom_cmd_program_t program = {};
   IREE_ASSERT_OK(loom_cmd_program_parse(AsByteSpan(data), &program));
-  const loom_cmd_program_command_t command =
-      loom_cmd_program_command_at(&program, 2);
-  EXPECT_EQ(command.kind,
-            LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT_BARRIER);
+  const auto command = loom_cmd_program_command_at(&program, 2);
+  EXPECT_EQ(command.kind, LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT);
+  EXPECT_EQ(command.dependency.source, LOOM_CMD_PROGRAM_DOMAIN_TRANSFER);
+  EXPECT_EQ(command.dependency.target, LOOM_CMD_PROGRAM_DOMAIN_DISPATCH |
+                                           LOOM_CMD_PROGRAM_DOMAIN_INDIRECT);
   EXPECT_EQ(command.payload.dispatch_direct.workgroup_count_x, 1u);
 }
 
@@ -683,16 +651,22 @@ TEST(CmdProgramTest, RejectsUnknownCommandKind) {
                         loom_cmd_program_parse(AsByteSpan(data), &program));
 }
 
-TEST(CmdProgramTest, RejectsUnsupportedBarrierKind) {
+TEST(CmdProgramTest, RejectsMalformedDependencies) {
+  const loom_cmd_program_dependency_t malformed[] = {
+      {0, 1}, {1, 0}, {1, 8}, {128, 1}};
   std::vector<uint8_t> data = BuildValidProgram();
   const uint32_t table_offset = iree_unaligned_load_le_u32(
       data.data() + LOOM_CMD_PROGRAM_HEADER_COMMAND_TABLE_OFFSET);
-  iree_unaligned_store_le_u32(data.data() + table_offset +
-                                  5 * LOOM_CMD_PROGRAM_COMMAND_SIZE +
-                                  LOOM_CMD_PROGRAM_COMMAND_KIND_OFFSET,
-                              LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION |
-                                  LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT);
   loom_cmd_program_t program = {};
+  for (auto dependency : malformed) {
+    StoreDependency(data, table_offset, 2, dependency.source,
+                    dependency.target);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          loom_cmd_program_parse(AsByteSpan(data), &program));
+  }
+  StoreDependency(data, table_offset, 2, 0, 0);
+  StoreDependency(data, table_offset, 5, LOOM_CMD_PROGRAM_DOMAIN_DISPATCH,
+                  LOOM_CMD_PROGRAM_DOMAIN_DISPATCH);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         loom_cmd_program_parse(AsByteSpan(data), &program));
 }

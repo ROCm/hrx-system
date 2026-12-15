@@ -91,14 +91,12 @@ typedef struct loom_cmd_lower_plan_t {
 // zero-signature command_program low.func.def using the cmd.core
 // representation contract.
 //
-// The portable issue-time ABI accepts buffer roots and explicitly resolved
-// view ranges plus workgroup counts classified by |plan->dispatch_counts|.
-// Exact tuples become direct dispatches. Immutable source views remain static
-// indirect, while mutable source views use dynamic indirect fetches. Schedule
-// barriers order any count producers before their consumers. Buffer and view
-// arguments become resolved ranges; exact scalar arguments preserve their
-// logical kind and bits. Address scalars remain target-width-independent until
-// materialization.
+// Direct dispatches embed exact workgroup counts. Indirect dispatches read
+// three counts from a buffer range. The schedule supplies the leading
+// dependency for each wave, including publication and reuse of count storage.
+// Buffer and view arguments become resolved ranges. Exact scalar arguments
+// preserve their logical kind and bits. Address scalars remain independent
+// of the target width until materialization.
 // Unsupported kernel-argument forms fail without changing the source program.
 // On success the replacement keeps the source symbol identity and is returned
 // in |out_low_function|.

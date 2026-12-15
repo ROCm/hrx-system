@@ -22,7 +22,10 @@ from loom.target.low_descriptors import (
     Effect,
     EffectFlag,
     EffectKind,
+    EnumDomain,
+    EnumValue,
     Immediate,
+    ImmediateFlag,
     ImmediateKind,
     InstructionClass,
     IssueUse,
@@ -63,6 +66,28 @@ _SCHEDULE_BARRIER = "cmd.barrier"
 _RESOURCE_PURE = "cmd.pure"
 _RESOURCE_RECORD = "cmd.record"
 _RESOURCE_CONTROL = "cmd.control"
+
+# Each side of a folded barrier denotes a nonempty set of access domains.
+# Omitting either side independently orders all of that side's accesses.
+_DOMAIN_NAMES = (
+    "dispatch",
+    "transfer",
+    "dispatch_and_transfer",
+    "indirect",
+    "dispatch_and_indirect",
+    "transfer_and_indirect",
+    "all",
+)
+_BARRIER_IMMEDIATES = tuple(
+    Immediate(
+        name,
+        ImmediateKind.ENUM,
+        flags=(ImmediateFlag.DEFAULT_VALUE,),
+        enum_domain="cmd.domain",
+        default_value=7,
+    )
+    for name in ("source_domain", "target_domain")
+)
 
 _SCALAR_BANK = 1
 _REFERENCE_BANK = 2
@@ -199,8 +224,8 @@ _VALUE_DESCRIPTORS = (
 )
 
 
-def _dispatch_descriptor(*, indirect_mode: str | None, barrier: bool) -> Descriptor:
-    if indirect_mode is None:
+def _dispatch_descriptor(*, indirect: bool, barrier: bool) -> Descriptor:
+    if not indirect:
         key = "cmd.dispatch.direct"
         workgroup_operands = (
             _operand(_REG_U32, "workgroup_count_x"),
@@ -213,7 +238,7 @@ def _dispatch_descriptor(*, indirect_mode: str | None, barrier: bool) -> Descrip
             "workgroup_count_z",
         )
     else:
-        key = f"cmd.dispatch.indirect.{indirect_mode}"
+        key = "cmd.dispatch.indirect"
         workgroup_operands = (_operand(_REG_BUFFER_REF, "workgroup_count"),)
         workgroup_names = ("workgroup_count",)
     if barrier:
@@ -255,6 +280,7 @@ def _dispatch_descriptor(*, indirect_mode: str | None, barrier: bool) -> Descrip
                 ),
             ),
         ),
+        immediates=_BARRIER_IMMEDIATES if barrier else (),
         effects=(_RECORD_EFFECT, _BARRIER_EFFECT) if barrier else (_RECORD_EFFECT,),
         schedule_class=_SCHEDULE_BARRIER if barrier else _SCHEDULE_RECORD,
         flags=(DescriptorFlag.SIDE_EFFECTING, DescriptorFlag.BARRIER)
@@ -281,6 +307,7 @@ def _fill_descriptor(*, barrier: bool) -> Descriptor:
             _operand(_REG_U32, "pattern_length"),
         ),
         asm_forms=_asm(operands=("target", "pattern", "pattern_length")),
+        immediates=_BARRIER_IMMEDIATES if barrier else (),
         effects=(_RECORD_EFFECT, _BARRIER_EFFECT) if barrier else (_RECORD_EFFECT,),
         schedule_class=_SCHEDULE_BARRIER if barrier else _SCHEDULE_RECORD,
         flags=(DescriptorFlag.SIDE_EFFECTING, DescriptorFlag.BARRIER)
@@ -306,6 +333,7 @@ def _copy_descriptor(*, barrier: bool) -> Descriptor:
             _operand(_REG_BUFFER_REF, "target"),
         ),
         asm_forms=_asm(operands=("source", "target")),
+        immediates=_BARRIER_IMMEDIATES if barrier else (),
         effects=(_RECORD_EFFECT, _BARRIER_EFFECT) if barrier else (_RECORD_EFFECT,),
         schedule_class=_SCHEDULE_BARRIER if barrier else _SCHEDULE_RECORD,
         flags=(DescriptorFlag.SIDE_EFFECTING, DescriptorFlag.BARRIER)
@@ -328,6 +356,7 @@ def _timestamp_descriptor(*, barrier: bool) -> Descriptor:
         semantic_tag=key.replace("cmd.", "command."),
         operands=(_operand(_REG_BUFFER_REF, "target"),),
         asm_forms=_asm(operands=("target",)),
+        immediates=_BARRIER_IMMEDIATES if barrier else (),
         effects=(_RECORD_EFFECT, _BARRIER_EFFECT) if barrier else (_RECORD_EFFECT,),
         schedule_class=_SCHEDULE_BARRIER if barrier else _SCHEDULE_RECORD,
         flags=(DescriptorFlag.SIDE_EFFECTING, DescriptorFlag.BARRIER)
@@ -347,12 +376,10 @@ _COMMAND_DESCRIPTORS = (
     _fill_descriptor(barrier=True),
     _copy_descriptor(barrier=False),
     _copy_descriptor(barrier=True),
-    _dispatch_descriptor(indirect_mode=None, barrier=False),
-    _dispatch_descriptor(indirect_mode=None, barrier=True),
-    _dispatch_descriptor(indirect_mode="static", barrier=False),
-    _dispatch_descriptor(indirect_mode="static", barrier=True),
-    _dispatch_descriptor(indirect_mode="dynamic", barrier=False),
-    _dispatch_descriptor(indirect_mode="dynamic", barrier=True),
+    _dispatch_descriptor(indirect=False, barrier=False),
+    _dispatch_descriptor(indirect=False, barrier=True),
+    _dispatch_descriptor(indirect=True, barrier=False),
+    _dispatch_descriptor(indirect=True, barrier=True),
     Descriptor(
         key="cmd.barrier.execution",
         mnemonic="cmd.barrier.execution",
@@ -410,6 +437,12 @@ CMD_CORE_DESCRIPTOR_SET = DescriptorSet(
     c_table_prefix="CmdCore",
     c_enum_prefix="CMD_CORE",
     generator_version=1,
+    enum_domains=(
+        EnumDomain(
+            "cmd.domain",
+            tuple(EnumValue(name, bits) for bits, name in enumerate(_DOMAIN_NAMES, 1)),
+        ),
+    ),
     reg_classes=(
         _scalar_reg_class(0, _REG_U32, 32),
         _scalar_reg_class(1, _REG_U64, 64),

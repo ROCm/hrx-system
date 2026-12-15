@@ -26,9 +26,14 @@ TEST(CommandReportTest, CopiesAndMergesRowsWithoutRetainingTemporaryArrays) {
         {.kind = LOOM_TARGET_COMPILE_REPORT_COMMAND_FILL},
         {
             .kind = LOOM_TARGET_COMPILE_REPORT_COMMAND_COPY,
-            .flags = LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER_BEFORE,
+            .dependency = {LOOM_CMD_PROGRAM_DOMAIN_DISPATCH,
+                           LOOM_CMD_PROGRAM_DOMAIN_TRANSFER},
         },
-        {.kind = LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER},
+        {
+            .kind = LOOM_TARGET_COMPILE_REPORT_COMMAND_BARRIER,
+            .dependency = {LOOM_CMD_PROGRAM_DOMAIN_ALL,
+                           LOOM_CMD_PROGRAM_DOMAIN_ALL},
+        },
     };
     commands[0].payload.fill = {
         .target = {.byte_length = 0},
@@ -60,12 +65,11 @@ TEST(CommandReportTest, CopiesAndMergesRowsWithoutRetainingTemporaryArrays) {
     };
     const loom_target_compile_report_command_plan_t plan = {
         .root_name = IREE_SVL("transfer"),
-        .command_kind_counts = {1, 1, 0, 0, 0, 1, 0},
+        .command_kind_counts = {1, 1, 0, 0, 1, 0},
         .barrier_before_count = 1,
         .fixed_buffer_count = 1,
         .rebindable_binding_count = 3,
         .transient = {.root_index = UINT32_MAX},
-        .launch_counts = {.root_index = UINT32_MAX},
         .command_count = 3,
         .commands = commands,
         .binding_count = 1,
@@ -131,7 +135,7 @@ TEST(CommandReportTest, CopiesAndMergesRowsWithoutRetainingTemporaryArrays) {
                                                    &ordered_commands));
       const std::string expected =
           R"([{"kind":"fill","barrier_before":false,"target":{"role":"fixed","root_index":0,"byte_offset":0,"byte_length":0},"pattern":165,"pattern_byte_count":1},)"
-          R"({"kind":"copy","barrier_before":true,"source":{"role":"fixed","root_index":0,"byte_offset":4294967296,"byte_length":null},"target":{"role":"rebindable","root_index":2,"byte_offset":0,"byte_length":null}},)"
+          R"({"kind":"copy","barrier_before":true,"source_domain":"dispatch","target_domain":"transfer","source":{"role":"fixed","root_index":0,"byte_offset":4294967296,"byte_length":null},"target":{"role":"rebindable","root_index":2,"byte_offset":0,"byte_length":null}},)"
           R"({"kind":"barrier","barrier_before":false}])";
       EXPECT_EQ(std::string(ordered_commands.data, ordered_commands.size),
                 expected);

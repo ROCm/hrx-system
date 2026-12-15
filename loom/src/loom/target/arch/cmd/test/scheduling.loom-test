@@ -58,7 +58,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %73 = cmd.constant.u64 -1
   %74 = cmd.constant.u32 1
   cmd.dispatch.direct<%64, %68>[%74, %74, %74](%58, %72, %73, %59, %72, %73, %60, %72, %73)
-  cmd.dispatch.direct.barrier<%65, %69>[%74, %74, %74](%58, %72, %73, %60, %72, %73, %61, %72, %73)
+  cmd.dispatch.direct.barrier<%65, %69>[%74, %74, %74](%58, %72, %73, %60, %72, %73, %61, %72, %73) {source_domain = "dispatch", target_domain = "dispatch"}
   cmd.dispatch.direct<%66, %70>[%74, %74, %74](%58, %72, %73, %60, %72, %73, %62, %72, %73)
   cmd.dispatch.direct<%67, %71>[%74, %74, %74](%58, %72, %73, %60, %72, %73, %63, %72, %73)
   return
@@ -133,9 +133,9 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %45 = cmd.constant.u32 1
   cmd.dispatch.direct<%35, %40>[%45, %45, %45]()
   cmd.dispatch.direct<%36, %41>[%45, %45, %45]()
-  cmd.dispatch.direct.barrier<%37, %42>[%45, %45, %45]()
+  cmd.dispatch.direct.barrier<%37, %42>[%45, %45, %45]() {source_domain = "dispatch", target_domain = "dispatch"}
   cmd.dispatch.direct<%38, %43>[%45, %45, %45]()
-  cmd.dispatch.direct.barrier<%39, %44>[%45, %45, %45]()
+  cmd.dispatch.direct.barrier<%39, %44>[%45, %45, %45]() {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -173,10 +173,10 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %14 = cmd.constant.u64 -1
   %15 = cmd.constant.u64 12
   %16 = cmd.buffer.ref.binding %7, %13, %15
-  cmd.dispatch.indirect.dynamic<%9, %11>[%16](%8, %13, %14)
+  cmd.dispatch.indirect<%9, %11>[%16](%8, %13, %14)
   %17 = cmd.buffer.ref.binding %7, %13, %15
-  cmd.dispatch.indirect.dynamic<%10, %12>[%17](%8, %13, %14)
+  cmd.dispatch.indirect<%10, %12>[%17](%8, %13, %14)
   %18 = cmd.constant.u32 1
-  cmd.dispatch.direct.barrier<%9, %11>[%18, %18, %18](%8, %13, %14)
+  cmd.dispatch.direct.barrier<%9, %11>[%18, %18, %18](%8, %13, %14) {source_domain = "dispatch_and_indirect", target_domain = "dispatch"}
   return
 }

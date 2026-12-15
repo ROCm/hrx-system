@@ -99,8 +99,9 @@ instead of acquiring an implicit runtime interpretation.
 aligned `view<1xi64>`. It participates in ordinary wave scheduling and storage
 lifetime planning, and lowers to `cmd.timestamp` or `cmd.timestamp.barrier`
 with a normal buffer reference. No kernel entry or separate allocation is
-needed. Portable records preserve the capture; HAL materialization reports
-`UNIMPLEMENTED` until capture and execution ordering are implemented there.
+needed. The HAL recorder orders capture and result delivery in the transfer
+domain. The queue must support command timestamps and, for a binding slot,
+indirect command timestamps.
 
 `command.parameter` names immutable content within an explicit source buffer.
 It returns a typed logical view and contributes a placement requirement; it
@@ -173,22 +174,26 @@ and dead-symbol elimination. Equal calls can therefore collapse before command
 scheduling, and exact results become ordinary dispatch facts without a second
 launch evaluator or result-compaction pass.
 
-Configured dispatch counts have three portable placements:
+A direct dispatch embeds three exact counts. An indirect dispatch reads
+three unsigned 32-bit counts from a four-byte-aligned `view<3xi32>`.
+An immutable parameter or an initialized invocation buffer may supply grids
+at entry. Transient grids require a producer in an earlier wave.
 
-- Exact counts are embedded in a direct dispatch command.
-- An exact aligned `view<3xi32>` rooted in immutable parameters becomes a
-  static indirect dispatch: its contents stay unchanged throughout execution.
-- An exact aligned `view<3xi32>` rooted in invocation buffers or transient
-  command storage becomes a dynamic indirect dispatch. The device fetches its
-  counts immediately before dispatch issue, after any preceding producer wave.
-  Invocation buffers may already contain valid counts at program entry;
-  transient storage requires a preceding execution wave.
+Residual deterministic read-only count expressions become generated kernels
+writing private transient XYZ tuples. Compatible consumers can share a
+producer. Intervening possible writes separate their observations. The first
+join after a generated producer makes its writes visible to command processing.
+Later shader dependencies leave the grids available for early fetch. The join
+after the last reader orders those reads before transient storage can be
+reused. An authored mutable grid may alias another binding, so each consumer
+wave orders its grid reads on both sides.
 
-Residual deterministic read-only count expressions become explicit generated
-device producers writing transient XYZ tuples. Compatible consumers can share
-a producer, while intervening possible writes separate their observations.
-The serialized artifact contains those producers and indirect consumers; it
-never delegates count evaluation to an implicit host callback.
+A portable command carries the source and target domains of its leading
+dependency. Domains cover shader work, transfers (including clocks), and
+command processing (including grid reads). An authored Low `.barrier`
+defaults to all domains on each omitted side. A standalone barrier orders all
+domains. Each recorded range also acquires external inputs at entry and
+releases writes at exit.
 
 The generated producer must preserve each captured load's observation. The
 shared read-motion analysis checks that a load can reach its originating

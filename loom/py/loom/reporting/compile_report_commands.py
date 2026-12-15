@@ -14,8 +14,7 @@ _KINDS = (
     "fill",
     "copy",
     "dispatch_direct",
-    "dispatch_indirect_static",
-    "dispatch_indirect_dynamic",
+    "dispatch_indirect",
     "barrier",
     "timestamp",
 )
@@ -56,15 +55,14 @@ def build_command_show(document: CompileReportDocument) -> dict[str, object] | N
             raise CompileReportError(
                 f"{root_path}.command_counts: total differs from command_count"
             )
-        for name in ("transient", "launch_counts"):
-            if name not in source:
-                raise CompileReportError(
-                    f"{root_path}.{name}: missing storage observation"
-                )
-            value = source[name]
-            plan[name] = (
-                None if value is None else _storage(value, f"{root_path}.{name}")
+        if "transient" not in source:
+            raise CompileReportError(
+                f"{root_path}.transient: missing storage observation"
             )
+        value = source["transient"]
+        plan["transient"] = (
+            None if value is None else _storage(value, f"{root_path}.transient")
+        )
         for name, count_field, parse in (
             ("commands", "command_count", _command),
             ("bindings", "binding_count", _binding),
@@ -153,6 +151,9 @@ def _command(value: object, path: str) -> dict[str, object]:
     if not isinstance(barrier, bool):
         raise CompileReportError(f"{path}.barrier_before: expected boolean")
     result = {"kind": kind, "barrier_before": barrier}
+    if barrier:
+        for field in ("source_domain", "target_domain"):
+            result[field] = _string(source.get(field), f"{path}.{field}")
     if kind.startswith("dispatch_"):
         result["entry"] = _string(source.get("entry"), f"{path}.entry")
         result["argument_count"] = _count(
@@ -206,26 +207,25 @@ def append_command_show_text(lines: list[str], view: dict[str, object]) -> None:
             f"{plan['rebindable_binding_count']} rebindable; "
             f"{plan['executable_count']} executables, {plan['entry_count']} entries"
         )
-        for name in ("transient", "launch_counts"):
-            storage = plan[name]
-            lines.append(
-                f"  {name}: "
-                + (
-                    f"rebindable[{storage['root_index']}] "
-                    f"{storage['required_byte_length']} B, "
-                    f"alignment {storage['minimum_alignment']}"
-                    if storage is not None
-                    else "none"
-                )
+        storage = plan["transient"]
+        lines.append(
+            "  transient: "
+            + (
+                f"rebindable[{storage['root_index']}] "
+                f"{storage['required_byte_length']} B, "
+                f"alignment {storage['minimum_alignment']}"
+                if storage is not None
+                else "none"
             )
+        )
         if "commands" not in plan:
             lines.append("  command and placement details: not collected")
         for index, command in enumerate(plan.get("commands", [])):
-            text = (
-                f"  [{index}] "
-                + ("barrier -> " if command["barrier_before"] else "")
-                + command["kind"]
-            )
+            text = f"  [{index}] "
+            if command["barrier_before"]:
+                source, target = command["source_domain"], command["target_domain"]
+                text += f"barrier({source} -> {target}) "
+            text += command["kind"]
             if "entry" in command:
                 text += f" @{command['entry']} ({command['argument_count']} arguments)"
             if "workgroups" in command:

@@ -280,9 +280,9 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %31 = cmd.constant.u32 1
   cmd.dispatch.direct<%27, %28>[%31, %31, %31](%22, %29, %30, %23, %29, %30)
   cmd.dispatch.direct<%27, %28>[%31, %31, %31](%22, %29, %30, %25, %29, %30)
-  cmd.dispatch.direct.barrier<%27, %28>[%31, %31, %31](%23, %29, %30, %24, %29, %30)
+  cmd.dispatch.direct.barrier<%27, %28>[%31, %31, %31](%23, %29, %30, %24, %29, %30) {source_domain = "dispatch", target_domain = "dispatch"}
   cmd.dispatch.direct<%27, %28>[%31, %31, %31](%25, %29, %30, %26, %29, %30)
-  cmd.dispatch.direct.barrier<%27, %28>[%31, %31, %31](%24, %29, %30, %26, %29, %30)
+  cmd.dispatch.direct.barrier<%27, %28>[%31, %31, %31](%24, %29, %30, %26, %29, %30) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -425,6 +425,6 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %33 = cmd.constant.u32 1
   cmd.dispatch.direct<%28, %30>[%32, %33, %33]()
   %34 = cmd.constant.u32 40
-  cmd.dispatch.direct.barrier<%29, %31>[%34, %33, %33]()
+  cmd.dispatch.direct.barrier<%29, %31>[%34, %33, %33]() {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }

@@ -78,8 +78,7 @@ static iree_status_t loom_serve_text_check_layouts(
         declaration->parameter_count != roots || binding_count < 1 ||
         binding_count > 8 ||
         (program->requirements.transient.binding_index != UINT32_MAX &&
-         program->requirements.transient.binding_index != binding_count - 1) ||
-        program->requirements.launch_counts.required_byte_length != 0) {
+         program->requirements.transient.binding_index != binding_count - 1)) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "stage does not match the token runner bindings");
     }

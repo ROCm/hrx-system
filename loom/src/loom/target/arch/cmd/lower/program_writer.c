@@ -99,15 +99,6 @@ static void loom_cmd_program_write_header(
   iree_unaligned_store_le_u64(
       data.data + LOOM_CMD_PROGRAM_HEADER_TRANSIENT_MINIMUM_ALIGNMENT_OFFSET,
       tables->requirements.transient.minimum_alignment);
-  iree_unaligned_store_le_u32(
-      data.data + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BINDING_INDEX_OFFSET,
-      tables->requirements.launch_counts.binding_index);
-  iree_unaligned_store_le_u64(
-      data.data + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_BYTE_LENGTH_OFFSET,
-      tables->requirements.launch_counts.required_byte_length);
-  iree_unaligned_store_le_u64(
-      data.data + LOOM_CMD_PROGRAM_HEADER_LAUNCH_COUNT_MINIMUM_ALIGNMENT_OFFSET,
-      tables->requirements.launch_counts.minimum_alignment);
 }
 
 static void loom_cmd_program_write_launch_bindings(
@@ -184,8 +175,12 @@ static void loom_cmd_program_write_commands(
     uint8_t* record =
         data.data + layout->command_offset + i * LOOM_CMD_PROGRAM_COMMAND_SIZE;
     const loom_cmd_program_command_t command = tables->commands[i];
-    iree_unaligned_store_le_u32(record + LOOM_CMD_PROGRAM_COMMAND_KIND_OFFSET,
-                                (uint32_t)command.kind);
+    iree_unaligned_store_le_u16(record + LOOM_CMD_PROGRAM_COMMAND_KIND_OFFSET,
+                                command.kind);
+    record[LOOM_CMD_PROGRAM_COMMAND_SOURCE_DOMAIN_OFFSET] =
+        command.dependency.source;
+    record[LOOM_CMD_PROGRAM_COMMAND_TARGET_DOMAIN_OFFSET] =
+        command.dependency.target;
     iree_unaligned_store_le_u32(
         record + LOOM_CMD_PROGRAM_COMMAND_ARGUMENT_OFFSET_OFFSET,
         command.argument_offset);
@@ -193,7 +188,7 @@ static void loom_cmd_program_write_commands(
         record + LOOM_CMD_PROGRAM_COMMAND_ARGUMENT_SCHEMA_INDEX_OFFSET,
         command.argument_schema_index);
     uint32_t operands[5] = {0};
-    switch ((uint32_t)loom_cmd_program_command_kind_base(command.kind)) {
+    switch (command.kind) {
       case LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP:
         operands[0] = command.payload.timestamp.target_buffer_ref;
         break;
@@ -213,8 +208,7 @@ static void loom_cmd_program_write_commands(
         operands[3] = command.payload.dispatch_direct.workgroup_count_y;
         operands[4] = command.payload.dispatch_direct.workgroup_count_z;
         break;
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC:
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC:
+      case LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT:
         operands[0] = command.payload.dispatch_indirect.executable_index;
         operands[1] = command.payload.dispatch_indirect.entry_index;
         operands[2] =

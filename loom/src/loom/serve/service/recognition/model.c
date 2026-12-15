@@ -534,8 +534,7 @@ static iree_status_t loom_serve_recognition_check_layouts(
     const bool has_workspace =
         program->requirements.transient.required_byte_length != 0;
     if (program->requirements.rebindable_binding_count != 5 + has_workspace ||
-        (has_workspace && program->requirements.transient.binding_index != 5) ||
-        program->requirements.launch_counts.binding_index != UINT32_MAX) {
+        (has_workspace && program->requirements.transient.binding_index != 5)) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "stage %u does not implement the recognition stream ABI", i);

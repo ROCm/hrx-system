@@ -41,6 +41,10 @@ typedef struct loom_cmd_lower_constant_table_t {
 typedef struct loom_cmd_lower_types_t {
   // Interned attribute name used by low constant descriptors.
   loom_string_id_t value_attr_name;
+  // Interned source domain of a leading dependency.
+  loom_string_id_t source_domain_name;
+  // Interned target domain of a leading dependency.
+  loom_string_id_t target_domain_name;
   // Source buffer type used by buffer resource imports.
   loom_type_id_t buffer_source;
   // Source index type used by executable and entry resource imports.
@@ -170,6 +174,12 @@ static iree_status_t loom_cmd_lower_initialize_types(
   IREE_RETURN_IF_ERROR(loom_module_intern_type_id(
       state->module, loom_type_scalar(LOOM_SCALAR_TYPE_INDEX),
       &state->types.index_source));
+  IREE_RETURN_IF_ERROR(
+      loom_module_intern_string(state->module, IREE_SV("source_domain"),
+                                &state->types.source_domain_name));
+  IREE_RETURN_IF_ERROR(
+      loom_module_intern_string(state->module, IREE_SV("target_domain"),
+                                &state->types.target_domain_name));
   return loom_module_intern_string(state->module, IREE_SV("value"),
                                    &state->types.value_attr_name);
 }
@@ -324,19 +334,6 @@ static iree_status_t loom_cmd_lower_build_dispatch_argument_constant(
   return iree_ok_status();
 }
 
-static iree_status_t loom_cmd_lower_build_descriptor_op(
-    loom_cmd_lower_state_t* state, uint32_t descriptor_ordinal,
-    const loom_value_id_t* operands, iree_host_size_t operand_count,
-    const loom_type_t* result_types, iree_host_size_t result_count,
-    loom_location_id_t location, loom_op_t** out_op) {
-  return loom_low_build_resolved_descriptor_op(
-      &state->builder, state->descriptor_set,
-      loom_cmd_lower_descriptor(state, descriptor_ordinal), /*access_flags=*/0,
-      operands, operand_count, loom_named_attr_slice_empty(), result_types,
-      result_count,
-      /*tied_results=*/NULL, /*tied_result_count=*/0, location, out_op);
-}
-
 static iree_status_t loom_cmd_lower_allocate_value_array(
     loom_cmd_lower_state_t* state, iree_host_size_t count,
     loom_value_id_t** out_values) {
@@ -419,9 +416,11 @@ static iree_status_t loom_cmd_lower_build_buffer_ref_from_tuple(
           ? CMD_CORE_DESCRIPTOR_REF_BUFFER_REF_DIRECT
           : CMD_CORE_DESCRIPTOR_REF_BUFFER_REF_BINDING;
   loom_op_t* buffer_ref_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_descriptor_op(
-      state, descriptor_ordinal, operands, IREE_ARRAYSIZE(operands),
-      &state->types.buffer_ref, 1, location, &buffer_ref_op));
+  IREE_RETURN_IF_ERROR(loom_low_build_resolved_descriptor_op(
+      &state->builder, state->descriptor_set,
+      loom_cmd_lower_descriptor(state, descriptor_ordinal), 0, operands,
+      IREE_ARRAYSIZE(operands), loom_named_attr_slice_empty(),
+      &state->types.buffer_ref, 1, NULL, 0, location, &buffer_ref_op));
   *out_buffer_ref = loom_low_op_results(buffer_ref_op).values[0];
   return iree_ok_status();
 }
@@ -539,133 +538,77 @@ static iree_status_t loom_cmd_lower_build_dispatch_operands(
   return iree_ok_status();
 }
 
-static iree_status_t loom_cmd_lower_build_direct_dispatch(
-    loom_cmd_lower_state_t* state, const loom_op_t* source_op,
-    const loom_cmd_lower_dispatch_t* dispatch,
-    loom_target_dispatch_workgroup_count_t workgroup_count, bool has_barrier) {
-  IREE_ASSERT_LT(dispatch->executable_index,
-                 state->plan->abi_layout.executable_count);
-  IREE_ASSERT_LT(dispatch->entry_index, state->plan->abi_layout.entry_count);
-
-  loom_value_id_t workgroup_count_x = LOOM_VALUE_ID_INVALID;
-  loom_value_id_t workgroup_count_y = LOOM_VALUE_ID_INVALID;
-  loom_value_id_t workgroup_count_z = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_u32_constant(
-      state, workgroup_count.x, source_op->location, &workgroup_count_x));
-  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_u32_constant(
-      state, workgroup_count.y, source_op->location, &workgroup_count_y));
-  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_u32_constant(
-      state, workgroup_count.z, source_op->location, &workgroup_count_z));
-  const loom_value_id_t prefix_operands[] = {
-      state->resources.executables[dispatch->executable_index],
-      state->resources.entries[dispatch->entry_index],
-      workgroup_count_x,
-      workgroup_count_y,
-      workgroup_count_z,
-  };
-  loom_value_id_t* operands = NULL;
-  iree_host_size_t operand_count = 0;
-  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_dispatch_operands(
-      state, source_op, dispatch, prefix_operands,
-      IREE_ARRAYSIZE(prefix_operands), &operands, &operand_count));
-  loom_op_t* dispatch_op = NULL;
-  const uint32_t descriptor_ordinal =
-      has_barrier ? CMD_CORE_DESCRIPTOR_REF_DISPATCH_DIRECT_BARRIER
-                  : CMD_CORE_DESCRIPTOR_REF_DISPATCH_DIRECT;
-  return loom_cmd_lower_build_descriptor_op(
-      state, descriptor_ordinal, operands, operand_count,
-      /*result_types=*/NULL, /*result_count=*/0, source_op->location,
-      &dispatch_op);
-}
-
-typedef enum loom_cmd_lower_indirect_dispatch_kind_e {
-  LOOM_CMD_LOWER_INDIRECT_DISPATCH_KIND_STATIC = 0,
-  LOOM_CMD_LOWER_INDIRECT_DISPATCH_KIND_DYNAMIC = 1,
-} loom_cmd_lower_indirect_dispatch_kind_t;
-
-static iree_status_t loom_cmd_lower_build_indirect_dispatch(
-    loom_cmd_lower_state_t* state, const loom_op_t* source_op,
-    const loom_cmd_lower_dispatch_t* dispatch,
-    loom_value_id_t workgroup_count_ref,
-    loom_cmd_lower_indirect_dispatch_kind_t kind, bool has_barrier) {
-  IREE_ASSERT_LT(dispatch->executable_index,
-                 state->plan->abi_layout.executable_count);
-  IREE_ASSERT_LT(dispatch->entry_index, state->plan->abi_layout.entry_count);
-
-  const loom_value_id_t prefix_operands[] = {
-      state->resources.executables[dispatch->executable_index],
-      state->resources.entries[dispatch->entry_index],
-      workgroup_count_ref,
-  };
-  loom_value_id_t* operands = NULL;
-  iree_host_size_t operand_count = 0;
-  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_dispatch_operands(
-      state, source_op, dispatch, prefix_operands,
-      IREE_ARRAYSIZE(prefix_operands), &operands, &operand_count));
-  loom_op_t* dispatch_op = NULL;
-  uint32_t descriptor_ordinal = 0;
-  if (kind == LOOM_CMD_LOWER_INDIRECT_DISPATCH_KIND_STATIC) {
-    descriptor_ordinal =
-        has_barrier ? CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_STATIC_BARRIER
-                    : CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_STATIC;
-  } else {
-    IREE_ASSERT_EQ(kind, LOOM_CMD_LOWER_INDIRECT_DISPATCH_KIND_DYNAMIC);
-    descriptor_ordinal =
-        has_barrier ? CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_DYNAMIC_BARRIER
-                    : CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_DYNAMIC;
+// Each payload carries its own leading dependency. The default on an
+// authored folded barrier is full. Compiled schedules supply both domains.
+static iree_status_t loom_cmd_lower_build_command(
+    loom_cmd_lower_state_t* state, uint32_t ordinal,
+    const loom_value_id_t* operands, iree_host_size_t operand_count,
+    loom_cmd_program_dependency_t dependency, loom_location_id_t location) {
+  loom_named_attr_t attrs[2];
+  loom_named_attr_slice_t immediates = loom_named_attr_slice_empty();
+  if (dependency.source) {
+    attrs[0] = (loom_named_attr_t){.name_id = state->types.source_domain_name,
+                                   .value = loom_attr_i64(dependency.source)};
+    attrs[1] = (loom_named_attr_t){.name_id = state->types.target_domain_name,
+                                   .value = loom_attr_i64(dependency.target)};
+    immediates = loom_make_named_attr_slice(attrs, IREE_ARRAYSIZE(attrs));
   }
-  return loom_cmd_lower_build_descriptor_op(
-      state, descriptor_ordinal, operands, operand_count,
-      /*result_types=*/NULL, /*result_count=*/0, source_op->location,
-      &dispatch_op);
-}
-
-static iree_status_t loom_cmd_lower_build_source_indirect_dispatch(
-    loom_cmd_lower_state_t* state, const loom_op_t* source_op,
-    const loom_cmd_lower_dispatch_t* dispatch, loom_value_id_t source_value,
-    loom_cmd_lower_indirect_dispatch_kind_t kind, bool has_barrier) {
-  IREE_ASSERT_LT(source_value, state->resources.source_value_count);
-  const loom_cmd_lower_buffer_tuple_t* tuple =
-      &state->resources.source_values[source_value].buffer;
-  IREE_ASSERT_NE(tuple->root, LOOM_VALUE_ID_INVALID,
-                 "placed indirect count views have a low buffer tuple");
-  loom_value_id_t workgroup_count_ref = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_buffer_ref_from_tuple(
-      state, tuple, source_op->location, &workgroup_count_ref));
-  return loom_cmd_lower_build_indirect_dispatch(
-      state, source_op, dispatch, workgroup_count_ref, kind, has_barrier);
+  loom_op_t* op = NULL;
+  return loom_low_build_resolved_descriptor_op(
+      &state->builder, state->descriptor_set,
+      loom_cmd_lower_descriptor(state, ordinal), 0, operands, operand_count,
+      immediates, NULL, 0, NULL, 0, location, &op);
 }
 
 static iree_status_t loom_cmd_lower_build_dispatch(
-    loom_cmd_lower_state_t* state, iree_host_size_t dispatch_index,
-    bool has_barrier) {
+    loom_cmd_lower_state_t* state, iree_host_size_t command_index) {
+  const loom_cmd_schedule_command_t* command =
+      &state->plan->schedule->commands[command_index];
   const loom_cmd_lower_dispatch_t* dispatch =
-      &state->plan->dispatches[dispatch_index];
-  const loom_cmd_dispatch_count_t* count =
-      &state->plan->dispatch_counts[dispatch_index];
-  const loom_op_t* source_op =
-      state->plan->schedule->commands[dispatch_index].source_op;
-  switch (count->kind) {
-    case LOOM_CMD_DISPATCH_COUNT_KIND_DIRECT:
-      return loom_cmd_lower_build_direct_dispatch(
-          state, source_op, dispatch, count->payload.direct, has_barrier);
-    case LOOM_CMD_DISPATCH_COUNT_KIND_INDIRECT_STATIC:
-      return loom_cmd_lower_build_source_indirect_dispatch(
-          state, source_op, dispatch, count->payload.indirect_source_value,
-          LOOM_CMD_LOWER_INDIRECT_DISPATCH_KIND_STATIC, has_barrier);
-    case LOOM_CMD_DISPATCH_COUNT_KIND_INDIRECT_DYNAMIC:
-      return loom_cmd_lower_build_source_indirect_dispatch(
-          state, source_op, dispatch, count->payload.indirect_source_value,
-          LOOM_CMD_LOWER_INDIRECT_DISPATCH_KIND_DYNAMIC, has_barrier);
-    default:
-      IREE_ASSERT_UNREACHABLE("dispatch count kind is valid");
-      IREE_BUILTIN_UNREACHABLE();
+      &state->plan->dispatches[command_index];
+  const loom_cmd_dispatch_count_t* counts =
+      &state->plan->dispatch_counts[command_index];
+  const loom_location_id_t location = command->source_op->location;
+  const bool barrier = counts->dependency.source != 0;
+  loom_value_id_t prefix[5] = {
+      state->resources.executables[dispatch->executable_index],
+      state->resources.entries[dispatch->entry_index],
+  };
+  uint32_t ordinal;
+  iree_host_size_t prefix_count;
+  if (command->kind ==
+      LOOM_CMD_SCHEDULE_COMMAND_KIND_KERNEL_DISPATCH_INDIRECT) {
+    const loom_value_id_t source = command->workgroup_counts.values[0];
+    const loom_cmd_lower_buffer_tuple_t* tuple =
+        &state->resources.source_values[source].buffer;
+    IREE_RETURN_IF_ERROR(loom_cmd_lower_build_buffer_ref_from_tuple(
+        state, tuple, location, &prefix[2]));
+    prefix_count = 3;
+    ordinal = barrier ? CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT_BARRIER
+                      : CMD_CORE_DESCRIPTOR_REF_DISPATCH_INDIRECT;
+  } else {
+    IREE_RETURN_IF_ERROR(loom_cmd_lower_build_u32_constant(
+        state, counts->direct.x, location, &prefix[2]));
+    IREE_RETURN_IF_ERROR(loom_cmd_lower_build_u32_constant(
+        state, counts->direct.y, location, &prefix[3]));
+    IREE_RETURN_IF_ERROR(loom_cmd_lower_build_u32_constant(
+        state, counts->direct.z, location, &prefix[4]));
+    prefix_count = 5;
+    ordinal = barrier ? CMD_CORE_DESCRIPTOR_REF_DISPATCH_DIRECT_BARRIER
+                      : CMD_CORE_DESCRIPTOR_REF_DISPATCH_DIRECT;
   }
+  loom_value_id_t* operands = NULL;
+  iree_host_size_t operand_count = 0;
+  IREE_RETURN_IF_ERROR(loom_cmd_lower_build_dispatch_operands(
+      state, command->source_op, dispatch, prefix, prefix_count, &operands,
+      &operand_count));
+  return loom_cmd_lower_build_command(state, ordinal, operands, operand_count,
+                                      counts->dependency, location);
 }
 
 static iree_status_t loom_cmd_lower_build_timestamp(
     loom_cmd_lower_state_t* state, const loom_cmd_schedule_command_t* command,
-    bool has_barrier) {
+    loom_cmd_program_dependency_t dependency) {
   const loom_location_id_t location = command->source_op->location;
   loom_cmd_lower_buffer_tuple_t tuple =
       state->resources.source_values[command->arguments.values[0]].buffer;
@@ -675,39 +618,28 @@ static iree_status_t loom_cmd_lower_build_timestamp(
   loom_value_id_t target = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_cmd_lower_build_buffer_ref_from_tuple(
       state, &tuple, location, &target));
-  loom_op_t* timestamp = NULL;
-  return loom_cmd_lower_build_descriptor_op(
+  return loom_cmd_lower_build_command(
       state,
-      has_barrier ? CMD_CORE_DESCRIPTOR_REF_TIMESTAMP_BARRIER
-                  : CMD_CORE_DESCRIPTOR_REF_TIMESTAMP,
-      &target, 1, NULL, 0, location, &timestamp);
+      dependency.source ? CMD_CORE_DESCRIPTOR_REF_TIMESTAMP_BARRIER
+                        : CMD_CORE_DESCRIPTOR_REF_TIMESTAMP,
+      &target, 1, dependency, location);
 }
 
 static iree_status_t loom_cmd_lower_build_commands(
     loom_cmd_lower_state_t* state) {
   const loom_cmd_schedule_plan_t* schedule = state->plan->schedule;
-  IREE_ASSERT(schedule->command_count == 0 ||
-              state->plan->dispatch_counts != NULL);
-  IREE_ASSERT(schedule->command_count == 0 || state->plan->dispatches != NULL);
-  IREE_ASSERT(schedule->wave_count == 0 || schedule->waves != NULL);
-  for (iree_host_size_t wave_index = 0; wave_index < schedule->wave_count;
-       ++wave_index) {
-    const loom_cmd_schedule_wave_t wave = schedule->waves[wave_index];
-    IREE_ASSERT_GT(wave.command_count, 0u);
-    for (iree_host_size_t i = 0; i < wave.command_count; ++i) {
-      const iree_host_size_t command_index = wave.command_offset + i;
-      const bool has_barrier = wave_index != 0 && i == 0;
-      const loom_cmd_schedule_command_t* command =
-          &schedule->commands[command_index];
-      if (command->kind == LOOM_CMD_SCHEDULE_COMMAND_KIND_TIMESTAMP) {
-        IREE_RETURN_IF_ERROR(
-            loom_cmd_lower_build_timestamp(state, command, has_barrier));
-      } else {
-        IREE_RETURN_IF_ERROR(
-            loom_cmd_lower_build_dispatch(state, command_index, has_barrier));
-      }
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < schedule->command_count && iree_status_is_ok(status); ++i) {
+    const loom_cmd_schedule_command_t* command = &schedule->commands[i];
+    if (command->kind == LOOM_CMD_SCHEDULE_COMMAND_KIND_TIMESTAMP) {
+      status = loom_cmd_lower_build_timestamp(
+          state, command, state->plan->dispatch_counts[i].dependency);
+    } else {
+      status = loom_cmd_lower_build_dispatch(state, i);
     }
   }
+  IREE_RETURN_IF_ERROR(status);
   loom_op_t* return_op = NULL;
   return loom_low_return_build(&state->builder, /*values=*/NULL,
                                /*values_count=*/0,

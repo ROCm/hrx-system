@@ -38,7 +38,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %23 = cmd.constant.u32 1
   cmd.dispatch.direct<%18, %20>[%22, %23, %23]()
   %24 = cmd.constant.u32 64
-  cmd.dispatch.direct.barrier<%19, %21>[%24, %23, %23]()
+  cmd.dispatch.direct.barrier<%19, %21>[%24, %23, %23]() {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -83,7 +83,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %31 = cmd.constant.u32 1
   cmd.dispatch.direct<%27, %28>[%31, %31, %31](%23, %29, %30, %24, %29, %30)
   cmd.dispatch.direct<%27, %28>[%31, %31, %31](%23, %29, %30, %25, %29, %30)
-  cmd.dispatch.direct.barrier<%27, %28>[%31, %31, %31](%25, %29, %30, %26, %29, %30)
+  cmd.dispatch.direct.barrier<%27, %28>[%31, %31, %31](%25, %29, %30, %26, %29, %30) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -117,7 +117,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %6 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
   %7 = cmd.constant.u32 1
   cmd.dispatch.direct<%5, %6>[%7, %7, %7]()
-  cmd.dispatch.direct.barrier<%5, %6>[%7, %7, %7]()
+  cmd.dispatch.direct.barrier<%5, %6>[%7, %7, %7]() {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -214,7 +214,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %23 = cmd.constant.u64 -1
   %24 = cmd.constant.u32 1
   cmd.dispatch.direct<%20, %21>[%24, %24, %24](%17, %22, %23, %18, %22, %23)
-  cmd.dispatch.direct.barrier<%20, %21>[%24, %24, %24](%18, %22, %23, %19, %22, %23)
+  cmd.dispatch.direct.barrier<%20, %21>[%24, %24, %24](%18, %22, %23, %19, %22, %23) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -275,7 +275,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %48 = cmd.constant.u64 -1
   %49 = cmd.constant.u32 1
   cmd.dispatch.direct<%45, %46>[%49, %49, %49](%42, %47, %48, %43, %47, %48)
-  cmd.dispatch.direct.barrier<%45, %46>[%49, %49, %49](%43, %47, %48, %44, %47, %48)
+  cmd.dispatch.direct.barrier<%45, %46>[%49, %49, %49](%43, %47, %48, %44, %47, %48) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -291,7 +291,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %58 = cmd.constant.u64 -1
   %59 = cmd.constant.u32 1
   cmd.dispatch.direct<%53, %55>[%59, %59, %59](%50, %57, %58, %51, %57, %58)
-  cmd.dispatch.direct.barrier<%54, %56>[%59, %59, %59](%51, %57, %58, %52, %57, %58)
+  cmd.dispatch.direct.barrier<%54, %56>[%59, %59, %59](%51, %57, %58, %52, %57, %58) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -334,7 +334,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %32 = cmd.constant.u32 1
   cmd.dispatch.direct<%28, %29>[%32, %32, %32](%26, %30, %31, %27, %30, %31)
   %33 = cmd.constant.u32 2
-  cmd.dispatch.direct.barrier<%28, %29>[%33, %32, %32](%26, %30, %31, %27, %30, %31)
+  cmd.dispatch.direct.barrier<%28, %29>[%33, %32, %32](%26, %30, %31, %27, %30, %31) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -376,7 +376,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %27 = cmd.constant.u64 64
   %28 = cmd.constant.u32 1
   cmd.dispatch.direct<%23, %24>[%28, %28, %28](%20, %25, %26, %22, %27, %27)
-  cmd.dispatch.direct.barrier<%23, %24>[%28, %28, %28](%22, %25, %27, %21, %25, %26)
+  cmd.dispatch.direct.barrier<%23, %24>[%28, %28, %28](%22, %25, %27, %21, %25, %26) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -523,7 +523,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %103 = cmd.constant.u32 1
   cmd.dispatch.direct<%96, %98>[%102, %103, %103](%95, %100, %101)
   %104 = cmd.constant.u32 40
-  cmd.dispatch.direct.barrier<%97, %99>[%104, %103, %103](%95, %100, %101)
+  cmd.dispatch.direct.barrier<%97, %99>[%104, %103, %103](%95, %100, %101) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -539,7 +539,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %113 = cmd.constant.u32 1
   cmd.dispatch.direct<%106, %108>[%112, %113, %113](%105, %110, %111)
   %114 = cmd.constant.u32 60
-  cmd.dispatch.direct.barrier<%107, %109>[%114, %113, %113](%105, %110, %111)
+  cmd.dispatch.direct.barrier<%107, %109>[%114, %113, %113](%105, %110, %111) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -555,7 +555,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %123 = cmd.constant.u32 1
   cmd.dispatch.direct<%116, %118>[%122, %123, %123](%115, %120, %121)
   %124 = cmd.constant.u32 40
-  cmd.dispatch.direct.barrier<%117, %119>[%124, %123, %123](%115, %120, %121)
+  cmd.dispatch.direct.barrier<%117, %119>[%124, %123, %123](%115, %120, %121) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -571,7 +571,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %133 = cmd.constant.u32 1
   cmd.dispatch.direct<%126, %128>[%132, %133, %133](%125, %130, %131)
   %134 = cmd.constant.u32 60
-  cmd.dispatch.direct.barrier<%127, %129>[%134, %133, %133](%125, %130, %131)
+  cmd.dispatch.direct.barrier<%127, %129>[%134, %133, %133](%125, %130, %131) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -629,7 +629,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %45 = cmd.constant.b64 4607182418800017409
   cmd.dispatch.direct<%27, %29>[%34, %35, %36](%37, %38, %39, %40, %41, %42, %43, %44, %45, %26, %31, %33, %26, %31, %32)
   cmd.dispatch.direct<%27, %29>[%34, %35, %36](%37, %38, %39, %40, %41, %42, %43, %44, %45, %26, %31, %33, %26, %31, %32)
-  cmd.dispatch.direct.barrier<%28, %30>[%34, %36, %36](%26, %31, %32)
+  cmd.dispatch.direct.barrier<%28, %30>[%34, %36, %36](%26, %31, %32) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -665,7 +665,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %19 = cmd.constant.u32 1
   cmd.dispatch.direct<%13, %15>[%19, %19, %19](%12, %17, %18)
   %20 = cmd.constant.u32 2
-  cmd.dispatch.direct.barrier<%14, %16>[%20, %19, %19](%12, %17, %18)
+  cmd.dispatch.direct.barrier<%14, %16>[%20, %19, %19](%12, %17, %18) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -718,19 +718,19 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %10 = cmd.constant.u64 -1
   %11 = cmd.constant.u64 12
   %12 = cmd.buffer.ref.binding %5, %9, %11
-  cmd.dispatch.indirect.dynamic<%7, %8>[%12](%6, %9, %10)
+  cmd.dispatch.indirect<%7, %8>[%12](%6, %9, %10)
   return
 }
 
 // ====
 
-// RUN: emit command-program @dynamic_indirect_dispatch
+// RUN: emit command-program @transient_grid
 
 kernel.entry.decl @produce_counts(%counts: view<3xi32>)
 
 kernel.entry.decl @consume_counts(%output: buffer, %scratch: view<4xi32>)
 
-command.def public @dynamic_indirect_dispatch() launch(%output: buffer) {
+command.def public @transient_grid() launch(%output: buffer) {
   %c0 = index.constant 0 : offset
   %c1 = index.constant 1 : index
   %count_bytes = index.constant 12 : offset
@@ -745,7 +745,7 @@ command.def public @dynamic_indirect_dispatch() launch(%output: buffer) {
 }
 
 // ----
-low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 2, executable_count = 2, fixed_buffer_count = 0, rebindable_binding_count = 2}) @dynamic_indirect_dispatch() asm {
+low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 2, executable_count = 2, fixed_buffer_count = 0, rebindable_binding_count = 2}) @transient_grid() asm {
   %12 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
   %13 = resource<command_input> {index = 1, source_type = buffer} : reg<cmd.binding>
   %14 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
@@ -759,7 +759,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %22 = cmd.constant.u32 1
   cmd.dispatch.direct<%14, %16>[%22, %22, %22](%13, %18, %20)
   %23 = cmd.buffer.ref.binding %13, %18, %20
-  cmd.dispatch.indirect.dynamic.barrier<%15, %17>[%23](%12, %18, %19, %13, %20, %21)
+  cmd.dispatch.indirect.barrier<%15, %17>[%23](%12, %18, %19, %13, %20, %21) {source_domain = "dispatch", target_domain = "dispatch_and_indirect"}
   return
 }
 
@@ -784,7 +784,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %6 = cmd.constant.u64 -1
   %7 = cmd.constant.u64 12
   %8 = cmd.buffer.ref.direct %2, %5, %7
-  cmd.dispatch.indirect.static<%3, %4>[%8]()
+  cmd.dispatch.indirect<%3, %4>[%8]()
   return
 }
 
@@ -824,7 +824,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %30 = cmd.constant.index 4
   cmd.dispatch.direct<%24, %25>[%29, %29, %29](%30, %23, %26, %28)
   %31 = cmd.constant.u32 2
-  cmd.dispatch.direct.barrier<%24, %25>[%31, %29, %29](%30, %23, %26, %28)
+  cmd.dispatch.direct.barrier<%24, %25>[%31, %29, %29](%30, %23, %26, %28) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -859,7 +859,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %24 = cmd.constant.u32 1
   cmd.dispatch.direct<%19, %20>[%23, %24, %24](%18, %21, %22)
   %25 = cmd.constant.u32 3
-  cmd.dispatch.direct.barrier<%19, %20>[%25, %24, %24](%18, %21, %22)
+  cmd.dispatch.direct.barrier<%19, %20>[%25, %24, %24](%18, %21, %22) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 
@@ -867,7 +867,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
 
 // The wave's leading direct dispatch owns the barrier for every indirect
 // consumer in the concurrent group.
-// RUN: emit command-program @concurrent_dynamic_counts
+// RUN: emit command-program @concurrent_grid_consumers
 
 kernel.entry.decl @produce(%counts: view<3xi32>)
 
@@ -875,7 +875,7 @@ kernel.entry.decl @heartbeat()
 
 kernel.entry.decl @consume(%output: buffer)
 
-command.def public @concurrent_dynamic_counts() launch(%first: buffer, %second: buffer) {
+command.def public @concurrent_grid_consumers() launch(%first: buffer, %second: buffer) {
   %c0 = index.constant 0 : offset
   %c1 = index.constant 1 : index
   %count_bytes = index.constant 12 : offset
@@ -891,7 +891,7 @@ command.def public @concurrent_dynamic_counts() launch(%first: buffer, %second: 
 }
 
 // ----
-low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 3, executable_count = 3, fixed_buffer_count = 0, rebindable_binding_count = 3}) @concurrent_dynamic_counts() asm {
+low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 3, executable_count = 3, fixed_buffer_count = 0, rebindable_binding_count = 3}) @concurrent_grid_consumers() asm {
   %9 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
   %10 = resource<command_input> {index = 1, source_type = buffer} : reg<cmd.binding>
   %11 = resource<command_input> {index = 2, source_type = buffer} : reg<cmd.binding>
@@ -906,11 +906,11 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %20 = cmd.constant.u64 12
   %21 = cmd.constant.u32 1
   cmd.dispatch.direct<%12, %15>[%21, %21, %21](%11, %18, %20)
-  cmd.dispatch.direct.barrier<%13, %16>[%21, %21, %21]()
+  cmd.dispatch.direct.barrier<%13, %16>[%21, %21, %21]() {source_domain = "dispatch", target_domain = "dispatch_and_indirect"}
   %22 = cmd.buffer.ref.binding %11, %18, %20
-  cmd.dispatch.indirect.dynamic<%14, %17>[%22](%9, %18, %19)
+  cmd.dispatch.indirect<%14, %17>[%22](%9, %18, %19)
   %23 = cmd.buffer.ref.binding %11, %18, %20
-  cmd.dispatch.indirect.dynamic<%14, %17>[%23](%10, %18, %19)
+  cmd.dispatch.indirect<%14, %17>[%23](%10, %18, %19)
   return
 }
 
@@ -974,7 +974,7 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %20 = cmd.constant.u32 1
   cmd.dispatch.direct<%10, %12>[%20, %20, %20](%8, %18, %19)
   %21 = cmd.buffer.ref.binding %8, %18, %19
-  cmd.dispatch.indirect.dynamic.barrier<%11, %13>[%21](%9, %14, %15)
+  cmd.dispatch.indirect.barrier<%11, %13>[%21](%9, %14, %15) {source_domain = "dispatch", target_domain = "dispatch_and_indirect"}
   return
 }
 

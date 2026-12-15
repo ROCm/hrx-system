@@ -10,6 +10,7 @@
 #define LOOM_RUNTIME_COMMAND_PROGRAM_H_
 
 #include "iree/base/api.h"
+#include "loom/runtime/command/dependency.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -97,95 +98,41 @@ typedef struct loom_cmd_program_entry_schema_t {
   uint32_t argument_byte_length;
 } loom_cmd_program_entry_schema_t;
 
-// Bit set on command kinds that perform a full execution barrier before their
-// payload. Every supported barrier kind has its own named enum value below.
-#define LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT (1u << 8)
-
-// Kind of one command recorded by a portable command program.
-typedef enum loom_cmd_program_command_kind_e {
+// Payload opcode. Its leading dependency is independent of the operation.
+enum loom_cmd_program_command_kind_e {
   // Fill one buffer range with a repeated scalar pattern.
   LOOM_CMD_PROGRAM_COMMAND_KIND_FILL = 1,
   // Copy one buffer range into another.
   LOOM_CMD_PROGRAM_COMMAND_KIND_COPY = 2,
   // Dispatch with exact workgroup counts embedded in the program.
   LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT = 3,
-  // Dispatch with indirect counts stable throughout command execution.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC = 4,
-  // Dispatch with mutable indirect counts fetched immediately before issue.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC = 5,
-  // Order all earlier commands before all later commands.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION = 6,
-  // Write one raw 64-bit queue-family clock sample to a buffer reference.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP = 7,
-  // Perform a full execution barrier, then fill one buffer range.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_FILL_BARRIER =
-      LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT |
-      LOOM_CMD_PROGRAM_COMMAND_KIND_FILL,
-  // Perform a full execution barrier, then copy one buffer range.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_COPY_BARRIER =
-      LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT |
-      LOOM_CMD_PROGRAM_COMMAND_KIND_COPY,
-  // Perform a full execution barrier, then dispatch with exact counts.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT_BARRIER =
-      LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT |
-      LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT,
-  // Perform a full execution barrier, then dispatch with stable indirect
-  // counts.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC_BARRIER =
-      LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT |
-      LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC,
-  // Perform a full execution barrier, then dispatch with issue-time indirect
-  // counts.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC_BARRIER =
-      LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT |
-      LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC,
-  // Join prior execution, then capture one clock sample.
-  LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP_BARRIER =
-      LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT |
-      LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP,
-} loom_cmd_program_command_kind_t;
-
-// Returns true when |kind| joins all prior execution before its payload.
-static inline bool loom_cmd_program_command_kind_has_barrier(
-    loom_cmd_program_command_kind_t kind) {
-  return ((uint32_t)kind & LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT) != 0;
-}
-
-// Returns the payload command kind without its preceding barrier semantic.
-static inline loom_cmd_program_command_kind_t
-loom_cmd_program_command_kind_base(loom_cmd_program_command_kind_t kind) {
-  const uint32_t base_kind =
-      (uint32_t)kind & ~LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_BIT;
-  return (loom_cmd_program_command_kind_t)base_kind;
-}
-
-// Returns true when |kind| opens a new full-execution barrier wave.
-//
-// This includes both standalone barriers and payload commands carrying a
-// folded leading barrier.
-static inline bool loom_cmd_program_command_kind_begins_barrier_wave(
-    loom_cmd_program_command_kind_t kind) {
-  return loom_cmd_program_command_kind_has_barrier(kind) ||
-         loom_cmd_program_command_kind_base(kind) ==
-             LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION;
-}
+  // Dispatch with XYZ counts read from a buffer.
+  LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT = 4,
+  // Join all command domains without issuing another payload.
+  LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION = 5,
+  // Write one raw 64-bit queue-family clock sample.
+  LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP = 6,
+};
+typedef uint16_t loom_cmd_program_command_kind_t;
 
 // One decoded portable command.
 typedef struct loom_cmd_program_command_t {
   // Command payload selector.
   loom_cmd_program_command_kind_t kind;
+  // Dependency immediately preceding this payload, or zero within a wave.
+  loom_cmd_program_dependency_t dependency;
   // First byte in the flattened tagless argument payload storage.
   uint32_t argument_offset;
   // Executable-entry schema describing the tagless argument payload.
   uint32_t argument_schema_index;
   // Command-specific payload.
   union {
-    // Payload for either timestamp command kind.
+    // Payload for a timestamp command.
     struct {
       // Eight-byte-aligned, eight-byte destination buffer-reference index.
       uint32_t target_buffer_ref;
     } timestamp;
-    // Payload for either fill command kind.
+    // Payload for a fill command.
     struct {
       // Target buffer-reference table index.
       uint32_t target_buffer_ref;
@@ -194,14 +141,14 @@ typedef struct loom_cmd_program_command_t {
       // Number of low pattern bytes to repeat.
       uint32_t pattern_length;
     } fill;
-    // Payload for either copy command kind.
+    // Payload for a copy command.
     struct {
       // Source buffer-reference table index.
       uint32_t source_buffer_ref;
       // Target buffer-reference table index.
       uint32_t target_buffer_ref;
     } copy;
-    // Payload for either direct dispatch command kind.
+    // Payload for a direct dispatch command.
     struct {
       // Dense executable requirement index.
       uint32_t executable_index;
@@ -236,16 +183,6 @@ typedef struct loom_cmd_program_transient_requirement_t {
   uint64_t minimum_alignment;
 } loom_cmd_program_transient_requirement_t;
 
-// Host-produced workgroup-count storage required by static indirect dispatches.
-typedef struct loom_cmd_program_launch_count_requirement_t {
-  // Dense rebindable root index, or UINT32_MAX when no table is required.
-  uint32_t binding_index;
-  // Minimum byte length of the supplied workgroup-count table.
-  uint64_t required_byte_length;
-  // Minimum required alignment of the supplied workgroup-count table.
-  uint64_t minimum_alignment;
-} loom_cmd_program_launch_count_requirement_t;
-
 // External resource counts required to materialize one command program.
 typedef struct loom_cmd_program_requirements_t {
   // Number of fixed buffer roots supplied during materialization.
@@ -258,8 +195,6 @@ typedef struct loom_cmd_program_requirements_t {
   uint32_t entry_count;
   // Aggregate issue-time storage required by command-program allocations.
   loom_cmd_program_transient_requirement_t transient;
-  // Host-produced workgroup-count storage for static indirect dispatches.
-  loom_cmd_program_launch_count_requirement_t launch_counts;
 } loom_cmd_program_requirements_t;
 
 // Aggregate storage requirement for one fixed parameter-buffer root.
@@ -331,7 +266,7 @@ typedef struct loom_cmd_program_command_range_t {
   uint32_t command_count;
 } loom_cmd_program_command_range_t;
 
-// One non-empty command range bounded by full execution barriers.
+// One non-empty command range beginning at entry or at a dependency.
 typedef struct loom_cmd_program_barrier_wave_t {
   // Canonical barrier-wave ordinal used by recorded operation metadata.
   uint32_t ordinal;
