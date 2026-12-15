@@ -52,7 +52,7 @@ class TextStreamTest : public ::testing::Test {
 
   void TearDown() override {
     if (sink_) {
-      End(false, IREE_STATUS_CANCELLED);
+      End(false);
     }
     if (stream_) {
       loom_serve_text_stream_close(stream_);
@@ -80,8 +80,8 @@ class TextStreamTest : public ::testing::Test {
     EXPECT_EQ(publication, expected);
   }
 
-  void End(bool complete, iree_status_code_t code) {
-    loom_serve_text_sink_end(sink_, complete, iree_status_from_code(code));
+  void End(bool complete, iree_status_t status = iree_ok_status()) {
+    loom_serve_text_sink_end(sink_, complete, status);
     sink_ = nullptr;
   }
 
@@ -146,7 +146,7 @@ TEST_F(TextStreamTest, OrderedCreditAndMovedFinalOutputOutliveExecution) {
   EXPECT_EQ(loom_serve_text_stream_result(stream_), nullptr);
   loom_serve_text_stream_consume(stream_);
   ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
-  End(true, IREE_STATUS_OK);
+  End(true);
   const auto* result = loom_serve_text_stream_result(stream_);
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(result->content.data, answer);
@@ -173,15 +173,23 @@ TEST_F(TextStreamTest, OrderedCreditAndMovedFinalOutputOutliveExecution) {
 }
 
 TEST_F(TextStreamTest, FailureDiscardsStageAndPublishesOwnedDiagnostic) {
+  ASSERT_NO_FATAL_FAILURE(Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "held"));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
+  const auto* held = loom_serve_text_stream_peek(stream_);
+  ASSERT_NE(held, nullptr);
   ASSERT_NO_FATAL_FAILURE(
       Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "unpublished"));
-  IREE_ASSERT_OK(loom_serve_text_sink_fail(
-      sink_, response_.flags,
-      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid later call")));
-  // The CPU loan has not published into owner-visible status yet.
+  iree::Status failure =
+      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid later call");
+  IREE_ASSERT_OK(
+      loom_serve_text_sink_stage_error(sink_, response_.flags, failure.get()));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_BLOCKED));
   IREE_EXPECT_OK(loom_serve_text_stream_status(stream_));
+  EXPECT_EQ(held, loom_serve_text_stream_peek(stream_));
+  EXPECT_EQ(String(loom_serve_text_stream_block_at(held, 0).text), "held");
+  loom_serve_text_stream_consume(stream_);
   ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
-  End(true, IREE_STATUS_INVALID_ARGUMENT);
+  End(true, failure.release());
   const auto* block = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(block, nullptr);
   EXPECT_EQ(loom_serve_text_stream_block_count(block), 0u);
@@ -195,9 +203,11 @@ TEST_F(TextStreamTest, FailureDiscardsStageAndPublishesOwnedDiagnostic) {
 
 TEST_F(TextStreamTest, ModelFailureOutlivesItsOwner) {
   auto failure = iree_make_status(IREE_STATUS_UNAVAILABLE, "checkpoint read");
-  loom_serve_text_sink_end(sink_, false, failure);
+  auto notice =
+      loom_serve_text_sink_unavailable(sink_, iree_ok_status(), failure);
   sink_ = nullptr;
   iree_status_free(failure);
+  IREE_ASSERT_OK(notice);
   ASSERT_TRUE(loom_serve_text_stream_is_complete(stream_));
   auto status = loom_serve_text_stream_status(stream_);
 #if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
@@ -206,13 +216,42 @@ TEST_F(TextStreamTest, ModelFailureOutlivesItsOwner) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE, status);
 }
 
+TEST_F(TextStreamTest, ModelLossPreservesAnEarlierRequestFailure) {
+  auto failure = iree_status_join(
+      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "primary translation"),
+      iree_make_status(IREE_STATUS_DATA_LOSS, "secondary cleanup"));
+  auto model = iree_make_status(IREE_STATUS_UNAVAILABLE, "shared failure");
+  auto notice = loom_serve_text_sink_unavailable(sink_, failure, model);
+  sink_ = nullptr;
+  iree_status_free(model);
+  IREE_ASSERT_OK(notice);
+  ASSERT_TRUE(loom_serve_text_stream_is_complete(stream_));
+  for (int i = 0; i < 2; ++i) {
+    auto status = loom_serve_text_stream_status(stream_);
+    EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+    char* text = nullptr;
+    iree_host_size_t length = 0;
+    EXPECT_TRUE(iree_status_to_string(status, &allocator_, &text, &length));
+    if (text) {
+      const std::string report(text, length);
+      EXPECT_NE(report.find("primary translation"), std::string::npos);
+      EXPECT_NE(report.find("secondary cleanup"), std::string::npos);
+      EXPECT_EQ(report.find("shared failure"), std::string::npos);
+      iree_allocator_free(allocator_, text);
+    }
+#endif
+    iree_status_free(status);
+  }
+}
+
 TEST_F(TextStreamTest, CancellationRetainsBorrowedBytesUntilCallerClose) {
   ASSERT_NO_FATAL_FAILURE(Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "held"));
   ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
   const auto* block = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(block, nullptr);
   const auto held = loom_serve_text_stream_block_at(block, 0);
-  End(false, IREE_STATUS_CANCELLED);
+  End(false);
   EXPECT_EQ(loom_serve_text_stream_peek(stream_), nullptr);
   EXPECT_TRUE(loom_serve_text_stream_is_complete(stream_));
   EXPECT_EQ(String(held.text), "held");
@@ -226,7 +265,7 @@ TEST_F(TextStreamTest, AcceptedCpuLoanOutlivesCallerClose) {
   EXPECT_FALSE(loom_serve_text_sink_is_open(sink_));
   ASSERT_NO_FATAL_FAILURE(
       Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "already accepted"));
-  End(false, IREE_STATUS_CANCELLED);
+  End(false);
 }
 
 TEST(TextStreamAdmissionTest, BorrowedInputStorageCannotTransferOwnership) {

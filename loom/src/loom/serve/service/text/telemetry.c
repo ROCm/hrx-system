@@ -6,8 +6,10 @@
 
 #include "loom/serve/service/text/telemetry.h"
 
+#include <stdio.h>
 #include <string.h>
 
+#include "loom/serve/service/text/chat.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/text/schedule.h"
 
@@ -50,17 +52,86 @@ loom_serve_text_receipt_t loom_serve_text_telemetry_begin(
   return receipt;
 }
 
-void loom_serve_text_telemetry_diagnose(loom_serve_text_telemetry_t* telemetry,
-                                        uint64_t request,
-                                        iree_status_t status) {
+// Formats only producer-owned stage and coordinate metadata. Source status
+// text and generated response bytes must never enter the shared telemetry
+// record through this path.
+static void loom_serve_text_completion_failure_capture(
+    const loom_serve_text_chat_completion_failure_t* failure,
+    loom_service_telemetry_diagnostic_t* out_diagnostic) {
+  *out_diagnostic = (loom_service_telemetry_diagnostic_t){
+      .code = failure->code,
+  };
+  int length = 0;
+  switch (failure->stage) {
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_OUTPUT_NEXT:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "source output_next failed during completion");
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_PARSE_TOOLS:
+      length = snprintf(
+          out_diagnostic->message, sizeof(out_diagnostic->message),
+          "parse_tools failed; response suffix begins at byte %" PRIhsz,
+          failure->response_offset);
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORDS:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "source parse_tools returned invalid tool-call records");
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORD:
+      length = snprintf(
+          out_diagnostic->message, sizeof(out_diagnostic->message),
+          "tool call record %" PRIhsz " failed", failure->call_ordinal);
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_RENDER_TOOL:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "source render_tool failed for tool call %" PRIhsz,
+                   failure->call_ordinal);
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_COMPLETE_TEXT:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "source complete_text failed");
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_MEDIA_IDENTITY:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "completed response media identity failed");
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_NONE:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "generated response translation failed");
+      break;
+  }
+  if (length < 0) {
+    length = 0;
+  }
+  out_diagnostic->length =
+      iree_min((iree_host_size_t)length, sizeof(out_diagnostic->message) - 1);
+  out_diagnostic->truncated =
+      (iree_host_size_t)length >= sizeof(out_diagnostic->message);
+}
+
+static void loom_serve_text_record_error(
+    loom_serve_text_telemetry_t* telemetry, uint64_t request,
+    const loom_service_telemetry_diagnostic_t* diagnostic) {
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(),
       .request = request,
       .event = &LOOM_SERVICE_TELEMETRY_ERROR};
-  loom_service_telemetry_diagnostic_t telemetry_payload = {0};
-  loom_service_telemetry_diagnostic_capture(status, &telemetry_payload);
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
+  memcpy(record.data.words, diagnostic, sizeof(*diagnostic));
   loom_runtime_telemetry_stream_append(telemetry->stream, &record);
+}
+
+void loom_serve_text_telemetry_diagnose(loom_serve_text_telemetry_t* telemetry,
+                                        uint64_t request,
+                                        iree_status_t status) {
+  loom_service_telemetry_diagnostic_t diagnostic;
+  loom_service_telemetry_diagnostic_capture(status, &diagnostic);
+  loom_serve_text_record_error(telemetry, request, &diagnostic);
   iree_status_free(status);
 }
 
@@ -69,12 +140,9 @@ void loom_serve_text_telemetry_fail(loom_serve_text_telemetry_t* telemetry,
   if (iree_status_is_ok(telemetry->failure)) {
     telemetry->failure = iree_status_clone(status);
   }
-  loom_runtime_telemetry_record_t record = {
-      .time_ns = iree_time_now(), .event = &LOOM_SERVICE_TELEMETRY_ERROR};
-  loom_service_telemetry_diagnostic_t telemetry_payload = {0};
-  loom_service_telemetry_diagnostic_capture(status, &telemetry_payload);
-  memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
-  loom_runtime_telemetry_stream_append(telemetry->stream, &record);
+  loom_service_telemetry_diagnostic_t diagnostic;
+  loom_service_telemetry_diagnostic_capture(status, &diagnostic);
+  loom_serve_text_record_error(telemetry, 0, &diagnostic);
 }
 
 static void loom_serve_text_telemetry_end_diagnostic(
@@ -133,18 +201,30 @@ void loom_serve_text_telemetry_request_end(
   }
   loom_service_text_record(telemetry->stream, &LOOM_SERVICE_TEXT_REQUEST_STATS,
                            session->lifetime.serial, &value, sizeof(value));
-  if (!iree_status_is_ok(telemetry->failure)) {
-    loom_serve_text_telemetry_end(telemetry, receipt, outcome,
-                                  value.counters.input_tokens,
-                                  telemetry->failure);
-  } else {
-    const loom_service_telemetry_diagnostic_t* diagnostic =
-        session->request.publication.diagnostic.code
-            ? &session->request.publication.diagnostic
-            : &session->request.diagnostic;
-    loom_serve_text_telemetry_end_diagnostic(
-        telemetry, receipt, outcome, value.counters.input_tokens, diagnostic);
+  // Project each cause while it is still borrowed. The earliest local cause
+  // remains primary even when delivering its replacement or the model fails.
+  loom_service_telemetry_diagnostic_t primary;
+  const bool failed = !iree_status_is_ok(session->request.failure);
+  if (failed) {
+    loom_serve_text_chat_completion_failure_t failure =
+        session->request.completion_failure;
+    failure.code = iree_status_code(session->request.failure);
+    loom_serve_text_completion_failure_capture(&failure, &primary);
+    loom_serve_text_record_error(telemetry, receipt.serial, &primary);
   }
+  if (!iree_status_is_ok(session->request.publication.failure)) {
+    loom_service_telemetry_diagnostic_t delivery;
+    loom_service_telemetry_diagnostic_capture(
+        session->request.publication.failure, &delivery);
+    loom_serve_text_record_error(telemetry, receipt.serial, &delivery);
+    if (!failed) {
+      primary = delivery;
+    }
+  } else if (!failed) {
+    loom_service_telemetry_diagnostic_capture(telemetry->failure, &primary);
+  }
+  loom_serve_text_telemetry_end_diagnostic(
+      telemetry, receipt, outcome, value.counters.input_tokens, &primary);
 }
 
 void loom_serve_text_telemetry_session_end(

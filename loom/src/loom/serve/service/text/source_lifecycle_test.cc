@@ -11,6 +11,7 @@
 #include "loom/runtime/testing/worker_gate.h"
 #include "loom/serve/server/http/logs.h"
 #include "loom/serve/service/text/service_test_fixture.h"
+#include "loom/serve/service/text/stream.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/record.h"
 
@@ -31,7 +32,8 @@ uint64_t FirstOutputCount(const loom_serve_service_t& interface) {
 
 // Real source failures at two distinct ownership boundaries: request-local
 // output translation and model-wide publication after accepted device work.
-class FailedTextDiagnosticsTest : public SourceTextServiceTest {
+class FailedTextDiagnosticsTest
+    : public loom_serve::testing::text::TextSendFailureServiceTest {
  protected:
   bool NeedsStandaloneModel() const override { return false; }
 
@@ -176,6 +178,66 @@ TEST_F(FailedTextDiagnosticsTest, OutputFailureRetainsRequestDiagnostic) {
   IREE_ASSERT_OK(loom_serve_text_model_free(model_));
   model_ = nullptr;
   ExpectFailedEnds(2, telemetry_diagnostic);
+}
+
+TEST_F(FailedTextDiagnosticsTest, FailedErrorSendRetainsTranslationCause) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(false));
+  const int client = Send(
+      R"({"model":"fixture-text","max_tokens":16,"messages":[{"role":"user","content":"ab"}]})");
+  loom_serve_http_claim_t* claim = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+  send_allocator_.FailNextOwnerAllocation();
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  ASSERT_FALSE(send_allocator_.armed());
+  EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
+  ExpectFailedEnds(1, "parse_tools failed; response suffix begins at byte " +
+                          std::to_string(Oracle::Complete("ab", 16).size()));
+  const auto logs = Logs();
+  EXPECT_NE(logs.find("text response allocation witness"), std::string::npos);
+  EXPECT_EQ(logs.find("generated-private-canary"), std::string::npos);
+}
+
+TEST_F(FailedTextDiagnosticsTest, NativeCauseOutlivesModelAndHistory) {
+  ASSERT_NO_FATAL_FAILURE(Prepare(false));
+  loom_serve_text_request_t request = {};
+  iree_string_builder_initialize(host_allocator_, &request.body);
+  IREE_ASSERT_OK(iree_string_builder_append_cstring(
+      &request.body, Request(Message("user", "ab")).c_str()));
+  loom_serve_text_stream_t* value = nullptr;
+  auto status = loom_serve_text_service_try_open(service_, &request, &value);
+  iree_string_builder_deinitialize(&request.body);
+  IREE_ASSERT_OK(status);
+  std::unique_ptr<loom_serve_text_stream_t,
+                  decltype(&loom_serve_text_stream_close)>
+      stream(value, loom_serve_text_stream_close);
+  ASSERT_NE(stream, nullptr);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    if (loom_serve_text_stream_peek(stream.get())) {
+      loom_serve_text_stream_consume(stream.get());
+    }
+    return loom_serve_text_stream_is_complete(stream.get());
+  }));
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(Logs().find("generated-private-canary"), std::string::npos);
+  loom_serve_text_service_free(service_, IREE_STATUS_OK);
+  service_ = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_model_free(model_));
+  model_ = nullptr;
+  loom_runtime_telemetry_stream_free(stream_);
+  stream_ = nullptr;
+  for (int i = 0; i < 2; ++i) {
+    auto failure = loom_serve_text_stream_status(stream.get());
+    EXPECT_EQ(iree_status_code(failure), IREE_STATUS_INVALID_ARGUMENT);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+    const auto message = iree_status_message(failure);
+    EXPECT_NE(std::string(message.data, message.size)
+                  .find("generated-private-canary"),
+              std::string::npos);
+#endif
+    iree_status_free(failure);
+  }
 }
 
 TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {

@@ -12,11 +12,18 @@ package(
 )
 
 loom_cc_library(
+    name = "outcome",
+    hdrs = ["outcome.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_library(
     name = "inspection",
     hdrs = ["inspection.h"],
     visibility = ["//visibility:public"],
     deps = [
-        "//loom/src/loom/service/telemetry:record",
+        ":outcome",
         "//runtime/src/iree/base",
     ],
 )

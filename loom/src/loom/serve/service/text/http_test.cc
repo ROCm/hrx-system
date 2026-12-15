@@ -107,8 +107,8 @@ class TextHttpFixture : public ::testing::Test {
     }
   }
 
-  std::string Finish(iree_status_code_t code = IREE_STATUS_OK) {
-    loom_serve_text_sink_end(sink_, true, iree_status_from_code(code));
+  std::string Finish(iree_status_t status = iree_ok_status()) {
+    loom_serve_text_sink_end(sink_, true, status);
     sink_ = nullptr;
     std::string response;
     IREE_EXPECT_OK(http_.Read(client_.release(), false, &response));
@@ -235,11 +235,12 @@ TEST_P(TextHttpTest, SemanticChannelsAndCallsReachTheSameClaim) {
 TEST_P(TextHttpTest, TranslationFailureDiscardsUnpublishedOutput) {
   ASSERT_NO_FATAL_FAILURE(
       Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, IREE_SV("unpublished")));
-  IREE_ASSERT_OK(loom_serve_text_sink_fail(
-      sink_, response_.flags,
-      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid \"tool\"")));
+  iree::Status failure =
+      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid \"tool\"");
+  IREE_ASSERT_OK(
+      loom_serve_text_sink_stage_error(sink_, response_.flags, failure.get()));
   ASSERT_NO_FATAL_FAILURE(Publish());
-  const auto response = Finish(IREE_STATUS_INVALID_ARGUMENT);
+  const auto response = Finish(failure.release());
   const std::string error =
       R"({"error":{"message":"invalid \"tool\"","code":"INVALID_ARGUMENT","type":"loom_output_error"}})";
   const auto headers_end = response.find("\r\n\r\n");

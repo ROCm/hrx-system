@@ -52,8 +52,11 @@ static void loom_serve_text_checkpoint_http_abort(
     const loom_serve_text_receipt_t* receipt) {
   loom_serve_text_telemetry_end(telemetry, *receipt, outcome, 0, status);
   if (outcome == LOOM_SERVICE_TELEMETRY_FAILED) {
-    loom_serve_text_http_unavailable(telemetry, *receipt, self,
-                                     iree_status_code(status));
+    iree_status_t notice =
+        loom_serve_text_http_unavailable(self, iree_status_code(status));
+    if (!iree_status_is_ok(notice)) {
+      loom_serve_text_telemetry_diagnose(telemetry, receipt->serial, notice);
+    }
   } else {
     loom_serve_http_claim_abort(self);
   }

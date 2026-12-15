@@ -123,8 +123,12 @@ static void loom_serve_text_input_count_abort(
       failed ? LOOM_SERVICE_TELEMETRY_FAILED : LOOM_SERVICE_TELEMETRY_CANCELLED,
       0, failed ? failure : rejection);
   if (failed) {
-    loom_serve_text_http_unavailable(telemetry, request->receipt,
-                                     request->claim, iree_status_code(failure));
+    iree_status_t notice = loom_serve_text_http_unavailable(
+        request->claim, iree_status_code(failure));
+    if (!iree_status_is_ok(notice)) {
+      loom_serve_text_telemetry_diagnose(telemetry, request->receipt.serial,
+                                         notice);
+    }
   } else {
     loom_serve_http_claim_abort(request->claim);
   }

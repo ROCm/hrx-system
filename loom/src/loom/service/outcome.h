@@ -1,0 +1,100 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef LOOM_SERVICE_OUTCOME_H_
+#define LOOM_SERVICE_OUTCOME_H_
+
+#include "iree/base/api.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Terminal work and delivery decisions belong to the service owner. Outstanding
+// borrowers and backpressure defer the decision until there is a final result.
+typedef enum loom_service_work_result_e {
+  LOOM_SERVICE_WORK_COMPLETED,
+  LOOM_SERVICE_WORK_DECLINED,
+  LOOM_SERVICE_WORK_FAILED,
+} loom_service_work_result_t;
+
+// Acceptance transfers responsibility to the consumer. A transport can accept
+// a response before the peer actually receives the bytes.
+typedef enum loom_service_delivery_result_e {
+  LOOM_SERVICE_DELIVERY_ACCEPTED,
+  LOOM_SERVICE_DELIVERY_WITHDRAWN,
+  LOOM_SERVICE_DELIVERY_FAILED,
+} loom_service_delivery_result_t;
+
+typedef enum loom_service_telemetry_outcome_e {
+  LOOM_SERVICE_TELEMETRY_COMPLETED = 0,
+  LOOM_SERVICE_TELEMETRY_REJECTED,
+  LOOM_SERVICE_TELEMETRY_CANCELLED,
+  LOOM_SERVICE_TELEMETRY_FAILED,
+} loom_service_telemetry_outcome_t;
+
+// A definite failure survives withdrawal. A deliberate decline counts as a
+// rejection only if the consumer accepted the reply. Delivery never rolls back
+// committed work or proves that its resources can be reused.
+static inline loom_service_telemetry_outcome_t loom_service_request_outcome(
+    loom_service_work_result_t work, loom_service_delivery_result_t delivery) {
+  if (work == LOOM_SERVICE_WORK_FAILED ||
+      delivery == LOOM_SERVICE_DELIVERY_FAILED) {
+    return LOOM_SERVICE_TELEMETRY_FAILED;
+  }
+  if (delivery == LOOM_SERVICE_DELIVERY_WITHDRAWN) {
+    return LOOM_SERVICE_TELEMETRY_CANCELLED;
+  }
+  return work == LOOM_SERVICE_WORK_DECLINED ? LOOM_SERVICE_TELEMETRY_REJECTED
+                                            : LOOM_SERVICE_TELEMETRY_COMPLETED;
+}
+
+// Cumulative model work, maintained by the serialized owner independently of
+// record retention. HTTP completion means carrier acceptance, not peer receipt.
+typedef struct loom_service_telemetry_counters_t {
+  // Requests reaching this model's protocol, including immediate rejections.
+  uint64_t requests;
+  // Successful responses published to their native or transport consumer.
+  uint64_t completed;
+  // Requests rejected by protocol, source validation or capacity admission.
+  uint64_t rejected;
+  // Requests abandoned by a peer or orderly server shutdown.
+  uint64_t cancelled;
+  // Requests terminated by an allocation, transport or execution failure.
+  uint64_t failed;
+  // Tokens in completed model work, including work for disconnected peers.
+  uint64_t input_tokens;
+  // Published model output tokens, independent of response encoding.
+  uint64_t output_tokens;
+  // Completed device invocations or cohorts, not HTTP requests.
+  uint64_t batches;
+} loom_service_telemetry_counters_t;
+
+// Counts one owner's terminal request outcome independently of event retention.
+static inline void loom_service_telemetry_count_outcome(
+    loom_service_telemetry_counters_t* counters,
+    loom_service_telemetry_outcome_t outcome) {
+  switch (outcome) {
+    case LOOM_SERVICE_TELEMETRY_COMPLETED:
+      ++counters->completed;
+      break;
+    case LOOM_SERVICE_TELEMETRY_REJECTED:
+      ++counters->rejected;
+      break;
+    case LOOM_SERVICE_TELEMETRY_CANCELLED:
+      ++counters->cancelled;
+      break;
+    case LOOM_SERVICE_TELEMETRY_FAILED:
+      ++counters->failed;
+      break;
+  }
+}
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
+
+#endif  // LOOM_SERVICE_OUTCOME_H_

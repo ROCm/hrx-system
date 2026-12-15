@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -76,6 +77,9 @@ class SourceTextServiceTest : public ::testing::Test {
   loom_serve::testing::ModelDocument document_;
 
   void SetUp() override;
+
+  void SetUpWithListener(loom_serve_http_listener_options_t listener_options,
+                         iree_allocator_t listener_allocator);
 
   void TearDown() override;
 
@@ -766,6 +770,55 @@ class SourceTextServiceTest : public ::testing::Test {
   loom_serve_http_listener_t* listener_ = nullptr;
   // HTTP readiness and optional outer owner, joined before model destruction.
   loom_serve::testing::HttpHarness http_;
+};
+
+class OwnerFailingAllocator {
+ public:
+  OwnerFailingAllocator() : owner_(std::this_thread::get_id()) {}
+
+  iree_allocator_t allocator() { return {this, Control}; }
+
+  void FailNextOwnerAllocation() { armed_.store(true); }
+
+  bool armed() const { return armed_.load(); }
+
+ private:
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* parameters, void** inout_pointer) {
+    auto* allocator = static_cast<OwnerFailingAllocator*>(self);
+    const bool allocating = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
+                            command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+                            command == IREE_ALLOCATOR_COMMAND_REALLOC;
+    if (allocating && std::this_thread::get_id() == allocator->owner_ &&
+        allocator->armed_.exchange(false)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "text response allocation witness");
+    }
+    return allocator->delegate_.ctl(allocator->delegate_.self, command,
+                                    parameters, inout_pointer);
+  }
+
+  // Serialized service owner selected by the test fixture.
+  std::thread::id owner_;
+  // One owner-thread allocation is rejected after explicit arming.
+  std::atomic<bool> armed_{false};
+  // Real storage owner for every allocation not selected by the witness.
+  iree_allocator_t delegate_ = iree_allocator_system();
+};
+
+// With no preallocated prefix slab, the serialized reply submission makes
+// exactly one carrier allocation. The listener and its accepted connections
+// use a separate allocator from the model, encoder, and service.
+class TextSendFailureServiceTest : public SourceTextServiceTest {
+ protected:
+  void SetUp() override {
+    auto options = loom_serve_http_listener_options_default();
+    options.send.generated_prefix_capacity = 0;
+    SetUpWithListener(options, send_allocator_.allocator());
+  }
+
+  // Remains live until the base fixture joins all carrier callbacks.
+  OwnerFailingAllocator send_allocator_;
 };
 
 // Source-service fixture whose model is created by the registration owner.

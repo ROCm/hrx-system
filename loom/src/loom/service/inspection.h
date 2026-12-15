@@ -6,7 +6,7 @@
 #ifndef LOOM_SERVICE_INSPECTION_H_
 #define LOOM_SERVICE_INSPECTION_H_
 
-#include "loom/service/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 // Copied scheduler ownership, not hardware utilization. Finite active requests
 // include preparation, capacity waiting and encoding; text active requests

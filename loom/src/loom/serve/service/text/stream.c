@@ -43,8 +43,6 @@ struct loom_serve_text_stream_t {
   bool published;
   // Terminal status visible to the caller, written only on the owner.
   iree_status_t status;
-  // Translation failure written by the CPU loan, moved on owner retirement.
-  iree_status_t staged_status;
   // CPU-written output, exchanged with delivery only after its loan retires.
   loom_serve_text_stream_block_t staging;
   // Caller-visible block, independently consumable during CPU collection.
@@ -75,7 +73,6 @@ static void loom_serve_text_stream_block_deinitialize(
 static void loom_serve_text_stream_release(loom_serve_text_stream_t* stream) {
   if (!stream->caller_open && !stream->service_open) {
     iree_status_free(stream->status);
-    iree_status_free(stream->staged_status);
     loom_serve_text_stream_block_deinitialize(&stream->staging);
     loom_serve_text_stream_block_deinitialize(&stream->delivery);
     iree_string_builder_deinitialize(&stream->content);
@@ -148,12 +145,11 @@ static iree_status_t loom_serve_text_stream_complete(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_text_stream_fail(
+static iree_status_t loom_serve_text_stream_stage_error(
     loom_serve_text_sink_t* base, loom_serve_text_request_flags_t flags,
-    iree_status_t failure) {
+    const iree_status_t failure) {
   loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   loom_serve_text_stream_block_reset(&stream->staging);
-  stream->staged_status = failure;
   stream->staging.complete = true;
   return iree_ok_status();
 }
@@ -184,20 +180,28 @@ static void loom_serve_text_stream_reject(loom_serve_text_sink_t* base,
 }
 
 static void loom_serve_text_stream_end(loom_serve_text_sink_t* base,
-                                       bool complete,
-                                       const iree_status_t status) {
+                                       bool published,
+                                       iree_status_t request_status) {
   loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
-  if (complete && !iree_status_is_ok(stream->staged_status)) {
-    stream->status = stream->staged_status;
-    stream->staged_status = iree_ok_status();
-  } else if (!iree_status_is_ok(status)) {
-    stream->status = iree_status_clone(status);
-  }
-  if (!complete) {
+  if (!published) {
     stream->published = false;
+    if (iree_status_is_ok(request_status)) {
+      request_status = iree_status_from_code(IREE_STATUS_CANCELLED);
+    }
   }
+  stream->status = request_status;
   stream->service_open = false;
   loom_serve_text_stream_release(stream);
+}
+
+static iree_status_t loom_serve_text_stream_unavailable(
+    loom_serve_text_sink_t* base, iree_status_t request_status,
+    const iree_status_t model_failure) {
+  if (loom_serve_text_stream_open(base) && iree_status_is_ok(request_status)) {
+    request_status = iree_status_clone(model_failure);
+  }
+  loom_serve_text_stream_end(base, false, request_status);
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_stream_allocate(
@@ -253,10 +257,11 @@ iree_status_t loom_serve_text_stream_allocate(
       .begin = loom_serve_text_stream_begin,
       .append = loom_serve_text_stream_append,
       .complete = loom_serve_text_stream_complete,
-      .fail = loom_serve_text_stream_fail,
+      .stage_error = loom_serve_text_stream_stage_error,
       .publish = loom_serve_text_stream_publish,
       .reject = loom_serve_text_stream_reject,
-      .end = loom_serve_text_stream_end};
+      .end = loom_serve_text_stream_end,
+      .unavailable = loom_serve_text_stream_unavailable};
   stream->base.vtable = &vtable;
   out_submission->sink = &stream->base;
   return iree_ok_status();

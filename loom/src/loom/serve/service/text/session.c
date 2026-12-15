@@ -6,74 +6,9 @@
 
 #include "loom/serve/service/text/session.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #include "loom/runtime/host/clock.h"
-#include "loom/service/telemetry/record.h"
-
-// Formats only producer-owned stage and coordinate metadata. Source status
-// text and generated response bytes must never enter the shared telemetry
-// record through this path.
-static void loom_serve_text_completion_failure_capture(
-    const loom_serve_text_chat_completion_failure_t* failure,
-    loom_service_telemetry_diagnostic_t* out_diagnostic) {
-  *out_diagnostic = (loom_service_telemetry_diagnostic_t){
-      .code = failure->code,
-  };
-  int length = 0;
-  switch (failure->stage) {
-    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_OUTPUT_NEXT:
-      length =
-          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
-                   "source output_next failed during completion");
-      break;
-    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_PARSE_TOOLS:
-      length = snprintf(
-          out_diagnostic->message, sizeof(out_diagnostic->message),
-          "parse_tools failed; response suffix begins at byte %" PRIhsz,
-          failure->response_offset);
-      break;
-    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORDS:
-      length =
-          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
-                   "source parse_tools returned invalid tool-call records");
-      break;
-    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORD:
-      length = snprintf(
-          out_diagnostic->message, sizeof(out_diagnostic->message),
-          "tool call record %" PRIhsz " failed", failure->call_ordinal);
-      break;
-    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_RENDER_TOOL:
-      length =
-          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
-                   "source render_tool failed for tool call %" PRIhsz,
-                   failure->call_ordinal);
-      break;
-    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_COMPLETE_TEXT:
-      length =
-          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
-                   "source complete_text failed");
-      break;
-    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_MEDIA_IDENTITY:
-      length =
-          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
-                   "completed response media identity failed");
-      break;
-    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_NONE:
-      length =
-          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
-                   "generated response translation failed");
-      break;
-  }
-  if (length < 0) {
-    length = 0;
-  }
-  out_diagnostic->length =
-      iree_min((iree_host_size_t)length, sizeof(out_diagnostic->message) - 1);
-  out_diagnostic->truncated =
-      (iree_host_size_t)length >= sizeof(out_diagnostic->message);
-}
 
 bool loom_serve_text_session_name_valid(iree_string_view_t name) {
   if (name.size > 64) {
@@ -134,8 +69,10 @@ iree_status_t loom_serve_text_session_initialize(
   return iree_ok_status();
 }
 
-void loom_serve_text_session_release_request(
+iree_status_t loom_serve_text_session_release_request(
     loom_serve_text_session_t* session) {
+  iree_status_t status = iree_status_join(session->request.failure,
+                                          session->request.publication.failure);
   loom_serve_text_media_request_free(session->request.media);
   loom_serve_text_decoder_end(&session->decoder);
   loom_serve_text_chat_deinitialize(&session->request.chat);
@@ -144,10 +81,11 @@ void loom_serve_text_session_release_request(
   iree_vm_buffer_release(session->request.input.checkpoint_tokens);
   iree_vm_buffer_release(session->request.input.storage);
   memset(&session->request, 0, sizeof(session->request));
+  return status;
 }
 
 void loom_serve_text_session_deinitialize(loom_serve_text_session_t* session) {
-  loom_serve_text_session_release_request(session);
+  iree_status_free(loom_serve_text_session_release_request(session));
   loom_serve_text_decoder_deinitialize(&session->decoder,
                                        session->host_allocator);
   iree_string_builder_deinitialize(&session->response);
@@ -236,12 +174,10 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
 
 void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
                                            iree_status_t status) {
-  loom_service_telemetry_diagnostic_capture(
-      status, &session->request.publication.diagnostic);
-  iree_status_free(status);
+  session->request.publication.failure = status;
   session->request.publication.pending = false;
   session->request.finish_reason = "error";
-  session->request.phase = LOOM_SERVE_TEXT_REQUEST_FINISHING;
+  session->request.phase = LOOM_SERVE_TEXT_REQUEST_DISCARD;
 }
 
 static iree_status_t loom_serve_text_emit_output(
@@ -318,16 +254,11 @@ static iree_status_t loom_serve_text_complete_chat(
         scratch_allocator));
   }
   const bool truncated = !loom_serve_text_row_is_eos(session->row);
-  loom_serve_text_chat_completion_failure_t completion_failure;
-  iree_status_t status = loom_serve_text_chat_complete(
+  IREE_RETURN_IF_ERROR(loom_serve_text_chat_complete(
       &session->request.chat, iree_string_builder_view(&session->response),
       truncated, session->lifetime.serial, tool_calls, completion_scratch,
-      scratch_allocator, &session->completion, &completion_failure);
-  if (!iree_status_is_ok(status)) {
-    loom_serve_text_completion_failure_capture(&completion_failure,
-                                               &session->request.diagnostic);
-    return status;
-  }
+      scratch_allocator, &session->completion,
+      &session->request.completion_failure));
   if (session->completion.reusable) {
     IREE_RETURN_IF_ERROR(loom_serve_text_session_save_tokens(session));
   }
@@ -349,7 +280,7 @@ static iree_status_t loom_serve_text_complete_chat(
       session->request.sink, response, &session->request.chat.output.content,
       &session->request.chat.output.reasoning, tool_calls, finish_reason,
       scratch));
-  session->request.phase = LOOM_SERVE_TEXT_REQUEST_FINISHING;
+  session->request.phase = LOOM_SERVE_TEXT_REQUEST_DRAIN_SUCCESS;
   return iree_ok_status();
 }
 
@@ -401,7 +332,7 @@ static iree_status_t loom_serve_text_complete_completion(
       &session->request.chat.output.reasoning, tool_calls,
       iree_make_cstring_view(session->request.finish_reason), scratch));
   session->request.publication.pending = true;
-  session->request.phase = LOOM_SERVE_TEXT_REQUEST_FINISHING;
+  session->request.phase = LOOM_SERVE_TEXT_REQUEST_DRAIN_SUCCESS;
   return iree_ok_status();
 }
 
@@ -487,19 +418,17 @@ void loom_serve_text_session_append_tokens(
       completion_scratch, scratch_allocator);
   if (!iree_status_is_ok(status)) {
     // Device work completed, but translation cannot establish client history.
-    // The sink discards the partial stage and preserves the terminal error.
+    // Only a complete replacement stage can drain behind outstanding credit.
     loom_serve_text_chat_completion_deinitialize(&session->completion);
-    if (!session->request.diagnostic.code) {
-      loom_service_telemetry_diagnostic_capture(status,
-                                                &session->request.diagnostic);
-    }
+    session->request.failure = status;
     session->request.publication.pending = false;
-    status = loom_serve_text_sink_fail(session->request.sink,
-                                       session->request.chat.flags, status);
     session->request.finish_reason = "error";
-    session->request.phase = LOOM_SERVE_TEXT_REQUEST_FINISHING;
-  }
-  if (!iree_status_is_ok(status)) {
-    loom_serve_text_session_fail_delivery(session, status);
+    session->request.publication.failure = loom_serve_text_sink_stage_error(
+        session->request.sink, session->request.chat.flags,
+        session->request.failure);
+    session->request.phase =
+        iree_status_is_ok(session->request.publication.failure)
+            ? LOOM_SERVE_TEXT_REQUEST_DRAIN_ERROR
+            : LOOM_SERVE_TEXT_REQUEST_DISCARD;
   }
 }

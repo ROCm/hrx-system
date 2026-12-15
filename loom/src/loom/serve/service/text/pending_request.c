@@ -80,19 +80,22 @@ void loom_serve_text_pending_request_cancel(
     loom_serve_text_telemetry_t* telemetry, iree_allocator_t host_allocator) {
   iree_status_t status =
       loom_serve_text_pending_request_release(request, host_allocator);
-  if (!iree_status_is_ok(status)) {
-    loom_serve_text_telemetry_diagnose(telemetry, request->receipt.serial,
-                                       status);
-  }
-  const bool failed = !iree_status_is_ok(telemetry->failure);
+  const bool unavailable = !iree_status_is_ok(telemetry->failure);
+  const bool failed = unavailable || !iree_status_is_ok(status);
   loom_serve_text_telemetry_end(
       telemetry, request->receipt,
       failed ? LOOM_SERVICE_TELEMETRY_FAILED : LOOM_SERVICE_TELEMETRY_CANCELLED,
-      0, telemetry->failure);
-  loom_serve_text_sink_end(request->sink, false,
-                           failed
-                               ? telemetry->failure
-                               : iree_status_from_code(IREE_STATUS_CANCELLED));
+      0, iree_status_is_ok(status) ? telemetry->failure : status);
+  if (unavailable) {
+    status = loom_serve_text_sink_unavailable(request->sink, status,
+                                              telemetry->failure);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_text_telemetry_diagnose(telemetry, request->receipt.serial,
+                                         status);
+    }
+  } else {
+    loom_serve_text_sink_end(request->sink, false, status);
+  }
 }
 
 void loom_serve_text_pending_request_reject(

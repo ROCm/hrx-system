@@ -20,6 +20,7 @@ loom_cc_library(
     deps = [
         "//loom/src/loom/runtime/telemetry:field",
         "//loom/src/loom/runtime/telemetry:record",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
     ],
 )

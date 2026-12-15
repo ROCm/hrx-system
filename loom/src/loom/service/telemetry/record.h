@@ -8,31 +8,11 @@
 #define LOOM_SERVICE_TELEMETRY_RECORD_H_
 
 #include "loom/runtime/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// Cumulative model work, maintained by the serialized owner independently of
-// record retention. HTTP completion means carrier acceptance, not peer receipt.
-typedef struct loom_service_telemetry_counters_t {
-  // Requests reaching this model's protocol, including immediate rejections.
-  uint64_t requests;
-  // Successful responses published to their native or transport consumer.
-  uint64_t completed;
-  // Requests rejected by protocol, source validation or capacity admission.
-  uint64_t rejected;
-  // Requests abandoned by a peer or orderly server shutdown.
-  uint64_t cancelled;
-  // Requests terminated by an allocation, transport or execution failure.
-  uint64_t failed;
-  // Tokens in completed model work, including work for disconnected peers.
-  uint64_t input_tokens;
-  // Published model output tokens, independent of response encoding.
-  uint64_t output_tokens;
-  // Completed device invocations or cohorts, not HTTP requests.
-  uint64_t batches;
-} loom_service_telemetry_counters_t;
 
 // Native field order shared by snapshots and nested service counter objects.
 enum { LOOM_SERVICE_TELEMETRY_COUNTER_FIELD_COUNT = 8 };
@@ -53,20 +33,8 @@ extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TELEMETRY_BATCH_SUBMIT;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TELEMETRY_BATCH_END;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TELEMETRY_ERROR;
 
-typedef enum loom_service_telemetry_outcome_e {
-  LOOM_SERVICE_TELEMETRY_COMPLETED = 0,
-  LOOM_SERVICE_TELEMETRY_REJECTED,
-  LOOM_SERVICE_TELEMETRY_CANCELLED,
-  LOOM_SERVICE_TELEMETRY_FAILED,
-} loom_service_telemetry_outcome_t;
-
 // Stable wire label for a trusted terminal outcome.
 const char* loom_service_telemetry_outcome_name(
-    loom_service_telemetry_outcome_t outcome);
-
-// Counts one owner's terminal request outcome independently of event retention.
-void loom_service_telemetry_count_outcome(
-    loom_service_telemetry_counters_t* counters,
     loom_service_telemetry_outcome_t outcome);
 
 // Owned, bounded diagnostic bytes. No pointer into a request/status escapes.

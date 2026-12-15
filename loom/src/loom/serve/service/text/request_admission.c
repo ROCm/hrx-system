@@ -441,7 +441,6 @@ static bool loom_serve_text_prefill_is_runnable(
     const loom_serve_text_session_t* session) {
   loom_serve_text_sink_t* sink = session->request.sink;
   return sink && session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL &&
-         !session->request.publication.diagnostic.code &&
          loom_serve_text_sink_is_open(sink) &&
          !loom_serve_text_sink_is_blocked(sink);
 }
