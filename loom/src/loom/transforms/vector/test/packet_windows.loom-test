@@ -315,3 +315,45 @@ func.def @insert_packet_rows(%a: vector<4xf64>, %b: vector<4xf64>, %c: vector<4x
   %42 = scf.select %28, %z, %y : vector<1xf64>
   func.return %38, %39, %41, %42 : vector<4xf64>, vector<1xf64>, vector<4xf64>, vector<1xf64>
 }
+
+// ====
+
+// A change of element type on either side of integer arithmetic preserves
+// the packed prefix and the exact one-lane tail.
+func.def @toggle_fraction_bit(%input: buffer, %output: buffer) {
+  %source_buffer, %destination_buffer = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %source_buffer[%base] : buffer -> view<9xf32>
+  %destination = buffer.view %destination_buffer[%base] : buffer -> view<9xf32>
+  %values = vector.load %source[0] : view<9xf32> -> vector<9xf32>
+  %bits = vector.bitcast %values : vector<9xf32> to vector<9xi32>
+  %low_bit = vector.splati 1 : vector<9xi32>
+  %toggled = vector.xori %bits, %low_bit : vector<9xi32>
+  %result = vector.bitcast %toggled : vector<9xi32> to vector<9xf32>
+  vector.store %result, %destination[0] : vector<9xf32>, view<9xf32>
+  func.return
+}
+
+// ----
+func.def @toggle_fraction_bit(%input: buffer, %output: buffer) {
+  %source_buffer, %destination_buffer = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %source_buffer[%base] : buffer -> view<9xf32>
+  %destination = buffer.view %destination_buffer[%base] : buffer -> view<9xf32>
+  %12 = index.constant 0 : index
+  %16 = vector.load %source[%12] : view<9xf32> -> vector<8xf32>
+  %17 = vector.bitcast %16 : vector<8xf32> to vector<8xi32>
+  %18 = vector.splati 1 : vector<8xi32>
+  %19 = vector.xori %17, %18 : vector<8xi32>
+  %20 = vector.bitcast %19 : vector<8xi32> to vector<8xf32>
+  vector.store %20, %destination[%12] : vector<8xf32>, view<9xf32>
+  %21 = view.load %source[8] : view<9xf32> -> f32
+  %22 = vector.splat %21 : vector<1xf32>
+  %23 = vector.bitcast %22 : vector<1xf32> to vector<1xi32>
+  %24 = vector.splati 1 : vector<1xi32>
+  %25 = vector.xori %23, %24 : vector<1xi32>
+  %26 = vector.bitcast %25 : vector<1xi32> to vector<1xf32>
+  %27 = vector.extract %26[0] : vector<1xf32> -> f32
+  view.store %27, %destination[8] : f32, view<9xf32>
+  func.return
+}

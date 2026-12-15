@@ -7,6 +7,7 @@
 #ifndef LOOM_OPS_VECTOR_CONSTRUCTION_H_
 #define LOOM_OPS_VECTOR_CONSTRUCTION_H_
 
+#include "loom/ir/module.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/pattern_registry.h"
 #include "loom/rewrite/rewriter.h"
@@ -20,6 +21,25 @@ extern "C" {
 // immediate payload.
 static inline bool loom_vector_literal_splat_isa(const loom_op_t* op) {
   return loom_vector_splati_isa(op) || loom_vector_splatf_isa(op);
+}
+
+// A plain bitcast with identical shapes reinterprets each payload at the
+// same coordinate. Address elements have target-dependent physical widths
+// and cannot be operands of scalar.bitcast.
+static inline bool loom_vector_lane_bitcast_isa(const loom_module_t* module,
+                                                const loom_op_t* op,
+                                                loom_type_t result_type) {
+  if (!loom_vector_bitcast_isa(op)) {
+    return false;
+  }
+  const loom_type_t input_type =
+      loom_module_value_type(module, loom_vector_bitcast_input(op));
+  return !input_type.encoding_id && !result_type.encoding_id &&
+         !loom_scalar_type_set_contains(LOOM_SCALAR_TYPE_SET_ADDRESS,
+                                        loom_type_element_type(input_type)) &&
+         !loom_scalar_type_set_contains(LOOM_SCALAR_TYPE_SET_ADDRESS,
+                                        loom_type_element_type(result_type)) &&
+         loom_type_shape_equals(input_type, result_type);
 }
 
 // Plans in-bounds constant coordinate conversion for extract, insert, or slice.

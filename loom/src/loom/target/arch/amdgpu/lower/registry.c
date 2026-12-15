@@ -1987,7 +1987,8 @@ static bool loom_amdgpu_source_vector_carrier_supported(
 static const loom_target_vector_packet_policy_t kAmdgpuVectorPacketPolicy = {
     .native_bit_counts = kAmdgpuVectorPacketBitCounts,
     .native_lane_counts = kAmdgpuVectorPacketLaneCounts,
-    .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_WINDOW_REPLAY |
+    .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STATIC_BITCAST_STORES |
+             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_WINDOW_REPLAY |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION,
     .structural_lane_limits = kAmdgpuVectorPacketStructuralLaneLimits,

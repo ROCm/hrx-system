@@ -256,3 +256,31 @@ func.def target(@target) @packed_i16_truncation(%source: buffer, %destination: b
   vector.store %destination_values, %destination_view[0] : vector<64xi8>, view<64xi8>
   func.return
 }
+
+// ====
+
+// RUN: with-checks pass target-legalize{mode=eager}
+
+// Eight pairs of 64-bit elements and the tail can issue independent reads.
+// A loop around a single pair would serialize those reads.
+amdgpu.target<gfx11-generic> @target
+
+kernel.def target(@target) @sqrt_payloads() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %source_buffer, %destination_buffer = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %source_buffer[%base] : buffer -> view<17xi64>
+  %destination = buffer.view %destination_buffer[%base] : buffer -> view<17xi64>
+  %bits = vector.load %source[0] : view<17xi64> -> vector<17xi64>
+  %values = vector.bitcast %bits : vector<17xi64> to vector<17xf64>
+  %roots = vector.sqrtf %values : vector<17xf64>
+  %result = vector.bitcast %roots : vector<17xf64> to vector<17xi64>
+  vector.store %result, %destination[0] : vector<17xi64>, view<17xi64>
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-8: * = vector.load * -> vector<2xi64>
+CHECK-NOT: *scf.for *
