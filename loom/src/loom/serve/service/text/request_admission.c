@@ -974,6 +974,10 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
           loom_serve_text_reclaim_idle(service, session, checkpoint,
                                        retained_count, reservation, &admission);
     }
+    if (iree_status_is_data_loss(status)) {
+      status = loom_serve_text_reject_prepared(service, status);
+      continue;
+    }
     if (!iree_status_is_ok(status) ||
         service->completion.work != TEXT_WORK_NONE) {
       break;
@@ -1071,6 +1075,9 @@ iree_status_t loom_serve_text_shard_fan_out(
   if (!loom_serve_text_shard_is_ringed(&service->shard)) {
     return iree_ok_status();
   }
+  IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_entry_verify(
+      loom_serve_text_checkpoint_registry_find(&service->checkpoints,
+                                               checkpoint)));
   const loom_serve_text_shard_sequence_t sequence =
       service->shard.vtable->mint(service->shard.self);
   IREE_RETURN_IF_ERROR(

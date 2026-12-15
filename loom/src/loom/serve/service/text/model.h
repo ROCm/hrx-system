@@ -16,6 +16,7 @@
 #include "loom/runtime/program/sources.h"
 #include "loom/runtime/program/variant_pool.h"
 #include "loom/runtime/storage/memory.h"
+#include "loom/runtime/storage/snapshot.h"
 #include "loom/serve/service/text/cache_policy.h"
 #include "loom/serve/service/text/capture.h"
 #include "loom/serve/service/text/chat.h"
@@ -183,6 +184,10 @@ typedef struct loom_serve_text_options_t {
                                  iree_hal_buffer_t** out_flags);
   // Borrowed payload for the call above, outliving terminal advance.
   void* shard_user_data;
+  // Two-tier home for parked row and checkpoint snapshots. An empty directory
+  // keeps every parked snapshot in host memory. Strings are borrowed through
+  // load completion; the store belongs to this model's shard alone.
+  loom_runtime_snapshot_store_options_t spill;
 } loom_serve_text_options_t;
 
 // Cold declaration ordinals a tensor-parallel text model program publishes, in
@@ -898,6 +903,12 @@ void loom_serve_text_checkpoint_complete_suspend(
 iree_status_t loom_serve_text_checkpoint_suspend(
     loom_serve_text_checkpoint_t* checkpoint);
 
+// Makes the host snapshot of a suspended endpoint resident, reading and
+// verifying its spill file, so a wake can fail before any device state is
+// claimed. Succeeds without work for a resident endpoint.
+iree_status_t loom_serve_text_checkpoint_load(
+    const loom_serve_text_checkpoint_t* checkpoint);
+
 // Retained host payload bytes, separate from device pool accounting. Warm
 // restore or release destroys the image. Resident endpoints report zero.
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
@@ -908,6 +919,13 @@ iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
 // the serialized completed-call boundary; walks the fixed endpoint table.
 iree_host_size_t loom_serve_text_model_checkpoint_suspended_bytes(
     const loom_serve_text_model_t* model);
+
+// Exact tier accounting of the parked snapshots of this model. Returns false
+// and zeroes the result when no spill directory is configured. Cold
+// observation query at the serialized completed-call boundary.
+bool loom_serve_text_model_spill_stats(
+    const loom_serve_text_model_t* model,
+    loom_runtime_snapshot_store_stats_t* out_stats);
 
 // Captures an idle row's retained private/target/draft state into one DRAM
 // image, then returns its physical block IDs. Host frontier, pending prediction

@@ -93,7 +93,7 @@ iree_status_t loom_serve_text_media_lookahead(
 //
 // All or nothing: a failure means no row was claimed anywhere and the caller
 // must reject its own request. That includes a named checkpoint that any shard
-// lacks. Admitting a request the ring only partly holds
+// lacks or cannot read back. Admitting a request the ring only partly holds
 // would put one card's packet out of step with its peers', which is the
 // condition that makes the peer reduce sum two different requests.
 iree_status_t loom_serve_text_shard_fan_out(

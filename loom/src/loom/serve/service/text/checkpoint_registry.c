@@ -122,3 +122,9 @@ void loom_serve_text_checkpoint_entry_release(
   loom_serve_text_chat_completion_deinitialize(&entry->completion);
   memset(entry, 0, sizeof(*entry));
 }
+
+iree_status_t loom_serve_text_checkpoint_entry_verify(
+    const loom_serve_text_checkpoint_entry_t* entry) {
+  return entry ? loom_serve_text_checkpoint_load(entry->state)
+               : iree_ok_status();
+}

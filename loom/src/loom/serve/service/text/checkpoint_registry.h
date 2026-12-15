@@ -95,6 +95,12 @@ iree_status_t loom_serve_text_checkpoint_entry_submit_pin(
     const loom_serve_text_chat_completion_t* completion,
     loom_runtime_execution_frontier_t* out_frontier);
 
+// Makes the endpoint's host snapshot readable ahead of a wake; see
+// loom_serve_text_checkpoint_load. A NULL entry is accepted and verifies
+// nothing.
+iree_status_t loom_serve_text_checkpoint_entry_verify(
+    const loom_serve_text_checkpoint_entry_t* entry);
+
 // Retains a ready endpoint and its canonical history in an available record.
 // Names and queued borrowers are independent; no device work is submitted.
 void loom_serve_text_checkpoint_entry_retain(

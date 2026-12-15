@@ -111,8 +111,9 @@ iree_status_t loom_serve_text_service_try_open_checkpoint(
     loom_serve_text_checkpoint_control_t** out_control);
 
 // Whether try_open_mirror would accept the same arguments, without queueing
-// anything. A named checkpoint must be present, so a ring can refuse a wake
-// that any one shard could not complete before any shard holds the request.
+// anything. A named checkpoint must be present and its host snapshot readable,
+// so a ring can refuse a wake that any one shard could not complete before any
+// shard holds the request.
 iree_status_t loom_serve_text_service_check_mirror(
     loom_serve_text_service_t* service, iree_string_view_t name,
     iree_string_view_t checkpoint);

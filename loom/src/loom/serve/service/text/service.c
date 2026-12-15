@@ -337,7 +337,9 @@ iree_status_t loom_serve_text_service_check_mirror(
     loom_serve_text_service_t* service, iree_string_view_t name,
     iree_string_view_t checkpoint) {
   loom_serve_text_checkpoint_entry_t* entry = NULL;
-  return loom_serve_text_select_mirror(service, name, checkpoint, &entry);
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_select_mirror(service, name, checkpoint, &entry));
+  return loom_serve_text_checkpoint_entry_verify(entry);
 }
 
 iree_status_t loom_serve_text_service_try_open_mirror(
