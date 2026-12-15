@@ -6,6 +6,29 @@
 
 #include "loom/serve/service/text/ring_plan.h"
 
+uint64_t loom_serve_text_ring_plans_placed(loom_serve_text_ring_plans_t* plans,
+                                           iree_host_size_t shard_count,
+                                           iree_host_size_t shard_index,
+                                           uint64_t ready) {
+  if (!shard_count || shard_count > 64 || shard_index >= shard_count) {
+    return UINT64_MAX;
+  }
+  const uint64_t all =
+      shard_count == 64 ? UINT64_MAX : (UINT64_C(1) << shard_count) - 1;
+  const uint64_t placed = plans->closed;
+  plans->pending_ready[shard_index] = ready;
+  plans->pending_readers |= UINT64_C(1) << shard_index;
+  if ((plans->pending_readers & all) == all) {
+    uint64_t intersection = UINT64_MAX;
+    for (iree_host_size_t i = 0; i < shard_count; ++i) {
+      intersection &= plans->pending_ready[i];
+    }
+    plans->closed = intersection;
+    plans->pending_readers = 0;
+  }
+  return placed;
+}
+
 bool loom_serve_text_ring_plans_submitted(loom_serve_text_ring_plans_t* plans,
                                           iree_host_size_t shard_index,
                                           uint64_t submission, uint64_t plan,

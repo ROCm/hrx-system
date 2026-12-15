@@ -113,8 +113,61 @@ static void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
                          request_code ? request_code : IREE_STATUS_CANCELLED));
 }
 
+// Once the accumulate has poisoned a disagreeing step with a quiet NaN, these
+// words are the only record of which card disagreed. A latched fault stops
+// every later await from waiting, so each step after it runs on poisoned
+// partials until the process restarts.
+static bool loom_serve_text_check_shard_faults(
+    loom_serve_text_service_t* service, uint64_t request,
+    iree_status_t* out_status) {
+  *out_status = iree_ok_status();
+  loom_serve_text_shard_faults_t faults;
+  iree_status_t status =
+      loom_serve_text_model_read_shard_faults(service->model, &faults);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_text_telemetry_diagnose(&service->telemetry, request, status);
+    return false;
+  }
+  bool faulted = false;
+  iree_host_size_t latched = faults.count;
+  for (iree_host_size_t i = 0; i < faults.count; ++i) {
+    faulted |= faults.sticky[i] || faults.step[i];
+    if (faults.sticky[i] && latched == faults.count) {
+      latched = i;
+    }
+  }
+  if (faulted) {
+    loom_serve_text_telemetry_shard_fault(&service->telemetry, request,
+                                          &faults);
+  }
+  if (latched == faults.count) {
+    return false;
+  }
+  *out_status =
+      iree_make_status(IREE_STATUS_DATA_LOSS,
+                       "the ring exchange latched fault %u on shard %" PRIhsz
+                       "; this shard's output is invalid and it stops serving",
+                       faults.sticky[latched], latched);
+  return true;
+}
+
+static void loom_serve_text_report_shard_faults(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* session) {
+  iree_status_t status = iree_ok_status();
+  if (!loom_serve_text_check_shard_faults(service, session->lifetime.serial,
+                                          &status)) {
+    return;
+  }
+  loom_service_telemetry_diagnostic_capture(status,
+                                            &session->request.diagnostic);
+  service->stopping = true;
+  loom_serve_text_telemetry_fail(&service->telemetry, status);
+  iree_status_ignore(status);
+}
+
 static void loom_serve_text_request_finish(loom_serve_text_service_t* service,
                                            loom_serve_text_session_t* session) {
+  loom_serve_text_report_shard_faults(service, session);
   loom_serve_text_telemetry_request_end(&service->telemetry, session,
                                         session->request.diagnostic.code
                                             ? LOOM_SERVICE_TELEMETRY_FAILED
@@ -575,10 +628,11 @@ static iree_status_t loom_serve_text_prepare_ready(
 // Return the first excluded ready row in resident order, or row_count if
 // none. Neither the packer nor the compact continuation sees that row.
 static iree_host_size_t loom_serve_text_separate_ready(
-    const loom_serve_text_service_t* service, loom_serve_ready_span_t* ready) {
+    const loom_serve_text_service_t* service, loom_serve_ready_span_t* ready,
+    iree_host_size_t cursor) {
   const loom_serve_text_session_t* first = NULL;
   iree_host_size_t excluded = service->row_count;
-  iree_host_size_t row = service->cursor;
+  iree_host_size_t row = cursor;
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
     if (ready[row].token_count) {
       const loom_serve_text_session_t* session = service->sessions[row];
@@ -642,6 +696,42 @@ static bool loom_serve_text_holds_for_arrivals(
     }
   }
   return false;
+}
+
+// Withholds a ready row the ring has not yet placed on every card.
+//
+// A shard publishes its own ready rows and gets back the rows every shard had
+// ready as of the previous pass; see the placed_rows contract in shard.h. Only
+// those may enter a packet, so entry into a packet is simultaneous on every
+// card and costs one pass.
+//
+// Only ENTRY is withheld. A row already generating is in step by construction
+// and must never be held back: the shard that retires a request first stops
+// publishing that row while the peer is still finishing the same one, and
+// withholding there would stop the peer reaching the step that retires it.
+static void loom_serve_text_withhold_unplaced(
+    const loom_serve_text_service_t* service, loom_serve_ready_span_t* ready) {
+  if (!loom_serve_text_shard_is_ringed(&service->shard) ||
+      !service->shard.vtable->placed_rows) {
+    return;
+  }
+  uint64_t mine = 0;
+  for (iree_host_size_t i = 0; i < service->row_count && i < 64; ++i) {
+    if (ready[i].token_count) {
+      mine |= UINT64_C(1) << i;
+    }
+  }
+  const uint64_t placed = service->shard.vtable->placed_rows(
+      service->shard.self, service->shard.index, mine);
+  for (iree_host_size_t i = 0; i < service->row_count && i < 64; ++i) {
+    if (!ready[i].token_count || (placed & (UINT64_C(1) << i))) {
+      continue;
+    }
+    if (service->sessions[i]->request.phase ==
+        LOOM_SERVE_TEXT_REQUEST_PREFILL) {
+      ready[i] = (loom_serve_ready_span_t){0};
+    }
+  }
 }
 
 static uint64_t loom_serve_text_plan_mix(uint64_t hash, uint64_t value) {
@@ -1016,6 +1106,13 @@ static iree_status_t loom_serve_text_complete_epoch(
       z0,
       loom_serve_text_epoch_complete(
           service->model, service->scheduling.schedule_mode, &service->epoch));
+  iree_status_t latched = iree_ok_status();
+  if (loom_serve_text_shard_is_ringed(&service->shard) &&
+      loom_serve_text_check_shard_faults(service, service->epoch.start.serial,
+                                         &latched)) {
+    service->epoch.count = 0;
+    IREE_RETURN_AND_END_ZONE(z0, latched);
+  }
   if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
     if (service->scheduling.schedule_mode !=
         LOOM_SERVICE_TEXT_SCHEDULE_PACKED) {
@@ -1595,16 +1692,33 @@ static iree_status_t loom_serve_text_advance_work(
       ready_generation |= !prefill;
     }
   }
+  if (iree_status_is_ok(status)) {
+    loom_serve_text_withhold_unplaced(service, ready);
+  }
   if (iree_status_is_ok(status) && service->pool.trim.pending &&
       !loom_serve_text_model_is_reclaiming(service->model)) {
     service->pool.trim.pending =
         loom_serve_text_model_prepare_reclaim(service->model);
   }
   if (iree_status_is_ok(status) && !loom_serve_text_has_work(service)) {
+    // A sharded model's packet order must be identical on every card, for the
+    // same reason loom_serve_text_epoch_prepare_continuation pins its own
+    // cursor: the cross-card reduce pairs partials by packet POSITION, so a
+    // cursor each shard advances over its own epochs can seat the same row at
+    // different positions and sum one request's hidden state into another's.
+    // The pin there covered continuations only. This is the entry plan, and
+    // without the same pin one epoch in which the two cards see different
+    // ready sets leaves their cursors permanently out of phase - after which
+    // every later packet holds the same rows in a different rotation and every
+    // row is reduced against the wrong request. Ascending row order is the one
+    // order every shard derives identically without communicating, and the
+    // rotation it replaces only exists for fairness between rows.
+    const iree_host_size_t cursor =
+        service->scheduling.shards > 1 ? 0 : service->cursor;
     iree_host_size_t excluded = service->row_count;
     if (service->scheduling.packing_mode ==
         LOOM_SERVICE_TEXT_PACKING_SEPARATE) {
-      excluded = loom_serve_text_separate_ready(service, ready);
+      excluded = loom_serve_text_separate_ready(service, ready, cursor);
     }
     if (pending_count != service->pending.count &&
         loom_serve_text_holds_for_arrivals(service, ready)) {
@@ -1614,7 +1728,7 @@ static iree_status_t loom_serve_text_advance_work(
     loom_serve_packed_span_t* spans = service->epoch.planning.first;
     const loom_serve_packing_admission_t first = loom_serve_admit_spans(
         service->row_count, ready, service->scheduling.token_capacity,
-        service->scheduling.span_capacity, service->cursor, spans);
+        service->scheduling.span_capacity, cursor, spans);
     if (first.span_count) {
       loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
       const bool publication_prefill = loom_serve_text_prepare_epoch_rows(

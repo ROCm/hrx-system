@@ -855,7 +855,8 @@ struct loom_serve_shard_ring_t {
     // Shards that have claimed and not yet released it, as a membership set.
     uint64_t holders;
   } claims[LOOM_SERVE_SHARD_RING_MAX_CLAIMS];
-  // What each submission holds; see submitted in shard.h.
+  // What each submission admits and holds; see placed_rows and submitted in
+  // shard.h.
   loom_serve_text_ring_plans_t plans;
   // Epochs each shard has submitted; see submitted in shard.h.
   uint64_t submitted[64];
@@ -1272,6 +1273,18 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
   iree_slim_mutex_unlock(&ring->claims_mutex);
 }
 
+// See the placed_rows contract in shard.h.
+static uint64_t loom_serve_shard_ring_placed_rows(void* self,
+                                                  iree_host_size_t shard_index,
+                                                  uint64_t ready) {
+  loom_serve_shard_ring_t* ring = self;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  const uint64_t placed = loom_serve_text_ring_plans_placed(
+      &ring->plans, ring->shard_count, shard_index, ready);
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+  return placed;
+}
+
 // A cancellation is planned two submissions past the furthest shard: a shard
 // may already hold the next packet planned without it, and none can be further.
 static void loom_serve_shard_ring_cancel(void* self, uint64_t sequence) {
@@ -1347,6 +1360,7 @@ const struct loom_serve_text_shard_vtable_t* loom_serve_shard_ring_text_vtable(
       .mirror = loom_serve_shard_ring_mirror,
       .claim_row = loom_serve_shard_ring_claim_row,
       .release_row = loom_serve_shard_ring_release_row,
+      .placed_rows = loom_serve_shard_ring_placed_rows,
       .cancel = loom_serve_shard_ring_cancel,
       .cancelled = loom_serve_shard_ring_cancelled,
       .submitted = loom_serve_shard_ring_submitted,
