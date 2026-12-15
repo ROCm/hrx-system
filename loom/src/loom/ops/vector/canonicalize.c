@@ -1042,6 +1042,32 @@ static iree_status_t loom_vector_canonicalize_extract(loom_op_t* op,
   if (*out_changed) {
     return iree_ok_status();
   }
+  if (loom_vector_lane_bitcast_isa(rewriter->module, source_def_op,
+                                   source_type) &&
+      loom_type_is_scalar(result_type) &&
+      loom_vector_extract_indices(op).count == 0 &&
+      loom_type_is_all_static(source_type)) {
+    // A static extraction from reinterpreted uniform lanes only needs the
+    // original payload. In particular, a singleton tail can stay scalar.
+    loom_value_id_t scalar = LOOM_VALUE_ID_INVALID;
+    if (!loom_value_fact_table_query_uniform_element_origin(
+            rewriter->fact_table, rewriter->module,
+            loom_vector_bitcast_input(source_def_op), &scalar)) {
+      return iree_ok_status();
+    }
+    const loom_type_t input_type =
+        loom_module_value_type(rewriter->module, scalar);
+    loom_builder_set_before(&rewriter->builder, op);
+    const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+    loom_op_t* cast = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_bitcast_build(&rewriter->builder, scalar,
+                                                   input_type, result_type,
+                                                   op->location, &cast));
+    IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
+        op, rewriter, cast, checkpoint));
+    *out_changed = true;
+    return iree_ok_status();
+  }
   if (loom_vector_iota_isa(source_def_op)) {
     return loom_vector_canonicalize_extract_from_iota(
         op, rewriter, source_def_op, source_type, result_type, out_changed);

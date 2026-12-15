@@ -17,6 +17,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/combining.h"
+#include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/transforms/vector/packet_legalization.h"
@@ -1658,9 +1659,26 @@ iree_status_t loom_vector_packet_select_value_shape(
         return loom_vector_packet_record_captured(packetization, source,
                                                   source_type, out_selected);
       }
-      const loom_trait_flags_t traits =
-          loom_op_effective_traits(context->module, op);
-      if (!iree_all_bits_set(traits, LOOM_TRAIT_DECOMPOSABLE)) {
+      if (!iree_any_bit_set(
+              packetization->selection_flags,
+              LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS) &&
+          loom_vector_lane_bitcast_isa(context->module, op, source_type)) {
+        const loom_value_id_t input = loom_vector_bitcast_input(op);
+        const loom_value_fact_vector_partition_t partition =
+            loom_value_fact_table_query_vector_partition(context->fact_table,
+                                                         input);
+        const loom_op_t* producer =
+            loom_rewriter_value_defining_op(context->rewriter, input);
+        // Component legalization can cast existing pieces or a literal once.
+        // Defer the consumer. Slicing an opaque cast here would reassemble
+        // a value that may have no whole-register representation.
+        if (partition.count ||
+            (producer && loom_vector_literal_splat_isa(producer))) {
+          return iree_ok_status();
+        }
+      } else if (!iree_all_bits_set(
+                     loom_op_effective_traits(context->module, op),
+                     LOOM_TRAIT_DECOMPOSABLE)) {
         if (!iree_any_bit_set(
                 packetization->selection_flags,
                 LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_NON_DECOMPOSABLE)) {

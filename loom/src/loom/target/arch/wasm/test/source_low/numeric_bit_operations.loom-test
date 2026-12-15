@@ -76,3 +76,26 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @wide_bit_operations(%
   %absolute = i64.sub %34, %33
   return %left, %right, %leading, %trailing, %population, %negated, %absolute
 }
+
+// ====
+
+// RUN: with-checks emit source-low target=wasm:simd128 output=low
+
+// The load already owns register-sized pieces. Keep integer arithmetic
+// packed over those pieces, including the last partially occupied register.
+func.def @toggle_partitioned_fraction_bit(%input: buffer, %output: buffer) {
+  %source_buffer, %destination_buffer = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %source_buffer[%base] : buffer -> view<45xf64>
+  %destination = buffer.view %destination_buffer[%base] : buffer -> view<45xf64>
+  %values = vector.load %source[0] : view<45xf64> -> vector<45xf64>
+  %bits = vector.bitcast %values : vector<45xf64> to vector<45xi64>
+  %low_bit = vector.splati 1 : vector<45xi64>
+  %toggled = vector.xori %bits, %low_bit : vector<45xi64>
+  %result = vector.bitcast %toggled : vector<45xi64> to vector<45xf64>
+  vector.store %result, %destination[0] : vector<45xf64>, view<45xf64>
+  func.return
+}
+
+// ----
+CHECK-COUNT-23: * = v128.xor *

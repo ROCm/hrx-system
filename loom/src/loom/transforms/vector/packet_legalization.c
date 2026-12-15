@@ -1591,6 +1591,17 @@ iree_status_t loom_vector_packet_legalize_store(
     *out_rewritten = true;
     return iree_ok_status();
   }
+  // A target can expose independent stores either through scalar memory
+  // legalization or through one slice and one store per native packet. Beyond
+  // the static transfer budget, replay can still realize a streaming loop.
+  if (iree_any_bit_set(
+          policy->flags,
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STATIC_BITCAST_STORES) &&
+      (scalar_memory_for_compute ||
+       loom_vector_packet_static_operation_count_is_bounded(2, &shape))) {
+    packetization.selection_flags |=
+        LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS;
+  }
   bool producer_selected = false;
   IREE_RETURN_IF_ERROR(loom_vector_packet_select_value_shape(
       &packetization, store_footprint.value, &shape, &producer_selected));

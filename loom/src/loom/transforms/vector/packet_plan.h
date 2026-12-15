@@ -97,6 +97,9 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // remain whole while narrower packets consume its result. Subset windows
   // omit this flag so their producer graph can compute only observed lanes.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_CONSUME_ALL_LANES = 1u << 2,
+  // The store can consume a reinterpreted register tuple as independent
+  // transfers. Keep that tuple intact through producer selection.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS = 1u << 3,
 } loom_vector_packet_selection_flag_bits_t;
 typedef uint8_t loom_vector_packet_selection_flags_t;
 

@@ -268,3 +268,57 @@ check.scenario @reshape_across_packets {
   }
   check.return
 }
+
+// Streaming through two reinterprets must preserve the bits of every lane,
+// including the singleton after the last full packet.
+func.def @toggle_fraction_bit(%input: buffer, %output: buffer) {
+  %source_buffer, %destination_buffer = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %source_buffer[%base] : buffer -> view<129xf32>
+  %destination = buffer.view %destination_buffer[%base] : buffer -> view<129xf32>
+  %values = vector.load %source[0] : view<129xf32> -> vector<129xf32>
+  %bits = vector.bitcast %values : vector<129xf32> to vector<129xi32>
+  %low_bit = vector.splati 1 : vector<129xi32>
+  %toggled = vector.xori %bits, %low_bit : vector<129xi32>
+  %result = vector.bitcast %toggled : vector<129xi32> to vector<129xf32>
+  vector.store %result, %destination[0] : vector<129xf32>, view<129xf32>
+  func.return
+}
+
+check.scenario @stream_payloads {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // Even encodings from -0 to -inf. Toggling the low bit adds one,
+    // giving a subnormal first and a signaling NaN last.
+    %input = check.generate.iota offset(-2147483648) step(16711680) : tensor<129xi32>
+    %expected = check.generate.iota offset(-2147483647) step(16711680) : tensor<129xi32>
+    %output = check.generate.fill value(42) : tensor<129xi32>
+    check.compare<@toggle_fraction_bit>(%input, %output) : (tensor<129xi32>, tensor<129xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<129xi32>
+    }
+  }
+  check.return
+}
+
+// A store shifted by one lane overwrites the first input of the next
+// packet. All packets must observe the original signaling NaN payloads.
+func.def @shift_payloads(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %values = buffer.view %storage[%base] : buffer -> view<131xf32>
+  %snapshot = vector.load %values[0] : view<131xf32> -> vector<129xf32>
+  %bits = vector.bitcast %snapshot : vector<129xf32> to vector<129xi32>
+  %low_bit = vector.splati 1 : vector<129xi32>
+  %toggled = vector.xori %bits, %low_bit : vector<129xi32>
+  %result = vector.bitcast %toggled : vector<129xi32> to vector<129xf32>
+  vector.store %result, %values[1] : vector<129xf32>, view<131xf32>
+  func.return
+}
+
+check.scenario @overlapping_payloads {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(2139095041) step(2) : tensor<131xi32>
+    check.compare<@shift_payloads>(%storage) : (tensor<131xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<131xi32>
+    }
+  }
+  check.return
+}

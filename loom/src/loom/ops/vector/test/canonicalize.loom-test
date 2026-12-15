@@ -157,6 +157,55 @@ func.def @bitcast_inverse(%value: vector<2x3xi16>) -> (vector<2x3xi16>) {
 
 // ====
 
+// A known scalar source supplies the complete payload of each uniform lane.
+func.def @extract_reinterpreted_payload(%payload: f32) -> (i32) {
+  %lanes = vector.splat %payload : vector<3x5xf32>
+  %bits = vector.bitcast %lanes : vector<3x5xf32> to vector<3x5xi32>
+  %result = vector.extract %bits[2, 4] : vector<3x5xi32> -> i32
+  func.return %result : i32
+}
+// ----
+func.def @extract_reinterpreted_payload(%payload: f32) -> (i32) {
+  %result = scalar.bitcast %payload : f32 to i32
+  func.return %result : i32
+}
+
+// ====
+
+// Two original payloads contribute to this lane.
+func.def @extract_regrouped_payloads(%payload: i16) -> (i32) {
+  %halves = vector.splat %payload : vector<2xi16>
+  %pair = vector.bitcast %halves : vector<2xi16> to vector<1xi32>
+  %result = vector.extract %pair[0] : vector<1xi32> -> i32
+  func.return %result : i32
+}
+// ----
+func.def @extract_regrouped_payloads(%payload: i16) -> (i32) {
+  %halves = vector.splat %payload : vector<2xi16>
+  %pair = vector.bitcast %halves : vector<2xi16> to vector<1xi32>
+  %result = vector.extract %pair[0] : vector<1xi32> -> i32
+  func.return %result : i32
+}
+
+// ====
+
+// Address lanes cannot be operands of scalar.bitcast.
+func.def @extract_reinterpreted_address(%address: offset) -> (i64) {
+  %lanes = vector.splat %address : vector<1xoffset>
+  %bits = vector.bitcast %lanes : vector<1xoffset> to vector<1xi64>
+  %result = vector.extract %bits[0] : vector<1xi64> -> i64
+  func.return %result : i64
+}
+// ----
+func.def @extract_reinterpreted_address(%address: offset) -> (i64) {
+  %lanes = vector.splat %address : vector<1xoffset>
+  %bits = vector.bitcast %lanes : vector<1xoffset> to vector<1xi64>
+  %result = vector.extract %bits[0] : vector<1xi64> -> i64
+  func.return %result : i64
+}
+
+// ====
+
 // Flattening keeps the constructor's scalar lane order across ranks.
 func.def @reshape_constructed_predicates(%first: i1, %second: i1, %third: i1, %fourth: i1) -> (vector<4xi1>) {
   %matrix = vector.from_elements %first, %second, %third, %fourth : vector<2x1x2xi1>

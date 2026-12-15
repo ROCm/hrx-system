@@ -162,8 +162,11 @@ typedef enum loom_target_vector_packet_policy_flag_bits_e {
   // no vector carrier. This affects callable and control-flow projection only;
   // it does not declare singleton vectors to be native packets.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_BOUNDARY_COMPONENTS = 1u << 7,
+  // Keep statically lowerable bitcast stores in one scheduling region so the
+  // target can overlap independent memory operations across packets.
+  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STATIC_BITCAST_STORES = 1u << 8,
 } loom_target_vector_packet_policy_flag_bits_t;
-typedef uint8_t loom_target_vector_packet_policy_flags_t;
+typedef uint16_t loom_target_vector_packet_policy_flags_t;
 
 typedef struct loom_target_vector_packet_policy_t {
   // Native packet widths in bits used by structural memory and carrier
