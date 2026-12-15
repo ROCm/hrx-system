@@ -61,6 +61,8 @@ enum {
   LOOM_AIE4_TASK_QUEUE_DEPTH = 16,
   // The shim has a unit inner step and three programmable outer steps.
   LOOM_AIE4_SHIM_OUTER_AXES = 3,
+  // Optional count, period repetitions and byte stride of the outer window.
+  LOOM_AIE4_WINDOW_FIELDS = 3,
   LOOM_AIE4_SHIM_SENDERS = 4,
   LOOM_AIE4_SHIM_RECEIVERS = 2,
   LOOM_AIE4_CORE_SENDERS = 1,
@@ -75,31 +77,28 @@ enum {
   LOOM_AIE4_FIFO_LIMIT = LOOM_AIE4_CORE_LIMIT * LOOM_AIE4_CORE_STREAM_LIMIT,
 };
 
-// Ways to advance successive records after their inner word dimensions.
-typedef enum loom_aie4_period_mode_e {
-  LOOM_AIE4_PERIOD_CONTINUE,
-  LOOM_AIE4_PERIOD_DIMENSION,
-  LOOM_AIE4_PERIOD_ITERATOR,
-  LOOM_AIE4_PERIOD_UNAVAILABLE,
-} loom_aie4_period_mode_t;
+typedef struct loom_aie4_shim_task_t {
+  // Reach of the complete address traversal in bytes, including gaps.
+  uint64_t span;
+  // Number of records moved per shim descriptor execution.
+  uint32_t records_per_issue;
+  // Outermost iterator wrap and step between executions.
+  uint32_t iteration;
+  // D0 through D2 wrap counts. Zero disables the rest of the dimensions.
+  uint32_t wraps[LOOM_AIE4_SHIM_OUTER_AXES];
+  // D1 through D3 steps in words. D0 is implicitly consecutive.
+  uint32_t steps[LOOM_AIE4_SHIM_OUTER_AXES];
+} loom_aie4_shim_task_t;
 
-// The last axis has no wrap yet. Extending its walk costs no dimension.
-// Otherwise use a free axis, then the iterator between BD executions.
-static inline loom_aie4_period_mode_t loom_aie4_period_mode(
-    const loom_xdna_dma_facts_t* shim, uint32_t axes, uint32_t extent,
-    uint32_t step, uint32_t period, uint32_t record_step) {
-  if (period == 1 || !record_step || (uint64_t)extent * step == record_step) {
-    return LOOM_AIE4_PERIOD_CONTINUE;
-  }
-  if (record_step >= (1u << shim->step_size_bits)) {
-    return LOOM_AIE4_PERIOD_UNAVAILABLE;
-  }
-  if (axes < LOOM_AIE4_SHIM_OUTER_AXES && extent < (1u << shim->wrap_bits)) {
-    return LOOM_AIE4_PERIOD_DIMENSION;
-  }
-  return period <= (1u << shim->iteration_bits) ? LOOM_AIE4_PERIOD_ITERATOR
-                                                : LOOM_AIE4_PERIOD_UNAVAILABLE;
-}
+// Extends the record's address axes with its period, visits per window,
+// and distinct windows. All steps and the record length are in words.
+// The existing word dimensions and span in task are preserved.
+bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
+                              uint32_t axes, uint32_t extent, uint32_t step,
+                              uint32_t period, uint32_t record_step,
+                              uint64_t visits, uint64_t windows,
+                              uint64_t window_step,
+                              loom_aie4_shim_task_t* task);
 
 loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
                                             loom_xdna_dma_direction_t direction,

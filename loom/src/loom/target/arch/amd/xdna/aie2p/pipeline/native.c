@@ -523,11 +523,32 @@ static bool loom_aie2p_native_select_autonomous_transfer(
       byte_stride / local_dma->transfer_length_granularity >
           (UINT64_C(1) << local_dma->step_size_bits) ||
       !loom_storage_geometry_query(&source->facts.context, context->code.module,
-                                   external->type, &record) ||
-      !loom_aie2p_native_encode_shim_sequence(
-          context->family, &record, shim_dma,
-          (uint32_t)request->transferred_byte_count, (uint32_t)stride,
-          (uint32_t)transport->repetitions, (uint32_t)phase->period,
+                                   external->type, &record)) {
+    return false;
+  }
+  uint32_t bytes = (uint32_t)request->transferred_byte_count;
+  uint32_t step = (uint32_t)stride;
+  uint32_t count = (uint32_t)transport->repetitions;
+  uint32_t period = (uint32_t)phase->period;
+  const loom_pipeline_transport_window_t* window = phase->window;
+  if (window) {
+    // One complete period becomes a shim record. Local slots still
+    // advance per original record. AIE2P encodes step minus one, so a
+    // zero-step axis that revisits the period needs the original strand.
+    if (window->periods != 1 || window->byte_stride <= 0 ||
+        window->byte_stride > UINT32_MAX ||
+        window->byte_stride % shim_dma->transfer_length_granularity ||
+        bytes > UINT32_MAX / period ||
+        !loom_aie2p_native_prepend_records(&record, period, step)) {
+      return false;
+    }
+    bytes *= period;
+    count /= period;
+    step = (uint32_t)window->byte_stride;
+    period = (uint32_t)window->count;
+  }
+  if (!loom_aie2p_native_encode_shim_sequence(
+          context->family, &record, shim_dma, bytes, step, count, period,
           worker->repetition.shim_words,
           &worker->repetition.shim_repetitions)) {
     return false;

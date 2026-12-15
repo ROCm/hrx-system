@@ -20,8 +20,10 @@ extern "C" {
 // A noncontiguous record or a sequence of separated records. Contiguous
 // transfers need only their bounding span.
 typedef struct loom_aie4_binding_pattern_t {
-  // Repeated byte interval covering the binding accesses.
+  // Repeated byte interval covering rows of all records.
   loom_storage_geometry_band_t band;
+  // Repeated byte interval covering one whole window.
+  loom_storage_geometry_band_t windows;
   // Number of trailing word-dimension immediates for one record.
   uint32_t field_count;
   // Number of coordinates visited on the unwrapped outermost axis.
@@ -41,7 +43,7 @@ typedef struct loom_aie4_action_t {
   uint64_t ordinal;
   // External byte displacement within the caller binding.
   uint64_t binding_offset;
-  // Extent reached in one external address period, including gaps.
+  // Extent reached by all records in the binding, including gaps.
   uint64_t binding_span;
   // Word dimensions and disjointness evidence for noncontiguous accesses.
   const loom_aie4_binding_pattern_t* pattern;

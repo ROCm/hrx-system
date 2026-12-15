@@ -102,9 +102,16 @@ static iree_status_t loom_check_test_pipeline_schedule_print(
   return iree_ok_status();
 }
 
-static iree_status_t loom_check_test_pipeline_phase_captures(
+static iree_status_t loom_check_test_pipeline_phase_address(
     const loom_pipeline_transport_phase_t* phase,
     iree_string_builder_t* output) {
+  if (phase->window) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        output,
+        "  window: periods=%" PRIu64 " count=%" PRIu64 " stride=%" PRId64 "\n",
+        phase->window->periods, phase->window->count,
+        phase->window->byte_stride));
+  }
   for (iree_host_size_t i = 0; i < phase->capture_count; ++i) {
     const loom_pipeline_transport_capture_t* capture = &phase->captures[i];
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
@@ -162,7 +169,7 @@ static iree_status_t loom_check_test_pipeline_transport_print(
         worker_index, transport->repetitions, input->phases[0].period,
         input->phases[0].base_byte_offset, input->phases[0].byte_stride,
         input->phases[0].record_byte_offset));
-    return loom_check_test_pipeline_phase_captures(&input->phases[0], output);
+    return loom_check_test_pipeline_phase_address(&input->phases[0], output);
   }
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output,
@@ -232,7 +239,7 @@ static iree_status_t loom_check_test_pipeline_transport_print(
             phase->transfers, phase->period, phase->base_byte_offset,
             phase->byte_stride, phase->record_byte_offset));
         IREE_RETURN_IF_ERROR(
-            loom_check_test_pipeline_phase_captures(phase, output));
+            loom_check_test_pipeline_phase_address(phase, output));
       }
     } else if (transport->output) {
       const loom_pipeline_transport_phase_t* phase = transport->output;
@@ -245,7 +252,7 @@ static iree_status_t loom_check_test_pipeline_transport_print(
           phase->base_byte_offset, phase->byte_stride,
           transport->destination_exclusive ? "yes" : "no"));
       IREE_RETURN_IF_ERROR(
-          loom_check_test_pipeline_phase_captures(phase, output));
+          loom_check_test_pipeline_phase_address(phase, output));
     }
     const loom_value_fact_cfg_region_t* structure =
         loom_value_fact_table_lookup_cfg_region(

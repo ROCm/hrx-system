@@ -213,19 +213,6 @@ static_assert(LOOM_AIE4_TASK_QUEUE_DEPTH * LOOM_AIE4_TASK_REPEAT_LIMIT - 1 <=
                   UINT16_MAX,
               "queued repetitions must fit in the endpoint");
 
-typedef struct loom_aie4_shim_task_t {
-  // Reach of the complete address period in bytes, including gaps.
-  uint64_t span;
-  // Number of records moved per shim descriptor execution.
-  uint32_t records_per_issue;
-  // Iterator wrap and step when each record needs a separate execution.
-  uint32_t iteration;
-  // D0 through D2 wrap counts. Zero disables the rest of the dimensions.
-  uint32_t wraps[LOOM_AIE4_SHIM_OUTER_AXES];
-  // D1 through D3 steps in words. D0 is implicitly consecutive.
-  uint32_t steps[LOOM_AIE4_SHIM_OUTER_AXES];
-} loom_aie4_shim_task_t;
-
 typedef struct loom_aie4_transfer_t {
   // Sender then receiver, in DMA direction order.
   loom_aie4_endpoint_t endpoints[2];
@@ -244,17 +231,25 @@ typedef struct loom_aie4_transfer_t {
 } loom_aie4_transfer_t;
 
 typedef struct loom_aie4_relay_t {
-  // Column-to-shim circuit carrying one record from each producer.
+  // Live circuit between the column tile and the external binding.
   loom_aie4_transfer_t transfer;
-  // First of two consecutive free/ready lock pairs on the memory tile.
+  // First free/ready lock pair on the memory tile.
   uint8_t free_lock;
+  // Sender executions per input window, or two slots per output producer.
+  uint8_t credits;
+  // Packed input words sent per credit, including complete replays.
+  uint32_t read_words;
+  // Contiguous words before wrapping. Zero for a single pass.
+  uint16_t columns;
+  // Contiguous rows before returning to the first word. Zero for one row.
+  uint16_t rows;
 } loom_aie4_relay_t;
 
 // Each ring has a private receiver and can share its sender with other rings.
 typedef struct loom_aie4_fifo_t {
   // Sender and receiver of one record, in DMA direction order.
   loom_aie4_transfer_t transfer;
-  // Shared column output circuit, or NULL for an independent stream.
+  // Live column circuit, or NULL for a direct or prepacked stream.
   loom_aie4_relay_t* relay;
   // Compute iteration wrap and stride for the local slots.
   uint32_t tile_iteration;
@@ -277,7 +272,7 @@ typedef struct loom_aie4_fifos_t {
   loom_aie4_fifo_t members[LOOM_AIE4_FIFO_LIMIT];
   // Members using column SRAM in place of endpoint 0 or 1, respectively.
   uint64_t column_masks[2];
-  // Members introducing a live column output circuit.
+  // Members introducing a live column circuit.
   uint64_t relays;
   // Interleaved outputs still awaiting their second producer.
   uint64_t unpaired;
@@ -285,6 +280,8 @@ typedef struct loom_aie4_fifos_t {
   uint8_t next_lock[LOOM_AIE4_COLUMN_LIMIT];
   // Number of distinct senders.
   uint32_t senders;
+  // Binding endpoints active throughout the group.
+  uint32_t shims;
   // Length of the initialized prefix.
   uint32_t count;
 } loom_aie4_fifos_t;
@@ -375,25 +372,49 @@ static void loom_aie4_circuits(loom_aie4_controller_t* job, bool enable) {
   }
 }
 
-// Each producer has a two-record ring. The column sender visits one slot
-// from each ring in binding order. The two BDs keep independent iterators,
-// and only the last one ends an execution of the posted task.
+// The receive side exchanges free credits for ready credits. The send
+// side returns those credits only after transferring the corresponding bytes.
+static void loom_aie4_memory_credits(uint8_t* bd, uint32_t words, uint32_t lock,
+                                     bool sending, uint32_t credits) {
+  const uint32_t take = lock + sending;
+  const uint32_t give = lock + !sending;
+  iree_unaligned_store_le_u32(bd + 4, ((128u - credits) << 25) | words);
+  iree_unaligned_store_le_u32(bd + 8,
+                              (take << 20) | (credits << 11) | (give << 1) | 1);
+}
+
 static void loom_aie4_relay_descriptors(loom_aie4_controller_t* job,
                                         uint32_t destination, uint32_t address,
                                         const loom_aie4_fifo_t* fifo,
                                         bool sending) {
   const uint32_t words = fifo->transfer.remaining / 4;
+  const loom_aie4_relay_t* relay = fifo->relay;
+  const uint32_t first_lock = AIE4_MEMORY_LOCK_WINDOW + relay->free_lock;
+  if (fifo->ingress) {
+    // The writer takes all credits. A read returns one only after its
+    // last visit to the panel. The step beyond the last wrap is zero.
+    uint8_t* bd = loom_aie4_inline(job, destination, 11 * 4);
+    iree_unaligned_store_le_u32(bd, address / 4);
+    const uint32_t count =
+        sending ? relay->read_words : words * fifo->transfer.memory_records;
+    loom_aie4_memory_credits(bd, count, first_lock, sending,
+                             sending ? 1u : relay->credits);
+    if (sending) {
+      iree_unaligned_store_le_u32(bd + 12, relay->rows ? relay->columns : 0);
+      iree_unaligned_store_le_u32(bd + 36, ((uint32_t)relay->rows << 19) |
+                                               ((uint32_t)relay->columns << 5));
+    }
+    iree_unaligned_store_le_u32(bd + 40, fifo->cyclic ? 1u << 26 : 0);
+    return;
+  }
+  // Each output producer has a two-record ring. The column sender
+  // visits one slot from each ring in binding order. Both BDs keep
+  // independent iterators. Only the last one ends the posted task.
   for (uint32_t slot = 0; slot < (sending ? 2u : 1u); ++slot) {
     const uint32_t part = sending ? slot : fifo->part;
-    const uint32_t lock =
-        AIE4_MEMORY_LOCK_WINDOW + fifo->relay->free_lock + 2 * part;
-    const uint32_t take = lock + sending;
-    const uint32_t give = lock + !sending;
     uint8_t* bd = loom_aie4_inline(job, destination + 48 * slot, 11 * 4);
     iree_unaligned_store_le_u32(bd, address / 4 + 2 * part * words);
-    iree_unaligned_store_le_u32(bd + 4, (127u << 25) | words);
-    iree_unaligned_store_le_u32(bd + 8,
-                                (take << 20) | (1u << 11) | (give << 1) | 1);
+    loom_aie4_memory_credits(bd, words, first_lock + 2 * part, sending, 1);
     iree_unaligned_store_le_u32(bd + 24, words);
     const uint32_t next = sending && !slot;
     const uint32_t link = next || fifo->cyclic ? (1u << 26) | (next << 27) : 0;
@@ -569,31 +590,63 @@ static iree_status_t loom_aie4_reject(const loom_target_emit_request_t* request,
   return iree_diagnostic_emit(request->diagnostic_emitter, &error);
 }
 
+static bool loom_aie4_attr_matches(const loom_module_t* module,
+                                   const loom_low_descriptor_set_t* set,
+                                   const loom_low_immediate_t* field,
+                                   loom_string_id_t name) {
+  return iree_string_view_equal(
+      loom_string_table_get(&module->strings, name),
+      loom_low_descriptor_set_string(set, field->field_name_string_ref));
+}
+
 // One outer dimension extends an inner address walk by a wrap count and
 // a step in words. The length supplies the final, unwrapped count.
 static iree_string_view_t loom_aie4_plan_shim(
     const loom_module_t* module, const loom_op_t* op,
     const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
-    uint32_t period, uint32_t stride, loom_aie4_shim_task_t* task) {
+    uint32_t period, uint32_t stride, uint64_t records,
+    loom_aie4_shim_task_t* task, uint64_t* out_replays) {
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
   const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
   const loom_low_descriptor_layout_t* fields = loom_low_descriptor_layout(
       set, &set->descriptors[loom_low_op_descriptor(op)]);
-  const uint32_t first =
+  const uint32_t dimensions =
       fields->immediate_count - 2 * LOOM_AIE4_SHIM_OUTER_AXES;
+  const loom_low_immediate_t* immediates =
+      &set->immediates[fields->immediate_start];
+  uint32_t first = records ? dimensions - LOOM_AIE4_WINDOW_FIELDS : dimensions;
+  uint64_t windows = 1, visits = 1, window_stride = 0;
+  if (records && attributes.count > first &&
+      !loom_aie4_attr_matches(module, set, &immediates[dimensions],
+                              attributes.entries[first].name_id)) {
+    // The sorted optional dictionary begins with three window fields or
+    // directly with word_d0_wrap. Window fields must be present together.
+    if (attributes.count < dimensions ||
+        !loom_aie4_attr_matches(module, set, &immediates[dimensions - 1],
+                                attributes.entries[dimensions - 1].name_id)) {
+      return IREE_SV("window_count, window_periods and window_stride together");
+    }
+    windows = (uint64_t)attributes.entries[first].value.i64;
+    visits = (uint64_t)attributes.entries[first + 1].value.i64;
+    window_stride = (uint64_t)attributes.entries[first + 2].value.i64;
+    const uint64_t periods = records / period;
+    if (windows < 2 || !visits || !window_stride || (window_stride & 3) ||
+        periods % visits || (periods / visits) % windows) {
+      return IREE_SV("complete FIFO traversals over word-aligned windows");
+    }
+    if (!stride) {
+      visits *= period;
+    }
+    first = dimensions;
+  }
   const uint32_t count = (uint32_t)attributes.count - first;
   if (count) {
     // The verified dictionary has unique, sorted keys. The word pairs
-    // trail all required fields in both dictionary and declaration order.
-    // The last key therefore proves the entire prefix is present.
-    const loom_low_immediate_t* last =
-        &set->immediates[fields->immediate_start + attributes.count - 1];
-    if ((count & 1) ||
-        !iree_string_view_equal(
-            loom_string_table_get(
-                &module->strings,
-                attributes.entries[attributes.count - 1].name_id),
-            loom_low_descriptor_set_string(set, last->field_name_string_ref))) {
+    // trail the optional window in both dictionary and declaration order.
+    // The last key proves the entire dimension prefix is present.
+    if ((count & 1) || !loom_aie4_attr_matches(
+                           module, set, &immediates[dimensions + count - 1],
+                           attributes.entries[attributes.count - 1].name_id)) {
       return IREE_SV(
           "consecutive word dimension pairs starting with "
           "word_d0_wrap and word_d1_step");
@@ -603,7 +656,7 @@ static iree_string_view_t loom_aie4_plan_shim(
   uint32_t extent = length / 4;
   uint32_t step = 1;
   uint64_t last_word = 0;
-  *task = (loom_aie4_shim_task_t){.records_per_issue = stride ? period : 1};
+  *task = (loom_aie4_shim_task_t){0};
   for (uint32_t i = 0; i < axes; ++i) {
     const uint32_t wrap = (uint32_t)attributes.entries[first + 2 * i].value.i64;
     const uint32_t next_step =
@@ -621,30 +674,25 @@ static iree_string_view_t loom_aie4_plan_shim(
   }
   const uint64_t record_span =
       axes ? 4 * (last_word + (uint64_t)(extent - 1) * step + 1) : length;
-  const uint64_t advance = (uint64_t)(period - 1) * stride;
-  if (advance > shim->address_maximum ||
+  uint64_t advance = 0;
+  if (!iree_checked_mul_u64(windows - 1, window_stride, &advance) ||
+      !iree_checked_add_u64(advance, (uint64_t)(period - 1) * stride,
+                            &advance) ||
+      advance > shim->address_maximum ||
       external + record_span > shim->address_maximum - advance) {
-    return IREE_SV("a complete address period in the shim address domain");
+    return IREE_SV("a complete traversal in the shim address domain");
   }
   task->span = record_span + advance;
-  // Extend the last axis if the next record continues its progression.
-  // Otherwise consume one more dimension or advance between executions
-  // with the separate descriptor iterator. Local credits stay per record.
-  const uint32_t record_step = stride / 4;
-  switch (
-      loom_aie4_period_mode(shim, axes, extent, step, period, record_step)) {
-    case LOOM_AIE4_PERIOD_CONTINUE:
-      break;
-    case LOOM_AIE4_PERIOD_DIMENSION:
-      task->wraps[axes] = extent;
-      task->steps[axes] = record_step;
-      break;
-    case LOOM_AIE4_PERIOD_ITERATOR:
-      task->iteration = ((period - 1) << 22) | record_step;
-      task->records_per_issue = 1;
-      break;
-    case LOOM_AIE4_PERIOD_UNAVAILABLE:
-      return IREE_SV("a shim dimension or iterator for the binding period");
+  if (out_replays && windows > 1) {
+    // The memory tile owns repeated reads. The shim supplies each
+    // distinct window once per traversal.
+    *out_replays = visits;
+    visits = 1;
+  }
+  if (!loom_aie4_shim_traversal(shim, length / 4, axes, extent, step,
+                                stride ? period : 1, stride / 4, visits,
+                                windows, window_stride / 4, task)) {
+    return IREE_SV("a shim dimension or iterator for the binding traversal");
   }
   return iree_string_view_empty();
 }
@@ -726,8 +774,9 @@ static iree_status_t loom_aie4_prepare_transfer(
       &loom_xdna_array_tile_facts(
            family, (loom_xdna_tile_coordinate_t){coordinate.column, 0})
            ->dma;
-  const iree_string_view_t reason = loom_aie4_plan_shim(
-      request->module, op, shim, external, length, 1, 0, &transfer->shim);
+  const iree_string_view_t reason =
+      loom_aie4_plan_shim(request->module, op, shim, external, length, 1, 0, 0,
+                          &transfer->shim, NULL);
   if (!iree_string_view_is_empty(reason)) {
     return loom_aie4_reject(request, op, reason);
   }
@@ -852,6 +901,145 @@ static bool loom_aie4_is_fifo(const loom_op_t* op) {
     default:
       return false;
   }
+}
+
+// Share one packed panel across whole reads. Each memory BD execution
+// can replay the panel in its address dimensions, so the semaphore counts
+// completed executions independently of the number of logical visits.
+static bool loom_aie4_replay_credits(const loom_xdna_tile_facts_t* memory,
+                                     uint32_t words, uint64_t visits,
+                                     loom_aie4_relay_t* relay) {
+  const uint32_t limit = (uint32_t)memory->lock_value_maximum;
+  const uint32_t maximum = memory->dma.maximum_encoded_transfer_length / words;
+  uint64_t credits = (visits - 1) / maximum + 1;
+  while (credits <= limit && visits % credits) {
+    ++credits;
+  }
+  if (credits > limit) {
+    return false;
+  }
+
+  // With a zero outer step the word stream wraps to the packed origin.
+  // A wide panel can be described as contiguous rows. The search is
+  // bounded by the square root of SRAM capacity in words, never visits.
+  const uint32_t wrap = (1u << memory->dma.wrap_bits) - 1;
+  if (credits < visits && words <= wrap) {
+    relay->columns = (uint16_t)words;
+  } else if (credits < visits) {
+    uint32_t rows = (words + wrap - 1) / wrap;
+    while (rows * rows <= words && words % rows) {
+      ++rows;
+    }
+    if (rows * rows <= words) {
+      relay->columns = (uint16_t)(words / rows);
+      relay->rows = (uint16_t)rows;
+    } else if (visits <= limit) {
+      // An indivisible panel needs one linear read per credit.
+      credits = visits;
+    } else {
+      return false;
+    }
+  }
+  relay->credits = (uint8_t)credits;
+  relay->read_words = words * (uint32_t)(visits / credits);
+  return true;
+}
+
+// A column allocation serves either one transfer before/after the group
+// or a live pair of circuits sharing credits on the same memory tile.
+static iree_status_t loom_aie4_bind_column(
+    const loom_target_emit_request_t* request, loom_aie4_controller_t* job,
+    const loom_op_t* op, loom_aie4_fifos_t* fifos, uint64_t records,
+    uint64_t packed_records, uint64_t replays, bool* out_valid) {
+  const loom_xdna_array_family_t* family = job->routes.family;
+  const loom_xdna_tile_facts_t* memory =
+      loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_MEMORY);
+  const loom_xdna_dma_facts_t* shim =
+      &loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC)
+           ->dma;
+  const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
+  const uint32_t offset =
+      (uint32_t)loom_aie4_array_array_fifo_replay_via_offset(attributes).i64;
+  const bool packed =
+      !replays && loom_low_op_descriptor(op) !=
+                      AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_INTERLEAVE;
+  loom_aie4_fifo_t* fifo = &fifos->members[fifos->count - 1];
+  const bool ingress = fifo->ingress;
+  const loom_xdna_tile_coordinate_t coordinate =
+      fifo->transfer.endpoints[ingress].tile;
+  const uint32_t length = fifo->transfer.remaining;
+  if ((offset & 3u) || packed_records > UINT32_MAX ||
+      offset + packed_records * length > memory->memory.local_capacity ||
+      (packed && (packed_records / fifo->transfer.shim.records_per_issue >
+                      loom_xdna_dma_queued_repetitions(shim) ||
+                  records / packed_records >
+                      loom_xdna_dma_queued_repetitions(&memory->dma)))) {
+    return loom_aie4_reject(
+        request, op,
+        IREE_SV("a word-aligned packed stream and finite task "
+                "within the column memory tile"));
+  }
+  const uint32_t bytes = (uint32_t)packed_records * length;
+  for (uint64_t mask =
+           fifos->column_masks[0] | fifos->column_masks[1] | fifos->relays;
+       mask; mask &= mask - 1) {
+    const loom_aie4_fifo_t* prior =
+        &fifos->members[iree_math_count_trailing_zeros_u64(mask)];
+    const loom_aie4_endpoint_t* scratch =
+        &prior->transfer.endpoints[!prior->ingress];
+    const uint32_t end = scratch->offset + prior->transfer.memory_records *
+                                               prior->transfer.remaining;
+    if (scratch->tile.column == coordinate.column &&
+        scratch->offset < offset + bytes && offset < end) {
+      return loom_aie4_reject(request, op,
+                              IREE_SV("disjoint packed streams in a column"));
+    }
+  }
+  const loom_xdna_tile_coordinate_t column = {coordinate.column,
+                                              memory->first_row};
+  loom_aie4_endpoint_t endpoint = loom_aie4_endpoint(family, column, offset);
+  const uint64_t bit = UINT64_C(1) << (fifos->count - 1);
+  if (packed) {
+    endpoint.repeats = (uint16_t)(records / packed_records - 1);
+    fifos->column_masks[!ingress] |= bit;
+  } else {
+    // Two locks per producer or advancing input. Four writers and
+    // eight inputs per column fit within the 32 local locks.
+    loom_aie4_relay_t* relay;
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate(job->arena, sizeof(*relay), (void**)&relay));
+    *relay = (loom_aie4_relay_t){.transfer = fifo->transfer,
+                                 .free_lock = fifos->next_lock[column.column],
+                                 .credits = 2};
+    fifos->next_lock[column.column] += ingress ? 2 : 4;
+    relay->transfer.endpoints[ingress] = endpoint;
+    if (ingress) {
+      if (!loom_aie4_replay_credits(memory, bytes / 4, replays, relay)) {
+        return loom_aie4_reject(
+            request, op,
+            IREE_SV("complete panel replays within the memory "
+                    "tile DMA dimensions, length and credits"));
+      }
+    } else {
+      relay->transfer.remaining = 2 * length;
+      fifo->part =
+          (uint8_t)loom_aie4_array_array_fifo_interleave_via_part(attributes)
+              .i64;
+      fifos->unpaired |= bit;
+    }
+    if (!fifo->cyclic) {
+      const uint64_t count =
+          ingress ? records / packed_records / replays : records;
+      endpoint.repeats = (uint16_t)(count * (ingress ? relay->credits : 1) - 1);
+      relay->transfer.endpoints[ingress].repeats = (uint16_t)(count - 1);
+    }
+    fifo->relay = relay;
+    fifos->relays |= bit;
+  }
+  fifo->transfer.endpoints[!ingress] = endpoint;
+  fifo->transfer.memory_records = (uint32_t)packed_records;
+  *out_valid = true;
+  return iree_ok_status();
 }
 
 // The core's placement determines both the ring and its shim column.
@@ -982,9 +1170,11 @@ static iree_status_t loom_aie4_prepare_fifo(
                                     "in the binding"));
   }
   const uint32_t binding_length = interleave ? 2 * length : length;
-  const iree_string_view_t reason =
-      loom_aie4_plan_shim(request->module, op, shim, external, binding_length,
-                          period, binding_stride, &fifo->transfer.shim);
+  const bool replay = descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY;
+  uint64_t replays = 0;
+  const iree_string_view_t reason = loom_aie4_plan_shim(
+      request->module, op, shim, external, binding_length, period,
+      binding_stride, records, &fifo->transfer.shim, replay ? &replays : NULL);
   if (!iree_string_view_is_empty(reason)) {
     return loom_aie4_reject(request, op, reason);
   }
@@ -994,86 +1184,27 @@ static iree_status_t loom_aie4_prepare_fifo(
   fifo->transfer.endpoints[ingress].repeats =
       fifo->cyclic ? 0 : (uint16_t)(records - 1);
   const uint32_t per_issue = fifo->transfer.shim.records_per_issue;
-  if ((uint64_t)(binding_length / 4) * per_issue >
-      shim->maximum_encoded_transfer_length) {
-    return loom_aie4_reject(request, op,
-                            IREE_SV("a period within the shim DMA length"));
-  }
-  const bool packed =
-      descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY ||
-      descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN;
+  const bool packed = (replay && !replays) ||
+                      descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN;
   if (!packed) {
-    const uint64_t executions = records / per_issue;
+    const uint64_t executions = records / (replays ? replays : 1) / per_issue;
     if (executions > loom_xdna_dma_queued_repetitions(shim)) {
       return loom_aie4_reject(
           request, op,
           IREE_SV("a finite binding traversal within the shim DMA queue"));
     }
     fifo->transfer.endpoints[!ingress].repeats = (uint16_t)(executions - 1);
-  }
-  if (packed || interleave) {
-    const loom_xdna_tile_facts_t* memory =
-        loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_MEMORY);
-    const uint32_t offset =
-        (uint32_t)loom_aie4_array_array_fifo_replay_via_offset(attributes).i64;
-    const uint64_t packed_records = interleave ? 4u
-                                    : ingress  ? (binding_stride ? period : 1u)
-                                               : records;
-    if ((offset & 3u) || packed_records > UINT32_MAX ||
-        offset + packed_records * length > memory->memory.local_capacity ||
-        (packed &&
-         (packed_records / per_issue > loom_xdna_dma_queued_repetitions(shim) ||
-          records / packed_records >
-              loom_xdna_dma_queued_repetitions(&memory->dma)))) {
-      return loom_aie4_reject(
-          request, op,
-          IREE_SV("a word-aligned packed stream and finite task "
-                  "within the column memory tile"));
-    }
-    const uint32_t bytes = (uint32_t)packed_records * length;
-    for (uint64_t mask =
-             fifos->column_masks[0] | fifos->column_masks[1] | fifos->relays;
-         mask; mask &= mask - 1) {
-      const loom_aie4_fifo_t* prior =
-          &fifos->members[iree_math_count_trailing_zeros_u64(mask)];
-      const loom_aie4_endpoint_t* scratch =
-          &prior->transfer.endpoints[!prior->ingress];
-      const uint32_t end = scratch->offset + prior->transfer.memory_records *
-                                                 prior->transfer.remaining;
-      if (scratch->tile.column == coordinate.column &&
-          scratch->offset < offset + bytes && offset < end) {
-        return loom_aie4_reject(request, op,
-                                IREE_SV("disjoint packed streams in a column"));
-      }
-    }
-    const loom_xdna_tile_coordinate_t column = {coordinate.column,
-                                                memory->first_row};
-    loom_aie4_endpoint_t endpoint = loom_aie4_endpoint(family, column, offset);
-    const uint64_t bit = UINT64_C(1) << fifos->count;
-    if (interleave) {
-      endpoint.repeats = fifo->transfer.endpoints[0].repeats;
-      IREE_RETURN_IF_ERROR(iree_arena_allocate(job->arena, sizeof(*fifo->relay),
-                                               (void**)&fifo->relay));
-      fifo->relay->transfer = fifo->transfer;
-      fifo->relay->transfer.endpoints[0] = endpoint;
-      fifo->relay->transfer.remaining = binding_length;
-      // A column has four single-output cores, hence at most two pairs.
-      fifo->relay->free_lock = fifos->next_lock[column.column];
-      fifos->next_lock[column.column] += 4;
-      fifo->part =
-          (uint8_t)loom_aie4_array_array_fifo_interleave_via_part(attributes)
-              .i64;
-      fifos->relays |= bit;
-      fifos->unpaired |= bit;
-    } else {
-      endpoint.repeats = (uint16_t)(records / packed_records - 1);
-      fifos->column_masks[!ingress] |= bit;
-    }
-    fifo->transfer.endpoints[!ingress] = endpoint;
-    fifo->transfer.memory_records = (uint32_t)packed_records;
+    ++fifos->shims;
   }
   ++fifos->senders;
   ++fifos->count;
+  if (packed || interleave || replays) {
+    const uint64_t packed_records = interleave ? 4u
+                                    : ingress  ? (binding_stride ? period : 1u)
+                                               : records;
+    return loom_aie4_bind_column(request, job, op, fifos, records,
+                                 packed_records, replays, out_valid);
+  }
   *out_valid = true;
   return iree_ok_status();
 }
@@ -1109,19 +1240,23 @@ static iree_status_t loom_aie4_column_transfers(
                                    (1u << count) - 1, out_valid);
 }
 
-// Arm the finite shim receiver and the linked sender first. Both ready
-// counters are empty until their corresponding cores start publishing.
+// Each ready count starts empty. A new input can begin arriving while
+// the core circuits are being set up. Outputs wait for the first producer.
 static iree_status_t loom_aie4_start_relay(loom_aie4_controller_t* job,
                                            const loom_aie4_fifo_t* fifo) {
   const loom_aie4_transfer_t* transfer = &fifo->relay->transfer;
   const uint32_t tasks = loom_aie4_task_bytes(&transfer->endpoints[0]) +
                          loom_aie4_task_bytes(&transfer->endpoints[1]);
-  // Four lock writes, two engine controls, three descriptor writes.
-  IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 84 + tasks, 3 * 64));
-  const uint32_t lock = transfer->endpoints[0].base + AIE4_MEMORY_LOCK_BASE +
+  const uint32_t locks = fifo->ingress ? 2 : 4;
+  const uint32_t descriptors = fifo->ingress ? 2 : 3;
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve(
+      job, 12 * locks + 24 + 4 * descriptors + tasks, 64 * descriptors));
+  const uint32_t lock = transfer->endpoints[fifo->ingress].base +
+                        AIE4_MEMORY_LOCK_BASE +
                         AIE4_LOCK_STRIDE * fifo->relay->free_lock;
-  for (uint32_t i = 0; i < 4; ++i) {
-    loom_aie4_write(job, lock + i * AIE4_LOCK_STRIDE, i & 1 ? 0 : 2);
+  for (uint32_t i = 0; i < locks; ++i) {
+    loom_aie4_write(job, lock + i * AIE4_LOCK_STRIDE,
+                    i & 1 ? 0 : fifo->relay->credits);
   }
   for (int i = 1; i >= 0; --i) {
     loom_aie4_descriptor(job, transfer, i, transfer->remaining, fifo);
@@ -1133,16 +1268,14 @@ static iree_status_t loom_aie4_start_relay(loom_aie4_controller_t* job,
 static iree_status_t loom_aie4_start_fifos(loom_aie4_controller_t* job,
                                            const loom_aie4_fifos_t* fifos,
                                            uint32_t workers) {
-  const uint32_t indirect = iree_math_count_ones_u64(
-      fifos->column_masks[0] | fifos->column_masks[1] | fifos->relays);
-  IREE_RETURN_IF_ERROR(loom_aie4_open_circuits(job, fifos->senders - indirect));
+  IREE_RETURN_IF_ERROR(loom_aie4_open_circuits(job, fifos->shims));
   uint32_t finish_bytes = 0;
   for (uint64_t mask = fifos->relays; mask; mask &= mask - 1) {
     const loom_aie4_fifo_t* fifo =
         &fifos->members[iree_math_count_trailing_zeros_u64(mask)];
     IREE_RETURN_IF_ERROR(loom_aie4_start_relay(job, fifo));
-    // Join both extra endpoints and stop three cyclic memory engines.
-    finish_bytes += 32 + (fifo->cyclic ? 3 * 24 : 0);
+    // Join both extra endpoints and stop any cyclic memory engines.
+    finish_bytes += 32 + (fifo->cyclic ? (fifo->ingress ? 2 : 3) * 24 : 0);
   }
   // Each ring has two locks and a compute descriptor. Each distinct
   // sender adds one shim or memory descriptor. All 36 pairs fit on a page.
@@ -1215,8 +1348,8 @@ static void loom_aie4_finish_fifo(loom_aie4_controller_t* job,
     return;
   }
   if (fifo->relay) {
-    // The group's relay joins already reached the last external write.
-    loom_aie4_stop_cyclic(job, &fifo->transfer.endpoints[1]);
+    // The group's relay joins already reached the last external word.
+    loom_aie4_stop_cyclic(job, &fifo->transfer.endpoints[!fifo->ingress]);
   } else if (fifo->source == index) {
     loom_aie4_wait_idle(job, &fifo->transfer.endpoints[!fifo->ingress]);
   }
@@ -1376,7 +1509,7 @@ static iree_status_t loom_aie4_run_workers(
   fifos.column_masks[0] = fifos.column_masks[1] = 0;
   fifos.relays = fifos.unpaired = 0;
   memset(fifos.next_lock, 0, sizeof(fifos.next_lock));
-  fifos.senders = 0;
+  fifos.senders = fifos.shims = 0;
   if (loom_low_op_descriptor(op) ==
       AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_GROUP) {
     count = (uint32_t)loom_aie4_array_array_program_group_count(
@@ -1444,7 +1577,7 @@ static iree_status_t loom_aie4_run_workers(
       loom_xdna_array_route_tree_t tree = {0};
       if (!loom_aie4_connect(job, engines, &tree, relay->transfer.endpoints)) {
         return loom_aie4_reject(request, first,
-                                IREE_SV("a column circuit per relayed output"));
+                                IREE_SV("a column circuit per relayed stream"));
       }
     }
     IREE_RETURN_IF_ERROR(loom_aie4_start_fifos(job, &fifos, count));
@@ -1469,11 +1602,11 @@ static iree_status_t loom_aie4_run_workers(
       const loom_aie4_fifo_t* fifo =
           &fifos.members[iree_math_count_trailing_zeros_u64(mask)];
       const loom_aie4_endpoint_t* endpoints = fifo->relay->transfer.endpoints;
-      loom_aie4_wait_idle(job, &endpoints[1]);
+      loom_aie4_wait_idle(job, &endpoints[!fifo->ingress]);
       if (fifo->cyclic) {
-        loom_aie4_stop_cyclic(job, &endpoints[0]);
+        loom_aie4_stop_cyclic(job, &endpoints[fifo->ingress]);
       } else {
-        loom_aie4_wait_idle(job, &endpoints[0]);
+        loom_aie4_wait_idle(job, &endpoints[fifo->ingress]);
       }
     }
     for (uint32_t i = 0; i < fifos.count; ++i) {

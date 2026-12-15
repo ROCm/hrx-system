@@ -175,6 +175,11 @@ loom_test(
     workloads = {
         "one_pass": {},
         "repeated": {"config": {"passes": "17"}},
+        "windows": {"config": {
+            "input_period": "3",
+            "pairs": "384",
+            "windows": "2",
+        }},
     },
 )
 

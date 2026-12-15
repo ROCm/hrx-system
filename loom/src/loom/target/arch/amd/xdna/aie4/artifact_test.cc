@@ -118,6 +118,7 @@ struct DmaWindow {
   size_t executions;  // Total task iterations on those endpoints.
   size_t workers;     // Cores enabled and joined with those endpoints.
   size_t resets;      // SRAM DMA channels explicitly stopped before reuse.
+  uint64_t external_words;  // Total traffic in both directions at the shim.
 };
 
 void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
@@ -164,7 +165,11 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
     bool reset;          // Channel stopped after its last transfer.
   };
   std::map<uint32_t, Pending> active;
-  std::map<uint32_t, uint32_t> descriptors;  // Address to SRAM link word.
+  struct Descriptor {
+    uint32_t link;            // Chained descriptor selector on SRAM engines.
+    uint32_t external_words;  // Words per shim execution, zero on SRAM engines.
+  };
+  std::map<uint32_t, Descriptor> descriptors;
   for (uint32_t page = 0; page < allocation.load_count; ++page) {
     const auto* base = bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
     const uint32_t length = iree_unaligned_load_le_u16(base + 8);
@@ -193,7 +198,11 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
               words == 6 || words == 11
                   ? iree_unaligned_load_le_u32(payload + 4 * (words - 1))
                   : 0;
-          EXPECT_TRUE(descriptors.emplace(address, link).second);
+          const uint32_t external_words =
+              words == 9 ? iree_unaligned_load_le_u32(payload + 8) : 0;
+          EXPECT_TRUE(
+              descriptors.emplace(address, Descriptor{link, external_words})
+                  .second);
         }
         i += 4;
       } else if (command == 5) {
@@ -204,7 +213,7 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           const auto slot = iree_unaligned_load_le_u16(base + i + 8);
           ASSERT_LT(slot, 16u);
           const auto address = queue.pool + slot * queue.stride;
-          EXPECT_EQ(descriptors.count(address), 1u);
+          ASSERT_EQ(descriptors.count(address), 1u);
           if (active.empty()) {
             windows->push_back({});
           }
@@ -219,6 +228,8 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           EXPECT_LE(count, 4096u);
           window.executions += count;
           window.endpoints += inserted;
+          window.external_words +=
+              uint64_t{count} * descriptors.at(address).external_words;
         } else if (iree_unaligned_load_le_u32(base + i + 8) == 2) {
           const auto reset =
               queues.find(iree_unaligned_load_le_u32(base + i + 4) + 4);
@@ -256,7 +267,7 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           do {
             const auto descriptor = descriptors.find(next);
             ASSERT_NE(descriptor, descriptors.end());
-            const uint32_t link = descriptor->second;
+            const uint32_t link = descriptor->second.link;
             descriptors.erase(descriptor);
             if (!(link & (1u << 26))) {
               EXPECT_FALSE(pending.reset);
@@ -506,14 +517,14 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   EXPECT_EQ(windows[3].endpoints, 6u * 2);
 }
 
-// Both cores consume the same 2^32 records and publish one word per
-// record. One finite shim task queue in each direction bounds seven
-// resident core and column engines.
+// Both cores visit each 256-word input panel 256 times before reading
+// the next one. They repeat the entire traversal 256 times and publish
+// 2^32 words apiece. Nine SRAM engines run under two finite shim queues.
 TEST_F(ControllerTest, MulticastsAndInterleavesBeyondThe32BitRecordCount) {
   const std::string source = std::string(kTarget) + R"(@consume() asm {
   program.group 2
   program.run @tile, 0, 2
-  fifo.load 0, 0, 0, 4 {binding_stride = 4, capacity = 3, free_lock = 0, period = 65536, records = 4294967296, tile_stride = 4}
+  fifo.replay 0, 0, 0, 4 {binding_stride = 4, capacity = 3, free_lock = 0, period = 256, records = 4294967296, tile_stride = 4, via_offset = 48, window_count = 256, window_periods = 256, window_stride = 2048}
   fifo.interleave 1, 64, 16, 4 {binding_stride = 8, capacity = 1, free_lock = 2, period = 65536, records = 4294967296, tile_stride = 4, via_offset = 32, via_part = 1}
   program.run @tile, 0, 3
   fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 4}
@@ -551,14 +562,16 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
       artifact_.contents, &target, iree_allocator_system(), &image_));
   const auto* tables = iree_hal_amd_xdna_image_tables(image_);
-  EXPECT_EQ(tables->bindings[0].minimum_byte_length, 65536u * 4);
+  EXPECT_EQ(tables->bindings[0].minimum_byte_length, 255u * 2048 + 256u * 4);
   EXPECT_EQ(tables->bindings[1].minimum_byte_length, 64 + 65536u * 8);
   std::vector<DmaWindow> windows;
   ASSERT_NO_FATAL_FAILURE(ReadDmaWindows(image_, &windows));
   ASSERT_EQ(windows.size(), 1u);
-  EXPECT_EQ(windows[0].endpoints, 9u);
-  EXPECT_EQ(windows[0].executions, 2 * 65536u + 7);
-  EXPECT_EQ(windows[0].resets, 7u);
+  EXPECT_EQ(windows[0].endpoints, 11u);
+  EXPECT_EQ(windows[0].executions, 256 + 65536u + 9);
+  EXPECT_EQ(windows[0].resets, 9u);
+  EXPECT_EQ(windows[0].external_words,
+            (UINT64_C(1) << 24) + (UINT64_C(1) << 33));
 }
 
 // A full compute tile needs a second descriptor for its last word. That
@@ -1408,6 +1421,10 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   const std::string store =
       "fifo.store 0, 0, 0, 16 {capacity = 1, free_lock = 0, records = 4, "
       "period = 4, tile_stride = 16, binding_stride = 16}\n";
+  const std::string window =
+      run +
+      "fifo.load 0, 16, 0, 16 {capacity = 1, free_lock = 0, "
+      "records = 24, period = 4, tile_stride = 16, binding_stride = 16, ";
   for (const auto& schedule : {
            load(0),                            // No worker.
            run + load(0) + load(1),            // Overlapping credit pairs.
@@ -1423,6 +1440,14 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + load(0, 2, 4, 2, 131056),  // Second slot hits private data.
            run + load(0, 2, 4, 2, 16, 1u << 24),
            run + load(0, 2, 4, 2, 16, 16, (UINT64_C(1) << 57) - 16),
+           window + "window_stride = 64, word_d0_wrap = 2, word_d1_step = 8}\n",
+           window + "window_count = 3, window_periods = 2}\n",
+           window +
+               "window_count = 4, window_periods = 2, window_stride = 64}\n",
+           window +
+               "window_count = 3, window_periods = 2, window_stride = 63}\n",
+           window + "window_count = 3, window_periods = 2, window_stride = " +
+               std::to_string((UINT64_C(1) << 56) - 32) + "}\n",
            run + replay(2),                     // Misaligned staging address.
            run + replay(3 * 1024 * 1024 - 60),  // Last word outside SRAM.
            pair + replay(0) + next + replay(60),

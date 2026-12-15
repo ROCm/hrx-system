@@ -15,6 +15,11 @@ visits consecutive 32-bit words. Each additional dimension supplies a wrap
 count for its inner dimension and a step in words for its own coordinates.
 The final count follows from the record length. SRAM records are contiguous.
 
+An optional window moves the binding base by window_stride bytes after
+window_periods visits to the address period. After window_count windows
+the base returns to its starting address. The FIFO contains complete
+traversals. The three window fields are present together.
+
 dma.group N declares that the next N transfers are independent. They may
 share reads. A written range must be disjoint from every other access in
 the group. All members complete before the next instruction.
@@ -34,10 +39,11 @@ restarts every period records and the local address every capacity records.
 The core and DMA exchange credits on free_lock and free_lock + 1. The group
 joins all cores and both ends of every stream before reusing the placement.
 
-fifo.replay gathers one binding period into the column's memory tile before
-starting the group. via_offset names scratch bytes there, disjoint from all
-other live storage. The memory tile sends the packed period repeatedly to the
-same ring. A zero binding stride needs only one scratch record.
+fifo.replay gathers one binding period into column SRAM at via_offset,
+disjoint from other live storage. A fixed period is loaded before the
+group starts. An advancing window keeps both circuits live. The next
+window replaces the panel only after the column sender finishes all its
+visits. A zero binding stride needs only one scratch record.
 
 fifo.drain holds all records published by a worker in the same kind of
 column scratch. After the cores and their streams finish, the shim scatters
@@ -80,7 +86,14 @@ from loom.target.low_descriptors import (
 )
 
 _KEY = "amd.xdna.aie4.array"
-_FIELD_BITS = {"binding_offset": 57, "records": 64, "via_part": 1}
+_FIELD_BITS = {
+    "binding_offset": 57,
+    "records": 64,
+    "via_part": 1,
+    "window_count": 64,
+    "window_periods": 64,
+    "window_stride": 57,
+}
 _SCHEDULE = f"{_KEY}.schedule"
 _CONTROL = f"{_KEY}.control"
 
@@ -90,6 +103,8 @@ _WORD_DIMENSIONS = tuple(
     for axis in range(3)
     for field in (f"word_d{axis}_wrap", f"word_d{axis + 1}_step")
 )
+_WINDOW = ("window_count", "window_periods", "window_stride")
+_TRAVERSAL = _WINDOW + _WORD_DIMENSIONS
 
 
 def _operation(
@@ -114,7 +129,7 @@ def _operation(
                 ImmediateKind.UNSIGNED,
                 bit_width=64,
                 flags=(ImmediateFlag.DEFAULT_VALUE,)
-                if field == "storage_bytes" or field in _WORD_DIMENSIONS
+                if field == "storage_bytes" or field in _TRAVERSAL
                 else (),
                 unsigned_max=(1 << _FIELD_BITS.get(field, 32)) - 1,
             )
@@ -136,7 +151,7 @@ _TRANSFER = ("binding", "binding_offset", "column", "row", "tile_offset", "lengt
 _RECORD = ("binding", "binding_offset", "tile_offset", "length")
 _SLOTS = ("capacity", "tile_stride", "free_lock")
 _RING = ("records", "period", "binding_stride", *_SLOTS)
-_VIA_COLUMN = (*_RING, "via_offset", *_WORD_DIMENSIONS)
+_VIA_COLUMN = (*_RING, "via_offset", *_TRAVERSAL)
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,
@@ -168,15 +183,15 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("program.run", ("entry", "column", "row"), ("storage_bytes",)),
         _operation("program.group", ("count",)),
         _operation("dma.group", ("count",)),
-        _operation("fifo.load", _RECORD, _RING + _WORD_DIMENSIONS),
-        _operation("fifo.store", _RECORD, _RING + _WORD_DIMENSIONS),
+        _operation("fifo.load", _RECORD, _RING + _TRAVERSAL),
+        _operation("fifo.store", _RECORD, _RING + _TRAVERSAL),
         _operation("fifo.replay", _RECORD, _VIA_COLUMN),
         _operation("fifo.receive", ("source", "tile_offset"), _SLOTS),
         _operation("fifo.drain", _RECORD, _VIA_COLUMN),
         _operation(
             "fifo.interleave",
             _RECORD,
-            (*_RING, "via_offset", "via_part", *_WORD_DIMENSIONS),
+            (*_RING, "via_offset", "via_part", *_TRAVERSAL),
         ),
         _operation("fifo.send", ("sink", "tile_offset"), _SLOTS),
     ),

@@ -320,6 +320,23 @@ bool loom_aie2p_native_encode_descriptor(
   return true;
 }
 
+bool loom_aie2p_native_prepend_records(loom_storage_geometry_t* sequence,
+                                       uint32_t count, uint32_t byte_stride) {
+  const uint64_t stride_bits = (uint64_t)byte_stride * 8;
+  if (sequence->rank == LOOM_TYPE_MAX_RANK ||
+      stride_bits % sequence->element_bit_count) {
+    return false;
+  }
+  memmove(sequence->axes + 1, sequence->axes,
+          sequence->rank * sizeof(*sequence->axes));
+  sequence->axes[0] = (loom_storage_geometry_axis_t){
+      .extent = count,
+      .element_stride = stride_bits / sequence->element_bit_count};
+  sequence->rank++;
+  sequence->layout_kind = LOOM_VALUE_FACT_ADDRESS_LAYOUT_STRIDED;
+  return true;
+}
+
 bool loom_aie2p_native_encode_shim_sequence(
     const loom_xdna_array_family_t* family,
     const loom_storage_geometry_t* record, const loom_xdna_dma_facts_t* dma,
@@ -331,22 +348,10 @@ bool loom_aie2p_native_encode_shim_sequence(
     // of the shim's transfer boundaries. Preserve the complete sequence shape
     // in one external descriptor when its native address fields can express it.
     loom_storage_geometry_t sequence = *record;
-    bool representable = true;
-    if (record->layout_kind != LOOM_VALUE_FACT_ADDRESS_LAYOUT_DENSE ||
-        byte_stride != record_bytes) {
-      const uint64_t stride_bits = (uint64_t)byte_stride * 8;
-      representable = record->rank < LOOM_TYPE_MAX_RANK &&
-                      stride_bits % record->element_bit_count == 0;
-      if (representable) {
-        memmove(sequence.axes + 1, sequence.axes,
-                record->rank * sizeof(*sequence.axes));
-        sequence.axes[0] = (loom_storage_geometry_axis_t){
-            .extent = period,
-            .element_stride = stride_bits / record->element_bit_count};
-        sequence.rank++;
-        sequence.layout_kind = LOOM_VALUE_FACT_ADDRESS_LAYOUT_STRIDED;
-      }
-    }
+    const bool representable =
+        (record->layout_kind == LOOM_VALUE_FACT_ADDRESS_LAYOUT_DENSE &&
+         byte_stride == record_bytes) ||
+        loom_aie2p_native_prepend_records(&sequence, period, byte_stride);
     if (representable && loom_aie2p_native_encode_descriptor(
                              family, &sequence, dma, record_bytes, period,
                              LOOM_XDNA_TILE_KIND_SHIM_NOC, words, &reason)) {

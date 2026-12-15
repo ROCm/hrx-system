@@ -26,7 +26,11 @@ bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
       return false;
     }
     loom_storage_geometry_band_t band = a->pattern->band;
-    return loom_storage_geometry_band_append(&band, distance, b->pattern->band);
+    loom_storage_geometry_band_t windows = a->pattern->windows;
+    return loom_storage_geometry_band_append(&band, distance,
+                                             b->pattern->band) ||
+           loom_storage_geometry_band_append(&windows, distance,
+                                             b->pattern->windows);
   }
   return a->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
          b->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
@@ -41,8 +45,8 @@ bool loom_aie4_streams_independent(const loom_aie4_stream_t* a,
 }
 
 // Reserve one packed period for each eligible input of the new worker.
-// Preloads finish before any core runs. Only direct inputs occupy live shim
-// engines. Recompute these offsets if the worker starts a new group.
+// Direct inputs and advancing windows occupy live shim engines. A fixed
+// preload finishes before any core runs and gives that engine back.
 static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
                                        bool fresh_group, uint32_t capacity,
                                        uint32_t* used) {
@@ -59,12 +63,14 @@ static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
       const loom_pipeline_transport_phase_t* phase = stream->phase;
       const uint64_t period = phase->byte_stride ? phase->period : 1u;
       const uint64_t bytes = period * stream->transfer.length;
-      if (phase->transfers > period && *used + bytes <= capacity) {
+      const bool reused = phase->window ? phase->window->periods > 1
+                                        : phase->transfers > period;
+      if (reused && *used + bytes <= capacity) {
         stream->via_offset = *used;
         *used += (uint32_t)bytes;
       }
     }
-    direct += stream->via_offset == UINT32_MAX;
+    direct += stream->via_offset == UINT32_MAX || stream->phase->window;
   }
   return direct;
 }
@@ -157,15 +163,20 @@ static bool loom_aie4_adjacent_outputs(const loom_xdna_dma_facts_t* shim,
   if ((x < y ? y - x : x - y) != (uint64_t)extent * step * 4) {
     return false;
   }
+  const loom_pipeline_transport_window_t* w = a->phase->window;
+  const loom_pipeline_transport_window_t* v = b->phase->window;
+  if (!!w != !!v || (w && (w->count != v->count || w->periods != v->periods ||
+                           w->byte_stride != v->byte_stride))) {
+    return false;
+  }
   const uint32_t stride = (uint32_t)a->phase->byte_stride;
   const uint32_t period = stride ? (uint32_t)a->phase->period : 1;
-  const loom_aie4_period_mode_t mode = loom_aie4_period_mode(
-      shim, fields / 2, 2 * extent, step, period, stride / 4);
-  const uint32_t records = mode == LOOM_AIE4_PERIOD_ITERATOR ? 1 : period;
-  return mode != LOOM_AIE4_PERIOD_UNAVAILABLE &&
-         (uint64_t)records * (a->transfer.length / 2) <=
-             shim->maximum_encoded_transfer_length &&
-         a->phase->transfers / records <=
+  loom_aie4_shim_task_t task;
+  return loom_aie4_shim_traversal(
+             shim, a->transfer.length / 2, fields / 2, 2 * extent, step, period,
+             stride / 4, w ? w->periods : 1, w ? w->count : 1,
+             w ? (uint64_t)w->byte_stride / 4 : 0, &task) &&
+         a->phase->transfers / task.records_per_issue <=
              loom_xdna_dma_queued_repetitions(shim);
 }
 
@@ -240,14 +251,13 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
     for (loom_aie4_stream_t* stream = worker->streams; stream;
          stream = stream->next, ++ordinal) {
       const bool leader = stream->peer == UINT8_MAX;
-      const bool direct = leader && run->tile.column == column &&
-                          stream->via_offset == UINT32_MAX;
-      if (stream->partner && run->tile.column == column) {
-        ++outputs;
-      } else if (direct) {
+      if (leader && run->tile.column == column) {
         if (loom_aie4_ingress(stream)) {
-          inputs += worker != added;
-        } else {
+          inputs += worker != added &&
+                    (stream->via_offset == UINT32_MAX || stream->phase->window);
+        } else if (stream->partner) {
+          ++outputs;
+        } else if (stream->via_offset == UINT32_MAX) {
           ++outputs;
           // The same closed program publishes after the same input rounds.
           // With one input or paired inputs, a faster producer can only
