@@ -883,9 +883,100 @@ static iree_status_t loom_scalar_wide_division_build_general(
   return iree_ok_status();
 }
 
+// A serial word divider needs an instruction per quotient bit. For an
+// unrestricted doubleword divisor, align the operands once and visit only
+// the bits of the actual quotient. The body has three live doublewords.
+static iree_status_t loom_scalar_wide_division_build_restoring(
+    loom_builder_t* builder, loom_value_id_t dividend, loom_value_id_t divisor,
+    loom_location_id_t location, loom_value_id_t* out_quotient,
+    loom_value_id_t* out_remainder) {
+  const loom_type_t wide = loom_type_scalar(LOOM_SCALAR_TYPE_I64);
+  const loom_type_t index = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  loom_op_t *dividend_zeros = NULL, *divisor_zeros = NULL, *common = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_ctlzi_build(builder, dividend, wide,
+                                               location, &dividend_zeros));
+  IREE_RETURN_IF_ERROR(loom_scalar_ctlzi_build(builder, divisor, wide, location,
+                                               &divisor_zeros));
+  IREE_RETURN_IF_ERROR(loom_scalar_minui_build(
+      builder, loom_scalar_ctlzi_result(dividend_zeros),
+      loom_scalar_ctlzi_result(divisor_zeros), wide, location, &common));
+  loom_value_id_t distance = LOOM_VALUE_ID_INVALID, top = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB,
+      loom_scalar_ctlzi_result(divisor_zeros), loom_scalar_minui_result(common),
+      wide, location, &distance));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
+      builder, true, divisor, distance, wide, location, &top));
+
+  loom_op_t *begin = NULL, *step = NULL, *count = NULL, *end = NULL;
+  IREE_RETURN_IF_ERROR(loom_index_constant_build(builder, loom_attr_i64(0),
+                                                 index, location, &begin));
+  IREE_RETURN_IF_ERROR(loom_index_constant_build(builder, loom_attr_i64(1),
+                                                 index, location, &step));
+  IREE_RETURN_IF_ERROR(
+      loom_index_cast_build(builder, distance, wide, index, location, &count));
+  IREE_RETURN_IF_ERROR(loom_index_add_build(
+      builder, loom_index_cast_result(count), loom_index_constant_result(step),
+      index, location, &end));
+  loom_value_id_t bit = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_constant(
+      builder, 1, LOOM_SCALAR_TYPE_I64, location, &bit));
+
+  loom_value_id_t carried[3] = {dividend, top, LOOM_VALUE_ID_INVALID};
+  const iree_host_size_t carry_count = out_quotient ? 3 : 2;
+  if (out_quotient) {
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_constant(
+        builder, 0, LOOM_SCALAR_TYPE_I64, location, &carried[2]));
+  }
+  loom_op_t* loop = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_for_build(
+      builder, /*build_flags=*/0, loom_index_constant_result(begin),
+      loom_index_add_result(end), loom_index_constant_result(step), carried,
+      carry_count, NULL, NULL, 0, LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID,
+      0, 0, location, &loop));
+  loom_region_t* body = loom_scf_for_body(loop);
+  const loom_builder_ip_t saved =
+      loom_builder_enter_region(builder, loop, body);
+  const loom_value_id_t residual = loom_region_entry_arg_id(body, 1);
+  const loom_value_id_t digit = loom_region_entry_arg_id(body, 2);
+  loom_value_id_t take = LOOM_VALUE_ID_INVALID,
+                  difference = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_compare(
+      builder, LOOM_SCALAR_CMPI_PREDICATE_UGE, residual, digit, location,
+      &take));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, residual, digit, wide,
+      location, &difference));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_select(
+      builder, take, difference, residual, wide, location, &carried[0]));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
+      builder, false, digit, bit, wide, location, &carried[1]));
+  if (out_quotient) {
+    loom_op_t* next_bit = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_extui_build(
+        builder, take, loom_type_scalar(LOOM_SCALAR_TYPE_I1), wide, location,
+        &next_bit));
+    loom_value_id_t doubled = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
+        builder, true, loom_region_entry_arg_id(body, 3), bit, wide, location,
+        &doubled));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_OR, doubled,
+        loom_scalar_extui_result(next_bit), wide, location, &carried[2]));
+    *out_quotient = loom_op_results(loop)[2];
+  }
+  loom_op_t* yield_op = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_scf_yield_build(builder, carried, carry_count, location, &yield_op));
+  loom_builder_restore(builder, saved);
+  *out_remainder = loom_op_results(loop)[0];
+  return iree_ok_status();
+}
+
 static iree_status_t loom_scalar_wide_division_build_results(
     loom_builder_t* builder, const loom_scalar_wide_division_match_t* match,
-    loom_location_id_t location, loom_value_id_t* out_results) {
+    loom_target_wide_division_strategy_t strategy, loom_location_id_t location,
+    loom_value_id_t* out_results) {
   const bool has_quotient =
       match->result != LOOM_SCALAR_WIDE_DIVISION_REMAINDER;
   const bool has_remainder =
@@ -925,6 +1016,10 @@ static iree_status_t loom_scalar_wide_division_build_results(
       IREE_RETURN_IF_ERROR(loom_scalar_wide_division_extend_word(
           builder, remainder, location, &remainder));
     }
+  } else if (strategy == LOOM_TARGET_WIDE_DIVISION_SHIFT_SUBTRACT) {
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_restoring(
+        builder, dividend, divisor, location, has_quotient ? &quotient : NULL,
+        &remainder));
   } else {
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_general(
         builder, dividend, divisor, location, &quotient,
@@ -1077,7 +1172,8 @@ static iree_status_t loom_scalar_legalize_wide_division(
         &rewriter->builder, &match, remainder, op->location, &replacements[0]));
   } else {
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_results(
-        &rewriter->builder, &match, op->location, replacements));
+        &rewriter->builder, &match, context->wide_division_strategy,
+        op->location, replacements));
     const loom_type_t i64_type = loom_type_scalar(LOOM_SCALAR_TYPE_I64);
     for (uint32_t i = 0; i < result_count; ++i) {
       // Retain the original operation's facts instead of requiring later

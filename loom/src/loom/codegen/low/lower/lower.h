@@ -1119,6 +1119,8 @@ typedef struct loom_low_lower_policy_t {
   // Each native workgroup has one memory participant. Even an opaque byte
   // origin then denotes the same address for the entire workgroup.
   bool single_memory_participant;
+  // Decomposition of full-width division after exhausting operand bounds.
+  loom_target_wide_division_strategy_t wide_division_strategy;
   // Optional capability/cost query for the common acquire visibility planner.
   // It supplies target facts without traversing source operations.
   loom_low_lower_visibility_model_t (*visibility_model)(

@@ -76,6 +76,15 @@ typedef struct loom_target_bitstream_policy_t {
 typedef loom_scalar_type_t (*loom_target_predicate_storage_type_fn_t)(
     const loom_target_facts_t* target_facts);
 
+// Doubleword division when neither operand fits a native word. Targets with
+// cheap word division estimate quotient digits; serial dividers with limited
+// registers can visit the significant quotient bits in a bounded loop.
+typedef uint8_t loom_target_wide_division_strategy_t;
+enum loom_target_wide_division_strategy_e {
+  LOOM_TARGET_WIDE_DIVISION_NORMALIZED_ESTIMATE = 0,
+  LOOM_TARGET_WIDE_DIVISION_SHIFT_SUBTRACT,
+};
+
 // Preferred exact transfers for shared bulk-buffer decomposition. Each bit
 // names its power-of-two byte width (1 | 2 | 4 | 8, for example). Scalar
 // transfers use integers; vector transfers use contiguous i32 lanes. Targets

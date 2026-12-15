@@ -91,7 +91,8 @@ func.def @divide_by_word(%input_storage: buffer, %output_storage: buffer) {
 
 // A word-sized dividend can still have an unrestricted wide divisor. Runtime
 // inputs exercise both signs, zero low words, and unrestricted divisor bits.
-func.def @bounded_wide_division(%input: buffer, %output: buffer) {
+func.def @bounded_wide_division(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<8xi64>
   %outputs = buffer.view %output[%base] : buffer -> view<4x4x6xi64>
@@ -411,7 +412,8 @@ func.def @division_i32_boundary(%ordinal: index) -> (i32, i32, i32, i32) {
 // Loaded operands mix byte, word, just-over-word, and unrestricted divisors.
 // Fused signed and unsigned results exercise the same operation family through
 // varying registers; the full output buffer also checks untouched guard words.
-func.def @varying_wide_division(%input: buffer, %output: buffer) {
+func.def @varying_wide_division(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %output_base = index.constant 64 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<16xi64>
@@ -1372,7 +1374,8 @@ func.def device inline @guarded_conversion_lookup(%table: vector<4xi32>, %divide
 }
 
 // Load the table once and reuse it for runtime-selected entries.
-func.def device inline @guarded_conversion_lookups(%table: buffer, %dividends: buffer, %divisors: buffer, %output: buffer) {
+func.def device inline @guarded_conversion_lookups(%table_storage: buffer, %dividends_storage: buffer, %divisors_storage: buffer, %output_storage: buffer) {
+  %table, %dividends, %divisors, %output = buffer.assume.noalias %table_storage, %dividends_storage, %divisors_storage, %output_storage : buffer, buffer, buffer, buffer
   %base = index.constant 0 : offset
   %table_view = buffer.view %table[%base] : buffer -> view<4xi32>
   %payload = vector.load %table_view[0] : view<4xi32> -> vector<4xi32>
@@ -1532,7 +1535,8 @@ func.def device inline @guarded_wide_lookup(%table: vector<4xi32>, %dividend: i6
 
 // One table load serves all runtime-selected entries. Both quotient results
 // remain observable, including values spanning both words of the i64 carrier.
-func.def @guarded_wide_lookups(%table: buffer, %dividends: buffer, %divisors: buffer, %output: buffer) {
+func.def @guarded_wide_lookups(%table_storage: buffer, %dividends_storage: buffer, %divisors_storage: buffer, %output_storage: buffer) {
+  %table, %dividends, %divisors, %output = buffer.assume.noalias %table_storage, %dividends_storage, %divisors_storage, %output_storage : buffer, buffer, buffer, buffer
   %base = index.constant 0 : offset
   %table_view = buffer.view %table[%base] : buffer -> view<4xi32>
   %payload = vector.load %table_view[0] : view<4xi32> -> vector<4xi32>
@@ -1608,7 +1612,8 @@ check.scenario @guarded_wide_lookup_values {
 
 // Quotients of predicate-refined ranges become exact loop counts. Each row
 // exercises true/false edges independently, then observes the unguarded value.
-func.def @predicate_quotient_counts(%input_buffer: buffer, %output_buffer: buffer) {
+func.def @predicate_quotient_counts(%input_buffer_storage: buffer, %output_buffer_storage: buffer) {
+  %input_buffer, %output_buffer = buffer.assume.noalias %input_buffer_storage, %output_buffer_storage : buffer, buffer
   %base = index.constant 0 : offset
   %input = buffer.view %input_buffer[%base] : buffer -> view<6xi32>
   %output = buffer.view %output_buffer[%base] : buffer -> view<6x4xi32>
