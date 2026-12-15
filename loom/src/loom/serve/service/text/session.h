@@ -11,6 +11,7 @@
 #include "iree/vm/buffer.h"
 #include "loom/serve/service/text/chat.h"
 #include "loom/serve/service/text/consumer.h"
+#include "loom/serve/service/text/decoder.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/prefix_cache.h"
@@ -70,10 +71,8 @@ typedef struct loom_serve_text_session_t {
   bool preparing;
   // Consumed model inputs and canonical checkpoint transcript of an idle row.
   loom_serve_text_chat_completion_t completion;
-  // Preallocated streaming decoder storage reused between requests.
-  iree_byte_span_t decoder_storage;
-  // Active decoder within decoder_storage, or null between requests.
-  iree_tokenizer_decode_state_t* decoder;
+  // Reusable tokenizer state for generated responses.
+  loom_serve_text_decoder_t decoder;
   // Accumulated decoded response, preserving the original model text.
   iree_string_builder_t response;
   // Active request and its response receipt. A null consumer means idle.
@@ -183,7 +182,7 @@ loom_service_request_snapshot_t loom_serve_text_session_request_snapshot(
 
 // Allocates reusable decoder/response storage only for generation. Input
 // storage arrives with an admitted request and is independent of model context
-// limits. The tokenizer outlives initialization; encoding needs no tokenizer.
+// limits. The tokenizer outlives the session. Encoding needs no tokenizer.
 // Device storage is not acquired. The owner binds row before publishing the
 // session. The caller deinitializes the result on success or failure, even if
 // unbound.
@@ -202,7 +201,6 @@ void loom_serve_text_session_deinitialize(loom_serve_text_session_t* session);
 // Consumer staging failure is recorded on the request for owner cancellation;
 // only shared tokenizer initialization failure is returned.
 iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
-                                            const iree_tokenizer_t* tokenizer,
                                             iree_string_view_t model_name);
 
 // Consumes a delivery failure on a finite CPU loan. The serialized owner aborts
@@ -215,7 +213,8 @@ void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
 void loom_serve_text_session_release_request(
     loom_serve_text_session_t* session);
 
-// Decodes selected tokens and stages semantic output through the consumer.
+// Decodes a nonempty batch of selected tokens and stages semantic output
+// through the consumer. The last prediction may be the model's stop token.
 // Source VM calls use the request policy; scratch/tool_calls are exclusive
 // shared CPU storage, not per-row caches. scratch_allocator owns call-local
 // VM wrappers and may be reset after return. Translation failures invalidate

@@ -6,6 +6,7 @@
 #ifndef LOOM_SERVE_TESTING_TEXT_POLICY_H_
 #define LOOM_SERVE_TESTING_TEXT_POLICY_H_
 
+#include "iree/tokenizer/tokenizer.h"
 #include "loom/runtime/program/sources.h"
 #include "loom/serve/service/text/chat.h"
 
@@ -35,6 +36,10 @@ void loom_serve_test_text_policy_free(loom_serve_test_text_policy_t* policy);
 // Borrowed source binding. The caller serializes policy calls, just as a model
 // does, and preserves this owner through every chat and returned reference.
 const loom_serve_text_chat_policy_t* loom_serve_test_text_policy_chat(
+    const loom_serve_test_text_policy_t* policy);
+
+// Borrowed tokenizer shared with the policy's input module.
+const iree_tokenizer_t* loom_serve_test_text_policy_tokenizer(
     const loom_serve_test_text_policy_t* policy);
 
 #ifdef __cplusplus

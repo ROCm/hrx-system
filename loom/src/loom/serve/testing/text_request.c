@@ -12,6 +12,8 @@
 #include "iree/base/internal/arena.h"
 #include "iree/base/tooling/flags.h"
 #include "iree/io/file_contents.h"
+#include "iree/tokenizer/vocab/vocab.h"
+#include "loom/serve/service/text/decoder.h"
 #include "loom/serve/testing/text_policy.h"
 #include "loom/util/json.h"
 #include "loom/util/stream.h"
@@ -24,6 +26,9 @@ IREE_FLAG(string, request, "", "Chat Completions request JSON file.");
 IREE_FLAG(string, options, "{}", "Deployment options JSON object.");
 IREE_FLAG(string, response, "",
           "Optional raw generated text file to complete.");
+IREE_FLAG(string, response_tokens, "",
+          "Selected non-terminal response IDs as little-endian i32 values. "
+          "Mutually exclusive with --response.");
 IREE_FLAG(bool, response_truncated, false,
           "The generated response stopped at its token limit instead of EOS.");
 IREE_FLAG(bool, count_only, false,
@@ -31,9 +36,8 @@ IREE_FLAG(bool, count_only, false,
 IREE_FLAG(
     int32_t, capacity, 262144,
     "Execution window offered to the model's input policy, in positions.");
-IREE_FLAG(
-    int32_t, response_chunk_size, 0,
-    "Incremental decoded output bytes per policy call; zero completes once.");
+IREE_FLAG(int32_t, response_chunk_size, 0,
+          "Output bytes or selected IDs per policy call. Zero completes once.");
 
 static iree_string_view_t loom_serve_text_request_check_file_text(
     iree_io_file_contents_t* contents) {
@@ -168,9 +172,83 @@ static void loom_serve_text_request_release_file(void* user_data,
   iree_io_file_contents_free((iree_io_file_contents_t*)user_data);
 }
 
+// Replays either authored output bytes or accepted token IDs. Token spans
+// become visible to source policy only as their corresponding chunk arrives.
+static iree_status_t loom_serve_text_request_check_decode(
+    const iree_tokenizer_t* tokenizer, loom_serve_text_chat_t* chat,
+    iree_string_view_t input, iree_arena_allocator_t* arena,
+    iree_allocator_t host_allocator, iree_string_builder_t* decoded,
+    iree_string_view_t* out_response) {
+  const bool ids = FLAG_response_tokens[0] != 0;
+  const iree_host_size_t stride = ids ? sizeof(int32_t) : 1;
+  if (input.size % stride != 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "--response_tokens requires whole i32 IDs");
+  }
+  const iree_host_size_t count = input.size / stride;
+  const iree_host_size_t chunk_size =
+      FLAG_response_chunk_size ? (iree_host_size_t)FLAG_response_chunk_size
+                               : count;
+  loom_serve_text_decoder_t decoder = {0};
+  iree_status_t status = iree_ok_status();
+  if (ids) {
+    status =
+        loom_serve_text_decoder_initialize(tokenizer, host_allocator, &decoder);
+    if (iree_status_is_ok(status)) {
+      status = loom_serve_text_decoder_begin(&decoder, chat);
+    }
+  }
+  for (iree_host_size_t begin = 0;
+       begin < count && iree_status_is_ok(status);) {
+    const iree_host_size_t end = begin + iree_min(chunk_size, count - begin);
+    if (ids) {
+      const iree_tokenizer_vocab_t* vocabulary =
+          iree_tokenizer_vocab(tokenizer);
+      for (iree_host_size_t i = begin; i < end && iree_status_is_ok(status);
+           ++i) {
+        const int32_t id =
+            (int32_t)iree_unaligned_load_le_u32(input.data + i * stride);
+        if (id < 0 ||
+            (iree_host_size_t)id >= iree_tokenizer_vocab_capacity(vocabulary) ||
+            iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocabulary, id),
+                             IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+          status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                    "unknown response token %" PRId32, id);
+        } else {
+          status = loom_serve_text_decoder_append(&decoder, 1, &id, decoded);
+        }
+      }
+    }
+    if (FLAG_response_chunk_size && iree_status_is_ok(status)) {
+      const iree_string_view_t text =
+          ids ? iree_string_builder_view(decoded)
+              : iree_string_view_substr(input, 0, end);
+      loom_serve_text_chat_output_t output;
+      do {
+        status = loom_serve_text_chat_output_next(
+            chat, text, LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING,
+            iree_arena_allocator(arena), &output);
+      } while (iree_status_is_ok(status) && output.advanced);
+      iree_arena_reset(arena);
+    }
+    begin = end;
+  }
+  if (ids && iree_status_is_ok(status)) {
+    status = loom_serve_text_decoder_finalize(&decoder, decoded);
+  }
+  loom_serve_text_decoder_deinitialize(&decoder, host_allocator);
+  *out_response = ids ? iree_string_builder_view(decoded) : input;
+  return status;
+}
+
 static iree_status_t loom_serve_text_request_check_run(
     iree_allocator_t host_allocator) {
   loom_runtime_compilation_report_t compilation = {0};
+  if (FLAG_response[0] && FLAG_response_tokens[0]) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "--response and --response_tokens are mutually exclusive");
+  }
   if ((!!FLAG_control[0] == !!FLAG_model[0]) ||
       (FLAG_preset[0] && !FLAG_model[0]) || !FLAG_tokenizer[0] ||
       !FLAG_request[0] || FLAG_capacity <= 0 || FLAG_response_chunk_size < 0) {
@@ -180,6 +258,8 @@ static iree_status_t loom_serve_text_request_check_run(
         "are required; --preset requires --model; "
         "capacity must be positive");
   }
+  const char* response_path =
+      FLAG_response_tokens[0] ? FLAG_response_tokens : FLAG_response;
   const loom_runtime_sources_t requested_sources = {
       .base_directory = IREE_SV("."),
       .control = iree_make_cstring_view(FLAG_control),
@@ -216,7 +296,7 @@ static iree_status_t loom_serve_text_request_check_run(
         loom_serve_test_text_policy_chat(policy_owner);
     status = loom_serve_text_chat_initialize(
         policy, policy->name, body, 1,
-        FLAG_count_only && !FLAG_response[0]
+        FLAG_count_only && !response_path[0]
             ? LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT
             : 0,
         128, host_allocator, &chat);
@@ -235,8 +315,8 @@ static iree_status_t loom_serve_text_request_check_run(
         &media_span_count);
   }
   iree_io_file_contents_t* response = NULL;
-  if (iree_status_is_ok(status) && FLAG_response[0]) {
-    status = iree_io_file_contents_read(iree_make_cstring_view(FLAG_response),
+  if (iree_status_is_ok(status) && response_path[0]) {
+    status = iree_io_file_contents_read(iree_make_cstring_view(response_path),
                                         host_allocator, &response);
   }
   iree_string_builder_t tool_calls;
@@ -251,27 +331,18 @@ static iree_status_t loom_serve_text_request_check_run(
   iree_arena_block_pool_initialize(64 * 1024, host_allocator, &block_pool);
   iree_arena_allocator_t arena;
   iree_arena_initialize(&block_pool, &arena);
-  if (iree_status_is_ok(status) && response && FLAG_response_chunk_size) {
-    const iree_string_view_t text =
-        loom_serve_text_request_check_file_text(response);
-    for (iree_host_size_t length = 0;
-         length < text.size && iree_status_is_ok(status);) {
-      length += iree_min((iree_host_size_t)FLAG_response_chunk_size,
-                         text.size - length);
-      loom_serve_text_chat_output_t output;
-      do {
-        status = loom_serve_text_chat_output_next(
-            &chat, iree_string_view_substr(text, 0, length),
-            LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING, iree_arena_allocator(&arena),
-            &output);
-      } while (iree_status_is_ok(status) && output.advanced);
-      iree_arena_reset(&arena);
-    }
+  iree_string_builder_t decoded;
+  iree_string_builder_initialize(host_allocator, &decoded);
+  iree_string_view_t text = iree_string_view_empty();
+  if (iree_status_is_ok(status) && response) {
+    status = loom_serve_text_request_check_decode(
+        loom_serve_test_text_policy_tokenizer(policy_owner), &chat,
+        loom_serve_text_request_check_file_text(response), &arena,
+        host_allocator, &decoded, &text);
   }
   if (iree_status_is_ok(status) && response) {
     status = loom_serve_text_chat_complete(
-        &chat, loom_serve_text_request_check_file_text(response),
-        FLAG_response_truncated, 1, &calls, &scratch,
+        &chat, text, FLAG_response_truncated, 1, &calls, &scratch,
         iree_arena_allocator(&arena), &completion, &completion_failure);
   }
   if (iree_status_is_ok(status) && response) {
@@ -292,6 +363,7 @@ static iree_status_t loom_serve_text_request_check_run(
   loom_serve_text_chat_scratch_deinitialize(&scratch);
   loom_serve_text_tool_calls_deinitialize(&calls);
   iree_string_builder_deinitialize(&tool_calls);
+  iree_string_builder_deinitialize(&decoded);
   iree_io_file_contents_free(response);
   iree_vm_buffer_release(tokens);
   iree_allocator_free(host_allocator, media_spans);

@@ -158,7 +158,7 @@ func.def public @text_parse_tools(%schemas: buffer, %response: buffer, %truncate
   func.return %result_0 : buffer
 }
 
-func.def public @text_parse_tools_v2(%schemas: buffer, %response: buffer, %truncated: i64) -> (buffer) {
+func.def public @text_parse_tools_v2(%schemas: buffer, %response: buffer, %controls: buffer, %truncated: i64, %suffix_origin: i64) -> (buffer) {
   %result_0 = func.call @parse_tools(%schemas, %response, %truncated) : (buffer, buffer, i64) -> (buffer)
   func.return %result_0 : buffer
 }
@@ -182,9 +182,29 @@ func.def public @text_output_next(%response: buffer, %previous: i64, %state: i64
   func.return %result_0, %result_1, %result_2, %result_3 : i64, i64, i64, i64
 }
 
-func.def public @text_output_next_v2(%response: buffer, %previous: i64, %state: i64, %phase: i32) -> (i64, i64, i64, i64) {
-  %result_0, %result_1, %result_2, %result_3 = func.call @output_next(%response, %previous, %state, %phase) : (buffer, i64, i64, i32) -> (i64, i64, i64, i64)
-  func.return %result_0, %result_1, %result_2, %result_3 : i64, i64, i64, i64
+// This policy prints x (ID 2) even when the tokenizer marks it special.
+// Other special tokens are hidden. Ordinary text is always visible.
+func.def public @text_output_next_v2(%response: buffer, %previous: i64, %state: i64, %phase: i32, %controls: buffer) -> (i64, i64, i64, i64) {
+  %c0 = index.constant 0 : offset
+  %size = buffer.length %controls
+  %pending = index.cmp ne, %size, %c0 : offset
+  %kind, %end = scf.if %pending -> (i64, i64) {
+    %first = buffer.view %controls[%c0] : buffer -> view<3xi64>
+    %begin = view.load %first[0] : view<3xi64> -> i64
+    %after = view.load %first[1] : view<3xi64> -> i64
+    %id = view.load %first[2] : view<3xi64> -> i64
+    %x = scalar.constant 2 : i64
+    %visible = scalar.cmpi eq, %id, %x : i64
+    %before = scalar.cmpi ult, %previous, %begin : i64
+    %print = scalar.ori %before, %visible : i1
+    %kind = scalar.extui %print : i1 to i64
+    %end = scf.select %before, %begin, %after : i64
+    scf.yield %kind, %end : i64, i64
+  } else {
+    %kind, %begin, %end, %next = func.call @output_next(%response, %previous, %state, %phase) : (buffer, i64, i64, i32) -> (i64, i64, i64, i64)
+    scf.yield %kind, %end : i64, i64
+  }
+  func.return %kind, %previous, %end, %state : i64, i64, i64, i64
 }
 
 func.decl @complete_text(%prompt: buffer, %response: buffer, %content: buffer, %reasoning: buffer, %tools: buffer, %initial_state: i64, %final_state: i64) -> (buffer, i32)
