@@ -6,6 +6,8 @@
 
 #include "loom/target/arch/x86/math_policy.h"
 
+#include <string_view>
+
 #include "iree/testing/gtest.h"
 #include "loom/ir/types.h"
 #include "loom/target/arch/x86/feature_bits.h"
@@ -37,7 +39,8 @@ TEST(MathPolicyTest, ElementaryFamilies) {
       LOOM_TARGET_MATH_OP_LOGF,   LOOM_TARGET_MATH_OP_LOG2F,
       LOOM_TARGET_MATH_OP_LOG10F, LOOM_TARGET_MATH_OP_LOG1PF,
       LOOM_TARGET_MATH_OP_EXPF,   LOOM_TARGET_MATH_OP_EXP2F,
-      LOOM_TARGET_MATH_OP_EXPM1F,
+      LOOM_TARGET_MATH_OP_EXPM1F, LOOM_TARGET_MATH_OP_ASINHF,
+      LOOM_TARGET_MATH_OP_ACOSHF, LOOM_TARGET_MATH_OP_ATANHF,
   };
   const loom_scalar_type_t elements[] = {
       LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2, LOOM_SCALAR_TYPE_F16,
@@ -50,6 +53,9 @@ TEST(MathPolicyTest, ElementaryFamilies) {
     ASSERT_NE(policy, nullptr);
     for (loom_target_math_op_t operation : operations) {
       SCOPED_TRACE(operation);
+      const bool inverse = operation == LOOM_TARGET_MATH_OP_ASINHF ||
+                           operation == LOOM_TARGET_MATH_OP_ACOSHF ||
+                           operation == LOOM_TARGET_MATH_OP_ATANHF;
       for (loom_scalar_type_t element : elements) {
         SCOPED_TRACE(element);
         // Zero denotes a scalar; every other shape exercises vector policy,
@@ -57,7 +63,8 @@ TEST(MathPolicyTest, ElementaryFamilies) {
         for (int lanes : {0, 1, 2, 3, 4, 8, 16, 32, 65}) {
           SCOPED_TRACE(lanes);
           for (uint8_t flags :
-               {uint8_t(0), uint8_t(LOOM_TARGET_MATH_FASTMATH_FLAG_AFN),
+               {uint8_t(0), uint8_t(LOOM_TARGET_MATH_FASTMATH_FLAG_CONTRACT),
+                uint8_t(LOOM_TARGET_MATH_FASTMATH_FLAG_AFN),
                 uint8_t(LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)}) {
             SCOPED_TRACE(flags);
             const loom_target_math_query_t query = {
@@ -73,6 +80,35 @@ TEST(MathPolicyTest, ElementaryFamilies) {
             };
             loom_target_math_policy_decision_t decision = {};
             loom_target_math_policy_query(policy, &query, &decision);
+            if (inverse) {
+              if (element == LOOM_SCALAR_TYPE_F64 ||
+                  !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
+                EXPECT_EQ(decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+                const auto key = loom_target_math_policy_constraint_key(
+                    policy, decision.constraint);
+                EXPECT_EQ(std::string_view(key.data, key.size),
+                          element == LOOM_SCALAR_TYPE_F64
+                              ? "math.inverse_hyperbolic.f32_evaluation"
+                              : "math.inverse_hyperbolic.afn");
+                continue;
+              }
+              EXPECT_EQ(decision.action,
+                        LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+              EXPECT_EQ(decision.recipe,
+                        LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32);
+              EXPECT_EQ(decision.recipe_fastmath_flags, 0);
+              if (element == LOOM_SCALAR_TYPE_F32) {
+                EXPECT_EQ(decision.evaluation.kind,
+                          LOOM_TARGET_MATH_EVALUATION_SOURCE);
+              } else {
+                EXPECT_EQ(decision.evaluation.kind,
+                          LOOM_TARGET_MATH_EVALUATION_WIDENED);
+                EXPECT_EQ(decision.evaluation.accumulator_element_type,
+                          LOOM_SCALAR_TYPE_F32);
+              }
+              continue;
+            }
             const bool exponential = operation == LOOM_TARGET_MATH_OP_EXPM1F ||
                                      operation == LOOM_TARGET_MATH_OP_EXPF ||
                                      operation == LOOM_TARGET_MATH_OP_EXP2F;
