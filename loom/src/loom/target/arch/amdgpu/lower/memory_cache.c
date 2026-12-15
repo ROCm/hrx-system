@@ -74,10 +74,8 @@ typedef struct loom_amdgpu_memory_cache_policy_encoding_row_t {
   iree_string_view_t encoding_key;
   // Stable key naming the selected encoding decision.
   iree_string_view_t selected_key;
-  // Accepted cache-scope bits indexed by loom_cache_scope_t.
-  uint32_t scope_bits;
-  // Accepted cache-temporal bits indexed by loom_cache_temporal_t.
-  uint32_t temporal_bits;
+  // Bitset of representable temporal hints for each logical scope.
+  uint16_t temporal_bits[LOOM_CACHE_SCOPE_COUNT_];
   // Attribute fields materialized by this encoding.
   loom_amdgpu_memory_cache_policy_attr_flags_t attr_flags;
 } loom_amdgpu_memory_cache_policy_encoding_row_t;
@@ -154,11 +152,6 @@ iree_string_view_t loom_amdgpu_memory_cache_policy_selected_key(
       loom_amdgpu_memory_cache_policy_descriptor_encoding(descriptor_set));
 }
 
-static bool loom_amdgpu_memory_cache_policy_bits_contain(uint32_t bits,
-                                                         uint8_t ordinal) {
-  return ordinal < 32 && iree_any_bit_set(bits, (uint32_t)1u << ordinal);
-}
-
 loom_amdgpu_memory_cache_policy_resolution_t
 loom_amdgpu_memory_cache_policy_resolve(
     const loom_low_descriptor_set_t* descriptor_set,
@@ -190,10 +183,8 @@ loom_amdgpu_memory_cache_policy_resolve(
   if (row == NULL) {
     return LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_REJECTED;
   }
-  if (!loom_amdgpu_memory_cache_policy_bits_contain(row->scope_bits,
-                                                    policy->cache_scope) ||
-      !loom_amdgpu_memory_cache_policy_bits_contain(row->temporal_bits,
-                                                    policy->cache_temporal)) {
+  if (!iree_any_bit_set(row->temporal_bits[policy->cache_scope],
+                        1u << policy->cache_temporal)) {
     return LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_DROPPED;
   }
 

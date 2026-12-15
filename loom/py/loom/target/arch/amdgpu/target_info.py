@@ -464,8 +464,8 @@ class AmdgpuDescriptorSetVectorMemoryInfo:
 class AmdgpuVectorMemoryCachePolicyEncodingInfo:
     encoding: str
     selected_key: str
-    cache_scopes: tuple[str, ...]
-    cache_temporals: tuple[str, ...]
+    # Each scope admits its own set of temporal hints. Unlisted scopes drop all.
+    temporals_by_scope: tuple[tuple[str, tuple[str, ...]], ...]
     attrs: tuple[str, ...] = ()
 
 
@@ -1029,40 +1029,6 @@ class AmdgpuIsaArchitectureInfo(Protocol):
 AMDGPU_CACHE_SCOPE_KEYWORDS = tuple(case.keyword for case in CacheScope.cases)
 AMDGPU_CACHE_TEMPORAL_KEYWORDS = tuple(case.keyword for case in CacheTemporal.cases)
 
-AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_INFOS: tuple[
-    AmdgpuVectorMemoryCachePolicyEncodingInfo, ...
-] = (
-    AmdgpuVectorMemoryCachePolicyEncodingInfo(
-        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_CDNA2_GLC_SLC,
-        selected_key="memory_cache_policy.cdna2_glc_slc",
-        cache_scopes=("device",),
-        cache_temporals=("regular",),
-    ),
-    AmdgpuVectorMemoryCachePolicyEncodingInfo(
-        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX11_GLC_SLC_DLC,
-        selected_key="memory_cache_policy.gfx11_glc_slc_dlc",
-        cache_scopes=("device",),
-        cache_temporals=("regular",),
-    ),
-    AmdgpuVectorMemoryCachePolicyEncodingInfo(
-        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX12_NV_SCOPE_TH,
-        selected_key="memory_cache_policy.gfx12_nv_scope_th",
-        cache_scopes=AMDGPU_CACHE_SCOPE_KEYWORDS,
-        cache_temporals=AMDGPU_CACHE_TEMPORAL_KEYWORDS,
-        attrs=(
-            AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_SCOPE,
-            AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_TH,
-        ),
-    ),
-    AmdgpuVectorMemoryCachePolicyEncodingInfo(
-        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX950_NT_SC0_SC1,
-        selected_key="memory_cache_policy.gfx950_nt_sc0_sc1",
-        cache_scopes=("device",),
-        cache_temporals=("regular", "non_temporal"),
-        attrs=(AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_NT,),
-    ),
-)
-
 AMDGPU_VECTOR_MEMORY_CACHE_POLICY_TEMPORAL_TH: tuple[tuple[str, int], ...] = (
     ("regular", 0),
     ("non_temporal", 1),
@@ -1076,6 +1042,50 @@ AMDGPU_VECTOR_MEMORY_CACHE_POLICY_TEMPORAL_TH: tuple[tuple[str, int], ...] = (
     ("bypass", 3),
 )
 
+
+def _gfx12_cache_temporals(scope: str) -> tuple[str, ...]:
+    # TH=3 means bypass at system scope. At narrower scopes it means
+    # last-use on loads and writeback on stores.
+    th3 = ("bypass",) if scope == "system" else ("last_use", "writeback")
+    return tuple(
+        name
+        for name, th in AMDGPU_VECTOR_MEMORY_CACHE_POLICY_TEMPORAL_TH
+        if th != 3 or name in th3
+    )
+
+
+AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_INFOS: tuple[
+    AmdgpuVectorMemoryCachePolicyEncodingInfo, ...
+] = (
+    AmdgpuVectorMemoryCachePolicyEncodingInfo(
+        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_CDNA2_GLC_SLC,
+        selected_key="memory_cache_policy.cdna2_glc_slc",
+        temporals_by_scope=(("device", ("regular",)),),
+    ),
+    AmdgpuVectorMemoryCachePolicyEncodingInfo(
+        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX11_GLC_SLC_DLC,
+        selected_key="memory_cache_policy.gfx11_glc_slc_dlc",
+        temporals_by_scope=(("device", ("regular",)),),
+    ),
+    AmdgpuVectorMemoryCachePolicyEncodingInfo(
+        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX12_NV_SCOPE_TH,
+        selected_key="memory_cache_policy.gfx12_nv_scope_th",
+        temporals_by_scope=tuple(
+            (scope, _gfx12_cache_temporals(scope))
+            for scope in AMDGPU_CACHE_SCOPE_KEYWORDS
+        ),
+        attrs=(
+            AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_SCOPE,
+            AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_TH,
+        ),
+    ),
+    AmdgpuVectorMemoryCachePolicyEncodingInfo(
+        encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_GFX950_NT_SC0_SC1,
+        selected_key="memory_cache_policy.gfx950_nt_sc0_sc1",
+        temporals_by_scope=(("device", ("regular", "non_temporal")),),
+        attrs=(AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTR_NT,),
+    ),
+)
 
 # LLVM native assembly names for the encoded RDNA4 temporal hints. Load and
 # store encoding three uses the final BYPASS entry at system scope. Encoding

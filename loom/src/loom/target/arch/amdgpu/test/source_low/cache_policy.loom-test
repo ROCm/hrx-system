@@ -54,3 +54,40 @@ low.kernel.def target<amdgpu.rdna4.core> abi_layout({constant_count = 0, direct_
   global_store_b32_saddr %12, %loaded, %output_view
   return
 }
+
+// ====
+
+// TH=3 encodes writeback at device scope and bypass at system
+// scope. TH=7 still requests writeback in the far cache.
+kernel.def @cache_store_scope() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer) {
+  %base = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %rows = buffer.view %output[%base] : buffer -> view<32x4xi32>
+  %value = scalar.constant 42 : i32
+  // REMARK@+1: BACKEND/040 "dropped cache policy 'system/writeback'" "decision 'memory_cache_policy.unsupported'"
+  view.store %value, %rows[%lane, 0] {cache_scope = system, cache_temporal = writeback} : i32, view<32x4xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'system/bypass'" "scope_attr present true value 3" "th_attr present true value 3"
+  view.store %value, %rows[%lane, 1] {cache_scope = system, cache_temporal = bypass} : i32, view<32x4xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'device/writeback'" "scope_attr present true value 2" "th_attr present true value 3"
+  view.store %value, %rows[%lane, 2] {cache_scope = device, cache_temporal = writeback} : i32, view<32x4xi32>
+  // REMARK@+1: BACKEND/040 "selected cache policy 'system/non_temporal_writeback'" "scope_attr present true value 3" "th_attr present true value 7"
+  view.store %value, %rows[%lane, 3] {cache_scope = system, cache_temporal = non_temporal_writeback} : i32, view<32x4xi32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna4.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @cache_store_scope() asm {
+  %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %rows = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %18 = v_mov_b32 42
+  %19 = v_lshlrev_b32_src0_inline %lane, 4
+  global_store_b32_saddr %19, %18, %rows
+  global_store_b32_saddr %19, %18, %rows {offset = 4, scope = 3, th = 3}
+  global_store_b32_saddr %19, %18, %rows {offset = 8, scope = 2, th = 3}
+  global_store_b32_saddr %19, %18, %rows {offset = 12, scope = 3, th = 7}
+  return
+}
