@@ -145,21 +145,46 @@ jobs:
 
 
           replay("control")
+          import ctypes as c
+
+          vk = c.WinDLL("vulkan-1.dll")
+          instance = c.c_void_p()
+          create = (c.c_uint64 * 8)(1)
+          assert vk.vkCreateInstance(c.byref(create), None, c.byref(instance)) == 0
+          count = c.c_uint32()
+          assert vk.vkEnumeratePhysicalDevices(instance, c.byref(count), None) == 0
+          devices = (c.c_void_p * count.value)()
+          assert vk.vkEnumeratePhysicalDevices(instance, c.byref(count), devices) == 0
+          for address in devices:
+              properties = (c.c_uint32 * 1024)()
+              vk.vkGetPhysicalDeviceProperties(c.c_void_p(address), c.byref(properties))
+              print("Vulkan api/driver/vendor/device", [hex(i) for i in properties[:4]], flush=True)
+          vk.vkDestroyInstance(instance, None)
+
+          source = source.replace("<64x", "<8x")
+          source = "\n".join(line for line in source.splitlines() if "vector.store %next_key" not in line) + "\n"
           replay("original", source)
-          replay("explicit", source, "--target=spirv:vulkan1.3+bda+extended-types")
-          without_store = "\n".join(line for line in source.splitlines() if "vector.store %next_key" not in line) + "\n"
-          replay("read_only_keys", without_store)
-          replay("constant_tag", without_store.replace("%keep, %tag, %empty", "%keep, %ones, %empty").replace("  %next_tag =", "  %ones = vector.splati 1 : vector<64xi8>\n  %next_tag ="))
-          replay("signed", source.replace("cmpi ult", "cmpi slt"))
-          replay("reverse", source.replace("ult, %key, %limit", "ugt, %limit, %key"))
-          replay("byte_only", source.replace("%keep, %tag", "%replace, %tag"))
-          replay("compare32", source.replace("xi64", "xi32").replace("4294967297", "65537").replace("4294967294", "65534"))
-          for width in (2, 4, 8, 16, 32, 48, 60, 68):
-              replay("lanes_" + str(width), source.replace("<64x", "<" + str(width) + "x"))
-          for bits in (16, 32, 64):
-              replay("tag_" + str(bits), source.replace("xi8", "xi" + str(bits)))
-          for number in (3, 65537, 4294967295, 4294967296, 4294967298, 8589934593):
-              replay("limit_" + str(number), source.replace("4294967297", str(number)).replace("4294967294", str(number - 3)))
+          replay("runtime", source.replace("%limit = vector.splati 4294967297", "%value = view.load %key_view[3] : view<8xi64> -> i64\n  %limit = vector.splat %value"))
+          scalar = source[:source.index("  %tag =")] + """  %tag = view.load %tag_view[0] : view<8xi8> -> i8
+            %key = view.load %key_view[0] : view<8xi64> -> i64
+            %empty = scalar.constant 0 : i8
+            %limit = scalar.constant 4294967297 : i64
+            %keep = scalar.cmpi ult, %key, %limit : i64
+            %next_tag = scf.select %keep, %tag, %empty : i8
+            view.store %next_tag, %tag_view[0] : i8, view<8xi8>
+          """ + source[source.index("  func.return"):]
+          replay("scalar", scalar)
+          for predicate in ("eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge"):
+              replay(predicate, source.replace("cmpi ult", "cmpi " + predicate))
+          for word in (2, 3, 4, 16, 64, 65, 255, 65537, 1073741824):
+              number = word * 4294967297
+              replay("repeated_" + str(word), source.replace("4294967297", str(number)).replace("4294967294", str(number - 3)))
+          for offset in (0, 1, 2, 8, 1024, 2147483647, 4294967295, 4294967296, 4294967297, 8589934592):
+              replay("offset_" + str(offset), source.replace("4294967294", str(offset)))
+          for predicate in ("ule", "ugt", "sle", "sgt"):
+              replay("adjacent_" + predicate, source.replace("cmpi ult", "cmpi " + predicate).replace("4294967297", "4294967296"))
+          for predicate in ("ult", "slt", "ule", "sle"):
+              replay("one_" + predicate, source.replace("cmpi ult", "cmpi " + predicate).replace("4294967297", "1").replace("4294967294", "0"))
           if failures:
               raise SystemExit("Failed observations: " + ", ".join(failures))
 
