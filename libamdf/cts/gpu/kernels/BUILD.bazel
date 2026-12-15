@@ -7,11 +7,11 @@
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("//libamdf/build_tools/bazel:cc.bzl", "amdf_cc_library")
 load("//libamdf/build_tools/bazel:cc_test.bzl", "amdf_cc_test")
-load("//libamdf/build_tools/bazel:cts_gpu_kernel.bzl", "amdf_cts_gpu_kernel_set")
+load("//libamdf/build_tools/bazel:cts_gpu_kernel.bzl", "amdf_cts_gpu_kernel_set", "amdf_cts_gpu_target_sources")
 load("//libamdf/build_tools/bazel:cts_gpu_targets.bzl", "AMDF_CTS_GPU_DUAL_WAVE_CONFIGS", "AMDF_CTS_GPU_DUAL_WAVE_TARGETS", "AMDF_CTS_GPU_KERNEL_TARGETS", "AMDF_CTS_GPU_PM4_TARGETS")
 load("//libamdf/requirements:package_policy.bzl", "apply_amdf_target_policy")
 load("//loom/build_tools/amdgpu:descriptor_sets.bzl", "loom_amdgpu_selected_descriptor_set_values")
-load("//loom/build_tools/amdgpu:target_config.bzl", "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES", "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET")
+load("//loom/build_tools/amdgpu:target_config.bzl", "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES", "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET", "LOOM_AMDGPU_DESCRIPTOR_SET_GENERATOR_TARGETS")
 load("//loom/build_tools/bazel:build_defs.bzl", "loom_config_compatible_with")
 load("//loom/build_tools/bazel:defs.bzl", "loom_cxx_library", "loom_target_profile")
 
@@ -164,19 +164,21 @@ amdf_cts_gpu_kernel_set(
     targets = AMDF_CTS_GPU_KERNEL_TARGETS,
 )
 
-# Native instruction fragments follow the physical compiler profile.
-# A restricted compiler needs only its own representation vocabulary.
-_NATIVE_SOURCE_BY_CAPABILITY = {
-    "descriptor_set_cdna2_core": "cdna2.loom",
-    "descriptor_set_cdna3_core": "cdna3.loom",
-    "descriptor_set_cdna4_core": "cdna4.loom",
-    "descriptor_set_rdna3_5_core": "rdna35.loom",
-    "descriptor_set_rdna3_core": "rdna3.loom",
-    "descriptor_set_rdna4_core": "rdna4.loom",
-    "descriptor_set_rdna4_gfx1250_a0_core": "gfx1250_a0.loom",
-    "descriptor_set_rdna4_gfx1251_core": "gfx1251.loom",
-    "descriptor_set_rdna4_gfx125x_core": "gfx1250.loom",
-    "descriptor_set_rdna4m_core": "rdna4m.loom",
+# Link one native provider from the selected descriptor set. Each source
+# spells only that Low representation, so restricted compilers can parse it.
+_NATIVE_SOURCES = {
+    provider: {
+        target: "//libamdf/cts/gpu/kernels/%s:%s.loom" % (
+            provider,
+            LOOM_AMDGPU_DESCRIPTOR_SET_GENERATOR_TARGETS[capability],
+        )
+        for capability, targets in _KERNEL_TARGETS_BY_CAPABILITY.items()
+        for target in targets
+    }
+    for provider in [
+        "shader_event",
+        "execution_resources",
+    ]
 }
 
 amdf_cts_gpu_kernel_set(
@@ -184,10 +186,7 @@ amdf_cts_gpu_kernel_set(
     srcs = ["//libamdf/cts/gpu/kernels/shader_event:kernel.loom"],
     entry_point = "shader_event",
     namespace = "kernels::shader_event",
-    target_srcs = {
-        target: "//libamdf/cts/gpu/kernels/shader_event:" + _NATIVE_SOURCE_BY_CAPABILITY[LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET[target]]
-        for target in AMDF_CTS_GPU_KERNEL_TARGETS
-    },
+    target_srcs = _NATIVE_SOURCES["shader_event"],
     targets = AMDF_CTS_GPU_KERNEL_TARGETS,
 )
 
@@ -196,10 +195,7 @@ amdf_cts_gpu_kernel_set(
     srcs = ["//libamdf/cts/gpu/kernels/shader_event:kernel.loom"],
     entry_point = "shader_event_resident",
     namespace = "kernels::shader_event_resident",
-    target_srcs = {
-        target: "//libamdf/cts/gpu/kernels/shader_event:" + _NATIVE_SOURCE_BY_CAPABILITY[LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET[target]]
-        for target in AMDF_CTS_GPU_KERNEL_TARGETS
-    },
+    target_srcs = _NATIVE_SOURCES["shader_event"],
     targets = AMDF_CTS_GPU_KERNEL_TARGETS,
 )
 
@@ -220,10 +216,7 @@ amdf_cts_gpu_kernel_set(
     srcs = ["file_notification.loom"],
     entry_point = "file_notification",
     namespace = "kernels::file_notification",
-    target_srcs = {
-        target: "//libamdf/cts/gpu/kernels/shader_event:" + _NATIVE_SOURCE_BY_CAPABILITY[LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET[target]]
-        for target in AMDF_CTS_GPU_KERNEL_TARGETS
-    },
+    target_srcs = _NATIVE_SOURCES["shader_event"],
     targets = AMDF_CTS_GPU_KERNEL_TARGETS,
 )
 
@@ -232,10 +225,7 @@ amdf_cts_gpu_kernel_set(
     srcs = ["//libamdf/cts/gpu/kernels/execution_resources:kernel.loom"],
     entry_point = "execution_resources",
     namespace = "kernels::execution_resources",
-    target_srcs = {
-        target: "//libamdf/cts/gpu/kernels/execution_resources:" + _NATIVE_SOURCE_BY_CAPABILITY[LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET[target]]
-        for target in AMDF_CTS_GPU_KERNEL_TARGETS
-    },
+    target_srcs = _NATIVE_SOURCES["execution_resources"],
     targets = AMDF_CTS_GPU_KERNEL_TARGETS,
 )
 
@@ -627,15 +617,20 @@ amdf_cc_library(
     hdrs = ["lds_exchange.h"],
 )
 
+# Both LDS exchange and private storage exercise the same wave modes.
+_DEFAULT_TARGET_SOURCES = amdf_cts_gpu_target_sources(AMDF_CTS_GPU_KERNEL_TARGETS)
+
+_WAVE64_TARGET_SOURCES = amdf_cts_gpu_target_sources(
+    AMDF_CTS_GPU_DUAL_WAVE_TARGETS,
+    subgroup_size = 64,
+)
+
 amdf_cts_gpu_kernel_set(
     name = "lds_exchange_kernels",
     srcs = ["lds_exchange.loom"],
     entry_point = "lds_exchange",
     namespace = "kernels::lds_exchange",
-    target_srcs = {
-        target: "//libamdf/cts/gpu/kernels/targets/" + target + ":default.loom"
-        for target in AMDF_CTS_GPU_KERNEL_TARGETS
-    },
+    target_srcs = _DEFAULT_TARGET_SOURCES,
     targets = AMDF_CTS_GPU_KERNEL_TARGETS,
 )
 
@@ -644,10 +639,7 @@ amdf_cts_gpu_kernel_set(
     srcs = ["lds_exchange.loom"],
     entry_point = "lds_exchange",
     namespace = "kernels::lds_exchange_wave64",
-    target_srcs = {
-        target: "//libamdf/cts/gpu/kernels/targets/" + target + ":wave64.loom"
-        for target in AMDF_CTS_GPU_DUAL_WAVE_TARGETS
-    },
+    target_srcs = _WAVE64_TARGET_SOURCES,
     targets = AMDF_CTS_GPU_DUAL_WAVE_TARGETS,
 )
 
@@ -772,10 +764,7 @@ amdf_cts_gpu_kernel_set(
     srcs = ["private_roundtrip.loom"],
     entry_point = "private_roundtrip",
     namespace = "kernels::private_roundtrip",
-    target_srcs = {
-        target: "//libamdf/cts/gpu/kernels/targets/" + target + ":default.loom"
-        for target in AMDF_CTS_GPU_KERNEL_TARGETS
-    },
+    target_srcs = _DEFAULT_TARGET_SOURCES,
     targets = AMDF_CTS_GPU_KERNEL_TARGETS,
 )
 
@@ -784,10 +773,7 @@ amdf_cts_gpu_kernel_set(
     srcs = ["private_roundtrip.loom"],
     entry_point = "private_roundtrip",
     namespace = "kernels::private_roundtrip_wave64",
-    target_srcs = {
-        target: "//libamdf/cts/gpu/kernels/targets/" + target + ":wave64.loom"
-        for target in AMDF_CTS_GPU_DUAL_WAVE_TARGETS
-    },
+    target_srcs = _WAVE64_TARGET_SOURCES,
     targets = AMDF_CTS_GPU_DUAL_WAVE_TARGETS,
 )
 

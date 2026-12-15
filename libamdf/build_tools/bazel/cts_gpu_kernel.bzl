@@ -6,12 +6,38 @@
 
 """Source-built GPU images consumed by native libamdf conformance tests."""
 
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//build_tools/bazel:generate.bzl", "iree_generated_files")
 load("//libamdf/requirements:package_policy.bzl", "apply_amdf_target_policy")
 load("//loom/build_tools/amdgpu:descriptor_sets.bzl", "loom_amdgpu_selected_descriptor_set_values")
 load("//loom/build_tools/amdgpu:target_config.bzl", "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET")
 load("//loom/build_tools/bazel:defs.bzl", "loom_kernel_binary", "loom_library")
 load(":cc.bzl", "amdf_cc_library")
+
+def amdf_cts_gpu_target_sources(targets, subgroup_size = None):
+    """Defines @cts_kernel_target once per physical target and wave mode.
+
+    Args:
+      targets: Physical compiler selectors.
+      subgroup_size: Wave size override, or None to use each target's default.
+
+    Returns:
+      Local source labels keyed by physical compiler selector.
+    """
+    mode = "default" if subgroup_size == None else "wave%d" % subgroup_size
+    attributes = "" if subgroup_size == None else " {subgroup_size = %d}" % subgroup_size
+    sources = {}
+    for target in targets:
+        name = target + "_" + mode
+        write_file(
+            name = name,
+            testonly = True,
+            out = name + ".loom",
+            content = ["amdgpu.target<%s> @cts_kernel_target%s" % (target, attributes), ""],
+            visibility = ["//visibility:private"],
+        )
+        sources[target] = ":" + name
+    return sources
 
 def amdf_cts_gpu_kernel_set(
         name,

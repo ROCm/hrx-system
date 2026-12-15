@@ -57,6 +57,7 @@ class AmdfBuildFileFunctions(
             "apply_amdf_target_policy": self.apply_amdf_target_policy,
             "loom_library": self.loom_library,
             "loom_kernel_binary": self.loom_kernel_binary,
+            "write_file": self._write_file,
         }
 
     def _custom_initialize(self):
@@ -137,6 +138,20 @@ class AmdfBuildFileFunctions(
             deps=(deps or []) + ["//libamdf:headers", "//third_party:google_benchmark"],
             **kwargs,
         )
+
+    def _write_file(self, name, out, content, testonly=False, visibility=None):
+        # CTS target sources are consumed by label during Loom rule expansion.
+        path = f"{self._package_binary_dir()}/{out}"
+        self._register_target_files(name, [path])
+        self._register_target_files(out, [path])
+        source = "\n".join(content)
+        if testonly:
+            self._converter.body += "if(IREE_BUILD_TESTS)\n"
+        self._converter.body += (
+            f'file(CONFIGURE OUTPUT "{path}" CONTENT [=[{source}]=] @ONLY)\n'
+        )
+        if testonly:
+            self._converter.body += "endif()\n"
 
     def amdf_cts_gpu_kernel_set(self, **kwargs):
         policy = self._apply_amdf_cmake_policy({})

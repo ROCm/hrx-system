@@ -52,9 +52,11 @@ private or group storage. [PM4 dispatch contract](../../../../docs/reference/amd
 [shader_event/kernel.loom](shader_event/kernel.loom) runs one finite workitem
 that writes a payload, release-publishes its generation, writes the native
 event mailbox, and issues a shader interrupt after draining stores. Its native
-mailbox trigger and interrupt context are separate arguments. Target-selected
-instruction fragments cover the physical compiler catalog without requiring
-other architectures in a restricted compiler. The [PM4](../pm4/shader_event_test.cc)
+mailbox trigger and interrupt context are separate arguments. Shader events
+and execution resource queries each link one native implementation per
+instruction descriptor set. The file name is the descriptor generator name,
+so a sibling processor using the same set needs no new source. Each product
+parses only its own Low representation. The [PM4](../pm4/shader_event_test.cc)
 and [AQL](../aql/shader_event_test.cc) cases observe eight shader-only wakes and
 exact guarded records before checking execution retirement. PM4 publishes its
 completion tail only after the observation; AQL uses a completion signal with
@@ -282,9 +284,10 @@ halves of a 128-workitem group through 512 bytes of fixed LDS. Its partner
 mapping crosses a wave boundary in both wave32 and wave64. The default catalog
 retains every physical target's ordinary width, including the GFX9 AQL products.
 An alternate catalog supplies wave64 on targets that support both widths.
-Both catalogs link the same authored body with small physical target records
-under `targets/`; target records are ordinary Loom source inputs, not patched
-kernel descriptors.
+The build writes one Loom definition of `@cts_kernel_target` per target and
+wave mode. Both LDS exchange and [private_roundtrip.loom](private_roundtrip.loom)
+link those definitions. Each kernel keeps the same body in both modes and
+Loom emits the kernel descriptor for the requested width.
 
 The [PM4 mode-switch cases](../pm4/wave_mode_test.cc) publish one finite stream
 with wave32, wave64, then wave32 dispatches. The direct case supplies workitem

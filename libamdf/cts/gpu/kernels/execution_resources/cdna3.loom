@@ -13,30 +13,7 @@ low.func.def target<amdgpu.cdna3.core> @execution_resource_cdna3() -> (reg<amdgp
   return %hardware, %domain
 }
 
-amdgpu.target<gfx940> @resource_gfx940_target
-template.def<@execution_resource_id> target(@resource_gfx940_target) @resource_gfx940() -> (i32) {
-  %hardware, %domain = low.invoke @execution_resource_cdna3() : () -> (i32, i32)
-  %mask = scalar.constant 32512 : i32
-  %unit = scalar.andi %hardware, %mask : i32
-  %shift = scalar.constant 24 : i32
-  %xcc = scalar.shli %domain, %shift : i32
-  %id = scalar.ori %unit, %xcc : i32
-  template.return %id : i32
-}
-
-amdgpu.target<gfx941> @resource_gfx941_target
-template.def<@execution_resource_id> target(@resource_gfx941_target) @resource_gfx941() -> (i32) {
-  %hardware, %domain = low.invoke @execution_resource_cdna3() : () -> (i32, i32)
-  %mask = scalar.constant 32512 : i32
-  %unit = scalar.andi %hardware, %mask : i32
-  %shift = scalar.constant 24 : i32
-  %xcc = scalar.shli %domain, %shift : i32
-  %id = scalar.ori %unit, %xcc : i32
-  template.return %id : i32
-}
-
-amdgpu.target<gfx942> @resource_gfx942_target
-template.def<@execution_resource_id> target(@resource_gfx942_target) @resource_gfx942() -> (i32) {
+template.def<@execution_resource_id> @execution_resources_implementation() -> (i32) {
   %hardware, %domain = low.invoke @execution_resource_cdna3() : () -> (i32, i32)
   %mask = scalar.constant 32512 : i32
   %unit = scalar.andi %hardware, %mask : i32

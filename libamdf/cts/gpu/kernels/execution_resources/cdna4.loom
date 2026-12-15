@@ -13,8 +13,7 @@ low.func.def target<amdgpu.cdna4.core> @execution_resource_cdna4() -> (reg<amdgp
   return %hardware, %domain
 }
 
-amdgpu.target<gfx950> @resource_gfx950_target
-template.def<@execution_resource_id> target(@resource_gfx950_target) @resource_gfx950() -> (i32) {
+template.def<@execution_resource_id> @execution_resources_implementation() -> (i32) {
   %hardware, %domain = low.invoke @execution_resource_cdna4() : () -> (i32, i32)
   %mask = scalar.constant 32512 : i32
   %unit = scalar.andi %hardware, %mask : i32
