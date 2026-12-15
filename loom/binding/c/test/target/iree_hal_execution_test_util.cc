@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 
 #include "iree/async/frontier_tracker.h"
 #include "iree/async/util/proactor_pool.h"
@@ -180,17 +181,15 @@ loomc_status_t CreateTargetContext(const IreeHalKernelExecutionTarget& target,
   return status;
 }
 
-loomc_status_t CreateSource(const IreeHalKernelExecutionTarget& target,
-                            SourcePtr* out_source) {
-  loomc_byte_span_t source_contents =
-      loomc_make_byte_span(target.source_text.data, target.source_text.size);
+loomc_status_t CreateSource(loomc_string_view_t identifier,
+                            const std::string& text, SourcePtr* out_source) {
   loomc_source_options_t source_options = {
       .type = LOOMC_STRUCTURE_TYPE_SOURCE_OPTIONS,
       .structure_size = sizeof(source_options),
       .next = nullptr,
       .format = LOOMC_SOURCE_FORMAT_TEXT,
-      .identifier = target.source_identifier,
-      .contents = source_contents,
+      .identifier = identifier,
+      .contents = loomc_make_byte_span(text.data(), text.size()),
       .storage = LOOMC_SOURCE_STORAGE_BORROWED,
   };
   loomc_source_t* source = nullptr;
@@ -433,7 +432,7 @@ void IreeHalExecutionTest::RunKernel(
   ASSERT_FALSE(iree_string_view_is_empty(target.device_uri));
   ASSERT_FALSE(loomc_string_view_is_empty(target.target_profile_identifier));
   ASSERT_FALSE(loomc_string_view_is_empty(target.source_identifier));
-  ASSERT_FALSE(loomc_string_view_is_empty(target.source_text));
+  ASSERT_TRUE(target.make_source);
   ASSERT_FALSE(loomc_string_view_is_empty(target.kernel_export_name));
   ASSERT_FALSE(loomc_string_view_is_empty(target.target_pipeline_identifier));
   ASSERT_FALSE(loomc_string_view_is_empty(target.artifact_format));
@@ -494,9 +493,8 @@ void IreeHalExecutionTest::RunKernel(
                                          &workspace_handle));
   workspace.reset(workspace_handle);
 
+  std::string source_text;
   SourcePtr source;
-  LOOMC_ASSERT_OK(CreateSource(target, &source));
-
   TargetProfilePtr target_profile;
   const iree_hal_executable_target_t* executable_target = nullptr;
   ResultPtr result;
@@ -519,6 +517,9 @@ void IreeHalExecutionTest::RunKernel(
     GTEST_SKIP() << profile_skip_reason;
   }
 
+  source_text = target.make_source(target_profile.get());
+  ASSERT_FALSE(source_text.empty());
+  LOOMC_ASSERT_OK(CreateSource(target.source_identifier, source_text, &source));
   ModulePtr module;
   LOOMC_ASSERT_OK(DeserializeSource(context.get(), workspace.get(),
                                     source.get(), &module, &result));

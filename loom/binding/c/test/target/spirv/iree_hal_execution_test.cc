@@ -185,19 +185,9 @@ void RunSubgroupExecution(
   }
 }
 
-using LoomcSpirvIreeHalExecutionTest =
-    loomc::testing::target::IreeHalExecutionTest;
-
-TEST_F(LoomcSpirvIreeHalExecutionTest,
-       SelectsAndExecutesRequiredSubgroupWidths) {
-  const loomc_iree_hal_target_provider_t* providers[] = {
-      loomc_spirv_iree_hal_target_provider(),
-  };
-  for (uint32_t width : {32u, 64u}) {
-    SCOPED_TRACE(width);
-    const std::string source =
-        "spirv.target<vulkan1_3> @target {abi = hal_kernel, subgroup_size = " +
-        std::to_string(width) + R"(}
+std::string MakeSubgroupSource(uint32_t width) {
+  return "spirv.target<vulkan1_3> @target {abi = hal_kernel, subgroup_size = " +
+         std::to_string(width) + R"(}
 
 template.decl @record_lanes(%input: buffer, %output: buffer)
 template.def<@record_lanes> @record(%input: buffer, %output: buffer) {
@@ -224,12 +214,25 @@ kernel.def target(@target) @record_subgroups() {
   kernel.return
 }
 )";
+}
+
+using LoomcSpirvIreeHalExecutionTest =
+    loomc::testing::target::IreeHalExecutionTest;
+
+TEST_F(LoomcSpirvIreeHalExecutionTest,
+       SelectsAndExecutesRequiredSubgroupWidths) {
+  const loomc_iree_hal_target_provider_t* providers[] = {
+      loomc_spirv_iree_hal_target_provider(),
+  };
+  for (uint32_t width : {32u, 64u}) {
+    SCOPED_TRACE(width);
     const loomc::testing::target::IreeHalKernelExecutionTarget target = {
         .label = "SPIR-V subgroup selection",
         .device_uri = IREE_SV("vulkan"),
         .target_profile_identifier = loomc_make_cstring_view("live-subgroups"),
         .source_identifier = loomc_make_cstring_view("subgroups.loom"),
-        .source_text = loomc_make_string_view(source.data(), source.size()),
+        .make_source =
+            [width](const auto*) { return MakeSubgroupSource(width); },
         .kernel_export_name = loomc_make_cstring_view("record_subgroups"),
         .target_pipeline_identifier = loomc_make_cstring_view("subgroup-low"),
         .target_pipeline_kind = LOOMC_TARGET_PIPELINE_KIND_PREPARED_LOW,
@@ -261,7 +264,7 @@ TEST_F(LoomcSpirvIreeHalExecutionTest,
       .target_profile_identifier = loomc_make_cstring_view("live-vulkan"),
       .source_identifier =
           loomc_make_cstring_view("double_i32_at_byte_offset.loom"),
-      .source_text = loomc_make_cstring_view(kSourceText),
+      .make_source = [](const auto*) { return kSourceText; },
       .kernel_export_name =
           loomc_make_cstring_view("double_i32_at_byte_offset"),
       .target_pipeline_identifier =
