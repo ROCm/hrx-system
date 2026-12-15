@@ -197,4 +197,26 @@ TEST(StatusTest, DistinguishesAccessDenialFromOtherNativeFailures) {
   EXPECT_FALSE(amdf_status_is_permission_denied(AMDF_STATUS_OK));
 }
 
+TEST(StatusTest, DistinguishesDeviceLossFromOtherNativeFailures) {
+  EXPECT_TRUE(amdf_status_is_device_lost(
+      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST)));
+  EXPECT_TRUE(amdf_status_is_device_lost(
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, 0xc00002b6u)));
+  EXPECT_TRUE(amdf_status_is_device_lost(
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, 0xc0000507u)));
+  EXPECT_TRUE(amdf_status_is_device_lost(
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, 0xc01e0200u)));
+  EXPECT_TRUE(amdf_status_is_device_lost(
+      amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, 5)));
+  EXPECT_FALSE(amdf_status_is_device_lost(
+      amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, 1)));
+  EXPECT_FALSE(amdf_status_is_device_lost(
+      amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, 0x1000)));
+  EXPECT_FALSE(amdf_status_is_device_lost(
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, 0xc0000017u)));
+  EXPECT_FALSE(amdf_status_is_device_lost(
+      amdf_make_status(AMDF_STATUS_DOMAIN_FIRMWARE, 0xc00002b6u)));
+  EXPECT_FALSE(amdf_status_is_device_lost(AMDF_STATUS_OK));
+}
+
 }  // namespace

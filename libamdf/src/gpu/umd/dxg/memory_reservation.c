@@ -44,7 +44,8 @@ struct amdf_gpu_dxg_memory_reservation_t {
   amdf_memory_access_t required_access;
   // Device whose paging timeline owns the latest mutation.
   uint32_t publisher_ordinal;
-  // Accepted vector still requiring a checked host join, including after error.
+  // Outstanding scalar prefix or batch, retained across publication and
+  // observation failures until its device confirms completion.
   amdf_gpu_dxg_mapping_point_t pending;
   // Compact live device attachments borrowed through destruction.
   amdf_gpu_dxg_memory_reservation_attachment_t attachments[];
@@ -181,10 +182,11 @@ void amdf_gpu_dxg_memory_reservation_query_access(
 }
 
 static amdf_status_t amdf_gpu_dxg_memory_reservation_map(
-    const amdf_gpu_dxg_memory_reservation_attachment_t* attachment,
-    uint64_t address, uint64_t byte_length, uint32_t allocation_handle,
-    uint64_t source_byte_offset, amdf_memory_access_t access,
-    uint64_t* last_paging_fence) {
+    amdf_gpu_dxg_memory_reservation_t* reservation, uint64_t address,
+    uint64_t byte_length, uint32_t allocation_handle,
+    uint64_t source_byte_offset, amdf_memory_access_t access) {
+  const amdf_gpu_dxg_memory_reservation_attachment_t* attachment =
+      &reservation->attachments[reservation->publisher_ordinal];
   uint64_t mapped_address = 0;
   uint64_t paging_fence = 0;
   const amdf_status_t status = attachment->native_api->map_allocation(
@@ -194,20 +196,28 @@ static amdf_status_t amdf_gpu_dxg_memory_reservation_map(
   if (!amdf_status_is_ok(status)) {
     return status;
   }
-  if (mapped_address != address) {
-    return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+  // Native acceptance precedes address validation. A synchronous span adds
+  // no point and cannot discharge earlier work on the same paging queue.
+  if (paging_fence > reservation->pending.value) {
+    reservation->pending = (amdf_gpu_dxg_mapping_point_t){
+        .fence = attachment->paging_synchronization_object_handle,
+        .progress = attachment->paging_progress_fence,
+        .value = paging_fence,
+    };
   }
-  if (paging_fence > *last_paging_fence) {
-    *last_paging_fence = paging_fence;
-  }
-  return AMDF_STATUS_OK;
+  return mapped_address == address
+             ? AMDF_STATUS_OK
+             : amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
 }
 
-static amdf_status_t amdf_gpu_dxg_memory_reservation_join_batch(
+static amdf_status_t amdf_gpu_dxg_memory_reservation_join(
     amdf_gpu_dxg_memory_reservation_t* reservation) {
+  const amdf_gpu_dxg_mapping_point_t point = reservation->pending;
+  if (point.value == 0) {
+    return AMDF_STATUS_OK;
+  }
   const amdf_gpu_dxg_memory_reservation_attachment_t* attachment =
       &reservation->attachments[reservation->publisher_ordinal];
-  const amdf_gpu_dxg_mapping_point_t point = reservation->pending;
   const amdf_status_t status = attachment->native_api->wait_for_paging(
       attachment->native_context, attachment->device_handle, point.fence,
       point.progress, point.value);
@@ -235,7 +245,7 @@ amdf_status_t amdf_gpu_dxg_memory_reservation_update(
         reservation->publisher_ordinal = access_ordinal;
       }
       if (amdf_status_is_ok(status)) {
-        return amdf_gpu_dxg_memory_reservation_join_batch(reservation);
+        return amdf_gpu_dxg_memory_reservation_join(reservation);
       }
       // An older driver can support scalar paging without a synchronization
       // context. Only a capability rejection before publication is replayable.
@@ -246,7 +256,6 @@ amdf_status_t amdf_gpu_dxg_memory_reservation_update(
       attachment->publish_batch = NULL;
     }
   }
-  uint64_t fence = 0;
   amdf_status_t status = AMDF_STATUS_OK;
   reservation->publisher_ordinal = access_ordinal;
   *mutation_started = true;
@@ -266,17 +275,14 @@ amdf_status_t amdf_gpu_dxg_memory_reservation_update(
       const uint64_t length =
           remaining < source.byte_length ? remaining : source.byte_length;
       status = amdf_gpu_dxg_memory_reservation_map(
-          attachment,
+          reservation,
           reservation->address + entry->target_byte_offset + completed, length,
-          source.allocation_handle, source.byte_offset, entry->access, &fence);
+          source.allocation_handle, source.byte_offset, entry->access);
       completed += length;
     }
   }
   if (amdf_status_is_ok(status)) {
-    status = attachment->native_api->wait_for_paging(
-        attachment->native_context, attachment->device_handle,
-        attachment->paging_synchronization_object_handle,
-        attachment->paging_progress_fence, fence);
+    status = amdf_gpu_dxg_memory_reservation_join(reservation);
   }
   return status;
 }
@@ -284,26 +290,15 @@ amdf_status_t amdf_gpu_dxg_memory_reservation_update(
 amdf_status_t amdf_gpu_dxg_memory_reservation_detach(
     amdf_gpu_dxg_memory_reservation_t* reservation, uint32_t access_ordinal) {
   (void)access_ordinal;
-  // Detach uses the ordinary paging queue. A failed host wait on the distinct
-  // companion context must be joined before removal can certify reuse.
-  if (reservation->pending.value != 0) {
-    const amdf_status_t status =
-        amdf_gpu_dxg_memory_reservation_join_batch(reservation);
-    if (!amdf_status_is_ok(status)) {
-      return status;
-    }
-  }
-  const amdf_gpu_dxg_memory_reservation_attachment_t* attachment =
-      &reservation->attachments[reservation->publisher_ordinal];
-  uint64_t fence = 0;
-  amdf_status_t status = amdf_gpu_dxg_memory_reservation_map(
-      attachment, reservation->address, reservation->byte_length, 0, 0, 0,
-      &fence);
+  // NoAccess can complete synchronously without returning a paging point.
+  // Order it after every accepted edit, including an earlier failed detach.
+  amdf_status_t status = amdf_gpu_dxg_memory_reservation_join(reservation);
   if (amdf_status_is_ok(status)) {
-    status = attachment->native_api->wait_for_paging(
-        attachment->native_context, attachment->device_handle,
-        attachment->paging_synchronization_object_handle,
-        attachment->paging_progress_fence, fence);
+    status = amdf_gpu_dxg_memory_reservation_map(
+        reservation, reservation->address, reservation->byte_length, 0, 0, 0);
+  }
+  if (amdf_status_is_ok(status)) {
+    status = amdf_gpu_dxg_memory_reservation_join(reservation);
   }
   return status;
 }

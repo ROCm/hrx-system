@@ -151,7 +151,9 @@ extern "C" uint32_t __wrap_amdf_linux_dxg_connection_invoke(void* context,
         return static_cast<uint32_t>(current_state->map_status);
       }
       map->VirtualAddress = map->BaseAddress;
-      map->PagingFenceValue = current_state->next_paging_fence++;
+      if (current_state->map_status == kStatusPending) {
+        map->PagingFenceValue = current_state->next_paging_fence++;
+      }
       return static_cast<uint32_t>(current_state->map_status);
     }
     case 0x0E: {
@@ -482,6 +484,51 @@ TEST_F(LinuxDxgMemoryReservationTest,
                 Operation::kMap, Operation::kWait, Operation::kQueryDeviceState,
                 Operation::kFree}));
 }
+
+class LinuxDxgMappingFailureTest
+    : public LinuxDxgMemoryReservationTest,
+      public ::testing::WithParamInterface<uint32_t> {};
+
+TEST_P(LinuxDxgMappingFailureTest,
+       RemovalStopsQueuesButPreservesCleanupResult) {
+  auto* reservation = CreateReservation();
+  ASSERT_NE(reservation, nullptr);
+  amdf_gpu_umd_kernel_queue_t* queue = nullptr;
+  ASSERT_EQ(amdf_gpu_linux_dxg_kernel_queue_create(
+                &device_, AMDF_QUEUE_COMMAND_TYPE_GPU_PM4, &queue),
+            AMDF_STATUS_OK);
+  constexpr NTSTATUS kStatusDeviceRemoved = static_cast<NTSTATUS>(0xC00002B6u);
+  state_.map_status = kStatusDeviceRemoved;
+  state_.mapping_issue_status = kStatusDeviceRemoved;
+  const amdf_status_t lost =
+      amdf_linux_dxg_kmt_make_status(kStatusDeviceRemoved);
+  const amdf_gpu_umd_mapping_update_t updates[] = {
+      {.target_byte_offset = 0, .byte_length = 4096},
+      {.target_byte_offset = 8192, .byte_length = 4096},
+  };
+  bool mutated = false;
+  EXPECT_EQ(amdf_gpu_linux_dxg_memory_reservation_update(
+                reservation, 0, GetParam(), updates, &mutated),
+            lost);
+  EXPECT_EQ(state_.maps.size(), GetParam() == 1 ? 1u : 0u);
+  EXPECT_EQ(state_.mapping_predecessors.size(), GetParam() == 2 ? 1u : 0u);
+  EXPECT_TRUE(mutated);
+  EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_terminal_status(queue), lost);
+
+  state_.map_status = kStatusNoMemory;
+  EXPECT_EQ(amdf_gpu_linux_dxg_memory_reservation_detach(reservation, 0),
+            amdf_linux_dxg_kmt_make_status(kStatusNoMemory));
+  EXPECT_TRUE(state_.frees.empty());
+  state_.map_status = 0;
+  EXPECT_EQ(amdf_gpu_linux_dxg_memory_reservation_destroy(reservation),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(state_.frees.size(), 1u);
+  EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_terminal_status(queue), lost);
+  EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_destroy(queue), AMDF_STATUS_OK);
+}
+
+INSTANTIATE_TEST_SUITE_P(ScalarAndBatch, LinuxDxgMappingFailureTest,
+                         ::testing::Values(1u, 2u));
 
 TEST_F(LinuxDxgMemoryReservationTest, SharesOneContextAndJoinsBeforeDetach) {
   auto* first = CreateReservation();

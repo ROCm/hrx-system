@@ -18,7 +18,12 @@
 namespace {
 
 constexpr NTSTATUS kStatusNoMemory = static_cast<NTSTATUS>(0xC0000017u);
-constexpr NTSTATUS kStatusDeviceRemoved = static_cast<NTSTATUS>(0xC00002B6u);
+constexpr NTSTATUS kDeviceFailures[] = {
+    static_cast<NTSTATUS>(0xC00002B6u),  // STATUS_DEVICE_REMOVED
+    static_cast<NTSTATUS>(0xC0000507u),  // STATUS_DEVICE_HUNG
+    // STATUS_GRAPHICS_GPU_EXCEPTION_ON_DEVICE
+    static_cast<NTSTATUS>(0xC01E0200u),
+};
 
 struct FakeDeviceState {
   // Result from the execution-state query.
@@ -110,13 +115,25 @@ TEST_F(LinuxDxgDeviceStatusTest, RejectedOperationDoesNotFailActiveDevice) {
   EXPECT_EQ(state_.query_count.load(), 1u);
 }
 
-TEST_F(LinuxDxgDeviceStatusTest, ExplicitRemovalIsStickyWithoutDiagnostics) {
-  const amdf_status_t removed =
-      amdf_linux_dxg_kmt_make_status(kStatusDeviceRemoved);
-  EXPECT_EQ(Observe(kStatusDeviceRemoved), removed);
-  EXPECT_EQ(Observe(kStatusNoMemory), removed);
-  EXPECT_EQ(amdf_gpu_linux_dxg_device_status_query(&status_), removed);
-  EXPECT_EQ(state_.query_count.load(), 0u);
+TEST_F(LinuxDxgDeviceStatusTest, ExplicitDeviceLossNeedsNoDiagnostics) {
+  for (NTSTATUS failure : kDeviceFailures) {
+    amdf_gpu_linux_dxg_device_status_initialize(&status_);
+    const amdf_status_t lost = amdf_linux_dxg_kmt_make_status(failure);
+    EXPECT_EQ(Observe(failure), lost);
+    EXPECT_EQ(Observe(kStatusNoMemory), lost);
+    EXPECT_EQ(amdf_gpu_linux_dxg_device_status_query(&status_), lost);
+    EXPECT_EQ(state_.query_count.load(), 0u);
+  }
+}
+
+TEST_F(LinuxDxgDeviceStatusTest, DiagnosticsCanReportDeviceLossDirectly) {
+  for (NTSTATUS failure : kDeviceFailures) {
+    amdf_gpu_linux_dxg_device_status_initialize(&status_);
+    state_.query_status = failure;
+    const amdf_status_t lost = amdf_linux_dxg_kmt_make_status(failure);
+    EXPECT_EQ(Observe(kStatusNoMemory), lost);
+    EXPECT_EQ(amdf_gpu_linux_dxg_device_status_query(&status_), lost);
+  }
 }
 
 TEST_F(LinuxDxgDeviceStatusTest, TerminalExecutionStatesAreSticky) {

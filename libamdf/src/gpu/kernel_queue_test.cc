@@ -633,6 +633,20 @@ TEST_P(GpuKernelQueueTest, NativeExecutionFailureIsDeviceLoss) {
   EXPECT_EQ(status.state, AMDF_QUEUE_STATE_DEVICE_LOST);
 }
 
+TEST_P(GpuKernelQueueTest, NativeRemovalDoesNotRetireSubmittedWork) {
+  uint64_t submission = 0;
+  ASSERT_EQ(Submit(&submission), AMDF_STATUS_OK);
+  const amdf_status_t removed =
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, UINT32_C(0xC00002B6));
+  device.native.queue.terminal_status = removed;
+  const auto status = Refresh();
+  EXPECT_EQ(status.terminal_status, removed);
+  EXPECT_EQ(status.state, AMDF_QUEUE_STATE_DEVICE_LOST);
+  EXPECT_EQ(status.retired_submission, 0u);
+  device.native.queue.progress = submission;
+  EXPECT_EQ(Refresh().retired_submission, submission);
+}
+
 TEST_P(GpuKernelQueueTest, ConfiguredCapacityReclaimsCompletedCreditsOnSubmit) {
   ASSERT_EQ(CreateQueue(3), AMDF_STATUS_OK);
   uint64_t submission = 0;

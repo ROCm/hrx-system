@@ -42,6 +42,20 @@ static amdf_status_t amdf_gpu_linux_dxg_memory_reserve_address(
   return status;
 }
 
+static amdf_status_t amdf_gpu_linux_dxg_memory_paging_error(
+    amdf_gpu_umd_device_t* device, NTSTATUS native_status) {
+  const amdf_status_t status = amdf_linux_dxg_kmt_make_status(native_status);
+  // A clear after device loss must report its own result. The original
+  // failure remains authoritative for queues sharing the device.
+  if (!amdf_status_is_ok(
+          amdf_gpu_linux_dxg_device_status_query(&device->status))) {
+    return status;
+  }
+  return amdf_gpu_linux_dxg_device_status_observe_error(
+      &device->status, device->logical_device.kmt,
+      device->logical_device.native, status);
+}
+
 static amdf_status_t amdf_gpu_linux_dxg_memory_map_allocation(
     void* context, uint32_t paging_queue_handle, uint64_t address,
     uint32_t allocation_handle, uint64_t allocation_byte_offset,
@@ -61,7 +75,7 @@ static amdf_status_t amdf_gpu_linux_dxg_memory_map_allocation(
   const NTSTATUS native_status = amdf_linux_dxg_kmt_map_gpu_virtual_address(
       device->logical_device.kmt, &map);
   if (!amdf_gpu_linux_dxg_memory_status_is_success_or_pending(native_status)) {
-    return amdf_linux_dxg_kmt_make_status(native_status);
+    return amdf_gpu_linux_dxg_memory_paging_error(device, native_status);
   }
   *out_address = map.VirtualAddress;
   *out_paging_fence = map.PagingFenceValue;
@@ -82,7 +96,7 @@ static amdf_status_t amdf_gpu_linux_dxg_memory_make_resident(
   const NTSTATUS native_status = amdf_linux_dxg_kmt_make_resident(
       device->logical_device.kmt, &make_resident);
   if (!amdf_gpu_linux_dxg_memory_status_is_success_or_pending(native_status)) {
-    return amdf_linux_dxg_kmt_make_status(native_status);
+    return amdf_gpu_linux_dxg_memory_paging_error(device, native_status);
   }
   *out_resident_allocation_count = make_resident.NumAllocations;
   *out_paging_fence = make_resident.PagingFenceValue;

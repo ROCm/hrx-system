@@ -186,6 +186,28 @@ static inline bool amdf_status_is_permission_denied(amdf_status_t status) {
   }
 }
 
+/// Recognizes portable and DXG reports of device loss without discarding the
+/// original domain or code. Inspects only the supplied value. Device loss
+/// alone establishes no completion or resource retirement.
+static inline bool amdf_status_is_device_lost(amdf_status_t status) {
+  const uint32_t code = amdf_status_code(status);
+  switch (amdf_status_domain(status)) {
+    case AMDF_STATUS_DOMAIN_API:
+      return code == AMDF_STATUS_CODE_DEVICE_LOST;
+    case AMDF_STATUS_DOMAIN_NTSTATUS:
+      // STATUS_DEVICE_REMOVED, STATUS_DEVICE_HUNG, and
+      // STATUS_GRAPHICS_GPU_EXCEPTION_ON_DEVICE.
+      return code == UINT32_C(0xc00002b6) || code == UINT32_C(0xc0000507) ||
+             code == UINT32_C(0xc01e0200);
+    case AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION:
+      // D3DKMT_DEVICEEXECUTION_RESET through ERROR_DMAPAGEFAULT. ACTIVE
+      // and unrecognized states provide no evidence of device loss.
+      return code >= 2 && code <= 7;
+    default:
+      return false;
+  }
+}
+
 /// Type identifier carried by every extensible API structure.
 typedef uint32_t amdf_structure_type_t;
 enum amdf_structure_type_e {
