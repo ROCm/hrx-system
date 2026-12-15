@@ -566,28 +566,6 @@ static bool loom_motion_loop_is_proven_nonempty(
                                           loom_loop_like_step(loop)));
 }
 
-bool loom_motion_op_is_ordinary_load(const loom_module_t* module,
-                                     const loom_op_t* op) {
-  if (!module || !op || iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD) ||
-      op->region_count != 0 || op->tied_result_count != 0) {
-    return false;
-  }
-  const loom_trait_flags_t traits = loom_op_effective_traits(module, op);
-  if (!loom_traits_may_read(traits) || loom_traits_may_write(traits) ||
-      iree_any_bit_set(
-          traits,
-          LOOM_TRAIT_TERMINATOR | LOOM_TRAIT_HINT | LOOM_TRAIT_CONVERGENT |
-              LOOM_TRAIT_UNIQUE_IDENTITY | LOOM_TRAIT_POISON_BOUNDARY |
-              LOOM_TRAIT_MEMORY_FENCE | LOOM_TRAIT_NON_DETERMINISTIC |
-              LOOM_TRAIT_OBSERVABLE_EFFECT | LOOM_TRAIT_UNKNOWN_EFFECTS)) {
-    return false;
-  }
-  const loom_memory_access_t access = loom_memory_access_cast(module, op);
-  return loom_memory_access_isa(access) &&
-         loom_memory_access_operation_kind(access) ==
-             LOOM_MEMORY_ACCESS_OPERATION_LOAD;
-}
-
 static bool loom_motion_request_is_ordinary_load(
     const loom_movement_request_t* request) {
   if (!request || request->source.kind != LOOM_MOVEMENT_ENDPOINT_VIEW) {

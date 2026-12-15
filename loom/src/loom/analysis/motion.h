@@ -186,11 +186,6 @@ iree_status_t loom_motion_plan_loop_entry(
     loom_motion_analysis_t* analysis, loom_loop_like_t loop,
     loom_motion_loop_entry_plan_t* out_plan);
 
-// Returns true when |op| is an ordinary unmasked view or vector load with no
-// write, ordering, convergence, identity, or nondeterministic semantics.
-bool loom_motion_op_is_ordinary_load(const loom_module_t* module,
-                                     const loom_op_t* op);
-
 // Creates a lazy read-barrier table using |arena| storage. The first query in a
 // block captures source-order segments for every operation then live in that
 // block. Later-created operations are indexed once as contiguous runs when

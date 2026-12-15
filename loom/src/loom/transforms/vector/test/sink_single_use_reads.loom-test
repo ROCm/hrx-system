@@ -139,3 +139,32 @@ func.def @sinks_fragment_rhs_load_to_mma(%rhs_buffer: buffer, %base: offset, %lh
   %result = vector.mma %lhs, %rhs, %scaled : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
   func.return %result : vector<8xf32>
 }
+
+// ====
+
+// The first user needs two independent reads together. The remaining users
+// each have one read to move, in the reverse of their definition order.
+func.def @overlapping_vector_reads(%input: buffer, %base: offset) -> (vector<4xf32>) {
+  %view = buffer.view %input[%base] : buffer -> view<16xf32>
+  %a = vector.load %view[0] : view<16xf32> -> vector<4xf32>
+  %b = vector.load %view[4] : view<16xf32> -> vector<4xf32>
+  %c = vector.load %view[8] : view<16xf32> -> vector<4xf32>
+  %d = vector.load %view[12] : view<16xf32> -> vector<4xf32>
+  %product = vector.mulf %d, %c : vector<4xf32>
+  %sum = vector.addf %product, %b : vector<4xf32>
+  %result = vector.mulf %a, %sum : vector<4xf32>
+  func.return %result : vector<4xf32>
+}
+
+// ----
+func.def @overlapping_vector_reads(%input: buffer, %base: offset) -> (vector<4xf32>) {
+  %view = buffer.view %input[%base] : buffer -> view<16xf32>
+  %c = vector.load %view[8] : view<16xf32> -> vector<4xf32>
+  %d = vector.load %view[12] : view<16xf32> -> vector<4xf32>
+  %product = vector.mulf %d, %c : vector<4xf32>
+  %b = vector.load %view[4] : view<16xf32> -> vector<4xf32>
+  %sum = vector.addf %product, %b : vector<4xf32>
+  %a = vector.load %view[0] : view<16xf32> -> vector<4xf32>
+  %result = vector.mulf %a, %sum : vector<4xf32>
+  func.return %result : vector<4xf32>
+}
