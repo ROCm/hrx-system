@@ -271,7 +271,7 @@ def _integer_matrix_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
 
 
 def _packed_dot_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
-    """Selects the configured 8-bit channel multiply used by dot4i."""
+    """Selects the configured 8-bit channel multiply used by packed dots."""
 
     return (
         _DescriptorSpec(

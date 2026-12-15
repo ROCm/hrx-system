@@ -57,8 +57,8 @@ func.def @packed_nibble_dots(%storage_buffer: buffer) {
   func.return
 }
 
-// Mixed signedness is a distinct target capability. Q4 offset-binary rows
-// become signed nibbles by toggling each packed sign bit.
+// Q4 offset-binary rows become signed nibbles by toggling the high bit of
+// each field. Consume the transformed words alongside both mixed orders.
 func.def @packed_mixed_nibble_dots(%storage_buffer: buffer) {
   %lhs_origin = index.constant 0 : offset
   %rhs_origin = index.constant 64 : offset
@@ -80,6 +80,36 @@ func.def @packed_mixed_nibble_dots(%storage_buffer: buffer) {
   %signed_lhs = vector.xori %lhs, %offset_to_signed_mask : vector<1xi32>
   %q4 = vector.dot8i4<s4u4> %signed_lhs, %rhs, %accumulator : vector<1xi32>
   vector.store %q4, %outputs[2] : vector<1xi32>, view<3xi32>
+  func.return
+}
+
+// With packets of 4, 8, or 16 words, seventeen groups leave one live
+// result in the last packet. The byte dot feeds all four nibble dots.
+// Compare the whole binding, including the padding after each output.
+func.def @packed_dot_tails(%storage_buffer: buffer) {
+  %lhs_origin = index.constant 0 : offset
+  %rhs_origin = index.constant 128 : offset
+  %accumulator_origin = index.constant 256 : offset
+  %output_origin = index.constant 384 : offset
+  %storage = buffer.assume.alignment %storage_buffer {minimum_alignment = 64} : buffer
+  %lhs_view = buffer.view %storage[%lhs_origin] : buffer -> view<17xi32>
+  %rhs_view = buffer.view %storage[%rhs_origin] : buffer -> view<17xi32>
+  %accumulator_view = buffer.view %storage[%accumulator_origin] : buffer -> view<17xi32>
+  %outputs = buffer.view %storage[%output_origin] : buffer -> view<128xi32>
+  %lhs = vector.load %lhs_view[0] : view<17xi32> -> vector<17xi32>
+  %rhs = vector.load %rhs_view[0] : view<17xi32> -> vector<17xi32>
+  %accumulator = vector.load %accumulator_view[0] : view<17xi32> -> vector<17xi32>
+  %lhs_bytes = vector.bitcast %lhs : vector<17xi32> to vector<68xi8>
+  %rhs_bytes = vector.bitcast %rhs : vector<17xi32> to vector<68xi8>
+  %partial = vector.dot4i<s8u8> %lhs_bytes, %rhs_bytes, %accumulator : vector<68xi8>, vector<68xi8>, vector<17xi32>
+  %s4s4 = vector.dot8i4<s4s4> %lhs, %rhs, %partial : vector<17xi32>
+  vector.store %s4s4, %outputs[0] : vector<17xi32>, view<128xi32>
+  %u4s4 = vector.dot8i4<u4s4> %lhs, %rhs, %partial : vector<17xi32>
+  vector.store %u4s4, %outputs[32] : vector<17xi32>, view<128xi32>
+  %s4u4 = vector.dot8i4<s4u4> %lhs, %rhs, %partial : vector<17xi32>
+  vector.store %s4u4, %outputs[64] : vector<17xi32>, view<128xi32>
+  %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %partial : vector<17xi32>
+  vector.store %u4u4, %outputs[96] : vector<17xi32>, view<128xi32>
   func.return
 }
 
@@ -222,7 +252,64 @@ func.def @packed_mixed_nibble_dots_oracle(%storage_buffer: buffer) {
   func.return
 }
 
+func.def @packed_dot_tails_oracle(%storage_buffer: buffer) {
+  %lhs_origin = index.constant 0 : offset
+  %rhs_origin = index.constant 128 : offset
+  %accumulator_origin = index.constant 256 : offset
+  %output_origin = index.constant 384 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 17 : index
+  %step = index.constant 1 : index
+  %byte_group_width = index.constant 4 : index
+  %row_width = index.constant 32 : index
+  %lhs = buffer.view %storage_buffer[%lhs_origin] : buffer -> view<17xi32>
+  %rhs = buffer.view %storage_buffer[%rhs_origin] : buffer -> view<17xi32>
+  %lhs_bytes = buffer.view %storage_buffer[%lhs_origin] : buffer -> view<68xi8>
+  %rhs_bytes = buffer.view %storage_buffer[%rhs_origin] : buffer -> view<68xi8>
+  %accumulators = buffer.view %storage_buffer[%accumulator_origin] : buffer -> view<17xi32>
+  %outputs = buffer.view %storage_buffer[%output_origin] : buffer -> view<128xi32>
+  scf.for %group = [%begin to %end step %step] {
+    %base = index.mul %group, %byte_group_width : index
+    %initial = view.load %accumulators[%group] : view<17xi32> -> i32
+    %partial = scf.for %lane = [%begin to %byte_group_width step %step](%sum = %initial : i32) -> (i32) {
+      %position = index.add %base, %lane : index
+      %left = view.load %lhs_bytes[%position] : view<68xi8> -> i8
+      %right = view.load %rhs_bytes[%position] : view<68xi8> -> i8
+      %signed_left = scalar.extsi %left : i8 to i32
+      %unsigned_right = scalar.extui %right : i8 to i32
+      %product = scalar.muli %signed_left, %unsigned_right : i32
+      %next = scalar.addi %sum, %product : i32
+      scf.yield %next : i32
+    }
+    %lhs_word = view.load %lhs[%group] : view<17xi32> -> i32
+    %rhs_word = view.load %rhs[%group] : view<17xi32> -> i32
+    %s4s4, %u4u4, %u4s4, %s4u4, %q4 = func.call @dot8_reference(%lhs_word, %rhs_word, %partial) : (i32, i32, i32) -> (i32, i32, i32, i32, i32)
+    view.store %s4s4, %outputs[%group] : i32, view<128xi32>
+    %row1 = index.add %group, %row_width : index
+    view.store %u4s4, %outputs[%row1] : i32, view<128xi32>
+    %row2 = index.add %row1, %row_width : index
+    view.store %s4u4, %outputs[%row2] : i32, view<128xi32>
+    %row3 = index.add %row2, %row_width : index
+    view.store %u4u4, %outputs[%row3] : i32, view<128xi32>
+  }
+  func.return
+}
+
 check.scenario @packed_byte_dot_values {
+  // The first words are 0xFF and 1. The two mixed products are -1 and 255.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(255) step(-254) period(15) : tensor<160xi32>
+    check.compare<@packed_byte_dots, @packed_byte_dots_oracle>(%storage) : (tensor<160xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<160xi32>
+    }
+  }
+  // The top bytes contribute -128 * 128 to a mixed dot seeded at INT_MIN.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(-2147483648) : tensor<160xi32>
+    check.compare<@packed_byte_dots, @packed_byte_dots_oracle>(%storage) : (tensor<160xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<160xi32>
+    }
+  }
   // Positive signed products cross INT_MAX; saturating accumulation would
   // disagree with the scalar oracle's ordinary wrapping additions.
   check.trial[1](%trial: index, %entropy: check.entropy) {
@@ -250,6 +337,13 @@ check.scenario @packed_byte_dot_values {
 }
 
 check.scenario @packed_nibble_dot_values {
+  // Positive products must wrap across INT_MAX.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(2147483647) : tensor<64xi32>
+    check.compare<@packed_nibble_dots, @packed_nibble_dots_oracle>(%storage) : (tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<64xi32>
+    }
+  }
   check.trial[16](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %storage = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<64xi32>
@@ -261,11 +355,36 @@ check.scenario @packed_nibble_dot_values {
 }
 
 check.scenario @packed_mixed_nibble_dot_values {
+  // The first words are 0xF and 1. The two mixed products are -1 and 15.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(15) step(-14) period(15) : tensor<64xi32>
+    check.compare<@packed_mixed_nibble_dots, @packed_mixed_nibble_dots_oracle>(%storage) : (tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<64xi32>
+    }
+  }
+  // The top nibbles contribute -8 * 8 to a mixed dot seeded at INT_MIN.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(-2147483648) : tensor<64xi32>
+    check.compare<@packed_mixed_nibble_dots, @packed_mixed_nibble_dots_oracle>(%storage) : (tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<64xi32>
+    }
+  }
   check.trial[16](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %storage = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<64xi32>
     check.compare<@packed_mixed_nibble_dots, @packed_mixed_nibble_dots_oracle>(%storage) : (tensor<64xi32>) -> () {
       check.expect.bitwise actual(%storage) expected(%storage) : tensor<64xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @packed_dot_tail_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %storage = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<224xi32>
+    check.compare<@packed_dot_tails, @packed_dot_tails_oracle>(%storage) : (tensor<224xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<224xi32>
     }
   }
   check.return

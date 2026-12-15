@@ -35,10 +35,6 @@ from loom.target.arch.amd.xdna.aie2p.contracts.floating_dot import (
 from loom.target.arch.amd.xdna.aie2p.contracts.memory import (
     AIE2P_VIEW_ELEMENT_TYPES,
 )
-from loom.target.arch.amd.xdna.aie2p.contracts.packed_dot import (
-    _DOT4_GROW_CONTROL,
-    _DOT4_TRANSPOSE_CONTROL,
-)
 from loom.target.arch.amd.xdna.aie2p.contracts.reduction import (
     _F32X16_REDUCTION_CONTROLS,
     _I32_REDUCTION_CONTROLS,
@@ -55,6 +51,7 @@ from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
     DescriptorRule,
+    EmitDescriptorOp,
     EmitRegisterConcat,
     EmitRegisterCopy,
     EmitRegisterSlice,
@@ -75,6 +72,61 @@ def _selects_predicates(rule: DescriptorRule) -> bool:
         if guard.field == "result" and guard.type_pattern is not None
     )
     return payload.element == "i1"
+
+
+def test_integer_dots_preserve_each_input_sign() -> None:
+    # Check every kind against the two channel-multiply control bits.
+    # Nibble signs are consumed by the unpack instead of the multiply.
+    for bits, source_op, kinds in (
+        (8, vector.vector_dot4i, vector.IntegerDot4Kind),
+        (4, vector.vector_dot8i4, vector.IntegerDot8I4Kind),
+    ):
+        dots = [
+            rule
+            for rule in AIE2P_CORE_CONTRACT_FRAGMENT.cases
+            if rule.source_op is source_op
+        ]
+        assert len(dots) == 2 * len(kinds.cases)
+        for kind in kinds.cases:
+            matching = [
+                rule
+                for rule in dots
+                if Guard.enum_attr_equals("kind", kind.keyword) in rule.guards
+            ]
+            assert len(matching) == 2
+            for chunks, rule in enumerate(matching, start=1):
+                assert (
+                    Guard.value_type(
+                        "result",
+                        Vector(
+                            "i32",
+                            minimum_static_elements=8 * chunks - 7,
+                            maximum_static_elements=8 * chunks,
+                        ),
+                    )
+                    in rule.guards
+                )
+                instructions = [
+                    emit for emit in rule.emit if isinstance(emit, EmitDescriptorOp)
+                ]
+                controls = [
+                    emit.immediates["i"] for emit in instructions if emit.immediates
+                ]
+                if bits == 8:
+                    signs = {"u8u8": 0x48, "u8s8": 0x248, "s8u8": 0x148, "s8s8": 0x348}
+                    assert controls == [0, 46, signs[kind.keyword]]
+                else:
+                    assert controls == [0, 35, 0x348]
+                    lanes = 64 * chunks
+                    assert [op.descriptor.key for op in instructions[1:3]] == [
+                        f"amd.xdna.aie2p.unpack.{sign}4x{lanes}.to.{sign}8x{lanes}.configured"
+                        for sign in kind.keyword[::2]
+                    ]
+                assert (
+                    sum(op.descriptor is rule.descriptor for op in instructions)
+                    == chunks
+                )
+                assert instructions[-1].descriptor.key == "amd.xdna.aie2p.add.i32x16"
 
 
 def test_core_contract_closes_scalar_and_vector_families() -> None:
@@ -655,90 +707,6 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
     assert vector_multiply.emit[3].immediates == {"i": 0}
     assert vector_multiply.emit[4].immediates == {"i": 1}
     assert vector_multiply.emit[5].immediates == {"i": 0}
-
-    packed_dot_rules = [rule for rule in rules if rule.source_op is vector.vector_dot4i]
-    assert len(packed_dot_rules) == 8
-    assert [rule.guards[0].enum_keyword for rule in packed_dot_rules] == [
-        "u8u8",
-        "u8u8",
-        "u8s8",
-        "u8s8",
-        "s8u8",
-        "s8u8",
-        "s8s8",
-        "s8s8",
-    ]
-    assert all(
-        rule.descriptor.key == "amd.xdna.aie2p.dot4i.i8x64.configured"
-        for rule in packed_dot_rules
-    )
-    dot4_chunk_descriptors = [
-        "amd.xdna.aie2p.shuffle.x.configured",
-        "amd.xdna.aie2p.shuffle.x.configured",
-        "amd.xdna.aie2p.shuffle.x.configured",
-        "amd.xdna.aie2p.move.vector512",
-        "amd.xdna.aie2p.dot4i.i8x64.configured",
-        "amd.xdna.aie2p.move.accumulator512.to.vector512",
-    ]
-    for kind_index, (kind, multiply_control) in enumerate(
-        (("u8u8", 0x48), ("u8s8", 0x248), ("s8u8", 0x148), ("s8s8", 0x348))
-    ):
-        low_rule, high_rule = packed_dot_rules[kind_index * 2 : kind_index * 2 + 2]
-        assert (
-            Guard.value_type(
-                "lhs",
-                Vector("i8", minimum_static_elements=4, maximum_static_elements=32),
-            )
-            in low_rule.guards
-        )
-        assert (
-            Guard.value_type(
-                "acc",
-                Vector("i32", minimum_static_elements=1, maximum_static_elements=8),
-            )
-            in low_rule.guards
-        )
-        assert (
-            Guard.value_type(
-                "lhs",
-                Vector("i8", minimum_static_elements=36, maximum_static_elements=64),
-            )
-            in high_rule.guards
-        )
-        assert (
-            Guard.value_type(
-                "acc",
-                Vector("i32", minimum_static_elements=9, maximum_static_elements=16),
-            )
-            in high_rule.guards
-        )
-        for rule, chunk_count in ((low_rule, 1), (high_rule, 2)):
-            assert rule.report_key == f"dot4i_{kind}_{chunk_count}x256"
-            descriptor_emits = [
-                emit
-                for emit in rule.emit
-                if not isinstance(emit, (EmitRegisterConcat, EmitRegisterSlice))
-            ]
-            assert [emit.descriptor.key for emit in descriptor_emits] == [
-                "amd.xdna.aie2p.constant.i32.mova",
-                "amd.xdna.aie2p.splat.i8x64",
-                "amd.xdna.aie2p.constant.i32.mova",
-                "amd.xdna.aie2p.constant.i32.mova",
-                "amd.xdna.aie2p.constant.i32.mova",
-                *dot4_chunk_descriptors * chunk_count,
-                "amd.xdna.aie2p.add.i32x16",
-            ]
-            assert descriptor_emits[2].immediates == {"i": _DOT4_TRANSPOSE_CONTROL}
-            assert descriptor_emits[3].immediates == {"i": _DOT4_GROW_CONTROL}
-            assert descriptor_emits[4].immediates == {"i": multiply_control}
-            assert (
-                sum(isinstance(emit, EmitRegisterSlice) for emit in rule.emit)
-                == 1 + 5 * chunk_count
-            )
-            assert (
-                sum(isinstance(emit, EmitRegisterConcat) for emit in rule.emit)
-                == 1 + 4 * chunk_count
-            )
 
     reduction_rules = [rule for rule in rules if rule.source_op is vector.vector_reduce]
     f32_reductions = [
