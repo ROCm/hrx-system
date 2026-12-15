@@ -1210,9 +1210,9 @@ def test_vector_vop2_rules_materialize_vsrc1_as_vgpr() -> None:
         (vector.vector_andi, "amdgpu.v_and_b32", 4),
         (vector.vector_ori, "amdgpu.v_or_b32", 4),
         (vector.vector_xori, "amdgpu.v_xor_b32", 4),
-        (vector.vector_shli, "amdgpu.v_lshlrev_b32", 1),
-        (vector.vector_shrsi, "amdgpu.v_ashrrev_i32", 1),
-        (vector.vector_shrui, "amdgpu.v_lshrrev_b32", 1),
+        (vector.vector_shli, "amdgpu.v_lshlrev_b32", 2),
+        (vector.vector_shrsi, "amdgpu.v_ashrrev_i32", 2),
+        (vector.vector_shrui, "amdgpu.v_lshrrev_b32", 2),
     )
     for source_op, descriptor_key, expected_rule_count in register_cases:
         rules = tuple(

@@ -26,6 +26,7 @@ from loom.target.arch.amdgpu.contracts.integer64 import (
 )
 from loom.target.arch.amdgpu.contracts.integer_division import integer_division_rules
 from loom.target.arch.amdgpu.contracts.materializers import (
+    ADDRESS_REGISTER_MATERIALIZER,
     ADDRESS_SGPR64_MATERIALIZER,
     ADDRESS_SGPR_MATERIALIZER,
     ADDRESS_VGPR64_MATERIALIZER,
@@ -437,8 +438,6 @@ def _vgpr_binary_rule(
     descriptor: Descriptor,
     materializer: ValueMaterializer,
     *,
-    descriptor_lhs: str = "lhs",
-    descriptor_rhs: str = "rhs",
     source_lhs: str = "lhs",
     source_rhs: str = "rhs",
     lhs_materializer: ValueMaterializer | None = None,
@@ -477,8 +476,8 @@ def _vgpr_binary_rule(
             EmitDescriptorOp(
                 descriptor=descriptor,
                 operands={
-                    descriptor_lhs: _materialized_operand(source_lhs, lhs_materializer),
-                    descriptor_rhs: _materialized_operand(source_rhs, materializer),
+                    "lhs": _materialized_operand(source_lhs, lhs_materializer),
+                    "rhs": _materialized_operand(source_rhs, materializer),
                 },
                 results={"dst": _RESULT},
             ),
@@ -572,75 +571,6 @@ def _narrow_address_vgpr_binary_rule(
                     "rhs": _materialized_operand(source_rhs, ADDRESS_VGPR_MATERIALIZER),
                 },
                 results={"dst": _RESULT},
-            ),
-        ),
-    )
-
-
-def _vgpr_constant_shift_rule(
-    source_op: Op,
-    type_pattern: TypePattern,
-    descriptor: Descriptor,
-    materializer: ValueMaterializer,
-    *,
-    preserve_source_register: bool = False,
-    preserved_source_materializer: ValueMaterializer | None = None,
-    unsigned_bit_count: int | None = None,
-    unsigned_diagnostic: GuardDiagnostic | None = None,
-    register_unit_count: int | None = None,
-    source_value_guards: tuple[Guard, ...] = (),
-) -> DescriptorRule:
-    register_shape_guards = (
-        (Guard.low_value_register_unit_count("result", register_unit_count),)
-        if register_unit_count is not None
-        else ()
-    )
-    if preserve_source_register:
-        value_guards = (
-            Guard.low_value_register_class("lhs", "amdgpu.sgpr"),
-            *(
-                (Guard.value_materializable("lhs", preserved_source_materializer.name),)
-                if preserved_source_materializer is not None
-                else ()
-            ),
-        )
-        value_operand = (
-            _materialized_operand("lhs", preserved_source_materializer)
-            if preserved_source_materializer is not None
-            else ValueRef.operand("lhs")
-        )
-    else:
-        value_guards = (Guard.value_materializable("lhs", materializer.name),)
-        value_operand = _materialized_operand("lhs", materializer)
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=descriptor,
-        guards=(
-            *_typed_binary_guards(
-                type_pattern,
-                unsigned_bit_count=unsigned_bit_count,
-                unsigned_diagnostic=unsigned_diagnostic,
-            ),
-            Guard.low_value_register_class("result", "amdgpu.vgpr"),
-            *value_guards,
-            *source_value_guards,
-            *register_shape_guards,
-            Guard.value_exact_i64("rhs", diagnostic=_SHIFT_AMOUNT_DIAGNOSTIC),
-            Guard.value_i64_range(
-                "rhs",
-                0,
-                31,
-                diagnostic=_SHIFT_AMOUNT_DIAGNOSTIC,
-            ),
-            Guard.descriptor_available(descriptor),
-        ),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={"value": value_operand},
-                results={"dst": _RESULT},
-                immediates={"imm32": ValueProject.exact_i64("rhs")},
-                form=DescriptorEmitForm.OP,
             ),
         ),
     )
@@ -1351,50 +1281,91 @@ def _i1_scalar_bool_bitwise_rules(
     )
 
 
-def _i32_shift_rules(
+def _word_shift_rules(
     source_op: Op,
-    sgpr_descriptor_key: str,
-    vgpr_descriptor_key: str,
-    inline_descriptor_key: str,
+    type_pattern: TypePattern,
+    scalar_key: str,
+    vector_key: str,
     *,
-    preserve_descriptor_key: str | None = None,
+    source_value_guards: tuple[Guard, ...] = (),
 ) -> tuple[DescriptorRule, ...]:
-    sgpr_descriptor = _descriptor(sgpr_descriptor_key)
-    vgpr_descriptor = _descriptor(vgpr_descriptor_key)
-    inline_descriptor = _descriptor(inline_descriptor_key)
-    preserve_rules = (
-        (
-            _vgpr_constant_shift_rule(
-                source_op,
-                _I32,
-                _descriptor(preserve_descriptor_key),
-                I32_VGPR_MATERIALIZER,
-                preserve_source_register=True,
-            ),
+    is_index = type_pattern == _INDEX
+    scalar_descriptor = _descriptor(scalar_key)
+    scalar_rule = (
+        _narrow_address_sgpr_binary_rule(
+            source_op,
+            type_pattern,
+            scalar_descriptor,
+            source_value_guards=source_value_guards,
         )
-        if preserve_descriptor_key is not None
-        else ()
+        if is_index
+        else _sgpr_binary_rule(source_op, type_pattern, scalar_descriptor)
     )
-    return (
-        _sgpr_binary_rule(source_op, _I32, sgpr_descriptor),
-        *preserve_rules,
-        _vgpr_constant_shift_rule(
-            source_op,
-            _I32,
-            inline_descriptor,
-            I32_VGPR_MATERIALIZER,
-        ),
-        _vgpr_binary_rule(
-            source_op,
-            _I32,
-            vgpr_descriptor,
-            I32_VGPR_MATERIALIZER,
-            descriptor_lhs="shift",
-            descriptor_rhs="value",
-            source_lhs="rhs",
-            source_rhs="lhs",
-        ),
+    rules = [scalar_rule]
+    vector_guards = (
+        *_typed_binary_guards(type_pattern),
+        Guard.low_value_register_class("result", "amdgpu.vgpr"),
+        *((Guard.low_value_register_unit_count("result", 1),) if is_index else ()),
+        *source_value_guards,
     )
+
+    # An inline left shift can keep an SGPR payload in the extended form.
+    # Otherwise the reverse shift requires a VGPR payload in VSRC1.
+    vector_value = ADDRESS_VGPR_MATERIALIZER if is_index else I32_VGPR_MATERIALIZER
+    forms = [(".src0_inline", vector_value), ("", vector_value)]
+    if source_op in (scalar_bitwise.scalar_shli, index.index_shli):
+        scalar_value = (
+            ADDRESS_SGPR_MATERIALIZER if is_index else REGISTERS_SGPR_MATERIALIZER
+        )
+        forms.insert(0, (".vop3_imm", scalar_value))
+    for suffix, materializer in forms:
+        descriptor = _descriptor(vector_key + suffix)
+        operands = {"value": _materialized_operand("lhs", materializer)}
+        value_guards = (
+            (Guard.low_value_register_class("lhs", "amdgpu.sgpr"),)
+            if suffix == ".vop3_imm"
+            else ()
+        )
+        count_guards = ()
+        immediates = {}
+        if suffix:
+            count_guards = (
+                Guard.value_exact_i64("rhs", diagnostic=_SHIFT_AMOUNT_DIAGNOSTIC),
+                Guard.value_i64_range(
+                    "rhs", 0, 31, diagnostic=_SHIFT_AMOUNT_DIAGNOSTIC
+                ),
+            )
+            immediates = {"imm32": ValueProject.exact_i64("rhs")}
+        else:
+            # SRC0 accepts either bank. Even when the index spans a pair,
+            # the count is in its low word.
+            operands["shift"] = (
+                _materialized_operand("rhs", ADDRESS_REGISTER_MATERIALIZER)
+                if is_index
+                else ValueRef.operand("rhs")
+            )
+        rules.append(
+            DescriptorRule(
+                source_op=source_op,
+                descriptor=descriptor,
+                guards=(
+                    *vector_guards,
+                    Guard.value_materializable("lhs", materializer.name),
+                    *value_guards,
+                    *count_guards,
+                    Guard.descriptor_available(descriptor),
+                ),
+                emit=(
+                    EmitDescriptorOp(
+                        descriptor=descriptor,
+                        operands=operands,
+                        results={"dst": _RESULT},
+                        immediates=immediates,
+                    ),
+                ),
+            )
+        )
+    return tuple(rules)
 
 
 def _i64_word_extract_rules(source_op: Op) -> tuple[DescriptorRule, ...]:
@@ -1725,71 +1696,6 @@ def _address_scale_rules() -> tuple[DescriptorRule, ...]:
             ),
         ),
     )
-
-
-def _index_shift_rules(
-    source_op: Op,
-    sgpr_descriptor_key: str,
-    vgpr_descriptor_key: str,
-    inline_descriptor_key: str,
-    *,
-    preserve_descriptor_key: str | None = None,
-    source_value_guards: tuple[Guard, ...] = (),
-) -> tuple[DescriptorRule, ...]:
-    sgpr_descriptor = _descriptor(sgpr_descriptor_key)
-    vgpr_descriptor = _descriptor(vgpr_descriptor_key)
-    inline_descriptor = _descriptor(inline_descriptor_key)
-    preserve_descriptor = (
-        _descriptor(preserve_descriptor_key)
-        if preserve_descriptor_key is not None
-        else None
-    )
-    rules: list[DescriptorRule] = [
-        _narrow_address_sgpr_binary_rule(
-            source_op,
-            _INDEX,
-            sgpr_descriptor,
-            source_value_guards=source_value_guards,
-        )
-    ]
-    if preserve_descriptor is not None:
-        rules.append(
-            _vgpr_constant_shift_rule(
-                source_op,
-                _INDEX,
-                preserve_descriptor,
-                ADDRESS_VGPR_MATERIALIZER,
-                preserve_source_register=True,
-                preserved_source_materializer=ADDRESS_SGPR_MATERIALIZER,
-                register_unit_count=1,
-                source_value_guards=source_value_guards,
-            )
-        )
-    rules.append(
-        _vgpr_constant_shift_rule(
-            source_op,
-            _INDEX,
-            inline_descriptor,
-            ADDRESS_VGPR_MATERIALIZER,
-            register_unit_count=1,
-            source_value_guards=source_value_guards,
-        )
-    )
-    rules.append(
-        _vgpr_binary_rule(
-            source_op,
-            _INDEX,
-            vgpr_descriptor,
-            ADDRESS_VGPR_MATERIALIZER,
-            descriptor_lhs="shift",
-            descriptor_rhs="value",
-            source_lhs="rhs",
-            source_rhs="lhs",
-            register_unit_count=1,
-            source_value_guards=source_value_guards,
-        )
-    )
-    return tuple(rules)
 
 
 def _index_div_power_of_two_sgpr_rule() -> DescriptorRule:
@@ -2207,28 +2113,27 @@ def _rules() -> tuple[DescriptorRule, ...]:
         integer64_bitwise_rules(_DESCRIPTOR_SET, scalar_bitwise.scalar_xori, "xor")
     )
     rules.extend(
-        _i32_shift_rules(
+        _word_shift_rules(
             scalar_bitwise.scalar_shli,
+            _I32,
             "amdgpu.s_lshl_b32",
             "amdgpu.v_lshlrev_b32",
-            "amdgpu.v_lshlrev_b32.src0_inline",
-            preserve_descriptor_key="amdgpu.v_lshlrev_b32.vop3_imm",
         )
     )
     rules.extend(
-        _i32_shift_rules(
+        _word_shift_rules(
             scalar_bitwise.scalar_shrsi,
+            _I32,
             "amdgpu.s_ashr_i32",
             "amdgpu.v_ashrrev_i32",
-            "amdgpu.v_ashrrev_i32.src0_inline",
         )
     )
     rules.extend(
-        _i32_shift_rules(
+        _word_shift_rules(
             scalar_bitwise.scalar_shrui,
+            _I32,
             "amdgpu.s_lshr_b32",
             "amdgpu.v_lshrrev_b32",
-            "amdgpu.v_lshrrev_b32.src0_inline",
         )
     )
     rules.extend(_i64_word_extract_rules(scalar_bitwise.scalar_bitfield_extracts))
@@ -2310,20 +2215,19 @@ def _rules() -> tuple[DescriptorRule, ...]:
             )
         )
     rules.extend(
-        _index_shift_rules(
+        _word_shift_rules(
             index.index_shli,
+            _INDEX,
             "amdgpu.s_lshl_b32",
             "amdgpu.v_lshlrev_b32",
-            "amdgpu.v_lshlrev_b32.src0_inline",
-            preserve_descriptor_key="amdgpu.v_lshlrev_b32.vop3_imm",
         )
     )
     rules.extend(
-        _index_shift_rules(
+        _word_shift_rules(
             index.index_shrsi,
+            _INDEX,
             "amdgpu.s_ashr_i32",
             "amdgpu.v_ashrrev_i32",
-            "amdgpu.v_ashrrev_i32.src0_inline",
             source_value_guards=(
                 Guard.value_signed_bit_count(
                     "lhs",
@@ -2334,11 +2238,11 @@ def _rules() -> tuple[DescriptorRule, ...]:
         )
     )
     rules.extend(
-        _index_shift_rules(
+        _word_shift_rules(
             index.index_shrsi,
+            _INDEX,
             "amdgpu.s_lshr_b32",
             "amdgpu.v_lshrrev_b32",
-            "amdgpu.v_lshrrev_b32.src0_inline",
             source_value_guards=(
                 Guard.value_unsigned_bit_count("lhs", 32),
                 Guard.value_i64_range("rhs", 0, 31),
@@ -2346,20 +2250,20 @@ def _rules() -> tuple[DescriptorRule, ...]:
         )
     )
     rules.extend(
-        _index_shift_rules(
+        _word_shift_rules(
             index.index_shrui,
+            _INDEX,
             "amdgpu.s_lshr_b32",
             "amdgpu.v_lshrrev_b32",
-            "amdgpu.v_lshrrev_b32.src0_inline",
             source_value_guards=(Guard.value_signed_bit_count("lhs", 32),),
         )
     )
     rules.extend(
-        _index_shift_rules(
+        _word_shift_rules(
             index.index_shrui,
+            _INDEX,
             "amdgpu.s_lshr_b32",
             "amdgpu.v_lshrrev_b32",
-            "amdgpu.v_lshrrev_b32.src0_inline",
             source_value_guards=(
                 Guard.value_unsigned_bit_count("lhs", 32),
                 Guard.value_i64_range("rhs", 0, 31),
@@ -2395,6 +2299,7 @@ AMDGPU_INTEGER_CONTRACT_FRAGMENT = ContractFragment(
     descriptor_set=_DESCRIPTOR_SET,
     public_header="loom/target/arch/amdgpu/contracts/integer.h",
     materializers=(
+        ADDRESS_REGISTER_MATERIALIZER,
         ADDRESS_SGPR_MATERIALIZER,
         REGISTERS_SGPR_MATERIALIZER,
         I32_VGPR_MATERIALIZER,
