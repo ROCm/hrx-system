@@ -6,33 +6,36 @@
 
 """Physical compiler products and wave-mode selection for GPU CTS fixtures."""
 
-load("//loom/build_tools/amdgpu:target_config.bzl", "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET", "LOOM_AMDGPU_SUPPORTED_TARGETS")
+load(
+    "//loom/build_tools/amdgpu:target_config.bzl",
+    "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET",
+    "LOOM_AMDGPU_DUAL_WAVE_KERNEL_PROFILES",
+    "LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_BY_TARGET",
+    "LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS",
+    "LOOM_AMDGPU_SUPPORTED_TARGETS",
+)
 
-# Generic code-object processors do not identify physical test endpoints.
 AMDF_CTS_GPU_KERNEL_TARGETS = sorted([
     target
     for target in LOOM_AMDGPU_SUPPORTED_TARGETS
-    if not target.endswith("-generic")
+    if target not in LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS
 ])
 
-# PM4 fixtures include GFX12.5; these selectors are not a product-family name.
+# Match the kernel descriptor layouts represented by Pm4CommandProfile.
 AMDF_CTS_GPU_PM4_TARGETS = [
     target
     for target in AMDF_CTS_GPU_KERNEL_TARGETS
-    if not target.startswith("gfx9")
-]
-
-# The alternate wave64 cases require a physical target supporting both widths.
-# Identical select values include a case only once across enabled capabilities.
-AMDF_CTS_GPU_DUAL_WAVE_CONFIGS = [
-    "//loom/config/arch/amdgpu:descriptor_set_rdna3_core",
-    "//loom/config/arch/amdgpu:descriptor_set_rdna3_5_core",
-    "//loom/config/arch/amdgpu:descriptor_set_rdna4_core",
-    "//loom/config/arch/amdgpu:descriptor_set_rdna4m_core",
+    if LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_BY_TARGET[target] in ["gfx11", "gfx12", "gfx125"]
 ]
 
 AMDF_CTS_GPU_DUAL_WAVE_TARGETS = [
     target
     for target in AMDF_CTS_GPU_PM4_TARGETS
-    if "//loom/config/arch/amdgpu:" + LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET[target] in AMDF_CTS_GPU_DUAL_WAVE_CONFIGS
+    if LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_BY_TARGET[target] in LOOM_AMDGPU_DUAL_WAVE_KERNEL_PROFILES
 ]
+
+# Include the alternate wave64 cases once across selected capabilities.
+AMDF_CTS_GPU_DUAL_WAVE_CONFIGS = sorted({
+    "//loom/config/arch/amdgpu:" + LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET[target]: True
+    for target in AMDF_CTS_GPU_DUAL_WAVE_TARGETS
+})

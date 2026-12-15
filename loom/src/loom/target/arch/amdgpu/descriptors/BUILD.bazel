@@ -16,6 +16,8 @@ load(
 load(
     "//loom/build_tools/amdgpu:target_config.bzl",
     "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY",
+    "LOOM_AMDGPU_DESCRIPTOR_VIEWS",
+    "LOOM_AMDGPU_STORAGE_ISA_XML",
 )
 load("//loom/build_tools/amdgpu/isa_xml:archive.bzl", "AMDGPU_ISA_XML_ARCHIVE")
 load(
@@ -36,18 +38,6 @@ _AMDGPU_DESCRIPTOR_TABLE_GENERATOR = "//loom/py/loom/gen/target/arch/amdgpu/desc
 
 _AMDGPU_TARGET_TABLE_GENERATOR = "//loom/py/loom/gen/target/arch/amdgpu:target_tables"
 
-_DESCRIPTOR_SET_GFX9_4_GENERIC = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.gfx9_4.generic.core"]
-
-_DESCRIPTOR_SET_GFX11_GENERIC = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.gfx11.generic.core"]
-
-_DESCRIPTOR_SET_GFX12_GENERIC = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.gfx12.generic.core"]
-
-_DESCRIPTOR_SET_GFX12_5_GENERIC = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.gfx12_5.generic.core"]
-
-_DESCRIPTOR_SET_RDNA4_GFX1251 = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.rdna4.gfx1251.core"]
-
-_DESCRIPTOR_SET_RDNA4_GFX1250_A0 = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.rdna4.gfx1250_a0.core"]
-
 _AMDGPU_LOW_REGISTRY_VISIBILITY = [
     "//loom/src/loom/target/arch/amdgpu:__pkg__",
     "//loom/src/loom/target/arch/amdgpu/lower:implementation",
@@ -63,23 +53,10 @@ loom_low_descriptor_data_archive(
     urls = AMDGPU_ISA_XML_ARCHIVE["urls"],
 )
 
-_AMDGPU_ISA_XML_ARGS = [
-    "--isa-xml=cdna2:$(location @amdgpu_isa_xml//:amdgpu_isa_cdna2.xml)",
-    "--isa-xml=cdna3:$(location @amdgpu_isa_xml//:amdgpu_isa_cdna3.xml)",
-    "--isa-xml=cdna4:$(location @amdgpu_isa_xml//:amdgpu_isa_cdna4.xml)",
-    "--isa-xml=rdna3:$(location @amdgpu_isa_xml//:amdgpu_isa_rdna3.xml)",
-    "--isa-xml=rdna3_5:$(location @amdgpu_isa_xml//:amdgpu_isa_rdna3_5.xml)",
-    "--isa-xml=rdna4:$(location @amdgpu_isa_xml//:amdgpu_isa_rdna4.xml)",
-]
-
-_AMDGPU_ISA_XML_INPUTS = [
-    "@amdgpu_isa_xml//:amdgpu_isa_cdna2.xml",
-    "@amdgpu_isa_xml//:amdgpu_isa_cdna3.xml",
-    "@amdgpu_isa_xml//:amdgpu_isa_cdna4.xml",
-    "@amdgpu_isa_xml//:amdgpu_isa_rdna3.xml",
-    "@amdgpu_isa_xml//:amdgpu_isa_rdna3_5.xml",
-    "@amdgpu_isa_xml//:amdgpu_isa_rdna4.xml",
-]
+_AMDGPU_ISA_XML = {
+    key: "@amdgpu_isa_xml//:amdgpu_isa_{}.xml".format(key)
+    for key in sorted({key: True for keys in LOOM_AMDGPU_STORAGE_ISA_XML.values() for key in keys})
+}
 
 _AMDGPU_DESCRIPTOR_TABLE_VISIBILITY = [
     "//loom/src/loom/target/arch/amdgpu/lower:implementation",
@@ -94,7 +71,10 @@ _AMDGPU_TARGET_TABLE_VISIBILITY = [
 loom_generated_source_family(
     name = "descriptor_tables_gen",
     args = (
-        _AMDGPU_ISA_XML_ARGS + [
+        [
+            "--isa-xml={}:$(location {})".format(key, label)
+            for key, label in _AMDGPU_ISA_XML.items()
+        ] + [
             "--descriptor-shared-strings=$(rootpath //loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json)",
             "--descriptor-strings-public-header=loom/target/arch/amdgpu/descriptors/descriptor_strings.h",
             "--descriptor-strings-symbol=loom_amdgpu_descriptor_strings",
@@ -103,7 +83,7 @@ loom_generated_source_family(
     ),
     comment = "Generating AMDGPU global descriptor-derived table family",
     generator = _AMDGPU_DESCRIPTOR_TABLE_GENERATOR,
-    inputs = _AMDGPU_ISA_XML_INPUTS + [
+    inputs = list(_AMDGPU_ISA_XML.values()) + [
         "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json",
     ],
     output_flags = [
@@ -165,278 +145,98 @@ loom_cc_library(
     deps = ["//loom/src/loom/codegen/low:descriptors"],
 )
 
-loom_generated_source_family(
-    name = "cdna_gen",
-    args = [
-        "--primary-strings=$(rootpath :descriptor_strings.json)",
-        "--native-asm-values=$(rootpath :native_asm_values.json)",
-        "--shared-strings=$(rootpath //loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json)",
-        "--target=cdna2",
-        "--isa-xml=cdna2:$(rootpath @amdgpu_isa_xml//:amdgpu_isa_cdna2.xml)",
-        "--target=cdna3",
-        "--target=cdna4",
-        "--isa-xml=cdna3:$(rootpath @amdgpu_isa_xml//:amdgpu_isa_cdna3.xml)",
-        "--isa-xml=cdna4:$(rootpath @amdgpu_isa_xml//:amdgpu_isa_cdna4.xml)",
-    ] + loom_amdgpu_selected_descriptor_storage_generator_target_args(),
-    comment = "Generating CDNA runtime target table family",
-    generator = _AMDGPU_TARGET_TABLE_GENERATOR,
-    inputs = [
-        ":descriptor_strings.json",
-        ":native_asm_values.json",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json",
-        "@amdgpu_isa_xml//:amdgpu_isa_cdna2.xml",
-        "@amdgpu_isa_xml//:amdgpu_isa_cdna3.xml",
-        "@amdgpu_isa_xml//:amdgpu_isa_cdna4.xml",
+# Batch storage families that read the same XML. A batch is a build
+# scheduling choice and is independent of the device's ISA family.
+_STORAGE_BATCHES = {
+    "cdna": [
+        "cdna2",
+        "cdna3",
+        "cdna4",
     ],
-    output_flags = [
-        "--descriptor-source",
-        "--encoding-source",
-        "--descriptor-source",
-        "--encoding-source",
-        "--descriptor-source",
-        "--encoding-source",
+    "rdna3": [
+        "rdna3",
+        "rdna3_5",
+        "rdna4m",
     ],
-    outputs = [
-        "cdna2_descriptors.c",
-        "cdna2_encoding_tables.c",
-        "cdna3_descriptors.c",
-        "cdna3_encoding_tables.c",
-        "cdna4_descriptors.c",
-        "cdna4_encoding_tables.c",
+    "rdna4": [
+        "rdna4",
+        "rdna4_gfx125x",
     ],
-    visibility = _AMDGPU_TARGET_TABLE_VISIBILITY,
-)
+}
 
-loom_generated_source_family(
-    name = "rdna3_gen",
-    args = [
-        "--primary-strings=$(rootpath :descriptor_strings.json)",
-        "--native-asm-values=$(rootpath :native_asm_values.json)",
-        "--shared-strings=$(rootpath //loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json)",
-        "--target=rdna3",
-        "--target=rdna3_5",
-        "--target=rdna4m",
-        "--isa-xml=rdna3:$(rootpath @amdgpu_isa_xml//:amdgpu_isa_rdna3.xml)",
-        "--isa-xml=rdna3_5:$(rootpath @amdgpu_isa_xml//:amdgpu_isa_rdna3_5.xml)",
-    ] + loom_amdgpu_selected_descriptor_storage_generator_target_args(),
-    comment = "Generating RDNA3 runtime target table family",
-    generator = _AMDGPU_TARGET_TABLE_GENERATOR,
-    inputs = [
-        ":descriptor_strings.json",
-        ":native_asm_values.json",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json",
-        "@amdgpu_isa_xml//:amdgpu_isa_rdna3.xml",
-        "@amdgpu_isa_xml//:amdgpu_isa_rdna3_5.xml",
-    ],
-    output_flags = [
-        "--descriptor-source",
-        "--encoding-source",
-        "--descriptor-source",
-        "--encoding-source",
-        "--descriptor-source",
-        "--encoding-source",
-    ],
-    outputs = [
-        "rdna3_descriptors.c",
-        "rdna3_encoding_tables.c",
-        "rdna3_5_descriptors.c",
-        "rdna3_5_encoding_tables.c",
-        "rdna4m_descriptors.c",
-        "rdna4m_encoding_tables.c",
-    ],
-    visibility = _AMDGPU_TARGET_TABLE_VISIBILITY,
-)
+_BATCH_XML = {
+    batch: sorted({key: True for storage in owners for key in LOOM_AMDGPU_STORAGE_ISA_XML[storage]})
+    for batch, owners in _STORAGE_BATCHES.items()
+}
 
-loom_generated_source_family(
-    name = "rdna4_gen",
-    args = [
-        "--primary-strings=$(rootpath :descriptor_strings.json)",
-        "--native-asm-values=$(rootpath :native_asm_values.json)",
-        "--shared-strings=$(rootpath //loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json)",
-        "--target=rdna4",
-        "--target=rdna4_gfx125x",
-        "--isa-xml=rdna4:$(rootpath @amdgpu_isa_xml//:amdgpu_isa_rdna4.xml)",
-    ] + loom_amdgpu_selected_descriptor_storage_generator_target_args(),
-    comment = "Generating RDNA4 runtime target table family",
-    generator = _AMDGPU_TARGET_TABLE_GENERATOR,
-    inputs = [
-        ":descriptor_strings.json",
-        ":native_asm_values.json",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json",
-        "@amdgpu_isa_xml//:amdgpu_isa_rdna4.xml",
-    ],
-    output_flags = [
-        "--descriptor-source",
-        "--encoding-source",
-        "--descriptor-source",
-        "--encoding-source",
-    ],
-    outputs = [
-        "rdna4_descriptors.c",
-        "rdna4_encoding_tables.c",
-        "rdna4_gfx125x_descriptors.c",
-        "rdna4_gfx125x_encoding_tables.c",
-    ],
-    visibility = _AMDGPU_TARGET_TABLE_VISIBILITY,
-)
+[
+    loom_generated_source_family(
+        name = batch + "_gen",
+        args = [
+            "--primary-strings=$(rootpath :descriptor_strings.json)",
+            "--native-asm-values=$(rootpath :native_asm_values.json)",
+            "--shared-strings=$(rootpath //loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json)",
+        ] + [
+            "--target=" + storage
+            for storage in owners
+        ] + [
+            "--isa-xml={}:$(rootpath {})".format(
+                key,
+                _AMDGPU_ISA_XML[key],
+            )
+            for key in _BATCH_XML[batch]
+        ] + loom_amdgpu_selected_descriptor_storage_generator_target_args(),
+        comment = "Generating {} runtime target table family".format(batch.upper()),
+        generator = _AMDGPU_TARGET_TABLE_GENERATOR,
+        inputs = [
+            ":descriptor_strings.json",
+            ":native_asm_values.json",
+            "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings.json",
+        ] + [_AMDGPU_ISA_XML[key] for key in _BATCH_XML[batch]],
+        output_flags = [
+            "--descriptor-source",
+            "--encoding-source",
+        ] * len(owners),
+        outputs = [
+            storage + suffix
+            for storage in owners
+            for suffix in [
+                "_descriptors.c",
+                "_encoding_tables.c",
+            ]
+        ],
+        visibility = _AMDGPU_TARGET_TABLE_VISIBILITY,
+    )
+    for batch, owners in _STORAGE_BATCHES.items()
+]
 
-loom_cc_library(
-    name = "cdna2",
-    srcs = [":cdna2_descriptors.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("cdna2"),
-    deps = [
-        ":descriptor_identities",
-        ":descriptor_strings",
-        ":native_asm_values",
-        "//loom/src/loom/codegen/low:descriptors",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
-    ],
-)
+[
+    loom_cc_library(
+        name = storage,
+        srcs = [":" + storage + "_descriptors.c"],
+        target_compatible_with = loom_amdgpu_descriptor_table_compatible_with(storage),
+        deps = [
+            ":descriptor_identities",
+            ":descriptor_strings",
+            ":native_asm_values",
+            "//loom/src/loom/codegen/low:descriptors",
+            "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
+        ],
+    )
+    for storage in LOOM_AMDGPU_STORAGE_ISA_XML
+]
 
-loom_cc_library(
-    name = "cdna3",
-    srcs = [":cdna3_descriptors.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("cdna3"),
-    deps = [
-        ":descriptor_identities",
-        ":descriptor_strings",
-        ":native_asm_values",
-        "//loom/src/loom/codegen/low:descriptors",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
-    ],
-)
-
-loom_cc_library(
-    name = "gfx9_4_generic",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_GFX9_4_GENERIC),
-    deps = [
-        ":cdna3",
-        "//loom/src/loom/codegen/low:descriptors",
-    ],
-)
-
-loom_cc_library(
-    name = "gfx11_generic",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_GFX11_GENERIC),
-    deps = [
-        ":rdna3",
-        "//loom/src/loom/codegen/low:descriptors",
-    ],
-)
-
-loom_cc_library(
-    name = "gfx12_generic",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_GFX12_GENERIC),
-    deps = [
-        ":rdna4",
-        "//loom/src/loom/codegen/low:descriptors",
-    ],
-)
-
-loom_cc_library(
-    name = "gfx12_5_generic",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_GFX12_5_GENERIC),
-    deps = [
-        ":rdna4_gfx125x",
-        "//loom/src/loom/codegen/low:descriptors",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4_gfx1251",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_RDNA4_GFX1251),
-    deps = [
-        ":rdna4_gfx125x",
-        "//loom/src/loom/codegen/low:descriptors",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna3",
-    srcs = [":rdna3_descriptors.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna3"),
-    deps = [
-        ":descriptor_identities",
-        ":descriptor_strings",
-        ":native_asm_values",
-        "//loom/src/loom/codegen/low:descriptors",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna3_5",
-    srcs = [":rdna3_5_descriptors.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna3_5"),
-    deps = [
-        ":descriptor_identities",
-        ":descriptor_strings",
-        ":native_asm_values",
-        "//loom/src/loom/codegen/low:descriptors",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4m",
-    srcs = [":rdna4m_descriptors.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna4m"),
-    deps = [
-        ":descriptor_identities",
-        ":descriptor_strings",
-        ":native_asm_values",
-        "//loom/src/loom/codegen/low:descriptors",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4",
-    srcs = [":rdna4_descriptors.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna4"),
-    deps = [
-        ":descriptor_identities",
-        ":descriptor_strings",
-        ":native_asm_values",
-        "//loom/src/loom/codegen/low:descriptors",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4_gfx125x",
-    srcs = [":rdna4_gfx125x_descriptors.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna4_gfx125x"),
-    deps = [
-        ":descriptor_identities",
-        ":descriptor_strings",
-        ":native_asm_values",
-        "//loom/src/loom/codegen/low:descriptors",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4_gfx1250_a0",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_RDNA4_GFX1250_A0),
-    deps = [
-        ":rdna4_gfx125x",
-        "//loom/src/loom/codegen/low:descriptors",
-    ],
-)
-
-loom_cc_library(
-    name = "cdna4",
-    srcs = [":cdna4_descriptors.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("cdna4"),
-    deps = [
-        ":descriptor_identities",
-        ":descriptor_strings",
-        ":native_asm_values",
-        "//loom/src/loom/codegen/low:descriptors",
-        "//loom/src/loom/target/arch/amdgpu/contracts:instruction_strings",
-    ],
-)
+[
+    loom_cc_library(
+        name = view,
+        target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(capability),
+        deps = [
+            ":" + storage,
+            "//loom/src/loom/codegen/low:descriptors",
+        ],
+    )
+    for view, (capability, storage) in LOOM_AMDGPU_DESCRIPTOR_VIEWS.items()
+]
 
 loom_cc_library(
     name = "low_registry",
@@ -456,7 +256,9 @@ loom_cc_library(
 loom_cc_benchmark(
     name = "descriptor_access_benchmark",
     srcs = ["descriptor_access_benchmark.cc"],
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_RDNA4_GFX1250_A0),
+    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(
+        LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.rdna4.gfx1250_a0.core"],
+    ),
     deps = [
         ":low_registry",
         "//loom/src/loom/codegen/low:descriptors",

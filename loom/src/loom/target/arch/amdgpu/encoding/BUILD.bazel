@@ -13,7 +13,8 @@ load(
 )
 load(
     "//loom/build_tools/amdgpu:target_config.bzl",
-    "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY",
+    "LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES_BY_STORAGE_GENERATOR_TARGET",
+    "LOOM_AMDGPU_DESCRIPTOR_VIEWS",
 )
 load(
     "//loom/build_tools/bazel:build_defs.bzl",
@@ -26,18 +27,6 @@ package(
     features = ["layering_check"],
     licenses = ["notice"],  # Apache 2.0
 )
-
-_DESCRIPTOR_SET_GFX9_4_GENERIC = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.gfx9_4.generic.core"]
-
-_DESCRIPTOR_SET_GFX11_GENERIC = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.gfx11.generic.core"]
-
-_DESCRIPTOR_SET_GFX12_GENERIC = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.gfx12.generic.core"]
-
-_DESCRIPTOR_SET_GFX12_5_GENERIC = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.gfx12_5.generic.core"]
-
-_DESCRIPTOR_SET_RDNA4_GFX1250_A0 = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.rdna4.gfx1250_a0.core"]
-
-_DESCRIPTOR_SET_RDNA4_GFX1251 = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_KEY["amdgpu.rdna4.gfx1251.core"]
 
 _AMDGPU_ENCODING_VISIBILITY = [
     "//loom/src/loom/target/arch/amdgpu:__pkg__",
@@ -59,145 +48,31 @@ loom_cc_library(
     deps = ["//runtime/src/iree/base"],
 )
 
-loom_cc_library(
-    name = "cdna2_encoding_tables",
-    srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:cdna2_encoding_tables.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("cdna2"),
-    deps = [
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
+[
+    loom_cc_library(
+        name = storage + "_encoding_tables",
+        srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:" + storage + "_encoding_tables.c"],
+        target_compatible_with = loom_amdgpu_descriptor_table_compatible_with(storage),
+        deps = [
+            ":encoding_defs",
+            "//runtime/src/iree/base",
+        ],
+    )
+    for storage in LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITIES_BY_STORAGE_GENERATOR_TARGET
+]
 
-loom_cc_library(
-    name = "cdna3_encoding_tables",
-    srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:cdna3_encoding_tables.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("cdna3"),
-    deps = [
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "gfx9_4_generic_encoding_tables",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_GFX9_4_GENERIC),
-    deps = [
-        ":cdna3_encoding_tables",
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "gfx11_generic_encoding_tables",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_GFX11_GENERIC),
-    deps = [
-        ":encoding_defs",
-        ":rdna3_encoding_tables",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "gfx12_generic_encoding_tables",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_GFX12_GENERIC),
-    deps = [
-        ":encoding_defs",
-        ":rdna4_encoding_tables",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "gfx12_5_generic_encoding_tables",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_GFX12_5_GENERIC),
-    deps = [
-        ":encoding_defs",
-        ":rdna4_gfx125x_encoding_tables",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4_gfx1251_encoding_tables",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_RDNA4_GFX1251),
-    deps = [
-        ":encoding_defs",
-        ":rdna4_gfx125x_encoding_tables",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna3_encoding_tables",
-    srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:rdna3_encoding_tables.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna3"),
-    deps = [
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna3_5_encoding_tables",
-    srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:rdna3_5_encoding_tables.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna3_5"),
-    deps = [
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4m_encoding_tables",
-    srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:rdna4m_encoding_tables.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna4m"),
-    deps = [
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4_encoding_tables",
-    srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:rdna4_encoding_tables.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna4"),
-    deps = [
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4_gfx125x_encoding_tables",
-    srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:rdna4_gfx125x_encoding_tables.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("rdna4_gfx125x"),
-    deps = [
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "rdna4_gfx1250_a0_encoding_tables",
-    target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(_DESCRIPTOR_SET_RDNA4_GFX1250_A0),
-    deps = [
-        ":encoding_defs",
-        ":rdna4_gfx125x_encoding_tables",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_library(
-    name = "cdna4_encoding_tables",
-    srcs = ["//loom/src/loom/target/arch/amdgpu/descriptors:cdna4_encoding_tables.c"],
-    target_compatible_with = loom_amdgpu_descriptor_table_compatible_with("cdna4"),
-    deps = [
-        ":encoding_defs",
-        "//runtime/src/iree/base",
-    ],
-)
+[
+    loom_cc_library(
+        name = view + "_encoding_tables",
+        target_compatible_with = loom_amdgpu_descriptor_set_compatible_with(capability),
+        deps = [
+            ":" + storage + "_encoding_tables",
+            ":encoding_defs",
+            "//runtime/src/iree/base",
+        ],
+    )
+    for view, (capability, storage) in LOOM_AMDGPU_DESCRIPTOR_VIEWS.items()
+]
 
 loom_cc_library(
     name = "encoding",
