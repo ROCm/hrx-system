@@ -59,6 +59,7 @@ loom_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//loom/src/loom/service:kind",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/vm",
     ],

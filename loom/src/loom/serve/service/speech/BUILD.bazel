@@ -17,6 +17,8 @@ loom_cc_library(
     srcs = ["request.c"],
     hdrs = ["request.h"],
     deps = [
+        "//loom/src/loom/service:json",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/base/internal:unicode",
@@ -28,6 +30,7 @@ loom_cc_test(
     srcs = ["request_test.cc"],
     deps = [
         ":request",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
@@ -112,6 +115,8 @@ loom_cc_library(
         ":voice",
         "//loom/src/loom/serve/transport/http:multipart",
         "//loom/src/loom/serve/transport/http:request",
+        "//loom/src/loom/service:json",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/base/internal:unicode",
@@ -126,6 +131,7 @@ loom_cc_test(
         ":voice_http",
         "//loom/src/loom/serve/transport/http:multipart",
         "//loom/src/loom/serve/transport/http:request",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/codec/audio:source",
         "//runtime/src/iree/testing:gtest",

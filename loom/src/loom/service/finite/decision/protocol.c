@@ -14,6 +14,7 @@
 
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
+#include "loom/service/json.h"
 #include "loom/util/json.h"
 
 enum { DECISION_MAX_QUESTIONS = 1024, DECISION_MAX_OPTIONS = 255 };
@@ -444,18 +445,9 @@ static iree_status_t loom_service_decision_require_json(
   return iree_ok_status();
 }
 
-static iree_status_t loom_service_decision_parse(
-    loom_service_decision_parser_t* parser) {
+static iree_status_t loom_service_decision_decode(
+    iree_string_view_t object, loom_service_decision_parser_t* parser) {
   loom_service_decision_request_t* request = parser->request;
-  IREE_RETURN_IF_ERROR(loom_service_decision_require_json(parser->body));
-  iree_string_view_t cursor = parser->body, object;
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  if (cursor.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "trailing request JSON");
-  }
   loom_service_decision_field_t fields[] = {
       {.name = "model", .types = 1u << IREE_JSON_VALUE_TYPE_STRING},
       {.name = "state",
@@ -513,30 +505,32 @@ static void loom_service_decision_deinitialize(
   memset(request, 0, sizeof(*request));
 }
 
-static iree_status_t loom_service_decision_parse_request(
+static loom_service_preparation_result_t loom_service_decision_parse_request(
     iree_string_view_t body, iree_allocator_t host_allocator,
-    loom_service_finite_request_t* out_request, iree_status_t* out_rejection) {
-  *out_rejection = iree_ok_status();
+    loom_service_finite_request_t* out_request) {
   loom_service_decision_request_t* request =
       (loom_service_decision_request_t*)out_request;
   request->host_allocator = host_allocator;
+  iree_string_view_t object;
+  iree_status_t status = loom_service_decision_require_json(body);
+  if (iree_status_is_ok(status)) {
+    status = loom_service_json_read_object(body, "request", &object);
+  }
+  if (!iree_status_is_ok(status)) {
+    return loom_service_json_decline(status);
+  }
   loom_service_decision_parser_t parser = {.body = body, .request = request};
   iree_string_builder_initialize(host_allocator, &parser.options);
   iree_string_builder_initialize(host_allocator, &parser.question_records);
   iree_string_builder_initialize(host_allocator, &parser.option_records);
-  iree_status_t status = loom_service_decision_parse(&parser);
+  status = loom_service_decision_decode(object, &parser);
   request->options =
       (loom_service_decision_option_t*)iree_string_builder_take_storage(
           &parser.options);
   iree_string_builder_deinitialize(&parser.options);
   iree_string_builder_deinitialize(&parser.question_records);
   iree_string_builder_deinitialize(&parser.option_records);
-  if (iree_status_is_invalid_argument(status) ||
-      iree_status_is_out_of_range(status)) {
-    *out_rejection = status;
-    return iree_ok_status();
-  }
-  return status;
+  return loom_service_json_decode_result(status);
 }
 
 static double loom_service_decision_probability(iree_const_byte_span_t row,

@@ -43,6 +43,17 @@ typedef enum loom_service_work_result_e {
   LOOM_SERVICE_WORK_CANCELLED,
 } loom_service_work_result_t;
 
+// Preparation produces either a ready request, a deliberate decline, or a
+// request-local failure. The producer knows whether an error came from
+// validating input or acquiring storage. The owner cannot infer that later
+// from the diagnostic code. Zero initialization denotes success.
+typedef struct loom_service_preparation_result_t {
+  // Result of this preparation step, independent of subsequent delivery.
+  loom_service_work_result_t work;
+  // Owned reason for a decline or failure. Empty on success.
+  iree_status_t status;
+} loom_service_preparation_result_t;
+
 // Acceptance transfers responsibility to the consumer. A transport can accept
 // a response before the peer actually receives the bytes.
 typedef enum loom_service_delivery_result_e {

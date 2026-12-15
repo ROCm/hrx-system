@@ -8,6 +8,7 @@
 #define LOOM_SERVE_SERVICE_IMAGE_HTTP_H_
 
 #include "loom/serve/service/image/service.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,7 +24,7 @@ extern "C" {
 // registered assets, never paths to open. Unknown, duplicate, wrongly typed,
 // and trailing fields fail. No body storage is borrowed after return. Failure
 // releases partial ownership and leaves a deinitializable empty value.
-iree_status_t loom_serve_image_http_parse(
+loom_service_preparation_result_t loom_serve_image_http_parse(
     iree_string_view_t body, const loom_serve_image_request_options_t* options,
     loom_serve_image_request_t* out_request);
 

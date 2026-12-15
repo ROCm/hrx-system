@@ -1184,8 +1184,8 @@ static iree_status_t loom_serve_text_advance_work(
     }
     const loom_serve_text_cpu_work_t work = service->cpu_work;
     service->cpu_work = TEXT_CPU_WORK_NONE;
-    const loom_serve_text_preparation_result_t result = service->preparation;
-    service->preparation = (loom_serve_text_preparation_result_t){0};
+    const loom_service_preparation_result_t result = service->preparation;
+    service->preparation = (loom_service_preparation_result_t){0};
     *out_progress = true;
     if (work == TEXT_CPU_WORK_PREPARE) {
       status =

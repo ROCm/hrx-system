@@ -13,6 +13,7 @@
 #include "iree/base/internal/base64.h"
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
+#include "loom/service/json.h"
 #include "loom/util/json.h"
 
 typedef struct loom_service_embedding_field_t {
@@ -146,19 +147,8 @@ static iree_status_t loom_service_embedding_element(void* user_data,
 }
 
 static iree_status_t loom_service_embedding_parse(
-    iree_string_view_t body, loom_service_embedding_request_t* request,
+    iree_string_view_t object, loom_service_embedding_request_t* request,
     loom_service_embedding_inputs_t* inputs, iree_allocator_t host_allocator) {
-  if (!iree_unicode_utf8_validate(body)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "JSON must be UTF-8");
-  }
-  iree_string_view_t cursor = body, object;
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  if (cursor.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "trailing request JSON");
-  }
   const uint32_t string_type = 1u << IREE_JSON_VALUE_TYPE_STRING;
   loom_service_embedding_field_t fields[EMBEDDING_FIELD_COUNT] = {
       {.name = "model", .types = string_type},
@@ -248,21 +238,31 @@ void loom_service_embedding_request_deinitialize(
   memset(request, 0, sizeof(*request));
 }
 
-iree_status_t loom_service_embedding_request_initialize(
+loom_service_preparation_result_t loom_service_embedding_request_initialize(
     iree_string_view_t body, iree_allocator_t host_allocator,
     loom_service_embedding_request_t* out_request) {
   memset(out_request, 0, sizeof(*out_request));
+  if (!iree_unicode_utf8_validate(body)) {
+    return loom_service_json_decline(
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "JSON must be UTF-8"));
+  }
+  iree_string_view_t object;
+  iree_status_t status =
+      loom_service_json_read_object(body, "request", &object);
+  if (!iree_status_is_ok(status)) {
+    return loom_service_json_decline(status);
+  }
   loom_service_embedding_inputs_t inputs = {.type = IREE_JSON_VALUE_TYPE_NULL};
   iree_string_builder_initialize(host_allocator, &inputs.records);
   iree_string_builder_initialize(host_allocator, &inputs.payload);
-  iree_status_t status =
-      loom_service_embedding_parse(body, out_request, &inputs, host_allocator);
+  status = loom_service_embedding_parse(object, out_request, &inputs,
+                                        host_allocator);
   iree_string_builder_deinitialize(&inputs.records);
   iree_string_builder_deinitialize(&inputs.payload);
   if (!iree_status_is_ok(status)) {
     loom_service_embedding_request_deinitialize(out_request);
   }
-  return status;
+  return loom_service_json_decode_result(status);
 }
 
 static iree_status_t loom_service_embedding_vector(
@@ -347,18 +347,11 @@ iree_status_t loom_service_embedding_response(
   return status;
 }
 
-static iree_status_t loom_service_embedding_parse_request(
+static loom_service_preparation_result_t loom_service_embedding_parse_request(
     iree_string_view_t body, iree_allocator_t host_allocator,
-    loom_service_finite_request_t* out_request, iree_status_t* out_rejection) {
-  *out_rejection = iree_ok_status();
-  iree_status_t status = loom_service_embedding_request_initialize(
+    loom_service_finite_request_t* out_request) {
+  return loom_service_embedding_request_initialize(
       body, host_allocator, (loom_service_embedding_request_t*)out_request);
-  if (iree_status_is_invalid_argument(status) ||
-      iree_status_is_out_of_range(status)) {
-    *out_rejection = status;
-    return iree_ok_status();
-  }
-  return status;
 }
 
 static void loom_service_embedding_deinitialize(

@@ -604,6 +604,7 @@ loom_cc_library(
         ":tool_schemas",
         "//loom/src/loom/runtime/program",
         "//loom/src/loom/serve/service:reasoning",
+        "//loom/src/loom/service:json",
         "//loom/src/loom/service:outcome",
         "//loom/src/loom/service/media:digest",
         "//loom/src/loom/service/media:image",

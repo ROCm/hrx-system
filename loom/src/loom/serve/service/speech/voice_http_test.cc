@@ -12,6 +12,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/serve/transport/http/multipart.h"
+#include "loom/service/outcome.h"
 
 namespace {
 
@@ -95,7 +96,8 @@ TEST(SpeechVoiceHttpTest, RejectsAmbiguousOrIncompleteFields) {
   }
 }
 
-iree_status_t Remove(const std::string& body, iree_string_builder_t* id) {
+loom_service_preparation_result_t Remove(const std::string& body,
+                                         iree_string_builder_t* id) {
   const iree_string_pair_t header = {
       .key = IREE_SV("Content-Type"),
       .value = IREE_SV("application/json"),
@@ -105,16 +107,17 @@ iree_status_t Remove(const std::string& body, iree_string_builder_t* id) {
       .headers = {1, &header},
       .body = body_sequence,
   };
-  iree_status_t status = loom_serve_speech_voice_http_remove_parse(
+  auto parsed = loom_serve_speech_voice_http_remove_parse(
       &request, IREE_SV("speech"), id);
   iree_byte_sequence_release(body_sequence);
-  return status;
+  return parsed;
 }
 
 TEST(SpeechVoiceHttpTest, RemovalUsesExactDecodedIdAndRejectsAmbiguity) {
   iree_string_builder_t id;
   iree_string_builder_initialize(iree_allocator_system(), &id);
-  IREE_ASSERT_OK(Remove(R"({"mo\u0064el":"speech","id":"my \"voice\""})", &id));
+  IREE_ASSERT_OK(
+      Remove(R"({"mo\u0064el":"speech","id":"my \"voice\""})", &id).status);
   EXPECT_EQ(std::string(iree_string_builder_buffer(&id)), "my \"voice\"");
   for (const auto* body :
        {R"({"model":"speech","id":"voice","id":"other"})",
@@ -126,7 +129,9 @@ TEST(SpeechVoiceHttpTest, RemovalUsesExactDecodedIdAndRejectsAmbiguity) {
         R"({"id":"voice"})", "{} {}", "[]"}) {
     SCOPED_TRACE(body);
     iree_string_builder_reset(&id);
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Remove(body, &id));
+    auto parsed = Remove(body, &id);
+    EXPECT_EQ(parsed.work, LOOM_SERVICE_WORK_DECLINED);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, parsed.status);
   }
   iree_string_builder_deinitialize(&id);
 }

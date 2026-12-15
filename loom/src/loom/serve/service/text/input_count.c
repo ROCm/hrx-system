@@ -74,7 +74,7 @@ iree_status_t loom_serve_text_input_count_run(
     loom_serve_text_input_count_t* queue,
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t context_capacity,
-    loom_serve_text_preparation_result_t* out_result) {
+    loom_service_preparation_result_t* out_result) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   loom_serve_text_input_count_request_t* request = &queue->requests[0];
@@ -116,7 +116,7 @@ iree_status_t loom_serve_text_input_count_run(
 static void loom_serve_text_input_count_abort(
     const loom_serve_text_input_count_request_t* request,
     loom_serve_text_lifecycle_t* lifecycle, const iree_status_t failure,
-    loom_serve_text_preparation_result_t result) {
+    loom_service_preparation_result_t result) {
   const bool failed = !iree_status_is_ok(failure);
   loom_serve_text_lifecycle_end(
       lifecycle, request->receipt,
@@ -141,7 +141,7 @@ static void loom_serve_text_input_count_abort(
 
 iree_status_t loom_serve_text_input_count_complete(
     loom_serve_text_input_count_t* queue, bool stopping,
-    iree_status_t task_status, loom_serve_text_preparation_result_t result,
+    iree_status_t task_status, loom_service_preparation_result_t result,
     loom_serve_text_lifecycle_t* lifecycle, iree_string_builder_t* scratch) {
   const loom_serve_text_input_count_request_t request = queue->requests[0];
   loom_serve_text_input_count_remove(queue, 0);
@@ -187,9 +187,8 @@ bool loom_serve_text_input_count_cancel(
   for (iree_host_size_t i = borrowed ? 1 : 0; i < queue->count;) {
     const loom_serve_text_input_count_request_t request = queue->requests[i];
     if (stopping || !loom_serve_http_claim_is_open(request.claim)) {
-      loom_serve_text_input_count_abort(
-          &request, lifecycle, lifecycle->failure,
-          (loom_serve_text_preparation_result_t){0});
+      loom_serve_text_input_count_abort(&request, lifecycle, lifecycle->failure,
+                                        (loom_service_preparation_result_t){0});
       loom_serve_text_input_count_remove(queue, i);
       progress = true;
     } else {

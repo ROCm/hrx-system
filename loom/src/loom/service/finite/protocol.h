@@ -10,6 +10,7 @@
 #include "iree/base/api.h"
 #include "iree/vm/buffer.h"
 #include "loom/service/kind.h"
+#include "loom/service/outcome.h"
 
 // Initial member of each modality's request. The source packet and protocol
 // metadata survive until the service releases the request's final CPU borrower,
@@ -31,14 +32,12 @@ typedef struct loom_service_finite_protocol_t {
   // Complete concrete request size, including its initial finite request
   // member.
   iree_host_size_t request_size;
-  // Initializes zeroed concrete storage. Malformed input returns OK and
-  // transfers an owned diagnostic through out_rejection; host/allocation
-  // failure returns through the function result. Either failure leaves the
-  // request deinitializable.
-  iree_status_t (*initialize)(iree_string_view_t body,
-                              iree_allocator_t host_allocator,
-                              loom_service_finite_request_t* out_request,
-                              iree_status_t* out_rejection);
+  // Initializes zeroed concrete storage. The parser distinguishes a declined
+  // request from a local failure and leaves both deinitializable. The caller
+  // owns the diagnostic in the result.
+  loom_service_preparation_result_t (*initialize)(
+      iree_string_view_t body, iree_allocator_t host_allocator,
+      loom_service_finite_request_t* out_request);
   // Releases all concrete request storage, including its source input buffer.
   void (*deinitialize)(loom_service_finite_request_t* request);
   // Encodes trusted row spans from the checked source plan in client order as

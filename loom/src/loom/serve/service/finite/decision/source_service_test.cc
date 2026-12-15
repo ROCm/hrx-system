@@ -523,6 +523,22 @@ TEST_F(SourceDecisionServiceTest, RejectedInputAndFailedReplyRemainDistinct) {
   EXPECT_EQ(counters.cancelled, 0u);
 }
 
+TEST_F(SourceDecisionServiceTest,
+       JsonDepthLimitDeclinesBeforeModelPreparation) {
+  const int client = Send(R"({"questions":)" + std::string(130, '[') + "0" +
+                          std::string(130, ']') + "}");
+  ASSERT_NO_FATAL_FAILURE(Accept(client));
+  ASSERT_NO_FATAL_FAILURE(Drain());
+  const auto response = Read(client);
+  EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u) << response;
+  EXPECT_NE(response.find("finite_request_error"), std::string::npos);
+  const auto& counters = *interfaces_[0].telemetry.counters;
+  EXPECT_EQ(counters.requests, 1u);
+  EXPECT_EQ(counters.failed, 0u);
+  EXPECT_EQ(counters.rejected, 1u);
+  EXPECT_EQ(counters.batches, 0u);
+}
+
 TEST_F(SourceDecisionServiceTest, NativeAndHttpShareOneCohort) {
   iree_string_builder_t body;
   iree_string_builder_initialize(host_allocator_, &body);

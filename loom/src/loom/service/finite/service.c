@@ -341,30 +341,31 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
       continue;
     }
     const iree_time_t request_begin = iree_time_now();
-    iree_status_t rejection = iree_ok_status();
-    iree_status_t request_status = service->protocol->initialize(
-        job->body, service->host_allocator, job->request, &rejection);
-    if (!iree_status_is_ok(request_status)) {
-      loom_service_finite_job_fail(job, request_status);
-    } else if (iree_status_is_ok(rejection)) {
+    loom_service_preparation_result_t result = service->protocol->initialize(
+        job->body, service->host_allocator, job->request);
+    if (result.work != LOOM_SERVICE_WORK_COMPLETED) {
+      job->work = result.work;
+      job->status = result.status;
+    } else {
       // Only the generator can invalidate shared preparation state. Host
       // parsing and row-view storage belong exclusively to this request.
+      iree_status_t rejection = iree_ok_status();
       status = service->generator.vtable->prepare_request(
           service->generator.self, job->request->input, &job->prepared,
           &rejection);
       if (iree_status_is_ok(status) && iree_status_is_ok(rejection) &&
           job->consumer.vtable->prepare_output) {
-        request_status = iree_allocator_malloc_array(
+        iree_status_t request_status = iree_allocator_malloc_array(
             service->host_allocator, job->request->count, sizeof(*job->rows),
             (void**)&job->rows);
         if (!iree_status_is_ok(request_status)) {
           loom_service_finite_job_fail(job, request_status);
         }
       }
-    }
-    if (!iree_status_is_ok(rejection)) {
-      job->work = LOOM_SERVICE_WORK_DECLINED;
-      job->status = rejection;
+      if (!iree_status_is_ok(rejection)) {
+        job->work = LOOM_SERVICE_WORK_DECLINED;
+        job->status = rejection;
+      }
     }
     job->body = iree_string_view_empty();
     job->statistics.prepare_ns += iree_time_now() - request_begin;

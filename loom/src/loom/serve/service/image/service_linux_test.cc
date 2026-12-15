@@ -852,9 +852,11 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1>,
 
   void ParseRequest(loom_serve_image_request_t* out_request) {
     const auto options = loom_serve_image_service_request_options(images_[0]);
-    IREE_ASSERT_OK(loom_serve_image_http_parse(
-        IREE_SV(R"({"model":"image-native","prompt":"ownership"})"), &options,
-        out_request));
+    IREE_ASSERT_OK(
+        loom_serve_image_http_parse(
+            IREE_SV(R"({"model":"image-native","prompt":"ownership"})"),
+            &options, out_request)
+            .status);
   }
 
   void Submit(ImageConsumerProbe* probe) {

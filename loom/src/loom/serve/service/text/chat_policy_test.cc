@@ -192,7 +192,7 @@ TEST_F(SourceChatPolicyTest, RenderContextAndAliasedOptionsBelongToOneRequest) {
     IREE_ASSERT_OK(iree_byte_sequence_create_from_span_move(
         &span, storage.allocator(), &sequence));
     loom_serve_text_request_document_t document = {};
-    loom_serve_text_preparation_result_t result = {};
+    loom_service_preparation_result_t result = {};
     loom_serve_text_request_take_body(LOOM_SERVE_TEXT_PROTOCOL_CHAT, &sequence,
                                       host_allocator_, &document, &result);
     IREE_ASSERT_OK(result.status);

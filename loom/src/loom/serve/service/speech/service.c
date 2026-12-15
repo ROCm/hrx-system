@@ -1153,8 +1153,8 @@ iree_status_t loom_serve_speech_service_try_upload_voice(
 // A local storage failure may use the same wire response as a full queue.
 static void loom_serve_speech_admission_error(
     loom_serve_speech_service_t* service, loom_serve_http_claim_t* claim,
-    const loom_serve_speech_job_t* job, iree_status_t status) {
-  loom_service_work_result_t work = LOOM_SERVICE_WORK_DECLINED;
+    const loom_serve_speech_job_t* job, loom_service_work_result_t work,
+    iree_status_t status) {
   loom_serve_http_status_t response_status = LOOM_SERVE_HTTP_STATUS_BAD_REQUEST;
   switch (iree_status_code(status)) {
     case IREE_STATUS_INVALID_ARGUMENT:
@@ -1170,7 +1170,6 @@ static void loom_serve_speech_admission_error(
       response_status = LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED;
       break;
     default:
-      work = LOOM_SERVICE_WORK_FAILED;
       response_status = iree_status_is_resource_exhausted(status)
                             ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
                             : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
@@ -1195,12 +1194,17 @@ static void loom_serve_speech_accept_voice(
   if (removing) {
     iree_string_builder_t id;
     iree_string_builder_initialize(service->host_allocator, &id);
-    status = loom_serve_speech_voice_http_remove_parse(
-        request, service->options.name, &id);
-    if (iree_status_is_ok(status)) {
-      status = loom_serve_speech_service_remove_voice(
-          service, iree_string_builder_view(&id));
+    loom_service_preparation_result_t parsed =
+        loom_serve_speech_voice_http_remove_parse(request,
+                                                  service->options.name, &id);
+    if (parsed.work != LOOM_SERVICE_WORK_COMPLETED) {
+      iree_string_builder_deinitialize(&id);
+      loom_serve_speech_admission_error(service, claim, &pending->job,
+                                        parsed.work, parsed.status);
+      return;
     }
+    status = loom_serve_speech_service_remove_voice(
+        service, iree_string_builder_view(&id));
     if (iree_status_is_ok(status)) {
       status = loom_serve_speech_http_voice_consumer_allocate(
           claim, iree_string_builder_view(&id), service->host_allocator,
@@ -1256,7 +1260,16 @@ static void loom_serve_speech_accept_voice(
     }
     loom_serve_speech_job_deinitialize(service, &pending->job);
   }
-  loom_serve_speech_admission_error(service, claim, &pending->job, status);
+  // Multipart validation and catalog selection are the only remaining
+  // rejection points. Slot and response allocation failures are local.
+  const bool declined = iree_status_is_invalid_argument(status) ||
+                        iree_status_is_out_of_range(status) ||
+                        iree_status_is_not_found(status) ||
+                        iree_status_is_already_exists(status) ||
+                        iree_status_is_unimplemented(status);
+  loom_serve_speech_admission_error(
+      service, claim, &pending->job,
+      declined ? LOOM_SERVICE_WORK_DECLINED : LOOM_SERVICE_WORK_FAILED, status);
 }
 
 static void loom_serve_speech_accept(void* self, loom_serve_http_claim_t* claim,
@@ -1299,17 +1312,22 @@ static void loom_serve_speech_accept(void* self, loom_serve_http_claim_t* claim,
                               IREE_SV("Content-Type must be application/json"));
     return;
   }
-  iree_status_t status = loom_serve_speech_request_initialize(
-      loom_serve_http_request_body_text(request), service->options.name,
-      service->host_allocator, &pending.job.request);
-  if (iree_status_is_ok(status)) {
-    status = loom_serve_speech_voice_capture(
-        service, iree_string_builder_view(&pending.job.request.voice),
-        &pending.job.voice);
+  loom_service_preparation_result_t parsed =
+      loom_serve_speech_request_initialize(
+          loom_serve_http_request_body_text(request), service->options.name,
+          service->host_allocator, &pending.job.request);
+  if (parsed.work != LOOM_SERVICE_WORK_COMPLETED) {
+    loom_serve_speech_admission_error(service, claim, &pending.job, parsed.work,
+                                      parsed.status);
+    return;
   }
+  iree_status_t status = loom_serve_speech_voice_capture(
+      service, iree_string_builder_view(&pending.job.request.voice),
+      &pending.job.voice);
   if (!iree_status_is_ok(status)) {
     loom_serve_speech_job_deinitialize(service, &pending.job);
-    loom_serve_speech_admission_error(service, claim, &pending.job, status);
+    loom_serve_speech_admission_error(service, claim, &pending.job,
+                                      LOOM_SERVICE_WORK_DECLINED, status);
     return;
   }
   loom_serve_speech_fill_rows(service);
@@ -1327,7 +1345,11 @@ static void loom_serve_speech_accept(void* self, loom_serve_http_claim_t* claim,
       service->host_allocator, &pending.consumer);
   if (!iree_status_is_ok(status)) {
     loom_serve_speech_job_deinitialize(service, &pending.job);
-    loom_serve_speech_admission_error(service, claim, &pending.job, status);
+    loom_serve_speech_admission_error(service, claim, &pending.job,
+                                      iree_status_is_invalid_argument(status)
+                                          ? LOOM_SERVICE_WORK_DECLINED
+                                          : LOOM_SERVICE_WORK_FAILED,
+                                      status);
     return;
   }
   pending.job.statistics.sample_rate = service->generator.format.sample_rate;

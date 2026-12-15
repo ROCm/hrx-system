@@ -63,7 +63,7 @@ struct ImageRequest {
         .height = height,
         .host_allocator = iree_allocator_system(),
     };
-    return loom_serve_image_http_parse(body, &options, &value);
+    return loom_serve_image_http_parse(body, &options, &value).status;
   }
 
   // Decoded input remains live until source cohort capture has finished.
@@ -716,7 +716,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     EXPECT_FALSE(allocator.armed());
     const auto response = Read(failed.release());
     EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-    EXPECT_NE(response.find("loom_execution_error"), std::string::npos);
+    EXPECT_NE(response.find("image_request_error"), std::string::npos);
     EXPECT_EQ(interface.telemetry.counters->rejected, 2u);
     EXPECT_EQ(interface.telemetry.counters->failed, 1u);
 

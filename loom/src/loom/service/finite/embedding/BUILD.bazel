@@ -18,6 +18,8 @@ loom_cc_library(
     hdrs = ["protocol.h"],
     visibility = ["//visibility:public"],
     deps = [
+        "//loom/src/loom/service:json",
+        "//loom/src/loom/service:outcome",
         "//loom/src/loom/service/finite:protocol",
         "//loom/src/loom/util:json",
         "//loom/src/loom/util:stream",
@@ -33,6 +35,7 @@ loom_cc_test(
     name = "protocol_test",
     srcs = ["protocol_test.cc"],
     deps = [
+        "//loom/src/loom/service:outcome",
         "//loom/src/loom/service/finite/embedding:protocol",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",

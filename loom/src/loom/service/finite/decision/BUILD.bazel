@@ -18,6 +18,8 @@ loom_cc_library(
     hdrs = ["protocol.h"],
     visibility = ["//visibility:public"],
     deps = [
+        "//loom/src/loom/service:json",
+        "//loom/src/loom/service:outcome",
         "//loom/src/loom/service/finite:protocol",
         "//loom/src/loom/util:json",
         "//loom/src/loom/util:stream",

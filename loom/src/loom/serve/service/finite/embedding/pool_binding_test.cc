@@ -92,8 +92,9 @@ class PoolBindingTest : public SourceEmbeddingServiceTest {
   void Prepare(loom_service_finite_model_t* model) {
     loom_service_embedding_request_t request = {};
     IREE_ASSERT_OK(loom_service_embedding_request_initialize(
-        IREE_SV("{\"model\":\"fixture\",\"input\":\"a\"}"), host_allocator_,
-        &request));
+                       IREE_SV("{\"model\":\"fixture\",\"input\":\"a\"}"),
+                       host_allocator_, &request)
+                       .status);
     loom_service_prepared_request_t prepared = {};
     iree_status_t rejection = iree_ok_status();
     iree_status_t status = loom_service_finite_model_prepare_request(

@@ -187,9 +187,9 @@ iree_status_t loom_serve_text_pending_queue_prepare(
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
     const loom_serve_text_pool_usage_t* geometry,
-    loom_serve_text_preparation_result_t* out_result) {
+    loom_service_preparation_result_t* out_result) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  *out_result = (loom_serve_text_preparation_result_t){0};
+  *out_result = (loom_service_preparation_result_t){0};
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   IREE_TRACE(loom_service_telemetry_trace(&queue->lifecycle->telemetry, z0));
   loom_serve_text_pending_request_t* pending = queue->prepared.request;
@@ -392,7 +392,7 @@ void loom_serve_text_pending_queue_cancel(
   loom_serve_text_pending_request_t* request = queue->values[index];
   loom_serve_text_media_projector_cancel(projector, request->media);
   loom_serve_text_pending_request_end(
-      request, queue->lifecycle, (loom_serve_text_preparation_result_t){0},
+      request, queue->lifecycle, (loom_service_preparation_result_t){0},
       /*withdrawn=*/true, queue->host_allocator);
   loom_serve_text_pending_queue_remove(queue, index);
 }

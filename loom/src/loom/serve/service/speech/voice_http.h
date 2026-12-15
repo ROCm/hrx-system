@@ -9,6 +9,7 @@
 
 #include "loom/serve/service/speech/voice.h"
 #include "loom/serve/transport/http/request.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,7 +24,7 @@ iree_status_t loom_serve_speech_voice_http_parse(
 
 // Parses the model/id JSON removal command into an initialized ID builder.
 // Failure leaves the builder valid for deinitialization.
-iree_status_t loom_serve_speech_voice_http_remove_parse(
+loom_service_preparation_result_t loom_serve_speech_voice_http_remove_parse(
     const loom_serve_http_request_t* request, iree_string_view_t model,
     iree_string_builder_t* out_id);
 

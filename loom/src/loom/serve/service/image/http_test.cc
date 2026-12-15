@@ -24,7 +24,7 @@ iree_status_t ParseImageRequest(iree_string_view_t body,
       .height = height,
       .host_allocator = host_allocator,
   };
-  return loom_serve_image_http_parse(body, &options, out_request);
+  return loom_serve_image_http_parse(body, &options, out_request).status;
 }
 
 TEST(ImageHttpTest, OwnsDecodedPromptAndFullWidthSeed) {

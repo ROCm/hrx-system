@@ -111,7 +111,7 @@ struct loom_serve_text_service_t {
   // active rows; the owner leaves all idle completions unchanged until release.
   loom_serve_text_cpu_work_t cpu_work;
   // Request disposition and cause handed off at CPU readiness.
-  loom_serve_text_preparation_result_t preparation;
+  loom_service_preparation_result_t preparation;
   // Retained cohort inputs and feedback through response CPU release.
   loom_serve_text_epoch_t epoch;
   // Independent known-input output bytes retained through response CPU release.

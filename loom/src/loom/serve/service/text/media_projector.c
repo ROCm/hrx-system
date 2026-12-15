@@ -53,7 +53,7 @@ struct loom_serve_text_media_request_t {
   bool shared_cohort;
   // While preparing, the CPU borrower owns all projection results for this
   // request. The serialized owner regains access at readiness.
-  loom_serve_text_preparation_result_t preparation;
+  loom_service_preparation_result_t preparation;
 };
 
 static iree_const_byte_span_t loom_serve_text_media_projection_metadata(
@@ -159,13 +159,13 @@ void loom_serve_text_media_request_begin(
   request->chat = NULL;
 }
 
-loom_serve_text_preparation_result_t loom_serve_text_media_request_take_result(
+loom_service_preparation_result_t loom_serve_text_media_request_take_result(
     loom_serve_text_media_request_t* request) {
   if (!request) {
-    return (loom_serve_text_preparation_result_t){0};
+    return (loom_service_preparation_result_t){0};
   }
-  loom_serve_text_preparation_result_t result = request->preparation;
-  request->preparation = (loom_serve_text_preparation_result_t){0};
+  loom_service_preparation_result_t result = request->preparation;
+  request->preparation = (loom_service_preparation_result_t){0};
   return result;
 }
 

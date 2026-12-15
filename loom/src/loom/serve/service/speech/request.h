@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/base/string_builder.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,7 +46,7 @@ iree_status_t loom_serve_speech_request_initialize_text(
 // capacity, voice availability, instruction and speed support. Unknown,
 // duplicate, wrongly typed and trailing fields reject before model admission.
 // Failure releases partial storage and leaves a deinitializable empty value.
-iree_status_t loom_serve_speech_request_initialize(
+loom_service_preparation_result_t loom_serve_speech_request_initialize(
     iree_string_view_t body, iree_string_view_t model,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request);
 

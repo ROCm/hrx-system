@@ -55,11 +55,11 @@ iree_status_t loom_serve_text_pending_request_prepare(
 
 // Preserves queue identity and checkpoint accounting through removal. Status
 // already produced by optional image work transfers to the response owner.
-static loom_serve_text_preparation_result_t
+static loom_service_preparation_result_t
 loom_serve_text_pending_request_release(
     loom_serve_text_pending_request_t* request,
     iree_allocator_t host_allocator) {
-  loom_serve_text_preparation_result_t result =
+  loom_service_preparation_result_t result =
       loom_serve_text_media_request_take_result(request->media);
   loom_serve_text_media_request_free(request->media);
   request->media = NULL;
@@ -74,10 +74,10 @@ loom_serve_text_pending_request_release(
 void loom_serve_text_pending_request_end(
     loom_serve_text_pending_request_t* request,
     loom_serve_text_lifecycle_t* lifecycle,
-    loom_serve_text_preparation_result_t result, bool withdrawn,
+    loom_service_preparation_result_t result, bool withdrawn,
     iree_allocator_t host_allocator) {
   const loom_serve_text_receipt_t receipt = request->receipt;
-  loom_serve_text_preparation_result_t media =
+  loom_service_preparation_result_t media =
       loom_serve_text_pending_request_release(request, host_allocator);
   loom_serve_text_preparation_join(&result, media.work, media.status);
   if (withdrawn) {

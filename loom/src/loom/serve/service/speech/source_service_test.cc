@@ -314,8 +314,9 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
                              R"(","response_format":"pcm","seed":")" +
                              std::to_string(seed) + "\"}";
     IREE_RETURN_IF_ERROR(loom_serve_speech_request_initialize(
-        iree_make_string_view(json.data(), json.size()), IREE_SV("speech"),
-        allocator_, &request));
+                             iree_make_string_view(json.data(), json.size()),
+                             IREE_SV("speech"), allocator_, &request)
+                             .status);
     iree_status_t rejection = iree_ok_status();
     iree_status_t status = generator_.prepare(generator_.self, row, &request,
                                               nullptr, invocation, &rejection);
@@ -539,10 +540,12 @@ TEST_P(SourceSpeechServiceTest,
       owner(model, release_model);
   const auto cold = loom_serve_speech_model_generator(model);
   loom_serve_speech_request_t request;
-  IREE_ASSERT_OK(loom_serve_speech_request_initialize(
-      IREE_SV(R"({"model":"speech","input":"hi","voice":"negative",)"
-              R"("seed":5,"response_format":"pcm"})"),
-      IREE_SV("speech"), allocator_, &request));
+  IREE_ASSERT_OK(
+      loom_serve_speech_request_initialize(
+          IREE_SV(R"({"model":"speech","input":"hi","voice":"negative",)"
+                  R"("seed":5,"response_format":"pcm"})"),
+          IREE_SV("speech"), allocator_, &request)
+          .status);
   void* invocation = nullptr;
   iree_status_t rejection = iree_ok_status();
   iree_status_t prepared =

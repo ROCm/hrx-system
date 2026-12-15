@@ -8,6 +8,7 @@
 #define LOOM_SERVICE_FINITE_EMBEDDING_PROTOCOL_H_
 
 #include "loom/service/finite/protocol.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,7 +39,7 @@ const loom_service_finite_protocol_t* loom_service_embedding_protocol(void);
 // outer arrays, duplicate/unknown fields and invalid UTF-8/IDs. Empty strings
 // and token lists are passed to source policy. No chat framing is applied.
 // Failure releases partial ownership and leaves a zeroed request.
-iree_status_t loom_service_embedding_request_initialize(
+loom_service_preparation_result_t loom_service_embedding_request_initialize(
     iree_string_view_t body, iree_allocator_t host_allocator,
     loom_service_embedding_request_t* out_request);
 void loom_service_embedding_request_deinitialize(

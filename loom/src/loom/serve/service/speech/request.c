@@ -11,6 +11,7 @@
 
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
+#include "loom/service/json.h"
 
 typedef struct loom_serve_speech_field_t {
   // Literal decoded protocol key.
@@ -120,21 +121,8 @@ static iree_status_t loom_serve_speech_match_string(
 }
 
 static iree_status_t loom_serve_speech_request_decode(
-    iree_string_view_t body, iree_string_view_t model,
+    iree_string_view_t object, iree_string_view_t model,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* request) {
-  if (!iree_unicode_utf8_validate(body)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "speech JSON must be UTF-8");
-  }
-  iree_string_view_t cursor = body;
-  iree_string_view_t object;
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
-  if (cursor.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "trailing speech JSON");
-  }
   enum { INPUT, VOICE, INSTRUCTIONS, MODEL, SPEED, SEED, FORMAT, STREAM };
   loom_serve_speech_field_t values[] = {
       {"input", SPEECH_STRING},
@@ -248,18 +236,27 @@ iree_status_t loom_serve_speech_request_initialize_text(
   return status;
 }
 
-iree_status_t loom_serve_speech_request_initialize(
+loom_service_preparation_result_t loom_serve_speech_request_initialize(
     iree_string_view_t body, iree_string_view_t model,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request) {
   memset(out_request, 0, sizeof(*out_request));
+  if (!iree_unicode_utf8_validate(body)) {
+    return loom_service_json_decline(iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT, "speech JSON must be UTF-8"));
+  }
+  iree_string_view_t object;
+  iree_status_t status = loom_service_json_read_object(body, "speech", &object);
+  if (!iree_status_is_ok(status)) {
+    return loom_service_json_decline(status);
+  }
   iree_string_builder_initialize(host_allocator, &out_request->input);
   iree_string_builder_initialize(host_allocator, &out_request->voice);
   iree_string_builder_initialize(host_allocator, &out_request->instructions);
   out_request->speed = 1.0f;
-  iree_status_t status = loom_serve_speech_request_decode(
-      body, model, host_allocator, out_request);
+  status = loom_serve_speech_request_decode(object, model, host_allocator,
+                                            out_request);
   if (!iree_status_is_ok(status)) {
     loom_serve_speech_request_deinitialize(out_request);
   }
-  return status;
+  return loom_service_json_decode_result(status);
 }

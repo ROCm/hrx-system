@@ -443,6 +443,7 @@ static loom_service_work_result_t loom_serve_image_work_result(
     case LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED:
     case LOOM_SERVE_IMAGE_RESULT_GENERATION_REJECTED:
       return LOOM_SERVICE_WORK_DECLINED;
+    case LOOM_SERVE_IMAGE_RESULT_REQUEST_FAILED:
     case LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED:
       return LOOM_SERVICE_WORK_FAILED;
     case LOOM_SERVE_IMAGE_RESULT_CANCELLED:
@@ -875,7 +876,7 @@ void loom_serve_image_service_decline(loom_serve_image_service_t* service,
   bool delivered = false;
   iree_status_t delivery_status = loom_serve_image_consumer_end(
       consumer, result, request_status, &service->response, &delivered);
-  if (result == LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED) {
+  if (result == LOOM_SERVE_IMAGE_RESULT_REQUEST_FAILED) {
     loom_service_telemetry_error(&service->telemetry, request, request_status);
   }
   loom_serve_image_settle(service, request, arrival_time, NULL, result,

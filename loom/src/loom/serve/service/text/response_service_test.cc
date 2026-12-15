@@ -432,7 +432,7 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   IREE_ASSERT_OK(status);
   session_.request.sink = submission.sink;
   loom_serve_text_request_document_t document = {};
-  loom_serve_text_preparation_result_t result = {};
+  loom_service_preparation_result_t result = {};
   loom_serve_text_request_take_body(LOOM_SERVE_TEXT_PROTOCOL_CHAT,
                                     &submission.body, host_allocator_,
                                     &document, &result);
