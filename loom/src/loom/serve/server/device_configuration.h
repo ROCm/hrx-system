@@ -12,6 +12,14 @@
 extern "C" {
 #endif
 
+// Key of the group-owned ordering pool a multi-device application creates for
+// cross-device exchange. A flag pool authors no policy at all - placement,
+// backing, budget and atomics are all fixed by what ordering storage has to be
+// - so it is an implementation detail of a multi-device group rather than
+// anything a deployment declares. The key is reserved: parsing rejects it as an
+// authored pool name so the created pool can never be shadowed.
+#define LOOM_SERVE_DEVICE_EXCHANGE_POOL "loom.exchange"
+
 typedef struct loom_serve_pool_configuration_t {
   // Machine-local key and resolved consumer membership.
   loom_runtime_pool_binding_t binding;
@@ -76,6 +84,13 @@ iree_status_t loom_serve_device_configuration_set_wait_mode(
 
 void loom_serve_device_configuration_deinitialize(
     loom_serve_device_configuration_t* configuration);
+
+// Borrowed ordering pool of an application group, found by its reserved key.
+// NULL when the group has one device, and when no exchange lane was available
+// on every member: an absent lane is not a device failure, so creation leaves
+// the inventory without this pool and the ring that needs it says so.
+loom_runtime_pool_t* loom_serve_device_group_exchange_pool(
+    const loom_runtime_device_group_t* group);
 
 #ifdef __cplusplus
 }  // extern "C"

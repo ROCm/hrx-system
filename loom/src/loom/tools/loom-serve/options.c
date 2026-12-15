@@ -258,6 +258,48 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
     status = loom_runtime_device_group_create_pool(
         *out_group, declaration->binding, &declaration->options, &pool);
   }
+  // Cross-device ordering storage for a multi-device machine. A flag pool
+  // authors no policy, so it is published here under its reserved key rather
+  // than declared: nothing a deployment could write about it would be legal.
+  // Its absence is not a failure of this machine. device.h states that a group
+  // which never exchanges needs no exchange lane, and plenty of multi-device
+  // configurations never shard a model - a host device beside an accelerator,
+  // for one - so a refusal leaves the inventory without the pool and the ring
+  // that actually needs it reports the absence where a caller can act on it.
+  if (iree_status_is_ok(status) && out_configuration->count > 1) {
+    const loom_runtime_pool_binding_t binding = {
+        .name = IREE_SV(LOOM_SERVE_DEVICE_EXCHANGE_POOL),
+        .device_mask = (out_configuration->count == 64)
+                           ? UINT64_MAX
+                           : (UINT64_C(1) << out_configuration->count) - 1,
+    };
+    loom_runtime_pool_t* flags = NULL;
+    iree_status_t created = loom_runtime_device_group_create_pool_flags(
+        *out_group, binding, &flags);
+    if (iree_status_is_ok(created)) {
+      // Published pools and idle policies are one inventory in group order, so
+      // the reserved pool carries its own entry. Expiry is disabled because
+      // flag slots are a handful of pages that live as long as the exchange
+      // using them, and nothing reclaims them between exchanges.
+      const iree_host_size_t index = out_configuration->pool_count;
+      status = iree_allocator_realloc_array(
+          out_configuration->host_allocator, index + 1,
+          sizeof(*out_configuration->pools), (void**)&out_configuration->pools);
+      if (iree_status_is_ok(status)) {
+        status = iree_allocator_realloc_array(
+            out_configuration->host_allocator, index + 1,
+            sizeof(*out_configuration->idle), (void**)&out_configuration->idle);
+      }
+      if (iree_status_is_ok(status)) {
+        out_configuration->pools[index] =
+            (loom_serve_pool_configuration_t){.binding = binding};
+        out_configuration->idle[index] = (loom_runtime_pool_idle_policy_t){0};
+        ++out_configuration->pool_count;
+      }
+    } else {
+      iree_status_ignore(created);
+    }
+  }
   for (iree_host_size_t i = 0; i < driver_count; ++i) {
     iree_hal_driver_release(drivers[i].handle);
   }
