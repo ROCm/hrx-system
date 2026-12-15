@@ -342,7 +342,8 @@ gpu_device_query_info(amdf_device_t* device, amdf_gpu_device_info_t* info) {
   info->id.words[0] = 9;
   info->reset_epoch = UINT64_MAX;
   info->features = AMDF_GPU_DEVICE_FEATURE_HOST_REGISTRATION |
-                   AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;
+                   AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY |
+                   AMDF_GPU_DEVICE_FEATURE_FAULT_INFO;
   return AMDF_STATUS_OK;
 }
 

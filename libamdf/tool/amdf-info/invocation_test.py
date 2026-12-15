@@ -211,6 +211,18 @@ class InvocationTest(unittest.TestCase):
                 self.assertEqual(positions, sorted(positions))
                 self.assertEqual(calls[-1], "instance_destroy")
 
+    def test_live_gpu_names_fault_query_support(self):
+        arguments = ["--device=" + FIRST_URI, "--activate"]
+        report, _ = self.report(*arguments)
+        features = report["endpoints"][0]["activation"]["device"]["features"]
+        self.assertEqual(
+            features["names"], ["host_registration", "local_memory", "fault_info"]
+        )
+        self.assertIn(
+            "host_registration, local_memory, fault_info",
+            self.invoke(*arguments, "--details").stdout,
+        )
+
     def test_activation_preserves_memory_ownership_and_physical_sharing(self):
         report, _ = self.report("--activate")
         system = report["memory_pools"][0]
