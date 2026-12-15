@@ -52,9 +52,10 @@ typedef struct amdf_gpu_kfd_topology_t {
   } memory_peers;
   // Physical placement features supported by the native device.
   amdf_gpu_device_features_t memory_features;
-  // Native integrated-package identity; owned SYSTEM storage is also
-  // local to this GPU without requiring a distinct VRAM heap.
+  // Native integrated-package identity, independent of heap admission.
   bool integrated;
+  // Unbound GTT allocations share this GPU's only possible NUMA domain.
+  bool system_memory_local;
   // Native SR-IOV function identity; KFD cannot expose the HDP remap to VFs.
   bool virtual_function;
   // Cached physical heap totals, independent of current allocation usage.
@@ -145,7 +146,7 @@ void amdf_gpu_kfd_topology_deinitialize(amdf_gpu_kfd_topology_t* topology,
 // Queries native memory placement and the usable address
 // interval of this exact render connection. Failure leaves topology unchanged.
 amdf_status_t amdf_gpu_kfd_topology_query_memory(
-    int render_descriptor, uint32_t pci_device_id,
+    int render_descriptor, const amdf_platform_endpoint_t* endpoint,
     amdf_gpu_kfd_topology_t* topology);
 
 // Physical placement supported for this package and its cached heap totals.

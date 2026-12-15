@@ -701,8 +701,31 @@ uint64_t amdf_gpu_kfd_topology_memory_alignment(
              : topology->virtual_address.alignment;
 }
 
+// An explicit KFD GTT request does not select a memory partition. Even on
+// an integrated GPU, pages may come from a remote NUMA node. Linux uses
+// num_possible_nodes() for whole-BO locality on partitioned APUs.
+static amdf_status_t amdf_gpu_kfd_query_system_locality(int sysfs_descriptor,
+                                                        bool* out_local) {
+  char nodes[32];
+  const amdf_status_t status = amdf_gpu_kfd_read_attribute(
+      sysfs_descriptor, "devices/system/node/possible", nodes, sizeof(nodes));
+  if (status == amdf_linux_error(ENOENT) ||
+      status == amdf_linux_error(EACCES) ||
+      status == amdf_linux_error(EOVERFLOW)) {
+    // A hidden or truncated node list cannot establish a single domain.
+    *out_local = false;
+    return AMDF_STATUS_OK;
+  }
+  if (!amdf_status_is_ok(status)) {
+    return status;
+  }
+  const size_t digits = strspn(nodes, "0123456789");
+  *out_local = digits != 0 && strcmp(nodes + digits, "\n") == 0;
+  return AMDF_STATUS_OK;
+}
+
 amdf_status_t amdf_gpu_kfd_topology_query_memory(
-    int render_descriptor, uint32_t pci_device_id,
+    int render_descriptor, const amdf_platform_endpoint_t* endpoint,
     amdf_gpu_kfd_topology_t* topology) {
   struct drm_amdgpu_info_device device = {0};
   struct drm_amdgpu_info query = {
@@ -713,7 +736,7 @@ amdf_status_t amdf_gpu_kfd_topology_query_memory(
   if (ioctl(render_descriptor, DRM_IOCTL_AMDGPU_INFO, &query) != 0) {
     return amdf_linux_error(errno);
   }
-  if (device.device_id != pci_device_id ||
+  if (device.device_id != endpoint->info.pci.device_id ||
       device.virtual_address_offset >= device.virtual_address_max ||
       device.virtual_address_alignment == 0 ||
       (device.virtual_address_alignment &
@@ -722,11 +745,21 @@ amdf_status_t amdf_gpu_kfd_topology_query_memory(
       (device.pte_fragment_size & (device.pte_fragment_size - 1)) != 0) {
     return amdf_linux_error(EPROTO);
   }
+  const bool integrated = (device.ids_flags & AMDGPU_IDS_FLAGS_FUSION) != 0;
+  bool system_memory_local = false;
+  if (integrated) {
+    const amdf_status_t status = amdf_gpu_kfd_query_system_locality(
+        endpoint->instance->sysfs_descriptor, &system_memory_local);
+    if (!amdf_status_is_ok(status)) {
+      return status;
+    }
+  }
   topology->virtual_address.begin = device.virtual_address_offset;
   topology->virtual_address.end = device.virtual_address_max;
   topology->virtual_address.alignment = device.virtual_address_alignment;
   topology->virtual_address.fragment_size = device.pte_fragment_size;
-  topology->integrated = (device.ids_flags & AMDGPU_IDS_FLAGS_FUSION) != 0;
+  topology->integrated = integrated;
+  topology->system_memory_local = system_memory_local;
   topology->virtual_function =
       ((device.ids_flags & AMDGPU_IDS_FLAGS_MODE_MASK) >>
        AMDGPU_IDS_FLAGS_MODE_SHIFT) == AMDGPU_IDS_FLAGS_MODE_VF;

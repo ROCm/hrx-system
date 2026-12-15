@@ -291,14 +291,12 @@ amdf_status_t amdf_gpu_kfd_query_memory_profile(
     if (uncached_system) {
       profile.guaranteed_flags |= AMDF_MEMORY_FLAG_DEVICE_UNCACHED;
     }
+    if (topology->system_memory_local) {
+      profile.guaranteed_flags |= AMDF_MEMORY_FLAG_DEVICE_LOCAL;
+    }
     profile.supported_flags = profile.guaranteed_flags |
                               AMDF_MEMORY_FLAG_MAPPING_SOURCE |
                               AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE;
-    // Unified backing is local to both CPU and GPU regardless of GPU cache
-    // policy. Keep its SYSTEM acquisition and write-back host mapping.
-    if (topology->integrated) {
-      profile.supported_flags |= AMDF_MEMORY_FLAG_DEVICE_LOCAL;
-    }
     if (uncached_system) {
       profile.supported_flags |= AMDF_MEMORY_FLAG_QUEUE_STORAGE;
     }

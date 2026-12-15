@@ -429,6 +429,9 @@ TEST_F(KfdTopologyTest, RejectsMalformedOrDuplicateNativeUniqueId) {
 
 TEST_F(KfdTopologyTest, LocalAdmissionUsesInitializedAllocationDomains) {
   WriteProperties("");
+  const auto nodes = directory_ / "devices/system/node";
+  std::filesystem::create_directories(nodes);
+  WriteAttribute(nodes / "possible", "0\n");
   const auto device = directory_ / "dev/char/226:160/device";
   struct Configuration {
     // Native package identity, independent of host aperture size.
@@ -476,10 +479,11 @@ TEST_F(KfdTopologyTest, LocalAdmissionUsesInitializedAllocationDomains) {
     int descriptor = -1;
     ASSERT_EQ(amdf_linux_endpoint_open_file(&endpoint_, &descriptor),
               AMDF_STATUS_OK);
-    ASSERT_EQ(amdf_gpu_kfd_topology_query_memory(
-                  descriptor, endpoint_.info.pci.device_id, &topology),
-              AMDF_STATUS_OK);
+    ASSERT_EQ(
+        amdf_gpu_kfd_topology_query_memory(descriptor, &endpoint_, &topology),
+        AMDF_STATUS_OK);
     EXPECT_EQ(topology.integrated, configuration.integrated);
+    EXPECT_EQ(topology.system_memory_local, configuration.integrated);
     EXPECT_EQ(topology.memory_features,
               (configuration.local ? AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY : 0) |
                   (configuration.host_visible
@@ -489,6 +493,39 @@ TEST_F(KfdTopologyTest, LocalAdmissionUsesInitializedAllocationDomains) {
     amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
   }
   EXPECT_EQ(native_.query_count, std::size(configurations));
+}
+
+TEST_F(KfdTopologyTest, UnboundApuLocalityRequiresOnePossibleNode) {
+  const auto nodes = directory_ / "devices/system/node";
+  std::filesystem::create_directories(nodes);
+  WriteAttribute(nodes / "online", "0\n");
+  native_.info.ids_flags = AMDGPU_IDS_FLAGS_FUSION;
+  int descriptor = -1;
+  ASSERT_EQ(amdf_linux_endpoint_open_file(&endpoint_, &descriptor),
+            AMDF_STATUS_OK);
+  amdf_gpu_kfd_topology_t topology = {};
+  auto check = [&](const char* possible, bool expected_local) {
+    SCOPED_TRACE(possible ? possible : "missing");
+    if (possible) {
+      WriteAttribute(nodes / "possible", possible);
+    }
+    ASSERT_EQ(
+        amdf_gpu_kfd_topology_query_memory(descriptor, &endpoint_, &topology),
+        AMDF_STATUS_OK);
+    EXPECT_TRUE(topology.integrated);
+    EXPECT_EQ(topology.system_memory_local, expected_local);
+  };
+  check(nullptr, false);
+  check("0-3\n", false);
+  check("0,2\n", false);
+  check("1\n", true);
+  check("0\n", true);
+  FailAttributeReads(nodes / "possible", EIO);
+  EXPECT_EQ(
+      amdf_gpu_kfd_topology_query_memory(descriptor, &endpoint_, &topology),
+      amdf_linux_error(EIO));
+  EXPECT_TRUE(topology.system_memory_local);
+  EXPECT_EQ(amdf_linux_file_close(&descriptor), AMDF_STATUS_OK);
 }
 
 TEST_F(KfdTopologyTest, MalformedHeapMetadataDoesNotBecomeAbsentCapability) {
@@ -941,9 +978,9 @@ TEST_F(KfdTopologyTest, VirtualFunctionsCannotRemapHdp) {
     int descriptor = -1;
     ASSERT_EQ(amdf_linux_endpoint_open_file(&endpoint_, &descriptor),
               AMDF_STATUS_OK);
-    ASSERT_EQ(amdf_gpu_kfd_topology_query_memory(
-                  descriptor, endpoint_.info.pci.device_id, &topology),
-              AMDF_STATUS_OK);
+    ASSERT_EQ(
+        amdf_gpu_kfd_topology_query_memory(descriptor, &endpoint_, &topology),
+        AMDF_STATUS_OK);
     EXPECT_EQ(amdf_gpu_kfd_topology_supports_hdp_remap(&topology, 4096),
               mode != AMDGPU_IDS_FLAGS_MODE_VF);
     EXPECT_EQ(amdf_linux_file_close(&descriptor), AMDF_STATUS_OK);

@@ -82,7 +82,7 @@ TEST(LinuxGpuMemoryProfileTest, InstanceLifetimeExposesOwnedSystemMemory) {
   EXPECT_EQ(unavailable.ordinal, UINT32_MAX);
 }
 
-TEST(LinuxGpuMemoryProfileTest, UnifiedCachedSystemStorageCanBeDeviceLocal) {
+TEST(LinuxGpuMemoryProfileTest, SingleNodeApuGuaranteesOwnedSystemLocality) {
   amdf_gpu_umd_device_t device = {
       .native_lifetime = AMDF_NATIVE_LIFETIME_PROCESS,
       .page_size = 4096,
@@ -91,14 +91,14 @@ TEST(LinuxGpuMemoryProfileTest, UnifiedCachedSystemStorageCanBeDeviceLocal) {
   device.topology.virtual_address.begin = UINT64_C(0x10000);
   device.topology.virtual_address.end = UINT64_C(1) << 48;
   device.topology.integrated = true;
+  device.topology.system_memory_local = true;
   const auto profile =
       QueryProfile(&device, AMDF_GPU_KFD_MEMORY_PROFILE_SYSTEM_CACHED);
   EXPECT_EQ(profile.memory_class, AMDF_MEMORY_CLASS_SYSTEM);
-  EXPECT_NE(profile.supported_flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL, 0u);
+  EXPECT_NE(profile.guaranteed_flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL, 0u);
   EXPECT_NE(profile.roles & AMDF_MEMORY_PROFILE_ROLE_HOST_MAP, 0u);
   const auto host = profile.visibility.describe_host(
-      profile.visibility.data, 0,
-      profile.guaranteed_flags | AMDF_MEMORY_FLAG_DEVICE_LOCAL,
+      profile.visibility.data, 0, profile.guaranteed_flags,
       profile.host_mapping.properties);
   EXPECT_EQ(host.properties, (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
                               AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
@@ -108,7 +108,7 @@ TEST(LinuxGpuMemoryProfileTest, UnifiedCachedSystemStorageCanBeDeviceLocal) {
             AMDF_HOST_CACHE_INSTRUCTION_X86_CLFLUSH);
   // GPU cache policy does not change the locality of owned unified pages.
   EXPECT_NE(QueryProfile(&device, AMDF_GPU_KFD_MEMORY_PROFILE_SYSTEM_UNCACHED)
-                    .supported_flags &
+                    .guaranteed_flags &
                 AMDF_MEMORY_FLAG_DEVICE_LOCAL,
             0u);
   // Arbitrary registered pages do not establish physical placement.
@@ -116,7 +116,8 @@ TEST(LinuxGpuMemoryProfileTest, UnifiedCachedSystemStorageCanBeDeviceLocal) {
                     .supported_flags &
                 AMDF_MEMORY_FLAG_DEVICE_LOCAL,
             0u);
-  device.topology.integrated = false;
+  // Unbound SYSTEM pages can be remote on a multi-node APU.
+  device.topology.system_memory_local = false;
   EXPECT_EQ(QueryProfile(&device, AMDF_GPU_KFD_MEMORY_PROFILE_SYSTEM_CACHED)
                     .supported_flags &
                 AMDF_MEMORY_FLAG_DEVICE_LOCAL,
@@ -159,6 +160,7 @@ TEST(LinuxGpuMemoryProfileTest,
   device.topology.virtual_address.begin = UINT64_C(0x10000);
   device.topology.virtual_address.end = UINT64_C(1) << 48;
   device.topology.integrated = true;
+  device.topology.system_memory_local = true;
   device.topology.memory_features =
       AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY |
       AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY;
@@ -1084,13 +1086,13 @@ TEST(LinuxGpuMemoryProfileTest, Gfx1151SystemRequiresExactNativeIdentity) {
 TEST(LinuxGpuMemoryProfileTest, UnifiedGfx1151SystemRetainsSdmaPolicy) {
   auto device = MakeGfx1151Device();
   device.topology.integrated = true;
+  device.topology.system_memory_local = true;
   for (uint32_t ordinal : {0u, 1u, 2u}) {
     const auto profile = QueryProfile(&device, ordinal);
     auto family = kTransferFamily;
     amdf_memory_site_query_t query = {
         .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
-        .flags = profile.guaranteed_flags |
-                 (profile.supported_flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL),
+        .flags = profile.guaranteed_flags,
         .queue_family_info = &family,
     };
     EXPECT_EQ((query.flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL) != 0,

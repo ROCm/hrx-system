@@ -257,7 +257,9 @@ void Pm4SdmaTest::PrepareCoherentHandoff(
               backing.attachment.requirements.flags);
     ASSERT_EQ(memory.info.memory_class, AMDF_MEMORY_CLASS_SYSTEM);
     ASSERT_NE(memory.info.flags & AMDF_MEMORY_FLAG_HOST_VISIBLE, 0u);
-    ASSERT_EQ(memory.info.flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL, 0u);
+    // Unified SYSTEM backing can be device-local. The property belongs to
+    // the backing and is independent of each device's access flags.
+    ASSERT_EQ(memory.access_info.flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL, 0u);
     ASSERT_EQ(memory.host.properties, (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
                                        AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
     ASSERT_EQ(memory.host.flags,
