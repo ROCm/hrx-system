@@ -160,18 +160,23 @@ _XDNA_TWO_COLUMN_PROFILE = xdna_hardware_profile(
     portable = True,
 )
 
-[
-    loom_test(
-        name = name + "_execution_test",
-        srcs = [name + ".loom"],
-        benchmark_smoke = False,
-        execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
-    )
-    for name in [
-        "matrix_partition",
-        "streamed_pairs",
-    ]
-]
+loom_test(
+    name = "matrix_partition_execution_test",
+    srcs = ["matrix_partition.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
+)
+
+loom_test(
+    name = "streamed_pairs_execution_test",
+    srcs = ["streamed_pairs.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [_XDNA_TWO_COLUMN_PROFILE],
+    workloads = {
+        "one_pass": {},
+        "repeated": {"config": {"passes": "17"}},
+    },
+)
 
 loom_test(
     name = "fanout_execution_test",

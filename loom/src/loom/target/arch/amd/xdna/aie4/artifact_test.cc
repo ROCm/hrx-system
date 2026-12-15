@@ -115,15 +115,15 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) abi_
 // last endpoint drain. Only preposting can cross a page boundary.
 struct DmaWindow {
   size_t endpoints;   // Concurrent DMA endpoints.
-  size_t executions;  // Total descriptor executions on those endpoints.
+  size_t executions;  // Total task iterations on those endpoints.
   size_t workers;     // Cores enabled and joined with those endpoints.
+  size_t resets;      // Core DMA channels explicitly stopped before reuse.
 };
 
 void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
                     std::vector<DmaWindow>* windows) {
   const auto* tables = iree_hal_amd_xdna_image_tables(image);
   const auto& allocation = tables->allocations[0];
-  ASSERT_GT(allocation.load_count, 1u);
   std::vector<uint8_t> bytes(allocation.byte_length);
   IREE_ASSERT_OK(
       iree_hal_amd_xdna_image_load_allocation(image, 0, bytes.data()));
@@ -207,6 +207,15 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           EXPECT_LE(count, 4096u);
           window.executions += count;
           window.endpoints += inserted;
+        } else if (iree_unaligned_load_le_u32(base + i + 8) == 2) {
+          const auto reset =
+              queues.find(iree_unaligned_load_le_u32(base + i + 4) + 4);
+          if (reset != queues.end()) {
+            EXPECT_TRUE(running.empty());
+            EXPECT_EQ(reset->second.stride, 32u);  // Compute DMA.
+            ASSERT_EQ(active.count(reset->second.status), 1u);
+            ++windows->back().resets;
+          }
         }
         i += 12;
       } else {
@@ -463,7 +472,55 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   // Each result receiver consumes the whole output in one execution.
   EXPECT_EQ(windows[2].executions, (36u + 24u) * 65536 + 12u);
   EXPECT_EQ(windows[2].workers, 12u);
+  EXPECT_EQ(windows[2].resets, 0u);
   EXPECT_EQ(windows[3].endpoints, 6u * 2);
+}
+
+// The source traverses 65536 words 65536 times. Both cores count down
+// modulo 2^32. Each consumes the full stream with one DMA task.
+TEST_F(ControllerTest, MulticastsBeyondThe32BitRecordCount) {
+  const std::string source = std::string(kTarget) + R"(@consume() asm {
+  program.group 2
+  program.run @tile, 0, 2
+  fifo.load 0, 0, 0, 4 {binding_stride = 4, capacity = 3, free_lock = 0, period = 65536, records = 4294967296, tile_stride = 4}
+  program.run @tile, 0, 3
+  fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 4}
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %take = mov.r.long -1
+  %give = mov.r 1
+  %start = mov.r 0
+  low.br ^loop(%start: reg<aie4.r>)
+^loop(%remaining: reg<aie4.r>):
+  acq %take, 49
+  rel %give, 48
+  %next = add.r.imm %remaining, -1
+  low.cond_br %next, ^body, ^exit : reg<aie4.r>
+^body:
+  low.br ^loop(%next: reg<aie4.r>)
+^exit:
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  EXPECT_EQ(tables->bindings[0].minimum_byte_length, 65536u * 4);
+  std::vector<DmaWindow> windows;
+  ASSERT_NO_FATAL_FAILURE(ReadDmaWindows(image_, &windows));
+  ASSERT_EQ(windows.size(), 1u);
+  EXPECT_EQ(windows[0].endpoints, 3u);
+  EXPECT_EQ(windows[0].executions, 65536u + 2);
+  EXPECT_EQ(windows[0].resets, 2u);
 }
 
 // A full compute tile needs a second descriptor for its last word. That
@@ -1313,10 +1370,13 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + load(0) + load(2) + load(4),  // Only two receive engines.
            run + load(15),                     // Missing ready lock.
            run + load(0, 64),                  // Cannot initialize free count.
-           run + load(0, 2, 65537, 1),         // Would require a queue refill.
-           run + load(0, 2, 4, 3),             // Partial external period.
-           run + load(0, 2, 4, 2, 8),          // Two live slots overlap.
-           run + load(0, 2, 4, 2, 131056),     // Second slot hits private data.
+           run + load(0, 2, 0, 1),             // No records.
+           run + load(0, 2, 1u << 30, 1u << 30),  // Shim length overflow.
+           run + load(0, 2, UINT32_MAX, UINT32_MAX, 16, UINT32_MAX - 3,
+                      UINT64_C(1) << 40),   // External reach would wrap.
+           run + load(0, 2, 4, 3),          // Partial external period.
+           run + load(0, 2, 4, 2, 8),       // Two live slots overlap.
+           run + load(0, 2, 4, 2, 131056),  // Second slot hits private data.
            run + load(0, 2, 4, 2, 16, 1u << 24),
            run + load(0, 2, 4, 2, 16, 16, (UINT64_C(1) << 57) - 16),
            run + replay(2),                     // Misaligned staging address.

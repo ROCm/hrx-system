@@ -1,12 +1,16 @@
-// Each worker reads 4099 padded records twice. Both the period and a
-// native task can end partway through the three-slot ring. One pair
-// straddles the period boundary. Retiring the younger read must
-// preserve the older record.
+// On each pass, read 4099 padded words twice and pair them in stream
+// order. One pair straddles the period boundary. Retiring the younger
+// read must preserve the older record. Tag the result with its ordinal
+// so an old pass at the same destination fails the comparison.
+config.def @passes = 1 : index
+
 func.def @subtract_pairs(%input_records: channel<tile<1xi32>>, %output_records: channel<tile<2xi32>>) {
   %begin = index.constant 0 : index
   %unit = index.constant 1 : index
   %pairs = index.constant 4099 : index
-  scf.for %i = [%begin to %pairs step %unit] {
+  %passes = config.get @passes : index
+  %count = index.mul %pairs, %passes : index
+  scf.for %i = [%begin to %count step %unit] {
     %older, %unused = channel.acquire %input_records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
     %younger, %right = channel.acquire %input_records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
     %rhs = view.load %right[0] : view<1xi32> -> i32
@@ -15,8 +19,10 @@ func.def @subtract_pairs(%input_records: channel<tile<1xi32>>, %output_records: 
     %lhs = view.load %left[0] : view<1xi32> -> i32
     channel.release %older : read<tile<1xi32>>
     %difference = scalar.subi %lhs, %rhs : i32
+    %ordinal = index.cast %i : index to i32
+    %tagged = scalar.addi %ordinal, %difference : i32
     %write, %payload = channel.reserve %output_records : channel<tile<2xi32>> -> (write<tile<2xi32>>, view<2xi32>)
-    view.store %difference, %payload[1] : i32, view<2xi32>
+    view.store %tagged, %payload[1] : i32, view<2xi32>
     channel.publish %write : write<tile<2xi32>>
   }
   func.return
@@ -36,7 +42,9 @@ pipeline.def<kernel> @difference_row(%row: index, %base: index, %depth: index) r
   %output_records = channel.bind<fifo> %output_slot, %unit : view<1x2xi32>, index -> channel<tile<2xi32>>
   %begin = index.constant 0 : index
   %pairs = index.constant 4099 : index
-  %inputs = index.add %pairs, %pairs : index
+  %passes = config.get @passes : index
+  %outputs = index.mul %pairs, %passes : index
+  %inputs = index.add %outputs, %outputs : index
   pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
     func.call @subtract_pairs(%input_records, %output_records) : (channel<tile<1xi32>>, channel<tile<2xi32>>)
   }
@@ -59,10 +67,11 @@ pipeline.def<kernel> @difference_row(%row: index, %base: index, %depth: index) r
   // tile instructions. Storage stays with the compute worker in column zero.
   pipeline.strand workers([1, %row], [1, 1], [1, 1]) {
     %pair_bytes = index.constant 8 : index
-    scf.for %i = [%begin to %pairs step %unit] {
+    scf.for %i = [%begin to %outputs step %unit] {
       %read, %slot = channel.acquire %output_records : channel<tile<2xi32>> -> (read<tile<2xi32>>, view<2xi32>)
       %word = view.subview %slot[1] : view<2xi32> -> view<1xi32>
-      %position = index.mul %i, %pair_bytes : index
+      %record = index.rem %i, %pairs : index
+      %position = index.mul %record, %pair_bytes : index
       %absolute = index.add %base, %position : index
       %offset = index.cast %absolute : index to offset
       %destination = buffer.view %output[%offset] : buffer -> view<1xi32>
@@ -102,6 +111,9 @@ func.def @differences_reference(%source: buffer, %destination: buffer) {
   %c2 = index.constant 2 : index
   %c3 = index.constant 3 : index
   %pairs = index.constant 4099 : index
+  %passes = config.get @passes : index
+  %previous = index.sub %passes, %c1 : index
+  %base = index.mul %previous, %pairs : index
   scf.for %row = [%c0 to %c3 step %c1] {
     scf.for %i = [%c0 to %pairs step %c1] {
       %first = index.mul %i, %c2 : index
@@ -111,7 +123,10 @@ func.def @differences_reference(%source: buffer, %destination: buffer) {
       %left = view.load %input[%row, %a, 0] : view<3x4099x2xi32> -> i32
       %right = view.load %input[%row, %b, 0] : view<3x4099x2xi32> -> i32
       %delta = scalar.subi %left, %right : i32
-      view.store %delta, %output[%row, %i, 0] : i32, view<3x4099x2xi32>
+      %position = index.add %base, %i : index
+      %ordinal = index.cast %position : index to i32
+      %tagged = scalar.addi %ordinal, %delta : i32
+      view.store %tagged, %output[%row, %i, 0] : i32, view<3x4099x2xi32>
     }
   }
   func.return
