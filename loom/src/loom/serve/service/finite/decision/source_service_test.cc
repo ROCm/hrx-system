@@ -9,7 +9,6 @@
 
 #include <atomic>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -21,7 +20,6 @@
 #include "iree/base/internal/json.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
-#include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/serve/server/resources.h"
 #include "loom/serve/server/router.h"
@@ -30,6 +28,7 @@
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/package.h"
+#include "loom/serve/testing/request_history.h"
 #include "loom/serve/transport/http/listener.h"
 #include "loom/service/finite/call.h"
 #include "loom/service/finite/decision/protocol.h"
@@ -37,7 +36,6 @@
 #include "loom/service/finite/model.h"
 #include "loom/service/finite/service.h"
 #include "loom/service/outcome.h"
-#include "loom/service/telemetry/record.h"
 
 namespace {
 
@@ -496,32 +494,10 @@ TEST_F(SourceDecisionServiceTest, RejectedInputAndFailedReplyRemainDistinct) {
   IREE_ASSERT_OK(http_.Read(client, /*allow_empty=*/true, &response));
   EXPECT_TRUE(response.empty());
 
-  const auto* stream = interfaces_[0].telemetry.stream;
-  uint64_t cursor = 0;
-  std::vector<uint64_t> causes;
-  size_t ends = 0;
-  while (cursor < loom_runtime_telemetry_stream_head(stream)) {
-    loom_runtime_telemetry_record_t record;
-    ASSERT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
-              LOOM_RUNTIME_TELEMETRY_READ_RECORD);
-    if (record.request != 1) {
-      continue;
-    }
-    if (record.event == &LOOM_SERVICE_TELEMETRY_ERROR) {
-      loom_service_telemetry_diagnostic_t cause;
-      std::memcpy(&cause, record.data.words, sizeof(cause));
-      causes.push_back(cause.code);
-    } else if (record.event == &LOOM_SERVICE_TELEMETRY_REQUEST_END) {
-      loom_service_telemetry_end_record_t end;
-      std::memcpy(&end, record.data.words, sizeof(end));
-      EXPECT_EQ(end.outcome, uint64_t{LOOM_SERVICE_TELEMETRY_FAILED});
-      EXPECT_EQ(end.diagnostic.code, uint64_t{IREE_STATUS_RESOURCE_EXHAUSTED});
-      ++ends;
-    }
-  }
-  EXPECT_EQ(ends, 1u);
-  EXPECT_EQ(causes, (std::vector<uint64_t>{IREE_STATUS_INVALID_ARGUMENT,
-                                           IREE_STATUS_RESOURCE_EXHAUSTED}));
+  loom_serve::testing::ExpectRequestHistory(
+      interfaces_[0].telemetry.stream, 1, LOOM_SERVICE_TELEMETRY_FAILED,
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      {IREE_STATUS_INVALID_ARGUMENT, IREE_STATUS_RESOURCE_EXHAUSTED});
   const int next = Send("{");
   ASSERT_NO_FATAL_FAILURE(Accept(next));
   ASSERT_NO_FATAL_FAILURE(Drain());

@@ -23,8 +23,9 @@
 #include "loom/runtime/testing/native_allocator.h"
 #include "loom/runtime/testing/worker_gate.h"
 #include "loom/serve/service/recognition/model.h"
+#include "loom/serve/service/recognition/service.h"
 #include "loom/serve/service/recognition/stream.h"
-#include "loom/service/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 IREE_FLAG(string, model_source, "", "Recognition fixture bootstrap source.");
 IREE_FLAG(int32_t, test_workers, 1,
@@ -37,7 +38,9 @@ namespace {
 // feedback, and state release still go through the production model.
 class SourceRecognitionStreamTest : public ::testing::Test {
  protected:
-  void SetUp() override {
+  void SetUp() override { Initialize(/*transcription=*/false); }
+
+  void Initialize(bool transcription) {
     iree_notification_initialize(&notification_);
     auto options = loom_runtime_test_application_options_default();
     options.worker_count = FLAG_test_workers;
@@ -160,20 +163,37 @@ class SourceRecognitionStreamTest : public ::testing::Test {
       return iree_ok_status();
     };
     observed.parameter_activity = nullptr;
-    const loom_serve_recognition_stream_service_options_t service_options = {
-        .name = IREE_SV("recognition"),
-        .request_limit = 1024,
-        .document_limit = 4096,
-    };
-    IREE_ASSERT_OK(loom_serve_recognition_stream_service_allocate(
-        host_, observed, &service_options, allocator_, &service_));
     const loom_runtime_wake_callback_t observer = {
         [](void* self) {
           iree_notification_post(static_cast<iree_notification_t*>(self),
                                  IREE_ALL_WAITERS);
         },
         &notification_};
-    loom_serve_recognition_stream_service_set_observer(service_, observer);
+    if (transcription) {
+      const loom_serve_recognition_service_options_t options = {
+          .name = IREE_SV("recognition"),
+          .kind = LOOM_SERVICE_KIND_RECOGNITION,
+          .pending_capacity = 1,
+          .request_limit = 1024,
+          .document_limit = 4096,
+          .decode_frames = 5,
+          .conversion_limit = 8 * 1024 * 1024,
+      };
+      IREE_ASSERT_OK(loom_serve_recognition_service_allocate(
+          host_, observed, &options, nullptr, allocator_, &transcription_));
+      interface_ = loom_serve_recognition_service_interface(transcription_);
+      interface_.runtime.vtable->set_observer(interface_.runtime.self,
+                                              observer);
+    } else {
+      const loom_serve_recognition_stream_service_options_t service_options = {
+          .name = IREE_SV("recognition"),
+          .request_limit = 1024,
+          .document_limit = 4096,
+      };
+      IREE_ASSERT_OK(loom_serve_recognition_stream_service_allocate(
+          host_, observed, &service_options, allocator_, &service_));
+      loom_serve_recognition_stream_service_set_observer(service_, observer);
+    }
     loom_runtime_device_group_set_observer(group_, observer);
   }
 
@@ -188,6 +208,12 @@ class SourceRecognitionStreamTest : public ::testing::Test {
   }
 
   void RetireModel() {
+    if (transcription_) {
+      Settle(true);
+      interface_.runtime.vtable->set_observer(interface_.runtime.self, {});
+      loom_serve_recognition_service_free(transcription_);
+      transcription_ = nullptr;
+    }
     if (service_) {
       Settle(true);
       loom_serve_recognition_stream_service_set_observer(service_, {});
@@ -227,6 +253,13 @@ class SourceRecognitionStreamTest : public ::testing::Test {
 
   iree_status_t Advance(bool stopping, bool* progress) {
     auto status = loom_runtime_device_group_advance(group_);
+    if (transcription_) {
+      return iree_status_join(
+          status,
+          interface_.runtime.vtable->advance(
+              interface_.runtime.self,
+              stopping ? LOOM_RUNTIME_SERVICE_FLAG_STOPPING : 0, progress));
+    }
     return iree_status_join(status,
                             loom_serve_recognition_stream_service_advance(
                                 service_, stopping, progress));
@@ -239,7 +272,9 @@ class SourceRecognitionStreamTest : public ::testing::Test {
       auto status = Advance(stopping, &progress);
       const bool idle =
           !progress &&
-          !loom_serve_recognition_stream_service_is_pending(service_) &&
+          !(transcription_
+                ? interface_.runtime.vtable->is_pending(interface_.runtime.self)
+                : loom_serve_recognition_stream_service_is_pending(service_)) &&
           !loom_runtime_device_group_is_pending(group_);
       if (idle || progress || !iree_status_is_ok(status)) {
         iree_notification_cancel_wait(&notification_);
@@ -281,12 +316,13 @@ class SourceRecognitionStreamTest : public ::testing::Test {
         .outputs = outputs,
     };
     const loom_serve_recognition_completion_t completion = {
-        this, [](void* self, loom_service_telemetry_outcome_t outcome,
+        this, [](void* self, loom_service_work_result_t work, bool delivered,
                  const loom_serve_recognition_stream_statistics_t* statistics,
                  const iree_status_t status) {
           auto* test = static_cast<SourceRecognitionStreamTest*>(self);
           ++test->end_count_;
-          test->last_end_outcome_ = outcome;
+          test->last_end_work_ = work;
+          test->last_end_delivered_ = delivered;
           test->last_end_code_ = iree_status_code(status);
           test->last_end_statistics_ = *statistics;
           test->has_last_end_statistics_ = true;
@@ -359,13 +395,18 @@ class SourceRecognitionStreamTest : public ::testing::Test {
   loom_serve_recognition_generator_t actual_ = {};
   // Actual typed service under test.
   loom_serve_recognition_stream_service_t* service_ = nullptr;
+  // Finite transcription owner when the fixture drives the enclosing adapter.
+  loom_serve_recognition_service_t* transcription_ = nullptr;
+  // Borrowed adapter dispatch and counters through the last model release.
+  loom_serve_service_t interface_ = {};
   // Caller-owned results, closed independently of service/model teardown.
   std::vector<loom_serve_recognition_stream_t*> streams_;
   // Owner completion notifications, independent of retained caller handles.
   size_t end_count_ = 0;
-  // Most recent producer-established outcome supplied to completion.
-  loom_service_telemetry_outcome_t last_end_outcome_ =
-      LOOM_SERVICE_TELEMETRY_COMPLETED;
+  // True when the caller still owned the last result handle at release.
+  bool last_end_delivered_ = false;
+  // Most recent producer-established work supplied to completion.
+  loom_service_work_result_t last_end_work_ = LOOM_SERVICE_WORK_COMPLETED;
   // Borrowed completion status observed without retaining the status payload.
   iree_status_code_t last_end_code_ = IREE_STATUS_OK;
   // Copied terminal work record observed independently of the caller handle.
@@ -583,7 +624,8 @@ TEST_F(SourceRecognitionStreamTest, ShutdownCollectsAcceptedOriginalMembers) {
   EXPECT_EQ(released_[0], 1u);
   EXPECT_EQ(submitted_, 1u);
   EXPECT_EQ(end_count_, 1u);
-  EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_CANCELLED);
+  EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_CANCELLED);
+  EXPECT_TRUE(last_end_delivered_);
   EXPECT_EQ(last_end_code_, IREE_STATUS_CANCELLED);
   ASSERT_NO_FATAL_FAILURE(RetireModel());
   EXPECT_TRUE(loom_serve_recognition_stream_is_complete(stream));
@@ -614,7 +656,8 @@ TEST_F(SourceRecognitionStreamTest,
   ASSERT_NO_FATAL_FAILURE(Settle());
   EXPECT_EQ(released_[0], 1u);
   EXPECT_EQ(end_count_, 1u);
-  EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_COMPLETED);
+  EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_COMPLETED);
+  EXPECT_TRUE(last_end_delivered_);
   EXPECT_EQ(last_end_code_, IREE_STATUS_OK);
   ASSERT_TRUE(has_last_end_statistics_);
   const auto* statistics = loom_serve_recognition_stream_statistics(first);
@@ -694,7 +737,8 @@ TEST_F(SourceRecognitionStreamTest, ClosedCallerRetainsAcceptedInputBorrow) {
   EXPECT_EQ(submitted_, 0u);
   EXPECT_EQ(released_[0], 1u);
   EXPECT_EQ(end_count_, 1u);
-  EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_CANCELLED);
+  EXPECT_FALSE(last_end_delivered_);
+  EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_CANCELLED);
   EXPECT_EQ(last_end_code_, IREE_STATUS_CANCELLED);
 }
 
@@ -851,7 +895,7 @@ TEST_F(SourceRecognitionStreamTest,
   EXPECT_EQ(collected_[0].load(), 1u);
   EXPECT_EQ(released_[0], 1u);
   EXPECT_EQ(end_count_, 1u);
-  EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_CANCELLED);
+  EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_CANCELLED);
 }
 
 TEST_F(SourceRecognitionStreamTest, ExplicitSelectionAndEmptyActivityEof) {
@@ -887,7 +931,7 @@ TEST_F(SourceRecognitionStreamTest,
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         loom_serve_recognition_stream_status(rejected));
   EXPECT_EQ(end_count_, 1u);
-  EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_REJECTED);
+  EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_DECLINED);
   EXPECT_EQ(last_end_code_, IREE_STATUS_INVALID_ARGUMENT);
 
   loom_serve_recognition_stream_t* healthy = nullptr;
@@ -897,7 +941,8 @@ TEST_F(SourceRecognitionStreamTest,
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return Consume(healthy); }));
   ASSERT_NO_FATAL_FAILURE(CheckFinal(healthy, "D"));
   EXPECT_EQ(end_count_, 2u);
-  EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_COMPLETED);
+  EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_COMPLETED);
+  EXPECT_TRUE(last_end_delivered_);
   EXPECT_EQ(last_end_code_, IREE_STATUS_OK);
 }
 
@@ -978,13 +1023,93 @@ TEST_F(SourceRecognitionStreamTest,
   EXPECT_TRUE(loom_serve_recognition_stream_is_complete(stream));
   EXPECT_EQ(released_[0], 0u);
   EXPECT_EQ(end_count_, 1u);
-  EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_FAILED);
+  EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_FAILED);
   EXPECT_EQ(last_end_code_, IREE_STATUS_ABORTED);
   ASSERT_NO_FATAL_FAILURE(RetireModel());
   EXPECT_EQ(end_count_, 1u);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
                         loom_serve_recognition_stream_status(stream));
   // The failed wait does not authorize source release or feedback collection.
+}
+
+class SourceTranscriptionTest : public SourceRecognitionStreamTest {
+ public:
+  void SetUp() override { Initialize(/*transcription=*/true); }
+  // The consumer can withdraw independently of an accepted source submission.
+  bool open_ = true;
+  // Owner-visible receipt retirements.
+  size_t discarded_ = 0;
+};
+
+TEST_F(SourceTranscriptionTest, WithdrawalCannotHideFailedDeviceReadiness) {
+  static const loom_serve_transcription_consumer_vtable_t vtable = {
+      .is_open =
+          [](void* self) {
+            return static_cast<SourceTranscriptionTest*>(self)->open_;
+          },
+      .discard =
+          [](void* self) {
+            ++static_cast<SourceTranscriptionTest*>(self)->discarded_;
+          },
+      .end =
+          [](void*, const loom_serve_recognition_document_t*,
+             loom_service_work_result_t,
+             const loom_serve_recognition_stream_statistics_t*,
+             const loom_serve_transcription_statistics_t*, iree_time_t,
+             const iree_status_t, loom_serve_transcription_consumer_scratch_t*,
+             bool*) {
+            ADD_FAILURE() << "a withdrawn receipt cannot receive a reply";
+            return iree_ok_status();
+          },
+  };
+  IREE_ASSERT_OK(iree_hal_semaphore_create(
+      loom_runtime_device_handle(device_), IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
+      0, IREE_HAL_SEMAPHORE_FLAG_NONE, &failed_readiness_));
+  iree_byte_span_t storage = iree_byte_span_empty();
+  storage.data_length = 5 * sizeof(int16_t);
+  IREE_ASSERT_OK(
+      iree_allocator_malloc(allocator_, storage.data_length,
+                            reinterpret_cast<void**>(&storage.data)));
+  loom_serve_transcription_t input = {
+      .host_allocator = allocator_,
+      .audio_storage = storage,
+      .request = {.outputs = LOOM_SERVE_RECOGNITION_OUTPUT_TRANSCRIPT},
+      .audio =
+          {
+              .data = {storage.data, storage.data_length},
+              .encoding = IREE_CODEC_AUDIO_ENCODING_S16LE,
+              .sample_rate = 16000,
+              .channels = 1,
+              .frame_count = 5,
+          },
+      .normalized_frame_count = 5,
+  };
+  loom_serve_transcription_consumer_t consumer = {
+      .self = this,
+      .vtable = &vtable,
+  };
+  bool accepted = false;
+  IREE_ASSERT_OK(loom_serve_recognition_service_try_accept_transcription(
+      transcription_, &input, iree_time_now(), &consumer, &accepted));
+  ASSERT_TRUE(accepted);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return submitted_ == 1; }));
+  open_ = false;
+  bool progress = false;
+  IREE_ASSERT_OK(Advance(false, &progress));
+  EXPECT_EQ(discarded_, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 0u);
+  EXPECT_EQ(interface_.snapshot(interface_.runtime.self).active_requests, 1u);
+  iree_hal_semaphore_fail(
+      failed_readiness_,
+      iree_make_status(IREE_STATUS_ABORTED, "lost readiness"));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, AdvanceToFailure());
+  ASSERT_NO_FATAL_FAILURE(Settle(true));
+  EXPECT_EQ(discarded_, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->requests, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
+  EXPECT_EQ(released_[0], 0u);
 }
 
 TEST_F(SourceRecognitionStreamTest,
@@ -1011,7 +1136,7 @@ TEST_F(SourceRecognitionStreamTest,
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, AdvanceToFailure());
   ASSERT_NO_FATAL_FAILURE(RetireModel());
   EXPECT_EQ(end_count_, 1u);
-  EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_FAILED);
+  EXPECT_EQ(last_end_work_, LOOM_SERVICE_WORK_FAILED);
   EXPECT_EQ(last_end_code_, IREE_STATUS_ABORTED);
   EXPECT_TRUE(loom_serve_recognition_stream_is_complete(stream));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,

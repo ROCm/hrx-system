@@ -11,7 +11,7 @@
 #include "loom/runtime/wake.h"
 #include "loom/serve/service/recognition/document.h"
 #include "loom/serve/service/recognition/generator.h"
-#include "loom/service/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -93,8 +93,10 @@ typedef struct loom_serve_recognition_completion_t {
   // On terminal failure, accepted device resources remain with model teardown.
   // Statistics contain completed and partial request facts and are borrowed
   // for this call. The status is also borrowed; no numerical work or blocking
-  // is permitted. NULL omits notification.
-  void (*end)(void* self, loom_service_telemetry_outcome_t outcome,
+  // is permitted. delivered reports whether the caller still owns the result
+  // handle. Outstanding events may still be read from it. NULL omits
+  // notification.
+  void (*end)(void* self, loom_service_work_result_t work, bool delivered,
               const loom_serve_recognition_stream_statistics_t* statistics,
               const iree_status_t status);
 } loom_serve_recognition_completion_t;
@@ -151,6 +153,11 @@ iree_time_t loom_serve_recognition_stream_acceptance_time(
 iree_host_size_t loom_serve_recognition_stream_input_capacity(
     const loom_serve_recognition_stream_t* stream);
 
+// Whether the producer can still accept input, independently of current
+// credit. A terminal source may still have pending output or release work.
+bool loom_serve_recognition_stream_accepts_input(
+    const loom_serve_recognition_stream_t* stream);
+
 // Appends whole finite F32LE frames in the generator's declared geometry.
 // Copies only the available credit; zero accepted frames is normal pressure.
 // Malformed PCM, exceeding the request frame limit, and writing after EOF fail
@@ -182,6 +189,15 @@ void loom_serve_recognition_stream_consume(
 // result. Failed readiness ends this stream but does not retire device
 // resources; those remain owned by model teardown.
 bool loom_serve_recognition_stream_is_complete(
+    const loom_serve_recognition_stream_t* stream);
+
+// Withdraws interest in further events while retaining the result handle.
+// The caller can still observe a failure during release before closing it.
+void loom_serve_recognition_stream_cancel(
+    loom_serve_recognition_stream_t* stream);
+
+// Returns the producer's work decision after is_complete becomes true.
+loom_service_work_result_t loom_serve_recognition_stream_work_result(
     const loom_serve_recognition_stream_t* stream);
 
 // Borrows completed or partial semantic work and host timings after execution
