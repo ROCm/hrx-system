@@ -14,13 +14,11 @@
 #include "loom/codegen/low/lower/source_memory.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
-#include "loom/ops/cache.h"
 #include "loom/ops/low/ops.h"
 #include "loom/target/arch/amdgpu/lower/buffer_descriptor.h"
 #include "loom/target/arch/amdgpu/lower/constants.h"
 #include "loom/target/arch/amdgpu/lower/emit.h"
 #include "loom/target/arch/amdgpu/lower/memory.h"
-#include "loom/target/arch/amdgpu/lower/memory_coherence.h"
 #include "loom/target/arch/amdgpu/lower/memory_ordering.h"
 #include "loom/target/arch/amdgpu/lower/system_memory.h"
 #include "loom/target/arch/amdgpu/lower/types.h"
@@ -338,117 +336,50 @@ static iree_status_t loom_amdgpu_emit_memory_address_operands(
       context, source_op, low_resource, access, &out_operands->descriptor);
 }
 
-typedef struct loom_amdgpu_memory_cache_attr_field_t {
-  // Presence bit required for this descriptor attribute.
-  loom_amdgpu_memory_cache_policy_attr_flags_t flag;
-  // Descriptor attribute name.
-  iree_string_view_t name;
-  // Byte offset to the encoded attribute value field.
-  iree_host_size_t value_offset;
-} loom_amdgpu_memory_cache_attr_field_t;
-
-static const loom_amdgpu_memory_cache_attr_field_t
-    kLoomAmdgpuMemoryCacheAttrFields[] = {
-        {
-            .flag = LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE,
-            .name = {.data = "scope", .size = 5},
-            .value_offset =
-                offsetof(loom_amdgpu_memory_cache_policy_attrs_t, scope),
-        },
-        {
-            .flag = LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH,
-            .name = {.data = "th", .size = 2},
-            .value_offset =
-                offsetof(loom_amdgpu_memory_cache_policy_attrs_t, th),
-        },
-        {
-            .flag = LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT,
-            .name = {.data = "nt", .size = 2},
-            .value_offset =
-                offsetof(loom_amdgpu_memory_cache_policy_attrs_t, nt),
-        },
-};
-
-static int64_t loom_amdgpu_memory_cache_attr_field_value(
-    const loom_amdgpu_memory_cache_policy_attrs_t* cache_attrs,
-    const loom_amdgpu_memory_cache_attr_field_t* field) {
-  const uint8_t* attrs_bytes = (const uint8_t*)cache_attrs;
-  const void* value_bytes = attrs_bytes + field->value_offset;
-  return *(const int64_t*)value_bytes;
-}
-
 static iree_status_t loom_amdgpu_append_memory_cache_attrs(
-    loom_low_lower_context_t* context,
-    const loom_amdgpu_memory_access_t* access, loom_named_attr_t* attrs,
-    iree_host_size_t attr_capacity, iree_host_size_t* inout_attr_count) {
-  // LDS observations participate in ordering without a global cache policy.
-  if (access->source->memory_space == LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP) {
-    return iree_ok_status();
+    loom_low_lower_context_t* context, loom_amdgpu_memory_cache_plan_t cache,
+    loom_named_attr_t* attrs, iree_host_size_t attr_capacity,
+    iree_host_size_t* inout_attr_count) {
+  switch (cache.action) {
+    case LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE:
+      return loom_amdgpu_system_memory_append_release_store_attrs_scoped(
+          loom_low_lower_context_builder(context),
+          loom_low_lower_context_descriptor_set(context), cache.scope, attrs,
+          attr_capacity, inout_attr_count);
+    case LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD:
+      return loom_amdgpu_system_memory_append_load_attrs_scoped(
+          loom_low_lower_context_builder(context),
+          loom_low_lower_context_descriptor_set(context), cache.scope, attrs,
+          attr_capacity, inout_attr_count);
+    case LOOM_AMDGPU_MEMORY_CACHE_ENCODED:
+      break;
+    default:
+      return iree_ok_status();
   }
-  if (access->source->operation_kind ==
-          LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_STORE &&
-      access->source->atomic.scope > LOOM_ATOMIC_SCOPE_SUBGROUP) {
-    return loom_amdgpu_system_memory_append_release_store_attrs_scoped(
-        loom_low_lower_context_builder(context),
-        loom_low_lower_context_descriptor_set(context),
-        loom_amdgpu_memory_coherence_scope(
-            loom_low_lower_context_descriptor_set(context),
-            access->source->atomic.scope),
-        attrs, attr_capacity, inout_attr_count);
+  if (iree_any_bit_set(cache.flags,
+                       LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE)) {
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_append_i64_attr(context, IREE_SV("scope"), cache.scope,
+                                    attrs, attr_capacity, inout_attr_count));
   }
-  uint8_t read_scope = access->source->read_visibility_scope;
-  if (access->source->operation_kind ==
-      LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_LOAD) {
-    read_scope = iree_max(read_scope, access->source->atomic.scope);
+  if (iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH)) {
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_append_i64_attr(context, IREE_SV("th"), cache.th, attrs,
+                                    attr_capacity, inout_attr_count));
   }
-  if (read_scope > LOOM_ATOMIC_SCOPE_SUBGROUP) {
-    // The retained visibility obligation and atomic observation scope both
-    // constrain these reads. Advisory cache preferences cannot weaken them.
-    return loom_amdgpu_system_memory_append_load_attrs_scoped(
-        loom_low_lower_context_builder(context),
-        loom_low_lower_context_descriptor_set(context),
-        loom_amdgpu_memory_coherence_scope(
-            loom_low_lower_context_descriptor_set(context), read_scope),
-        attrs, attr_capacity, inout_attr_count);
-  }
-  const loom_vector_memory_cache_policy_t* policy =
-      &access->source->cache_policy;
-  if (!loom_amdgpu_memory_cache_policy_is_present(policy)) {
-    return iree_ok_status();
-  }
-  const loom_low_descriptor_set_t* descriptor_set =
-      loom_low_lower_context_descriptor_set(context);
-  loom_amdgpu_memory_cache_policy_attrs_t cache_attrs = {0};
-  const loom_amdgpu_memory_cache_policy_resolution_t resolution =
-      loom_amdgpu_memory_cache_policy_resolve(descriptor_set, access,
-                                              &cache_attrs);
-  IREE_ASSERT_NE(resolution,
-                 LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_REJECTED);
-  if (resolution != LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_ENCODED) {
-    return iree_ok_status();
-  }
-
-  for (iree_host_size_t i = 0;
-       i < IREE_ARRAYSIZE(kLoomAmdgpuMemoryCacheAttrFields); ++i) {
-    const loom_amdgpu_memory_cache_attr_field_t* field =
-        &kLoomAmdgpuMemoryCacheAttrFields[i];
-    if (!iree_any_bit_set(cache_attrs.flags, field->flag)) {
-      continue;
-    }
+  if (iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT)) {
     IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
-        context, field->name,
-        loom_amdgpu_memory_cache_attr_field_value(&cache_attrs, field), attrs,
-        attr_capacity, inout_attr_count));
+        context, IREE_SV("nt"), 1, attrs, attr_capacity, inout_attr_count));
   }
   return iree_ok_status();
 }
 
 iree_status_t loom_amdgpu_make_memory_cache_attrs(
-    loom_low_lower_context_t* context,
-    const loom_amdgpu_memory_access_t* access, loom_named_attr_t* attrs,
-    iree_host_size_t attr_capacity, iree_host_size_t* out_attr_count) {
+    loom_low_lower_context_t* context, loom_amdgpu_memory_cache_plan_t cache,
+    loom_named_attr_t* attrs, iree_host_size_t attr_capacity,
+    iree_host_size_t* out_attr_count) {
   *out_attr_count = 0;
-  return loom_amdgpu_append_memory_cache_attrs(context, access, attrs,
+  return loom_amdgpu_append_memory_cache_attrs(context, cache, attrs,
                                                attr_capacity, out_attr_count);
 }
 
@@ -469,7 +400,7 @@ iree_status_t loom_amdgpu_make_memory_attrs(
         context, IREE_SV("offset"), access->immediate_offset, attrs,
         attr_capacity, out_attr_count));
   }
-  return loom_amdgpu_append_memory_cache_attrs(context, access, attrs,
+  return loom_amdgpu_append_memory_cache_attrs(context, access->cache, attrs,
                                                attr_capacity, out_attr_count);
 }
 

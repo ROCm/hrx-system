@@ -274,18 +274,6 @@ static iree_status_t loom_amdgpu_memory_access_plan_select_from_context(
   return iree_ok_status();
 }
 
-static bool loom_amdgpu_memory_access_plan_cache_policy_can_lower(
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_selection_t* selection) {
-  for (uint32_t i = 0; i < selection->packet_count; ++i) {
-    if (!loom_amdgpu_memory_cache_policy_can_lower(
-            descriptor_set, &selection->packets[i].access)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 static iree_status_t loom_amdgpu_plan_memory_store_payload(
     loom_low_lower_context_t* context, loom_value_id_t source_value,
     loom_amdgpu_memory_packet_plan_t* packet) {
@@ -328,10 +316,6 @@ static iree_status_t loom_amdgpu_select_memory_plan(
       context, source_op, &selection, &plan_flags, &condition, &buffer_extent,
       &selected));
   if (!selected) {
-    return iree_ok_status();
-  }
-  if (!loom_amdgpu_memory_access_plan_cache_policy_can_lower(
-          loom_low_lower_context_descriptor_set(context), &selection)) {
     return iree_ok_status();
   }
 
@@ -406,7 +390,8 @@ static iree_status_t loom_amdgpu_select_memory_plan(
       context, source_op, retained_plan));
   *out_plan = loom_low_lower_plan_make(source_op->kind, retained_plan);
   out_plan->access_flags = retained_plan->source.access_flags;
-  return iree_ok_status();
+  return loom_amdgpu_record_memory_cache_policy_diagnostic(
+      context, source_op, &retained_plan->source, first->cache);
 }
 
 iree_status_t loom_amdgpu_select_memory_load_plan(

@@ -977,6 +977,8 @@ bool loom_amdgpu_memory_access_plan_select(
 
   loom_amdgpu_memory_access_t access =
       loom_amdgpu_memory_access_from_source(selected_source);
+  access.cache =
+      loom_amdgpu_memory_cache_policy_resolve(descriptor_set, selected_source);
   access.uses_dynamic_root_address = uses_dynamic_root_address;
   access.preserve_inactive = preserve_inactive;
   const loom_type_t vector_type =

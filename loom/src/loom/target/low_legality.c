@@ -246,40 +246,6 @@ iree_status_t loom_target_low_legality_record_memory_access(
                                        params, IREE_ARRAYSIZE(params));
 }
 
-iree_status_t loom_target_low_legality_record_memory_cache_policy(
-    loom_target_low_legality_context_t* context, const loom_op_t* op,
-    iree_string_view_t memory_space, iree_string_view_t operation_kind,
-    iree_string_view_t cache_scope, iree_string_view_t cache_temporal,
-    iree_string_view_t decision_key, iree_string_view_t decision,
-    iree_string_view_t encoding_key, bool scope_attr_present,
-    int64_t scope_attr, bool th_attr_present, int64_t th_attr,
-    bool nt_attr_present, int64_t nt_attr) {
-  const loom_target_bundle_t* bundle =
-      loom_target_low_legality_options_bundle(context->options);
-  loom_diagnostic_param_t params[] = {
-      loom_param_string(loom_target_low_legality_target_key(bundle)),
-      loom_param_string(loom_target_low_legality_export_name(bundle)),
-      loom_param_string(loom_target_low_legality_config_key(bundle)),
-      loom_param_string(loom_target_low_legality_function_name(context)),
-      loom_param_string(loom_op_name(context->module, op)),
-      loom_param_string(memory_space),
-      loom_param_string(operation_kind),
-      loom_param_string(cache_scope),
-      loom_param_string(cache_temporal),
-      loom_param_string(decision_key),
-      loom_param_string(decision),
-      loom_param_string(encoding_key),
-      loom_param_bool(scope_attr_present),
-      loom_param_i64(scope_attr),
-      loom_param_bool(th_attr_present),
-      loom_param_i64(th_attr),
-      loom_param_bool(nt_attr_present),
-      loom_param_i64(nt_attr),
-  };
-  return loom_target_low_legality_emit(context, op, LOOM_ERR_BACKEND_040,
-                                       params, IREE_ARRAYSIZE(params));
-}
-
 iree_status_t loom_target_low_legality_record_memory_prefetch(
     loom_target_low_legality_context_t* context, const loom_op_t* op,
     iree_string_view_t memory_space, iree_string_view_t prefetch_intent,

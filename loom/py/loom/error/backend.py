@@ -882,7 +882,7 @@ ERR_BACKEND_040 = ErrorDef(
         "{decision} cache policy '{cache_scope}/{cache_temporal}' for "
         "'@{function_name}' op '{op_name}' {operation_kind} in "
         "{memory_space}: decision '{decision_key}', encoding "
-        "'{encoding_key}', scope_attr present {scope_attr_present} value "
+        "'{encoding_key}', advisory scope_attr present {scope_attr_present} value "
         "{scope_attr}, th_attr present {th_attr_present} value {th_attr}, "
         "nt_attr present {nt_attr_present} value {nt_attr}"
     ),

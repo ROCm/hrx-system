@@ -420,19 +420,6 @@ static bool loom_amdgpu_async_gather_select(
         LOOM_AMDGPU_ASYNC_GATHER_REJECTION_SOURCE_ADDRESS;
     return false;
   }
-  loom_amdgpu_memory_access_t access =
-      loom_amdgpu_memory_access_from_source(&out_selection->source);
-  access.address_form = LOOM_AMDGPU_MEMORY_ADDRESS_FORM_GLOBAL_SADDR;
-  access.packet_byte_count = out_selection->packet_byte_count;
-  for (iree_host_size_t i = 0; i < LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY;
-       ++i) {
-    access.dynamic_term_kinds[i] = out_selection->source_dynamic_term_kinds[i];
-  }
-  if (!loom_amdgpu_memory_cache_policy_can_lower(descriptor_set, &access)) {
-    out_diagnostic->rejection_bits |=
-        LOOM_AMDGPU_ASYNC_GATHER_REJECTION_CACHE_POLICY;
-    return false;
-  }
   return true;
 }
 
@@ -491,6 +478,10 @@ iree_status_t loom_amdgpu_select_kernel_async_gather_plan(
   }
   IREE_RETURN_IF_ERROR(loom_amdgpu_async_gather_resolve_selection(
       context, &selection, out_plan));
+  out_plan->cache = loom_amdgpu_memory_cache_policy_resolve(
+      loom_low_lower_context_descriptor_set(context), &out_plan->source);
+  IREE_RETURN_IF_ERROR(loom_amdgpu_record_memory_cache_policy_diagnostic(
+      context, source_op, &out_plan->source, out_plan->cache));
   if (loom_kernel_async_gather_mask_isa(source_op)) {
     out_plan->condition = loom_kernel_async_gather_mask_predicate(source_op);
     IREE_RETURN_IF_ERROR(loom_amdgpu_prepare_native_i1_mask(
@@ -658,12 +649,6 @@ static bool loom_amdgpu_cluster_gather_select(
   }
   out_selection->participant_mask = (uint32_t)participant_mask;
 
-  if (!loom_amdgpu_memory_cache_policy_can_lower(
-          descriptor_set, &out_selection->source_address)) {
-    out_diagnostic->rejection_bits |=
-        LOOM_AMDGPU_CLUSTER_GATHER_REJECTION_CACHE_POLICY;
-    return false;
-  }
   return true;
 }
 
@@ -697,6 +682,10 @@ iree_status_t loom_amdgpu_select_kernel_async_cluster_gather_plan(
   *retained_dest = selection.dest;
   out_plan->source_address = selection.source_address;
   out_plan->source_address.source = retained_source;
+  out_plan->source_address.cache = loom_amdgpu_memory_cache_policy_resolve(
+      loom_low_lower_context_descriptor_set(context), retained_source);
+  IREE_RETURN_IF_ERROR(loom_amdgpu_record_memory_cache_policy_diagnostic(
+      context, source_op, retained_source, out_plan->source_address.cache));
   out_plan->dest_address = selection.dest_address;
   out_plan->dest_address.source = retained_dest;
   IREE_RETURN_IF_ERROR(loom_amdgpu_plan_memory_dynamic_terms(
@@ -803,18 +792,6 @@ static bool loom_amdgpu_tensor_load_select(
         LOOM_AMDGPU_TENSOR_LOAD_REJECTION_CACHE_POLICY;
     return false;
   }
-  const loom_low_source_memory_access_plan_t cache_source = {
-      .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
-      .cache_policy = out_selection->cache_policy,
-  };
-  const loom_amdgpu_memory_access_t cache_access =
-      loom_amdgpu_memory_access_from_source(&cache_source);
-  if (!loom_amdgpu_memory_cache_policy_can_lower(descriptor_set,
-                                                 &cache_access)) {
-    out_diagnostic->rejection_bits |=
-        LOOM_AMDGPU_TENSOR_LOAD_REJECTION_CACHE_POLICY;
-    return false;
-  }
   return true;
 }
 
@@ -901,7 +878,15 @@ iree_status_t loom_amdgpu_select_kernel_async_tensor_load_plan(
   IREE_RETURN_IF_ERROR(loom_amdgpu_plan_tensor_memory_effect(
       context, dest_region, &out_plan->dest_interval));
   out_plan->dgroup_count = selection.dgroup_count;
-  out_plan->cache_policy = selection.cache_policy;
+  const loom_low_source_memory_access_plan_t cache_source = {
+      .operation_kind = LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD,
+      .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
+      .cache_policy = selection.cache_policy,
+  };
+  out_plan->cache = loom_amdgpu_memory_cache_policy_resolve(
+      loom_low_lower_context_descriptor_set(context), &cache_source);
+  IREE_RETURN_IF_ERROR(loom_amdgpu_record_memory_cache_policy_diagnostic(
+      context, source_op, &cache_source, out_plan->cache));
   for (uint8_t i = 0; i < selection.dgroup_count; ++i) {
     out_plan->dgroups[i] = selection.dgroups[i];
   }
@@ -1180,6 +1165,7 @@ iree_status_t loom_amdgpu_lower_kernel_async_gather(
   // the source-only offset in SADDR so M0 remains the exact destination base.
   loom_amdgpu_memory_access_t access =
       loom_amdgpu_memory_access_from_source(&plan->source);
+  access.cache = plan->cache;
   access.dynamic_term_plans = plan->dynamic_term_plans;
   access.address_form = LOOM_AMDGPU_MEMORY_ADDRESS_FORM_GLOBAL_SADDR;
   access.scalar_base_byte_offset = (uint64_t)plan->source.static_byte_offset;
@@ -1378,16 +1364,10 @@ iree_status_t loom_amdgpu_lower_kernel_async_tensor_load(
         kDgroupRegisterCounts[i], &low_dgroups[i]));
   }
 
-  const loom_low_source_memory_access_plan_t cache_source = {
-      .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
-      .cache_policy = plan->cache_policy,
-  };
-  const loom_amdgpu_memory_access_t cache_access =
-      loom_amdgpu_memory_access_from_source(&cache_source);
   loom_named_attr_t attrs[3] = {0};
   iree_host_size_t attr_count = 0;
   IREE_RETURN_IF_ERROR(loom_amdgpu_make_memory_cache_attrs(
-      context, &cache_access, attrs, IREE_ARRAYSIZE(attrs), &attr_count));
+      context, plan->cache, attrs, IREE_ARRAYSIZE(attrs), &attr_count));
   loom_op_t* low_op = NULL;
   IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
       context, &plan->descriptor, low_dgroups, plan->dgroup_count,

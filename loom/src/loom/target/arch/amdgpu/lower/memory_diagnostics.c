@@ -8,6 +8,7 @@
 
 #include "iree/base/api.h"
 #include "loom/codegen/low/source_memory_plan.h"
+#include "loom/error/error_catalog.h"
 #include "loom/ir/context.h"
 #include "loom/target/arch/amdgpu/error_catalog.h"
 #include "loom/target/arch/amdgpu/lower/constants.h"
@@ -109,22 +110,6 @@ iree_string_view_t loom_amdgpu_memory_access_dynamic_term_kind_name(
       return IREE_SV("soffset");
   }
   return IREE_SV("invalid");
-}
-
-static iree_string_view_t loom_amdgpu_cache_policy_scope_param(
-    const loom_vector_memory_cache_policy_t* policy) {
-  return iree_all_bits_set(policy->build_flags,
-                           LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_SCOPE)
-             ? loom_amdgpu_cache_scope_name(policy->cache_scope)
-             : IREE_SV("<missing>");
-}
-
-static iree_string_view_t loom_amdgpu_cache_policy_temporal_param(
-    const loom_vector_memory_cache_policy_t* policy) {
-  return iree_all_bits_set(policy->build_flags,
-                           LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_TEMPORAL)
-             ? loom_amdgpu_cache_temporal_name(policy->cache_temporal)
-             : IREE_SV("<missing>");
 }
 
 static iree_string_view_t loom_amdgpu_memory_diagnostic_nonempty(
@@ -479,82 +464,56 @@ iree_status_t loom_amdgpu_record_memory_access_diagnostic(
       access->source->vector_lane_byte_stride);
 }
 
-static iree_status_t loom_amdgpu_record_memory_cache_policy(
-    loom_target_low_legality_context_t* context, const loom_op_t* op,
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_t* access,
-    loom_low_source_memory_operation_kind_t kind,
-    iree_string_view_t decision_key, iree_string_view_t decision,
-    const loom_amdgpu_memory_cache_policy_attrs_t* cache_attrs) {
-  const loom_vector_memory_cache_policy_t* policy =
-      &access->source->cache_policy;
-  const bool scope_attr_present =
-      cache_attrs &&
-      iree_any_bit_set(cache_attrs->flags,
-                       LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE);
-  const bool th_attr_present =
-      cache_attrs && iree_any_bit_set(cache_attrs->flags,
-                                      LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH);
-  const bool nt_attr_present =
-      cache_attrs && iree_any_bit_set(cache_attrs->flags,
-                                      LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT);
-  return loom_target_low_legality_record_memory_cache_policy(
-      context, op, loom_amdgpu_memory_space_name(access->source->memory_space),
-      loom_amdgpu_memory_operation_name(kind),
-      loom_amdgpu_cache_policy_scope_param(policy),
-      loom_amdgpu_cache_policy_temporal_param(policy), decision_key, decision,
-      loom_amdgpu_memory_cache_policy_encoding_key(descriptor_set),
-      scope_attr_present, scope_attr_present ? cache_attrs->scope : 0,
-      th_attr_present, th_attr_present ? cache_attrs->th : 0, nt_attr_present,
-      nt_attr_present ? cache_attrs->nt : 0);
-}
-
 iree_status_t loom_amdgpu_record_memory_cache_policy_diagnostic(
-    loom_target_low_legality_context_t* context, const loom_op_t* op,
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_t* access,
-    loom_amdgpu_memory_cache_policy_resolution_t resolution,
-    const loom_amdgpu_memory_cache_policy_attrs_t* cache_attrs) {
-  if (!iree_any_bit_set(loom_target_low_legality_diagnostic_flags(context),
+    loom_low_lower_context_t* context, const loom_op_t* op,
+    const loom_low_source_memory_access_plan_t* source,
+    loom_amdgpu_memory_cache_plan_t cache) {
+  if (!iree_any_bit_set(loom_low_lower_context_diagnostic_flags(context),
                         LOOM_TARGET_LOW_LEGALITY_DIAGNOSTIC_MEMORY_ACCESS) ||
-      resolution == LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_ABSENT) {
+      !loom_amdgpu_memory_cache_policy_is_present(&source->cache_policy)) {
     return iree_ok_status();
   }
-
-  IREE_ASSERT_NE(resolution,
-                 LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_REJECTED);
-  const loom_low_source_memory_operation_kind_t kind =
-      access->source->operation_kind;
-  if (resolution == LOOM_AMDGPU_MEMORY_CACHE_POLICY_RESOLUTION_DROPPED) {
-    return loom_amdgpu_record_memory_cache_policy(
-        context, op, descriptor_set, access, kind,
-        IREE_SV("memory_cache_policy.unsupported"), IREE_SV("dropped"),
-        /*cache_attrs=*/NULL);
-  }
-  return loom_amdgpu_record_memory_cache_policy(
-      context, op, descriptor_set, access, kind,
-      loom_amdgpu_memory_cache_policy_selected_key(descriptor_set),
-      IREE_SV("selected"), cache_attrs);
-}
-
-iree_status_t loom_amdgpu_record_memory_cache_policy_rejection_diagnostic(
-    loom_target_low_legality_context_t* context, const loom_op_t* op,
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_memory_access_t* access) {
-  if (!iree_any_bit_set(loom_target_low_legality_diagnostic_flags(context),
-                        LOOM_TARGET_LOW_LEGALITY_DIAGNOSTIC_MEMORY_ACCESS) ||
-      !loom_amdgpu_memory_cache_policy_is_present(
-          &access->source->cache_policy)) {
-    return iree_ok_status();
-  }
-
-  const loom_low_source_memory_operation_kind_t kind =
-      access->source->operation_kind;
-  return loom_amdgpu_record_memory_cache_policy(
-      context, op, descriptor_set, access, kind,
-      loom_amdgpu_memory_cache_policy_rejection_key(
-          descriptor_set, &access->source->cache_policy),
-      IREE_SV("rejected"), /*cache_attrs=*/NULL);
+  const loom_low_descriptor_set_t* descriptor_set =
+      loom_low_lower_context_descriptor_set(context);
+  const bool has_scope =
+      iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE);
+  const bool has_th =
+      iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH);
+  const bool has_nt =
+      iree_any_bit_set(cache.flags, LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT);
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(loom_low_lower_context_target_key(context)),
+      loom_param_string(loom_low_lower_context_export_name(context)),
+      loom_param_string(loom_low_lower_context_config_key(context)),
+      loom_param_string(loom_low_lower_context_function_name(context)),
+      loom_param_string(
+          loom_op_name(loom_low_lower_context_module(context), op)),
+      loom_param_string(loom_amdgpu_memory_space_name(source->memory_space)),
+      loom_param_string(
+          loom_amdgpu_memory_operation_name(source->operation_kind)),
+      loom_param_string(
+          loom_amdgpu_cache_scope_name(source->cache_policy.cache_scope)),
+      loom_param_string(
+          loom_amdgpu_cache_temporal_name(source->cache_policy.cache_temporal)),
+      loom_param_string(
+          loom_amdgpu_memory_cache_decision_key(descriptor_set, cache.action)),
+      loom_param_string(loom_amdgpu_memory_cache_action_name(cache.action)),
+      loom_param_string(
+          loom_amdgpu_memory_cache_policy_encoding_key(descriptor_set)),
+      loom_param_bool(has_scope),
+      loom_param_i64(has_scope ? cache.scope : 0),
+      loom_param_bool(has_th),
+      loom_param_i64(cache.th),
+      loom_param_bool(has_nt),
+      loom_param_i64(has_nt),
+  };
+  const loom_diagnostic_emission_t emission = {
+      .op = op,
+      .error = LOOM_ERR_BACKEND_040,
+      .params = params,
+      .param_count = IREE_ARRAYSIZE(params),
+  };
+  return loom_low_lower_emit_diagnostic(context, &emission);
 }
 
 iree_string_view_t loom_amdgpu_memory_access_rejection_key(

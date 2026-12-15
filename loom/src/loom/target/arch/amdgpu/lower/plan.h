@@ -1025,6 +1025,42 @@ typedef struct loom_amdgpu_memory_dynamic_term_plan_t {
   uint64_t operand_forms;
 } loom_amdgpu_memory_dynamic_term_plan_t;
 
+// One effective cache decision for the entire source access. Packet splitting
+// and address realization copy it together with the access geometry.
+typedef uint8_t loom_amdgpu_memory_cache_action_t;
+enum loom_amdgpu_memory_cache_action_e {
+  // No explicit preference or visibility obligation.
+  LOOM_AMDGPU_MEMORY_CACHE_NONE = 0,
+  // The ordinary packet already implements the requested policy.
+  LOOM_AMDGPU_MEMORY_CACHE_DEFAULT,
+  // The access cannot express this scope and temporal hint together.
+  LOOM_AMDGPU_MEMORY_CACHE_DROPPED,
+  // Advisory fields change the ordinary packet.
+  LOOM_AMDGPU_MEMORY_CACHE_ENCODED,
+  // A prior acquisition or an atomic load requires a scoped observation.
+  LOOM_AMDGPU_MEMORY_CACHE_COHERENT_LOAD,
+  // An atomic store requires scoped publication.
+  LOOM_AMDGPU_MEMORY_CACHE_COHERENT_STORE,
+};
+
+typedef uint8_t loom_amdgpu_memory_cache_policy_attr_flags_t;
+enum loom_amdgpu_memory_cache_policy_attr_bits_e {
+  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_SCOPE = 1u << 0,
+  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_TH = 1u << 1,
+  LOOM_AMDGPU_MEMORY_CACHE_POLICY_ATTR_NT = 1u << 2,
+};
+
+typedef struct loom_amdgpu_memory_cache_plan_t {
+  // Effective packet action, independent of whether diagnostics are enabled.
+  loom_amdgpu_memory_cache_action_t action;
+  // Advisory descriptor fields, empty for defaults and coherent accesses.
+  loom_amdgpu_memory_cache_policy_attr_flags_t flags;
+  // Hardware scope for a scoped observation, publication, or SCOPE field.
+  uint8_t scope;
+  // Encoded temporal hint when the packet has a TH field.
+  uint8_t th;
+} loom_amdgpu_memory_cache_plan_t;
+
 typedef struct loom_amdgpu_memory_access_t {
   // Borrowed target-independent source plan. The selected plan that retains
   // this access owns the source for at least the access lifetime.
@@ -1083,6 +1119,8 @@ typedef struct loom_amdgpu_memory_access_t {
   uint32_t payload_register_count;
   // Number of bytes moved by the selected memory packet.
   uint32_t packet_byte_count;
+  // Selected before choosing a scalar or vector address form.
+  loom_amdgpu_memory_cache_plan_t cache;
   // Descriptor row selected for the active descriptor set.
   const loom_low_descriptor_t* descriptor;
 } loom_amdgpu_memory_access_t;
@@ -1664,6 +1702,8 @@ typedef struct loom_amdgpu_prefetch_plan_t {
 typedef struct loom_amdgpu_async_gather_plan_t {
   // Source global-like view access transferred into LDS.
   loom_low_source_memory_access_plan_t source;
+  // Resolved cache fields for the global side of the transfer.
+  loom_amdgpu_memory_cache_plan_t cache;
   // Optional lane predicate; invalid for an unconditional gather.
   loom_value_id_t condition;
   // Retained native-mask materialization recipe for the lane predicate.
@@ -1714,8 +1754,8 @@ typedef struct loom_amdgpu_tensor_load_plan_t {
   loom_value_id_t dgroups[LOOM_AMDGPU_TENSOR_DGROUP_CAPACITY];
   // Number of populated D-group source values.
   uint8_t dgroup_count;
-  // Source cache policy encoded on the tensor-load packet.
-  loom_vector_memory_cache_policy_t cache_policy;
+  // Resolved cache fields for the global side of the transfer.
+  loom_amdgpu_memory_cache_plan_t cache;
 } loom_amdgpu_tensor_load_plan_t;
 
 #define LOOM_AMDGPU_ASYNC_WAIT_IMMEDIATE_CAPACITY \

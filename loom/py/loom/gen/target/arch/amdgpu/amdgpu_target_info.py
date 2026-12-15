@@ -738,8 +738,7 @@ def _memory_cache_policy_encoding_info_initializer(
     attr_flags = _memory_cache_policy_attr_flags_expr(owner, row.attrs)
     return "\n".join(
         [
-            "{",
-            f"    .encoding = {_vector_memory_cache_policy_encoding_expr(row.encoding)},",
+            f"[{_vector_memory_cache_policy_encoding_expr(row.encoding)} - 1] = {{",
             f'    .encoding_key = IREE_SVL("{row.encoding}"),',
             f'    .selected_key = IREE_SVL("{row.selected_key}"),',
             "    .temporal_bits = {",

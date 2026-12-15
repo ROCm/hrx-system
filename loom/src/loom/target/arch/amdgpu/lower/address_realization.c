@@ -763,8 +763,7 @@ static iree_status_t loom_amdgpu_prepare_global_address_realizations(
   candidate.scalar_base_byte_offset = 0;
   loom_amdgpu_memory_access_diagnostic_t diagnostic = {0};
   if (!loom_amdgpu_memory_access_try_select_buffer(
-          descriptor_set, source->operation_kind, &candidate, &diagnostic) ||
-      !loom_amdgpu_memory_cache_policy_can_lower(descriptor_set, &candidate)) {
+          descriptor_set, source->operation_kind, &candidate, &diagnostic)) {
     return iree_ok_status();
   }
   loom_amdgpu_global_address_replacement_t* replacement = NULL;
