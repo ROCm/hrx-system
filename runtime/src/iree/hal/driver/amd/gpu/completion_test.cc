@@ -1541,6 +1541,32 @@ TEST_F(CompletionTest, NativeWaitFailureReachesEverySourceAndStops) {
   EXPECT_EQ(reports_, (std::vector<uint64_t>{failure}));
 }
 
+TEST_F(CompletionTest, LateFailureWakeDoesNotBorrowTheJoinHandle) {
+  IREE_ASSERT_OK(iree_hal_amd_gpu_completion_initialize(
+      &context_, 0, nullptr, 0, {}, iree_allocator_system(), &completion_));
+  event_.AwaitWaitCount(1);
+  const amdf_status_t failure =
+      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  iree_hal_amd_gpu_completion_request_failure(&completion_, failure);
+  // An independent wake lets the worker exit while the failure observer is
+  // still reporting. Device release joins completion before publication.
+  EXPECT_EQ(NativeEvent::Signal(event_.handle()), AMDF_STATUS_OK);
+  iree_thread_release(completion_.thread);
+
+  // Both operations follow STOPPED, with no order between the owner's handle
+  // write and the observer's late request. No second native wake is needed.
+  std::jthread observer([&] {
+    EXPECT_EQ(iree_hal_amd_gpu_completion_request_stop(&completion_),
+              AMDF_STATUS_OK);
+  });
+  completion_.thread = nullptr;
+  observer.join();
+  EXPECT_EQ(event_.signal_count(), 1u);
+  EXPECT_EQ(iree_hal_amd_gpu_completion_query_status(&completion_), failure);
+  iree_notification_deinitialize(&completion_.callout_joined);
+  iree_slim_mutex_deinitialize(&completion_.drain_mutex);
+}
+
 TEST_F(CompletionTest, FinalReleaseJoinsTerminalOwnerOutsideDrainMutex) {
   struct Terminal {
     // Completion owner whose worker executes this cold terminal join.
