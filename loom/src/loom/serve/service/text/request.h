@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/vm/buffer.h"
+#include "loom/service/outcome.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,6 +35,29 @@ enum loom_serve_text_request_flag_bits_e {
   LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT = 1u << 4,
 };
 typedef uint32_t loom_serve_text_request_flags_t;
+
+// Request preparation publishes its result independently of any shared
+// source or execution failure. The owner consumes the result after all
+// borrowers return. Zero initialization denotes successful preparation.
+typedef struct loom_serve_text_preparation_result_t {
+  // Completed preparation, deliberate decline, or failed request-local work.
+  loom_service_work_result_t work;
+  // Owned reason for a decline or failure. Empty after successful preparation.
+  iree_status_t status;
+} loom_serve_text_preparation_result_t;
+
+// Appends a producer's outcome and consumes its status. Sibling image
+// projections can fail independently. An operational failure takes precedence
+// over a validation decline.
+void loom_serve_text_preparation_join(
+    loom_serve_text_preparation_result_t* result,
+    loom_service_work_result_t work, iree_status_t status);
+
+// Interprets a failed source policy invocation. On a deliberate decline,
+// transfers the status to |out_result| and returns OK.
+// Calls that fail before reaching source policy resolve their own disposition.
+iree_status_t loom_serve_text_preparation_source_result(
+    iree_status_t status, loom_serve_text_preparation_result_t* out_result);
 
 // Moves a contiguous JSON body into a read-only VM buffer without copying.
 // A source that retains the buffer or returns a subspan retains its backing.

@@ -186,9 +186,9 @@ iree_status_t loom_serve_text_pending_queue_prepare(
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
     const loom_serve_text_pool_usage_t* geometry,
-    iree_status_t* out_rejection) {
+    loom_serve_text_preparation_result_t* out_result) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  *out_rejection = iree_ok_status();
+  *out_result = (loom_serve_text_preparation_result_t){0};
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(
       z0,
@@ -199,23 +199,29 @@ iree_status_t loom_serve_text_pending_queue_prepare(
   iree_status_t status = iree_ok_status();
   const bool encodes =
       loom_serve_text_model_mode(queue->model) == LOOM_SERVE_TEXT_MODE_ENCODE;
-  if (!encodes && pending->body) {
-    const loom_serve_text_chat_policy_t* policy =
-        loom_serve_text_model_chat_policy(queue->model);
-    iree_vm_buffer_t* body = NULL;
+  iree_vm_buffer_t* body = NULL;
+  if (pending->body) {
     status = loom_serve_text_request_take_body(&pending->body,
                                                queue->host_allocator, &body);
-    if (iree_status_is_ok(status)) {
-      status =
-          pending->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
-              ? loom_serve_text_completion_initialize(
-                    policy, name, body, pending->receipt.serial,
-                    default_max_tokens, queue->host_allocator, &pending->chat)
-              : loom_serve_text_chat_initialize(
-                    policy, name, body, pending->receipt.serial, 0,
-                    default_max_tokens, queue->host_allocator, &pending->chat);
-      iree_vm_buffer_release(body);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
+                                       status);
+      IREE_RETURN_AND_END_ZONE(z0, iree_ok_status());
     }
+  }
+  if (!encodes && body) {
+    const loom_serve_text_chat_policy_t* policy =
+        loom_serve_text_model_chat_policy(queue->model);
+    status =
+        pending->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
+            ? loom_serve_text_completion_initialize(
+                  policy, name, body, pending->receipt.serial,
+                  default_max_tokens, queue->host_allocator, &pending->chat)
+            : loom_serve_text_chat_initialize(
+                  policy, name, body, pending->receipt.serial, 0,
+                  default_max_tokens, queue->host_allocator, &pending->chat);
+    iree_vm_buffer_release(body);
+    body = NULL;
   }
   if (iree_status_is_ok(status)) {
     const loom_serve_text_input_prefix_t prefix =
@@ -223,21 +229,23 @@ iree_status_t loom_serve_text_pending_queue_prepare(
                                              queue, queue->prepared.session)
                                        : (loom_serve_text_input_prefix_t){0};
     status = loom_serve_text_pending_request_prepare(
-        pending, queue->model, prefix, geometry, queue->host_allocator);
+        pending, queue->model, body, prefix, geometry, queue->host_allocator);
   }
+  iree_vm_buffer_release(body);
   if (iree_status_is_ok(status)) {
     queue->prepared.resolved_session =
         loom_serve_text_pending_queue_match(queue, row_count, sessions);
   }
   pending->prepare_duration += iree_time_now() - start;
-  if (iree_status_is_invalid_argument(status) ||
-      iree_status_is_out_of_range(status) ||
-      iree_status_is_unimplemented(status) ||
-      iree_status_is_resource_exhausted(status) ||
-      iree_status_is_not_found(status) ||
+  // Generation additionally resolves references to retained state. Stateless
+  // queries have no corresponding missing-session or position conflict.
+  if (iree_status_is_not_found(status) ||
       iree_status_is_failed_precondition(status)) {
-    *out_rejection = status;
+    loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_DECLINED,
+                                     status);
     status = iree_ok_status();
+  } else if (!iree_status_is_ok(status)) {
+    status = loom_serve_text_preparation_source_result(status, out_result);
   }
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
@@ -381,8 +389,9 @@ void loom_serve_text_pending_queue_cancel(
     loom_serve_text_media_projector_t* projector) {
   loom_serve_text_pending_request_t* request = queue->values[index];
   loom_serve_text_media_projector_cancel(projector, request->media);
-  loom_serve_text_pending_request_cancel(request, queue->telemetry,
-                                         queue->host_allocator);
+  loom_serve_text_pending_request_end(
+      request, queue->telemetry, (loom_serve_text_preparation_result_t){0},
+      /*withdrawn=*/true, queue->host_allocator);
   loom_serve_text_pending_queue_remove(queue, index);
 }
 

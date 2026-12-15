@@ -439,6 +439,7 @@ loom_cc_library(
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/vm:test_support",
     ],
     alwayslink = True,
 )
@@ -598,6 +599,7 @@ loom_cc_library(
         ":tool_schemas",
         "//loom/src/loom/runtime/program",
         "//loom/src/loom/serve/service:reasoning",
+        "//loom/src/loom/service:outcome",
         "//loom/src/loom/service/media:digest",
         "//loom/src/loom/service/media:image",
         "//loom/src/loom/util:digest",
@@ -1296,6 +1298,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/host:readiness",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/serve/service",
+        "//loom/src/loom/service:outcome",
         "//loom/src/loom/service:prepared_request",
         "//loom/src/loom/service/finite:model",
         "//loom/src/loom/service/finite:result",
@@ -1368,6 +1371,7 @@ loom_cc_library(
         ":telemetry",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/telemetry:stream",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
     ],
 )

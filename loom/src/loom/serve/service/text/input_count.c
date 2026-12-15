@@ -74,9 +74,9 @@ iree_status_t loom_serve_text_input_count_run(
     loom_serve_text_input_count_t* queue,
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t context_capacity,
-    iree_status_t* out_rejection) {
+    loom_serve_text_preparation_result_t* out_result) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  *out_rejection = iree_ok_status();
+  *out_result = (loom_serve_text_preparation_result_t){0};
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   loom_serve_text_input_count_request_t* request = &queue->requests[0];
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, request->receipt.serial);
@@ -85,16 +85,19 @@ iree_status_t loom_serve_text_input_count_run(
   iree_vm_buffer_t* body = NULL;
   iree_status_t status = loom_serve_text_request_take_body(
       &request->body, queue->host_allocator, &body);
-  if (iree_status_is_ok(status)) {
-    status = loom_serve_text_chat_initialize(
-        policy, name, body, request->receipt.serial,
-        LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, default_max_tokens,
-        queue->host_allocator, &chat);
-    // Counting validates options but never binds them to a row.
-    iree_vm_buffer_release(chat.options);
-    chat.options = NULL;
-    iree_vm_buffer_release(body);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_text_preparation_join(out_result, LOOM_SERVICE_WORK_FAILED,
+                                     status);
+    IREE_RETURN_AND_END_ZONE(z0, iree_ok_status());
   }
+  status = loom_serve_text_chat_initialize(
+      policy, name, body, request->receipt.serial,
+      LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT, default_max_tokens,
+      queue->host_allocator, &chat);
+  // Counting validates options but never binds them to a row.
+  iree_vm_buffer_release(chat.options);
+  chat.options = NULL;
+  iree_vm_buffer_release(body);
   loom_serve_text_media_span_t* media_spans = NULL;
   iree_host_size_t media_span_count = 0;
   if (iree_status_is_ok(status)) {
@@ -106,12 +109,8 @@ iree_status_t loom_serve_text_input_count_run(
   }
   iree_allocator_free(queue->host_allocator, media_spans);
   loom_serve_text_chat_deinitialize(&chat);
-  if (iree_status_is_invalid_argument(status) ||
-      iree_status_is_out_of_range(status) ||
-      iree_status_is_unimplemented(status) ||
-      iree_status_is_resource_exhausted(status)) {
-    *out_rejection = status;
-    status = iree_ok_status();
+  if (!iree_status_is_ok(status)) {
+    status = loom_serve_text_preparation_source_result(status, out_result);
   }
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
@@ -119,12 +118,17 @@ iree_status_t loom_serve_text_input_count_run(
 static void loom_serve_text_input_count_abort(
     const loom_serve_text_input_count_request_t* request,
     loom_serve_text_telemetry_t* telemetry, const iree_status_t failure,
-    const iree_status_t rejection) {
+    loom_serve_text_preparation_result_t result) {
   const bool failed = !iree_status_is_ok(failure);
   loom_serve_text_telemetry_end(
       telemetry, request->receipt,
-      failed ? LOOM_SERVICE_TELEMETRY_FAILED : LOOM_SERVICE_TELEMETRY_CANCELLED,
-      0, failed ? failure : rejection);
+      loom_service_request_outcome(
+          failed ? LOOM_SERVICE_WORK_FAILED : result.work,
+          LOOM_SERVICE_DELIVERY_WITHDRAWN),
+      0,
+      failed && result.work != LOOM_SERVICE_WORK_FAILED ? failure
+                                                        : result.status);
+  iree_status_free(result.status);
   if (failed) {
     iree_status_t notice = loom_serve_text_http_unavailable(
         request->claim, iree_status_code(failure));
@@ -139,7 +143,7 @@ static void loom_serve_text_input_count_abort(
 
 iree_status_t loom_serve_text_input_count_complete(
     loom_serve_text_input_count_t* queue, bool stopping,
-    iree_status_t task_status, iree_status_t rejection,
+    iree_status_t task_status, loom_serve_text_preparation_result_t result,
     loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch) {
   const loom_serve_text_input_count_request_t request = queue->requests[0];
   loom_serve_text_input_count_remove(queue, 0);
@@ -150,19 +154,18 @@ iree_status_t loom_serve_text_input_count_complete(
                                       iree_status_is_ok(telemetry->failure)
                                           ? task_status
                                           : telemetry->failure,
-                                      rejection);
-    iree_status_free(rejection);
+                                      result);
     return task_status;
   }
-  if (!iree_status_is_ok(rejection)) {
-    const bool unsupported = iree_status_is_unimplemented(rejection);
-    const bool exhausted = iree_status_is_resource_exhausted(rejection);
+  if (result.work != LOOM_SERVICE_WORK_COMPLETED) {
+    const bool unsupported = iree_status_is_unimplemented(result.status);
+    const bool exhausted = iree_status_is_resource_exhausted(result.status);
     loom_serve_text_http_answer_error(
-        telemetry, request.claim, request.receipt, LOOM_SERVICE_WORK_DECLINED,
+        telemetry, request.claim, request.receipt, result.work,
         unsupported ? LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED
         : exhausted ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
                     : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
-        rejection, queue->host_allocator);
+        result.status, queue->host_allocator);
     return iree_ok_status();
   }
   iree_string_builder_reset(scratch);
@@ -186,8 +189,9 @@ bool loom_serve_text_input_count_cancel(
   for (iree_host_size_t i = borrowed ? 1 : 0; i < queue->count;) {
     const loom_serve_text_input_count_request_t request = queue->requests[i];
     if (stopping || !loom_serve_http_claim_is_open(request.claim)) {
-      loom_serve_text_input_count_abort(&request, telemetry, telemetry->failure,
-                                        iree_ok_status());
+      loom_serve_text_input_count_abort(
+          &request, telemetry, telemetry->failure,
+          (loom_serve_text_preparation_result_t){0});
       loom_serve_text_input_count_remove(queue, i);
       progress = true;
     } else {

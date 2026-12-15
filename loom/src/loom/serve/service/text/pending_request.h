@@ -11,6 +11,7 @@
 #include "loom/serve/service/text/input.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/pending_continuation.h"
+#include "loom/serve/service/text/request.h"
 #include "loom/serve/service/text/sequence.h"
 #include "loom/serve/service/text/sink.h"
 #include "loom/serve/service/text/telemetry.h"
@@ -80,25 +81,24 @@ static inline iree_host_size_t loom_serve_text_pending_session_position(
   return request->input.retained_count + request->session_prefix_count;
 }
 
-// Tokenizes an already-rendered chat under an exclusive source invocation loan.
+// Prepares rendered chat or a sequence under an exclusive source invocation
+// loan. Borrows |body| for the first sequence preparation only.
 // Model configuration and pool geometry are immutable, captured by the owner;
 // this call never reads concurrently changing pool usage or acquires device
 // pins. The selected prefix remains borrowed until admission completes.
 iree_status_t loom_serve_text_pending_request_prepare(
     loom_serve_text_pending_request_t* request, loom_serve_text_model_t* model,
-    loom_serve_text_input_prefix_t prefix,
+    iree_vm_buffer_t* body, loom_serve_text_input_prefix_t prefix,
     const loom_serve_text_pool_usage_t* geometry,
     iree_allocator_t host_allocator);
 
-// Terminal request ownership, after CPU borrows retire and projector jobs have
-// detached. Both paths release host/image state before the sink receipt.
-// Queue ordering and checkpoint pending counts remain with the pending queue.
-void loom_serve_text_pending_request_cancel(
+// Ends a queued receipt after CPU and projector borrowers retire. Withdrawing
+// cannot mask a definite failure. The queue retains its checkpoint reference
+// until removal after this call. Consumes the result and sink.
+void loom_serve_text_pending_request_end(
     loom_serve_text_pending_request_t* request,
-    loom_serve_text_telemetry_t* telemetry, iree_allocator_t host_allocator);
-void loom_serve_text_pending_request_reject(
-    loom_serve_text_pending_request_t* request,
-    loom_serve_text_telemetry_t* telemetry, iree_status_t failure,
+    loom_serve_text_telemetry_t* telemetry,
+    loom_serve_text_preparation_result_t result, bool withdrawn,
     iree_allocator_t host_allocator);
 
 #ifdef __cplusplus

@@ -772,25 +772,30 @@ class SourceTextServiceTest : public ::testing::Test {
   loom_serve::testing::HttpHarness http_;
 };
 
-class OwnerFailingAllocator {
+class TextFailingAllocator {
  public:
-  OwnerFailingAllocator() : owner_(std::this_thread::get_id()) {}
+  TextFailingAllocator() : owner_(std::this_thread::get_id()) {}
 
   iree_allocator_t allocator() { return {this, Control}; }
 
-  void FailNextOwnerAllocation() { armed_.store(true); }
-
-  bool armed() const { return armed_.load(); }
+  void FailNextOwnerAllocation() { target_.store(Target::kOwner); }
+  void FailNextWorkerAllocation() { target_.store(Target::kWorker); }
+  bool armed() const { return target_.load() != Target::kNone; }
 
  private:
+  enum class Target { kNone, kOwner, kWorker };
+
   static iree_status_t Control(void* self, iree_allocator_command_t command,
                                const void* parameters, void** inout_pointer) {
-    auto* allocator = static_cast<OwnerFailingAllocator*>(self);
+    auto* allocator = static_cast<TextFailingAllocator*>(self);
     const bool allocating = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
                             command == IREE_ALLOCATOR_COMMAND_CALLOC ||
                             command == IREE_ALLOCATOR_COMMAND_REALLOC;
-    if (allocating && std::this_thread::get_id() == allocator->owner_ &&
-        allocator->armed_.exchange(false)) {
+    Target target = std::this_thread::get_id() == allocator->owner_
+                        ? Target::kOwner
+                        : Target::kWorker;
+    if (allocating &&
+        allocator->target_.compare_exchange_strong(target, Target::kNone)) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                               "text response allocation witness");
     }
@@ -800,8 +805,8 @@ class OwnerFailingAllocator {
 
   // Serialized service owner selected by the test fixture.
   std::thread::id owner_;
-  // One owner-thread allocation is rejected after explicit arming.
-  std::atomic<bool> armed_{false};
+  // Arm exactly one allocation on the selected side of the CPU handoff.
+  std::atomic<Target> target_{Target::kNone};
   // Real storage owner for every allocation not selected by the witness.
   iree_allocator_t delegate_ = iree_allocator_system();
 };
@@ -818,7 +823,7 @@ class TextSendFailureServiceTest : public SourceTextServiceTest {
   }
 
   // Remains live until the base fixture joins all carrier callbacks.
-  OwnerFailingAllocator send_allocator_;
+  TextFailingAllocator send_allocator_;
 };
 
 class TextReplyServiceTest : public TextSendFailureServiceTest {
@@ -827,7 +832,7 @@ class TextReplyServiceTest : public TextSendFailureServiceTest {
     ASSERT_NO_FATAL_FAILURE(TextSendFailureServiceTest::SetUp());
     const auto options = ServiceOptions();
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
-        model_, &options, nullptr, host_allocator_, &service_));
+        model_, &options, nullptr, service_allocator_.allocator(), &service_));
     interface_ = loom_serve_text_service_interface(service_);
     Observe(interface_);
   }
@@ -840,6 +845,14 @@ class TextReplyServiceTest : public TextSendFailureServiceTest {
     TextSendFailureServiceTest::TearDown();
   }
 
+  void Drain() {
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+      return !interface_.runtime.vtable->is_pending(interface_.runtime.self) &&
+             !interface_.runtime.vtable->is_active(interface_.runtime.self) &&
+             !interface_.snapshot(interface_.runtime.self).queued_requests;
+    }));
+  }
+
   void Dispatch(int client, bool refuse_send = false) {
     loom_serve_http_claim_t* claim = nullptr;
     const auto before = *interface_.telemetry.counters;
@@ -847,11 +860,7 @@ class TextReplyServiceTest : public TextSendFailureServiceTest {
       send_allocator_.FailNextOwnerAllocation();
     }
     ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
-    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
-      return !interface_.runtime.vtable->is_pending(interface_.runtime.self) &&
-             !interface_.runtime.vtable->is_active(interface_.runtime.self) &&
-             !interface_.snapshot(interface_.runtime.self).queued_requests;
-    }));
+    ASSERT_NO_FATAL_FAILURE(Drain());
     EXPECT_EQ(interface_.telemetry.counters->requests, before.requests + 1);
     if (refuse_send) {
       ASSERT_FALSE(send_allocator_.armed());
@@ -863,6 +872,8 @@ class TextReplyServiceTest : public TextSendFailureServiceTest {
     }
   }
 
+  // Separate from both the model and the listener's send allocations.
+  TextFailingAllocator service_allocator_;
   // The service owner serializes admission and the actual send.
   loom_serve_text_service_t* service_ = nullptr;
   // The observer and counters are borrowed through service retirement.

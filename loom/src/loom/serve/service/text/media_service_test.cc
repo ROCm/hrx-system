@@ -383,7 +383,7 @@ TEST_P(OrderedMediaServiceTest, LookaheadCannotReservePastUnadmittedText) {
 INSTANTIATE_TEST_SUITE_P(FifoAndBackfill, OrderedMediaServiceTest,
                          ::testing::Values(0, 1));
 
-TEST_F(FailedMediaServiceTest, ComponentFailureRejectsImagesButPreservesText) {
+TEST_F(FailedMediaServiceTest, ComponentFailureFailsImagesButPreservesText) {
   const std::string image =
       ImageMessage("a", "image/x-portable-arbitrarymap", kPam, "low", "b");
   std::vector<int> clients;
@@ -406,9 +406,9 @@ TEST_F(FailedMediaServiceTest, ComponentFailureRejectsImagesButPreservesText) {
   EXPECT_EQ(loom_service_finite_component_phase(image_),
             enabled ? LOOM_SERVICE_FINITE_COMPONENT_FAILED
                     : LOOM_SERVICE_FINITE_COMPONENT_DECLARED);
-  EXPECT_EQ(interface_.telemetry.counters->rejected, 2u);
+  EXPECT_EQ(interface_.telemetry.counters->rejected, enabled ? 0u : 2u);
   EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
-  EXPECT_EQ(interface_.telemetry.counters->failed, 0u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, enabled ? 2u : 0u);
 
   // The component retains its failed attempt, but ordinary text admission and
   // output remain available after the image requests relinquish their claims.
