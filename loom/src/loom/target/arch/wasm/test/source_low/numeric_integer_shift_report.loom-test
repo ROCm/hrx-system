@@ -1,20 +1,14 @@
 // RUN: with-checks compile-report target=wasm:simd128 source-to-low,low-dce
 
-func.def @integer_shift_strategies(%bytes: vector<16xi8>, %byte_counts: vector<16xi8>, %wide: vector<2xi64>, %wide_count: i64) -> (vector<16xi8>, vector<16xi8>, vector<2xi64>) {
-  %byte_count = vector.splati 7 : vector<16xi8>
-  %wide_mask = scalar.constant 63 : i64
-  %bounded_wide_count = scalar.andi %wide_count, %wide_mask : i64
-  %wide_counts = vector.splat %bounded_wide_count : vector<2xi64>
-  %uniform_bytes = vector.shli %bytes, %byte_count : vector<16xi8>
+func.def @integer_shift_strategies(%bytes: vector<16xi8>, %byte_counts: vector<16xi8>, %wide: vector<2xi64>, %wide_counts: vector<2xi64>) -> (vector<16xi8>, vector<2xi64>) {
   %varying_bytes = vector.shrui %bytes, %byte_counts : vector<16xi8>
-  %uniform_wide = vector.shrsi %wide, %wide_counts : vector<2xi64>
-  func.return %uniform_bytes, %varying_bytes, %uniform_wide : vector<16xi8>, vector<16xi8>, vector<2xi64>
+  %varying_wide = vector.shrsi %wide, %wide_counts : vector<2xi64>
+  func.return %varying_bytes, %varying_wide : vector<16xi8>, vector<2xi64>
 }
 
 // ----
-CHECK: COMPILE-REPORT: source_low[*] function=integer_shift_strategies source_op=vector.shli selection=rule plan_key=wasm.integer_shift.uniform.native *
 CHECK: COMPILE-REPORT: source_low[*] function=integer_shift_strategies source_op=vector.shrui selection=rule plan_key=wasm.integer_shift.varying.barrel *
-CHECK: COMPILE-REPORT: source_low[*] function=integer_shift_strategies source_op=vector.shrsi selection=rule plan_key=wasm.integer_shift.uniform.native *
+CHECK: COMPILE-REPORT: source_low[*] function=integer_shift_strategies source_op=vector.shrsi selection=rule plan_key=wasm.integer_shift.varying.lanes *
 
 // ====
 

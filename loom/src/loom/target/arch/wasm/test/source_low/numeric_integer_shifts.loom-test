@@ -73,36 +73,22 @@ func.def @varying_i32(%lhs: vector<4xi32>, %rhs: vector<4xi32>) -> (vector<4xi32
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @varying_i32(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
-  %7 = v128.const 4294967297, 4294967297
-  %8 = i32.const 1
-  %9 = v128.const 8589934594, 8589934594
-  %10 = i32.const 2
-  %11 = v128.const 17179869188, 17179869188
-  %12 = i32.const 4
-  %13 = v128.const 34359738376, 34359738376
-  %14 = i32.const 8
-  %15 = v128.const 68719476752, 68719476752
-  %16 = i32.const 16
-  %17 = v128.and %rhs, %7
-  %18 = i32x4.eq %17, %7
-  %19 = i32x4.shr_u %lhs, %8
-  %20 = v128.bitselect %19, %lhs, %18
-  %21 = v128.and %rhs, %9
-  %22 = i32x4.eq %21, %9
-  %23 = i32x4.shr_u %20, %10
-  %24 = v128.bitselect %23, %20, %22
-  %25 = v128.and %rhs, %11
-  %26 = i32x4.eq %25, %11
-  %27 = i32x4.shr_u %24, %12
-  %28 = v128.bitselect %27, %24, %26
-  %29 = v128.and %rhs, %13
-  %30 = i32x4.eq %29, %13
-  %31 = i32x4.shr_u %28, %14
-  %32 = v128.bitselect %31, %28, %30
-  %33 = v128.and %rhs, %15
-  %34 = i32x4.eq %33, %15
-  %35 = i32x4.shr_u %32, %16
-  %result = v128.bitselect %35, %32, %34
+  %7 = i32x4.extract_lane %lhs, 0
+  %8 = i32x4.extract_lane %rhs, 0
+  %9 = i32.shr_u %7, %8
+  %10 = i32x4.splat %9
+  %11 = i32x4.extract_lane %lhs, 1
+  %12 = i32x4.extract_lane %rhs, 1
+  %13 = i32.shr_u %11, %12
+  %14 = i32x4.replace_lane %10, %13, 1
+  %15 = i32x4.extract_lane %lhs, 2
+  %16 = i32x4.extract_lane %rhs, 2
+  %17 = i32.shr_u %15, %16
+  %18 = i32x4.replace_lane %14, %17, 2
+  %19 = i32x4.extract_lane %lhs, 3
+  %20 = i32x4.extract_lane %rhs, 3
+  %21 = i32.shr_u %19, %20
+  %result = i32x4.replace_lane %18, %21, 3
   return %result
 }
 
@@ -115,43 +101,48 @@ func.def @varying_i64(%lhs: vector<2xi64>, %rhs: vector<2xi64>) -> (vector<2xi64
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @varying_i64(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
-  %7 = v128.const 1, 1
-  %8 = i32.const 1
-  %9 = v128.const 2, 2
-  %10 = i32.const 2
-  %11 = v128.const 4, 4
-  %12 = i32.const 4
-  %13 = v128.const 8, 8
-  %14 = i32.const 8
-  %15 = v128.const 16, 16
-  %16 = i32.const 16
-  %17 = v128.const 32, 32
-  %18 = i32.const 32
-  %19 = v128.and %rhs, %7
-  %20 = i64x2.eq %19, %7
-  %21 = i64x2.shl %lhs, %8
-  %22 = v128.bitselect %21, %lhs, %20
-  %23 = v128.and %rhs, %9
-  %24 = i64x2.eq %23, %9
-  %25 = i64x2.shl %22, %10
-  %26 = v128.bitselect %25, %22, %24
-  %27 = v128.and %rhs, %11
-  %28 = i64x2.eq %27, %11
-  %29 = i64x2.shl %26, %12
-  %30 = v128.bitselect %29, %26, %28
-  %31 = v128.and %rhs, %13
-  %32 = i64x2.eq %31, %13
-  %33 = i64x2.shl %30, %14
-  %34 = v128.bitselect %33, %30, %32
-  %35 = v128.and %rhs, %15
-  %36 = i64x2.eq %35, %15
-  %37 = i64x2.shl %34, %16
-  %38 = v128.bitselect %37, %34, %36
-  %39 = v128.and %rhs, %17
-  %40 = i64x2.eq %39, %17
-  %41 = i64x2.shl %38, %18
-  %result = v128.bitselect %41, %38, %40
+  %7 = i64x2.extract_lane %lhs, 0
+  %8 = i64x2.extract_lane %rhs, 0
+  %9 = i64.shl %7, %8
+  %10 = i64x2.splat %9
+  %11 = i64x2.extract_lane %lhs, 1
+  %12 = i64x2.extract_lane %rhs, 1
+  %13 = i64.shl %11, %12
+  %result = i64x2.replace_lane %10, %13, 1
   return %result
+}
+
+// ====
+
+// Only the two live bytes need sign extension and separate counts.
+func.def @signed_byte_pair(%values: vector<16xi8>, %counts: vector<16xi8>, %output: buffer) {
+  %base = index.constant 0 : offset
+  %dest = buffer.view %output[%base] : buffer -> view<2xi8>
+  %lhs = vector.slice %values[0] : vector<16xi8> -> vector<2xi8>
+  %rhs = vector.slice %counts[0] : vector<16xi8> -> vector<2xi8>
+  %result = vector.shrsi %lhs, %rhs : vector<2xi8>
+  vector.store %result, %dest[0] : vector<2xi8>, view<2xi8>
+  func.return
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @signed_byte_pair(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>, %output: reg<wasm.i32>) asm {
+  %15 = i32.const 7
+  %16 = i8x16.extract_lane_u %lhs, 0
+  %17 = i32.extend8_s %16
+  %18 = i8x16.extract_lane_u %rhs, 0
+  %19 = i32.and %18, %15
+  %20 = i32.shr_s %17, %19
+  %21 = i8x16.splat %20
+  %22 = i8x16.extract_lane_u %lhs, 1
+  %23 = i32.extend8_s %22
+  %24 = i8x16.extract_lane_u %rhs, 1
+  %25 = i32.and %24, %15
+  %26 = i32.shr_s %23, %25
+  %result = i8x16.replace_lane %21, %26, 1
+  %28 = i16x8.extract_lane_u %result, 0
+  i32.store16 %output, %28
+  return
 }
 
 // ====

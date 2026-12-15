@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.vector import defs as vector
-from loom.target.arch.wasm.packed_i32 import PackedI32Program
+from loom.target.arch.wasm.simd_program import SimdProgram
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorRule,
@@ -142,7 +142,7 @@ class _ScalarI32Program:
 
 
 def _extend_to_i32_lanes(
-    program: PackedI32Program,
+    program: SimdProgram,
     source_bit_count: int,
 ) -> ValueRef:
     current = ValueRef.operand("input")
@@ -162,7 +162,7 @@ def _extend_to_i32_lanes(
 
 
 def _normalize_mantissa(
-    program: PackedI32Program,
+    program: SimdProgram,
     mantissa: ValueRef,
     mantissa_bit_count: int,
     prefix: str,
@@ -225,7 +225,7 @@ def _normalize_mantissa(
 
 
 def _emit_float_widening(
-    program: PackedI32Program,
+    program: SimdProgram,
     input_bits: ValueRef,
     source_format: _NarrowFloatFormat,
 ) -> None:
@@ -366,7 +366,7 @@ def _float_widening_rule(
     type_guard: Callable[[str, TypePattern], Guard],
     source_format: _NarrowFloatFormat,
 ) -> DescriptorRule:
-    program = PackedI32Program(descriptor_lookup)
+    program = SimdProgram(descriptor_lookup)
     input_bits = _extend_to_i32_lanes(program, source_format.source_bit_count)
     _emit_float_widening(program, input_bits, source_format)
     source_type = Vector(
@@ -393,7 +393,7 @@ def _bf16_widening_rule(
     descriptor_lookup: Callable[[str], Descriptor],
     type_guard: Callable[[str, TypePattern], Guard],
 ) -> DescriptorRule:
-    program = PackedI32Program(descriptor_lookup)
+    program = SimdProgram(descriptor_lookup)
     input_bits = _extend_to_i32_lanes(program, 16)
     shift = program.scalar_constant("shift", 16)
     program.shift(None, "wasm.i32x4.shl", input_bits, shift)

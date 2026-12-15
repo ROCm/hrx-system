@@ -1,8 +1,7 @@
-// Vector shifts preserve packed execution across every integer width. Each
-// subject spans three complete SIMD128 packets and one maximal partial tail;
-// scalar loops provide independent oracles for uniform and lane-varying counts
-// in all three directions. Each backing row has one trailing guard lane so
-// partial packet accesses remain observable while transfers stay aligned.
+// Each wide subject spans three complete SIMD128 packets and a maximal
+// partial tail. Scalar loops provide independent oracles for uniform and
+// varying counts in all three directions. One guard lane per output row
+// detects writes outside the logical vector.
 
 // The first 63 count bytes are independent. The last byte is shared by all lanes.
 func.def @vector_i8_shifts(%input: buffer, %count_input: buffer, %output: buffer) {
@@ -309,6 +308,62 @@ check.scenario @vector_i64_shift_values {
     %output = check.generate.fill value(-81985529216486896) : tensor<48xi64>
     check.compare<@vector_i64_shifts, @vector_i64_shifts_oracle>(%input, %counts, %output) : (tensor<8xi64>, tensor<8xi64>, tensor<48xi64>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<48xi64>
+    }
+  }
+  check.return
+}
+
+// Short signed shifts must restore each lane's sign independently. The last
+// element of each backing row is a guard against writes to inactive lanes.
+func.def @short_signed_shifts(%bytes: buffer, %words: buffer, %byte_output: buffer, %word_output: buffer) {
+  %base = index.constant 0 : offset
+  %byte_source = buffer.view %bytes[%base] : buffer -> view<2x4xi8>
+  %word_source = buffer.view %words[%base] : buffer -> view<2x4xi16>
+  %byte_dest = buffer.view %byte_output[%base] : buffer -> view<4xi8>
+  %word_dest = buffer.view %word_output[%base] : buffer -> view<4xi16>
+  %byte_values = vector.load %byte_source[0, 0] : view<2x4xi8> -> vector<3xi8>
+  %byte_counts = vector.load %byte_source[1, 0] : view<2x4xi8> -> vector<3xi8>
+  %word_values = vector.load %word_source[0, 0] : view<2x4xi16> -> vector<3xi16>
+  %word_counts = vector.load %word_source[1, 0] : view<2x4xi16> -> vector<3xi16>
+  %byte_result = vector.shrsi %byte_values, %byte_counts : vector<3xi8>
+  %word_result = vector.shrsi %word_values, %word_counts : vector<3xi16>
+  vector.store %byte_result, %byte_dest[0] : vector<3xi8>, view<4xi8>
+  vector.store %word_result, %word_dest[0] : vector<3xi16>, view<4xi16>
+  func.return
+}
+
+func.def @short_signed_shifts_oracle(%bytes: buffer, %words: buffer, %byte_output: buffer, %word_output: buffer) {
+  %base = index.constant 0 : offset
+  %byte_source = buffer.view %bytes[%base] : buffer -> view<2x4xi8>
+  %word_source = buffer.view %words[%base] : buffer -> view<2x4xi16>
+  %byte_dest = buffer.view %byte_output[%base] : buffer -> view<4xi8>
+  %word_dest = buffer.view %word_output[%base] : buffer -> view<4xi16>
+  %begin = index.constant 0 : index
+  %end = index.constant 3 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %byte_value = view.load %byte_source[0, %i] : view<2x4xi8> -> i8
+    %byte_count = view.load %byte_source[1, %i] : view<2x4xi8> -> i8
+    %word_value = view.load %word_source[0, %i] : view<2x4xi16> -> i16
+    %word_count = view.load %word_source[1, %i] : view<2x4xi16> -> i16
+    %byte_result = scalar.shrsi %byte_value, %byte_count : i8
+    %word_result = scalar.shrsi %word_value, %word_count : i16
+    view.store %byte_result, %byte_dest[%i] : i8, view<4xi8>
+    view.store %word_result, %word_dest[%i] : i16, view<4xi16>
+  }
+  func.return
+}
+
+check.scenario @short_signed_shift_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // The count rows start at element four and carry (1, 4, 7) and (3, 9, 15).
+    %bytes = check.generate.iota offset(-11) step(3) : tensor<8xi8>
+    %words = check.generate.iota offset(-21) step(6) : tensor<8xi16>
+    %byte_output = check.generate.fill value(91) : tensor<4xi8>
+    %word_output = check.generate.fill value(12345) : tensor<4xi16>
+    check.compare<@short_signed_shifts, @short_signed_shifts_oracle>(%bytes, %words, %byte_output, %word_output) : (tensor<8xi8>, tensor<8xi16>, tensor<4xi8>, tensor<4xi16>) -> () {
+      check.expect.bitwise actual(%byte_output) expected(%byte_output) : tensor<4xi8>
+      check.expect.bitwise actual(%word_output) expected(%word_output) : tensor<4xi16>
     }
   }
   check.return
