@@ -9,12 +9,15 @@ func.def @packed_byte_dots(%storage_buffer: buffer) {
   %accumulator_origin = index.constant 192 : offset
   %output_origin = index.constant 256 : offset
   %storage = buffer.assume.alignment %storage_buffer {minimum_alignment = 64} : buffer
-  %lhs_view = buffer.view %storage[%lhs_origin] : buffer -> view<64xi8>
+  %lhs_view = buffer.view %storage[%lhs_origin] : buffer -> view<16xi32>
   %rhs_view = buffer.view %storage[%rhs_origin] : buffer -> view<64xi8>
   %q6_view = buffer.view %storage[%q6_origin] : buffer -> view<64xi8>
   %accumulator_view = buffer.view %storage[%accumulator_origin] : buffer -> view<16xi32>
   %outputs = buffer.view %storage[%output_origin] : buffer -> view<80xi32>
-  %lhs = vector.load %lhs_view[0] : view<64xi8> -> vector<64xi8>
+  // Read one operand as packed words and the other directly as bytes. The
+  // bitcast must split with the dot when the inputs span several registers.
+  %lhs_words = vector.load %lhs_view[0] : view<16xi32> -> vector<16xi32>
+  %lhs = vector.bitcast %lhs_words : vector<16xi32> to vector<64xi8>
   %rhs = vector.load %rhs_view[0] : view<64xi8> -> vector<64xi8>
   %q6_raw = vector.load %q6_view[0] : view<64xi8> -> vector<64xi8>
   %accumulators = vector.load %accumulator_view[0] : view<16xi32> -> vector<16xi32>
@@ -110,6 +113,68 @@ func.def @packed_dot_tails(%storage_buffer: buffer) {
   vector.store %s4u4, %outputs[64] : vector<23xi32>, view<128xi32>
   %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %partial : vector<23xi32>
   vector.store %u4u4, %outputs[96] : vector<23xi32>, view<128xi32>
+  func.return
+}
+
+// Start all eight products at zero, then keep the first result live across a
+// same-kind continuation and a different packed interpretation. Exercise both
+// sides of the inline integer range and a seed with only its low half zero.
+func.def @packed_dot_starts(%storage_buffer: buffer) {
+  %lhs_origin = index.constant 0 : offset
+  %rhs_origin = index.constant 64 : offset
+  %initial_origin = index.constant 128 : offset
+  %output_origin = index.constant 192 : offset
+  %storage = buffer.assume.alignment %storage_buffer {minimum_alignment = 64} : buffer
+  %lhs_view = buffer.view %storage[%lhs_origin] : buffer -> view<8xi32>
+  %rhs_view = buffer.view %storage[%rhs_origin] : buffer -> view<8xi32>
+  %initial_view = buffer.view %storage[%initial_origin] : buffer -> view<8xi32>
+  %outputs = buffer.view %storage[%output_origin] : buffer -> view<16x8xi32>
+  %lhs = vector.load %lhs_view[0] : view<8xi32> -> vector<8xi32>
+  %rhs = vector.load %rhs_view[0] : view<8xi32> -> vector<8xi32>
+  %initial = vector.load %initial_view[0] : view<8xi32> -> vector<8xi32>
+  %lhs_bytes = vector.bitcast %lhs : vector<8xi32> to vector<32xi8>
+  %rhs_bytes = vector.bitcast %rhs : vector<8xi32> to vector<32xi8>
+  %identity = vector.splati 0 : vector<8xi32>
+  %computed_identity = vector.xori %initial, %initial : vector<8xi32>
+  %s8s8 = vector.dot4i<s8s8> %lhs_bytes, %rhs_bytes, %identity : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  vector.store %s8s8, %outputs[0, 0] : vector<8xi32>, view<16x8xi32>
+  %u8u8 = vector.dot4i<u8u8> %lhs_bytes, %rhs_bytes, %computed_identity : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  vector.store %u8u8, %outputs[1, 0] : vector<8xi32>, view<16x8xi32>
+  %s8u8 = vector.dot4i<s8u8> %lhs_bytes, %rhs_bytes, %identity : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  vector.store %s8u8, %outputs[2, 0] : vector<8xi32>, view<16x8xi32>
+  %u8s8 = vector.dot4i<u8s8> %lhs_bytes, %rhs_bytes, %identity : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  vector.store %u8s8, %outputs[3, 0] : vector<8xi32>, view<16x8xi32>
+  %s4s4 = vector.dot8i4<s4s4> %lhs, %rhs, %computed_identity : vector<8xi32>
+  vector.store %s4s4, %outputs[4, 0] : vector<8xi32>, view<16x8xi32>
+  %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %identity : vector<8xi32>
+  vector.store %u4u4, %outputs[5, 0] : vector<8xi32>, view<16x8xi32>
+  %s4u4 = vector.dot8i4<s4u4> %lhs, %rhs, %identity : vector<8xi32>
+  vector.store %s4u4, %outputs[6, 0] : vector<8xi32>, view<16x8xi32>
+  %u4s4 = vector.dot8i4<u4s4> %lhs, %rhs, %identity : vector<8xi32>
+  vector.store %u4s4, %outputs[7, 0] : vector<8xi32>, view<16x8xi32>
+  %continued = vector.dot4i<s8s8> %lhs_bytes, %rhs_bytes, %s8s8 : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  vector.store %continued, %outputs[8, 0] : vector<8xi32>, view<16x8xi32>
+  %reused = vector.dot8i4<u4s4> %lhs, %rhs, %s8s8 : vector<8xi32>
+  vector.store %reused, %outputs[9, 0] : vector<8xi32>, view<16x8xi32>
+  %inline_min = vector.splati -16 : vector<8xi32>
+  %negative = vector.dot4i<s8u8> %lhs_bytes, %rhs_bytes, %inline_min : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  vector.store %negative, %outputs[10, 0] : vector<8xi32>, view<16x8xi32>
+  %inline_max = vector.splati 64 : vector<8xi32>
+  %positive = vector.dot8i4<u4u4> %lhs, %rhs, %inline_max : vector<8xi32>
+  vector.store %positive, %outputs[11, 0] : vector<8xi32>, view<16x8xi32>
+  %below_min = vector.splati -17 : vector<8xi32>
+  %below_range = vector.dot8i4<s4s4> %lhs, %rhs, %below_min : vector<8xi32>
+  vector.store %below_range, %outputs[12, 0] : vector<8xi32>, view<16x8xi32>
+  %above_max = vector.splati 65 : vector<8xi32>
+  %above_range = vector.dot4i<u8s8> %lhs_bytes, %rhs_bytes, %above_max : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  vector.store %above_range, %outputs[13, 0] : vector<8xi32>, view<16x8xi32>
+  %low = vector.splati 0 : vector<4xi32>
+  %high = vector.slice %initial[4] : vector<8xi32> -> vector<4xi32>
+  %mixed = vector.concat<0> %low, %high : vector<4xi32>, vector<4xi32> -> vector<8xi32>
+  %mixed_bytes = vector.dot4i<u8u8> %lhs_bytes, %rhs_bytes, %mixed : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  vector.store %mixed_bytes, %outputs[14, 0] : vector<8xi32>, view<16x8xi32>
+  %mixed_nibbles = vector.dot8i4<s4u4> %lhs, %rhs, %mixed : vector<8xi32>
+  vector.store %mixed_nibbles, %outputs[15, 0] : vector<8xi32>, view<16x8xi32>
   func.return
 }
 
@@ -295,6 +360,64 @@ func.def @packed_dot_tails_oracle(%storage_buffer: buffer) {
   func.return
 }
 
+func.def @packed_dot_starts_oracle(%storage: buffer) {
+  %lhs_origin = index.constant 0 : offset
+  %rhs_origin = index.constant 64 : offset
+  %initial_origin = index.constant 128 : offset
+  %output_origin = index.constant 192 : offset
+  %lhs_view = buffer.view %storage[%lhs_origin] : buffer -> view<8xi32>
+  %rhs_view = buffer.view %storage[%rhs_origin] : buffer -> view<8xi32>
+  %initial_view = buffer.view %storage[%initial_origin] : buffer -> view<8xi32>
+  %outputs = buffer.view %storage[%output_origin] : buffer -> view<16x8xi32>
+  %lhs_bytes = buffer.view %storage[%lhs_origin] : buffer -> view<64xi8>
+  %rhs_bytes = buffer.view %storage[%rhs_origin] : buffer -> view<64xi8>
+  %begin = index.constant 0 : index
+  %width = index.constant 8 : index
+  %half = index.constant 4 : index
+  %step = index.constant 1 : index
+  %bytes_per_group = index.constant 4 : index
+  %identity = scalar.constant 0 : i32
+  %inline_min = scalar.constant -16 : i32
+  %inline_max = scalar.constant 64 : i32
+  %below_min = scalar.constant -17 : i32
+  %above_max = scalar.constant 65 : i32
+  scf.for %group = [%begin to %width step %step] {
+    %base = index.mul %group, %bytes_per_group : index
+    %lhs = view.load %lhs_view[%group] : view<8xi32> -> i32
+    %rhs = view.load %rhs_view[%group] : view<8xi32> -> i32
+    %initial = view.load %initial_view[%group] : view<8xi32> -> i32
+    %first_half = index.cmp ult, %group, %half : index
+    %mixed = scf.select %first_half, %identity, %initial : i32
+    %s8s8, %u8u8, %u8s8, %s8u8, %q6 = func.call @dot4_reference(%lhs_bytes, %rhs_bytes, %lhs_bytes, %base, %identity) : (view<64xi8>, view<64xi8>, view<64xi8>, index, i32) -> (i32, i32, i32, i32, i32)
+    %s4s4, %u4u4, %u4s4, %s4u4, %q4 = func.call @dot8_reference(%lhs, %rhs, %identity) : (i32, i32, i32) -> (i32, i32, i32, i32, i32)
+    view.store %s8s8, %outputs[0, %group] : i32, view<16x8xi32>
+    view.store %u8u8, %outputs[1, %group] : i32, view<16x8xi32>
+    view.store %s8u8, %outputs[2, %group] : i32, view<16x8xi32>
+    view.store %u8s8, %outputs[3, %group] : i32, view<16x8xi32>
+    view.store %s4s4, %outputs[4, %group] : i32, view<16x8xi32>
+    view.store %u4u4, %outputs[5, %group] : i32, view<16x8xi32>
+    view.store %s4u4, %outputs[6, %group] : i32, view<16x8xi32>
+    view.store %u4s4, %outputs[7, %group] : i32, view<16x8xi32>
+    %continued = scalar.addi %s8s8, %s8s8 : i32
+    view.store %continued, %outputs[8, %group] : i32, view<16x8xi32>
+    %reused = scalar.addi %u4s4, %s8s8 : i32
+    view.store %reused, %outputs[9, %group] : i32, view<16x8xi32>
+    %negative = scalar.addi %s8u8, %inline_min : i32
+    view.store %negative, %outputs[10, %group] : i32, view<16x8xi32>
+    %positive = scalar.addi %u4u4, %inline_max : i32
+    view.store %positive, %outputs[11, %group] : i32, view<16x8xi32>
+    %below_range = scalar.addi %s4s4, %below_min : i32
+    view.store %below_range, %outputs[12, %group] : i32, view<16x8xi32>
+    %above_range = scalar.addi %u8s8, %above_max : i32
+    view.store %above_range, %outputs[13, %group] : i32, view<16x8xi32>
+    %mixed_bytes = scalar.addi %u8u8, %mixed : i32
+    view.store %mixed_bytes, %outputs[14, %group] : i32, view<16x8xi32>
+    %mixed_nibbles = scalar.addi %s4u4, %mixed : i32
+    view.store %mixed_nibbles, %outputs[15, %group] : i32, view<16x8xi32>
+  }
+  func.return
+}
+
 check.scenario @packed_byte_dot_values {
   // The first words are 0xFF and 1. The two mixed products are -1 and 255.
   check.trial[1](%trial: index, %entropy: check.entropy) {
@@ -385,6 +508,41 @@ check.scenario @packed_dot_tail_values {
     %storage = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<224xi32>
     check.compare<@packed_dot_tails, @packed_dot_tails_oracle>(%storage) : (tensor<224xi32>) -> () {
       check.expect.bitwise actual(%storage) expected(%storage) : tensor<224xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @packed_dot_start_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(0) : tensor<176xi32>
+    check.compare<@packed_dot_starts, @packed_dot_starts_oracle>(%storage) : (tensor<176xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<176xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(-1) : tensor<176xi32>
+    check.compare<@packed_dot_starts, @packed_dot_starts_oracle>(%storage) : (tensor<176xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<176xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(2147483647) : tensor<176xi32>
+    check.compare<@packed_dot_starts, @packed_dot_starts_oracle>(%storage) : (tensor<176xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<176xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.fill value(-2147483648) : tensor<176xi32>
+    check.compare<@packed_dot_starts, @packed_dot_starts_oracle>(%storage) : (tensor<176xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<176xi32>
+    }
+  }
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %storage = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<176xi32>
+    check.compare<@packed_dot_starts, @packed_dot_starts_oracle>(%storage) : (tensor<176xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<176xi32>
     }
   }
   check.return

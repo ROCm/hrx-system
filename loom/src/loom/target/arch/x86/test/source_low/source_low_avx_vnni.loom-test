@@ -242,3 +242,62 @@ low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_la
   %dot = avx_vnni.vpdpbusd.ymm %9, %lhs, %rhs
   return %dot
 }
+
+// ====
+
+// Enabling byte dots does not widen the registers that hold their operands.
+x86.target<avx2> @target {features = [avxvnni]}
+
+func.def target(@target) @dot4i_split_words(%buffer: buffer) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %buffer[%origin] : buffer -> view<48xi32>
+  %lhs = vector.load %words[0] : view<48xi32> -> vector<16xi32>
+  %rhs = vector.load %words[16] : view<48xi32> -> vector<16xi32>
+  %lhs_bytes = vector.bitcast %lhs : vector<16xi32> to vector<64xi8>
+  %rhs_bytes = vector.bitcast %rhs : vector<16xi32> to vector<64xi8>
+  %initial = vector.splati 0 : vector<16xi32>
+  %dot = vector.dot4i<u8s8> %lhs_bytes, %rhs_bytes, %initial : vector<64xi8>, vector<64xi8>, vector<16xi32>
+  vector.store %dot, %words[32] : vector<16xi32>, view<48xi32>
+  func.return
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) @dot4i_split_words(%buffer: reg<x86.gpr64>) asm {
+  %37 = vmovdqu32.load.ymm %buffer {disp32 = 0}
+  %38 = vmovdqu32.load.ymm %buffer {disp32 = 32}
+  %39 = vmovdqu32.load.ymm %buffer {disp32 = 64}
+  %40 = vmovdqu32.load.ymm %buffer {disp32 = 96}
+  %41 = vxorps.zero.ymm
+  %42 = copy %41 : reg<x86.ymm> -> reg<x86.ymm>
+  %43 = avx_vnni.vpdpbusd.ymm %42, %37, %39
+  %44 = copy %41 : reg<x86.ymm> -> reg<x86.ymm>
+  %45 = avx_vnni.vpdpbusd.ymm %44, %38, %40
+  vmovdqu32.store.ymm %43, %buffer {disp32 = 128}
+  vmovdqu32.store.ymm %45, %buffer {disp32 = 160}
+  return
+}
+
+// ====
+
+// The reverse bitcast must also split when a different feature selects
+// the same contract.
+x86.target<avx2> @target {features = [f16c]}
+
+func.def target(@target) @split_bytes(%buffer: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %buffer[%origin] : buffer -> view<64xi8>
+  %words = buffer.view %buffer[%origin] : buffer -> view<32xi32>
+  %input = vector.load %bytes[0] : view<64xi8> -> vector<64xi8>
+  %packed = vector.bitcast %input : vector<64xi8> to vector<16xi32>
+  vector.store %packed, %words[16] : vector<16xi32>, view<32xi32>
+  func.return
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) @split_bytes(%buffer: reg<x86.gpr64>) asm {
+  %15 = vmovdqu32.load.ymm %buffer {disp32 = 0}
+  %16 = vmovdqu32.load.ymm %buffer {disp32 = 32}
+  vmovdqu32.store.ymm %15, %buffer {disp32 = 64}
+  vmovdqu32.store.ymm %16, %buffer {disp32 = 96}
+  return
+}

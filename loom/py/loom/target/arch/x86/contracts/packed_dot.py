@@ -356,26 +356,27 @@ def _packed_dot_rules() -> tuple[DescriptorRule, ...]:
 
 
 def _packed_byte_alias_rules() -> tuple[ValueAliasRule, ...]:
-    rules: list[ValueAliasRule] = []
-    for groups in (2, 4, 8, 16):
-        byte_type = _integer_dot_type("i8", groups)
-        word_type = _integer_dot_type("i32", groups)
+    # The packed-dot fragment is shared by feature profiles with different
+    # register widths. Verification proves the bit counts match. A bitcast
+    # can alias only a packet the selected target maps to one register.
+    byte_type = Vector("i8", minimum_lanes=4, maximum_lanes=64)
+    word_type = Vector("i32", minimum_lanes=1, maximum_lanes=16)
+    return tuple(
+        ValueAliasRule(
+            source_op=vector.vector_bitcast,
+            source=ValueRef.operand("input"),
+            result=ValueRef.result("result"),
+            guards=(
+                Guard.value_type("input", source_type),
+                Guard.value_type("result", result_type),
+                Guard.low_value_register_unit_count("input", 1),
+            ),
+        )
         for source_type, result_type in (
             (byte_type, word_type),
             (word_type, byte_type),
-        ):
-            rules.append(
-                ValueAliasRule(
-                    source_op=vector.vector_bitcast,
-                    source=ValueRef.operand("input"),
-                    result=ValueRef.result("result"),
-                    guards=(
-                        Guard.value_type("input", source_type),
-                        Guard.value_type("result", result_type),
-                    ),
-                )
-            )
-    return tuple(rules)
+        )
+    )
 
 
 X86_PACKED_DOT_CONTRACT_DIALECT_OPS = {
