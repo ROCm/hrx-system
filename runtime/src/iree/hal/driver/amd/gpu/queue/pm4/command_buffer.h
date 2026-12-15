@@ -43,6 +43,9 @@ enum { IREE_HAL_AMD_GPU_PM4_INLINE_BYTE_CAPACITY = 512 };
 typedef struct iree_hal_amd_gpu_pm4_command_program_t {
   // Internal owners spanning native growth independently of the recording.
   iree_atomic_ref_count_t ref_count;
+  // Logical operations for profiling, including barriers folded into entry
+  // or completion.
+  uint32_t operation_count;
   // Allocator owning this separately retained program record.
   iree_allocator_t host_allocator;
   // Owned native instances and shared immutable fixup table.
@@ -68,8 +71,8 @@ typedef struct iree_hal_amd_gpu_pm4_command_program_t {
   uint32_t dispatch_count;
   // Maximum admitted private bytes per hardware wave across all dispatches.
   uint32_t scratch_wave_byte_length;
-  // Payload operation count for profiling, including elided entry barriers.
-  uint32_t operation_count;
+  // Release-directed GCR fields in ACQUIRE_MEM layout for the completion.
+  uint32_t release_cache_control;
   // Union of dispatch queue requirements, admitted once at execution.
   iree_hal_queue_feature_flags_t required_features;
   // Optional host-only dispatch attribution, independently retainable by a

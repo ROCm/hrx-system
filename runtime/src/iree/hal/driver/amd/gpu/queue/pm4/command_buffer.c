@@ -232,41 +232,47 @@ iree_host_size_t iree_hal_amd_gpu_pm4_command_buffer_operation_count(
 }
 
 static iree_status_t iree_hal_amd_gpu_pm4_command_flush_barrier(
-    iree_hal_amd_gpu_pm4_command_buffer_t* buffer) {
+    iree_hal_amd_gpu_pm4_command_buffer_t* buffer, bool terminal) {
+  iree_hal_amd_gpu_pm4_barrier_t barrier = buffer->pending_barrier;
+  buffer->pending_barrier = (iree_hal_amd_gpu_pm4_barrier_t){0};
   // Primary publications join their own CP DMA before entering this program.
   // Only copies recorded since the last join can leave a DMA dependency here.
   if (!buffer->pending_dma) {
-    buffer->pending_barrier.execution &=
-        ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;
+    barrier.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;
   }
-  const uint32_t count =
-      iree_hal_amd_gpu_pm4_barrier_word_count(buffer->pending_barrier);
-  if (!count) {
+  if (!barrier.execution && !barrier.release_cache_control &&
+      !barrier.acquire_cache_control) {
     return iree_ok_status();
   }
   // Primary publication acquires host inputs before either inline commands or
   // resident fixups. That acquisition also covers a leading visibility-only
   // dependency; internal fixup writes publish themselves before command fetch.
-  if (!buffer->recording.storage.commands.length &&
-      !buffer->pending_barrier.execution &&
-      !buffer->pending_barrier.release_cache_control &&
-      !(buffer->pending_barrier.acquire_cache_control &
-        ~buffer->profile.acquire)) {
-    buffer->pending_barrier.acquire_cache_control = 0;
-    // Profiling identities remain independent of packet elision.
-    ++buffer->program->operation_count;
-    return iree_ok_status();
+  if (!buffer->recording.storage.commands.length && !barrier.execution &&
+      !barrier.release_cache_control &&
+      !(barrier.acquire_cache_control & ~buffer->profile.acquire)) {
+    barrier.acquire_cache_control = 0;
   }
-  uint32_t offset = 0;
-  uint32_t* words = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_recording_commands(
-      &buffer->recording, count, &offset, &words));
-  iree_hal_amd_gpu_pm4_barrier_emit(words, buffer->pending_barrier);
-  if (buffer->pending_barrier.execution &
-      IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA) {
+  // The primary's confirmed RELEASE_MEM waits for compute and can carry the
+  // final writeback. An explicit CS_PARTIAL_FLUSH here can block removal of
+  // another queue on the same compute pipe. A trailing acquire still needs
+  // its synchronous barrier, and CP DMA always drains independently.
+  if (terminal && !barrier.acquire_cache_control) {
+    buffer->program->release_cache_control = barrier.release_cache_control;
+    barrier.release_cache_control = 0;
+    barrier.execution &= ~IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
+  }
+  const uint32_t count = iree_hal_amd_gpu_pm4_barrier_word_count(barrier);
+  if (count) {
+    uint32_t offset = 0;
+    uint32_t* words = NULL;
+    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_recording_commands(
+        &buffer->recording, count, &offset, &words));
+    iree_hal_amd_gpu_pm4_barrier_emit(words, barrier);
+  }
+  if (barrier.execution & IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA) {
     buffer->pending_dma = false;
   }
-  buffer->pending_barrier = (iree_hal_amd_gpu_pm4_barrier_t){0};
+  // A folded barrier keeps its logical profiling index.
   ++buffer->program->operation_count;
   return iree_ok_status();
 }
@@ -430,7 +436,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_end(
     buffer->pending_barrier.execution |=
         IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_DMA;
   }
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_amd_gpu_pm4_command_flush_barrier(buffer, /*terminal=*/true));
   buffer->program->value_count =
       buffer->inputs.count + iree_hal_amd_gpu_pm4_command_first_input(buffer);
   iree_hal_amd_gpu_pm4_command_end_grid_batch(buffer);
@@ -527,7 +534,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_control(
   iree_hal_amd_gpu_pm4_barrier_control(&buffer->profile, program, command.flags,
                                        source_stage, target_stage,
                                        &buffer->pending_barrier, &after);
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_amd_gpu_pm4_command_flush_barrier(buffer, /*terminal=*/false));
   uint32_t offset = 0;
   uint32_t* words = NULL;
   if (program) {
@@ -755,7 +763,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_transfer(
         region->row_length * region->row_count;
     iree_hal_transfer_copy_host(source_bytes, bytes, &capture);
   }
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_amd_gpu_pm4_command_flush_barrier(buffer, /*terminal=*/false));
   if (scalar) {
     uint32_t offset = 0;
     uint32_t* words = NULL;
@@ -1050,7 +1059,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
       // queue-local barrier state.
       buffer->pending_barrier.execution |=
           IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
-      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
+      IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(
+          buffer, /*terminal=*/false));
     }
     const iree_hal_amd_gpu_grid_sync_t grid =
         iree_hal_amd_gpu_dispatch_grid_sync(&dispatch.geometry, flags);
@@ -1095,7 +1105,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
         buffer->profile.command_processor_bypasses_l2 ? buffer->profile.acquire
                                                       : buffer->profile.shader;
   }
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_command_flush_barrier(buffer));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_amd_gpu_pm4_command_flush_barrier(buffer, /*terminal=*/false));
   uint32_t argument_offset = 0;
   void* arguments = NULL;
   const uint32_t argument_length =
