@@ -42,6 +42,17 @@ iree_host_size_t loom_serve_text_row_pool_reclaimable(
   return count * state->storage.block_size;
 }
 
+iree_host_size_t loom_serve_text_checkpoint_pool_reclaimable(
+    const loom_serve_text_checkpoint_t* checkpoint) {
+  const loom_serve_text_state_t* state = &checkpoint->model->state;
+  iree_host_size_t count = 0;
+  for (uint32_t i = 0; i < checkpoint->state->block_count; ++i) {
+    count += !loom_runtime_block_pool_is_shared(&state->cache.pool,
+                                                checkpoint->state->blocks[i]);
+  }
+  return count * state->storage.block_size;
+}
+
 void loom_serve_text_row_reset_retired(loom_serve_text_row_t* row) {
   const bool reserved = row->state->reserved_extent != 0;
   loom_serve_text_state_row_reset(row->state);
@@ -239,6 +250,17 @@ iree_status_t loom_serve_text_checkpoint_load(
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
     const loom_serve_text_checkpoint_t* checkpoint) {
   return loom_runtime_snapshot_size(checkpoint->state->snapshot);
+}
+
+bool loom_serve_text_checkpoint_is_spilled(
+    const loom_serve_text_checkpoint_t* checkpoint) {
+  const loom_runtime_snapshot_t* snapshot = checkpoint->state->snapshot;
+  return snapshot && !loom_runtime_snapshot_is_resident(snapshot);
+}
+
+iree_host_size_t loom_serve_text_checkpoint_references(
+    const loom_serve_text_checkpoint_t* checkpoint) {
+  return checkpoint->references;
 }
 
 iree_host_size_t loom_serve_text_model_checkpoint_suspended_bytes(

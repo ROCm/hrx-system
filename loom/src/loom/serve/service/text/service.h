@@ -7,6 +7,7 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_SERVICE_H_
 #define LOOM_SERVE_SERVICE_TEXT_SERVICE_H_
 
+#include "loom/runtime/storage/spill_policy.h"
 #include "loom/serve/service/service.h"
 #include "loom/serve/service/text/checkpoint_control.h"
 #include "loom/serve/service/text/model.h"
@@ -55,6 +56,13 @@ typedef struct loom_serve_text_service_options_t {
   // Soft target for one contended scheduling turn in nanoseconds. Zero keeps
   // exact wide scheduling. An indivisible turn may exceed this target.
   iree_duration_t scheduling_quantum;
+  // Tunables of the size-aware choice of which idle detached histories to park
+  // under pool pressure and whether to wake or recompute a parked one, or NULL
+  // for the policy defaults. Borrowed only during creation. Inert unless the
+  // model parks into a snapshot store on elastic backing, and always inert on a
+  // shard of a ring, whose peers would park different histories.
+  const loom_runtime_spill_policy_options_t* spill_policy;
+  const loom_runtime_spill_estimates_t* spill_estimates;
   // Reporting interval in nanoseconds; zero disables periodic heartbeats.
   iree_duration_t heartbeat_interval;
   // Execution choice; the planner and HTTP lifecycle are shared by all modes.
@@ -161,32 +169,35 @@ iree_status_t loom_serve_text_service_try_open_mirror(
 // row must be recycled. They resume automatically without a checkpoint header,
 // preserving session accounting. LRU eviction yields to the shared pool budget.
 // Explicit pins and the current preparation/reservation borrower remain
-// protected. Image requests retain their exact logical text continuation
-// before projection, without activating language parameters. The destination
-// row and source history remain protected through projection and admission;
-// cancellation returns the prepared plan. Other parked inputs retain host
-// tokens; idle history eviction invalidates their suffix and requires fresh
-// preparation. Unchanged capacity retries never tokenize again.
-// POST/DELETE /v1/checkpoints/NAME pin an idle completed X-Loom-Session or
-// release that pin. Deletion refuses while queued requests borrow the endpoint.
-// A detached session shares its immutable endpoint with a new explicit pin;
-// deleting that pin does not discard automatic or other explicit ownership.
-// POST /v1/checkpoints/NAME/suspend explicitly parks the pin in DRAM on elastic
-// backing without changing live branches or queued identity. Wake admission
-// includes missing prefix pages and preserves the selected row until its
-// replacement fits. Host image bytes are reported separately from device pages.
-// prefix_cache_capacity enables exact consumed-token reuse across fresh named
-// and untagged requests. Natural intermediate prefill frontiers cover new
-// branches. Spare records retain descendants near the prompt's end. When full,
-// a descendant can replace its deepest ancestor only while an earlier matching
-// checkpoint remains. New branches use ordinary LRU replacement.
-// Lookup leaves at least one known input to establish selection normally.
-// Automatic prefixes yield before idle histories under admission pressure,
-// including replaying a selected prefix if keeping it prevents admission.
-// On a cold miss, a queued request can follow an older runnable prefill to a
-// matching natural frontier. Active rows continue under ordinary scheduling.
-// Peer cancellation preserves independently pinned endpoints. Capacities match
-// the created model.
+// protected. With a spill store on elastic backing, pool pressure first parks
+// the idle detached histories the size-aware spill policy picks, and a request
+// returning to a parked history wakes it unless recomputing is strictly
+// cheaper; rows and shards of a ring never park. Image requests retain their
+// exact logical text continuation before projection, without activating
+// language parameters. The destination row and source history remain protected
+// through projection and admission; cancellation returns the prepared plan.
+// Other parked inputs retain host tokens; idle history eviction invalidates
+// their suffix and requires fresh preparation. Unchanged capacity retries never
+// tokenize again. POST/DELETE /v1/checkpoints/NAME pin an idle completed
+// X-Loom-Session or release that pin. Deletion refuses while queued requests
+// borrow the endpoint. A detached session shares its immutable endpoint with a
+// new explicit pin; deleting that pin does not discard automatic or other
+// explicit ownership. POST /v1/checkpoints/NAME/suspend explicitly parks the
+// pin in DRAM on elastic backing without changing live branches or queued
+// identity. Wake admission includes missing prefix pages and preserves the
+// selected row until its replacement fits. Host image bytes are reported
+// separately from device pages. prefix_cache_capacity enables exact
+// consumed-token reuse across fresh named and untagged requests. Natural
+// intermediate prefill frontiers cover new branches. Spare records retain
+// descendants near the prompt's end. When full, a descendant can replace its
+// deepest ancestor only while an earlier matching checkpoint remains. New
+// branches use ordinary LRU replacement. Lookup leaves at least one known input
+// to establish selection normally. Automatic prefixes yield before idle
+// histories under admission pressure, including replaying a selected prefix if
+// keeping it prevents admission. On a cold miss, a queued request can follow an
+// older runnable prefill to a matching natural frontier. Active rows continue
+// under ordinary scheduling. Peer cancellation preserves independently pinned
+// endpoints. Capacities match the created model.
 //
 // HTTP and native acceptance queue demand without starting source work. The
 // owner advances the service to start preparation, counting, and checkpoint

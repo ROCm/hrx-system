@@ -1779,6 +1779,8 @@ static iree_status_t loom_serve_text_registration_prepare(
         .pending_capacity = configuration->pending_requests,
         .session_cache_capacity = cache.session_capacity,
         .prefix_cache_capacity = cache.prefix_capacity,
+        .spill_policy = &text->spill_policy,
+        .spill_estimates = &text->spill_estimates,
         .admission_overtakes = text->admission_overtakes,
         .scheduling_quantum = configuration->scheduling_quantum,
         .heartbeat_interval = registration->options->heartbeat_interval,
@@ -1985,6 +1987,14 @@ static iree_status_t loom_serve_text_registration_create(
   IREE_RETURN_IF_ERROR(loom_serve_text_configuration_resolve_spill(
       text, configuration->name, configuration->shard_index, host_memory_bytes,
       &spill));
+  if (configuration->shard_count > 1 && text->spill_policy_set) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model '%.*s' is a tensor-parallel ring, which does not support the "
+        "spill eviction fields: each shard would park different histories and "
+        "leave the ring's rows out of step",
+        (int)configuration->name.size, configuration->name.data);
+  }
   loom_serve_text_registration_t* registration = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*registration), (void**)&registration));

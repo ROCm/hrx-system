@@ -117,18 +117,29 @@ void loom_serve_text_session_cache_select_reclaimable(
   }
 }
 
-loom_serve_text_session_cache_entry_t* loom_serve_text_session_cache_oldest(
+static loom_serve_text_session_cache_entry_t*
+loom_serve_text_session_cache_select_oldest(
     loom_serve_text_session_cache_t* cache,
-    const loom_serve_text_session_cache_entry_t* protected_entry) {
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    bool resident_only) {
   loom_serve_text_session_cache_entry_t* oldest = NULL;
   for (iree_host_size_t i = 0; i < cache->entry_extent; ++i) {
     loom_serve_text_session_cache_entry_t* entry = &cache->entries[i];
     if (loom_serve_text_session_cache_entry_eligible(entry, protected_entry) &&
+        (!resident_only ||
+         !loom_serve_text_checkpoint_suspended_bytes(entry->endpoint.state)) &&
         (!oldest || entry->lifetime.serial < oldest->lifetime.serial)) {
       oldest = entry;
     }
   }
   return oldest;
+}
+
+loom_serve_text_session_cache_entry_t* loom_serve_text_session_cache_oldest(
+    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry) {
+  return loom_serve_text_session_cache_select_oldest(cache, protected_entry,
+                                                     false);
 }
 
 iree_status_t loom_serve_text_session_cache_submit(
@@ -194,7 +205,7 @@ bool loom_serve_text_session_cache_evict(
     }
   }
   loom_serve_text_session_cache_entry_t* cached =
-      loom_serve_text_session_cache_oldest(cache, protected_entry);
+      loom_serve_text_session_cache_select_oldest(cache, protected_entry, true);
   if (cached &&
       (!oldest || cached->lifetime.serial < oldest->lifetime.serial)) {
     loom_serve_text_session_cache_release(cache, cached, telemetry);

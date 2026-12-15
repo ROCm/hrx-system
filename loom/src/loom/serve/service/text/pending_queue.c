@@ -356,6 +356,8 @@ iree_status_t loom_serve_text_pending_queue_admit(
   loom_serve_text_prefix_request_initialize(prefix, &session->request.prefix);
   session->request.retained_count = retained_count;
   session->request.start_time = iree_time_now();
+  session->lifetime.admitted_time = session->request.start_time;
+  session->lifetime.last_active_time = session->request.start_time;
   session->request.queue_duration =
       session->request.start_time - request.receipt.arrival_time;
   session->request.reserved_tokens = reservation;
