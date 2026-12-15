@@ -35,6 +35,7 @@ iree_status_t loom_spirv_emit_label_id(loom_spirv_emit_state_t* state,
       loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
       LOOM_SPIRV_OP_LABEL, operands, IREE_ARRAYSIZE(operands)));
   state->current_label_id = label_id;
+  state->block_uniform_zero_id = 0;
   return iree_ok_status();
 }
 
@@ -179,14 +180,11 @@ static loom_spirv_module_storage_context_t loom_spirv_emit_storage_context(
 
 static iree_status_t loom_spirv_emit_builtin_variable(
     loom_spirv_emit_state_t* state, loom_spirv_builtin_variable_t variable,
-    uint32_t* out_variable_id, uint32_t* out_value_type_id,
-    uint8_t* out_component_count) {
+    uint32_t u32_type_id, uint32_t* out_variable_id,
+    uint32_t* out_value_type_id) {
   const loom_spirv_builtin_variable_info_t* info =
       &loom_spirv_builtin_variables[variable];
 
-  uint32_t u32_type_id = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_type_u32(state->type_context, &u32_type_id));
   uint32_t value_type_id = u32_type_id;
   if (info->component_count > 1) {
     IREE_RETURN_IF_ERROR(
@@ -198,7 +196,6 @@ static iree_status_t loom_spirv_emit_builtin_variable(
     state->builtin_interface_variable_ids[variable] = variable_id;
     *out_variable_id = variable_id;
     *out_value_type_id = value_type_id;
-    *out_component_count = info->component_count;
     return iree_ok_status();
   }
 
@@ -232,8 +229,27 @@ static iree_status_t loom_spirv_emit_builtin_variable(
   state->builtin_interface_variable_ids[variable] = variable_id;
   *out_variable_id = variable_id;
   *out_value_type_id = value_type_id;
-  *out_component_count = info->component_count;
   return iree_ok_status();
+}
+
+static iree_status_t loom_spirv_emit_builtin_component(
+    loom_spirv_emit_state_t* state, loom_spirv_builtin_variable_t variable,
+    uint32_t component_index, uint32_t u32_type_id, uint32_t* out_id) {
+  uint32_t variable_id = 0;
+  uint32_t value_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_builtin_variable(
+      state, variable, u32_type_id, &variable_id, &value_type_id));
+  uint32_t value_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
+      state->builder, LOOM_SPIRV_OP_LOAD, value_type_id, variable_id,
+      &value_id));
+  if (value_type_id == u32_type_id) {
+    *out_id = value_id;
+    return iree_ok_status();
+  }
+  return loom_spirv_module_emit_binary_result(
+      state->builder, LOOM_SPIRV_OP_COMPOSITE_EXTRACT, u32_type_id, value_id,
+      component_index, out_id);
 }
 
 static loom_named_attr_slice_t loom_spirv_emit_packet_attrs(
@@ -279,32 +295,110 @@ static iree_status_t loom_spirv_emit_load_packet_operands(
   return iree_ok_status();
 }
 
+// Some Vulkan compilers encode a repeated pair of inline integers as one
+// sign-extended machine operand, turning e.g. 0x0000000100000001 into 1.
+// Match the high word alone: x <= C can become x < C+1 during selection.
+// The all-zero and all-one pairs already sign-extend correctly.
+static bool loom_spirv_needs_runtime_high_word(
+    loom_spirv_scalar_type_t scalar_type, int32_t high_word) {
+  return (scalar_type == LOOM_SPIRV_SCALAR_TYPE_S64 ||
+          scalar_type == LOOM_SPIRV_SCALAR_TYPE_U64) &&
+         ((high_word >= -16 && high_word <= -2) ||
+          (high_word >= 1 && high_word <= 64));
+}
+
+// Keep the high word opaque to constant folding. Only HAL entry points own
+// a dispatch root. In any executing invocation NumWorkgroups.x is nonzero,
+// including in helpers shared by multiple entry points.
+static iree_status_t loom_spirv_emit_uniform_zero(
+    loom_spirv_emit_state_t* state, uint32_t u32_type_id, uint32_t* out_id) {
+  loom_spirv_type_context_t* types = state->type_context;
+  if (state->abi_plan.bda_root.variable_id) {
+    return loom_spirv_module_abi_load_bda_reserved_zero(
+        types, state->abi_plan.bda_root.variable_id, out_id);
+  }
+  uint32_t count_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_builtin_component(
+      state, LOOM_SPIRV_BUILTIN_VARIABLE_WORKGROUP_COUNT, 0, u32_type_id,
+      &count_id));
+  uint32_t bool_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_bool(types, &bool_type_id));
+  uint32_t zero_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(types, 0, &zero_id));
+  uint32_t one_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(types, 1, &one_id));
+  uint32_t empty_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_binary_result(
+      state->builder, LOOM_SPIRV_OP_I_EQUAL, bool_type_id, count_id, zero_id,
+      &empty_id));
+  *out_id = loom_spirv_emit_allocate_id(state);
+  const uint32_t operands[] = {u32_type_id, *out_id, empty_id, one_id, zero_id};
+  return loom_spirv_binary_write_instruction(
+      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+      LOOM_SPIRV_OP_SELECT, operands, IREE_ARRAYSIZE(operands));
+}
+
+static iree_status_t loom_spirv_emit_split_integer_constant(
+    loom_spirv_emit_state_t* state, uint32_t type_id, uint32_t result_id,
+    uint32_t low_word, uint32_t high_word) {
+  loom_spirv_type_context_t* types = state->type_context;
+  uint32_t u32_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u32(types, &u32_type_id));
+  if (!state->block_uniform_zero_id) {
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_uniform_zero(
+        state, u32_type_id, &state->block_uniform_zero_id));
+  }
+  uint32_t low_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_u32_constant(types, low_word, &low_id));
+  uint32_t high_id = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_u32_constant(types, high_word, &high_id));
+  uint32_t sum_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_binary_result(
+      state->builder, LOOM_SPIRV_OP_I_ADD, u32_type_id, high_id,
+      state->block_uniform_zero_id, &sum_id));
+  uint32_t pair_type_id = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_type_vector(types, u32_type_id, 2, &pair_type_id));
+  uint32_t pair_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_binary_result(
+      state->builder, LOOM_SPIRV_OP_COMPOSITE_CONSTRUCT, pair_type_id, low_id,
+      sum_id, &pair_id));
+  const uint32_t operands[] = {type_id, result_id, pair_id};
+  return loom_spirv_binary_write_instruction(
+      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+      LOOM_SPIRV_OP_BITCAST, operands, IREE_ARRAYSIZE(operands));
+}
+
 static iree_status_t loom_spirv_emit_scalar_constant_packet(
     loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
     const loom_spirv_packet_row_t* row) {
-  const int64_t value = loom_spirv_emit_packet_immediate(packet);
+  const loom_spirv_value_type_t result_type =
+      loom_spirv_packet_row_result_type(row);
   uint32_t type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_id_for_value_type(
-      state->type_context, loom_spirv_packet_row_result_type(row), &type_id));
+      state->type_context, result_type, &type_id));
   uint32_t result_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_prepare_packet_result(
-      state, packet, type_id, loom_spirv_packet_row_result_type(row),
-      &result_id));
-  const uint64_t literal = (uint64_t)value;
-  uint32_t operands[] = {
-      type_id,
-      result_id,
-      (uint32_t)literal,
-      (uint32_t)(literal >> 32),
-  };
-  const loom_spirv_packet_payload_t* payload =
-      loom_spirv_packet_row_payload(row);
-  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_DECLARATION),
-      row->opcode, operands, 2 + payload->scalar_constant.literal_word_count));
-  return loom_spirv_emit_define_packet_result(
-      state, packet, result_id, type_id,
-      loom_spirv_packet_row_result_type(row));
+      state, packet, type_id, result_type, &result_id));
+  const uint64_t literal = (uint64_t)loom_spirv_emit_packet_immediate(packet);
+  const uint32_t low_word = (uint32_t)literal;
+  const uint32_t high_word = (uint32_t)(literal >> 32);
+  if (loom_spirv_needs_runtime_high_word(result_type.scalar_type,
+                                         (int32_t)high_word)) {
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_split_integer_constant(
+        state, type_id, result_id, low_word, high_word));
+  } else {
+    const uint32_t operands[] = {type_id, result_id, low_word, high_word};
+    const loom_spirv_packet_payload_t* payload =
+        loom_spirv_packet_row_payload(row);
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_DECLARATION),
+        row->opcode, operands,
+        2 + payload->scalar_constant.literal_word_count));
+  }
+  return loom_spirv_emit_define_packet_result(state, packet, result_id, type_id,
+                                              result_type);
 }
 
 static iree_status_t loom_spirv_emit_boolean_constant_packet(
@@ -573,43 +667,18 @@ static iree_status_t loom_spirv_emit_load_builtin_packet(
     const loom_spirv_packet_row_t* row) {
   const loom_spirv_packet_payload_t* payload =
       loom_spirv_packet_row_payload(row);
-  uint32_t variable_id = 0;
-  uint32_t builtin_value_type_id = 0;
-  uint8_t component_count = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_builtin_variable(
-      state, payload->builtin_load.variable, &variable_id,
-      &builtin_value_type_id, &component_count));
   uint32_t u32_type_id = 0;
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_type_u32(state->type_context, &u32_type_id));
-
-  uint32_t builtin_value_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
-      state->builder, LOOM_SPIRV_OP_LOAD, builtin_value_type_id, variable_id,
-      &builtin_value_id));
-
+  uint32_t component_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_builtin_component(
+      state, payload->builtin_load.variable,
+      payload->builtin_load.component_index, u32_type_id, &component_id));
   uint32_t result_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_id_for_value_type(
       state->type_context, loom_spirv_packet_row_result_type(row),
       &result_type_id));
-  uint32_t result_id = 0;
-  uint32_t component_id = builtin_value_id;
-  if (component_count > 1) {
-    component_id = loom_spirv_emit_allocate_id(state);
-    const uint32_t extract_operands[] = {
-        u32_type_id,
-        component_id,
-        builtin_value_id,
-        payload->builtin_load.component_index,
-    };
-    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-        LOOM_SPIRV_OP_COMPOSITE_EXTRACT, extract_operands,
-        IREE_ARRAYSIZE(extract_operands)));
-  }
-  if (result_type_id == u32_type_id) {
-    result_id = component_id;
-  }
+  uint32_t result_id = component_id;
   if (result_type_id != u32_type_id) {
     IREE_RETURN_IF_ERROR(loom_spirv_emit_prepare_packet_result(
         state, packet, result_type_id, loom_spirv_packet_row_result_type(row),

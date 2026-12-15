@@ -22,6 +22,8 @@ enum {
   LOOM_SPIRV_BDA_ROOT_BYTE_LENGTH = 32,
   // Byte offset of the optional inline-constant array in the raw-BDA root.
   LOOM_SPIRV_BDA_ROOT_CONSTANT_BYTE_OFFSET = 32,
+  // Struct member kept zero by every v1 dispatch (reserved0 at byte 28).
+  LOOM_SPIRV_BDA_ROOT_RESERVED_ZERO_MEMBER_INDEX = 5,
   // Struct member index of the optional inline-constant array.
   LOOM_SPIRV_BDA_ROOT_CONSTANT_MEMBER_INDEX = 6,
   // Largest inline-constant word offset whose native byte offset can be

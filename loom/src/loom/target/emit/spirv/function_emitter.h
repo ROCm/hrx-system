@@ -121,6 +121,8 @@ typedef struct loom_spirv_emit_state_t {
   loom_spirv_feature_bits_t required_feature_bits;
   // SPIR-V label ID of the currently open function-section block.
   uint32_t current_label_id;
+  // Uniform zero for split integer literals, valid only in the current block.
+  uint32_t block_uniform_zero_id;
   // Storage declarations and placements captured during body emission.
   loom_spirv_module_storage_t storage;
   // Entry prefix: private OpVariables followed by static storage addresses.
