@@ -39,34 +39,35 @@ bool amdf_gpu_kfd_aql_queue_plan(const amdf_gpu_kfd_topology_t* topology,
   if (scratch_slots_per_xcc > UINT32_MAX / xcc_count) {
     return false;
   }
-  const bool rdna = properties->gfx_ip.major >= 11;
   // These native caches isolate independent argument records in 128-byte
-  // extents. GC12.0 retains SYSTEM acquisition; later cache geometries require
-  // a separately qualified ownership granule.
+  // extents. Other cache geometries retain SYSTEM acquisition.
   const bool fresh_kernargs =
       properties->gfx_ip.major == 9 ||
       (properties->gfx_ip.major == 11 &&
        (properties->gfx_ip.minor == 0 || properties->gfx_ip.minor == 5));
-  // CLR's native BARRIER_VALUE path selects CDNA firmware independently of
+  // CLR's native BARRIER_VALUE path selects GFX9 firmware independently of
   // ordinary AQL dispatch and standard AND/OR barriers.
   const bool barrier_value = properties->gfx_ip.major == 9 &&
                              properties->gfx_ip.minor >= 4 &&
                              properties->gfx_ip.stepping <= 2;
+  // GFX11 and GFX12 (including wave32 CDNA) count scratch waves per
+  // shader engine and share the scratch resource encoding.
+  const bool per_engine = properties->gfx_ip.major >= 11;
   const uint64_t active_scratch_waves =
       (uint64_t)properties->compute.compute_unit_count *
       properties->compute.maximum_scratch_wave_count_per_compute_unit /
-      (rdna ? xcc_count : 1);
+      (per_engine ? xcc_count : 1);
   uint64_t temporary_ring_wave_count =
-      rdna ? scratch_slots_per_engine : scratch_slots_per_xcc;
+      per_engine ? scratch_slots_per_engine : scratch_slots_per_xcc;
   if (temporary_ring_wave_count > active_scratch_waves) {
     temporary_ring_wave_count = active_scratch_waves;
   }
   if (temporary_ring_wave_count > 0xfff ||
-      (!rdna && temporary_ring_wave_count % shader_engine_count != 0)) {
+      (!per_engine && temporary_ring_wave_count % shader_engine_count != 0)) {
     return false;
   }
-  // GFX125x is the compiler name for native GC12.1. Its private aperture is
-  // wider than earlier RDNA; exact native discovery selects the base pair.
+  // Native GC12.1 uses a wider private aperture. The compiler target alone
+  // cannot select the base pair.
   const bool extended_apertures = topology->gc_ip.exact &&
                                   topology->gc_ip.major == 12 &&
                                   topology->gc_ip.minor == 1;
@@ -158,15 +159,15 @@ bool amdf_gpu_kfd_aql_queue_plan(const amdf_gpu_kfd_topology_t* topology,
                       .slot_count_per_xcc = (uint32_t)scratch_slots_per_xcc,
                       .temporary_ring_wave_count =
                           (uint32_t)temporary_ring_wave_count,
-                      .wave_size_shift = rdna ? 8 : 10,
+                      .wave_size_shift = per_engine ? 8 : 10,
                       .maximum_wave_byte_length =
                           properties->gfx_ip.major == 12 ? 67106816 : 8387584,
                       // Unsigned 32-bit swizzled scratch with thread-ID
-                      // addition. RDNA's CP supplies INDEX_STRIDE for the
-                      // dispatched wave size.
+                      // addition. On GFX11 and GFX12 the CP supplies
+                      // INDEX_STRIDE for the dispatched wave size.
                       .resource_descriptor =
-                          {0, rdna ? (UINT32_C(1) << 30) : (UINT32_C(1) << 31),
-                           0, rdna ? 0x20814fac : 0x00ea4fac},
+                          {0, UINT32_C(1) << (per_engine ? 30 : 31), 0,
+                           per_engine ? 0x20814fac : 0x00ea4fac},
                   },
               .inactive_signal_byte_offset = 256,
           },

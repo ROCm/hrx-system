@@ -47,19 +47,23 @@ engine and storage requirements are satisfied:
 
 | Provider | AQL | PM4 | SDMA |
 | --- | --- | --- | --- |
-| Linux KFD, CDNA | USER | No compute family. | USER |
-| Linux KFD, RDNA | USER | USER | USER |
-| Windows WDDM and Linux DXG, RDNA | Unavailable. | KERNEL on hardware-scheduled COMPUTE0. | KERNEL on admitted SDMA engines. |
+| Linux KFD, GFX9 CDNA | USER | Unavailable. | USER |
+| Linux KFD, GFX11 and GFX12 | USER | USER | USER |
+| Windows WDDM and Linux DXG | Unavailable. | KERNEL on hardware-scheduled COMPUTE0. | KERNEL on admitted SDMA engines. |
 
 Family discovery is the admission contract. SDMA packet features follow the
 native SDMA engine independently of compute architecture. DXG engines
 may use hardware-scheduled SDMA, or software-scheduled SDMA when the driver has
 not reserved persistent user-mode rings. A software-scheduled engine with
 driver-owned persistent rings has no exposed SDMA family.
-For AQL, KFD materializes the architecture-specific descriptor and per-XCC
-context storage on admitted CDNA and RDNA endpoints. A compiler still uses
-endpoint architecture information to produce compatible kernel code; queue
-selection does not make that code portable between architectures.
+
+GFX12 includes both RDNA (`gfx120x`) and
+[wave32 CDNA](../../docs/reference/amd/gpu/architectures.md#cdna5-and-gfx1250)
+(`gfx125x`). The AMD HAL prefers AQL on CDNA. KFD can expose a PM4 family
+on GC 12.1, where libamdf does not advertise the 32-bit wait and store
+operations on system memory required for HAL PM4 queue retirement. AQL uses a
+completion signal and the native scratch and context storage for that GPU.
+Both protocols require kernel code compatible with the compiler target.
 
 libamdf requests `COHERENT | UNCACHED` for KFD AQL, PM4, and SDMA primary
 rings in system and device memory. The engine must fetch fresh packet bytes
@@ -137,7 +141,7 @@ blit records with 8-byte ABI alignment.
 | Compiler target | Granule | Byte offsets |
 | --- | ---: | --- |
 | `gfx110x`, `gfx115x`, `gfx117x` | 128 bytes | 0 and 128 |
-| `gfx120x`, `gfx1250` | 256 bytes | 0 and 256 |
+| `gfx120x`, `gfx125x` | 256 bytes | 0 and 256 |
 
 Align the GPU address to the greater of the granule and the ABI alignment.
 Round the reserved length up to the granule and return that entire extent at
@@ -257,8 +261,9 @@ Each group still has a selected resource, including every command processor on
 a multi-XCC GPU.
 
 Linux KFD applies the logical compute-unit mask once while the native queue is
-empty. RDNA resources cover the required paired units; CDNA and native GC12.1
-use their reported single units. Full-device creation skips mask application.
+empty. Each resource covers two reported compute units on GFX11 and GFX12.0
+and one on GFX9 CDNA and native GC 12.1.0. On GC 12.1.0 each reported
+unit is already a pair. Full-device creation skips mask application.
 Dispatch encoding and publication gain no library call or mask processing.
 Windows KERNEL queues retain whole-device execution and report no USER subset
 capability.
