@@ -34,3 +34,24 @@ low.func.def noinline target<wasm.core.simd128> abi(wasm_function) @advance(%inp
   %result = i32.add %sum, %tail
   return %result
 }
+
+// ====
+
+// A retained view carries its byte origin across the function boundary.
+func.def noinline @constant_window(%input: buffer, %position: index) -> (view<4xi32>) where [range(%position, 0, 4)] {
+  %constant_input = buffer.assume.memory_space<constant> %input : buffer
+  %origin = index.constant 8 : offset
+  %source = buffer.view %constant_input[%origin] : buffer -> view<8xi32>
+  %window = view.subview %source[%position] : view<8xi32> -> view<4xi32>
+  func.return %window : view<4xi32>
+}
+
+// ----
+low.func.def noinline target<wasm.core.simd128> abi(wasm_function) @constant_window(%constant_input: reg<wasm.i32>, %position: reg<wasm.i32>) -> (reg<wasm.i32>) where [range(%position, 0, 4)] asm {
+  %10 = i32.const 8
+  %11 = i32.const 4
+  %12 = i32.mul %position, %11
+  %13 = i32.add %12, %10
+  %window = i32.add %constant_input, %13
+  return %window
+}

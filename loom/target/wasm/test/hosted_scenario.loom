@@ -2,7 +2,8 @@ func.def @transport_aliases(%delta: i32, %head: buffer, %tail: buffer, %other: b
   %c0 = index.constant 0 : offset
   %head_view = buffer.view %head[%c0] : buffer -> view<4xi32>
   %tail_view = buffer.view %tail[%c0] : buffer -> view<4xi32>
-  %other_view = buffer.view %other[%c0] : buffer -> view<4xi32>
+  %host_storage = buffer.assume.memory_space<host> %other : buffer
+  %other_view = buffer.view %host_storage[%c0] : buffer -> view<4xi32>
   %head_value = view.load %head_view[0] : view<4xi32> -> i32
   %tail_before = view.load %tail_view[0] : view<4xi32> -> i32
   %tail_after = scalar.addi %tail_before, %delta : i32

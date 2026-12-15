@@ -426,3 +426,31 @@ low.func.def target<wasm.core.simd128>(@target) abi(wasm_function) @compare(%lhs
   }
   return %order
 }
+
+// ====
+
+wasm.target<simd128> @target
+
+// The byte after a full vector must travel separately at the exact offset.
+func.def target(@target) @copy_record(%input: buffer, %output: buffer) {
+  %source = buffer.assume.memory_space<constant> %input : buffer
+  %target = buffer.assume.memory_space<host> %output : buffer
+  %header = index.constant 3 : offset
+  %prefix = index.constant 1 : offset
+  %length = index.constant 17 : offset
+  buffer.copy %source[%header], %target[%prefix], %length
+  func.return
+}
+
+// ----
+low.func.def target<wasm.core.simd128>(@target) abi(wasm_function) @copy_record(%source: reg<wasm.i32>, %target: reg<wasm.i32>) asm {
+  %24 = v128.load %source {offset = 3}
+  v128.store %target, %24 {offset = 1}
+  %25 = i32.const 19
+  %26 = i32.add %source, %25
+  %27 = i32.load8_u %26
+  %28 = i32.const 17
+  %29 = i32.add %target, %28
+  i32.store8 %29, %27
+  return
+}

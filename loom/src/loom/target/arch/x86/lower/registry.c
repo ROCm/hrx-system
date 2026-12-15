@@ -938,17 +938,24 @@ static iree_status_t loom_x86_emit_op(void* user_data,
   return loom_low_task_emit_kernel_builtin(user_data, context, source_op, plan);
 }
 
+// All x86 profiles can use unaligned transfers on addressable storage.
+// Each profile supplies just the widths of its available vector registers.
+#define LOOM_X86_BULK_MEMORY_POLICY(vector_widths_)                   \
+  {                                                                   \
+      .memory_spaces = (1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) | \
+                       (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC) | \
+                       (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL) |  \
+                       (1u << LOOM_VALUE_FACT_MEMORY_SPACE_HOST) |    \
+                       (1u << LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) | \
+                       (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT), \
+      .scalar_byte_widths = 1 | 2 | 4 | 8,                            \
+      .vector_byte_widths = (vector_widths_),                         \
+      .scalar_alignment = 1,                                          \
+      .vector_alignment = 1,                                          \
+  }
+
 static const loom_low_lower_policy_t kX86Avx512LowLowerPolicy = {
-    .bulk_memory_policy = {.memory_spaces =
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC),
-                           .scalar_byte_widths = 1 | 2 | 4 | 8,
-                           .vector_byte_widths = 16 | 32 | 64,
-                           .scalar_alignment = 1,
-                           .vector_alignment = 1},
+    .bulk_memory_policy = LOOM_X86_BULK_MEMORY_POLICY(16 | 32 | 64),
     .name = IREE_SVL("x86-avx512-low-lower"),
     .vector_packet_policy = &kX86Avx512VectorPacketPolicy,
     .bitstream_policy = &kX86Avx512BitstreamPolicy,
@@ -982,16 +989,7 @@ static const loom_low_lower_policy_t kX86Avx512LowLowerPolicy = {
 };
 
 static const loom_low_lower_policy_t kX86Avx2LowLowerPolicy = {
-    .bulk_memory_policy = {.memory_spaces =
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC),
-                           .scalar_byte_widths = 1 | 2 | 4 | 8,
-                           .vector_byte_widths = 16 | 32,
-                           .scalar_alignment = 1,
-                           .vector_alignment = 1},
+    .bulk_memory_policy = LOOM_X86_BULK_MEMORY_POLICY(16 | 32),
     .name = IREE_SVL("x86-avx2-low-lower"),
     .vector_packet_policy = &kX86Avx2VectorPacketPolicy,
     .bitstream_policy = &kX86Avx2BitstreamPolicy,
@@ -1025,16 +1023,7 @@ static const loom_low_lower_policy_t kX86Avx2LowLowerPolicy = {
 };
 
 static const loom_low_lower_policy_t kX86Avx2FeaturesLowLowerPolicy = {
-    .bulk_memory_policy = {.memory_spaces =
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC),
-                           .scalar_byte_widths = 1 | 2 | 4 | 8,
-                           .vector_byte_widths = 16 | 32,
-                           .scalar_alignment = 1,
-                           .vector_alignment = 1},
+    .bulk_memory_policy = LOOM_X86_BULK_MEMORY_POLICY(16 | 32),
     .name = IREE_SVL("x86-avx2-features-low-lower"),
     .vector_packet_policy = &kX86Avx2VectorPacketPolicy,
     .bitstream_policy = &kX86Avx2BitstreamPolicy,
@@ -1074,16 +1063,7 @@ static const loom_low_lower_policy_t kX86Avx2FeaturesLowLowerPolicy = {
 };
 
 static const loom_low_lower_policy_t kX86ScalarLowLowerPolicy = {
-    .bulk_memory_policy = {.memory_spaces =
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC),
-                           .scalar_byte_widths = 1 | 2 | 4 | 8,
-                           .vector_byte_widths = 0,
-                           .scalar_alignment = 1,
-                           .vector_alignment = 1},
+    .bulk_memory_policy = LOOM_X86_BULK_MEMORY_POLICY(0),
     .name = IREE_SVL("x86-scalar-low-lower"),
     .function_storage = {kX86FunctionStorage,
                          IREE_ARRAYSIZE(kX86FunctionStorage)},
@@ -1104,16 +1084,7 @@ static const loom_low_lower_policy_t kX86ScalarLowLowerPolicy = {
 };
 
 static const loom_low_lower_policy_t kX86PackedDotLowLowerPolicy = {
-    .bulk_memory_policy = {.memory_spaces =
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC),
-                           .scalar_byte_widths = 1 | 2 | 4 | 8,
-                           .vector_byte_widths = 0,
-                           .scalar_alignment = 1,
-                           .vector_alignment = 1},
+    .bulk_memory_policy = LOOM_X86_BULK_MEMORY_POLICY(0),
     .name = IREE_SVL("x86-packed-dot-low-lower"),
     .error_catalog = &loom_error_catalog_core,
     .map_abi_layout = {.fn = loom_x86_map_native_abi_layout},
@@ -1131,16 +1102,7 @@ static const loom_low_lower_policy_t kX86PackedDotLowLowerPolicy = {
 };
 
 static const loom_low_lower_policy_t kX86Avx512FeaturesLowLowerPolicy = {
-    .bulk_memory_policy = {.memory_spaces =
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT) |
-                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC),
-                           .scalar_byte_widths = 1 | 2 | 4 | 8,
-                           .vector_byte_widths = 16 | 32 | 64,
-                           .scalar_alignment = 1,
-                           .vector_alignment = 1},
+    .bulk_memory_policy = LOOM_X86_BULK_MEMORY_POLICY(16 | 32 | 64),
     .name = IREE_SVL("x86-avx512-features-low-lower"),
     .vector_packet_policy = &kX86Avx512VectorPacketPolicy,
     .bitstream_policy = &kX86Avx512BitstreamPolicy,
@@ -1178,6 +1140,8 @@ static const loom_low_lower_policy_t kX86Avx512FeaturesLowLowerPolicy = {
     .source_plan_observer = &loom_x86_avx512_predicate_representation_observer,
     .contract = LOOM_X86_AVX512_FEATURES_CONTRACT,
 };
+
+#undef LOOM_X86_BULK_MEMORY_POLICY
 
 const loom_low_lower_policy_t* loom_x86_avx512_low_lower_policy(void) {
   return &kX86Avx512LowLowerPolicy;

@@ -328,6 +328,8 @@ static const loom_low_lower_policy_t kWasmLowLowerPolicy = {
     .bulk_memory_policy = {.memory_spaces =
                                (1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN) |
                                (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL) |
+                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_HOST) |
+                               (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT) |
                                (1u << LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC),
                            .scalar_byte_widths = 1 | 2 | 4 | 8,
                            .vector_byte_widths = 16,
