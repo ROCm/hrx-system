@@ -14,6 +14,13 @@
 extern "C" {
 #endif
 
+// Rounds floating lanes to integral values without converting to integers.
+// The recipe selects how to form the spacing between consecutive integers.
+iree_status_t loom_math_build_integral_rounding(
+    loom_builder_t* builder, const loom_op_t* op,
+    const loom_target_math_query_t* query, loom_target_math_recipe_t recipe,
+    loom_value_id_t* out_result);
+
 // Computes exact floating remainder on the source format's integer grid.
 iree_status_t loom_math_build_remainder(loom_builder_t* builder,
                                         const loom_op_t* op,

@@ -209,11 +209,15 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32 = 40,
   // Reduce radians in Q62 and evaluate one quarter wave in integer lanes.
   LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32 = 41,
+  // Round to an integral value in the original sign-magnitude encoding.
+  LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL = 42,
+  // Form the binary64 rounding mask with a 32-bit variable shift.
+  LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32 = 43,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32 + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32 + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX

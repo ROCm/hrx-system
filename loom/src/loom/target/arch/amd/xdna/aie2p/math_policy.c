@@ -22,10 +22,6 @@
   _(LOGISTIC_EXACT, logistic_exact, "math.logistic.exact")                    \
   _(OP_EXACT_BINARY16, op_exact_binary16, "math.op.exact_binary16")           \
   _(OP_EXACT_BINARY32, op_exact_binary32, "math.op.exact_binary32")           \
-  _(OP_EXACT_BINARY32_ROUNDEVEN, op_exact_binary32_roundeven,                 \
-    "math.op.exact_binary32_roundeven")                                       \
-  _(OP_EXACT_BINARY32_TRUNC, op_exact_binary32_trunc,                         \
-    "math.op.exact_binary32_trunc")                                           \
   _(OP_NATIVE_APPROXIMATE_RSQRT_F32, op_native_approximate_rsqrt_f32,         \
     "math.op.native_approximate_rsqrt_f32")                                   \
   _(OP_NATIVE_APPROXIMATE_SQRT_F32, op_native_approximate_sqrt_f32,           \
@@ -50,8 +46,10 @@
   _(RECIPE_LOGISTIC_TANH_GROUPED_PRODUCT,                                     \
     recipe_logistic_tanh_grouped_product,                                     \
     "math.recipe.logistic_tanh_grouped_product")                              \
-  _(RECIPE_ROUND_AWAY_F32, recipe_round_away_f32,                             \
-    "math.recipe.round_away_f32")                                             \
+  _(RECIPE_ROUND_INTEGRAL, recipe_round_integral,                             \
+    "math.recipe.round_integral")                                             \
+  _(RECIPE_ROUND_INTEGRAL_U32, recipe_round_integral_u32,                     \
+    "math.recipe.round_integral_u32")                                         \
   _(RECIPE_SILU_LOGISTIC_GROUPED_PRODUCT,                                     \
     recipe_silu_logistic_grouped_product,                                     \
     "math.recipe.silu_logistic_grouped_product")                              \
@@ -72,7 +70,6 @@
   _(SHAPE_F32_ADD, shape_f32_add, "math.shape.aie2p_f32_add")                 \
   _(SHAPE_F32_EXP, shape_f32_exp, "math.shape.aie2p_f32_exp")                 \
   _(SHAPE_F32_MULTIPLY, shape_f32_multiply, "math.shape.aie2p_f32_multiply")  \
-  _(SHAPE_F32_ROUND, shape_f32_round, "math.shape.aie2p_f32_round")           \
   _(SHAPE_F32_SUB, shape_f32_sub, "math.shape.aie2p_f32_sub")                 \
   _(SHAPE_F32_TANH, shape_f32_tanh, "math.shape.aie2p_f32_tanh")              \
   _(SHAPE_F32_TRIG, shape_f32_trig, "math.shape.aie2p_f32_trig")              \
@@ -244,12 +241,12 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
     NONE, OP_EXACT_BINARY16, SHAPE_F16_MULTIPLY, SHAPE_F16_MULTIPLY, NONE)     \
   _(MUL_F32, LOOM_SCALAR_TYPE_SET_F32, ALL, RANK_ONE, 1, 32, NONE, UNKNOWN,    \
     NONE, OP_EXACT_BINARY32, SHAPE_F32_MULTIPLY, SHAPE_F32_MULTIPLY, NONE)     \
-  _(ROUND, LOOM_SCALAR_TYPE_SET_F32, ALL, RANK_ONE, 1, 16, NONE, ROUND_AWAY,   \
-    NONE, RECIPE_ROUND_AWAY_F32, SHAPE_F32_ROUND, SHAPE_F32_ROUND, NONE)       \
-  _(ROUNDEVEN, LOOM_SCALAR_TYPE_SET_F32, ALL, RANK_ONE, 1, 16, NONE, UNKNOWN,  \
-    NONE, OP_EXACT_BINARY32_ROUNDEVEN, SHAPE_F32_ROUND, SHAPE_F32_ROUND, NONE) \
-  _(TRUNC, LOOM_SCALAR_TYPE_SET_F32, ALL, RANK_ONE, 1, 16, NONE, UNKNOWN,      \
-    NONE, OP_EXACT_BINARY32_TRUNC, SHAPE_F32_ROUND, SHAPE_F32_ROUND, NONE)     \
+  _(INTEGRAL_NATIVE, LOOM_SCALAR_TYPE_SET_F32, SCALAR, ANY, 0, 0, NONE,        \
+    UNKNOWN, NONE, OP_EXACT_BINARY32, NONE, NONE, NONE)                        \
+  _(INTEGRAL_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE,              \
+    ROUND_INTEGRAL_U32, NONE, RECIPE_ROUND_INTEGRAL_U32, NONE, NONE, NONE)     \
+  _(INTEGRAL, LOOM_SCALAR_TYPE_SET_FLOAT, ALL, ANY, 0, 0, NONE,                \
+    ROUND_INTEGRAL, NONE, RECIPE_ROUND_INTEGRAL, NONE, NONE, NONE)             \
   _(ADD_PROMOTE, LOOM_SCALAR_TYPE_SET_F32, ALL, RANK_ONE, 1, 32, NONE,         \
     UNKNOWN, NONE, OP_PROMOTE_VECTOR_F32X64, SHAPE_F32_ADD, SHAPE_F32_ADD,     \
     NONE)                                                                      \
@@ -340,9 +337,13 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_TANHF] = LOOM_AIE2P_MATH_SPAN(TANH, 1),
         [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE2P_MATH_SPAN(MUL_F16, 2),
         [LOOM_TARGET_MATH_OP_DIVF] = LOOM_AIE2P_MATH_SPAN(DIV_F32, 3),
-        [LOOM_TARGET_MATH_OP_ROUNDF] = LOOM_AIE2P_MATH_SPAN(ROUND, 1),
-        [LOOM_TARGET_MATH_OP_ROUNDEVENF] = LOOM_AIE2P_MATH_SPAN(ROUNDEVEN, 1),
-        [LOOM_TARGET_MATH_OP_TRUNCF] = LOOM_AIE2P_MATH_SPAN(TRUNC, 1),
+        // Round-to-even and truncation have exact scalar binary32 descriptors.
+        [LOOM_TARGET_MATH_OP_ROUNDEVENF] =
+            LOOM_AIE2P_MATH_SPAN(INTEGRAL_NATIVE, 3),
+        [LOOM_TARGET_MATH_OP_TRUNCF] = LOOM_AIE2P_MATH_SPAN(INTEGRAL_NATIVE, 3),
+        [LOOM_TARGET_MATH_OP_CEILF] = LOOM_AIE2P_MATH_SPAN(INTEGRAL_F64, 2),
+        [LOOM_TARGET_MATH_OP_FLOORF] = LOOM_AIE2P_MATH_SPAN(INTEGRAL_F64, 2),
+        [LOOM_TARGET_MATH_OP_ROUNDF] = LOOM_AIE2P_MATH_SPAN(INTEGRAL_F64, 2),
         [LOOM_TARGET_MATH_OP_ADDF] = LOOM_AIE2P_MATH_SPAN(ADD_PROMOTE, 2),
         [LOOM_TARGET_MATH_OP_SUBF] = LOOM_AIE2P_MATH_SPAN(SUB_PROMOTE, 2),
 };
