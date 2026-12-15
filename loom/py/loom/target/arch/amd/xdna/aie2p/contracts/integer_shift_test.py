@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
-from loom.target.arch.amd.xdna.aie2p.contracts.integer_shift import (
-    AIE2P_INTEGER_SHIFT_RULES,
+from loom.target.arch.amd.xdna.aie.vector_shifts import (
     INTEGER_SHIFT_OPERATIONS,
     IntegerShiftOperation,
+)
+from loom.target.arch.amd.xdna.aie2p.contracts.integer_shift import (
+    AIE2P_INTEGER_SHIFT_RULES,
 )
 from loom.target.contracts import (
     DescriptorEmitForm,

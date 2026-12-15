@@ -128,3 +128,46 @@ def test_static_predicate_views_cover_every_live_window() -> None:
             valid = (1 << (size - length + 1)) - 1
             assert slices[size][length] & valid == valid, (size, length)
         assert joins[size] == (1 << size) - 2, size
+
+
+def test_shift_ports_cover_all_counts_and_packet_prefixes() -> None:
+    # Each shape has one per-lane barrel, one scalar-origin path and an
+    # exact partition of the legal immediate counts. Every accumulator
+    # transfer must name the saturation state it reads.
+    for operation in (vector.vector_shli, vector.vector_shrui, vector.vector_shrsi):
+        coverage = {}
+        for rule in AIE4_CORE_CONTRACT_FRAGMENT.cases:
+            if rule.source_op is not operation:
+                continue
+            shape = rule.guards[0].type_pattern
+            (element,) = shape.elements
+            bits = int(element[1:])
+            start, end = shape.count_range
+            paths = {0: ("varying",), 1: ("shared",)}
+            if rule.priority == 2:
+                (guard,) = (
+                    g for g in rule.guards if g.kind is GuardKind.VALUE_I64_RANGE
+                )
+                paths[2] = range(guard.minimum, guard.maximum + 1)
+            for length in range(start, end + 1):
+                seen = coverage.setdefault((bits, length), set())
+                for count in paths[rule.priority]:
+                    assert count not in seen
+                    seen.add(count)
+            instructions = [
+                emit for emit in rule.emit if isinstance(emit, EmitDescriptorOp)
+            ]
+            ups = [emit for emit in instructions if ".vups." in emit.descriptor.key]
+            srs = [emit for emit in instructions if ".vsrs." in emit.descriptor.key]
+            assert all("crSat" in emit.operands for emit in (*ups, *srs))
+            if bits < 64:
+                # A DM accumulator handles 64 bytes or a full Y of
+                # halfwords/words. Each variable stage shifts every packet.
+                packets = 2 if bits == 8 and end > 64 else 1
+                stages = bits.bit_length() - 1 if rule.priority == 0 else 1
+                assert len(ups) == len(srs) == packets * stages
+
+        for bits in (8, 16, 32, 64):
+            expected = {"varying", "shared", *range(bits)}
+            for length in range(1, 1024 // bits + 1):
+                assert coverage[bits, length] == expected

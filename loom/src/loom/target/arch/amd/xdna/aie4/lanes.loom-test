@@ -25,7 +25,8 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @nibble_view
   %22 = slice %21[0] : reg<aie4.x x2> -> reg<aie4.x>
   %23 = mov.ups 0
   %24 = mov.s 0
-  %words = vups.4x.signed %22, %24, %23
+  %25 = mov.sat 0
+  %words = vups.4x.signed %22, %24, %23, %25
   return %bytes, %halves, %words
 }
 
