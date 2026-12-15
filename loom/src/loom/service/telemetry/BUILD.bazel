@@ -57,6 +57,7 @@ loom_cc_test(
         ":latency",
         ":record",
         "//loom/src/loom/runtime/telemetry:stream",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

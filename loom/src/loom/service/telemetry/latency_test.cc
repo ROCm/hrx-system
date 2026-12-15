@@ -12,9 +12,39 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/runtime/telemetry/stream.h"
+#include "loom/service/outcome.h"
 #include "loom/service/telemetry/record.h"
 
 namespace {
+
+TEST(RequestOutcomeTest, WorkAndDeliverySettleOnce) {
+  using Outcome = loom_service_telemetry_outcome_t;
+  const Outcome expected[4][3] = {
+      {LOOM_SERVICE_TELEMETRY_COMPLETED, LOOM_SERVICE_TELEMETRY_CANCELLED,
+       LOOM_SERVICE_TELEMETRY_FAILED},
+      {LOOM_SERVICE_TELEMETRY_REJECTED, LOOM_SERVICE_TELEMETRY_CANCELLED,
+       LOOM_SERVICE_TELEMETRY_FAILED},
+      {LOOM_SERVICE_TELEMETRY_FAILED, LOOM_SERVICE_TELEMETRY_FAILED,
+       LOOM_SERVICE_TELEMETRY_FAILED},
+      {LOOM_SERVICE_TELEMETRY_CANCELLED, LOOM_SERVICE_TELEMETRY_CANCELLED,
+       LOOM_SERVICE_TELEMETRY_FAILED},
+  };
+  loom_service_telemetry_counters_t counters = {};
+  for (auto work : {LOOM_SERVICE_WORK_COMPLETED, LOOM_SERVICE_WORK_DECLINED,
+                    LOOM_SERVICE_WORK_FAILED, LOOM_SERVICE_WORK_CANCELLED}) {
+    for (auto delivery :
+         {LOOM_SERVICE_DELIVERY_ACCEPTED, LOOM_SERVICE_DELIVERY_WITHDRAWN,
+          LOOM_SERVICE_DELIVERY_FAILED}) {
+      const auto outcome = loom_service_request_outcome(work, delivery);
+      EXPECT_EQ(expected[work][delivery], outcome);
+      loom_service_telemetry_count_outcome(&counters, outcome);
+    }
+  }
+  EXPECT_EQ(1u, counters.completed);
+  EXPECT_EQ(1u, counters.rejected);
+  EXPECT_EQ(4u, counters.cancelled);
+  EXPECT_EQ(6u, counters.failed);
+}
 
 TEST(TelemetryLatency, InclusiveBoundsAndOverflowAreDisjoint) {
   for (size_t outcome = 0; outcome <= LOOM_SERVICE_TELEMETRY_FAILED;

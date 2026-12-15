@@ -5,6 +5,8 @@
 
 #include "loom/service/finite/call.h"
 
+#include "loom/service/outcome.h"
+
 struct loom_service_finite_call_t {
   // Allocator owning this receipt.
   iree_allocator_t host_allocator;
@@ -55,7 +57,7 @@ static void loom_service_finite_call_publish(
 
 static iree_status_t loom_service_finite_call_end(
     void* self, const loom_service_finite_protocol_t* protocol,
-    const iree_status_t status, bool rejected,
+    const iree_status_t status, loom_service_work_result_t work,
     const loom_service_finite_request_statistics_t* statistics,
     iree_string_builder_t* output, bool* out_delivered) {
   loom_service_finite_call_t* call = self;
@@ -63,7 +65,7 @@ static iree_status_t loom_service_finite_call_end(
   iree_string_builder_deinitialize(&call->storage);
   if (call->caller_open) {
     call->status = iree_status_clone(status);
-    if (iree_status_is_ok(status)) {
+    if (work == LOOM_SERVICE_WORK_COMPLETED) {
       call->statistics = *statistics;
       call->storage = *output;
       iree_string_builder_initialize(output->allocator, output);

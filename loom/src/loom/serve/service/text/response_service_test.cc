@@ -108,8 +108,7 @@ TEST_P(TextReplyServiceTest, InputCountAllocationFailuresAreNotDeclines) {
     ASSERT_FALSE(service_allocator_.armed());
     const auto response = Read(client);
     EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-    EXPECT_NE(response.find("text response allocation witness"),
-              std::string::npos);
+    EXPECT_NE(response.find("response allocation witness"), std::string::npos);
     EXPECT_EQ(interface_.telemetry.counters->failed, ordinal);
     EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);
   }
@@ -132,8 +131,7 @@ TEST_P(TextReplyServiceTest, BodyAllocationFailureDoesNotDeclineValidInput) {
     ASSERT_FALSE(service_allocator_.armed());
     const auto response = Read(client);
     EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
-    EXPECT_NE(response.find("text response allocation witness"),
-              std::string::npos);
+    EXPECT_NE(response.find("response allocation witness"), std::string::npos);
   }
   EXPECT_EQ(interface_.telemetry.counters->failed, 2u);
   EXPECT_EQ(interface_.telemetry.counters->rejected, 0u);

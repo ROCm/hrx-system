@@ -193,12 +193,8 @@ void loom_serve_text_lifecycle_reply(
     loom_service_work_result_t work,
     const loom_service_telemetry_diagnostic_t* reason, iree_status_t status,
     bool delivered) {
-  const loom_service_delivery_result_t delivery =
-      !iree_status_is_ok(status) ? LOOM_SERVICE_DELIVERY_FAILED
-      : delivered                ? LOOM_SERVICE_DELIVERY_ACCEPTED
-                                 : LOOM_SERVICE_DELIVERY_WITHDRAWN;
-  const loom_service_telemetry_outcome_t outcome =
-      loom_service_request_outcome(work, delivery);
+  const loom_service_telemetry_outcome_t outcome = loom_service_request_outcome(
+      work, loom_service_delivery_result(delivered, status));
   // Failed work owns the primary cause. For a deliberate decline whose reply
   // failed, the send is the operational error and the reason stays distinct.
   if (!iree_status_is_ok(status) && lifecycle->stream) {

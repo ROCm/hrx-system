@@ -12,36 +12,8 @@
 #include "loom/serve/service/text/lifecycle.h"
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/serve/telemetry/record.h"
-#include "loom/service/outcome.h"
 
 namespace {
-
-TEST(RequestOutcomeTest, WorkAndDeliverySettleOnce) {
-  using Outcome = loom_service_telemetry_outcome_t;
-  const Outcome expected[3][3] = {
-      {LOOM_SERVICE_TELEMETRY_COMPLETED, LOOM_SERVICE_TELEMETRY_CANCELLED,
-       LOOM_SERVICE_TELEMETRY_FAILED},
-      {LOOM_SERVICE_TELEMETRY_REJECTED, LOOM_SERVICE_TELEMETRY_CANCELLED,
-       LOOM_SERVICE_TELEMETRY_FAILED},
-      {LOOM_SERVICE_TELEMETRY_FAILED, LOOM_SERVICE_TELEMETRY_FAILED,
-       LOOM_SERVICE_TELEMETRY_FAILED},
-  };
-  loom_service_telemetry_counters_t counters = {};
-  for (auto work : {LOOM_SERVICE_WORK_COMPLETED, LOOM_SERVICE_WORK_DECLINED,
-                    LOOM_SERVICE_WORK_FAILED}) {
-    for (auto delivery :
-         {LOOM_SERVICE_DELIVERY_ACCEPTED, LOOM_SERVICE_DELIVERY_WITHDRAWN,
-          LOOM_SERVICE_DELIVERY_FAILED}) {
-      const auto outcome = loom_service_request_outcome(work, delivery);
-      EXPECT_EQ(expected[work][delivery], outcome);
-      loom_service_telemetry_count_outcome(&counters, outcome);
-    }
-  }
-  EXPECT_EQ(1u, counters.completed);
-  EXPECT_EQ(1u, counters.rejected);
-  EXPECT_EQ(2u, counters.cancelled);
-  EXPECT_EQ(5u, counters.failed);
-}
 
 using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::RegisteredSourceTextServiceTest;

@@ -14,6 +14,7 @@
 #include "loom/service/finite/generator.h"
 #include "loom/service/finite/protocol.h"
 #include "loom/service/inspection.h"
+#include "loom/service/outcome.h"
 #include "loom/service/reconfiguration.h"
 #include "loom/service/telemetry/latency.h"
 
@@ -93,14 +94,13 @@ iree_status_t loom_service_finite_service_try_accept(
     iree_time_t arrival_time, loom_service_finite_consumer_t consumer,
     bool* out_accepted);
 
-// Records one frontend rejection that did not transfer a receipt to the
-// service. Runs on the same serialized owner. status is a borrowed delivery or
-// allocation failure; OK plus delivered distinguishes rejection from lost
-// interest. Preserves cumulative request accounting without invoking model
-// work.
-void loom_service_finite_service_record_decline(
+// Ends a frontend request that did not transfer a receipt. A preflight
+// refusal carries its public reason and any failure delivering it. Admission
+// failure carries the original status and owes no further delivery.
+void loom_service_finite_service_record_admission(
     loom_service_finite_service_t* service, iree_time_t arrival_time,
-    bool delivered, const iree_status_t status);
+    loom_service_work_result_t work, iree_string_view_t reason, bool delivered,
+    const iree_status_t status);
 
 // Native admission on the same serialized owner as advance. Acceptance moves
 // the owning input builder and returns a call; success with NULL means bounded

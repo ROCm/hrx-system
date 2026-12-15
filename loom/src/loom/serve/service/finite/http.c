@@ -10,6 +10,7 @@
 #include "loom/serve/transport/http/request.h"
 #include "loom/serve/transport/http/server.h"
 #include "loom/service/kind.h"
+#include "loom/service/outcome.h"
 
 static bool loom_serve_finite_http_open(void* self) {
   return loom_serve_http_claim_is_open(self);
@@ -60,19 +61,20 @@ static iree_status_t loom_serve_finite_http_prepare_output(
 
 static iree_status_t loom_serve_finite_http_end(
     void* self, const loom_service_finite_protocol_t* protocol,
-    const iree_status_t status, bool rejected,
+    const iree_status_t status, loom_service_work_result_t work,
     const loom_service_finite_request_statistics_t* statistics,
     iree_string_builder_t* output, bool* out_delivered) {
   *out_delivered = false;
-  if (iree_status_is_cancelled(status) ||
+  if (work == LOOM_SERVICE_WORK_CANCELLED ||
       !loom_serve_http_claim_is_open(self)) {
     loom_serve_http_claim_abort(self);
     return iree_ok_status();
   }
-  if (iree_status_is_ok(status)) {
+  if (work == LOOM_SERVICE_WORK_COMPLETED) {
     return loom_serve_finite_http_send(self, iree_string_builder_view(output),
                                        out_delivered);
   }
+  const bool rejected = work == LOOM_SERVICE_WORK_DECLINED;
   // System One uses 422 for invalid decision inputs; embeddings uses 400.
   const loom_serve_http_status_t invalid_status =
       protocol->kind == LOOM_SERVICE_KIND_DECISION
@@ -118,8 +120,9 @@ static void loom_serve_finite_http_decline(
   iree_status_t status = loom_serve_finite_http_reject(
       claim, response_status, IREE_SV("finite_request_error"), message,
       &scratch, &delivered);
-  loom_service_finite_service_record_decline(service, arrival_time, delivered,
-                                             status);
+  loom_service_finite_service_record_admission(service, arrival_time,
+                                               LOOM_SERVICE_WORK_DECLINED,
+                                               message, delivered, status);
   iree_status_free(status);
   iree_string_builder_deinitialize(&scratch);
 }
@@ -154,8 +157,9 @@ static void loom_serve_finite_http_accept(void* self,
       loom_serve_finite_http_consumer(claim), &accepted);
   if (!iree_status_is_ok(status)) {
     loom_serve_http_claim_abort(claim);
-    loom_service_finite_service_record_decline(service, arrival_time, false,
-                                               status);
+    loom_service_finite_service_record_admission(
+        service, arrival_time, LOOM_SERVICE_WORK_FAILED,
+        iree_string_view_empty(), false, status);
     iree_status_free(status);
     return;
   }

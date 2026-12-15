@@ -284,7 +284,7 @@ TEST_P(FailedTextHistoryTest, FailedErrorSendRetainsTranslationCause) {
     ExpectFailedEnds(1, "parse_tools failed; response suffix begins at byte " +
                             std::to_string(Oracle::Complete("ab", 16).size()));
     const auto logs = Logs();
-    EXPECT_NE(logs.find("text response allocation witness"), std::string::npos);
+    EXPECT_NE(logs.find("response allocation witness"), std::string::npos);
     EXPECT_EQ(logs.find("generated-private-canary"), std::string::npos);
   }
 }

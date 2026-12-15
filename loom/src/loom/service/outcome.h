@@ -19,6 +19,8 @@ typedef enum loom_service_work_result_e {
   LOOM_SERVICE_WORK_COMPLETED,
   LOOM_SERVICE_WORK_DECLINED,
   LOOM_SERVICE_WORK_FAILED,
+  // An orderly stop can deliver a cancellation to an interested caller.
+  LOOM_SERVICE_WORK_CANCELLED,
 } loom_service_work_result_t;
 
 // Acceptance transfers responsibility to the consumer. A transport can accept
@@ -28,6 +30,15 @@ typedef enum loom_service_delivery_result_e {
   LOOM_SERVICE_DELIVERY_WITHDRAWN,
   LOOM_SERVICE_DELIVERY_FAILED,
 } loom_service_delivery_result_t;
+
+// Interpret the receipt only after the consumer has finished delivery.
+// An error constructing or submitting the reply survives loss of interest.
+static inline loom_service_delivery_result_t loom_service_delivery_result(
+    bool accepted, const iree_status_t status) {
+  return !iree_status_is_ok(status) ? LOOM_SERVICE_DELIVERY_FAILED
+         : accepted                 ? LOOM_SERVICE_DELIVERY_ACCEPTED
+                                    : LOOM_SERVICE_DELIVERY_WITHDRAWN;
+}
 
 typedef enum loom_service_telemetry_outcome_e {
   LOOM_SERVICE_TELEMETRY_COMPLETED = 0,
@@ -45,7 +56,8 @@ static inline loom_service_telemetry_outcome_t loom_service_request_outcome(
       delivery == LOOM_SERVICE_DELIVERY_FAILED) {
     return LOOM_SERVICE_TELEMETRY_FAILED;
   }
-  if (delivery == LOOM_SERVICE_DELIVERY_WITHDRAWN) {
+  if (work == LOOM_SERVICE_WORK_CANCELLED ||
+      delivery == LOOM_SERVICE_DELIVERY_WITHDRAWN) {
     return LOOM_SERVICE_TELEMETRY_CANCELLED;
   }
   return work == LOOM_SERVICE_WORK_DECLINED ? LOOM_SERVICE_TELEMETRY_REJECTED

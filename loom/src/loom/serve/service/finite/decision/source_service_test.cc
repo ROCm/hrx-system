@@ -21,10 +21,12 @@
 #include "iree/base/internal/json.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/serve/server/resources.h"
 #include "loom/serve/server/router.h"
 #include "loom/serve/service/finite/http.h"
+#include "loom/serve/testing/failing_allocator.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/package.h"
@@ -34,6 +36,8 @@
 #include "loom/service/finite/embedding/protocol.h"
 #include "loom/service/finite/model.h"
 #include "loom/service/finite/service.h"
+#include "loom/service/outcome.h"
+#include "loom/service/telemetry/record.h"
 
 namespace {
 
@@ -94,8 +98,9 @@ class SourceDecisionServiceTest : public ::testing::Test {
         &server_));
     auto listener_options = loom_serve_http_listener_options_default();
     listener_options.address = IREE_SV("127.0.0.1:0");
+    listener_options.send.generated_prefix_capacity = 0;
     IREE_ASSERT_OK(loom_serve_http_listener_allocate(
-        server_, &listener_options, host_allocator_, &listener_));
+        server_, &listener_options, send_allocator_.allocator(), &listener_));
     IREE_ASSERT_OK(http_.Initialize(server_, listener_));
   }
   void TearDown() override {
@@ -236,6 +241,8 @@ class SourceDecisionServiceTest : public ::testing::Test {
   loom_service_finite_service_t* services_[2] = {};
   // Exact production scheduling and routing interfaces.
   loom_serve_service_t interfaces_[2] = {};
+  // Faults only the carrier, independently of service and model storage.
+  loom_serve::testing::FailingAllocator send_allocator_;
   // Shared HTTP connection and request owner.
   loom_serve_http_server_t* server_ = nullptr;
   // Independent binding borrowing the HTTP owner and shared host pool.
@@ -477,6 +484,53 @@ TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureIsRequestLocal) {
   EXPECT_EQ(counters.rejected, 1u);
   EXPECT_EQ(counters.cancelled, 0u);
   EXPECT_FALSE(http.runtime.vtable->is_pending(http.runtime.self));
+}
+
+TEST_F(SourceDecisionServiceTest, RejectedInputAndFailedReplyRemainDistinct) {
+  const int client = Send("{");
+  ASSERT_NO_FATAL_FAILURE(Accept(client));
+  send_allocator_.FailNextOwnerAllocation();
+  ASSERT_NO_FATAL_FAILURE(Drain());
+  ASSERT_FALSE(send_allocator_.armed());
+  std::string response;
+  IREE_ASSERT_OK(http_.Read(client, /*allow_empty=*/true, &response));
+  EXPECT_TRUE(response.empty());
+
+  const auto* stream = interfaces_[0].telemetry.stream;
+  uint64_t cursor = 0;
+  std::vector<uint64_t> causes;
+  size_t ends = 0;
+  while (cursor < loom_runtime_telemetry_stream_head(stream)) {
+    loom_runtime_telemetry_record_t record;
+    ASSERT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
+              LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+    if (record.request != 1) {
+      continue;
+    }
+    if (record.event == &LOOM_SERVICE_TELEMETRY_ERROR) {
+      loom_service_telemetry_diagnostic_t cause;
+      std::memcpy(&cause, record.data.words, sizeof(cause));
+      causes.push_back(cause.code);
+    } else if (record.event == &LOOM_SERVICE_TELEMETRY_REQUEST_END) {
+      loom_service_telemetry_end_record_t end;
+      std::memcpy(&end, record.data.words, sizeof(end));
+      EXPECT_EQ(end.outcome, uint64_t{LOOM_SERVICE_TELEMETRY_FAILED});
+      EXPECT_EQ(end.diagnostic.code, uint64_t{IREE_STATUS_RESOURCE_EXHAUSTED});
+      ++ends;
+    }
+  }
+  EXPECT_EQ(ends, 1u);
+  EXPECT_EQ(causes, (std::vector<uint64_t>{IREE_STATUS_INVALID_ARGUMENT,
+                                           IREE_STATUS_RESOURCE_EXHAUSTED}));
+  const int next = Send("{");
+  ASSERT_NO_FATAL_FAILURE(Accept(next));
+  ASSERT_NO_FATAL_FAILURE(Drain());
+  EXPECT_EQ(Read(next).find("HTTP/1.1 422 "), 0u);
+  const auto& counters = *interfaces_[0].telemetry.counters;
+  EXPECT_EQ(counters.requests, 2u);
+  EXPECT_EQ(counters.failed, 1u);
+  EXPECT_EQ(counters.rejected, 1u);
+  EXPECT_EQ(counters.cancelled, 0u);
 }
 
 TEST_F(SourceDecisionServiceTest, NativeAndHttpShareOneCohort) {

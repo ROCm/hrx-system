@@ -226,7 +226,6 @@ loom_cc_library(
         "//loom/src/loom/runtime/testing:worker_gate",
         "//loom/src/loom/serve/server/http:logs",
         "//loom/src/loom/serve/telemetry:record",
-        "//loom/src/loom/service:outcome",
         "//loom/src/loom/service/finite:component",
         "//loom/src/loom/service/telemetry:latency",
         "//loom/src/loom/service/telemetry:record",
