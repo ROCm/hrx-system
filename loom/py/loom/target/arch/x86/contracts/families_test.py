@@ -1046,6 +1046,7 @@ def test_uniform_shift_rules_cover_native_types_widths_and_count_forms() -> None
             for case in fragment.cases
             if isinstance(case, DescriptorRule)
             and case.source_op in operations
+            and case.descriptor is not None
             and any(
                 guard.kind is GuardKind.VALUE_EXACT_I64 or guard.value_ref == origin
                 for guard in case.guards
@@ -1056,11 +1057,11 @@ def test_uniform_shift_rules_cover_native_types_widths_and_count_forms() -> None
             result = _value_type_guard(rule, "result")
             immediate = rule.guards[0].kind is GuardKind.VALUE_EXACT_I64
             actual.add((rule.source_op, result, immediate))
+            if rule.descriptor.feature_mask_words:
+                assert Guard.descriptor_available(rule.descriptor) in rule.guards
             if immediate:
                 bits = int(result.element[1:])
                 assert Guard.value_i64_range("rhs", 0, bits - 1) in rule.guards
-                if rule.descriptor.feature_mask_words:
-                    assert Guard.descriptor_available(rule.descriptor) in rule.guards
                 assert len(rule.emit) == 1
                 assert rule.priority == 2
             else:
@@ -1099,11 +1100,43 @@ def test_uniform_shift_rules_cover_native_types_widths_and_count_forms() -> None
         }
         if fragment is X86_AVX512_CONTRACT_FRAGMENT:
             expected.update(
-                (vector.vector_shrsi, _integer_packet(64, width), True)
+                (vector.vector_shrsi, _integer_packet(64, width), immediate)
                 for width in (128, 256)
+                for immediate in (False, True)
             )
         assert actual == expected
         assert len(rules) == len(expected)
+
+
+def test_avx2_composes_missing_shifts_for_both_carriers() -> None:
+    operations = {vector.vector_shli, vector.vector_shrsi, vector.vector_shrui}
+    rules = [
+        rule
+        for rule in X86_AVX2_CONTRACT_FRAGMENT.cases
+        if isinstance(rule, DescriptorRule)
+        and rule.source_op in operations
+        and rule.descriptor is None
+    ]
+    for width in (128, 256):
+        by_result = {
+            bits: [
+                rule
+                for rule in rules
+                if _value_type_guard(rule, "result") == _integer_packet(bits, width)
+            ]
+            for bits in (16, 64)
+        }
+        assert {rule.source_op for rule in by_result[16]} == operations
+        assert len(by_result[16]) == 3
+        assert {rule.source_op for rule in by_result[64]} == {vector.vector_shrsi}
+        # The single remaining sign bit, other immediates, uniform counts,
+        # then the unconditional per-lane rule in selection order.
+        assert [rule.guards[0] for rule in by_result[64]] == [
+            Guard.value_i64_range("rhs", 63, 63),
+            Guard.value_exact_i64("rhs"),
+            Guard.uniform_element_origin_type("rhs", Scalar("i64")),
+            Guard.value_type("lhs", _integer_packet(64, width)),
+        ]
 
 
 def test_avx2_scalar_float_arithmetic_covers_f32_and_f64() -> None:

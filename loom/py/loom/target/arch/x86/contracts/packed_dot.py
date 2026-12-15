@@ -16,7 +16,7 @@ from loom.dialect.vector import defs as vector
 from loom.dsl import Op
 from loom.target.arch.x86.contracts.rule_builders import (
     DescriptorLookup,
-    emit_descriptor_op,
+    SimdProgram,
 )
 from loom.target.arch.x86.descriptors import X86_AVX512_FEATURES_DESCRIPTOR_SET
 from loom.target.arch.x86.packed_dot_data import (
@@ -34,13 +34,11 @@ from loom.target.arch.x86.packed_dot_data import (
 from loom.target.contracts import (
     ContractFragment,
     DescriptorMatrixRule,
-    DescriptorResultType,
     DescriptorRule,
     DotDescriptorCase,
     EmitDescriptorOp,
     Guard,
     GuardDiagnostic,
-    ReadOnlyDataLiteral,
     TypePattern,
     ValueAliasRule,
     ValueRef,
@@ -143,82 +141,13 @@ def _integer_dot_type(element: str, groups: int) -> TypePattern:
     return Vector(element, lanes=groups * lanes_per_group)
 
 
-class _DotProgram:
-    """Keeps packed input groups and their i32 sums in the same carrier."""
-
-    def __init__(self, descriptor_lookup: DescriptorLookup, width: int) -> None:
-        self.lookup = descriptor_lookup
-        self.width = width
-        self.suffix = {128: "xmm", 256: "ymm", 512: "zmm"}[width]
-        self.tier = "avx512" if width == 512 else "avx2"
-        self.emits: list[EmitDescriptorOp] = []
-        self.constants: dict[int, ValueRef] = {}
-
-    def instruction(self, name: str) -> Descriptor:
-        return self.lookup(f"x86.{self.tier}.{name}.{self.suffix}")
-
-    def emit(
-        self,
-        name: str | None,
-        descriptor: Descriptor,
-        operands: dict[str, ValueRef] | None = None,
-        immediates: dict[str, int | ReadOnlyDataLiteral] | None = None,
-    ) -> ValueRef:
-        result = ValueRef.result("result") if name is None else ValueRef.temporary(name)
-        self.emits.append(
-            emit_descriptor_op(
-                descriptor=descriptor,
-                operands=operands,
-                results={"dst": result},
-                result_types={"dst": DescriptorResultType()}
-                if name is not None
-                else None,
-                immediates=immediates,
-            )
-        )
-        return result
-
-    def constant(self, name: str, byte: int) -> ValueRef:
-        if byte in self.constants:
-            return self.constants[byte]
-        load = "vmovdqu64.rodata" if self.width == 512 else "vmovdqu.rodata"
-        data = ReadOnlyDataLiteral(bytes([byte]) * (self.width // 8))
-        result = self.emit(name, self.instruction(load), immediates={"data": data})
-        self.constants[byte] = result
-        return result
-
-    def zero(self) -> ValueRef:
-        if 0 not in self.constants:
-            self.constants[0] = self.emit("zero", self.instruction("vxorps.zero"))
-        return self.constants[0]
-
-    def mask(self, name: str, value: ValueRef, byte: int) -> ValueRef:
-        opcode = "vpandd" if self.width == 512 else "vpand"
-        return self.binary(name, opcode, value, self.constant(f"mask_{byte}", byte))
-
-    def align(self, name: str, value: ValueRef, amount: int) -> ValueRef:
-        return self.shift(
-            name, "vpslld" if amount > 0 else "vpsrld", value, abs(amount)
-        )
-
-    def binary(
-        self, name: str | None, opcode: str, x: ValueRef, y: ValueRef
-    ) -> ValueRef:
-        return self.emit(name, self.instruction(opcode), {"lhs": x, "rhs": y})
-
-    def shift(self, name: str, opcode: str, value: ValueRef, amount: int) -> ValueRef:
-        return self.emit(
-            name, self.instruction(opcode), {"source": value}, {"shift": amount}
-        )
-
-
 def integer_dot_pair_rules(
     descriptor_lookup: DescriptorLookup, register_bit_width: int
 ) -> Iterator[DescriptorRule]:
     """Keeps complete and partial packets in SIMD registers without VNNI."""
 
     def build(bits: int, lhs_signed: bool, rhs_signed: bool) -> list[EmitDescriptorOp]:
-        program = _DotProgram(descriptor_lookup, register_bit_width)
+        program = SimdProgram(descriptor_lookup, register_bit_width)
         shifts = {"shl": "vpsllw", "shr_s": "vpsraw", "shr_u": "vpsrlw"}
         emit_halfword_dot(
             bits,
@@ -232,15 +161,15 @@ def integer_dot_pair_rules(
         )
         return program.emits
 
-    dot = _DotProgram(descriptor_lookup, register_bit_width).instruction("vpmaddwd")
+    dot = SimdProgram(descriptor_lookup, register_bit_width).instruction("vpmaddwd")
     for groups in _group_counts(register_bit_width):
         yield from halfword_dot_rules(dot, _integer_dot_type("i32", groups), build)
 
 
 def _byte_dot_program(
     data: PackedDotDescriptor, bits: int, lhs_signed: bool, rhs_signed: bool
-) -> _DotProgram:
-    program = _DotProgram(_descriptor, data.vector_bit_width)
+) -> SimdProgram:
+    program = SimdProgram(_descriptor, data.vector_bit_width)
     dot = _descriptor(data.key)
     mixed = data.lhs_numeric_type == NUMERIC_U8
     if bits == 4:

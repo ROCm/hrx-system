@@ -28,7 +28,6 @@ from loom.target.arch.x86.vector_families import (
     AVX512_INTEGER_FLOAT_I64_FORMS,
     AVX512_SCALAR_FLOAT_ROOT_FAMILIES,
     AVX512_SELECT_MNEMONICS,
-    AVX512_UNIFORM_SHIFT_FAMILIES,
     AVX512VL_INTEGER_BINARY_FAMILIES,
     AVX512VL_VECTOR_BIT_WIDTHS,
     FLOAT_ELEMENTS,
@@ -130,6 +129,7 @@ from .integer_float import (
     vector_integer_float_descriptors,
 )
 from .integer_rotation import X86_AVX512_ROTATION_DESCRIPTORS
+from .integer_shift import uniform_shift_descriptors
 from .integer_unary import integer_unary_descriptors
 from .memory import broadcast_memory_descriptors, simd_memory_descriptors
 from .register_transfer import register_transfer_descriptors
@@ -954,40 +954,7 @@ X86_AVX512_CORE_DESCRIPTOR_SET = DescriptorSet(
                 ("vpermq", 64, 8, native.VPERMQ_VECTOR_BINARY),
             )
         ),
-        *(
-            _avx512_descriptor(
-                Descriptor(
-                    key=f"x86.avx512.{family.mnemonic}.{_REGISTER_SUFFIXES[width]}",
-                    mnemonic=family.mnemonic,
-                    semantic_tag=f"{family.semantic}.{family.element.name}x{family.element.lane_count(width)}",
-                    operands=(_vector_result(width), _vector_operand(width, "source")),
-                    immediates=(
-                        Immediate(
-                            "shift",
-                            ImmediateKind.UNSIGNED,
-                            bit_width=8,
-                            unsigned_max=255,
-                        ),
-                    ),
-                    asm_forms=_asm(
-                        mnemonic=f"avx512.{family.mnemonic}.{_REGISTER_SUFFIXES[width]}",
-                        results=("dst",),
-                        operands=("source",),
-                        immediates=("shift",),
-                    ),
-                    schedule_class=_vector_i32_schedule_class(width),
-                    flags=(DescriptorFlag.DEAD_REMOVABLE,),
-                ),
-                instruction,
-                scalar=False,
-            )
-            for family, instruction in zip(
-                AVX512_UNIFORM_SHIFT_FAMILIES,
-                native.AVX512_UNIFORM_SHIFT_IMMEDIATE,
-                strict=True,
-            )
-            for width in (128, 256, 512)
-        ),
+        *uniform_shift_descriptors(evex=True),
         *(
             _avx512_descriptor(
                 Descriptor(

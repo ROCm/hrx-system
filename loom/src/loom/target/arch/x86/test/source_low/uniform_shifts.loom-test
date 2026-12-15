@@ -232,3 +232,115 @@ low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_
   %fixed = vpsrad.ymm %values, 4
   return %runtime, %fixed
 }
+
+// ====
+
+// Opposite words of a dword shift independently. The signed low word must
+// occupy the sign position before the arithmetic shift.
+// RUN: emit source-low target=x86:avx2 output=low
+func.def @word_pairs(%values: vector<16xi16>, %counts: vector<16xi16>) -> (vector<16xi16>, vector<16xi16>, vector<16xi16>) {
+  %left = vector.shli %values, %counts : vector<16xi16>
+  %signed = vector.shrsi %values, %counts : vector<16xi16>
+  %unsigned = vector.shrui %values, %counts : vector<16xi16>
+  func.return %left, %signed, %unsigned : vector<16xi16>, vector<16xi16>, vector<16xi16>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<16xi16>, vector<16xi16>) -> (vector<16xi16>, vector<16xi16>, vector<16xi16>)}) @word_pairs(%values: reg<x86.ymm>, %counts: reg<x86.ymm>) -> (reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>) asm {
+  %13 = avx2.vmovdqu.rodata.ymm @__low_rodata_b8b309af
+  %14 = vpand.ymm %counts, %13
+  %15 = vpsrld.ymm %counts, 16
+  %16 = vpand.ymm %values, %13
+  %17 = vpxor.ymm %values, %16
+  %18 = vpsllvd.ymm %values, %14
+  %19 = vpsllvd.ymm %17, %15
+  %left = vpblendvb.ymm %19, %18, %13
+  %24 = vpslld.ymm %values, 16
+  %25 = vpsravd.ymm %24, %14
+  %26 = vpsravd.ymm %values, %15
+  %27 = vpsrld.ymm %25, 16
+  %signed = vpblendvb.ymm %26, %27, %13
+  %33 = vpsrlvd.ymm %16, %14
+  %34 = vpsrlvd.ymm %values, %15
+  %unsigned = vpblendvb.ymm %34, %33, %13
+  return %left, %signed, %unsigned
+}
+
+// ====
+
+// All count forms share the complemented negative lanes. The last bit
+// shifted through the entire word already equals the comparison mask.
+// RUN: emit source-low target=x86:avx2 output=low
+func.def @signed_qwords(%values: vector<4xi64>, %count: i64, %varying: vector<4xi64>) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>) {
+  %counts = vector.splat %count : vector<4xi64>
+  %fixed = vector.splati 32 : vector<4xi64>
+  %last = vector.splati 63 : vector<4xi64>
+  %shared = vector.shrsi %values, %counts : vector<4xi64>
+  %variable = vector.shrsi %values, %varying : vector<4xi64>
+  %immediate = vector.shrsi %values, %fixed : vector<4xi64>
+  %sign = vector.shrsi %values, %last : vector<4xi64>
+  func.return %shared, %variable, %immediate, %sign : vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<4xi64>, i64, vector<4xi64>) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>, vector<4xi64>)}) @signed_qwords(%values: reg<x86.ymm>, %count: reg<x86.gpr64>, %varying: reg<x86.ymm>) -> (reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>) asm {
+  %21 = vxorps.zero.ymm
+  %22 = vpcmpgtq.ymm %21, %values
+  %23 = vpxor.ymm %values, %22
+  %24 = vmovq.xmm.gpr64 %count
+  %25 = vpsrlq.count.ymm %23, %24
+  %shared = vpxor.ymm %25, %22
+  %30 = vpsrlvq.ymm %23, %varying
+  %variable = vpxor.ymm %30, %22
+  %35 = vpsrlq.ymm %23, 32
+  %immediate = vpxor.ymm %35, %22
+  return %shared, %variable, %immediate, %22
+}
+
+// ====
+
+// AVX512VL supplies all three qword operations with one shared XMM count.
+// RUN: emit source-low target=x86:avx512 output=low
+func.def @shared_qword_count(%values: vector<4xi64>, %count: i64) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>) {
+  %counts = vector.splat %count : vector<4xi64>
+  %left = vector.shli %values, %counts : vector<4xi64>
+  %signed = vector.shrsi %values, %counts : vector<4xi64>
+  %unsigned = vector.shrui %values, %counts : vector<4xi64>
+  func.return %left, %signed, %unsigned : vector<4xi64>, vector<4xi64>, vector<4xi64>
+}
+
+// ----
+low.func.def target<x86.avx512.core> abi(object_function) abi_layout({signature = (vector<4xi64>, i64) -> (vector<4xi64>, vector<4xi64>, vector<4xi64>)}) @shared_qword_count(%values: reg<x86.ymm>, %count: reg<x86.gpr64>) -> (reg<x86.ymm>, reg<x86.ymm>, reg<x86.ymm>) asm {
+  %14 = vmovq.xmm.gpr64 %count
+  %left = vpsllq.count.ymm %values, %14
+  %signed = avx512.vpsraq.count.ymm %values, %14
+  %unsigned = vpsrlq.count.ymm %values, %14
+  return %left, %signed, %unsigned
+}
+
+// ====
+
+// The same profile without VL must implement both signed forms with VEX.
+// RUN: emit source-low output=low
+x86.target<avx512> @target {features = [-avx512vl]}
+
+func.def target(@target) @signed_without_vl(%values: vector<2xi64>, %count: i64) -> (vector<2xi64>, vector<2xi64>) {
+  %counts = vector.splat %count : vector<2xi64>
+  %fixed = vector.splati 31 : vector<2xi64>
+  %runtime = vector.shrsi %values, %counts : vector<2xi64>
+  %immediate = vector.shrsi %values, %fixed : vector<2xi64>
+  func.return %runtime, %immediate : vector<2xi64>, vector<2xi64>
+}
+
+// ----
+low.func.def target<x86.avx512_features.core>(@target) abi(object_function) abi_layout({signature = (vector<2xi64>, i64) -> (vector<2xi64>, vector<2xi64>)}) @signed_without_vl(%values: reg<x86.xmm>, %count: reg<x86.gpr64>) -> (reg<x86.xmm>, reg<x86.xmm>) asm {
+  %12 = vxorps.zero.xmm
+  %13 = vpcmpgtq.xmm %12, %values
+  %14 = vpxor.xmm %values, %13
+  %15 = vmovq.xmm.gpr64 %count
+  %16 = vpsrlq.count.xmm %14, %15
+  %runtime = vpxor.xmm %16, %13
+  %21 = vpsrlq.xmm %14, 31
+  %immediate = vpxor.xmm %21, %13
+  return %runtime, %immediate
+}

@@ -143,7 +143,7 @@ def test_uniform_shift_matrix_and_native_encodings() -> None:
         ("vpsrlw", 0x71, 2, 0xD1),
         ("vpsrld", 0x72, 2, 0xD2),
         ("vpsrlq", 0x73, 2, 0xD3),
-        ("vpsraq", 0x72, 4, None),
+        ("vpsraq", 0x72, 4, 0xE2),
     )
     for profile, descriptor_set in (
         ("avx2", X86_AVX2_DESCRIPTOR_SET),
@@ -153,12 +153,12 @@ def test_uniform_shift_matrix_and_native_encodings() -> None:
             descriptor.key: descriptor for descriptor in descriptor_set.descriptors
         }
         for mnemonic, opcode, group, count_opcode in encodings:
-            if profile == "avx2" and count_opcode is None:
+            if profile == "avx2" and mnemonic == "vpsraq":
                 continue
             widths = (
                 (128, 256)
                 if profile == "avx2"
-                else ((128, 256, 512) if count_opcode is None else (512,))
+                else ((128, 256, 512) if mnemonic == "vpsraq" else (512,))
             )
             for width in widths:
                 suffix = {128: "xmm", 256: "ymm", 512: "zmm"}[width]
@@ -173,7 +173,7 @@ def test_uniform_shift_matrix_and_native_encodings() -> None:
                     descriptor.encoding_format_id
                     == {2: 0x9105, 4: 0x9107, 6: 0x9108}[group]
                 )
-                if profile == "avx2":
+                if profile == "avx2" or mnemonic == "vpsraq":
                     count_descriptor = descriptors[f"{prefix}.count.{suffix}"]
                     assert count_descriptor.encoding_id == flags | count_opcode
                     assert count_descriptor.encoding_format_id == 0x8210
