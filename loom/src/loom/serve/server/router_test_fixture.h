@@ -473,8 +473,7 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
 
   void SetUp() override {
     IREE_ASSERT_OK(iree_async_proactor_pool_create(
-        1, nullptr, iree_async_proactor_pool_options_default(),
-        iree_allocator_system(), &pool_));
+        1, nullptr, pool_options_, iree_allocator_system(), &pool_));
     iree_task_topology_t topology;
     iree_task_topology_initialize_from_group_count(
         GetParam(), iree_allocator_system(), &topology);
@@ -630,6 +629,9 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
   loom_serve_http_server_t* server_ = nullptr;
   // Independent binding to the shared connection owner.
   loom_serve_http_listener_t* listener_ = nullptr;
+  // Configured before creating the server's single poll owner.
+  iree_async_proactor_pool_options_t pool_options_ =
+      iree_async_proactor_pool_options_default();
   // Shared persistent I/O infrastructure.
   iree_async_proactor_pool_t* pool_ = nullptr;
   // Shared task workers, joined only after the router's final release.

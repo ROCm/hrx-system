@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <algorithm>
+#include <atomic>
 
+#include "iree/async/util/proactor_pool.h"
 #include "iree/base/internal/base64.h"
 #include "iree/tokenizer/model.h"
 #include "loom/runtime/device/device.h"
@@ -675,6 +677,94 @@ TEST_P(HttpRouterTest, InvalidLiveAcknowledgementOnlyClosesItsPeer) {
   observer.Join();
   EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);
 }
+
+// The only deadline in this fixture is the live sampler. Interpose before
+// the pool starts polling so all other I/O, including the arm handoff, uses
+// the platform proactor throughout the test.
+class HttpRouterLiveFailureTest : public HttpRouterTest {
+ protected:
+  struct Submissions : iree_async_proactor_vtable_t {
+    // Native methods remain valid through pool teardown.
+    const iree_async_proactor_vtable_t* native = nullptr;
+    // The test owner arms a single refusal after both upgrades complete.
+    mutable std::atomic<bool> refuse_deadline{false};
+
+    static iree_status_t Submit(iree_async_proactor_t* proactor,
+                                iree_async_operation_list_t operations,
+                                iree_host_size_t* out_retry_batch_size) {
+      const auto* self = static_cast<const Submissions*>(proactor->vtable);
+      if (operations.count == 1 &&
+          operations.values[0]->type == IREE_ASYNC_OPERATION_TYPE_TIMER &&
+          self->refuse_deadline.exchange(false)) {
+        return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+      }
+      return self->native->submit(proactor, operations, out_retry_batch_size);
+    }
+  };
+
+  void SetUp() override {
+    pool_options_.runner.user_data = &submissions_;
+    pool_options_.runner.create =
+        [](void* user_data, iree_async_proactor_t* proactor, uint32_t node_id,
+           const iree_thread_affinity_set_t* processor_set,
+           iree_allocator_t allocator, void** out_runner) {
+          auto* submissions = static_cast<Submissions*>(user_data);
+          submissions->native = proactor->vtable;
+          static_cast<iree_async_proactor_vtable_t&>(*submissions) =
+              *proactor->vtable;
+          submissions->submit = Submissions::Submit;
+          proactor->vtable = submissions;
+          const auto runner = iree_async_proactor_pool_options_default().runner;
+          return runner.create(runner.user_data, proactor, node_id,
+                               processor_set, allocator, out_runner);
+        };
+    HttpRouterTest::SetUp();
+  }
+
+  // The pool and its only proactor retire before this fixture is destroyed.
+  Submissions submissions_;
+};
+
+TEST_P(HttpRouterLiveFailureTest, RefusedDeadlineOnlyStopsLiveObservation) {
+  ObservationClient first, second;
+  for (auto* reader : {&first, &second}) {
+    ASSERT_NO_FATAL_FAILURE(reader->OpenLive(server_));
+    ASSERT_NO_FATAL_FAILURE(reader->ReadUpgrade());
+    EXPECT_NE(reader->WebSocketFrame().find("\"sequence\":\"1\""),
+              std::string::npos);
+  }
+  // Leave both pages unacknowledged and an unrelated model loan in flight.
+  const int held = Send("POST", "/v1/test", R"({"model":"held"})");
+  held_.WaitSubmitted();
+  submissions_.refuse_deadline.store(true);
+  first.Join();
+  second.Join();
+  EXPECT_FALSE(submissions_.refuse_deadline.load());
+  held_.Release();
+  ASSERT_NE(Read(held).find("held:/v1/test:"), std::string::npos);
+  EXPECT_NE(
+      Read(Send("POST", "/v1/test", R"({"model":"a"})")).find("a:/v1/test:"),
+      std::string::npos);
+
+  ObservationClient later;
+  ASSERT_NO_FATAL_FAILURE(later.OpenLive(server_));
+  ASSERT_EQ(later.ReadBytes(12), "HTTP/1.1 503");
+  later.Join();
+  ObservationClient denied;
+  ASSERT_NO_FATAL_FAILURE(
+      denied.OpenLive(server_, "Origin: http://untrusted.example\r\n"));
+  ASSERT_EQ(denied.ReadBytes(12), "HTTP/1.1 403");
+  denied.Join();
+
+  const auto log = Read(Send("GET", "/logz"));
+  const auto failure = log.find("live observation timer stopped");
+  ASSERT_NE(failure, std::string::npos);
+  EXPECT_EQ(log.find("live observation timer stopped", failure + 1),
+            std::string::npos);
+}
+
+INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterLiveFailureTest,
+                         ::testing::Values(1, 4));
 
 class HttpRouterLiveChurnTest : public HttpRouterTest {
  protected:

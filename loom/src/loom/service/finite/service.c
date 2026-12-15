@@ -17,6 +17,7 @@
 #include "loom/service/finite/result.h"
 #include "loom/service/finite/statistics.h"
 #include "loom/service/kind.h"
+#include "loom/service/telemetry/heartbeat.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/telemetry/tracing.h"
 
@@ -894,14 +895,9 @@ static iree_status_t loom_service_finite_advance(
     loom_service_finite_schedule_cpu(service, FINITE_PREPARING);
     *out_progress = true;
   }
-  bool timer_progress = false;
-  bool tick = false;
-  const bool stop_timer = service->stopping || !iree_status_is_ok(status);
-  status = iree_status_join(
-      status, loom_runtime_timer_advance(&service->timer, stop_timer, true,
-                                         &timer_progress, &tick));
-  *out_progress |= timer_progress;
-  if (tick) {
+  if (loom_service_telemetry_heartbeat_advance(
+          &service->timer, service->telemetry.stream,
+          service->stopping || !iree_status_is_ok(status), out_progress)) {
     loom_service_finite_heartbeat(service);
   }
   if (!iree_status_is_ok(status)) {

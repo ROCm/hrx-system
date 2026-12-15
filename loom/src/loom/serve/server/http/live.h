@@ -30,23 +30,20 @@ iree_status_t loom_serve_http_live_allocate(
 // Upgrades a validated route within the router's shared claim bound, consuming
 // the claim on every path. Browser admission uses the HTTP origin policy;
 // loom.observe.v1 is negotiated when offered. Native clients may omit Origin.
-// Allocation/handshake failures affect only this peer and are recorded through
-// the HTTP diagnostic stream.
+// Allocation and handshake failures affect only this peer. A stopped sampler
+// rejects subsequent valid upgrades with HTTP 503.
 void loom_serve_http_live_accept(loom_serve_http_live_t* live,
                                  loom_serve_http_claim_t* claim);
 
-// Advances at most quota sample pages/reader messages, after ordinary service
-// work.
+// Advances at most quota sample pages/reader messages after service work.
 // One application-acknowledged page may be outstanding per reader. Timer ticks
 // sample shared state at four hertz. Changed state starts a sweep; otherwise a
 // small heartbeat settles rates at one hertz for five seconds, then one/minute.
-// No unchanged snapshot traffic or per-reader service sampling. Only timer
-// failure propagates; observation failures cannot fail model execution.
+// Timer failures are recorded on the server and close all live readers.
+// Continue advancing through pending timer callbacks after the readers leave.
 // Reader visits are bounded by the current reader count, not HTTP capacity.
-iree_status_t loom_serve_http_live_advance(loom_serve_http_live_t* live,
-                                           bool stopping,
-                                           iree_host_size_t quota,
-                                           bool* out_progress);
+void loom_serve_http_live_advance(loom_serve_http_live_t* live, bool stopping,
+                                  iree_host_size_t quota, bool* out_progress);
 
 // Claimed observer connections; shares the router's control-reserving budget.
 iree_host_size_t loom_serve_http_live_count(const loom_serve_http_live_t* live);

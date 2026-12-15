@@ -125,6 +125,7 @@ loom_cc_library(
         "//loom/src/loom/service:execution_reconfiguration",
         "//loom/src/loom/service:kind",
         "//loom/src/loom/service/image:telemetry",
+        "//loom/src/loom/service/telemetry:heartbeat",
         "//loom/src/loom/service/telemetry:latency",
         "//loom/src/loom/service/telemetry:record",
         "//loom/src/loom/service/telemetry:tracing",

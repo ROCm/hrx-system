@@ -103,28 +103,41 @@ static void loom_serve_http_live_failure(loom_serve_http_live_t* live,
   loom_serve_websocket_abort(socket);
 }
 
+static void loom_serve_http_live_reject(loom_serve_http_live_t* live,
+                                        loom_serve_http_claim_t* claim,
+                                        loom_serve_http_status_t code,
+                                        iree_string_view_t message) {
+  iree_string_builder_t output;
+  iree_string_builder_initialize_with_storage(live->storage,
+                                              sizeof(live->storage), &output);
+  iree_status_t status =
+      loom_serve_http_response_reject(claim, code, message, &output);
+  iree_string_builder_deinitialize(&output);
+  if (!iree_status_is_ok(status)) {
+    // The response helper consumes the claim on every path.
+    loom_serve_http_server_record_error(live->server, status);
+    iree_status_free(status);
+  }
+}
+
 void loom_serve_http_live_accept(loom_serve_http_live_t* live,
                                  loom_serve_http_claim_t* claim) {
   loom_serve_websocket_handshake_t handshake;
   iree_status_t status = loom_serve_websocket_handshake_prepare(
       claim, IREE_SV("loom.observe.v1"), &handshake);
   if (!iree_status_is_ok(status)) {
-    iree_string_builder_t output;
-    iree_string_builder_initialize_with_storage(live->storage,
-                                                sizeof(live->storage), &output);
-    const bool denied = iree_status_is_permission_denied(status);
-    iree_status_t response = loom_serve_http_response_reject(
-        claim,
-        denied ? LOOM_SERVE_HTTP_STATUS_FORBIDDEN
-               : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
-        iree_status_message(status), &output);
+    loom_serve_http_live_reject(live, claim,
+                                iree_status_is_permission_denied(status)
+                                    ? LOOM_SERVE_HTTP_STATUS_FORBIDDEN
+                                    : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+                                iree_status_message(status));
     iree_status_free(status);
-    if (!iree_status_is_ok(response)) {
-      // The response helper consumed the claim on both success and failure.
-      loom_serve_http_server_record_error(live->server, response);
-      iree_status_free(response);
-    }
-    iree_string_builder_deinitialize(&output);
+  } else if (live->timer.stopping) {
+    // Check the handshake and origin before disclosing availability. A stopped
+    // timer can still owe callbacks but can never schedule another sweep.
+    loom_serve_http_live_reject(live, claim,
+                                LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
+                                IREE_SV("live observation is unavailable"));
   } else {
     loom_serve_websocket_t* socket = NULL;
     status = loom_serve_websocket_accept(
@@ -206,25 +219,30 @@ static iree_status_t loom_serve_http_live_receive(
   return status;
 }
 
-iree_status_t loom_serve_http_live_advance(loom_serve_http_live_t* live,
-                                           bool stopping,
-                                           iree_host_size_t quota,
-                                           bool* out_progress) {
+void loom_serve_http_live_advance(loom_serve_http_live_t* live, bool stopping,
+                                  iree_host_size_t quota, bool* out_progress) {
   if (!live) {
-    return iree_ok_status();
+    return;
   }
   bool tick = false;
   bool timer_progress = false;
   iree_status_t timer_status = loom_runtime_timer_advance(
       &live->timer, stopping, live->count != 0, &timer_progress, &tick);
   *out_progress |= timer_progress;
-  stopping |= !iree_status_is_ok(timer_status);
+  if (!iree_status_is_ok(timer_status)) {
+    // A deadline can fail after the last reader leaves. Consume it even on
+    // an idle turn so later upgrades cannot attach to a stopped sampler.
+    loom_serve_http_server_record_error_scoped(
+        live->server, IREE_SV("live observation timer stopped"), timer_status);
+    iree_status_free(timer_status);
+    stopping = true;
+  }
   if (!live->count) {
     live->sample_cursor = 0;
     live->sampling = false;
-    return timer_status;
+    return;
   }
-  if (tick && !live->sampling) {
+  if (!stopping && tick && !live->sampling) {
     live->sampling = true;
     live->sample_start_ns = iree_time_now();
   }
@@ -358,7 +376,6 @@ iree_status_t loom_serve_http_live_advance(loom_serve_http_live_t* live,
       ++index;
     }
   }
-  return timer_status;
 }
 
 iree_host_size_t loom_serve_http_live_count(

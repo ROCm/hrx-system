@@ -1686,14 +1686,9 @@ static void loom_serve_router_advance(
   *out_progress |= service_progress;
   loom_serve_router_consume_request_status(
       router, loom_serve_router_logs_advance(router, out_progress));
+  loom_serve_http_live_advance(router->live, router->driver.runtime.stopping,
+                               router->request_capacity, out_progress);
   bool maintenance_progress = false;
-  router->driver.runtime.status =
-      iree_status_join(router->driver.runtime.status,
-                       loom_serve_http_live_advance(
-                           router->live, router->driver.runtime.stopping,
-                           router->request_capacity, out_progress));
-  router->driver.runtime.stopping |=
-      !iree_status_is_ok(router->driver.runtime.status);
   router->driver.runtime.status = iree_status_join(
       router->driver.runtime.status,
       loom_serve_maintenance_advance(&router->maintenance,

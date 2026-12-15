@@ -166,6 +166,7 @@ loom_cc_library(
         "//loom/src/loom/service/finite:protocol",
         "//loom/src/loom/service/finite:result",
         "//loom/src/loom/service/finite:statistics",
+        "//loom/src/loom/service/telemetry:heartbeat",
         "//loom/src/loom/service/telemetry:latency",
         "//loom/src/loom/service/telemetry:record",
         "//loom/src/loom/service/telemetry:tracing",
