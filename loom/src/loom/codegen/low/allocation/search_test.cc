@@ -490,6 +490,8 @@ struct StorageLeaseSearchOptions {
   uint16_t prefix_units = 0;
   // Release policy declared by the storage-lease producer.
   loom_low_storage_lease_flags_t lease_flags = 0;
+  // Whether the lease protects a pending write from an earlier block.
+  bool predecessor_result = false;
 };
 
 uint32_t FindFreeLocationWithStorageLease(
@@ -516,12 +518,14 @@ uint32_t FindFreeLocationWithStorageLease(
   };
   const uint32_t interval_indices[] = {0, 1};
   loom_value_id_t value_ids[] = {candidate_value, leased_value};
+  const uint32_t first_block_end = options.predecessor_result ? 2 : 4;
   const loom_liveness_block_info_t blocks[] = {
-      Block(/*start_point=*/0, /*end_point=*/4),
+      Block(/*start_point=*/0, first_block_end),
+      Block(first_block_end, /*end_point=*/4),
   };
   loom_liveness_analysis_t liveness = {
       .blocks = blocks,
-      .block_count = IREE_ARRAYSIZE(blocks),
+      .block_count = options.predecessor_result ? 2u : 1u,
       .intervals = intervals,
       .interval_count = IREE_ARRAYSIZE(intervals),
       .value_ids = value_ids,
@@ -590,10 +594,14 @@ uint32_t FindFreeLocationWithStorageLease(
       &descriptor_set, &unit_liveness, /*assignment_capacity=*/1,
       /*program_point_count=*/5, /*unit_capacity=*/32, arena, &active_set));
 
-  loom_low_schedule_block_t schedule_blocks[] = {{}};
-  schedule_blocks[0].scheduled_node_start = 0;
-  schedule_blocks[0].scheduled_node_count = 4;
+  loom_low_schedule_block_t schedule_blocks[2] = {};
+  schedule_blocks[0].scheduled_node_count = first_block_end;
+  schedule_blocks[1].scheduled_node_start = first_block_end;
+  schedule_blocks[1].scheduled_node_count = 4 - first_block_end;
   loom_low_schedule_node_t schedule_nodes[4] = {};
+  for (uint32_t i = first_block_end; i < 4; ++i) {
+    schedule_nodes[i].block_index = 1;
+  }
   uint32_t scheduled_node_indices[] = {0, 1, 2, 3};
   const uint32_t value_producer_nodes[] = {
       LOOM_LOW_SCHEDULE_NODE_NONE,
@@ -604,13 +612,16 @@ uint32_t FindFreeLocationWithStorageLease(
       .value_count = IREE_ARRAYSIZE(value_ids),
       .value_producer_nodes = value_producer_nodes,
       .blocks = schedule_blocks,
-      .block_count = IREE_ARRAYSIZE(schedule_blocks),
+      .block_count = liveness.block_count,
       .nodes = schedule_nodes,
       .node_count = IREE_ARRAYSIZE(schedule_nodes),
       .scheduled_node_indices = scheduled_node_indices,
       .scheduled_node_count = IREE_ARRAYSIZE(scheduled_node_indices),
   };
   loom_low_storage_lease_record_t lease_records[] = {{}};
+  lease_records[0].kind = options.predecessor_result
+                              ? LOOM_LOW_STORAGE_LEASE_RESULT_WRITE
+                              : LOOM_LOW_STORAGE_LEASE_SOURCE_READ;
   lease_records[0].flags = options.lease_flags;
   lease_records[0].packet_index = 0;
   lease_records[0].release_scope =
@@ -1344,6 +1355,40 @@ TEST_F(LowAllocationSearchTest, KeepsLeaseWhenLaunchAlreadyLimitsResidency) {
   EXPECT_EQ(FindFreeLocationWithStorageLeaseAtResidencyCliff(
                 module, &arena_, /*cliff_units=*/2, /*tier_limit=*/3),
             0u);
+  loom_module_free(module);
+}
+
+TEST_F(LowAllocationSearchTest, SkippedResultUsesOnlyFullyReservedLocations) {
+  loom_module_t* module = AllocateModule();
+  StorageLeaseSearchOptions options;
+  options.predecessor_result = true;
+  options.lease_flags = LOOM_LOW_STORAGE_LEASE_FLAG_RELEASE_FOR_PRESSURE;
+  options.unit_count = 2;
+  EXPECT_EQ(FindFreeLocationWithStorageLease(module, &arena_, options), 0u);
+
+  const iree_string_view_t name = IREE_SVL("register");
+  const loom_target_residency_cliff_range_t range = {};
+  uint16_t granule = 4;
+  const loom_target_residency_model_t model = {
+      .best_tier = 4,
+      .direct_resources =
+          {
+              .names = &name,
+              .cliff_ranges = &range,
+              .resource_count = 1,
+              .reservation_granules = &granule,
+          },
+  };
+  options.residency = loom_target_residency_view(&model, UINT32_MAX);
+  // An aligned pair fits past the write to register zero.
+  EXPECT_EQ(FindFreeLocationWithStorageLease(module, &arena_, options), 2u);
+  // Only one register remains past the write. The tuple must reuse it.
+  options.reserved_prefix = options.lease_base = 2;
+  EXPECT_EQ(FindFreeLocationWithStorageLease(module, &arena_, options), 2u);
+  // A larger reservation still cannot exceed the eight-register budget.
+  granule = 16;
+  options.reserved_prefix = options.lease_base = 6;
+  EXPECT_EQ(FindFreeLocationWithStorageLease(module, &arena_, options), 6u);
   loom_module_free(module);
 }
 

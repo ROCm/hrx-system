@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from math import gcd
 
 from loom.gen.support.generated_file import line_comment_header
 from loom.target.arch.amdgpu.descriptors import (
@@ -90,6 +91,21 @@ def _round_up(value: int, multiple: int) -> int:
     if value == 0 or multiple <= 1:
         return value
     return ((value + multiple - 1) // multiple) * multiple
+
+
+def _vgpr_reservation_granule(row: _AmdgpuOccupancyModelRow) -> int:
+    # Every encoding and charging boundary must also end a granule. In
+    # particular, AGPRs can start before the next VGPR occupancy boundary.
+    vgpr = "amdgpu.vgpr"
+    granule = next(info.allocation_granularity for info in row.model.register_classes if info.register_class == vgpr)
+    for processor in row.processors:
+        encoding = processor.kernel_descriptor.vgpr_granules
+        granule = gcd(granule, encoding.wave32 if row.wave_size == 32 else encoding.wave64)
+    for resource in row.model.resources:
+        for member in resource.members:
+            if member.register_class == vgpr:
+                granule = gcd(granule, member.contribution_granularity)
+    return granule
 
 
 def _wave_limit(
@@ -482,6 +498,9 @@ def _emit_source(
             descriptor_reg_class_id = descriptor_reg_class.class_id
             lines.append(f'  [{_u16_expr(descriptor_reg_class_id)}] = IREE_SVL("{_c_string_literal(descriptor_reg_class.name)}"),')
         lines.append("};")
+        granules = [1] * class_count
+        granules[descriptor_reg_classes["amdgpu.vgpr"]] = _vgpr_reservation_granule(model_row)
+        lines.append(f"static const uint16_t kAmdgpu{suffix}ReservationGranules[] = {{{', '.join(map(str, granules))}}};")
         lines.extend(
             [
                 "",
@@ -672,6 +691,7 @@ def _emit_source(
                 f"      .cliff_count = {pressure_cliff_count_initializer},",
                 f"      .cliff_ranges = kAmdgpu{suffix}PressureCliffRanges,",
                 f"      .resource_count = IREE_ARRAYSIZE(kAmdgpu{suffix}ResidencyDirectResourceNames),",
+                f"      .reservation_granules = kAmdgpu{suffix}ReservationGranules,",
                 "    },",
                 "    .derived_resources = {",
                 f"      .resources = {resource_initializer},",

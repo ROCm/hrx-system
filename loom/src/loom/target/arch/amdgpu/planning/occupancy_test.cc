@@ -118,6 +118,54 @@ static const loom_amdgpu_occupancy_register_class_t* FindRegisterClass(
   return nullptr;
 }
 
+TEST(AmdgpuOccupancyModelTest, ReservationPreservesEveryRegisterBoundary) {
+  const auto processor_count = loom_amdgpu_target_info_processor_count();
+  for (iree_host_size_t i = 0; i < processor_count; ++i) {
+    const auto* processor = loom_amdgpu_target_info_processor_at(i);
+    const auto& properties = processor->properties;
+    for (uint32_t wave_size : {32u, 64u}) {
+      if (!loom_amdgpu_processor_properties_support_wavefront_size(&properties,
+                                                                   wave_size)) {
+        continue;
+      }
+      SCOPED_TRACE(i);
+      SCOPED_TRACE(wave_size);
+      const auto* model =
+          loom_amdgpu_occupancy_model_for_properties(&properties, wave_size);
+      const auto& direct = model->residency_model.direct_resources;
+      const auto& derived = model->residency_model.derived_resources;
+      ASSERT_NE(direct.reservation_granules, nullptr);
+      ASSERT_EQ(direct.resource_count, model->descriptor_reg_class_count);
+      for (uint16_t id = 0; id < direct.resource_count; ++id) {
+        const auto granule = direct.reservation_granules[id];
+        if (id != LOOM_AMDGPU_REG_CLASS_ID_VGPR) {
+          EXPECT_EQ(granule, 1);
+          continue;
+        }
+        ASSERT_GT(granule, 0);
+        // Rounding up within a granule is free only if every change in
+        // encoding, occupancy, or the vector/accumulator split ends one.
+        const auto& encoding = properties.kernel_descriptor.vgpr_granules;
+        const auto block = wave_size == 32 ? encoding.wave32 : encoding.wave64;
+        ASSERT_GT(block, 0u);
+        EXPECT_EQ(block % granule, 0u);
+        const auto index =
+            model->register_class_indices_by_descriptor_reg_class_id[id];
+        ASSERT_LT(index, model->register_class_count);
+        EXPECT_EQ(
+            model->register_classes[index].allocation_granularity % granule,
+            0u);
+        for (uint16_t j = 0; j < derived.member_count; ++j) {
+          const auto& member = derived.members[j];
+          if (member.direct_resource_id == id) {
+            EXPECT_EQ(member.contribution_granularity % granule, 0u);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_F(AmdgpuOccupancyTargetResourcesTest,
        PlanningCeilingMatchesFinalLaunchAccounting) {
   for (const auto* name :

@@ -1009,7 +1009,8 @@ loom_low_allocation_search_find_linear_location_for_release_policy(
 }
 
 // A pending result from a predecessor may stall only the edge that skipped
-// its consumer. Look for a release-free assignment within the open registers.
+// its consumer. Look for a release-free assignment within the registers the
+// target already reserves, including unused units of the last granule.
 IREE_ATTRIBUTE_NOINLINE static bool
 loom_low_allocation_search_find_open_result_alternative(
     loom_low_allocation_search_context_t* context,
@@ -1018,14 +1019,19 @@ loom_low_allocation_search_find_open_result_alternative(
     uint64_t next_base, uint32_t last_base, uint32_t alignment,
     uint32_t scalar_packing_frontier,
     loom_low_allocation_search_location_choice_t* out_choice) {
-  const uint32_t extent =
-      context->target_constraints->max_assigned_location_end_by_reg_class
-          [candidate->descriptor_reg_class_id];
+  const uint16_t reg_class_id = candidate->descriptor_reg_class_id;
+  uint64_t extent = context->target_constraints
+                        ->max_assigned_location_end_by_reg_class[reg_class_id];
+  const loom_target_residency_model_t* model = context->residency.model;
+  if (model && model->direct_resources.reservation_granules) {
+    extent = loom_target_residency_round_resource_units(
+        extent, model->direct_resources.reservation_granules[reg_class_id]);
+  }
   if (next_base > last_base || next_base + candidate->unit_count > extent) {
     return false;
   }
   const uint32_t last_open_base =
-      iree_min(last_base, extent - candidate->unit_count);
+      (uint32_t)iree_min(last_base, extent - candidate->unit_count);
   loom_low_allocation_search_find_linear_location_for_release_policy(
       context, candidate, query, (uint32_t)next_base, last_open_base, alignment,
       iree_min(scalar_packing_frontier, last_open_base + 1u),
