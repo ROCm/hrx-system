@@ -760,6 +760,7 @@ TEST_F(WindowsGpuMemoryTest,
   auto second = device_;
   second.device = 0x11;
   second.paging_queue = 0x31;
+  second.paging_sync_object = 0x41;
   amdf_gpu_umd_device_t* devices[] = {&device_, &second};
   amdf_gpu_umd_memory_reservation_t* reservation = nullptr;
   ASSERT_EQ(amdf_gpu_umd_memory_reservation_create(
@@ -774,6 +775,11 @@ TEST_F(WindowsGpuMemoryTest,
       return kStatusNoMemory;
     }
     map->VirtualAddress = map->BaseAddress;
+    if (map->SizeInPages == 48) {
+      // A synchronous full clear supplies no point covering the first map.
+      EXPECT_EQ(current_state->paging_fence, 1u);
+      return static_cast<NTSTATUS>(0);
+    }
     map->PagingFenceValue = current_state->next_paging_fence++;
     return kStatusPending;
   };
@@ -781,8 +787,8 @@ TEST_F(WindowsGpuMemoryTest,
       [](const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU* wait) {
         current_state->operations.push_back(Operation::kWait);
         EXPECT_EQ(wait->hDevice, 0x11u);
-        EXPECT_EQ(wait->FenceValueArray[0],
-                  current_state->next_paging_fence - 1);
+        EXPECT_EQ(wait->ObjectHandleArray[0], 0x41u);
+        EXPECT_EQ(wait->FenceValueArray[0], 1u);
         current_state->paging_fence = wait->FenceValueArray[0];
         return static_cast<NTSTATUS>(0);
       };
@@ -804,8 +810,8 @@ TEST_F(WindowsGpuMemoryTest,
   EXPECT_EQ(state_.mappings.back().SizeInPages, 48u);
   EXPECT_EQ(state_.operations,
             (std::vector<Operation>{Operation::kReserveAddress, Operation::kMap,
-                                    Operation::kMap, Operation::kMap,
-                                    Operation::kWait}));
+                                    Operation::kMap, Operation::kWait,
+                                    Operation::kMap}));
   EXPECT_EQ(state_.metadata_free_count, 0u);
   uint64_t address = 0;
   uint32_t mapping_ordinal = UINT32_MAX;
@@ -819,10 +825,10 @@ TEST_F(WindowsGpuMemoryTest,
   EXPECT_EQ(amdf_gpu_umd_memory_reservation_destroy(reservation),
             AMDF_STATUS_OK);
   EXPECT_EQ(state_.operations,
-            (std::vector<Operation>{
-                Operation::kReserveAddress, Operation::kMap, Operation::kMap,
-                Operation::kMap, Operation::kWait, Operation::kMap,
-                Operation::kWait, Operation::kFreeAddress}));
+            (std::vector<Operation>{Operation::kReserveAddress, Operation::kMap,
+                                    Operation::kMap, Operation::kWait,
+                                    Operation::kMap, Operation::kMap,
+                                    Operation::kFreeAddress}));
   EXPECT_EQ(state_.metadata_free_count, 1u);
 }
 
@@ -867,10 +873,12 @@ TEST_F(WindowsGpuMemoryTest, FailedDetachReadinessPreservesOwnerAndAddress) {
     map->PagingFenceValue = current_state->next_paging_fence++;
     return kStatusPending;
   };
-  kmt_.wait_from_cpu = [](const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU*) {
-    current_state->operations.push_back(Operation::kWait);
-    return kStatusNoMemory;
-  };
+  kmt_.wait_from_cpu =
+      [](const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU* wait) {
+        current_state->operations.push_back(Operation::kWait);
+        EXPECT_EQ(wait->FenceValueArray[0], 1u);
+        return kStatusNoMemory;
+      };
   EXPECT_EQ(amdf_gpu_umd_memory_reservation_detach(reservation, 0),
             amdf_kmt_make_status(kStatusNoMemory));
   EXPECT_EQ(state_.metadata_free_count, 0u);
@@ -880,9 +888,9 @@ TEST_F(WindowsGpuMemoryTest, FailedDetachReadinessPreservesOwnerAndAddress) {
   // Final destruction still consumes metadata but cannot release unproven VA.
   EXPECT_EQ(amdf_gpu_umd_memory_reservation_destroy(reservation),
             amdf_kmt_make_status(kStatusNoMemory));
-  EXPECT_EQ(std::count(state_.operations.begin(), state_.operations.end(),
-                       Operation::kFreeAddress),
-            0);
+  EXPECT_EQ(state_.operations,
+            (std::vector<Operation>{Operation::kReserveAddress, Operation::kMap,
+                                    Operation::kWait, Operation::kWait}));
   EXPECT_EQ(state_.metadata_free_count, 1u);
 }
 

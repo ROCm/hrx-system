@@ -18,7 +18,7 @@ extern "C" {
 typedef struct amdf_gpu_dxg_memory_reservation_t
     amdf_gpu_dxg_memory_reservation_t;
 
-// One accepted batch on a device-owned monitored fence.
+// Completion of accepted mappings on one device-owned monitored fence.
 typedef struct amdf_gpu_dxg_mapping_point_t {
   // Native synchronization object owned by the publishing device.
   uint32_t fence;
@@ -125,7 +125,8 @@ amdf_status_t amdf_gpu_dxg_memory_reservation_update(
     uint32_t update_count, const amdf_gpu_umd_mapping_update_t* updates,
     bool* mutation_started);
 
-// Clears all mappings through the latest publisher's paging timeline.
+// Joins any outstanding host update before clearing the complete range
+// through the latest publisher. A failed join leaves the point pending.
 amdf_status_t amdf_gpu_dxg_memory_reservation_detach(
     amdf_gpu_dxg_memory_reservation_t* reservation, uint32_t access_ordinal);
 

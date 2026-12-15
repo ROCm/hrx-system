@@ -45,6 +45,12 @@ struct FakeState {
   uint32_t reserve_count = 0;
   uint64_t next_paging_fence = 1;
   uint32_t failing_map_ordinal = UINT32_MAX;
+  // Accepted native request that reports an unexpected address.
+  uint32_t misplaced_map_ordinal = UINT32_MAX;
+  // Native request which completes without a paging point.
+  uint32_t synchronous_map_ordinal = UINT32_MAX;
+  // Result of observing the current point, independent of acceptance.
+  amdf_status_t wait_status = AMDF_STATUS_OK;
   uint32_t map_count = 0;
   std::vector<Operation> operations;
   std::vector<ReservationRequest> reservations;
@@ -118,8 +124,10 @@ amdf_status_t FakeMapAllocation(void* context, uint32_t paging_queue_handle,
   if (ordinal == state->failing_map_ordinal) {
     return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
   }
-  *out_address = address;
-  *out_paging_fence = state->next_paging_fence++;
+  *out_address = ordinal == state->misplaced_map_ordinal ? 0 : address;
+  *out_paging_fence = ordinal == state->synchronous_map_ordinal
+                          ? 0
+                          : state->next_paging_fence++;
   return AMDF_STATUS_OK;
 }
 
@@ -148,7 +156,7 @@ amdf_status_t FakeWaitForPaging(void* context, uint32_t device_handle,
   EXPECT_EQ(device_handle, 0x10u);
   EXPECT_EQ(synchronization_object_handle, 0x50u);
   EXPECT_NE(progress_fence, nullptr);
-  return AMDF_STATUS_OK;
+  return state->wait_status;
 }
 
 amdf_gpu_dxg_memory_release_result_t FakeDestroyAllocations(
@@ -479,7 +487,7 @@ TEST_F(DxgMemoryReservationTest,
 }
 
 TEST_F(DxgMemoryReservationTest,
-       FailedMappingReportsMutationAndSkipsThePagingWait) {
+       JoinsAcceptedPrefixBeforeClearingAfterRejection) {
   PrepareSource();
   amdf_gpu_dxg_memory_reservation_t* reservation = CreateReservation();
   ASSERT_NE(reservation, nullptr);
@@ -501,7 +509,86 @@ TEST_F(DxgMemoryReservationTest,
   state_.failing_map_ordinal = UINT32_MAX;
   EXPECT_EQ(amdf_gpu_dxg_memory_reservation_destroy(reservation),
             AMDF_STATUS_OK);
+  EXPECT_EQ(state_.wait_targets, (std::vector<uint64_t>{1, 2}));
+  EXPECT_EQ(state_.operations,
+            (std::vector<Operation>{Operation::kReserve, Operation::kMap,
+                                    Operation::kMap, Operation::kWait,
+                                    Operation::kMap, Operation::kWait,
+                                    Operation::kFree}));
+}
+
+TEST_F(DxgMemoryReservationTest, FailedWaitBlocksEvenASynchronousClear) {
+  PrepareSource();
+  auto* reservation = CreateReservation();
+  const amdf_gpu_umd_mapping_update_t update = {
+      .byte_length = 4096,
+      .memory = reinterpret_cast<amdf_gpu_umd_memory_t*>(source_),
+      .access = AMDF_MEMORY_ACCESS_READ,
+  };
+  state_.wait_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
+  state_.synchronous_map_ordinal = 1;
+  bool mutated = false;
+  EXPECT_EQ(amdf_gpu_dxg_memory_reservation_update(reservation, 0, 1, &update,
+                                                   &mutated),
+            state_.wait_status);
+  EXPECT_TRUE(mutated);
+  EXPECT_EQ(amdf_gpu_dxg_memory_reservation_detach(reservation, 0),
+            state_.wait_status);
+  EXPECT_EQ(state_.mappings.size(), 1u);
+  EXPECT_TRUE(state_.releases.empty());
+
+  state_.wait_status = AMDF_STATUS_OK;
+  EXPECT_EQ(amdf_gpu_dxg_memory_reservation_destroy(reservation),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(state_.wait_targets, (std::vector<uint64_t>{1, 1, 1}));
+  EXPECT_EQ(state_.operations,
+            (std::vector<Operation>{Operation::kReserve, Operation::kMap,
+                                    Operation::kWait, Operation::kWait,
+                                    Operation::kWait, Operation::kMap,
+                                    Operation::kFree}));
+}
+
+TEST_F(DxgMemoryReservationTest, RetainsAcceptanceBeforeCheckingMappedAddress) {
+  PrepareSource();
+  auto* reservation = CreateReservation();
+  const amdf_gpu_umd_mapping_update_t update = {
+      .byte_length = 65536,
+      .memory = reinterpret_cast<amdf_gpu_umd_memory_t*>(source_),
+      .access = AMDF_MEMORY_ACCESS_READ,
+  };
+  state_.misplaced_map_ordinal = 1;
+  bool mutated = false;
+  EXPECT_EQ(amdf_gpu_dxg_memory_reservation_update(reservation, 0, 1, &update,
+                                                   &mutated),
+            amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL));
+  EXPECT_TRUE(mutated);
+  EXPECT_TRUE(state_.wait_targets.empty());
+  state_.wait_status = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  EXPECT_EQ(amdf_gpu_dxg_memory_reservation_destroy(reservation),
+            state_.wait_status);
   EXPECT_EQ(state_.wait_targets, (std::vector<uint64_t>{2}));
+  EXPECT_EQ(state_.mappings.size(), 2u);
+  EXPECT_TRUE(state_.releases.empty());
+}
+
+TEST_F(DxgMemoryReservationTest, SynchronousTailPreservesEarlierPagingPoint) {
+  PrepareSource();
+  auto* reservation = CreateReservation();
+  state_.synchronous_map_ordinal = 1;
+  const amdf_gpu_umd_mapping_update_t update = {
+      .byte_length = 65536,
+      .memory = reinterpret_cast<amdf_gpu_umd_memory_t*>(source_),
+      .access = AMDF_MEMORY_ACCESS_READ,
+  };
+  bool mutated = false;
+  EXPECT_EQ(amdf_gpu_dxg_memory_reservation_update(reservation, 0, 1, &update,
+                                                   &mutated),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(state_.wait_targets, (std::vector<uint64_t>{1}));
+  EXPECT_EQ(amdf_gpu_dxg_memory_reservation_destroy(reservation),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(state_.wait_targets, (std::vector<uint64_t>{1, 2}));
 }
 
 TEST_F(DxgMemoryReservationTest, BatchesOneRangeWhichCrossesAllocationHandles) {
