@@ -124,9 +124,13 @@ storage and workspace values are breakdowns of that physical total, not
 additional allocations. Host snapshots, other host allocations, and driver
 overhead remain outside it; it is not a whole-process or whole-device memory cap.
 
-`--help` shows serving options; `--help=all` also shows linked runtime options.
-`--agents_md` prints compact integration guidance without initializing devices.
+`--help` shows serving options and `--help=all` adds linked runtime options.
 Unexpected positional arguments fail instead of being interpreted as models.
+
+Append the output of `loom-serve --agents_md` to your project's `AGENTS.md` for
+launch commands, readiness checks, and model administration. The command runs
+without opening a device. The [HTTP profiles](http-profiles.md) cover requests
+and responses for each service.
 
 ## Devices and listeners
 

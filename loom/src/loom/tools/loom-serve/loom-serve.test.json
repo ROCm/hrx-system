@@ -43,20 +43,37 @@
       "stderr": {"not_contains": ["\"event\":\"ready\""]}
     },
     {
-      "name": "agent help explains deployment and source inputs",
+      "name": "agent guidance covers server operations and one chat example",
       "run": {"tool": "loom-serve", "args": ["--agents_md"]},
       "stdout": {
         "contains": [
-          "# loom-serve",
-          "Directories select their model.json.",
-          "/v1/models/register",
-          ".loombc",
-          "base_directory",
+          "## loom-serve",
+          "loom-serve --device=task --pool_backing=fixed",
+          "--listen=conversation+management+telemetry@127.0.0.1:8080",
+          "--model=path",
           "trusted clients",
-          "Text, image, embedding and decision services support live updates.",
-          "/v1/models/variants",
-          "https://rocm.github.io/hrx-system/loom/serving/workflows/live-model-development/",
-          "https://rocm.github.io/hrx-system/loom/serving/model-programs/"
+          "/dashboard/management",
+          "--model_catalog=",
+          "`/readyz`",
+          "`/ready`",
+          "/v1/status",
+          "/v1/models",
+          "/dashboard/telemetry",
+          "Ctrl-C",
+          "curl --fail-with-body http://127.0.0.1:8080/v1/chat/completions",
+          "https://rocm.github.io/hrx-system/loom/serving/workflows/operate-model-server/",
+          "http-profiles/#text-generation",
+          "http-profiles/#image-generation",
+          "http-profiles/#embeddings",
+          "http-profiles/#finite-decisions",
+          "http-profiles/#speech-synthesis",
+          "http-profiles/#audio-transcription"
+        ],
+        "not_contains": [
+          {"regex": "(?ms)^curl .*^curl "},
+          "/v1/audio/",
+          "response_format",
+          "Loom-Request-Metrics"
         ]
       },
       "stderr": {"not_contains": ["\"event\":\"ready\""]}
