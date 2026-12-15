@@ -176,11 +176,10 @@ low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @dot4i_u8s8(%lhs
   %10 = copy %rhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
   %11 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
   %12 = v_mov_b32 2155905152
-  %13 = v_mov_b32 0
-  %14 = v_xor_b32 %9, %12
-  %15 = v_dot4_i32_i8 %10, %12, %13
-  %16 = v_dot4_i32_i8 %10, %14, %11
-  %dot = v_sub_u32 %16, %15
+  %13 = v_xor_b32 %9, %12
+  %14 = v_dot4_i32_i8_src2_inline %10, %12, 0
+  %15 = v_dot4_i32_i8 %10, %13, %11
+  %dot = v_sub_u32 %15, %14
   return %dot
 }
 
@@ -199,11 +198,10 @@ low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @dot4i_s8u8(%lhs
   %10 = copy %rhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
   %11 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
   %12 = v_mov_b32 2155905152
-  %13 = v_mov_b32 0
-  %14 = v_xor_b32 %10, %12
-  %15 = v_dot4_i32_i8 %9, %12, %13
-  %16 = v_dot4_i32_i8 %9, %14, %11
-  %dot = v_sub_u32 %16, %15
+  %13 = v_xor_b32 %10, %12
+  %14 = v_dot4_i32_i8_src2_inline %9, %12, 0
+  %15 = v_dot4_i32_i8 %9, %13, %11
+  %dot = v_sub_u32 %15, %14
   return %dot
 }
 
@@ -237,11 +235,10 @@ low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @dot8i4_u4s4(%lh
   %10 = copy %rhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
   %11 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
   %12 = v_mov_b32 2290649224
-  %13 = v_mov_b32 0
-  %14 = v_xor_b32 %9, %12
-  %15 = v_dot8_i32_i4 %10, %12, %13
-  %16 = v_dot8_i32_i4 %10, %14, %11
-  %dot = v_sub_u32 %16, %15
+  %13 = v_xor_b32 %9, %12
+  %14 = v_dot8_i32_i4_src2_inline %10, %12, 0
+  %15 = v_dot8_i32_i4 %10, %13, %11
+  %dot = v_sub_u32 %15, %14
   return %dot
 }
 

@@ -43,6 +43,7 @@ from loom.target.contracts import (
     ValueTypeProject,
     Vector,
 )
+from loom.target.emit.integer_dot import dot_accumulator_rules
 
 _RESULT = ValueRef.result("result")
 
@@ -1177,9 +1178,13 @@ def lane_rules(descriptor, payloads):
     yield from _packed_bitcasts(descriptor, payloads)
     yield from _nibble_unpacks(descriptor)
     for bits, left, right in product((8, 4), (False, True), (False, True)):
-        yield _packed_integer_dot(descriptor, bits, left, right, narrow=False)
+        yield from dot_accumulator_rules(
+            _packed_integer_dot(descriptor, bits, left, right, narrow=False)
+        )
         if bits == 4:
-            yield _packed_integer_dot(descriptor, bits, left, right, narrow=True)
+            yield from dot_accumulator_rules(
+                _packed_integer_dot(descriptor, bits, left, right, narrow=True)
+            )
     for size, elements in payloads:
         width = 8 * size
         lanes = 512 // width

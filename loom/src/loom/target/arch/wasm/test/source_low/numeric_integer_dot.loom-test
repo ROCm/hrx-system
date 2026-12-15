@@ -57,3 +57,26 @@ low.func.def target<wasm.core.simd128> abi(wasm_function) @dot8i4_u4s4_128(%lhs:
   %dot = i32x4.add %32, %acc
   return %dot
 }
+
+// ====
+
+func.def @pair_product(%lhs: vector<16xi8>, %rhs: vector<16xi8>) -> (vector<4xi32>) {
+  %initial = vector.splati 0 : vector<4xi32>
+  %dot = vector.dot4i<u8s8> %lhs, %rhs, %initial : vector<16xi8>, vector<16xi8>, vector<4xi32>
+  func.return %dot : vector<4xi32>
+}
+
+// ----
+low.func.def target<wasm.core.simd128> abi(wasm_function) @pair_product(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>) -> (reg<wasm.v128>) asm {
+  %8 = i32.const 8
+  %9 = i16x8.shl %lhs, %8
+  %10 = i16x8.shr_u %9, %8
+  %11 = i16x8.shl %rhs, %8
+  %12 = i16x8.shr_s %11, %8
+  %13 = i32x4.dot_i16x8_s %10, %12
+  %14 = i16x8.shr_u %lhs, %8
+  %15 = i16x8.shr_s %rhs, %8
+  %16 = i32x4.dot_i16x8_s %14, %15
+  %dot = i32x4.add %13, %16
+  return %dot
+}

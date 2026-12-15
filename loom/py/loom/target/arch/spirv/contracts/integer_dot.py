@@ -13,7 +13,11 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
     logical_core_descriptor,
 )
 from loom.target.contracts import DescriptorRule, Guard, ValueRef, Vector
-from loom.target.emit.integer_dot import integer_dot_cases, nibble_dot_inputs
+from loom.target.emit.integer_dot import (
+    dot_accumulator_rules,
+    integer_dot_cases,
+    nibble_dot_inputs,
+)
 from loom.target.low_descriptors import Descriptor
 
 
@@ -31,7 +35,7 @@ def integer_dot_rules() -> tuple[DescriptorRule, ...]:
                 rules.append(
                     _byte_dot_rule(kind, lhs_signed, rhs_signed, packed=packed)
                 )
-    return tuple(rules)
+    return tuple(case for rule in rules for case in dot_accumulator_rules(rule))
 
 
 def _word_dot_rule(kind: str, lhs_signed: bool, rhs_signed: bool) -> DescriptorRule:

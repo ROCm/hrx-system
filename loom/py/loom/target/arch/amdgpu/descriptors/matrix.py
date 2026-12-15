@@ -1686,6 +1686,18 @@ def _v_dot2_f32_bf16_overlay(
     )
 
 
+# SRC2 accepts the scalar inline integer encoding, including negative starts.
+# The operand is a wrapping i32 sum for every multiplicand signedness.
+_DOT_INLINE_ACCUMULATOR = Immediate(
+    "imm32",
+    ImmediateKind.SIGNED,
+    bit_width=32,
+    signed_min=-16,
+    unsigned_max=64,
+    encoding_id=_SOURCE_INLINE_U32_ENCODING_ID,
+)
+
+
 def _v_integer_dot_overlays(
     *, signedness_modifiers: bool, op_sel_hi_field: str = "OP_SEL_HI"
 ) -> tuple[AmdgpuDescriptorOverlay, ...]:
@@ -1708,51 +1720,90 @@ def _v_integer_dot_overlays(
             lhs_tag = f"{'s' if lhs_signed else 'u'}{bits}"
             rhs_tag = f"{'s' if rhs_signed else 'u'}{bits}"
             kind = lhs_tag + rhs_tag
-            asm_forms = None
             if mixed:
                 mnemonic = mixed_mnemonic
-                asm_forms = _asm(
-                    mnemonic=f"{mnemonic}_{kind}",
-                    native_assembly_mnemonic=mnemonic,
-                    results=("dst",),
-                    operands=("lhs", "rhs", "acc"),
-                    native_assembly_values=(
-                        _native_result("dst"),
-                        _native_operand("lhs"),
-                        _native_operand("rhs"),
-                        _native_operand("acc"),
-                        _native_modifier_literal(
-                            f"neg_lo:[{int(lhs_signed)},{int(rhs_signed)},0]"
-                        ),
-                    ),
-                )
             elif lhs_signed:
                 mnemonic = f"{prefix}_i32_i{bits}"
             else:
                 mnemonic = f"{prefix}_u32_u{bits}"
             uses_iu = signedness_modifiers and (lhs_signed or rhs_signed)
             instruction = mixed_mnemonic if uses_iu else mnemonic
+            key = f"amdgpu.{mnemonic}" + (f".{kind}" if mixed else "")
+            low_name = f"{mnemonic}_{kind}" if mixed else mnemonic
+            modifiers = ()
+            if mixed:
+                modifiers = (
+                    _native_modifier_literal(
+                        f"neg_lo:[{int(lhs_signed)},{int(rhs_signed)},0]"
+                    ),
+                )
+            sources = (
+                _native_result("dst"),
+                _native_operand("lhs"),
+                _native_operand("rhs"),
+            )
+            inline_key = f"{key}.src2_inline"
+            base = AmdgpuDescriptorOverlay(
+                descriptor_key=key,
+                instruction_name=instruction.upper(),
+                mnemonic=mnemonic,
+                encoding_name="ENC_VOP3P",
+                semantic_tag=f"dot.{kind}.i32x1",
+                schedule_class=_SCHEDULE_PACKED_DOT,
+                operands=(
+                    AmdgpuOperandOverlay("VDST", _vgpr_result()),
+                    AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
+                    AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
+                    AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
+                ),
+                fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
+                    op_sel_hi_field=op_sel_hi_field,
+                    lhs_signed=signedness_modifiers and lhs_signed,
+                    rhs_signed=signedness_modifiers and rhs_signed,
+                ),
+                flags=(DescriptorFlag.DEAD_REMOVABLE,),
+                operand_forms=(
+                    _literal_operand_form(
+                        replacement_descriptor=inline_key,
+                        source_operand="acc",
+                        match_kind=OperandFormMatchKind.ALL_EQUAL_EXACT_I32,
+                    ),
+                ),
+                asm_forms=_asm(
+                    mnemonic=low_name,
+                    native_assembly_mnemonic=mnemonic,
+                    results=("dst",),
+                    operands=("lhs", "rhs", "acc"),
+                    native_assembly_values=(
+                        *sources,
+                        _native_operand("acc"),
+                        *modifiers,
+                    ),
+                )
+                if mixed
+                else None,
+            )
+            overlays.append(base)
             overlays.append(
-                AmdgpuDescriptorOverlay(
-                    descriptor_key=f"amdgpu.{mnemonic}" + (f".{kind}" if mixed else ""),
-                    instruction_name=instruction.upper(),
-                    mnemonic=mnemonic,
-                    encoding_name="ENC_VOP3P",
-                    semantic_tag=f"dot.{kind}.i32x1",
-                    schedule_class=_SCHEDULE_PACKED_DOT,
-                    operands=(
-                        AmdgpuOperandOverlay("VDST", _vgpr_result()),
-                        AmdgpuOperandOverlay("SRC0", _vgpr_operand("lhs")),
-                        AmdgpuOperandOverlay("SRC1", _vgpr_operand("rhs")),
-                        AmdgpuOperandOverlay("SRC2", _vgpr_const_operand("acc")),
+                replace(
+                    base,
+                    descriptor_key=inline_key,
+                    operands=base.operands[:-1],
+                    operand_forms=(),
+                    immediate_fields=("SRC2",),
+                    immediates=(_DOT_INLINE_ACCUMULATOR,),
+                    asm_forms=_asm(
+                        mnemonic=f"{low_name}_src2_inline",
+                        native_assembly_mnemonic=mnemonic,
+                        results=("dst",),
+                        operands=("lhs", "rhs"),
+                        immediates=("imm32",),
+                        native_assembly_values=(
+                            *sources,
+                            _native_i64_immediate("imm32"),
+                            *modifiers,
+                        ),
                     ),
-                    fixed_encoding_fields=_vop3p_packed_dot_fixed_fields(
-                        op_sel_hi_field=op_sel_hi_field,
-                        lhs_signed=signedness_modifiers and lhs_signed,
-                        rhs_signed=signedness_modifiers and rhs_signed,
-                    ),
-                    flags=(DescriptorFlag.DEAD_REMOVABLE,),
-                    asm_forms=asm_forms,
                 )
             )
     return tuple(overlays)

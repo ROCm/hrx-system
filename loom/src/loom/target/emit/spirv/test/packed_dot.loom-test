@@ -44,7 +44,6 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
                OpName %right_vector "right_vector"
                OpName %lhs "lhs"
                OpName %rhs "rhs"
-               OpName %accumulator "accumulator"
                OpName %signed "signed"
                OpName %unsigned "unsigned"
                OpName %result "result"
@@ -68,7 +67,6 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
          %11 = OpTypeFunction %void
        %char = OpTypeInt 8 1
      %v4char = OpTypeVector %char 4
-%accumulator = OpConstant %int 0
        %uint = OpTypeInt 32 0
 %packed_dot_formats = OpFunction %void None %11
          %12 = OpLabel
@@ -78,17 +76,16 @@ func.def @packed_dot_formats(%left_word: i32, %right_word: i32) -> (i32) {
 %right_vector = OpLoad %int %15 Aligned 4
         %lhs = OpBitcast %v4char %left_vector
         %rhs = OpBitcast %v4char %right_vector
-         %22 = OpBitcast %int %lhs
-         %23 = OpBitcast %int %rhs
-         %24 = OpSDot %int %22 %23 PackedVectorFormat4x8Bit
-     %signed = OpIAdd %int %24 %accumulator
-         %27 = OpUDot %uint %22 %23 PackedVectorFormat4x8Bit
-         %28 = OpBitcast %int %27
-   %unsigned = OpIAdd %int %28 %signed
-         %30 = OpSUDot %int %22 %23 PackedVectorFormat4x8Bit
-     %result = OpIAdd %int %30 %unsigned
-         %32 = OpAccessChain %_ptr_StorageBuffer_int %9 %int_0
-               OpStore %32 %result Aligned 4
+         %21 = OpBitcast %int %lhs
+         %22 = OpBitcast %int %rhs
+     %signed = OpSDot %int %21 %22 PackedVectorFormat4x8Bit
+         %25 = OpUDot %uint %21 %22 PackedVectorFormat4x8Bit
+         %26 = OpBitcast %int %25
+   %unsigned = OpIAdd %int %26 %signed
+         %28 = OpSUDot %int %21 %22 PackedVectorFormat4x8Bit
+     %result = OpIAdd %int %28 %unsigned
+         %30 = OpAccessChain %_ptr_StorageBuffer_int %9 %int_0
+               OpStore %30 %result Aligned 4
                OpReturn
                OpFunctionEnd
 

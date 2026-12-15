@@ -1428,6 +1428,38 @@ def test_packed_dot_descriptors_use_packed_dot_schedule_class() -> None:
     assert dot_descriptor_count != 0
 
 
+def test_integer_dot_inline_accumulators_preserve_native_signs() -> None:
+    for overlays, expected_pairs in (
+        (_gfx90a_core_overlays(), 4),
+        (_gfx940_core_overlays(), 4),
+        (_gfx950_core_overlays(), 4),
+        (_gfx11_core_overlays(), 8),
+        (_gfx115x_core_overlays(), 8),
+        (_gfx12_core_overlays(), 8),
+        (_gfx125x_core_overlays(), 8),
+    ):
+        dots = {
+            row.descriptor_key: row
+            for row in overlays
+            if (row.semantic_tag or "").startswith("dot.")
+            and row.semantic_tag.endswith(".i32x1")
+        }
+        assert len(dots) == 2 * expected_pairs
+        for key, base in dots.items():
+            if key.endswith(".src2_inline"):
+                continue
+            (form,) = base.operand_forms
+            assert form.replacement_descriptor == f"{key}.src2_inline"
+            inline = dots[form.replacement_descriptor]
+            assert inline.instruction_name == base.instruction_name
+            assert inline.fixed_encoding_fields == base.fixed_encoding_fields
+            assert inline.operands == base.operands[:-1]
+            assert inline.immediate_fields == ("SRC2",)
+            (immediate,) = inline.immediates
+            assert immediate.encoding_id == _SOURCE_INLINE_U32_ENCODING_ID
+            assert (immediate.signed_min, immediate.unsigned_max) == (-16, 64)
+
+
 def test_gfx125x_packed_dot_admission_matches_llvm_feature_family() -> None:
     supported_keys = {
         "amdgpu.v_dot4_i32_i8",
@@ -1439,6 +1471,7 @@ def test_gfx125x_packed_dot_admission_matches_llvm_feature_family() -> None:
         "amdgpu.v_dot8_i32_iu4.u4s4",
         "amdgpu.v_dot8_u32_u4",
     }
+    supported_keys |= {f"{key}.src2_inline" for key in supported_keys}
     unavailable_keys = {
         "amdgpu.v_dot2_f32_f16",
         "amdgpu.v_dot2_f32_bf16",

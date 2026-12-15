@@ -47,6 +47,7 @@ from loom.target.contracts import (
     dot_descriptor_rules,
 )
 from loom.target.emit.integer_dot import (
+    dot_accumulator_rules,
     emit_halfword_dot,
     halfword_dot_rules,
     integer_dot_cases,
@@ -168,7 +169,7 @@ def integer_dot_pair_rules(
 
 def _byte_dot_program(
     data: PackedDotDescriptor, bits: int, lhs_signed: bool, rhs_signed: bool
-) -> SimdProgram:
+) -> tuple[SimdProgram, bool]:
     program = SimdProgram(_descriptor, data.vector_bit_width)
     dot = _descriptor(data.key)
     mixed = data.lhs_numeric_type == NUMERIC_U8
@@ -230,7 +231,7 @@ def _byte_dot_program(
     if scale:
         unscaled = program.shift("unscaled", "vpsrad", total, scale)
         program.binary(None, "vpaddd", unscaled, acc)
-    return program
+    return program, bool(scale)
 
 
 def _composed_dot_rules() -> Iterator[DescriptorRule]:
@@ -243,10 +244,12 @@ def _composed_dot_rules() -> Iterator[DescriptorRule]:
         for bits, op, kind, left_signed, right_signed in integer_dot_cases():
             if bits == 8 and (not mixed or left_signed != right_signed):
                 continue
-            program = _byte_dot_program(data, bits, left_signed, right_signed)
+            program, has_final_add = _byte_dot_program(
+                data, bits, left_signed, right_signed
+            )
             dot = _descriptor(data.key)
             for groups in _group_counts(data.vector_bit_width):
-                yield DescriptorRule(
+                rule = DescriptorRule(
                     source_op=op,
                     descriptor=dot,
                     guards=(
@@ -258,6 +261,10 @@ def _composed_dot_rules() -> Iterator[DescriptorRule]:
                     emit=program.emits,
                     priority=1 if mixed else 2,
                 )
+                if has_final_add:
+                    yield from dot_accumulator_rules(rule)
+                else:
+                    yield rule
 
 
 def _type_diagnostic(field: str) -> GuardDiagnostic:
@@ -349,26 +356,27 @@ def _packed_dot_rules() -> tuple[DescriptorRule, ...]:
 
 
 def _packed_byte_alias_rules() -> tuple[ValueAliasRule, ...]:
-    rules: list[ValueAliasRule] = []
-    for groups in (2, 4, 8, 16):
-        byte_type = _integer_dot_type("i8", groups)
-        word_type = _integer_dot_type("i32", groups)
+    # The packed-dot fragment is shared by feature profiles with different
+    # register widths. Verification proves the bit counts match. A bitcast
+    # can alias only a packet the selected target maps to one register.
+    byte_type = Vector("i8", minimum_lanes=4, maximum_lanes=64)
+    word_type = Vector("i32", minimum_lanes=1, maximum_lanes=16)
+    return tuple(
+        ValueAliasRule(
+            source_op=vector.vector_bitcast,
+            source=ValueRef.operand("input"),
+            result=ValueRef.result("result"),
+            guards=(
+                Guard.value_type("input", source_type),
+                Guard.value_type("result", result_type),
+                Guard.low_value_register_unit_count("input", 1),
+            ),
+        )
         for source_type, result_type in (
             (byte_type, word_type),
             (word_type, byte_type),
-        ):
-            rules.append(
-                ValueAliasRule(
-                    source_op=vector.vector_bitcast,
-                    source=ValueRef.operand("input"),
-                    result=ValueRef.result("result"),
-                    guards=(
-                        Guard.value_type("input", source_type),
-                        Guard.value_type("result", result_type),
-                    ),
-                )
-            )
-    return tuple(rules)
+        )
+    )
 
 
 X86_PACKED_DOT_CONTRACT_DIALECT_OPS = {

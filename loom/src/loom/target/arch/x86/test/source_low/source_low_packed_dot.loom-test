@@ -39,3 +39,15 @@ low.func.def target<x86.packed_dot.core> abi(object_function) abi_layout({signat
   %dot = avx_vnni_int8.vpdpbssd.ymm %9, %lhs, %rhs
   return %dot
 }
+
+// ====
+
+func.def @reinterpret_words(%words: vector<16xi32>) -> (vector<64xi8>) {
+  %bytes = vector.bitcast %words : vector<16xi32> to vector<64xi8>
+  func.return %bytes : vector<64xi8>
+}
+
+// ----
+low.func.def target<x86.packed_dot.core> abi(object_function) abi_layout({signature = (vector<16xi32>) -> (vector<64xi8>)}) @reinterpret_words(%bytes: reg<x86.zmm>) -> (reg<x86.zmm>) asm {
+  return %bytes
+}

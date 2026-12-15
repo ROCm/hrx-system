@@ -535,14 +535,18 @@ def _descriptor_trait_names(
     if context.dot_identities and (descriptor.semantic_tag or "").startswith("dot."):
         results = tuple(operand for operand in descriptor.operands if operand.role is OperandRole.RESULT)
         inputs = tuple(operand for operand in descriptor.operands if operand.role is OperandRole.OPERAND and OperandFlag.IMPLICIT not in operand.flags)
+        # Forwarding is keyed by the producer opcode. An inline start still
+        # produces a forwardable sum, but has no third register read.
+        input_names = tuple(operand.field_name for operand in inputs)
+        inline_accumulator = input_names == ("lhs", "rhs") and len(descriptor.immediates) == 1 and descriptor.immediates[0].encoding_field_id == AMDGPU_ENCODING_FIELD_IDS["SRC2"]
         if (
             not uses_vector_alu
             or len(results) != 1
-            or tuple(operand.field_name for operand in inputs) != ("lhs", "rhs", "acc")
+            or not (input_names == ("lhs", "rhs", "acc") or inline_accumulator)
             or any(operand.unit_count != 1 for operand in (*results, *inputs))
             or any(alternative.reg_class != "amdgpu.vgpr" for alternative in results[0].reg_alts)
         ):
-            raise ValueError(f"CDNA DOT forwarding requires one DWORD result and lhs/rhs/acc inputs: {descriptor.key}")
+            raise ValueError(f"CDNA DOT forwarding requires one DWORD result and lhs/rhs inputs with a register or inline accumulator: {descriptor.key}")
         identity = context.dot_identities[(descriptor.encoding_format_id, descriptor.encoding_id)]
         trait_names.append(f"({identity}u << LOOM_AMDGPU_DESCRIPTOR_DOT_IDENTITY_SHIFT)")
     if any(resource.kind == ResourceKind.SCALAR_ALU for resource in issue_resources):

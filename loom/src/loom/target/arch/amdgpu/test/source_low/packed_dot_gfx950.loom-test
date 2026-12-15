@@ -11,21 +11,20 @@ low.func.def target<amdgpu.cdna4.core> abi(hal_kernel) @dot8i4_s4u4(%lhs: reg<am
   %10 = copy %rhs : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr x2>
   %11 = copy %acc : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr x2>
   %12 = v_mov_b32 2290649224
-  %13 = v_mov_b32 0
-  %14 = slice %10[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %15 = v_xor_b32 %14, %12
-  %16 = slice %9[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %17 = v_dot8_i32_i4 %16, %12, %13
-  %19 = slice %11[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %20 = v_dot8_i32_i4 %16, %15, %19
-  %21 = v_sub_u32 %20, %17
-  %22 = slice %10[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %23 = v_xor_b32 %22, %12
-  %24 = slice %9[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %25 = v_dot8_i32_i4 %24, %12, %13
-  %27 = slice %11[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %28 = v_dot8_i32_i4 %24, %23, %27
-  %29 = v_sub_u32 %28, %25
-  %dot = concat(%21, %29) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %13 = slice %10[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %14 = v_xor_b32 %13, %12
+  %15 = slice %9[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %16 = v_dot8_i32_i4_src2_inline %15, %12, 0
+  %18 = slice %11[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %19 = v_dot8_i32_i4 %15, %14, %18
+  %20 = v_sub_u32 %19, %16
+  %21 = slice %10[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %22 = v_xor_b32 %21, %12
+  %23 = slice %9[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %24 = v_dot8_i32_i4_src2_inline %23, %12, 0
+  %26 = slice %11[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %27 = v_dot8_i32_i4 %23, %22, %26
+  %28 = v_sub_u32 %27, %24
+  %dot = concat(%20, %28) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %dot
 }

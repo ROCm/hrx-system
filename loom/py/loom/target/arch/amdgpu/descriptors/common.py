@@ -1459,13 +1459,14 @@ def _literal_operand_form(
     replacement_descriptor: str,
     source_operand: str,
     immediate_field: str = "imm32",
+    match_kind: OperandFormMatchKind = OperandFormMatchKind.ALL_EQUAL_EXACT_I64,
 ) -> OperandForm:
     return OperandForm(
         replacement_descriptor=replacement_descriptor,
         matches=(
             OperandFormMatch(
                 source_operand=source_operand,
-                match_kind=OperandFormMatchKind.ALL_EQUAL_EXACT_I64,
+                match_kind=match_kind,
             ),
         ),
         immediate_action=OperandFormImmediateAction.SET_MATCHED_I64,
