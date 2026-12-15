@@ -2724,3 +2724,23 @@ func.def @transform_hadamard_batched(%v: vector<2x4xf32>) -> (vector<2x4xf32>) {
   %r = vector.from_elements %16, %18, %17, %19, %24, %26, %25, %27 : vector<2x4xf32>
   func.return %r : vector<2x4xf32>
 }
+
+// ====
+
+// A dynamic column keeps the coordinates in SSA form. The row still
+// identifies one concat input, so only that input may be indexed.
+func.def @concat_known_row(%left: vector<2x3xi32>, %right: vector<2x3xi32>, %column: index) -> (i32, i32) {
+  %rows = vector.concat<0> %left, %right : vector<2x3xi32>, vector<2x3xi32> -> vector<4x3xi32>
+  %first = vector.extract %rows[0, %column] : vector<4x3xi32> -> i32
+  %last = vector.extract %rows[3, %column] : vector<4x3xi32> -> i32
+  func.return %first, %last : i32, i32
+}
+
+// ----
+func.def @concat_known_row(%left: vector<2x3xi32>, %right: vector<2x3xi32>, %column: index) -> (i32, i32) {
+  %13 = index.constant 0 : index
+  %first = vector.extract %left[%13, %column] : vector<2x3xi32> -> i32
+  %9 = index.constant 1 : index
+  %last = vector.extract %right[%9, %column] : vector<2x3xi32> -> i32
+  func.return %first, %last : i32, i32
+}
