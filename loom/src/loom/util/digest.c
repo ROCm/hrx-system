@@ -8,6 +8,14 @@
 
 #include <string.h>
 
+#if defined(IREE_ARCH_X86_64)
+#include <immintrin.h>
+
+#include "iree/base/internal/atomics.h"
+#include "iree/base/internal/cpu_x86_64_cpuid.h"
+#endif  // IREE_ARCH_X86_64
+
+// SHA-256 round constants K[0..63] from FIPS 180-4, section 4.2.2.
 static const uint32_t loom_sha256_round_constants[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu,
     0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u,
@@ -24,6 +32,10 @@ static const uint32_t loom_sha256_round_constants[64] = {
     0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
 };
 
+//===----------------------------------------------------------------------===//
+// Portable SHA-256 compression
+//===----------------------------------------------------------------------===//
+
 static inline uint32_t loom_sha256_rotate_right(uint32_t value,
                                                 uint32_t count) {
   return (value >> count) | (value << (32u - count));
@@ -32,13 +44,6 @@ static inline uint32_t loom_sha256_rotate_right(uint32_t value,
 static inline uint32_t loom_sha256_load_be_u32(const uint8_t* data) {
   return ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
          ((uint32_t)data[2] << 8) | (uint32_t)data[3];
-}
-
-static inline void loom_sha256_store_be_u32(uint32_t value, uint8_t* data) {
-  data[0] = (uint8_t)(value >> 24);
-  data[1] = (uint8_t)(value >> 16);
-  data[2] = (uint8_t)(value >> 8);
-  data[3] = (uint8_t)value;
 }
 
 static void loom_sha256_transform_scalar(uint32_t state[8],
@@ -96,11 +101,113 @@ static void loom_sha256_transform_scalar(uint32_t state[8],
   state[7] += h;
 }
 
-static void loom_sha256_transform_blocks(uint32_t state[8], const uint8_t* data,
-                                         iree_host_size_t block_count) {
+//===----------------------------------------------------------------------===//
+// x86-64 SHA extensions
+//===----------------------------------------------------------------------===//
+
+#if defined(IREE_ARCH_X86_64)
+
+// Only the host CPU matters here. The transform uses ordinary XMM state
+// with SSSE3 byte shuffles and the SHA extensions. Concurrent first callers
+// can repeat the probe because the atomic publishes only the decision.
+static bool loom_sha256_has_x86_sha(void) {
+  static iree_atomic_int32_t cached = IREE_ATOMIC_VAR_INIT(0);
+  int32_t support = iree_atomic_load(&cached, iree_memory_order_relaxed);
+  if (IREE_UNLIKELY(!support)) {
+    const bool available =
+        iree_cpu_x86_64_cpuid(0, 0).eax >= 7 &&
+        (iree_cpu_x86_64_cpuid(1, 0).ecx & (1u << 9)) &&  // SSSE3
+        (iree_cpu_x86_64_cpuid(7, 0).ebx & (1u << 29));   // SHA
+    support = available ? 1 : -1;
+    iree_atomic_store(&cached, support, iree_memory_order_relaxed);
+  }
+  return support > 0;
+}
+
+// Keep optional instructions inside the guarded function, including under LTO.
+#if IREE_HAVE_ATTRIBUTE(target)
+__attribute__((target("ssse3,sha")))
+#endif  // IREE_HAVE_ATTRIBUTE(target)
+static IREE_ATTRIBUTE_NOINLINE void loom_sha256_transform_x86(
+    uint32_t state[8], const uint8_t* data, iree_host_size_t block_count) {
+  // SHA256RNDS2 takes ABEF and CDGH in high-to-low lane order. Interleave
+  // 64-bit pairs and reverse the two words within each pair once per run.
+  __m128i abcd, efgh;
+  memcpy(&abcd, state, sizeof(abcd));
+  memcpy(&efgh, state + 4, sizeof(efgh));
+  __m128i abef = _mm_shuffle_epi32(_mm_unpacklo_epi64(efgh, abcd), 0xB1);
+  __m128i cdgh = _mm_shuffle_epi32(_mm_unpackhi_epi64(efgh, abcd), 0xB1);
+  const __m128i byte_swap =
+      _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+  for (iree_host_size_t block = 0; block < block_count; ++block) {
+    const __m128i initial_abef = abef;
+    const __m128i initial_cdgh = cdgh;
+    __m128i schedule[4];
+    for (uint32_t i = 0; i < 4; ++i) {
+      __m128i input;
+      memcpy(&input, data + block * 64 + i * 16, sizeof(input));
+      schedule[i] = _mm_shuffle_epi8(input, byte_swap);
+    }
+    // As each group of four words is consumed, replace it with the words
+    // needed 16 rounds later. PALIGNR supplies the W[t-7] terms.
+    for (uint32_t round = 0; round < 64; round += 16) {
+      for (uint32_t i = 0; i < 4; ++i) {
+        __m128i constants;
+        memcpy(&constants, loom_sha256_round_constants + round + i * 4,
+               sizeof(constants));
+        const __m128i message = _mm_add_epi32(schedule[i], constants);
+        // After two rounds the old ABEF becomes CDGH. The next two
+        // consume the upper message words and restore the register roles.
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, message);
+        abef =
+            _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(message, 0x0E));
+        if (round < 48) {
+          __m128i next =
+              _mm_sha256msg1_epu32(schedule[i], schedule[(i + 1) % 4]);
+          const __m128i last = schedule[(i + 3) % 4];
+          next = _mm_add_epi32(next,
+                               _mm_alignr_epi8(last, schedule[(i + 2) % 4], 4));
+          schedule[i] = _mm_sha256msg2_epu32(next, last);
+        }
+      }
+    }
+    abef = _mm_add_epi32(abef, initial_abef);
+    cdgh = _mm_add_epi32(cdgh, initial_cdgh);
+  }
+  abef = _mm_shuffle_epi32(abef, 0xB1);
+  cdgh = _mm_shuffle_epi32(cdgh, 0xB1);
+  abcd = _mm_unpackhi_epi64(abef, cdgh);
+  efgh = _mm_unpacklo_epi64(abef, cdgh);
+  memcpy(state, &abcd, sizeof(abcd));
+  memcpy(state + 4, &efgh, sizeof(efgh));
+}
+
+#endif  // IREE_ARCH_X86_64
+
+//===----------------------------------------------------------------------===//
+// Incremental SHA-256
+//===----------------------------------------------------------------------===//
+
+// Chooses a transform once per run of complete 64-byte blocks.
+static inline void loom_sha256_transform_blocks(uint32_t state[8],
+                                                const uint8_t* data,
+                                                iree_host_size_t block_count) {
+#if defined(IREE_ARCH_X86_64)
+  if (loom_sha256_has_x86_sha()) {
+    loom_sha256_transform_x86(state, data, block_count);
+    return;
+  }
+#endif  // IREE_ARCH_X86_64
   for (iree_host_size_t i = 0; i < block_count; ++i) {
     loom_sha256_transform_scalar(state, data + i * 64);
   }
+}
+
+static inline void loom_sha256_store_be_u32(uint32_t value, uint8_t* data) {
+  data[0] = (uint8_t)(value >> 24);
+  data[1] = (uint8_t)(value >> 16);
+  data[2] = (uint8_t)(value >> 8);
+  data[3] = (uint8_t)value;
 }
 
 void loom_sha256_initialize(loom_sha256_state_t* out_state) {
