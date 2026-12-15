@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#include "iree/base/internal/math.h"
+#include "iree/base/internal/arena.h"
 #include "loom/analysis/motion.h"
 #include "loom/ir/module.h"
 #include "loom/ops/index/ops.h"
@@ -655,9 +655,8 @@ static uint64_t loom_vector_static_shape_slice_source_offset(
   return source_offset;
 }
 
-// Split a spanning window at a common lane boundary so every slice consumes
-// one retained packet. Equal pieces also keep the concat tree regular; a
-// suffix/prefix split can introduce unsupported intermediate vector widths.
+// Project a rejected window onto captured packets. Each piece costs at
+// most one slice or splat and one join with a neighboring piece.
 static iree_status_t loom_vector_static_shape_partition_slice_rewrite(
     loom_target_legalization_context_t* context, loom_op_t* op,
     bool* out_rewritten) {
@@ -673,7 +672,9 @@ static iree_status_t loom_vector_static_shape_partition_slice_rewrite(
   }
   const loom_value_fact_vector_partition_t partition =
       loom_value_fact_table_query_vector_partition(context->fact_table, source);
-  if (partition.snapshot_lane_count == 0) {
+  // A dense tuple of individual lanes projects directly through its
+  // constructor without building a tree of singleton vectors.
+  if (!partition.snapshot_count && partition.count == partition.lane_count) {
     return iree_ok_status();
   }
   // An unanswered contract can still have native structural lowering. Only
@@ -685,18 +686,16 @@ static iree_status_t loom_vector_static_shape_partition_slice_rewrite(
     return iree_ok_status();
   }
   const uint64_t offset = loom_vector_slice_static_offsets(op).i64_array[0];
-  const uint64_t piece_lane_count = iree_math_gcd_u64(
-      result_count, iree_math_gcd_u64(offset, partition.snapshot_lane_count));
-  const uint64_t piece_count = result_count / piece_lane_count;
-  if (piece_count <= 1 || piece_count > LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT / 2) {
-    return iree_ok_status();
-  }
   loom_rewriter_t* rewriter = context->rewriter;
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_vector_packet_materialize_partition_slice(
-      context, partition, offset, result_type, op->location, &replacement));
+      context, partition, offset, result_type,
+      LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT / 2, op->location, &replacement));
+  if (replacement == LOOM_VALUE_ID_INVALID) {
+    return iree_ok_status();
+  }
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &replacement, 1, checkpoint));
   IREE_RETURN_IF_ERROR(

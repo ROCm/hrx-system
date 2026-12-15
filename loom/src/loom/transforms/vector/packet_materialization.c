@@ -274,84 +274,130 @@ static void loom_vector_packet_reset_value(
   };
 }
 
+// Advances through the retained tuple in lane order. For a multi-level
+// concat tree each piece must occupy an aligned subtree. For example,
+// a four-lane window over 1 + 2 + 1 lanes needs two pairs, never a triple.
+typedef struct loom_vector_packet_window_t {
+  // Next exact scalar or vector component, or regular snapshot packet.
+  const loom_value_fact_vector_partition_component_t* component;
+  // First unconsumed lane within that component.
+  uint32_t offset;
+  // Number of lanes already contributed to the output.
+  uint32_t position;
+  // A single join can use two native fragments even with unequal widths.
+  bool native_pair;
+} loom_vector_packet_window_t;
+
+static uint32_t loom_vector_packet_window_take(
+    loom_vector_packet_window_t* window, uint32_t lane_count) {
+  const uint32_t available =
+      iree_min(window->component->lane_count - window->offset,
+               lane_count - window->position);
+  uint32_t width = available;
+  if (available != lane_count && !window->native_pair) {
+    int exponent = iree_math_floor_log2_u64(available);
+    if (window->position != 0) {
+      exponent = iree_min(exponent,
+                          iree_math_count_trailing_zeros_u32(window->position));
+    }
+    width = 1u << exponent;
+  }
+  window->position += width;
+  window->offset += width;
+  if (window->offset == window->component->lane_count) {
+    ++window->component;
+    window->offset = 0;
+  }
+  return width;
+}
+
 iree_status_t loom_vector_packet_materialize_partition_slice(
     loom_target_legalization_context_t* context,
     loom_value_fact_vector_partition_t partition, uint32_t lane_offset,
-    loom_type_t result_type, loom_location_id_t location,
+    loom_type_t result_type, uint32_t piece_limit, loom_location_id_t location,
     loom_value_id_t* out_result) {
   const uint32_t lane_count = loom_type_dim_static_size_at(result_type, 0);
-  const uint32_t packet_lane_count = partition.snapshot_lane_count;
-  const uint32_t packet_offset = lane_offset % packet_lane_count;
-  const uint32_t first_lane_count =
-      iree_min(lane_count, packet_lane_count - packet_offset);
-  const uint32_t last_lane_count =
-      (lane_count - first_lane_count) % packet_lane_count;
-  const bool native_fragments =
-      first_lane_count == lane_count ||
-      (loom_target_legalization_has_source_vector_carrier(
-           context, loom_vector_packet_type(result_type, first_lane_count),
-           LOOM_VALUE_ID_INVALID) &&
-       (last_lane_count == 0 ||
-        loom_target_legalization_has_source_vector_carrier(
-            context, loom_vector_packet_type(result_type, last_lane_count),
-            LOOM_VALUE_ID_INVALID)));
-  const uint32_t piece_lane_count =
-      native_fragments
-          ? lane_count
-          : iree_math_gcd_u64(
-                lane_count, iree_math_gcd_u64(lane_offset, packet_lane_count));
-  const uint32_t piece_count =
-      native_fragments
-          ? 1u + (lane_count - first_lane_count + packet_lane_count - 1u) /
-                     packet_lane_count
-          : lane_count / piece_lane_count;
-  loom_value_id_t local_pieces[2];
-  loom_value_id_t* pieces = local_pieces;
-  if (piece_count > IREE_ARRAYSIZE(local_pieces)) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        context->arena, piece_count, sizeof(*pieces), (void**)&pieces));
-  }
-  loom_builder_t* builder = &context->rewriter->builder;
-  uint32_t offset = lane_offset;
-  for (uint32_t i = 0; i < piece_count; ++i) {
-    const loom_value_fact_vector_partition_component_t component =
-        partition.snapshot_components[offset / packet_lane_count];
-    const int64_t component_offset = offset % packet_lane_count;
-    const uint32_t fragment_lane_count =
-        native_fragments ? iree_min(lane_offset + lane_count - offset,
-                                    component.lane_count - component_offset)
-                         : piece_lane_count;
-    offset += fragment_lane_count;
-    pieces[i] = component.value;
-    if (component_offset == 0 && component.lane_count == fragment_lane_count) {
-      continue;
+  loom_vector_packet_window_t window = {0};
+  if (partition.snapshot_lane_count) {
+    window.component = partition.snapshot_components +
+                       lane_offset / partition.snapshot_lane_count;
+    window.offset = lane_offset % partition.snapshot_lane_count;
+  } else {
+    // Only the bounded exact tuple can be irregular. Its components already
+    // account for nested concatenations and shape-only aliases.
+    window.component = partition.components;
+    window.offset = lane_offset;
+    while (window.offset >= window.component->lane_count) {
+      window.offset -= window.component->lane_count;
+      ++window.component;
     }
-    loom_op_t* slice = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_slice_build(
-        builder, component.value, NULL, 0, &component_offset, 1,
-        loom_vector_packet_type(result_type, fragment_lane_count), location,
-        &slice));
-    pieces[i] = loom_vector_slice_result(slice);
   }
-  // Reuse native suffix/prefix carriers where possible. Equal aligned pieces
-  // cover targets whose carrier vocabulary cannot represent those fragments.
-  for (uint32_t count = piece_count; count > 1; count = (count + 1u) / 2u) {
-    for (uint32_t i = 0; i < count / 2u; ++i) {
-      const uint32_t joined_lane_count =
-          loom_type_dim_static_size_at(
-              loom_module_value_type(context->module, pieces[2u * i]), 0) +
-          loom_type_dim_static_size_at(
-              loom_module_value_type(context->module, pieces[2u * i + 1u]), 0);
+  // A suffix and prefix need no intermediate carrier. For example, a
+  // target with native triples can slice four lanes as 3 + 1 directly.
+  const uint32_t first = window.component->lane_count - window.offset;
+  if (first < lane_count &&
+      lane_count - first <= window.component[1].lane_count &&
+      first != lane_count - first) {
+    window.native_pair =
+        loom_target_legalization_has_source_vector_carrier(
+            context, loom_vector_packet_type(result_type, first),
+            LOOM_VALUE_ID_INVALID) &&
+        loom_target_legalization_has_source_vector_carrier(
+            context, loom_vector_packet_type(result_type, lane_count - first),
+            LOOM_VALUE_ID_INVALID);
+  }
+  // Even one leaf per lane is within budget for small windows.
+  // Preflight larger ones before emitting any operations.
+  if (lane_count > piece_limit) {
+    loom_vector_packet_window_t probe = window;
+    for (uint32_t i = 0; i < piece_limit && probe.position < lane_count; ++i) {
+      loom_vector_packet_window_take(&probe, lane_count);
+    }
+    if (probe.position != lane_count) {
+      *out_result = LOOM_VALUE_ID_INVALID;
+      return iree_ok_status();
+    }
+  }
+
+  // Each set bit of the position holds one complete subtree of that width.
+  // Fold equal neighbors immediately and join the short suffix right to left.
+  loom_builder_t* builder = &context->rewriter->builder;
+  loom_value_id_t pieces[32];
+  uint32_t depth = 0;
+  while (window.position < lane_count) {
+    const loom_value_fact_vector_partition_component_t component =
+        *window.component;
+    const int64_t offset = window.offset;
+    const uint32_t width = loom_vector_packet_window_take(&window, lane_count);
+    loom_value_id_t value = component.value;
+    if (offset != 0 || width != component.lane_count) {
+      loom_op_t* slice = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_slice_build(
+          builder, value, NULL, 0, &offset, 1,
+          loom_vector_packet_type(result_type, width), location, &slice));
+      value = loom_vector_slice_result(slice);
+    } else if (width == 1 && loom_type_is_scalar(loom_module_value_type(
+                                 context->module, value))) {
+      loom_op_t* splat = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_splat_build(
+          builder, value, loom_vector_packet_type(result_type, 1), location,
+          &splat));
+      value = loom_vector_splat_result(splat);
+    }
+    uint32_t joined = width;
+    while (depth &&
+           (window.position == lane_count || (window.position & joined) == 0)) {
+      const loom_value_id_t left = pieces[--depth];
+      joined += loom_type_dim_static_size_at(
+          loom_module_value_type(context->module, left), 0);
+      const loom_value_id_t pair[] = {left, value};
       loom_op_t* concat = NULL;
       IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-          builder, 0, &pieces[2u * i], 2,
-          loom_vector_packet_type(result_type, joined_lane_count), location,
-          &concat));
-      pieces[i] = loom_vector_concat_result(concat);
+          builder, 0, pair, 2, loom_vector_packet_type(result_type, joined),
+          location, &concat));
+      value = loom_vector_concat_result(concat);
     }
-    if (count % 2u != 0) {
-      pieces[count / 2u] = pieces[count - 1u];
-    }
+    pieces[depth++] = value;
   }
   *out_result = pieces[0];
   return iree_ok_status();
@@ -372,7 +418,7 @@ static iree_status_t loom_vector_packet_materialize_snapshot(
       packetization->context, packetized_value->source_partition,
       slice->static_lane_offset,
       loom_vector_packet_type(packetized_value->source_type, slice->lane_count),
-      snapshot_op->location, &packet));
+      /*piece_limit=*/UINT32_MAX, snapshot_op->location, &packet));
   packetized_value->packet.vector = packet;
   if (loom_vector_packet_is_scalar_lane(packetization->policy,
                                         packetized_value->source_type,
