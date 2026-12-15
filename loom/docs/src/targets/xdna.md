@@ -317,6 +317,13 @@ index slots in its own tile's SRAM. A byte matrix panel needs 64-byte
 alignment. An i32 accumulator occupies 256 contiguous bytes with
 128-byte alignment on AIE4 and 64-byte alignment on AIE2P.
 
+AIE4 workers can call `noinline` helpers in the same module. Each
+reachable helper has one copy in tile instruction memory. Calls pass
+scalars, vectors, and tile addresses in registers. A helper that calls
+another helper saves its return address in one word of tile SRAM.
+Each helper's storage has a fixed address, so the compiler diagnoses
+recursive calls at the helper definition.
+
 ### Preload a worker
 
 If a worker uses each FIFO action once and all its inputs and output

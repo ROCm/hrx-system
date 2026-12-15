@@ -27,12 +27,12 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @slide(%alig
   %22 = load.cm.dj %aligned, %21
   %value = concat(%19, %22) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
   %24 = mov.r.long 256
-  %25 = mov.r.long 256
-  %26 = mac.r %24, %row, %25
-  %27 = mov.dj.r %26
-  store.dm.low.dj %value, %aligned, %27
-  %29 = add.dj %26, %20
-  store.dm.high.dj %value, %aligned, %29
+  %26 = copy %24 : reg<aie4.r> -> reg<aie4.r>
+  %27 = mac.r %26, %row, %24
+  %28 = mov.dj.r %27
+  store.dm.low.dj %value, %aligned, %28
+  %30 = add.dj %27, %20
+  store.dm.high.dj %value, %aligned, %30
   return
 }
 
@@ -123,18 +123,19 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @move_halfwo
   %33 = mov.r 54
   %snapshot = vshift.x %32, %32, %33
   %35 = mov.r.long 2
-  %37 = mac.r %35, %row, %14
-  %39 = add.p %16, %37
-  %40 = vextract.16 %snapshot, 0
-  %41 = store.r.16.post %40, %39, 2
-  %42 = vextract.16 %snapshot, 1
-  %43 = store.r.16.post %42, %41, 2
-  %44 = vextract.16 %snapshot, 2
-  %45 = store.r.16.post %44, %43, 2
-  %46 = vextract.16 %snapshot, 3
-  %47 = store.r.16.post %46, %45, 2
-  %48 = vextract.16 %snapshot, 4
-  %49 = store.r.16.post %48, %47, 2
+  %37 = copy %35 : reg<aie4.r> -> reg<aie4.r>
+  %38 = mac.r %37, %row, %14
+  %40 = add.p %16, %38
+  %41 = vextract.16 %snapshot, 0
+  %42 = store.r.16.post %41, %40, 2
+  %43 = vextract.16 %snapshot, 1
+  %44 = store.r.16.post %43, %42, 2
+  %45 = vextract.16 %snapshot, 2
+  %46 = store.r.16.post %45, %44, 2
+  %47 = vextract.16 %snapshot, 3
+  %48 = store.r.16.post %47, %46, 2
+  %49 = vextract.16 %snapshot, 4
+  %50 = store.r.16.post %49, %48, 2
   return
 }
 
@@ -337,9 +338,10 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @store_row_e
   store.x.128 %short, %26, 112
   %29 = mov.r.long 128
   %30 = mov.r.long 256
-  %31 = mac.r %29, %row, %30
-  %32 = mov.dj.r %31
-  store.x.128.dj %short, %aligned, %32
+  %31 = copy %29 : reg<aie4.r> -> reg<aie4.r>
+  %32 = mac.r %31, %row, %30
+  %33 = mov.dj.r %32
+  store.x.128.dj %short, %aligned, %33
   store.x.256 %wide, %26, 224
   return
 }
@@ -392,12 +394,13 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @copy_packed
   %13 = load.r.32 %source, 8
   %16 = mov.r.long 4
   %17 = mov.r.long 8
-  %18 = mac.r %16, %element, %17
-  %19 = mov.dj.r %18
-  store.r.32.dj %12, %destination, %19
-  %21 = mov.r 4
-  %22 = add.dj %18, %21
-  store.r.32.dj %13, %destination, %22
+  %18 = copy %16 : reg<aie4.r> -> reg<aie4.r>
+  %19 = mac.r %18, %element, %17
+  %20 = mov.dj.r %19
+  store.r.32.dj %12, %destination, %20
+  %22 = mov.r 4
+  %23 = add.dj %19, %22
+  store.r.32.dj %13, %destination, %23
   return
 }
 
@@ -487,18 +490,31 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @shift_row(%
   %25 = vshuffle.x %23, %24, %19
   %packet = vshuffle.y.low %22, %25, %19
   %28 = mov.r.long 16
-  %30 = mac.r %28, %row, %16
-  %31 = add.p %15, %30
-  %32 = slice %packet[0] : reg<aie4.x x2> -> reg<aie4.x>
-  store.x.128 %32, %31, 0
-  %33 = mov.r 16
-  %34 = vshift.x %32, %32, %33
-  store.x.128 %34, %31, 16
-  %35 = mov.r 32
-  %36 = vshift.x %32, %32, %35
-  store.x.128 %36, %31, 32
-  %37 = mov.r 48
-  %38 = vshift.x %32, %32, %37
-  store.x.128 %38, %31, 48
+  %30 = copy %28 : reg<aie4.r> -> reg<aie4.r>
+  %31 = mac.r %30, %row, %16
+  %32 = add.p %15, %31
+  %33 = slice %packet[0] : reg<aie4.x x2> -> reg<aie4.x>
+  store.x.128 %33, %32, 0
+  %34 = mov.r 16
+  %35 = vshift.x %33, %33, %34
+  store.x.128 %35, %32, 16
+  %36 = mov.r 32
+  %37 = vshift.x %33, %33, %36
+  store.x.128 %37, %32, 32
+  %38 = mov.r 48
+  %39 = vshift.x %33, %33, %38
+  store.x.128 %39, %32, 48
   return
+}
+
+// ====
+
+aie4.target<core> @core
+
+func.def target(@core) @unrepresentable_coordinates() -> (index, offset) {
+  // ERROR@+1: TARGET/005 {op_name="index.constant", subject_name="value", minimum="-2147483648", maximum="2147483647"}
+  %coordinate = index.constant -8589934592 : index
+  // ERROR@+1: TARGET/005 {op_name="index.constant", subject_name="value", minimum="0", maximum="4294967295"}
+  %offset = index.constant 4294967296 : offset
+  func.return %coordinate, %offset : index, offset
 }

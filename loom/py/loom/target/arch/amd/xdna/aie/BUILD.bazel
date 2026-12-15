@@ -77,6 +77,7 @@ iree_py_library(
     deps = [
         ":arithmetic",
         ":package_init",
+        ":word_pairs",
         "//loom/py/loom:core",
         "//loom/py/loom/dialect/scalar",
         "//loom/py/loom/target:low_descriptors",
@@ -160,6 +161,7 @@ iree_py_library(
     visibility = ["//loom/py/loom/target/arch/amd/xdna:__subpackages__"],
     deps = [
         ":package_init",
+        "//loom/py/loom:core",
         "//loom/py/loom/target:low_descriptors",
         "//loom/py/loom/target/contracts",
     ],

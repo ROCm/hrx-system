@@ -167,7 +167,7 @@ static iree_status_t loom_aie4_map_type(void* user_data,
                                         loom_type_t* out_type) {
   uint16_t units = 1;
   uint16_t reg_class;
-  if (loom_type_is_buffer(type)) {
+  if (loom_type_is_buffer(type) || loom_type_is_view(type)) {
     reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_P;
   } else if (loom_type_is_scalar(type)) {
     const loom_scalar_type_t element = loom_type_element_type(type);
@@ -510,6 +510,7 @@ static const loom_low_lower_policy_t kCore = {
     .source_vector_carrier_supported = {.fn = loom_aie4_vector_supported},
     .map_type = {.fn = loom_aie4_map_type},
     .contract = LOOM_AIE4_CORE_CONTRACT,
+    .wide_division_strategy = LOOM_TARGET_WIDE_DIVISION_SHIFT_SUBTRACT,
     .single_memory_participant = true,
     .query_op_contract = {.fn = loom_aie4_query_core_op,
                           .first_op_kind = LOOM_OP_VECTOR_INTERLEAVE,

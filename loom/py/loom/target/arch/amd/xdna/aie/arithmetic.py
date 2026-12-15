@@ -20,12 +20,14 @@ from loom.target.contracts import (
     DescriptorRule,
     EmitDescriptorOp,
     Guard,
+    GuardDiagnostic,
     Scalar,
     SourceValueKind,
     TypePattern,
     ValueProject,
     ValueRef,
     ValueTypeProject,
+    i64_attr_range_diagnostic,
 )
 from loom.target.low_descriptors import Descriptor, OperandRole
 
@@ -160,15 +162,19 @@ def word_select(descriptor: Descriptor, element: TypePattern) -> DescriptorRule:
 def address_constants(short: Descriptor, word: Descriptor) -> Iterator[DescriptorRule]:
     """Uses short signed moves first and preserves all 32 bits of an offset."""
     (small,) = short.immediates
-    for descriptor, element, minimum, maximum in (
-        (short, _INDEX, small.signed_min, small.unsigned_max),
-        (short, _OFFSET, 0, small.unsigned_max),
-        (word, _INDEX, -1 - _I32_MAX, _I32_MAX),
-        (word, _OFFSET, 0, (1 << 32) - 1),
+    index_range = (-1 - _I32_MAX, _I32_MAX)
+    offset_range = (0, (1 << 32) - 1)
+    # A short encoding competes for selection. A rejected source literal
+    # needs the range of the carrier, regardless of which encoding failed.
+    for descriptor, element, encoding_range, carrier_range in (
+        (short, _INDEX, (small.signed_min, small.unsigned_max), index_range),
+        (short, _OFFSET, (0, small.unsigned_max), offset_range),
+        (word, _INDEX, index_range, index_range),
+        (word, _OFFSET, offset_range, offset_range),
     ):
         bits = (
             ValueProject.exact_i64_i32_word("result", word_index=0)
-            if maximum > _I32_MAX
+            if descriptor is word and element == _OFFSET
             else AttrProject.direct("value")
         )
         yield DescriptorRule(
@@ -177,7 +183,13 @@ def address_constants(short: Descriptor, word: Descriptor) -> Iterator[Descripto
             guards=(
                 Guard.attr_kind("value", "i64"),
                 Guard.value_type("result", element),
-                Guard.i64_range("value", minimum, maximum),
+                Guard.i64_range(
+                    "value",
+                    *encoding_range,
+                    diagnostic=GuardDiagnostic(
+                        ref=i64_attr_range_diagnostic("value", *carrier_range)
+                    ),
+                ),
             ),
             emit=(
                 EmitDescriptorOp(

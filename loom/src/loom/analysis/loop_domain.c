@@ -381,18 +381,27 @@ loom_loop_recurrence_facts_t loom_loop_domain_recurrence_facts(
         exact_step ? increment : 0);
   }
 
+  const bool is_inclusive =
+      iree_any_bit_set(bound_flags, LOOM_LOOP_BOUND_INCLUSIVE);
+  const bool is_descending =
+      iree_any_bit_set(bound_flags, LOOM_LOOP_BOUND_DESCENDING);
   uint64_t initial_lower = 0, initial_upper = 0;
   uint64_t bound_lower = 0, bound_upper = 0;
   if (!loom_loop_domain_ordered_interval(bound_flags, bitwidth, initial_values,
                                          &initial_lower, &initial_upper) ||
       !loom_loop_domain_ordered_interval(bound_flags, bitwidth, bounds,
                                          &bound_lower, &bound_upper)) {
+    // A strict unit-stride loop stops at the bound itself. Every ordered
+    // carrier has at most 2^width - 1 transitions, even when the source
+    // intervals wrap in that carrier. This proves completion, not a source
+    // value range. Inclusive endpoints and wider strides can wrap past it.
+    if (bitwidth && bitwidth <= 64 && !is_inclusive && exact_step &&
+        increment == (is_descending ? -1 : 1)) {
+      result.trip_count_kind = LOOM_LOOP_TRIP_COUNT_BOUNDED;
+      result.trip_count = UINT64_MAX >> (64 - bitwidth);
+    }
     return result;
   }
-  const bool is_inclusive =
-      iree_any_bit_set(bound_flags, LOOM_LOOP_BOUND_INCLUSIVE);
-  const bool is_descending =
-      iree_any_bit_set(bound_flags, LOOM_LOOP_BOUND_DESCENDING);
   if (initial_lower > bound_upper ||
       (initial_lower == bound_upper && !is_inclusive)) {
     result.trip_count_kind = LOOM_LOOP_TRIP_COUNT_EXACT;

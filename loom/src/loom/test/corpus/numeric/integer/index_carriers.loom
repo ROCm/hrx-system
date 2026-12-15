@@ -7,7 +7,8 @@ func.def noinline @advance_signed_index(%position: index) -> (index) {
 // Computed coordinates may extend beyond either end of the native signed
 // domain. The runtime input visits both signs and zero; the independent oracle
 // uses fixed-width arithmetic instead of the target-selected index carrier.
-func.def @signed_index_observations(%input: buffer, %output: buffer) {
+func.def @signed_index_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %origin = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 7 : index
@@ -166,7 +167,8 @@ check.scenario @signed_index_values {
 
 // Runtime words have no static bounds; valid inputs still use ordinary native
 // arithmetic on 32-bit targets. The oracle uses only fixed-width arithmetic.
-func.def @native_index_observations(%input: buffer, %output: buffer) {
+func.def @native_index_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %origin = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 7 : index
@@ -240,7 +242,8 @@ check.scenario @native_index_values {
 
 // The only observation of each computed index is its explicit signed bound.
 // Inputs are runtime words; the oracle keeps full-width integer arithmetic.
-func.def @assumed_index_observations(%input: buffer, %output: buffer) {
+func.def @assumed_index_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %origin = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 4 : index
@@ -338,7 +341,8 @@ func.def noinline @index_entry_advance(%position: index) -> (index) {
   func.return %advanced : index
 }
 
-func.def @native_index_entry(%input: buffer, %output: buffer) {
+func.def @native_index_entry(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %origin = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 7 : index
@@ -385,7 +389,8 @@ check.scenario @native_index_entry_values {
 
 // Wide bitwise results preserve both words. Mixed-width inputs must extend
 // according to their sign, while a small mask can narrow the result again.
-func.def @wide_index_bitwise(%input: buffer, %output: buffer) {
+func.def @wide_index_bitwise(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %origin = index.constant 0 : offset
   %inputs = buffer.view %input[%origin] : buffer -> view<2xi64>
   %results = buffer.view %output[%origin] : buffer -> view<12xi64>

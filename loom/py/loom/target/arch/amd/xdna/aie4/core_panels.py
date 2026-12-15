@@ -58,11 +58,11 @@ def _panel_load(descriptor, address_pointer, mode, element, k):
         reuse_view_base=True,
         byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
     )
-    setup, pointer = address_pointer(memory, ValueRef.source_memory_byte_offset())
+    pointer = ValueRef.temporary("pointer")
     index = ValueRef.temporary("index")
     control = ValueRef.temporary("mode")
     emits = [
-        *setup,
+        *address_pointer(memory, ValueRef.source_memory_byte_offset(), pointer),
         constant(descriptor("mov.i"), index, 0),
         constant(descriptor("mov.intmode"), control, mode),
     ]

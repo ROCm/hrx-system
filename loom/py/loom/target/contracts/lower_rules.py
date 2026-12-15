@@ -18,6 +18,7 @@ from loom.target.contracts.diagnostics import (
     DiagnosticParam,
     DiagnosticParamKind,
     DiagnosticRef,
+    i64_attr_range_diagnostic,
 )
 from loom.target.contracts.emits import (
     ContractEmit,
@@ -90,7 +91,6 @@ from loom.target.contracts.lower_rule_diagnostics import (
     _i64_array_count_diagnostic,
     _i64_array_element_range_diagnostic,
     _i64_array_elements_range_diagnostic,
-    _i64_attr_range_diagnostic,
     _i64_attrs_sum_diagnostic,
     _instance_flags_diagnostic,
     _integer_range_diagnostic,
@@ -904,7 +904,7 @@ class _LowerRuleSetCompiler:
                         source_op,
                         _guard_diagnostic(
                             guard,
-                            _i64_attr_range_diagnostic(
+                            i64_attr_range_diagnostic(
                                 guard.field,
                                 guard.minimum,
                                 guard.maximum,

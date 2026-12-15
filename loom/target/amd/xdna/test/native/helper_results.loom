@@ -1,12 +1,17 @@
 // Native helpers return scalar and pointer values through separate register
 // banks. The first call's complete result set survives a second call before
-// its scalar values and returned subview are consumed.
-aie2p.target<array> @array_target
+// its scalar values and returned subview are consumed. Reading the selected
+// address in a nested leaf keeps the subview live across another return.
+
+func.def noinline @read_first(%window: view<16xi32>) -> (i32) {
+  %value = view.load %window[0] : view<16xi32> -> i32
+  func.return %value : i32
+}
 
 func.def noinline @select_values(%input: view<32xi32>, %position: index) -> (i32, f32, view<16xi32>, i32, bf16) where [range(%position, 0, 15)] {
-  %value = view.load %input[%position] : view<32xi32> -> i32
-  %float = scalar.bitcast %value : i32 to f32
   %selected = view.subview %input[%position] : view<32xi32> -> view<16xi32>
+  %value = func.call @read_first(%selected) : (view<16xi32>) -> (i32)
+  %float = scalar.bitcast %value : i32 to f32
   %short = scalar.trunci %value : i32 to i16
   %narrow = scalar.bitcast %short : i16 to bf16
   func.return %value, %float, %selected, %value, %narrow : i32, f32, view<16xi32>, i32, bf16
@@ -41,7 +46,7 @@ func.def inline @select_and_store(%input: buffer, %output: buffer) {
   func.return
 }
 
-pipeline.def<kernel> public retain target(@array_target) @helper_results() run(%input_arg: buffer, %output_arg: buffer) {
+pipeline.def<kernel> public retain @helper_results() run(%input_arg: buffer, %output_arg: buffer) {
   %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
   %memory = pipeline.memory<workgroup>[0, 3] : pool
   %origin = index.constant 0 : offset

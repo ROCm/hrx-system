@@ -153,6 +153,7 @@ iree_py_library(
     deps = [
         ":core_descriptors",
         "//loom/py/loom:core",
+        "//loom/py/loom/dialect/buffer",
         "//loom/py/loom/dialect/encoding",
         "//loom/py/loom/dialect/index",
         "//loom/py/loom/dialect/scalar",

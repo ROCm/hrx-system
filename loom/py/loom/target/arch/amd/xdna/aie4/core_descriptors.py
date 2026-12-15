@@ -141,6 +141,7 @@ _BANKS = {
     "i": _RegisterBank(20, 32, _candidates("eI")),
     **_CONTROL_REGISTERS,
     "carry": _RegisterBank(29, 32, _candidates("mSRCarry")),
+    "lr": _RegisterBank(30, 32, ("lr",)),
 }
 
 # A state class names one physical register. R31 is also an ordinary
@@ -150,7 +151,14 @@ _STATE_BANKS = {"za", "zb", "rdiv", "carry", *_CONTROL_REGISTERS}
 # Restricted operands and fixed state share the explicit unit namespace.
 # Giving a singleton its own linear bank would reserve storage a second
 # time and consume one scheduler resource for every mode or status bit.
-_EXPLICIT_BANKS = {*_SCALAR_BANKS, "x", "x0", *_STATE_BANKS}
+_EXPLICIT_BANKS = {*_SCALAR_BANKS, "x", "x0", "lr", *_STATE_BANKS}
+
+
+# Indexed by descriptor register class. Physical fields and callable ABI
+# boundaries use the same hardware order, including the linear banks.
+AIE4_CORE_REGISTER_BANKS = {
+    layout.class_id: layout.candidates for layout in _BANKS.values()
+}
 
 
 @dataclass(frozen=True)
@@ -528,6 +536,21 @@ _OPERATIONS = (
         "ADDM_NC_mv_add_ri",
         (Register("dst", "r"),),
         (Register("s0", "r"),),
+    ),
+    Operation("jump.link", "JL_lng_jump_link_imm", (Register("lr", "lr"),)),
+    Operation(
+        "load.link",
+        "LDA_dms_lda_scalar_ld_idx_imm",
+        (Register("dst", "lr"),),
+        (Register("ptr", "p"),),
+        access_bits=32,
+    ),
+    Operation(
+        "store.link",
+        "ST_dms_sts_scalar_st_idx_imm",
+        (),
+        (Register("src", "lr"), Register("ptr", "p")),
+        access_bits=32,
     ),
     Operation("jump", "J_lng_jump_imm", ()),
     Operation("jz", "JZ_lng_jumpc_imm", (), (Register("s0", "r"),)),
@@ -1066,14 +1089,17 @@ def _descriptors():
             )
         )
         operand_names = [o.field_name for o in operands]
-        constraints = tuple(
-            d.Constraint(
-                d.ConstraintKind.TIED,
-                operand_names.index(tie.definition),
-                operand_names.index(tie.use),
-            )
-            for tie in _FORMS[op.form].ties
-        )
+        # An encoding tie updates its input register. Ordinary SSA values
+        # retain their other uses. Fixed state already carries register
+        # ownership through its explicit sequence of reads and writes.
+        constraints = []
+        for tie in _FORMS[op.form].ties:
+            dst = operand_names.index(tie.definition)
+            src = operand_names.index(tie.use)
+            constraints.append(d.Constraint(d.ConstraintKind.TIED, dst, src))
+            if d.OperandFlag.STATE_READ not in operands[src].flags:
+                constraints.append(d.Constraint(d.ConstraintKind.DESTRUCTIVE, dst, src))
+        constraints = tuple(constraints)
         op_kind = (
             d.DescriptorOpKind.CONST
             if op.results and not op.sources and not effects
@@ -1143,8 +1169,8 @@ def _descriptors():
     if len(set(units)) != len(units):
         raise ValueError("overlapping AIE4 classes need shared allocation units")
     ids = {name: i for i, name in enumerate(names)}
-    for bank in _EXPLICIT_BANKS:
-        candidates = _BANKS[bank].candidates
+    for bank, layout in _BANKS.items():
+        candidates = layout.candidates
         first = ids[candidates[0]]
         if any(ids[n] != first + i for i, n in enumerate(candidates)):
             raise ValueError(f"{bank} must be contiguous in physical ID order")

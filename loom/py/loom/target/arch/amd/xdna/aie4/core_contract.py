@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from dataclasses import replace
 from enum import Enum, auto
 
+from loom.dialect.buffer import ALL_BUFFER_OPS
+from loom.dialect.buffer import defs as buffer
 from loom.dialect.index import ALL_INDEX_OPS
 from loom.dialect.index import defs as index
 from loom.dialect.scalar import ALL_SCALAR_OPS, bitwise, comparison
@@ -32,9 +34,11 @@ from loom.target.arch.amd.xdna.aie.memory import (
     static_displacement,
     static_index,
     transfer_bytes,
+    view_carrier_constraint,
+    view_carrier_zero_rule,
 )
 from loom.target.arch.amd.xdna.aie.word_casts import WordCasts, WordToFloat
-from loom.target.arch.amd.xdna.aie.word_division import WordDivider
+from loom.target.arch.amd.xdna.aie.word_division import WordDivider, WordPairDivider
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_ADDRESS_INDEX_BITS,
     AIE4_CORE_DESCRIPTOR_SET,
@@ -109,6 +113,16 @@ def _word_rules():
     yield divider.rule(index.index_div, _INDEX, quotient="result")
     yield divider.rule(index.index_rem, _INDEX, remainder="result")
     yield from divider.scalar_rules()
+    yield from WordPairDivider(
+        word=divider,
+        shift=_descriptor("lshl.r"),
+        add=_descriptor("add.r"),
+        bit_and=_descriptor("and.r"),
+        bit_or=_descriptor("or.r"),
+        less_than=_descriptor("cmp.ult"),
+        at_least=_descriptor("cmp.uge"),
+        select=_descriptor("sel.nez"),
+    ).rules()
     for element, left, signed_right, unsigned_right, clz, ctz, popcount in (
         (
             _INDEX,
@@ -228,11 +242,10 @@ def _dynamic_index(memory, byte_offset, result):
     return (*setup, move), result
 
 
-def _address_pointer(memory, displacement):
+def _address_pointer(memory, displacement, pointer):
     """Adds a projected byte offset to the tile pointer in the scalar ALU."""
     root = ValueRef.temporary("root")
-    pointer = ValueRef.temporary("pointer")
-    setup = (
+    return (
         replace(
             register_op(_descriptor("mov.r.p"), root, ValueRef.source_memory_root()),
             source_memory=memory,
@@ -243,7 +256,27 @@ def _address_pointer(memory, displacement):
             source_memory_byte_offset_materializer=_OFFSET_ARITHMETIC,
         ),
     )
-    return setup, pointer
+
+
+def _view_carriers() -> Iterator[DescriptorRule]:
+    # An escaping view carries its first byte in P. The same projected offset
+    # contains the static displacement and every dynamic index/stride term.
+    memory = replace(
+        view_carrier_constraint(
+            static_byte_offset_minimum=-(1 << 31),
+            static_byte_offset_maximum=(1 << 31) - 1,
+            dynamic=True,
+        ),
+        dynamic_term_count_minimum=0,
+    )
+    emit = _address_pointer(
+        memory, ValueRef.source_memory_byte_offset(), ValueRef.result("result")
+    )
+    for source_op in (buffer.buffer_view, view.view_subview):
+        yield view_carrier_zero_rule(source_op)
+        yield DescriptorRule(
+            source_op=source_op, descriptor=_descriptor("add.p"), emit=emit
+        )
 
 
 def _row_store(descriptor, memory, payload):
@@ -260,8 +293,9 @@ def _row_store(descriptor, memory, payload):
         allow_dynamic_stride_values=True,
         byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
     )
-    setup, pointer = _address_pointer(
-        memory, ValueRef.source_memory_dynamic_byte_offset()
+    pointer = ValueRef.temporary("pointer")
+    setup = _address_pointer(
+        memory, ValueRef.source_memory_dynamic_byte_offset(), pointer
     )
     return DescriptorRule(
         source_op=vector.vector_store,
@@ -374,6 +408,7 @@ def _transfer_rules(
 
 
 AIE4_CORE_CONTRACT_DIALECT_OPS = {
+    "buffer": ALL_BUFFER_OPS,
     "index": ALL_INDEX_OPS,
     "scalar": ALL_SCALAR_OPS,
     "scf": ALL_SCF_OPS,
@@ -509,7 +544,8 @@ def _part_transfer_rules(operation, elements, size, width, part_bytes):
         reuse_view_base=True,
         byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
     )
-    setup, pointer = _address_pointer(rebased, ValueRef.source_memory_byte_offset())
+    pointer = ValueRef.temporary("pointer")
+    setup = _address_pointer(rebased, ValueRef.source_memory_byte_offset(), pointer)
     load = operation is SourceMemoryOperation.LOAD
     for memory, prefix, base in ((direct, (), None), (rebased, setup, pointer)):
         yield DescriptorRule(
@@ -714,6 +750,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             bit_and=_descriptor("and.r"),
             select=_descriptor("sel.nez"),
         ),
+        *_view_carriers(),
         *_floating_arithmetic(),
         *logic_rules(_descriptor),
         *lane_rules(_descriptor, _PAYLOADS),

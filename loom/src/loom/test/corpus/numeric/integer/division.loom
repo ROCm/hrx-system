@@ -38,7 +38,8 @@ func.def @dynamic_wide_remainder(%dividend: i64, %divisor0: i64) -> (i64) {
 // Computes production-sized lane-varying remainders with the natural wide
 // operation. Divisors are derived from runtime input before the known bound is
 // attached, preventing test inputs from specializing the operation.
-func.def @varying_dynamic_wide_remainders(%input: buffer, %output: buffer) {
+func.def @varying_dynamic_wide_remainders(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<8xi64>
   %results = buffer.view %output[%base] : buffer -> view<4xi64>
@@ -62,9 +63,36 @@ func.def @varying_dynamic_wide_remainders(%input: buffer, %output: buffer) {
   func.return
 }
 
+// The high half of the dividend feeds the low half's remainder. A divisor
+// with its top bit set can require a 33-bit intermediate even though both
+// final remainder and divisor fit one word.
+func.def @divide_by_word(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<2x16xi64>
+  %outputs = buffer.view %output[%base] : buffer -> view<2x16xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %mask = scalar.constant 4294967295 : i64
+  %c1 = scalar.constant 1 : i64
+  scf.for %i = [%begin to %end step %step] {
+    %numerator = view.load %inputs[0, %i] : view<2x16xi64> -> i64
+    %bits = view.load %inputs[1, %i] : view<2x16xi64> -> i64
+    %word = scalar.andi %bits, %mask : i64
+    %nonzero = scalar.maxui %word, %c1 : i64
+    %divisor = scalar.assume %nonzero [range(%nonzero, 1, 4294967295)] : i64
+    %quotient, %remainder = scalar.divremui %numerator, %divisor : i64
+    view.store %quotient, %outputs[0, %i] : i64, view<2x16xi64>
+    view.store %remainder, %outputs[1, %i] : i64, view<2x16xi64>
+  }
+  func.return
+}
+
 // A word-sized dividend can still have an unrestricted wide divisor. Runtime
 // inputs exercise both signs, zero low words, and unrestricted divisor bits.
-func.def @bounded_wide_division(%input: buffer, %output: buffer) {
+func.def @bounded_wide_division(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<8xi64>
   %outputs = buffer.view %output[%base] : buffer -> view<4x4x6xi64>
@@ -384,7 +412,8 @@ func.def @division_i32_boundary(%ordinal: index) -> (i32, i32, i32, i32) {
 // Loaded operands mix byte, word, just-over-word, and unrestricted divisors.
 // Fused signed and unsigned results exercise the same operation family through
 // varying registers; the full output buffer also checks untouched guard words.
-func.def @varying_wide_division(%input: buffer, %output: buffer) {
+func.def @varying_wide_division(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %output_base = index.constant 64 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<16xi64>
@@ -1124,6 +1153,18 @@ check.scenario @dynamic_wide_remainder_buffer_values {
   check.return
 }
 
+check.scenario @word_divisor_buffer_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-9223372036854775808 to 9223372036854775807) : tensor<2x16xi64>
+    %output = check.generate.fill value(-1) : tensor<2x16xi64>
+    check.compare<@divide_by_word>(%input, %output) : (tensor<2x16xi64>, tensor<2x16xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x16xi64>
+    }
+  }
+  check.return
+}
+
 check.scenario @wide_division_correction_values {
   // Requires the final normalized full-divisor correction.
   check.trial[1](%trial: index, %entropy: check.entropy) {
@@ -1333,7 +1374,8 @@ func.def device inline @guarded_conversion_lookup(%table: vector<4xi32>, %divide
 }
 
 // Load the table once and reuse it for runtime-selected entries.
-func.def device inline @guarded_conversion_lookups(%table: buffer, %dividends: buffer, %divisors: buffer, %output: buffer) {
+func.def device inline @guarded_conversion_lookups(%table_storage: buffer, %dividends_storage: buffer, %divisors_storage: buffer, %output_storage: buffer) {
+  %table, %dividends, %divisors, %output = buffer.assume.noalias %table_storage, %dividends_storage, %divisors_storage, %output_storage : buffer, buffer, buffer, buffer
   %base = index.constant 0 : offset
   %table_view = buffer.view %table[%base] : buffer -> view<4xi32>
   %payload = vector.load %table_view[0] : view<4xi32> -> vector<4xi32>
@@ -1493,7 +1535,8 @@ func.def device inline @guarded_wide_lookup(%table: vector<4xi32>, %dividend: i6
 
 // One table load serves all runtime-selected entries. Both quotient results
 // remain observable, including values spanning both words of the i64 carrier.
-func.def @guarded_wide_lookups(%table: buffer, %dividends: buffer, %divisors: buffer, %output: buffer) {
+func.def @guarded_wide_lookups(%table_storage: buffer, %dividends_storage: buffer, %divisors_storage: buffer, %output_storage: buffer) {
+  %table, %dividends, %divisors, %output = buffer.assume.noalias %table_storage, %dividends_storage, %divisors_storage, %output_storage : buffer, buffer, buffer, buffer
   %base = index.constant 0 : offset
   %table_view = buffer.view %table[%base] : buffer -> view<4xi32>
   %payload = vector.load %table_view[0] : view<4xi32> -> vector<4xi32>
@@ -1569,7 +1612,8 @@ check.scenario @guarded_wide_lookup_values {
 
 // Quotients of predicate-refined ranges become exact loop counts. Each row
 // exercises true/false edges independently, then observes the unguarded value.
-func.def @predicate_quotient_counts(%input_buffer: buffer, %output_buffer: buffer) {
+func.def @predicate_quotient_counts(%input_buffer_storage: buffer, %output_buffer_storage: buffer) {
+  %input_buffer, %output_buffer = buffer.assume.noalias %input_buffer_storage, %output_buffer_storage : buffer, buffer
   %base = index.constant 0 : offset
   %input = buffer.view %input_buffer[%base] : buffer -> view<6xi32>
   %output = buffer.view %output_buffer[%base] : buffer -> view<6x4xi32>

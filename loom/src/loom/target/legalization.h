@@ -150,6 +150,8 @@ typedef struct loom_target_legalization_context_t {
   // intact so final legality can diagnose the boundary without first
   // expanding it.
   bool source_function_has_unsupported_vector_carrier;
+  // Decomposition of full-width division after exhausting operand bounds.
+  loom_target_wide_division_strategy_t wide_division_strategy;
   // Source value facts visible to legalizers.
   const loom_value_fact_table_t* fact_table;
   // Analyzed view-region table visible to legalizers.

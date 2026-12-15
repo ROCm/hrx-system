@@ -46,7 +46,9 @@ typedef struct loom_low_allocation_abi_location_t {
   uint16_t location_kind;
   // Register class in the allocation's resolved descriptor set.
   uint16_t descriptor_reg_class_id;
-  // Physical view, first register unit, or first call-packet unit in the class.
+  // Assignment coordinate in the class: a candidate ordinal in a contiguous
+  // class, a physical view in an explicit noncontiguous class, or the first
+  // linear register or call-packet unit.
   uint32_t location_base;
 } loom_low_allocation_abi_location_t;
 
