@@ -10,6 +10,36 @@ namespace {
 
 using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::SourceTextServiceTest;
+using loom_serve::testing::text::TextReplyServiceTest;
+
+TEST_F(TextReplyServiceTest, FailedRepliesDoNotRollBackCheckpointMutations) {
+  const std::string session = "X-Loom-Session: base\r\n";
+  const int chat = Send(Request(Message("user", "ab"), 2), session);
+  ASSERT_NO_FATAL_FAILURE(Dispatch(chat));
+  EXPECT_EQ(Content(Read(chat)), Oracle::Complete("ab", 2));
+
+  const char* pin = "/v1/checkpoints/retained";
+  ASSERT_NO_FATAL_FAILURE(Dispatch(Send("", session, pin), true));
+  const int duplicate = Send("", session, pin);
+  ASSERT_NO_FATAL_FAILURE(Dispatch(duplicate));
+  EXPECT_EQ(Read(duplicate).find("HTTP/1.1 409 "), 0u);
+
+  const bool elastic =
+      loom_serve_text_model_memory_statistics(model_).reserved_bytes != 0;
+  if (elastic) {
+    ASSERT_NO_FATAL_FAILURE(
+        Dispatch(Send("", "", "/v1/checkpoints/retained/suspend"), true));
+    EXPECT_GT(loom_serve_text_model_checkpoint_suspended_bytes(model_), 0u);
+  }
+  ASSERT_NO_FATAL_FAILURE(Dispatch(Send("", "", pin, "DELETE"), true));
+  EXPECT_EQ(loom_serve_text_model_checkpoint_suspended_bytes(model_), 0u);
+  const int missing = Send("", "", pin, "DELETE");
+  ASSERT_NO_FATAL_FAILURE(Dispatch(missing));
+  EXPECT_EQ(Read(missing).find("HTTP/1.1 404 "), 0u);
+  EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 2u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, elastic ? 3u : 2u);
+}
 
 TEST_F(SourceTextServiceTest,
        ActivePrefixPinsPreserveReservationAndIndependentContinuation) {

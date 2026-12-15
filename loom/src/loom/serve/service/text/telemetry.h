@@ -12,6 +12,7 @@
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/scheduling_quantum.h"
 #include "loom/serve/service/text/session.h"
+#include "loom/service/outcome.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/text/schedule.h"
@@ -59,6 +60,20 @@ void loom_serve_text_telemetry_deinitialize(
 // Counts a protocol receipt exactly once, before validation and admission.
 loom_serve_text_receipt_t loom_serve_text_telemetry_begin(
     loom_serve_text_telemetry_t* telemetry);
+
+// Saves the bounded reason before a consuming reply can transfer the original
+// status to a caller or destroy the recipient. Only history reads these bytes.
+void loom_serve_text_telemetry_capture_reason(
+    const loom_serve_text_telemetry_t* telemetry, const iree_status_t status,
+    loom_service_telemetry_diagnostic_t* out_reason);
+
+// Settles a one-shot reply after the consuming call. A successful operation
+// has no reason. Takes the delivery status. Delivery cannot undo side effects.
+void loom_serve_text_telemetry_reply(
+    loom_serve_text_telemetry_t* telemetry, loom_serve_text_receipt_t receipt,
+    loom_service_work_result_t work,
+    const loom_service_telemetry_diagnostic_t* reason, iree_status_t status,
+    bool delivered);
 
 // Records the final protocol outcome; status is borrowed, not consumed.
 void loom_serve_text_telemetry_end(loom_serve_text_telemetry_t* telemetry,

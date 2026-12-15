@@ -171,12 +171,14 @@ static iree_status_t loom_serve_text_stream_publish(
   return iree_ok_status();
 }
 
-static void loom_serve_text_stream_reject(loom_serve_text_sink_t* base,
-                                          iree_status_t failure) {
+static iree_status_t loom_serve_text_stream_reply_error(
+    loom_serve_text_sink_t* base, iree_status_t cause, bool* out_delivered) {
   loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
-  stream->status = failure;
+  *out_delivered = stream->caller_open;
+  stream->status = cause;
   stream->service_open = false;
   loom_serve_text_stream_release(stream);
+  return iree_ok_status();
 }
 
 static void loom_serve_text_stream_end(loom_serve_text_sink_t* base,
@@ -259,7 +261,7 @@ iree_status_t loom_serve_text_stream_allocate(
       .complete = loom_serve_text_stream_complete,
       .stage_error = loom_serve_text_stream_stage_error,
       .publish = loom_serve_text_stream_publish,
-      .reject = loom_serve_text_stream_reject,
+      .reply_error = loom_serve_text_stream_reply_error,
       .end = loom_serve_text_stream_end,
       .unavailable = loom_serve_text_stream_unavailable};
   stream->base.vtable = &vtable;

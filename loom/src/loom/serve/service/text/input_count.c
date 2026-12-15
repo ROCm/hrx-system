@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/serve/service/text/http.h"
+#include "loom/service/outcome.h"
 #include "loom/service/telemetry/record.h"
 
 iree_status_t loom_serve_text_input_count_initialize(
@@ -45,8 +46,9 @@ void loom_serve_text_input_count_enqueue(
                                             &header) ||
       loom_serve_http_request_lookup_header(
           request, IREE_SV("X-Loom-Checkpoint"), &header)) {
-    loom_serve_text_http_reject(
-        telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+    loom_serve_text_http_answer_error(
+        telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "input counting is stateless; omit X-Loom-Session "
                          "and X-Loom-Checkpoint"),
@@ -54,8 +56,9 @@ void loom_serve_text_input_count_enqueue(
     return;
   }
   if (queue->count == queue->capacity) {
-    loom_serve_text_http_reject(
-        telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
+    loom_serve_text_http_answer_error(
+        telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
         iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                          "input counting queue is full"),
         queue->host_allocator);
@@ -154,8 +157,8 @@ iree_status_t loom_serve_text_input_count_complete(
   if (!iree_status_is_ok(rejection)) {
     const bool unsupported = iree_status_is_unimplemented(rejection);
     const bool exhausted = iree_status_is_resource_exhausted(rejection);
-    loom_serve_text_http_reject(
-        telemetry, request.claim, request.receipt,
+    loom_serve_text_http_answer_error(
+        telemetry, request.claim, request.receipt, LOOM_SERVICE_WORK_DECLINED,
         unsupported ? LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED
         : exhausted ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
                     : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
@@ -166,28 +169,13 @@ iree_status_t loom_serve_text_input_count_complete(
   iree_status_t status = iree_string_builder_append_format(
       scratch, "{\"object\":\"response.input_tokens\",\"input_tokens\":%zu}",
       queue->input_tokens);
-  if (iree_status_is_ok(status)) {
-    const loom_serve_http_response_head_t head = {
-        .status = LOOM_SERVE_HTTP_STATUS_OK,
-        .content_type = IREE_SV("application/json"),
-    };
-    const loom_serve_http_packet_t body =
-        loom_serve_http_packet_from_bytes(iree_string_builder_view(scratch));
-    bool delivered = false;
-    iree_status_t sent =
-        loom_serve_http_claim_reply(request.claim, &head, &body, &delivered);
-    loom_serve_text_telemetry_end(telemetry, request.receipt,
-                                  iree_status_is_ok(sent) && delivered
-                                      ? LOOM_SERVICE_TELEMETRY_COMPLETED
-                                      : LOOM_SERVICE_TELEMETRY_CANCELLED,
-                                  0, sent);
-    iree_status_free(sent);
-  } else {
-    loom_serve_text_telemetry_end(telemetry, request.receipt,
-                                  LOOM_SERVICE_TELEMETRY_FAILED, 0, status);
-    loom_serve_http_claim_abort(request.claim);
-    iree_status_free(status);
-  }
+  bool delivered = false;
+  status = loom_serve_text_http_reply_json(
+      request.claim, LOOM_SERVE_HTTP_STATUS_OK, status,
+      iree_string_builder_view(scratch), &delivered);
+  loom_serve_text_telemetry_reply(telemetry, request.receipt,
+                                  LOOM_SERVICE_WORK_COMPLETED, NULL, status,
+                                  delivered);
   return iree_ok_status();
 }
 

@@ -7,14 +7,11 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_CHECKPOINT_CONTROL_H_
 #define LOOM_SERVE_SERVICE_TEXT_CHECKPOINT_CONTROL_H_
 
-#include "loom/service/telemetry/record.h"
+#include "iree/base/api.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-struct loom_serve_text_receipt_t;
-struct loom_serve_text_telemetry_t;
 
 typedef enum loom_serve_text_checkpoint_action_e {
   LOOM_SERVE_TEXT_CHECKPOINT_ACTION_PIN,
@@ -55,23 +52,17 @@ typedef struct loom_serve_text_checkpoint_consumer_t {
   void* self;
   // Monotonic caller interest, independent of accepted native side effects.
   bool (*is_open)(void* self);
-  // Consumes successful or locally rejected delivery after retirement. A
-  // nonnull result denotes success; otherwise failure is a borrowed rejection.
-  // Ends delivery accounting, including a transport peer lost during send.
-  // Scratch is borrowed only at this retired model boundary. Response
-  // allocation failure belongs to this receipt and is consumed with it.
-  void (*end)(void* self, const loom_serve_text_checkpoint_request_t* request,
-              const loom_serve_text_checkpoint_result_t* result,
-              const iree_status_t failure,
-              struct loom_serve_text_telemetry_t* telemetry,
-              const struct loom_serve_text_receipt_t* receipt,
-              iree_string_builder_t* scratch);
-  // Consumes a cancelled or failed receipt without allocating a response.
-  // Native storage belongs to model retirement, never to this recipient.
-  void (*abort)(void* self, loom_service_telemetry_outcome_t outcome,
-                const iree_status_t status,
-                struct loom_serve_text_telemetry_t* telemetry,
-                const struct loom_serve_text_receipt_t* receipt);
+  // Consumes the receipt and cause. A nonnull result carries the committed
+  // operation. Otherwise failure describes a local decline. Reports acceptance
+  // on OK. The scratch builder is borrowed only through this call.
+  iree_status_t (*end)(void* self,
+                       const loom_serve_text_checkpoint_request_t* request,
+                       const loom_serve_text_checkpoint_result_t* result,
+                       iree_status_t failure, iree_string_builder_t* scratch,
+                       bool* out_delivered);
+  // Consumes a withdrawn receipt or borrows the shared failure for a final
+  // notice. Returns only failure to submit that notice.
+  iree_status_t (*abort)(void* self, const iree_status_t model_failure);
 } loom_serve_text_checkpoint_consumer_t;
 
 // Validates external operation and identifiers before service admission. No

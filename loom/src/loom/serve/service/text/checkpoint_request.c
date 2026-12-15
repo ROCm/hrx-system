@@ -8,27 +8,57 @@
 
 #include <string.h>
 
+#include "loom/service/outcome.h"
 #include "loom/service/telemetry/record.h"
+
+// The consuming call may release the request's backing storage. Settle from
+// the saved receipt and delivery result, independently of the committed
+// mutation.
+static void loom_serve_text_checkpoint_deliver(
+    loom_serve_text_checkpoint_operation_t* control,
+    loom_serve_text_telemetry_t* telemetry,
+    const loom_serve_text_checkpoint_result_t* result, iree_status_t failure,
+    iree_string_builder_t* scratch) {
+  const loom_serve_text_checkpoint_operation_t operation = *control;
+  memset(control, 0, sizeof(*control));
+  loom_service_telemetry_diagnostic_t reason;
+  if (!result) {
+    loom_serve_text_telemetry_capture_reason(telemetry, failure, &reason);
+  }
+  bool delivered = false;
+  iree_status_t status =
+      operation.consumer.end(operation.consumer.self, &operation.request,
+                             result, failure, scratch, &delivered);
+  loom_serve_text_telemetry_reply(
+      telemetry, operation.receipt,
+      result ? LOOM_SERVICE_WORK_COMPLETED : LOOM_SERVICE_WORK_DECLINED,
+      result ? NULL : &reason, status, delivered);
+}
 
 static void loom_serve_text_checkpoint_reject(
     loom_serve_text_checkpoint_operation_t* control,
     loom_serve_text_telemetry_t* telemetry, iree_status_t failure,
     iree_string_builder_t* scratch) {
-  const loom_serve_text_checkpoint_operation_t operation = *control;
-  memset(control, 0, sizeof(*control));
-  operation.consumer.end(operation.consumer.self, &operation.request, NULL,
-                         failure, telemetry, &operation.receipt, scratch);
-  iree_status_free(failure);
+  loom_serve_text_checkpoint_deliver(control, telemetry, NULL, failure,
+                                     scratch);
 }
 
-static void loom_serve_text_checkpoint_fail(
+static void loom_serve_text_checkpoint_retire(
     loom_serve_text_checkpoint_operation_t* control,
-    loom_serve_text_telemetry_t* telemetry, const iree_status_t status) {
+    loom_serve_text_telemetry_t* telemetry, const iree_status_t model_failure) {
   const loom_serve_text_checkpoint_operation_t operation = *control;
   memset(control, 0, sizeof(*control));
-  operation.consumer.abort(operation.consumer.self,
-                           LOOM_SERVICE_TELEMETRY_FAILED, status, telemetry,
-                           &operation.receipt);
+  loom_serve_text_telemetry_end(telemetry, operation.receipt,
+                                iree_status_is_ok(model_failure)
+                                    ? LOOM_SERVICE_TELEMETRY_CANCELLED
+                                    : LOOM_SERVICE_TELEMETRY_FAILED,
+                                0, model_failure);
+  iree_status_t notice =
+      operation.consumer.abort(operation.consumer.self, model_failure);
+  if (!iree_status_is_ok(notice)) {
+    loom_serve_text_telemetry_diagnose(telemetry, operation.receipt.serial,
+                                       notice);
+  }
 }
 
 static void loom_serve_text_checkpoint_reply(
@@ -49,13 +79,10 @@ static void loom_serve_text_checkpoint_reply(
     loom_serve_text_checkpoint_request_abort(control, telemetry);
     return;
   }
-  const loom_serve_text_checkpoint_operation_t operation = *control;
-  memset(control, 0, sizeof(*control));
   const loom_serve_text_checkpoint_result_t result = {.position = position,
                                                       .host_bytes = host_bytes};
-  operation.consumer.end(operation.consumer.self, &operation.request, &result,
-                         iree_ok_status(), telemetry, &operation.receipt,
-                         scratch);
+  loom_serve_text_checkpoint_deliver(control, telemetry, &result,
+                                     iree_ok_status(), scratch);
 }
 
 iree_status_t loom_serve_text_checkpoint_request_submit(
@@ -135,7 +162,7 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
         checkpoint, source.session->row, &source.session->completion,
         out_frontier);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_checkpoint_fail(control, telemetry, status);
+      loom_serve_text_checkpoint_retire(control, telemetry, status);
       return status;
     }
     if (!checkpoint->state) {
@@ -169,7 +196,7 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
     iree_status_t status = loom_serve_text_checkpoint_submit_suspend(
         checkpoint->state, out_frontier);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_checkpoint_fail(control, telemetry, status);
+      loom_serve_text_checkpoint_retire(control, telemetry, status);
       return status;
     }
     control->checkpoint = checkpoint;
@@ -207,15 +234,6 @@ void loom_serve_text_checkpoint_request_abort(
     loom_serve_text_checkpoint_operation_t* control,
     loom_serve_text_telemetry_t* telemetry) {
   if (control->consumer.self) {
-    const loom_serve_text_checkpoint_operation_t operation = *control;
-    memset(control, 0, sizeof(*control));
-    const bool failed = !iree_status_is_ok(telemetry->failure);
-    operation.consumer.abort(operation.consumer.self,
-                             failed ? LOOM_SERVICE_TELEMETRY_FAILED
-                                    : LOOM_SERVICE_TELEMETRY_CANCELLED,
-                             failed
-                                 ? telemetry->failure
-                                 : iree_status_from_code(IREE_STATUS_CANCELLED),
-                             telemetry, &operation.receipt);
+    loom_serve_text_checkpoint_retire(control, telemetry, telemetry->failure);
   }
 }

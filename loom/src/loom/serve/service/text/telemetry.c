@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "loom/serve/service/text/chat.h"
+#include "loom/service/outcome.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/text/schedule.h"
 
@@ -160,9 +161,49 @@ static void loom_serve_text_telemetry_end_diagnostic(
   loom_service_telemetry_latency_observe(&telemetry->latency.outcomes[outcome],
                                          telemetry_payload.duration_ns);
   telemetry_payload.input_tokens = input_tokens;
-  telemetry_payload.diagnostic = *diagnostic;
+  if (diagnostic) {
+    telemetry_payload.diagnostic = *diagnostic;
+  }
   memcpy(record.data.words, &telemetry_payload, sizeof(telemetry_payload));
   loom_runtime_telemetry_stream_append(telemetry->stream, &record);
+}
+
+void loom_serve_text_telemetry_capture_reason(
+    const loom_serve_text_telemetry_t* telemetry, const iree_status_t status,
+    loom_service_telemetry_diagnostic_t* out_reason) {
+  if (telemetry->stream) {
+    loom_service_telemetry_diagnostic_capture(status, out_reason);
+  }
+}
+
+void loom_serve_text_telemetry_reply(
+    loom_serve_text_telemetry_t* telemetry, loom_serve_text_receipt_t receipt,
+    loom_service_work_result_t work,
+    const loom_service_telemetry_diagnostic_t* reason, iree_status_t status,
+    bool delivered) {
+  const loom_service_delivery_result_t delivery =
+      !iree_status_is_ok(status) ? LOOM_SERVICE_DELIVERY_FAILED
+      : delivered                ? LOOM_SERVICE_DELIVERY_ACCEPTED
+                                 : LOOM_SERVICE_DELIVERY_WITHDRAWN;
+  const loom_service_telemetry_outcome_t outcome =
+      loom_service_request_outcome(work, delivery);
+  // Failed work owns the primary cause. For a deliberate decline whose reply
+  // failed, the send is the operational error and the reason stays distinct.
+  if (!iree_status_is_ok(status) && telemetry->stream) {
+    if (reason) {
+      loom_serve_text_record_error(telemetry, receipt.serial, reason);
+    }
+    loom_service_telemetry_diagnostic_t failure;
+    loom_service_telemetry_diagnostic_capture(status, &failure);
+    loom_serve_text_record_error(telemetry, receipt.serial, &failure);
+    loom_serve_text_telemetry_end_diagnostic(
+        telemetry, receipt, outcome, 0,
+        work == LOOM_SERVICE_WORK_FAILED ? reason : &failure);
+  } else {
+    loom_serve_text_telemetry_end_diagnostic(telemetry, receipt, outcome, 0,
+                                             reason);
+  }
+  iree_status_free(status);
 }
 
 void loom_serve_text_telemetry_end(loom_serve_text_telemetry_t* telemetry,

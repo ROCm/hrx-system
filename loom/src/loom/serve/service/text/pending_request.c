@@ -7,6 +7,7 @@
 #include "loom/serve/service/text/pending_request.h"
 
 #include "loom/serve/service/text/schedule.h"
+#include "loom/service/outcome.h"
 #include "loom/service/telemetry/record.h"
 
 iree_status_t loom_serve_text_pending_request_prepare(
@@ -102,9 +103,18 @@ void loom_serve_text_pending_request_reject(
     loom_serve_text_pending_request_t* request,
     loom_serve_text_telemetry_t* telemetry, iree_status_t failure,
     iree_allocator_t host_allocator) {
-  failure = iree_status_join(failure, loom_serve_text_pending_request_release(
-                                          request, host_allocator));
-  loom_serve_text_telemetry_end(telemetry, request->receipt,
-                                LOOM_SERVICE_TELEMETRY_REJECTED, 0, failure);
-  loom_serve_text_sink_reject(request->sink, failure);
+  iree_status_t cleanup =
+      loom_serve_text_pending_request_release(request, host_allocator);
+  const bool failed = !iree_status_is_ok(cleanup);
+  loom_service_telemetry_diagnostic_t reason;
+  loom_serve_text_telemetry_capture_reason(telemetry,
+                                           failed ? cleanup : failure, &reason);
+  const loom_serve_text_receipt_t receipt = request->receipt;
+  bool delivered = false;
+  iree_status_t status = loom_serve_text_sink_reply_error(
+      request->sink, iree_status_join(failure, cleanup), &delivered);
+  loom_serve_text_telemetry_reply(
+      telemetry, receipt,
+      failed ? LOOM_SERVICE_WORK_FAILED : LOOM_SERVICE_WORK_DECLINED, &reason,
+      status, delivered);
 }

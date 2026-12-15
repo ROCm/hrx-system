@@ -27,8 +27,6 @@ class TextHttpFixture : public ::testing::Test {
     iree_string_builder_initialize(iree_allocator_system(), &reasoning_);
     iree_string_builder_initialize(iree_allocator_system(), &scratch_);
     loom_serve_text_tool_calls_initialize(iree_allocator_system(), &calls_);
-    IREE_ASSERT_OK(loom_serve_text_telemetry_initialize(
-        nullptr, iree_allocator_system(), &telemetry_));
     IREE_ASSERT_OK(iree_async_proactor_pool_create(
         1, nullptr, iree_async_proactor_pool_options_default(),
         iree_allocator_system(), &pool_));
@@ -46,13 +44,12 @@ class TextHttpFixture : public ::testing::Test {
                    client_.put()));
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(http_.TakeRequest(client_.get(), &connection_, &request));
-    receipt_ = loom_serve_text_telemetry_begin(&telemetry_);
   }
 
   void AllocateSink() {
     auto status = loom_serve_text_http_sink_allocate(
-        connection_, &telemetry_, receipt_, LOOM_SERVE_TEXT_PROTOCOL_CHAT,
-        iree_allocator_system(), &sink_);
+        connection_, LOOM_SERVE_TEXT_PROTOCOL_CHAT, iree_allocator_system(),
+        &sink_);
     IREE_ASSERT_OK(status);
     connection_ = nullptr;
   }
@@ -68,7 +65,6 @@ class TextHttpFixture : public ::testing::Test {
     IREE_EXPECT_OK(loom_serve_http_listener_free(listener_));
     loom_serve_http_server_free(server_);
     iree_async_proactor_pool_release(pool_);
-    loom_serve_text_telemetry_deinitialize(&telemetry_);
     loom_serve_text_tool_calls_deinitialize(&calls_);
     iree_string_builder_deinitialize(&scratch_);
     iree_string_builder_deinitialize(&reasoning_);
@@ -125,12 +121,8 @@ class TextHttpFixture : public ::testing::Test {
   loom_serve::testing::HttpHarness http_;
   // Client descriptor closed even if an assertion exits early.
   loom_serve::testing::HttpClient client_;
-  // Owner accounting borrowed by the production adapter.
-  loom_serve_text_telemetry_t telemetry_ = {};
   // Undelivered claim, transferred to the selected sink on allocation.
   loom_serve_http_claim_t* connection_ = nullptr;
-  // Admission identity shared by the transport and telemetry.
-  loom_serve_text_receipt_t receipt_ = {};
   // Owned production receipt; teardown cancels an unfinished transaction.
   loom_serve_text_sink_t* sink_ = nullptr;
   // Deterministic wire metadata independent of wall time.
@@ -328,7 +320,10 @@ TEST_P(TextHttpRejectionTest, PreservesFailureCodeAndAvailability) {
   const auto test = GetParam();
   auto* sink = sink_;
   sink_ = nullptr;
-  loom_serve_text_sink_reject(sink, iree_status_from_code(test.status));
+  bool delivered = false;
+  IREE_ASSERT_OK(loom_serve_text_sink_reply_error(
+      sink, iree_status_from_code(test.status), &delivered));
+  EXPECT_TRUE(delivered);
   std::string response;
   IREE_ASSERT_OK(http_.Read(client_.release(), false, &response));
   EXPECT_EQ(response.find(test.http), 0u) << response;
@@ -359,14 +354,12 @@ class TextCheckpointHttpRejectionTest
 TEST_F(TextHttpFixture, ModelFailureReachesPendingCheckpoint) {
   const auto consumer = loom_serve_text_checkpoint_http_consumer(connection_);
   connection_ = nullptr;
-  consumer.abort(consumer.self, LOOM_SERVICE_TELEMETRY_FAILED,
-                 iree_status_from_code(IREE_STATUS_DATA_LOSS), &telemetry_,
-                 &receipt_);
+  IREE_ASSERT_OK(consumer.abort(consumer.self,
+                                iree_status_from_code(IREE_STATUS_DATA_LOSS)));
   std::string response;
   IREE_ASSERT_OK(http_.Read(client_.release(), false, &response));
   EXPECT_EQ(response.find("HTTP/1.1 503 "), 0u);
   EXPECT_NE(response.find("DATA_LOSS"), std::string::npos);
-  EXPECT_EQ(telemetry_.counters.failed, 1u);
 }
 
 TEST_P(TextCheckpointHttpRejectionTest, PreservesFailureCodeAndAvailability) {
@@ -378,9 +371,11 @@ TEST_P(TextCheckpointHttpRejectionTest, PreservesFailureCodeAndAvailability) {
       .session = IREE_SV("session"),
   };
   const auto test = GetParam();
-  consumer.end(consumer.self, &request, nullptr,
-               iree_status_from_code(test.status), &telemetry_, &receipt_,
-               &scratch_);
+  bool delivered = false;
+  IREE_ASSERT_OK(consumer.end(consumer.self, &request, nullptr,
+                              iree_status_from_code(test.status), &scratch_,
+                              &delivered));
+  EXPECT_TRUE(delivered);
   std::string response;
   IREE_ASSERT_OK(http_.Read(client_.release(), false, &response));
   EXPECT_EQ(response.find(test.http), 0u) << response;

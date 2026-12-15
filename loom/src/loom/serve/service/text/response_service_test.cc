@@ -14,49 +14,52 @@ namespace {
 using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::OwnerFailingAllocator;
 using loom_serve::testing::text::SourceTextServiceTest;
-using loom_serve::testing::text::TextSendFailureServiceTest;
+using loom_serve::testing::text::TextReplyServiceTest;
 
 class TextRequestFailureServiceTest : public SourceTextServiceTest {};
 
-TEST_F(TextSendFailureServiceTest, FailedSendSettlesOnlyItsOwnRequest) {
-  const auto options = ServiceOptions();
-  loom_serve_text_service_t* value = nullptr;
-  IREE_ASSERT_OK(loom_serve_text_service_allocate(model_, &options, nullptr,
-                                                  host_allocator_, &value));
-  const auto destroy = [](loom_serve_text_service_t* service) {
-    loom_serve_text_service_free(service, IREE_STATUS_OK);
-  };
-  std::unique_ptr<loom_serve_text_service_t, decltype(destroy)> service(
-      value, destroy);
-  const auto interface = loom_serve_text_service_interface(value);
-  Observe(interface);
-  auto idle = [&] {
-    return !interface.runtime.vtable->is_pending(interface.runtime.self) &&
-           !interface.runtime.vtable->is_active(interface.runtime.self) &&
-           !interface.snapshot(interface.runtime.self).queued_requests;
-  };
-  loom_serve_http_claim_t* claim = nullptr;
+TEST_F(TextReplyServiceTest, FailedSendSettlesOnlyItsOwnRequest) {
   for (bool streaming : {false, true}) {
     SCOPED_TRACE(streaming);
     const int client = Send(
         streaming
             ? Request(Message("user", "ab"), 2)
             : R"({"model":"fixture-text","max_tokens":2,"messages":[{"role":"user","content":"ab"}]})");
-    ASSERT_NO_FATAL_FAILURE(Accept(client, interface, &claim));
-    const auto before = *interface.telemetry.counters;
-    send_allocator_.FailNextOwnerAllocation();
-    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
-    ASSERT_FALSE(send_allocator_.armed());
-    EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
-    EXPECT_EQ(interface.telemetry.counters->failed, before.failed + 1);
-    EXPECT_EQ(interface.telemetry.counters->cancelled, 0u);
+    ASSERT_NO_FATAL_FAILURE(Dispatch(client, true));
     const int peer = Send(Request(Message("user", "bax"), 2));
-    ASSERT_NO_FATAL_FAILURE(Accept(peer, interface, &claim));
-    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
+    ASSERT_NO_FATAL_FAILURE(Dispatch(peer));
     EXPECT_EQ(Content(Read(peer)), Oracle::Complete("bax", 2));
-    EXPECT_EQ(interface.telemetry.counters->completed, before.completed + 1);
   }
-  interface.runtime.vtable->set_observer(interface.runtime.self, {});
+  EXPECT_EQ(interface_.telemetry.counters->completed, 2u);
+}
+
+TEST_F(TextReplyServiceTest, DeclineRequiresAnAcceptedReply) {
+  for (const auto& path :
+       {"/invalid", "/v1/chat/completions", "/v1/checkpoints/missing"}) {
+    SCOPED_TRACE(path);
+    auto send = [&] {
+      return std::string(path) == "/v1/checkpoints/missing"
+                 ? Send("", "", path, "DELETE")
+                 : Send("{", "", path);
+    };
+    ASSERT_NO_FATAL_FAILURE(Dispatch(send(), true));
+    const int client = send();
+    ASSERT_NO_FATAL_FAILURE(Dispatch(client));
+    EXPECT_EQ(Read(client).find("HTTP/1.1 4"), 0u);
+  }
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 3u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 3u);
+}
+
+TEST_F(TextReplyServiceTest, InputCountRemainsAvailableAfterSendFailure) {
+  const auto body = Request(Message("user", "ab"), 2);
+  const char* query = "/v1/chat/completions/input_tokens";
+  ASSERT_NO_FATAL_FAILURE(Dispatch(Send(body, "", query), true));
+  const int count = Send(body, "", query);
+  ASSERT_NO_FATAL_FAILURE(Dispatch(count));
+  ExpectInputTokens(Read(count), 2);
+  EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
 }
 
 TEST_F(TextRequestFailureServiceTest,
@@ -137,7 +140,8 @@ TEST_F(TextRequestFailureServiceTest,
   EXPECT_FALSE(allocator.armed());
   EXPECT_TRUE(Read(rejected, /*allow_empty=*/true).empty());
   EXPECT_EQ(Content(Read(peer)), Oracle::Complete(peer_prompt, 2));
-  EXPECT_EQ(interface.telemetry.counters->rejected, 1u);
+  EXPECT_EQ(interface.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface.telemetry.counters->rejected, 0u);
   EXPECT_EQ(interface.telemetry.counters->completed, 1u);
 
   const int invalid_route = Send("{}", "", "/invalid");
@@ -145,7 +149,8 @@ TEST_F(TextRequestFailureServiceTest,
   ASSERT_NO_FATAL_FAILURE(Accept(invalid_route, interface, &claim));
   EXPECT_FALSE(allocator.armed());
   EXPECT_TRUE(Read(invalid_route, /*allow_empty=*/true).empty());
-  EXPECT_EQ(interface.telemetry.counters->rejected, 2u);
+  EXPECT_EQ(interface.telemetry.counters->failed, 2u);
+  EXPECT_EQ(interface.telemetry.counters->rejected, 0u);
   EXPECT_EQ(interface.telemetry.counters->completed, 1u);
 
   const std::string subsequent_prompt = "xab";
@@ -153,7 +158,8 @@ TEST_F(TextRequestFailureServiceTest,
   ASSERT_NO_FATAL_FAILURE(Accept(subsequent, interface, &claim));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
   EXPECT_EQ(Content(Read(subsequent)), Oracle::Complete(subsequent_prompt, 2));
-  EXPECT_EQ(interface.telemetry.counters->rejected, 2u);
+  EXPECT_EQ(interface.telemetry.counters->failed, 2u);
+  EXPECT_EQ(interface.telemetry.counters->rejected, 0u);
   EXPECT_EQ(interface.telemetry.counters->completed, 2u);
   interface.runtime.vtable->set_observer(interface.runtime.self, {});
 }

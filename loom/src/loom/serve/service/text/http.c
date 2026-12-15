@@ -9,6 +9,7 @@
 #include "loom/serve/http/json_error.h"
 #include "loom/serve/service/text/completion.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/service/outcome.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/util/json.h"
 
@@ -56,8 +57,7 @@ static iree_status_t loom_serve_text_http_error(const iree_status_t failure,
       message, output);
 }
 
-// Consumes the claim even if constructing the response failed.
-static iree_status_t loom_serve_text_http_send_error(
+iree_status_t loom_serve_text_http_reply_json(
     loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
     iree_status_t status, iree_string_view_t response, bool* out_delivered) {
   *out_delivered = false;
@@ -75,36 +75,37 @@ static iree_status_t loom_serve_text_http_send_error(
   return status;
 }
 
-static void loom_serve_text_http_reply_failure(
-    loom_serve_text_telemetry_t* telemetry, loom_serve_http_claim_t* claim,
-    loom_serve_text_receipt_t receipt, loom_serve_http_status_t response_status,
-    iree_status_t failure, iree_allocator_t host_allocator) {
-  // Input rejection may overlap a CPU output job using model scratch.
+iree_status_t loom_serve_text_http_reply_error(
+    loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
+    iree_status_t failure, iree_allocator_t host_allocator,
+    bool* out_delivered) {
+  // An admission error can overlap a CPU output job using model scratch.
   iree_string_builder_t response;
   iree_string_builder_initialize(host_allocator, &response);
   iree_status_t status = loom_serve_text_http_error(
       failure, IREE_SV("loom_request_error"), &response);
   iree_status_free(failure);
-  bool delivered = false;
-  status = loom_serve_text_http_send_error(claim, response_status, status,
+  status = loom_serve_text_http_reply_json(claim, response_status, status,
                                            iree_string_builder_view(&response),
-                                           &delivered);
-  if (!iree_status_is_ok(status)) {
-    loom_serve_text_telemetry_diagnose(telemetry, receipt.serial, status);
-  }
+                                           out_delivered);
   iree_string_builder_deinitialize(&response);
+  return status;
 }
 
-void loom_serve_text_http_reject(loom_serve_text_telemetry_t* telemetry,
-                                 loom_serve_http_claim_t* claim,
-                                 loom_serve_text_receipt_t receipt,
-                                 loom_serve_http_status_t response_status,
-                                 iree_status_t failure,
-                                 iree_allocator_t host_allocator) {
-  loom_serve_text_telemetry_end(telemetry, receipt,
-                                LOOM_SERVICE_TELEMETRY_REJECTED, 0, failure);
-  loom_serve_text_http_reply_failure(telemetry, claim, receipt, response_status,
-                                     failure, host_allocator);
+void loom_serve_text_http_answer_error(loom_serve_text_telemetry_t* telemetry,
+                                       loom_serve_http_claim_t* claim,
+                                       loom_serve_text_receipt_t receipt,
+                                       loom_service_work_result_t work,
+                                       loom_serve_http_status_t response_status,
+                                       iree_status_t failure,
+                                       iree_allocator_t host_allocator) {
+  loom_service_telemetry_diagnostic_t reason;
+  loom_serve_text_telemetry_capture_reason(telemetry, failure, &reason);
+  bool delivered = false;
+  iree_status_t status = loom_serve_text_http_reply_error(
+      claim, response_status, failure, host_allocator, &delivered);
+  loom_serve_text_telemetry_reply(telemetry, receipt, work, &reason, status,
+                                  delivered);
 }
 
 // A shared failure can originate in a different request. Leave its details on
@@ -126,7 +127,7 @@ iree_status_t loom_serve_text_http_unavailable(loom_serve_http_claim_t* claim,
   iree_string_builder_initialize_with_storage(storage, sizeof(storage), &error);
   iree_status_t status = loom_serve_text_http_model_error(code, &error);
   bool delivered = false;
-  return loom_serve_text_http_send_error(
+  return loom_serve_text_http_reply_json(
       claim, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE, status,
       iree_string_builder_view(&error), &delivered);
 }
@@ -140,10 +141,6 @@ typedef struct loom_serve_text_http_consumer_t {
   loom_serve_http_claim_t* claim;
   // Sole stream owner after the first SSE packet is accepted.
   loom_serve_http_stream_t* stream;
-  // Borrowed owner for failures answering pre-admission requests.
-  loom_serve_text_telemetry_t* telemetry;
-  // Stable protocol identity for delivery diagnostics.
-  loom_serve_text_receipt_t receipt;
   // Immutable output protocol selected from the accepted request route.
   loom_serve_text_protocol_t protocol;
   // True when published packets end on SSE event boundaries.
@@ -401,8 +398,8 @@ static void loom_serve_text_http_release(
   iree_allocator_free(consumer->host_allocator, consumer);
 }
 
-static void loom_serve_text_http_reject_consumer(loom_serve_text_sink_t* base,
-                                                 iree_status_t failure) {
+static iree_status_t loom_serve_text_http_sink_reply_error(
+    loom_serve_text_sink_t* base, iree_status_t failure, bool* out_delivered) {
   loom_serve_text_http_consumer_t* consumer =
       (loom_serve_text_http_consumer_t*)base;
   loom_serve_http_status_t response_status =
@@ -423,20 +420,12 @@ static void loom_serve_text_http_reject_consumer(loom_serve_text_sink_t* base,
     // against an available deployment. Other failures are not availability.
     response_status = LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE;
   }
-  if (consumer->claim) {
-    loom_serve_http_claim_t* claim = consumer->claim;
-    consumer->claim = NULL;
-    loom_serve_text_http_reply_failure(consumer->telemetry, claim,
-                                       consumer->receipt, response_status,
-                                       failure, consumer->host_allocator);
-  } else {
-    iree_status_free(failure);
-    if (consumer->stream) {
-      loom_serve_http_stream_abort(consumer->stream);
-      consumer->stream = NULL;
-    }
-  }
+  // A queued request cannot have published or exchanged its claim yet.
+  iree_status_t status = loom_serve_text_http_reply_error(
+      consumer->claim, response_status, failure, consumer->host_allocator,
+      out_delivered);
   loom_serve_text_http_release(consumer);
+  return status;
 }
 
 // A started event stream cannot change its HTTP status. Submit one terminal
@@ -513,7 +502,7 @@ static const loom_serve_text_sink_vtable_t loom_serve_text_http_vtable = {
     .complete = loom_serve_text_http_complete,
     .stage_error = loom_serve_text_http_stage_error,
     .publish = loom_serve_text_http_publish,
-    .reject = loom_serve_text_http_reject_consumer,
+    .reply_error = loom_serve_text_http_sink_reply_error,
     .end = loom_serve_text_http_end,
     .unavailable = loom_serve_text_http_sink_unavailable,
 };
@@ -525,14 +514,13 @@ static const loom_serve_text_sink_vtable_t
         .begin_sequence = loom_serve_text_http_begin_sequence,
         .append_sequence = loom_serve_text_http_append_sequence,
         .publish = loom_serve_text_http_publish,
-        .reject = loom_serve_text_http_reject_consumer,
+        .reply_error = loom_serve_text_http_sink_reply_error,
         .end = loom_serve_text_http_end,
         .unavailable = loom_serve_text_http_sink_unavailable,
 };
 
 iree_status_t loom_serve_text_http_sink_allocate(
-    loom_serve_http_claim_t* claim, loom_serve_text_telemetry_t* telemetry,
-    loom_serve_text_receipt_t receipt, loom_serve_text_protocol_t protocol,
+    loom_serve_http_claim_t* claim, loom_serve_text_protocol_t protocol,
     iree_allocator_t host_allocator, loom_serve_text_sink_t** out_sink) {
   *out_sink = NULL;
   loom_serve_text_http_consumer_t* consumer = NULL;
@@ -541,8 +529,6 @@ iree_status_t loom_serve_text_http_sink_allocate(
   *consumer = (loom_serve_text_http_consumer_t){
       .host_allocator = host_allocator,
       .claim = claim,
-      .telemetry = telemetry,
-      .receipt = receipt,
       .protocol = protocol,
       .event_stream = protocol == LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE,
       .response_status = LOOM_SERVE_HTTP_STATUS_OK,

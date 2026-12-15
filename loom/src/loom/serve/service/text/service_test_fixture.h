@@ -821,6 +821,54 @@ class TextSendFailureServiceTest : public SourceTextServiceTest {
   OwnerFailingAllocator send_allocator_;
 };
 
+class TextReplyServiceTest : public TextSendFailureServiceTest {
+ protected:
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(TextSendFailureServiceTest::SetUp());
+    const auto options = ServiceOptions();
+    IREE_ASSERT_OK(loom_serve_text_service_allocate(
+        model_, &options, nullptr, host_allocator_, &service_));
+    interface_ = loom_serve_text_service_interface(service_);
+    Observe(interface_);
+  }
+
+  void TearDown() override {
+    if (service_) {
+      interface_.runtime.vtable->set_observer(interface_.runtime.self, {});
+      loom_serve_text_service_free(service_, IREE_STATUS_OK);
+    }
+    TextSendFailureServiceTest::TearDown();
+  }
+
+  void Dispatch(int client, bool refuse_send = false) {
+    loom_serve_http_claim_t* claim = nullptr;
+    const auto before = *interface_.telemetry.counters;
+    if (refuse_send) {
+      send_allocator_.FailNextOwnerAllocation();
+    }
+    ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &claim));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+      return !interface_.runtime.vtable->is_pending(interface_.runtime.self) &&
+             !interface_.runtime.vtable->is_active(interface_.runtime.self) &&
+             !interface_.snapshot(interface_.runtime.self).queued_requests;
+    }));
+    EXPECT_EQ(interface_.telemetry.counters->requests, before.requests + 1);
+    if (refuse_send) {
+      ASSERT_FALSE(send_allocator_.armed());
+      EXPECT_TRUE(Read(client, /*allow_empty=*/true).empty());
+      EXPECT_EQ(interface_.telemetry.counters->failed, before.failed + 1);
+      EXPECT_EQ(interface_.telemetry.counters->rejected, before.rejected);
+      EXPECT_EQ(interface_.telemetry.counters->cancelled, before.cancelled);
+      EXPECT_EQ(interface_.telemetry.counters->completed, before.completed);
+    }
+  }
+
+  // The service owner serializes admission and the actual send.
+  loom_serve_text_service_t* service_ = nullptr;
+  // The observer and counters are borrowed through service retirement.
+  loom_serve_service_t interface_ = {};
+};
+
 // Source-service fixture whose model is created by the registration owner.
 class RegisteredSourceTextServiceTest : public SourceTextServiceTest {
  protected:

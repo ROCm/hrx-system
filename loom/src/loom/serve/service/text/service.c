@@ -216,8 +216,8 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   if (iree_string_view_starts_with(request->path,
                                    IREE_SV("/v1/checkpoints/"))) {
     if (service->control.consumer.self) {
-      loom_serve_text_http_reject(
-          &service->telemetry, claim, receipt,
+      loom_serve_text_http_answer_error(
+          &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
           LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
           iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                            "model control queue is full"),
@@ -228,9 +228,9 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
     iree_status_t status =
         loom_serve_text_checkpoint_http_parse(request, &input);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_http_reject(&service->telemetry, claim, receipt,
-                                  LOOM_SERVE_HTTP_STATUS_BAD_REQUEST, status,
-                                  service->host_allocator);
+      loom_serve_text_http_answer_error(
+          &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+          LOOM_SERVE_HTTP_STATUS_BAD_REQUEST, status, service->host_allocator);
       return;
     }
     service->control = (loom_serve_text_checkpoint_operation_t){
@@ -256,8 +256,9 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
                : (!input_count && !completion &&
                   !iree_string_view_equal(request->path,
                                           IREE_SV("/v1/chat/completions"))))) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
         iree_make_status(
             IREE_STATUS_NOT_FOUND,
             "use the model's declared endpoint or /v1/checkpoints/NAME; "
@@ -268,8 +269,8 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   }
   if (!iree_string_view_equal_case(loom_serve_http_request_media_type(request),
                                    IREE_SV("application/json"))) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt,
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
         LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "Content-Type must be application/json"),
@@ -294,9 +295,9 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
               : loom_serve_text_sequence_parse(
                     loom_serve_http_request_body_text(request), &sequence);
     if (!iree_status_is_ok(status)) {
-      loom_serve_text_http_reject(&service->telemetry, claim, receipt,
-                                  LOOM_SERVE_HTTP_STATUS_BAD_REQUEST, status,
-                                  service->host_allocator);
+      loom_serve_text_http_answer_error(
+          &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+          LOOM_SERVE_HTTP_STATUS_BAD_REQUEST, status, service->host_allocator);
       return;
     }
     name = iree_make_cstring_view(sequence.handle);
@@ -305,8 +306,9 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   const bool checkpointed = loom_serve_http_request_lookup_header(
       request, IREE_SV("X-Loom-Checkpoint"), &checkpoint_name);
   if (completion && (named || checkpointed)) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "raw completions are stateless; omit X-Loom-Session "
                          "and X-Loom-Checkpoint"),
@@ -314,16 +316,18 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
     return;
   }
   if (checkpointed && !checkpoint_name.size) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "X-Loom-Checkpoint requires a nonempty identifier"),
         service->host_allocator);
     return;
   }
   if (encodes && sequence.append && checkpoint_name.size) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(
             IREE_STATUS_INVALID_ARGUMENT,
             "checkpoint forks create a new sequence; omit session"),
@@ -337,16 +341,17 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   if (!iree_status_is_ok(status)) {
     const bool missing = iree_status_is_not_found(status);
     const bool conflict = iree_status_is_already_exists(status);
-    loom_serve_text_http_reject(&service->telemetry, claim, receipt,
-                                missing    ? LOOM_SERVE_HTTP_STATUS_NOT_FOUND
-                                : conflict ? LOOM_SERVE_HTTP_STATUS_CONFLICT
-                                           : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
-                                status, service->host_allocator);
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
+        missing    ? LOOM_SERVE_HTTP_STATUS_NOT_FOUND
+        : conflict ? LOOM_SERVE_HTTP_STATUS_CONFLICT
+                   : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+        status, service->host_allocator);
     return;
   }
   if (service->pending.count == service->pending.capacity) {
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt,
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
         LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
         iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                          "pending request queue is full"),
@@ -355,12 +360,12 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   }
   loom_serve_text_submission_t submission = {.name = name};
   status = loom_serve_text_http_sink_allocate(
-      claim, &service->telemetry, receipt, protocol, service->host_allocator,
-      &submission.sink);
+      claim, protocol, service->host_allocator, &submission.sink);
   if (!iree_status_is_ok(status)) {
-    loom_serve_text_http_reject(&service->telemetry, claim, receipt,
-                                LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
-                                status, service->host_allocator);
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_FAILED,
+        LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE, status,
+        service->host_allocator);
     return;
   }
   submission.body = loom_serve_http_claim_take_body(claim);
@@ -1484,8 +1489,8 @@ static void loom_serve_text_accept(void* self, loom_serve_http_claim_t* claim,
   if (service->stopping ||
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
     service->stopping = true;
-    loom_serve_text_http_reject(
-        &service->telemetry, claim, receipt,
+    loom_serve_text_http_answer_error(
+        &service->telemetry, claim, receipt, LOOM_SERVICE_WORK_DECLINED,
         LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
         iree_make_status(IREE_STATUS_UNAVAILABLE, "text service is stopping"),
         service->host_allocator);
