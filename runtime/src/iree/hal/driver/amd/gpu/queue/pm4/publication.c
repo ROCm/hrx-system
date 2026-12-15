@@ -704,7 +704,8 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
                                                  command->writes_private_data);
   const iree_hal_amd_gpu_pm4_barrier_t after = {
       .release_cache_control =
-          release_to_host ? queue->options.barriers.release : 0,
+          command->release_cache_control |
+          (release_to_host ? queue->options.barriers.release : 0),
   };
   const uint32_t tail_words =
       iree_hal_amd_gpu_pm4_barrier_tail_word_count(after) +

@@ -625,7 +625,9 @@ TEST_P(PublicationTest, InlineTimestampReleasesItsPrivateDrainWord) {
   spec_.flags = IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_COMMAND_TIMESTAMPS;
   spec_.timestamp_valid_bits = 64;
   spec_.timestamp_frequency_hz = 1000000;
-  for (uint32_t i = 0; i < 2; ++i) {
+  for (uint32_t i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    const bool shader_release = i == 2;
     iree_hal_command_buffer_t* recording = nullptr;
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_buffer_create(
         &family_, &programs_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
@@ -648,6 +650,18 @@ TEST_P(PublicationTest, InlineTimestampReleasesItsPrivateDrainWord) {
           IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
           iree_hal_make_buffer_ref(buffer_, 0, 8),
           IREE_HAL_TIMESTAMP_FLAG_NONE));
+      if (shader_release) {
+        const iree_hal_memory_barrier_t memory = {
+            .source_scope = IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE,
+        };
+        const iree_hal_barrier_t barrier = {
+            .source_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
+            .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+            .memory_barrier_count = 1,
+            .memory_barriers = &memory,
+        };
+        IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &barrier));
+      }
     }
     IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
     iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
@@ -658,22 +672,81 @@ TEST_P(PublicationTest, InlineTimestampReleasesItsPrivateDrainWord) {
     ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_execute(&queue_, submission, i),
               IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
     if (i == 0) {
-      ExpectOperations({{kAcquire, acquire()}, {kJoin, 0}, {kRelease, 0}});
+      ExpectOperations({{kAcquire, acquire()}, {kRelease, 0}});
       EXPECT_EQ(arguments_.end, 0u);
     } else {
+      // The authored shader cache action and the private drain word's
+      // system writeback must both survive on the same release.
+      const uint32_t shader = GetParam().major == 11 ? 0x4140e : 0x41404;
       ExpectOperations({{kAcquire, acquire()},
                         {kWrite, arguments_.address},
-                        {kRelease, release()}});
-      EXPECT_EQ(arguments_.end, granule());
+                        {kRelease, release() | (shader_release ? shader : 0)}});
+      EXPECT_EQ(arguments_.end, i * granule());
     }
     Retire(i);
     iree_hal_command_buffer_release(recording);
   }
 }
 
+TEST_P(PublicationTest, OnlyTheFinalReleaseCanMoveToCompletion) {
+  // Exercise a shader fill between two barriers on every target.
+  constexpr size_t kLength = 512;
+  ASSERT_NO_FATAL_FAILURE(
+      PrepareBuffer(kLength, IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET));
+  for (uint32_t i = 0; i < 2; ++i) {
+    const bool acquire_at_exit = i == 1;
+    SCOPED_TRACE(acquire_at_exit);
+    iree_hal_command_buffer_t* recording = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_buffer_create(
+        &family_, &programs_, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+        IREE_HAL_COMMAND_CATEGORY_ANY, 0, 65536, 0, &queue_.options.barriers,
+        iree_allocator_system(), &recording));
+    IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
+    iree_hal_barrier_t barrier = {
+        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+        .target_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
+        .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+    };
+    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &barrier));
+    const uint32_t pattern = 42;
+    IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
+        recording, iree_hal_make_buffer_ref(buffer_, 0, kLength), &pattern,
+        sizeof(pattern), 0));
+    barrier.source_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER;
+    barrier.target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE;
+    if (acquire_at_exit) {
+      barrier.flags |= IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE;
+    }
+    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &barrier));
+    IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
+    iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+    IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create_execute(
+        &queue_.captures, false, {}, {}, recording, {},
+        &queue_.options.barriers, 0, &submission));
+    EXPECT_EQ(submission->execute.program->operation_count, 3u);
+    iree_hal_command_buffer_release(recording);
+    ASSERT_EQ(iree_hal_amd_gpu_pm4_publish_execute(&queue_, submission, i),
+              IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED);
+    Operations expected = {{kAcquire, acquire()},
+                           {kJoin, 0},
+                           {kAcquire, queue_.options.barriers.release},
+                           {kBind, arguments_.address + i * granule()},
+                           {kDispatch, 0}};
+    if (acquire_at_exit) {
+      expected.emplace_back(kJoin, 0);
+      expected.emplace_back(kAcquire, acquire());
+    }
+    expected.emplace_back(kRelease, acquire_at_exit ? 0 : release());
+    ExpectOperations(expected);
+    Retire(i);
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     PhysicalTargets, PublicationTest,
-    ::testing::Values(iree_hal_amd_gpu_gfxip_version_t{11, 5, 1},
+    ::testing::Values(iree_hal_amd_gpu_gfxip_version_t{11, 0, 0},
+                      iree_hal_amd_gpu_gfxip_version_t{11, 5, 1},
+                      iree_hal_amd_gpu_gfxip_version_t{11, 7, 0},
                       iree_hal_amd_gpu_gfxip_version_t{12, 0, 1},
                       iree_hal_amd_gpu_gfxip_version_t{12, 5, 0}));
 

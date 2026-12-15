@@ -1903,6 +1903,10 @@ TEST_P(GpuNativeDispatchTest, FixedArgumentsSurviveQueuedReplayAndTrim) {
       const auto* pool =
           iree_containerof(invocation.program->resident.pool,
                            iree_hal_amd_gpu_pm4_program_pool_t, storage);
+      // Both entry and exit count even when the primary supplies their
+      // acquire and release on every replay.
+      EXPECT_EQ(invocation.program->operation_count, 2 * dispatch_count + 1);
+      EXPECT_NE(invocation.program->release_cache_control, 0u);
       // Table size changes the first-use repair mechanism, not the lifetime
       // of these fixed arguments. KERNEL exits still vary per invocation.
       EXPECT_EQ(invocation.program->invariant_fixups, !pool->chain);

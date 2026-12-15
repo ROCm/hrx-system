@@ -690,8 +690,10 @@ INSTANTIATE_TEST_SUITE_P(ProgramSize, GpuNativeRecordingSizeTest,
 TEST_F(GpuNativeRecordingTest, TransferBarriersJoinOnlyPendingCopies) {
   // Keep this extent on the DMA path so the test exercises pending DMA joins.
   constexpr uint32_t kLength = 2 * 1024 * 1024;
-  for (bool copy_at_exit : {false, true}) {
-    SCOPED_TRACE(copy_at_exit);
+  enum class Exit { kBarrier, kCopy, kCopyAndRelease };
+  for (auto exit : {Exit::kBarrier, Exit::kCopy, Exit::kCopyAndRelease}) {
+    SCOPED_TRACE(static_cast<int>(exit));
+    const bool copy_at_exit = exit != Exit::kBarrier;
     iree_hal_buffer_t* output = nullptr;
     IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
         pool_, iree_hal_make_pool_reservation_request(kLength, 4),
@@ -716,6 +718,13 @@ TEST_F(GpuNativeRecordingTest, TransferBarriersJoinOnlyPendingCopies) {
       IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
           recording, reference, &pattern, sizeof(pattern), 0));
     }
+    if (exit == Exit::kCopyAndRelease) {
+      const iree_hal_barrier_t release = {
+          .source_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
+          .target_stage_mask = IREE_HAL_EXECUTION_STAGE_HOST,
+      };
+      IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &release));
+    }
     IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
 
     iree_hal_amd_gpu_pm4_command_invocation_t invocation;
@@ -724,16 +733,24 @@ TEST_F(GpuNativeRecordingTest, TransferBarriersJoinOnlyPendingCopies) {
     const auto& program = *invocation.program;
     const auto* words = reinterpret_cast<const uint32_t*>(
         program.resident.contents.data + program.entry.offset);
+    EXPECT_EQ(program.release_cache_control != 0,
+              exit == Exit::kCopyAndRelease);
+    EXPECT_EQ(program.operation_count, copy_at_exit ? 5u : 3u);
+    uint32_t compute_joins = 0;
     std::vector<uint32_t> dma_lengths;
     for (uint32_t offset = 0; offset < program.entry.word_count;) {
       const uint32_t header = words[offset];
-      if (((header >> 8) & 0xff) == 0x50) {
+      const uint32_t opcode = (header >> 8) & 0xff;
+      if (opcode == 0x46) {
+        ++compute_joins;
+      } else if (opcode == 0x50) {
         dma_lengths.push_back(words[offset + 6]);
       }
       offset += ((header >> 16) & 0x3fff) + 2;
     }
-    // The leading transfer barrier has no producer. The barrier after the first
-    // fill drains its copy, and program exit drains any subsequent copy.
+    // Each interior transfer barrier covers compute, but only pending
+    // copies require a DMA join. Exit can fold compute and must retain DMA.
+    EXPECT_EQ(compute_joins, copy_at_exit ? 2u : 1u);
     EXPECT_EQ(dma_lengths, copy_at_exit
                                ? (std::vector<uint32_t>{kLength, 0, kLength, 0})
                                : (std::vector<uint32_t>{kLength, 0}));
