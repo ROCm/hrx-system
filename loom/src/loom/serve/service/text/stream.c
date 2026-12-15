@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "loom/service/outcome.h"
+
 typedef struct loom_serve_text_stream_span_range_t {
   // Source-assigned visible output channel.
   loom_serve_text_chat_output_kind_t kind;
@@ -154,18 +156,18 @@ static iree_status_t loom_serve_text_stream_stage_error(
 }
 
 static iree_status_t loom_serve_text_stream_publish(
-    loom_serve_text_sink_t* base, loom_serve_text_publication_t* out_result) {
+    loom_serve_text_sink_t* base, loom_service_publication_t* out_result) {
   loom_serve_text_stream_t* stream = (loom_serve_text_stream_t*)base;
   if (!stream->staging.count && !stream->staging.complete) {
-    *out_result = LOOM_SERVE_TEXT_PUBLICATION_EMPTY;
+    *out_result = LOOM_SERVICE_PUBLICATION_EMPTY;
   } else if (stream->published) {
-    *out_result = LOOM_SERVE_TEXT_PUBLICATION_BLOCKED;
+    *out_result = LOOM_SERVICE_PUBLICATION_BLOCKED;
   } else {
     const loom_serve_text_stream_block_t reusable = stream->delivery;
     stream->delivery = stream->staging;
     stream->staging = reusable;
     stream->published = true;
-    *out_result = LOOM_SERVE_TEXT_PUBLICATION_MOVED;
+    *out_result = LOOM_SERVICE_PUBLICATION_MOVED;
   }
   return iree_ok_status();
 }

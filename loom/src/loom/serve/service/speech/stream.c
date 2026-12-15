@@ -9,9 +9,11 @@
 #include <math.h>
 #include <string.h>
 
-#include "loom/service/telemetry/record.h"
+#include "loom/service/outcome.h"
 
 struct loom_serve_speech_stream_t {
+  // Service-owned receipt through the last source and encoding release.
+  loom_serve_speech_consumer_t base;
   // Allocator owning the handle and its bounded waveform storage.
   iree_allocator_t host_allocator;
   // Immutable geometry copied from the prepared model.
@@ -44,21 +46,29 @@ static void loom_serve_speech_stream_release(
   }
 }
 
-static bool loom_serve_speech_stream_open(void* self) {
-  const loom_serve_speech_stream_t* stream = self;
+static bool loom_serve_speech_stream_open(
+    const loom_serve_speech_consumer_t* base) {
+  const loom_serve_speech_stream_t* stream =
+      (const loom_serve_speech_stream_t*)base;
   return stream->caller_open && !stream->cancelled;
 }
 
-static bool loom_serve_speech_stream_credit(void* self) {
-  const loom_serve_speech_stream_t* stream = self;
+static bool loom_serve_speech_stream_credit(
+    const loom_serve_speech_consumer_t* base) {
+  const loom_serve_speech_stream_t* stream =
+      (const loom_serve_speech_stream_t*)base;
   return !stream->published;
 }
 
-static bool loom_serve_speech_stream_end_credit(void* self) { return true; }
+static bool loom_serve_speech_stream_end_credit(
+    const loom_serve_speech_consumer_t* base) {
+  return true;
+}
 
 static iree_status_t loom_serve_speech_stream_encode(
-    void* self, const loom_serve_speech_block_t* block) {
-  loom_serve_speech_stream_t* stream = self;
+    loom_serve_speech_consumer_t* base,
+    const loom_serve_speech_block_t* block) {
+  loom_serve_speech_stream_t* stream = (loom_serve_speech_stream_t*)base;
   for (iree_host_size_t i = 0; i < block->samples.data_length;
        i += sizeof(float)) {
     if (!isfinite(iree_unaligned_load_le_f32(block->samples.data + i))) {
@@ -75,27 +85,31 @@ static iree_status_t loom_serve_speech_stream_encode(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_speech_stream_publish(void* self,
-                                                      bool* out_published) {
-  loom_serve_speech_stream_t* stream = self;
+static iree_status_t loom_serve_speech_stream_publish(
+    loom_serve_speech_consumer_t* base,
+    loom_service_publication_t* out_result) {
+  loom_serve_speech_stream_t* stream = (loom_serve_speech_stream_t*)base;
   stream->published = stream->block.frame_count || stream->block.complete;
-  *out_published = true;
+  *out_result = stream->published ? LOOM_SERVICE_PUBLICATION_MOVED
+                                  : LOOM_SERVICE_PUBLICATION_EMPTY;
   return iree_ok_status();
 }
 
-static void loom_serve_speech_stream_cancel(void* self) {
-  loom_serve_speech_stream_t* stream = self;
+static void loom_serve_speech_stream_cancel(
+    loom_serve_speech_consumer_t* base) {
+  loom_serve_speech_stream_t* stream = (loom_serve_speech_stream_t*)base;
   stream->cancelled = true;
   stream->published = false;
 }
 
 static iree_status_t loom_serve_speech_stream_end(
-    void* self, loom_service_telemetry_outcome_t outcome,
+    loom_serve_speech_consumer_t* base, loom_service_work_result_t work,
     const loom_serve_speech_request_statistics_t* statistics,
-    const iree_status_t status) {
-  loom_serve_speech_stream_t* stream = self;
+    const iree_status_t status, bool* out_delivered) {
+  loom_serve_speech_stream_t* stream = (loom_serve_speech_stream_t*)base;
+  *out_delivered = stream->caller_open;
   stream->service_open = false;
-  if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
+  if (work == LOOM_SERVICE_WORK_COMPLETED) {
     stream->statistics = *statistics;
     stream->has_statistics = true;
   } else {
@@ -108,12 +122,23 @@ static iree_status_t loom_serve_speech_stream_end(
   return iree_ok_status();
 }
 
+static const loom_serve_speech_consumer_vtable_t
+    loom_serve_speech_stream_vtable = {
+        .is_open = loom_serve_speech_stream_open,
+        .can_write = loom_serve_speech_stream_credit,
+        .can_end = loom_serve_speech_stream_end_credit,
+        .encode = loom_serve_speech_stream_encode,
+        .publish = loom_serve_speech_stream_publish,
+        .cancel = loom_serve_speech_stream_cancel,
+        .end = loom_serve_speech_stream_end,
+};
+
 iree_status_t loom_serve_speech_stream_allocate(
     loom_serve_speech_format_t format, iree_host_size_t block_capacity,
     iree_allocator_t host_allocator, loom_serve_speech_stream_t** out_stream,
-    loom_serve_speech_consumer_t* out_consumer) {
+    loom_serve_speech_consumer_t** out_consumer) {
   *out_stream = NULL;
-  *out_consumer = (loom_serve_speech_consumer_t){0};
+  *out_consumer = NULL;
   const uint64_t frame_bytes = (uint64_t)format.channels * sizeof(float);
   if (block_capacity >
       (SIZE_MAX - sizeof(loom_serve_speech_stream_t)) / frame_bytes) {
@@ -131,16 +156,8 @@ iree_status_t loom_serve_speech_stream_allocate(
   stream->service_open = true;
   stream->samples = (uint8_t*)(stream + 1);
   *out_stream = stream;
-  *out_consumer = (loom_serve_speech_consumer_t){
-      .self = stream,
-      .is_open = loom_serve_speech_stream_open,
-      .can_write = loom_serve_speech_stream_credit,
-      .can_end = loom_serve_speech_stream_end_credit,
-      .encode = loom_serve_speech_stream_encode,
-      .publish = loom_serve_speech_stream_publish,
-      .cancel = loom_serve_speech_stream_cancel,
-      .end = loom_serve_speech_stream_end,
-  };
+  stream->base.vtable = &loom_serve_speech_stream_vtable;
+  *out_consumer = &stream->base;
   return iree_ok_status();
 }
 

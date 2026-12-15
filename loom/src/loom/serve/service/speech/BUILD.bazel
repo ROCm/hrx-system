@@ -54,7 +54,7 @@ loom_cc_library(
     deps = [
         ":generator",
         ":statistics",
-        "//loom/src/loom/service/telemetry:record",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
     ],
 )
@@ -85,7 +85,7 @@ loom_cc_library(
         ":consumer",
         ":generator",
         ":statistics",
-        "//loom/src/loom/service/telemetry:record",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
     ],
 )
@@ -97,7 +97,7 @@ loom_cc_library(
     deps = [
         ":consumer",
         ":generator",
-        "//loom/src/loom/service/telemetry:record",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/codec/audio:source",
@@ -261,7 +261,7 @@ loom_cc_library(
         ":statistics",
         "//loom/src/loom/serve/http:json_error",
         "//loom/src/loom/serve/transport/http:server",
-        "//loom/src/loom/service/telemetry:record",
+        "//loom/src/loom/service:outcome",
         "//loom/src/loom/util:json",
         "//loom/src/loom/util:stream",
         "//runtime/src/iree/base",
@@ -280,6 +280,7 @@ loom_cc_test(
         "//loom/src/loom/serve/testing:http_harness",
         "//loom/src/loom/serve/transport/http:listener",
         "//loom/src/loom/serve/transport/http:server",
+        "//loom/src/loom/service:outcome",
         "//runtime/src/iree/async/util:proactor_pool",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",
@@ -312,6 +313,7 @@ loom_cc_library(
         "//loom/src/loom/serve/transport/http:request",
         "//loom/src/loom/serve/transport/http:server",
         "//loom/src/loom/service:kind",
+        "//loom/src/loom/service:outcome",
         "//loom/src/loom/service/telemetry:heartbeat",
         "//loom/src/loom/service/telemetry:latency",
         "//loom/src/loom/service/telemetry:record",

@@ -26,6 +26,7 @@
 #include "loom/serve/service/speech/service.h"
 #include "loom/serve/service/speech/service_test.h"
 #include "loom/serve/service/speech/stream.h"
+#include "loom/serve/testing/failing_allocator.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/speech_response.h"
 #include "loom/serve/testing/stalled_http_client.h"
@@ -216,6 +217,10 @@ class SpeechReadinessTest : public ::testing::Test {
             [](void* self, void* invocation, bool* out_complete,
                loom_runtime_execution_frontier_t* out_frontier) {
               auto* test = static_cast<SpeechReadinessTest*>(self);
+              if (test->fail_release_) {
+                return iree_make_status(IREE_STATUS_ABORTED,
+                                        "speech release failed");
+              }
               test->invocations_
                   [static_cast<loom_serve_test_speech_invocation_t*>(invocation)
                        ->row]
@@ -233,7 +238,8 @@ class SpeechReadinessTest : public ::testing::Test {
         .heartbeat_interval = 0,
     };
     IREE_ASSERT_OK(loom_serve_speech_service_allocate(
-        host_, generator, &service_options, nullptr, allocator_, &service_));
+        host_, generator, &service_options, nullptr,
+        service_allocator_.allocator(), &service_));
     actual_ = loom_serve_speech_service_interface(service_);
     // Observe completed owner turns without replacing any service behavior.
     wrapped_ = actual_;
@@ -333,21 +339,28 @@ class SpeechReadinessTest : public ::testing::Test {
   }
 
   template <typename Predicate>
-  void AdvanceUntil(Predicate ready, loom_runtime_service_flags_t flags = 0) {
+  iree_status_t DriveUntil(Predicate ready,
+                           loom_runtime_service_flags_t flags = 0) {
     auto* notification = loom_serve_http_server_notification(server_);
-    while (!ready()) {
+    iree_status_t status = iree_ok_status();
+    while (iree_status_is_ok(status) && !ready()) {
       const auto ticket = iree_notification_prepare_wait(notification);
       bool progress = false;
-      auto status = actual_.runtime.vtable->advance(actual_.runtime.self, flags,
-                                                    &progress);
+      status = actual_.runtime.vtable->advance(actual_.runtime.self, flags,
+                                               &progress);
       if (ready() || progress || !iree_status_is_ok(status)) {
         iree_notification_cancel_wait(notification);
       } else {
         iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
                                       IREE_TIME_INFINITE_FUTURE);
       }
-      IREE_ASSERT_OK(status);
     }
+    return status;
+  }
+
+  template <typename Predicate>
+  void AdvanceUntil(Predicate ready, loom_runtime_service_flags_t flags = 0) {
+    IREE_ASSERT_OK(DriveUntil(ready, flags));
   }
 
   void StartRouter() {
@@ -575,6 +588,8 @@ class SpeechReadinessTest : public ::testing::Test {
 
   // Model and service use the same application resource owners.
   iree_allocator_t allocator_ = iree_allocator_system();
+  // Only the speech service uses this allocator. The listener owns framing.
+  loom_serve::testing::FailingAllocator service_allocator_;
   // Listener/carrier allocator with one explicitly armed delivery failure.
   iree_allocator_t transport_allocator_ = {};
   // The next non-free carrier allocation fails exactly once.
@@ -602,6 +617,8 @@ class SpeechReadinessTest : public ::testing::Test {
   bool empty_output_ = false;
   // Inject a source error after successful retirement of one selected row.
   bool fail_collection_ = false;
+  // Failed source release leaves the invocation with model teardown.
+  bool fail_release_ = false;
   // Deliver a nonfinite source sample to the production output encoder.
   bool nonfinite_output_ = false;
   // Output block at which the first resident row encounters either error.
@@ -824,6 +841,49 @@ TEST_F(SpeechReadinessTest,
   EXPECT_EQ(owner_completed_.load(std::memory_order_acquire), 1u);
 }
 
+TEST_F(SpeechReadinessTest, FailedRefusalAndAdmissionPreserveTheNextRequest) {
+  generated_prefix_capacity_ = 0;
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  auto accept = [&](const char* voice, bool fail_reply, bool fail_storage,
+                    std::string* response) {
+    loom_serve::testing::HttpClient client;
+    IREE_ASSERT_OK(Send(&client, 1, voice));
+    loom_serve_http_claim_t* claim = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &claim, &request));
+    fail_next_transport_allocation_.store(fail_reply);
+    if (fail_storage) {
+      service_allocator_.FailNextOwnerAllocation();
+    }
+    actual_.http.accept(actual_.http.self, claim, 0);
+    EXPECT_FALSE(fail_next_transport_allocation_.load());
+    EXPECT_FALSE(service_allocator_.armed());
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+      return !actual_.runtime.vtable->has_requests(actual_.runtime.self);
+    }));
+    IREE_ASSERT_OK(http_.Read(client.release(), fail_reply, response));
+  };
+  std::string response;
+  ASSERT_NO_FATAL_FAILURE(accept(R"(")", true, false, &response));
+  EXPECT_TRUE(response.empty());
+  EXPECT_EQ(actual_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(actual_.telemetry.counters->rejected, 0u);
+  ASSERT_NO_FATAL_FAILURE(accept(R"(")", false, false, &response));
+  EXPECT_EQ(response.find("HTTP/1.1 400"), 0u) << response;
+  EXPECT_EQ(actual_.telemetry.counters->rejected, 1u);
+  ASSERT_NO_FATAL_FAILURE(accept("positive", false, true, &response));
+  EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
+  EXPECT_EQ(actual_.telemetry.counters->failed, 2u);
+  EXPECT_EQ(submitted_.load(), 0u);
+  ASSERT_NO_FATAL_FAILURE(accept("positive", false, false, &response));
+  CheckPcm(response, 3);
+  EXPECT_EQ(actual_.telemetry.counters->requests, 4u);
+  EXPECT_EQ(actual_.telemetry.counters->completed, 1u);
+  EXPECT_EQ(actual_.telemetry.counters->failed, 2u);
+  EXPECT_EQ(actual_.telemetry.counters->rejected, 1u);
+  EXPECT_EQ(actual_.telemetry.counters->cancelled, 0u);
+}
+
 TEST_F(SpeechReadinessTest,
        DeferredAdmissionRetainsRequestUntilCapacityReturns) {
   ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
@@ -983,6 +1043,43 @@ TEST_F(SpeechReadinessTest, ClosedNativeHandleRetainsAcceptedEncodingStorage) {
   EXPECT_EQ(submitted_.load(), 1u);
   EXPECT_EQ(released_.load(), 1u);
   EXPECT_EQ(actual_.telemetry.counters->cancelled, 1u);
+}
+
+TEST_F(SpeechReadinessTest, NativeResultRetainsCollectionAndReleaseFailures) {
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  fail_collection_ = true;
+  fail_release_ = true;
+  output_failure_block_ = 0;
+  SpeechStream stream(nullptr, loom_serve_speech_stream_close);
+  IREE_ASSERT_OK(
+      OpenSpeech(service_, IREE_SV("a"), IREE_SV("positive"), 0, &stream));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ABORTED, DriveUntil([&] {
+        return !actual_.runtime.vtable->is_pending(actual_.runtime.self);
+      }));
+  ASSERT_FALSE(actual_.runtime.vtable->is_pending(actual_.runtime.self));
+  EXPECT_EQ(actual_.telemetry.counters->failed, 1u);
+  EXPECT_NE(invocations_[0], nullptr);
+  actual_.runtime.vtable->set_observer(actual_.runtime.self, {});
+  loom_serve_speech_service_free(service_);
+  service_ = nullptr;
+
+  ASSERT_TRUE(loom_serve_speech_stream_is_complete(stream.get()));
+  auto status = loom_serve_speech_stream_status(stream.get());
+  EXPECT_EQ(iree_status_code(status), IREE_STATUS_DATA_LOSS);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  char* text = nullptr;
+  iree_host_size_t length = 0;
+  EXPECT_TRUE(iree_status_to_string(status, &allocator_, &text, &length));
+  if (text) {
+    const std::string report(text, length);
+    EXPECT_NE(report.find("speech source completion failed"),
+              std::string::npos);
+    EXPECT_NE(report.find("speech release failed"), std::string::npos);
+    iree_allocator_free(allocator_, text);
+  }
+#endif
+  iree_status_free(status);
 }
 
 TEST_F(SpeechReadinessTest,

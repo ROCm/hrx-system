@@ -8,6 +8,7 @@
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/serve/service/text/session.h"
 #include "loom/serve/service/text/stream.h"
+#include "loom/service/outcome.h"
 
 namespace {
 
@@ -465,10 +466,10 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   EXPECT_FALSE(session_.completion.reusable);
   EXPECT_FALSE(session_.request.publication.pending);
   EXPECT_STREQ(session_.request.finish_reason, "error");
-  loom_serve_text_publication_t publication;
+  loom_service_publication_t publication;
   auto* sink = session_.request.sink;
   IREE_ASSERT_OK(loom_serve_text_sink_publish(sink, &publication));
-  EXPECT_EQ(publication, LOOM_SERVE_TEXT_PUBLICATION_MOVED);
+  EXPECT_EQ(publication, LOOM_SERVICE_PUBLICATION_MOVED);
   iree_status_t failure = loom_serve_text_session_release_request(&session_);
   EXPECT_EQ(session_.request.input.storage, nullptr);
   EXPECT_EQ(input_allocator_.free_count(), input_allocator_.allocation_count());

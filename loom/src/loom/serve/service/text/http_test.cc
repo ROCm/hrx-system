@@ -17,6 +17,7 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/serve/service/text/checkpoint_http.h"
 #include "loom/serve/testing/http_harness.h"
+#include "loom/service/outcome.h"
 
 namespace {
 
@@ -75,13 +76,13 @@ class TextHttpFixture : public ::testing::Test {
     auto* notification = loom_serve_http_server_notification(server_);
     while (true) {
       const auto ticket = iree_notification_prepare_wait(notification);
-      loom_serve_text_publication_t publication;
+      loom_service_publication_t publication;
       auto status = loom_serve_text_sink_publish(sink_, &publication);
       if (!iree_status_is_ok(status) ||
-          publication != LOOM_SERVE_TEXT_PUBLICATION_BLOCKED) {
+          publication != LOOM_SERVICE_PUBLICATION_BLOCKED) {
         iree_notification_cancel_wait(notification);
         IREE_ASSERT_OK(status);
-        ASSERT_NE(publication, LOOM_SERVE_TEXT_PUBLICATION_CLOSED);
+        ASSERT_NE(publication, LOOM_SERVICE_PUBLICATION_CLOSED);
         break;
       }
       iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
@@ -175,9 +176,9 @@ TEST_F(TextHttpFixture, ClosedPublicationDoesNotAuthorizeAnotherEpoch) {
       },
       sink_, iree_infinite_timeout()));
 
-  loom_serve_text_publication_t publication;
+  loom_service_publication_t publication;
   IREE_ASSERT_OK(loom_serve_text_sink_publish(sink_, &publication));
-  EXPECT_EQ(publication, LOOM_SERVE_TEXT_PUBLICATION_CLOSED);
+  EXPECT_EQ(publication, LOOM_SERVICE_PUBLICATION_CLOSED);
 }
 
 TEST_P(TextHttpTest, SemanticChannelsAndCallsReachTheSameClaim) {

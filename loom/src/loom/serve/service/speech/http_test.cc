@@ -18,6 +18,7 @@
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/transport/http/listener.h"
 #include "loom/serve/transport/http/server.h"
+#include "loom/service/outcome.h"
 
 namespace {
 
@@ -51,11 +52,13 @@ class SpeechHttpTest : public ::testing::Test {
     if (client_.get() >= 0) {
       EXPECT_EQ(close(client_.release()), 0);
     }
-    if (consumer_.self) {
-      IREE_EXPECT_OK(consumer_.end(consumer_.self,
-                                   LOOM_SERVICE_TELEMETRY_CANCELLED, nullptr,
-                                   iree_ok_status()));
-      consumer_ = {};
+    if (consumer_) {
+      bool delivered = false;
+      IREE_EXPECT_OK(
+          consumer_->vtable->end(consumer_, LOOM_SERVICE_WORK_CANCELLED,
+                                 nullptr, iree_ok_status(), &delivered));
+      EXPECT_FALSE(delivered);
+      consumer_ = nullptr;
     }
     if (claim_) {
       loom_serve_http_claim_abort(claim_);
@@ -78,7 +81,7 @@ class SpeechHttpTest : public ::testing::Test {
   // Claimed request owned here only until consumer allocation succeeds.
   loom_serve_http_claim_t* claim_ = nullptr;
   // HTTP-backed speech receipt consumed exactly once during teardown.
-  loom_serve_speech_consumer_t consumer_ = {};
+  loom_serve_speech_consumer_t* consumer_ = nullptr;
 };
 
 TEST_F(SpeechHttpTest, ClosedPublicationDoesNotConsumeTheEncodedBlock) {
@@ -89,11 +92,11 @@ TEST_F(SpeechHttpTest, ClosedPublicationDoesNotConsumeTheEncodedBlock) {
       .samples = iree_make_const_byte_span(&sample, sizeof(sample)),
       .complete = false,
   };
-  IREE_ASSERT_OK(consumer_.encode(consumer_.self, &block));
-  bool published = false;
-  IREE_ASSERT_OK(consumer_.publish(consumer_.self, &published));
-  ASSERT_TRUE(published);
-  IREE_ASSERT_OK(consumer_.encode(consumer_.self, &block));
+  IREE_ASSERT_OK(consumer_->vtable->encode(consumer_, &block));
+  loom_service_publication_t publication;
+  IREE_ASSERT_OK(consumer_->vtable->publish(consumer_, &publication));
+  ASSERT_EQ(publication, LOOM_SERVICE_PUBLICATION_MOVED);
+  IREE_ASSERT_OK(consumer_->vtable->encode(consumer_, &block));
 
   const linger reset = {1, 0};
   ASSERT_EQ(
@@ -105,14 +108,13 @@ TEST_F(SpeechHttpTest, ClosedPublicationDoesNotConsumeTheEncodedBlock) {
       [](void* self) {
         const auto* consumer =
             static_cast<const loom_serve_speech_consumer_t*>(self);
-        return !consumer->is_open(consumer->self);
+        return !consumer->vtable->is_open(consumer);
       },
-      &consumer_, iree_infinite_timeout()));
+      consumer_, iree_infinite_timeout()));
 
-  published = true;
-  IREE_ASSERT_OK(consumer_.publish(consumer_.self, &published));
-  EXPECT_FALSE(published);
-  EXPECT_FALSE(consumer_.is_open(consumer_.self));
+  IREE_ASSERT_OK(consumer_->vtable->publish(consumer_, &publication));
+  EXPECT_EQ(publication, LOOM_SERVICE_PUBLICATION_CLOSED);
+  EXPECT_FALSE(consumer_->vtable->is_open(consumer_));
 }
 
 }  // namespace

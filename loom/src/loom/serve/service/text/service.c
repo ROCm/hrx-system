@@ -385,8 +385,7 @@ static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
   if (!sink) {
     return;
   }
-  loom_serve_text_publication_t publication =
-      LOOM_SERVE_TEXT_PUBLICATION_CLOSED;
+  loom_service_publication_t publication = LOOM_SERVICE_PUBLICATION_CLOSED;
   if (session->request.phase != LOOM_SERVE_TEXT_REQUEST_DISCARD &&
       loom_serve_text_sink_is_open(sink)) {
     iree_status_t status = loom_serve_text_sink_publish(sink, &publication);
@@ -395,7 +394,7 @@ static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
     }
   }
   if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_DISCARD ||
-      publication == LOOM_SERVE_TEXT_PUBLICATION_CLOSED) {
+      publication == LOOM_SERVICE_PUBLICATION_CLOSED) {
     loom_serve_text_request_end(
         service, session,
         session->request.phase == LOOM_SERVE_TEXT_REQUEST_DISCARD
@@ -405,10 +404,10 @@ static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
     loom_serve_text_row_reset_retired(session->row);
     return;
   }
-  if (publication == LOOM_SERVE_TEXT_PUBLICATION_BLOCKED) {
+  if (publication == LOOM_SERVICE_PUBLICATION_BLOCKED) {
     return;
   }
-  *out_progress |= publication == LOOM_SERVE_TEXT_PUBLICATION_MOVED;
+  *out_progress |= publication == LOOM_SERVICE_PUBLICATION_MOVED;
   if (session->request.publication.pending &&
       !session->request.publication.recorded) {
     loom_service_telemetry_latency_publish_output(

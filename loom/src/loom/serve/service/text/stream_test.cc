@@ -10,6 +10,7 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/service/outcome.h"
 
 namespace {
 
@@ -74,8 +75,8 @@ class TextStreamTest : public ::testing::Test {
         loom_serve_text_sink_append(sink_, &response_, &output, &scratch_));
   }
 
-  void Publish(loom_serve_text_publication_t expected) {
-    loom_serve_text_publication_t publication;
+  void Publish(loom_service_publication_t expected) {
+    loom_service_publication_t publication;
     IREE_ASSERT_OK(loom_serve_text_sink_publish(sink_, &publication));
     EXPECT_EQ(publication, expected);
   }
@@ -110,7 +111,7 @@ class TextStreamTest : public ::testing::Test {
 };
 
 TEST_F(TextStreamTest, OrderedCreditAndMovedFinalOutputOutliveExecution) {
-  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_EMPTY));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_EMPTY));
   for (size_t i = 0; i < 6; ++i) {
     std::string span(100 * (i + 1), 'a' + i);
     ASSERT_NO_FATAL_FAILURE(Append(i % 2
@@ -119,13 +120,13 @@ TEST_F(TextStreamTest, OrderedCreditAndMovedFinalOutputOutliveExecution) {
                                    span));
     span.assign(span.size(), 'x');
   }
-  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_MOVED));
   const auto* held = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(held, nullptr);
   ASSERT_EQ(loom_serve_text_stream_block_count(held), 6u);
   ASSERT_NO_FATAL_FAILURE(Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "last"));
   EXPECT_TRUE(loom_serve_text_sink_is_blocked(sink_));
-  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_BLOCKED));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_BLOCKED));
   for (size_t i = 0; i < 6; ++i) {
     const auto span = loom_serve_text_stream_block_at(held, i);
     EXPECT_EQ(span.kind, i % 2 ? LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT
@@ -145,7 +146,7 @@ TEST_F(TextStreamTest, OrderedCreditAndMovedFinalOutputOutliveExecution) {
   EXPECT_EQ(calls_.count, 0u);
   EXPECT_EQ(loom_serve_text_stream_result(stream_), nullptr);
   loom_serve_text_stream_consume(stream_);
-  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_MOVED));
   End(true);
   const auto* result = loom_serve_text_stream_result(stream_);
   ASSERT_NE(result, nullptr);
@@ -174,7 +175,7 @@ TEST_F(TextStreamTest, OrderedCreditAndMovedFinalOutputOutliveExecution) {
 
 TEST_F(TextStreamTest, FailureDiscardsStageAndPublishesOwnedDiagnostic) {
   ASSERT_NO_FATAL_FAILURE(Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "held"));
-  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_MOVED));
   const auto* held = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(held, nullptr);
   ASSERT_NO_FATAL_FAILURE(
@@ -182,12 +183,12 @@ TEST_F(TextStreamTest, FailureDiscardsStageAndPublishesOwnedDiagnostic) {
   iree::Status failure =
       iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid later call");
   IREE_ASSERT_OK(loom_serve_text_sink_stage_error(sink_, failure.get()));
-  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_BLOCKED));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_BLOCKED));
   IREE_EXPECT_OK(loom_serve_text_stream_status(stream_));
   EXPECT_EQ(held, loom_serve_text_stream_peek(stream_));
   EXPECT_EQ(String(loom_serve_text_stream_block_at(held, 0).text), "held");
   loom_serve_text_stream_consume(stream_);
-  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_MOVED));
   End(true, failure.release());
   const auto* block = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(block, nullptr);
@@ -246,7 +247,7 @@ TEST_F(TextStreamTest, ModelLossPreservesAnEarlierRequestFailure) {
 
 TEST_F(TextStreamTest, CancellationRetainsBorrowedBytesUntilCallerClose) {
   ASSERT_NO_FATAL_FAILURE(Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, "held"));
-  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVE_TEXT_PUBLICATION_MOVED));
+  ASSERT_NO_FATAL_FAILURE(Publish(LOOM_SERVICE_PUBLICATION_MOVED));
   const auto* block = loom_serve_text_stream_peek(stream_);
   ASSERT_NE(block, nullptr);
   const auto held = loom_serve_text_stream_block_at(block, 0);

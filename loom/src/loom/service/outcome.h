@@ -13,6 +13,26 @@
 extern "C" {
 #endif
 
+// A stage can be empty while a prior publication still occupies the caller's
+// delivery slot. A blocked stage needs credit before execution can resume.
+typedef enum loom_service_publication_e {
+  // No output to transfer. Execution can continue.
+  LOOM_SERVICE_PUBLICATION_EMPTY,
+  // Transferred the stage, including an empty final native block.
+  LOOM_SERVICE_PUBLICATION_MOVED,
+  // No credit. Neither the stage nor the delivery slot changed.
+  LOOM_SERVICE_PUBLICATION_BLOCKED,
+  // The consumer permanently withdrew interest.
+  LOOM_SERVICE_PUBLICATION_CLOSED,
+} loom_service_publication_t;
+
+// Stable trace label for a publication decision.
+static inline const char* loom_service_publication_name(
+    loom_service_publication_t result) {
+  static const char* const names[] = {"empty", "moved", "blocked", "closed"};
+  return names[result];
+}
+
 // Terminal work and delivery decisions belong to the service owner. Outstanding
 // borrowers and backpressure defer the decision until there is a final result.
 typedef enum loom_service_work_result_e {
