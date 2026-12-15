@@ -272,7 +272,8 @@ TEST(GgufFormatTest, RejectsSignedAlignment) {
 }
 
 TEST(GgufFormatTest, RejectsInvalidTensorAlignments) {
-  static constexpr uint32_t kInvalidAlignments[] = {0, 10};
+  static constexpr uint32_t kInvalidAlignments[] = {0, 3,  5,  6,
+                                                    7, 10, 12, UINT32_MAX};
   for (uint32_t alignment : kInvalidAlignments) {
     SCOPED_TRACE(alignment);
     std::vector<uint8_t> file_contents = CopyTestFile("single.gguf");
@@ -283,39 +284,69 @@ TEST(GgufFormatTest, RejectsInvalidTensorAlignments) {
   }
 }
 
-TEST(GgufFormatTest, SupportsNonPowerOfTwoTensorAlignment) {
-  std::vector<uint8_t> file_contents = CopyTestFile("single.gguf");
-  SetGeneralAlignment(24, &file_contents);
+TEST(GgufFormatTest, TensorDataAlignment) {
+  static constexpr size_t kOriginalDataOffset = 384;
+  static constexpr size_t kNameLength = sizeof("tensor") - 1;
+  static constexpr struct {
+    // Value of general.alignment, or zero to omit the key.
+    uint32_t alignment;
+    // Expected byte offset of the tensor data in the file.
+    size_t data_offset;
+    // Power-of-two byte alignment guaranteed to index consumers.
+    uint32_t minimum_alignment;
+  } kLayouts[] = {
+      {0, 352, 32}, {1, 329, 1},  {2, 330, 2},   {4, 332, 4},
+      {8, 336, 8},  {24, 336, 8}, {48, 336, 16},
+  };
+  for (const auto& layout : kLayouts) {
+    SCOPED_TRACE(layout.alignment);
+    std::vector<uint8_t> contents = CopyTestFile("single.gguf");
+    ASSERT_GE(contents.size(), kOriginalDataOffset);
+    if (layout.alignment) {
+      SetGeneralAlignment(layout.alignment, &contents);
+    } else {
+      // Rename the key to exercise the default with the same directory size.
+      contents[FindTextOffset(contents, kAlignmentKey)] = 'x';
+    }
 
-  static constexpr size_t kAlignedTensorDataOffset = 336;
-  static constexpr size_t kOriginalTensorDataOffset = 384;
-  ASSERT_LE(kOriginalTensorDataOffset, file_contents.size());
-  file_contents.erase(file_contents.begin() + kAlignedTensorDataOffset,
-                      file_contents.begin() + kOriginalTensorDataOffset);
+    // Shortening "tensor0" to "tensor" leaves a 329-byte directory. The
+    // three compact alignments then give three distinct data offsets.
+    const size_t name_offset = FindTextOffset(contents, "tensor0");
+    iree_unaligned_store_le_u64(
+        contents.data() + name_offset - sizeof(uint64_t), kNameLength);
+    contents.erase(contents.begin() + name_offset + kNameLength);
+    contents.erase(contents.begin() + layout.data_offset,
+                   contents.begin() + (kOriginalDataOffset - 1));
 
-  iree_io_parameter_index_t* index = NULL;
-  IREE_ASSERT_OK(
-      iree_io_parameter_index_create(iree_allocator_system(), &index));
-  iree_io_file_handle_t* file_handle = OpenTestFileContents(
-      iree_make_byte_span(file_contents.data(), file_contents.size()));
-  IREE_ASSERT_OK(
-      iree_io_parse_gguf_index(file_handle, index, iree_allocator_system()));
-  iree_io_file_handle_release(file_handle);
+    iree_io_parameter_index_t* index = NULL;
+    IREE_ASSERT_OK(
+        iree_io_parameter_index_create(iree_allocator_system(), &index));
+    iree_io_file_handle_t* file = OpenTestFileContents(
+        iree_make_byte_span(contents.data(), contents.size()));
+    IREE_ASSERT_OK(
+        iree_io_parse_gguf_index(file, index, iree_allocator_system()));
+    iree_io_file_handle_release(file);
 
-  const iree_io_parameter_index_entry_t* entry = NULL;
-  IREE_ASSERT_OK(
-      iree_io_parameter_index_lookup(index, IREE_SV("tensor0"), &entry));
-  EXPECT_EQ(entry->storage.file.offset, kAlignedTensorDataOffset);
-  EXPECT_EQ(entry->storage.file.minimum_alignment, 8);
-  EXPECT_EQ(entry->length, 16);
-
-  iree_io_parameter_index_release(index);
+    const iree_io_parameter_index_entry_t* entry = NULL;
+    IREE_ASSERT_OK(
+        iree_io_parameter_index_lookup(index, IREE_SV("tensor"), &entry));
+    EXPECT_EQ(entry->storage.file.offset, layout.data_offset);
+    EXPECT_EQ(entry->storage.file.minimum_alignment, layout.minimum_alignment);
+    EXPECT_EQ(entry->length, 16u);
+    iree_io_parameter_index_release(index);
+  }
 }
 
 TEST(GgufFormatTest, RejectsMisalignedTensorOffset) {
   std::vector<uint8_t> file_contents = CopyTestFile("single.gguf");
   SetFirstTensorOffset(1, &file_contents);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        ParseTestContents(file_contents));
 
+  // Relative offsets must satisfy the full file alignment even when the
+  // index can only report a weaker power-of-two guarantee.
+  SetGeneralAlignment(24, &file_contents);
+  SetFirstTensorOffset(8, &file_contents);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         ParseTestContents(file_contents));
 }

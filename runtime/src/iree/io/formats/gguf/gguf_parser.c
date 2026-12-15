@@ -320,11 +320,14 @@ static iree_status_t iree_io_gguf_parse_metadata(
           "general.alignment metadata value must be uint32");
     }
     IREE_RETURN_IF_ERROR(iree_io_gguf_parse_uint32(contents, &alignment));
-    if (alignment == 0 || alignment % GGUF_ALIGNMENT_MULTIPLE != 0) {
+    // GGUF specifies multiples of eight. The llama.cpp reader and writer
+    // also support the smaller powers of two.
+    if (alignment == 0 || (alignment % GGUF_ALIGNMENT_MULTIPLE != 0 &&
+                           !iree_is_power_of_two_uint64(alignment))) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
-          "general.alignment must be a nonzero multiple of %u (got %" PRIu32
-          ")",
+          "general.alignment must be 1, 2, 4, or a positive multiple of %u "
+          "(got %" PRIu32 ")",
           GGUF_ALIGNMENT_MULTIPLE, alignment);
     }
   }
