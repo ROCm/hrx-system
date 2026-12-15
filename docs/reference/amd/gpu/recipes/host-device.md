@@ -480,7 +480,9 @@ CPU-visible VRAM is an aperture path, not the same mapping as CPU-cached
 system DRAM. Linux's native aperture-access helper orders its CPU writes
 before an HDP flush; for reads it invalidates HDP before reading where that
 operation applies. HDP maintenance covers this host path and does not replace
-shader-cache release/acquire. [Aperture access][aperture]
+shader-cache release/acquire. The [host aperture sequence](../host-aperture.md)
+explains how posted writes, cacheable backing after eviction and the first
+observable queue word interact. [Aperture access][aperture]
 
 Inbound writes from an external device have a separate producer-completion
 boundary. HIP exposes a host HDP visibility operation, while the consumer's

@@ -953,26 +953,37 @@ Ordinary payloads retain GPU caching. Live queue or control storage requests
 operation and reach capabilities. Exact pair queries still describe the
 device-side acquire and release operations required by either profile.
 
-CPU-visible GPU LOCAL backing is write-combined and has an additional device
-aperture boundary. When the provider owns a qualified HDP register mapping, a
-host-to-GPU pair reports a GLOBAL `HOST_API` flush. The caller writes the
-payload, invokes `host_mapping_cache_control` with `FLUSH`, and only then
-releases the dependency that permits the reported queue acquire and device
-read. The provider operation orders the host stores and publishes them through
-HDP as one transition; it is not a range cache-line operation. Without the
-device-lifetime HDP mapping, that direction returns `UNSUPPORTED` instead of
-advertising an incomplete fence-only recipe. GPU-to-host invalidation remains
-the mapping's separate directional contract.
+On Linux KFD, ordinary host-visible LOCAL backing can move from
+write-combined VRAM to cached system memory (GTT). For a mapping without
+the WRITE_BACK guarantee, a supported host-to-GPU release is a RANGE
+`HOST_API` flush. On x86-64, the provider fences and flushes the CPU
+cache lines intersecting the range. For a nonempty flush it then publishes
+the writes through the device's host data path (HDP). Only that last
+operation is device-wide.
 
-On Linux GFX11, the HDP flush write is followed by one `AMDGPU_INFO_TIMESTAMP`
-ioctl on the device's existing render connection. Its GPU-clock MMIO reads
-complete the posted write without reading the remapped flush register, whose
-readback is unsafe on some GFX11 platforms. GFX94x and qualified GFX12 targets
-use direct register readback. Both paths expose the same GLOBAL `HOST_API`
-recipe; native posting-read errors propagate to the caller before it releases
-dependent work. No queue, thread, or allocation-specific publication resource
-is created. Callers can amortize the device-wide operation over multiple writes
-before releasing their dependency.
+For example, a caller that writes two disjoint regions must cover both with
+`host_mapping_cache_control` using `AMDF_HOST_CACHE_OPERATION_FLUSH`. The
+caller can use one covering range if it also owns the intervening cache
+lines. Release the dependency for the consumer's acquire only after all
+the flushes succeed. A flush of the second region alone can leave dirty
+CPU lines in the first.
+
+The provider maps the HDP control page for writing only.
+[Linux documents platform failures on reads of the remapped register](https://github.com/torvalds/linux/commit/84141ff615951359c9a99696fd79a36c465ed847).
+After each flush write, an `AMDGPU_INFO_TIMESTAMP` query reads a live
+register on the same GPU through the device's DRM render descriptor.
+An ioctl failure or unusable clock value fails the release. The caller's
+data can be write-only.
+
+Device creation checks for a native remap and a live GPU clock before
+offering this release. For example, GC 12.1 (`gfx125x`) has no remapped
+page even with a fully visible VRAM heap. Without this release, the
+host-to-GPU pair query returns `UNSUPPORTED` for such a mapping. A
+caller can stage writes in SYSTEM memory and copy to LOCAL on the GPU.
+
+CPU-connected XGMI LOCAL mappings retain the WRITE_BACK guarantee and
+advertise a RANGE `HOST_DIRECT` flush. GPU-to-host invalidation is a
+separate operation in both cases.
 
 `memory_query_pair_info` describes the visibility transitions from one site's
 writes to another site's reads. The producer must permit writes and the

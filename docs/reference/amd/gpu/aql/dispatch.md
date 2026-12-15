@@ -90,35 +90,43 @@ ABI][llvm-dispatch] · [HSA §3.3.3.1][hsa]
 
 ### Host-written device-local arguments
 
-Addressability and publication are separate requirements when the host writes
-kernargs into CPU-visible local memory. A large-BAR mapping lets the CPU name
-the VRAM bytes, but those writes can remain in the host aperture after an
-ordinary store fence. The dispatch packet's acquire scope orders the GPU-side
-read after publication; it does not drain pending host-aperture writes.
+A CPU can write local kernargs through a large BAR. The dispatch becomes
+eligible when the packet processor sees the valid header. Whether the
+header can order the argument writes depends on both placements and
+the producer's store order.
+[Packet publication](publication.md#packet-publication)
 
-For a qualified HDP memory-flush mapping, the complete host-to-AQL sequence is:
+Consider a nonempty argument block written with non-temporal stores. CLR
+selects the following paths for an ordinary dispatch outside graph capture.
+[Argument placement][clr-arg-policy] · [Argument stores][clr-arg-stores] ·
+[Packet stores][clr-arg-header]
 
-1. Write every argument byte and any compiler-required padding.
-2. Execute the host fence required by the mapping's write-combining policy.
-3. Volatile-write 1 to `KFD_MMIO_REMAP_HDP_MEM_FLUSH_CNTL`, then
-   volatile-read that same register.
-4. Publish the dispatch with a fence scope that acquires the argument backing.
-5. Retain the argument bytes unchanged until dispatch completion.
+| Where the CPU publishes the header | How CLR orders host writes to local arguments |
+| --- | --- |
+| Device ring on the same PCIe endpoint | The host fences before publishing the valid header. CLR relies on posted writes reaching the endpoint in order and skips the argument readback. |
+| System-memory ring with `DeviceKernelArgsReadback` | On x86, CLR executes `SFENCE`, writes the final argument byte again from the source, executes `MFENCE` and reads that byte through a volatile pointer before publishing the packet. |
 
-The HDP operation is global rather than range-addressed. KFD exposes its
-register page as a separate device-lifetime allocation; it is not owned by the
-kernarg allocation. The [HDP mapping and operation](../../interop/rdma.md#native-register-mapping-and-lifetime)
-documents the remap offsets, mapping lifecycle, availability predicates, and
-the exact write/read operation. Absence of that mapping leaves host-written
-local memory without a qualified publication path, so the runtime uses
-host-coherent argument backing instead.
+With a system-memory ring, the GPU can observe the valid header while
+PCIe writes to the local argument block are still in flight. The readback
+requires a readable destination and a known final byte. When the link
+requires no PCIe flush, the device argument path omits the readback.
 
-HDP publication and AQL acquisition remain distinct. The host operation makes
-completed aperture writes visible at the target GPU, while the packet's
-acquire controls the consuming command processor and shader caches. Likewise,
-packet-slot retirement permits ring reuse but does not end the kernarg
-lifetime. [HDP and shader-cache boundary](../../interop/rdma.md#host-operation-and-return)
-· [AQL fence scopes](barriers.md#fence-scope-and-observers)
+In ROCm 7.2 the default device argument predicate covers ISA major 9,
+minor at least 4 and stepping 0–2. CLR revision `a6ba9949` also enables
+device arguments for ISA major 12 and higher. ROCm 7.2's optional HDP
+workaround writes and reads the remapped flush register. It is disabled
+by default. Linux documents platform failures on reads of that address.
+A valid mapping alone gives no assurance that reading it is safe.
+[7.2 selection][clr72-arg-policy] · [Default][clr72-arg-flag] ·
+[7.2 stores][clr72-arg-stores] · [Linux HDP access](../host-aperture.md#linux-hdp-register-access)
+
+In each path the producer initializes the required bytes and padding,
+orders them before the valid header, and sets an [acquire
+scope](barriers.md#fence-scope-and-observers) appropriate to the consumer.
+The ring slot can retire while the kernel still uses the arguments. Their
+storage stays unchanged through dispatch completion.
+
+### Workgroup geometry and initial registers
 
 The nominal workgroup product obeys the compiler's flat-workgroup-size
 attribute. That attribute and the uniform-workgroup property are separate
@@ -215,15 +223,15 @@ are not kernargs or independently bound dispatch payloads. An address-range
 invalidation does not discover other queues still executing an old image at
 that address.
 
-ROCr's base-profile loader stages the image separately from its final local
-allocation. Freeze selects a blocking upload when Large BAR is unavailable or
-the image exceeds the configured threshold; otherwise it writes the mapped
-destination and publishes PCIe writes. The blocking upload here selects a
-utility-queue shader copy and acquires its completion. This is a shader-copy
-upload path, not evidence of an SDMA upload sequence.
-[Staging][loader-backing] · [Upload selection][freeze] · [Copy
-selection][loader-blit] · [Copy completion][loader-copy-wait] · [PCIe
-publication][loader-pcie]
+ROCr's base-profile loader stages each segment separately from its final
+local allocation. If Large BAR is unavailable or the segment exceeds
+`HSA_CO_DMACOPY_SIZE` (default 1 MiB), freeze selects a blocking
+utility-queue shader copy. Otherwise it copies into the mapped destination.
+For GPU code on PCIe, `PcieWcFlush` fences the stores and reads the segment's
+last byte through a volatile pointer. CPU-connected XGMI skips this step.
+[Staging][loader-backing] · [Upload selection][freeze] ·
+[Threshold][loader-threshold] · [Copy selection][loader-blit] ·
+[Copy completion][loader-copy-wait] · [PCIe publication][loader-pcie]
 
 After successful upload, `InvalidateCodeCaches` synchronously submits an
 ACQUIRE_MEM indirect buffer on the utility AQL queue. Its pre-GFX10 branch
@@ -336,6 +344,13 @@ Return to [AQL](README.md) or [barriers and signals](barriers.md).
 [hsa-group-size]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/inc/hsa.h#L3044-L3050
 [llvm-lds-size]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/docs/AMDGPUUsage.rst#L6791-L6810
 [clr-local-barrier]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/clr/hipamd/include/hip/amd_detail/amd_device_functions.h#L697-L711
+[clr-arg-policy]: https://github.com/ROCm/rocm-systems/blob/a6ba9949a5403be8ca1c48b0314fbc8f5af9774d/projects/clr/rocclr/device/rocm/rocsettings.cpp#L288-L321
+[clr-arg-stores]: https://github.com/ROCm/rocm-systems/blob/a6ba9949a5403be8ca1c48b0314fbc8f5af9774d/projects/clr/rocclr/device/rocm/rocvirtual.cpp#L6271-L6297
+[clr-arg-header]: https://github.com/ROCm/rocm-systems/blob/a6ba9949a5403be8ca1c48b0314fbc8f5af9774d/projects/clr/rocclr/device/rocm/rocvirtual.cpp#L2359-L2374
+[clr72-arg-policy]: https://github.com/ROCm/rocm-systems/blob/fc0010cf6a5a972d42b276df946510f30343d493/projects/clr/rocclr/device/rocm/rocsettings.cpp#L227-L267
+[clr72-arg-flag]: https://github.com/ROCm/rocm-systems/blob/fc0010cf6a5a972d42b276df946510f30343d493/projects/clr/rocclr/utils/flags.hpp#L266-L267
+[clr72-arg-stores]: https://github.com/ROCm/rocm-systems/blob/fc0010cf6a5a972d42b276df946510f30343d493/projects/clr/rocclr/device/rocm/rocvirtual.cpp#L3800-L3812
+[loader-threshold]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/util/flag.h#L365-L366
 [loader-backing]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_loader_context.cpp#L281-L345
 [freeze]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_loader_context.cpp#L347-L373
 [loader-blit]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_gpu_agent.cpp#L1037-L1055

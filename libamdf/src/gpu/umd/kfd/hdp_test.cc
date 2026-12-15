@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 
 #include <array>
+#include <atomic>
 #include <barrier>
 #include <cerrno>
 #include <cstdarg>
@@ -40,8 +41,12 @@ struct NativeHdpState {
   int posting_error = 0;
   // Number of posting reads interrupted before normal native completion.
   uint32_t interrupted_posting_count = 0;
-  // Number of native timestamp query attempts.
-  uint32_t posting_count = 0;
+  // Native timestamp returned on a successful query.
+  uint64_t timestamp = 0x12345678;
+  // Clock probes made before mapping the register page.
+  uint32_t probe_count = 0;
+  // Posting reads across all publishers of the mapped control.
+  std::atomic<uint32_t> posting_count{0};
   // Number of completed CPU mappings of the register page.
   uint32_t cpu_mapping_count = 0;
   // Number of completed GPU attachments of the special allocation.
@@ -79,9 +84,14 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long request, ...) {
     const auto* query = static_cast<const drm_amdgpu_info*>(argument);
     EXPECT_EQ(query->query, AMDGPU_INFO_TIMESTAMP);
     EXPECT_EQ(query->return_size, sizeof(uint64_t));
-    EXPECT_EQ(*static_cast<volatile uint32_t*>(native_state->reservation), 1u);
-    EXPECT_TRUE(native_state->mapped);
-    ++native_state->posting_count;
+    if (native_state->mapped) {
+      auto* control = static_cast<uint32_t*>(native_state->reservation);
+      EXPECT_EQ(__atomic_load_n(control, __ATOMIC_RELAXED), 1u);
+      ++native_state->posting_count;
+    } else {
+      EXPECT_EQ(native_state->reservation, nullptr);
+      ++native_state->probe_count;
+    }
     if (native_state->interrupted_posting_count != 0) {
       --native_state->interrupted_posting_count;
       errno = EINTR;
@@ -91,7 +101,8 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long request, ...) {
       errno = native_state->posting_error;
       return -1;
     }
-    *reinterpret_cast<uint64_t*>(query->return_pointer) = 0x12345678;
+    *reinterpret_cast<uint64_t*>(query->return_pointer) =
+        native_state->timestamp;
     return 0;
   }
   EXPECT_EQ(descriptor, 17);
@@ -177,11 +188,12 @@ extern "C" void* __wrap_mmap(void* address, size_t length, int protection,
   }
   EXPECT_EQ(address, native_state->reservation);
   EXPECT_EQ(length, 4096u);
-  EXPECT_EQ(protection, PROT_READ | PROT_WRITE);
+  EXPECT_EQ(protection, PROT_WRITE);
   EXPECT_EQ(flags, MAP_SHARED | MAP_FIXED);
   EXPECT_EQ(descriptor, 17);
   EXPECT_EQ(offset, 0x68000);
-  if (mprotect(address, length, protection) != 0) {
+  // The test inspects stores to its own anonymous backing.
+  if (mprotect(address, length, PROT_READ | PROT_WRITE) != 0) {
     return MAP_FAILED;
   }
   native_state->mapping_offset = offset;
@@ -196,28 +208,6 @@ static amdf_gpu_kfd_topology_t Topology(uint32_t major, uint32_t minor,
   amdf_gpu_kfd_topology_t topology = {};
   topology.properties.gfx_ip = {major, minor, stepping};
   return topology;
-}
-
-TEST(KfdHdpPolicyTest, QualifiesExactPublicationFamilies) {
-  for (const auto& topology :
-       {Topology(9, 0, 10), Topology(9, 4, 0), Topology(9, 4, 2),
-        Topology(12, 0, 0), Topology(9, 5, 0), Topology(12, 0, 1),
-        Topology(12, 5, 0), Topology(12, 5, 3), Topology(11, 0, 0),
-        Topology(11, 0, 3), Topology(11, 5, 0), Topology(11, 5, 1)}) {
-    EXPECT_EQ(amdf_gpu_kfd_hdp_host_publication(&topology),
-              AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN |
-                  AMDF_QUEUE_HOST_PUBLICATION_FLAG_DEVICE_READ |
-                  (topology.properties.gfx_ip.major == 11
-                       ? AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL
-                       : 0));
-  }
-  for (const auto& topology :
-       {Topology(9, 0, 9), Topology(9, 0, 11), Topology(9, 4, 3),
-        Topology(9, 5, 3), Topology(10, 3, 0), Topology(11, 1, 0),
-        Topology(11, 6, 0), Topology(12, 1, 0), Topology(12, 6, 0)}) {
-    EXPECT_EQ(amdf_gpu_kfd_hdp_host_publication(&topology),
-              AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN);
-  }
 }
 
 class KfdHdpTest : public ::testing::Test {
@@ -270,9 +260,10 @@ TEST_F(KfdHdpTest, MapsPublishesAndReleasesExactRegisterPage) {
   EXPECT_EQ(native_.gpu_mapping_count, 1u);
   auto* control = static_cast<volatile uint32_t*>(native_.reservation);
   EXPECT_EQ(*control, 0u);
+  EXPECT_EQ(native_.probe_count, 1u);
   ASSERT_EQ(amdf_gpu_kfd_hdp_publish_host_writes(hdp_), AMDF_STATUS_OK);
   EXPECT_EQ(*control, 1u);
-  EXPECT_EQ(native_.posting_count, 0u);
+  EXPECT_EQ(native_.posting_count, 1u);
 
   ASSERT_EQ(amdf_gpu_kfd_hdp_destroy(hdp_), AMDF_STATUS_OK);
   hdp_ = nullptr;
@@ -280,8 +271,9 @@ TEST_F(KfdHdpTest, MapsPublishesAndReleasesExactRegisterPage) {
   EXPECT_EQ(native_.release_count, 1u);
 }
 
-TEST_F(KfdHdpTest, CompletesGfx11FlushWithNativeTimestampRead) {
-  device_.topology.properties.gfx_ip = {11, 0, 0};
+TEST_F(KfdHdpTest, CompletesCdnaFlushWithNativeTimestampRead) {
+  device_.topology.properties.gfx_ip = {9, 4, 2};
+  device_.topology.gc_ip = {9, 4, 3, true};
   ASSERT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
   ASSERT_NE(hdp_, nullptr);
   EXPECT_EQ(native_.posting_count, 0u);
@@ -296,6 +288,7 @@ TEST_F(KfdHdpTest, ConcurrentPublishersShareRegister) {
   std::barrier<> ready(publishers.size());
   for (auto& publisher : publishers) {
     publisher = std::thread([&] {
+      native_state = &native_;
       ready.arrive_and_wait();
       for (uint32_t i = 0; i < 256; ++i) {
         EXPECT_EQ(amdf_gpu_kfd_hdp_publish_host_writes(hdp_), AMDF_STATUS_OK);
@@ -306,7 +299,7 @@ TEST_F(KfdHdpTest, ConcurrentPublishersShareRegister) {
     publisher.join();
   }
   EXPECT_EQ(*static_cast<volatile uint32_t*>(native_.reservation), 1u);
-  EXPECT_EQ(native_.posting_count, 0u);
+  EXPECT_EQ(native_.posting_count, publishers.size() * 256);
   EXPECT_EQ(native_.cpu_mapping_count, 1u);
 }
 
@@ -323,22 +316,67 @@ TEST_F(KfdHdpTest, PropagatesPostingReadFailureWithoutConsumingMapping) {
 }
 
 TEST_F(KfdHdpTest, RestartsInterruptedPostingRead) {
-  device_.topology.properties.gfx_ip = {11, 0, 0};
+  device_.topology.properties.gfx_ip = {11, 7, 0};
+  native_.interrupted_posting_count = 1;
   ASSERT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
   ASSERT_NE(hdp_, nullptr);
+  EXPECT_EQ(native_.probe_count, 2u);
   native_.interrupted_posting_count = 1;
   ASSERT_EQ(amdf_gpu_kfd_hdp_publish_host_writes(hdp_), AMDF_STATUS_OK);
   EXPECT_EQ(native_.posting_count, 2u);
 }
 
-TEST_F(KfdHdpTest, VirtualFunctionNeedsNoNativeRegisterMapping) {
-  device_.topology.virtual_function = true;
-  EXPECT_EQ(amdf_gpu_kfd_hdp_host_publication(&device_.topology),
-            AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN);
+TEST_F(KfdHdpTest, MissingClockLeavesRemapUnavailable) {
+  native_.timestamp = 0;
   ASSERT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
   EXPECT_EQ(hdp_, nullptr);
+  EXPECT_EQ(native_.probe_count, 1u);
+  EXPECT_EQ(native_.allocation_count, 0u);
+}
+
+TEST_F(KfdHdpTest, FailedProbeLeavesOutputUnchanged) {
+  auto* const sentinel = reinterpret_cast<amdf_gpu_kfd_hdp_t*>(uintptr_t{1});
+  auto* output = sentinel;
+  native_.posting_error = ENODEV;
+  EXPECT_EQ(amdf_gpu_kfd_hdp_create(&device_, &output),
+            amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENODEV));
+  EXPECT_EQ(output, sentinel);
+  native_.posting_error = 0;
+  native_.timestamp = UINT64_MAX;
+  EXPECT_EQ(amdf_gpu_kfd_hdp_create(&device_, &output),
+            amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(output, sentinel);
+  EXPECT_EQ(native_.allocation_count, 0u);
+}
+
+TEST_F(KfdHdpTest, InaccessibleClockCannotPublishWrites) {
+  ASSERT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
+  ASSERT_NE(hdp_, nullptr);
+  for (const uint64_t timestamp : {UINT64_C(0), UINT64_MAX}) {
+    native_.timestamp = timestamp;
+    EXPECT_EQ(amdf_gpu_kfd_hdp_publish_host_writes(hdp_),
+              amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  }
+  EXPECT_EQ(native_.posting_count, 2u);
+}
+
+TEST_F(KfdHdpTest, VirtualFunctionNeedsNoNativeRegisterMapping) {
+  device_.topology.virtual_function = true;
+  ASSERT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
+  EXPECT_EQ(hdp_, nullptr);
+  EXPECT_EQ(native_.probe_count, 0u);
   EXPECT_EQ(native_.reservation, nullptr);
   EXPECT_EQ(native_.allocation.size, 0u);
+}
+
+TEST_F(KfdHdpTest, Gc121HasNoRemapEvenWithFullHostVisibility) {
+  device_.topology.gc_ip = {12, 1, 0, true};
+  device_.topology.properties.gfx_ip = {12, 5, 0};
+  native_.allocation_error = ENOMEM;
+  EXPECT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
+  EXPECT_EQ(hdp_, nullptr);
+  EXPECT_EQ(native_.probe_count, 0u);
+  EXPECT_EQ(native_.allocation_count, 0u);
 }
 
 TEST_F(KfdHdpTest, AcquisitionFailureDoesNotChangeAdvertisedSupport) {
@@ -365,12 +403,14 @@ TEST_F(KfdHdpTest, PropagatesNativeFailuresOtherThanAbsence) {
 }
 
 TEST_F(KfdHdpTest, SkipsUnqualifiedDevicesWithoutNativeWork) {
-  device_.topology = Topology(10, 3, 0);
-  device_.topology.memory_features =
-      AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY;
-  ASSERT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
-  EXPECT_EQ(hdp_, nullptr);
-  EXPECT_EQ(native_.reservation, nullptr);
+  for (const auto& topology :
+       {Topology(9, 0, 9), Topology(9, 4, 3), Topology(9, 5, 1),
+        Topology(10, 3, 0), Topology(11, 6, 0), Topology(12, 1, 0),
+        Topology(12, 5, 0), Topology(13, 0, 0)}) {
+    device_.topology.properties.gfx_ip = topology.properties.gfx_ip;
+    ASSERT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
+    ASSERT_EQ(hdp_, nullptr);
+  }
 
   device_.topology = Topology(12, 0, 1);
   device_.topology.memory_features = AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;
@@ -383,6 +423,7 @@ TEST_F(KfdHdpTest, SkipsUnqualifiedDevicesWithoutNativeWork) {
   device_.page_size = 65536;
   ASSERT_EQ(amdf_gpu_kfd_hdp_create(&device_, &hdp_), AMDF_STATUS_OK);
   EXPECT_EQ(hdp_, nullptr);
+  EXPECT_EQ(native_.probe_count, 0u);
   EXPECT_EQ(native_.reservation, nullptr);
 }
 

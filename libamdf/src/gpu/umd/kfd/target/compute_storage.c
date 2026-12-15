@@ -21,24 +21,21 @@ bool amdf_gpu_kfd_compute_storage_plan(
   }
   const uint32_t compute_units_per_xcc =
       properties->compute.compute_unit_count / xcc_count;
-  const bool cdna =
-      properties->gfx_ip.major == 9 &&
-      ((properties->gfx_ip.minor == 0 && properties->gfx_ip.stepping == 10) ||
-       properties->gfx_ip.minor == 4 || properties->gfx_ip.minor == 5);
+  const bool gfx9 = amdf_gpu_kfd_topology_supports_gfx9_compute(topology);
   const bool expanded_save_area =
       properties->gfx_ip.major == 12 && properties->gfx_ip.minor == 5;
-  if (!cdna && properties->gfx_ip.major != 11 &&
+  if (!gfx9 && properties->gfx_ip.major != 11 &&
       !(properties->gfx_ip.major == 12 &&
         (properties->gfx_ip.minor == 0 || expanded_save_area))) {
     return false;
   }
 
   // KFD's debugger area follows the save protocol's wave bound, independently
-  // of active occupancy or the packet language used to submit work. Its CDNA
+  // of active occupancy or the packet language used to submit work. Its GFX9
   // bound uses the node's total shader engines even for a per-XCC save area.
   uint64_t saved_wave_count =
       (uint64_t)compute_units_per_xcc * (expanded_save_area ? 64 : 32);
-  if (cdna) {
+  if (gfx9) {
     if (properties->topology.shader_engine_count_per_xcc == 0) {
       return false;
     }
@@ -59,7 +56,7 @@ bool amdf_gpu_kfd_compute_storage_plan(
     if (expanded_save_area) {
       return false;
     }
-    if (!cdna) {
+    if (!gfx9) {
       if (properties->compute.maximum_wave_count_per_compute_unit == 0) {
         return false;
       }
@@ -69,18 +66,18 @@ bool amdf_gpu_kfd_compute_storage_plan(
     }
     control_stack_byte_length =
         (sizeof(struct kfd_context_save_area_header) +
-         saved_wave_count * (cdna ? 8 : 12) + 8 + page_size - 1) &
+         saved_wave_count * (gfx9 ? 8 : 12) + 8 + page_size - 1) &
         ~(uint64_t)(page_size - 1);
     // CDNA2/3 save 64 KiB LDS/CU; CDNA4 uses the topology's enlarged LDS.
     const uint64_t lds_byte_length =
-        !cdna || properties->gfx_ip.minor == 5
+        !gfx9 || properties->gfx_ip.minor == 5
             ? properties->compute.local_data_share_byte_length
             : UINT64_C(0x10000);
     if (lds_byte_length == 0 || lds_byte_length > UINT32_MAX) {
       return false;
     }
     const uint64_t compute_unit_byte_length =
-        (cdna ? UINT64_C(0x80000) : UINT64_C(0x60000)) + 0x4000 +
+        (gfx9 ? UINT64_C(0x80000) : UINT64_C(0x60000)) + 0x4000 +
         lds_byte_length + 0x1000;
     if (compute_unit_byte_length > UINT32_MAX / compute_units_per_xcc) {
       return false;
@@ -122,7 +119,7 @@ bool amdf_gpu_kfd_compute_storage_plan(
   };
   // GFX9.4 AQL firmware supplies its EOP storage. Other compute queues use a
   // caller-provided device-local EOP ring, including GFX9.5 AQL.
-  if (!(command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL && cdna &&
+  if (!(command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL && gfx9 &&
         properties->gfx_ip.minor == 4)) {
     plan.end_of_pipe_storage = (amdf_gpu_kfd_buffer_create_info_t){
         .native_flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM |

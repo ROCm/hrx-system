@@ -14,6 +14,37 @@
 #include "libamdf/src/gpu/umd/kfd/hdp.h"
 #include "libamdf/src/platform/linux/file.h"
 
+amdf_queue_family_placement_info_t amdf_gpu_kfd_user_queue_placement(
+    const amdf_gpu_umd_device_t* device,
+    amdf_queue_command_type_t command_type) {
+  amdf_queue_family_placement_info_t placement = {
+      .placement_capabilities = AMDF_QUEUE_PLACEMENT_CAPABILITY_HOST_LOCAL,
+      .host_publication =
+          {
+              [AMDF_QUEUE_PLACEMENT_DEFAULT] =
+                  AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN,
+              [AMDF_QUEUE_PLACEMENT_HOST_LOCAL] =
+                  AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN,
+          },
+  };
+  if (device->topology.integrated || device->hdp != NULL) {
+    placement.placement_capabilities |=
+        AMDF_QUEUE_PLACEMENT_CAPABILITY_DEVICE_LOCAL;
+    // AQL orders payload stores before a header in the same uncached ring.
+    // A discrete PM4 or SDMA ring must reach the GPU before the host updates
+    // its separately visible write index.
+    amdf_queue_host_publication_flags_t publication =
+        AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN;
+    if (!device->topology.integrated &&
+        command_type != AMDF_QUEUE_COMMAND_TYPE_GPU_AQL) {
+      publication |= AMDF_QUEUE_HOST_PUBLICATION_FLAG_DEVICE_READ |
+                     AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL;
+    }
+    placement.host_publication[AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL] = publication;
+  }
+  return placement;
+}
+
 static amdf_status_t amdf_gpu_kfd_user_queue_buffer_create(
     void* user_data, amdf_gpu_umd_device_t* device,
     const amdf_gpu_kfd_buffer_create_info_t* create_info,

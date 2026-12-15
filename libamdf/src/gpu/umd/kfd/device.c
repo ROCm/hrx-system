@@ -97,9 +97,8 @@ amdf_status_t amdf_gpu_umd_device_create(
     amdf_gpu_kfd_target_user_queue_plans_initialize(
         &device->topology, device->page_size, device->cache_line_size, &plans);
     for (uint32_t i = 0; i < plans.count; ++i) {
-      result.queue_placements[i] = amdf_gpu_kfd_target_user_queue_placement(
-          &device->topology, device->page_size,
-          plans.values[i].family.command_type);
+      result.queue_placements[i] = amdf_gpu_kfd_user_queue_placement(
+          device, plans.values[i].family.command_type);
     }
     *out_result = result;
     *out_device = device;

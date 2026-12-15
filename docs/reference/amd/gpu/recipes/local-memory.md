@@ -122,6 +122,10 @@ transitions][pal-cache]
 
 ## HDP and the host-aperture boundary
 
+The [host aperture sequence](../host-aperture.md) traces CPU stores through
+posted PCIe writes and command fetch. Staging gives the transfer engine a
+system-memory source and avoids a direct host write to the local destination.
+
 HDP is the host data path used for legacy CPU access to VRAM through the PCIe
 aperture. Linux orders CPU aperture writes before flushing the HDP write cache
 and invalidates the HDP read cache before aperture reads where that operation
@@ -157,11 +161,11 @@ protects.
 
 ## Architecture coordinates
 
-Linux maps physical GC9.4.2 to compiler target gfx90a, while GC9.4.3 and
-GC9.4.4 map to gfx942. SDMA IP is selected independently. Those coordinates
-determine different packet, executable, and mapping choices. XCC and
-memory-partition geometry additionally determine the native locality predicate
-in the PTE table. [Native target translation][target-translation]
+The cited Linux revision maps GC9.4.2 to gfx90a and GC9.4.3/9.4.4 to gfx942.
+Linux 6.15 can also report gfx940 or gfx941 for GC9.4.3. SDMA IP is
+selected independently. Those coordinates determine different packet,
+executable, and mapping choices. XCC and memory-partition geometry also
+determine the native locality predicate in the PTE table. [Native target translation][target-translation]
 [Architecture coordinates](../architectures.md)
 
 [copy-contract]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/inc/hsa_ext_amd.h#L2090-L2132

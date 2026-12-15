@@ -133,7 +133,7 @@ typedef struct amdf_gpu_endpoint_info_t {
   uint32_t structure_size;
   /// Optional output extension chain. No extensions are currently defined.
   void* next;
-  /// Exact Graphics IP identity.
+  /// Compiler target GFX version. The physical GC IP revision can differ.
   struct {
     /// GFX IP major version.
     uint32_t major;
@@ -198,9 +198,9 @@ enum amdf_gpu_architecture_e {
 /// calls.
 ///
 /// The result describes hardware identity only. Queue families, memory access,
-/// and executable support require their own queries. In particular, GFX9
-/// includes both GCN and CDNA; compute-only or display capability does not
-/// distinguish them. Unknown future IP versions remain UNKNOWN.
+/// and executable support require their own queries. GFX9 includes GCN and
+/// CDNA. GFX12 includes RDNA and wave32 CDNA. Neither display capability
+/// nor wavefront size identifies the architecture.
 static inline amdf_gpu_architecture_t amdf_gpu_endpoint_architecture(
     const amdf_gpu_endpoint_info_t* info) {
   switch (info->gfx_ip.major) {
@@ -220,8 +220,15 @@ static inline amdf_gpu_architecture_t amdf_gpu_endpoint_architecture(
       return AMDF_GPU_ARCHITECTURE_UNKNOWN;
     case 10:
     case 11:
-    case 12:
       return AMDF_GPU_ARCHITECTURE_RDNA;
+    case 12:
+      if (info->gfx_ip.minor == 0) {
+        return AMDF_GPU_ARCHITECTURE_RDNA;
+      }
+      if (info->gfx_ip.minor == 5) {
+        return AMDF_GPU_ARCHITECTURE_CDNA;
+      }
+      return AMDF_GPU_ARCHITECTURE_UNKNOWN;
     default:
       return AMDF_GPU_ARCHITECTURE_UNKNOWN;
   }
@@ -330,14 +337,14 @@ enum amdf_gpu_pm4_format_feature_bits_e {
   /// instead controls dynamic VGPR allocation. The caller preserves the
   /// compiler descriptor and adds the required bit to its emitted register.
   AMDF_GPU_PM4_FORMAT_FEATURE_COMPUTE_TRAP_PRESENT = UINT64_C(1) << 2,
-  /// Commands can provision architected flat scratch on a single-XCC RDNA
-  /// endpoint. SET_SH_REG programs COMPUTE_DISPATCH_SCRATCH_BASE_LO/HI at
-  /// DWORD addresses 0x2e10/0x2e11 with the 256-byte-aligned GPU base shifted
-  /// right by 8, low word first. COMPUTE_TMPRING_SIZE is at 0x2e18 (GFX11 and
-  /// GFX12.0) or 0x2e16 (GFX12.5). Bits 11:0 count scratch waves per shader
-  /// engine; bits starting at 12 give the per-wave size in 256-byte units.
-  /// The size field is 15 bits on GFX11 and 18 bits on GFX12. Other bits are
-  /// zero. Each slot covers the kernel's private bytes times its wave width.
+  /// Commands can provision architected flat scratch on a single-XCC GFX11
+  /// or GFX12 endpoint. SET_SH_REG programs COMPUTE_DISPATCH_SCRATCH_BASE_LO/HI
+  /// at DWORD addresses 0x2e10/0x2e11 with the 256-byte-aligned GPU base
+  /// shifted right by 8, low word first. COMPUTE_TMPRING_SIZE is at 0x2e18
+  /// (GFX11 and GFX12.0) or 0x2e16 (GFX12.5). Bits 11:0 count scratch waves
+  /// per shader engine. The per-wave size in 256-byte units starts at bit 12
+  /// and spans 15 bits on GFX11 or 18 bits on GFX12. Other bits are zero.
+  /// Each slot covers the kernel's private bytes times its wave width.
   ///
   /// Full-capacity backing covers ceil(compute_unit_count / engine_count)
   /// times maximum_scratch_wave_count_per_compute_unit slots per engine.

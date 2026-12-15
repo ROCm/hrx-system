@@ -8,33 +8,79 @@ queue supplies context, mapping, publication, and scheduling behavior.
 
 ## Physical IP and compiler targets
 
-Linux's KFD device selection explicitly translates physical GC revisions into
-compiler-target-shaped `gfx_target_version` metadata. For example:
+KFD translates the physical graphics core (GC) revision into a compiler
+target. Its `gfx_target_version` [encodes][target-encoding] the target as
+`major * 10000 + minor * 100 + stepping`. For example, `90010` decodes
+to 9.0.10, spelled `gfx90a` with the stepping in hexadecimal.
+
+The table gives the GC 9–12 translations in the cited Linux selector.
+Comma-separated revisions in a row share one code.
+Ranges in adjacent columns advance together. Some revisions have additional
+queue and virtualization predicates.
+[GC 9][kfd-targets] · [GC 10][kfd-gc10] ·
+[GC 11][kfd-gc11] · [GC 12 and unrecognized IP][kfd-gfx1250]
 
 | Physical GC IP | KFD target value | Compiler target |
 | --- | ---: | --- |
+| 9.0.1 | 90000 | gfx900 |
+| 9.1.0, 9.2.2 | 90002 | gfx902 |
+| 9.2.1 | 90004 | gfx904 |
+| 9.3.0 | 90012 | gfx90c |
+| 9.4.0 | 90006 | gfx906 |
 | 9.4.1 | 90008 | gfx908 |
 | 9.4.2 | 90010 | gfx90a |
-| 9.4.3 / 9.4.4 | 90402 | gfx942 |
+| 9.4.3, 9.4.4 | 90402 | gfx942 |
 | 9.5.0 | 90500 | gfx950 |
+| 10.1.10 | 100100 | gfx1010 |
+| 10.1.2 | 100101 | gfx1011 |
+| 10.1.1 | 100102 | gfx1012 |
+| 10.1.3, 10.1.4 | 100103 | gfx1013 |
+| 10.3.0 | 100300 | gfx1030 |
+| 10.3.2 | 100301 | gfx1031 |
+| 10.3.4 | 100302 | gfx1032 |
+| 10.3.1 | 100303 | gfx1033 |
+| 10.3.5 | 100304 | gfx1034 |
+| 10.3.3 | 100305 | gfx1035 |
+| 10.3.6, 10.3.7 | 100306 | gfx1036 |
+| 11.0.0 | 110000 | gfx1100 |
+| 11.0.3 | 110001 | gfx1101 |
+| 11.0.2 | 110002 | gfx1102 |
+| 11.0.1, 11.0.4 | 110003 | gfx1103 |
+| 11.5.0–11.5.3 | 110500–110503 | gfx1150–gfx1153 |
+| 11.5.4, 11.5.6 | 110504 | gfx1154 |
+| 11.7.0–11.7.1 | 110700–110701 | gfx1170–gfx1171 |
+| 12.0.0–12.0.1 | 120000–120001 | gfx1200–gfx1201 |
 | 12.1.0 | 120500 | gfx1250 |
 
-[KFD GFX9 translation][kfd-targets] [KFD GC12.1 translation][kfd-gfx1250]
+The similarly spelled physical 9.4.2 and compiler gfx942 identify different
+devices. The driver revision can also change the name. For GC 9.4.3,
+[Linux 6.15][kfd-615] reports gfx942 at ASIC revision 1 or later. At revision
+0 it reports gfx940 on an APU and gfx941 otherwise.
 
-The similarly spelled physical 9.4.2 and compiler gfx942 therefore identify
-different devices. ROCr's ISA registry and LLVM's target/ABI tables describe
-the executable side of this mapping. Linux separately selects SDMA backends
-from native SDMA IP. [ROCr ISA registry][isa] [LLVM ABI][llvm] [SDMA
-discovery][sdma]
+[ROCr's ISA registry][isa] and [LLVM's code object ABI][llvm] describe
+which executables match a reported device. For example, LLVM assigns
+gfx1154 ELF machine ID `0x57` and includes it in `gfx11-generic`. The
+gfx117x processors have their own `gfx11-7-generic`. LLVM also names
+gfx1172, gfx1251 and gfx1310, which have no entry in the cited KFD GC
+selector. Compiler support alone cannot establish native queue availability.
+Linux separately selects the [SDMA engine][sdma] and the
+[host aperture and HDP register interface](host-aperture.md).
+[ELF identities][elf-identities] · [GFX11 membership][llvm-gfx11-generic] ·
+[GFX12.5 and GFX13 membership][llvm-gfx125-generic]
 
 ### CDNA5 and gfx1250
 
-ROCm's TheRock target registry identifies `gfx1250` with CDNA5 Instinct
-products. LLVM's cited target table leaves the product name unspecified under
-its GFX12 heading. The compiler number therefore does not make this an RDNA4
-device, and Linux's physical GC12.1.0 remains a separate identifier.
+[rocWMMA][wave32-cdna] classifies both `gfx1250` and `gfx1251` as wave32
+CDNA. TheRock maps `gfx1250` to CDNA5 Instinct products. LLVM groups
+these processors under GFX12, which also includes RDNA4. Linux uses
+the physical GC 12.1.0 identifier to select the `gfx1250` target.
 [Product mapping][cdna5-target] [Build target][cdna5-build-target]
 [LLVM target table][llvm-gfx1250]
+
+ROCr registers `gfx1250` and `gfx1250-strict` with the same ISA version
+12.5.0. With strict selection enabled, ASIC revision 0 (A0) selects the
+strict variant. The KFD target value on its own cannot distinguish them.
+[Registry entries][rocr-strict] · [Revision selection][rocr-a0]
 
 The [CDNA5 ISA guide][cdna5-isa] describes WGP execution, named and cluster
 barriers, and separate asynchronous-memory and tensor-transfer waits. Its
@@ -105,7 +151,7 @@ source-visible families:
 | GFX9 graphics and APUs | Physical/compiler mapping, scalar/L2 policy, coherent host paths. |
 | CDNA1–4 gfx908/gfx90a/gfx942/gfx950 | SDMA generation, XCC/L2 topology, scratch state, atomic routes, and local/peer cache policy. |
 | GFX10.1 / GFX10.3 | GCR controls, CP-DMA ordering, and firmware-conditioned completion. |
-| GFX11.0 / GFX11.5 | Wave32 dispatch, compute queue setup, native SDMA IP, and completion/cache fields. |
+| GFX11.0 / GFX11.5 / GFX11.7 | Wave32 dispatch, compute queue setup, native SDMA IP, and completion/cache fields. |
 | GFX12.0 | Cache routing, revised packet fields, system-memory routing, and dispatch distribution. |
 | CDNA5 gfx1250 / physical GC12.1.0 | WGP cache scope, asynchronous/tensor completion, workgroup clusters, and separately versioned native packet layouts. |
 
@@ -199,8 +245,18 @@ those resources keep their own final-use boundaries. The
 describe the corresponding command and completion owners.
 [Native reference release][queue-release]
 
-[kfd-targets]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L335-L355
-[kfd-gfx1250]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L464-L475
+[target-encoding]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/libhsakmt/src/libhsakmt.h#L150-L152
+[kfd-targets]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L305-L354
+[kfd-615]: https://github.com/torvalds/linux/blob/0ff41df1cb268fc69e703a08a57ee14ae967d0ca/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L349-L363
+[kfd-gc10]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L355-L416
+[kfd-gc11]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L417-L463
+[elf-identities]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/include/llvm/BinaryFormat/ELF.h#L824-L846
+[llvm-gfx11-generic]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/GCNProcessors.td#L266-L291
+[llvm-gfx125-generic]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/lib/Target/AMDGPU/GCNProcessors.td#L319-L339
+[rocr-strict]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/isa.cpp#L456-L457
+[rocr-a0]: https://github.com/ROCm/rocm-systems/blob/8d57824901ffa7d961c00a37d055a108723b93ca/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/amd_gpu_agent.cpp#L233-L245
+[kfd-gfx1250]: https://github.com/torvalds/linux/blob/50d05c7c76c96b90462f24debacca971d2e86713/drivers/gpu/drm/amd/amdkfd/kfd_device.c#L464-L491
+[wave32-cdna]: https://github.com/ROCm/rocm-libraries/blob/3f5c34a183f9eea709881ed63a5f953c128af55e/projects/rocwmma/docs/api-reference/api-reference-guide.rst#L22-L32
 [cdna5-target]: https://github.com/ROCm/TheRock/blob/1cc8ec570e9f5c720de9ce52dc485228c2df0274/build_tools/hack/env_check/AMDGPU_LLVM_TARGET.py#L56-L61
 [cdna5-build-target]: https://github.com/ROCm/TheRock/blob/1cc8ec570e9f5c720de9ce52dc485228c2df0274/cmake/therock_amdgpu_targets.cmake#L245-L246
 [llvm-gfx1250]: https://github.com/llvm/llvm-project/blob/6e714c8d91116794cb699cdf80c26afe9cda3ef3/llvm/docs/AMDGPUUsage.rst#L653-L694

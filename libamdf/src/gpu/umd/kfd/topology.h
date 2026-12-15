@@ -110,6 +110,17 @@ typedef struct amdf_gpu_kfd_topology_t {
 extern "C" {
 #endif
 
+// GFX9 targets with a qualified KFD compute queue ABI.
+static inline bool amdf_gpu_kfd_topology_supports_gfx9_compute(
+    const amdf_gpu_kfd_topology_t* topology) {
+  const amdf_gpu_endpoint_properties_t* properties = &topology->properties;
+  const uint32_t minor = properties->gfx_ip.minor;
+  const uint32_t stepping = properties->gfx_ip.stepping;
+  return properties->gfx_ip.major == 9 &&
+         ((minor == 0 && stepping == 10) || (minor == 4 && stepping <= 2) ||
+          (minor == 5 && stepping == 0));
+}
+
 // Native logical mask geometry, or zero when the native mapping is not
 // qualified. This query performs no allocation or native operation.
 amdf_gpu_execution_resource_geometry_t
@@ -140,6 +151,11 @@ amdf_status_t amdf_gpu_kfd_topology_query_memory(
 // Physical placement supported for this package and its cached heap totals.
 amdf_gpu_device_features_t amdf_gpu_kfd_topology_memory_features(
     const amdf_gpu_kfd_topology_t* topology, bool integrated);
+
+// Whether the native SoC backend can expose a KFD HDP register page. Only
+// device activation can establish a usable posting read and own the mapping.
+bool amdf_gpu_kfd_topology_supports_hdp_remap(
+    const amdf_gpu_kfd_topology_t* topology, size_t page_size);
 
 // Base alignment for an owned GPU VA interval. Uses the largest native
 // translation fragment that fits the extent, with mapping alignment as a floor.

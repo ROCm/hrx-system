@@ -14,13 +14,8 @@
 
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/kfd/buffer.h"
+#include "libamdf/src/gpu/umd/kfd/topology.h"
 #include "libamdf/src/platform/linux/file.h"
-
-// Register access which completes a posted HDP flush write.
-typedef enum amdf_gpu_kfd_hdp_posting_e {
-  AMDF_GPU_KFD_HDP_POSTING_REMAP = 0,
-  AMDF_GPU_KFD_HDP_POSTING_TIMESTAMP,
-} amdf_gpu_kfd_hdp_posting_t;
 
 // One device-owned mapping of KFD's remapped HDP register page.
 struct amdf_gpu_kfd_hdp_t {
@@ -32,38 +27,29 @@ struct amdf_gpu_kfd_hdp_t {
   uint64_t handle;
   // Completed GPU map prefix, including a pending final synchronization.
   uint32_t mapped_count;
-  // HDP memory-flush control register at remapped-page byte offset zero.
-  volatile uint32_t* memory_flush_control;
-  // Qualified posting read, selected once from the native target family.
-  amdf_gpu_kfd_hdp_posting_t posting;
 };
 
-amdf_queue_host_publication_flags_t amdf_gpu_kfd_hdp_host_publication(
-    const amdf_gpu_kfd_topology_t* topology) {
-  // Native SR-IOV functions do not expose KFD's HDP register remap, even
-  // when the complete virtual VRAM heap is CPU-visible.
-  if (topology->virtual_function) {
-    return AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN;
+// Physical GC9 reads the RLC clock. GC11 and GC12.0 read SMUIO. A
+// successful ioctl can still return zero without touching the GPU when
+// the clock callback is absent. Inaccessible MMIO can read as all ones.
+static amdf_status_t amdf_gpu_kfd_hdp_posting_read(int render_descriptor) {
+  uint64_t timestamp = 0;
+  struct drm_amdgpu_info query = {
+      .return_pointer = (uintptr_t)&timestamp,
+      .return_size = sizeof(timestamp),
+      .query = AMDGPU_INFO_TIMESTAMP,
+  };
+  int result;
+  do {
+    result = ioctl(render_descriptor, DRM_IOCTL_AMDGPU_INFO, &query);
+  } while (result == -1 && errno == EINTR);
+  if (result != 0) {
+    return amdf_linux_error(errno);
   }
-  const bool gfx90a = topology->properties.gfx_ip.major == 9 &&
-                      topology->properties.gfx_ip.minor == 0 &&
-                      topology->properties.gfx_ip.stepping == 10;
-  const bool gfx94x = topology->properties.gfx_ip.major == 9 &&
-                      topology->properties.gfx_ip.minor >= 4 &&
-                      topology->properties.gfx_ip.stepping <= 2;
-  const bool gfx120x = topology->properties.gfx_ip.major == 12 &&
-                       topology->properties.gfx_ip.minor == 0;
-  const bool gfx125x = topology->properties.gfx_ip.major == 12 &&
-                       topology->properties.gfx_ip.minor == 5;
-  const bool gfx11 = topology->properties.gfx_ip.major == 11 &&
-                     (topology->properties.gfx_ip.minor == 0 ||
-                      topology->properties.gfx_ip.minor == 5);
-  if (!(gfx90a || gfx94x || gfx11 || gfx120x || gfx125x)) {
-    return AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN;
+  if (timestamp == 0) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
   }
-  return AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN |
-         AMDF_QUEUE_HOST_PUBLICATION_FLAG_DEVICE_READ |
-         (gfx11 ? AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL : 0);
+  return timestamp == UINT64_MAX ? amdf_linux_error(EIO) : AMDF_STATUS_OK;
 }
 
 static int amdf_gpu_kfd_hdp_map_ioctl(amdf_gpu_umd_device_t* device,
@@ -103,7 +89,6 @@ static amdf_status_t amdf_gpu_kfd_hdp_release_native(amdf_gpu_kfd_hdp_t* hdp) {
       return amdf_linux_error(errno);
     }
     hdp->mapping = NULL;
-    hdp->memory_flush_control = NULL;
   }
   if (hdp->handle != 0) {
     struct kfd_ioctl_free_memory_of_gpu_args release = {
@@ -131,27 +116,30 @@ amdf_status_t amdf_gpu_kfd_hdp_destroy(amdf_gpu_kfd_hdp_t* hdp) {
 
 amdf_status_t amdf_gpu_kfd_hdp_create(amdf_gpu_umd_device_t* device,
                                       amdf_gpu_kfd_hdp_t** out_hdp) {
-  const amdf_queue_host_publication_flags_t publication =
-      amdf_gpu_kfd_hdp_host_publication(&device->topology);
-  if (publication == AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN ||
-      (device->topology.memory_features &
+  if ((device->topology.memory_features &
        AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY) == 0 ||
-      device->page_size > 4096) {
+      !amdf_gpu_kfd_topology_supports_hdp_remap(&device->topology,
+                                                device->page_size)) {
     *out_hdp = NULL;
     return AMDF_STATUS_OK;
   }
+  amdf_status_t status =
+      amdf_gpu_kfd_hdp_posting_read(device->render_descriptor);
+  if (status == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
+    *out_hdp = NULL;
+    return AMDF_STATUS_OK;
+  }
+  if (!amdf_status_is_ok(status)) {
+    return status;
+  }
 
   amdf_gpu_kfd_hdp_t* hdp = NULL;
-  amdf_status_t status =
-      amdf_calloc(device->host_allocator, sizeof(*hdp),
-                  amdf_alignof(amdf_gpu_kfd_hdp_t), (void**)&hdp);
+  status = amdf_calloc(device->host_allocator, sizeof(*hdp),
+                       amdf_alignof(amdf_gpu_kfd_hdp_t), (void**)&hdp);
   if (!amdf_status_is_ok(status)) {
     return status;
   }
   hdp->device = device;
-  hdp->posting = (publication & AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL)
-                     ? AMDF_GPU_KFD_HDP_POSTING_TIMESTAMP
-                     : AMDF_GPU_KFD_HDP_POSTING_REMAP;
   void* mapping = mmap(NULL, device->page_size, PROT_NONE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (mapping == MAP_FAILED) {
@@ -186,7 +174,7 @@ amdf_status_t amdf_gpu_kfd_hdp_create(amdf_gpu_umd_device_t* device,
   }
   if (amdf_status_is_ok(status)) {
     mapping =
-        mmap(hdp->mapping, device->page_size, PROT_READ | PROT_WRITE,
+        mmap(hdp->mapping, device->page_size, PROT_WRITE,
              MAP_SHARED | MAP_FIXED, device->descriptor, allocate.mmap_offset);
     if (mapping == MAP_FAILED) {
       status = amdf_linux_error(errno);
@@ -212,7 +200,6 @@ amdf_status_t amdf_gpu_kfd_hdp_create(amdf_gpu_umd_device_t* device,
     }
   }
   if (amdf_status_is_ok(status)) {
-    hdp->memory_flush_control = hdp->mapping;
     *out_hdp = hdp;
   } else {
     const amdf_status_t release_status = amdf_gpu_kfd_hdp_destroy(hdp);
@@ -224,31 +211,17 @@ amdf_status_t amdf_gpu_kfd_hdp_create(amdf_gpu_umd_device_t* device,
 }
 
 amdf_status_t amdf_gpu_kfd_hdp_publish_host_writes(amdf_gpu_kfd_hdp_t* hdp) {
-  // Independent publishers share this command register. Relaxed atomic MMIO
-  // preserves each aligned access without a host lock or read-modify-write;
-  // the posting read below completes this caller's flush command.
-  __atomic_store_n(hdp->memory_flush_control, 1, __ATOMIC_RELAXED);
-  if (hdp->posting == AMDF_GPU_KFD_HDP_POSTING_REMAP) {
-    const uint32_t completion =
-        __atomic_load_n(hdp->memory_flush_control, __ATOMIC_RELAXED);
-    (void)completion;
-    return AMDF_STATUS_OK;
-  }
-
-  // GFX11 cannot safely read the remapped flush register on every platform.
-  // A read of another register on the same device completes the posted write.
-  // AMDGPU_INFO_TIMESTAMP reads the GPU clock via MMIO on both PFs and VFs,
-  // without exposing register offsets or requiring another native resource.
-  uint64_t timestamp = 0;
-  struct drm_amdgpu_info query = {
-      .return_pointer = (uintptr_t)&timestamp,
-      .return_size = sizeof(timestamp),
-      .query = AMDGPU_INFO_TIMESTAMP,
-  };
-  int result;
-  do {
-    result =
-        ioctl(hdp->device->render_descriptor, DRM_IOCTL_AMDGPU_INFO, &query);
-  } while (result == -1 && errno == EINTR);
-  return result == 0 ? AMDF_STATUS_OK : amdf_linux_error(errno);
+  // Concurrent publishers each issue one aligned write. Linux documents
+  // platform failures on reads of the remap. A live clock read on the same
+  // device completes the posted write before the caller releases its work.
+  volatile uint32_t* control =
+      (volatile uint32_t*)((uint8_t*)hdp->mapping +
+                           KFD_MMIO_REMAP_HDP_MEM_FLUSH_CNTL);
+  __atomic_store_n(control, 1, __ATOMIC_RELAXED);
+  const amdf_status_t status =
+      amdf_gpu_kfd_hdp_posting_read(hdp->device->render_descriptor);
+  // Losing an advertised release mechanism is an I/O failure.
+  return status == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)
+             ? amdf_linux_error(EIO)
+             : status;
 }
