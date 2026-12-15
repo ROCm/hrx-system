@@ -459,7 +459,10 @@ def _cdna_core_overlays(
         *_v_binary_f32_dpp_legacy_overlays(),
         *_v_fma_overlays(32),
         *(
-            (_v_fmaak_f32_overlay(), _v_fmamk_f32_product_flushing_overlay())
+            (
+                _v_fmaak_f32_overlay(allow_sgpr=False),
+                _v_fmamk_f32_product_flushing_overlay(),
+            )
             if isa_generation >= 3
             else ()
         ),

@@ -1301,65 +1301,58 @@ def test_f32_literal_fma_product_flushing_forms_require_afn() -> None:
 
     for source_op in (scalar_math.scalar_fmaf, vector.vector_fmaf):
         rules = _rules_for_source_op(compiled, source_op)
-        product_flushing_rules = tuple(
-            rule
-            for rule in rules
-            if product_flushing_key in _rule_descriptor_keys(compiled, rule)
-        )
-        assert len(product_flushing_rules) == 4
-        for rule in product_flushing_rules:
-            guards = compiled.guards[
-                rule.guard_start : rule.guard_start + rule.guard_count
-            ]
-            assert any(
-                guard.kind == GuardKind.INSTANCE_FLAGS_HAS_ALL
-                and guard.u64 == _AFN_FASTMATH_FLAG
-                for guard in guards
-            )
-
-        exact_fmamk_rules = tuple(
-            rule
-            for rule in rules
-            if _rule_descriptor_keys(compiled, rule) == ("amdgpu.v_fmamk_f32",)
-        )
-        assert len(exact_fmamk_rules) == 4
-        for rule in exact_fmamk_rules:
-            guards = compiled.guards[
-                rule.guard_start : rule.guard_start + rule.guard_count
-            ]
-            assert all(
-                guard.kind != GuardKind.INSTANCE_FLAGS_HAS_ALL for guard in guards
-            )
-
-        fmaak_rules = tuple(
-            rule
-            for rule in rules
-            if _rule_descriptor_keys(compiled, rule) == ("amdgpu.v_fmaak_f32",)
-        )
-        assert len(fmaak_rules) == 4
-        exact_fmaak_rule_count = 0
-        relaxed_fmaak_rule_count = 0
-        for rule in fmaak_rules:
-            guards = compiled.guards[
-                rule.guard_start : rule.guard_start + rule.guard_count
-            ]
-            requires_afn = any(
-                guard.kind == GuardKind.INSTANCE_FLAGS_HAS_ALL
-                and guard.u64 == _AFN_FASTMATH_FLAG
-                for guard in guards
-            )
-            if requires_afn:
-                relaxed_fmaak_rule_count += 1
+        classes = AMDGPU_ARITHMETIC_CONTRACT_FRAGMENT.descriptor_set.reg_class_ids
+        selections = set()
+        for rule in rules:
+            keys = _rule_descriptor_keys(compiled, rule)
+            if keys not in (
+                ("amdgpu.v_fmaak_f32",),
+                ("amdgpu.v_fmamk_f32",),
+                (product_flushing_key,),
+            ):
                 continue
-            exact_fmaak_rule_count += 1
-            assert any(
-                guard.kind == GuardKind.DESCRIPTOR_AVAILABLE
-                and guard.descriptor is not None
-                and guard.descriptor.key == "amdgpu.v_fmamk_f32"
+            guards = compiled.guards[
+                rule.guard_start : rule.guard_start + rule.guard_count
+            ]
+            literal = next(
+                compiled.value_refs[guard.value_ref_index].index
                 for guard in guards
+                if guard.kind == GuardKind.VALUE_EXACT_FLOAT
             )
-        assert exact_fmaak_rule_count == 2
-        assert relaxed_fmaak_rule_count == 2
+            src0 = next(
+                guard
+                for guard in guards
+                if guard.kind == GuardKind.LOW_VALUE_REGISTER_CLASS
+            )
+            assert compiled.value_refs[src0.value_ref_index].index == (
+                1 if literal == 0 else 0
+            )
+            permissions = tuple(
+                guard.u64
+                for guard in guards
+                if guard.kind == GuardKind.INSTANCE_FLAGS_HAS_ALL
+            )
+            family = product_flushing_key if permissions else "amdgpu.v_fmamk_f32"
+            if literal == 2:
+                assert keys == ("amdgpu.v_fmaak_f32",)
+                assert any(
+                    guard.kind == GuardKind.DESCRIPTOR_AVAILABLE
+                    and guard.descriptor is not None
+                    and guard.descriptor.key == family
+                    for guard in guards
+                )
+            else:
+                assert keys == (family,)
+            selections.add((literal, permissions, src0.register_class_id))
+        assert selections == {
+            (literal, permissions, classes[register])
+            for literal in range(3)
+            for permissions, register in (
+                ((), "amdgpu.sgpr"),
+                ((), "amdgpu.vgpr"),
+                ((_AFN_FASTMATH_FLAG,), "amdgpu.vgpr"),
+            )
+        }
 
         positions = _descriptor_sequence_positions(compiled, source_op)
         assert positions[("amdgpu.v_fmaak_f32",)] < positions[("amdgpu.v_fma_f32",)]

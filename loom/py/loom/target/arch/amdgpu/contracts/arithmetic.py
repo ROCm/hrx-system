@@ -3838,29 +3838,27 @@ def _fma_rule(
     )
 
 
-def _f32_fmaak_literal_rule(
+def _f32_literal_fma_rule(
     source_op: Op,
     type_pattern: TypePattern,
+    descriptor: Descriptor,
     *,
-    a_register_class: str,
-    extra_guards: tuple[Guard, ...] = (),
+    literal: str,
+    src0: str,
+    src1: str,
+    register_class: str,
+    guards: tuple[Guard, ...],
 ) -> DescriptorRule:
-    descriptor = _descriptor("amdgpu.v_fmaak_f32")
     return DescriptorRule(
         source_op=source_op,
         descriptor=descriptor,
         guards=(
             *_typed_guards(("a", "b", "c", "result"), type_pattern),
-            *extra_guards,
-            _register_class("a", a_register_class),
-            Guard.value_exact_float(
-                "c",
-                diagnostic=_LITERAL_EXACT_F32_DIAGNOSTIC,
-            ),
+            *guards,
+            _register_class(src0, register_class),
+            Guard.value_exact_float(literal, diagnostic=_LITERAL_EXACT_F32_DIAGNOSTIC),
             Guard.value_materializable(
-                "b",
-                F32_VGPR_MATERIALIZER.name,
-                diagnostic=_F32_VGPR_DIAGNOSTIC,
+                src1, F32_VGPR_MATERIALIZER.name, diagnostic=_F32_VGPR_DIAGNOSTIC
             ),
             Guard.descriptor_available(descriptor),
         ),
@@ -3868,59 +3866,11 @@ def _f32_fmaak_literal_rule(
             EmitDescriptorOp(
                 descriptor=descriptor,
                 operands={
-                    "a": ValueRef.operand("a"),
-                    "b": _f32_vgpr_operand("b"),
+                    "a": ValueRef.operand(src0),
+                    src1: _f32_vgpr_operand(src1),
                 },
                 results={"dst": ValueRef.result("result")},
-                immediates={
-                    "imm32": ValueProject.float_bits("c"),
-                },
-                form=_emit_form(type_pattern),
-            ),
-        ),
-    )
-
-
-def _f32_fmamk_literal_rule(
-    source_op: Op,
-    type_pattern: TypePattern,
-    *,
-    literal_source: str,
-    multiply_source: str,
-    multiply_register_class: str,
-    descriptor_key: str = "amdgpu.v_fmamk_f32",
-    extra_guards: tuple[Guard, ...] = (),
-) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=descriptor,
-        guards=(
-            *_typed_guards(("a", "b", "c", "result"), type_pattern),
-            *extra_guards,
-            _register_class(multiply_source, multiply_register_class),
-            Guard.value_exact_float(
-                literal_source,
-                diagnostic=_LITERAL_EXACT_F32_DIAGNOSTIC,
-            ),
-            Guard.value_materializable(
-                "c",
-                F32_VGPR_MATERIALIZER.name,
-                diagnostic=_F32_VGPR_DIAGNOSTIC,
-            ),
-            Guard.descriptor_available(descriptor),
-        ),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={
-                    "a": ValueRef.operand(multiply_source),
-                    "c": _f32_vgpr_operand("c"),
-                },
-                results={"dst": ValueRef.result("result")},
-                immediates={
-                    "imm32": ValueProject.float_bits(literal_source),
-                },
+                immediates={"imm32": ValueProject.float_bits(literal)},
                 form=_emit_form(type_pattern),
             ),
         ),
@@ -3932,67 +3882,47 @@ def _f32_fma_rules(
     type_pattern: TypePattern,
 ) -> tuple[DescriptorRule, ...]:
     rules: list[DescriptorRule] = []
-    register_classes = ("amdgpu.sgpr", "amdgpu.vgpr")
-    # Exact FMAMK availability records product preservation for the target's
-    # VOP2 literal FMA family. FMAAK shares that family contract.
-    exact_literal_fma = _descriptor("amdgpu.v_fmamk_f32")
-    for register_class in register_classes:
-        rules.append(
-            _f32_fmaak_literal_rule(
-                source_op,
-                type_pattern,
-                a_register_class=register_class,
-                extra_guards=(Guard.descriptor_available(exact_literal_fma),),
-            )
+    addend = _descriptor("amdgpu.v_fmaak_f32")
+    # Each FMAMK variant describes the product semantics and SRC0 register
+    # classes of its VOP2 literal FMA family. FMAAK has the same restrictions.
+    # On CDNA the literal uses the only scalar read. An SGPR multiplicand can
+    # instead feed the register FMA, reusing a materialized constant.
+    for multiply, permissions in (
+        (_descriptor("amdgpu.v_fmamk_f32"), ()),
+        (
+            _descriptor("amdgpu.v_fmamk_f32.flush_product"),
+            (Guard.instance_flags_has_all("fastmath", "afn"),),
+        ),
+    ):
+        src0 = next(
+            operand for operand in multiply.operands if operand.field_name == "a"
         )
-        rules.append(
-            _f32_fmaak_literal_rule(
-                source_op,
-                type_pattern,
-                a_register_class=register_class,
-                extra_guards=(Guard.instance_flags_has_all("fastmath", "afn"),),
+        for alternative in src0.reg_alts:
+            rules.append(
+                _f32_literal_fma_rule(
+                    source_op,
+                    type_pattern,
+                    addend,
+                    literal="c",
+                    src0="a",
+                    src1="b",
+                    register_class=alternative.reg_class,
+                    guards=(*permissions, Guard.descriptor_available(multiply)),
+                )
             )
-        )
-        rules.append(
-            _f32_fmamk_literal_rule(
-                source_op,
-                type_pattern,
-                literal_source="a",
-                multiply_source="b",
-                multiply_register_class=register_class,
-            )
-        )
-        rules.append(
-            _f32_fmamk_literal_rule(
-                source_op,
-                type_pattern,
-                literal_source="a",
-                multiply_source="b",
-                multiply_register_class=register_class,
-                descriptor_key="amdgpu.v_fmamk_f32.flush_product",
-                extra_guards=(Guard.instance_flags_has_all("fastmath", "afn"),),
-            )
-        )
-        rules.append(
-            _f32_fmamk_literal_rule(
-                source_op,
-                type_pattern,
-                literal_source="b",
-                multiply_source="a",
-                multiply_register_class=register_class,
-            )
-        )
-        rules.append(
-            _f32_fmamk_literal_rule(
-                source_op,
-                type_pattern,
-                literal_source="b",
-                multiply_source="a",
-                multiply_register_class=register_class,
-                descriptor_key="amdgpu.v_fmamk_f32.flush_product",
-                extra_guards=(Guard.instance_flags_has_all("fastmath", "afn"),),
-            )
-        )
+            for literal, multiplicand in (("a", "b"), ("b", "a")):
+                rules.append(
+                    _f32_literal_fma_rule(
+                        source_op,
+                        type_pattern,
+                        multiply,
+                        literal=literal,
+                        src0=multiplicand,
+                        src1="c",
+                        register_class=alternative.reg_class,
+                        guards=permissions,
+                    )
+                )
     rules.append(_fma_rule(source_op, type_pattern, "amdgpu.v_fma_f32"))
     return tuple(rules)
 
