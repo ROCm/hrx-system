@@ -303,6 +303,29 @@ The [lane examples](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd
 also rotate a 128-byte packet by five bytes and slide a 16-byte window
 across the same packet in a worker loop.
 
+## Read a stream directly on AIE4
+
+A resident worker can receive a command directly into a vector register.
+For example, the sender writes a 64-byte record to input stream 0,
+with a generation number in the first word.
+
+```loom
+%port = mov.p 0
+%record = vmova.ss.x %port
+%generation = vextract.32 %record, 0
+```
+
+In core Low assembly, `vmova.ss`, `vmovb.ss`, and `vmovx.ss` use the
+LDA, LDB, and ALU issue slots, respectively. Append `.x` to receive
+64 bytes in one X register or `.y` to receive 128 bytes in a Y pair.
+The P register selects the stream. The array program supplies the
+route, and the sender must supply a complete record for each read.
+
+A read blocks the core until data arrives. Even if the worker discards
+the result, the next read takes the next record. Loom preserves order
+with other reads, SRAM accesses, and lock operations. The receive
+itself neither allocates a FIFO slot nor fences external memory.
+
 ## Explicit pipelines
 
 A pipeline places workers and storage and connects them with channels.
