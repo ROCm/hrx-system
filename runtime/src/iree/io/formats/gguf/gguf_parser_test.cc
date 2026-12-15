@@ -141,7 +141,31 @@ TEST(GgufFormatTest, Empty) {
       iree_io_parse_gguf_index(file_handle, index, iree_allocator_system()));
   iree_io_file_handle_release(file_handle);
 
+  EXPECT_EQ(iree_io_parameter_index_count(index), 0u);
   iree_io_parameter_index_release(index);
+}
+
+TEST(GgufFormatTest, MetadataOnlyShardRequiresCompleteValues) {
+  std::vector<uint8_t> contents = CopyTestFile("empty.gguf");
+  // The last string in metadata_strs ends at byte 283. All remaining bytes
+  // are optional alignment padding.
+  contents.resize(283);
+  IREE_ASSERT_OK(ParseTestContents(contents));
+  contents.pop_back();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, ParseTestContents(contents));
+
+  // The fixed header still declares metadata even if all of it is missing.
+  contents.resize(24);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, ParseTestContents(contents));
+  iree_unaligned_store_le_u64(contents.data() + 16, /*metadata_count=*/0);
+  IREE_EXPECT_OK(ParseTestContents(contents));
+}
+
+TEST(GgufFormatTest, MetadataOnlyShardRejectsInvalidAlignment) {
+  std::vector<uint8_t> contents = CopyTestFile("empty.gguf");
+  SetGeneralAlignment(0, &contents);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        ParseTestContents(contents));
 }
 
 TEST(GgufFormatTest, SingleTensor) {

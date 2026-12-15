@@ -428,18 +428,17 @@ static iree_status_t iree_io_parse_gguf_index_from_memory(
   IREE_RETURN_IF_ERROR(
       iree_io_gguf_parse_uint64(&contents, &metadata_kv_count));
 
-  // If there are no tensors then no-op the parse. Probably not what the user
-  // wanted but it's legal.
-  if (tensor_count == 0) {
-    return iree_ok_status();
-  }
-
   iree_io_gguf_parser_t parser = {
       .file_handle = file_handle,
       .index = index,
   };
   IREE_RETURN_IF_ERROR(iree_io_gguf_parse_metadata(&contents, metadata_kv_count,
                                                    &parser.alignment));
+
+  // A metadata-only shard may end here without tensor data or padding.
+  if (tensor_count == 0) {
+    return iree_ok_status();
+  }
 
   // Tensor offsets are relative to the end of the variable-length directory
   // rounded up to the file alignment. Locate it before indexing the tensors.
