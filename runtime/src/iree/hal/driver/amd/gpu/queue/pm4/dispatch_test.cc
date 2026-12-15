@@ -116,7 +116,7 @@ TEST_F(DispatchTest, PacketGeometryIncludesExactItemsAndRejectsOverflow) {
   EXPECT_EQ(packet.grid_size[2], 1u);
   config.workitem_count[0] = config.workitem_count[1] =
       config.workitem_count[2] = 0;
-  const auto indirect = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+  const auto indirect = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
   IREE_ASSERT_OK(Prepare(config, indirect));
   iree_hal_amd_gpu_pm4_dispatch_emplace_packet(&function_, &dispatch_, indirect,
                                                &packet);
@@ -132,9 +132,8 @@ TEST_F(DispatchTest, InvocationStoragePreservesArgumentAlignmentAndOwnership) {
     function_.packet = packet ? &packet_info : nullptr;
     for (uint32_t alignment : {8u, 64u, 256u}) {
       layout_.alignment = alignment;
-      for (auto parameters : std::array<iree_hal_dispatch_flags_t, 3>{
-               0, IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-               IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
+      for (auto parameters : std::array<iree_hal_dispatch_flags_t, 2>{
+               0, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS}) {
         for (auto arguments : std::array<iree_hal_dispatch_flags_t, 4>{
                  0, IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS,
                  IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS,
@@ -169,7 +168,7 @@ TEST_F(DispatchTest, PreparationArgumentsExcludeShaderPackets) {
   constants.fill(0x42);
   for (bool external : {false, true}) {
     const auto flags =
-        IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
         (external ? IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS
                   : IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS);
     IREE_ASSERT_OK(Prepare(iree_hal_make_static_dispatch_config(1, 1, 1), flags,
@@ -263,16 +262,14 @@ TEST_F(DispatchTest, IndirectGeometryIgnoresHostCountsAndRejectsExactItems) {
   for (int i = 0; i < 3; ++i) {
     metadata_.max_workgroup_count[i] = 1;
   }
-  for (auto flags : {IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-                     IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
-    IREE_ASSERT_OK(Prepare(config, flags));
-    for (int i = 0; i < 3; ++i) {
-      EXPECT_EQ(dispatch_.geometry.workgroup_count[i], 0u);
-    }
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_INVALID_ARGUMENT,
-        Prepare(config, flags | IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
+  IREE_ASSERT_OK(Prepare(config, flags));
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(dispatch_.geometry.workgroup_count[i], 0u);
   }
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      Prepare(config, flags | IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
 }
 
 TEST_F(DispatchTest, IndirectCountsDescribeOnlyNativeDestinationFields) {
@@ -293,7 +290,7 @@ TEST_F(DispatchTest, IndirectCountsDescribeOnlyNativeDestinationFields) {
   IREE_ASSERT_OK(iree_hal_amd_gpu_kernarg_layout_allocate(
       &metadata_, iree_allocator_system(), &layout));
   function_.base.kernarg = layout;
-  const auto flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
   const auto storage = iree_hal_amd_gpu_pm4_dispatch_storage(&function_, flags);
   EXPECT_EQ(storage.count_offset, 24u);
   EXPECT_EQ(storage.length, 56u);

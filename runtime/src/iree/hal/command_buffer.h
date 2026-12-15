@@ -345,21 +345,11 @@ typedef struct iree_hal_dispatch_config_t {
   // their functions. If all zeros the default workgroup size of the function is
   // used and otherwise must be at least 1x1x1.
   uint32_t workgroup_size[3];
-  // Static workgroup count, used when one of the _INDIRECT_PARAMETERS flags is
-  // not specified and otherwise ignored.
+  // Inline XYZ counts. INDIRECT_PARAMETERS and EXACT_WORKITEM_COUNT select
+  // other grid sources and ignore this field.
   uint32_t workgroup_count[3];
-  // Device-authored workgroup geometry fetched from a buffer when the
-  // appropriate flag is specified:
-  // - IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS:
-  //   Device will fetch the workgroup count immediately before issuing the
-  //   dispatch. An execution barrier must have been inserted between any
-  //   operation producing the parameters and the dispatch to ensure the proper
-  //   values are observed.
-  // - IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS:
-  //   Device _may_ fetch the workgroup count at any point after the command
-  //   buffer submission is issued (all wait conditions satisfied) as the
-  //   flag indicates the parameters will not change during the execution of
-  //   the command buffer.
+  // Used only with IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS. A recorded
+  // dispatch can name a fixed buffer or a binding table slot, including zero.
   // The workgroup count buffer must have been allocated with
   // IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS and be of
   // IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE. Without
@@ -395,9 +385,9 @@ static inline iree_hal_dispatch_config_t iree_hal_make_static_dispatch_config(
 // Indirect parameters and exact work-item counts do not use workgroup_count.
 static inline bool iree_hal_dispatch_is_statically_empty(
     iree_hal_dispatch_config_t config, iree_hal_dispatch_flags_t flags) {
-  return !iree_hal_dispatch_uses_indirect_parameters(flags) &&
-         !iree_any_bit_set(flags,
-                           IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT) &&
+  return !iree_any_bit_set(flags,
+                           IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
+                               IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT) &&
          (config.workgroup_count[0] == 0 || config.workgroup_count[1] == 0 ||
           config.workgroup_count[2] == 0);
 }

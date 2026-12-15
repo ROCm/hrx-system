@@ -389,11 +389,13 @@ TEST(XdnaQueueTest, QueueWaitPublishesContractBindingBeforePreparation) {
 
   iree_hal_buffer_ref_t binding =
       prepared_buffer.ref(kBindingOffset, kBindingLength);
+  auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
+  config.workgroup_count_ref = binding;  // Ignored with inline counts.
   uint64_t value = 1;
   IREE_ASSERT_OK(iree_hal_queue_dispatch(
       harness.queue, {1, &allocation_ready, &value}, {1, &completion, &value},
-      executable, function, iree_hal_make_static_dispatch_config(1, 1, 1), {},
-      {1, &binding}, /*barriers=*/NULL, IREE_HAL_DISPATCH_FLAG_NONE));
+      executable, function, config, {}, {1, &binding}, /*barriers=*/NULL,
+      IREE_HAL_DISPATCH_FLAG_NONE));
   EXPECT_EQ(harness.native.submission_count, 0u);
 
   prepared_buffer.Publish(kPublishedAddress);

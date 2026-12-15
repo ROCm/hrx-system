@@ -184,8 +184,8 @@ static inline uint32_t iree_hal_amd_gpu_pm4_submission_scratch_required(
     return 0;
   }
   const iree_hal_amd_gpu_pm4_dispatch_t* launch = &submission->dispatch.launch;
-  return iree_hal_dispatch_uses_indirect_parameters(
-             submission->dispatch.flags) ||
+  return iree_any_bit_set(submission->dispatch.flags,
+                          IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) ||
                  (launch->geometry.workgroup_count[0] &&
                   launch->geometry.workgroup_count[1] &&
                   launch->geometry.workgroup_count[2])

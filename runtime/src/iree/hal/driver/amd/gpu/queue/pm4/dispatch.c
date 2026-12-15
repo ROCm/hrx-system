@@ -156,12 +156,14 @@ iree_hal_amd_gpu_pm4_dispatch_storage_t iree_hal_amd_gpu_pm4_dispatch_storage(
       .length = indirect ? 0 : function->base.kernarg->byte_length,
       .alignment = indirect ? 1 : function->base.kernarg->alignment,
   };
-  if (function->packet && iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (function->packet &&
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     storage.alignment = iree_max(storage.alignment, 8u);
     storage.prepare_offset = (storage.length + 7u) & ~7u;
     storage.length = storage.prepare_offset + 16u;
   }
-  if (!indirect && iree_hal_dispatch_uses_indirect_parameters(flags) &&
+  if (!indirect &&
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) &&
       function->base.kernarg->indirect_copy_count) {
     storage.alignment = iree_max(storage.alignment, 8u);
     storage.count_offset = (storage.length + 7u) & ~7u;
@@ -240,7 +242,7 @@ void iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
   iree_hal_amd_gpu_dispatch_emplace_arguments(&function->base,
                                               &dispatch->geometry, constants,
                                               binding_addresses, flags, target);
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     const uint32_t kernarg_length =
         iree_hal_dispatch_uses_indirect_arguments(flags)
             ? 0
@@ -291,7 +293,7 @@ void iree_hal_amd_gpu_pm4_dispatch_emplace_packet(
       target->setup = (uint16_t)(i + 1);
     }
   }
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     target->setup = 3;
   }
 }

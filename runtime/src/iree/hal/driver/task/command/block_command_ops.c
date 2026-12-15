@@ -410,7 +410,7 @@ iree_status_t iree_hal_cmd_build_dispatch(
         "direct/indirect arguments are not supported in the block ISA");
   }
   const bool uses_indirect_parameters =
-      iree_hal_dispatch_uses_indirect_parameters(flags);
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   if (uses_indirect_parameters &&
       (config.workgroup_count_ref.offset % sizeof(uint32_t)) != 0) {
     return iree_make_status(

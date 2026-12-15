@@ -931,7 +931,6 @@ class QueueDispatchIndirectParametersTest : public CtsTestBase<> {
   }
 
   void RunIndirectQueueDispatch(
-      iree_hal_dispatch_flags_t flags,
       iree_device_size_t parameter_ref_length = kParameterByteLength) {
     Ref<iree_hal_buffer_t> output_buffer;
     IREE_ASSERT_OK(CreateFilledDeviceBuffer(kOutputByteLength, kSentinelValue,
@@ -971,7 +970,8 @@ class QueueDispatchIndirectParametersTest : public CtsTestBase<> {
     IREE_ASSERT_OK(iree_hal_queue_dispatch(
         dispatch_queue_, update_signal, dispatch_signal, executable_,
         iree_hal_executable_function_from_index(0), config,
-        iree_const_byte_span_empty(), bindings, /*barriers=*/NULL, flags));
+        iree_const_byte_span_empty(), bindings, /*barriers=*/NULL,
+        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS));
     IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
         dispatch_signal, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
 
@@ -982,7 +982,7 @@ class QueueDispatchIndirectParametersTest : public CtsTestBase<> {
     EXPECT_THAT(output_data, ContainerEq(expected));
   }
 
-  void RunIndirectQueueDispatchWhileProfiling(iree_hal_dispatch_flags_t flags) {
+  void RunIndirectQueueDispatchWhileProfiling() {
     TestProfileSink sink = {};
     TestProfileSinkInitialize(&sink);
     sink.expected_dispatch_flags =
@@ -1000,7 +1000,7 @@ class QueueDispatchIndirectParametersTest : public CtsTestBase<> {
     }
     IREE_ASSERT_OK(profiling_status);
 
-    RunIndirectQueueDispatch(flags);
+    RunIndirectQueueDispatch();
 
     IREE_ASSERT_OK(profiling.End());
     EXPECT_EQ(1, sink.begin_count);
@@ -1027,37 +1027,25 @@ class QueueDispatchIndirectParametersTest : public CtsTestBase<> {
   iree_hal_executable_t* executable_ = nullptr;
 };
 
-TEST_P(QueueDispatchIndirectParametersTest, StaticParameters) {
-  RunIndirectQueueDispatch(IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS);
-}
-
-TEST_P(QueueDispatchIndirectParametersTest, DynamicParameters) {
-  RunIndirectQueueDispatch(IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS);
+TEST_P(QueueDispatchIndirectParametersTest, BufferParameters) {
+  RunIndirectQueueDispatch();
 }
 
 TEST_P(QueueDispatchIndirectParametersTest,
-       DynamicParametersWithCallScopedExecutableData) {
+       BufferParametersWithCallScopedExecutableData) {
   for (int i = 0; i < 2; ++i) {
     ReloadExecutableFromCallScopedStorage();
     ASSERT_NE(executable_, nullptr);
-    RunIndirectQueueDispatch(
-        IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS);
+    RunIndirectQueueDispatch();
   }
 }
 
-TEST_P(QueueDispatchIndirectParametersTest, StaticParametersWhileProfiling) {
-  RunIndirectQueueDispatchWhileProfiling(
-      IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS);
-}
-
-TEST_P(QueueDispatchIndirectParametersTest, DynamicParametersWhileProfiling) {
-  RunIndirectQueueDispatchWhileProfiling(
-      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS);
+TEST_P(QueueDispatchIndirectParametersTest, BufferParametersWhileProfiling) {
+  RunIndirectQueueDispatchWhileProfiling();
 }
 
 TEST_P(QueueDispatchIndirectParametersTest, WholeBufferParameterRef) {
-  RunIndirectQueueDispatch(IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-                           IREE_HAL_WHOLE_BUFFER);
+  RunIndirectQueueDispatch(IREE_HAL_WHOLE_BUFFER);
 }
 
 CTS_REGISTER_EXECUTABLE_TEST_SUITE(QueueDispatchIndirectParametersTest);

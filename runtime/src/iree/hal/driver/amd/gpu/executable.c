@@ -1253,7 +1253,7 @@ iree_status_t iree_hal_amd_gpu_executable_validate_cooperative_dispatch(
     iree_hal_executable_t* base, iree_hal_executable_function_t token,
     const iree_hal_amd_gpu_dispatch_geometry_t* geometry,
     iree_hal_dispatch_flags_t flags) {
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     // The compiler or model configuration admits a trusted upper bound before
     // submission. Device-authored geometry is not read back or revalidated on
     // the execution path.
@@ -1351,9 +1351,10 @@ iree_status_t iree_hal_amd_gpu_executable_profile_dispatch(
   iree_hal_profile_dispatch_event_t* event = &out_dispatch->event;
   event->executable_id = iree_hal_amd_gpu_profile_executable_id(metadata);
   event->function_ordinal = (uint32_t)function.value;
-  event->flags = iree_hal_dispatch_uses_indirect_parameters(flags)
-                     ? IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_INDIRECT_PARAMETERS
-                     : 0;
+  event->flags =
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)
+          ? IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_INDIRECT_PARAMETERS
+          : 0;
   memcpy(event->workgroup_count, geometry->workgroup_count,
          sizeof(event->workgroup_count));
   memcpy(event->workgroup_size, geometry->workgroup_size,

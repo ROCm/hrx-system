@@ -496,7 +496,7 @@ enum iree_hal_profile_command_operation_flag_bits_t {
   // Operation represents an execution or memory visibility barrier.
   IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_EXECUTION_BARRIER = 1u << 0,
 
-  // Operation reads dynamic dispatch parameters from device memory.
+  // Operation reads workgroup counts from a device-visible buffer.
   IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_INDIRECT_PARAMETERS = 1u << 1,
 
   // Operation uses at least one dynamic binding-table slot.

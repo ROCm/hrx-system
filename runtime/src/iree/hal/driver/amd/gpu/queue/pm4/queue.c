@@ -448,8 +448,8 @@ static iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish(
   iree_hal_amd_gpu_pm4_dispatch_request_t dispatch = {0};
   uint64_t* addresses = NULL;
   if (submission->entry.kind != IREE_HAL_AMD_GPU_PM4_ENTRY_ALLOCATION) {
-    const bool indirect_parameters =
-        iree_hal_dispatch_uses_indirect_parameters(submission->dispatch.flags);
+    const bool indirect_parameters = iree_any_bit_set(
+        submission->dispatch.flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
     const iree_host_size_t binding_count = submission->dispatch.bindings.count;
     dispatch = (iree_hal_amd_gpu_pm4_dispatch_request_t){
         .executable = submission->dispatch.executable,
@@ -1580,7 +1580,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_submit_dispatch(
         &queue->producer.count, iree_memory_order_relaxed);
     const bool executes =
         dispatch->function &&
-        (iree_hal_dispatch_uses_indirect_parameters(dispatch->flags) ||
+        (iree_any_bit_set(dispatch->flags,
+                          IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) ||
          (dispatch->launch.geometry.workgroup_count[0] &&
           dispatch->launch.geometry.workgroup_count[1] &&
           dispatch->launch.geometry.workgroup_count[2]));
@@ -1739,7 +1740,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_queue_dispatch(
     if (iree_hal_amd_gpu_profile_captures_dispatch(
             queue->profile, queue->options.queue_ordinal, 0, 0,
             function->base.metadata->reflection_name) &&
-        (iree_hal_dispatch_uses_indirect_parameters(flags) ||
+        (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS) ||
          (dispatch.geometry.workgroup_count[0] &&
           dispatch.geometry.workgroup_count[1] &&
           dispatch.geometry.workgroup_count[2]))) {

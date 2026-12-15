@@ -635,8 +635,8 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
     const auto& shape = shapes[(i / 3) % shapes.size()];
     memcpy(control.data() + i * 8 + 4, shape.data(), 12);
     if (recorded && (i & 1)) {
-      // Static counts are immutable throughout the recording's invocation.
-      // Dynamic counts retain poison until their in-recording producer runs.
+      // Alternate rows populated on entry with rows that retain poison
+      // until the recorded producer runs.
       memcpy(control.data() + i * 8, shape.data(), 12);
     }
     const uint64_t address = output_address + i * kOutputLength;
@@ -669,17 +669,33 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
       gate, release_gate);
   Ref<iree_hal_semaphore_t> done_owner(done);
   Ref<iree_hal_command_buffer_t> recording;
-  const iree_hal_barrier_t boundary = {
+  const iree_hal_memory_barrier_t publish = {
+      .source_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
+      .target_scope = IREE_HAL_ACCESS_SCOPE_INDIRECT_COMMAND_READ,
+  };
+  const iree_hal_barrier_t produced_grid = {
       .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
-      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
-      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE |
-               IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS,
+      .memory_barrier_count = 1,
+      .memory_barriers = &publish,
+  };
+  const iree_hal_barrier_t acquire = {
+      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
+                           IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+  };
+  const iree_hal_barrier_t release = {
+      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
+                           IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+      .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
   };
   if (recorded) {
     IREE_ASSERT_OK(iree_hal_command_buffer_create(
         family, 0, IREE_HAL_COMMAND_CATEGORY_DISPATCH, 0, recording.out()));
     IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
-    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &boundary));
+    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &acquire));
   }
   uint64_t one = 1;
   for (uint32_t i = 0; i < kInvocations; ++i) {
@@ -709,8 +725,7 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
         mode == 1 ? iree_hal_buffer_ref_list_empty()
                   : iree_hal_buffer_ref_list_t{1, &binding};
     const auto flags =
-        (i & 1 ? IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS
-               : IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS) |
+        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
         (mode == 1 ? IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS : 0) |
         (mode == 2 ? IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS : 0);
     uint64_t before = 2 * i, produced = before + 1, consumed = before + 2;
@@ -733,7 +748,8 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
         IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
             recording, executable, producer, producer_config, {},
             {references.size(), references.data()}, 0));
-        IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &boundary));
+        IREE_ASSERT_OK(
+            iree_hal_command_buffer_barrier(recording, &produced_grid));
       }
       IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
           recording, executable, consumer, config, constants, bindings, flags));
@@ -746,7 +762,7 @@ void GpuNativeDispatchTest::RunIndirect(bool recorded) {
   }
   if (recorded) {
     uint64_t completed = 2 * kInvocations;
-    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &boundary));
+    IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &release));
     IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
     IREE_ASSERT_OK(iree_hal_queue_execute(
         queues_[GetParam().queue_count - 1], {1, &gate, &one},

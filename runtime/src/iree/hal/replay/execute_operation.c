@@ -1234,7 +1234,8 @@ static iree_status_t iree_hal_replay_executor_queue_dispatch(
         &payload, (iree_hal_buffer_ref_t){0}, &config);
     iree_hal_executable_function_t function =
         iree_hal_executable_function_invalid();
-    if (iree_hal_dispatch_uses_indirect_parameters(payload.flags)) {
+    if (iree_any_bit_set(payload.flags,
+                         IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
       status = iree_hal_replay_executor_make_buffer_ref(
           executor, &payload.workgroup_count_ref, &config.workgroup_count_ref);
     }

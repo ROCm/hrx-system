@@ -199,17 +199,15 @@ class DispatchValidationTest : public ::testing::Test {
 
 TEST_F(DispatchValidationTest, OrdinaryIndirectParametersUseTwelveByteRows) {
   const auto config = IndirectConfig(/*offset=*/4, /*length=*/12);
-  IREE_ASSERT_OK(
-      Record(config, IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS));
-  IREE_ASSERT_OK(
-      Submit(config, IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS));
+  IREE_ASSERT_OK(Record(config, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS));
+  IREE_ASSERT_OK(Submit(config, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS));
   EXPECT_EQ(command_buffer_.dispatch_count, 1u);
   EXPECT_EQ(queue_.dispatch_count, 1u);
 }
 
 TEST_F(DispatchValidationTest, CooperativeIndirectParametersUseAlignedRows) {
   const auto config = IndirectConfig(/*offset=*/8, /*length=*/24);
-  const auto flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
                      IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
   IREE_ASSERT_OK(Record(config, flags));
   IREE_ASSERT_OK(Submit(config, flags));
@@ -219,7 +217,7 @@ TEST_F(DispatchValidationTest, CooperativeIndirectParametersUseAlignedRows) {
 
 TEST_F(DispatchValidationTest, CooperativeIndirectParametersRequireAlignment) {
   const auto config = IndirectConfig(/*offset=*/4, /*length=*/24);
-  const auto flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
                      IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Record(config, flags));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Submit(config, flags));
@@ -229,7 +227,7 @@ TEST_F(DispatchValidationTest, CooperativeIndirectParametersRequireAlignment) {
 
 TEST_F(DispatchValidationTest, CooperativeIndirectParametersRequireFullRow) {
   const auto config = IndirectConfig(/*offset=*/8, /*length=*/23);
-  const auto flags = IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
                      IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, Record(config, flags));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, Submit(config, flags));
@@ -239,7 +237,7 @@ TEST_F(DispatchValidationTest, CooperativeIndirectParametersRequireFullRow) {
 
 TEST_F(DispatchValidationTest,
        CooperativeIndirectParametersPreserveDeferredAlignment) {
-  const auto flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
                      IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
   IREE_ASSERT_OK(
       Record(IndirectSlotConfig(/*offset=*/0, /*length=*/24), flags));
@@ -263,19 +261,19 @@ TEST_F(DispatchValidationTest,
                             &command_buffer_.base, binding_table));
 }
 
-TEST_F(DispatchValidationTest, IndirectParameterModesAreExclusive) {
-  const auto config = IndirectConfig(/*offset=*/8, /*length=*/24);
-  const auto flags = IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS |
-                     IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Record(config, flags));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Submit(config, flags));
+TEST_F(DispatchValidationTest, UnassignedFlagsAreRejectedBeforeEmptyDispatch) {
+  const auto config = iree_hal_make_static_dispatch_config(0, 0, 0);
+  for (uint64_t flags : {1ull, 2ull, 1ull << 63}) {
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Record(config, flags));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Submit(config, flags));
+  }
   EXPECT_EQ(command_buffer_.dispatch_count, 0u);
   EXPECT_EQ(queue_.dispatch_count, 0u);
 }
 
 TEST_F(DispatchValidationTest, ExactAndIndirectGeometryAreExclusive) {
   const auto config = IndirectConfig(/*offset=*/8, /*length=*/24);
-  const auto flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
+  const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS |
                      IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Record(config, flags));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Submit(config, flags));
@@ -300,7 +298,7 @@ TEST_F(DispatchValidationTest, StaticNoopUsesActiveGeometry) {
   EXPECT_EQ(command_buffer_.dispatch_count, 2u);
 
   IREE_ASSERT_OK(Record(IndirectConfig(/*offset=*/4, /*length=*/12),
-                        IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS));
+                        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS));
   EXPECT_EQ(command_buffer_.dispatch_count, 3u);
 }
 

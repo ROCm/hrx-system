@@ -120,7 +120,7 @@ static iree_status_t iree_hal_webgpu_queue_dispatch(
     const iree_hal_queue_barriers_t* barriers,
     iree_hal_dispatch_flags_t flags) {
   IREE_RETURN_IF_ERROR(iree_hal_webgpu_queue_validate_barriers(barriers));
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     return iree_make_status(
         IREE_STATUS_UNIMPLEMENTED,
         "WebGPU queue dispatch does not support indirect parameters");

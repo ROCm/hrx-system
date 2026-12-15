@@ -345,7 +345,7 @@ iree_status_t iree_hal_replay_recorder_prepare_dispatch_refs(
     iree_hal_replay_recorder_dispatch_refs_t* out_refs) {
   out_refs->can_record = true;
   out_refs->allocation = NULL;
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     IREE_RETURN_IF_ERROR(iree_hal_replay_recorder_prepare_dispatch_ref(
         recorder, &inout_config->workgroup_count_ref, &out_refs->can_record,
         &out_refs->workgroup_count_ref));

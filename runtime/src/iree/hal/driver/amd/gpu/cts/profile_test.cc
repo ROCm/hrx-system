@@ -1216,96 +1216,89 @@ TEST_P(GpuNativeDispatchProfileTest,
         &function));
     sink_.expected_function_ordinal = (uint32_t)function.value;
     for (bool recorded : {false, true}) {
-      for (auto flags : {IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-                         IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
-        SCOPED_TRACE(::testing::Message()
-                     << packet << "/" << recorded << "/" << flags);
-        uint64_t previous = value++;
-        IREE_ASSERT_OK(iree_hal_queue_fill_linear(
-            queues_[0], {previous ? 1u : 0u, &timeline, &previous},
-            {1, &timeline, &value}, buffer, 0, 4096, &zero, 4, nullptr, 0));
-        previous = value++;
-        IREE_ASSERT_OK(iree_hal_queue_upload_linear(
+      const auto flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
+      SCOPED_TRACE(::testing::Message() << packet << "/" << recorded);
+      uint64_t previous = value++;
+      IREE_ASSERT_OK(iree_hal_queue_fill_linear(
+          queues_[0], {previous ? 1u : 0u, &timeline, &previous},
+          {1, &timeline, &value}, buffer, 0, 4096, &zero, 4, nullptr, 0));
+      previous = value++;
+      IREE_ASSERT_OK(iree_hal_queue_upload_linear(
+          queues_[0], {1, &timeline, &previous}, {1, &timeline, &value},
+          counts.data(), buffer, 2048, sizeof(counts), nullptr));
+      auto config = iree_hal_make_static_dispatch_config(0, 0, 0);
+      config.workgroup_size[0] = 32;
+      config.workgroup_size[1] = config.workgroup_size[2] = 1;
+      const auto constants = iree_make_const_byte_span(&marker, sizeof(marker));
+      previous = value++;
+      Ref<iree_hal_command_buffer_t> recording;
+      if (recorded) {
+        IREE_ASSERT_OK(iree_hal_command_buffer_create(
+            iree_hal_queue_family(queues_[0]),
+            IREE_HAL_COMMAND_BUFFER_MODE_RETAIN_PROFILE_METADATA,
+            IREE_HAL_COMMAND_CATEGORY_DISPATCH, 1, recording.out()));
+        IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
+        IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &acquire));
+        config.workgroup_count_ref =
+            iree_hal_make_indirect_buffer_ref(0, 2048, 12);
+        auto reference = iree_hal_make_indirect_buffer_ref(0, 0, 2048);
+        IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+            recording, executable, function, config, constants, {1, &reference},
+            flags));
+        IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &release));
+        IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
+        iree_hal_buffer_binding_t binding = {
+            .buffer = buffer,
+            .length = 4096,
+        };
+        IREE_ASSERT_OK(iree_hal_queue_execute(
             queues_[0], {1, &timeline, &previous}, {1, &timeline, &value},
-            counts.data(), buffer, 2048, sizeof(counts), nullptr));
-        auto config = iree_hal_make_static_dispatch_config(0, 0, 0);
-        config.workgroup_size[0] = 32;
-        config.workgroup_size[1] = config.workgroup_size[2] = 1;
-        const auto constants =
-            iree_make_const_byte_span(&marker, sizeof(marker));
-        previous = value++;
-        Ref<iree_hal_command_buffer_t> recording;
-        if (recorded) {
-          IREE_ASSERT_OK(iree_hal_command_buffer_create(
-              iree_hal_queue_family(queues_[0]),
-              IREE_HAL_COMMAND_BUFFER_MODE_RETAIN_PROFILE_METADATA,
-              IREE_HAL_COMMAND_CATEGORY_DISPATCH, 1, recording.out()));
-          IREE_ASSERT_OK(iree_hal_command_buffer_begin(recording));
-          IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &acquire));
-          config.workgroup_count_ref =
-              iree_hal_make_indirect_buffer_ref(0, 2048, 12);
-          auto reference = iree_hal_make_indirect_buffer_ref(0, 0, 2048);
-          IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
-              recording, executable, function, config, constants,
-              {1, &reference}, flags));
-          IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &release));
-          IREE_ASSERT_OK(iree_hal_command_buffer_end(recording));
-          iree_hal_buffer_binding_t binding = {
-              .buffer = buffer,
-              .length = 4096,
-          };
-          IREE_ASSERT_OK(iree_hal_queue_execute(
-              queues_[0], {1, &timeline, &previous}, {1, &timeline, &value},
-              recording, {1, &binding}, 0));
-        } else {
-          config.workgroup_count_ref =
-              iree_hal_make_buffer_ref(buffer, 2048, 12);
-          auto reference = iree_hal_make_buffer_ref(buffer, 0, 2048);
-          IREE_ASSERT_OK(iree_hal_queue_dispatch(
-              queues_[0], {1, &timeline, &previous}, {1, &timeline, &value},
-              executable, function, config, constants, {1, &reference}, nullptr,
-              flags));
-        }
-        std::array<uint32_t, 512> observed = {};
-        previous = value++;
-        IREE_ASSERT_OK(iree_hal_queue_download_linear(
+            recording, {1, &binding}, 0));
+      } else {
+        config.workgroup_count_ref = iree_hal_make_buffer_ref(buffer, 2048, 12);
+        auto reference = iree_hal_make_buffer_ref(buffer, 0, 2048);
+        IREE_ASSERT_OK(iree_hal_queue_dispatch(
             queues_[0], {1, &timeline, &previous}, {1, &timeline, &value},
-            buffer, 0, observed.data(), sizeof(observed), nullptr));
-        ASSERT_NO_FATAL_FAILURE(Wait(done, value));
-        if (packet) {
-          EXPECT_EQ(observed[3], 64u);
-          EXPECT_EQ(observed[4], 1u);
-          EXPECT_EQ(observed[5], 1u);
-          EXPECT_EQ(observed[18], marker);
-        } else {
-          // Native indirect launches expose all three dimensions; unused
-          // dimensions have size/count one, as in the ordinary launch path.
-          const std::array<uint32_t, 8> expected = {2, 1, 1,      32,
-                                                    1, 1, marker, 3};
-          for (size_t group = 0; group < 2; ++group) {
-            for (size_t field = 0; field < expected.size(); ++field) {
-              EXPECT_EQ(observed[group * 8 + field], expected[field])
-                  << "group " << group << " field " << field;
-            }
+            executable, function, config, constants, {1, &reference}, nullptr,
+            flags));
+      }
+      std::array<uint32_t, 512> observed = {};
+      previous = value++;
+      IREE_ASSERT_OK(iree_hal_queue_download_linear(
+          queues_[0], {1, &timeline, &previous}, {1, &timeline, &value}, buffer,
+          0, observed.data(), sizeof(observed), nullptr));
+      ASSERT_NO_FATAL_FAILURE(Wait(done, value));
+      if (packet) {
+        EXPECT_EQ(observed[3], 64u);
+        EXPECT_EQ(observed[4], 1u);
+        EXPECT_EQ(observed[5], 1u);
+        EXPECT_EQ(observed[18], marker);
+      } else {
+        // Native indirect launches expose all three dimensions; unused
+        // dimensions have size/count one, as in the ordinary launch path.
+        const std::array<uint32_t, 8> expected = {2, 1, 1, 32, 1, 1, marker, 3};
+        for (size_t group = 0; group < 2; ++group) {
+          for (size_t field = 0; field < expected.size(); ++field) {
+            EXPECT_EQ(observed[group * 8 + field], expected[field])
+                << "group " << group << " field " << field;
           }
         }
-        sink_.expected_dispatch_flags =
-            IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_INDIRECT_PARAMETERS |
-            (recorded ? IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_COMMAND_BUFFER
-                      : 0);
-        sink_.expected_dispatch_command_indices =
-            recorded ? std::vector<uint32_t>{1} : std::vector<uint32_t>{};
-        // Device-produced counts are deliberately unknown to host metadata.
-        // The indirect flag distinguishes them from static zero-work launches.
-        std::fill(std::begin(sink_.expected_workgroup_count),
-                  std::end(sink_.expected_workgroup_count), 0);
-        IREE_ASSERT_OK(iree_hal_device_profiling_flush(device_));
-        ASSERT_EQ(sink_.dispatch_events.size(), 1u);
-        EXPECT_GT(sink_.dispatch_events[0].start_tick, 0u);
-        EXPECT_GE(sink_.dispatch_events[0].end_tick,
-                  sink_.dispatch_events[0].start_tick);
-        sink_.dispatch_events.clear();
       }
+      sink_.expected_dispatch_flags =
+          IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_INDIRECT_PARAMETERS |
+          (recorded ? IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_COMMAND_BUFFER : 0);
+      sink_.expected_dispatch_command_indices =
+          recorded ? std::vector<uint32_t>{1} : std::vector<uint32_t>{};
+      // Device-produced counts are deliberately unknown to host metadata.
+      // The indirect flag distinguishes them from static zero-work launches.
+      std::fill(std::begin(sink_.expected_workgroup_count),
+                std::end(sink_.expected_workgroup_count), 0);
+      IREE_ASSERT_OK(iree_hal_device_profiling_flush(device_));
+      ASSERT_EQ(sink_.dispatch_events.size(), 1u);
+      EXPECT_GT(sink_.dispatch_events[0].start_tick, 0u);
+      EXPECT_GE(sink_.dispatch_events[0].end_tick,
+                sink_.dispatch_events[0].start_tick);
+      sink_.dispatch_events.clear();
     }
   }
   ASSERT_NO_FATAL_FAILURE(End());

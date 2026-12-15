@@ -84,7 +84,7 @@ iree_hal_amd_gpu_aql_packet_t iree_hal_amd_gpu_aql_dispatch_packet(
       dimensions = (uint32_t)(i + 1);
     }
   }
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     dimensions = 3;
   }
   packet.header = iree_hal_amd_gpu_aql_barrier_join(header, function->header) |

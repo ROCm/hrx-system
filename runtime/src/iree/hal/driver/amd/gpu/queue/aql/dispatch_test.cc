@@ -159,28 +159,26 @@ TEST_F(AqlDispatchTest,
   layout_.constant_byte_length = 8;
   layout_.binding_count = 2;
   std::array<uint8_t, 32> constants = {};
-  for (auto parameters : {IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
-                          IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS}) {
-    for (auto arguments : std::array<iree_hal_dispatch_flags_t, 4>{
-             0, IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS,
-             IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS,
-             IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS}) {
-      const auto flags = parameters | arguments;
-      const bool external = iree_hal_dispatch_uses_indirect_arguments(flags);
-      const bool native =
-          arguments == IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS;
-      IREE_ASSERT_OK(Prepare(config, flags,
-                             {constants.data(), external ? 0u : 8u},
-                             external ? 1u
-                             : native ? 0u
-                                      : 2u));
-      const auto packet = iree_hal_amd_gpu_aql_dispatch_packet(
-          &function_, &dispatch_, 0, 0x4000, 0x8000, flags);
-      const std::array<uint32_t, 16> expected = {
-          0x00030002, 0x00010040, 1,      0, 0, 0, 0,      0,
-          0x56780040, 0x1234,     0x4000, 0, 0, 0, 0x8000, 0};
-      EXPECT_EQ(std::memcmp(packet.words, expected.data(), sizeof(packet)), 0);
-    }
+  const auto parameters = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
+  for (auto arguments : std::array<iree_hal_dispatch_flags_t, 4>{
+           0, IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS,
+           IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS,
+           IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS}) {
+    const auto flags = parameters | arguments;
+    const bool external = iree_hal_dispatch_uses_indirect_arguments(flags);
+    const bool native =
+        arguments == IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS;
+    IREE_ASSERT_OK(Prepare(config, flags,
+                           {constants.data(), external ? 0u : 8u},
+                           external ? 1u
+                           : native ? 0u
+                                    : 2u));
+    const auto packet = iree_hal_amd_gpu_aql_dispatch_packet(
+        &function_, &dispatch_, 0, 0x4000, 0x8000, flags);
+    const std::array<uint32_t, 16> expected = {
+        0x00030002, 0x00010040, 1,      0, 0, 0, 0,      0,
+        0x56780040, 0x1234,     0x4000, 0, 0, 0, 0x8000, 0};
+    EXPECT_EQ(std::memcmp(packet.words, expected.data(), sizeof(packet)), 0);
   }
 }
 

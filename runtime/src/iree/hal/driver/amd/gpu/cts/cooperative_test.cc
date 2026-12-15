@@ -478,9 +478,8 @@ TEST_P(GpuCooperativeTest,
   consumer_config.workgroup_size[1] = consumer_config.workgroup_size[2] = 1;
   consumer_config.workgroup_count_ref =
       iree_hal_make_buffer_ref(direct_parameters, 0, kParameterBytes);
-  const auto indirect_flags =
-      IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
-      IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+  const auto indirect_flags = IREE_HAL_DISPATCH_FLAG_COOPERATIVE |
+                              IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
   uint64_t completed = 0;
   for (uint32_t i = 0; i < kDirectCases; ++i) {
     const auto parameter_ref =

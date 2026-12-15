@@ -73,7 +73,8 @@ uint64_t iree_hal_amd_gpu_aql_argument_length(
           ? 0
           : request->function->base.kernarg->byte_length;
   const uint64_t arguments =
-      iree_hal_dispatch_uses_indirect_parameters(request->flags)
+      iree_any_bit_set(request->flags,
+                       IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)
           ? iree_align_uint64(length, 8) +
                 sizeof(iree_hal_amd_gpu_aql_indirect_arguments_t)
           : length;
@@ -234,8 +235,8 @@ iree_hal_amd_gpu_aql_publish_result_t iree_hal_amd_gpu_aql_publish(
   if (position - completed == queue->options.retirement_capacity) {
     return IREE_HAL_AMD_GPU_AQL_PUBLISH_CAPACITY;
   }
-  const bool indirect =
-      iree_hal_dispatch_uses_indirect_parameters(request->flags);
+  const bool indirect = iree_any_bit_set(
+      request->flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   const bool dispatch =
       request->function && (indirect || (request->geometry.workgroup_count[0] &&
                                          request->geometry.workgroup_count[1] &&

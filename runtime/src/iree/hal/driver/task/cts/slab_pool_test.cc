@@ -887,7 +887,7 @@ TEST_P(TaskSlabPoolTest, SharedBackingAcrossDevicesAndAllocationPolicies) {
         } else if (mode == DispatchMode::kIndirectParameters) {
           config.workgroup_count_ref =
               iree_hal_make_buffer_ref(roots[3], 0, sizeof(workgroups));
-          flags |= IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+          flags |= IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
         }
         IREE_EXPECT_STATUS_IS(
             IREE_STATUS_PERMISSION_DENIED,

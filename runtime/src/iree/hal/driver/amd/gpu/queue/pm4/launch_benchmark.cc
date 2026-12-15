@@ -103,8 +103,7 @@ static void BM_EmplaceDispatchArguments(benchmark::State& state) {
       .geometry = {.workgroup_size = {32, 1, 1}, .workgroup_count = {64, 1, 1}},
   };
   iree_hal_dispatch_flags_t flags =
-      (state.range(1) ? IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS
-                      : 0) |
+      (state.range(1) ? IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS : 0) |
       (state.range(2) ? IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS
                       : IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS);
   const std::array<uint64_t, 4> constants = {0x100000000, 17, 23, 29};

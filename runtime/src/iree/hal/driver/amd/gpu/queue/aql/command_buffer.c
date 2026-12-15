@@ -609,7 +609,8 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_aql_dispatch_prepare(
       function, buffer->maximum_group_segment_byte_length, config, constants,
       bindings.count, flags, &geometry));
-  const bool indirect = iree_hal_dispatch_uses_indirect_parameters(flags);
+  const bool indirect =
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   const bool cooperative = (flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) != 0;
   if (cooperative) {
     IREE_RETURN_IF_ERROR(

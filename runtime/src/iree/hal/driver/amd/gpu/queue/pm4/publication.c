@@ -814,8 +814,8 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
       request->dispatch;
   const iree_hal_amd_gpu_pm4_function_t* function = dispatch_request->function;
   const bool indirect_parameters =
-      function &&
-      iree_hal_dispatch_uses_indirect_parameters(dispatch_request->flags);
+      function && iree_any_bit_set(dispatch_request->flags,
+                                   IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   const bool dispatch =
       function && (indirect_parameters ||
                    (dispatch_request->launch.geometry.workgroup_count[0] &&

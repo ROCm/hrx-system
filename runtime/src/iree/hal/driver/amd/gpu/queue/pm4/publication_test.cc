@@ -555,7 +555,7 @@ TEST_P(PublicationTest, PrivateIndirectWritesReleaseEvenWithEmptyBarriers) {
   iree_hal_amd_gpu_pm4_dispatch_request_t request = {
       .function = &function,
       .parameters = iree_hal_make_buffer_ref(buffer_, 0, 12),
-      .flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS,
+      .flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS,
   };
 
   // The count program writes into the host's kernarg allocation.

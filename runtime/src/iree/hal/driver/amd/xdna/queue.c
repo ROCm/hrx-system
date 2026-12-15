@@ -1323,8 +1323,8 @@ static iree_status_t iree_hal_amd_xdna_queue_dispatch(
   const iree_hal_dispatch_flags_t supported_flags =
       IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |
       IREE_HAL_DISPATCH_FLAG_BORROW_RESOURCE_LIFETIMES;
-  if ((flags & ~supported_flags) || config.workgroup_count_ref.buffer ||
-      config.dynamic_workgroup_local_memory || constants.data_length) {
+  if ((flags & ~supported_flags) || config.dynamic_workgroup_local_memory ||
+      constants.data_length) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "XDNA dispatch requires direct buffer bindings");
   }

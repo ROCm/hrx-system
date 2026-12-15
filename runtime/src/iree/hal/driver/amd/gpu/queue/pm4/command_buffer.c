@@ -923,7 +923,7 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
         IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH;
   }
   const bool indirect_parameters =
-      iree_hal_dispatch_uses_indirect_parameters(flags);
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   const bool indirect = iree_hal_dispatch_uses_indirect_arguments(flags);
   if (!indirect_parameters && (!dispatch.geometry.workgroup_count[0] ||
                                !dispatch.geometry.workgroup_count[1] ||

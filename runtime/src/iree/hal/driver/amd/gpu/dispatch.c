@@ -11,7 +11,7 @@
 iree_hal_amd_gpu_grid_sync_t iree_hal_amd_gpu_dispatch_grid_sync(
     const iree_hal_amd_gpu_dispatch_geometry_t* dispatch,
     iree_hal_dispatch_flags_t flags) {
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     // A valid nonempty indirect launch is one grid. The protocol copies or
     // writes its device-authored flat workgroup count before publication. A
     // zero launch never consumes the state, so it needs no device predicate.
@@ -258,7 +258,7 @@ iree_status_t iree_hal_amd_gpu_dispatch_prepare(
     iree_host_size_t binding_count, iree_hal_dispatch_flags_t flags,
     iree_hal_amd_gpu_dispatch_geometry_t* out_dispatch) {
   const bool indirect_parameters =
-      iree_hal_dispatch_uses_indirect_parameters(flags);
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
   const iree_hal_amd_gpu_metadata_kernel_t* metadata = function->metadata;
   const bool indirect_arguments =
       iree_hal_dispatch_uses_indirect_arguments(flags);
@@ -386,7 +386,7 @@ iree_status_t iree_hal_amd_gpu_dispatch_validate_direct_bindings(
     const iree_hal_amd_gpu_kernarg_layout_t* layout,
     iree_hal_buffer_ref_t parameters, iree_hal_buffer_ref_list_t bindings,
     iree_hal_dispatch_flags_t flags) {
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     const iree_device_size_t required_length =
         iree_hal_dispatch_indirect_parameters_required_byte_length(flags);
     const iree_device_size_t required_alignment =
@@ -454,7 +454,7 @@ iree_hal_amd_gpu_dispatch_kernarg_inputs(
       inputs.grid_dimensions = (uint16_t)(i + 1);
     }
   }
-  if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
+  if (iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS)) {
     // HAL supplies a three-axis tuple without a separate rank. Device copies
     // populate its counts; unused dimensions have size and count one.
     inputs.grid_dimensions = 3;

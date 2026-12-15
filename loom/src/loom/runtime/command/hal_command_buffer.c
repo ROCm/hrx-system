@@ -265,9 +265,7 @@ static iree_status_t loom_cmd_program_hal_record_dispatch(
               program,
               command->payload.dispatch_indirect.workgroup_count_buffer_ref),
           fixed_bindings, &config.workgroup_count_ref);
-      flags = kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC
-                  ? IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS
-                  : IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+      flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
     }
     if (iree_status_is_ok(status)) {
       const iree_hal_buffer_ref_list_t bindings = {layout->info.binding_count,

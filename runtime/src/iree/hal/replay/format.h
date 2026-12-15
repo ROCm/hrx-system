@@ -23,9 +23,9 @@ extern "C" {
 // fixed rectangular geometry independently of accessible binding windows.
 #define IREE_HAL_REPLAY_FILE_VERSION_MAJOR 20u
 
-// Minor version of the IREE HAL replay file format. Pool scopes preserve
-// zero-compute atomic requirements in their previously reserved family word.
-#define IREE_HAL_REPLAY_FILE_VERSION_MINOR 11u
+// Minor version of the IREE HAL replay file format. Dispatch records use
+// one flag to select the workgroup count reference.
+#define IREE_HAL_REPLAY_FILE_VERSION_MINOR 12u
 
 // Minor version that first assigns the zero-compute atomic family word.
 #define IREE_HAL_REPLAY_ZERO_COMPUTE_ATOMICS_VERSION_MINOR 11u

@@ -265,7 +265,7 @@ void ReplayDispatchTest::CheckDispatch(Grid grid, bool immediate) {
           : iree_hal_make_buffer_ref(grid_view_, 4, IREE_HAL_WHOLE_BUFFER);
   iree_hal_dispatch_flags_t flags = IREE_HAL_DISPATCH_FLAG_NONE;
   if (grid != Grid::kInline) {
-    flags = IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS;
+    flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
     config.workgroup_count[0] = 0;
   }
   const iree_hal_buffer_ref_list_t bindings = {IREE_ARRAYSIZE(binding_refs),
@@ -374,6 +374,27 @@ void ReplayDispatchTest::CheckDispatch(Grid grid, bool immediate) {
               : grid == Grid::kSlot ? IREE_HAL_WHOLE_BUFFER
                                     : 0u,
               ref.length);
+    if (grid == Grid::kInline) {
+      // Replay a direct-only capture from before the selector was assigned.
+      // An ignored reference can contain an ID absent from the recording.
+      header.version_minor = 11;
+      memcpy(storage_.data(), &header, sizeof(header));
+      payload.workgroup_count_ref.buffer_id = UINT64_MAX;
+      auto* payload_data =
+          storage_.data() + (record.payload.data - contents.data);
+      for (uint32_t unknown : {1u, 2u, 1u << 31}) {
+        payload.flags = unknown;
+        memcpy(payload_data, &payload, sizeof(payload));
+        iree_hal_replay_plan_t* plan = nullptr;
+        IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
+                              iree_hal_replay_plan_allocate(
+                                  contents, iree_allocator_system(), &plan));
+        EXPECT_EQ(nullptr, plan);
+        iree_hal_replay_plan_free(plan);
+      }
+      payload.flags = IREE_HAL_DISPATCH_FLAG_NONE;
+      memcpy(payload_data, &payload, sizeof(payload));
+    }
   }
   EXPECT_EQ(1u, dispatch_count);
   replay_group_ = CreateTaskDeviceGroup();

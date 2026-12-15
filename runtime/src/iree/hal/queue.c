@@ -679,19 +679,9 @@ IREE_API_EXPORT iree_status_t iree_hal_queue_dispatch(
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "unsupported dispatch flags: 0x%016" PRIx64, flags));
   }
-  const iree_hal_dispatch_flags_t indirect_parameter_flags =
-      flags & (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-               IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS);
-  if (IREE_UNLIKELY(indirect_parameter_flags ==
-                    (IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS |
-                     IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS))) {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0,
-        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                         "dispatch cannot use both static and dynamic indirect "
-                         "parameters"));
-  }
-  if (IREE_UNLIKELY(indirect_parameter_flags &&
+  const bool indirect_parameters =
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS);
+  if (IREE_UNLIKELY(indirect_parameters &&
                     iree_any_bit_set(
                         flags, IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT))) {
     IREE_RETURN_AND_END_ZONE_IF_ERROR(
@@ -709,7 +699,7 @@ IREE_API_EXPORT iree_status_t iree_hal_queue_dispatch(
                 IREE_STATUS_FAILED_PRECONDITION,
                 "cooperative dispatch requires a cooperative-capable queue"));
   }
-  if (indirect_parameter_flags) {
+  if (indirect_parameters) {
     IREE_RETURN_AND_END_ZONE_IF_ERROR(
         z0, iree_hal_queue_validate_dispatch_indirect_parameters(
                 queue, config.workgroup_count_ref, flags));

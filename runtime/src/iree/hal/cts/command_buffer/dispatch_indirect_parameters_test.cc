@@ -121,7 +121,6 @@ class DispatchIndirectParametersTest : public CtsTestBase<> {
   void RecordWorkgroupIdDispatch(
       iree_hal_command_buffer_t* command_buffer,
       iree_hal_buffer_t* output_buffer, iree_hal_buffer_t* parameter_buffer,
-      iree_hal_dispatch_flags_t flags,
       iree_device_size_t parameter_ref_length = kParameterByteLength) {
     iree_hal_buffer_ref_t binding_refs[1] = {OutputRef(output_buffer)};
     iree_hal_buffer_ref_list_t bindings = {
@@ -132,7 +131,8 @@ class DispatchIndirectParametersTest : public CtsTestBase<> {
         command_buffer, workgroup_id_executable_,
         iree_hal_executable_function_from_index(0),
         IndirectDispatchConfig(parameter_buffer, parameter_ref_length),
-        iree_const_byte_span_empty(), bindings, flags));
+        iree_const_byte_span_empty(), bindings,
+        IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS));
   }
 
   void RecordFullExecutionBarrier(iree_hal_command_buffer_t* command_buffer) {
@@ -182,7 +182,7 @@ class DispatchIndirectParametersTest : public CtsTestBase<> {
   iree_hal_executable_t* parameter_producer_executable_ = nullptr;
 };
 
-TEST_P(DispatchIndirectParametersTest, StaticParametersFromQueueUpdate) {
+TEST_P(DispatchIndirectParametersTest, ParametersFromQueueUpdate) {
   Ref<iree_hal_buffer_t> output_buffer;
   IREE_ASSERT_OK(CreateSentinelOutputBuffer(output_buffer.out()));
 
@@ -194,8 +194,7 @@ TEST_P(DispatchIndirectParametersTest, StaticParametersFromQueueUpdate) {
                                      IREE_HAL_COMMAND_CATEGORY_DISPATCH,
                                      binding_capacity(), command_buffer.out()));
   IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
-  RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer,
-                            IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS);
+  RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer);
   IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
 
   const uint32_t parameter_data[3] = {
@@ -239,7 +238,6 @@ TEST_P(DispatchIndirectParametersTest, WholeBufferParameterRef) {
                                      binding_capacity(), command_buffer.out()));
   IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer));
   RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer,
-                            IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS,
                             IREE_HAL_WHOLE_BUFFER);
   IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
 
@@ -271,7 +269,7 @@ TEST_P(DispatchIndirectParametersTest, WholeBufferParameterRef) {
   EXPECT_THAT(output_data, ContainerEq(expected));
 }
 
-TEST_P(DispatchIndirectParametersTest, DynamicParametersFromUpdate) {
+TEST_P(DispatchIndirectParametersTest, ParametersFromUpdate) {
   Ref<iree_hal_buffer_t> output_buffer;
   IREE_ASSERT_OK(CreateSentinelOutputBuffer(output_buffer.out()));
 
@@ -293,14 +291,13 @@ TEST_P(DispatchIndirectParametersTest, DynamicParametersFromUpdate) {
       command_buffer, parameter_data, /*source_offset=*/0,
       ParameterRef(parameter_buffer), IREE_HAL_UPDATE_FLAG_NONE));
   RecordFullExecutionBarrier(command_buffer);
-  RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer,
-                            IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS);
+  RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer);
   IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
 
   SubmitAndCheck(command_buffer, output_buffer, parameter_buffer);
 }
 
-TEST_P(DispatchIndirectParametersTest, DynamicParametersFromFill) {
+TEST_P(DispatchIndirectParametersTest, ParametersFromFill) {
   Ref<iree_hal_buffer_t> output_buffer;
   IREE_ASSERT_OK(CreateSentinelOutputBuffer(output_buffer.out()));
 
@@ -318,8 +315,7 @@ TEST_P(DispatchIndirectParametersTest, DynamicParametersFromFill) {
       command_buffer, ParameterRef(parameter_buffer), &one, sizeof(one),
       IREE_HAL_FILL_FLAG_NONE));
   RecordFullExecutionBarrier(command_buffer);
-  RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer,
-                            IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS);
+  RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer);
   IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
 
   iree_hal_buffer_binding_t binding_table_values[2];
@@ -333,7 +329,7 @@ TEST_P(DispatchIndirectParametersTest, DynamicParametersFromFill) {
   EXPECT_THAT(output_data, ContainerEq(expected));
 }
 
-TEST_P(DispatchIndirectParametersTest, DynamicParametersFromDispatch) {
+TEST_P(DispatchIndirectParametersTest, ParametersFromDispatch) {
   Ref<iree_hal_buffer_t> output_buffer;
   IREE_ASSERT_OK(CreateSentinelOutputBuffer(output_buffer.out()));
 
@@ -358,8 +354,7 @@ TEST_P(DispatchIndirectParametersTest, DynamicParametersFromDispatch) {
         iree_const_byte_span_empty(), bindings, IREE_HAL_DISPATCH_FLAG_NONE));
   }
   RecordFullExecutionBarrier(command_buffer);
-  RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer,
-                            IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_PARAMETERS);
+  RecordWorkgroupIdDispatch(command_buffer, output_buffer, parameter_buffer);
   IREE_ASSERT_OK(iree_hal_command_buffer_end(command_buffer));
 
   SubmitAndCheck(command_buffer, output_buffer, parameter_buffer);
