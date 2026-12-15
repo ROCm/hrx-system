@@ -317,8 +317,7 @@ static bool amdf_gpu_kfd_user_queue_select_plan(
   amdf_gpu_kfd_target_user_queue_plans_initialize(
       &device->topology, device->page_size, device->cache_line_size, &plans);
   const amdf_queue_family_placement_info_t placement =
-      amdf_gpu_kfd_target_user_queue_placement(
-          &device->topology, device->page_size, create_info->command_type);
+      amdf_gpu_kfd_user_queue_placement(device, create_info->command_type);
   for (uint32_t i = 0; i < plans.count; ++i) {
     const amdf_gpu_kfd_user_queue_plan_t* plan = &plans.values[i];
     const amdf_gpu_queue_family_properties_t* family = &plan->family;
@@ -326,26 +325,20 @@ static bool amdf_gpu_kfd_user_queue_select_plan(
         family->user_queue_capabilities;
     amdf_queue_placement_t ring_placement = create_info->placement;
     if (ring_placement == AMDF_QUEUE_PLACEMENT_DEFAULT) {
-      // CDNA's AQL fetch path benefits from keeping the ring and ABI payloads
-      // on the qualified LOCAL route. RDNA uses coherent SYSTEM rings to
+      // GFX9's AQL fetch benefits from keeping the ring and ABI payloads
+      // on the qualified LOCAL route. GFX11 and GFX12 use SYSTEM rings to
       // avoid the startup latency of CPU-written LOCAL packet headers.
       const bool local_aql =
           family->command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL &&
           device->topology.properties.gfx_ip.major == 9 &&
-          !device->topology.integrated && device->hdp != NULL &&
-          (capabilities &
-           AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION) != 0 &&
-          (device->topology.memory_features &
-           AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY) != 0;
+          !device->topology.integrated && device->hdp != NULL;
       ring_placement = local_aql ? AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL
                                  : AMDF_QUEUE_PLACEMENT_HOST_LOCAL;
     }
     // Unified DEVICE_LOCAL rings use SYSTEM backing. Separate LOCAL payloads
     // require the live memory profile and ring to share the LOCAL route.
     if (ring_placement != AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL ||
-        device->topology.integrated ||
-        (device->topology.memory_features &
-         AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY) == 0) {
+        device->topology.integrated) {
       capabilities &= ~AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION;
     }
     if (create_info->command_type == family->command_type &&
@@ -368,9 +361,6 @@ static bool amdf_gpu_kfd_user_queue_select_plan(
       if (ring_placement == AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL) {
         out_plan->ring.placement = AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL;
         if (!device->topology.integrated) {
-          if (device->hdp == NULL) {
-            return false;
-          }
           out_plan->ring.storage.native_flags =
               (out_plan->ring.storage.native_flags &
                ~KFD_IOC_ALLOC_MEM_FLAGS_GTT) |

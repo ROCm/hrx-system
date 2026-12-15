@@ -92,6 +92,11 @@ typedef struct amdf_gpu_kfd_user_queue_native_api_t {
                                      amdf_gpu_umd_device_t* device);
 } amdf_gpu_kfd_user_queue_native_api_t;
 
+// Placement and steady-state publication requirements of an activated device.
+amdf_queue_family_placement_info_t amdf_gpu_kfd_user_queue_placement(
+    const amdf_gpu_umd_device_t* device,
+    amdf_queue_command_type_t command_type);
+
 // Returns the production KFD queue operation table.
 const amdf_gpu_kfd_user_queue_native_api_t*
 amdf_gpu_kfd_user_queue_default_native_api(void);

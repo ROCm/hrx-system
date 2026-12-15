@@ -153,8 +153,9 @@ TEST_P(SdmaPayloadCopyTest, LinearCopyPublishesAtAdvertisedBoundary) {
   *static_cast<uint32_t*>(completion->host.pointer) = 0;
   constexpr size_t kWordCount = 257;
   for (size_t i = 0; i < kWordCount; ++i) {
-    input[i] = 0x2ac40000u + static_cast<uint32_t>(i) * 0x00010301u;
-    output[i] = ~input[i];
+    const uint32_t value = 0x2ac40000u + static_cast<uint32_t>(i) * 0x00010301u;
+    input[i] = value;
+    output[i] = ~value;
   }
   // Guard words make an incorrect byte count observable.
   output[kWordCount] = 0x725ae191;

@@ -222,10 +222,9 @@ class GpuLinuxMemoryTest : public GpuDeviceFixture {
       EXPECT_EQ(address & (info.alignment - 1), 0u);
 
       if (map_memory) {
-        ASSERT_EQ(
-            MapMemory(memories_[0], 0, 0, info.byte_length,
-                      AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE),
-            AMDF_STATUS_OK);
+        ASSERT_EQ(MapMemory(memories_[0], 0, 0, info.byte_length,
+                            AMDF_MEMORY_MAP_FLAG_WRITE),
+                  AMDF_STATUS_OK);
         ASSERT_NE(mapping_infos_[0].pointer, nullptr);
         EXPECT_EQ(mapping_infos_[0].properties,
                   profile.host_mapping.properties);
@@ -262,21 +261,34 @@ class GpuLinuxMemoryTest : public GpuDeviceFixture {
           EXPECT_EQ(mapping_infos_[0].flush.range_granularity,
                     mapping_infos_[0].cache_line_size);
         }
-        const uint8_t value = static_cast<uint8_t>(0x41 + case_ordinal);
-        std::memset(mapping_infos_[0].pointer, value,
-                    static_cast<size_t>(info.byte_length));
-        EXPECT_EQ(static_cast<const uint8_t*>(
-                      mapping_infos_[0].pointer)[info.byte_length - 1],
-                  value);
-        const amdf_status_t flush_status = api_->host_mapping_cache_control(
-            mappings_[0], AMDF_HOST_CACHE_OPERATION_FLUSH, 0, info.byte_length);
-        EXPECT_EQ(
-            flush_status,
-            mapping_infos_[0].flush.kind == AMDF_CACHE_TRANSITION_KIND_UNKNOWN
-                ? amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)
-                : AMDF_STATUS_OK);
+        // The producer must be able to release disjoint ranges without
+        // reading back either the payload or the intervening cache lines.
+        auto* bytes = static_cast<uint8_t*>(mapping_infos_[0].pointer);
+        const uint64_t last = info.byte_length - 1;
+        bytes[0] = 0x41;
+        bytes[last] = 0x92;
+        const bool can_publish =
+            mapping_infos_[0].flush.kind != AMDF_CACHE_TRANSITION_KIND_UNKNOWN;
+        for (uint64_t offset : {uint64_t{0}, last}) {
+          ASSERT_EQ(
+              api_->host_mapping_cache_control(
+                  mappings_[0], AMDF_HOST_CACHE_OPERATION_FLUSH, offset, 1),
+              can_publish ? AMDF_STATUS_OK
+                          : amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+        }
         ASSERT_EQ(api_->host_mapping_destroy(mappings_[0]), AMDF_STATUS_OK);
         mappings_[0] = nullptr;
+        if (can_publish) {
+          ASSERT_EQ(MapMemory(memories_[0], 0, 0, info.byte_length,
+                              AMDF_MEMORY_MAP_FLAG_READ),
+                    AMDF_STATUS_OK);
+          const auto* published =
+              static_cast<const uint8_t*>(mapping_infos_[0].pointer);
+          EXPECT_EQ(published[0], 0x41);
+          EXPECT_EQ(published[last], 0x92);
+          ASSERT_EQ(api_->host_mapping_destroy(mappings_[0]), AMDF_STATUS_OK);
+          mappings_[0] = nullptr;
+        }
       } else {
         amdf_memory_map_info_t map_info = {
             .type = AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO,

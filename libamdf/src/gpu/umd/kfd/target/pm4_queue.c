@@ -21,6 +21,7 @@ static bool amdf_gpu_kfd_pm4_queue_is_supported(
       cache_line_size < sizeof(uint64_t) ||
       (cache_line_size & (cache_line_size - 1)) != 0 ||
       cache_line_size > page_size / 3 ||
+      topology->properties.gfx_ip.major < 11 ||
       topology->properties.compute.wavefront_size != 32 ||
       topology->properties.compute.compute_unit_count == 0 ||
       topology->properties.compute.maximum_wave_count_per_compute_unit == 0 ||

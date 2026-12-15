@@ -23,7 +23,6 @@
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/gpu/umd/endpoint_profile.h"
-#include "libamdf/src/gpu/umd/kfd/target/user_queue.h"
 #include "libamdf/src/platform/linux/endpoint.h"
 #include "libamdf/src/platform/linux/file.h"
 
@@ -170,7 +169,7 @@ TEST(KfdExecutionResourceTest, QualifiedNativeMappingGeometry) {
     uint32_t units_per_resource;
   };
   const Case cases[] = {
-      {{9, 0, 10}, {9, 0, 10, true}, 104, 1, 1},
+      {{9, 0, 10}, {9, 4, 2, true}, 104, 1, 1},
       {{9, 4, 0}, {9, 4, 3, true}, 304, 8, 1},
       {{9, 4, 1}, {9, 4, 3, true}, 76, 2, 1},
       {{9, 4, 2}, {9, 4, 3, true}, 304, 8, 1},
@@ -620,7 +619,7 @@ TEST_F(KfdTopologyTest, VendorModulesDoNotInheritTheHostKernelFix) {
   }
 }
 
-TEST_F(KfdTopologyTest, ShaderDoorbellRestrictionUsesNativeHardwareIdentity) {
+TEST_F(KfdTopologyTest, NativeGcAliasesRetainHdpAndShaderDoorbellPolicy) {
   const auto gc =
       directory_ / "dev/char/226:160/device/ip_discovery/die/0/11/0";
   std::filesystem::create_directories(gc);
@@ -651,6 +650,7 @@ TEST_F(KfdTopologyTest, ShaderDoorbellRestrictionUsesNativeHardwareIdentity) {
                   &endpoint_, amdf_allocator_system(), &topology),
               AMDF_STATUS_OK);
     EXPECT_EQ(topology.sdma.device_producer_restricted, test.restricted);
+    EXPECT_TRUE(amdf_gpu_kfd_topology_supports_hdp_remap(&topology, 4096));
     amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
   }
 }
@@ -902,7 +902,7 @@ TEST_F(KfdTopologyTest, DiscoversNewPciAndGfxIdentitiesWithoutMemoryTables) {
   }
 }
 
-TEST_F(KfdTopologyTest, VirtualFunctionsKeepOnlyHostPublishedSystemRings) {
+TEST_F(KfdTopologyTest, VirtualFunctionsCannotRemapHdp) {
   const auto gc =
       directory_ / "dev/char/226:160/device/ip_discovery/die/0/11/0";
   std::filesystem::create_directories(gc);
@@ -944,18 +944,8 @@ TEST_F(KfdTopologyTest, VirtualFunctionsKeepOnlyHostPublishedSystemRings) {
     ASSERT_EQ(amdf_gpu_kfd_topology_query_memory(
                   descriptor, endpoint_.info.pci.device_id, &topology),
               AMDF_STATUS_OK);
-    const auto placement = amdf_gpu_kfd_target_user_queue_placement(
-        &topology, 4096, AMDF_QUEUE_COMMAND_TYPE_GPU_PM4);
-    EXPECT_EQ(placement.placement_capabilities,
-              AMDF_QUEUE_PLACEMENT_CAPABILITY_HOST_LOCAL |
-                  (mode != AMDGPU_IDS_FLAGS_MODE_VF
-                       ? AMDF_QUEUE_PLACEMENT_CAPABILITY_DEVICE_LOCAL
-                       : 0));
-    EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_HOST_LOCAL],
-              AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN);
-    EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL] ==
-                  AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN,
-              mode == AMDGPU_IDS_FLAGS_MODE_VF);
+    EXPECT_EQ(amdf_gpu_kfd_topology_supports_hdp_remap(&topology, 4096),
+              mode != AMDGPU_IDS_FLAGS_MODE_VF);
     EXPECT_EQ(amdf_linux_file_close(&descriptor), AMDF_STATUS_OK);
     amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
   }

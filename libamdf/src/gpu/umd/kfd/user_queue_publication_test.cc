@@ -54,6 +54,13 @@ TEST_P(KfdQueuePlacementTest, LocalRingKeepsCoherentControlAndProducerAccess) {
       amdf_gpu_umd_user_queue_map(queue_, nullptr, &mapping_, &mapping_result_),
       AMDF_STATUS_OK);
   const bool header_commit = GetParam() == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL;
+  const auto placement =
+      amdf_gpu_kfd_user_queue_placement(&device_, GetParam());
+  EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL],
+            header_commit ? AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN
+                          : AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN |
+                                AMDF_QUEUE_HOST_PUBLICATION_FLAG_DEVICE_READ |
+                                AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL);
   EXPECT_EQ(mapping_result_.host_publish_executor,
             header_commit ? AMDF_CACHE_TRANSITION_EXECUTOR_HOST_DIRECT
                           : AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API);
@@ -84,6 +91,7 @@ TEST_P(KfdQueuePlacementTest, LocalRingKeepsCoherentControlAndProducerAccess) {
 
 TEST_P(KfdQueuePlacementTest, UnifiedLocalRingUsesSystemBacking) {
   SelectLocalTopology();
+  device_.hdp = nullptr;
   device_.topology.integrated = true;
   device_.topology.gtt_byte_length = UINT64_C(2) << 30;
   device_.topology.memory_features = amdf_gpu_kfd_topology_memory_features(
@@ -94,6 +102,10 @@ TEST_P(KfdQueuePlacementTest, UnifiedLocalRingUsesSystemBacking) {
                                            &queue_result_),
             AMDF_STATUS_OK);
   EXPECT_EQ(queue_result_.placement, AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL);
+  const auto placement =
+      amdf_gpu_kfd_user_queue_placement(&device_, GetParam());
+  EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL],
+            AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN);
   EXPECT_EQ(queue_result_.capabilities &
                 AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION,
             0u);
@@ -199,6 +211,30 @@ TEST_P(KfdQueuePlacementTest, HostLocalRingNeedsNoNativeRelease) {
   EXPECT_EQ(native_state_.host_publication.call_count, 0u);
 }
 
+TEST_P(KfdQueuePlacementTest, FullBarWithoutPostingReadKeepsOnlyHostRings) {
+  SelectLocalTopology();
+  device_.hdp = nullptr;
+  const auto placement =
+      amdf_gpu_kfd_user_queue_placement(&device_, GetParam());
+  EXPECT_EQ(placement.placement_capabilities,
+            AMDF_QUEUE_PLACEMENT_CAPABILITY_HOST_LOCAL);
+  EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_DEFAULT],
+            AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN);
+  EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_HOST_LOCAL],
+            AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN);
+  EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL],
+            AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN);
+  auto create = MakeCreateInfo(GetParam());
+  create.placement = AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL;
+  EXPECT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue_,
+                                           &queue_result_),
+            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(native_state_.creation_operation_count, 0);
+  ASSERT_NO_FATAL_FAILURE(CreateQueue(GetParam()));
+  EXPECT_EQ(queue_result_.placement, AMDF_QUEUE_PLACEMENT_HOST_LOCAL);
+  EXPECT_EQ(native_state_.host_publication.call_count, 0u);
+}
+
 TEST_P(KfdQueuePlacementTest,
        NonTemporalPayloadPublicationRequiresQualifiedPlacement) {
   SelectLocalTopology();
@@ -250,22 +286,24 @@ enum class AqlMemoryRoute {
   kVirtualFunction,
 };
 
+using GfxIp = decltype(amdf_gpu_endpoint_properties_t::gfx_ip);
+
 class KfdAqlPlacementTest
     : public KfdUserQueueTest,
       public ::testing::WithParamInterface<
-          std::tuple<uint32_t, AqlMemoryRoute, amdf_queue_placement_t>> {};
+          std::tuple<GfxIp, AqlMemoryRoute, amdf_queue_placement_t>> {};
 
 TEST_P(KfdAqlPlacementTest, ResolvesPlacementBeforeAllocationAndPublication) {
   const auto [target, route, requested] = GetParam();
-  const uint32_t major = target / 10000;
-  const uint32_t minor = target / 100 % 100;
-  const uint32_t stepping = target % 100;
-  if (major == 9) {
+  if (target.major == 9) {
     SelectAqlTopology();
   }
-  device_.topology.properties.gfx_ip = {major, minor, stepping};
-  device_.topology.gc_ip = {major, minor, stepping, true};
-  if (target == 120500) {
+  device_.topology.properties.gfx_ip = target;
+  // Older KFD nodes may lack IP discovery. GC12.1 requires the exact
+  // identity for its wider private aperture and has no HDP remap.
+  const bool gc121 = target.major == 12 && target.minor == 5;
+  device_.topology.gc_ip = {};
+  if (gc121) {
     device_.topology.gc_ip = {12, 1, 0, true};
   }
   device_.topology.integrated = route == AqlMemoryRoute::kUnified;
@@ -279,15 +317,13 @@ TEST_P(KfdAqlPlacementTest, ResolvesPlacementBeforeAllocationAndPublication) {
           ? 0
           : amdf_gpu_kfd_topology_memory_features(&device_.topology,
                                                   device_.topology.integrated);
-  device_.hdp = route == AqlMemoryRoute::kNoHostRelease
-                    ? nullptr
-                    : reinterpret_cast<amdf_gpu_kfd_hdp_t*>(uintptr_t{1});
+  const bool has_remap = !gc121 && route == AqlMemoryRoute::kVisibleLocal;
+  device_.hdp =
+      has_remap ? reinterpret_cast<amdf_gpu_kfd_hdp_t*>(uintptr_t{1}) : nullptr;
   auto create = MakeCreateInfo(AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
   create.placement = requested;
   const bool supported = requested != AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL ||
-                         (route != AqlMemoryRoute::kPartialBar &&
-                          route != AqlMemoryRoute::kNoHostRelease &&
-                          route != AqlMemoryRoute::kVirtualFunction);
+                         has_remap || route == AqlMemoryRoute::kUnified;
   if (!supported) {
     auto* const sentinel =
         reinterpret_cast<amdf_gpu_umd_user_queue_t*>(uintptr_t{1});
@@ -304,8 +340,8 @@ TEST_P(KfdAqlPlacementTest, ResolvesPlacementBeforeAllocationAndPublication) {
     return;
   }
   const bool local = requested == AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL ||
-                     (requested == AMDF_QUEUE_PLACEMENT_DEFAULT && major == 9 &&
-                      route == AqlMemoryRoute::kVisibleLocal);
+                     (requested == AMDF_QUEUE_PLACEMENT_DEFAULT &&
+                      target.major == 9 && has_remap);
   const bool local_backing = local && route != AqlMemoryRoute::kUnified;
   const bool local_payload =
       local_backing && route == AqlMemoryRoute::kVisibleLocal;
@@ -339,10 +375,10 @@ TEST_P(KfdAqlPlacementTest, ResolvesPlacementBeforeAllocationAndPublication) {
 
 INSTANTIATE_TEST_SUITE_P(
     MemoryContracts, KfdAqlPlacementTest,
-    ::testing::Combine(::testing::Values(90010u, 90400u, 90401u, 90402u, 90500u,
-                                         110000u, 110001u, 110002u, 110003u,
-                                         110500u, 110501u, 120000u, 120001u,
-                                         120500u),
+    ::testing::Combine(::testing::Values(GfxIp{9, 0, 10}, GfxIp{9, 4, 2},
+                                         GfxIp{9, 5, 0}, GfxIp{11, 0, 0},
+                                         GfxIp{11, 5, 1}, GfxIp{11, 7, 0},
+                                         GfxIp{12, 0, 1}, GfxIp{12, 5, 0}),
                        ::testing::Values(AqlMemoryRoute::kVisibleLocal,
                                          AqlMemoryRoute::kPartialBar,
                                          AqlMemoryRoute::kUnified,

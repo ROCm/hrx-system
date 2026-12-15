@@ -6,12 +6,12 @@
 
 #include "libamdf/src/gpu/umd/kfd/target/user_queue.h"
 
-#include <utility>
-
 #include "gtest/gtest.h"
 #include "libamdf/src/gpu/umd/kfd/topology.h"
 
 namespace {
+
+using GfxIp = decltype(amdf_gpu_endpoint_properties_t::gfx_ip);
 
 // Passive queue discovery has native topology but no activated address domain.
 static amdf_gpu_kfd_topology_t MakeTopology() {
@@ -36,7 +36,7 @@ static amdf_gpu_kfd_topology_t MakeTopology() {
   return topology;
 }
 
-TEST(KfdTargetUserQueueTest, LiveMemoryFactsDeterminePlacementAndPublication) {
+TEST(KfdTargetUserQueueTest, PassiveDiscoveryReportsPossibleLocalPayloads) {
   auto topology = MakeTopology();
   amdf_gpu_kfd_user_queue_plans_t plans;
   for (unsigned mode = 0; mode < 3; ++mode) {
@@ -50,8 +50,6 @@ TEST(KfdTargetUserQueueTest, LiveMemoryFactsDeterminePlacementAndPublication) {
     for (uint32_t i = 0; i < plans.count; ++i) {
       const auto command_type = plans.values[i].family.command_type;
       SCOPED_TRACE(command_type);
-      const auto placement = amdf_gpu_kfd_target_user_queue_placement(
-          &topology, 4096, command_type);
       EXPECT_EQ(plans.values[i].family.priority_capabilities,
                 AMDF_QUEUE_PRIORITY_CAPABILITY_LOW |
                     AMDF_QUEUE_PRIORITY_CAPABILITY_NORMAL |
@@ -63,20 +61,6 @@ TEST(KfdTargetUserQueueTest, LiveMemoryFactsDeterminePlacementAndPublication) {
                 mode == 2 && command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
       EXPECT_EQ(plans.values[i].ring.host_publish_fence,
                 AMDF_HOST_CACHE_FENCE_NONE);
-      EXPECT_EQ(placement.placement_capabilities,
-                AMDF_QUEUE_PLACEMENT_CAPABILITY_HOST_LOCAL |
-                    (mode ? AMDF_QUEUE_PLACEMENT_CAPABILITY_DEVICE_LOCAL : 0));
-      EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_DEFAULT],
-                AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN);
-      EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_HOST_LOCAL],
-                AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN);
-      EXPECT_EQ(placement.host_publication[AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL],
-                mode == 0 ? AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN
-                : mode == 1 || command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
-                    ? AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN
-                    : AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN |
-                          AMDF_QUEUE_HOST_PUBLICATION_FLAG_DEVICE_READ |
-                          AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL);
     }
   }
   topology.vram.visible_byte_length /= 2;
@@ -86,44 +70,44 @@ TEST(KfdTargetUserQueueTest, LiveMemoryFactsDeterminePlacementAndPublication) {
                   AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION,
               0u);
   }
-  for (const auto command_type :
-       {AMDF_QUEUE_COMMAND_TYPE_GPU_PM4, AMDF_QUEUE_COMMAND_TYPE_GPU_AQL,
-        AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA}) {
-    EXPECT_EQ(
-        amdf_gpu_kfd_target_user_queue_placement(&topology, 4096, command_type)
-            .placement_capabilities,
-        AMDF_QUEUE_PLACEMENT_CAPABILITY_HOST_LOCAL);
-  }
 }
 
 TEST(KfdTargetUserQueueTest,
      CooperativeAdmissionRequiresModernTargetAndNativeScheduling) {
   const struct {
-    // Compiler target, with two decimal digits for minor and stepping.
-    uint32_t target;
-    // Native GC identity; CDNA's GC revision differs from its compiler target.
+    // Compiler target reported for this endpoint.
+    GfxIp gfx_ip;
+    // Physical GC identity used for cooperative scheduling.
     amdf_gpu_kfd_ip_version_t gc_ip;
     // Qualified cooperative scheduling for this target and native writer.
     bool cooperative;
   } cases[] = {
-      {90010, {9, 0, 10, true}, false},   {90400, {9, 4, 0, true}, false},
-      {90401, {9, 4, 2, true}, false},    {90402, {9, 4, 3, true}, true},
-      {90402, {9, 4, 4, true}, true},     {90500, {9, 5, 0, true}, true},
-      {100100, {10, 1, 0, true}, false},  {100300, {10, 3, 0, true}, false},
-      {110000, {11, 0, 0, true}, true},   {110003, {11, 0, 3, true}, true},
-      {110500, {11, 5, 0, true}, true},   {110501, {11, 5, 1, true}, true},
-      {110501, {11, 5, 1, false}, false}, {120001, {12, 0, 1, true}, false},
-      {120100, {12, 1, 0, true}, false},  {120500, {12, 5, 0, true}, false},
+      {{9, 0, 10}, {9, 4, 2, true}, false},
+      {{9, 4, 0}, {9, 4, 3, true}, false},
+      {{9, 4, 1}, {9, 4, 3, true}, false},
+      {{9, 4, 2}, {9, 4, 3, true}, true},
+      {{9, 4, 2}, {9, 4, 4, true}, true},
+      {{9, 5, 0}, {9, 5, 0, true}, true},
+      {{10, 1, 0}, {10, 1, 0, true}, false},
+      {{10, 3, 0}, {10, 3, 0, true}, false},
+      {{11, 0, 0}, {11, 0, 0, true}, true},
+      {{11, 0, 1}, {11, 0, 3, true}, true},
+      {{11, 5, 0}, {11, 5, 0, true}, true},
+      {{11, 5, 1}, {11, 5, 1, true}, true},
+      {{11, 5, 1}, {11, 5, 1, false}, false},
+      {{12, 0, 1}, {12, 0, 1, true}, false},
+      {{12, 5, 0}, {12, 1, 0, true}, false},
   };
   for (const auto& test : cases) {
-    SCOPED_TRACE(test.target);
+    SCOPED_TRACE(::testing::Message()
+                 << test.gfx_ip.major << '.' << test.gfx_ip.minor << '.'
+                 << test.gfx_ip.stepping);
     SCOPED_TRACE(test.gc_ip.exact);
     for (uint32_t resource_count : {0u, 64u}) {
       SCOPED_TRACE(resource_count);
       auto topology = MakeTopology();
       topology.gc_ip = test.gc_ip;
-      topology.properties.gfx_ip = {
-          test.target / 10000, (test.target / 100) % 100, test.target % 100};
+      topology.properties.gfx_ip = test.gfx_ip;
       topology.properties.compute.wavefront_size =
           topology.properties.gfx_ip.major == 9 ? 64 : 32;
       topology.global_wave_sync_count = resource_count;
@@ -191,66 +175,38 @@ TEST(KfdTargetUserQueueTest, KeepsSupportedPlansDense) {
   EXPECT_EQ(plans.count, 0u);
 }
 
-TEST(KfdTargetUserQueueTest, ExposesBothComputeLanguagesOnRdna) {
-  for (const auto [target, fresh_kernargs] : {std::pair{110000u, true},
-                                              {110001u, true},
-                                              {110002u, true},
-                                              {110003u, true},
-                                              {110500u, true},
-                                              {110501u, true},
-                                              {110502u, true},
-                                              {110503u, true},
-                                              {110504u, true},
-                                              {110700u, false},
-                                              {110701u, false},
-                                              {110702u, false},
-                                              {120000u, false},
-                                              {120001u, false},
-                                              {120500u, false},
-                                              {120501u, false}}) {
-    SCOPED_TRACE(target);
-    auto topology = MakeTopology();
-    topology.properties.gfx_ip = {target / 10000, (target / 100) % 100,
-                                  target % 100};
-    if (target >= 120500) {
-      topology.gc_ip = {12, 1, 0, true};
-    }
-    amdf_gpu_kfd_user_queue_plans_t plans;
-    amdf_gpu_kfd_target_user_queue_plans_initialize(&topology, 4096, 64,
-                                                    &plans);
-    ASSERT_EQ(plans.count, 3u);
-    EXPECT_EQ(plans.values[0].family.command_type,
-              AMDF_QUEUE_COMMAND_TYPE_GPU_PM4);
-    EXPECT_EQ(plans.values[1].family.command_type,
-              AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
-    EXPECT_EQ(
-        plans.values[1].family.format_features,
-        AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS |
-            AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE |
-            (fresh_kernargs ? AMDF_GPU_AQL_FORMAT_FEATURE_FRESH_KERNARG_ACQUIRE
-                            : 0));
-    EXPECT_NE(plans.values[1].family.roles & AMDF_QUEUE_ROLE_TRANSFER, 0u);
-    EXPECT_EQ(plans.values[2].family.command_type,
-              AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
-    for (uint32_t i = 0; i < plans.count; ++i) {
-      const auto& plan = plans.values[i];
-      EXPECT_EQ(plan.family.minimum_ring_byte_length, 4096u);
-      EXPECT_EQ(plan.family.maximum_ring_byte_length, UINT64_C(1) << 31);
-      EXPECT_EQ(plan.family.ring_byte_length_alignment, 4096u);
-      EXPECT_EQ(plan.ring.primary_byte_length, 4096u);
-      EXPECT_EQ(plan.ring.storage.byte_length, 4096u);
-      EXPECT_EQ(plan.control.read_index_mask,
-                i == 0 ? UINT64_C(1023) : UINT64_MAX);
-    }
-  }
+// All qualified AQL carriers expose the MEC encodings. Memory profiles
+// independently determine which operands support those operations.
+static void ExpectAqlAtomics(const amdf_gpu_queue_family_properties_t& family) {
+  constexpr amdf_atomic_operations_t kOperations =
+      AMDF_ATOMIC_OPERATION_WAIT | AMDF_ATOMIC_OPERATION_STORE |
+      AMDF_ATOMIC_OPERATION_ADD | AMDF_ATOMIC_OPERATION_SUBTRACT |
+      AMDF_ATOMIC_OPERATION_AND | AMDF_ATOMIC_OPERATION_OR |
+      AMDF_ATOMIC_OPERATION_XOR;
+  constexpr amdf_atomic_wait_conditions_t kConditions =
+      AMDF_ATOMIC_WAIT_CONDITION_EQUAL | AMDF_ATOMIC_WAIT_CONDITION_NOT_EQUAL |
+      AMDF_ATOMIC_WAIT_CONDITION_UNSIGNED_GREATER_EQUAL;
+  EXPECT_NE(family.roles & AMDF_QUEUE_ROLE_ATOMIC, 0u);
+  const auto& atomics = family.atomic_capabilities;
+  EXPECT_EQ(atomics.operations_32, kOperations);
+  EXPECT_EQ(atomics.operations_64, kOperations);
+  EXPECT_EQ(atomics.operations_without_dispatch_32, kOperations);
+  EXPECT_EQ(atomics.operations_without_dispatch_64, kOperations);
+  EXPECT_EQ(atomics.wait_conditions_32, kConditions);
+  EXPECT_EQ(atomics.wait_conditions_64, kConditions);
 }
 
-TEST(KfdTargetUserQueueTest, CdnaDoesNotAdvertisePm4) {
-  for (uint32_t target : {90010u, 90400u, 90401u, 90402u, 90500u}) {
-    SCOPED_TRACE(target);
+TEST(KfdTargetUserQueueTest, Gfx9UsesAqlWithoutPm4) {
+  for (GfxIp gfx_ip :
+       {GfxIp{9, 0, 10}, {9, 4, 0}, {9, 4, 1}, {9, 4, 2}, {9, 5, 0}}) {
+    SCOPED_TRACE(gfx_ip.minor);
+    SCOPED_TRACE(gfx_ip.stepping);
     auto topology = MakeTopology();
-    topology.properties.gfx_ip = {target / 10000, (target / 100) % 100,
-                                  target % 100};
+    topology.properties.gfx_ip = gfx_ip;
+    // Older KFD nodes can expose the full aperture without IP discovery.
+    topology.gc_ip = {};
+    topology.vram.total_byte_length = UINT64_C(1) << 30;
+    topology.vram.visible_byte_length = topology.vram.total_byte_length;
     topology.properties.compute.wavefront_size = 64;
     amdf_gpu_kfd_user_queue_plans_t plans;
     amdf_gpu_kfd_target_user_queue_plans_initialize(&topology, 4096, 64,
@@ -263,50 +219,15 @@ TEST(KfdTargetUserQueueTest, CdnaDoesNotAdvertisePm4) {
         AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS |
             AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE |
             AMDF_GPU_AQL_FORMAT_FEATURE_FRESH_KERNARG_ACQUIRE |
-            (target == 90010u ? 0 : AMDF_GPU_AQL_FORMAT_FEATURE_BARRIER_VALUE));
+            (gfx_ip.minor == 0 ? 0
+                               : AMDF_GPU_AQL_FORMAT_FEATURE_BARRIER_VALUE));
+    EXPECT_NE(plans.values[0].family.user_queue_capabilities &
+                  AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION,
+              0u);
+    ExpectAqlAtomics(plans.values[0].family);
     EXPECT_NE(plans.values[0].family.roles & AMDF_QUEUE_ROLE_TRANSFER, 0u);
     EXPECT_EQ(plans.values[1].family.command_type,
               AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
-  }
-}
-
-TEST(KfdTargetUserQueueTest, AqlCarrierExposesMecAtomicEncodings) {
-  constexpr amdf_atomic_operations_t kOperations =
-      AMDF_ATOMIC_OPERATION_WAIT | AMDF_ATOMIC_OPERATION_STORE |
-      AMDF_ATOMIC_OPERATION_ADD | AMDF_ATOMIC_OPERATION_SUBTRACT |
-      AMDF_ATOMIC_OPERATION_AND | AMDF_ATOMIC_OPERATION_OR |
-      AMDF_ATOMIC_OPERATION_XOR;
-  constexpr amdf_atomic_wait_conditions_t kConditions =
-      AMDF_ATOMIC_WAIT_CONDITION_EQUAL | AMDF_ATOMIC_WAIT_CONDITION_NOT_EQUAL |
-      AMDF_ATOMIC_WAIT_CONDITION_UNSIGNED_GREATER_EQUAL;
-  for (uint32_t target : {90010u, 90400u, 90401u, 90402u, 90500u, 110000u,
-                          110501u, 120000u, 120500u}) {
-    SCOPED_TRACE(target);
-    auto topology = MakeTopology();
-    topology.properties.gfx_ip = {target / 10000, (target / 100) % 100,
-                                  target % 100};
-    topology.gc_ip = {target / 10000, target == 120500u ? 1u : 0u, 0, true};
-    topology.properties.compute.wavefront_size = target < 100000u ? 64 : 32;
-    amdf_gpu_kfd_user_queue_plans_t plans;
-    amdf_gpu_kfd_target_user_queue_plans_initialize(&topology, 4096, 64,
-                                                    &plans);
-    uint32_t aql_count = 0;
-    for (uint32_t i = 0; i < plans.count; ++i) {
-      const auto& family = plans.values[i].family;
-      if (family.command_type != AMDF_QUEUE_COMMAND_TYPE_GPU_AQL) {
-        continue;
-      }
-      ++aql_count;
-      EXPECT_NE(family.roles & AMDF_QUEUE_ROLE_ATOMIC, 0u);
-      const auto& atomics = family.atomic_capabilities;
-      EXPECT_EQ(atomics.operations_32, kOperations);
-      EXPECT_EQ(atomics.operations_64, kOperations);
-      EXPECT_EQ(atomics.operations_without_dispatch_32, kOperations);
-      EXPECT_EQ(atomics.operations_without_dispatch_64, kOperations);
-      EXPECT_EQ(atomics.wait_conditions_32, kConditions);
-      EXPECT_EQ(atomics.wait_conditions_64, kConditions);
-    }
-    EXPECT_EQ(aql_count, 1u);
   }
 }
 
@@ -332,10 +253,10 @@ TEST(KfdTargetUserQueueTest, AqlPreservesQualifiedScalarReservations) {
   }
 }
 
-TEST(KfdTargetUserQueueTest, Pm4TrapRequirementsFollowNativeGcIdentity) {
+TEST(KfdTargetUserQueueTest, Gfx11AndGfx12QualifyBothComputeProtocols) {
   struct Case {
     // Compiler target reported by KFD, distinct from native GC revision.
-    uint32_t target;
+    GfxIp gfx_ip;
     // Exact IP discovery identity used by KFD's trap policy.
     amdf_gpu_kfd_ip_version_t gc_ip;
     // Required native PM4 shader-register settings.
@@ -344,32 +265,35 @@ TEST(KfdTargetUserQueueTest, Pm4TrapRequirementsFollowNativeGcIdentity) {
   constexpr auto kTrap = AMDF_GPU_PM4_FORMAT_FEATURE_COMPUTE_TRAP_PRESENT;
   constexpr auto kPriv = AMDF_GPU_PM4_FORMAT_FEATURE_COMPUTE_PRIV;
   constexpr Case kCases[] = {
-      {110000, {11, 0, 0, true}, kTrap | kPriv},
-      {110003, {11, 0, 1, true}, kTrap | kPriv},
-      {110002, {11, 0, 2, true}, kTrap | kPriv},
-      {110001, {11, 0, 3, true}, kTrap | kPriv},
-      {110003, {11, 0, 4, true}, kTrap},
-      {110500, {11, 5, 0, true}, kTrap},
-      {110501, {11, 5, 1, true}, kTrap},
-      {110502, {11, 5, 2, true}, kTrap},
-      {110503, {11, 5, 3, true}, kTrap},
-      {110504, {11, 5, 4, true}, kTrap},
-      {110504, {11, 5, 6, true}, kTrap},
-      {110700, {11, 7, 0, true}, kTrap},
-      {110701, {11, 7, 1, true}, kTrap},
-      {110702, {11, 7, 2, true}, kTrap},
-      {120000, {12, 0, 0, true}, 0},
-      {120001, {12, 0, 1, true}, 0},
-      {120500, {12, 1, 0, true}, 0},
-      {120501, {12, 1, 1, true}, 0},
+      {{11, 0, 0}, {11, 0, 0, true}, kTrap | kPriv},
+      {{11, 0, 3}, {11, 0, 1, true}, kTrap | kPriv},
+      {{11, 0, 2}, {11, 0, 2, true}, kTrap | kPriv},
+      {{11, 0, 1}, {11, 0, 3, true}, kTrap | kPriv},
+      {{11, 0, 3}, {11, 0, 4, true}, kTrap},
+      {{11, 5, 0}, {11, 5, 0, true}, kTrap},
+      {{11, 5, 1}, {11, 5, 1, true}, kTrap},
+      {{11, 5, 2}, {11, 5, 2, true}, kTrap},
+      {{11, 5, 3}, {11, 5, 3, true}, kTrap},
+      {{11, 5, 4}, {11, 5, 4, true}, kTrap},
+      {{11, 5, 4}, {11, 5, 6, true}, kTrap},
+      {{11, 7, 0}, {11, 7, 0, true}, kTrap},
+      {{11, 7, 1}, {11, 7, 1, true}, kTrap},
+      {{11, 7, 2}, {11, 7, 2, true}, kTrap},
+      {{12, 0, 0}, {12, 0, 0, true}, 0},
+      {{12, 0, 1}, {12, 0, 1, true}, 0},
+      {{12, 5, 0}, {12, 1, 0, true}, 0},
+      {{12, 5, 1}, {12, 1, 1, true}, 0},
   };
   for (const auto& test : kCases) {
-    SCOPED_TRACE(test.target);
+    SCOPED_TRACE(::testing::Message()
+                 << "gfx" << test.gfx_ip.major << test.gfx_ip.minor
+                 << test.gfx_ip.stepping);
     SCOPED_TRACE(test.gc_ip.revision);
     auto topology = MakeTopology();
-    topology.properties.gfx_ip = {test.target / 10000,
-                                  (test.target / 100) % 100, test.target % 100};
+    topology.properties.gfx_ip = test.gfx_ip;
     topology.gc_ip = test.gc_ip;
+    topology.vram.total_byte_length = UINT64_C(1) << 30;
+    topology.vram.visible_byte_length = topology.vram.total_byte_length;
     amdf_gpu_kfd_user_queue_plans_t plans;
     amdf_gpu_kfd_target_user_queue_plans_initialize(&topology, 4096, 64,
                                                     &plans);
@@ -381,10 +305,32 @@ TEST(KfdTargetUserQueueTest, Pm4TrapRequirementsFollowNativeGcIdentity) {
                   AMDF_GPU_PM4_FORMAT_FEATURE_DISPATCH_SCRATCH | test.features);
     EXPECT_EQ(plans.values[1].family.command_type,
               AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
-    EXPECT_EQ(plans.values[1].family.format_features &
-                  ~AMDF_GPU_AQL_FORMAT_FEATURE_FRESH_KERNARG_ACQUIRE,
-              AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS |
-                  AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE);
+    const bool gc121 = test.gc_ip.major == 12 && test.gc_ip.minor == 1;
+    EXPECT_EQ((plans.values[1].family.user_queue_capabilities &
+               AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION) != 0,
+              !gc121);
+    const bool fresh_kernargs =
+        test.gfx_ip.major == 11 && test.gfx_ip.minor <= 5;
+    EXPECT_EQ(
+        plans.values[1].family.format_features,
+        AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS |
+            AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE |
+            (fresh_kernargs ? AMDF_GPU_AQL_FORMAT_FEATURE_FRESH_KERNARG_ACQUIRE
+                            : 0));
+    ExpectAqlAtomics(plans.values[1].family);
+    EXPECT_NE(plans.values[1].family.roles & AMDF_QUEUE_ROLE_TRANSFER, 0u);
+    EXPECT_EQ(plans.values[2].family.command_type,
+              AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
+    for (uint32_t i = 0; i < plans.count; ++i) {
+      const auto& plan = plans.values[i];
+      EXPECT_EQ(plan.family.minimum_ring_byte_length, 4096u);
+      EXPECT_EQ(plan.family.maximum_ring_byte_length, UINT64_C(1) << 31);
+      EXPECT_EQ(plan.family.ring_byte_length_alignment, 4096u);
+      EXPECT_EQ(plan.ring.primary_byte_length, 4096u);
+      EXPECT_EQ(plan.ring.storage.byte_length, 4096u);
+      EXPECT_EQ(plan.control.read_index_mask,
+                i == 0 ? UINT64_C(1023) : UINT64_MAX);
+    }
   }
 }
 

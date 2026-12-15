@@ -194,14 +194,11 @@ static amdf_status_t amdf_gpu_kfd_read_sdma_device_publication(
 
 // KFD installs the CWSR trap in the process context, independently of the
 // compiler descriptor. Its read-only module parameter determines the extra
-// SGPR reservation on the CDNA devices admitted by our compute queue plans.
+// SGPR reservation on the GFX9 devices admitted by our compute queue plans.
 static amdf_status_t amdf_gpu_kfd_read_scalar_register_features(
     const amdf_platform_endpoint_t* endpoint,
     amdf_gpu_kfd_topology_t* topology) {
-  const amdf_gpu_endpoint_properties_t* properties = &topology->properties;
-  if (properties->gfx_ip.major != 9 ||
-      !((properties->gfx_ip.minor == 0 && properties->gfx_ip.stepping == 10) ||
-        properties->gfx_ip.minor == 4 || properties->gfx_ip.minor == 5)) {
+  if (!amdf_gpu_kfd_topology_supports_gfx9_compute(topology)) {
     return AMDF_STATUS_OK;
   }
   uint32_t enabled = 0;
@@ -663,6 +660,36 @@ amdf_gpu_device_features_t amdf_gpu_kfd_topology_memory_features(
   return features;
 }
 
+bool amdf_gpu_kfd_topology_supports_hdp_remap(
+    const amdf_gpu_kfd_topology_t* topology, size_t page_size) {
+  if (topology->virtual_function || page_size > 4096) {
+    return false;
+  }
+  const amdf_gpu_kfd_ip_version_t gc = topology->gc_ip;
+  const amdf_gpu_endpoint_properties_t* properties = &topology->properties;
+  const uint32_t major = gc.exact ? gc.major : properties->gfx_ip.major;
+  const uint32_t minor = gc.exact ? gc.minor : properties->gfx_ip.minor;
+  // SoC15, SoC21 and SoC24 program the remap. GC12.1 (gfx125x)
+  // uses SoC v1.0, which leaves the bus address unset. KFD reports
+  // that absence as ENOMEM, indistinguishable from an allocation failure.
+  switch (major) {
+    case 9:
+      // Aldebaran can lack IP discovery firmware. KFD names GC9.4.2
+      // gfx90a and GC9.4.3/4 gfx940, gfx941 or gfx942.
+      if (!gc.exact) {
+        return amdf_gpu_kfd_topology_supports_gfx9_compute(topology);
+      }
+      return (minor == 4 && gc.revision >= 2 && gc.revision <= 4) ||
+             (minor == 5 && gc.revision == 0);
+    case 11:
+      return minor == 0 || minor == 5 || minor == 7;
+    case 12:
+      return minor == 0;
+    default:
+      return false;
+  }
+}
+
 uint64_t amdf_gpu_kfd_topology_memory_alignment(
     const amdf_gpu_kfd_topology_t* topology, uint64_t byte_length) {
   uint64_t alignment = topology->virtual_address.fragment_size;
@@ -716,10 +743,7 @@ amdf_gpu_kfd_topology_execution_resources(
   const uint32_t group_count = properties->topology.xcc_count;
   const uint32_t major = properties->gfx_ip.major;
   const uint32_t minor = properties->gfx_ip.minor;
-  const uint32_t stepping = properties->gfx_ip.stepping;
-  const bool cdna = major == 9 && ((minor == 0 && stepping == 10) ||
-                                   (minor == 4 && stepping <= 2) ||
-                                   (minor == 5 && stepping == 0));
+  const bool gfx9 = amdf_gpu_kfd_topology_supports_gfx9_compute(topology);
   const bool paired = major == 11 || (major == 12 && minor == 0);
   // GC 12.1 maps one logical bit to a native pair; its reported compute-unit
   // count already uses that unit. Compiler GFX125x alone does not identify the
@@ -728,7 +752,7 @@ amdf_gpu_kfd_topology_execution_resources(
                      topology->gc_ip.major == 12 &&
                      topology->gc_ip.minor == 1 &&
                      topology->gc_ip.revision == 0;
-  if ((!cdna && !paired && !gc121) || unit_count == 0 || unit_count > 1024 ||
+  if ((!gfx9 && !paired && !gc121) || unit_count == 0 || unit_count > 1024 ||
       group_count == 0 || (paired && group_count != 1)) {
     return (amdf_gpu_execution_resource_geometry_t){0};
   }
