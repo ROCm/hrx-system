@@ -163,30 +163,66 @@ jobs:
 
           source = source.replace("<64x", "<8x")
           source = "\n".join(line for line in source.splitlines() if "vector.store %next_key" not in line) + "\n"
-          replay("original", source)
-          replay("runtime", source.replace("%limit = vector.splati 4294967297", "%value = view.load %key_view[3] : view<8xi64> -> i64\n  %limit = vector.splat %value"))
-          scalar = source[:source.index("  %tag =")] + """  %tag = view.load %tag_view[0] : view<8xi8> -> i8
-            %key = view.load %key_view[0] : view<8xi64> -> i64
-            %empty = scalar.constant 0 : i8
-            %limit = scalar.constant 4294967297 : i64
-            %keep = scalar.cmpi ult, %key, %limit : i64
-            %next_tag = scf.select %keep, %tag, %empty : i8
-            view.store %next_tag, %tag_view[0] : i8, view<8xi8>
-          """ + source[source.index("  func.return"):]
-          replay("scalar", scalar)
-          for predicate in ("eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge"):
-              replay(predicate, source.replace("cmpi ult", "cmpi " + predicate))
-          for word in (2, 3, 4, 16, 64, 65, 255, 65537, 1073741824):
-              number = word * 4294967297
-              replay("repeated_" + str(word), source.replace("4294967297", str(number)).replace("4294967294", str(number - 3)))
-          for offset in (0, 1, 2, 8, 1024, 2147483647, 4294967295, 4294967296, 4294967297, 8589934592):
-              replay("offset_" + str(offset), source.replace("4294967294", str(offset)))
-          for predicate in ("ule", "ugt", "sle", "sgt"):
-              replay("adjacent_" + predicate, source.replace("cmpi ult", "cmpi " + predicate).replace("4294967297", "4294967296"))
-          for predicate in ("ult", "slt", "ule", "sle"):
-              replay("one_" + predicate, source.replace("cmpi ult", "cmpi " + predicate).replace("4294967297", "1").replace("4294967294", "0"))
-          if failures:
-              raise SystemExit("Failed observations: " + ", ".join(failures))
+          probes = {}
+
+
+          def add(name, text):
+              probes[name] = text.replace("update_tagged_keys", name)
+
+
+          add("original", source)
+          for word in (-1, -2, -3, -16, -17, 1, 64, 65, 0x3f800000, 0x40000000):
+              number = (word & 0xffffffff) * 4294967297
+              if number >= 1 << 63:
+                  number -= 1 << 64
+              variant = source.replace("4294967297", str(number)).replace("4294967294", str(number - 3))
+              for op in ("ult", "eq"):
+                  add(op + "_w" + str(word).replace("-", "neg"), variant.replace("cmpi ult", "cmpi " + op))
+          for op in ("addi", "subi", "muli", "andi", "ori", "xori", "minui", "maxui", "minsi", "maxsi"):
+              add(op, source[:source.index("  %keep =")] + f"""  %result = vector.{op} %key, %limit : vector<8xi64>
+            vector.store %result, %key_view[0] : vector<8xi64>, view<8xi64>
+          """ + source[source.index("  func.return"):])
+          for pred in ("eq", "ne", "ult", "ugt", "slt", "sgt", "ule", "uge", "sle", "sge"):
+              test = source.replace("cmpi ult", "cmpi " + pred)
+              if pred.endswith("le"):
+                  test = test.replace("4294967297", "4294967296")
+              elif pred.endswith("ge"):
+                  test = test.replace("4294967297", "4294967298")
+              start = test[:test.index("  %keep =")]
+              end = test[test.index("  %next_tag ="):]
+              flip = {"u": "s", "s": "u"}.get(pred[0], pred[0]) + pred[1:]
+              add("bias_" + pred, start + f"""  %sign = vector.splati -9223372036854775808 : vector<8xi64>
+            %biased_key = vector.xori %key, %sign : vector<8xi64>
+            %biased_limit = vector.xori %limit, %sign : vector<8xi64>
+            %keep = vector.cmpi {flip}, %biased_key, %biased_limit : vector<8xi64> -> vector<8xi1>
+          """ + end)
+              high = {"ule":"ult", "uge":"ugt", "sle":"slt", "sge":"sgt"}.get(pred, pred)
+              low = "u" + pred[1:] if pred.startswith("s") else pred
+              add("words_" + pred, start + f"""  %shift = vector.splati 32 : vector<8xi64>
+            %kh = vector.shrui %key, %shift : vector<8xi64>
+            %lh = vector.shrui %limit, %shift : vector<8xi64>
+            %key_high = vector.trunci %kh : vector<8xi64> to vector<8xi32>
+            %lim_high = vector.trunci %lh : vector<8xi64> to vector<8xi32>
+            %key_low = vector.trunci %key : vector<8xi64> to vector<8xi32>
+            %lim_low = vector.trunci %limit : vector<8xi64> to vector<8xi32>
+            %same = vector.cmpi eq, %key_high, %lim_high : vector<8xi32> -> vector<8xi1>
+            %hi = vector.cmpi {high}, %key_high, %lim_high : vector<8xi32> -> vector<8xi1>
+            %lo = vector.cmpi {low}, %key_low, %lim_low : vector<8xi32> -> vector<8xi1>
+            %keep = vector.select %same, %lo, %hi : vector<8xi1>
+          """ + end)
+          fixture = root / "operations.loom"
+          fixture.write_text("\n".join(probes.values()))
+          result = subprocess.run([tool, fixture, "--device=vulkan", "--vulkan_validation_layers=false"], capture_output=True, text=True)
+          print("matrix", len(probes), result.returncode, result.stderr[:800])
+          if not result.stdout.startswith("{"):
+              raise SystemExit(result.stdout[:600])
+          data = json.loads(result.stdout)
+          print("trial count", data["trial_count"], "issues", data.get("planning_issues", [])[:2])
+          for trial in data["trials"]:
+              if trial["trial_index"] == 0:
+                  print(trial["scenario"], [f["detail"][:100] for f in trial["expectations"]["failures"]])
+          if result.returncode or failures:
+              raise SystemExit(1)
 
   bazel_linux:
     if: github.event_name != 'workflow_dispatch'
