@@ -42,6 +42,7 @@ void CheckNative(iree_status_t status) { Check(hrx_status_from_iree(status)); }
 
 enum class Operation { kFill, kDispatch };
 enum class ReadbackPath { kLinear, kRectangle, kMapped };
+enum class DispatchBoundary { kSystem, kRelease, kDependent, kConservative };
 enum class EventOperation {
   kRecord,
   kAlternateRecord,
@@ -281,6 +282,144 @@ class Environment {
     Check(hrx_buffer_unmap(output_));
   }
   bool has_executable() const { return !!executable_; }
+
+  // One iteration is a dependent burst. Every path performs the same wait.
+  // Submit rows keep it outside the measured interval.
+  template <bool Complete, typename Enqueue>
+  void StreamBurst(benchmark::State& state, hrx_stream_t stream,
+                   Enqueue enqueue) {
+    const size_t depth = state.range(0);
+    for (size_t i = 0; i < depth; ++i) {
+      enqueue();
+    }
+    Check(hrx_stream_wait(stream, HRX_WAIT_FLAG_NONE));
+    for (auto _ : state) {
+      for (size_t i = 0; i < depth; ++i) {
+        enqueue();
+      }
+      if constexpr (!Complete) {
+        state.PauseTiming();
+      }
+      Check(hrx_stream_wait(stream, HRX_WAIT_FLAG_NONE));
+      if constexpr (!Complete) {
+        state.ResumeTiming();
+      }
+    }
+    Describe(state);
+    state.SetItemsProcessed(state.iterations() * depth);
+  }
+
+  // Both paths use the same primary and the same payload boundaries. A raw
+  // copy waits on the preceding stream point and joins its external signal.
+  template <bool Download, bool Join, bool Complete>
+  void PinnedCopy(benchmark::State& state) {
+    const size_t length = state.range(1);
+    hrx::runtime::stream_ptr stream;
+    Check(hrx_stream_create(queue_, 0, stream.for_output()));
+    hrx::runtime::buffer_ptr host;
+    hrx::runtime::buffer_ptr device;
+    Check(hrx_buffer_allocate(
+        stream, length,
+        HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_HOST_COHERENT,
+        HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_PERSISTENT,
+        host.for_output()));
+    Check(hrx_buffer_allocate(stream, length, HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                              HRX_BUFFER_USAGE_DEFAULT, device.for_output()));
+    void* mapped = nullptr;
+    Check(
+        hrx_buffer_map(host, HRX_MAP_READ | HRX_MAP_WRITE, 0, length, &mapped));
+    std::vector<uint8_t> reference(length);
+    for (size_t i = 0; i < length; ++i) {
+      reference[i] = static_cast<uint8_t>((i * 17) ^ (i >> 9));
+    }
+    std::memcpy(mapped, reference.data(), length);
+    const hrx_transfer_region_t region = {length, 1, 1, {}, {}};
+    const hrx_transfer_operation_t upload = {
+        .type = HRX_TRANSFER_OPERATION_TYPE_COPY,
+        .copy = {host, 0, device, 0, &region},
+    };
+    const hrx_transfer_operation_t download = {
+        .type = HRX_TRANSFER_OPERATION_TYPE_COPY,
+        .copy = {device, 0, host, 0, &region},
+    };
+    const auto* barriers = hrx_queue_barriers_system_acquire_release();
+    const auto direct = [&](const hrx_transfer_operation_t& operation) {
+      Check(hrx_stream_submit_transfer(stream, hrx_stream_queue_follow(), 1,
+                                       &operation, barriers));
+    };
+    if constexpr (Download) {
+      direct(upload);
+      Check(hrx_stream_wait(stream, HRX_WAIT_FLAG_NONE));
+      std::memset(mapped, 0xAB, length);
+    }
+    const auto& operation = Download ? download : upload;
+    StreamBurst<Complete>(state, stream, [&] {
+      if constexpr (Join) {
+        hrx_timeline_point_t previous;
+        Check(hrx_stream_get_timeline_position(stream, &previous));
+        const hrx_semaphore_list_t waits = {&previous.semaphore,
+                                            &previous.value, 1};
+        hrx_semaphore_t semaphore = completion_;
+        ++tail_;
+        const hrx_semaphore_list_t signals = {&semaphore, &tail_, 1};
+        Check(hrx_queue_copy(
+            queue_, &waits, &signals, operation.copy.source_buffer, 0,
+            operation.copy.target_buffer, 0, &region, barriers));
+        Check(hrx_stream_wait_on(stream, {semaphore, tail_}));
+      } else {
+        direct(operation);
+      }
+    });
+    if constexpr (!Download) {
+      std::memset(mapped, 0xAB, length);
+      direct(download);
+      Check(hrx_stream_wait(stream, HRX_WAIT_FLAG_NONE));
+    }
+    Require(std::memcmp(mapped, reference.data(), length) == 0,
+            "pinned copy payload mismatch");
+    Check(hrx_buffer_unmap(host));
+    state.SetBytesProcessed(state.iterations() * state.range(0) * length);
+  }
+
+  template <bool Complete>
+  void StreamDispatch(benchmark::State& state, DispatchBoundary boundary) {
+    if (!has_executable()) {
+      state.SkipWithMessage("dispatch rows require a GPU device URI");
+      return;
+    }
+    hrx::runtime::stream_ptr stream;
+    Check(hrx_stream_create(queue_, 0, stream.for_output()));
+    const hrx_buffer_ref_t binding = {output_, 0, sizeof(expected_)};
+    const auto* system = hrx_queue_barriers_system_acquire_release();
+    // This kernel only writes its binding. Its arguments still need whatever
+    // publication the backend requires independently of the payload.
+    const hrx_barrier_list_t empty = {};
+    const hrx_queue_barriers_t release = {&empty, system->after};
+    // The preceding dispatch is on this queue. Test an explicit execution
+    // dependency at the same cache boundary independently of its release.
+    hrx_barrier_t acquire = system->before->values[0];
+    acquire.source_stage_mask |= HRX_EXECUTION_STAGE_DISPATCH;
+    const hrx_barrier_list_t dependent_before = {1, &acquire};
+    const hrx_queue_barriers_t dependent = {&dependent_before, system->after};
+    const hrx_queue_barriers_t* barriers = nullptr;
+    if (boundary == DispatchBoundary::kSystem) {
+      barriers = system;
+    }
+    if (boundary == DispatchBoundary::kRelease) {
+      barriers = &release;
+    }
+    if (boundary == DispatchBoundary::kDependent) {
+      barriers = &dependent;
+    }
+    StreamBurst<Complete>(state, stream, [&] {
+      ++expected_;
+      Check(hrx_stream_submit_dispatch(stream, hrx_stream_queue_follow(),
+                                       executable_, ordinal_, &config_,
+                                       &expected_, sizeof(expected_), &binding,
+                                       1, barriers, HRX_DISPATCH_FLAG_NONE));
+    });
+    Verify();
+  }
 
   template <ReadbackPath Path, bool Complete, bool Dispatch>
   void Readback(benchmark::State& state) {
@@ -724,6 +863,49 @@ void Readback(benchmark::State& state) {
   }
   environment.Readback<Path, Complete, Dispatch>(state);
 }
+
+template <bool Download, bool Join, bool Complete>
+void PinnedCopy(benchmark::State& state) {
+  GetEnvironment().PinnedCopy<Download, Join, Complete>(state);
+}
+
+template <DispatchBoundary Boundary, bool Complete>
+void StreamDispatch(benchmark::State& state) {
+  GetEnvironment().StreamDispatch<Complete>(state, Boundary);
+}
+
+#define PINNED_COPY_CASE(download, join, complete, name)       \
+  BENCHMARK_TEMPLATE(PinnedCopy, download, join, complete)     \
+      ->Name("HRX/Stream/" name)                               \
+      ->ArgsProduct({{1, 32}, {4096, 64 * 1024, 1024 * 1024}}) \
+      ->UseRealTime()                                          \
+      ->Unit(benchmark::kNanosecond)
+PINNED_COPY_CASE(false, true, false, "H2D/Join/Submit");
+PINNED_COPY_CASE(false, false, false, "H2D/Direct/Submit");
+PINNED_COPY_CASE(false, true, true, "H2D/Join/Complete");
+PINNED_COPY_CASE(false, false, true, "H2D/Direct/Complete");
+PINNED_COPY_CASE(true, true, false, "D2H/Join/Submit");
+PINNED_COPY_CASE(true, false, false, "D2H/Direct/Submit");
+PINNED_COPY_CASE(true, true, true, "D2H/Join/Complete");
+PINNED_COPY_CASE(true, false, true, "D2H/Direct/Complete");
+#undef PINNED_COPY_CASE
+
+#define STREAM_DISPATCH_CASE(boundary, complete, name)                     \
+  BENCHMARK_TEMPLATE(StreamDispatch, DispatchBoundary::boundary, complete) \
+      ->Name("HRX/Stream/Dispatch/" name)                                  \
+      ->Arg(1)                                                             \
+      ->Arg(32)                                                            \
+      ->UseRealTime()                                                      \
+      ->Unit(benchmark::kNanosecond)
+STREAM_DISPATCH_CASE(kSystem, false, "System/Submit");
+STREAM_DISPATCH_CASE(kRelease, false, "Release/Submit");
+STREAM_DISPATCH_CASE(kDependent, false, "Dependent/Submit");
+STREAM_DISPATCH_CASE(kConservative, false, "Conservative/Submit");
+STREAM_DISPATCH_CASE(kSystem, true, "System/Complete");
+STREAM_DISPATCH_CASE(kRelease, true, "Release/Complete");
+STREAM_DISPATCH_CASE(kDependent, true, "Dependent/Complete");
+STREAM_DISPATCH_CASE(kConservative, true, "Conservative/Complete");
+#undef STREAM_DISPATCH_CASE
 
 #define READBACK_CASE(path, complete, dispatch, name)                  \
   BENCHMARK_TEMPLATE(Readback, ReadbackPath::path, complete, dispatch) \
