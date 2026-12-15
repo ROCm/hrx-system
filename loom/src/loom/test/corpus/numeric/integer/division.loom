@@ -38,7 +38,8 @@ func.def @dynamic_wide_remainder(%dividend: i64, %divisor0: i64) -> (i64) {
 // Computes production-sized lane-varying remainders with the natural wide
 // operation. Divisors are derived from runtime input before the known bound is
 // attached, preventing test inputs from specializing the operation.
-func.def @varying_dynamic_wide_remainders(%input: buffer, %output: buffer) {
+func.def @varying_dynamic_wide_remainders(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<8xi64>
   %results = buffer.view %output[%base] : buffer -> view<4xi64>
@@ -58,6 +59,32 @@ func.def @varying_dynamic_wide_remainders(%input: buffer, %output: buffer) {
     %divisor = scalar.assume %divisor_wide [range(%divisor_wide, 1, 16000889)] : i64
     %remainder = scalar.remui %dividend, %divisor : i64
     view.store %remainder, %results[%lane] : i64, view<4xi64>
+  }
+  func.return
+}
+
+// The high half of the dividend feeds the low half's remainder. A divisor
+// with its top bit set can require a 33-bit intermediate even though both
+// final remainder and divisor fit one word.
+func.def @divide_by_word(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<2x16xi64>
+  %outputs = buffer.view %output[%base] : buffer -> view<2x16xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %mask = scalar.constant 4294967295 : i64
+  %c1 = scalar.constant 1 : i64
+  scf.for %i = [%begin to %end step %step] {
+    %numerator = view.load %inputs[0, %i] : view<2x16xi64> -> i64
+    %bits = view.load %inputs[1, %i] : view<2x16xi64> -> i64
+    %word = scalar.andi %bits, %mask : i64
+    %nonzero = scalar.maxui %word, %c1 : i64
+    %divisor = scalar.assume %nonzero [range(%nonzero, 1, 4294967295)] : i64
+    %quotient, %remainder = scalar.divremui %numerator, %divisor : i64
+    view.store %quotient, %outputs[0, %i] : i64, view<2x16xi64>
+    view.store %remainder, %outputs[1, %i] : i64, view<2x16xi64>
   }
   func.return
 }
@@ -1119,6 +1146,18 @@ check.scenario @dynamic_wide_remainder_buffer_values {
     %output = check.generate.fill value(-123) : tensor<4xi64>
     check.compare<@varying_dynamic_wide_remainders, @varying_dynamic_wide_remainders_oracle>(%input, %output) : (tensor<8xi64>, tensor<4xi64>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<4xi64>
+    }
+  }
+  check.return
+}
+
+check.scenario @word_divisor_buffer_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-9223372036854775808 to 9223372036854775807) : tensor<2x16xi64>
+    %output = check.generate.fill value(-1) : tensor<2x16xi64>
+    check.compare<@divide_by_word>(%input, %output) : (tensor<2x16xi64>, tensor<2x16xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x16xi64>
     }
   }
   check.return

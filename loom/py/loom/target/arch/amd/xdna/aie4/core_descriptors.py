@@ -1059,14 +1059,17 @@ def _descriptors():
             )
         )
         operand_names = [o.field_name for o in operands]
-        constraints = tuple(
-            d.Constraint(
-                d.ConstraintKind.TIED,
-                operand_names.index(tie.definition),
-                operand_names.index(tie.use),
-            )
-            for tie in _FORMS[op.form].ties
-        )
+        # An encoding tie updates its input register. Ordinary SSA values
+        # retain their other uses. Fixed state already carries register
+        # ownership through its explicit sequence of reads and writes.
+        constraints = []
+        for tie in _FORMS[op.form].ties:
+            dst = operand_names.index(tie.definition)
+            src = operand_names.index(tie.use)
+            constraints.append(d.Constraint(d.ConstraintKind.TIED, dst, src))
+            if d.OperandFlag.STATE_READ not in operands[src].flags:
+                constraints.append(d.Constraint(d.ConstraintKind.DESTRUCTIVE, dst, src))
+        constraints = tuple(constraints)
         op_kind = (
             d.DescriptorOpKind.CONST
             if op.results and not op.sources and not effects

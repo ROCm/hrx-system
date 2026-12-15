@@ -11,16 +11,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from enum import Enum
 
-from loom.dialect.scalar import arithmetic as scalar_arithmetic
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
 from loom.target.arch.amd.xdna.aie import word_pairs
 from loom.target.arch.amd.xdna.aie.lanes import view_extracts
+from loom.target.arch.amd.xdna.aie.word_division import WordPairDivider
 from loom.target.arch.amd.xdna.aie2p.contracts.integer_division import (
-    append_runtime_unsigned_division_steps,
+    AIE2P_WORD_DIVIDER,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.predicate_words import complete_low_word
-from loom.target.arch.amd.xdna.aie2p.contracts.scalar_program import ScalarProgram
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     AIE2P_CORE_DESCRIPTOR_SET,
 )
@@ -31,7 +30,6 @@ from loom.target.contracts import (
     DescriptorRule,
     EmitDescriptorOp,
     EmitRegisterConcat,
-    EmitRegisterSlice,
     Guard,
     Scalar,
     TypePattern,
@@ -229,103 +227,6 @@ def _pair_vector_constant_rules() -> tuple[DescriptorRule, ...]:
     return tuple(rules)
 
 
-def _pair_unsigned_division_by_word_rule(
-    source_op: Op, *, divisor_maximum: int
-) -> DescriptorRule:
-    """Continues the native divider state across both dividend words."""
-    has_quotient = source_op != scalar_arithmetic.scalar_remui
-    has_remainder = source_op != scalar_arithmetic.scalar_divui
-    paired = source_op == scalar_arithmetic.scalar_divremui
-    result_names = ("quotient", "remainder") if paired else ("result",)
-    lhs_emits, lhs_low, lhs_high = word_pairs.split(ValueRef.operand("lhs"), "lhs")
-    divisor = ValueRef.temporary("divisor")
-    zero = ValueRef.temporary("zero")
-    move_to_state = _descriptor("amd.xdna.aie2p.move.to.division-state")
-    move_from_state = _descriptor("amd.xdna.aie2p.move.from.division-state")
-    divide_step = _descriptor("amd.xdna.aie2p.divide.step.unsigned.i32")
-    zero_descriptor = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    emits: list[EmitRegisterSlice | EmitDescriptorOp | EmitRegisterConcat] = [
-        *lhs_emits,
-        EmitRegisterSlice(source=ValueRef.operand("rhs"), result=divisor, unit_count=1),
-        EmitDescriptorOp(
-            descriptor=zero_descriptor,
-            results={"dst": zero},
-            result_types={"dst": DescriptorResultType()},
-            immediates={"i": 0},
-            form=DescriptorEmitForm.CONST,
-        ),
-    ]
-
-    remainder = zero
-    for word_name, word in (("high", lhs_high), ("low", lhs_low)):
-        state = ValueRef.temporary(f"{word_name}_division_state_0")
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=move_to_state,
-                operands={"src": word},
-                results={"dst": state},
-                result_types={"dst": DescriptorResultType()},
-                form=DescriptorEmitForm.OP,
-            )
-        )
-        state, remainder, quotient_correction = append_runtime_unsigned_division_steps(
-            emits,
-            initial_state=state,
-            initial_remainder=remainder,
-            divisor=divisor,
-            temporary_prefix=f"{word_name}_division_",
-            full_remainder=word_name == "low" and divisor_maximum > 2**31,
-            return_quotient=has_quotient,
-        )
-        if has_quotient:
-            quotient_name = f"quotient_{word_name}"
-            raw_quotient = ValueRef.temporary(
-                f"raw_{quotient_name}" if quotient_correction else quotient_name
-            )
-            emits.append(
-                EmitDescriptorOp(
-                    descriptor=move_from_state,
-                    operands={"src": state},
-                    results={"dst": raw_quotient},
-                    result_types={"dst": DescriptorResultType()},
-                    form=DescriptorEmitForm.OP,
-                )
-            )
-            if quotient_correction:
-                program = ScalarProgram()
-                program.binary(
-                    quotient_name, "or.i32", raw_quotient, quotient_correction
-                )
-                emits.extend(program.emits)
-    if has_quotient:
-        emits.append(
-            EmitRegisterConcat(
-                sources=(
-                    ValueRef.temporary("quotient_low"),
-                    ValueRef.temporary("quotient_high"),
-                ),
-                result=ValueRef.result("quotient" if paired else "result"),
-            )
-        )
-    if has_remainder:
-        emits.append(
-            EmitRegisterConcat(
-                sources=(remainder, zero),
-                result=ValueRef.result("remainder" if paired else "result"),
-            )
-        )
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=divide_step,
-        priority=2 if divisor_maximum <= 2**31 else 1,
-        guards=(
-            *_typed_guards(("lhs", "rhs", *result_names), _I64),
-            Guard.value_i64_range("rhs", 1, divisor_maximum),
-        ),
-        emit=tuple(emits),
-    )
-
-
 def _pair_insert_rule(
     scalar_type: TypePattern,
     vector_type: TypePattern,
@@ -453,15 +354,16 @@ AIE2P_I64_RULES = (
         subtract_borrow=_descriptor("amd.xdna.aie2p.sub.borrow.i32"),
         read_flag=_descriptor("amd.xdna.aie2p.move.carry-to-scalar"),
     ),
-    *(
-        _pair_unsigned_division_by_word_rule(source_op, divisor_maximum=divisor_maximum)
-        for source_op in (
-            scalar_arithmetic.scalar_divui,
-            scalar_arithmetic.scalar_remui,
-            scalar_arithmetic.scalar_divremui,
-        )
-        for divisor_maximum in (2**31, 2**32 - 1)
-    ),
+    *WordPairDivider(
+        word=AIE2P_WORD_DIVIDER,
+        shift=_descriptor("amd.xdna.aie2p.lshl.i32"),
+        add=_descriptor("amd.xdna.aie2p.add.no-carry.i32"),
+        bit_and=_descriptor("amd.xdna.aie2p.and.i32"),
+        bit_or=_descriptor("amd.xdna.aie2p.or.i32"),
+        less_than=_descriptor("amd.xdna.aie2p.cmp.ult.i32"),
+        at_least=_descriptor("amd.xdna.aie2p.cmp.uge.i32"),
+        select=_descriptor("amd.xdna.aie2p.select.nonzero.i32"),
+    ).rules(),
     word_pairs.multiply(
         move=_descriptor("amd.xdna.aie2p.constant.i32.short"),
         halfword=_descriptor("amd.xdna.aie2p.extend.unsigned.i16"),

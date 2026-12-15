@@ -102,8 +102,13 @@ def test_cursor_updates_preserve_memory_direction_and_tie_the_pointer() -> None:
             assert payload.unit_count == (2 if width == 64 else 1)
             (effect,) = op.effects
             assert (effect.kind, effect.width_bits) == (direction, width)
-            (tie,) = op.constraints
+            tie, update = op.constraints
             assert tie.kind is d.ConstraintKind.TIED
+            assert update == d.Constraint(
+                d.ConstraintKind.DESTRUCTIVE,
+                tie.lhs_operand_index,
+                tie.rhs_operand_index,
+            )
             assert op.operands[tie.lhs_operand_index].field_name == "ptr_out"
             assert op.operands[tie.rhs_operand_index].field_name == "ptr"
 

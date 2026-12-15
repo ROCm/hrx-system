@@ -344,7 +344,9 @@ def _i64_unsigned_division_transition_values(divisor: int) -> tuple[int, ...]:
 
 
 def _i64_unsigned_division_basis() -> list[tuple[int, int]]:
-    samples: list[tuple[int, int]] = []
+    # Rounding the high-bit divisor up to a half underestimates these
+    # exact quotients by one and two, respectively.
+    samples = [(0x4000000080000000, 0x80000001), (0x60000000C0000000, 0x80000001)]
     for divisor in _I64_UNSIGNED_DIVISION_DIVISORS:
         samples.extend((1 << bit, divisor) for bit in range(64))
         samples.extend(

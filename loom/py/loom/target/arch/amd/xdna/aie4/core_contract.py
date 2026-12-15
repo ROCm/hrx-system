@@ -34,7 +34,7 @@ from loom.target.arch.amd.xdna.aie.memory import (
     transfer_bytes,
 )
 from loom.target.arch.amd.xdna.aie.word_casts import WordCasts, WordToFloat
-from loom.target.arch.amd.xdna.aie.word_division import WordDivider
+from loom.target.arch.amd.xdna.aie.word_division import WordDivider, WordPairDivider
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_ADDRESS_INDEX_BITS,
     AIE4_CORE_DESCRIPTOR_SET,
@@ -109,6 +109,16 @@ def _word_rules():
     yield divider.rule(index.index_div, _INDEX, quotient="result")
     yield divider.rule(index.index_rem, _INDEX, remainder="result")
     yield from divider.scalar_rules()
+    yield from WordPairDivider(
+        word=divider,
+        shift=_descriptor("lshl.r"),
+        add=_descriptor("add.r"),
+        bit_and=_descriptor("and.r"),
+        bit_or=_descriptor("or.r"),
+        less_than=_descriptor("cmp.ult"),
+        at_least=_descriptor("cmp.uge"),
+        select=_descriptor("sel.nez"),
+    ).rules()
     for element, left, signed_right, unsigned_right, clz, ctz, popcount in (
         (
             _INDEX,

@@ -4,18 +4,16 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Exact unsigned constant quotient and remainder for AIE2P scalar words."""
+"""Native word division and constant divisor reductions for AIE2P."""
 
 from loom.dialect.index import defs as index
 from loom.dialect.scalar import arithmetic as scalar_arithmetic
 from loom.dsl import Op
-from loom.target.arch.amd.xdna.aie.word_division import divide_step
+from loom.target.arch.amd.xdna.aie.word_division import WordDivider
 from loom.target.arch.amd.xdna.aie2p.contracts.scalar_program import ScalarProgram
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import AIE2P_CORE_DESCRIPTOR_SET
 from loom.target.contracts import (
-    DescriptorResultType,
     DescriptorRule,
-    EmitDescriptorOp,
     Guard,
     Scalar,
     TypePattern,
@@ -31,83 +29,19 @@ _LHS = ValueRef.operand("lhs")
 _RHS = ValueRef.operand("rhs")
 
 
-def append_runtime_unsigned_division_steps(
-    emits: list[EmitDescriptorOp],
-    *,
-    initial_state: ValueRef,
-    initial_remainder: ValueRef,
-    divisor: ValueRef,
-    temporary_prefix: str,
-    final_remainder: ValueRef | None = None,
-    full_remainder: bool = False,
-    return_quotient: bool = False,
-) -> tuple[ValueRef, ValueRef, ValueRef | None]:
-    """Appends one word, retaining a continued remainder's overflow bit."""
-    step_descriptor = descriptor_by_key(
-        AIE2P_CORE_DESCRIPTOR_SET, "amd.xdna.aie2p.divide.step.unsigned.i32"
-    )
-    state = initial_state
-    remainder = initial_remainder
-    program = ScalarProgram(temporary_prefix)
-    quotient_correction = None
-    if full_remainder:
-        right31 = program.constant("right31", -31)
-        if return_quotient:
-            left1 = program.constant("left1", 1)
-            quotient_correction = program.constant("quotient_correction_0", 0)
-    for step in range(1, 33):
-        next_remainder = (
-            final_remainder
-            if step == 32 and final_remainder is not None and not full_remainder
-            else ValueRef.temporary(f"{temporary_prefix}remainder_{step}")
-        )
-        next_state = ValueRef.temporary(f"{temporary_prefix}state_{step}")
-        if full_remainder:
-            carry = program.binary(f"carry_{step}", "lshl.i32", remainder, right31)
-        program.emits.append(
-            divide_step(
-                step_descriptor, state, remainder, divisor, next_state, next_remainder
-            )
-        )
-        state = next_state
-        remainder = next_remainder
-        if full_remainder:
-            # DIVS shifts within 32 bits. On overflow the shifted low word is
-            # below the divisor, so DIVS does not subtract it. Subtracting it
-            # here restores the exact remainder modulo 2^32. The missing
-            # quotient bits can be accumulated outside r31: they cannot reach
-            # its dividend MSB during these 32 steps.
-            correction = program.binary(
-                f"remainder_correction_{step}", "mul.i32", carry, divisor
-            )
-            corrected_remainder = (
-                final_remainder
-                if step == 32 and final_remainder is not None
-                else program.temporary(f"corrected_remainder_{step}")
-            )
-            program.emits.append(
-                EmitDescriptorOp(
-                    descriptor=descriptor_by_key(
-                        AIE2P_CORE_DESCRIPTOR_SET, "amd.xdna.aie2p.sub.i32"
-                    ),
-                    operands={"s0": remainder, "s1": correction},
-                    results={"d0": corrected_remainder},
-                    result_types={"d0": DescriptorResultType()},
-                )
-            )
-            remainder = corrected_remainder
-            if return_quotient:
-                quotient_correction = program.binary(
-                    f"shifted_quotient_correction_{step}",
-                    "lshl.i32",
-                    quotient_correction,
-                    left1,
-                )
-                quotient_correction = program.binary(
-                    f"quotient_correction_{step}", "or.i32", quotient_correction, carry
-                )
-    emits.extend(program.emits)
-    return state, remainder, quotient_correction
+def _descriptor(operation: str):
+    return descriptor_by_key(AIE2P_CORE_DESCRIPTOR_SET, f"amd.xdna.aie2p.{operation}")
+
+
+AIE2P_WORD_DIVIDER = WordDivider(
+    arithmetic_shift=_descriptor("ashl.i32"),
+    bit_xor=_descriptor("xor.i32"),
+    subtract=_descriptor("sub.i32"),
+    initialize=_descriptor("move.to.division-state"),
+    step=_descriptor("divide.step.unsigned.i32"),
+    quotient=_descriptor("move.from.division-state"),
+    constant=_descriptor("constant.i32.short"),
+)
 
 
 def _magic_rule(

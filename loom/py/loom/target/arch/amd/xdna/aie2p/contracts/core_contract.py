@@ -30,7 +30,6 @@ from loom.target.arch.amd.xdna.aie.lanes import (
     view_extracts,
     view_inserts,
 )
-from loom.target.arch.amd.xdna.aie.word_division import WordDivider
 from loom.target.arch.amd.xdna.aie2p.contracts import core as core_rules
 from loom.target.arch.amd.xdna.aie2p.contracts.bfp import (
     AIE2P_BFP_ENCODE_RULES,
@@ -67,6 +66,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.integer_count import (
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.integer_division import (
     AIE2P_INTEGER_DIVISION_RULES,
+    AIE2P_WORD_DIVIDER,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.integer_shift import (
     AIE2P_INTEGER_SHIFT_RULES,
@@ -117,16 +117,6 @@ from loom.target.contracts import (
     ValueRef,
     Vector,
     View,
-)
-
-_WORD_DIVIDER = WordDivider(
-    arithmetic_shift=core_rules._descriptor("amd.xdna.aie2p.ashl.i32"),
-    bit_xor=core_rules._descriptor("amd.xdna.aie2p.xor.i32"),
-    subtract=core_rules._descriptor("amd.xdna.aie2p.sub.i32"),
-    initialize=core_rules._descriptor("amd.xdna.aie2p.move.to.division-state"),
-    step=core_rules._descriptor("amd.xdna.aie2p.divide.step.unsigned.i32"),
-    quotient=core_rules._descriptor("amd.xdna.aie2p.move.from.division-state"),
-    constant=core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
 )
 
 
@@ -186,12 +176,12 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             bit_or=core_rules._descriptor("amd.xdna.aie2p.or.i32"),
             bit_xor=core_rules._descriptor("amd.xdna.aie2p.xor.i32"),
         ),
-        _WORD_DIVIDER.rule(
+        AIE2P_WORD_DIVIDER.rule(
             index.index_div,
             core_rules._INDEX,
             quotient="result",
         ),
-        _WORD_DIVIDER.rule(
+        AIE2P_WORD_DIVIDER.rule(
             index.index_rem,
             core_rules._INDEX,
             remainder="result",
@@ -485,7 +475,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 else None,
             )
         ),
-        *_WORD_DIVIDER.scalar_rules(),
+        *AIE2P_WORD_DIVIDER.scalar_rules(),
         core_rules._unary_rule(
             scalar_arithmetic.scalar_absi,
             core_rules._I32,

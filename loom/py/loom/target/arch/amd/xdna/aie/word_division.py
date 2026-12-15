@@ -11,10 +11,13 @@ from dataclasses import dataclass
 from loom.dialect.scalar import arithmetic as scalar
 from loom.dsl import Op
 from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
+from loom.target.arch.amd.xdna.aie.word_pairs import select_words, split
 from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
+    EmitRegisterConcat,
+    EmitRegisterSlice,
     Guard,
     Scalar,
     TypePattern,
@@ -58,6 +61,23 @@ class WordDivider:
     bit_xor: Descriptor
     # Completes two's-complement negation when the sign mask is set.
     subtract: Descriptor
+
+    def steps(self, emits, prefix, state, residual, divisor, *, final_remainder=None):
+        """Consume a word of dividend bits, optionally continuing a prior remainder."""
+        for i in range(1, 33):
+            next_state = ValueRef.temporary(f"{prefix}_state_{i}")
+            next_remainder = (
+                final_remainder
+                if i == 32 and final_remainder is not None
+                else ValueRef.temporary(f"{prefix}_remainder_{i}")
+            )
+            emits.append(
+                divide_step(
+                    self.step, state, residual, divisor, next_state, next_remainder
+                )
+            )
+            state, residual = next_state, next_remainder
+        return state, residual
 
     def _apply_sign(self, value, sign, result):
         bits = ValueRef.temporary(f"{result.field}_bits")
@@ -105,19 +125,16 @@ class WordDivider:
                 constant(self.constant, residual, 0),
             )
         )
-        for i in range(1, 33):
-            next_state = ValueRef.temporary(f"division_state_{i}")
-            next_remainder = (
-                ValueRef.result(remainder)
-                if i == 32 and remainder and not signed
-                else ValueRef.temporary(f"division_remainder_{i}")
-            )
-            emits.append(
-                divide_step(
-                    self.step, state, residual, divisor, next_state, next_remainder
-                )
-            )
-            state, residual = next_state, next_remainder
+        state, residual = self.steps(
+            emits,
+            "division",
+            state,
+            residual,
+            divisor,
+            final_remainder=ValueRef.result(remainder)
+            if remainder and not signed
+            else None,
+        )
         if quotient:
             value = (
                 ValueRef.temporary("unsigned_quotient")
@@ -158,3 +175,143 @@ class WordDivider:
             yield self.rule(
                 divrem, word, quotient="quotient", remainder="remainder", signed=signed
             )
+
+
+@dataclass(frozen=True)
+class WordPairDivider:
+    # Native one-word divider and its register moves.
+    word: WordDivider
+    # Logical shift with a signed distance, positive for a left shift.
+    shift: Descriptor
+    # Wrapping word addition.
+    add: Descriptor
+    # Masks the parity and the discarded dividend bit.
+    bit_and: Descriptor
+    # Joins the bits crossing the limb boundary.
+    bit_or: Descriptor
+    # Compares unsigned words during quotient correction.
+    less_than: Descriptor
+    # Tests whether an estimated remainder still includes a full divisor.
+    at_least: Descriptor
+    # Selects the corrected remainder for the next step.
+    select: Descriptor
+
+    def rules(self):
+        """Divide a pair by a positive word with two native divider chains."""
+        for operation, quotient, remainder in (
+            (scalar.scalar_divui, "result", None),
+            (scalar.scalar_remui, None, "result"),
+            (scalar.scalar_divremui, "quotient", "remainder"),
+        ):
+            for maximum in (1 << 31, (1 << 32) - 1):
+                outputs = tuple(field for field in (quotient, remainder) if field)
+                yield DescriptorRule(
+                    source_op=operation,
+                    descriptor=self.word.step,
+                    guards=(
+                        *(
+                            Guard.value_type(field, Scalar("i64"))
+                            for field in ("lhs", "rhs", *outputs)
+                        ),
+                        Guard.value_i64_range("rhs", 1, maximum),
+                    ),
+                    priority=2 if maximum == 1 << 31 else 1,
+                    emit=self._pair(maximum, quotient, remainder),
+                )
+
+    def _pair(self, maximum, quotient, remainder):
+        halves, low, high = split(ValueRef.operand("lhs"), "dividend")
+        word = ValueRef.temporary("word_divisor")
+        emits = [
+            *halves,
+            EmitRegisterSlice(ValueRef.operand("rhs"), word, unit_count=1),
+        ]
+
+        def literal(name, value):
+            result = ValueRef.temporary(name)
+            emits.append(constant(self.word.constant, result, value))
+            return result
+
+        def binary(name, descriptor, lhs, rhs):
+            result = ValueRef.temporary(name)
+            emits.append(register_op(descriptor, result, lhs, rhs))
+            return result
+
+        def choose(name, condition, on_true, on_false):
+            result = ValueRef.temporary(name)
+            emits.extend(
+                select_words(self.select, 1, result, on_true, on_false, condition)
+            )
+            return result
+
+        def digit(prefix, numerator, residual, divisor, need_quotient):
+            initial = ValueRef.temporary(prefix + "_initial")
+            emits.append(register_op(self.word.initialize, initial, numerator))
+            state, residual = self.word.steps(emits, prefix, initial, residual, divisor)
+            output = ValueRef.temporary(prefix + "_quotient")
+            if need_quotient:
+                emits.append(register_op(self.word.quotient, output, state))
+            return output, residual
+
+        zero = literal("zero", 0)
+        upper, carried = digit("high", high, zero, word, quotient is not None)
+        if maximum <= 1 << 31:
+            # The carried remainder is below 2^31, so DIVS's word shift is exact.
+            lower, residual = digit("low", low, carried, word, quotient is not None)
+        else:
+            # For a divisor with its high bit set, halve the remaining numerator
+            # and round the divisor up to a half. This keeps every DIVS remainder
+            # below 2^31 even when the true continued remainder needs 33 bits.
+            top = literal("top", 31)
+            half = literal("half", -1)
+            minus_top = literal("minus_top", -31)
+            scale = binary("scale", self.shift, word, minus_top)
+            down = binary("down", self.word.subtract, zero, scale)
+            odd = binary("rounded_up", self.bit_and, word, scale)
+            divided = binary("divided", self.shift, word, down)
+            divisor = binary("effective_divisor", self.add, divided, odd)
+            from_high = binary("cross_word_bit", self.shift, carried, top)
+            lower_half = binary("low_half", self.shift, low, half)
+            half_numerator = binary(
+                "half_numerator", self.bit_or, lower_half, from_high
+            )
+            next_low = choose("next_low", scale, half_numerator, low)
+            next_high = binary("next_high", self.shift, carried, down)
+            lower, residual = digit("low", next_low, next_high, divisor, True)
+
+            # Restore n - q*d. Rounding up an odd divisor adds q to the
+            # unscaled remainder. The sum is below 2^32+d and below 3*d,
+            # so at most two increments recover the exact quotient.
+            restored = binary("unscaled_remainder", self.shift, residual, scale)
+            bit = binary("lost_bit", self.bit_and, low, scale)
+            restored = binary("restored_remainder", self.bit_or, restored, bit)
+            extra = choose("extra", odd, lower, zero)
+            total = binary("sum", self.add, restored, extra)
+            carry = binary("carry", self.less_than, total, restored)
+            enough = binary("enough", self.at_least, total, word)
+            first = binary("first", self.bit_or, carry, enough)
+            reduced = binary("subtracted", self.word.subtract, total, word)
+            residual = choose("reduced", first, reduced, total)
+            second = binary("second", self.at_least, residual, word)
+            if remainder:
+                reduced = binary(
+                    "second_difference", self.word.subtract, residual, word
+                )
+                residual = choose("remainder", second, reduced, residual)
+            if quotient:
+                lower = binary("first_quotient", self.add, lower, first)
+                lower = binary("second_quotient", self.add, lower, second)
+
+        if quotient:
+            emits.append(
+                EmitRegisterConcat(
+                    sources=(lower, upper), result=ValueRef.result(quotient)
+                )
+            )
+        if remainder:
+            emits.append(
+                EmitRegisterConcat(
+                    sources=(residual, zero), result=ValueRef.result(remainder)
+                )
+            )
+        return tuple(emits)
