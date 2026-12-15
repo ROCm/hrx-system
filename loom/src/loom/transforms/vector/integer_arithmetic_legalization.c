@@ -50,8 +50,11 @@ iree_status_t loom_vector_legalize_integer_extrema(
   const bool is_minimum =
       loom_vector_minsi_isa(op) || loom_vector_minui_isa(op);
   const bool is_signed = loom_vector_minsi_isa(op) || loom_vector_maxsi_isa(op);
-  const loom_value_id_t lhs = loom_op_const_operands(op)[0];
-  const loom_value_id_t rhs = loom_op_const_operands(op)[1];
+  // Use one predicate for the unordered pair, including min(a, b) and
+  // max(b, a). The SSA numbers only break the symmetry between the inputs.
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const loom_value_id_t lhs = iree_min(operands[0], operands[1]);
+  const loom_value_id_t rhs = iree_max(operands[0], operands[1]);
   const loom_type_t type = loom_module_value_type(context->module, lhs);
   const loom_type_t predicate_type = loom_vector_integer_predicate_type(type);
   loom_rewriter_t* rewriter = context->rewriter;

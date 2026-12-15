@@ -167,7 +167,7 @@ low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @packed_extrema(%x: reg<a
 // Each lane shares one full-width comparison across both words and extrema.
 func.def @paired_words(%x: vector<2xi64>, %y: vector<2xi64>) -> (vector<2xi64>, vector<2xi64>) {
   %minimum = vector.minsi %x, %y : vector<2xi64>
-  %maximum = vector.maxsi %x, %y : vector<2xi64>
+  %maximum = vector.maxsi %y, %x : vector<2xi64>
   func.return %minimum, %maximum : vector<2xi64>, vector<2xi64>
 }
 
