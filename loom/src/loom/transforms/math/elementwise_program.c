@@ -42,42 +42,41 @@ static_assert((uint8_t)LOOM_SCALAR_CMPI_PREDICATE_UGE ==
                   (uint8_t)LOOM_VECTOR_CMPI_PREDICATE_UGE,
               "scalar and vector unsigned-greater-equal predicates must match");
 
-typedef uint8_t loom_math_approximate_f32_attribute_mode_t;
-enum loom_math_approximate_f32_attribute_mode_e {
-  LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE = 0,
-  LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_CONSTANT_F32 = 1,
-  LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_CONSTANT_I32 = 2,
-  LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_ENUM = 3,
+typedef uint8_t loom_math_program_attribute_mode_t;
+enum loom_math_program_attribute_mode_e {
+  LOOM_MATH_PROGRAM_ATTRIBUTE_NONE = 0,
+  LOOM_MATH_PROGRAM_ATTRIBUTE_CONSTANT_F32 = 1,
+  LOOM_MATH_PROGRAM_ATTRIBUTE_CONSTANT_I32 = 2,
+  LOOM_MATH_PROGRAM_ATTRIBUTE_ENUM = 3,
+  LOOM_MATH_PROGRAM_ATTRIBUTE_INTEGER_LITERAL = 4,
 };
 
-typedef uint8_t loom_math_approximate_f32_opcode_t;
-
-typedef struct loom_math_approximate_f32_instruction_descriptor_t {
+typedef struct loom_math_program_descriptor_t {
   // Operation emitted when evaluating a scalar source value.
   loom_op_kind_t scalar_op_kind;
   // Operation emitted when evaluating a vector source value.
   loom_op_kind_t vector_op_kind;
   // Number of leading instruction arguments that reference SSA values.
   uint8_t operand_count;
-  // Binary32 template element type. Binary64 programs widen F32 and I32
-  // results together and preserve I1 predicates.
+  // Template result element. The binary64 power recipe widens F32 and I32
+  // together while retaining the original predicate width.
   loom_scalar_type_t result_element_type;
   // Interpretation of the instruction's non-operand argument, when present.
-  loom_math_approximate_f32_attribute_mode_t attribute_mode;
+  loom_math_program_attribute_mode_t attribute_mode;
   // Source fast-math flags admitted by this operation kind.
   uint8_t fastmath_mask;
-} loom_math_approximate_f32_instruction_descriptor_t;
-static_assert(sizeof(loom_math_approximate_f32_instruction_descriptor_t) == 8,
-              "approximate F32 descriptors must remain compact");
+} loom_math_program_descriptor_t;
+static_assert(sizeof(loom_math_program_descriptor_t) == 8,
+              "math program descriptors must remain compact");
 
-typedef struct loom_math_approximate_f32_instruction_t {
+typedef struct loom_math_program_instruction_t {
   // Index of the shared scalar/vector operation descriptor.
-  loom_math_approximate_f32_opcode_t opcode;
+  uint8_t opcode;
   // Local SSA value indices or an attribute payload index.
   uint8_t arguments[3];
-} loom_math_approximate_f32_instruction_t;
-static_assert(sizeof(loom_math_approximate_f32_instruction_t) == 4,
-              "approximate F32 instructions must remain compact");
+} loom_math_program_instruction_t;
+static_assert(sizeof(loom_math_program_instruction_t) == 4,
+              "math program instructions must remain compact");
 
 typedef struct loom_math_approximate_f32_program_t {
   // First instruction in the shared instruction table.
@@ -152,77 +151,71 @@ static const uint32_t
 #undef LOOM_MATH_APPROXIMATE_F32_CONSTANTS
 
 // Scalar/vector operation pairs admitted by the checked-in recipe programs.
-#define LOOM_MATH_APPROXIMATE_F32_OPS(_)                                       \
-  _(CONSTANT_F32, LOOM_OP_SCALAR_CONSTANT, LOOM_OP_VECTOR_SPLATF, 0,           \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_CONSTANT_F32, 0) \
-  _(CONSTANT_I32, LOOM_OP_SCALAR_CONSTANT, LOOM_OP_VECTOR_SPLATI, 0,           \
-    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_CONSTANT_I32, 0) \
-  _(BITCAST_F32, LOOM_OP_SCALAR_BITCAST, LOOM_OP_VECTOR_BITCAST, 1,            \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(BITCAST_I32, LOOM_OP_SCALAR_BITCAST, LOOM_OP_VECTOR_BITCAST, 1,            \
-    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(ABSF, LOOM_OP_SCALAR_ABSF, LOOM_OP_VECTOR_ABSF, 1, LOOM_SCALAR_TYPE_F32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
-    LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
-  _(LDEXPF, LOOM_OP_SCALAR_LDEXPF, LOOM_OP_VECTOR_LDEXPF, 2,                   \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(MAXUI, LOOM_OP_SCALAR_MAXUI, LOOM_OP_VECTOR_MAXUI, 2,                      \
-    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(OR_PREDICATES, LOOM_OP_SCALAR_ORI, LOOM_OP_VECTOR_ORI, 2,                  \
-    LOOM_SCALAR_TYPE_I1, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)          \
-  _(TRUNCF, LOOM_OP_SCALAR_TRUNCF, LOOM_OP_VECTOR_TRUNCF, 1,                   \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(XOR_PREDICATES, LOOM_OP_SCALAR_XORI, LOOM_OP_VECTOR_XORI, 2,               \
-    LOOM_SCALAR_TYPE_I1, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)          \
-  _(EXTENDED_POWER, LOOM_OP_SCALAR_POWF, LOOM_OP_VECTOR_POWF, 2,               \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(SITOFP, LOOM_OP_SCALAR_SITOFP, LOOM_OP_VECTOR_SITOFP, 1,                   \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(FPTOSI, LOOM_OP_SCALAR_FPTOSI, LOOM_OP_VECTOR_FPTOSI, 1,                   \
-    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(MINUI, LOOM_OP_SCALAR_MINUI, LOOM_OP_VECTOR_MINUI, 2,                      \
-    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(LOG2F, LOOM_OP_SCALAR_LOG2F, LOOM_OP_VECTOR_LOG2F, 1,                      \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,            \
-    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                        \
-  _(EXP2F, LOOM_OP_SCALAR_EXP2F, LOOM_OP_VECTOR_EXP2F, 1,                      \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,            \
-    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                        \
-  _(ADDF, LOOM_OP_SCALAR_ADDF, LOOM_OP_VECTOR_ADDF, 2, LOOM_SCALAR_TYPE_F32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
-    LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
-  _(SUBF, LOOM_OP_SCALAR_SUBF, LOOM_OP_VECTOR_SUBF, 2, LOOM_SCALAR_TYPE_F32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
-    LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
-  _(MULF, LOOM_OP_SCALAR_MULF, LOOM_OP_VECTOR_MULF, 2, LOOM_SCALAR_TYPE_F32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
-    LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
-  _(FMAF, LOOM_OP_SCALAR_FMAF, LOOM_OP_VECTOR_FMAF, 3, LOOM_SCALAR_TYPE_F32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
-    LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
-  _(ADDI, LOOM_OP_SCALAR_ADDI, LOOM_OP_VECTOR_ADDI, 2, LOOM_SCALAR_TYPE_I32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)                               \
-  _(SUBI, LOOM_OP_SCALAR_SUBI, LOOM_OP_VECTOR_SUBI, 2, LOOM_SCALAR_TYPE_I32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)                               \
-  _(ANDI, LOOM_OP_SCALAR_ANDI, LOOM_OP_VECTOR_ANDI, 2, LOOM_SCALAR_TYPE_I32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)                               \
-  _(ORI, LOOM_OP_SCALAR_ORI, LOOM_OP_VECTOR_ORI, 2, LOOM_SCALAR_TYPE_I32,      \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)                               \
-  _(XORI, LOOM_OP_SCALAR_XORI, LOOM_OP_VECTOR_XORI, 2, LOOM_SCALAR_TYPE_I32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)                               \
-  _(SHLI, LOOM_OP_SCALAR_SHLI, LOOM_OP_VECTOR_SHLI, 2, LOOM_SCALAR_TYPE_I32,   \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)                               \
-  _(SHRUI, LOOM_OP_SCALAR_SHRUI, LOOM_OP_VECTOR_SHRUI, 2,                      \
-    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(CMPF, LOOM_OP_SCALAR_CMPF, LOOM_OP_VECTOR_CMPF, 2, LOOM_SCALAR_TYPE_I1,    \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_ENUM,                                  \
-    LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
-  _(CMPI, LOOM_OP_SCALAR_CMPI, LOOM_OP_VECTOR_CMPI, 2, LOOM_SCALAR_TYPE_I1,    \
-    LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_ENUM, 0)                               \
-  _(SELECT_F32, LOOM_OP_SCF_SELECT, LOOM_OP_VECTOR_SELECT, 3,                  \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
-  _(SELECT_I32, LOOM_OP_SCF_SELECT, LOOM_OP_VECTOR_SELECT, 3,                  \
-    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)
+#define LOOM_MATH_APPROXIMATE_F32_OPS(_)                                     \
+  _(CONSTANT_F32, LOOM_OP_SCALAR_CONSTANT, LOOM_OP_VECTOR_SPLATF, 0,         \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_CONSTANT_F32, 0)       \
+  _(CONSTANT_I32, LOOM_OP_SCALAR_CONSTANT, LOOM_OP_VECTOR_SPLATI, 0,         \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_PROGRAM_ATTRIBUTE_CONSTANT_I32, 0)       \
+  _(BITCAST_F32, LOOM_OP_SCALAR_BITCAST, LOOM_OP_VECTOR_BITCAST, 1,          \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(BITCAST_I32, LOOM_OP_SCALAR_BITCAST, LOOM_OP_VECTOR_BITCAST, 1,          \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(ABSF, LOOM_OP_SCALAR_ABSF, LOOM_OP_VECTOR_ABSF, 1, LOOM_SCALAR_TYPE_F32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)   \
+  _(LDEXPF, LOOM_OP_SCALAR_LDEXPF, LOOM_OP_VECTOR_LDEXPF, 2,                 \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(MAXUI, LOOM_OP_SCALAR_MAXUI, LOOM_OP_VECTOR_MAXUI, 2,                    \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(OR_PREDICATES, LOOM_OP_SCALAR_ORI, LOOM_OP_VECTOR_ORI, 2,                \
+    LOOM_SCALAR_TYPE_I1, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)                \
+  _(TRUNCF, LOOM_OP_SCALAR_TRUNCF, LOOM_OP_VECTOR_TRUNCF, 1,                 \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(XOR_PREDICATES, LOOM_OP_SCALAR_XORI, LOOM_OP_VECTOR_XORI, 2,             \
+    LOOM_SCALAR_TYPE_I1, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)                \
+  _(EXTENDED_POWER, LOOM_OP_SCALAR_POWF, LOOM_OP_VECTOR_POWF, 2,             \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(SITOFP, LOOM_OP_SCALAR_SITOFP, LOOM_OP_VECTOR_SITOFP, 1,                 \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(FPTOSI, LOOM_OP_SCALAR_FPTOSI, LOOM_OP_VECTOR_FPTOSI, 1,                 \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(MINUI, LOOM_OP_SCALAR_MINUI, LOOM_OP_VECTOR_MINUI, 2,                    \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(LOG2F, LOOM_OP_SCALAR_LOG2F, LOOM_OP_VECTOR_LOG2F, 1,                    \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE,                  \
+    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                      \
+  _(EXP2F, LOOM_OP_SCALAR_EXP2F, LOOM_OP_VECTOR_EXP2F, 1,                    \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE,                  \
+    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                      \
+  _(ADDF, LOOM_OP_SCALAR_ADDF, LOOM_OP_VECTOR_ADDF, 2, LOOM_SCALAR_TYPE_F32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)   \
+  _(SUBF, LOOM_OP_SCALAR_SUBF, LOOM_OP_VECTOR_SUBF, 2, LOOM_SCALAR_TYPE_F32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)   \
+  _(MULF, LOOM_OP_SCALAR_MULF, LOOM_OP_VECTOR_MULF, 2, LOOM_SCALAR_TYPE_F32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)   \
+  _(FMAF, LOOM_OP_SCALAR_FMAF, LOOM_OP_VECTOR_FMAF, 3, LOOM_SCALAR_TYPE_F32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)   \
+  _(ADDI, LOOM_OP_SCALAR_ADDI, LOOM_OP_VECTOR_ADDI, 2, LOOM_SCALAR_TYPE_I32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)                                     \
+  _(SUBI, LOOM_OP_SCALAR_SUBI, LOOM_OP_VECTOR_SUBI, 2, LOOM_SCALAR_TYPE_I32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)                                     \
+  _(ANDI, LOOM_OP_SCALAR_ANDI, LOOM_OP_VECTOR_ANDI, 2, LOOM_SCALAR_TYPE_I32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)                                     \
+  _(ORI, LOOM_OP_SCALAR_ORI, LOOM_OP_VECTOR_ORI, 2, LOOM_SCALAR_TYPE_I32,    \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)                                     \
+  _(XORI, LOOM_OP_SCALAR_XORI, LOOM_OP_VECTOR_XORI, 2, LOOM_SCALAR_TYPE_I32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)                                     \
+  _(SHLI, LOOM_OP_SCALAR_SHLI, LOOM_OP_VECTOR_SHLI, 2, LOOM_SCALAR_TYPE_I32, \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)                                     \
+  _(SHRUI, LOOM_OP_SCALAR_SHRUI, LOOM_OP_VECTOR_SHRUI, 2,                    \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(CMPF, LOOM_OP_SCALAR_CMPF, LOOM_OP_VECTOR_CMPF, 2, LOOM_SCALAR_TYPE_I1,  \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_ENUM, LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)   \
+  _(CMPI, LOOM_OP_SCALAR_CMPI, LOOM_OP_VECTOR_CMPI, 2, LOOM_SCALAR_TYPE_I1,  \
+    LOOM_MATH_PROGRAM_ATTRIBUTE_ENUM, 0)                                     \
+  _(SELECT_F32, LOOM_OP_SCF_SELECT, LOOM_OP_VECTOR_SELECT, 3,                \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)               \
+  _(SELECT_I32, LOOM_OP_SCF_SELECT, LOOM_OP_VECTOR_SELECT, 3,                \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_PROGRAM_ATTRIBUTE_NONE, 0)
 
 #define LOOM_MATH_APPROXIMATE_F32_OPCODE_ENUM(name, scalar_op, vector_op,    \
                                               operand_count, result_type,    \
@@ -245,7 +238,7 @@ enum loom_math_approximate_f32_opcode_e {
       .attribute_mode = (attribute_mode_),                                    \
       .fastmath_mask = (fastmath_mask_),                                      \
   },
-static const loom_math_approximate_f32_instruction_descriptor_t
+static const loom_math_program_descriptor_t
     kApproximateF32InstructionDescriptors
         [LOOM_MATH_APPROXIMATE_F32_OPCODE_COUNT_] = {
             LOOM_MATH_APPROXIMATE_F32_OPS(
@@ -449,8 +442,7 @@ static_assert(LOOM_MATH_APPROXIMATE_F32_CONSTANT_COUNT_ <= UINT8_MAX,
       LOOM_MATH_APPROXIMATE_F32_VALUE(rhs),                                    \
       LOOM_MATH_APPROXIMATE_F32_PREDICATE(opcode, predicate))
 
-static const loom_math_approximate_f32_instruction_t
-    kApproximateF32Instructions[] = {
+static const loom_math_program_instruction_t kApproximateF32Instructions[] = {
 #define LOOM_MATH_APPROXIMATE_F32_VALUE(name) \
   LOOM_MATH_APPROXIMATE_F32_EXP2_VALUE_##name
 #include "loom/transforms/math/approximate_f32_exp2.inl"
@@ -547,48 +539,49 @@ static const uint64_t kPowerF64Constants[] = {
 };
 
 static loom_attribute_t loom_math_program_instruction_attribute(
-    const loom_math_approximate_f32_instruction_descriptor_t* descriptor,
-    const loom_math_approximate_f32_instruction_t* instruction, bool wide) {
+    const loom_math_program_descriptor_t* descriptor,
+    const loom_math_program_instruction_t* instruction, bool wide,
+    const int64_t* integer_literals) {
   switch (descriptor->attribute_mode) {
-    case LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_CONSTANT_F32:
+    case LOOM_MATH_PROGRAM_ATTRIBUTE_CONSTANT_F32:
       if (wide) {
         return loom_attr_f64(iree_math_f64_from_bits(
             kPowerF64Constants[instruction->arguments[0]]));
       }
       return loom_math_approximate_f32_constant_f32(
           kApproximateF32Constants[instruction->arguments[0]]);
-    case LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_CONSTANT_I32:
+    case LOOM_MATH_PROGRAM_ATTRIBUTE_CONSTANT_I32:
       if (wide) {
         return loom_attr_i64(
             (int64_t)kPowerF64Constants[instruction->arguments[0]]);
       }
       return loom_math_approximate_f32_constant_i32(
           kApproximateF32Constants[instruction->arguments[0]]);
-    case LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_ENUM:
+    case LOOM_MATH_PROGRAM_ATTRIBUTE_INTEGER_LITERAL:
+      return loom_attr_i64(integer_literals[instruction->arguments[0]]);
+    case LOOM_MATH_PROGRAM_ATTRIBUTE_ENUM:
       return loom_attr_enum(instruction->arguments[2]);
-    case LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE:
+    case LOOM_MATH_PROGRAM_ATTRIBUTE_NONE:
       break;
   }
   IREE_ASSERT_UNREACHABLE("instruction has no attribute");
   IREE_BUILTIN_UNREACHABLE();
 }
 
-static iree_status_t loom_math_program_emit_instruction(
+static iree_status_t loom_math_program_emit(
     loom_math_evaluation_t* evaluation,
-    const loom_math_approximate_f32_instruction_t* instruction,
-    const loom_value_id_t* values, loom_value_id_t* out_result) {
+    const loom_math_program_descriptor_t* descriptor,
+    const loom_math_program_instruction_t* instruction,
+    const int64_t* integer_literals, const loom_value_id_t* values,
+    loom_value_id_t* out_result) {
   const bool wide =
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   const bool is_vector = loom_type_is_vector(evaluation->value_type);
   loom_builder_t* builder = &evaluation->rewriter->builder;
-  const loom_math_approximate_f32_instruction_descriptor_t* descriptor =
-      &kApproximateF32InstructionDescriptors[instruction->opcode];
   const loom_op_kind_t op_kind =
       is_vector ? descriptor->vector_op_kind : descriptor->scalar_op_kind;
   const uint8_t attribute_count =
-      descriptor->attribute_mode == LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE
-          ? 0
-          : 1;
+      descriptor->attribute_mode == LOOM_MATH_PROGRAM_ATTRIBUTE_NONE ? 0 : 1;
   loom_op_t* emitted_op = NULL;
   IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
       builder, op_kind, descriptor->operand_count, 1, 0, 0, attribute_count,
@@ -601,8 +594,8 @@ static iree_status_t loom_math_program_emit_instruction(
         values[instruction->arguments[operand_ordinal]];
   }
   if (attribute_count != 0) {
-    loom_op_attrs(emitted_op)[0] =
-        loom_math_program_instruction_attribute(descriptor, instruction, wide);
+    loom_op_attrs(emitted_op)[0] = loom_math_program_instruction_attribute(
+        descriptor, instruction, wide, integer_literals);
   }
   const loom_type_t result_type = loom_math_evaluation_type_with_element(
       evaluation->value_type,
@@ -615,6 +608,41 @@ static iree_status_t loom_math_program_emit_instruction(
       builder, result_type, &loom_op_results(emitted_op)[0]));
   IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, emitted_op));
   *out_result = loom_op_results(emitted_op)[0];
+  return iree_ok_status();
+}
+
+static iree_status_t loom_math_program_emit_instruction(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_program_instruction_t* instruction,
+    const loom_value_id_t* values, loom_value_id_t* out_result) {
+  return loom_math_program_emit(
+      evaluation, &kApproximateF32InstructionDescriptors[instruction->opcode],
+      instruction, NULL, values, out_result);
+}
+
+#include "loom/transforms/math/library/periodic_f32.inl"
+
+iree_status_t loom_math_build_fixed_turns(
+    loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_value_t* out_value) {
+  const bool whole_turns = math_op == LOOM_TARGET_MATH_OP_SINTURNSF ||
+                           math_op == LOOM_TARGET_MATH_OP_COSTURNSF;
+  const bool cosine = math_op == LOOM_TARGET_MATH_OP_COSTURNSF ||
+                      math_op == LOOM_TARGET_MATH_OP_COSPIF;
+  loom_value_id_t values[kPeriodicF32ValueCount];
+  values[0] = evaluation->input.accumulator;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
+      evaluation, whole_turns ? 1 : 0, &values[1]));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_i32_constant(
+      evaluation, cosine ? (1 << 24) : 0, &values[2]));
+  for (size_t i = 0; i < IREE_ARRAYSIZE(kPeriodicF32Instructions); ++i) {
+    const loom_math_program_instruction_t* instruction =
+        &kPeriodicF32Instructions[i];
+    IREE_RETURN_IF_ERROR(loom_math_program_emit(
+        evaluation, &kPeriodicF32Descriptors[instruction->opcode], instruction,
+        kPeriodicF32Literals, values, &values[kPeriodicF32InputCount + i]));
+  }
+  *out_value = loom_math_evaluation_value_from_id(values[kPeriodicF32Result]);
   return iree_ok_status();
 }
 
@@ -664,7 +692,7 @@ static iree_status_t loom_math_program_emit_power(
     loom_math_evaluation_t* evaluation, const uint8_t* forwarded,
     double max_abs_product, loom_math_finite_power_fn_t finite_power,
     void* user_data, loom_math_evaluation_value_t* out_value) {
-  const loom_math_approximate_f32_instruction_t* instructions =
+  const loom_math_program_instruction_t* instructions =
       &kApproximateF32Instructions
           [LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_OFFSET];
   const uint8_t first = POW_VALUE(BASE_BITS);
@@ -678,7 +706,7 @@ static iree_status_t loom_math_program_emit_power(
       needed[forwarded[i]] = true;
       continue;
     }
-    const loom_math_approximate_f32_instruction_t* instruction =
+    const loom_math_program_instruction_t* instruction =
         &instructions[i - first];
     const uint8_t operand_count =
         kApproximateF32InstructionDescriptors[instruction->opcode]

@@ -140,6 +140,11 @@ iree_status_t loom_math_evaluation_export(
     loom_math_evaluation_t* evaluation,
     const loom_math_evaluation_value_t* value, loom_value_id_t* out_value);
 
+// Builds an integer parameter with the same lane shape as the floating input.
+iree_status_t loom_math_evaluation_build_i32_constant(
+    loom_math_evaluation_t* evaluation, int32_t value,
+    loom_value_id_t* out_value);
+
 // Builds a uniform constant in the evaluation accumulator representation.
 iree_status_t loom_math_evaluation_build_constant(
     loom_math_evaluation_t* evaluation, double value,

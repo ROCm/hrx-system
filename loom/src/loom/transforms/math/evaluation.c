@@ -635,6 +635,19 @@ iree_status_t loom_math_evaluation_export(
   return iree_ok_status();
 }
 
+iree_status_t loom_math_evaluation_build_i32_constant(
+    loom_math_evaluation_t* evaluation, int32_t value,
+    loom_value_id_t* out_value) {
+  loom_op_t* op = NULL;
+  IREE_RETURN_IF_ERROR(evaluation->lane_ops->constanti(
+      &evaluation->rewriter->builder, value,
+      loom_math_evaluation_type_with_element(evaluation->value_type,
+                                             LOOM_SCALAR_TYPE_I32),
+      evaluation->location, &op));
+  *out_value = loom_op_results(op)[0];
+  return iree_ok_status();
+}
+
 iree_status_t loom_math_evaluation_build_constant(
     loom_math_evaluation_t* evaluation, double value,
     loom_math_evaluation_value_t* out_value) {

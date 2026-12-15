@@ -278,54 +278,59 @@ check.scenario @turn_values_f64 {
 
 // MPFR reference words include the smallest odd subnormals, signed cardinals,
 // the last consecutive odd integer, and both neighbors of a cosine zero.
+// The final phases include reflected first-octant distances near rounding midpoints.
 func.def @half_turn_reference_f32(%phases: buffer, %results: buffer) {
   %origin = index.constant 0 : offset
-  %input = buffer.view %phases[%origin] : buffer -> view<12xi32>
-  %output = buffer.view %results[%origin] : buffer -> view<24xi32>
-  %phases_bits = vector.constanti [-2147483648, 1, -2147483645, -1082130432, 1056964608, 1258291201, 1048576000, -1081081856, 1056964607, 1056964609, 1065353217, 1249902593] : vector<12xi32>
-  %results_bits = vector.constanti [-2147483648, 1065353216, 3, 1065353216, -2147483639, 1065353216, -2147483648, -1082130432, 1065353216, 0, 0, -1082130432, 1060439283, 1060439283, 1053028117, -1083407522, 1065353216, 868814811, 1065353216, -1270280229, -1261891621, -1082130432, 1065353216, 0] : vector<24xi32>
-  vector.store %phases_bits, %input[0] : vector<12xi32>, view<12xi32>
-  vector.store %results_bits, %output[0] : vector<24xi32>, view<24xi32>
+  %input = buffer.view %phases[%origin] : buffer -> view<18xi32>
+  %output = buffer.view %results[%origin] : buffer -> view<36xi32>
+  %phases_bits = vector.constanti [-2147483648, 1, -2147483645, -1082130432, 1056964608, 1258291201, 1048576000, -1081081856, 1056964607, 1056964609, 1065353217, 1249902593, 1054854615, -1092629033, 1063276565, 1049605415, 950204804, 2143363909] : vector<18xi32>
+  %results_bits = vector.constanti [-2147483648, 1065353216, 3, 1065353216, -2147483639, 1065353216, -2147483648, -1082130432, 1065353216, 0, 0, -1082130432, 1060439283, 1060439283, 1053028117, -1083407522, 1065353216, 868814811, 1065353216, -1270280229, -1261891621, -1082130432, 1065353216, 0, 1065026900, 1044970197, -1082456748, 1044970197, 1052909016, -1083382989, 1061525849, 1059242602, 964689920, 1065353215, 2143289344, 2143289344] : vector<36xi32>
+  vector.store %phases_bits, %input[0] : vector<18xi32>, view<18xi32>
+  vector.store %results_bits, %output[0] : vector<36xi32>, view<36xi32>
   func.return
 }
 
 func.def @half_turn_pair_f32(%phases: buffer, %scalar: buffer, %lanes: buffer) {
   %origin = index.constant 0 : offset
   %begin = index.constant 0 : index
-  %end = index.constant 12 : index
+  %end = index.constant 18 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
-  %input = buffer.view %phases[%origin] : buffer -> view<12xf32>
-  %scalar_output = buffer.view %scalar[%origin] : buffer -> view<12x2xf32>
-  %lane_output = buffer.view %lanes[%origin] : buffer -> view<24xf32>
+  %c6 = index.constant 6 : index
+  %input = buffer.view %phases[%origin] : buffer -> view<18xf32>
+  %scalar_output = buffer.view %scalar[%origin] : buffer -> view<18x2xf32>
+  %lane_output = buffer.view %lanes[%origin] : buffer -> view<36xf32>
   scf.for %i = [%begin to %end step %c1] {
-    %x = view.load %input[%i] : view<12xf32> -> f32
+    %x = view.load %input[%i] : view<18xf32> -> f32
     %sine = scalar.sinpif %x : f32
     %cosine = scalar.cospif %x : f32
-    view.store %sine, %scalar_output[%i, 0] : f32, view<12x2xf32>
-    view.store %cosine, %scalar_output[%i, 1] : f32, view<12x2xf32>
+    view.store %sine, %scalar_output[%i, 0] : f32, view<18x2xf32>
+    view.store %cosine, %scalar_output[%i, 1] : f32, view<18x2xf32>
   }
-  scf.for %i = [%begin to %end step %c2] {
-    %x = vector.load %input[%i] : view<12xf32> -> vector<2xf32>
-    %sine = vector.sinpif %x : vector<2xf32>
-    %cosine = vector.cospif %x : vector<2xf32>
-    %pair = vector.interleave<0> %sine, %cosine : vector<2xf32>, vector<2xf32> -> vector<4xf32>
+  scf.for %i = [%begin to %end step %c6] {
+    %flat = vector.load %input[%i] : view<18xf32> -> vector<6xf32>
+    %x = vector.bitcast %flat : vector<6xf32> to vector<2x3xf32>
+    %sine = vector.sinpif %x : vector<2x3xf32>
+    %cosine = vector.cospif %x : vector<2x3xf32>
+    %sines = vector.bitcast %sine : vector<2x3xf32> to vector<6xf32>
+    %cosines = vector.bitcast %cosine : vector<2x3xf32> to vector<6xf32>
+    %pair = vector.interleave<0> %sines, %cosines : vector<6xf32>, vector<6xf32> -> vector<12xf32>
     %offset = index.mul %i, %c2 : index
-    vector.store %pair, %lane_output[%offset] : vector<4xf32>, view<24xf32>
+    vector.store %pair, %lane_output[%offset] : vector<12xf32>, view<36xf32>
   }
   func.return
 }
 
 check.scenario @half_turn_values_f32 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %phases = check.generate.fill value(0) : tensor<12xi32>
-    %expected = check.generate.fill value(0) : tensor<24xi32>
-    check.generate<@half_turn_reference_f32>(%phases, %expected) : (tensor<12xi32>, tensor<24xi32>) -> ()
-    %scalar = check.generate.fill value(-1) : tensor<24xi32>
-    %lanes = check.generate.fill value(-1) : tensor<24xi32>
-    check.compare<@half_turn_pair_f32>(%phases, %scalar, %lanes) : (tensor<12xi32>, tensor<24xi32>, tensor<24xi32>) -> () {
-      check.expect.bitwise actual(%scalar) expected(%expected) : tensor<24xi32>
-      check.expect.bitwise actual(%lanes) expected(%expected) : tensor<24xi32>
+    %phases = check.generate.fill value(0) : tensor<18xi32>
+    %expected = check.generate.fill value(0) : tensor<36xi32>
+    check.generate<@half_turn_reference_f32>(%phases, %expected) : (tensor<18xi32>, tensor<36xi32>) -> ()
+    %scalar = check.generate.fill value(-1) : tensor<36xi32>
+    %lanes = check.generate.fill value(-1) : tensor<36xi32>
+    check.compare<@half_turn_pair_f32>(%phases, %scalar, %lanes) : (tensor<18xi32>, tensor<36xi32>, tensor<36xi32>) -> () {
+      check.expect.bitwise actual(%scalar) expected(%expected) : tensor<36xi32>
+      check.expect.bitwise actual(%lanes) expected(%expected) : tensor<36xi32>
     }
   }
   check.return

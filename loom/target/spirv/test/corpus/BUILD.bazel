@@ -7,12 +7,13 @@
 load(
     "//loom/build_tools/bazel:defs.bzl",
     "loom_corpus_build",
-    "loom_scenario_test",
+    "loom_corpus_test",
     "loom_test",
 )
 load("//loom/src/loom/test/corpus:catalog.bzl", "LOOM_CORPUS")
 load(
     "//loom/target/spirv:execution_profiles.bzl",
+    "SPIRV_VULKAN_EXPLICIT_TARGET_HARDWARE_PROFILE",
     "SPIRV_VULKAN_HARDWARE_PROFILE",
 )
 
@@ -562,10 +563,16 @@ _SPIRV_EXECUTION_XFAILS = {
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_bf16_values": "TARGET/002,TARGET/003",
 }
 
+# Binary64 periodic results require Float64.
+_PERIODIC_FLOAT64_XFAILS = {
+    "numeric/float/turns.loom:@half_turn_values_f64": "LOWERING/036",
+    "numeric/float/turns.loom:@turn_values_f64": "LOWERING/036",
+}
+
 # The hardware-discovered profile selects descriptors from the physical device.
 # These records are valid when the device supports them; unsupported devices must
 # still reject them with the exact target diagnostic.
-_SPIRV_EXECUTION_ALLOWED_FAILURES = {
+_SPIRV_EXECUTION_ALLOWED_FAILURES = _PERIODIC_FLOAT64_XFAILS | {
     "control/loop/carried_lane_liveness.loom:@loop_carried_lane_liveness_values": "TARGET/003",
     "control/loop/vector_recurrence.loom:@wide_conditional_accumulation_values": "TARGET/003",
     "memory/address/dynamic_record_fields.loom:@atomic_record_field_values": "TARGET/003",
@@ -635,11 +642,6 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = {
     "numeric/float/scalar_float64.loom:@scalar_float64_special_values": "EXPECT/002",
     "numeric/float/selectors.loom:@selector_f32_values": "TARGET/003",
     "numeric/float/selectors.loom:@selector_f64_values": "TARGET/003",
-    # Whole and half-turns evaluate their first octant in Float64.
-    "numeric/float/turns.loom:@half_turn_values_f32": "LOWERING/036",
-    "numeric/float/turns.loom:@half_turn_values_f64": "LOWERING/036",
-    "numeric/float/turns.loom:@turn_values": "LOWERING/036",
-    "numeric/float/turns.loom:@turn_values_f64": "LOWERING/036",
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_f16_values": "TARGET/003",
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_fma_values": "TARGET/003",
     "numeric/vector/conversion.loom:@wide_bfloat_values": "TARGET/003",
@@ -707,7 +709,7 @@ loom_corpus_build(
     },
 )
 
-loom_scenario_test(
+loom_corpus_test(
     name = "scenario_execution",
     allowed_failures = {
         SPIRV_VULKAN_HARDWARE_PROFILE.name: _SPIRV_EXECUTION_ALLOWED_FAILURES,
@@ -715,8 +717,15 @@ loom_scenario_test(
     args = ["--execution-progress"],
     catalog = LOOM_CORPUS,
     excludes = _SCENARIO_EXCLUDES,
-    execution_profiles = [SPIRV_VULKAN_HARDWARE_PROFILE],
+    execution_profiles = [
+        SPIRV_VULKAN_HARDWARE_PROFILE,
+        SPIRV_VULKAN_EXPLICIT_TARGET_HARDWARE_PROFILE,
+    ],
+    profile_sources = {
+        SPIRV_VULKAN_EXPLICIT_TARGET_HARDWARE_PROFILE.name: ["numeric/float/turns.loom"],
+    },
     xfails = {
+        SPIRV_VULKAN_EXPLICIT_TARGET_HARDWARE_PROFILE.name: _PERIODIC_FLOAT64_XFAILS,
         SPIRV_VULKAN_HARDWARE_PROFILE.name: _SPIRV_EXECUTION_XFAILS,
     },
 )

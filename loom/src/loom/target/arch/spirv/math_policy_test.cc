@@ -6,6 +6,8 @@
 
 #include "loom/target/arch/spirv/math_policy.h"
 
+#include <string_view>
+
 #include "iree/testing/gtest.h"
 #include "loom/ir/types.h"
 #include "loom/target/arch/spirv/features.h"
@@ -24,17 +26,14 @@ TEST(MathPolicyTest, TrigonometryFamily) {
       .contract_feature_bits = LOOM_SPIRV_FEATURE_FLOAT64,
   };
   const loom_target_bundle_t bundle = {.config = &config};
-  const loom_target_config_t baseline_config = {};
-  const loom_target_bundle_t baseline_bundle = {.config = &baseline_config};
   const loom_scalar_type_t elements[] = {
       LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2, LOOM_SCALAR_TYPE_F16,
       LOOM_SCALAR_TYPE_BF16,   LOOM_SCALAR_TYPE_F32,    LOOM_SCALAR_TYPE_F64,
   };
   const loom_target_math_op_t operations[] = {
-      LOOM_TARGET_MATH_OP_SINF,
-      LOOM_TARGET_MATH_OP_COSF,
-      LOOM_TARGET_MATH_OP_SINTURNSF,
-      LOOM_TARGET_MATH_OP_COSTURNSF,
+      LOOM_TARGET_MATH_OP_SINF,      LOOM_TARGET_MATH_OP_COSF,
+      LOOM_TARGET_MATH_OP_SINTURNSF, LOOM_TARGET_MATH_OP_COSTURNSF,
+      LOOM_TARGET_MATH_OP_SINPIF,    LOOM_TARGET_MATH_OP_COSPIF,
   };
   for (auto operation : operations) {
     SCOPED_TRACE(operation);
@@ -74,8 +73,13 @@ TEST(MathPolicyTest, TrigonometryFamily) {
           }
           EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
           if (radians || (element == LOOM_SCALAR_TYPE_F32 && approximate)) {
-            EXPECT_EQ(decision.recipe,
-                      LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32);
+            const auto expected =
+                operation == LOOM_TARGET_MATH_OP_SINPIF
+                    ? LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32
+                : operation == LOOM_TARGET_MATH_OP_COSPIF
+                    ? LOOM_TARGET_MATH_RECIPE_COS_TURNS_F32
+                    : LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32;
+            EXPECT_EQ(decision.recipe, expected);
             EXPECT_EQ(decision.evaluation.accumulator_element_type,
                       LOOM_SCALAR_TYPE_F32);
           } else if (element == LOOM_SCALAR_TYPE_F32 ||
@@ -83,13 +87,38 @@ TEST(MathPolicyTest, TrigonometryFamily) {
             EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS);
             EXPECT_EQ(decision.evaluation.accumulator_element_type,
                       LOOM_SCALAR_TYPE_F64);
-            auto baseline_query = query;
-            baseline_query.target_bundle = &baseline_bundle;
-            loom_target_math_policy_decision_t baseline_decision = {};
-            loom_target_math_policy_query(policy, &baseline_query,
-                                          &baseline_decision);
-            EXPECT_EQ(baseline_decision.action,
-                      LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+            const uint64_t feature_sets[] = {
+                0, LOOM_SPIRV_FEATURE_INT64,
+                LOOM_SPIRV_FEATURE_INT64 | LOOM_SPIRV_FEATURE_FLOAT64};
+            for (uint64_t features : feature_sets) {
+              SCOPED_TRACE(features);
+              const loom_target_config_t word_config = {
+                  .contract_feature_bits = features,
+              };
+              const loom_target_bundle_t word_bundle = {.config = &word_config};
+              auto word_query = query;
+              word_query.target_bundle = &word_bundle;
+              loom_target_math_policy_decision_t word_decision = {};
+              loom_target_math_policy_query(policy, &word_query,
+                                            &word_decision);
+              if (features & LOOM_SPIRV_FEATURE_FLOAT64) {
+                EXPECT_EQ(word_decision.recipe,
+                          LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS);
+              } else if (element == LOOM_SCALAR_TYPE_F32 &&
+                         (features & LOOM_SPIRV_FEATURE_INT64)) {
+                EXPECT_EQ(word_decision.recipe,
+                          LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32);
+              } else {
+                EXPECT_EQ(word_decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+                const auto key = loom_target_math_policy_constraint_key(
+                    policy, word_decision.constraint);
+                EXPECT_EQ(std::string_view(key.data, key.size),
+                          element == LOOM_SCALAR_TYPE_F32
+                              ? "math.turns.requires_float64_or_int64"
+                              : "math.turns.requires_float64");
+              }
+            }
           } else {
             EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
           }

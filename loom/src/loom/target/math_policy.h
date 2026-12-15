@@ -202,11 +202,14 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_RESTORING_SQRT_F32 = 38,
   // Round the integer-significand quotient once, including gradual underflow.
   LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32 = 39,
+  // Reduce periodic f32 phases exactly and evaluate their first octant in
+  // integer lanes.
+  LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32 = 40,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
 #define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_RESTORING_DIV_F32 + 1)
+  ((int)LOOM_TARGET_MATH_RECIPE_FIXED_TURNS_F32 + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX

@@ -110,3 +110,58 @@ func.def @captured_windows(%trial: index, %input: buffer, %output: buffer) {
   view.store %84, %result_view[7] : i32, view<8xi32>
   func.return
 }
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,dce
+
+// The first store splits the two uses of the clamp into separate components.
+// A six-lane store at lane one cannot consume the proposed four-lane packets.
+// Both components must wait for the store partition before using those packets.
+func.def @shared_clamp(%source: view<8xi32>, %saturated: view<8xi32>, %filtered: view<8xi32>) {
+  %x = vector.load %source[1] : view<8xi32> -> vector<6xi32>
+  %limit = vector.splati 9 : vector<6xi32>
+  %below = vector.cmpi ult, %x, %limit : vector<6xi32> -> vector<6xi1>
+  %clamped = vector.select %below, %x, %limit : vector<6xi32>
+  vector.store %clamped, %saturated[1] : vector<6xi32>, view<8xi32>
+  %excluded = vector.splati 0 : vector<6xi32>
+  %unchanged = vector.cmpi eq, %clamped, %x : vector<6xi32> -> vector<6xi1>
+  %in_range = vector.select %unchanged, %clamped, %excluded : vector<6xi32>
+  vector.store %in_range, %filtered[1] : vector<6xi32>, view<8xi32>
+  func.return
+}
+
+// ----
+func.def @shared_clamp(%source: view<8xi32>, %saturated: view<8xi32>, %filtered: view<8xi32>) {
+  %16 = view.load %source[1] : view<8xi32> -> i32
+  %17 = view.load %source[2] : view<8xi32> -> i32
+  %18 = view.load %source[3] : view<8xi32> -> i32
+  %19 = view.load %source[4] : view<8xi32> -> i32
+  %20 = vector.from_elements %16, %17, %18, %19 : vector<4xi32>
+  %13 = view.load %source[5] : view<8xi32> -> i32
+  %14 = view.load %source[6] : view<8xi32> -> i32
+  %15 = vector.from_elements %13, %14 : vector<2xi32>
+  %33 = vector.splati 9 : vector<4xi32>
+  %34 = vector.cmpi ult, %20, %33 : vector<4xi32> -> vector<4xi1>
+  %35 = vector.select %34, %20, %33 : vector<4xi32>
+  vector.store %35, %saturated[1] : vector<4xi32>, view<8xi32>
+  %36 = vector.splati 9 : vector<2xi32>
+  %37 = vector.cmpi ult, %15, %36 : vector<2xi32> -> vector<2xi1>
+  %38 = vector.select %37, %15, %36 : vector<2xi32>
+  vector.store %38, %saturated[5] : vector<2xi32>, view<8xi32>
+  %21 = vector.splati 9 : vector<4xi32>
+  %22 = vector.cmpi ult, %20, %21 : vector<4xi32> -> vector<4xi1>
+  %23 = vector.select %22, %20, %21 : vector<4xi32>
+  %24 = vector.cmpi eq, %23, %20 : vector<4xi32> -> vector<4xi1>
+  %25 = vector.splati 0 : vector<4xi32>
+  %26 = vector.select %24, %23, %25 : vector<4xi32>
+  vector.store %26, %filtered[1] : vector<4xi32>, view<8xi32>
+  %27 = vector.splati 9 : vector<2xi32>
+  %28 = vector.cmpi ult, %15, %27 : vector<2xi32> -> vector<2xi1>
+  %29 = vector.select %28, %15, %27 : vector<2xi32>
+  %30 = vector.cmpi eq, %29, %15 : vector<2xi32> -> vector<2xi1>
+  %31 = vector.splati 0 : vector<2xi32>
+  %32 = vector.select %30, %29, %31 : vector<2xi32>
+  vector.store %32, %filtered[5] : vector<2xi32>, view<8xi32>
+  func.return
+}

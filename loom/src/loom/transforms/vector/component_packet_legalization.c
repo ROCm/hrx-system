@@ -90,8 +90,8 @@ typedef struct loom_vector_component_producer_closure_t {
   bool demanded;
   // True when whole-vector provenance requires the complete producer chain.
   bool provenance_demanded;
-  // True when one closure component selected a different packet shape.
-  bool selection_mismatch;
+  // True when any component cannot materialize the shared partition.
+  bool selection_rejected;
 } loom_vector_component_producer_closure_t;
 
 typedef enum loom_vector_component_candidate_scope_e {
@@ -1432,9 +1432,9 @@ static iree_status_t loom_vector_component_select(
   return iree_ok_status();
 }
 
-// Closure components select atomically. A component rejected by expansion or
-// source constraints disables every producer and consumer that would otherwise
-// depend on its packet-local provenance.
+// A closure commits one partition, including its memory roots. A deferred
+// load or a store that needs a different partition leaves the whole closure
+// available to the next legalization step.
 static void loom_vector_component_reconcile_producer_closure_selections(
     loom_vector_component_plan_t* plan) {
   if (plan->producer_closures == NULL) {
@@ -1452,9 +1452,10 @@ static void loom_vector_component_reconcile_producer_closure_selections(
         &plan->components[plan->records[root_index].component_index];
     const loom_vector_component_t* component =
         &plan->components[record->component_index];
-    if (root_component->packet_lane_count != component->packet_lane_count ||
+    if (!component->memory_roots_ready ||
+        root_component->packet_lane_count != component->packet_lane_count ||
         root_component->packet_count != component->packet_count) {
-      plan->producer_closures[root_index].selection_mismatch = true;
+      plan->producer_closures[root_index].selection_rejected = true;
     }
   }
   for (uint32_t record_index = 0; record_index < plan->record_count;
@@ -1464,19 +1465,21 @@ static void loom_vector_component_reconcile_producer_closure_selections(
       continue;
     }
     const uint32_t root_index =
-        loom_vector_component_find_producer_closure_root(plan, record_index);
-    if (plan->producer_closures[root_index].selection_mismatch) {
+        plan->producer_closures[record_index].parent_index;
+    if (plan->producer_closures[root_index].selection_rejected) {
       loom_vector_component_t* component =
           &plan->components[record->component_index];
       component->packet_lane_count = 0;
       component->packet_count = 0;
+      component->memory_roots_ready = false;
     }
   }
 }
 
 // Captures the original producer edges of selected provenance closures before
-// rewriting begins. Ordinary components continue to query their live authored
-// operands and allocate no edge storage.
+// rewriting begins. Reconciliation has compressed each selected record to
+// its final root, so only edges crossing components within that root need a
+// retained packet. Ordinary components allocate no edge storage.
 static iree_status_t loom_vector_component_capture_retained_producers(
     loom_vector_component_plan_t* plan) {
   iree_host_size_t retained_operand_count = 0;
@@ -1514,8 +1517,16 @@ static iree_status_t loom_vector_component_capture_retained_producers(
     plan->producer_closures[record_index].retained_producer_offset =
         retained_operand_offset;
     for (uint16_t i = 0; i < record->op->operand_count; ++i) {
-      plan->retained_producer_record_indices[retained_operand_offset++] =
+      const uint32_t producer =
           loom_vector_component_direct_producer_record(plan, record, i);
+      const bool crosses_component =
+          producer != LOOM_VECTOR_COMPONENT_INDEX_INVALID &&
+          plan->producer_closures[producer].demanded &&
+          plan->records[producer].component_index != record->component_index &&
+          plan->producer_closures[producer].parent_index ==
+              plan->producer_closures[record_index].parent_index;
+      plan->retained_producer_record_indices[retained_operand_offset++] =
+          crosses_component ? producer : LOOM_VECTOR_COMPONENT_INDEX_INVALID;
     }
   }
   IREE_ASSERT_EQ(retained_operand_offset, retained_operand_count);
@@ -1541,8 +1552,6 @@ static bool loom_vector_component_retained_producer_packet(
   if (!loom_vector_component_producer_closure_demanded(plan, consumer_index)) {
     return false;
   }
-  const loom_vector_component_record_t* consumer =
-      &plan->records[consumer_index];
   const loom_vector_component_producer_closure_t* consumer_closure =
       &plan->producer_closures[consumer_index];
   if (consumer_closure->retained_producer_offset ==
@@ -1555,29 +1564,8 @@ static bool loom_vector_component_retained_producer_packet(
   if (producer_index == LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
     return false;
   }
-  const loom_vector_component_record_t* producer =
-      &plan->records[producer_index];
-  if (!loom_vector_component_producer_closure_demanded(plan, producer_index) ||
-      producer->component_index == consumer->component_index) {
-    return false;
-  }
   const loom_vector_component_producer_closure_t* producer_closure =
       &plan->producer_closures[producer_index];
-  uint32_t consumer_root_index = consumer_index;
-  while (plan->producer_closures[consumer_root_index].parent_index !=
-         consumer_root_index) {
-    consumer_root_index =
-        plan->producer_closures[consumer_root_index].parent_index;
-  }
-  uint32_t producer_root_index = producer_index;
-  while (plan->producer_closures[producer_root_index].parent_index !=
-         producer_root_index) {
-    producer_root_index =
-        plan->producer_closures[producer_root_index].parent_index;
-  }
-  if (consumer_root_index != producer_root_index) {
-    return false;
-  }
   IREE_ASSERT(producer_closure->retained_packets != NULL);
   IREE_ASSERT_EQ(producer_closure->retained_packet_lane_count,
                  component->packet_lane_count);
@@ -2346,14 +2334,14 @@ iree_status_t loom_vector_component_packet_legalize(
     IREE_RETURN_IF_ERROR(
         loom_vector_component_select(plan, &plan->components[component_index]));
   }
-  loom_vector_component_reconcile_producer_closure_selections(plan);
-  IREE_RETURN_IF_ERROR(loom_vector_component_capture_retained_producers(plan));
   // Source-query analyses are valid only before mutation of the represented
   // function. Retain all memory decisions across the complete component batch.
   for (uint32_t remaining = plan->component_count; remaining > 0; --remaining) {
     IREE_RETURN_IF_ERROR(loom_vector_component_prepare_memory_roots(
         plan, &plan->components[remaining - 1u]));
   }
+  loom_vector_component_reconcile_producer_closure_selections(plan);
+  IREE_RETURN_IF_ERROR(loom_vector_component_capture_retained_producers(plan));
   for (uint32_t remaining = plan->component_count; remaining > 0; --remaining) {
     uint32_t rewritten_op_count = 0;
     IREE_RETURN_IF_ERROR(loom_vector_component_materialize(

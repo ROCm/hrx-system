@@ -1,0 +1,194 @@
+// Binary32 sin(2*pi*x), cos(2*pi*x), sin(pi*x), and cos(pi*x).
+// The phase unit contributes one exponent bit for a whole turn and zero for
+// a half turn. The projection origin is zero for sine and 2^24 for cosine
+// on a grid with 2^26 points per whole turn. All arithmetic uses integers,
+// including the final rounding, so subnormal results survive device FTZ.
+// Interpolate at u=(1+cos((2k+1)*pi/(2n)))/2 for k in [0,n), with n=7
+// for sine and n=8 for cosine. The constants are the magnitudes of the
+// monomial coefficients rounded to the nearest multiple of 2^-56.
+
+func.def inline @round_even(%value: i64, %shift: i64) -> (i32) {
+  %c1 = scalar.constant 1 : i64
+  %kept = scalar.shrui %value, %shift : i64
+  %lsb = scalar.andi %kept, %c1 : i64
+  %below = scalar.subi %shift, %c1 : i64
+  %half = scalar.shli %c1, %below : i64
+  %mask = scalar.subi %half, %c1 : i64
+  %biased = scalar.addi %value, %mask : i64
+  %adjusted = scalar.addi %biased, %lsb : i64
+  %rounded = scalar.shrui %adjusted, %shift : i64
+  %bits = scalar.trunci %rounded : i64 to i32
+  func.return %bits : i32
+}
+
+// First-octant interpolation in Q56. The square is in [0, 1]. A coefficient
+// that fits in 36 bits needs only its product with the high 28 fraction bits.
+func.def inline @short_step(%coefficient: i64, %tail: i64, %high: i64) -> (i64) {
+  %width = scalar.constant 28 : i64
+  %product = scalar.muli %tail, %high : i64
+  %scaled = scalar.shrui %product, %width : i64
+  %next = scalar.subi %coefficient, %scaled : i64
+  func.return %next : i64
+}
+
+// Two 28-bit limbs retain the cross terms once the tail exceeds a word.
+// The omitted low-low product contributes less than two Q56 units including
+// the discarded carry.
+func.def inline @wide_step(%coefficient: i64, %tail: i64, %high: i64, %low: i64) -> (i64) {
+  %width = scalar.constant 28 : i64
+  %mask = scalar.constant 268435455 : i64
+  %upper = scalar.shrui %tail, %width : i64
+  %lower = scalar.andi %tail, %mask : i64
+  %main = scalar.muli %upper, %high : i64
+  %left = scalar.muli %upper, %low : i64
+  %right = scalar.muli %lower, %high : i64
+  %cross = scalar.addi %left, %right : i64
+  %carry = scalar.shrui %cross, %width : i64
+  %scaled = scalar.addi %main, %carry : i64
+  %next = scalar.subi %coefficient, %scaled : i64
+  func.return %next : i64
+}
+
+func.def inline @periodic_f32(%angle: f32, %unit: i32, %origin: i32) -> (f32) {
+  %bits = scalar.bitcast %angle : f32 to i32
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %fraction_bits = scalar.constant 23 : i32
+  %fraction_mask = scalar.constant 8388607 : i32
+  %hidden = scalar.constant 8388608 : i32
+  %quarter = scalar.constant 16777216 : i32
+  %quarter_mask = scalar.constant 16777215 : i32
+  %magnitude_mask = scalar.constant 2147483647 : i32
+  %sign_mask = scalar.constant -2147483648 : i32
+  %infinity = scalar.constant 2139095040 : i32
+  %nan = scalar.constant 2143289344 : i32
+  %magnitude = scalar.andi %bits, %magnitude_mask : i32
+  %field = scalar.shrui %magnitude, %fraction_bits : i32
+  %fraction = scalar.andi %magnitude, %fraction_mask : i32
+  %is_subnormal = scalar.cmpi eq, %field, %c0 : i32
+  %implicit = scf.select %is_subnormal, %c0, %hidden : i32
+  %mantissa = scalar.ori %implicit, %fraction : i32
+  %biased = scalar.maxui %field, %c1 : i32
+  %exponent = scalar.addi %biased, %unit : i32
+
+  // Above the first octant each float is an exact multiple of 2^-26 turns.
+  // The unsigned clamp sends both smaller phases and whole periods to zero
+  // on that grid. Small phases keep their original significand and exponent.
+  %first_octant = scalar.constant 125 : i32
+  %period_bits = scalar.constant 26 : i32
+  %delta = scalar.subi %exponent, %first_octant : i32
+  %placement = scalar.minui %delta, %period_bits : i32
+  %grid = scalar.shli %mantissa, %placement : i32
+  %within = scalar.andi %grid, %quarter_mask : i32
+  %mirror = scalar.subi %quarter, %within : i32
+  %folded = scalar.minui %within, %mirror : i32
+  %small = scalar.cmpi ult, %exponent, %first_octant : i32
+  %distance = scf.select %small, %mantissa, %folded : i32
+  %scale = scalar.minui %exponent, %first_octant : i32
+
+  // u = (8 * distance_in_turns)^2. The largest scaled square uses 58 bits,
+  // so a right shift of 63 also represents every smaller rounded-down square.
+  %c10 = scalar.constant 10 : i64
+  %max_shift = scalar.constant 63 : i32
+  %steps = scalar.subi %first_octant, %scale : i32
+  %twice = scalar.addi %steps, %steps : i32
+  %square_shift = scalar.minui %twice, %max_shift : i32
+  %square_shift_wide = scalar.extui %square_shift : i32 to i64
+  %distance_wide = scalar.extui %distance : i32 to i64
+  %square = scalar.muli %distance_wide, %distance_wide : i64
+  %scaled_square = scalar.shli %square, %c10 : i64
+  %u = scalar.shrui %scaled_square, %square_shift_wide : i64
+  %limb = scalar.constant 28 : i64
+  %limb_mask = scalar.constant 268435455 : i64
+  %high = scalar.shrui %u, %limb : i64
+  %low = scalar.andi %u, %limb_mask : i64
+
+  // Chebyshev interpolation of sin(pi*sqrt(u)/4)/sqrt(u).
+  %sine_c6 = scalar.constant 495566 : i64
+  %sine_c5 = scalar.constant 126616007 : i64
+  %sine_5 = func.call @short_step(%sine_c5, %sine_c6, %high) : (i64, i64, i64) -> (i64)
+  %sine_c4 = scalar.constant 22580084584 : i64
+  %sine_4 = func.call @short_step(%sine_c4, %sine_5, %high) : (i64, i64, i64) -> (i64)
+  %sine_c3 = scalar.constant 2635593270731 : i64
+  %sine_3 = func.call @short_step(%sine_c3, %sine_4, %high) : (i64, i64, i64) -> (i64)
+  %sine_c2 = scalar.constant 179451840932928 : i64
+  %sine_2 = func.call @wide_step(%sine_c2, %sine_3, %high, %low) : (i64, i64, i64, i64) -> (i64)
+  %sine_c1 = scalar.constant 5818327337647681 : i64
+  %sine_1 = func.call @wide_step(%sine_c1, %sine_2, %high, %low) : (i64, i64, i64, i64) -> (i64)
+  %sine_c0 = scalar.constant 56593902016227522 : i64
+  %sine_0 = func.call @wide_step(%sine_c0, %sine_1, %high, %low) : (i64, i64, i64, i64) -> (i64)
+
+  // Chebyshev interpolation of cos(pi*sqrt(u)/4).
+  %cosine_c7 = scalar.constant 27801 : i64
+  %cosine_c6 = scalar.constant 8286992 : i64
+  %cosine_6 = func.call @short_step(%cosine_c6, %cosine_c7, %high) : (i64, i64, i64) -> (i64)
+  %cosine_c5 = scalar.constant 1773435678 : i64
+  %cosine_5 = func.call @short_step(%cosine_c5, %cosine_6, %high) : (i64, i64, i64) -> (i64)
+  %cosine_c4 = scalar.constant 258748764267 : i64
+  %cosine_4 = func.call @short_step(%cosine_c4, %cosine_5, %high) : (i64, i64, i64) -> (i64)
+  %cosine_c3 = scalar.constant 23490191047825 : i64
+  %cosine_3 = func.call @wide_step(%cosine_c3, %cosine_4, %high, %low) : (i64, i64, i64, i64) -> (i64)
+  %cosine_c2 = scalar.constant 1142425901258411 : i64
+  %cosine_2 = func.call @wide_step(%cosine_c2, %cosine_3, %high, %low) : (i64, i64, i64, i64) -> (i64)
+  %cosine_c1 = scalar.constant 22224373351520121 : i64
+  %cosine_1 = func.call @wide_step(%cosine_c1, %cosine_2, %high, %low) : (i64, i64, i64, i64) -> (i64)
+  %cosine_c0 = scalar.constant 72057594037927936 : i64
+  %cosine_0 = func.call @wide_step(%cosine_c0, %cosine_1, %high, %low) : (i64, i64, i64, i64) -> (i64)
+
+  // Keep the leading sine product on the input's grid. This also handles
+  // odd subnormal half-turns, which would lose a bit if divided by two.
+  %width = scalar.constant 16 : i64
+  %low_mask = scalar.constant 65535 : i64
+  %slope_hi = scalar.shrui %sine_0, %width : i64
+  %slope_lo = scalar.andi %sine_0, %low_mask : i64
+  %leading = scalar.muli %slope_hi, %distance_wide : i64
+  %trailing = scalar.muli %slope_lo, %distance_wide : i64
+  %carry = scalar.shrui %trailing, %width : i64
+  %product = scalar.addi %leading, %carry : i64
+  %word_offset = scalar.constant 37 : i64
+  %head_wide = scalar.shrui %product, %word_offset : i64
+  %head = scalar.trunci %head_wide : i64 to i32
+  %zeros = scalar.ctlzi %head : i32
+  %head_end = scalar.constant 68 : i32
+  %msb = scalar.subi %head_end, %zeros : i32
+  %normal_shift = scalar.subi %msb, %fraction_bits : i32
+  %subnormal_bias = scalar.constant 39 : i32
+  %subnormal_shift = scalar.subi %subnormal_bias, %scale : i32
+  %shift = scalar.maxsi %normal_shift, %subnormal_shift : i32
+  %wide_shift = scalar.extui %shift : i32 to i64
+  %sine_m = func.call @round_even(%product, %wide_shift) : (i64, i64) -> (i32)
+  %bias = scalar.constant 62 : i32
+  %unbiased = scalar.addi %msb, %scale : i32
+  %biased_result = scalar.subi %unbiased, %bias : i32
+  %result_field = scalar.maxsi %biased_result, %c0 : i32
+  %exponent_bits = scalar.shli %result_field, %fraction_bits : i32
+  %normal_sine = scalar.addi %exponent_bits, %sine_m : i32
+  %is_zero = scalar.cmpi eq, %distance, %c0 : i32
+  %sine = scf.select %is_zero, %c0, %normal_sine : i32
+  %cos_shift = scalar.constant 32 : i64
+  %cosine_m = func.call @round_even(%cosine_0, %cos_shift) : (i64, i64) -> (i32)
+  %cos_bias = scalar.constant 1048576000 : i32
+  %cosine = scalar.addi %cosine_m, %cos_bias : i32
+
+  // A cosine projection advances the octant by one quarter turn. Cardinal
+  // sine zeros take the input sign, and cardinal cosine zeros are positive.
+  %phase = scalar.addi %grid, %origin : i32
+  %octant = scalar.addi %phase, %hidden : i32
+  %exchange = scalar.andi %octant, %quarter : i32
+  %same = scalar.cmpi eq, %exchange, %c0 : i32
+  %absolute = scf.select %same, %sine, %cosine : i32
+  %sign_shift = scalar.constant 6 : i32
+  %phase_shifted = scalar.shli %phase, %sign_shift : i32
+  %phase_sign = scalar.andi %phase_shifted, %sign_mask : i32
+  %at_zero = scalar.cmpi eq, %absolute, %c0 : i32
+  %quadrant_sign = scf.select %at_zero, %c0, %phase_sign : i32
+  %input_sign = scalar.andi %bits, %sign_mask : i32
+  %odd = scalar.cmpi eq, %origin, %c0 : i32
+  %odd_sign = scf.select %odd, %input_sign, %c0 : i32
+  %sign = scalar.xori %odd_sign, %quadrant_sign : i32
+  %finite_bits = scalar.ori %absolute, %sign : i32
+  %finite = scalar.cmpi ult, %magnitude, %infinity : i32
+  %result = scf.select %finite, %finite_bits, %nan : i32
+  %value = scalar.bitcast %result : i32 to f32
+  func.return %value : f32
+}
