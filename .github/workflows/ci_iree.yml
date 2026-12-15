@@ -8,6 +8,11 @@ name: Loom
 
 on:
   workflow_dispatch:
+    inputs:
+      observation_windows_label:
+        description: Additional machine label for the Vulkan replay
+        required: true
+        type: string
   pull_request:
     paths:
       - ".bazelrc"
@@ -68,7 +73,98 @@ permissions:
   contents: read
 
 jobs:
+  replay:
+    if: github.event_name == 'workflow_dispatch'
+    name: Windows Vulkan / Replay
+    runs-on:
+      - windows-gfx1151-gpu-rocm
+      - ${{ inputs.observation_windows_label }}
+    timeout-minutes: 8
+    steps:
+      - name: Identify display driver
+        shell: powershell
+        run: |
+          Get-CimInstance Win32_VideoController | Format-Table Name, DriverVersion
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: loom/src/loom/test/corpus/numeric/vector
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49570280287
+          artifact-ids: 16897930437
+          path: ${{ runner.temp }}/replay
+      - name: Replay tagged selections
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib
+          import json
+          import os
+          import subprocess
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "replay"
+
+
+          def artifact(pattern, expected):
+              result, = root.rglob(pattern)
+              assert hashlib.sha256(result.read_bytes()).hexdigest() == expected
+              return result
+
+
+          tool = artifact("0007-loom-test.exe", "ea3ada5e9b8ae534d0859c00afca12fcbd6c9184ee269d62bd827b59e79ac955")
+          control = artifact("0006-*.loombc", "a891ad554f0840f59a91ba3f8770a9856a6c8cbd0f893494c09031cd9237dd32")
+          source = Path("loom/src/loom/test/corpus/numeric/vector/integer_selection.loom").read_text()
+          source = source[source.index("func.def @update_tagged_keys"):]
+          failures = []
+
+
+          def replay(name, module=None, *flags):
+              fixture = control
+              if module:
+                  fixture = root / (name + ".loom")
+                  fixture.write_text(module)
+              result = subprocess.run([tool, fixture, "--device=vulkan", "--vulkan_validation_layers=false", "--execution-progress", *flags], capture_output=True, text=True)
+              try:
+                  data = json.loads(result.stdout)
+                  count = data["trial_count"]
+                  if not count or data["planning_issue_count"]:
+                      raise ValueError()
+              except ValueError:
+                  print(name, result.returncode, result.stderr[-900:], result.stdout[:800], flush=True)
+                  failures.append(name)
+                  return
+              errors = [f["detail"] for t in data["trials"] for f in t["expectations"]["failures"]]
+              print(name, count, "trials", result.returncode, errors[:3], flush=True)
+              if result.returncode or errors:
+                  failures.append(name)
+
+
+          replay("control")
+          replay("original", source)
+          replay("explicit", source, "--target=spirv:vulkan1.3+bda+extended-types")
+          without_store = "\n".join(line for line in source.splitlines() if "vector.store %next_key" not in line) + "\n"
+          replay("read_only_keys", without_store)
+          replay("constant_tag", without_store.replace("%keep, %tag, %empty", "%keep, %ones, %empty").replace("  %next_tag =", "  %ones = vector.splati 1 : vector<64xi8>\n  %next_tag ="))
+          replay("signed", source.replace("cmpi ult", "cmpi slt"))
+          replay("reverse", source.replace("ult, %key, %limit", "ugt, %limit, %key"))
+          replay("byte_only", source.replace("%keep, %tag", "%replace, %tag"))
+          replay("compare32", source.replace("xi64", "xi32").replace("4294967297", "65537").replace("4294967294", "65534"))
+          for width in (2, 4, 8, 16, 32, 48, 60, 68):
+              replay("lanes_" + str(width), source.replace("<64x", "<" + str(width) + "x"))
+          for bits in (16, 32, 64):
+              replay("tag_" + str(bits), source.replace("xi8", "xi" + str(bits)))
+          for number in (3, 65537, 4294967295, 4294967296, 4294967298, 8589934593):
+              replay("limit_" + str(number), source.replace("4294967297", str(number)).replace("4294967294", str(number - 3)))
+          if failures:
+              raise SystemExit("Failed observations: " + ", ".join(failures))
+
   bazel_linux:
+    if: github.event_name != 'workflow_dispatch'
     name: Bazel / ${{ matrix.platform || 'Linux x86-64' }} / ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -612,6 +708,7 @@ jobs:
           retention-days: 7
 
   sdk:
+    if: github.event_name != 'workflow_dispatch'
     name: SDK
     uses: $/.github/workflows/build_loom_sdk.yml
     with:
@@ -638,6 +735,7 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   bazel_windows:
+    if: github.event_name != 'workflow_dispatch'
     name: Bazel / Windows x86-64 / ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -1027,7 +1125,7 @@ jobs:
 
   cmake_linux:
     name: CMake / Linux x86-64 / Clang / RelWithDebInfo
-    if: github.event_name != 'push'
+    if: github.event_name == 'pull_request'
     concurrency:
       group: iree-cmake-linux-repository-build-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
@@ -1107,7 +1205,7 @@ jobs:
 
   cmake_windows_cross:
     name: CMake / Windows x86-64 (via Linux) / Clang CL / RelWithDebInfo
-    if: github.event_name != 'push'
+    if: github.event_name == 'pull_request'
     concurrency:
       group: iree-cmake-windows-cross-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
