@@ -87,6 +87,9 @@ typedef struct loom_amdgpu_wait_plan_builder_t {
   // Common VMEM completion class in the current epoch, or UNKNOWN for mixed
   // classes and accesses without a single known completion domain.
   loom_amdgpu_vmem_result_order_class_t vmem_epoch_order_class;
+  // Upper bound on pending scheduled VMEM loads, including incoming requests.
+  // UINT32_MAX until a wait constrains the hardware total in this block.
+  uint32_t pending_vmem_load_bound;
   // Local counter epochs containing flat requests that can retire early.
   // Each bit remains set until that counter is fully drained.
   uint32_t unordered_flat_counter_mask;
@@ -364,6 +367,10 @@ static iree_status_t loom_amdgpu_wait_plan_append_action(
   if (action.counter_id == LOOM_AMDGPU_WAIT_COUNTER_TENSOR &&
       action.target_count <= LOOM_AMDGPU_TENSOR_ISSUE_MAXIMUM_PENDING) {
     builder->tensor_issue_requires_drain = false;
+  }
+  if (action.counter_id == LOOM_AMDGPU_WAIT_COUNTER_VMEM_LOAD) {
+    builder->pending_vmem_load_bound = iree_min(
+        builder->pending_vmem_load_bound, (uint32_t)action.target_count);
   }
   // Logical progress and producer/consumer provenance retain their original
   // nodes. Only concrete insertion shares the boundary before a zero-work run.
@@ -1826,19 +1833,21 @@ static bool loom_amdgpu_wait_plan_producer_is_complete_in_current_epoch(
          produced_position <= builder->completed_position_counts[slot];
 }
 
-static uint16_t loom_amdgpu_wait_plan_incoming_producer_target_count(
-    const loom_amdgpu_wait_plan_builder_t* builder, uint32_t producer_node,
-    uint16_t consumer_block, uint32_t slot) {
+// Returns false if earlier progress also retired this incoming producer.
+static bool loom_amdgpu_wait_plan_incoming_producer_target_count(
+    loom_amdgpu_wait_plan_builder_t* builder, uint32_t producer_node,
+    uint16_t consumer_block, uint32_t slot, uint16_t* out_target_count) {
+  *out_target_count = 0;
   if (loom_amdgpu_wait_counter_id_from_slot(slot) !=
       LOOM_AMDGPU_WAIT_COUNTER_VMEM_LOAD) {
-    return 0;
+    return true;
   }
   const loom_amdgpu_wait_frontier_node_t* producer =
       &builder->classification.frontier_nodes[producer_node];
   const loom_amdgpu_vmem_result_order_class_t order_class =
       loom_amdgpu_wait_frontier_node_vmem_completion_order(producer);
   if (order_class == LOOM_AMDGPU_VMEM_RESULT_ORDER_UNKNOWN) {
-    return 0;
+    return true;
   }
   uint32_t target_count = producer->younger_vmem_result_count;
   const iree_host_size_t frontier_index =
@@ -1852,7 +1861,15 @@ static uint16_t loom_amdgpu_wait_plan_incoming_producer_target_count(
     target_count = iree_math_saturating_add_u32(
         target_count, builder->outstanding_counts[slot]);
   }
-  return (uint16_t)iree_min(target_count, UINT16_MAX);
+  *out_target_count = (uint16_t)iree_min(target_count, UINT16_MAX);
+  if (*out_target_count >= builder->pending_vmem_load_bound) {
+    // A pending producer would keep itself and all these younger ordered
+    // loads pending. The bound rules that out even on a shared counter.
+    loom_amdgpu_wait_plan_record_current_block_drained_producer(
+        builder, producer_node, LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_LOAD);
+    return false;
+  }
+  return true;
 }
 
 static iree_status_t loom_amdgpu_wait_plan_handle_loop_entry_dependencies(
@@ -2147,17 +2164,17 @@ static iree_status_t loom_amdgpu_wait_plan_handle_storage_release_action(
   uint16_t target_count = 0;
   const uint32_t producer_block =
       builder->schedule->nodes[lease_record->node_index].block_index;
+  const uint32_t slot =
+      loom_amdgpu_wait_counter_slot_from_id(action->release_class_id);
   if (producer_block == action->block_index) {
-    const uint32_t slot =
-        loom_amdgpu_wait_counter_slot_from_id(action->release_class_id);
     if (!loom_amdgpu_wait_plan_producer_target_count(
             builder, lease_record->node_index, slot, &target_count)) {
       target_count = 0;
     }
-  } else {
-    target_count = loom_amdgpu_wait_plan_incoming_producer_target_count(
-        builder, lease_record->node_index, (uint16_t)action->block_index,
-        loom_amdgpu_wait_counter_slot_from_id(action->release_class_id));
+  } else if (!loom_amdgpu_wait_plan_incoming_producer_target_count(
+                 builder, lease_record->node_index,
+                 (uint16_t)action->block_index, slot, &target_count)) {
+    return iree_ok_status();
   }
   if (action->release_class_id == LOOM_AMDGPU_WAIT_COUNTER_X &&
       loom_amdgpu_wait_plan_node_xcnt_group(
@@ -2658,8 +2675,11 @@ static iree_status_t loom_amdgpu_wait_plan_handle_consumer(
                 &builder->frontier, link->producer_node, counter_mask)) {
           continue;
         }
-        target_count = loom_amdgpu_wait_plan_incoming_producer_target_count(
-            builder, link->producer_node, (uint16_t)consumer_block, slot);
+        if (!loom_amdgpu_wait_plan_incoming_producer_target_count(
+                builder, link->producer_node, (uint16_t)consumer_block, slot,
+                &target_count)) {
+          continue;
+        }
         if (loom_amdgpu_wait_loop_analysis_cyclic_interval(
                 &builder->loop_analysis, link->producer_node, node_index) !=
             NULL) {
@@ -2989,6 +3009,8 @@ static iree_status_t loom_amdgpu_wait_plan_note_producer(
   }
   if (iree_any_bit_set(counter_mask, LOOM_AMDGPU_WAIT_COUNTER_MASK_VMEM_LOAD)) {
     loom_amdgpu_wait_plan_note_vmem_order(builder, frontier_node);
+    builder->pending_vmem_load_bound =
+        iree_math_saturating_add_u32(builder->pending_vmem_load_bound, 1);
   }
   for (uint32_t slot = 0; slot < LOOM_AMDGPU_WAIT_COUNTER_SLOT_COUNT; ++slot) {
     if ((counter_mask & loom_amdgpu_wait_counter_mask_from_slot(slot)) == 0) {
@@ -3278,6 +3300,7 @@ static iree_status_t loom_amdgpu_wait_plan_build_actions(
     builder->known_empty_counter_mask = 0;
     builder->xcnt_group = LOOM_AMDGPU_WAIT_XCNT_GROUP_NONE;
     builder->vmem_epoch_order_class = LOOM_AMDGPU_VMEM_RESULT_ORDER_NONE;
+    builder->pending_vmem_load_bound = UINT32_MAX;
     builder->unordered_flat_counter_mask = 0;
     memset(builder->counter_epochs, 0, sizeof(builder->counter_epochs));
     memset(builder->completed_position_counts, 0,
