@@ -145,6 +145,9 @@ void loom_serve_shard_ring_progress(const loom_serve_shard_ring_t* ring,
 iree_host_size_t loom_serve_shard_ring_shard_count(
     const loom_serve_shard_ring_t* ring);
 
+struct loom_serve_text_checkpoint_control_t;
+struct loom_serve_text_checkpoint_request_t;
+
 // One shard's mirrored-admission hook, published by its registration when its
 // service is and cleared before that service is freed. The ring calls it to
 // queue an equivalent request into a peer.
@@ -159,10 +162,20 @@ typedef struct loom_serve_shard_ring_member_t {
   void* self;
   // Queues one mirrored request. Body, name and checkpoint are borrowed for
   // the call; the peer copies what it retains. Returning OK guarantees the
-  // request is queued, so a caller that fans out can roll back on failure.
+  // request is queued.
   iree_status_t (*mirror)(void* self, uint64_t sequence,
                           iree_string_view_t body, iree_string_view_t name,
                           iree_string_view_t checkpoint);
+  // Whether mirror would accept the same name and checkpoint, queueing nothing.
+  // A named checkpoint must be present and its snapshot readable. This is what
+  // lets a fan-out refuse before it has queued anywhere.
+  iree_status_t (*check)(void* self, iree_string_view_t name,
+                         iree_string_view_t checkpoint);
+  // Opens one checkpoint control on this shard with the semantics of
+  // try_open_text_checkpoint in service.h.
+  iree_status_t (*open_checkpoint)(
+      void* self, const struct loom_serve_text_checkpoint_request_t* request,
+      struct loom_serve_text_checkpoint_control_t** out_control);
 } loom_serve_shard_ring_member_t;
 
 // Publishes or clears one shard's hook. A zeroed member detaches it, which a

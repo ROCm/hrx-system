@@ -16,6 +16,7 @@
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/input_count.h"
 #include "loom/serve/service/text/pending_queue.h"
+#include "loom/serve/service/text/ring_control.h"
 #include "loom/serve/service/text/scheduling_quantum.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/service_capacity.h"
@@ -124,6 +125,9 @@ struct loom_serve_text_service_t {
   loom_serve_text_capture_snapshot_t* capture;
   // One delivery receipt retaining validated names through device readiness.
   loom_serve_text_checkpoint_operation_t control;
+  // Client control being applied to every shard of the ring, answered once they
+  // agree; NULL outside a ring or while none is outstanding.
+  loom_serve_text_ring_control_t* ring_control;
   // Stateless CPU input queries, independent of generation rows and capacity.
   loom_serve_text_input_count_t input_counts;
   // Single-owner observation; CPU jobs never publish into this stream.
