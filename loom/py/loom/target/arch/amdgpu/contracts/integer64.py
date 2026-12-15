@@ -391,8 +391,10 @@ def _word_join_rules() -> tuple[DescriptorRule, ...]:
                         Guard.value_type(field, Scalar("i64"))
                         for field in ("lhs", "rhs", "result")
                     ),
-                    Guard.value_i64_range(low, 0, 2**32 - 1),
+                    # Reject overlapping words with a divisibility fact before
+                    # the low range can trigger symbolic proofs through selects.
                     Guard.value_divisible_by(high, 2**32),
+                    Guard.value_i64_range(low, 0, 2**32 - 1),
                     Guard.low_value_register_class("result", register_class),
                     *(
                         Guard.value_materializable(

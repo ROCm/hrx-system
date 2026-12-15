@@ -409,6 +409,45 @@ func.def @division_i32_boundary(%ordinal: index) -> (i32, i32, i32, i32) {
   func.return %signed_quotient, %signed_remainder, %unsigned_quotient, %unsigned_remainder : i32, i32, i32, i32
 }
 
+// Keep dividends dynamic while each divisor has an exact magnitude. A negative
+// word divisor needs signed rounding, and the two-word cases exercise quotient
+// correction, a one-bit quotient, and the magnitude of the signed minimum.
+func.def @wide_division_by_constants(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<16xi64>
+  %outputs = buffer.view %output[%base] : buffer -> view<16x9xi64>
+  %cn3 = scalar.constant -3 : i64
+  %c4 = scalar.constant 4 : i64
+  %wide = scalar.constant 4294967297 : i64
+  %carry_divisor = scalar.constant 5000000000 : i64
+  %negative_wide = scalar.constant -8589934591 : i64
+  %minimum = scalar.constant -9223372036854775808 : i64
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %n = view.load %inputs[%i] : view<16xi64> -> i64
+    %q, %r = scalar.divremsi %n, %cn3 : i64
+    view.store %q, %outputs[%i, 0] : i64, view<16x9xi64>
+    view.store %r, %outputs[%i, 1] : i64, view<16x9xi64>
+    %rounded = scalar.divsi %n, %c4 : i64
+    view.store %rounded, %outputs[%i, 2] : i64, view<16x9xi64>
+    %wide_q, %wide_r = scalar.divremui %n, %wide : i64
+    view.store %wide_q, %outputs[%i, 3] : i64, view<16x9xi64>
+    view.store %wide_r, %outputs[%i, 4] : i64, view<16x9xi64>
+    %signed_r = scalar.remsi %n, %negative_wide : i64
+    view.store %signed_r, %outputs[%i, 5] : i64, view<16x9xi64>
+    %high_r = scalar.remui %n, %cn3 : i64
+    view.store %high_r, %outputs[%i, 6] : i64, view<16x9xi64>
+    %minimum_q = scalar.divsi %n, %minimum : i64
+    view.store %minimum_q, %outputs[%i, 7] : i64, view<16x9xi64>
+    %carry_q = scalar.divui %n, %carry_divisor : i64
+    view.store %carry_q, %outputs[%i, 8] : i64, view<16x9xi64>
+  }
+  func.return
+}
+
 // Loaded operands mix byte, word, just-over-word, and unrestricted divisors.
 // Fused signed and unsigned results exercise the same operation family through
 // varying registers; the full output buffer also checks untouched guard words.
@@ -1199,6 +1238,43 @@ check.scenario @loop_carried_division_values {
     check.compare<@loop_carried_division_buffers>(%input, %output) : (tensor<2xi64>, tensor<4xi64>) -> () {
       check.expect.bitwise actual(%input) expected(%input) : tensor<2xi64>
       check.expect.bitwise actual(%output) expected(%output) : tensor<4xi64>
+    }
+  }
+  check.return
+}
+
+check.scenario @wide_division_by_constant_values {
+  // Include both signed extrema, then straddle UINT64_MAX (an exact multiple
+  // of 2^32+1) and the high-bit divisor UINT64_MAX-2.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-9223372036854775808) step(1229782938247303441) : tensor<16xi64>
+    %output = check.generate.fill value(-123) : tensor<16x9xi64>
+    check.compare<@wide_division_by_constants>(%input, %output) : (tensor<16xi64>, tensor<16x9xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16x9xi64>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-8) step(1) : tensor<16xi64>
+    %output = check.generate.fill value(-123) : tensor<16x9xi64>
+    check.compare<@wide_division_by_constants>(%input, %output) : (tensor<16xi64>, tensor<16x9xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16x9xi64>
+    }
+  }
+  // For unsigned n = 2^64 - 2^33 - 1, omitting the carry from the low
+  // word of n times the reciprocal of five billion misses by two.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-8589934600) step(1) : tensor<16xi64>
+    %output = check.generate.fill value(-123) : tensor<16x9xi64>
+    check.compare<@wide_division_by_constants>(%input, %output) : (tensor<16xi64>, tensor<16x9xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16x9xi64>
+    }
+  }
+  check.trial[16](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-9223372036854775808 to 9223372036854775807) : tensor<16xi64>
+    %output = check.generate.fill value(-123) : tensor<16x9xi64>
+    check.compare<@wide_division_by_constants>(%input, %output) : (tensor<16xi64>, tensor<16x9xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16x9xi64>
     }
   }
   check.return

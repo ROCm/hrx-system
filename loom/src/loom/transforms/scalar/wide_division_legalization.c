@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "iree/base/internal/math.h"
+#include "loom/ops/builder.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -35,6 +36,8 @@ typedef struct loom_scalar_wide_division_match_t {
   bool is_signed;
   // Whether the dividend's unsigned magnitude fits a single i32 word.
   bool word_dividend;
+  // Unsigned magnitude of a known divisor, or zero for a runtime value.
+  uint64_t constant_divisor;
   // Positive word divisor bound, or zero for an unrestricted divisor.
   uint32_t divisor_maximum;
   // Largest safe remainder recurrence chunk derived from divisor_maximum.
@@ -77,8 +80,16 @@ static bool loom_scalar_match_wide_division(
       context->fact_table
           ? loom_value_fact_table_lookup(context->fact_table, operands[1])
           : loom_value_facts_unknown();
+  // A target can reserve constants for a late Low plan. Otherwise an
+  // unhandled pair first becomes a quotient and a multiply-subtract, so
+  // only its quotient needs the exact-divisor expansion. Index division
+  // uses the target's address width.
   int64_t exact_divisor = 0;
-  if (loom_value_facts_as_exact_i64(divisor_facts, &exact_divisor)) {
+  if (loom_value_facts_as_exact_i64(divisor_facts, &exact_divisor) &&
+      (element_type == LOOM_SCALAR_TYPE_INDEX || exact_divisor == 0 ||
+       result == LOOM_SCALAR_WIDE_DIVISION_PAIR ||
+       context->wide_division_strategy ==
+           LOOM_TARGET_WIDE_DIVISION_CONSTANT_PLAN)) {
     return false;
   }
   const loom_value_facts_t dividend_facts =
@@ -105,6 +116,8 @@ static bool loom_scalar_match_wide_division(
       .source_type = source_type,
       .result = result,
       .is_signed = is_signed,
+      .constant_divisor = is_signed ? iree_math_magnitude_i64(exact_divisor)
+                                    : (uint64_t)exact_divisor,
       .word_dividend =
           is_signed
               ? dividend_facts.range_lo >= -(int64_t)UINT32_MAX &&
@@ -127,9 +140,13 @@ static bool loom_scalar_match_wide_division_rule(
   return loom_scalar_match_wide_division(context, op, &match);
 }
 
-static iree_status_t loom_scalar_wide_division_build_constant(
-    loom_builder_t* builder, int64_t value, loom_scalar_type_t element_type,
-    loom_location_id_t location, loom_value_id_t* out_value) {
+// Keep the two most frequent constructors out of line. Inlining duplicates
+// their result access and error handling at every arithmetic step.
+IREE_ATTRIBUTE_NOINLINE static iree_status_t
+loom_scalar_wide_division_build_constant(loom_builder_t* builder, int64_t value,
+                                         loom_scalar_type_t element_type,
+                                         loom_location_id_t location,
+                                         loom_value_id_t* out_value) {
   loom_op_t* constant_op = NULL;
   IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
       builder, loom_attr_i64(value), loom_type_scalar(element_type), location,
@@ -138,122 +155,30 @@ static iree_status_t loom_scalar_wide_division_build_constant(
   return iree_ok_status();
 }
 
-static iree_status_t loom_scalar_wide_division_build_i32_shift(
-    loom_builder_t* builder, bool left, loom_value_id_t value, uint32_t amount,
-    loom_location_id_t location, loom_value_id_t* out_value) {
-  loom_value_id_t amount_value = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_constant(
-      builder, amount, LOOM_SCALAR_TYPE_I32, location, &amount_value));
-  loom_op_t* shift_op = NULL;
-  if (left) {
-    IREE_RETURN_IF_ERROR(loom_scalar_shli_build(
-        builder, /*instance_flags=*/0, value, amount_value,
-        loom_type_scalar(LOOM_SCALAR_TYPE_I32), location, &shift_op));
-    *out_value = loom_scalar_shli_result(shift_op);
-  } else {
-    IREE_RETURN_IF_ERROR(loom_scalar_shrui_build(
-        builder, value, amount_value, loom_type_scalar(LOOM_SCALAR_TYPE_I32),
-        location, &shift_op));
-    *out_value = loom_scalar_shrui_result(shift_op);
-  }
+// All arithmetic here uses wrapping semantics. Shifts, masks, and the
+// quotient recurrence share the same two-operand scalar operation shape.
+IREE_ATTRIBUTE_NOINLINE static iree_status_t
+loom_scalar_wide_division_build_binary(loom_builder_t* builder,
+                                       loom_op_kind_t kind, loom_value_id_t lhs,
+                                       loom_value_id_t rhs, loom_type_t type,
+                                       loom_location_id_t location,
+                                       loom_value_id_t* out_value) {
+  loom_op_t* op = NULL;
+  IREE_RETURN_IF_ERROR(loom_builder_build_binary_op(
+      builder, kind, /*instance_flags=*/0, lhs, rhs, type, location, &op));
+  *out_value = loom_op_results(op)[0];
   return iree_ok_status();
 }
 
-static iree_status_t loom_scalar_wide_division_build_i32_mask(
-    loom_builder_t* builder, loom_value_id_t value, uint32_t mask,
-    loom_location_id_t location, loom_value_id_t* out_value) {
-  loom_value_id_t mask_value = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_constant(
-      builder, mask, LOOM_SCALAR_TYPE_I32, location, &mask_value));
-  loom_op_t* mask_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
-      builder, value, mask_value, loom_type_scalar(LOOM_SCALAR_TYPE_I32),
-      location, &mask_op));
-  *out_value = loom_scalar_andi_result(mask_op);
-  return iree_ok_status();
-}
-
-static iree_status_t loom_scalar_wide_division_build_i32_remainder(
-    loom_builder_t* builder, loom_value_id_t dividend, loom_value_id_t divisor,
-    loom_location_id_t location, loom_value_id_t* out_value) {
-  loom_op_t* remainder_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_scalar_remui_build(
-      builder, dividend, divisor, loom_type_scalar(LOOM_SCALAR_TYPE_I32),
-      location, &remainder_op));
-  *out_value = loom_scalar_remui_result(remainder_op);
-  return iree_ok_status();
-}
-
-typedef uint8_t loom_scalar_wide_division_binary_kind_t;
-enum loom_scalar_wide_division_binary_kind_e {
-  LOOM_SCALAR_WIDE_DIVISION_BINARY_ADD = 0,
-  LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB = 1,
-  LOOM_SCALAR_WIDE_DIVISION_BINARY_MUL = 2,
-  LOOM_SCALAR_WIDE_DIVISION_BINARY_AND = 3,
-  LOOM_SCALAR_WIDE_DIVISION_BINARY_OR = 4,
-};
-
-static iree_status_t loom_scalar_wide_division_build_binary(
-    loom_builder_t* builder, loom_scalar_wide_division_binary_kind_t kind,
-    loom_value_id_t lhs, loom_value_id_t rhs, loom_type_t result_type,
-    loom_location_id_t location, loom_value_id_t* out_value) {
-  loom_op_t* binary_op = NULL;
-  switch (kind) {
-    case LOOM_SCALAR_WIDE_DIVISION_BINARY_ADD: {
-      IREE_RETURN_IF_ERROR(loom_scalar_addi_build(builder, /*instance_flags=*/0,
-                                                  lhs, rhs, result_type,
-                                                  location, &binary_op));
-      *out_value = loom_scalar_addi_result(binary_op);
-      return iree_ok_status();
-    }
-    case LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB: {
-      IREE_RETURN_IF_ERROR(loom_scalar_subi_build(builder, /*instance_flags=*/0,
-                                                  lhs, rhs, result_type,
-                                                  location, &binary_op));
-      *out_value = loom_scalar_subi_result(binary_op);
-      return iree_ok_status();
-    }
-    case LOOM_SCALAR_WIDE_DIVISION_BINARY_MUL: {
-      IREE_RETURN_IF_ERROR(loom_scalar_muli_build(builder, /*instance_flags=*/0,
-                                                  lhs, rhs, result_type,
-                                                  location, &binary_op));
-      *out_value = loom_scalar_muli_result(binary_op);
-      return iree_ok_status();
-    }
-    case LOOM_SCALAR_WIDE_DIVISION_BINARY_AND: {
-      IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
-          builder, lhs, rhs, result_type, location, &binary_op));
-      *out_value = loom_scalar_andi_result(binary_op);
-      return iree_ok_status();
-    }
-    case LOOM_SCALAR_WIDE_DIVISION_BINARY_OR: {
-      IREE_RETURN_IF_ERROR(loom_scalar_ori_build(builder, lhs, rhs, result_type,
-                                                 location, &binary_op));
-      *out_value = loom_scalar_ori_result(binary_op);
-      return iree_ok_status();
-    }
-    default:
-      IREE_ASSERT_UNREACHABLE("unknown wide division binary kind");
-      IREE_BUILTIN_UNREACHABLE();
-  }
-}
-
-static iree_status_t loom_scalar_wide_division_build_shift(
-    loom_builder_t* builder, bool left, loom_value_id_t value,
-    loom_value_id_t amount, loom_type_t type, loom_location_id_t location,
+static iree_status_t loom_scalar_wide_division_build_immediate(
+    loom_builder_t* builder, loom_op_kind_t kind, loom_value_id_t lhs,
+    int64_t immediate, loom_type_t type, loom_location_id_t location,
     loom_value_id_t* out_value) {
-  loom_op_t* shift_op = NULL;
-  if (left) {
-    IREE_RETURN_IF_ERROR(loom_scalar_shli_build(builder, /*instance_flags=*/0,
-                                                value, amount, type, location,
-                                                &shift_op));
-    *out_value = loom_scalar_shli_result(shift_op);
-  } else {
-    IREE_RETURN_IF_ERROR(loom_scalar_shrui_build(builder, value, amount, type,
-                                                 location, &shift_op));
-    *out_value = loom_scalar_shrui_result(shift_op);
-  }
-  return iree_ok_status();
+  loom_value_id_t rhs = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_constant(
+      builder, immediate, loom_type_element_type(type), location, &rhs));
+  return loom_scalar_wide_division_build_binary(builder, kind, lhs, rhs, type,
+                                                location, out_value);
 }
 
 static iree_status_t loom_scalar_wide_division_build_compare(
@@ -312,7 +237,20 @@ static iree_status_t loom_scalar_wide_division_cast_input_to_i64(
 static iree_status_t loom_scalar_wide_division_build_assume_range(
     loom_builder_t* builder, loom_value_id_t value, int64_t minimum,
     int64_t maximum, loom_type_t type, loom_location_id_t location,
-    loom_value_id_t* out_value);
+    loom_value_id_t* out_value) {
+  const loom_predicate_t range = {
+      .kind = LOOM_PREDICATE_RANGE,
+      .arg_count = 3,
+      .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST,
+                   LOOM_PRED_ARG_CONST},
+      .args = {value, minimum, maximum},
+  };
+  loom_op_t* assume_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_assume_build(
+      builder, &value, 1, &range, 1, &type, 1, location, &assume_op));
+  *out_value = loom_scalar_assume_results(assume_op).values[0];
+  return iree_ok_status();
+}
 
 static iree_status_t loom_scalar_wide_division_extract_word(
     loom_builder_t* builder, loom_value_id_t value, uint32_t offset,
@@ -399,11 +337,10 @@ static iree_status_t loom_scalar_wide_division_join_words(
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_constant(
       builder, 32, LOOM_SCALAR_TYPE_I64, location, &shift));
   loom_value_id_t upper = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/true, high, shift, i64_type, location, &upper));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHLI, high, shift, i64_type, location, &upper));
   return loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_OR, upper, low, i64_type,
-      location, out_value);
+      builder, LOOM_OP_SCALAR_ORI, upper, low, i64_type, location, out_value);
 }
 
 static iree_status_t loom_scalar_wide_division_split_inputs(
@@ -454,6 +391,7 @@ static iree_status_t loom_scalar_wide_division_split_inputs(
 static iree_status_t loom_scalar_wide_division_build_bounded(
     loom_builder_t* builder, const loom_scalar_wide_division_match_t* match,
     loom_location_id_t location, loom_value_id_t* out_remainder) {
+  const loom_type_t i32_type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   // Reduce the high word first, then consume the low word from most to least
   // significant chunk. The fact-derived width guarantees
   //   remainder * 2^width + chunk <= UINT32_MAX
@@ -466,8 +404,9 @@ static iree_status_t loom_scalar_wide_division_build_bounded(
       builder, match, location, &low, &high, &divisor));
 
   loom_value_id_t remainder = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_i32_remainder(
-      builder, high, divisor, location, &remainder));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_REMUI, high, divisor, i32_type, location,
+      &remainder));
   uint32_t remaining_width = 32;
   while (remaining_width != 0) {
     const bool is_first_chunk = remaining_width == 32;
@@ -476,25 +415,27 @@ static iree_status_t loom_scalar_wide_division_build_bounded(
 
     loom_value_id_t chunk = low;
     if (remaining_width != 0) {
-      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_i32_shift(
-          builder, /*left=*/false, chunk, remaining_width, location, &chunk));
+      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_immediate(
+          builder, LOOM_OP_SCALAR_SHRUI, chunk, remaining_width, i32_type,
+          location, &chunk));
     }
     if (!is_first_chunk) {
       const uint32_t mask = (UINT32_C(1) << width) - 1u;
-      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_i32_mask(
-          builder, chunk, mask, location, &chunk));
+      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_immediate(
+          builder, LOOM_OP_SCALAR_ANDI, chunk, mask, i32_type, location,
+          &chunk));
     }
 
     loom_value_id_t shifted_remainder = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_i32_shift(
-        builder, /*left=*/true, remainder, width, location,
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_immediate(
+        builder, LOOM_OP_SCALAR_SHLI, remainder, width, i32_type, location,
         &shifted_remainder));
-    loom_op_t* combined_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_scalar_addi_build(
-        builder, /*instance_flags=*/0, shifted_remainder, chunk,
-        loom_type_scalar(LOOM_SCALAR_TYPE_I32), location, &combined_op));
-    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_i32_remainder(
-        builder, loom_scalar_addi_result(combined_op), divisor, location,
+    loom_value_id_t combined = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_ADDI, shifted_remainder, chunk, i32_type,
+        location, &combined));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_REMUI, combined, divisor, i32_type, location,
         &remainder));
   }
   *out_remainder = remainder;
@@ -508,29 +449,11 @@ static iree_status_t loom_scalar_wide_division_build_halfwords(
     loom_value_id_t* out_high) {
   const loom_type_t i32_type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_AND, value, halfword_mask,
-      i32_type, location, out_low));
-  return loom_scalar_wide_division_build_shift(builder, /*left=*/false, value,
-                                               halfword_shift, i32_type,
-                                               location, out_high);
-}
-
-static iree_status_t loom_scalar_wide_division_build_assume_range(
-    loom_builder_t* builder, loom_value_id_t value, int64_t minimum,
-    int64_t maximum, loom_type_t type, loom_location_id_t location,
-    loom_value_id_t* out_value) {
-  const loom_predicate_t range = {
-      .kind = LOOM_PREDICATE_RANGE,
-      .arg_count = 3,
-      .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST,
-                   LOOM_PRED_ARG_CONST},
-      .args = {value, minimum, maximum},
-  };
-  loom_op_t* assume_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_scalar_assume_build(
-      builder, &value, 1, &range, 1, &type, 1, location, &assume_op));
-  *out_value = loom_scalar_assume_results(assume_op).values[0];
-  return iree_ok_status();
+      builder, LOOM_OP_SCALAR_ANDI, value, halfword_mask, i32_type, location,
+      out_low));
+  return loom_scalar_wide_division_build_binary(builder, LOOM_OP_SCALAR_SHRUI,
+                                                value, halfword_shift, i32_type,
+                                                location, out_high);
 }
 
 static iree_status_t loom_scalar_wide_division_correct_digit(
@@ -547,12 +470,12 @@ static iree_status_t loom_scalar_wide_division_correct_digit(
   const loom_type_t i32_type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   loom_value_id_t decremented = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, *inout_quotient, one,
-      i32_type, location, &decremented));
+      builder, LOOM_OP_SCALAR_SUBI, *inout_quotient, one, i32_type, location,
+      &decremented));
   loom_value_id_t increased_remainder = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_ADD, *inout_remainder,
-      divisor_high, i32_type, location, &increased_remainder));
+      builder, LOOM_OP_SCALAR_ADDI, *inout_remainder, divisor_high, i32_type,
+      location, &increased_remainder));
   loom_value_id_t estimate_overflow = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_compare(
       builder, LOOM_SCALAR_CMPI_PREDICATE_UGE, *inout_quotient, halfword_base,
@@ -567,22 +490,22 @@ static iree_status_t loom_scalar_wide_division_correct_digit(
   for (uint32_t i = 0; i < 2; ++i) {
     loom_value_id_t product = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_MUL, *inout_quotient,
-        divisor_low, i32_type, location, &product));
+        builder, LOOM_OP_SCALAR_MULI, *inout_quotient, divisor_low, i32_type,
+        location, &product));
     loom_value_id_t shifted_remainder = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-        builder, /*left=*/true, *inout_remainder, halfword_shift, i32_type,
-        location, &shifted_remainder));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_SHLI, *inout_remainder, halfword_shift,
+        i32_type, location, &shifted_remainder));
     loom_value_id_t comparison_limit = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_ADD, shifted_remainder,
-        next_digit, i32_type, location, &comparison_limit));
+        builder, LOOM_OP_SCALAR_ADDI, shifted_remainder, next_digit, i32_type,
+        location, &comparison_limit));
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, *inout_quotient, one,
-        i32_type, location, &decremented));
+        builder, LOOM_OP_SCALAR_SUBI, *inout_quotient, one, i32_type, location,
+        &decremented));
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_ADD, *inout_remainder,
-        divisor_high, i32_type, location, &increased_remainder));
+        builder, LOOM_OP_SCALAR_ADDI, *inout_remainder, divisor_high, i32_type,
+        location, &increased_remainder));
     loom_value_id_t product_too_large = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_compare(
         builder, LOOM_SCALAR_CMPI_PREDICATE_UGT, product, comparison_limit,
@@ -638,8 +561,8 @@ static iree_status_t loom_scalar_wide_division_build_normalized_pair(
   IREE_RETURN_IF_ERROR(
       loom_scalar_ctlzi_build(builder, divisor, i32_type, location, &count_op));
   *out_normalization_shift = loom_scalar_ctlzi_result(count_op);
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/true, divisor, *out_normalization_shift, i32_type,
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHLI, divisor, *out_normalization_shift, i32_type,
       location, out_normalized_divisor));
 
   loom_value_id_t reduced_dividend = LOOM_VALUE_ID_INVALID;
@@ -649,9 +572,9 @@ static iree_status_t loom_scalar_wide_division_build_normalized_pair(
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_extend_word(
       builder, *out_normalization_shift, location, &wide_shift));
   loom_value_id_t normalized_dividend = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/true, reduced_dividend, wide_shift, i64_type, location,
-      &normalized_dividend));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHLI, reduced_dividend, wide_shift, i64_type,
+      location, &normalized_dividend));
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_extract_word(
       builder, normalized_dividend, 0, location, out_normalized_low));
   return loom_scalar_wide_division_extract_word(
@@ -672,8 +595,9 @@ static iree_status_t loom_scalar_wide_division_build_word_divrem(
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_divrem(
         builder, high, divisor, location, &quotient_upper, &reduced_high));
   } else {
-    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_i32_remainder(
-        builder, high, divisor, location, &reduced_high));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_REMUI, high, divisor, i32_type, location,
+        &reduced_high));
   }
 
   loom_value_id_t normalization_shift = LOOM_VALUE_ID_INVALID;
@@ -717,54 +641,54 @@ static iree_status_t loom_scalar_wide_division_build_word_divrem(
       builder, normalized_high, divisor_high, divisor_low, low_high,
       halfword_base, one, halfword_shift, location, &quotient_high));
   loom_value_id_t shifted_high = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/true, normalized_high, halfword_shift, i32_type,
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHLI, normalized_high, halfword_shift, i32_type,
       location, &shifted_high));
   loom_value_id_t middle_source = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_ADD, shifted_high, low_high,
-      i32_type, location, &middle_source));
+      builder, LOOM_OP_SCALAR_ADDI, shifted_high, low_high, i32_type, location,
+      &middle_source));
   loom_value_id_t high_product = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_MUL, quotient_high,
-      normalized_divisor, i32_type, location, &high_product));
+      builder, LOOM_OP_SCALAR_MULI, quotient_high, normalized_divisor, i32_type,
+      location, &high_product));
   loom_value_id_t middle = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, middle_source,
-      high_product, i32_type, location, &middle));
+      builder, LOOM_OP_SCALAR_SUBI, middle_source, high_product, i32_type,
+      location, &middle));
 
   loom_value_id_t quotient_low = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_estimate_digit(
       builder, middle, divisor_high, divisor_low, low_low, halfword_base, one,
       halfword_shift, location, &quotient_low));
   loom_value_id_t shifted_middle = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/true, middle, halfword_shift, i32_type, location,
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHLI, middle, halfword_shift, i32_type, location,
       &shifted_middle));
   loom_value_id_t remainder_source = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_ADD, shifted_middle, low_low,
-      i32_type, location, &remainder_source));
+      builder, LOOM_OP_SCALAR_ADDI, shifted_middle, low_low, i32_type, location,
+      &remainder_source));
   loom_value_id_t low_product = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_MUL, quotient_low,
-      normalized_divisor, i32_type, location, &low_product));
+      builder, LOOM_OP_SCALAR_MULI, quotient_low, normalized_divisor, i32_type,
+      location, &low_product));
   loom_value_id_t normalized_remainder = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, remainder_source,
-      low_product, i32_type, location, &normalized_remainder));
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/false, normalized_remainder, normalization_shift,
+      builder, LOOM_OP_SCALAR_SUBI, remainder_source, low_product, i32_type,
+      location, &normalized_remainder));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHRUI, normalized_remainder, normalization_shift,
       i32_type, location, out_remainder));
   if (out_quotient) {
     loom_value_id_t shifted_quotient = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_i32_shift(
-        builder, /*left=*/true, quotient_high, 16, location,
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_immediate(
+        builder, LOOM_OP_SCALAR_SHLI, quotient_high, 16, i32_type, location,
         &shifted_quotient));
     loom_value_id_t quotient_lower = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_OR, shifted_quotient,
-        quotient_low, i32_type, location, &quotient_lower));
+        builder, LOOM_OP_SCALAR_ORI, shifted_quotient, quotient_low, i32_type,
+        location, &quotient_lower));
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_join_words(
         builder, quotient_lower, quotient_upper, location, out_quotient));
   }
@@ -792,8 +716,8 @@ static iree_status_t loom_scalar_wide_division_build_general(
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_extend_word(
       builder, loom_scalar_ctlzi_result(count_op), location, &shift));
   loom_value_id_t normalized_divisor = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/true, divisor, shift, i64_type, location,
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHLI, divisor, shift, i64_type, location,
       &normalized_divisor));
   loom_value_id_t divisor_word = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_extract_word(
@@ -807,11 +731,11 @@ static iree_status_t loom_scalar_wide_division_build_general(
       builder, 32, LOOM_SCALAR_TYPE_I64, location, &word_width));
   loom_value_id_t right_shift = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, word_width, shift,
-      i64_type, location, &right_shift));
+      builder, LOOM_OP_SCALAR_SUBI, word_width, shift, i64_type, location,
+      &right_shift));
   loom_value_id_t upper = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/false, dividend, right_shift, i64_type, location,
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHRUI, dividend, right_shift, i64_type, location,
       &upper));
   // Preserve the bounded division as source IR so targets with a native
   // two-word divider can select it. The portable fallback handles this
@@ -847,11 +771,11 @@ static iree_status_t loom_scalar_wide_division_build_general(
       builder, divisor_low, location, &divisor_low));
   loom_value_id_t low_product = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_MUL, quotient_low, divisor_low,
-      i64_type, location, &low_product));
+      builder, LOOM_OP_SCALAR_MULI, quotient_low, divisor_low, i64_type,
+      location, &low_product));
   loom_value_id_t shifted_dividend = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, /*left=*/true, dividend, shift, i64_type, location,
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHLI, dividend, shift, i64_type, location,
       &shifted_dividend));
   loom_value_id_t next_word = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_extract_word(
@@ -868,17 +792,17 @@ static iree_status_t loom_scalar_wide_division_build_general(
       builder, overestimate, loom_type_scalar(LOOM_SCALAR_TYPE_I1), i64_type,
       location, &correction_op));
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, quotient,
+      builder, LOOM_OP_SCALAR_SUBI, quotient,
       loom_scalar_extui_result(correction_op), i64_type, location,
       out_quotient));
   if (out_remainder) {
     loom_value_id_t product = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_MUL, *out_quotient, divisor,
-        i64_type, location, &product));
+        builder, LOOM_OP_SCALAR_MULI, *out_quotient, divisor, i64_type,
+        location, &product));
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, dividend, product,
-        i64_type, location, out_remainder));
+        builder, LOOM_OP_SCALAR_SUBI, dividend, product, i64_type, location,
+        out_remainder));
   }
   return iree_ok_status();
 }
@@ -902,11 +826,10 @@ static iree_status_t loom_scalar_wide_division_build_restoring(
       loom_scalar_ctlzi_result(divisor_zeros), wide, location, &common));
   loom_value_id_t distance = LOOM_VALUE_ID_INVALID, top = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB,
-      loom_scalar_ctlzi_result(divisor_zeros), loom_scalar_minui_result(common),
-      wide, location, &distance));
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, true, divisor, distance, wide, location, &top));
+      builder, LOOM_OP_SCALAR_SUBI, loom_scalar_ctlzi_result(divisor_zeros),
+      loom_scalar_minui_result(common), wide, location, &distance));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHLI, divisor, distance, wide, location, &top));
 
   loom_op_t *begin = NULL, *step = NULL, *count = NULL, *end = NULL;
   IREE_RETURN_IF_ERROR(loom_index_constant_build(builder, loom_attr_i64(0),
@@ -945,23 +868,23 @@ static iree_status_t loom_scalar_wide_division_build_restoring(
       builder, LOOM_SCALAR_CMPI_PREDICATE_UGE, residual, digit, location,
       &take));
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-      builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_SUB, residual, digit, wide,
-      location, &difference));
+      builder, LOOM_OP_SCALAR_SUBI, residual, digit, wide, location,
+      &difference));
   IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_select(
       builder, take, difference, residual, wide, location, &carried[0]));
-  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-      builder, false, digit, bit, wide, location, &carried[1]));
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+      builder, LOOM_OP_SCALAR_SHRUI, digit, bit, wide, location, &carried[1]));
   if (out_quotient) {
     loom_op_t* next_bit = NULL;
     IREE_RETURN_IF_ERROR(loom_scalar_extui_build(
         builder, take, loom_type_scalar(LOOM_SCALAR_TYPE_I1), wide, location,
         &next_bit));
     loom_value_id_t doubled = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_shift(
-        builder, true, loom_region_entry_arg_id(body, 3), bit, wide, location,
-        &doubled));
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
-        builder, LOOM_SCALAR_WIDE_DIVISION_BINARY_OR, doubled,
+        builder, LOOM_OP_SCALAR_SHLI, loom_region_entry_arg_id(body, 3), bit,
+        wide, location, &doubled));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_ORI, doubled,
         loom_scalar_extui_result(next_bit), wide, location, &carried[2]));
     *out_quotient = loom_op_results(loop)[2];
   }
@@ -970,6 +893,101 @@ static iree_status_t loom_scalar_wide_division_build_restoring(
       loom_scf_yield_build(builder, carried, carry_count, location, &yield_op));
   loom_builder_restore(builder, saved);
   *out_remainder = loom_op_results(loop)[0];
+  return iree_ok_status();
+}
+
+// Let W = 2^32 and m = floor((2^64 - 1) / d). For d >= W, m fits a
+// word. The estimate high64(n*m) is at most one short of n/d because
+// 0 < 2^64 - m*d <= d. Its product with d fits exactly, so the residual
+// both decides the correction and supplies the remainder.
+static iree_status_t loom_scalar_wide_division_build_reciprocal(
+    loom_builder_t* builder, loom_value_id_t dividend, loom_value_id_t divisor,
+    const loom_scalar_wide_division_match_t* match, loom_location_id_t location,
+    loom_value_id_t* out_value) {
+  const uint64_t magnitude = match->constant_divisor;
+  const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I64);
+  if (iree_is_power_of_two_uint64(magnitude)) {
+    const bool quotient = match->result == LOOM_SCALAR_WIDE_DIVISION_QUOTIENT;
+    return loom_scalar_wide_division_build_immediate(
+        builder, quotient ? LOOM_OP_SCALAR_SHRUI : LOOM_OP_SCALAR_ANDI,
+        dividend,
+        quotient ? (int64_t)iree_math_floor_log2_u64(magnitude)
+                 : (int64_t)(magnitude - 1),
+        type, location, out_value);
+  }
+
+  // For d > 2^63 the quotient is just the comparison n >= d.
+  loom_value_id_t estimate = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t residual = dividend;
+  if (magnitude <= INT64_MAX) {
+    const uint64_t multiplier = UINT64_MAX / magnitude;
+    loom_value_id_t factor = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t shift = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t high = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t upper = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_constant(
+        builder, (int64_t)multiplier, LOOM_SCALAR_TYPE_I64, location, &factor));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_constant(
+        builder, 32, LOOM_SCALAR_TYPE_I64, location, &shift));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_SHRUI, dividend, shift, type, location, &high));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_MULI, high, factor, type, location, &upper));
+
+    // Rounding n down to a word boundary discards at most W-1. Include
+    // the low product's carry only if that loss plus the reciprocal error
+    // (2^64 - m*d) could exceed d and require a second correction.
+    const uint64_t reciprocal_error = UINT64_MAX % magnitude + 1;
+    if (reciprocal_error + UINT32_MAX > magnitude) {
+      loom_value_id_t low = LOOM_VALUE_ID_INVALID;
+      loom_value_id_t low_product = LOOM_VALUE_ID_INVALID;
+      loom_value_id_t carry = LOOM_VALUE_ID_INVALID;
+      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_immediate(
+          builder, LOOM_OP_SCALAR_ANDI, dividend, UINT32_MAX, type, location,
+          &low));
+      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+          builder, LOOM_OP_SCALAR_MULI, low, factor, type, location,
+          &low_product));
+      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+          builder, LOOM_OP_SCALAR_SHRUI, low_product, shift, type, location,
+          &carry));
+      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+          builder, LOOM_OP_SCALAR_ADDI, upper, carry, type, location, &upper));
+    }
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_SHRUI, upper, shift, type, location,
+        &estimate));
+    loom_value_id_t product = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_MULI, estimate, divisor, type, location,
+        &product));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_SUBI, dividend, product, type, location,
+        &residual));
+  }
+  loom_value_id_t correct = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_compare(
+      builder, LOOM_SCALAR_CMPI_PREDICATE_UGE, residual, divisor, location,
+      &correct));
+  if (match->result == LOOM_SCALAR_WIDE_DIVISION_QUOTIENT) {
+    loom_op_t* increment = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_extui_build(
+        builder, correct, loom_type_scalar(LOOM_SCALAR_TYPE_I1), type, location,
+        &increment));
+    *out_value = loom_scalar_extui_result(increment);
+    if (estimate != LOOM_VALUE_ID_INVALID) {
+      IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+          builder, LOOM_OP_SCALAR_ADDI, estimate, *out_value, type, location,
+          out_value));
+    }
+  } else {
+    loom_value_id_t reduced = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, LOOM_OP_SCALAR_SUBI, residual, divisor, type, location,
+        &reduced));
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_select(
+        builder, correct, reduced, residual, type, location, out_value));
+  }
   return iree_ok_status();
 }
 
@@ -999,7 +1017,17 @@ static iree_status_t loom_scalar_wide_division_build_results(
   }
   loom_value_id_t quotient = LOOM_VALUE_ID_INVALID;
   loom_value_id_t remainder = LOOM_VALUE_ID_INVALID;
-  if (match->word_dividend) {
+  if (match->constant_divisor > UINT32_MAX) {
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_reciprocal(
+        builder, dividend, divisor, match, location,
+        has_quotient ? &quotient : &remainder));
+  } else if (match->constant_divisor && match->is_signed) {
+    // Reuse the target's unsigned word division and shift/mask reductions.
+    IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_binary(
+        builder, has_quotient ? LOOM_OP_SCALAR_DIVUI : LOOM_OP_SCALAR_REMUI,
+        dividend, divisor, match->source_type, location,
+        has_quotient ? &quotient : &remainder));
+  } else if (match->word_dividend) {
     IREE_RETURN_IF_ERROR(loom_scalar_wide_division_build_word_dividend(
         builder, dividend, divisor, location, has_quotient ? &quotient : NULL,
         has_remainder ? &remainder : NULL));

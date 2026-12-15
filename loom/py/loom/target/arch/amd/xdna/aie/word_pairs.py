@@ -480,8 +480,10 @@ def rules(
                 priority=1,
                 guards=(
                     Guard.value_type("result", _I64),
-                    Guard.value_i64_range(bottom, 0, 2**32 - 1),
+                    # Reject overlapping words with a divisibility fact before
+                    # the low range can trigger symbolic proofs through selects.
                     Guard.value_divisible_by(top, 2**32),
+                    Guard.value_i64_range(bottom, 0, 2**32 - 1),
                 ),
                 emit=(
                     EmitRegisterSlice(ValueRef.operand(bottom), low, unit_count=1),
