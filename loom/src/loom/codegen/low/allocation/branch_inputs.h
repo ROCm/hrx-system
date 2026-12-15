@@ -11,6 +11,7 @@
 
 #include "loom/codegen/low/allocation/target_constraints.h"
 #include "loom/codegen/low/placement.h"
+#include "loom/util/cfg_graph.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,8 @@ typedef struct loom_low_branch_inputs_t {
   uint32_t count;
   // Required physical storage owner of each value.
   const loom_value_ordinal_t* owners;
+  // Unprefixed result ranges. Start is one plus a live-through ordinal or zero.
+  const loom_low_placement_relation_range_t* arguments;
   // Content version of each required alias or INVALID if independent.
   const loom_value_ordinal_t* versions;
   // Prefix offsets of values in the unit identity forest.
@@ -31,6 +34,24 @@ typedef struct loom_low_branch_inputs_t {
   // Transparent per-unit identities, compressed and extended during selection.
   uint32_t* unit_origins;
 } loom_low_branch_inputs_t;
+
+// Records the first change of participating lanes in each block during
+// scheduled packet collection. A narrowing write cannot activate other lanes.
+// The first replacement allocates the function's scratch table.
+typedef struct loom_low_branch_mask_t loom_low_branch_mask_t;
+iree_status_t loom_low_branch_mask_record_replacement(
+    const loom_cfg_graph_t* graph, const loom_op_t* op,
+    iree_arena_allocator_t* scratch_arena, loom_low_branch_mask_t** masks);
+
+// Records an implicit input for block arguments sharing required storage
+// with a value read by incoming lanes. Borrows the source starts as scratch.
+// Returns whether the zeroed result ranges now contain any inputs.
+bool loom_low_branch_inputs_index_live_through(
+    const loom_liveness_analysis_t* liveness, const loom_cfg_graph_t* graph,
+    const loom_low_descriptor_set_t* descriptors, loom_low_branch_mask_t* masks,
+    const loom_value_ordinal_t* owners,
+    loom_low_placement_relation_range_t* sources,
+    loom_low_placement_relation_range_t* arguments);
 
 // Selects one provider per destination on each edge and checks that distinct
 // required inputs can coexist. The unprefixed source ranges are scratch.

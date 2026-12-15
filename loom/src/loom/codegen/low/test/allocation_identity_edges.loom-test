@@ -570,3 +570,100 @@ edge right -> join: moves=0
 value %a: test.i32 -> target_id[1:1]
 value %b: test.i32 -> target_id[1:1]
 value %value: test.i32 -> target_id[1:1]
+
+// ====
+
+// The required source dies on the left, but another name for its storage
+// stays live. The ordinary right edge cannot replace the original value.
+// RUN: emit low-allocation-query @live_through_alias
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @live_through_alias(%condition: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  %saved = test.const.i32 17
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  %alias = low.assume %saved [range(%saved, 0, 64)] : reg<test.i32>
+  low.br.identity(0, 1) ^join(%alias: reg<test.i32>)
+^right:
+  %other = test.const.i32 43
+  // ERROR@+1: BACKEND/064 {first_value_name="saved", second_value_name="other"}
+  low.br ^join(%other: reg<test.i32>)
+^join(%value: reg<test.i32>):
+  return %value, %saved
+}
+
+// ====
+
+// A later exit still observes the entry value after an ordinary backedge.
+// RUN: emit low-allocation-query @live_through_loop
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @live_through_loop(%condition: reg<test.i32>, %saved: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.br.identity(0, 1) ^loop(%saved: reg<test.i32>)
+^loop(%current: reg<test.i32>):
+  low.cond_br %condition, ^back, ^exit : reg<test.i32>
+^back:
+  %next = test.add.i32 %current, %current
+  // ERROR@+1: BACKEND/064 {first_value_name="saved", second_value_name="next"}
+  low.br ^loop(%next: reg<test.i32>)
+^exit:
+  return %current, %saved
+}
+
+// ====
+
+// The ordinary operand and the live-through name contain the same two words.
+// RUN: emit low-allocation-query @live_through_copy edge-moves values=%saved,%value
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @live_through_copy(%condition: reg<test.i32>, %saved: reg<test.i32 x2>) -> (reg<test.i32 x2>, reg<test.i32 x2>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^join(%saved: reg<test.i32 x2>)
+^right:
+  %same = copy %saved : reg<test.i32 x2> -> reg<test.i32 x2>
+  low.br ^join(%same: reg<test.i32 x2>)
+^join(%value: reg<test.i32 x2>):
+  return %value, %saved
+}
+
+// ----
+payload edges: 2
+edge left -> join: moves=0
+edge right -> join: moves=2
+move test.i32:target_id[1] <- test.i32:target_id[3]
+move test.i32:target_id[2] <- test.i32:target_id[4]
+value %saved: test.i32 -> target_id[1:2]
+value %value: test.i32 -> target_id[1:2]
+
+// ====
+
+// The relay only acquires the shared storage requirement on its outgoing
+// edge. Its ordinary incoming edge preserves the still-observable source.
+// RUN: emit low-allocation-query @live_through_relay edge-moves values=%saved,%relayed,%value
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @live_through_relay(%condition: reg<test.i32>, %saved: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  low.cond_br %condition, ^left, ^right : reg<test.i32>
+^left:
+  low.br.identity(0, 1) ^join(%saved: reg<test.i32>)
+^right:
+  low.br ^relay(%saved: reg<test.i32>)
+^relay(%relayed: reg<test.i32>):
+  low.br.identity(0, 1) ^join(%relayed: reg<test.i32>)
+^join(%value: reg<test.i32>):
+  return %value, %saved
+}
+
+// ----
+payload edges: 3
+edge left -> join: moves=0
+edge right -> relay: moves=0
+edge relay -> join: moves=0
+value %saved: test.i32 -> target_id[1:1]
+value %relayed: test.i32 -> target_id[1:1]
+value %value: test.i32 -> target_id[1:1]

@@ -1417,8 +1417,8 @@ ERR_BACKEND_064 = ErrorDef(
         ErrorParam("second_value_id", ParamKind.U32),
     ),
     fix_hint=(
-        "Use one input, separate the live ranges, or remove the conflicting "
-        "storage requirement"
+        "Use one input, save the previous value with an independent copy, or "
+        "separate the conflicting live ranges"
     ),
 )
 

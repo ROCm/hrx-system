@@ -235,6 +235,9 @@ typedef uint32_t loom_low_register_part_mask_t;
 // leaving a loop retain those lanes while other lanes continue iterating;
 // expanded-execution writes must respect that cyclic storage lifetime.
 #define LOOM_LOW_REG_CLASS_FLAG_LANE_MASKED ((uint16_t)1u << 8)
+// Architectural state selecting the active lanes of LANE_MASKED storage.
+// A state write can activate different lanes unless it only narrows the mask.
+#define LOOM_LOW_REG_CLASS_FLAG_EXECUTION_MASK ((uint16_t)1u << 9)
 
 typedef enum loom_low_spill_slot_space_e {
   // Unknown or uninitialized spill storage space.

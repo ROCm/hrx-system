@@ -458,26 +458,28 @@ _VGPR_CLASS = RegClass(
     32,
     SpillSlotSpace.SCRATCH,
     class_id=1,
-    flags=(RegClassFlag.PHYSICAL, RegClassFlag.EXCHANGE),
+    flags=(RegClassFlag.PHYSICAL, RegClassFlag.EXCHANGE, RegClassFlag.LANE_MASKED),
     allocatable_count=256,
     full_register_part_mask=_REG_PART_VGPR_FULL32_MASK,
 )
 
 
-def _state_reg_class(class_id: int, name: str, unit_bits: int) -> RegClass:
+def _state_reg_class(
+    class_id: int, name: str, unit_bits: int, *flags: RegClassFlag
+) -> RegClass:
     return RegClass(
         name,
         unit_bits,
         SpillSlotSpace.PRIVATE,
         class_id=class_id,
-        flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE),
+        flags=(RegClassFlag.PHYSICAL, RegClassFlag.UNSPILLABLE, *flags),
         allocatable_count=1,
     )
 
 
 _COMMON_STATE_CLASSES = (
     _state_reg_class(2, _REG_SCC, 1),
-    _state_reg_class(3, _REG_EXEC, 64),
+    _state_reg_class(3, _REG_EXEC, 64, RegClassFlag.EXECUTION_MASK),
     _state_reg_class(4, _REG_VCC, 64),
 )
 _RDNA_M0_CLASS = _state_reg_class(5, _REG_M0, 32)
@@ -510,13 +512,6 @@ def _amdgpu_core_descriptor_set(
     categories: tuple[DescriptorCategory, ...] = AMDGPU_DESCRIPTOR_CATEGORIES,
 ) -> DescriptorSet:
     _validate_amdgpu_reg_class_spill_slots(key, reg_classes)
-    reg_classes = tuple(
-        replace(reg_class, flags=(*reg_class.flags, RegClassFlag.LANE_MASKED))
-        if reg_class.name in (_REG_VGPR, _REG_AGPR)
-        and RegClassFlag.LANE_MASKED not in reg_class.flags
-        else reg_class
-        for reg_class in reg_classes
-    )
     file_stem = _amdgpu_descriptor_set_file_stem(key)
     c_suffix = _amdgpu_camel_case(file_stem)
     c_enum_stem = file_stem.upper()

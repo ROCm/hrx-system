@@ -98,6 +98,8 @@ typedef struct loom_low_placement_build_state_t {
   uint32_t* edge_relation_indices;
   // Lazily allocated parameter-order preferences indexed by liveness interval.
   uint16_t* forwarded_argument_numbers;
+  // First change of participating lanes per block, when storage is shared.
+  loom_low_branch_mask_t* branch_masks;
   // Storage summary populated during collection and indexed during append.
   struct {
     // Final mandatory writing relation indices in liveness operation order.
@@ -112,7 +114,7 @@ typedef struct loom_low_placement_build_state_t {
     loom_low_placement_storage_flags_t flags;
   } storage;
   // Relation ranges indexed by result ordinal or hard-location storage owner.
-  // Before prefixing, start marks a reserved defining-transfer first slot.
+  // Branch selection borrows the zeroed starts for live-through inputs.
   loom_low_placement_relation_range_t* ranges_by_result_ordinal;
   // Relation indices grouped by source ordinal or hard-location storage owner.
   uint32_t* relation_indices_by_source_ordinal;
@@ -144,7 +146,7 @@ typedef struct loom_low_placement_build_state_t {
   iree_host_size_t packet_move_unit_count;
   // Number of Low direct branches that may require edge copies.
   uint32_t edge_copy_group_count;
-  // Several payloads or different required inputs name the same storage.
+  // Explicit or live-through branch inputs can name the same storage.
   bool has_shared_bindings;
   // Total units covered by Low direct-branch relations.
   iree_host_size_t branch_unit_count;
@@ -1056,6 +1058,21 @@ static iree_status_t loom_low_placement_collect_op_relations(
   for (uint16_t i = 0; i < descriptor->operand_count; ++i) {
     const loom_low_operand_t* operand =
         loom_low_descriptor_operand(state->descriptor_set, descriptor, i);
+    if (iree_any_bit_set(operand->flags, LOOM_LOW_OPERAND_FLAG_STATE_WRITE) &&
+        !iree_any_bit_set(operand->flags,
+                          LOOM_LOW_OPERAND_FLAG_NARROWS_EXECUTION_MASK) &&
+        state->tied_storage_origins_by_value_ordinal &&
+        state->liveness->block_count > 1) {
+      const uint16_t reg_class =
+          state->descriptor_set->reg_class_alts[operand->reg_class_alt_start]
+              .reg_class_id;
+      if (iree_any_bit_set(state->descriptor_set->reg_classes[reg_class].flags,
+                           LOOM_LOW_REG_CLASS_FLAG_EXECUTION_MASK)) {
+        IREE_RETURN_IF_ERROR(loom_low_branch_mask_record_replacement(
+            state->loop_nest->graph, op, state->scratch_arena,
+            &state->branch_masks));
+      }
+    }
     if (operand->source_value_index == LOOM_LOW_ID_NONE) {
       continue;
     }
@@ -1412,6 +1429,14 @@ static void loom_low_placement_link_units(
 // No per-unit identity or availability table survives construction.
 static iree_status_t loom_low_placement_select_copy_sources(
     loom_low_placement_build_state_t* state) {
+  const bool has_live_through =
+      iree_any_bit_set(state->storage.flags,
+                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES) &&
+      loom_low_branch_inputs_index_live_through(
+          state->liveness, state->loop_nest->graph, state->descriptor_set,
+          state->branch_masks, state->tied_storage_origins_by_value_ordinal,
+          state->ranges_by_source_ordinal, state->ranges_by_result_ordinal);
+  state->has_shared_bindings |= has_live_through;
   if (state->edge_relation_count == 0 ||
       (!state->has_shared_bindings &&
        !iree_any_bit_set(
@@ -1686,14 +1711,19 @@ static iree_status_t loom_low_placement_select_copy_sources(
         .rows = shared_inputs,
         .count = input_count,
         .owners = state->tied_storage_origins_by_value_ordinal,
+        .arguments = state->ranges_by_result_ordinal,
         .versions = versions,
         .unit_starts = starts,
         .unit_origins = origins,
     };
-    return loom_low_branch_inputs_select(
+    IREE_RETURN_IF_ERROR(loom_low_branch_inputs_select(
         &inputs, state->liveness, state->target_constraints,
         state->ranges_by_source_ordinal, state->scratch_arena,
-        &state->shared_input_count);
+        &state->shared_input_count));
+    if (has_live_through) {
+      memset(state->ranges_by_result_ordinal, 0,
+             value_count * sizeof(*state->ranges_by_result_ordinal));
+    }
   }
   return iree_ok_status();
 }
