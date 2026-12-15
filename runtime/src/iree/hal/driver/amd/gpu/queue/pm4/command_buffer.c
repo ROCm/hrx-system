@@ -946,10 +946,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_prepare_grid(
     return iree_ok_status();
   }
 
-  // Even invariant addresses require a join before overwriting private
-  // geometry that an earlier invocation might still be reading.
+  // Each invocation writes fresh geometry but may keep fixed addresses.
   buffer->program->writes_private_data = true;
-  buffer->program->invariant_fixups = false;
   uint32_t batch_offset;
   void* batch;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(

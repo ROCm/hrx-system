@@ -69,17 +69,21 @@ TEST_P(ProgramTest, NativeEntryPublishesItsActualProducers) {
       0xc0043700, 0x00100200, 0x45670100, 0x23, 0x55667788, 0x11223344,
       0xc0043700, 0x00100200, 0x45670110, 0x23, 0x45670100, 0x23,
   };
-  const uint32_t fixup_word_count = packets ? IREE_ARRAYSIZE(fixup_words) : 0;
-  const uint32_t count = iree_hal_amd_gpu_pm4_program_word_count(
-      &program, &instance, &profile, program.fixup_count, fixup_word_count);
+  const auto update = iree_hal_amd_gpu_pm4_program_update(
+      &program, &instance, packets ? IREE_ARRAYSIZE(fixup_words) : 0,
+      /*invariant_fixups=*/false, /*writes_private_data=*/false);
+  EXPECT_EQ(update.shader_copy, !initialized && large);
+  EXPECT_EQ(update.shader_fixup_count,
+            fixups && !packets ? program.fixup_count : 0u);
+  const uint32_t count =
+      iree_hal_amd_gpu_pm4_program_word_count(&profile, update);
   const uint32_t padding = chain ? 6 : 0;
   iree_hal_amd_gpu_pm4_program_arguments_t arguments = {};
   std::array<uint32_t, 128> words;
   words.fill(0xDEADBEEF);
   auto* end = iree_hal_amd_gpu_pm4_program_emit(
       &program, &instance, entry, &profile, kArgumentAddress, 0x900008,
-      &arguments, program.fixup_count, fixup_word_count, fixup_words, padding,
-      words.data());
+      &arguments, update, fixup_words, padding, words.data());
   ASSERT_EQ(end - words.data(), count + padding);
   ASSERT_LT(count + padding, words.size());
   EXPECT_EQ(*end, 0xDEADBEEFu);
@@ -151,7 +155,7 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::Values(0u, 1u, 2u), ::testing::Bool(),
                        ::testing::Bool(), ::testing::Bool()));
 
-TEST(ProgramReplayTest, PreservedAddressesNeedNoRepairOrReaderJoin) {
+TEST(ProgramReplayTest, FixedAddressesOnlyJoinPreviousReadersForPrivateWrites) {
   const iree_hal_amd_gpu_gfxip_version_t versions[] = {
       {11, 0, 0}, {12, 0, 0}, {12, 5, 0}};
   for (const auto version : versions) {
@@ -170,20 +174,30 @@ TEST(ProgramReplayTest, PreservedAddressesNeedNoRepairOrReaderJoin) {
         .join_previous = true,
     };
     const iree_hal_amd_gpu_pm4_program_block_t entry = {256, 1024};
-    std::array<uint32_t, 13> words;
-    words.fill(0xDEADBEEF);
-    auto* end = iree_hal_amd_gpu_pm4_program_emit(&program, &instance, entry,
-                                                  &profile, 0, 0, nullptr, 0, 0,
-                                                  nullptr, 0, words.data());
-    EXPECT_EQ(end - words.data(), iree_hal_amd_gpu_pm4_program_word_count(
-                                      &program, &instance, &profile, 0, 0));
-    const std::vector<uint32_t> expected = {
-        0xc0065800, 0,          0xffffffff, 0xff,
-        0,          0,          0x0a,       profile.acquire,
-        0xc0023f00, 0x45670100, 0x23,       1024u | (1u << 23),
-    };
-    EXPECT_EQ(std::vector<uint32_t>(words.data(), end), expected);
-    EXPECT_EQ(*end, 0xDEADBEEFu);
+    for (bool writes : {false, true}) {
+      const auto update = iree_hal_amd_gpu_pm4_program_update(
+          &program, &instance, 0, /*invariant_fixups=*/true, writes);
+      EXPECT_EQ(update.copy_length, 0u);
+      EXPECT_EQ(update.shader_fixup_count, 0u);
+      EXPECT_EQ(update.fixup_word_count, 0u);
+      std::array<uint32_t, 15> words;
+      words.fill(0xDEADBEEF);
+      auto* end = iree_hal_amd_gpu_pm4_program_emit(
+          &program, &instance, entry, &profile, 0, 0, nullptr, update, nullptr,
+          0, words.data());
+      EXPECT_EQ(end - words.data(),
+                iree_hal_amd_gpu_pm4_program_word_count(&profile, update));
+      std::vector<uint32_t> expected = {
+          0xc0065800, 0,          0xffffffff, 0xff,
+          0,          0,          0x0a,       profile.acquire,
+          0xc0023f00, 0x45670100, 0x23,       1024u | (1u << 23),
+      };
+      if (writes) {
+        expected.insert(expected.begin(), {0xc0004600, 0x80000407});
+      }
+      EXPECT_EQ(std::vector<uint32_t>(words.data(), end), expected);
+      EXPECT_EQ(*end, 0xDEADBEEFu);
+    }
   }
 }
 

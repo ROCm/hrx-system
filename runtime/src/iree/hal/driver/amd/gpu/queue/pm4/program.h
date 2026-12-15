@@ -97,17 +97,34 @@ uint32_t* iree_hal_amd_gpu_pm4_fixup_packets_emit(
     const iree_hal_amd_gpu_fixup_t* entries, uint32_t entry_count,
     const uint64_t* values, uint64_t target_address, uint32_t* words);
 
-// Native invocation extent, excluding caller-owned waits, optional padding,
-// and retirement. The reservation remains exclusive through emission, so the
-// same initialized/join facts govern both sizing and encoding. fixup_count is
-// zero when this invocation preserves previously applied invariant repairs.
-uint32_t iree_hal_amd_gpu_pm4_program_word_count(
+// Work needed to reuse one exclusively reserved placement. Counts describe
+// the actual shader or packet work, independent of the reader dependency.
+typedef struct iree_hal_amd_gpu_pm4_program_update_t {
+  // Bytes to initialize, or zero for a warm instance.
+  uint64_t copy_length;
+  // Relocations applied by the shader, or zero for packet or fixed addresses.
+  uint32_t shader_fixup_count;
+  // Confirmed-write packet extent, or zero for shader or fixed addresses.
+  uint16_t fixup_word_count;
+  // Initialization exceeds the CP-DMA packet extent and uses a shader.
+  bool shader_copy;
+  // Join earlier dispatches before overwriting their addresses or private data.
+  bool join_previous;
+} iree_hal_amd_gpu_pm4_program_update_t;
+
+// Selects required initialization, address repair, and reader ordering once
+// for argument reservation, packet sizing, and emission.
+iree_hal_amd_gpu_pm4_program_update_t iree_hal_amd_gpu_pm4_program_update(
     const iree_hal_amd_gpu_program_t* program,
     const iree_hal_amd_gpu_program_instance_t* instance,
-    const iree_hal_amd_gpu_pm4_barrier_profile_t* profile, uint32_t fixup_count,
-    uint32_t fixup_word_count);
+    uint16_t fixup_word_count, bool invariant_fixups, bool writes_private_data);
 
-// Publishes host input, initializes a cold placement, applies all fixups, and
+// Native invocation extent excluding waits, optional padding, and retirement.
+uint32_t iree_hal_amd_gpu_pm4_program_word_count(
+    const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
+    iree_hal_amd_gpu_pm4_program_update_t update);
+
+// Publishes host input, initializes cold storage, applies any repairs, and
 // enters the resident block. Actual producer/consumer cache paths determine
 // visibility. Padding precedes the final entry, including terminal CHAIN.
 // A bounded, already encoded fixup sequence replaces the shader when supplied.
@@ -118,9 +135,9 @@ uint32_t* iree_hal_amd_gpu_pm4_program_emit(
     iree_hal_amd_gpu_pm4_program_block_t entry,
     const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
     uint64_t argument_address, uint64_t values_address,
-    iree_hal_amd_gpu_pm4_program_arguments_t* arguments, uint32_t fixup_count,
-    uint32_t fixup_word_count, const uint32_t* fixup_words, uint32_t padding,
-    uint32_t* words);
+    iree_hal_amd_gpu_pm4_program_arguments_t* arguments,
+    iree_hal_amd_gpu_pm4_program_update_t update, const uint32_t* fixup_words,
+    uint32_t padding, uint32_t* words);
 
 // Emits a launch for a nonempty, admitted fixup table. Workgroups contain 64
 // lanes, with one complete DWORD per lane. The caller owns visibility before

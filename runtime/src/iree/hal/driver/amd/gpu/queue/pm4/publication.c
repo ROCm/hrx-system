@@ -633,15 +633,6 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
   const uint64_t sample_length = profile ? (uint64_t)profile->completion.count *
                                                profile->completion.sample_stride
                                          : 0;
-  iree_hal_amd_gpu_byte_storage_t* arguments = queue->producer.arguments;
-  uint64_t offset, argument_end;
-  const iree_hal_amd_gpu_pm4_publication_result_t argument_result =
-      iree_hal_amd_gpu_pm4_reserve_arguments(queue, command->argument_length,
-                                             command->argument_alignment,
-                                             &offset, &argument_end);
-  if (argument_result != IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED) {
-    return argument_result;
-  }
   uint64_t sample_offset = 0, sample_end = 0;
   if (sample_length) {
     const iree_hal_amd_gpu_byte_reservation_t sample =
@@ -662,17 +653,29 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
     }
   }
   iree_hal_amd_gpu_program_instance_t* instance = invocation->instance;
-  // Acceptance installs a nonzero epoch only after this instance's initial
-  // repairs. Exclusive acquisition has already proved every prior use ordered
-  // or retired; fixed addresses need neither rewriting nor a reader join.
-  const uint32_t fixup_count =
-      instance && !(command->invariant_fixups && instance->last_epoch)
-          ? program->fixup_count
+  iree_hal_amd_gpu_pm4_program_update_t update = {0};
+  if (instance) {
+    update = iree_hal_amd_gpu_pm4_program_update(
+        program, instance, command->fixup_word_count, command->invariant_fixups,
+        command->writes_private_data);
+  }
+  // A warmed fixed-address body refreshes private grids in resident storage.
+  // Only inline data and primary shader launches consume the argument arena.
+  const uint32_t argument_length =
+      command->inline_program || update.shader_copy || update.shader_fixup_count
+          ? command->argument_length
           : 0;
-  const uint32_t fixup_word_count = fixup_count ? command->fixup_word_count : 0;
+  iree_hal_amd_gpu_byte_storage_t* arguments = queue->producer.arguments;
+  uint64_t offset, argument_end;
+  const iree_hal_amd_gpu_pm4_publication_result_t argument_result =
+      iree_hal_amd_gpu_pm4_reserve_arguments(queue, argument_length,
+                                             command->argument_alignment,
+                                             &offset, &argument_end);
+  if (argument_result != IREE_HAL_AMD_GPU_PM4_PUBLICATION_FINISHED) {
+    return argument_result;
+  }
   uint64_t values_offset = 0, values_end = 0;
-  const bool shader_fixup = fixup_count && !fixup_word_count;
-  if (shader_fixup) {
+  if (update.shader_fixup_count) {
     const iree_hal_amd_gpu_byte_reservation_t reservation =
         iree_hal_amd_gpu_byte_storage_pool_reserve(
             &queue->values, (uint64_t)command->value_count * 8, 8,
@@ -684,12 +687,12 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
     }
   }
   const uint64_t values_address =
-      shader_fixup ? queue->values.current->address + values_offset : 0;
-  const uint32_t program_words =
-      command->inline_program ? 8 + command->entry.word_count
-                              : iree_hal_amd_gpu_pm4_program_word_count(
-                                    program, instance, &queue->options.barriers,
-                                    fixup_count, fixup_word_count);
+      update.shader_fixup_count ? queue->values.current->address + values_offset
+                                : 0;
+  const uint32_t program_words = command->inline_program
+                                     ? 8 + command->entry.word_count
+                                     : iree_hal_amd_gpu_pm4_program_word_count(
+                                           &queue->options.barriers, update);
   const uint32_t scratch_words = iree_hal_amd_gpu_pm4_scratch_word_count(
       &queue->producer.scratch, command->scratch_wave_byte_length,
       queue->kernel != NULL);
@@ -751,13 +754,14 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
         invocation, queue->options.queue_ordinal, queue->grid.address,
         dispatch_id, sample_address, arguments->address + offset, upload,
         prepared_words);
-  } else if (fixup_count) {
+  } else if (update.shader_fixup_count || update.fixup_word_count) {
     status = iree_hal_amd_gpu_pm4_command_invocation_write(
         invocation, queue->options.queue_ordinal, queue->grid.address,
         dispatch_id, continuation, sample_address,
-        shader_fixup ? (void*)(queue->values.current->memory.contents.data +
-                               values_offset)
-                     : NULL,
+        update.shader_fixup_count
+            ? (void*)(queue->values.current->memory.contents.data +
+                      values_offset)
+            : NULL,
         prepared_words);
   }
   if (!iree_status_is_ok(status)) {
@@ -795,8 +799,8 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
   } else {
     words = iree_hal_amd_gpu_pm4_program_emit(
         program, instance, command->entry, &queue->options.barriers,
-        arguments->address + offset, values_address, (void*)upload, fixup_count,
-        fixup_word_count, prepared_words, root_padding, words);
+        arguments->address + offset, values_address, (void*)upload, update,
+        prepared_words, root_padding, words);
   }
   return iree_hal_amd_gpu_pm4_publish_commit(
       queue, submission, position, &reservation, body_words, entry_words,

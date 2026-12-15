@@ -132,15 +132,6 @@ uint32_t* iree_hal_amd_gpu_pm4_control_program_emit(
                                                    launch->dispatch_initiator);
 }
 
-static uint64_t iree_hal_amd_gpu_pm4_program_copy_length(
-    const iree_hal_amd_gpu_program_t* program,
-    const iree_hal_amd_gpu_program_instance_t* instance) {
-  return instance->ordinal
-             ? program->byte_length
-             : program->fixup_offset + (uint64_t)program->fixup_count *
-                                           sizeof(iree_hal_amd_gpu_fixup_t);
-}
-
 uint32_t iree_hal_amd_gpu_pm4_fixup_packet_word_count(
     const iree_hal_amd_gpu_fixup_t* entries, uint32_t entry_count) {
   uint32_t word_count = entry_count;
@@ -179,26 +170,53 @@ uint32_t* iree_hal_amd_gpu_pm4_fixup_packets_emit(
   return words;
 }
 
-uint32_t iree_hal_amd_gpu_pm4_program_word_count(
+iree_hal_amd_gpu_pm4_program_update_t iree_hal_amd_gpu_pm4_program_update(
     const iree_hal_amd_gpu_program_t* program,
     const iree_hal_amd_gpu_program_instance_t* instance,
-    const iree_hal_amd_gpu_pm4_barrier_profile_t* profile, uint32_t fixup_count,
-    uint32_t fixup_word_count) {
-  uint32_t count = 8 + 4;  // Host input publication and resident IB entry.
+    uint16_t fixup_word_count, bool invariant_fixups,
+    bool writes_private_data) {
+  iree_hal_amd_gpu_pm4_program_update_t update = {0};
   if (!instance->initialized) {
-    if (iree_hal_amd_gpu_pm4_program_copy_length(program, instance) >
-        UINT64_C(0x03ffffff)) {
+    update.copy_length =
+        instance->ordinal
+            ? program->byte_length
+            : program->fixup_offset + (uint64_t)program->fixup_count *
+                                          sizeof(iree_hal_amd_gpu_fixup_t);
+    update.shader_copy = update.copy_length > UINT64_C(0x03ffffff);
+  }
+  // A nonzero epoch means the instance's first repairs were accepted.
+  if (!invariant_fixups || !instance->last_epoch) {
+    update.fixup_word_count = fixup_word_count;
+    update.shader_fixup_count = fixup_word_count ? 0 : program->fixup_count;
+  }
+  update.join_previous = instance->join_previous &&
+                         (update.shader_fixup_count ||
+                          update.fixup_word_count || writes_private_data);
+  return update;
+}
+
+uint32_t iree_hal_amd_gpu_pm4_program_word_count(
+    const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
+    iree_hal_amd_gpu_pm4_program_update_t update) {
+  uint32_t count = 8 + 4;  // Host input publication and resident IB entry.
+  if (update.join_previous) {
+    count += 2;
+  }
+  if (update.copy_length) {
+    if (update.shader_copy) {
       count += 31 + 2 + 8;  // Shader copy, execution join, and visibility.
     } else {
       count += 7 + 7;  // CP-DMA copy and execution join.
-      if (!fixup_count && profile->command_processor_bypasses_l2) {
+      if (!update.fixup_word_count && !update.shader_fixup_count &&
+          profile->command_processor_bypasses_l2) {
         count += 8;  // Publish copied commands to bypassing command fetch.
       }
     }
   }
-  if (fixup_count) {
-    count += (instance->join_previous ? 2 : 0) +
-             (fixup_word_count ? fixup_word_count : 31 + 2) + 8;
+  if (update.fixup_word_count) {
+    count += update.fixup_word_count + 8;
+  } else if (update.shader_fixup_count) {
+    count += 31 + 2 + 8;
   }
   return count;
 }
@@ -209,34 +227,32 @@ uint32_t* iree_hal_amd_gpu_pm4_program_emit(
     iree_hal_amd_gpu_pm4_program_block_t entry,
     const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
     uint64_t argument_address, uint64_t values_address,
-    iree_hal_amd_gpu_pm4_program_arguments_t* arguments, uint32_t fixup_count,
-    uint32_t fixup_word_count, const uint32_t* fixup_words, uint32_t padding,
-    uint32_t* words) {
+    iree_hal_amd_gpu_pm4_program_arguments_t* arguments,
+    iree_hal_amd_gpu_pm4_program_update_t update, const uint32_t* fixup_words,
+    uint32_t padding, uint32_t* words) {
   const iree_hal_amd_gpu_pm4_program_pool_t* pool = iree_containerof(
       program->pool, iree_hal_amd_gpu_pm4_program_pool_t, storage);
-  const bool fixup = fixup_count != 0;
   const uint32_t command_publication =
       profile->command_processor_bypasses_l2 ? profile->release : 0;
   iree_hal_amd_gpu_program_source_t source = {0};
-  if (!instance->initialized || (fixup && !fixup_word_count)) {
+  if (update.copy_length || update.shader_fixup_count) {
     source = iree_hal_amd_gpu_program_source(program);
   }
-  if (fixup && !fixup_word_count) {
+  if (update.shader_fixup_count) {
     arguments->fixup = (iree_hal_amd_gpu_fixup_arguments_t){
         .entries = source.fixups,
         .values = values_address,
         .target = instance->address,
-        .entry_count = fixup_count,
+        .entry_count = update.shader_fixup_count,
     };
   }
-  if (instance->join_previous && fixup) {
+  if (update.join_previous) {
     words = iree_hal_amd_gpu_pm4_emit_compute_flush(words);
   }
   words = iree_hal_amd_gpu_pm4_emit_acquire(words, profile->acquire);
-  if (!instance->initialized) {
-    const uint64_t length =
-        iree_hal_amd_gpu_pm4_program_copy_length(program, instance);
-    if (length > UINT64_C(0x03ffffff)) {
+  if (update.copy_length) {
+    const uint64_t length = update.copy_length;
+    if (update.shader_copy) {
       arguments->copy = (iree_hal_amd_gpu_blit_arguments_t){
           .source = source.address,
           .target = instance->address,
@@ -258,28 +274,29 @@ uint32_t* iree_hal_amd_gpu_pm4_program_emit(
       // packet fixups overwrite it or command fetch reads the unpatched body.
       words = iree_hal_amd_gpu_pm4_emit_acquire(
           words, profile->shader |
-                     (!fixup || fixup_word_count ? command_publication : 0));
+                     (update.shader_fixup_count ? 0 : command_publication));
     } else {
       words = iree_hal_amd_gpu_pm4_emit_dma_copy(
           words, source.address, instance->address, (uint32_t)length);
       words = iree_hal_amd_gpu_pm4_emit_dma_flush(words);
-      if (!fixup && command_publication) {
+      if (!update.fixup_word_count && !update.shader_fixup_count &&
+          command_publication) {
         // CP-DMA writes through L2 even where command fetch bypasses it. An
         // immutable IB still needs publication after its cold native copy.
         words = iree_hal_amd_gpu_pm4_emit_acquire(words, command_publication);
       }
     }
   }
-  if (fixup_word_count) {
+  if (update.fixup_word_count) {
     iree_memcpy_write_only(words, fixup_words,
-                           fixup_word_count * sizeof(*words));
-    words += fixup_word_count;
+                           update.fixup_word_count * sizeof(*words));
+    words += update.fixup_word_count;
     words = iree_hal_amd_gpu_pm4_emit_acquire(
         words, profile->command_processor_bypasses_l2 ? profile->acquire
                                                       : profile->shader);
-  } else if (fixup) {
-    words = iree_hal_amd_gpu_pm4_fixup_emit(words, &pool->fixup,
-                                            argument_address, fixup_count);
+  } else if (update.shader_fixup_count) {
+    words = iree_hal_amd_gpu_pm4_fixup_emit(
+        words, &pool->fixup, argument_address, update.shader_fixup_count);
     words = iree_hal_amd_gpu_pm4_emit_compute_flush(words);
     words = iree_hal_amd_gpu_pm4_emit_acquire(
         words, profile->shader | command_publication);
