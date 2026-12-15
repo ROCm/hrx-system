@@ -798,7 +798,9 @@ TEST(LoopDomainRecurrenceTest, BoundedCountAndSourceRangesAreIndependent) {
   const auto discontinuous = loom_loop_domain_recurrence_facts(
       kUnsignedExclusive, 8, loom_value_facts_make(-1, 1, 1),
       loom_value_facts_make(4, 8, 1), loom_value_facts_exact_i64(1));
-  EXPECT_EQ(discontinuous.trip_count_kind, LOOM_LOOP_TRIP_COUNT_UNKNOWN);
+  EXPECT_EQ(discontinuous.trip_count_kind, LOOM_LOOP_TRIP_COUNT_BOUNDED);
+  EXPECT_EQ(discontinuous.trip_count, UINT8_MAX);
+  EXPECT_TRUE(loom_value_facts_is_unknown(discontinuous.exit_value));
   const auto unsigned_carrier = loom_loop_domain_recurrence_facts(
       kUnsignedExclusive, 8, loom_value_facts_make(127, 128, 1),
       loom_value_facts_make(130, 131, 1), loom_value_facts_exact_i64(1));
@@ -857,11 +859,16 @@ TEST(LoopDomainRecurrenceTest, RangedProofDoesNotTruncateOrGuessStep) {
       const auto facts = loom_loop_domain_recurrence_facts(
           flags, 32, wide_initial ? outside_carrier : initial,
           wide_initial ? upper : outside_carrier, unit_step);
-      EXPECT_EQ(facts.trip_count_kind, LOOM_LOOP_TRIP_COUNT_UNKNOWN);
+      EXPECT_EQ(facts.trip_count_kind, (flags & LOOM_LOOP_BOUND_INCLUSIVE)
+                                           ? LOOM_LOOP_TRIP_COUNT_UNKNOWN
+                                           : LOOM_LOOP_TRIP_COUNT_BOUNDED);
     }
     const auto unknown_index = loom_loop_domain_recurrence_facts(
         flags, 32, loom_value_facts_unknown(), upper, unit_step);
-    EXPECT_EQ(unknown_index.trip_count_kind, LOOM_LOOP_TRIP_COUNT_UNKNOWN);
+    EXPECT_EQ(unknown_index.trip_count_kind,
+              (flags & LOOM_LOOP_BOUND_INCLUSIVE)
+                  ? LOOM_LOOP_TRIP_COUNT_UNKNOWN
+                  : LOOM_LOOP_TRIP_COUNT_BOUNDED);
     const auto floating =
         loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 1.0);
     for (int operand = 0; operand < 3; ++operand) {
@@ -939,6 +946,23 @@ TEST(LoopDomainRecurrenceTest, DescendingRangesRetainEveryExit) {
   EXPECT_EQ(aligned.exit_value.known_divisor, 64);
 }
 
+TEST(LoopDomainRecurrenceTest, StrictUnitStrideCompletesAcrossCarrierWrap) {
+  for (uint8_t width : {8, 16, 32, 64}) {
+    for (const auto order : {kSignedExclusive, kUnsignedExclusive}) {
+      for (bool descending : {false, true}) {
+        const auto flags =
+            order | (descending ? LOOM_LOOP_BOUND_DESCENDING : 0);
+        const auto facts = loom_loop_domain_recurrence_facts(
+            flags, width, loom_value_facts_unknown(),
+            loom_value_facts_unknown(),
+            loom_value_facts_exact_i64(descending ? -1 : 1));
+        EXPECT_EQ(facts.trip_count_kind, LOOM_LOOP_TRIP_COUNT_BOUNDED);
+        EXPECT_EQ(facts.trip_count, UINT64_MAX >> (64 - width));
+      }
+    }
+  }
+}
+
 TEST(LoopDomainRecurrenceTest, DescendingSourceAndCarrierDomainsStayDistinct) {
   for (uint8_t bitwidth : {8, 16, 32, 64}) {
     const int64_t maximum = INT64_MAX >> (64 - bitwidth);
@@ -1000,12 +1024,16 @@ TEST(LoopDomainRecurrenceTest, DescendingSourceAndCarrierDomainsStayDistinct) {
   const auto discontinuous = loom_loop_domain_recurrence_facts(
       unsigned_flags, 8, loom_value_facts_make(-1, 1, 1),
       loom_value_facts_exact_i64(0), loom_value_facts_exact_i64(-1));
-  EXPECT_EQ(discontinuous.trip_count_kind, LOOM_LOOP_TRIP_COUNT_UNKNOWN);
+  EXPECT_EQ(discontinuous.trip_count_kind, LOOM_LOOP_TRIP_COUNT_BOUNDED);
+  EXPECT_EQ(discontinuous.trip_count, UINT8_MAX);
+  EXPECT_TRUE(loom_value_facts_is_unknown(discontinuous.exit_value));
   const auto outside = loom_loop_domain_recurrence_facts(
       flags, 32,
       loom_value_facts_make(INT64_C(1) << 32, (INT64_C(1) << 32) + 1, 1),
       loom_value_facts_exact_i64(0), loom_value_facts_exact_i64(-1));
-  EXPECT_EQ(outside.trip_count_kind, LOOM_LOOP_TRIP_COUNT_UNKNOWN);
+  EXPECT_EQ(outside.trip_count_kind, LOOM_LOOP_TRIP_COUNT_BOUNDED);
+  EXPECT_EQ(outside.trip_count, UINT32_MAX);
+  EXPECT_TRUE(loom_value_facts_is_unknown(outside.exit_value));
 }
 
 TEST(LoopDomainRecurrenceTest, SmallCarrierNextGuardExecution) {

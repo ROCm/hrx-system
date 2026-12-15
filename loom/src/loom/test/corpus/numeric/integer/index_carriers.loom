@@ -7,7 +7,8 @@ func.def noinline @advance_signed_index(%position: index) -> (index) {
 // Computed coordinates may extend beyond either end of the native signed
 // domain. The runtime input visits both signs and zero; the independent oracle
 // uses fixed-width arithmetic instead of the target-selected index carrier.
-func.def @signed_index_observations(%input: buffer, %output: buffer) {
+func.def @signed_index_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %origin = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 7 : index
