@@ -19,22 +19,59 @@ enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
   LOOM_AIE4_MATH_RULE_REMAINDER_U32,
   LOOM_AIE4_MATH_RULE_VECTOR_REMAINDER,
+  LOOM_AIE4_MATH_RULE_INTEGRAL,
 };
+#define LOOM_AIE4_MATH_SPAN(first_, count_) \
+  {.rule_start = LOOM_AIE4_MATH_RULE_##first_, .rule_count = (count_)}
 static const loom_target_math_policy_rule_span_t
     kSpans[LOOM_TARGET_MATH_OP_COUNT] = {
-        [LOOM_TARGET_MATH_OP_ADDF] = {.rule_count = 1},
-        [LOOM_TARGET_MATH_OP_SUBF] = {.rule_count = 1},
-        [LOOM_TARGET_MATH_OP_MULF] = {.rule_count = 1},
-        [LOOM_TARGET_MATH_OP_REMF] = {.rule_start =
-                                          LOOM_AIE4_MATH_RULE_REMAINDER_U32,
-                                      .rule_count = 2},
+        [LOOM_TARGET_MATH_OP_ADDF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
+        [LOOM_TARGET_MATH_OP_SUBF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
+        [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
+        [LOOM_TARGET_MATH_OP_REMF] = LOOM_AIE4_MATH_SPAN(REMAINDER_U32, 2),
+        [LOOM_TARGET_MATH_OP_CEILF] = LOOM_AIE4_MATH_SPAN(INTEGRAL, 1),
+        [LOOM_TARGET_MATH_OP_FLOORF] = LOOM_AIE4_MATH_SPAN(INTEGRAL, 1),
+        [LOOM_TARGET_MATH_OP_ROUNDF] = LOOM_AIE4_MATH_SPAN(INTEGRAL, 1),
+        [LOOM_TARGET_MATH_OP_ROUNDEVENF] = LOOM_AIE4_MATH_SPAN(INTEGRAL, 1),
+        [LOOM_TARGET_MATH_OP_TRUNCF] = LOOM_AIE4_MATH_SPAN(INTEGRAL, 1),
 };
+#undef LOOM_AIE4_MATH_SPAN
+
+#define LOOM_AIE4_MATH_CONSTRAINTS(_)                          \
+  _(SUPPORTED, supported, "math.op.supported")                 \
+  _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")  \
+  _(AFN, afn, "math.subnormal.afn")                            \
+  _(REMAINDER_U32, remainder_u32, "math.recipe.remainder_u32") \
+  _(ROUND_INTEGRAL, round_integral, "math.recipe.round_integral")
+
 enum loom_aie4_math_constraint_e {
-  LOOM_AIE4_MATH_SUPPORTED = 1,
-  LOOM_AIE4_MATH_F32_PACKET,
-  LOOM_AIE4_MATH_AFN,
-  LOOM_AIE4_MATH_REMAINDER_U32,
+  LOOM_AIE4_MATH_NONE = 0,
+#define LOOM_AIE4_MATH_ENUM(name, field, value) LOOM_AIE4_MATH_##name,
+  LOOM_AIE4_MATH_CONSTRAINTS(LOOM_AIE4_MATH_ENUM)
+#undef LOOM_AIE4_MATH_ENUM
 };
+
+typedef struct loom_aie4_math_constraint_strings_t {
+#define LOOM_AIE4_MATH_FIELD(name, field, value) char field[sizeof(value)];
+  LOOM_AIE4_MATH_CONSTRAINTS(LOOM_AIE4_MATH_FIELD)
+#undef LOOM_AIE4_MATH_FIELD
+} loom_aie4_math_constraint_strings_t;
+
+static const loom_aie4_math_constraint_strings_t kNames = {
+#define LOOM_AIE4_MATH_VALUE(name, field, value) .field = value,
+    LOOM_AIE4_MATH_CONSTRAINTS(LOOM_AIE4_MATH_VALUE)
+#undef LOOM_AIE4_MATH_VALUE
+};
+static const loom_string_ref_t kConstraints[] = {
+#define LOOM_AIE4_MATH_REF(name, field, value)                                 \
+  [LOOM_AIE4_MATH_##name - 1] =                                                \
+      LOOM_STRING_REF(0, offsetof(loom_aie4_math_constraint_strings_t, field), \
+                      sizeof(value) - 1),
+    LOOM_AIE4_MATH_CONSTRAINTS(LOOM_AIE4_MATH_REF)
+#undef LOOM_AIE4_MATH_REF
+};
+#undef LOOM_AIE4_MATH_CONSTRAINTS
+
 static const loom_target_math_policy_rule_t kRules[] = {
     // Check arithmetic permissions on the logical shape. Packetization
     // splits wide vectors at the 32-lane limit of the native Y operations.
@@ -58,36 +95,20 @@ static const loom_target_math_policy_rule_t kRules[] = {
         {.match = {.element_types = LOOM_SCALAR_TYPE_SET_FLOAT,
                    .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_VECTOR,
                    .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY}},
+    [LOOM_AIE4_MATH_RULE_INTEGRAL] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_FLOAT,
+                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY},
+         .recipe = LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL,
+         .decision_constraint = LOOM_AIE4_MATH_ROUND_INTEGRAL},
 };
-#define LOOM_AIE4_MATH_OPERATION "math.op.supported"
-#define LOOM_AIE4_MATH_SHAPE "math.shape.aie4_f32_arithmetic"
-#define LOOM_AIE4_MATH_PERMISSION "math.subnormal.afn"
-#define LOOM_AIE4_MATH_REMAINDER "math.recipe.remainder_u32"
-static const char kNames[] = LOOM_AIE4_MATH_OPERATION LOOM_AIE4_MATH_SHAPE
-    LOOM_AIE4_MATH_PERMISSION LOOM_AIE4_MATH_REMAINDER;
-static const loom_string_ref_t kConstraints[] = {
-    LOOM_STRING_REF(0, 0, sizeof(LOOM_AIE4_MATH_OPERATION) - 1),
-    LOOM_STRING_REF(0, sizeof(LOOM_AIE4_MATH_OPERATION) - 1,
-                    sizeof(LOOM_AIE4_MATH_SHAPE) - 1),
-    LOOM_STRING_REF(0,
-                    sizeof(LOOM_AIE4_MATH_OPERATION LOOM_AIE4_MATH_SHAPE) - 1,
-                    sizeof(LOOM_AIE4_MATH_PERMISSION) - 1),
-    LOOM_STRING_REF(0,
-                    sizeof(LOOM_AIE4_MATH_OPERATION LOOM_AIE4_MATH_SHAPE
-                               LOOM_AIE4_MATH_PERMISSION) -
-                        1,
-                    sizeof(LOOM_AIE4_MATH_REMAINDER) - 1),
-};
-#undef LOOM_AIE4_MATH_REMAINDER
-#undef LOOM_AIE4_MATH_OPERATION
-#undef LOOM_AIE4_MATH_SHAPE
-#undef LOOM_AIE4_MATH_PERMISSION
 static const loom_target_math_policy_table_t kMathTable = {
     .operation_spans = kSpans,
     .rules = kRules,
     .default_constraint = LOOM_AIE4_MATH_SUPPORTED,
     .constraints = kConstraints,
-    .constraint_strings = {.data = {kNames}, .data_length = {sizeof(kNames)}}};
+    .constraint_strings = {.data = {(const char*)&kNames},
+                           .data_length = {sizeof(kNames)}}};
 
 static void loom_aie4_initialize_math_policy(
     loom_target_math_policy_registry_t* out_registry) {

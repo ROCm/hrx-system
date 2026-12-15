@@ -465,6 +465,8 @@ bool loom_target_math_policy_prefers_fma(
   _(COS_TURNS_F32, recipe_cos_turns_f32, "cos-turns-f32")                      \
   _(TANH_LOGISTIC_F32, recipe_tanh_logistic_f32, "tanh-logistic-f32")          \
   _(POW_LOG2_EXP2_F32, recipe_pow_log2_exp2_f32, "pow-log2-exp2-f32")          \
+  _(ROUND_INTEGRAL, recipe_round_integral, "round-integral")                   \
+  _(ROUND_INTEGRAL_U32, recipe_round_integral_u32, "round-integral-u32")       \
   _(ROUND_AWAY, recipe_round_away, "round-away")                               \
   _(LOGISTIC_TANH_F32, recipe_logistic_tanh_f32, "logistic-tanh-f32")          \
   _(RSQRT_SQRT_DIV, recipe_rsqrt_sqrt_div, "rsqrt-sqrt-div")                   \

@@ -62,7 +62,8 @@ func.def @rounding_f64_observations(%bits: i64) -> (i64, i64, i64, i64, i64) {
 // Narrow boundary encodings travel through runtime buffers, not constants.
 // Widening rounded outputs is exact and reuses the F32 observation boundary:
 // finite values and zero signs compare bitwise, while NaNs retain their class.
-func.def @rounding_f16_observations(%input: buffer, %output: buffer) {
+func.def @rounding_f16_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<32xf16>
   %results = buffer.view %output[%base] : buffer -> view<10x32xi32>
@@ -150,7 +151,8 @@ check.scenario @rounding_f16_values {
   check.return
 }
 
-func.def @rounding_bf16_observations(%input: buffer, %output: buffer) {
+func.def @rounding_bf16_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<32xbf16>
   %results = buffer.view %output[%base] : buffer -> view<10x32xi32>
@@ -238,7 +240,8 @@ check.scenario @rounding_bf16_values {
   check.return
 }
 
-func.def @rounding_f8e4m3_observations(%input: buffer, %output: buffer) {
+func.def @rounding_f8e4m3_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<256xf8E4M3>
   %results = buffer.view %output[%base] : buffer -> view<10x256xi32>
@@ -306,7 +309,8 @@ check.scenario @rounding_f8e4m3_values {
   check.return
 }
 
-func.def @rounding_f8e5m2_observations(%input: buffer, %output: buffer) {
+func.def @rounding_f8e5m2_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<256xf8E5M2>
   %results = buffer.view %output[%base] : buffer -> view<10x256xi32>
@@ -490,7 +494,8 @@ func.def inline @rounding_f64_vector_bits(%value: vector<4xf64>) -> (vector<4xi6
   func.return %observed : vector<4xi64>
 }
 
-func.def @rounding_f32_vector_observations(%input: buffer, %output: buffer) {
+func.def @rounding_f32_vector_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<32xf32>
   %results = buffer.view %output[%base] : buffer -> view<10x32xi32>
@@ -584,7 +589,8 @@ check.scenario @rounding_f32_vector_values {
   check.return
 }
 
-func.def @rounding_f64_vector_observations(%input: buffer, %output: buffer) {
+func.def @rounding_f64_vector_observations(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<32xf64>
   %results = buffer.view %output[%base] : buffer -> view<10x32xi64>
@@ -704,6 +710,84 @@ check.scenario @rounding_f32_tail_values {
     %output = check.generate.fill value(0.0) : tensor<5x19xf32>
     check.compare<@rounding_f32_tail>(%input, %output) : (tensor<19xf32>, tensor<5x19xf32>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<5x19xf32>
+    }
+  }
+  check.return
+}
+
+// Two full packets and a short tail must preserve each lane's direction.
+func.def @rounding_f32_wide(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<37xf32>
+  %results = buffer.view %output[%base] : buffer -> view<37xf32>
+  %values = vector.load %source[0] : view<37xf32> -> vector<37xf32>
+  %ceil = vector.ceilf %values : vector<37xf32>
+  vector.store %ceil, %results[0] : vector<37xf32>, view<37xf32>
+  func.return
+}
+
+check.scenario @rounding_f32_wide_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-18.25) step(1.0) : tensor<37xf32>
+    %output = check.generate.fill value(1.0) : tensor<37xf32>
+    check.compare<@rounding_f32_wide>(%input, %output) : (tensor<37xf32>, tensor<37xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<37xf32>
+    }
+  }
+  check.return
+}
+
+// A full packet of doublewords includes both signs on each side of one.
+func.def @rounding_f64_packet(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<8xf64>
+  %results = buffer.view %output[%base] : buffer -> view<8xf64>
+  %values = vector.load %source[0] : view<8xf64> -> vector<8xf64>
+  %ceil = vector.ceilf %values : vector<8xf64>
+  vector.store %ceil, %results[0] : vector<8xf64>, view<8xf64>
+  func.return
+}
+
+check.scenario @rounding_f64_packet_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-1.75) step(0.5) : tensor<8xf64>
+    %output = check.generate.fill value(3.0) : tensor<8xf64>
+    check.compare<@rounding_f64_packet>(%input, %output) : (tensor<8xf64>, tensor<8xf64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<8xf64>
+    }
+  }
+  check.return
+}
+
+// Consecutive binades put the retained bit just above, on, and below the
+// 32-bit word boundary. Each contributes odd and even halfway cases.
+func.def @rounding_f64_halfway_inputs(%input: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<57xf64>
+  %values = vector.constantf [524288.5, -524289.5, 1048575.5, 1048576.5, -1048577.5, 2097151.5, 2097152.5, -2097153.5, -0.5] : vector<9xf64>
+  vector.store %values, %source[0] : vector<9xf64>, view<57xf64>
+  func.return
+}
+
+func.def @rounding_f64_halfway(%input_storage: buffer, %output_storage: buffer) {
+  %input, %output = buffer.assume.noalias %input_storage, %output_storage : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<57xf64>
+  %results = buffer.view %output[%base] : buffer -> view<57xf64>
+  %values = vector.load %source[0] : view<57xf64> -> vector<57xf64>
+  %even = vector.roundevenf %values : vector<57xf64>
+  vector.store %even, %results[0] : vector<57xf64>, view<57xf64>
+  func.return
+}
+
+check.scenario @rounding_f64_halfway_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(1048544.5) step(1.0) : tensor<57xf64>
+    check.generate<@rounding_f64_halfway_inputs>(%input) : (tensor<57xf64>) -> ()
+    %output = check.generate.fill value(1.0) : tensor<57xf64>
+    check.compare<@rounding_f64_halfway>(%input, %output) : (tensor<57xf64>, tensor<57xf64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<57xf64>
     }
   }
   check.return

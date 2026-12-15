@@ -120,7 +120,48 @@ static iree_status_t loom_math_narrow_select(
   return iree_ok_status();
 }
 
-// All integer reduction steps operate on the same scalar or vector word type.
+// Pack scalarized shifts and divisions into full power-of-two groups, then
+// use each set bit of the tail length to form one smaller group.
+static uint32_t loom_math_narrow_packet_count(uint32_t count, uint32_t width) {
+  return count / width + iree_math_count_ones_u32(count % width);
+}
+
+static uint32_t loom_math_narrow_packet_size(uint32_t remaining,
+                                             uint32_t width) {
+  if (remaining >= width) {
+    return width;
+  }
+  return UINT32_C(1) << (31 - iree_math_count_leading_zeros_u32(remaining));
+}
+
+static iree_status_t loom_math_narrow_slice(
+    loom_builder_t* builder, const loom_op_t* op, loom_type_t packet_type,
+    int64_t offset, uint32_t operand_count, loom_value_id_t* out_inputs) {
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  for (uint32_t i = 0; i < operand_count; ++i) {
+    loom_op_t* slice = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_slice_build(builder, operands[i], NULL, 0,
+                                                 &offset, 1, packet_type,
+                                                 op->location, &slice));
+    out_inputs[i] = loom_vector_slice_result(slice);
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_math_narrow_concat(loom_builder_t* builder,
+                                             const loom_op_t* op,
+                                             loom_type_t type,
+                                             uint32_t packet_count,
+                                             const loom_value_id_t* packets,
+                                             loom_value_id_t* out_result) {
+  loom_op_t* concat = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_concat_build(
+      builder, 0, packets, packet_count, type, op->location, &concat));
+  *out_result = loom_vector_concat_result(concat);
+  return iree_ok_status();
+}
+
+// All integer arithmetic steps operate on the same scalar or vector word type.
 #define LOOM_MATH_NARROW_WORD(lanes, name, lhs, rhs, result)                 \
   loom_math_narrow_binary(lanes, LOOM_MATH_NARROW_KIND(lanes, name), 0, lhs, \
                           rhs, (lanes)->word, result)
@@ -350,24 +391,278 @@ iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
   for (uint32_t base = 0; base < count; base += width) {
     const loom_type_t packet_type =
         loom_vector_packet_type(type, iree_min(count - base, width));
-    const int64_t offset = base;
     loom_value_id_t inputs[2];
-    for (uint32_t i = 0; i < 2; ++i) {
-      loom_op_t* slice = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_slice_build(builder, operands[i], NULL,
-                                                   0, &offset, 1, packet_type,
-                                                   op->location, &slice));
-      inputs[i] = loom_vector_slice_result(slice);
-    }
+    IREE_RETURN_IF_ERROR(
+        loom_math_narrow_slice(builder, op, packet_type, base, 2, inputs));
     IREE_RETURN_IF_ERROR(loom_math_extremum_packet(builder, op, packet_type,
                                                    &encoding, kind, inputs,
                                                    &packets[packet_count++]));
   }
-  loom_op_t* concat = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-      builder, 0, packets, packet_count, type, op->location, &concat));
-  *out_result = loom_vector_concat_result(concat);
-  return iree_ok_status();
+  return loom_math_narrow_concat(builder, op, type, packet_count, packets,
+                                 out_result);
+}
+
+// In the binade with unbiased exponent e, adjacent integers are 2^(p-e)
+// encodings apart, where p is the stored fraction width. At e >= p the
+// spacing is one, so every bit (including infinities and NaNs) passes through.
+// Results below one are selected separately and need only defined shifts.
+static iree_status_t loom_math_integral_spacing(
+    const loom_math_narrow_lanes_t* lanes,
+    const loom_numeric_float_encoding_t* encoding, bool split_word,
+    loom_type_t count_type, loom_value_id_t magnitude, loom_value_id_t zero,
+    loom_value_id_t one, loom_value_id_t* out_spacing) {
+  const uint32_t fraction_width = encoding->mantissa_bit_count;
+  const int64_t integral_exponent =
+      (int64_t)(encoding->one_magnitude >> fraction_width) + fraction_width;
+  if (lanes->vector && (encoding->integer_type == LOOM_SCALAR_TYPE_I8 ||
+                        encoding->integer_type == LOOM_SCALAR_TYPE_I16)) {
+    // Byte and halfword packets have cheap lane comparisons. Selecting
+    // their two to ten powers of two avoids widening or scalarizing shifts.
+    loom_value_id_t spacing = one;
+    for (uint32_t bit = 1; bit <= fraction_width; ++bit) {
+      loom_value_id_t limit, below, power;
+      IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
+          lanes, lanes->word, (integral_exponent - bit + 1) << fraction_width,
+          &limit));
+      IREE_RETURN_IF_ERROR(loom_math_narrow_compare(
+          lanes, LOOM_SCALAR_CMPI_PREDICATE_ULT, magnitude, limit, &below));
+      IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
+          lanes, lanes->word, INT64_C(1) << bit, &power));
+      IREE_RETURN_IF_ERROR(loom_math_narrow_select(lanes, below, power, spacing,
+                                                   lanes->word, &spacing));
+    }
+    *out_spacing = spacing;
+    return iree_ok_status();
+  }
+
+  loom_value_id_t fraction_bits, exponent;
+  IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
+      lanes, lanes->word, fraction_width, &fraction_bits));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, SHRUI, magnitude, fraction_bits, &exponent));
+
+  // Only the exponent and the variable shift use the narrower word.
+  if (split_word) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_narrow_cast(lanes, LOOM_MATH_NARROW_KIND(lanes, TRUNCI),
+                              exponent, count_type, &exponent));
+    IREE_RETURN_IF_ERROR(
+        loom_math_narrow_constant(lanes, count_type, 0, &zero));
+  }
+  loom_value_id_t first_integral, count;
+  IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
+      lanes, count_type, integral_exponent, &first_integral));
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_binary(lanes, LOOM_MATH_NARROW_KIND(lanes, SUBI), 0,
+                              first_integral, exponent, count_type, &count));
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_binary(lanes, LOOM_MATH_NARROW_KIND(lanes, MAXSI), 0,
+                              count, zero, count_type, &count));
+  // Mask the shift even for magnitudes below one. For a pair of words,
+  // the count also determines which word receives the single set bit.
+  const uint32_t shift_bits =
+      loom_scalar_type_bitwidth(loom_type_element_type(count_type));
+  loom_value_id_t mask, shift, power;
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_constant(lanes, count_type, shift_bits - 1, &mask));
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_binary(lanes, LOOM_MATH_NARROW_KIND(lanes, ANDI), 0,
+                              count, mask, count_type, &shift));
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_binary(lanes, LOOM_MATH_NARROW_KIND(lanes, SHLI), 0, one,
+                              shift, count_type, &power));
+  if (!split_word) {
+    *out_spacing = power;
+    return iree_ok_status();
+  }
+
+  // Place the power of two in the low or high word of the binary64 lane.
+  loom_value_id_t word_bits, high_half, low, high;
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_constant(lanes, count_type, 32, &word_bits));
+  IREE_RETURN_IF_ERROR(loom_math_narrow_compare(
+      lanes, LOOM_SCALAR_CMPI_PREDICATE_UGE, count, word_bits, &high_half));
+  IREE_RETURN_IF_ERROR(loom_math_narrow_cast(
+      lanes, LOOM_MATH_NARROW_KIND(lanes, EXTUI), power, lanes->word, &low));
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_constant(lanes, lanes->word, 32, &word_bits));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, SHLI, low, word_bits, &high));
+  return loom_math_narrow_select(lanes, high_half, high, low, lanes->word,
+                                 out_spacing);
+}
+
+// The lowest retained bit gives the parity of the integral part. For
+// magnitudes in [1, 2) the odd exponent bias supplies the implicit one.
+static iree_status_t loom_math_integral_nearest(
+    const loom_math_narrow_lanes_t* lanes, bool even, loom_value_id_t bits,
+    loom_value_id_t spacing, loom_value_id_t discard_mask, loom_value_id_t zero,
+    loom_value_id_t* out_increment) {
+  // Doubling the remainder keeps narrow packets in their native lanes.
+  // With spacing one, nothing is discarded and the comparison is false.
+  loom_value_id_t remainder, doubled;
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, ANDI, bits, discard_mask, &remainder));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, ADDI, remainder, remainder, &doubled));
+  // Round away on ties if twice the remainder reaches the spacing.
+  // An even lower neighbor instead requires it to exceed the spacing.
+  loom_value_id_t threshold = discard_mask;
+  if (even) {
+    loom_value_id_t parity, odd;
+    IREE_RETURN_IF_ERROR(
+        LOOM_MATH_NARROW_WORD(lanes, ANDI, bits, spacing, &parity));
+    IREE_RETURN_IF_ERROR(loom_math_narrow_compare(
+        lanes, LOOM_SCALAR_CMPI_PREDICATE_NE, parity, zero, &odd));
+    IREE_RETURN_IF_ERROR(loom_math_narrow_select(
+        lanes, odd, discard_mask, spacing, lanes->word, &threshold));
+  }
+  return loom_math_narrow_compare(lanes, LOOM_SCALAR_CMPI_PREDICATE_UGT,
+                                  doubled, threshold, out_increment);
+}
+
+static iree_status_t loom_math_integral_packet(
+    loom_builder_t* builder, const loom_op_t* op, loom_type_t type,
+    const loom_numeric_float_encoding_t* encoding, loom_target_math_op_t mode,
+    bool split_word, loom_value_id_t input, loom_value_id_t* out_result) {
+  const loom_math_narrow_lanes_t layout = loom_math_narrow_lanes(
+      builder, op, type, encoding->integer_type, encoding->integer_type);
+  const loom_math_narrow_lanes_t* lanes = &layout;
+  const loom_op_kind_t bitcast = LOOM_MATH_NARROW_KIND(lanes, BITCAST);
+  const int64_t sign_bit = ~(int64_t)encoding->magnitude_mask;
+  const loom_type_t count_type =
+      split_word ? loom_math_narrow_retype(lanes->source, LOOM_SCALAR_TYPE_I32)
+                 : lanes->word;
+  loom_value_id_t bits, zero, one, one_bits, sign_mask;
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_cast(lanes, bitcast, input, lanes->word, &bits));
+  IREE_RETURN_IF_ERROR(loom_math_narrow_constant(lanes, lanes->word, 0, &zero));
+  IREE_RETURN_IF_ERROR(loom_math_narrow_constant(lanes, count_type, 1, &one));
+  IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
+      lanes, lanes->word, (int64_t)encoding->one_magnitude, &one_bits));
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_constant(lanes, lanes->word, sign_bit, &sign_mask));
+
+  // Reuse the sign to form the magnitude without a second mask splat.
+  loom_value_id_t sign, magnitude, spacing, keep_mask;
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, ANDI, bits, sign_mask, &sign));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, XORI, bits, sign, &magnitude));
+  IREE_RETURN_IF_ERROR(loom_math_integral_spacing(
+      lanes, encoding, split_word, count_type, magnitude, zero, one, &spacing));
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, SUBI, zero, spacing, &keep_mask));
+
+  // Masking selects the neighbor toward zero. Adding spacing - 1 first
+  // selects the neighbor away from zero and leaves exact integers alone.
+  // All five modes can share both neighbors after common subexpression
+  // elimination. Below one the neighbors are signed zero and signed one.
+  loom_value_id_t rounded, small = sign;
+  IREE_RETURN_IF_ERROR(
+      LOOM_MATH_NARROW_WORD(lanes, ANDI, bits, keep_mask, &rounded));
+  if (mode != LOOM_TARGET_MATH_OP_TRUNCF) {
+    if (split_word) {
+      IREE_RETURN_IF_ERROR(
+          loom_math_narrow_constant(lanes, lanes->word, 1, &one));
+    }
+    loom_value_id_t discard_mask, advance, small_advance;
+    IREE_RETURN_IF_ERROR(
+        LOOM_MATH_NARROW_WORD(lanes, SUBI, spacing, one, &discard_mask));
+    if (mode == LOOM_TARGET_MATH_OP_CEILF ||
+        mode == LOOM_TARGET_MATH_OP_FLOORF) {
+      // Signed > 0 selects positive inputs. Unsigned > sign_bit selects
+      // negative inputs. Both exclude the two zeros.
+      const bool ceil = mode == LOOM_TARGET_MATH_OP_CEILF;
+      IREE_RETURN_IF_ERROR(
+          loom_math_narrow_compare(lanes,
+                                   ceil ? LOOM_SCALAR_CMPI_PREDICATE_SGT
+                                        : LOOM_SCALAR_CMPI_PREDICATE_UGT,
+                                   bits, ceil ? zero : sign_mask, &advance));
+      small_advance = advance;
+    } else {
+      const bool even = mode == LOOM_TARGET_MATH_OP_ROUNDEVENF;
+      const uint64_t half_magnitude =
+          encoding->one_magnitude -
+          (UINT64_C(1) << encoding->mantissa_bit_count);
+      loom_value_id_t half;
+      IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
+          lanes, lanes->word, (int64_t)half_magnitude, &half));
+      IREE_RETURN_IF_ERROR(
+          loom_math_narrow_compare(lanes,
+                                   even ? LOOM_SCALAR_CMPI_PREDICATE_UGT
+                                        : LOOM_SCALAR_CMPI_PREDICATE_UGE,
+                                   magnitude, half, &small_advance));
+      IREE_RETURN_IF_ERROR(loom_math_integral_nearest(
+          lanes, even, bits, spacing, discard_mask, zero, &advance));
+    }
+    loom_value_id_t signed_one, advanced;
+    IREE_RETURN_IF_ERROR(
+        LOOM_MATH_NARROW_WORD(lanes, ORI, sign, one_bits, &signed_one));
+    IREE_RETURN_IF_ERROR(loom_math_narrow_select(
+        lanes, small_advance, signed_one, sign, lanes->word, &small));
+    IREE_RETURN_IF_ERROR(
+        LOOM_MATH_NARROW_WORD(lanes, ADDI, bits, discard_mask, &advanced));
+    IREE_RETURN_IF_ERROR(
+        LOOM_MATH_NARROW_WORD(lanes, ANDI, advanced, keep_mask, &advanced));
+    IREE_RETURN_IF_ERROR(loom_math_narrow_select(
+        lanes, advance, advanced, rounded, lanes->word, &rounded));
+  }
+  loom_value_id_t below_one;
+  IREE_RETURN_IF_ERROR(loom_math_narrow_compare(
+      lanes, LOOM_SCALAR_CMPI_PREDICATE_ULT, magnitude, one_bits, &below_one));
+  IREE_RETURN_IF_ERROR(loom_math_narrow_select(lanes, below_one, small, rounded,
+                                               lanes->word, &rounded));
+  return loom_math_narrow_cast(lanes, bitcast, rounded, type, out_result);
+}
+
+iree_status_t loom_math_build_integral_rounding(
+    loom_builder_t* builder, const loom_op_t* op,
+    const loom_target_math_query_t* query, loom_target_math_recipe_t recipe,
+    loom_value_id_t* out_result) {
+  loom_numeric_float_encoding_t encoding;
+  loom_numeric_float_encoding(query->element_type, &encoding);
+  const loom_type_t type = query->value_type;
+  const bool split_word = recipe == LOOM_TARGET_MATH_RECIPE_ROUND_INTEGRAL_U32;
+  const loom_value_id_t input = loom_op_const_operands(op)[0];
+
+  // Bound scalarized shifts to 512-bit groups. For a single group of
+  // word pairs, forming both neighbors needs room for two sets of word
+  // transfers. Truncation needs only one and can keep the group whole.
+  // For multiple groups, use the full width to limit setup duplication.
+  uint32_t count = 0;
+  uint32_t width = 0;
+  if ((split_word || query->element_type == LOOM_SCALAR_TYPE_F32) &&
+      loom_vector_packet_static_lane_count(type, &count)) {
+    const uint32_t full_width = split_word ? 8u : 16u;
+    if (count >= 2 * full_width) {
+      width = full_width;
+    } else if (split_word && query->math_op != LOOM_TARGET_MATH_OP_TRUNCF &&
+               count >= full_width) {
+      width = full_width / 2;
+    }
+  }
+  if (!width || loom_math_narrow_packet_count(count, width) >
+                    LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
+    return loom_math_integral_packet(builder, op, type, &encoding,
+                                     query->math_op, split_word, input,
+                                     out_result);
+  }
+  loom_value_id_t packets[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
+  uint32_t packet_count = 0;
+  for (uint32_t base = 0; base < count;) {
+    const uint32_t size = loom_math_narrow_packet_size(count - base, width);
+    const loom_type_t packet_type = loom_vector_packet_type(type, size);
+    loom_value_id_t lane_group;
+    IREE_RETURN_IF_ERROR(
+        loom_math_narrow_slice(builder, op, packet_type, base, 1, &lane_group));
+    IREE_RETURN_IF_ERROR(loom_math_integral_packet(
+        builder, op, packet_type, &encoding, query->math_op, split_word,
+        lane_group, &packets[packet_count++]));
+    base += size;
+  }
+  return loom_math_narrow_concat(builder, op, type, packet_count, packets,
+                                 out_result);
 }
 
 // A finite magnitude is significand << shift in minimum-subnormal units.
@@ -868,7 +1163,7 @@ iree_status_t loom_math_build_remainder(loom_builder_t* builder,
   if (method != LOOM_MATH_REMAINDER_RECIPROCAL ||
       !loom_vector_packet_static_lane_count(type, &count) ||
       (count <= width && iree_is_power_of_two_uint64(count)) ||
-      count / width + iree_math_count_ones_u32(count % width) >
+      loom_math_narrow_packet_count(count, width) >
           LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
     const loom_math_narrow_lanes_t lanes =
         loom_math_narrow_lanes(builder, op, type, encoding.integer_type, word);
@@ -879,30 +1174,19 @@ iree_status_t loom_math_build_remainder(loom_builder_t* builder,
   loom_value_id_t packets[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
   uint32_t packet_count = 0;
   for (uint32_t base = 0; base < count;) {
-    const uint32_t remaining = iree_min(count - base, width);
-    const uint32_t size =
-        UINT32_C(1) << (31 - iree_math_count_leading_zeros_u32(remaining));
+    const uint32_t size = loom_math_narrow_packet_size(count - base, width);
     const loom_type_t packet_type = loom_vector_packet_type(type, size);
-    const int64_t offset = base;
     loom_value_id_t inputs[2];
-    for (uint32_t i = 0; i < 2; ++i) {
-      loom_op_t* slice = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_slice_build(builder, operands[i], NULL,
-                                                   0, &offset, 1, packet_type,
-                                                   op->location, &slice));
-      inputs[i] = loom_vector_slice_result(slice);
-    }
+    IREE_RETURN_IF_ERROR(
+        loom_math_narrow_slice(builder, op, packet_type, base, 2, inputs));
     const loom_math_narrow_lanes_t lanes = loom_math_narrow_lanes(
         builder, op, packet_type, encoding.integer_type, word);
     IREE_RETURN_IF_ERROR(loom_math_remainder_packet(
         &lanes, &encoding, method, inputs, &packets[packet_count++]));
     base += size;
   }
-  loom_op_t* concat = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-      builder, 0, packets, packet_count, type, op->location, &concat));
-  *out_result = loom_vector_concat_result(concat);
-  return iree_ok_status();
+  return loom_math_narrow_concat(builder, op, type, packet_count, packets,
+                                 out_result);
 }
 
 #undef LOOM_MATH_NARROW_WORD
