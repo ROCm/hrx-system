@@ -30,7 +30,7 @@ from loom.target.arch.amdgpu.descriptors.common import (
 from loom.target.arch.amdgpu.descriptors.contracts import (
     _amdgpu_contract_descriptor_from_overlay,
 )
-from loom.target.arch.amdgpu.descriptors.memory import _s_load_dword_overlay
+from loom.target.arch.amdgpu.descriptors.memory import _s_load_dword_width_overlays
 from loom.target.arch.amdgpu.descriptors.rdna3 import (
     _AMDGPU_RDNA3_CORE_DESCRIPTOR_SET_BASE,
 )
@@ -127,7 +127,7 @@ def test_lds_packets_share_width_dependent_service() -> None:
 def test_non_lds_packets_keep_their_schedule_classes() -> None:
     descriptors = tuple(
         _amdgpu_contract_descriptor_from_overlay(overlay)
-        for overlay in (_v_mov_b32_copy_overlay(), _s_load_dword_overlay())
+        for overlay in (_v_mov_b32_copy_overlay(), _s_load_dword_width_overlays()[0])
     )
     original = replace(_AMDGPU_RDNA3_CORE_DESCRIPTOR_SET_BASE, descriptors=descriptors)
     timed = _with_lds_service_timing(original, 32)
@@ -191,7 +191,7 @@ def test_valu_scalar_results_require_unambiguous_register_classes() -> None:
 def test_other_producers_preserve_their_result_timing() -> None:
     descriptors = tuple(
         _amdgpu_contract_descriptor_from_overlay(overlay)
-        for overlay in (_v_mov_b32_copy_overlay(), _s_load_dword_overlay())
+        for overlay in (_v_mov_b32_copy_overlay(), _s_load_dword_width_overlays()[0])
     )
     original = replace(_AMDGPU_RDNA3_CORE_DESCRIPTOR_SET_BASE, descriptors=descriptors)
     timed = _with_valu_sgpr_timing(original, 5)

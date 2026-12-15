@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 
 from .common import *
@@ -105,6 +106,25 @@ def _buffer_operand_forms(
     return tuple(operand_forms)
 
 
+def _scalar_load_asm(
+    base: str, cache_fields: tuple[tuple[str, int], ...]
+) -> tuple[AsmForm, ...] | None:
+    if not cache_fields:
+        return None
+    return _asm(
+        results=("dst",),
+        operands=(base, "soffset"),
+        immediates=_memory_asm_immediate_names(cache_fields),
+        named_immediates=True,
+        native_assembly_values=(
+            _native_result("dst"),
+            _native_operand(base),
+            _native_operand("soffset"),
+            *_native_memory_modifiers(cache_fields, temporal_operation="load"),
+        ),
+    )
+
+
 def _s_buffer_load_sized_overlay(
     *,
     descriptor_key: str,
@@ -117,6 +137,7 @@ def _s_buffer_load_sized_overlay(
     offset_field_name: str = "OFFSET",
     offset_bit_width: int = 21,
     fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
+    cache_fields: tuple[tuple[str, int], ...] = (),
 ) -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key=descriptor_key,
@@ -131,13 +152,17 @@ def _s_buffer_load_sized_overlay(
             AmdgpuOperandOverlay("SOFFSET", _sgpr_operand("soffset")),
         ),
         implicit_operands=(implicit_memory or _ignore_global_read_memory(width_bits),),
-        immediate_fields=(offset_field_name,),
+        immediate_fields=(offset_field_name, *_cache_field_names(cache_fields)),
         # Scalar buffer offsets reserve the sign bit but forbid negative values.
-        immediates=(replace(_signed_offset_immediate(offset_bit_width), signed_min=0),),
+        immediates=(
+            replace(_signed_offset_immediate(offset_bit_width), signed_min=0),
+            *_cache_immediates(cache_fields),
+        ),
         fixed_encoding_fields=fixed_encoding_fields,
         effects=(_global_read_effect(width_bits),),
         constraints=_EARLY_CLOBBER_RESULT_CONSTRAINTS,
         flags=(DescriptorFlag.SIDE_EFFECTING,),
+        asm_forms=_scalar_load_asm("resource", cache_fields),
     )
 
 
@@ -146,6 +171,7 @@ def _s_buffer_load_narrow_overlays(
     *,
     offset_bit_width: int = 21,
     fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
+    cache_fields: tuple[tuple[str, int], ...] = (),
 ) -> tuple[AmdgpuDescriptorOverlay, ...]:
     return tuple(
         _s_buffer_load_sized_overlay(
@@ -159,6 +185,7 @@ def _s_buffer_load_narrow_overlays(
             offset_field_name=offset_field_name,
             offset_bit_width=offset_bit_width,
             fixed_encoding_fields=fixed_encoding_fields,
+            cache_fields=cache_fields,
         )
         for (
             mnemonic_suffix,
@@ -170,125 +197,50 @@ def _s_buffer_load_narrow_overlays(
     )
 
 
-def _s_buffer_load_dword_overlay(
+# Scalar loads share the same payload widths. Buffer mnemonics on RDNA
+# use bit widths above one dword, while CDNA uses the S_LOAD suffixes.
+_SMEM_LOAD_WIDTHS = (
+    (32, "dword", "dword"),
+    (64, "dwordx2", "b64"),
+    (96, "b96", "b96"),
+    (128, "dwordx4", "b128"),
+    (256, "dwordx8", "b256"),
+    (512, "dwordx16", "b512"),
+)
+
+
+def _scalar_load_widths(
+    *, include_b96: bool, dword_suffixes: bool
+) -> Iterator[tuple[int, str]]:
+    for width_bits, dword_suffix, bit_suffix in _SMEM_LOAD_WIDTHS:
+        if include_b96 or width_bits != 96:
+            yield width_bits, dword_suffix if dword_suffixes else bit_suffix
+
+
+def _s_buffer_load_width_overlays(
     offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-) -> AmdgpuDescriptorOverlay:
-    return _s_buffer_load_sized_overlay(
-        descriptor_key="amdgpu.s_buffer_load_dword",
-        instruction_name="S_BUFFER_LOAD_DWORD",
-        mnemonic="s_buffer_load_dword",
-        width_bits=32,
-        payload_units=1,
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-    )
-
-
-def _s_buffer_load_64_overlay(
     *,
-    descriptor_key: str = "amdgpu.s_buffer_load_b64",
-    instruction_name: str = "S_BUFFER_LOAD_B64",
-    mnemonic: str = "s_buffer_load_b64",
-    offset_field_name: str = "OFFSET",
     offset_bit_width: int = 21,
     fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-) -> AmdgpuDescriptorOverlay:
-    return _s_buffer_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name=instruction_name,
-        mnemonic=mnemonic,
-        width_bits=64,
-        payload_units=2,
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-    )
-
-
-def _s_buffer_load_96_overlay(
-    *,
-    descriptor_key: str = "amdgpu.s_buffer_load_b96",
-    instruction_name: str = "S_BUFFER_LOAD_B96",
-    mnemonic: str = "s_buffer_load_b96",
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-) -> AmdgpuDescriptorOverlay:
-    return _s_buffer_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name=instruction_name,
-        mnemonic=mnemonic,
-        width_bits=96,
-        payload_units=3,
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-    )
-
-
-def _s_buffer_load_128_overlay(
-    *,
-    descriptor_key: str = "amdgpu.s_buffer_load_b128",
-    instruction_name: str = "S_BUFFER_LOAD_B128",
-    mnemonic: str = "s_buffer_load_b128",
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-) -> AmdgpuDescriptorOverlay:
-    return _s_buffer_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name=instruction_name,
-        mnemonic=mnemonic,
-        width_bits=128,
-        payload_units=4,
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-    )
-
-
-def _s_buffer_load_256_overlay(
-    *,
-    descriptor_key: str = "amdgpu.s_buffer_load_b256",
-    instruction_name: str = "S_BUFFER_LOAD_B256",
-    mnemonic: str = "s_buffer_load_b256",
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-) -> AmdgpuDescriptorOverlay:
-    return _s_buffer_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name=instruction_name,
-        mnemonic=mnemonic,
-        width_bits=256,
-        payload_units=8,
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-    )
-
-
-def _s_buffer_load_512_overlay(
-    *,
-    descriptor_key: str = "amdgpu.s_buffer_load_b512",
-    instruction_name: str = "S_BUFFER_LOAD_B512",
-    mnemonic: str = "s_buffer_load_b512",
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-) -> AmdgpuDescriptorOverlay:
-    return _s_buffer_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name=instruction_name,
-        mnemonic=mnemonic,
-        width_bits=512,
-        payload_units=16,
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
+    cache_fields: tuple[tuple[str, int], ...] = (),
+    include_b96: bool = False,
+    dword_suffixes: bool = False,
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return tuple(
+        _s_buffer_load_sized_overlay(
+            descriptor_key=f"amdgpu.s_buffer_load_{suffix}",
+            instruction_name=f"S_BUFFER_LOAD_{suffix.upper()}",
+            mnemonic=f"s_buffer_load_{suffix}",
+            width_bits=width_bits,
+            payload_units=width_bits // 32,
+            offset_field_name=offset_field_name,
+            offset_bit_width=offset_bit_width,
+            fixed_encoding_fields=fixed_encoding_fields,
+            cache_fields=cache_fields,
+        )
+        for width_bits, suffix in _scalar_load_widths(
+            include_b96=include_b96, dword_suffixes=dword_suffixes
+        )
     )
 
 
@@ -296,6 +248,7 @@ def _s_load_sized_overlay(
     offset_field_name: str = "OFFSET",
     offset_bit_width: int = 21,
     fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
+    cache_fields: tuple[tuple[str, int], ...] = (),
     *,
     descriptor_key: str,
     instruction_name: str,
@@ -322,12 +275,14 @@ def _s_load_sized_overlay(
             native_assembly_mnemonic=mnemonic,
             results=("dst",),
             operands=("base",),
-            immediates=("offset",),
+            immediates=_memory_asm_immediate_names(cache_fields),
             named_immediates=True,
             native_assembly_values=(
                 _native_result("dst"),
                 _native_operand("base"),
-                _native_i64_immediate("offset"),
+                *_native_memory_modifiers(
+                    cache_fields, temporal_operation="load", positional_offset=True
+                ),
             ),
         )
     else:
@@ -343,7 +298,7 @@ def _s_load_sized_overlay(
                 replacement_descriptor=offset_only_descriptor_key
             ),
         )
-        asm_forms = None
+        asm_forms = _scalar_load_asm("base", cache_fields)
     return AmdgpuDescriptorOverlay(
         descriptor_key=descriptor_key,
         instruction_name=instruction_name,
@@ -353,8 +308,11 @@ def _s_load_sized_overlay(
         schedule_class=_SCHEDULE_SMEM_LOAD,
         operands=operands,
         implicit_operands=(implicit_memory or _ignore_global_read_memory(width_bits),),
-        immediate_fields=(offset_field_name,),
-        immediates=(_signed_offset_immediate(offset_bit_width),),
+        immediate_fields=(offset_field_name, *_cache_field_names(cache_fields)),
+        immediates=(
+            _signed_offset_immediate(offset_bit_width),
+            *_cache_immediates(cache_fields),
+        ),
         fixed_encoding_fields=fixed_encoding_fields,
         effects=(memory_effect or _global_read_effect(width_bits),),
         operand_forms=operand_forms,
@@ -369,6 +327,7 @@ def _s_load_narrow_overlays(
     *,
     offset_bit_width: int = 21,
     fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
+    cache_fields: tuple[tuple[str, int], ...] = (),
     fixed_soffset: AmdgpuFixedEncodingValue | None = None,
 ) -> tuple[AmdgpuDescriptorOverlay, ...]:
     return tuple(
@@ -388,6 +347,7 @@ def _s_load_narrow_overlays(
             offset_field_name=offset_field_name,
             offset_bit_width=offset_bit_width,
             fixed_encoding_fields=fixed_encoding_fields,
+            cache_fields=cache_fields,
             fixed_soffset=fixed_soffset,
         )
         for (
@@ -397,6 +357,36 @@ def _s_load_narrow_overlays(
             semantic_tag,
             implicit_memory,
         ) in _SMEM_NARROW_LOAD_ROWS
+    )
+
+
+def _s_load_dword_width_overlays(
+    offset_field_name: str = "OFFSET",
+    *,
+    offset_bit_width: int = 21,
+    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
+    cache_fields: tuple[tuple[str, int], ...] = (),
+    fixed_soffset: AmdgpuFixedEncodingValue | None = None,
+    include_b96: bool = False,
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    variant = "_offset_only" if fixed_soffset is not None else ""
+    return tuple(
+        _s_load_sized_overlay(
+            descriptor_key=f"amdgpu.s_load_{suffix}{variant}",
+            instruction_name=f"S_LOAD_{suffix.upper()}",
+            mnemonic=f"s_load_{suffix}",
+            width_bits=width_bits,
+            payload_units=width_bits // 32,
+            offset_only_descriptor_key=f"amdgpu.s_load_{suffix}_offset_only",
+            offset_field_name=offset_field_name,
+            offset_bit_width=offset_bit_width,
+            fixed_encoding_fields=fixed_encoding_fields,
+            cache_fields=cache_fields,
+            fixed_soffset=fixed_soffset,
+        )
+        for width_bits, suffix in _scalar_load_widths(
+            include_b96=include_b96, dword_suffixes=True
+        )
     )
 
 
@@ -642,138 +632,6 @@ def _s_buffer_store_dword_width_overlays(
             mnemonic_suffix,
             instruction_suffix,
         ) in _SMEM_DWORDX4_WIDTHS
-    )
-
-
-def _s_load_dword_overlay(
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    *,
-    descriptor_key: str = "amdgpu.s_load_dword",
-    fixed_soffset: AmdgpuFixedEncodingValue | None = None,
-) -> AmdgpuDescriptorOverlay:
-    return _s_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name="S_LOAD_DWORD",
-        mnemonic="s_load_dword",
-        width_bits=32,
-        payload_units=1,
-        offset_only_descriptor_key="amdgpu.s_load_dword_offset_only",
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-        fixed_soffset=fixed_soffset,
-    )
-
-
-def _s_load_dwordx2_overlay(
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    *,
-    descriptor_key: str = "amdgpu.s_load_dwordx2",
-    fixed_soffset: AmdgpuFixedEncodingValue | None = None,
-) -> AmdgpuDescriptorOverlay:
-    return _s_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name="S_LOAD_DWORDX2",
-        mnemonic="s_load_dwordx2",
-        width_bits=64,
-        payload_units=2,
-        offset_only_descriptor_key="amdgpu.s_load_dwordx2_offset_only",
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-        fixed_soffset=fixed_soffset,
-    )
-
-
-def _s_load_96_overlay(
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    *,
-    descriptor_key: str = "amdgpu.s_load_b96",
-    fixed_soffset: AmdgpuFixedEncodingValue | None = None,
-) -> AmdgpuDescriptorOverlay:
-    return _s_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name="S_LOAD_B96",
-        mnemonic="s_load_b96",
-        width_bits=96,
-        payload_units=3,
-        offset_only_descriptor_key="amdgpu.s_load_b96_offset_only",
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-        fixed_soffset=fixed_soffset,
-    )
-
-
-def _s_load_dwordx4_overlay(
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    *,
-    descriptor_key: str = "amdgpu.s_load_dwordx4",
-    fixed_soffset: AmdgpuFixedEncodingValue | None = None,
-) -> AmdgpuDescriptorOverlay:
-    return _s_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name="S_LOAD_DWORDX4",
-        mnemonic="s_load_dwordx4",
-        width_bits=128,
-        payload_units=4,
-        offset_only_descriptor_key="amdgpu.s_load_dwordx4_offset_only",
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-        fixed_soffset=fixed_soffset,
-    )
-
-
-def _s_load_dwordx8_overlay(
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    *,
-    descriptor_key: str = "amdgpu.s_load_dwordx8",
-    fixed_soffset: AmdgpuFixedEncodingValue | None = None,
-) -> AmdgpuDescriptorOverlay:
-    return _s_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name="S_LOAD_DWORDX8",
-        mnemonic="s_load_dwordx8",
-        width_bits=256,
-        payload_units=8,
-        offset_only_descriptor_key="amdgpu.s_load_dwordx8_offset_only",
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-        fixed_soffset=fixed_soffset,
-    )
-
-
-def _s_load_dwordx16_overlay(
-    offset_field_name: str = "OFFSET",
-    offset_bit_width: int = 21,
-    fixed_encoding_fields: tuple[tuple[str, AmdgpuFixedEncodingValue], ...] = (),
-    *,
-    descriptor_key: str = "amdgpu.s_load_dwordx16",
-    fixed_soffset: AmdgpuFixedEncodingValue | None = None,
-) -> AmdgpuDescriptorOverlay:
-    return _s_load_sized_overlay(
-        descriptor_key=descriptor_key,
-        instruction_name="S_LOAD_DWORDX16",
-        mnemonic="s_load_dwordx16",
-        width_bits=512,
-        payload_units=16,
-        offset_only_descriptor_key="amdgpu.s_load_dwordx16_offset_only",
-        offset_field_name=offset_field_name,
-        offset_bit_width=offset_bit_width,
-        fixed_encoding_fields=fixed_encoding_fields,
-        fixed_soffset=fixed_soffset,
     )
 
 
@@ -4543,21 +4401,11 @@ __all__ = (
     "_global_memory_overlays",
     "_global_store_b16_overlay",
     "_global_store_overlay",
-    "_s_buffer_load_128_overlay",
-    "_s_buffer_load_256_overlay",
-    "_s_buffer_load_512_overlay",
-    "_s_buffer_load_64_overlay",
-    "_s_buffer_load_96_overlay",
-    "_s_buffer_load_dword_overlay",
     "_s_buffer_load_narrow_overlays",
+    "_s_buffer_load_width_overlays",
     "_s_buffer_store_dword_width_overlays",
-    "_s_load_96_overlay",
-    "_s_load_dword_overlay",
-    "_s_load_dwordx16_overlay",
-    "_s_load_dwordx2_overlay",
-    "_s_load_dwordx4_overlay",
-    "_s_load_dwordx8_overlay",
     "_s_load_narrow_overlays",
+    "_s_load_dword_width_overlays",
     "_s_scratch_load_dword_width_overlays",
     "_s_scratch_store_dword_width_overlays",
     "_s_store_dword_width_overlays",

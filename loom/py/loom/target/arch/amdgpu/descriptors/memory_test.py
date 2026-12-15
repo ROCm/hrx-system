@@ -49,6 +49,34 @@ from loom.target.low_descriptors import (
 
 
 @pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
+def test_scalar_load_cache_fields(target: str) -> None:
+    if target in ("rdna3", "rdna3_5", "rdna4m", "gfx11_generic"):
+        width_count, fields = 5, (("dlc", 1),)
+    elif target.startswith(("cdna", "gfx9")):
+        width_count, fields = 5, ()
+    else:
+        width_count, fields = 10, (("scope", 2), ("th", 2))
+    loads = [
+        row
+        for row in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        if row.descriptor_key.startswith(("amdgpu.s_load_", "amdgpu.s_buffer_load_"))
+    ]
+    # Each width has a base plus register, base plus offset, and buffer form.
+    assert len(loads) == 3 * width_count
+    for row in loads:
+        assert (
+            tuple((field.field_name, field.bit_width) for field in row.immediates[1:])
+            == fields
+        ), row.descriptor_key
+        for name, _ in fields:
+            assert row.asm_forms
+            assert any(
+                value.field_name == name
+                for value in row.asm_forms[0].native_assembly_values
+            ), row.descriptor_key
+
+
+@pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
 def test_scalar_memory_offset_bounds(target: str) -> None:
     for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows():
         if overlay.encoding_name != "ENC_SMEM":

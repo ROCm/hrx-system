@@ -386,13 +386,16 @@ def _validate_native_asm_values(descriptor_set: DescriptorSet) -> None:
                     AMDGPU_NATIVE_ASM_IMMEDIATE_FORMAT_GFX12_STORE_TEMPORAL,
                     AMDGPU_NATIVE_ASM_IMMEDIATE_FORMAT_GFX12_ATOMIC_TEMPORAL,
                 ):
+                    # Scalar loads have the uniform hints only. VMEM adds
+                    # a third bit for independent near and far preferences.
+                    bits = 2 if descriptor.schedule_class == _SCHEDULE_SMEM_LOAD else 3
                     if (
                         immediate.kind is not ImmediateKind.UNSIGNED
-                        or immediate.unsigned_max != 7
+                        or immediate.unsigned_max != (1 << bits) - 1
                     ):
                         raise ValueError(
                             f"AMDGPU descriptor '{descriptor.key}' native temporal "
-                            "hint requires a three-bit immediate"
+                            f"hint requires a {bits}-bit immediate"
                         )
                     if (
                         value.target_format_id
