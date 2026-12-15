@@ -736,3 +736,220 @@ check.scenario @update_tagged_keys_values {
   }
   check.return
 }
+
+// The high byte can tie while the neighboring low bytes disagree. Shift
+// the sign boundary across the pair and leave the last byte untouched.
+func.def @byte_bounds(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %base = index.constant 0 : offset
+  %left = buffer.view %lhs[%base] : buffer -> view<64xi8>
+  %right = buffer.view %rhs[%base] : buffer -> view<64xi8>
+  %results = buffer.view %out[%base] : buffer -> view<4x64xi8>
+  %x = vector.load %left[0] : view<64xi8> -> vector<63xi8>
+  %y = vector.load %right[0] : view<64xi8> -> vector<63xi8>
+  %signed_min = vector.minsi %x, %y : vector<63xi8>
+  %signed_max = vector.maxsi %y, %x : vector<63xi8>
+  %unsigned_min = vector.minui %y, %x : vector<63xi8>
+  %unsigned_max = vector.maxui %x, %y : vector<63xi8>
+  vector.store %signed_min, %results[0, 0] : vector<63xi8>, view<4x64xi8>
+  vector.store %signed_max, %results[1, 0] : vector<63xi8>, view<4x64xi8>
+  vector.store %unsigned_min, %results[2, 0] : vector<63xi8>, view<4x64xi8>
+  vector.store %unsigned_max, %results[3, 0] : vector<63xi8>, view<4x64xi8>
+  func.return
+}
+
+// Subtraction after widening is exact in both domains.
+func.def @byte_bounds_reference(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %base = index.constant 0 : offset
+  %left = buffer.view %lhs[%base] : buffer -> view<64xi8>
+  %right = buffer.view %rhs[%base] : buffer -> view<64xi8>
+  %results = buffer.view %out[%base] : buffer -> view<4x64xi8>
+  %begin = index.constant 0 : index
+  %end = index.constant 63 : index
+  %step = index.constant 1 : index
+  %c0 = scalar.constant 0 : i32
+  scf.for %lane = [%begin to %end step %step] {
+    %x = view.load %left[%lane] : view<64xi8> -> i8
+    %y = view.load %right[%lane] : view<64xi8> -> i8
+    %sx = scalar.extsi %x : i8 to i32
+    %sy = scalar.extsi %y : i8 to i32
+    %ux = scalar.extui %x : i8 to i32
+    %uy = scalar.extui %y : i8 to i32
+    %signed_delta = scalar.subi %sx, %sy : i32
+    %unsigned_delta = scalar.subi %ux, %uy : i32
+    %signed_less = scalar.cmpi slt, %signed_delta, %c0 : i32
+    %unsigned_less = scalar.cmpi slt, %unsigned_delta, %c0 : i32
+    %signed_min = scf.select %signed_less, %x, %y : i8
+    %signed_max = scf.select %signed_less, %y, %x : i8
+    %unsigned_min = scf.select %unsigned_less, %x, %y : i8
+    %unsigned_max = scf.select %unsigned_less, %y, %x : i8
+    view.store %signed_min, %results[0, %lane] : i8, view<4x64xi8>
+    view.store %signed_max, %results[1, %lane] : i8, view<4x64xi8>
+    view.store %unsigned_min, %results[2, %lane] : i8, view<4x64xi8>
+    view.store %unsigned_max, %results[3, %lane] : i8, view<4x64xi8>
+  }
+  func.return
+}
+
+check.scenario @byte_bounds_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-128) step(17) period(16) : tensor<64xi8>
+    %rhs = check.generate.iota offset(127) step(-34) period(8) : tensor<64xi8>
+    %out = check.generate.fill value(91) : tensor<256xi8>
+    check.compare<@byte_bounds, @byte_bounds_reference>(%lhs, %rhs, %out) : (tensor<64xi8>, tensor<64xi8>, tensor<256xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<256xi8>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %left = check.entropy.fork %entropy name("left") : check.entropy
+    %right = check.entropy.fork %entropy name("right") : check.entropy
+    %left_seed = check.entropy.read %left[%trial] : check.entropy -> i64
+    %right_seed = check.entropy.read %right[%trial] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%left_seed) range(-128 to 127) : tensor<64xi8>
+    %rhs = check.generate.random.uniform seed(%right_seed) range(-128 to 127) : tensor<64xi8>
+    %out = check.generate.fill value(91) : tensor<256xi8>
+    check.compare<@byte_bounds, @byte_bounds_reference>(%lhs, %rhs, %out) : (tensor<64xi8>, tensor<64xi8>, tensor<256xi8>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<256xi8>
+    }
+  }
+  check.return
+}
+
+// The same negative halfword sets two different bounds. Its signed value
+// clips the low end of the interval and its zero extension clips the high end.
+func.def @clip_words(%input: buffer, %limits: buffer, %out: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<16xi32>
+  %bounds = buffer.view %limits[%base] : buffer -> view<2xi16>
+  %results = buffer.view %out[%base] : buffer -> view<16xi32>
+  %value = view.load %bounds[0] : view<2xi16> -> i16
+  %signed = scalar.extsi %value : i16 to i32
+  %unsigned = scalar.extui %value : i16 to i32
+  %lower = vector.splat %signed : vector<16xi32>
+  %upper = vector.splat %unsigned : vector<16xi32>
+  %x = vector.load %inputs[0] : view<16xi32> -> vector<16xi32>
+  %below = vector.cmpi sgt, %lower, %x : vector<16xi32> -> vector<16xi1>
+  %raised = vector.select %below, %lower, %x : vector<16xi32>
+  %above = vector.cmpi sge, %raised, %upper : vector<16xi32> -> vector<16xi1>
+  %clipped = vector.select %above, %upper, %raised : vector<16xi32>
+  vector.store %clipped, %results[0] : vector<16xi32>, view<16xi32>
+  func.return
+}
+
+// For negative halfwords the two bounds are exactly 65536 apart.
+func.def @clip_words_reference(%input: buffer, %limits: buffer, %out: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<16xi32>
+  %bounds = buffer.view %limits[%base] : buffer -> view<2xi16>
+  %results = buffer.view %out[%base] : buffer -> view<16xi32>
+  %value = view.load %bounds[0] : view<2xi16> -> i16
+  %lower = scalar.extsi %value : i16 to i32
+  %span = scalar.constant 65536 : i32
+  %upper = scalar.addi %lower, %span : i32
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %end step %step] {
+    %x = view.load %inputs[%lane] : view<16xi32> -> i32
+    %bounded = scalar.minsi %upper, %x : i32
+    %clipped = scalar.maxsi %bounded, %lower : i32
+    view.store %clipped, %results[%lane] : i32, view<16xi32>
+  }
+  func.return
+}
+
+check.scenario @clip_words_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-49152) step(8192) : tensor<16xi32>
+    %limits = check.generate.fill value(-16384) : tensor<2xi16>
+    %out = check.generate.fill value(-1) : tensor<16xi32>
+    check.compare<@clip_words, @clip_words_reference>(%input, %limits, %out) : (tensor<16xi32>, tensor<2xi16>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<16xi32>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %data = check.entropy.fork %entropy name("data") : check.entropy
+    %bound = check.entropy.fork %entropy name("bound") : check.entropy
+    %data_seed = check.entropy.read %data[%trial] : check.entropy -> i64
+    %bound_seed = check.entropy.read %bound[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%data_seed) range(-65536 to 65535) : tensor<16xi32>
+    %limits = check.generate.random.uniform seed(%bound_seed) range(-32768 to -1) : tensor<2xi16>
+    %out = check.generate.fill value(-1) : tensor<16xi32>
+    check.compare<@clip_words, @clip_words_reference>(%input, %limits, %out) : (tensor<16xi32>, tensor<2xi16>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<16xi32>
+    }
+  }
+  check.return
+}
+
+// Compare full packets. Both words of each selected value must come from
+// the same input, including when the low words disagree in signed order.
+func.def @wide_bounds(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %base = index.constant 0 : offset
+  %left = buffer.view %lhs[%base] : buffer -> view<16xi64>
+  %right = buffer.view %rhs[%base] : buffer -> view<16xi64>
+  %results = buffer.view %out[%base] : buffer -> view<4x16xi64>
+  %x = vector.load %left[0] : view<16xi64> -> vector<16xi64>
+  %y = vector.load %right[0] : view<16xi64> -> vector<16xi64>
+  %signed_min = vector.minsi %x, %y : vector<16xi64>
+  %signed_max = vector.maxsi %y, %x : vector<16xi64>
+  %unsigned_min = vector.minui %y, %x : vector<16xi64>
+  %unsigned_max = vector.maxui %x, %y : vector<16xi64>
+  vector.store %signed_min, %results[0, 0] : vector<16xi64>, view<4x16xi64>
+  vector.store %signed_max, %results[1, 0] : vector<16xi64>, view<4x16xi64>
+  vector.store %unsigned_min, %results[2, 0] : vector<16xi64>, view<4x16xi64>
+  vector.store %unsigned_max, %results[3, 0] : vector<16xi64>, view<4x16xi64>
+  func.return
+}
+
+// Flipping the sign bit translates each order into its opposite domain.
+func.def @wide_bounds_reference(%lhs: buffer, %rhs: buffer, %out: buffer) {
+  %base = index.constant 0 : offset
+  %left = buffer.view %lhs[%base] : buffer -> view<16xi64>
+  %right = buffer.view %rhs[%base] : buffer -> view<16xi64>
+  %results = buffer.view %out[%base] : buffer -> view<4x16xi64>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %sign = scalar.constant -9223372036854775808 : i64
+  scf.for %lane = [%begin to %end step %step] {
+    %x = view.load %left[%lane] : view<16xi64> -> i64
+    %y = view.load %right[%lane] : view<16xi64> -> i64
+    %a = scalar.xori %x, %sign : i64
+    %b = scalar.xori %y, %sign : i64
+    %signed_less = scalar.cmpi ult, %a, %b : i64
+    %unsigned_less = scalar.cmpi slt, %a, %b : i64
+    %signed_min = scf.select %signed_less, %x, %y : i64
+    %signed_max = scf.select %signed_less, %y, %x : i64
+    %unsigned_min = scf.select %unsigned_less, %x, %y : i64
+    %unsigned_max = scf.select %unsigned_less, %y, %x : i64
+    view.store %signed_min, %results[0, %lane] : i64, view<4x16xi64>
+    view.store %signed_max, %results[1, %lane] : i64, view<4x16xi64>
+    view.store %unsigned_min, %results[2, %lane] : i64, view<4x16xi64>
+    view.store %unsigned_max, %results[3, %lane] : i64, view<4x16xi64>
+  }
+  func.return
+}
+
+check.scenario @wide_bounds_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.iota offset(-4294967296) step(2147483648) period(5) : tensor<16xi64>
+    %rhs = check.generate.iota offset(4294967296) step(-2147483648) period(6) : tensor<16xi64>
+    %out = check.generate.fill value(91) : tensor<4x16xi64>
+    check.compare<@wide_bounds, @wide_bounds_reference>(%lhs, %rhs, %out) : (tensor<16xi64>, tensor<16xi64>, tensor<4x16xi64>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<4x16xi64>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %left = check.entropy.fork %entropy name("left") : check.entropy
+    %right = check.entropy.fork %entropy name("right") : check.entropy
+    %left_seed = check.entropy.read %left[%trial] : check.entropy -> i64
+    %right_seed = check.entropy.read %right[%trial] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%left_seed) range(-9223372036854775808 to 9223372036854775807) : tensor<16xi64>
+    %rhs = check.generate.random.uniform seed(%right_seed) range(-9223372036854775808 to 9223372036854775807) : tensor<16xi64>
+    %out = check.generate.fill value(91) : tensor<4x16xi64>
+    check.compare<@wide_bounds, @wide_bounds_reference>(%lhs, %rhs, %out) : (tensor<16xi64>, tensor<16xi64>, tensor<4x16xi64>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<4x16xi64>
+    }
+  }
+  check.return
+}

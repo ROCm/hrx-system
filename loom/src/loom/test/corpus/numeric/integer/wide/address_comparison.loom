@@ -245,7 +245,7 @@ check.scenario @mixed_width_index_comparison_values {
 kernel.def @full_domain_index_comparisons() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%lhs: i64, %rhs: i64, %input: buffer, %output: buffer) {
+} launch(%lhs: i64, %rhs: i64, %input: buffer, %output: buffer, %bounds_output: buffer) {
   %base = index.constant 0 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<2xi64>
   %first = view.load %inputs[0] : view<2xi64> -> i64
@@ -274,10 +274,42 @@ kernel.def @full_domain_index_comparisons() {
   func.call @record_index_comparisons(%b, %unsigned, %output, %r5) : (index, index, buffer, index)
   func.call @record_index_comparisons(%x, %signed, %output, %r6) : (index, index, buffer, index)
   func.call @record_index_comparisons(%unsigned, %y, %output, %r7) : (index, index, buffer, index)
+
+  // Preserve the entire selected operand, including its high word when the
+  // low words tie. A narrow bound can appear on either side of the compare.
+  %bounds = buffer.view %bounds_output[%base] : buffer -> view<8xi64>
+  %signed_less = index.cmp slt, %a, %y : index
+  %lower = scf.select %signed_less, %a, %y : index
+  %upper = scf.select %signed_less, %y, %a : index
+  %unsigned_greater = index.cmp uge, %x, %b : index
+  %unsigned_lower = scf.select %unsigned_greater, %b, %x : index
+  %unsigned_upper = scf.select %unsigned_greater, %x, %b : index
+  %signed_ge = index.cmp sge, %x, %signed : index
+  %signed_min = scf.select %signed_ge, %signed, %x : index
+  %signed_max = index.max %y, %signed : index
+  %magnitude_min = index.min %b, %unsigned : index
+  %magnitude_lt = index.cmp slt, %unsigned, %x : index
+  %magnitude_max = scf.select %magnitude_lt, %x, %unsigned : index
+  %lower_bits = index.cast %lower : index to i64
+  %upper_bits = index.cast %upper : index to i64
+  %unsigned_lower_bits = index.cast %unsigned_lower : index to i64
+  %unsigned_upper_bits = index.cast %unsigned_upper : index to i64
+  %signed_min_bits = index.cast %signed_min : index to i64
+  %signed_max_bits = index.cast %signed_max : index to i64
+  %magnitude_min_bits = index.cast %magnitude_min : index to i64
+  %magnitude_max_bits = index.cast %magnitude_max : index to i64
+  view.store %lower_bits, %bounds[0] : i64, view<8xi64>
+  view.store %upper_bits, %bounds[1] : i64, view<8xi64>
+  view.store %unsigned_lower_bits, %bounds[2] : i64, view<8xi64>
+  view.store %unsigned_upper_bits, %bounds[3] : i64, view<8xi64>
+  view.store %signed_min_bits, %bounds[4] : i64, view<8xi64>
+  view.store %signed_max_bits, %bounds[5] : i64, view<8xi64>
+  view.store %magnitude_min_bits, %bounds[6] : i64, view<8xi64>
+  view.store %magnitude_max_bits, %bounds[7] : i64, view<8xi64>
   kernel.return
 }
 
-func.def @full_domain_index_comparisons_oracle(%a: i64, %b: i64, %input: buffer, %output: buffer) {
+func.def @full_domain_index_comparisons_oracle(%a: i64, %b: i64, %input: buffer, %output: buffer, %bounds_output: buffer) {
   %base = index.constant 0 : offset
   %inputs = buffer.view %input[%base] : buffer -> view<2xi64>
   %x = view.load %inputs[0] : view<2xi64> -> i64
@@ -301,6 +333,24 @@ func.def @full_domain_index_comparisons_oracle(%a: i64, %b: i64, %input: buffer,
   func.call @record_scalar_comparisons(%b, %unsigned, %output, %r5) : (i64, i64, buffer, index)
   func.call @record_scalar_comparisons(%x, %signed, %output, %r6) : (i64, i64, buffer, index)
   func.call @record_scalar_comparisons(%unsigned, %y, %output, %r7) : (i64, i64, buffer, index)
+
+  %bounds = buffer.view %bounds_output[%base] : buffer -> view<8xi64>
+  %lower = scalar.minsi %a, %y : i64
+  %upper = scalar.maxsi %y, %a : i64
+  %unsigned_lower = scalar.minui %b, %x : i64
+  %unsigned_upper = scalar.maxui %x, %b : i64
+  %signed_min = scalar.minsi %x, %signed : i64
+  %signed_max = scalar.maxsi %signed, %y : i64
+  %magnitude_min = scalar.minsi %unsigned, %b : i64
+  %magnitude_max = scalar.maxsi %x, %unsigned : i64
+  view.store %lower, %bounds[0] : i64, view<8xi64>
+  view.store %upper, %bounds[1] : i64, view<8xi64>
+  view.store %unsigned_lower, %bounds[2] : i64, view<8xi64>
+  view.store %unsigned_upper, %bounds[3] : i64, view<8xi64>
+  view.store %signed_min, %bounds[4] : i64, view<8xi64>
+  view.store %signed_max, %bounds[5] : i64, view<8xi64>
+  view.store %magnitude_min, %bounds[6] : i64, view<8xi64>
+  view.store %magnitude_max, %bounds[7] : i64, view<8xi64>
   func.return
 }
 
@@ -310,7 +360,9 @@ check.scenario @full_domain_index_comparison_values {
     %rhs = check.literal value(0) : i64
     %input = check.generate.iota offset(4294967296) step(-4294967296) : tensor<2xi64>
     %output = check.generate.fill value(-1) : tensor<8x10xi32>
-    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>) -> () {
+    %bounds = check.generate.fill value(-17) : tensor<8xi64>
+    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output, %bounds) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>, tensor<8xi64>) -> () {
+      check.expect.bitwise actual(%bounds) expected(%bounds) : tensor<8xi64>
       check.expect.bitwise actual(%output) expected(%output) : tensor<8x10xi32>
     }
   }
@@ -319,7 +371,9 @@ check.scenario @full_domain_index_comparison_values {
     %rhs = check.literal value(-9223372036854775808) : i64
     %input = check.generate.iota offset(-1) step(4294967296) : tensor<2xi64>
     %output = check.generate.fill value(-1) : tensor<8x10xi32>
-    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>) -> () {
+    %bounds = check.generate.fill value(-17) : tensor<8xi64>
+    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output, %bounds) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>, tensor<8xi64>) -> () {
+      check.expect.bitwise actual(%bounds) expected(%bounds) : tensor<8xi64>
       check.expect.bitwise actual(%output) expected(%output) : tensor<8x10xi32>
     }
   }
@@ -328,7 +382,9 @@ check.scenario @full_domain_index_comparison_values {
     %rhs = check.literal value(4294967297) : i64
     %input = check.generate.random.uniform seed(%lhs) range(-9223372036854775808 to 9223372036854775807) : tensor<2xi64>
     %output = check.generate.fill value(-1) : tensor<8x10xi32>
-    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>) -> () {
+    %bounds = check.generate.fill value(-17) : tensor<8xi64>
+    check.compare<@full_domain_index_comparisons, @full_domain_index_comparisons_oracle>(%lhs, %rhs, %input, %output, %bounds) : (i64, i64, tensor<2xi64>, tensor<8x10xi32>, tensor<8xi64>) -> () {
+      check.expect.bitwise actual(%bounds) expected(%bounds) : tensor<8xi64>
       check.expect.bitwise actual(%output) expected(%output) : tensor<8x10xi32>
     }
   }
