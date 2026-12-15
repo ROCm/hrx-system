@@ -632,6 +632,58 @@ def _binary_rule(
     )
 
 
+def _vector_i32_extrema_rules(
+    source_op: Op, descriptor_key: str
+) -> tuple[DescriptorRule, ...]:
+    descriptor = _descriptor(descriptor_key)
+
+    def rule(lhs: ValueRef, rhs: str, *guards: Guard) -> DescriptorRule:
+        return DescriptorRule(
+            source_op=source_op,
+            descriptor=descriptor,
+            guards=(
+                *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                *guards,
+                Guard.descriptor_available(descriptor),
+            ),
+            emit=(
+                EmitDescriptorOp(
+                    descriptor=descriptor,
+                    operands={
+                        "lhs": lhs,
+                        "rhs": _materialized_operand(rhs, REGISTERS_VGPR_MATERIALIZER),
+                    },
+                    results={"dst": ValueRef.result("result")},
+                    form=DescriptorEmitForm.PER_LANE,
+                ),
+            ),
+        )
+
+    return (
+        # A splat can feed every lane from one scalar when the other
+        # operand already occupies the vector-only slot.
+        *(
+            rule(
+                ValueRef.uniform_element_origin_operand(shared),
+                varying,
+                Guard.uniform_element_origin_type(shared, _I32),
+                _register_class(varying, "amdgpu.vgpr"),
+            )
+            for shared, varying in (("lhs", "rhs"), ("rhs", "lhs"))
+        ),
+        rule(
+            ValueRef.operand("rhs"),
+            "lhs",
+            _register_class("rhs", "amdgpu.sgpr"),
+            _register_class("lhs", "amdgpu.vgpr"),
+        ),
+        # Keep a repeated literal in one register. Operand selection can
+        # still commute an inline value into SRC0 without a literal word.
+        rule(ValueRef.operand("rhs"), "lhs", Guard.value_exact_i64("lhs")),
+        rule(ValueRef.operand("lhs"), "rhs"),
+    )
+
+
 def _constant_vector_shift_rule(
     source_op: Op,
     type_pattern: TypePattern,
@@ -4802,32 +4854,15 @@ def _rules() -> tuple[ContractCase, ...]:
                 "amdgpu.v_mul_lo_u32",
                 rhs_materializer=REGISTERS_VGPR_MATERIALIZER,
             ),
-            _binary_rule(
-                vector.vector_minsi,
-                _VEC_I32_STATIC,
-                "amdgpu.v_min_i32",
-                rhs_materializer=REGISTERS_VGPR_MATERIALIZER,
-            ),
-            _binary_rule(
-                vector.vector_maxsi,
-                _VEC_I32_STATIC,
-                "amdgpu.v_max_i32",
-                rhs_materializer=REGISTERS_VGPR_MATERIALIZER,
-            ),
-            _binary_rule(
-                vector.vector_minui,
-                _VEC_I32_STATIC,
-                "amdgpu.v_min_u32",
-                rhs_materializer=REGISTERS_VGPR_MATERIALIZER,
-            ),
-            _binary_rule(
-                vector.vector_maxui,
-                _VEC_I32_STATIC,
-                "amdgpu.v_max_u32",
-                rhs_materializer=REGISTERS_VGPR_MATERIALIZER,
-            ),
         )
     )
+    for source_op, descriptor_key in (
+        (vector.vector_minsi, "amdgpu.v_min_i32"),
+        (vector.vector_maxsi, "amdgpu.v_max_i32"),
+        (vector.vector_minui, "amdgpu.v_min_u32"),
+        (vector.vector_maxui, "amdgpu.v_max_u32"),
+    ):
+        rules.extend(_vector_i32_extrema_rules(source_op, descriptor_key))
     for source_op, descriptor_key in (
         (vector.vector_andi, "amdgpu.v_and_b32"),
         (vector.vector_ori, "amdgpu.v_or_b32"),

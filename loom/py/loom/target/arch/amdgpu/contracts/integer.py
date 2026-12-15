@@ -252,8 +252,6 @@ def _descriptor_available_guards(*descriptors: Descriptor) -> tuple[Guard, ...]:
 def _typed_binary_guards(
     type_pattern: TypePattern,
     *,
-    signed_bit_count: int | None = None,
-    signed_diagnostic: GuardDiagnostic | None = None,
     unsigned_bit_count: int | None = None,
     unsigned_diagnostic: GuardDiagnostic | None = None,
 ) -> tuple[Guard, ...]:
@@ -262,14 +260,6 @@ def _typed_binary_guards(
         Guard.value_type("rhs", type_pattern),
         Guard.value_type("result", type_pattern),
     ]
-    if signed_bit_count is not None:
-        guards.append(
-            Guard.value_signed_bit_count(
-                "result",
-                signed_bit_count,
-                diagnostic=signed_diagnostic,
-            )
-        )
     if unsigned_bit_count is not None:
         guards.append(
             Guard.value_unsigned_bit_count(
@@ -285,40 +275,17 @@ def _sgpr_binary_rule(
     source_op: Op,
     type_pattern: TypePattern,
     descriptor: Descriptor,
-    *,
-    signed_bit_count: int | None = None,
-    signed_diagnostic: GuardDiagnostic | None = None,
-    unsigned_bit_count: int | None = None,
-    unsigned_diagnostic: GuardDiagnostic | None = None,
-    register_unit_count: int | None = None,
 ) -> DescriptorRule:
-    register_shape_guards = (
-        (
-            Guard.low_value_register_unit_count("result", register_unit_count),
-            Guard.low_value_register_unit_count("lhs", register_unit_count),
-            Guard.low_value_register_unit_count("rhs", register_unit_count),
-        )
-        if register_unit_count is not None
-        else (
-            Guard.low_value_register_unit_count_eq("result", "lhs"),
-            Guard.low_value_register_unit_count_eq("result", "rhs"),
-        )
-    )
     return DescriptorRule(
         source_op=source_op,
         descriptor=descriptor,
         guards=(
-            *_typed_binary_guards(
-                type_pattern,
-                signed_bit_count=signed_bit_count,
-                signed_diagnostic=signed_diagnostic,
-                unsigned_bit_count=unsigned_bit_count,
-                unsigned_diagnostic=unsigned_diagnostic,
-            ),
+            *_typed_binary_guards(type_pattern),
             Guard.low_value_register_class("result", "amdgpu.sgpr"),
             Guard.value_materializable("lhs", REGISTERS_SGPR_MATERIALIZER.name),
             Guard.value_materializable("rhs", REGISTERS_SGPR_MATERIALIZER.name),
-            *register_shape_guards,
+            Guard.low_value_register_unit_count_eq("result", "lhs"),
+            Guard.low_value_register_unit_count_eq("result", "rhs"),
             Guard.descriptor_available(descriptor),
         ),
         emit=(
@@ -441,10 +408,6 @@ def _vgpr_binary_rule(
     source_lhs: str = "lhs",
     source_rhs: str = "rhs",
     lhs_materializer: ValueMaterializer | None = None,
-    signed_bit_count: int | None = None,
-    signed_diagnostic: GuardDiagnostic | None = None,
-    unsigned_bit_count: int | None = None,
-    unsigned_diagnostic: GuardDiagnostic | None = None,
     register_unit_count: int | None = None,
     source_value_guards: tuple[Guard, ...] = (),
 ) -> DescriptorRule:
@@ -458,13 +421,7 @@ def _vgpr_binary_rule(
         source_op=source_op,
         descriptor=descriptor,
         guards=(
-            *_typed_binary_guards(
-                type_pattern,
-                signed_bit_count=signed_bit_count,
-                signed_diagnostic=signed_diagnostic,
-                unsigned_bit_count=unsigned_bit_count,
-                unsigned_diagnostic=unsigned_diagnostic,
-            ),
+            *_typed_binary_guards(type_pattern),
             Guard.low_value_register_class("result", "amdgpu.vgpr"),
             Guard.value_materializable(source_lhs, lhs_materializer.name),
             Guard.value_materializable(source_rhs, materializer.name),
@@ -490,23 +447,13 @@ def _narrow_address_sgpr_binary_rule(
     type_pattern: TypePattern,
     descriptor: Descriptor,
     *,
-    signed_bit_count: int | None = None,
-    signed_diagnostic: GuardDiagnostic | None = None,
-    unsigned_bit_count: int | None = None,
-    unsigned_diagnostic: GuardDiagnostic | None = None,
     source_value_guards: tuple[Guard, ...] = (),
 ) -> DescriptorRule:
     return DescriptorRule(
         source_op=source_op,
         descriptor=descriptor,
         guards=(
-            *_typed_binary_guards(
-                type_pattern,
-                signed_bit_count=signed_bit_count,
-                signed_diagnostic=signed_diagnostic,
-                unsigned_bit_count=unsigned_bit_count,
-                unsigned_diagnostic=unsigned_diagnostic,
-            ),
+            *_typed_binary_guards(type_pattern),
             Guard.low_value_register_class("result", "amdgpu.sgpr"),
             Guard.low_value_register_unit_count("result", 1),
             Guard.value_materializable("lhs", ADDRESS_SGPR_MATERIALIZER.name),
@@ -520,55 +467,6 @@ def _narrow_address_sgpr_binary_rule(
                 operands={
                     "lhs": _materialized_operand("lhs", ADDRESS_SGPR_MATERIALIZER),
                     "rhs": _materialized_operand("rhs", ADDRESS_SGPR_MATERIALIZER),
-                },
-                results={"dst": _RESULT},
-            ),
-        ),
-    )
-
-
-def _narrow_address_vgpr_binary_rule(
-    source_op: Op,
-    type_pattern: TypePattern,
-    descriptor: Descriptor,
-    *,
-    source_lhs: str = "lhs",
-    source_rhs: str = "rhs",
-    lhs_materializer: ValueMaterializer = ADDRESS_VGPR_MATERIALIZER,
-    source_lhs_register_class: str | None = None,
-    signed_bit_count: int | None = None,
-    signed_diagnostic: GuardDiagnostic | None = None,
-    unsigned_bit_count: int | None = None,
-    unsigned_diagnostic: GuardDiagnostic | None = None,
-) -> DescriptorRule:
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=descriptor,
-        guards=(
-            *_typed_binary_guards(
-                type_pattern,
-                signed_bit_count=signed_bit_count,
-                signed_diagnostic=signed_diagnostic,
-                unsigned_bit_count=unsigned_bit_count,
-                unsigned_diagnostic=unsigned_diagnostic,
-            ),
-            Guard.low_value_register_class("result", "amdgpu.vgpr"),
-            Guard.low_value_register_unit_count("result", 1),
-            *(
-                (Guard.low_value_register_class(source_lhs, source_lhs_register_class),)
-                if source_lhs_register_class is not None
-                else ()
-            ),
-            Guard.value_materializable(source_lhs, lhs_materializer.name),
-            Guard.value_materializable(source_rhs, ADDRESS_VGPR_MATERIALIZER.name),
-            Guard.descriptor_available(descriptor),
-        ),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={
-                    "lhs": _materialized_operand(source_lhs, lhs_materializer),
-                    "rhs": _materialized_operand(source_rhs, ADDRESS_VGPR_MATERIALIZER),
                 },
                 results={"dst": _RESULT},
             ),
@@ -1509,41 +1407,65 @@ def _narrow_address_binary_rules(
     type_pattern: TypePattern,
     sgpr_descriptor_key: str,
     vgpr_descriptor_key: str,
-    *,
-    sgpr_operand_orders: tuple[tuple[str, str], ...] = (),
-    unsigned_bit_count: int | None = None,
-    unsigned_diagnostic: GuardDiagnostic | None = None,
 ) -> tuple[DescriptorRule, ...]:
     sgpr_descriptor = _descriptor(sgpr_descriptor_key)
     vgpr_descriptor = _descriptor(vgpr_descriptor_key)
+    value_guards: tuple[Guard, ...] = ()
+    # SRC0 accepts either register bank. Commute a scalar RHS out of the
+    # vector-only VSRC1 slot when the source operation permits it.
+    scalar_rhs = Guard.low_value_register_class("rhs", "amdgpu.sgpr")
+    swap_guards: tuple[tuple[Guard, ...], ...] = (
+        ((scalar_rhs,),) if source_op.is_commutative else ()
+    )
+    if type_pattern == _OFFSET:
+        value_guards = (
+            Guard.value_unsigned_bit_count(
+                "result", 32, diagnostic=_ADDRESS_U32_DIAGNOSTIC
+            ),
+        )
+    elif source_op in (index.index_min, index.index_max):
+        # Truncation can change which operand wins a signed comparison.
+        # Prove both inputs even when only the low result word is observed.
+        value_guards = tuple(
+            Guard.value_signed_bit_count(field, 32, diagnostic=_ADDRESS_I32_DIAGNOSTIC)
+            for field in ("lhs", "rhs", "result")
+        )
+        # Keep constants in the same slot in either order. Operand folding
+        # can commute inline constants into SRC0 while a larger bound stays
+        # in a shared register instead of costing a literal word at each use.
+        swap_guards = (
+            (scalar_rhs, Guard.value_not_exact_i64("rhs")),
+            (Guard.value_exact_i64("lhs"),),
+        )
     return (
         _narrow_address_sgpr_binary_rule(
             source_op,
             type_pattern,
             sgpr_descriptor,
-            unsigned_bit_count=unsigned_bit_count,
-            unsigned_diagnostic=unsigned_diagnostic,
+            source_value_guards=value_guards,
         ),
         *(
-            _narrow_address_vgpr_binary_rule(
+            _vgpr_binary_rule(
                 source_op,
                 type_pattern,
                 vgpr_descriptor,
-                source_lhs=source_lhs,
-                source_rhs=source_rhs,
-                lhs_materializer=ADDRESS_SGPR_MATERIALIZER,
-                source_lhs_register_class="amdgpu.sgpr",
-                unsigned_bit_count=unsigned_bit_count,
-                unsigned_diagnostic=unsigned_diagnostic,
+                ADDRESS_VGPR_MATERIALIZER,
+                source_lhs="rhs",
+                source_rhs="lhs",
+                lhs_materializer=ADDRESS_REGISTER_MATERIALIZER,
+                register_unit_count=1,
+                source_value_guards=(*source_guards, *value_guards),
             )
-            for source_lhs, source_rhs in sgpr_operand_orders
+            for source_guards in swap_guards
         ),
-        _narrow_address_vgpr_binary_rule(
+        _vgpr_binary_rule(
             source_op,
             type_pattern,
             vgpr_descriptor,
-            unsigned_bit_count=unsigned_bit_count,
-            unsigned_diagnostic=unsigned_diagnostic,
+            ADDRESS_VGPR_MATERIALIZER,
+            lhs_materializer=ADDRESS_REGISTER_MATERIALIZER,
+            register_unit_count=1,
+            source_value_guards=value_guards,
         ),
     )
 
@@ -1552,77 +1474,13 @@ def _address_binary_rules(
     source_op: Op,
     sgpr_descriptor_key: str,
     vgpr_descriptor_key: str,
-    *,
-    sgpr_operand_orders: tuple[tuple[str, str], ...] = (),
 ) -> tuple[DescriptorRule, ...]:
-    return (
-        *_narrow_address_binary_rules(
-            source_op,
-            _INDEX,
-            sgpr_descriptor_key,
-            vgpr_descriptor_key,
-            sgpr_operand_orders=sgpr_operand_orders,
-        ),
-        *_narrow_address_binary_rules(
-            source_op,
-            _OFFSET,
-            sgpr_descriptor_key,
-            vgpr_descriptor_key,
-            sgpr_operand_orders=sgpr_operand_orders,
-            unsigned_bit_count=32,
-            unsigned_diagnostic=_ADDRESS_U32_DIAGNOSTIC,
-        ),
-    )
-
-
-def _commutative_index_binary_rules(
-    source_op: Op,
-    sgpr_descriptor_key: str,
-    vgpr_descriptor_key: str,
-) -> tuple[DescriptorRule, ...]:
-    return _narrow_address_binary_rules(
-        source_op,
-        _INDEX,
-        sgpr_descriptor_key,
-        vgpr_descriptor_key,
-        sgpr_operand_orders=(("lhs", "rhs"), ("rhs", "lhs")),
-    )
-
-
-def _signed_index_minmax_rules(
-    source_op: Op,
-    sgpr_descriptor_key: str,
-    vgpr_descriptor_key: str,
-) -> tuple[DescriptorRule, ...]:
-    sgpr_descriptor = _descriptor(sgpr_descriptor_key)
-    vgpr_descriptor = _descriptor(vgpr_descriptor_key)
-    source_value_guards = tuple(
-        Guard.value_signed_bit_count(
-            field,
-            32,
-            diagnostic=_ADDRESS_I32_DIAGNOSTIC,
+    return tuple(
+        rule
+        for type_pattern in (_INDEX, _OFFSET)
+        for rule in _narrow_address_binary_rules(
+            source_op, type_pattern, sgpr_descriptor_key, vgpr_descriptor_key
         )
-        for field in ("lhs", "rhs")
-    )
-    return (
-        _narrow_address_sgpr_binary_rule(
-            source_op,
-            _INDEX,
-            sgpr_descriptor,
-            signed_bit_count=32,
-            signed_diagnostic=_ADDRESS_I32_DIAGNOSTIC,
-            source_value_guards=source_value_guards,
-        ),
-        _vgpr_binary_rule(
-            source_op,
-            _INDEX,
-            vgpr_descriptor,
-            ADDRESS_VGPR_MATERIALIZER,
-            signed_bit_count=32,
-            signed_diagnostic=_ADDRESS_I32_DIAGNOSTIC,
-            register_unit_count=1,
-            source_value_guards=source_value_guards,
-        ),
     )
 
 
@@ -2155,28 +2013,14 @@ def _rules() -> tuple[DescriptorRule, ...]:
         )
     )
     rules.extend(
-        _address_binary_rules(
-            index.index_add,
-            "amdgpu.s_add_u32",
-            "amdgpu.v_add_u32",
-            # VOP2 addition admits a uniform SRC0 and commutes its sources.
-            # Keeping that operand scalar also exposes its immediate forms.
-            sgpr_operand_orders=(("lhs", "rhs"), ("rhs", "lhs")),
-        )
+        _address_binary_rules(index.index_add, "amdgpu.s_add_u32", "amdgpu.v_add_u32")
     )
     rules.extend(
-        _address_binary_rules(
-            index.index_sub,
-            "amdgpu.s_sub_u32",
-            "amdgpu.v_sub_u32",
-            sgpr_operand_orders=(("lhs", "rhs"),),
-        )
+        _address_binary_rules(index.index_sub, "amdgpu.s_sub_u32", "amdgpu.v_sub_u32")
     )
     rules.extend(
-        _commutative_index_binary_rules(
-            index.index_mul,
-            "amdgpu.s_mul_i32",
-            "amdgpu.v_mul_lo_u32",
+        _narrow_address_binary_rules(
+            index.index_mul, _INDEX, "amdgpu.s_mul_i32", "amdgpu.v_mul_lo_u32"
         )
     )
     rules.extend(_address_scale_rules())
@@ -2189,24 +2033,26 @@ def _rules() -> tuple[DescriptorRule, ...]:
         )
     )
     rules.extend(integer_division_rules(_DESCRIPTOR_SET))
-    rules.extend(
-        _signed_index_minmax_rules(
-            index.index_min, "amdgpu.s_min_i32", "amdgpu.v_min_i32"
+    for source_op, mnemonic in ((index.index_min, "min"), (index.index_max, "max")):
+        rules.extend(
+            _narrow_address_binary_rules(
+                source_op,
+                _INDEX,
+                f"amdgpu.s_{mnemonic}_i32",
+                f"amdgpu.v_{mnemonic}_i32",
+            )
         )
-    )
-    rules.extend(
-        _signed_index_minmax_rules(
-            index.index_max, "amdgpu.s_max_i32", "amdgpu.v_max_i32"
-        )
-    )
     for source_op, mnemonic in (
         (index.index_andi, "and"),
         (index.index_ori, "or"),
         (index.index_xori, "xor"),
     ):
         rules.extend(
-            _commutative_index_binary_rules(
-                source_op, f"amdgpu.s_{mnemonic}_b32", f"amdgpu.v_{mnemonic}_b32"
+            _narrow_address_binary_rules(
+                source_op,
+                _INDEX,
+                f"amdgpu.s_{mnemonic}_b32",
+                f"amdgpu.v_{mnemonic}_b32",
             )
         )
         rules.extend(
